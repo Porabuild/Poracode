@@ -108,6 +108,72 @@ def windows(pair, root, env):
     if not WINDOWS:
         return
 
+    # These decisions are internal to the Windows job tracker. Compare the
+    # native unit tests against the same assertions in the C adapter fixture.
+    def job_proof(binary):
+        import subprocess as sp
+        from hardening import custody_faults
+        from lab import NATIVE, RUST
+
+        if binary == pair.blood:
+            custody_faults()
+            return
+        tests = ["system_process_creation_time_matches_current_process",
+                 "close_and_verify_absent_proves_retirement_when_job_capture_missed_child",
+                 "job_completion_distinguishes_pending_proven_and_capture_mismatch",
+                 "root_pid_creation_and_absent_job_fail_closed_on_missing_or_unverifiable"]
+        output = sp.check_output(["cargo", "test", "--locked", "--profile", RUST.name, "--target",
+                                  "x86_64-pc-windows-msvc", "-p", "poracode-execd", "--bin",
+                                  "poracode-execd", "--", "--test-threads=2", *tests],
+                                 cwd=NATIVE, text=True, timeout=180)
+        for test in tests:
+            require("::" + test + " ... ok" in output, "missing job proof: " + test)
+    pair.compare("windows.job-proof", job_proof)
+
+    def reused_pid(binary):
+        """One live job member and a different process holding the recorded PID."""
+        import ctypes as c
+        from ctypes import wintypes as w
+        import sys
+        import uuid
+        from executor import ROOT_ID
+        from executor_store import database, seed, seed_records
+
+        folder = root / ("reuse-" + binary.parent.name)
+        seed(binary, folder, env)
+        seed_records(folder, 1)
+        generation = str(uuid.uuid4())
+        name = "Local\\poracode-execd-" + ROOT_ID + "-" + generation
+        kernel = c.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateJobObjectW.argtypes = (w.LPVOID, w.LPCWSTR)
+        kernel.CreateJobObjectW.restype = w.HANDLE
+        kernel.AssignProcessToJobObject.argtypes = (w.HANDLE, w.HANDLE)
+        kernel.CloseHandle.argtypes = (w.HANDLE,)
+        child = [sys.executable, "-c", "import time; time.sleep(60)"]
+        with running(child, root, env) as foreign, running(child, root, env) as member:
+            c.set_last_error(0)
+            job = kernel.CreateJobObjectW(None, name)
+            if not job:
+                raise c.WinError(c.get_last_error())
+            try:
+                require(c.get_last_error() != 183, "fixture job already exists")
+                if not kernel.AssignProcessToJobObject(job, int(member._handle)):
+                    raise c.WinError(c.get_last_error())
+                with database(folder) as db:
+                    db.execute("UPDATE executions SET generation_id=?,operation_id=?,job_name=?,pid=?,"
+                               "creation_ticks='1',session_id=(SELECT session_id FROM instances LIMIT 1),"
+                               "state='running',proof=0", (generation, generation, name, foreign.pid))
+                with service(binary, folder, env, create=False) as owner:
+                    peer = owner.connect(epoch=2)
+                    row, = stable_rows(peer.open())
+                    require(row["state"] == "retired" and member.poll() is not None, "job member survived")
+                    require(foreign.poll() is None, "unrelated PID was signalled")
+                    peer.shutdown()
+                    return row["proof"]
+            finally:
+                kernel.CloseHandle(job)
+    pair.compare("windows.reused-pid", reused_pid)
+
     def before_open(binary):
         folder = root / ("preopen-" + binary.parent.name)
         with service(binary, folder, env, version=6) as owner:
@@ -175,3 +241,84 @@ def windows(pair, root, env):
             second.shutdown()
             return data, reply
     pair.compare("windows.orphan-gap", orphan_gap)
+
+
+def reconcile(pair, root, env):
+    """A stale lease identifies a live generation but cannot authorize retirement."""
+    def exercise(binary):
+        folder = root / ("reconcile-" + binary.parent.name)
+        with service(binary, folder, env, version=6) as owner:
+            first = owner.connect()
+            first.open()
+            execution, start = launch(first, root, env, "trigger", folder / "exit-now")
+            identical("running child", b"live", stream(first, execution, 4))
+            request = {k: v for k, v in execution.items() if k != "streamGenerationId"}
+            stale = dict(request, leaseId=uid(90))
+            replies = []
+
+            def unresolved(peer, kind, fields, state):
+                peer.send(kind, fields)
+                reply = peer.read("reconcile-unresolved")
+                identical(kind + " state", state, reply["state"])
+                for key, value in fields.items():
+                    identical(kind + " " + key, value, reply[key])
+                replies.append(reply)
+
+            for kind in ("retire-orphan", "reconcile-scope"):
+                unresolved(first, kind, stale, "running")
+                unresolved(first, kind, request, "running")
+            require(alive(start["pid"]), "owned execution terminated before disconnect")
+            first.close()
+            second = owner.connect(incarnation=2)
+            identical("disconnect", "orphaned", second.open()[0]["state"])
+            for kind in ("retire-orphan", "reconcile-scope"):
+                unresolved(second, kind, stale, "orphaned")
+            unresolved(second, "reconcile-scope", request, "orphaned")
+            require(alive(start["pid"]), "stale request retired the live child")
+            second.send("retire-orphan", request)
+            retired = second.read("orphan-retired")
+            identical("retire-orphan proof", PROOF, retired["proof"])
+            require(not alive(start["pid"]), "live child after retirement proof")
+            replies.append(retired)
+            unresolved(second, "reconcile-scope", stale, "missing")
+            # Lookup is case-insensitive, but the reply must echo the request.
+            mixed = dict(request, leaseId=request["leaseId"].upper())
+            require(mixed != request, "fixture lease must contain hex letters")
+            second.send("reconcile-scope", mixed)
+            proof = second.read("orphan-retired")
+            identical("stored proof", PROOF, proof["proof"])
+            identical("reconciliation lease casing", mixed["leaseId"], proof["leaseId"])
+            replies.append(proof)
+            second.shutdown()
+            return replies
+    pair.compare("recovery.reconcile", exercise)
+
+
+def closed_reconcile(pair, root, env):
+    for kind in ("retire-orphan", "reconcile-scope"):
+        for version in (5, 6):
+            def exercise(binary):
+                folder = root / f"{kind}-{version}-{binary.parent.name}"
+                with service(binary, folder, env, version=version) as owner:
+                    peer = owner.connect()
+                    peer.open()
+                    fields = identity()
+                    if version == 5:
+                        del fields["streamGenerationId"]
+                    # v5 has no such request. v6 forbids the extra stream ID.
+                    peer.send(kind, fields)
+                    if version == 5 or WINDOWS:
+                        reply = peer.read("error")
+                        identical("closed request", "protocol", reply["code"])
+                        owner.wait(1)
+                        return reply
+                    try:
+                        peer.read()
+                    except (EOFError, ConnectionResetError, BrokenPipeError):
+                        peer.close()
+                    else:
+                        raise AssertionError("invalid reconciliation frame kept its connection")
+                    next_peer = owner.connect(incarnation=2)
+                    identical("rejected control changed inventory", [], next_peer.open())
+                    next_peer.shutdown()
+            pair.compare("recovery.reconcile-closed", exercise)

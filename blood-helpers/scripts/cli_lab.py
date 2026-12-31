@@ -129,7 +129,10 @@ def difference(left, right, path=""):
 
 def compile_host(folder):
     target = folder / ("fixture-host" + EXT)
-    sp.run([os.environ.get("BLOOD_CC") or shutil.which("clang") or "cc", "-O1", ROOT / "scripts/fixtures/cli_host.c", "-o", target], check=True)
+    # A native fixture avoids an emulated Windows process holding its own
+    # image open after exit. Both CLIs still run at their release architecture.
+    compiler = os.environ.get("BH_CLI_HOST_CC") or os.environ.get("BLOOD_CC") or shutil.which("clang") or "cc"
+    sp.run([compiler, "-O1", ROOT / "scripts/fixtures/cli_host.c", "-o", target], check=True)
     return target
 
 

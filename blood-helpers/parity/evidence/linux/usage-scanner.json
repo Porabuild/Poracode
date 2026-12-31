@@ -63,11 +63,11 @@
     "hostd.refresh": 1,
     "upstream.scanner.cli_handshake_and_scan_round_trip": 1
   },
-  "source": "70330df58047c2ae5e5f6ef4e7b65117f3ff3c649fd7dd6e9085a06c1ffa53b4",
-  "reference": "5135ac3a23dd10af211d717b22e1bc584dbb7bdee01990a9d711095f04f1385a",
+  "source": "5949419c45cb4ddd9f15549884fd0872a5c6af1422e04e1eb48125e045315450",
+  "reference": "65496c3e8793d96ae8116109c21cb2a9561296f221c0d946e0b459e5ffc27b87",
   "rust": "a01970140c7e41b3d92a787892119596474d520d1d840b0fe0c6c2b658822a04",
-  "blood": "767869610f1ccda705027eb822c7ca625a5cac1eaf1185fda0b6913137849de4",
-  "hostd": "b8a25ef8fbbe9a0c238973e48bbcd75e1ad808e1ea068591a9cb9075d52c2626",
+  "blood": "2a5d08659d49edfbf07d054881fa6aaa9159edcb09cad7e22c37bbdc584c7476",
+  "hostd": "a011c19863de6a6951171db990d1c4931ae71dc1fb19b4d5da6b06249fa3f66d",
   "elf": {
     "arch": "arm64",
     "static": true

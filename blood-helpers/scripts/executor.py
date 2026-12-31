@@ -200,7 +200,8 @@ class Peer:
 
     def frame(self, kind, fields=None):
         value = {"type": kind, "v": self.version, "rootId": ROOT_ID}
-        if kind in ("open", "inventory", "shutdown", "start", "readopt", "inventory-next", "inventory-commit"):
+        if kind in ("open", "inventory", "shutdown", "start", "readopt", "inventory-next", "inventory-commit",
+                    "retire-orphan", "reconcile-scope"):
             value.update(self.auth)
         value.update(fields or {})
         return compact(value) + b"\n"

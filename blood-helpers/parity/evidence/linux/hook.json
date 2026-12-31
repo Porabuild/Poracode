@@ -36,11 +36,11 @@
     "upstream.forwarder.binary_hello_matches_prepare_contract": 1,
     "upstream.forwarder.binary_retries_and_survives_failures": 1
   },
-  "source": "80b2c9f581c9f97718212941f4a21ecddac1b705aa39169a8226b30b9a8147c1",
-  "reference": "6200cb3fc344d0da058ffd9fa863d5281567269dd0e895117b926d0c946eaa16",
+  "source": "7021e712e5188665cd576f37701717384e5ba500ec0d5b037b292496e4a0eaa2",
+  "reference": "2bf2c65f9a5e8bf94fb6bab2fb7edf1fee7f475f8e5de9c51444e48905e16bef",
   "rust": "79da2c030af205a247d1bdc6d6ca233369e38554bba911d450a978c9ca3ffa99",
-  "blood": "dc5abdab22ad6b1ba61b1375d167a4b5d70e41d63c47c0fef60fdbf1860de1ef",
-  "hostd": "b8a25ef8fbbe9a0c238973e48bbcd75e1ad808e1ea068591a9cb9075d52c2626",
+  "blood": "eebd41517ff327afc53262a1c14abb279f0cd40b580175f340ac09bf4e3ae873",
+  "hostd": "a011c19863de6a6951171db990d1c4931ae71dc1fb19b4d5da6b06249fa3f66d",
   "elf": {
     "arch": "arm64",
     "static": true

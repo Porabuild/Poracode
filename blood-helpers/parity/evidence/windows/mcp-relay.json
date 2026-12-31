@@ -1,7 +1,7 @@
 {
   "helper": "mcp-relay",
   "platform": "windows",
-  "kernel": "ARM64",
+  "kernel": "AMD64",
   "arch": "x64",
   "hello": {
     "helper": "poracode-mcp-relay",
@@ -180,9 +180,9 @@
     "upstream.sse.https_filter_upstream_is_accepted_by_config": 1,
     "upstream.sse.schema_proxy_over_sse_rewrites_only_tool_schemas_and_forwards_reverse_requests": 1
   },
-  "source": "b122fbaecc47495927023f088432d56b2065b0ed451968b08e70e48cce2df4cc",
-  "reference": "1063ca57ed09d28e4155ebd7b61cf1106361bf157e8f0696df1b093c6ef0e0cb",
-  "rust": "5830bacf8675c5b73c89d680d8466f50c1ee93d9dca1342711affe6d416780a5",
-  "blood": "ed3be72017e4092d6ec44f7044bb3d1e1060ec65bec16b5603c836be426aabbe",
-  "hostd": "cfae57cfa6fe65a0067a6170415998215995e5108007c2050d1f6c2ecb6e77c5"
+  "source": "47be6a245d95d3976ca1b20fc66a2b468d7957bbd82ba374eba90064062e4008",
+  "reference": "757bfa3d1cc7fb5579ec032c64b1e18950593227f36de6e2c708c7114cc50711",
+  "rust": "a3e17a1a095ff1a66d54f3d57bc3f6808f43d13703cca83442ccb4449c1070a2",
+  "blood": "c258c30cd844c7106e595edbe8106ef23d638a334f7df9b4a3806e791d9994d4",
+  "hostd": "f9296a630659f083745dcea9d9182a462ef12e2eb80a14c646f2eea903080452"
 }

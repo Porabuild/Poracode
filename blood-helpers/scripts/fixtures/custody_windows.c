@@ -55,12 +55,20 @@ static int listener(void) {
 static int proof(void) {
     char name[128];
     snprintf(name, sizeof(name), "Local\\bh-absent-%lu", GetCurrentProcessId());
+    uint64_t ticks = 0;
+    CHECK(pc_query_pid_creation_nt(GetCurrentProcessId(), &ticks) == 1);
+    CHECK(ticks && ticks == pc_creation(GetCurrentProcess()));
     CHECK(pc_all_ended(NULL) == -1);
     missing_time = 1;
     CHECK(!pc_ex_reconcile(name, GetCurrentProcessId(), 1));
     missing_time = 0;
-    HANDLE job = CreateJobObjectW(NULL, NULL);
-    CHECK(job);
+    CHECK(!pc_ex_reconcile(name, 0, 0));
+    CHECK(!pc_ex_reconcile(name, GetCurrentProcessId(), ticks));
+    CHECK(pc_ex_reconcile(name, GetCurrentProcessId(), ticks + 1));
+    wchar_t *wide = pc_wide(name);
+    CHECK(wide);
+    HANDLE job = CreateJobObjectW(NULL, wide);
+    CHECK(job && GetLastError() != ERROR_ALREADY_EXISTS);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     CHECK(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)));
@@ -99,11 +107,38 @@ static int proof(void) {
             state, summary.TotalProcesses, summary.ActiveProcesses, tracker->live, tracker->settled);
     }
     CHECK(state == 1);
-    pc_capture_stop(tracker);
-    CHECK(!handle_count);
+    // A second member exits with completion notifications disconnected.
+    // The pinned root alone cannot account for this job until its name vanishes.
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT port = {0};
+    CHECK(SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation, &port, sizeof(port)));
+    wchar_t cmd2[] = L"fixture child";
+    PROCESS_INFORMATION other = {0};
+    CHECK(CreateProcessW(file, cmd2, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                         NULL, NULL, &si, &other));
+    if (!AssignProcessToJobObject(job, other.hProcess)) {
+        TerminateProcess(other.hProcess, 1);
+        WaitForSingleObject(other.hProcess, 3000);
+        return 2;
+    }
+    CHECK(ResumeThread(other.hThread) != (DWORD)-1);
+    CHECK(WaitForSingleObject(other.hProcess, 3000) == WAIT_OBJECT_0);
+    CloseHandle(other.hThread);
+    CloseHandle(other.hProcess);
+    until = GetTickCount64() + 3000;
+    while ((state = pc_all_ended(tracker)) == 0 && GetTickCount64() < until) Sleep(1);
+    CHECK(state == -2 && pc_job_absent(wide) == 0);
+    pc_child finished = {.job = job, .capture = tracker, .process = pi.hProcess, .job_name = wide};
+    HANDLE held = OpenJobObjectW(JOB_OBJECT_QUERY, FALSE, wide);
+    CHECK(held);
+    CHECK(pc_ex_empty(&finished) == 0 && !finished.job && !finished.capture);
+    CloseHandle(held);
+    until = GetTickCount64() + 3000;
+    while ((state = pc_ex_empty(&finished)) == 0 && GetTickCount64() < until) Sleep(1);
+    CHECK(state == 1);
+    CHECK(pc_job_absent(wide) == 1 && !handle_count);
+    free(wide);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    CloseHandle(job);
 
     // Failing to read creation evidence after CreateProcess must not publish
     // a positive retirement when the job proof is unavailable.

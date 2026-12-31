@@ -206,62 +206,27 @@ priv fn emit_orphan_retired_record(mut d: Daemon, id: Execution) {
     emit(mut d, "orphan-retired", "${reconcile_fields(id)},\"proof\":$PROOF")
 }
 
-priv fn handle_retire_orphan(mut d: Daemon, c: Command, now: u64)
+priv fn handle_reconcile_scope(mut d: Daemon, c: Command, now: u64)
     needs { Platform, Sqlite } fails { StoreError } {
     if !d.store.recovery || !d.opened || c.auth != d.offered { fail .Corrupt }
     let key = lower(c.execution.generation)
     if d.streams.active.index_of_opt(key) is .Some(i) {
-        let mismatch = false
-        let is_orphan = false
+        // A live generation determines the reported state. Only the matching
+        // operation and lease may close it, and only after disconnection.
+        let orphan = false
         {
             let list = d.streams.active.values_view_mut()
-            is_orphan = list[i].orphan
-            mismatch = !same_execution(list[i].exec, c.execution)
-            if is_orphan && !mismatch {
+            orphan = list[i].orphan
+            if c.kind == "retire-orphan" && orphan && same_execution(list[i].exec, c.execution) {
                 begin_close(d.store, mut list[i], now)?
                 return
             }
         }
-        let state = if mismatch {
-            "missing"
-        } else if is_orphan {
-            "orphaned"
-        } else {
-            match by_generation(d.store, c.execution.generation)? {
-                .Some(rec) => rec.state,
-                .None => "running",
-            }
-        }
-        emit_reconcile_unresolved(mut d, c.execution, state)
+        emit_reconcile_unresolved(mut d, c.execution, if orphan { "orphaned" } else { "running" })
         return
     }
-    handle_reconcile_scope(mut d, c)?
-}
-
-priv fn handle_reconcile_scope(mut d: Daemon, c: Command)
-    needs { Platform, Sqlite } fails { StoreError } {
-    if !d.store.recovery || !d.opened || c.auth != d.offered { fail .Corrupt }
-    let key = lower(c.execution.generation)
-    let active_hit = false
-    let mismatch = false
-    let is_orphan = false
-    if d.streams.active.get_view(key) is .Some(live) {
-        active_hit = true
-        is_orphan = live.orphan
-        mismatch = !same_execution(live.exec, c.execution)
-    }
-    if active_hit {
-        let state = if mismatch {
-            "missing"
-        } else if is_orphan {
-            "orphaned"
-        } else {
-            match by_generation(d.store, c.execution.generation)? {
-                .Some(rec) => rec.state,
-                .None => "running",
-            }
-        }
-        emit_reconcile_unresolved(mut d, c.execution, state)
+    if d.streams.unresolved.contains(key) {
+        emit_reconcile_unresolved(mut d, c.execution, "unresolved")
         return
     }
     let .Some(rec) = by_generation(d.store, c.execution.generation)? else {
@@ -273,22 +238,16 @@ priv fn handle_reconcile_scope(mut d: Daemon, c: Command)
         return
     }
     if rec.state == "retired" && rec.proof {
-        emit_orphan_retired_record(mut d, rec.exec)
-        return
-    }
-    if d.streams.unresolved.contains(key) {
-        emit_reconcile_unresolved(mut d, c.execution, rec.state)
+        emit_orphan_retired_record(mut d, c.execution)
         return
     }
     if rec.state == "starting" || rec.state == "running" || rec.state == "exited"
         || rec.state == "retiring" || rec.state == "unresolved" {
         if can_retire(d.store, rec) {
             transition(d.store, rec.exec.generation, "retired", -1, "")?
-            emit_orphan_retired_record(mut d, rec.exec)
-        } else {
-            emit_reconcile_unresolved(mut d, c.execution, "unresolved")
+            emit_orphan_retired_record(mut d, c.execution)
+            return
         }
-        return
     }
     emit_reconcile_unresolved(mut d, c.execution, rec.state)
 }

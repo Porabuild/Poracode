@@ -1,7 +1,7 @@
 {
   "helper": "pty-job-owner",
   "platform": "windows",
-  "kernel": "ARM64",
+  "kernel": "AMD64",
   "arch": "x64",
   "hello": {
     "helper": "poracode-pty-job-owner",
@@ -20,9 +20,9 @@
     "ended member": 1,
     "lost parent": 1
   },
-  "source": "c726a63d89b35ad4d9473c01b6f2c030d38be7fa4b34c51d6ad544aca80b2e0d",
-  "reference": "6024f2b2304fddde03ce9174221e3bb9eb79b9f746fcf07c31bd2a96d998f45d",
-  "rust": "7d70af99ab847309b6f4e7a1c39c0a08bdface394371983bb6d45cc6f5bbe3ea",
-  "blood": "71fad56975e8051dd755fcf97da68159200276b338be86c07ff72357c556fac9",
-  "hostd": "cfae57cfa6fe65a0067a6170415998215995e5108007c2050d1f6c2ecb6e77c5"
+  "source": "1b84f411ed3a02b10df9546fa042662e3dfaef110018b60cca6fdefe18cfc882",
+  "reference": "e9525996b9b87c76ed915ddb548d701fdeca0a40fc273909da05375cebfc2f2f",
+  "rust": "78f8a3ea89a32e0ad27d238712ceb5f1ba097bd5da9fa58929a5eb4dc8f2adc6",
+  "blood": "cc4c9abe277565c95f98576cd082a0a8a37c34ed9d018a8142d86e465b8b9359",
+  "hostd": "f9296a630659f083745dcea9d9182a462ef12e2eb80a14c646f2eea903080452"
 }

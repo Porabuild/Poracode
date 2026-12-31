@@ -273,10 +273,8 @@ def migrations(pair, folder):
     locks_first(ROOT / "hostdb-writer")
     upgrades = Upgrades(pair.rust, pair.blood, {"rust": rust_tool(), "blood": blood_tool()}, folder)
     listed = versions(NATIVE / "hostdb-writer")
-    if WINDOWS:
-        # Programs start slowly there, and this starts eight for each version and seed. An upgrade from the oldest
-        # version runs all steps anyway. The other systems start from every version.
-        listed = [*listed[:-6:6], *listed[-6:]]
+    # Fresh and upgraded schemas can agree while migration from an intermediate
+    # version fails. Require every starting version on every platform.
     for seed in SEEDS:
         migrated = upgrades.every(listed, [seed])
         require(sum(migrated) >= len(listed) * (1 if seed in (None, 0, 3) else .3), f"seed {seed}: too many refusals")

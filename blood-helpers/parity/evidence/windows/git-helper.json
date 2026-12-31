@@ -1,7 +1,7 @@
 {
   "helper": "git-helper",
   "platform": "windows",
-  "kernel": "ARM64",
+  "kernel": "AMD64",
   "arch": "x64",
   "hello": {
     "helper": "poracode-git-helper",
@@ -98,9 +98,9 @@
     "upstream.watch_integration.removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage": 1,
     "upstream.watch_integration.replacement_and_eof_drop_pending_notifications_and_handles": 1
   },
-  "source": "0dfbd7f79c1a62e66b8484b2a928e2fdfc60c2923ae07538a70b475885e87949",
-  "reference": "7ceacf75bb2d75ec708e4db550a1decb54fa366a78a8052315469e69f5fd5404",
-  "rust": "da3ba2c99e2d3347431dfa1c3a07f4b5aa986e02ec97112f2cddbaeb726bd4d5",
-  "blood": "e8744b850972f2b289fc7341e5e89ba2358fcdf1ae0061ee9d3d1e2e2faa35b6",
-  "hostd": "cfae57cfa6fe65a0067a6170415998215995e5108007c2050d1f6c2ecb6e77c5"
+  "source": "d5f967bfdcc342a7c32ef549b847066a6b985287930d81ed6ab4bc0a3638eebc",
+  "reference": "5dc4af3d36fe2c6d9a8ffdbcc1f631bf6bb4e03869d831af52e0e208d1e94f80",
+  "rust": "afd81cff7e825817580bf8d824a18ea1ce3b3751ad3b19aa4666b86663ffa0a4",
+  "blood": "678e0f440eb5a770968bddc2a20b8fdef1fe062ead3fcef067d3c162a2f127d0",
+  "hostd": "f9296a630659f083745dcea9d9182a462ef12e2eb80a14c646f2eea903080452"
 }

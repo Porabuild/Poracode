@@ -410,7 +410,8 @@ def journals(suite):
             path.unlink(missing_ok=True)
         write(path, {k: v for k, v in good.items() if k != "processIdentity"})
         stage.call("upgrade", "--resume", "--prefix", stage.prefix)
-        for body in ("", "{", "held", " " * 16385):
+        # A non-object lock must never grant the uninstall command ownership.
+        for body in ("", "{", "held", "null", "[]", " " * 16385):
             write(path, body)
             stage.call("uninstall", "--yes", "--prefix", stage.prefix)
         path.unlink()

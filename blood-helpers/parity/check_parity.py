@@ -49,7 +49,7 @@ WIRE = {
                    "invalidateSearch checkpoint watch unwatch ready changed unwatched error"),
     "mcp-relay": ("initialize notifications/initialized notifications/cancelled notifications/tools/list_changed "
                   "tools/list tools/call ping server/discover"),
-    "execd": ("inventory inventory-stale collect-final orphan-retired provision service-ready server-challenge "
+    "execd": ("inventory inventory-stale collect-final orphan-retired retire-orphan reconcile-scope reconcile-unresolved provision service-ready server-challenge "
               "connect connect-accept connect-reject inventory-begin inventory-next inventory-page inventory-end "
               "start started readopt readopted renew renewed stderr-take stderr output output-ack input resize "
               "pause resume clear close terminal-osc terminal-status terminal-auto-response exited retired shutdown "
@@ -263,7 +263,7 @@ def check(helper, spec, platforms, evidence, *, live=True):
                 missing.append(f"{platform} lacks matching complete stack image evidence")
             inventory_spec = contract["inventoryHello"]
             expected = {**hello, "protocolVersion": inventory_spec["protocolVersion"],
-                        "capabilities": [*hello["capabilities"], inventory_spec["additionalCapability"]]}
+                        "capabilities": [*hello["capabilities"], *inventory_spec["additionalCapabilities"]]}
             if receipt.get("inventoryHello") != expected:
                 missing.append(f"{platform} inventory identity or capabilities differ from the ledger")
         if platform == SYSTEM and live:
@@ -376,14 +376,19 @@ def main():
     print("Checking archived receipts against source" if recorded else "Checking run receipts and local binaries")
     platforms = args.platform or PLATFORMS
     if not args.helpers or "computer-use" in args.helpers:
-        command = [sys.executable, desktop]
+        # The macOS receipt and its benchmarks live with the mutation ledger.
+        # Linux (both architectures) and Windows come from the packaging jobs.
         for system in platforms:
-            command.extend(["--platform", system])
-        if args.evidence:
-            command.extend(["--evidence", args.evidence])
-        if not recorded and SYSTEM in platforms:
-            command.extend(["--live", executable(RUST, "computer-use"), executable(BIN, "computer-use")])
-        sp.run(command, check=True)
+            command = [sys.executable, desktop, "--platform", system]
+            if args.evidence and (any(args.evidence.glob("computer-use-*.json")) or
+                                  (args.evidence / "darwin.json").is_file()):
+                command.extend(["--evidence", args.evidence])
+            elif system != "darwin":
+                nested = evidence / "computer-use"
+                command.extend(["--evidence", nested if nested.is_dir() else HERE / "evidence/computer-use"])
+            if not recorded and SYSTEM == system:
+                command.extend(["--live", executable(RUST, "computer-use"), executable(BIN, "computer-use")])
+            sp.run(command, check=True)
         if args.helpers and set(args.helpers) == {"computer-use"}:
             return
     results = [check(h, ledger["helpers"][h], platforms, evidence, live=not recorded)
