@@ -138,25 +138,32 @@ pub fn parse_helper_fallback_reason(raw: Option<str>) -> Option<hello.Reason> {
 pub fn resolve_experimental_runtime_json(settings_raw: str, is_desktop: bool) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.ProcSys, oscrypto.Native, provider_child.Native, hello.Platform } {
     let launch = hello.capture()
+    let backend = if is_desktop { launch.backend_override() } else { Option<bool>.None }
+    select_helpers(settings_raw, backend, launch, .None).status(launch).encode()
+}
+
+priv fn select_helpers(settings_raw: str, backend: Option<bool>, launch: hello.Launch, image: Option<str>) -> hello.Selection
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.ProcSys, oscrypto.Native, provider_child.Native, hello.Platform } {
     let saved_blood = match (try hostdb.parse_json(settings_raw)) {
         .Ok(doc) => doc.str_at("bloodHelpersBackend") == .Some("blood"),
         .Err(_) => false,
     }
-    let desktop_override: Option<bool> = if is_desktop {
-        match launch.input("PORACODE_DESKTOP_HELPER_BACKEND") {
-            .Some("blood") => .Some(true),
-            .Some("rust") => .Some(false),
-            _ => .None,
-        }
-    } else { .None }
-    let requested = match launch.backend_override() {
-        .Some(v) => v,
-        .None => match desktop_override {
-            .Some(v) => v,
-            .None => saved_blood,
-        },
+    let desktop = match launch.input("PORACODE_DESKTOP_HELPER_BACKEND") {
+        .Some("blood") => true,
+        .Some("rust") => false,
+        _ => saved_blood,
     }
+    let requested = !launch.pinned_service() && (backend ?? launch.backend_override() ?? desktop)
     let forced = parse_helper_fallback_reason(launch.input("PORACODE_HELPER_FALLBACK"))
-    let plan = hello.resolve(launch.resources(.None), requested, forced)
-    plan.status(launch).encode()
+    let resources = launch.resources(image)
+    if resources.is_none() && image is .Some(exe) {
+        let flavor = std.path.host_flavor()
+        if std.path.parent_view_in(flavor, exe) is .Some(platform)
+            && std.path.parent_view_in(flavor, platform) is .Some(hostd)
+            && std.path.parent_view_in(flavor, hostd) is .Some(helpers)
+            && std.path.file_name_view_in(flavor, helpers) == .Some("blood-helpers") {
+            if std.path.parent_view_in(flavor, helpers) is .Some(root) { resources = .Some(root.to_owned()) }
+        }
+    }
+    hello.resolve(move resources, requested, forced)
 }

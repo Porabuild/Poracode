@@ -1,77 +1,7 @@
 namespace hostd_shell_listener
 
-pub const SHELL_LISTENER_MAX_FRAME_BYTES: u64 = 16384
-pub const SHELL_LISTENER_MAX_COUNT: u64 = 8
-
-pub fn shell_bind_allowed(existing_count: u64, params: hostdb.J) -> bool {
-    if existing_count >= SHELL_LISTENER_MAX_COUNT { return false }
-    if params.get("tls") is .Some(t) && !t.is_null() { return false }
-    let host = params.str_at("host") ?? ""
-    if host == "127.0.0.1" { return true }
-    host == "0.0.0.0" && params.unsigned_at("port") == .Some(0)
-}
-
-pub fn handle_shell_request(mut listeners: hostd_media.ListenerManager, raw_line: [u8]) -> Result<str, str>
-    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_transport.NetNative } {
-    let text = std.text.from_utf8_slice(raw_line) catch {
-        std.Malformed { .. } => return .Err("invalid listener frame")
-    }
-    let req = hostdb.parse_json(text) catch {
-        hostdb.Unreadable { .. } => return .Err("invalid listener frame")
-    }
-    let .Some(id) = req.unsigned_at("id") else {
-        return .Err("invalid listener request")
-    }
-    let op = req.owned_at("op") ?? ""
-    let params = req.copy_at("params")
-    if op == "host.listener.bind" && params.is_object() {
-        let has_ing = params.get("ingress") is .Some(v) && !v.is_null()
-        if !has_ing {
-            params.set("cancelOnDisconnect", .Bool(true))
-        }
-    }
-    let res: Result<hostdb.J, str> = if op == "host.listener.bind" && !shell_bind_allowed(listeners.entries.len(), params) {
-        .Err("Invalid shell listener")
-    } else if op.starts_with("host.loopback.") {
-        .Err("Loopback broker is not yet implemented on this host.")
-    } else {
-        listeners.dispatch(op, params)
-    }
-    match res {
-        .Ok(val) => .Ok("{\"id\":$id,\"ok\":true,\"result\":${val.serde()}}"),
-        .Err(err) => .Ok("{\"id\":$id,\"ok\":false,\"error\":${hostd_core.json_escape(err)}}"),
-    }
-}
-
-priv fn write_line(line: str) -> bool needs { std.sys.Stdio } {
-    try { std.sys.Stdio.write_out_no_sigpipe("$line\n")?; true } catch { std.sys.IoError { .. } => false }
-}
-
 priv fn log_err(msg: str) needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str("poracode-shell-listener: $msg\n"))?; true } catch { std.sys.IoError { .. } => false }
-}
-
-pub fn run_with_args(args: Vec<str>) -> Result<(), str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
-    let _ = hostd_core.clear_host_environment()
-    hostd_core.install_noop_console_handler()?
-    if args.len() != 1 || args[0] != "--shell-listeners-v1" {
-        return .Err("expected --shell-listeners-v1")
-    }
-    let listeners = hostd_media.ListenerManager.new()
-    defer listeners.close_all()
-    let reader = hostd_core.StdinLineReader.new()
-    loop {
-        match reader.read_line_strict(SHELL_LISTENER_MAX_FRAME_BYTES) {
-            .Eof => return .Ok(()),
-            .Overflow => return .Err("invalid listener frame"),
-            .IoErr => return .Err("failed to read listener frame"),
-            .Line(bytes) => {
-                let reply = handle_shell_request(mut listeners, bytes)?
-                if !write_line(reply) { return .Err("failed to write listener reply") }
-            }
-        }
-    }
 }
 
 pub fn main() -> u8 {
@@ -87,7 +17,7 @@ pub fn main() -> u8 {
                 return 1
             } })
         }
-        match run_with_args(args) {
+        match hostd_desktop_ipc.serve_shell_listeners(args) {
             .Ok(()) => 0,
             .Err(msg) => { log_err(msg); 1 }
         }

@@ -369,6 +369,10 @@ pub fn run_extended_thread_command(
             if res.get("existing") is .Some(ex) && !ex.is_null() {
                 return .Err(domain_err(409, "session_already_imported", "This session has already been imported."))
             }
+            let agent = req_nonempty_trimmed(body, "agentKind")?
+            if supervisor_host_providers.find_capability(agent).is_none() {
+                return .Err(domain_err(400, "invalid_session", "Unsupported session provider."))
+            }
             .Err(domain_err(503, "supervisor_unavailable", "The supervisor is not available."))
         },
         "start" => {

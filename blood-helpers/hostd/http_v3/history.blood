@@ -69,7 +69,7 @@ pub fn handle_thread_history(ctx: ServerContext, req: hostd_transport.HttpReques
     let opts = hostdb.J.object()
     let rp = req.query_param("runtimePage") ?? ""
     opts.set("runtimePage", .Bool(rp == "1" || rp == "true"))
-    let is_term = thread.str_at("presentation") == .Some("terminal")
+    let is_term = (thread.str_at("presentationMode") ?? thread.str_at("presentation") ?? "") == "terminal"
     let omit = (req.query_param("omitScrollback") ?? "") == "1"
     opts.set("terminalScrollback", .Bool(is_term && !omit))
     opts.set("omitScrollback", .Bool(omit))

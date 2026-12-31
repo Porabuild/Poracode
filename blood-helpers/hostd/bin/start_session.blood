@@ -1,0 +1,154 @@
+namespace hostd_bin
+
+priv fn resolve_command(search: supervisor_host_core.BinarySearchSnapshot, name: str) -> Option<str>
+    needs { hostd_core.FsNative, paths.Native } {
+    let dirs = supervisor_host_core.search_dirs_from_snapshot(search)
+    supervisor_host_core.resolve_binary_in_dirs(name, dirs, search.is_windows)
+}
+
+priv fn agent_command(search: supervisor_host_core.BinarySearchSnapshot, kind: str) -> Option<str>
+    needs { hostd_core.FsNative, paths.Native } {
+    let descriptor = supervisor_host_providers.find_capability(kind)?
+    for name in descriptor.binaries {
+        if resolve_command(search, name) is .Some(path) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn dimension(size: hostdb.J, field: str, fallback: u64) -> Result<u16, hostd_repositories.DomainError> {
+    let value = if size.has(field) { size.unsigned_at(field) ?? 0 } else { fallback }
+    if value == 0 || value > 32767 { return .Err(invalid("Invalid terminal size.")) }
+    .Ok(value.to_u16())
+}
+
+priv fn start_session(
+    ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    mut svc: supervisor_host_providers.ThreadSessionService, job: hostd_repositories.SupervisorRequest,
+    mut ex: Executor, recovery: hostd_execd_recovery.ExecdClientConfig
+) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native } {
+    let agent = job.procedure != "startShell"
+    let body = job.payload
+    for field in ["commandOverride", "argsOverride", "env", "extra", "command", "args", "providerSwitch"] {
+        if body.has(field) { return .Err(invalid("Process launch overrides are not allowed.")) }
+    }
+    let tid = body.owned_at(if agent { "threadId" } else { "shellId" }) ?? ""
+    if tid.is_empty() || tid.len() > 1024 || tid.contains("\0") { return .Err(invalid("Missing or invalid session id.")) }
+    let key = "session:$tid"
+    let ensure = body.is_true("ensureRunning") || job.procedure == "ensureThreadRunning"
+    let prompt = body.owned_at("prompt") ?? ""
+    if ensure && (!prompt.is_empty() || body.has("userMessageItemId") || (body.array_at("segments") is .Some(parts) && !parts.is_empty())) {
+        return .Err(hostd_repositories.domain_err(400, "invalid_reopen", "Reopen cannot include new input."))
+    }
+    if owner.sessions.get_view(key) is .Some(active) {
+        if ensure && active.started && !active.closing { return .Ok(.Some(session_result(active))) }
+        return .Err(hostd_repositories.domain_err(409, "session_already_open", "Session already running."))
+    }
+    let size = body.copy_at("initialSize")
+    let cols = dimension(size, "cols", 120)?
+    let rows = dimension(size, "rows", 30)?
+    if agent && body.is_true("createIfMissing") && (body.str_at("worktreePath") ?? "").is_empty() {
+        return .Err(invalid("worktreePath is required."))
+    }
+    let (launch, create) = if agent { thread_launch(ctx, tid, body)? } else { (body.clone(), false) }
+    if agent {
+        let saved_config = launch.copy_at("config")
+        let requested_config = body.copy_at("config")
+        if (body.str_at("agentKind") is .Some(k) && launch.str_at("agentKind") != .Some(k))
+            || (requested_config.str_at("runtimeVariant") is .Some(v) && saved_config.str_at("runtimeVariant") != .Some(v))
+            || (body.str_at("presentationMode") is .Some(mode) && launch.str_at("presentationMode") != .Some(mode)) {
+            return .Err(hostd_repositories.domain_err(409, "unsupported_runtime_selection", "The saved thread uses a different runtime."))
+        }
+    }
+    let loc = launch.copy_at("projectLocation")
+    let cwd = launch.owned_at("worktreePath") ?? loc.owned_at("path") ?? ""
+    if !agent && body.is_true("startInHome") { cwd = owner.search.home_dir.clone() ?? "" }
+    if !std.path.is_abs_in(std.path.host_flavor(), cwd) || cwd.contains("\0") { return .Err(invalid("Invalid project location.")) }
+    let structured = agent && launch.str_at("presentationMode") == .Some("gui")
+    if !structured && prompt.len() >= supervisor_host_core.MAX_EXECD_INPUT_CHUNK_BYTES { return .Err(invalid("Prompt too large.")) }
+    let kind = launch.owned_at("agentKind") ?? ""
+    let resume = launch.copy_at("sessionRef").owned_at("providerSessionId")
+    let node = if agent {
+        match svc.select_sidecar(kind, launch.copy_at("config"), structured, resume) {
+            .Ok(selected) => selected,
+            .Err(msg) => return .Err(hostd_repositories.domain_err(400, "unsupported_runtime_selection", msg)),
+        }
+    } else { false }
+    if agent {
+        cwd = real_directory(cwd)?
+        if !verify_checkout(ctx, mut owner, mut pipes, job, launch, cwd)? { return .Ok(.None) }
+    }
+    let program = if node {
+        let .Some(exe) = owner.options.node else { return .Err(failed("Sidecar executable unavailable.")) }
+        exe.clone()
+    } else if agent {
+        let .Some(binary) = agent_command(owner.search, kind) else { return .Err(failed("Agent is not installed.")) }
+        binary
+    } else { owner.options.shell.clone() }
+    let .Some(instance) = oscrypto.uuid() else { return .Err(failed("Failed to allocate terminal identity.")) }
+    let session = Session { thread: tid.clone(), project: launch.owned_at("projectId") ?? "", cwd: cwd.clone(),
+        ticket: job.id, deadline: job.deadline, sidecar: node, instance, cols: cols.to_u64(), rows: rows.to_u64(), structured, agent, prompt }
+    let cmd = std.sys.command(program)
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
+    if structured {
+        let config = launch.copy_at("config")
+        session.before = config.clone()
+        if node {
+            let .Some(entry) = owner.options.entry else { return .Err(failed("Sidecar entry unavailable.")) }
+            cmd.args = [entry.clone()]
+            let env: Map<str, str> = Map.new()
+            if owner.options.electron { env.insert("ELECTRON_RUN_AS_NODE", "1") }
+            cmd.env = .Some(provider_child.environment(env, owner.search.inherited_env, .None))
+            session.opening = supervisor_host_providers.sidecar_open(session.instance, tid, config, kind, cwd, resume)
+        } else {
+            let .Some(args) = supervisor_host_providers.structured_args(kind) else { return .Err(failed("Structured transport unavailable.")) }
+            cmd.args = args
+            cmd.env = .Some(provider_child.environment(supervisor_host_providers.structured_env(kind), owner.search.inherited_env, .None))
+        }
+        if create { save_launch(ctx, tid, launch)? }
+        let (_, init) = match svc.open_session(supervisor_host_providers.LiveSessionRequest {
+            thread_id: tid.clone(), worktree_path: cwd.clone(), agent_kind: kind.clone(), command: program.clone(),
+            sidecar: node, remote_session_id: resume.clone(),
+            model: config.owned_at("model") ?? "default", now_ms: hostd_core.now_unix_ms(),
+        }) {
+            .Ok(pair) => pair,
+            .Err(e) => return .Err(hostd_repositories.domain_err(e.status, e.code, e.message)),
+        }
+        session.immediate = !node && init.is_none()
+        if node { let _ = queue_frame(mut session, supervisor_host_providers.sidecar_hello(svc.runtime.config.client_version)) }
+        if init is .Some(line) { session.acknowledge = true; let _ = queue_frame(mut session, line) }
+    } else {
+        let .Some(journal) = recovery.recovery else { return .Err(failed("PTY executor unavailable.")) }
+        let env: Map<str, str> = Map.new()
+        for (k,v) in owner.search.inherited_env { env.insert(k.clone(), v.clone()) }
+        env.insert("TERM", "xterm-256color")
+        let spec = match svc.runtime.execd.admit_launch(tid, program, cwd, [], env, cols, rows) {
+            .Ok(admitted) => admitted,
+            .Err(msg) => return .Err(invalid(msg)),
+        }
+        let .Some(request) = hostdb.read_json(spec.to_exec_json().encode()) else { return .Err(invalid("Invalid launch.")) }
+        if create { save_launch(ctx, tid, launch)? }
+        if agent {
+            let query = hostdb.record([("threadId", .Str(tid.clone()))])
+            let .Ok(baseline) = ctx.db.with_mutex { mut db => db.exec_op_code("read_terminal_baseline", move query) }
+                else { return .Err(failed("Terminal history unavailable.")) }
+            session.tail = saved_tail(baseline)
+            session.cursor = baseline.unsigned_at("toCursor") ?? 0
+        }
+        session.root = ex.root.clone()
+        if executor_admit(mut ex, journal, mut session, move request) is .Err(_) { return .Err(failed("PTY launch not admitted.")) }
+        owner.sessions.insert(key, move session)
+        return .Ok(.None)
+    }
+    if spawn_pipe(mut owner, mut pipes, key, cmd, move session) is .Err(err) {
+        if svc.active_generation(tid) is .Some(gen) { let _ = svc.stop(tid, gen) }
+        return .Err(err)
+    }
+    .Ok(.None)
+}
+
+priv fn session_result(s: Session) -> hostdb.J {
+    if !s.agent { return .Null }
+    hostdb.record([("ok", .Bool(true)), ("threadId", .Str(s.thread.clone())), ("terminalInstanceId", .Str(s.instance.clone()))])
+}

@@ -310,3 +310,43 @@ test "retire_thread_runtime_settles_orphaned_launching_and_preserves_error" {
         let _ = try std.sys.Fs.remove(db_dir)
     }
 }
+
+test "qualified CLI profiles use the base provider wire and SDK identity" {
+    for base in ["qwen", "claude", "codex", "grok", "antigravity"] {
+        let .Some(args) = structured_args(base) else { assert false; return }
+        let .Some(profile) = structured_args("$base:work") else { assert false; return }
+        assert args == profile
+        assert structured_env(base) == structured_env("$base:work")
+    }
+    for (kind, expected) in [("grok:work", "cursor"), ("grok", "cursor"), ("claude:work", "claude")] {
+        let raw = sidecar_open("a", "t", hostdb.J.object(), kind, "/repo", .Some("sdk:old"))
+        let .Some(frame) = hostdb.read_json(raw) else { assert false; return }
+        assert frame.is_text("providerId", expected)
+        assert frame.is_text("resumeSessionId", "sdk:old")
+    }
+}
+
+test "saved SDK sessions override a stale variant and null permits default selection" {
+    provide { std.sys.SystemProcess, provider_child.Native } {
+        let cfg = supervisor_host_core.SupervisorConfig.new("/repo", "root", 1)
+        let .Ok(svc) = ThreadSessionService.new(move cfg, false, "epoch") else { assert false; return }
+        defer ThreadSessionService.dispose(move svc)
+        let config = hostdb.record([("runtimeVariant", .Null)])
+        assert svc.select_sidecar("grok:work", config, true, .None) is .Ok(false)
+        config.set_text("runtimeVariant", "cli")
+        assert svc.select_sidecar("grok:work", config, true, .Some("sdk:saved")) is .Ok(true)
+        assert svc.select_sidecar("grok", config, false, .Some("sdk:saved")) is .Err(_)
+        config.set_text("runtimeVariant", "sdk")
+        assert svc.select_sidecar("grok", config, true, .Some("acp:saved")) is .Ok(false)
+    }
+}
+
+test "failed SDK turns preserve their id and failed state" {
+    for stop in ["failed", "error"] {
+        let msg = hostdb.record([("type", .Str("turn_completed")), ("sessionId", .Str("s")),
+            ("turnId", .Str("t")), ("stopReason", .Str(stop.clone()))])
+        let .Ok(.Some(raw)) = sidecar_response("s", msg.serde()) else { assert false; return }
+        let .Some(event) = hostdb.read_json(raw) else { assert false; return }
+        assert event.is_text("type", "turn_error") && event.is_text("state", "failed") && event.is_text("turnId", "t")
+    }
+}

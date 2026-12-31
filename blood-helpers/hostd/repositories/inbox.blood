@@ -1,0 +1,76 @@
+namespace hostd_repositories
+
+// The owner drains requests under the same lock as start/removal admission.
+// No database, event or admission lock survives a wait for a reply.
+pub struct SupervisorRequest {
+    pub id: u64
+    pub procedure: str
+    pub payload: hostdb.J
+    pub size: u64
+    pub deadline: u64
+    pub checkout: Option<(str, str, str)> = .None
+}
+
+pub struct SupervisorInbox {
+    pub online: bool = false
+    pub pending: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
+    pub replies: Map<u64, Result<hostdb.J, DomainError>> = Map.new()
+    pub waiting: Set<u64> = Set.new()
+    pub next: u64 = 0
+    pub bytes: u64 = 0
+    pub git_state: hostdb.J = empty_git_snapshot()
+}
+
+pub fn SupervisorInbox.respond(mut box: SupervisorInbox, id: u64, move answer: Result<hostdb.J, DomainError>) {
+    if box.waiting.contains(id) { box.replies.insert(id, move answer) }
+}
+
+pub fn SupervisorInbox.take_request(mut box: SupervisorInbox) -> Option<SupervisorRequest> {
+    while box.pending.pop_front() is .Some(job) {
+        box.bytes = box.bytes.saturating_sub(job.size)
+        if box.waiting.contains(job.id) { return .Some(move job) }
+    }
+    .None
+}
+
+pub fn call_owner(
+    shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
+    procedure: str, payload: hostdb.J
+) -> Result<hostdb.J, DomainError> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let deadline = hostd_core.now_unix_ms() + 15000
+    let size = payload.serde().len()
+    let ticket: Result<u64, DomainError> = shared.with_mutex { mut state => {
+        if !state.supervisor.online {
+            return .Err(domain_err(503, "supervisor_unavailable", "Supervisor unavailable."))
+        }
+        if state.supervisor.waiting.len() >= 64 || state.supervisor.pending.len() >= 64
+            || state.supervisor.bytes + size > 8388608 {
+            return .Err(domain_err(503, "supervisor_busy", "Supervisor queue full."))
+        }
+        state.supervisor.next += 1
+        let id = state.supervisor.next
+        let _ = state.supervisor.waiting.insert(id)
+        state.supervisor.bytes += size
+        state.supervisor.pending.push_back(SupervisorRequest {
+            id, procedure: procedure.clone(), payload: payload.clone(), deadline, size,
+        })
+        .Ok(id)
+    } }
+    let id = ticket?
+    defer shared.with_mutex { mut state => {
+        let _ = state.supervisor.waiting.remove(id)
+        let _ = state.supervisor.replies.remove(id)
+    } }
+    loop {
+        let reply: Option<Result<hostdb.J, DomainError>> = shared.with_mutex { mut state => {
+            if state.supervisor.replies.get_view(id) is .Some(v) { return .Some(v.to_owned()) }
+            if !state.supervisor.online { return .Some(.Err(domain_err(503, "supervisor_unavailable", "Supervisor stopped."))) }
+            .None
+        } }
+        if reply is .Some(answer) { return answer }
+        if hostd_core.now_unix_ms() >= deadline {
+            return .Err(domain_err(504, "command_outcome_uncertain", "Supervisor did not confirm the command."))
+        }
+        let _ = hostd_core.SignalNative.wait(4)
+    }
+}

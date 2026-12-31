@@ -1,0 +1,139 @@
+namespace hostd_bin
+
+// The executor owns the PTY and its process group. Only the authenticated
+// controller may open an epoch, after the writer has accepted the inventory.
+priv fn executor_start(
+    cfg: hostd_execd_recovery.ExecdClientConfig, j: hostd_execd_recovery.Journal,
+    binary: str, base: Vec<(str, str)>, mut children: Vec<provider_child.StreamChild>
+) -> Result<Executor, str> needs {
+    hostdb.Engine, hostdb.custody.Files, oscrypto.Native, std.sys.Process, std.sys.Clock, provider_child.Native,
+    hostd_core.FsNative, hostd_core.SignalNative, Endpoint
+} {
+    let bad = hostd_execd_recovery.CONFLICT
+    let .Some(id) = oscrypto.uuid() else { return .Err(bad) }
+    let .Some(key) = oscrypto.random(32) else { return .Err(bad) }
+    let endpoint = hostd_execd_recovery.select_endpoint(cfg.state_dir, cfg.root_id, id, .None)
+    let reconnect = cfg.reconnect_endpoint.is_some()
+    if reconnect {
+        id = cfg.executor_instance_id.clone() ?? ""
+        endpoint = cfg.reconnect_endpoint.clone() ?? ""
+        key = cfg.control_key.clone() ?? []
+        if key.len() != 32 || id.is_empty() { return .Err(bad) }
+    }
+    let offer = hostdb.record([("executorInstanceId", .Str(id.clone())), ("pipeEndpoint", .Str(endpoint.clone())),
+        ("controlKey", .Str(std.enc.hex_str(key)))])
+    let .Some(inc) = custody(j, "provision", offer.clone())?.as_int() else { return .Err(bad) }
+    let ex = Executor { id, endpoint, root: cfg.root_id.clone(), migration: j.migration_id(),
+        authority: j.authority.clone(), incarnation: inc }
+    let deadline = hostd_core.now_unix_ms() + 5000
+    let scratch = Vec.filled<u8>(65536, 0)
+    let ready = hostdb.J.object()
+    if !reconnect {
+        offer.set("protocolVersion", .Int(6))
+        offer.set_text("migrationId", ex.migration)
+        offer.set_text("rootId", ex.root)
+        let store = std.path.join(cfg.state_dir, hostd_execd_recovery.STORE_FILE)
+        let mode = match hostd_core.lstat_info(store) {
+            .Ok(.Some(file)) => if file.is_file() { "open" } else { return .Err(bad) },
+            .Ok(.None) => "create",
+            _ => return .Err(bad),
+        }
+        offer.set_text("storeMode", mode)
+        let cmd = std.sys.command(binary)
+        cmd.args = ["--serve", cfg.state_dir.clone()]
+        cmd.cwd = j.root.clone()
+        let env: Map<str, str> = Map.new()
+        env.insert("PORACODE_EXECD_BINARY_FRAMING", "0")
+        cmd.env = .Some(provider_child.environment(env, base, .None))
+        let child = provider_child.StreamChild.spawn(cmd) catch { _ => return .Err("Executor launch failed.") }
+        let result = bootstrap(mut child, offer, deadline, mut scratch)
+        children.push_linear(move child)
+        ready = result?
+        if ready.str_at("rootId") != .Some(ex.root) || ready.str_at("executorInstanceId") != .Some(ex.id) {
+            return .Err(bad)
+        }
+    }
+    ex.fd = Endpoint.connect(std.bytes.of_str(ex.endpoint))
+    if ex.fd < 0 { return .Err("Executor endpoint unavailable.") }
+    let result = authenticate_executor(mut ex, cfg, j, ready, key, deadline, mut scratch)
+    if result is .Err(reason) {
+        Endpoint.close(ex.fd)
+        return .Err(reason)
+    }
+    .Ok(ex)
+}
+
+priv fn bootstrap(mut child: provider_child.StreamChild, offer: hostdb.J, deadline: u64, mut scratch: Vec<u8>)
+    -> Result<hostdb.J, str> needs { provider_child.Native, std.sys.Process, std.sys.Clock, hostd_core.SignalNative } {
+    let raw = std.bytes.of_str("${offer.serde()}\n")
+    let at: u64 = 0
+    let buf = std.bytes.Bytes.new()
+    while hostd_core.now_unix_ms() < deadline {
+        if at < raw.len() {
+            at += child.write_some(raw[at..raw.len()]) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => 0u64,
+                _ => return .Err("Executor provisioning failed."),
+            }
+            if at == raw.len() { child.close_stdin() }
+        }
+        let n = child.read_available(false, mut scratch[0..65536]) catch {
+            std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => 0u64,
+            _ => return .Err("Executor readiness failed."),
+        }
+        if n == 0 { let _ = hostd_core.SignalNative.wait(2); continue }
+        buf.push_bytes(scratch[0..n])
+        if buf.len() > 65536 { return .Err("Invalid executor readiness.") }
+        if scratch[n - 1] == 10 {
+            let ready = hostdb.read_json(std.bytes.Bytes.into_str_lossy(move buf)) ?? .Null
+            if ready.str_at("type") != .Some("service-ready") || ready.unsigned_at("pid") != .Some(child.pid().to_u64()) {
+                return .Err("Invalid executor readiness.")
+            }
+            return .Ok(ready)
+        }
+    }
+    .Err("Executor start timed out.")
+}
+
+priv fn authenticate_executor(mut ex: Executor, cfg: hostd_execd_recovery.ExecdClientConfig,
+    j: hostd_execd_recovery.Journal, ready: hostdb.J, key: Vec<u8>, deadline: u64, mut scratch: Vec<u8>)
+    -> Result<(), str> needs { hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
+    let bad = hostd_execd_recovery.CONFLICT
+    let challenge = hostdb.J.object()
+    let verified = false
+    while hostd_core.now_unix_ms() < deadline {
+        let lines = executor_pump(mut ex, mut scratch)?
+        if lines.is_empty() { let _ = hostd_core.SignalNative.wait(2); continue }
+        for line in lines {
+            let .Some(msg) = hostdb.read_json(line) else { return .Err(bad) }
+            if ex.expected_proof.is_empty() {
+                if cfg.expected_identity is .Some(expected) {
+                    if msg.str_at("executorStoreId") != .Some(expected.executor_store_id)
+                        || msg.str_at("bootId") != .Some(expected.boot_id)
+                        || msg.unsigned_at("pid") != .Some(expected.pid.to_u64())
+                        || msg.str_at("creationTicks") != .Some(expected.creation_ticks) { return .Err(bad) }
+                } else {
+                    for field in ["executorStoreId", "executorInstanceId", "bootId", "pid", "creationTicks", "protocolVersion", "migrationId"] {
+                        if ready.copy_at(field).serde() != msg.copy_at(field).serde() { return .Err(bad) }
+                    }
+                }
+                executor_challenge(mut ex, line, msg, key)?
+                challenge = msg
+                continue
+            }
+            if !verified {
+                if msg.str_at("type") != .Some("connect-accept") ||
+                    !oscrypto.same(std.bytes.of_str(ex.expected_proof), std.bytes.of_str(msg.str_at("serverProof") ?? "")) { return .Err(bad) }
+                j.bind_store(challenge.str_at("executorStoreId") ?? "")?
+                let intro = hostdb.record([("rootId", .Str(ex.root.clone())), ("currentExecutorInstanceId", .Str(ex.id.clone()))])
+                for field in ["executorStoreId", "executorInstanceId", "bootId", "pid", "creationTicks",
+                    "highestAcceptedEpoch", "highestAdmittedOperationSeq"] { intro.set(field, challenge.copy_at(field)) }
+                let _ = custody(j, "recordExecutorInstance", move intro)?
+                verified = true
+                continue
+            }
+            executor_inventory_step(mut ex, j, msg)?
+            if ex.established { return .Ok(()) }
+        }
+    }
+    .Err("Executor inventory timed out.")
+}

@@ -164,13 +164,15 @@ pub fn handle_get_pr_watch(
 
 pub fn handle_ssh_connect(
     ctx: hostd_http_v3.ServerContext,
-    payload: hostdb.J
+    payload: hostdb.J, home: Option<str>
 ) -> Result<str, str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+    needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
     let prep = ctx.managed_ssh.with_mutex { mut ssh => ssh.prepare_connect(payload.clone()) }
     match move prep {
         .Ok((cfg, ssh_state, req_id)) => {
-            match hostd_managed_ssh.run_prepared_connect(cfg, payload, move ssh_state, req_id) {
+            defer std.sync.Shared.release_mutex(move ssh_state)
+            defer ssh_state.with_mutex { mut st => st.finish_op(req_id, 1) }
+            match hostd_managed_ssh.execute_connect_with_config(cfg, payload, ssh_state.share(), req_id, 1, home) {
                 .Ok(val) => .Ok(val.serde()),
                 .Err(err) => .Err(err.to_wire_json()),
             }

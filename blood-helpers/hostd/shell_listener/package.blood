@@ -2,6 +2,7 @@ Package {
     name: "hostd_shell_listener"
     entry: "hostd_shell_listener.main"
     deps: [
+        Dep { name: "hostd_desktop_ipc", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "oscrypto", caps: [], allow_ffi: true }
         Dep { name: "hello", caps: [.Env, .Clock, .Process, .Fs], allow_ffi: true }
         Dep { name: "hostdb", caps: [.Env, .Stdio, .Fs, .Clock, .Scheduler], allow_ffi: true }

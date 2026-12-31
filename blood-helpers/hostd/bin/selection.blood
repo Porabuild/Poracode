@@ -1,0 +1,93 @@
+namespace hostd_bin
+
+priv extern service ImagePath {
+    fn current(mut path: [u8]) -> i64 = "pc_hd_image_path"
+}
+
+priv fn installed_image() -> Option<str> needs { ImagePath, hostd_core.FsNative } {
+    let path = Vec.filled<u8>(32768, 0)
+    let size = ImagePath.current(mut path[0..32768])
+    if size <= 0 { return .None }
+    let raw = std.text.from_utf8_slice(path[0..size.to_u64()]) catch { std.Malformed { .. } => return .None }
+    hostd_core.canonicalize_path(raw)
+}
+
+priv struct SupervisorOptions {
+    search: supervisor_host_core.BinarySearchSnapshot
+    native_stream: bool
+    home: Option<str>
+    shell: str
+    guard: supervisor_host_core.LaunchGuard
+    git: Option<str> = .None
+    execd: Option<str> = .None
+    node: Option<str> = .None
+    entry: Option<str> = .None
+    electron: bool = false
+}
+
+priv fn select_backend(args: Vec<str>) -> Result<(Vec<str>, Option<bool>), str> {
+    let rest: Vec<str> = []
+    let choice: Option<bool> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        let value = if arg == "--helper-backend" {
+            let item = args.get_cloned(i) ?? ""
+            i += 1
+            item
+        } else if arg.starts_with("--helper-backend=") { arg[17..arg.len()].clone() }
+        else { rest.push(arg); continue }
+        choice = match value {
+            "blood" => .Some(true),
+            "rust" => .Some(false),
+            _ => return .Err("Expected --helper-backend blood or rust."),
+        }
+    }
+    .Ok((rest, choice))
+}
+
+priv fn verified_helper(path: str, slot: str, protocol: u64) -> bool
+    needs { std.sys.Process, std.sys.Clock, provider_child.Native, std.sys.ProcSys } {
+    if !std.path.is_abs_in(std.path.host_flavor(), path) { return false }
+    let .Ok(output) = (try hello.probe(path, 65536)) else { return false }
+    if output.status != .Code(0) { return false }
+    let .Some(doc) = hostdb.read_json(std.bytes.Bytes.into_str_lossy(move output.stdout)) else { return false }
+    let expected = "poracode-$slot"
+    doc.str_at("helper") == .Some(expected) && doc.unsigned_at("protocolVersion") == .Some(protocol)
+}
+
+priv fn pick_helper(plan: hello.Selection, slot: str, protocol: u64, supplied: Option<str>, image: Option<str>) -> Option<str>
+    needs { std.sys.Process, std.sys.Clock, provider_child.Native, std.sys.ProcSys } {
+    if plan.active() { return plan.path(slot) }
+    if supplied is .Some(path) && !hello.blood_path(path) && verified_helper(path, slot, protocol) { return .Some(path.clone()) }
+    if plan.path(slot) is .Some(path) && verified_helper(path, slot, protocol) { return .Some(path) }
+    let exe = image?
+    let dir = std.path.parent_view_in(std.path.host_flavor(), exe)?
+    let name = if std.os.target() is .Windows { "poracode-$slot.exe" } else { "poracode-$slot" }
+    let sibling = std.path.join(dir, name)
+    if !hello.blood_path(sibling) && verified_helper(sibling, slot, protocol) { return .Some(sibling) }
+    .None
+}
+
+priv fn supervisor_options(plan: hello.Selection, opts: hostd_core.ServeOptions, launch: hello.Launch, image: Option<str>) -> SupervisorOptions
+    needs { std.sys.Process, std.sys.Clock, provider_child.Native, std.sys.ProcSys, std.sys.Env } {
+    let executor = opts.execd.clone()
+    if executor.is_none() { executor = launch.input("PORACODE_EXECD_PATH") }
+    if executor.is_none() { executor = launch.input("PORACODE_EXECD_BIN") }
+    let entry = opts.supervisor_entry.clone()
+    if entry.is_none() { entry = std.sys.Env.var("PORACODE_SIDECAR_PATH") }
+    let node = opts.supervisor_executable.clone()
+    if node.is_none() && entry.is_some() { node = .Some("node") }
+    SupervisorOptions {
+        native_stream: supervisor_host_providers.native_stream_enabled(),
+        home: std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }),
+        search: supervisor_host_core.BinarySearchSnapshot.capture(),
+        shell: if std.os.target() is .Windows { std.sys.Env.var("COMSPEC") ?? "cmd.exe" } else { std.sys.Env.var("SHELL") ?? "/bin/sh" },
+        guard: supervisor_host_core.LaunchGuard.from_env(),
+        git: pick_helper(plan, "git-helper", 6, launch.input("PORACODE_GIT_HELPER_BIN"), image),
+        execd: pick_helper(plan, "execd", 5, executor, image),
+        node, entry,
+        electron: opts.electron_run_as_node,
+    }
+}

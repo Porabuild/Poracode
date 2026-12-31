@@ -1,0 +1,106 @@
+namespace hostd_bin
+
+// This is an ownership check, not a path lookup supplied by the renderer.
+// Evaluate a new draft before recording it. Existing rows get the same
+// directory check because a checkout or symlink may have changed.
+priv fn thread_launch(ctx: hostd_http_v3.ServerContext, tid: str, body: hostdb.J)
+    -> Result<(hostdb.J, bool), hostd_repositories.DomainError> needs { hostdb.Engine } {
+    ctx.db.with_mutex { mut db => {
+        hostd_repositories.refuse_experiment_candidates(mut db, [tid.clone()])?
+        let query = hostdb.record([("id", .Str(tid.clone()))])
+        let .Ok(saved) = db.exec_op_code("read_thread", move query) else { return .Err(failed("Thread lookup failed.")) }
+        let create = saved.is_null()
+        if create && !body.is_true("createIfMissing") {
+            return .Err(hostd_repositories.domain_err(404, "thread_not_found", "Thread not found."))
+        }
+        let row = if create { body.clone() } else { saved }
+        if create {
+            let _ = row.remove("sessionRef")
+            if !row.has("presentationMode") { row.set_text("presentationMode", "terminal") }
+        }
+        let .Some(pid) = row.owned_at("projectId") else { return .Err(invalid("projectId is required.")) }
+        if (ctx.removals.with_mutex { mut r => r.refused_start(tid, pid) }) is .Some(err) { return .Err(err) }
+        let request = hostdb.record([("id", .Str(pid))])
+        let .Ok(project) = db.exec_op_code("read_project", move request) else { return .Err(failed("Project lookup failed.")) }
+        if project.is_null() { return .Err(hostd_repositories.domain_err(404, "project_not_found", "Project not found.")) }
+        row.set("projectLocation", project.copy_at("location"))
+        .Ok((row, create))
+    } }
+}
+
+priv fn save_launch(ctx: hostd_http_v3.ServerContext, tid: str, launch: hostdb.J)
+    -> Result<(), hostd_repositories.DomainError> needs { hostdb.Engine, std.sys.Clock, oscrypto.Native } {
+    let create = launch.clone()
+    create.set_text("kind", "create")
+    if !create.has("title") { create.set_text("title", "Untitled") }
+    ctx.db.with_mutex { mut db => {
+        let query = hostdb.record([("id", create.copy_at("projectId"))])
+        let .Ok(project) = db.exec_op_code("read_project", move query) else { return .Err(failed("Project lookup failed.")) }
+        if project.copy_at("location").serde() != launch.copy_at("projectLocation").serde() {
+            return .Err(hostd_repositories.domain_err(409, "project_conflict", "Project location changed."))
+        }
+        let _ = ctx.bus.with_mutex { mut bus => {
+            hostd_repositories.run_thread_command_guarded(mut db, mut bus, ctx.removals, tid, create, hostd_core.now_unix_ms())
+        } }?
+        .Ok(())
+    } }
+}
+
+priv fn real_directory(raw: str) -> Result<str, hostd_repositories.DomainError> needs { hostd_core.FsNative } {
+    if !std.path.is_abs_in(std.path.host_flavor(), raw) || raw.contains("\0") { return .Err(invalid_tree()) }
+    let .Some(real) = hostd_core.canonicalize_path(raw) else { return .Err(invalid_tree()) }
+    if hostd_core.stat_info(real) is .Ok(.Some(file)) && file.is_dir() { return .Ok(real) }
+    .Err(invalid_tree())
+}
+
+priv fn inside_project(root: str, cwd: str) -> bool {
+    if std.os.target() is .Windows {
+        return hostd_core.is_contained_path(hostd_repositories.worktree_key(root, true), hostd_repositories.worktree_key(cwd, true))
+    }
+    root == cwd || root == "/" || cwd.starts_with("$root/")
+}
+
+// A linked checkout outside the root needs a live Git listing from this
+// project. Resume the original request on the owner loop with the same
+// deadline and ticket. No client JSON can supply the verification result.
+priv fn verify_checkout(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    job: hostd_repositories.SupervisorRequest, launch: hostdb.J, cwd: str)
+    -> Result<bool, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative, paths.Native, std.sys.Process, provider_child.Native } {
+    let location = launch.copy_at("projectLocation")
+    let root = real_directory(location.str_at("path") ?? "")?
+    if inside_project(root, cwd) { return .Ok(true) }
+    let project = launch.owned_at("projectId") ?? ""
+    if job.checkout is .Some((pid, base, path)) {
+        if project != pid || root != base || cwd != path { return .Err(invalid_tree()) }
+        return .Ok(true)
+    }
+    let next = job.clone()
+    next.checkout = .Some((project.clone(), root, cwd.clone()))
+    let query = hostd_repositories.SupervisorRequest {
+        id: job.id, procedure: "gitListWorktrees", size: 0, deadline: job.deadline,
+        payload: hostdb.record([("projectId", .Str(project))]),
+    }
+    let _ = start_git(ctx, mut owner, mut pipes, query, .Some(move next))?
+    .Ok(false)
+}
+
+priv fn resume_checkout(ctx: hostd_http_v3.ServerContext, job: hostd_repositories.SupervisorRequest,
+    listing: hostdb.J, repo: str) -> Result<(), hostd_repositories.DomainError> needs { hostd_core.FsNative } {
+    let .Some((_, root, path)) = job.checkout else { return .Err(invalid_tree()) }
+    if real_directory(repo)? != root { return .Err(invalid_tree()) }
+    if listing.array_at("worktrees") is .Some(items) {
+        for item in items {
+            if item.is_true("isMain") { continue }
+            if hostd_core.canonicalize_path(item.str_at("path") ?? "") != .Some(path.clone()) { continue }
+            return ctx.removals.with_mutex { mut state => {
+                if state.supervisor.pending.len() >= 64 || job.size + state.supervisor.bytes > 8388608 {
+                    return .Err(failed("Supervisor queue full."))
+                }
+                state.supervisor.bytes += job.size
+                state.supervisor.pending.push_back(job.clone())
+                .Ok(())
+            } }
+        }
+    }
+    .Err(invalid_tree())
+}

@@ -1,0 +1,271 @@
+namespace hostd_bin
+
+// A single owner multiplexes all children. Workers exchange values with it,
+// never copies of the linear processes, database lease or provider clients.
+priv struct Owner {
+    options: SupervisorOptions
+    inventory: hostdb.J = .Null
+    refresh_after: u64 = 0
+    search: supervisor_host_core.BinarySearchSnapshot
+    git: supervisor_host_workspace.GitAdmissionScheduler = supervisor_host_workspace.GitAdmissionScheduler.new(supervisor_host_workspace.GitAdmissionPolicy {})
+    sessions: Map<str, Session> = Map.new()
+    scratch: Vec<u8> = Vec.filled<u8>(65536, 0)
+}
+
+priv struct Session {
+    identity: hostdb.J = .Null
+    input_seq: i64 = 0
+    high_water: u64 = 0
+    root: str = ""
+    ticket: u64
+    thread: str = ""
+    project: str = ""
+    cwd: str = ""
+    method: str = ""
+    before: hostdb.J = .Null
+    waiting_launch: Option<hostd_repositories.SupervisorRequest> = .None
+    git_class: Option<supervisor_host_workspace.GitProcessClass> = .None
+    sidecar: bool = false
+    opening: str = ""
+    structured: bool = false
+    immediate: bool = false
+    agent: bool = false
+    closing: bool = false
+    deadline: u64 = 0
+    instance: str = ""
+    cursor: u64 = 0
+    cols: u64 = 80
+    rows: u64 = 24
+    pending: streams.LineBuffer = streams.LineBuffer.new(4194304)
+    tail: Vec<u8> = []
+    input: Vec<u8> = []
+    acknowledge: bool = false
+    sent: u64 = 0
+    prompt: str = ""
+    started: bool = false
+    exit_code: i64 = 1
+    turn: u64 = 0
+    completed_turn: Option<str> = .None
+    emitted: bool = false
+    received: u64 = 0
+    decoder: supervisor_host_core.TerminalDecoder = supervisor_host_core.TerminalDecoder.new()
+}
+
+priv linear struct Pipe {
+    key: str
+    process: provider_child.StreamChild
+}
+
+priv fn reply(ctx: hostd_http_v3.ServerContext, ticket: u64, move answer: Result<hostdb.J, hostd_repositories.DomainError>) {
+    if ticket == 0 { return }
+    ctx.removals.with_mutex { mut state => state.supervisor.respond(ticket, move answer) }
+}
+
+priv fn invalid(message: str) -> hostd_repositories.DomainError {
+    hostd_repositories.domain_err(400, "invalid_request", message)
+}
+
+priv fn failed(message: str) -> hostd_repositories.DomainError {
+    hostd_repositories.domain_err(503, "supervisor_unavailable", message)
+}
+
+priv fn queue_frame(mut session: Session, frame: str) -> bool {
+    if frame.len() + session.input.len() > 4194304 { return false }
+    session.input.append_move(std.bytes.of_str(frame))
+    if !frame.ends_with("\n") { session.input.push(10) }
+    true
+}
+
+priv fn spawn_pipe(
+    mut owner: Owner, mut pipes: Vec<Pipe>, key: str, cmd: std.sys.Command, move session: Session
+) -> Result<(), hostd_repositories.DomainError> needs { std.sys.Process, provider_child.Native } {
+    if owner.sessions.contains(key) { return .Err(invalid("Session already running.")) }
+    if owner.sessions.len() >= 64 { return .Err(failed("Too many active processes.")) }
+    let child = provider_child.StreamChild.spawn(cmd) catch { _ => return .Err(failed("Could not launch process.")) }
+    pipes.push_linear(Pipe { key: key.clone(), process: move child })
+    owner.sessions.insert(key.clone(), move session)
+    .Ok(())
+}
+
+priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>) -> Result<Vec<str>, str>
+    needs { provider_child.Native, std.sys.ProcSys } {
+    if session.sent < session.input.len() {
+        let n = pipe.process.write_some(session.input[session.sent..session.input.len()]) catch {
+            std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => 0u64,
+            _ => return .Err("Write failed."),
+        }
+        session.sent += n
+        if session.sent == session.input.len() { session.input = []; session.sent = 0 }
+    }
+    let _ = pipe.process.read_available(true, mut scratch[0..65536]) catch { std.sys.IoError { .. } => 0u64 }
+    let n = pipe.process.read_available(false, mut scratch[0..65536]) catch {
+        std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => 0u64,
+        _ => return .Err("Read failed."),
+    }
+    let lines: Vec<str> = []
+    if n == 0 {
+        if (try pipe.process.status()) is .Ok(.Some(_)) { return .Err("Process exited.") }
+        return .Ok(lines)
+    }
+    read_frames(mut session.pending, scratch[0..n])
+}
+
+priv fn dispatch_job(
+    ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    mut svc: supervisor_host_providers.ThreadSessionService, job: hostd_repositories.SupervisorRequest,
+    mut ex: Executor, recovery: hostd_execd_recovery.ExecdClientConfig
+) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { Endpoint, hostdb.custody.Files, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if job.deadline <= hostd_core.now_unix_ms() { return .Err(failed("Request expired.")) }
+    match job.procedure {
+        "startShell" | "startThread" | "ensureThreadRunning" => start_session(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery),
+        "readTerminalScrollback" | "readTerminalSnapshot" | "sendThreadInput" | "writeTerminal" | "resizeTerminal" | "closeThread" | "interruptThread" => {
+            control_session(ctx, mut owner, mut svc, job)
+        },
+        "getAgentStatuses" | "detectAgents" | "detectWindowsAgents" => {
+            let statuses = inventory(ctx, mut owner, mut pipes)
+            if job.procedure == "detectWindowsAgents" { return .Ok(.Some(statuses.copy_at("windows"))) }
+            .Ok(.Some(statuses))
+        },
+        _ => start_git(ctx, mut owner, mut pipes, job, .None),
+    }
+}
+
+priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: SupervisorOptions, recovery: hostd_execd_recovery.ExecdClientConfig)
+    needs { Endpoint, hostdb.custody.Files, std.sys.Stdio, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    defer hostd_http_v3.ServerContext.release(move ctx)
+    defer ctx.removals.with_mutex { mut state => { state.supervisor.online = false } }
+    let owner = Owner { options: options.clone(), search: options.search.clone() }
+    let cfg = supervisor_host_core.SupervisorConfig.new(ctx.root, ctx.host_root_id, ctx.fencing_epoch)
+    cfg.execd_binary = options.execd.clone()
+    cfg.sidecar_base_env = owner.search.inherited_env.clone()
+    cfg.sidecar_script = options.entry.clone()
+    cfg.node_executable = options.node.clone()
+    cfg.electron_run_as_node = options.electron
+    cfg.launch_guard = options.guard
+    let svc = match supervisor_host_providers.ThreadSessionService.new(move cfg, options.native_stream, ctx.owner_generation) {
+        .Ok(service) => move service,
+        .Err(_) => return,
+    }
+    defer supervisor_host_providers.ThreadSessionService.dispose(move svc)
+    let children = Vec.new_linear<provider_child.StreamChild>()
+    defer Vec.drain_with(move children) { move child => provider_child.StreamChild.abort(move child) }
+    let ex = Executor { root: "", id: "", migration: "", endpoint: "", authority: .Null, incarnation: 0 }
+    if options.execd is .Some(binary) && recovery.recovery is .Some(j) {
+        match executor_start(recovery, j, binary, owner.search.inherited_env, mut children) {
+            .Ok(live) => {
+                ex = live
+                if recover_terminals(mut ex, j, ctx, mut owner) is .Err(_) {
+                    hostd_core.log_stderr("Could not reconcile recovered terminals.")
+                    Endpoint.close(ex.fd)
+                    ex.established = false
+                }
+            },
+            .Err(msg) => hostd_core.log_stderr("Managed executor unavailable: $msg"),
+        }
+    }
+    let pipes = Vec.new_linear<Pipe>()
+    while !(ctx.shutdown.with_mutex { mut s => s }) {
+        for _ in 0..8 {
+            let .Some(job) = ctx.removals.with_mutex { mut state => state.supervisor.take_request() } else { break }
+            match dispatch_job(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery) {
+                .Ok(.Some(answer)) => reply(ctx, job.id, .Ok(move answer)),
+                .Err(err) => reply(ctx, job.id, .Err(err)),
+                .Ok(.None) => (),
+            }
+        }
+        let next = Vec.new_linear<Pipe>()
+        let progress = false
+        if ex.established && recovery.recovery is .Some(j) {
+            match drive_executor(mut ex, j, ctx, mut owner, mut svc) {
+                .Ok(busy) => { progress = busy },
+                .Err(msg) => {
+                    hostd_core.log_stderr("Executor connection lost: $msg")
+                    Endpoint.close(ex.fd)
+                    ex.established = false
+                    for key in ex.operations.keys() {
+                        if ex.operations.get_view(key) is .Some(k) && owner.sessions.remove(k) is .Some(s) {
+                            let action = if s.started { "markOwnerLost" } else { "markLaunchAmbiguous" }
+                            if custody(j, action, hostdb.record([("operationId", .Str(s.instance.clone()))])) is .Err(_) {
+                                hostd_core.log_stderr("Could not record executor loss.")
+                            }
+                            if s.ticket != 0 {
+                                reply(ctx, s.ticket, .Err(hostd_repositories.domain_err(503, "command_outcome_uncertain", "Execution could not be confirmed.")))
+                            }
+                        }
+                    }
+                },
+            }
+        }
+        while (try pipes.pop_linear()) is .Ok(pipe) {
+            let .Some(session) = owner.sessions.remove(pipe.key) else {
+                close_pipe(move pipe)
+                continue
+            }
+            let now = hostd_core.now_unix_ms()
+            let keep = session.deadline == 0 || now < session.deadline
+            if keep {
+                let sending = !session.input.is_empty()
+                let result = service_pipe(mut pipe, mut session, mut owner.scratch)
+                if session.acknowledge && sending && session.input.is_empty() && svc.active_generation(session.thread) is .Some(gen) {
+                    session.acknowledge = false
+                    if svc.ack_outbound_write(session.thread, gen) is .Err(_) { keep = false }
+                }
+                if session.structured && !session.started && session.immediate {
+                    keep = started(ctx, mut svc, mut session)
+                }
+                match result {
+                    .Err(_) => { keep = false },
+                    .Ok(lines) => {
+                        for line in lines {
+                            progress = true
+                            if session.method == "version" {
+                                version_observed(ctx, mut owner, session.project, line)
+                                keep = false
+                                break
+                            }
+                            if !handle_output(ctx, mut svc, mut session, line, now) { keep = false; break }
+                        }
+                    },
+                }
+            }
+            if keep {
+                owner.sessions.insert(pipe.key.clone(), move session)
+                next.push_linear(move pipe)
+            } else {
+                close_pipe(move pipe)
+                if session.method != "version" { finish_session(ctx, mut owner, mut svc, session) }
+            }
+        }
+        Vec.drain_with(move pipes) { move pipe => close_pipe(move pipe) }
+        pipes = move next
+        let _ = svc.runtime.tick_sidecar_idle(hostd_core.now_unix_ms())
+        if !progress { let _ = hostd_core.SignalNative.wait(if owner.sessions.is_empty() { 25 } else { 4 }) }
+    }
+    if ex.established && recovery.recovery is .Some(j) {
+        stop_executor(mut ex, j, ctx, mut owner, mut svc)
+    }
+    Vec.drain_with(move pipes) { move pipe => {
+        if owner.sessions.remove(pipe.key) is .Some(session) {
+            finish_session(ctx, mut owner, mut svc, session)
+        }
+        close_pipe(move pipe)
+    } }
+}
+
+priv fn close_pipe(move pipe: Pipe) needs { std.sys.Process, provider_child.Native } {
+    let Pipe { process, .. } = move pipe
+    provider_child.StreamChild.abort(move process)
+}
+
+priv fn read_frames(mut pending: streams.LineBuffer, chunk: [u8]) -> Result<Vec<str>, str> {
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    while at < chunk.len() {
+        let next = pending.read(chunk, mut at, false) catch { err => return .Err(err.message) }
+        let .Some(raw) = next else { break }
+        let line = std.text.from_utf8_slice(raw[0..raw.len() - 1]) catch { _ => return .Err("Invalid process output.") }
+        if !line.is_empty() { lines.push(line) }
+    }
+    .Ok(lines)
+}

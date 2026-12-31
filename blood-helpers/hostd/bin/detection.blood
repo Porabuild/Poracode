@@ -1,0 +1,80 @@
+namespace hostd_bin
+
+// Discovery is demand-driven. A cached version is valid only for the same
+// executable. No status request waits for a version probe or launches Node.
+priv fn inventory(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>)
+    -> hostdb.J needs { std.sys.Fs, std.sys.Clock, std.sys.Process, provider_child.Native, hostd_core.SignalNative, hostd_core.FsNative, paths.Native, oscrypto.Native } {
+    let now = hostd_core.now_unix_ms()
+    if now < owner.refresh_after { return owner.inventory.clone() }
+    let cached = hostd_admin.read_status_cache(ctx.root)
+    let dirs = supervisor_host_core.search_dirs_from_snapshot(owner.search)
+    let rows = hostdb.J.array()
+    let wsl = hostdb.J.array()
+    for entry in cached.statuses {
+        if entry.is_text("envKind", "wsl") { wsl.push(entry.clone()) }
+    }
+    let probes: Vec<(str, str, Vec<str>)> = []
+    for spec in supervisor_host_providers.capability_registry() {
+        let binary: Option<str> = .None
+        for name in spec.binaries {
+            binary = supervisor_host_core.resolve_binary_in_dirs(name, dirs, owner.search.is_windows)
+            if binary.is_some() { break }
+        }
+        let status = hostdb.record([("kind", .Str(spec.kind.clone())), ("label", .Str(spec.label.clone())),
+            ("installed", .Bool(binary.is_some())), ("authState", .Str("unknown")), ("capabilities", hostdb.J.object()),
+            ("envKind", .Str(if owner.search.is_windows { "windows" } else { "posix" }))])
+        if binary is .Some(exe) {
+            status.set_text("executablePath", exe)
+            for prev in cached.statuses {
+                if prev.str_at("kind") == .Some(spec.kind) && prev.str_at("executablePath") == .Some(exe) && !prev.is_text("envKind", "wsl") {
+                    if prev.get("capabilities") is .Some(caps) && caps.is_object() { status.set("capabilities", caps.to_owned()) }
+                    if prev.str_at("version") is .Some(v) { status.set_text("version", v) }
+                }
+            }
+            if !owner.options.guard.refuses() && !spec.version_args.is_empty() {
+                probes.push((spec.kind.clone(), exe.clone(), spec.version_args.clone()))
+            }
+        }
+        rows.push(move status)
+    }
+    owner.inventory = hostdb.record([("windows", rows), ("wsl", wsl), ("updatedAt", .Str(hostd_core.now_iso(now)))])
+    owner.refresh_after = now + 60000
+    if cached.state == "missing" {
+        let store = owner.inventory.clone()
+        store.set("version", .Int(supervisor_host_workspace.STATUS_CACHE_MAX_SUPPORTED_VERSION.to_i64()))
+        let path = std.path.join(ctx.root, "cache/agent-status-cache.json")
+        hostd_core.replace_private_text(path, store.serde()) catch { std.sys.IoError { .. } => return owner.inventory.clone() }
+    }
+    for (kind, exe, args) in probes {
+        let cmd = std.sys.command(exe)
+        cmd.cwd = ctx.root.clone()
+        cmd.args = args.clone()
+        cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
+        let session = Session { method: "version", ticket: 0, project: kind.clone(), deadline: now + 5000 }
+        if spawn_pipe(mut owner, mut pipes, "probe:$kind", cmd, move session) is .Err(_) { break }
+    }
+    owner.inventory.clone()
+}
+
+priv fn version_observed(ctx: hostd_http_v3.ServerContext, mut owner: Owner, kind: str, line: str)
+    needs { std.sys.Fs, hostd_core.SignalNative, oscrypto.Native } {
+    let .Some(version) = supervisor_host_workspace.extract_semver_like(line) else { return }
+    if version.len() > 128 { return }
+    let rows = hostdb.J.array()
+    let .Some(items) = owner.inventory.array_at("windows") else { return }
+    for item in items {
+        let status = item.clone()
+        if status.str_at("kind") == .Some(kind) { status.set_text("version", version) }
+        rows.push(move status)
+    }
+    owner.inventory.set("windows", rows.clone())
+    let event = hostdb.record([("type", .Str("windows-agent-statuses")), ("statuses", rows)])
+    ctx.bus.with_mutex { mut bus => { let _ = bus.publish("windows-agent-statuses", event.serde()) } }
+    let path = std.path.join(ctx.root, "cache/agent-status-cache.json")
+    let .Some(raw) = hostd_core.read_private_text(path, 8388608) else { return }
+    let .Some(doc) = hostdb.read_json(raw) else { return }
+    if doc.unsigned_at("version") != .Some(supervisor_host_workspace.STATUS_CACHE_MAX_SUPPORTED_VERSION) { return }
+    if doc.str_at("updatedAt") != owner.inventory.str_at("updatedAt") { return }
+    doc.set("windows", owner.inventory.copy_at("windows"))
+    hostd_core.replace_private_text(path, doc.serde()) catch { std.sys.IoError { .. } => return }
+}

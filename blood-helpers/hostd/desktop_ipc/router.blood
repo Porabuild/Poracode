@@ -42,7 +42,7 @@ pub fn DesktopHostRouter.handle_v19_message(
     raw: str,
     now_ms: u64
 ) -> RouteResult
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+    needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
     let req = match parse_host_request(raw) {
         .Ok(parsed) => parsed,
         .Err(pe) => {
@@ -105,8 +105,13 @@ pub fn DesktopHostRouter.handle_v19_message(
         .RestartSupervisor { .. } => {
             RouteResult { frames: [format_supervisor_reset(), format_reply_ok(id, "null")] }
         },
-        .CallSupervisor { proc_type, .. } => {
-            RouteResult { frames: [format_reply_err(id, "Unknown supervisor procedure: $proc_type")] }
+        .CallSupervisor { proc_type, payload, .. } => {
+            if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
+            let reply = match hostd_repositories.call_owner(ctx.removals, proc_type, payload) {
+                .Ok(value) => format_reply_ok(id, value.serde()),
+                .Err(err) => format_reply_err(id, err.message),
+            }
+            RouteResult { frames: [reply] }
         },
         .CallDatabase { name, payload } => {
             match dispatch_db_rpc(ctx, name, payload, r.db_opts, now_ms) {
@@ -153,7 +158,7 @@ pub fn serve_desktop_v19_connection(
     expected_token: Option<str>,
     ctx: hostd_http_v3.ServerContext,
     mut router: DesktopHostRouter
-) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+) needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
     defer conn.close()
     let cfg = desktop_handshake_config(expected_token, conn.is_pipe)
     let .Some(hello_bytes) = encode_json_frame(local_hello_frame(cfg.local_role)) else { return }

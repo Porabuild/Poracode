@@ -1,20 +1,5 @@
 namespace hostd_repositories
 
-// Linear live supervisor hook owning ThreadSessionService directly (keeping
-// Copy-only SupervisorHook.Unavailable intact for callers not yet migrated).
-pub linear enum LiveSupervisorHook {
-    Unavailable
-    Live(supervisor_host_providers.ThreadSessionService)
-}
-
-pub fn LiveSupervisorHook.dispose(move hook: LiveSupervisorHook)
-    needs { std.sys.Process, provider_child.Native } {
-    match move hook {
-        .Unavailable => (),
-        .Live(svc) => supervisor_host_providers.ThreadSessionService.dispose(move svc),
-    }
-}
-
 priv fn map_sup_err(err: supervisor_host_core.SupervisorError) -> DomainError {
     domain_err(err.status, err.code, err.message)
 }

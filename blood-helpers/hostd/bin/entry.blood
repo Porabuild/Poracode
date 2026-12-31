@@ -1,0 +1,72 @@
+namespace hostd_bin
+
+pub fn main() -> u8 {
+    provide {
+        ImagePath, Endpoint, hostdb.custody.Files, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks,
+        hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostdb.imports.Gunzip,
+        oscrypto.Native, oscrypto.Digests,
+        provider_child.Native, paths.Native, hello.Platform,
+        hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
+        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative,
+        hostd_device_workspace.DeviceNative, hostd_desktop_ipc.CrashPortsNative
+    } {
+        let args: Vec<str> = []
+        for raw in std.os.args_bytes() {
+            args.push(raw.to_str() catch { std.Malformed { .. } => {
+                hostd_core.log_stderr("an argument is not valid UTF-8")
+                return 101
+            } })
+        }
+        if args.get_cloned(0) == .Some("--shell-listeners-v1") {
+            return match hostd_desktop_ipc.serve_shell_listeners(args) {
+                .Ok(()) => 0,
+                .Err(msg) => { hostd_core.log_stderr(msg); 1 },
+            }
+        }
+        let (remaining, backend) = match select_backend(args) {
+            .Ok(v) => v,
+            .Err(msg) => { hostd_core.log_stderr(msg); return 1 },
+        }
+        let parsed = hostd_core.parse_args(remaining) catch {
+            hostd_core.CliError { message } => {
+                hostd_core.log_stderr(message)
+                return 1
+            }
+        }
+        match parsed {
+            .Hello => println_safe(hostd_core.hello_json()),
+            .HelperPlanV1 { resources } => println_safe(hostd_core.helper_plan_json(resources)),
+            .TlsProbeStdio => run_tls_probe_stdio(),
+            .ReadSchemaVersion { database } => {
+                if database is .Some(db_path) {
+                    let ver = hostd_db.read_schema_version_readonly(db_path) catch {
+                        hostd_db.DbError { message } => { hostd_core.log_stderr(message); return 1 }
+                    }
+                    println_safe("{\"schemaVersion\":$ver}")
+                } else {
+                    hostd_core.log_stderr("--read-schema-version requires --database <path>")
+                    1
+                }
+            },
+            .Serve(opts) => run_serve(opts, backend),
+            .SshProbe { port } => run_ssh_probe_cli(port),
+            .Submode { flag, args } => {
+                if flag == "--own-desktop-v2" {
+                    let owner_args: Vec<str> = [flag.clone()]
+                    owner_args.append_move(move args)
+                    match hostd_profile_owner.run_with_args(owner_args) {
+                        .Ok(()) => 0,
+                        .Err(msg) => { hostd_core.log_stderr(msg); 1 }
+                    }
+                } else if flag == "--remote-http-bridge-v1" {
+                    hostd_remote_http_bridge.serve_stdio(parse_bridge_timeout_ms())
+                } else if run_ssh_submode(flag, args) is .Some(code) {
+                    code
+                } else {
+                    hostd_core.log_stderr("submode $flag not yet implemented")
+                    1
+                }
+            }
+        }
+    }
+}

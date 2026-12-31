@@ -316,3 +316,34 @@ pub fn run_project_command(
     let res = run_project_command_tracked(mut db, mut bus, rem, command, now_ms, mut eff)?
     .Ok(ProjectCommandResult { project: res.project, created: res.created, effect_started: eff })
 }
+
+pub fn check_relocation(mut db: hostd_db.EmbeddedDb, id: str, location: hostdb.J) -> Result<hostdb.J, DomainError>
+    needs { hostdb.Engine } {
+    let .Some(project) = read_project_opt(mut db, id)? else {
+        return .Err(domain_err(404, "project_not_found", "Project not found."))
+    }
+    let lookup = hostdb.record([("location", location.clone())])
+    let .Ok(owner) = db.exec_op_code("read_project_by_location", move lookup) else {
+        return .Err(domain_err(500, "database_error", "Project lookup failed."))
+    }
+    if !owner.is_null() && owner.str_at("id") != .Some(id) {
+        return .Err(domain_err(409, "project_location_conflict", "Another project already uses this folder."))
+    }
+    let query = hostdb.record([("projectId", .Str(id.clone())), ("workingOnly", .Bool(true))])
+    let .Ok(rows) = db.exec_op_code("read_project_thread_ids", move query) else {
+        return .Err(domain_err(500, "database_error", "Thread lookup failed."))
+    }
+    if rows.as_array() is .Some(ids) && ids.is_empty() { return .Ok(project) }
+    .Err(domain_err(409, "project_has_running_threads", "Stop the running threads in this project first."))
+}
+
+pub fn complete_relocation(mut db: hostd_db.EmbeddedDb,
+    id: str, before: hostdb.J, location: hostdb.J) -> Result<hostdb.J, DomainError> needs { hostdb.Engine } {
+    let current = check_relocation(mut db, id, location)?
+    if current.copy_at("location").serde() != before.copy_at("location").serde() {
+        return .Err(domain_err(409, "project_conflict", "Project location changed."))
+    }
+    let next = current.clone()
+    next.set("location", location.clone())
+    save_project_diff(mut db, current, next)
+}

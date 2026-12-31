@@ -328,3 +328,50 @@ pub fn ExecdClient.spawn_direct_probe(
     let req = spec.request()
     run_command_bounded(req.command.clone(), req.args.clone(), .Some(req.cwd.clone()), req.env.clone(), timeout_ms)
 }
+
+@derive(Copy)
+pub struct TerminalDecoder {
+    priv decoder: terminal.Utf8StreamDecoder = terminal.Utf8StreamDecoder.new()
+}
+
+pub fn decode_terminal_chunk(mut stream: TerminalDecoder, data: [u8]) -> str {
+    let units = stream.decoder.push(data)
+    let out = std.text.Builder.new()
+    let i: u64 = 0
+    while i < units.len() {
+        let c = units[i].to_u32()
+        i += 1
+        if c >= 55296 && c <= 56319 && i < units.len() {
+            c = 65536 + ((c - 55296) << 10) + units[i].to_u32() - 56320
+            i += 1
+        }
+        let _ = out.push_scalar(c)
+    }
+    std.text.Builder.finish(move out)
+}
+
+pub fn TerminalDecoder.new() -> TerminalDecoder { TerminalDecoder {} }
+
+pub fn TerminalDecoder.pending(stream: TerminalDecoder) -> u64 { stream.decoder.pending_bytes().len() }
+
+pub fn TerminalDecoder.finish(mut stream: TerminalDecoder) -> str {
+    let text = ""
+    for _ in stream.decoder.finish() { text.push("�") }
+    text
+}
+
+// The desktop derives the setup PTY id from the project and normalized
+// checkout path, counting UTF-16 code units.
+@overflow(wrap)
+pub fn setup_shell_id(project_id: str, normalized: str) -> str {
+    let hash: u32 = 2166136261
+    for unit in terminal.utf16_code_units("$project_id\0$normalized") {
+        hash = (hash ^ unit.to_u32()) * 16777619
+    }
+    let bytes = [0u8; 4]
+    for i in 0..4 {
+        bytes[3 - i] = (hash & 255).to_u8()
+        hash = hash >> 8
+    }
+    "shell:worktree-setup:${std.enc.hex_str(bytes)}"
+}

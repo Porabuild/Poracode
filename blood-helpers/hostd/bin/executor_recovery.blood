@@ -1,0 +1,100 @@
+namespace hostd_bin
+
+// Only terminal-presentation rows with an exact writer claim are eligible
+// for re-adoption. A matching workspace path alone conveys no ownership.
+priv fn recover_terminals(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: hostd_http_v3.ServerContext,
+    mut owner: Owner) -> Result<(), str> needs { hostdb.Engine, hostdb.custody.Files, oscrypto.Native } {
+    for orphan in ex.survivors {
+        let tid = orphan.owned_at("scopeKey") ?? ""
+        let id = orphan.owned_at("executionGenerationId") ?? ""
+        let query = hostdb.record([("threadId", .Str(tid.clone())), ("executionGenerationId", .Str(id.clone()))])
+        let .Ok(saved) = ctx.db.with_mutex { mut db => db.exec_op_code("read_terminal_recovery", move query) } else {
+            return .Err("Terminal recovery read failed.")
+        }
+        let state = saved.copy_at("session")
+        if state.str_at("threadId") != .Some(tid) { continue }
+        let claim = j.read("claim", hostdb.record([("authority", j.authority.clone()), ("executionGenerationId", .Str(id.clone()))]))?
+        if !claim.is_text("state", "reconciling") || !claim.is_text("desiredState", "run") || claim.str_at("executorInstanceId") != .Some(ex.id) {
+            continue
+        }
+        for field in ["scopeKey", "leaseId", "pid", "creationTicks", "jobName"] {
+            if claim.copy_at(field).serde() != orphan.copy_at(field).serde() { return .Err(hostd_execd_recovery.CONFLICT) }
+        }
+        let ledger = saved.copy_at("ledger")
+        if !ledger.is_null() && ledger.str_at("rootId") != .Some(ex.root) { return .Err(hostd_execd_recovery.CONFLICT) }
+        let .Some(op) = oscrypto.uuid() else { return .Err("No adoption id.") }
+        let .Some(lease) = oscrypto.uuid() else { return .Err("No adoption lease.") }
+        let .Some(stream) = oscrypto.uuid() else { return .Err("No stream id.") }
+        let .Some(fresh) = oscrypto.uuid() else { return .Err("No stream generation.") }
+        let from = ledger.unsigned_at("highWaterByte") ?? 0
+        let preserved = ledger.owned_at("streamGenerationId") ?? fresh
+        let request = hostdb.record([("operationId", .Str(op.clone())), ("executionGenerationId", .Str(id.clone())),
+            ("leaseId", .Str(lease.clone())), ("streamGenerationId", .Str(stream.clone())),
+            ("preservedStreamGenerationId", .Str(preserved.clone())), ("committedHighWaterByte", .Int(from.to_i64())),
+            ("controllerIncarnation", .Int(ex.incarnation))])
+        let .Some(digest) = oscrypto.sha256(std.bytes.of_str(request.serde())) else { return .Err("Digest unavailable.") }
+        let start = hostdb.record([("operationId", .Str(op.clone())), ("executionGenerationId", .Str(id.clone())),
+            ("executorInstanceId", .Str(ex.id.clone())), ("executorStoreId", ex.binding.copy_at("executorStoreId")),
+            ("leaseId", .Str(lease.clone())), ("scopeKey", .Str(tid.clone())), ("launchDigest", claim.copy_at("launchDigest")),
+            ("digest", .Str(std.enc.hex_str(digest))), ("controllerIncarnation", .Int(ex.incarnation))])
+        let _ = custody(j, "prepareReAdoption", start.clone())?
+        let pending = hostdb.record([("operationId", .Str(op.clone())), ("currentExecutorInstanceId", .Str(ex.id.clone())),
+            ("currentExecutorOpenedEpoch", ex.authority.copy_at("rootEpoch")), ("currentExecutorOpenedIncarnation", .Int(ex.incarnation)),
+            ("currentExecutorInventoryRequired", .Bool(false))])
+        let seq = custody(j, "markReAdoptionDispatching", pending.clone())?.copy_at("operationSeq")
+        let evidence = hostdb.record([("rootId", .Str(ex.root.clone())), ("rootEpoch", ex.authority.copy_at("rootEpoch")),
+            ("authorityInstanceId", ex.authority.copy_at("authorityInstanceId")), ("operationSeq", seq.clone()),
+            ("wasOrphaned", .Bool(true)), ("executorConfirmed", .Bool(true)), ("leaseUnexpiredAtCommit", .Bool(true))])
+        for field in ["executionGenerationId", "executorInstanceId", "executorStoreId", "leaseId", "controllerIncarnation"] {
+            evidence.set(field, start.copy_at(field))
+        }
+        for field in ["pid", "creationTicks", "jobName"] { evidence.set(field, orphan.copy_at(field)) }
+        pending.set("evidence", move evidence)
+        let _ = request.remove("controllerIncarnation")
+        request.set("operationSeq", seq)
+        request.set("leaseId", orphan.copy_at("leaseId"))
+        request.set_text("newLeaseId", lease)
+        request.set("incarnation", .Int(ex.incarnation))
+        for field in ["executorInstanceId", "executorStoreId"] { request.set(field, start.copy_at(field)) }
+        for field in ["pid", "creationTicks"] { request.set(field, orphan.copy_at(field)) }
+        executor_enqueue(mut ex, "readopt", move request)?
+        let identity = hostdb.record([("operationId", orphan.copy_at("operationId")), ("operationSeq", orphan.copy_at("operationSeq")),
+            ("executionGenerationId", .Str(id.clone())), ("leaseId", .Str(lease)), ("streamGenerationId", .Str(stream))])
+        let s = Session { thread: tid.clone(), agent: true, instance: id.clone(), identity, ticket: 0,
+            root: ex.root.clone(), cursor: state.unsigned_at("outputLength") ?? 0, received: from, high_water: from,
+            before: pending, opening: preserved, tail: saved_tail(saved) }
+        ex.operations.insert(id, "session:$tid")
+        owner.sessions.insert("session:$tid", move s)
+    }
+    .Ok(())
+}
+
+priv fn saved_tail(saved: hostdb.J) -> Vec<u8> {
+    let bytes = std.enc.base64_decode_vec(saved.str_at("utf16le") ?? "", .Standard) catch { std.Malformed { .. } => return [] }
+    let text = std.text.Builder.new()
+    let start = bytes.len().saturating_sub(131072)
+    start -= start % 2
+    if start + 1 < bytes.len() && (bytes[start + 1] & 252) == 220 { start += 2 }
+    hostdb.exports.push_utf16(mut text, bytes[start..bytes.len()])
+    std.bytes.of_str(hostdb.exports.to_text(std.text.Builder.finish(move text)))
+}
+
+priv fn adopted(j: hostd_execd_recovery.Journal, mut s: Session, msg: hostdb.J) -> Result<bool, str>
+    needs { hostdb.Engine, hostdb.custody.Files } {
+    let bad = hostd_execd_recovery.CONFLICT
+    let expected = s.before.copy_at("evidence")
+    if s.started || msg.str_at("operationId") != s.before.str_at("operationId")
+        || msg.int_at("operationSeq") != expected.int_at("operationSeq")
+        || msg.str_at("leaseId") != s.identity.str_at("leaseId")
+        || msg.unsigned_at("replayFromByte") != .Some(s.high_water) { return .Err(bad) }
+    let stream = msg.owned_at("streamGenerationId") ?? ""
+    if stream != s.opening && s.identity.str_at("streamGenerationId") != .Some(stream) { return .Err(bad) }
+    if !custody(j, "completeReAdoption", s.before.clone())?.is_true("running") { return .Err(bad) }
+    s.identity.set_text("streamGenerationId", stream)
+    s.input_seq = msg.int_at("highestInputSeq") ?? 0
+    s.cols = msg.unsigned_at("cols") ?? 80
+    s.rows = msg.unsigned_at("rows") ?? 24
+    s.started = true
+    s.before = .Null
+    .Ok(true)
+}

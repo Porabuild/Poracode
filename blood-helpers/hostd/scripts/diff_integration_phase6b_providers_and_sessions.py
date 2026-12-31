@@ -36,7 +36,16 @@ def main() -> int:
         return 0
     if args.include_pending:
         raise NotImplementedError(f"phase6b_providers_and_sessions (5 tests) awaits lane D: {list(TESTS)}")
-    print("diff_integration_phase6b_providers_and_sessions SKIP (0/5 READY_NOW; 5/5 await NEEDS_D)")
+    from diff_integration_phase6_live import agent_case, acp_case, sidecar_case
+
+    for case in (agent_case, acp_case):
+        for binary in (args.rust, args.blood):
+            case(binary)
+            print(f"{case.__name__} passed for {binary}")
+    for binary in (args.rust, args.blood):
+        sidecar_case(binary, expect_exit_event=binary == args.blood)
+        print(f"versioned runtime and lazy sidecar passed for {binary}")
+    print(f"{len(TESTS)} full Rust integration scenarios still pending")
     return 0
 
 

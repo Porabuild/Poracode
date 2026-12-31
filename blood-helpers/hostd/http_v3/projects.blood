@@ -1,7 +1,7 @@
 namespace hostd_http_v3
 
 pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock } {
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative } {
     let (sid, _) = match require_auth(ctx, req, "projects:manage", now_ms) {
         .Ok(v) => v,
         .Err(r) => return r
@@ -39,9 +39,13 @@ pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpReque
         }
     }
     let effect_started = false
-    let outcome: Result<hostd_repositories.ProjectCommandResult, hostd_repositories.DomainError> = ctx.db.with_mutex { mut db => {
-        ctx.bus.with_mutex { mut bus => hostd_repositories.run_project_command_tracked(mut db, mut bus, ctx.removals, body, now_ms, mut effect_started) }
-    } }
+    let outcome: Result<hostd_repositories.ProjectCommandResult, hostd_repositories.DomainError> = if kind == "relocate" {
+        relocate_project(ctx, body)
+    } else {
+        ctx.db.with_mutex { mut db => {
+            ctx.bus.with_mutex { mut bus => hostd_repositories.run_project_command_tracked(mut db, mut bus, ctx.removals, body, now_ms, mut effect_started) }
+        } }
+    }
     let result = match outcome {
         .Ok(r) => r,
         .Err(err) => {
@@ -73,4 +77,22 @@ pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpReque
     let reply_json = reply.serde()
     ctx.db.with_mutex { mut db => receipt.complete_tracked(mut db, ctx.unsaved_settlements, reply_json) }
     hostd_transport.json_response(200, reply_json, req.keep_alive)
+}
+
+// Git repair can wait on another process. Check ownership on both sides
+// of that wait and let the normal project command settle its receipt.
+priv fn relocate_project(ctx: ServerContext, body: hostdb.J)
+    -> Result<hostd_repositories.ProjectCommandResult, hostd_repositories.DomainError>
+    needs { hostdb.Engine, hostd_core.SignalNative, std.sys.Clock } {
+    let path = body.owned_at("path") ?? ""
+    let id = body.owned_at("projectId") ?? ""
+    if id.trim().is_empty() { return .Err(hostd_repositories.domain_err(400, "invalid_project", "projectId is required.")) }
+    let win = std.os.target() is .Windows
+    hostd_repositories.validate_project_path(path, win)?
+    let loc = hostd_repositories.derive_location(path, win)
+    let before = ctx.db.with_mutex { mut db => hostd_repositories.check_relocation(mut db, id, loc) }?
+    let repair = hostdb.record([("projectId", .Str(id.clone())), ("newLocation", loc.clone())])
+    let _ = hostd_repositories.call_owner(ctx.removals, "relocateProject", repair)?
+    let project = ctx.db.with_mutex { mut db => hostd_repositories.complete_relocation(mut db, id, before, loc) }?
+    .Ok(hostd_repositories.ProjectCommandResult { project: .Some(project) })
 }

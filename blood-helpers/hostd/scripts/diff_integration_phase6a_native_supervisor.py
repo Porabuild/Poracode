@@ -38,7 +38,21 @@ def main() -> int:
         return 0
     if args.include_pending:
         raise NotImplementedError(f"phase6a_native_supervisor (6 tests) awaits lanes B/C/D: {list(TESTS)}")
-    print("diff_integration_phase6a_native_supervisor SKIP (0/6 READY_NOW; 6/6 await NEEDS_B/NEEDS_C/NEEDS_D)")
+    from diff_integration_phase6_live import desktop_case, fallback_case, worktree_case, git_case, terminal_case, listener_case
+
+    from diff_integration_phase6_regressions import admission_case, read_case, relocation_case, websocket_case
+
+    for case in (git_case, terminal_case, listener_case, worktree_case):
+        for binary in (args.rust, args.blood):
+            case(binary)
+            print(f"{case.__name__} passed for {binary}")
+    fallback_case(args.blood, args.rust)
+    for case in (admission_case, read_case, relocation_case, websocket_case):
+        case(args.blood)
+        print(f"{case.__name__} passed for {args.blood}")
+    desktop_case(args.blood)
+    print("desktop IPC and WebSocket shared owner passed")
+    print(f"{len(TESTS)} full Rust integration scenarios still pending")
     return 0
 
 

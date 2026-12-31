@@ -65,6 +65,7 @@ pub fn SupervisorRuntime.sidecar_spawn_count(rt: SupervisorRuntime) -> u64 {
 }
 
 pub struct OpenSessionRequest {
+    pub sidecar: bool = false
     pub thread_id: str
     pub provider_id: str
     pub command: str
@@ -92,7 +93,7 @@ pub fn SupervisorRuntime.open_session(
         thread_id: req_in.thread_id.clone(),
         provider_id: plan.provider_id.clone(),
         instance_id: plan.instance_id.clone(),
-        runtime_lane: plan.lane.clone(),
+        runtime_lane: if req_in.sidecar { .NodeSidecar } else { plan.lane.clone() },
         generation: spec.execution_generation(),
         started_at_ms: req_in.now_ms,
     }

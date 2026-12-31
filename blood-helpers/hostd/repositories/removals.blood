@@ -35,6 +35,8 @@ priv fn has_count(counts: Vec<(str, u64)>, key: str) -> bool {
 }
 
 pub struct RemovalsState {
+    // Shares the project/thread admission lock, never the child handles.
+    pub supervisor: SupervisorInbox = SupervisorInbox {}
     pub projects: Vec<(str, u64)> = []
     pub threads: Vec<(str, u64)> = []
     pub preparing: Vec<(str, u64)> = []
