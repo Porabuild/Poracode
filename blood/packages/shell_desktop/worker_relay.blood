@@ -36,6 +36,7 @@ priv struct Delivery {
     picture:Option<image.Image> = .None
     quick_picture:bool=false
     live:Option<ui_app.PictureSource> = .None
+    managed_command: Option<ManagedControlCommand> = .None
     data: str = ""
     pin: str = ""
 }

@@ -1,0 +1,387 @@
+/// Delegated single-owner managed-desktop client mode and `--hello` probe.
+/// When Electron already owns `--own-desktop-v2` and runs `poracode-hostd`,
+/// Blood Frontend runs strictly as a delegated UI client over a loopback
+/// pairing link delivered on private `stdin`, never spawning `poracode-hostd`
+/// or touching `.host-owner.json` / `host-root.json`.
+namespace shell_desktop
+
+pub const BLOOD_FRONTEND_NAME: str = "poracode-blood-frontend"
+pub const BLOOD_FRONTEND_PROTOCOL_VERSION: u64 = 1u64
+pub const MANAGED_LEASE_VALUE: str = "delegated-client"
+pub const MANAGED_STDIN_LINE_MAX: u64 = 16384u64
+
+pub shareable extern service ManagedStdin {
+    fn open() -> u64 = "pc_stdin_gate_open"
+    fn signal(gate: u64) = "pc_stdin_gate_signal"
+    fn wait(gate: u64) -> u32 = "pc_stdin_gate_wait"
+    fn free(gate: u64) = "pc_stdin_gate_free"
+}
+
+@derive(Eq, Show)
+pub struct ManagedDesktopConfig {
+    pub protocol_version: u64 = BLOOD_FRONTEND_PROTOCOL_VERSION
+    pub parent_pid: u32 = 0u32
+    pub root: str = ""
+    pub owner_generation: str = ""
+    pub profile_namespace: str = ""
+    pub channel: str = ""
+    pub start_hidden: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum ManagedControlCommand {
+    Focus
+    Quit
+}
+
+pub struct ManagedBootstrapLine {
+    pub line: str
+    pub remainder: Vec<u8> = []
+    pub eof: bool = false
+}
+
+pub struct ManagedSession {
+    pub start_hidden: bool = false
+    pub remainder: Vec<u8> = []
+    pub eof: bool = false
+}
+
+pub fn host_platform() -> str {
+    match std.os.target() { .MacOs => "darwin", .Windows => "win32", _ => "linux" }
+}
+
+pub fn host_arch() -> str needs { Installation } {
+    let raw = [0u8; 32]
+    let len = Installation.arch(mut raw).to_u64()
+    if len == 0 || len > raw.len() { return "" }
+    std.text.from_utf8_slice(raw[0..len]) ?? ""
+}
+
+pub fn has_hello_flag(args: [str]) -> bool {
+    for arg in args {
+        if arg == "--hello" { return true }
+    }
+    false
+}
+
+pub fn has_managed_desktop_flag(args: [str]) -> bool {
+    for arg in args {
+        if arg == "--managed-desktop" { return true }
+    }
+    false
+}
+
+priv fn is_ascii_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+priv fn is_semver_suffix_byte(b: u8) -> bool {
+    is_ascii_digit(b) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 46u8
+}
+
+/// Validates semver matching `^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$`.
+pub fn is_valid_semver(version: str) -> bool {
+    let n = version.len()
+    if n < 5 { return false }
+    let i = 0u64
+    for part in 0..3 {
+        let start = i
+        while i < n && is_ascii_digit(version.byte(i)) { i += 1 }
+        if i == start { return false }
+        if part < 2 {
+            if i >= n || version.byte(i) != 46u8 { return false }
+            i += 1
+        }
+    }
+    if i == n { return true }
+    let sep = version.byte(i)
+    if sep != 45u8 && sep != 43u8 { return false }
+    i += 1
+    if i == n { return false }
+    while i < n {
+        if !is_semver_suffix_byte(version.byte(i)) { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn format_hello_json(version: str, platform: str, arch: str) -> str fails { Startup } {
+    if !is_valid_semver(version) || platform.is_empty() || arch.is_empty() || arch == "unknown" {
+        fail .Install
+    }
+    "{\"frontend\":${std.json.encode(BLOOD_FRONTEND_NAME)},\"frontendVersion\":${std.json.encode(version)},\"protocolVersion\":$BLOOD_FRONTEND_PROTOCOL_VERSION,\"platform\":${std.json.encode(platform)},\"arch\":${std.json.encode(arch)}}\n"
+}
+
+pub fn run_hello(platform: str) -> u8 needs { Installation, std.sys.Stdio } fails { Startup, std.sys.IoError } {
+    let payload = format_hello_json(APP_VERSION, platform, host_arch())?
+    std.sys.Stdio.write_out(payload)?
+    0u8
+}
+
+priv fn parse_u64_strict(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    let value = 0u64
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !is_ascii_digit(b) { return .None }
+        let digit = (b - 48u8).to_u64()
+        if value > (std.u64.MAX - digit) / 10u64 { return .None }
+        value = value * 10u64 + digit
+    }
+    .Some(value)
+}
+
+priv fn take_flag_value(args: [str], mut index: u64, inline: Option<str>) -> str fails { Startup } {
+    if inline is .Some(val) {
+        if val.is_empty() { fail .Admission }
+        return val.clone()
+    }
+    if index + 1 >= args.len() { fail .Admission }
+    index += 1
+    let val = args[index].clone()
+    if val.is_empty() { fail .Admission }
+    move val
+}
+
+pub fn parse_managed_desktop_args(
+    args: [str],
+    lease_env: str,
+    start_hidden_env: str,
+) -> ManagedDesktopConfig fails { Startup } {
+    if !has_managed_desktop_flag(args) { fail .Admission }
+    if lease_env != MANAGED_LEASE_VALUE { fail .Admission }
+    let cfg = ManagedDesktopConfig { start_hidden: start_hidden_env == "1" }
+    let saw_protocol = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        let eq: Option<u64> = try arg.find("=")
+        let (flag, inline): (str, Option<str>) = if eq is .Some(pos) {
+            (arg[0..pos].clone(), .Some(arg[(pos + 1)..arg.len()].clone()))
+        } else {
+            (arg.clone(), .None)
+        }
+        if flag == "--managed-desktop" {
+            if inline.is_some() { fail .Admission }
+        } else if flag == "--start-hidden" {
+            if inline.is_some() { fail .Admission }
+            cfg.start_hidden = true
+        } else if flag == "--protocol-version" {
+            let raw = take_flag_value(args, mut i, inline)?
+            let .Some(ver) = parse_u64_strict(raw) else { fail .Admission }
+            if ver != BLOOD_FRONTEND_PROTOCOL_VERSION { fail .Admission }
+            cfg.protocol_version = ver
+            saw_protocol = true
+        } else if flag == "--parent-pid" {
+            let raw = take_flag_value(args, mut i, inline)?
+            let .Some(pid) = parse_u64_strict(raw) else { fail .Admission }
+            if pid == 0 || pid > std.u32.MAX.to_u64() { fail .Admission }
+            cfg.parent_pid = pid.to_u32()
+        } else if flag == "--root" {
+            cfg.root = take_flag_value(args, mut i, inline)?
+        } else if flag == "--owner-generation" {
+            cfg.owner_generation = take_flag_value(args, mut i, inline)?
+        } else if flag == "--profile-namespace" {
+            cfg.profile_namespace = take_flag_value(args, mut i, inline)?
+        } else if flag == "--channel" {
+            cfg.channel = take_flag_value(args, mut i, inline)?
+        }
+        i += 1
+    }
+    if !saw_protocol || cfg.protocol_version != BLOOD_FRONTEND_PROTOCOL_VERSION { fail .Admission }
+    move cfg
+}
+
+pub fn parse_managed_bootstrap(line: str) -> protocol.Pairing
+    fails { Startup, std.json.Bad, protocol.InvalidLink } {
+    let trimmed = line.trim()
+    if trimmed.is_empty() || line.len() > MANAGED_STDIN_LINE_MAX { fail .Bootstrap }
+    let record = std.json.Cursor.new(trimmed)
+    let kind = record.field("type")?.as_str()?
+    if kind != "bootstrap" { fail .Bootstrap }
+    let version = record.field("protocolVersion")?.as_u64()?
+    if version != BLOOD_FRONTEND_PROTOCOL_VERSION { fail .Bootstrap }
+    let pairing_url = record.field("pairingUrl")?.as_str()?
+    if pairing_url.trim().is_empty() { fail .Bootstrap }
+    let link = protocol.parse_pairing(pairing_url)?
+    if !protocol.loopback(link.endpoint) { fail .Bootstrap }
+    move link
+}
+
+pub fn read_managed_bootstrap_line() -> ManagedBootstrapLine
+    needs { std.sys.Stdio } fails { Startup, std.sys.IoError, std.Malformed } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let bytes = buf.view_of()
+        let nl: Option<u64> = .None
+        for i in 0..bytes.len() {
+            if bytes[i] == 10u8 { nl = .Some(i); break }
+        }
+        if nl is .Some(pos) {
+            if pos > MANAGED_STDIN_LINE_MAX { fail .Bootstrap }
+            let end = if pos > 0 && bytes[pos - 1] == 13u8 { pos - 1 } else { pos }
+            let line = std.text.from_utf8_slice(bytes[0..end])?
+            let remainder: Vec<u8> = []
+            for i in (pos + 1)..bytes.len() { remainder.push(bytes[i]) }
+            return ManagedBootstrapLine { line: move line, remainder: move remainder, eof: false }
+        }
+        if bytes.len() > MANAGED_STDIN_LINE_MAX { fail .Bootstrap }
+        let read = std.sys.Stdio.read_in(mut buf)?
+        if read == 0 {
+            let final_bytes = buf.view_of()
+            if final_bytes.is_empty() || final_bytes.len() > MANAGED_STDIN_LINE_MAX { fail .Bootstrap }
+            let end = if final_bytes[final_bytes.len() - 1] == 13u8 {
+                final_bytes.len() - 1
+            } else {
+                final_bytes.len()
+            }
+            let line = std.text.from_utf8_slice(final_bytes[0..end])?
+            return ManagedBootstrapLine { line: move line, remainder: [], eof: true }
+        }
+    }
+}
+
+pub fn format_ready_json(pid: u32) -> str {
+    if pid > 0u32 {
+        "{\"type\":\"ready\",\"protocolVersion\":$BLOOD_FRONTEND_PROTOCOL_VERSION,\"pid\":$pid}\n"
+    } else {
+        "{\"type\":\"ready\",\"protocolVersion\":$BLOOD_FRONTEND_PROTOCOL_VERSION}\n"
+    }
+}
+
+pub fn write_ready_signal(pid: u32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(format_ready_json(pid))?
+}
+
+pub fn parse_managed_control_command(line: str) -> Option<ManagedControlCommand> {
+    let trimmed = line.trim()
+    if trimmed.is_empty() || line.len() > MANAGED_STDIN_LINE_MAX { return .None }
+    let kind: Option<str> = try {
+        let record = std.json.Cursor.new(trimmed)
+        record.field("type")?.as_str()?
+    }
+    if kind == .Some("focus") { return .Some(.Focus) }
+    .None
+}
+
+pub fn managed_profile_dir(config: ManagedDesktopConfig) -> str {
+    if !config.profile_namespace.is_empty() { config.profile_namespace.clone() }
+    else { config.root.clone() }
+}
+
+pub fn apply_local_home_location(mut model: ui_app.Model, platform: str) needs { std.sys.Env } {
+    // Like getHomeScopeLocation, resolve only for the local managed desktop.
+    // A remote link must never inherit a local user's home path.
+    let home = std.sys.Env.var(if platform == "win32" { "USERPROFILE" } else { "HOME" }) ?? ""
+    if !home.is_empty() {
+        let kind = if platform == "win32" { "windows" } else { "posix" }
+        model.terminal_hub.home_location = "{\"kind\":${std.json.encode(kind)},\"path\":${std.json.encode(home)}}"
+    }
+}
+
+/// Loads profile-scoped UI state without creating directories or writing
+/// owner/root manifests (`.host-owner.json` / `host-root.json`).
+pub fn load_managed_profile_state(mut model: ui_app.Model, config: ManagedDesktopConfig)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let base = managed_profile_dir(config)
+    if base.is_empty() { return }
+    let keybindings_path = local_path(base, "keybindings.json")
+    let raw_keys = local_value(keybindings_path, 4194304)
+    if !raw_keys.is_empty() {
+        let parsed: Option<protocol.ShortcutDocument> = try protocol.shortcut_document(raw_keys, true)
+        if parsed is .Some(doc) {
+            let platform = model.keys.platform.clone()
+            let protocol.ShortcutDocument { entries, .. } = move doc
+            model.keys = ui_app.ShortcutMap.compile(platform, move entries)
+        }
+    }
+    model.key_store = state.key_catalog_store_loaded(keybindings_path, model.keys.file)
+    restore_releases(mut model, base)
+    restore_panel_split(mut model, base)
+}
+
+priv fn emit_managed_command(window: u64, out: std.sync.Channel<Delivery>, cmd: ManagedControlCommand)
+    -> bool needs { Wake } {
+    emit(window, out, Delivery { epoch: 0, serial: 0, status: 0, managed_command: .Some(cmd) })
+}
+
+priv fn drain_managed_stdin_lines(
+    mut pending: Vec<u8>,
+    mut discarding: bool,
+    window: u64,
+    out: std.sync.Channel<Delivery>,
+) -> bool needs { Wake } {
+    let start = 0u64
+    let len = pending.len()
+    while start < len {
+        let nl: Option<u64> = .None
+        for i in start..len {
+            if pending[i] == 10u8 { nl = .Some(i); break }
+        }
+        let .Some(pos) = nl else { break }
+        if discarding {
+            discarding = false
+        } else {
+            let end = if pos > start && pending[pos - 1] == 13u8 { pos - 1 } else { pos }
+            if end - start <= MANAGED_STDIN_LINE_MAX {
+                let text = std.text.from_utf8_slice(pending[start..end]) ?? ""
+                if parse_managed_control_command(text) is .Some(cmd) {
+                    if !emit_managed_command(window, out, cmd) { return false }
+                }
+            }
+        }
+        start = pos + 1
+    }
+    if start > 0 {
+        let tail: Vec<u8> = []
+        for i in start..len { tail.push(pending[i]) }
+        pending = move tail
+    }
+    if pending.len() > MANAGED_STDIN_LINE_MAX {
+        pending.clear()
+        discarding = true
+    }
+    true
+}
+
+priv fn managed_stdin_worker(
+    window: u64,
+    gate: u64,
+    initial: std.sync.Mutex<Vec<u8>>,
+    initial_eof: bool,
+    out: std.sync.Channel<Delivery>,
+) needs { Wake, ManagedStdin, std.sys.Stdio } {
+    if gate == 0 { return }
+    let pending = initial.with { mut buf => std.mem.replace(mut buf, []) }
+    let discarding = false
+    if !drain_managed_stdin_lines(mut pending, mut discarding, window, out) { return }
+    if initial_eof {
+        let _ = emit_managed_command(window, out, .Quit)
+        return
+    }
+    loop {
+        let ready = ManagedStdin.wait(gate)
+        if ready == 0 { return }
+        if ready == 2 {
+            let _ = emit_managed_command(window, out, .Quit)
+            return
+        }
+        let chunk = std.bytes.Bytes.new()
+        let read = std.sys.Stdio.read_in(mut chunk) catch {
+            std.sys.IoError { .. } => {
+                let _ = emit_managed_command(window, out, .Quit)
+                return
+            }
+        }
+        if read == 0 {
+            let _ = emit_managed_command(window, out, .Quit)
+            return
+        }
+        for b in chunk.view_of() {
+            if !discarding {
+                pending.push(b)
+            } else if b == 10u8 {
+                discarding = false
+            }
+        }
+        if !drain_managed_stdin_lines(mut pending, mut discarding, window, out) { return }
+    }
+}

@@ -174,6 +174,17 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
                 if !reply.data.is_empty() && model.releases.replace(reply.data) { scene.invalidate() }
                 continue
             }
+            if reply.managed_command is .Some(cmd) {
+                match cmd {
+                    .Focus => {
+                        sh.set_visible(true)
+                        model.notices.focused = true
+                        scene.invalidate()
+                    }
+                    .Quit => { return 0 }
+                }
+                continue
+            }
             if reply.epoch == 0 { return 1 }
             model.connection.wall_ms = std.sys.Clock.wall().ns / 1000000
             model.connection.advance(std.sys.Clock.now() / 1000000)
@@ -396,14 +407,37 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
 }
 
 pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
-    needs { Wake, Notifier, FontInventory, LocalListeners, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env }
-    fails { Startup, transport_native.Failure } {
-    let sh = ui.Window.open(1440.0, 900.0, "Poracode", if model.theme.is_dark() { .Dark } else { .Light }, .Standard {})
+    needs { Wake, Notifier, FontInventory, LocalListeners, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env, std.sys.Stdio, ManagedStdin }
+    fails { Startup, transport_native.Failure, std.sys.IoError } {
+    interactive_with_session(mut model, lease, backend, base, control, .None)?
+}
+
+pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>,move managed:Option<ManagedSession>) -> u8
+    needs { Wake, Notifier, FontInventory, LocalListeners, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env, std.sys.Stdio, ManagedStdin }
+    fails { Startup, transport_native.Failure, std.sys.IoError } {
+    let managed_active = false
+    let start_hidden = false
+    let initial_stdin: Vec<u8> = []
+    let initial_eof = false
+    if managed is .Some(session) {
+        managed_active = true
+        let ManagedSession { start_hidden: hidden, remainder, eof } = move session
+        start_hidden = hidden
+        initial_stdin = move remainder
+        initial_eof = eof
+    }
+    let sh = ui.Window.open(1440.0, 900.0, "Poracode", if model.theme.is_dark() { .Dark } else { .Light }, .Standard { start_hidden })
     if !sh.is_open() { fail .Install }
     defer sh.close()
     let handle = sh.host_handle()
     let watch = transport_native.Watch.open(lease, backend)?
     defer { transport_native.Watch.close(move watch) }
+    let stdin_gate = if managed_active {
+        let g = ManagedStdin.open()
+        if g == 0 { fail .IPC }
+        g
+    } else { 0u64 }
+    defer { if stdin_gate != 0 { ManagedStdin.free(stdin_gate) } }
     let inbox = std.sync.Channel.new<LinkTask>(32)
     let out = std.sync.Channel.new<Delivery>(32)
     defer { std.sync.Channel.release(move out) }
@@ -417,25 +451,40 @@ pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,co
     let reports=std.sync.Channel.new<FeedbackJob>(4)
     defer {std.sync.Channel.release(move reports)}
     let install=install_dir()?
-    let source=speech_base(base,install)
+    let assets=asset_dir()?
+    let speech_suffix=if std.os.target() is .Windows {".exe"} else {""}
+    let speech_root=if std.sys.Fs.exists(local_path(install,"libexec/poracode-speech$speech_suffix")) ?? false {
+        install.clone()
+    } else {
+        assets.clone()
+    }
+    let source=speech_base(base,speech_root)
     let speech=std.sync.Channel.new<SpeechRequest>(2)
     defer {std.sync.Channel.release(move speech)}
     let recorder=std.sync.Mutex.new<SpeechControl>(SpeechControl {})
     defer {let _=std.sync.Mutex.into_inner(move recorder)}
+    let initial_box=std.sync.Mutex.new<Vec<u8>>(move initial_stdin)
+    defer {let _=std.sync.Mutex.into_inner(move initial_box)}
     let observer = watch.observer()
+    if managed_active {
+        write_ready_signal(std.os.current_pid())?
+    }
     scope {
         let work = fork { worker(handle, observer, inbox, out,files) }
         let storage = fork { device_worker(handle,base,jobs,out,control,files) }
         let feedback=fork {feedback_worker(handle,reports,out,feedback_files)}
         let dictation=fork {speech_worker(handle,speech,out,recorder)}
-        let status = pump(mut sh, mut model, watch, inbox, out,jobs,files,feedback_files,reports,source,speech,recorder,local_path(install,"notification.mp3"))
+        let stdin_ctrl=fork {managed_stdin_worker(handle,stdin_gate,initial_box,initial_eof,out)}
+        let status = pump(mut sh, mut model, watch, inbox, out,jobs,files,feedback_files,reports,source,speech,recorder,local_path(assets,"notification.mp3"))
         recorder.with {mut current=>current.active=0}
+        if stdin_gate != 0 { ManagedStdin.signal(stdin_gate) }
         speech.close()
         jobs.close()
         reports.close()
         inbox.close()
         out.close()
         watch.signal()
+        std.tasks.Task.join_ok(move stdin_ctrl)
         std.tasks.Task.join_ok(move work)
         std.tasks.Task.join_ok(move storage)
         std.tasks.Task.join_ok(move dictation)

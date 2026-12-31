@@ -294,7 +294,7 @@ priv fn flush_test_preferences(mut model: ui_app.Model, control: std.sync.Mutex<
 }
 
 pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
-    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks }
+    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks, ManagedStdin }
     fails { Startup, transport_native.Failure, std.Malformed, std.sys.IoError } {
     let options = poraui.capture.Options.parse(std.os.args(), "workspace") catch { poraui.capture.Error { .. } => fail .Install }
     if options.offscreen() {

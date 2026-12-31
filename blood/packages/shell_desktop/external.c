@@ -2,6 +2,7 @@
 // build a shell command, open a local file or interpret an arbitrary scheme.
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -9,10 +10,18 @@
 #include <windows.h>
 #include <shellapi.h>
 #elif defined(__APPLE__)
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #else
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
 #endif
 
 enum { AUTH_LINK_MAX = 16384 };
@@ -136,4 +145,120 @@ uint32_t pc_open_mic_settings(void) {
 #else
     return 0;
 #endif
+}
+
+uint32_t pc_target_arch(uint8_t *out, size_t cap) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    static const char arch[] = "arm64";
+#elif defined(__x86_64__) || defined(_M_X64)
+    static const char arch[] = "x64";
+#else
+    static const char arch[] = "unknown";
+#endif
+    size_t len = sizeof(arch) - 1;
+    if (!out || cap < len) return 0;
+    memcpy(out, arch, len);
+    return (uint32_t)len;
+}
+
+typedef struct {
+#if defined(_WIN32)
+    HANDLE stop;
+#else
+    int stop[2];
+#endif
+} PcStdinGate;
+
+uint64_t pc_stdin_gate_open(void) {
+    PcStdinGate *gate = (PcStdinGate *)calloc(1, sizeof(*gate));
+    if (!gate) return 0;
+#if defined(_WIN32)
+    gate->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!gate->stop) {
+        free(gate);
+        return 0;
+    }
+#else
+    gate->stop[0] = -1;
+    gate->stop[1] = -1;
+    if (pipe(gate->stop) != 0) {
+        free(gate);
+        return 0;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (fcntl(gate->stop[i], F_SETFD, FD_CLOEXEC) < 0 ||
+            fcntl(gate->stop[i], F_SETFL, O_NONBLOCK) < 0) {
+            close(gate->stop[0]);
+            close(gate->stop[1]);
+            free(gate);
+            return 0;
+        }
+    }
+#endif
+    return (uint64_t)(uintptr_t)gate;
+}
+
+void pc_stdin_gate_signal(uint64_t handle) {
+    PcStdinGate *gate = (PcStdinGate *)(uintptr_t)handle;
+    if (!gate) return;
+#if defined(_WIN32)
+    if (gate->stop) SetEvent(gate->stop);
+#else
+    if (gate->stop[1] >= 0) {
+        uint8_t byte = 1;
+        while (write(gate->stop[1], &byte, 1) == -1 && errno == EINTR) {}
+    }
+#endif
+}
+
+// 0 = stop requested, 1 = stdin readable or EOF ready, 2 = EOF detected directly.
+uint32_t pc_stdin_gate_wait(uint64_t handle) {
+    PcStdinGate *gate = (PcStdinGate *)(uintptr_t)handle;
+    if (!gate) return 0;
+#if defined(_WIN32)
+    HANDLE in_handle = GetStdHandle(STD_INPUT_HANDLE);
+    if (!in_handle || in_handle == INVALID_HANDLE_VALUE) return 2;
+    for (;;) {
+        if (WaitForSingleObject(gate->stop, 0) == WAIT_OBJECT_0) return 0;
+        DWORD avail = 0;
+        if (PeekNamedPipe(in_handle, NULL, 0, NULL, &avail, NULL)) {
+            if (avail > 0) return 1;
+        } else {
+            DWORD err = GetLastError();
+            if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF || err == ERROR_INVALID_HANDLE) {
+                return 2;
+            }
+            return 1;
+        }
+        if (WaitForSingleObject(gate->stop, 50) == WAIT_OBJECT_0) return 0;
+    }
+#else
+    struct pollfd fds[2];
+    fds[0].fd = STDIN_FILENO;
+    fds[0].events = POLLIN;
+    fds[0].revents = 0;
+    fds[1].fd = gate->stop[0];
+    fds[1].events = POLLIN;
+    fds[1].revents = 0;
+    int rc;
+    do {
+        rc = poll(fds, 2, -1);
+    } while (rc < 0 && errno == EINTR);
+    if (rc <= 0) return 0;
+    if (fds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) return 0;
+    if (fds[0].revents & POLLNVAL) return 2;
+    return 1;
+#endif
+}
+
+void pc_stdin_gate_free(uint64_t handle) {
+    PcStdinGate *gate = (PcStdinGate *)(uintptr_t)handle;
+    if (!gate) return;
+#if defined(_WIN32)
+    if (gate->stop) CloseHandle(gate->stop);
+#else
+    if (gate->stop[0] >= 0) close(gate->stop[0]);
+    if (gate->stop[1] >= 0) close(gate->stop[1]);
+#endif
+    free(gate);
 }

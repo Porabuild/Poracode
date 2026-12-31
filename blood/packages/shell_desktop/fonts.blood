@@ -95,7 +95,7 @@ priv struct WindowStyle {
     dark:Option<bool> = .None
 }
 
-priv fn sync_window_style(mut style:WindowStyle,mut window:ui.Window,mut model:ui_app.Model) -> bool needs {ui.WindowHost,Installation} {
+priv fn sync_window_style(mut style:WindowStyle,mut window:ui.Window,mut model:ui_app.Model) -> bool needs {ui.WindowHost,Installation,std.sys.Fs} {
     // Main and companion surfaces may have different platform face masks.
     model.appearance_ui.faces=style.faces
     let family=model.terminal_prefs.values.font_family
@@ -124,7 +124,7 @@ priv fn sync_window_style(mut style:WindowStyle,mut window:ui.Window,mut model:u
     }
     style.revision=model.appearance.revision
     if opened || style.family!=model.appearance.ui_font || style.fixed!=model.appearance.code_font {
-        let root=install_dir()??""
+        let root=asset_dir()??""
         style.faces=install_families(mut window,model.appearance,root)
         model.appearance_ui.faces=style.faces
         style.family=model.appearance.ui_font.clone()
