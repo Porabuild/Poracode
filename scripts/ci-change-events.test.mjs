@@ -313,8 +313,8 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
       test_projects: "renderer",
     },
   );
-  // Only an affected native packaging guard runs on drafts. Keep preflight=true
-  // so draft runs can never qualify master.
+  // Draft PRs skip all heavy CI lanes, including 4-OS Blood packaging.
+  // Keep preflight=true so draft runs can never qualify master.
   assert.equal(
     classify("pull_request", "refs/pull/42/merge", base, renderer, "", "ci", true).blood_helpers,
     "false",
@@ -322,13 +322,13 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   const draftBlood = (from, to) =>
     classify("pull_request", "refs/pull/42/merge", from, to, "", "ci", true).blood_helpers;
   assert.equal(draftBlood(selection, unfamiliar), "false");
-  assert.equal(draftBlood(selection, blood), "true");
-  assert.equal(draftBlood("", blood), "true");
+  assert.equal(draftBlood(selection, blood), "false");
+  assert.equal(draftBlood("", blood), "false");
   assert.partialDeepStrictEqual(
     classify("pull_request", "refs/pull/42/merge", base, hostdSource, "", "ci", true),
     {
       tree,
-      blood_helpers: "true",
+      blood_helpers: "false",
       preflight: "true",
       core: "false",
       web_build: "false",
@@ -337,6 +337,30 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
       rust_helper: "false",
     },
   );
+  // Ready PR preflight defers 4-OS Blood packaging to master push and merge_group;
+  // an unrecognized root file still fails safe to full coverage.
+  assert.partialDeepStrictEqual(
+    classify("pull_request", "refs/pull/42/merge", unfamiliar, blood, "", "ci"),
+    {
+      preflight: "true",
+      blood_helpers: "false",
+    },
+  );
+  assert.partialDeepStrictEqual(
+    classify("pull_request", "refs/pull/42/merge", selection, blood, "", "ci"),
+    {
+      preflight: "false",
+      blood_helpers: "true",
+    },
+  );
+  assert.partialDeepStrictEqual(classify("merge_group", queueRef, unfamiliar, blood, "", "ci"), {
+    preflight: "false",
+    blood_helpers: "true",
+  });
+  assert.partialDeepStrictEqual(classify("push", master, unfamiliar, blood, "", "ci"), {
+    preflight: "false",
+    blood_helpers: "true",
+  });
   assert.partialDeepStrictEqual(
     classify("pull_request", "refs/pull/42/merge", base, hostdSource, "", "native-ci", true),
     {

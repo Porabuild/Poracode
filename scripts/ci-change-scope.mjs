@@ -54,7 +54,7 @@ const NATIVE_IOS_SHARED_PATH =
 const BLOOD_PACKAGING_PATHS = [
   /^blood\/(?:scripts\/desktop\.py|tests\/test_desktop_helpers\.py|packages\/shell_desktop\/registry\.blood)$/u,
   /^native\/hostd\/src\/remote_settings_defaults\.json$/u,
-  /^blood-helpers\//u,
+  /^blood-helpers\/(?!.+\.md$)/u,
   /^(?:native\/computer-use-helper\/|scripts\/prepare-computer-use-helper\.mjs$|src\/shared\/contracts\/computerUse\.ts$)/u,
   /^build\/(?:blood-helpers\.cjs|blood-frontend\.cjs|after-pack\.cjs)$/u,
   /^scripts\/(?:build-blood-helpers|prepare-blood-helpers|prepare-blood-frontend|install-blood-helpers|sign-mac-execd|mac-notarization-dependency)\./u,
@@ -223,6 +223,7 @@ function draftScope() {
     tui: false,
     testPerf: false,
     testProjects: "all",
+    bloodHelpers: false,
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
@@ -418,7 +419,11 @@ function checkScope(changed, preflight) {
     website,
     preflight: quick,
     rustQuality,
-    bloodHelpers: !changed || affectsBloodHelpers(changed),
+    // The 4-OS Blood packaging & Rust differential suite runs 35–65 minutes.
+    // Keep PR preflight at ~9 minutes by deferring it to master push,
+    // merge_group, workflow_dispatch, and release workflows (matching
+    // web_build, test_perf, native_server_install, and non-Linux Rust matrices).
+    bloodHelpers: !quick && (!changed || affectsBloodHelpers(changed)),
   };
 }
 
@@ -456,19 +461,12 @@ async function main() {
       const tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
       appendFileSync(process.env.GITHUB_OUTPUT, `tree=${tree}\n`);
     }
-    // The native packaging guard has no release credentials or publishing.
-    // Unknown files elsewhere in a draft cannot mask a Blood edit. An
-    // unavailable diff itself must still run the native packaging guard.
-    const paths = workflow === "ci" ? readEventPaths(process.env.CI_BASE_SHA) : [];
-    const bloodHelpers = paths === null || affectsBloodHelpers(paths);
-    const note = bloodHelpers
-      ? "Draft PR checks include Blood packaging on all four build targets."
-      : "Draft PR: heavy CI lanes are skipped until the PR is marked ready for review.";
+    const note = "Draft PR: heavy CI lanes are skipped until the PR is marked ready for review.";
     console.log(note);
     if (process.env.GITHUB_STEP_SUMMARY) {
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, note + "\n");
     }
-    writeOutputs({ ...draftScope(), bloodHelpers });
+    writeOutputs(draftScope());
     return;
   }
   let base = process.env.CI_BASE_SHA;
