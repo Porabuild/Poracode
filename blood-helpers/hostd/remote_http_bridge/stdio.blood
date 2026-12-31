@@ -29,7 +29,7 @@ priv fn bridge_worker(
     move pool: std.sync.Shared<std.sync.Mutex<HttpPool>>,
     credit_wake: std.sync.Channel<bool>,
     event_ch: std.sync.Channel<EngineMsg>
-) needs { std.sys.Clock, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
+) needs { std.sys.Clock, hostdb.Zlib, hostd_transport.NetNative } {
     defer std.sync.Shared.release_mutex(move pool)
     defer std.sync.Shared.release_mutex(move signals)
     loop {
@@ -76,7 +76,7 @@ priv fn wake_credit_slot(
 }
 
 pub fn serve_stdio(timeout_ms: u64) -> u8
-    needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, hostd_core.SignalNative, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
+    needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, hostd_core.SignalNative, hostdb.Zlib, hostd_transport.NetNative } {
     let _ = hostd_core.SignalNative.init()
     let eff_timeout = if timeout_ms > 0 { timeout_ms } else { REQUEST_TIMEOUT_MS }
     let tick_ms = std.num.clamp(eff_timeout / 4, 10, 250).to_i32()

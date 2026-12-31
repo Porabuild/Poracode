@@ -2,6 +2,7 @@ Package {
     name: "supervisor_host_providers"
     deps: [
         Dep { name: "wire", caps: [] }
+        Dep { name: "custody", caps: [] }
         Dep { name: "streams", caps: [] }
         Dep { name: "supervisor", caps: [] }
         Dep { name: "provider_registry", caps: [] }

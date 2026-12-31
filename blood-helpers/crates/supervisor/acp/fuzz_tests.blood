@@ -1,6 +1,5 @@
 namespace acp
 
-// UPSTREAM(blood/tape-needs-vm): run the tape in the staged VM workspace.
 test "the ACP registry never revives a duplicate without a matching response" (seed: u64, mut tape: std.Tape) {
     let registry = RequestRegistry.new()
     let state = [0u8; 16]

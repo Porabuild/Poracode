@@ -75,7 +75,7 @@ pub fn build_http_request_bytes(u: ParsedUrl, method: str, headers: Vec<(str, st
 }
 
 pub fn emit_wire_chunk(
-    dec_opt: Option<BodyDecoder>,
+    mut dec: BodyDecoder,
     data: [u8],
     mut out_buf: Vec<u8>,
     item: WorkItem,
@@ -83,10 +83,10 @@ pub fn emit_wire_chunk(
     worker_id: u64,
     credit_wake: std.sync.Channel<bool>,
     out_ch: std.sync.Channel<EngineMsg>
-) -> Result<(), BridgeErr> needs { hostdb.Zlib, BrotliNative } {
+) -> Result<(), BridgeErr> needs { hostdb.Zlib } {
     if data.is_empty() { return .Ok(()) }
-    if dec_opt is .Some(dec) {
-        decode_push(dec, data, false, item.max_response_body_bytes, mut out_buf, signals, worker_id, credit_wake, item.descriptor, out_ch)
+    if dec.is_active() {
+        decode_push(mut dec, data, false, item.max_response_body_bytes, mut out_buf, signals, worker_id, credit_wake, item.descriptor, out_ch)
     } else {
         if signal_add_received(signals, item.descriptor.request_id, item.descriptor.generation, data.len(), item.max_response_body_bytes) {
             return .Err(BridgeErr { code: "too-large", message: "response body too large" })

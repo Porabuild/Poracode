@@ -237,7 +237,7 @@ class BuildScriptHelperScopingTests(unittest.TestCase):
 class BuildBloodHelpersCliPrefixTests(unittest.TestCase):
     def test_linux_prefix_cli_only_uses_musl_openssl_when_full_cache_absent(self) -> None:
         mod = load_build_blood_helpers()
-        self.assertEqual(mod.VERSION, "0.0.25")
+        self.assertEqual(mod.VERSION, "0.0.28")
         self.assertEqual(len(mod.TOOLCHAINS), 4)
         for _, digest in mod.TOOLCHAINS.values():
             self.assertEqual(len(digest), 64)

@@ -1,6 +1,6 @@
 {
   "environment": {
-    "compiler": "blood 0.0.25 (store vintage #e480e909)",
+    "compiler": "blood 0.0.28 (#43475fb3, store vintage #b6a0044a)",
     "machine": "arm64",
     "system": "Darwin"
   },

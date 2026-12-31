@@ -149,8 +149,6 @@ pub fn J.edit_item(mut v: J, i: u64, f: (mut J) -> () fails E) fails E {
 
 // Take a member or an item out and leave null in its place. Put it back with
 // `set` or `put_item`.
-// UPSTREAM(blood/recursive-closure-callback): a closure that calls its own
-// function does not link, so recursive changes use these.
 pub fn J.lift(mut v: J, key: str) -> J {
     let taken: J = .Null
     match move std.mem.replace(mut v, .Null) {

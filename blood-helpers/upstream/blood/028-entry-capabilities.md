@@ -1,6 +1,6 @@
 # A release entry with capabilities must be named `main`
 
-- **Upstream** `anomalyco/blood@v0.0.25`
+- **Upstream** `anomalyco/blood@v0.0.28`
 - **Platforms** All. The compiler refuses the build before code generation.
 - **State** Reproduced on 0.0.25 and 0.0.28 on macOS (diagnostic improved via [#5546](https://github.com/anomalyco/blood/issues/5546) in `0.0.28`).
 - **Tracking** [#2735](https://github.com/anomalyco/blood/issues/2735) (open duplicate; diagnostic improved via [#5546](https://github.com/anomalyco/blood/issues/5546) in `0.0.28`)

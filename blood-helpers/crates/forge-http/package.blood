@@ -1,6 +1,5 @@
 Package {
     name: "forge_http"
-    entry: "forge_http.main"
     deps: [
         Dep { name: "brotli", source: .Blood, caps: [] }
         Dep { name: "wire", caps: [] }

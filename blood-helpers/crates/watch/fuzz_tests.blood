@@ -1,6 +1,5 @@
 namespace watch
 
-// UPSTREAM(blood/tape-needs-vm): the verifier stages tapes only for the VM run.
 test "fragmented native records consume input or request rescan" (seed: u64, mut tape: std.Tape) {
     let data: Vec<u8> = []
     let len = 1 + tape.pick(128)

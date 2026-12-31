@@ -23,7 +23,7 @@ test "bridge outbound request always strips caller Content-Length and derives fr
 }
 
 priv fn run_bad_framing_response(raw_response: str) -> (bool, u64)
-    needs { std.sys.Clock, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.Tasks } {
+    needs { std.sys.Clock, hostd_transport.NetNative, hostdb.Zlib, std.tasks.Tasks } {
     let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
     if lfd < 0 { return (false, 99) }
     let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
@@ -73,7 +73,7 @@ priv fn run_bad_framing_response(raw_response: str) -> (bool, u64)
 }
 
 test "bridge rejects conflicting or malformed response framing and never pools socket" {
-    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, std.tasks.PoolTasks } {
         let (f1, p1) = run_bad_framing_response("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 5\r\n\r\nhello")
         assert f1 && p1 == 0
         let (f2, p2) = run_bad_framing_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
@@ -166,5 +166,67 @@ test "bridge per-worker credit wakeup isolates stalled peer from credited and ca
         }
         assert ok
         assert hostd_core.now_unix_ms() - t0 < 500
+    }
+}
+
+test "bridge pure-blood brotli enforces output cap, compressed cap, framing errors, and multi-chunk decode" {
+    provide { hostdb.Zlib } {
+        let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+        let wk: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        let out_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(16)
+        defer std.sync.Shared.release_mutex(move signals)
+        defer std.sync.Channel.release(move wk)
+        defer std.sync.Channel.release(move out_ch)
+
+        let rid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        signals.with_mutex { mut list => {
+            list.push(SignalEntry { request_id: rid.clone(), generation: 1, credit: 4096 })
+        } }
+        let desc = OpenDescriptor {
+            generation: 1, sender_id: 1, request_id: rid.clone(),
+            url: "http://127.0.0.1:80/br", method: "GET", headers: [], has_body: false, body_bytes: 0,
+        }
+        let empty_out: Vec<u8> = []
+
+        // 1. Multi-chunk valid brotli ("hi" = [139, 0, 128, 104, 105, 3]) split across two pushes.
+        let dec1 = BodyDecoder.from_brotli()
+        assert decode_push(mut dec1, [139, 0, 128], false, 64, mut empty_out, signals, 0, wk, desc, out_ch) is .Ok(())
+        assert decode_push(mut dec1, [104, 105, 3], true, 64, mut empty_out, signals, 0, wk, desc, out_ch) is .Ok(())
+        let msg = out_ch.recv() catch { std.sync.ChannelClosed { .. } => { assert false; return } }
+        match msg {
+            .OutLine(s) => assert s.contains("\"dataBase64\":\"aGk=\""),
+            _ => assert false,
+        }
+
+        // 2. Output zip-bomb cap: 4096-byte payload compressed, decoded with max_bytes = 64 -> too-large.
+        let big = Vec.filled<u8>(4096, 65)
+        let big_br = brotli.compress(big)
+        let dec2 = BodyDecoder.from_brotli()
+        match decode_push(mut dec2, big_br, true, 64, mut empty_out, signals, 0, wk, desc, out_ch) {
+            .Err(BridgeErr { code, .. }) => assert code == "too-large",
+            _ => assert false,
+        }
+
+        // 3. Compressed-input bound: input > max_bytes + 65536 rejected immediately before finish.
+        let huge_in = Vec.filled<u8>(66000, 0)
+        let dec3 = BodyDecoder.from_brotli()
+        match decode_push(mut dec3, huge_in, false, 64, mut empty_out, signals, 0, wk, desc, out_ch) {
+            .Err(BridgeErr { code, .. }) => assert code == "too-large",
+            _ => assert false,
+        }
+
+        // 4. Truncated stream -> network error.
+        let dec4 = BodyDecoder.from_brotli()
+        match decode_push(mut dec4, [139, 0], true, 64, mut empty_out, signals, 0, wk, desc, out_ch) {
+            .Err(BridgeErr { code, .. }) => assert code == "network",
+            _ => assert false,
+        }
+
+        // 5. Trailing garbage after valid stream -> network error.
+        let dec5 = BodyDecoder.from_brotli()
+        match decode_push(mut dec5, [139, 0, 128, 104, 105, 3, 255], true, 64, mut empty_out, signals, 0, wk, desc, out_ch) {
+            .Err(BridgeErr { code, .. }) => assert code == "network",
+            _ => assert false,
+        }
     }
 }

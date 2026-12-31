@@ -148,7 +148,7 @@ def source_paths(helper, rust=False):
     for item in helpers:
         scripts.add("verify_" + item.replace("-", "_") + ".py")
         scripts.update(DRIVERS[item])
-        paths.add(ROOT / "fuzz" / (item + ".blood"))
+        paths.add(ROOT / item / "fuzz_tests.blood")
     paths.update(ROOT / "scripts" / name for name in scripts)
     for folder in dependencies(helpers):
         paths.add(ROOT / folder / "package.blood")

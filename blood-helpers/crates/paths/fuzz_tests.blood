@@ -1,6 +1,5 @@
 namespace paths
 
-// UPSTREAM(blood/tape-needs-vm): the verifier stages tapes only for the VM run.
 test "addressable names remain ordinary components under both separator rules" (seed: u64, mut tape: std.Tape) {
     let labels = ["", "file", ".", "..", ".git", "a..b", "π", "📁", " ", "\0", "a\0b", "a:b",
         "con", "cOn.aux", "LPT¹", "COM¹.", "nul.txt", "a\\b", "a/b", "slash/."]

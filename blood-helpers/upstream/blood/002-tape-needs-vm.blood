@@ -1,5 +1,0 @@
-namespace repro
-
-test "a tape test runs under the guard" (seed: u64, mut t: std.Tape) {
-    assert t.pick(9) < 9 && seed == seed
-}

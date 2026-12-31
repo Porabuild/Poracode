@@ -1,6 +1,5 @@
 namespace pi
 
-// UPSTREAM(blood/tape-needs-vm): stage tape tests only for the VM run.
 test "pi cancel and timeout races cannot revive an earlier reply" (seed: u64, mut tape: std.Tape) {
     let r = PiRpcRegistry.new()
     let id = "k${tape.utf8(28)}"

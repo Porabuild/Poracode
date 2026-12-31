@@ -19,6 +19,58 @@ The Windows images are x86-64 PE32+. The available SwiftVM image is Windows 11 P
 
 **How to check it.** Run `node scripts/heavy-run-gate.mjs -- python3 -B blood-helpers/scripts/verify_supervisor_crates.py --smoke` from the repository root for a quick pass. [BENCHMARKS.md](crates/BENCHMARKS.md#reproduction) has the full command. The receipt is bound to the sources, so any change under `crates/` needs a new one. Local evidence is macOS arm64. The packaging workflow runs the Linux and Windows contracts.
 
+## Blood 0.0.28 upgrade
+
+The workspace moved from Blood 0.0.25 to 0.0.28. Remaining compiler and linker workarounds are in [upstream/INDEX.md](upstream/INDEX.md).
+
+**Retired upstream workarounds.**
+
+- **`B-002` (`tape-needs-vm`):** fuzz drivers moved from `fuzz/<helper>.blood` into `<helper>/fuzz_tests.blood` and run directly under both `blood test --guard` and `blood test --fuzz` without staging a separate workspace copy.
+- **`B-006` (`gui-subsystem`):** GUI helpers declare `ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]` in their Windows `Link` blocks (Blood 0.0.28 wires `/ENTRY:mainCRTStartup` automatically). `windows_release.py` and `_blood-helpers.yml` dropped `editbin.exe` patching while keeping the strict PE subsystem and `dumpbin.exe` static-CRT checks.
+- **`B-010` (`recursive-closure-callback`):** retired after verifying the repro passes on 0.0.28.
+
+**Dependency and CI changes.**
+
+- **Pure-Blood Brotli (`pkg/brotli`):** `hostd/remote_http_bridge` now uses Blood 0.0.28's pure-Blood `pkg/brotli` (`caps: []`, zero FFI) with bounded compressed input and decompressed output instead of vendored `libbrotli`. Static `libbrotli` builds were removed from `scripts/build-blood-helpers.py` and the `_blood-helpers.yml` cache key across all four targets.
+- **Static OpenSSL 3.5.10 retained (why `crypto.awslc` / `tls.awslc` were not adopted):** all four targets keep static OpenSSL 3.5.10 (and OS CommonCrypto/BCrypt/Schannel/libcurl for helpers) with zero `Unaudited` or `std.crypto` usage in production code due to five verified blockers on Blood 0.0.28:
+  1. `crypto/` (`oscrypto`) already uses OS CommonCrypto/BCrypt on macOS/Windows and `tls/` (`transport`) uses `libcurl`.
+  2. API gaps: `hostd/core/aead.c` needs 16-byte IV AES-GCM, HKDF-SHA256, and P-256 ECDH/ECDSA (not exposed by `crypto.Crypto`); `hostd/transport/tls_server.c` needs TLS 1.2 + 1.3, SHA-256 certificate fingerprint pinning/probing, PEM fingerprinting, OS root stores (`CertOpenSystemStoreW ROOT`, `/etc/ssl/cert.pem`, `NODE_EXTRA_CA_CERTS`), and fd I/O (`tls.awslc` is TLS 1.3-only, sans-I/O, without pinning or OS root integration).
+  3. Upstream marks both `crypto.awslc` and `tls.awslc` as early pre-alpha and unaudited bindings.
+  4. Windows CRT mismatch: upstream `awslc-5.19.0-1-windows-x64` static libraries are built with `MultiThreadedDLL` (`/MD`), incompatible with Poracode's static `/MT` CRT contract verified by `windows_release.py`.
+  5. `linux-*-musl` fail-closed: Blood manifests have no target-conditional `deps:`, and `crypto.awslc`/`tls.awslc` fail closed when building for `linux-*-musl` because no musl archive is published.
+- **Linux `--cli` musl staging fix:** `linux_release.prepare` now validates and stages only the C libraries required by the requested helpers (so `poracode-cli` validates OpenSSL 3 `libcrypto.a` without requiring `libsqlite3-sys` headers or Cargo registry sources), and `scripts/build-blood-helpers.py --cli` builds a dedicated `musl-cli` OpenSSL-only prefix when the full `musl` cache is absent.
+
+**Blood 0.0.25 against 0.0.28.** Measured on Apple M5 Pro (`macOS 27.2` arm64) comparing `blood 0.0.25` (`b79c50bc7cc`) against `blood 0.0.28` (`#43475fb3`), `--release` (`poracode-cli` at `--opt s`). Stripped size fell across all 12 programs (`-3.2%`, `-1.01 MB` total), workspace `blood check` dropped `-24%` cold (`2,545 -> 1,943 ms`) and `-33%` warm (`18.6 -> 12.4 ms`), and interleaved A/B runtime benchmarks (9 alternating samples) stayed level within `±3%`.
+
+| Program                    |  0.0.25 stripped |  0.0.28 stripped |    Size Δ |
+| -------------------------- | ---------------: | ---------------: | --------: |
+| `credstore`                |        503,112 B |        502,504 B |     -0.1% |
+| `usage-scanner`            |      1,033,280 B |        999,600 B |     -3.3% |
+| `relay-server`             |        700,744 B |        650,552 B |     -7.2% |
+| `git-helper`               |      2,105,392 B |      2,004,080 B |     -4.8% |
+| `mcp-relay`                |      1,051,912 B |      1,001,912 B |     -4.8% |
+| `execd`                    |      2,996,056 B |      2,944,488 B |     -1.7% |
+| `hook`                     |        768,504 B |        751,400 B |     -2.2% |
+| `chrome-native-host`       |        534,296 B |        500,632 B |     -6.3% |
+| `poracode-cli` (`--opt s`) |      1,770,832 B |      1,753,904 B |     -1.0% |
+| `hostdb-writer`            |      5,939,312 B |      5,639,696 B |     -5.0% |
+| `computer-use-helper`      |      1,314,288 B |      1,229,616 B |     -6.4% |
+| `poracode-hostd`           |     13,232,136 B |     12,964,360 B |     -2.0% |
+| **Total (12 programs)**    | **31,949,864 B** | **30,942,744 B** | **-3.2%** |
+
+| Interleaved A/B runtime (n=9)    |  0.0.25 |  0.0.28 | Change |
+| -------------------------------- | ------: | ------: | -----: |
+| `credstore` vault ops/s          |   121.9 |   121.7 |  level |
+| `execd` PTY MiB/s                |   117.5 |   115.8 |  level |
+| `poracode-cli` commands/s        |   155.6 |   151.8 |  level |
+| `usage-scanner` MiB/s            | 1,316.5 | 1,295.6 |  level |
+| `hook` forward ms                |    4.58 |    4.65 |  level |
+| `chrome-native-host` exchange ms |    6.94 |    7.00 |  level |
+| `mcp-relay` HTTP probe ms        |   11.41 |   11.34 |  level |
+
+- **macOS `0.0.28` verification:** `build.py --verify --seeds 30 --fuzz 50` passed (`check`, `lint` 0 findings, `--guard` 355/355, `--seeds 30` 58/58, in-place `--fuzz 50` 30/30); `verify_hostd.py` passed (32 packages / 345 guarded tests); `verify_supervisor_crates.py --smoke` passed (12 native drivers linked); `computer-use-helper` evidence regenerated (385/385 mutations, 2,399 paired cases, `check_parity --recorded` + 21/21 `test_evidence.py`); `--verify-cli` (4,559 comparisons across 90 cases), `--verify-hostdb`, `--verify-hostd`, and `--verify-staged` all passed.
+- **`poracode-hostd` (7 samples under host load):** idle RSS `15.02 -> 14.94 MiB`, `env` `6,274 -> 6,256 req/s`, `ws` `31,490 -> 30,437 msg/s`, 8 MiB bridge `572 -> 504 MiB/s`, startup `27.1 -> 30.8 ms`.
+
 ## Blood 0.0.25 upgrade
 
 The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker workarounds are in [upstream/INDEX.md](upstream/INDEX.md).
@@ -735,10 +787,10 @@ During qualification the Windows reference completed an outstanding read after p
 
 ## Platform details
 
-- Blood 0.0.25 rejects symlinks in a loaded workspace. The build copies headers and archives, keeps compiler stores outside the checkout, and runs link fixtures outside the source tree. The generated Unicode data comes from the same locked Unicode 16 regex tables as the executor. The Git folding tables use Unicode 17. Both include their respective data licenses.
-- The guarded engine cannot run the tape used by the fuzzer in this release. The build driver tests the regular workspace under the guard, then copies the same sources and the tape drivers into a temporary workspace for the VM fuzz pass.
-- With Blood 0.0.23, Intel macOS builds needed `--lto full` because of an LLVM relocation error. Blood 0.0.25 builds all eight programs without it. The universal build checks the arm64 and Intel hello replies individually. macOS x86-64 runs under Rosetta on this machine.
-- Blood emits console PE files by default. Windows packaging uses [Microsoft EDITBIN](https://learn.microsoft.com/en-us/cpp/build/reference/subsystem?view=msvc-170) to select the Windows subsystem of every program whose Rust image has it (usage scanner, Git helper, executor, hook, service launcher and PTY job owner), leaving the inherited-process-pipe entry point intact. Each image must match the Rust subsystem.
+- Blood 0.0.28 rejects symlinks in a loaded workspace. The build copies headers and archives, keeps compiler stores outside the checkout, and runs link fixtures outside the source tree. The generated Unicode data comes from the same locked Unicode 16 regex tables as the executor. The Git folding tables use Unicode 17. Both include their respective data licenses.
+- On Blood 0.0.28, tape fuzz drivers live alongside their packages as `<helper>/fuzz_tests.blood` and run directly under both `blood test --guard` and `blood test --fuzz` without staging a separate workspace copy.
+- With Blood 0.0.23, Intel macOS builds needed `--lto full` because of an LLVM relocation error. Blood 0.0.25 and 0.0.28 build all programs without it. The universal build checks the arm64 and Intel hello replies individually. macOS x86-64 runs under Rosetta on this machine.
+- Blood emits console PE files by default. On Blood 0.0.28, GUI helpers (usage scanner, Git helper, executor, hook, service launcher, PTY job owner, and hostd Windows desktop role binaries) declare `ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]` in their Windows `Link` blocks, which auto-wires `/ENTRY:mainCRTStartup` without `EDITBIN`. Packaging verifies each image matches the expected subsystem and has no dynamic MSVC CRT imports via `dumpbin`.
 - On Ubuntu the default linker ignored Blood's packed-relative-relocations option. The isolated Clang wrapper used the `ld.lld` supplied in the temporary Rust toolchain. The executor needs GNU libc and system OpenSSL 3. The other nine helpers were built for musl with no dynamic loader. The TLS relay still uses the receiving host's trust anchors.
 - The Windows fixture runner assigns the Rust test process to a private Windows job before resume. This prevents its own unrelated test `ping` children from holding a temporary directory after the test runner exits. No test retry or longer test deadline is used.
 

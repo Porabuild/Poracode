@@ -123,7 +123,7 @@ class VerificationTests(unittest.TestCase):
         self.assertIn(ROOT / "process/input.c", source_paths("pty-job-owner"))
         for helper in HELPERS:
             paths = source_paths(helper)
-            self.assertIn(ROOT / "fuzz" / (helper + ".blood"), paths)
+            self.assertIn(ROOT / helper / "fuzz_tests.blood", paths)
             self.assertIn(ROOT / "common/wire.blood", paths)
 
     def test_linux_cannot_stage_a_dynamic_portable_image(self):

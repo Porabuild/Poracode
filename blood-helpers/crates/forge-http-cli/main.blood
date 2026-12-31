@@ -1,0 +1,10 @@
+namespace forge_http_cli
+
+// The standalone distro entry receives exactly one framed-by-EOF request.
+// Other hosts call forge_http.serve() in-process, without trusting a distro environment.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    if !(std.os.target() is .Linux) || std.os.args() != ["--forge-http-stdio"] { return 1 }
+    provide { forge_http.Native, transport.Native, std.sys.TlsRoots.Live } {
+        if (try forge_http.serve_distro_stdio()).is_ok() { 0 } else { 1 }
+    }
+}

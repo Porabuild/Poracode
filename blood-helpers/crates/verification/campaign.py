@@ -54,17 +54,46 @@ def selected_plan(links, plan, platform_name, staged):
     return selected
 
 
+FUZZ_PACKAGES = {
+    "acp": ("supervisor/acp",),
+    "base": ("framing", "json-fields", "supervisor/streams"),
+    "codex": ("supervisor/providers/codex",),
+    "control": ("supervisor/core",),
+    "helpers": ("forge-http", "hello"),
+    "muse": ("supervisor/providers/muse",),
+    "stdio": ("supervisor/providers/devin", "supervisor/providers/pi"),
+    "terminal": ("terminal",),
+    "transport": ("supervisor/transport",),
+    "trees": ("paths", "watch"),
+    "webstream": ("supervisor/providers/claude_stream", "supervisor/providers/opencode"),
+    "workflow": (
+        "supervisor/sidecar",
+        "supervisor/skills",
+        "supervisor/subagents",
+        "supervisor/tool-filter",
+        "supervisor/workflow",
+    ),
+}
+
+
+def fuzz_files(groups):
+    known = {pkg for pkgs in FUZZ_PACKAGES.values() for pkg in pkgs}
+    actual = {p.parent.relative_to(CRATES).as_posix() for p in CRATES.rglob("fuzz_tests.blood")}
+    if known != actual:
+        raise ValueError(f"fuzz package map mismatch: missing={sorted(actual - known)}, extra={sorted(known - actual)}")
+    return [f"{pkg}/fuzz_tests.blood" for group in groups for pkg in FUZZ_PACKAGES[group]]
+
+
 def tape_names(groups):
     names = set()
-    for group in groups:
-        for path in (CRATES / "fuzz" / group).glob("*.blood"):
-            text = path.read_text(encoding="utf-8")
-            ns = NAMESPACE.search(text)[1]
-            for test in BLOOD_TEST.findall(text):
-                name = ns + "." + test
-                if name in names:
-                    raise ValueError(f"duplicate tape {name}")
-                names.add(name)
+    for rel in fuzz_files(groups):
+        text = (CRATES / rel).read_text(encoding="utf-8")
+        ns = NAMESPACE.search(text)[1]
+        for test in BLOOD_TEST.findall(text):
+            name = ns + "." + test
+            if name in names:
+                raise ValueError(f"duplicate tape {name}")
+            names.add(name)
     return names
 
 

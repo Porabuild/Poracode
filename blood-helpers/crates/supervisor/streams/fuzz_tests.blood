@@ -1,6 +1,5 @@
 namespace streams
 
-// UPSTREAM(blood/tape-needs-vm): the verifier stages tapes only for the VM run.
 test "bounded NDJSON reads advance or report incomplete input" (seed: u64, mut tape: std.Tape) {
     let count = tape.pick(400)
     let data: Vec<u8> = []

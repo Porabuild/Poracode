@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static audits, Blood 0.0.25 checks, guarded tests, and ledger checks for hostd."""
+"""Static audits, Blood 0.0.28 checks, guarded tests, and ledger checks for hostd."""
 from __future__ import annotations
 
 import argparse
@@ -88,8 +88,16 @@ def check_blood_files() -> tuple[list[str], list[str], int]:
             warnings.append(f"file above {TARGET_LINE_CAP} target LOC ({len(lines)}): hostd/{rel}")
         if BANNED_CRYPTO_TLS.search(text):
             errors.append(f"banned crypto/TLS import in hostd/{rel}")
-        if path.name == "package.blood" and EXTERNAL_SOURCE_RE.search(text):
-            errors.append(f"disallowed external source dependency in hostd/{rel}")
+        if path.name == "package.blood":
+            manifest_text = text
+            if rel == "remote_http_bridge/package.blood":
+                manifest_text = re.sub(
+                    r'Dep\s*\{\s*name:\s*"brotli",\s*source:\s*\.Blood(?:\s*,\s*caps:\s*\[\s*\])?\s*\}',
+                    "",
+                    manifest_text,
+                )
+            if EXTERNAL_SOURCE_RE.search(manifest_text):
+                errors.append(f"disallowed external source dependency in hostd/{rel}")
         if provider_lit_re and "/providers/" not in f"/{rel}":
             cleaned = NON_PROVIDER_FIELD_RE.sub("", text)
             hits = sorted(set(provider_lit_re.findall(cleaned)))

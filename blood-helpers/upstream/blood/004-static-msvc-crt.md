@@ -1,6 +1,6 @@
 # The static MSVC runtime cannot be selected
 
-- **Upstream:** `anomalyco/blood@v0.0.25`
+- **Upstream:** `anomalyco/blood@v0.0.28`
 - **Platforms:** Windows
 - **State:** Reproduced on 0.0.25 and 0.0.28.
 - **Tracking:** [#2077](https://github.com/anomalyco/blood/issues/2077) (open duplicate; reproduced on `0.0.28`)

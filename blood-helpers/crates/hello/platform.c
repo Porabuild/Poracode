@@ -6,7 +6,7 @@
 
 int32_t pc_hello_supported(void) {
 #if defined(__APPLE__)
-    // UPSTREAM(blood/macos-deployment-floor): 0.0.25 emits minos 15.0 (Darwin 24).
+    // UPSTREAM(blood/macos-deployment-floor): 0.0.28 emits minos 15.0 (Darwin 24) by default.
     struct utsname name;
     if (uname(&name) != 0) return 0;
     char *tail;
