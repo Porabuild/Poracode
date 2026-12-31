@@ -133,11 +133,7 @@ pub fn dispatch_http_with_loopback(
             }
             found
         } }
-        if hostd_transport.has_scope(scopes, "terminal:read") && req.header("x-poracode-local-events").is_none() {
-            serve_terminal_socket(ctx, conn, req, leftover, sid, scopes)
-        } else {
-            hostd_ws.serve_ws_connection(conn, req, leftover, sid, scopes, ctx.bus, ctx.auth, ctx.cross_host_relay, ctx.ws_active, ctx.shutdown)
-        }
+        serve_terminal_socket(ctx, conn, req, leftover, sid, scopes)
         return false
     }
     if hostd_device_workspace.parse_preview_ws_route(req.path) is .Some((tid, sid, channel)) {

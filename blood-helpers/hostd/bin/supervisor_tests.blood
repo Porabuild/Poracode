@@ -45,3 +45,39 @@ test "backend flag is consumed without forwarding control values to the host par
     }
     assert select_backend(["--serve", "--helper-backend"]) is .Err(_)
 }
+
+test "git commit summary skips hook output and short or uppercase tokens" {
+    let output = "[STARTED] lint-staged\n[main 1234]\n[main ABCDEFG]\n[main 123abcd] hello\n"
+    assert commit_hash(output) == .Some("123abcd")
+    assert commit_hash("[main (root-commit) deadbeef] first") == .Some("deadbeef")
+    assert commit_hash("[COMPLETED] tasks\n[bad]\n").is_none()
+}
+
+test "saved terminal tails begin on a UTF-16 scalar boundary" {
+    let raw = Vec.filled<u8>(131074, 0)
+    raw[0] = 61
+    raw[1] = 216
+    raw[2] = 0
+    raw[3] = 222
+    raw[4] = 65
+    let snapshot = hostdb.record([("utf16le", .Str(std.enc.base64_str(raw, .Standard)))])
+    let tail = saved_tail(snapshot)
+    assert tail.len() == 65535 && tail[0] == 65
+}
+
+test "one forwarded sidecar completion suppresses only its matching protocol completion" {
+    let session = Session { ticket: 1, sidecar: true }
+    let event = hostdb.record([("type", .Str("turn.completed")), ("turnId", .Str("turn-a"))])
+    assert first_completion(mut session, event)
+    event.set_text("type", "turn_completed")
+    assert !first_completion(mut session, event)
+    event.set_text("turnId", "turn-b")
+    assert first_completion(mut session, event)
+}
+
+test "only native path boundaries imply project containment" {
+    assert inside_project("/repo", "/repo")
+    assert inside_project("/repo", "/repo/nested")
+    assert !inside_project("/repo", "/repo-other")
+    assert inside_project("/repo", "/repo\\other") == (std.os.target() is .Windows)
+}

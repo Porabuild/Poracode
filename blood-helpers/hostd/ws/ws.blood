@@ -53,6 +53,25 @@ pub fn serve_ws_connection(
     active_ws: std.sync.Shared<std.sync.Mutex<u64>>,
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>
 ) needs { hostd_transport.NetNative, hostd_core.SignalNative, oscrypto.Native, std.sys.Clock } {
+    serve_ws_with_terminals(conn, req, initial, session_id, scopes, bus, auth, relay, active_ws, shutdown) { _ => true }
+}
+
+// A socket has exactly one handshake, decoder, replay cursor and revocation
+// check. A terminal subscriber consumes watch requests and drains live output
+// before each poll. The callback never runs with a bus or auth lock held.
+pub fn serve_ws_with_terminals(
+    conn: hostd_transport.Conn,
+    req: hostd_transport.HttpRequest,
+    initial: [u8],
+    session_id: str,
+    scopes: Vec<str>,
+    bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    relay: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>,
+    active_ws: std.sync.Shared<std.sync.Mutex<u64>>,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    terminal: Option<hostdb.J> -> bool
+) needs { hostd_transport.NetNative, hostd_core.SignalNative, oscrypto.Native, std.sys.Clock } {
     let key = req.header("sec-websocket-key") ?? ""
     let .Some(handshake) = accept_header(key) else {
         let _ = hostd_transport.write_response(conn, hostd_transport.error_response(400, "bad_request", "Missing Sec-WebSocket-Key", false))
@@ -96,6 +115,7 @@ pub fn serve_ws_connection(
     let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 5000)
 
     let paired = !is_local_admin_ws(conn, req, scopes)
+    let can_watch = paired && hostd_transport.has_scope(scopes, "terminal:read")
     let strict_epoch = req.query_param("eventEpoch") == .Some("v1")
     let after_seq = parse_ws_cursor(req)
     let raw_epoch = parse_ws_declared_epoch(req)
@@ -169,6 +189,7 @@ pub fn serve_ws_connection(
                 }
             }
         } }
+        if can_watch && !terminal(.None) { return }
         if registered_relay {
             let relay_out = relay.with_mutex { mut r => r.take_outbound_frames(conn_id) }
             for rf in relay_out { pending.push(rf.clone()) }
@@ -225,7 +246,7 @@ pub fn serve_ws_connection(
                                         return
                                     }
                                 }
-                                if !handle_client_text(conn, text, now_ms, conn_id, scopes, relay) { return }
+                                if !handle_client_text(conn, text, now_ms, conn_id, scopes, relay, can_watch, terminal) { return }
                             }
                         } else {
                             frag_opcode = .Some(fop)
@@ -252,7 +273,7 @@ pub fn serve_ws_connection(
                                         return
                                     }
                                 }
-                                if !handle_client_text(conn, text, now_ms, conn_id, scopes, relay) { return }
+                                if !handle_client_text(conn, text, now_ms, conn_id, scopes, relay, can_watch, terminal) { return }
                             }
                         }
                     }
@@ -268,11 +289,15 @@ priv fn handle_client_text(
     now_ms: u64,
     conn_id: str,
     scopes: Vec<str>,
-    relay: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>
+    relay: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>,
+    can_watch: bool, terminal: Option<hostdb.J> -> bool
 ) -> bool needs { hostd_transport.NetNative } {
     let doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return true }
     if !doc.is_object() { return true }
     let kind = doc.str_at("type") ?? ""
+    if can_watch && (kind == "terminal-watch" || kind == "terminal-unwatch") {
+        return terminal(.Some(move doc))
+    }
     if kind == "ping" {
         let out = std.bytes.Bytes.with_capacity(96)
         out.push_str("{\"type\":\"pong\",\"receivedAt\":$now_ms")

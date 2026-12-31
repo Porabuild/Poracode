@@ -10,9 +10,9 @@ pub fn empty_git_snapshot() -> hostdb.J {
 }
 
 pub fn project_git_status(
-    mut inbox: SupervisorInbox, mut bus: hostd_transport.EventBusData,
+    mut inbox: SupervisorInbox,
     host: str, project: str, status: hostdb.J, now: u64
-) {
+) -> Option<str> {
     let rev = (inbox.git_state.unsigned_at("revision") ?? 0) + 1
     let item = hostdb.J.object()
     let target = hostdb.J.object()
@@ -24,7 +24,7 @@ pub fn project_git_status(
     let key = "project\0${hostd_core.utf16_len(host)}:$host\0${hostd_core.utf16_len(project)}:$project"
     let projects = inbox.git_state.copy_at("projects")
     projects.set(key, item.clone())
-    if projects.serde().len() > 4194304 { return }
+    if projects.serde().len() > 4194304 { return .None }
     inbox.git_state.set("revision", .Int(rev.to_i64()))
     inbox.git_state.set("projects", move projects)
     let change = hostdb.J.object()
@@ -35,5 +35,5 @@ pub fn project_git_status(
     let ev = hostdb.J.object()
     ev.set_text("type", "remote-git-state")
     ev.set("patch", move patch)
-    let _ = bus.publish("remote-git-state", ev.serde())
+    .Some(ev.serde())
 }

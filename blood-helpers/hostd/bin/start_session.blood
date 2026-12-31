@@ -15,34 +15,6 @@ priv fn agent_command(search: supervisor_host_core.BinarySearchSnapshot, kind: s
     .None
 }
 
-priv fn thread_launch(ctx: hostd_http_v3.ServerContext, tid: str, body: hostdb.J)
-    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, std.sys.Clock, oscrypto.Native } {
-    ctx.db.with_mutex { mut db => {
-        hostd_repositories.refuse_experiment_candidates(mut db, [tid.clone()])?
-        let query = hostdb.record([("id", .Str(tid.clone()))])
-        let .Ok(saved) = db.exec_op_code("read_thread", query.clone()) else { return .Err(failed("Thread lookup failed.")) }
-        let row = saved.clone()
-        if saved.is_null() && body.is_true("createIfMissing") {
-            let create = body.clone()
-            create.set_text("kind", "create")
-            if !create.has("title") { create.set_text("title", "Untitled") }
-            let _ = ctx.bus.with_mutex { mut bus => {
-                hostd_repositories.run_thread_command_guarded(mut db, mut bus, ctx.removals, tid, create, hostd_core.now_unix_ms())
-            } }?
-            let .Ok(inserted) = db.exec_op_code("read_thread", move query) else { return .Err(failed("Thread lookup failed.")) }
-            row = inserted
-        }
-        let .Some(pid) = row.owned_at("projectId") else {
-            return .Err(hostd_repositories.domain_err(404, "thread_not_found", "Thread not found."))
-        }
-        if (ctx.removals.with_mutex { mut r => r.refused_start(tid, pid) }) is .Some(err) { return .Err(err) }
-        let request = hostdb.record([("id", .Str(pid))])
-        let .Ok(project) = db.exec_op_code("read_project", move request) else { return .Err(failed("Project lookup failed.")) }
-        row.set("projectLocation", project.copy_at("location"))
-        .Ok(row)
-    } }
-}
-
 priv fn dimension(size: hostdb.J, field: str, fallback: u64) -> Result<u16, hostd_repositories.DomainError> {
     let value = if size.has(field) { size.unsigned_at(field) ?? 0 } else { fallback }
     if value == 0 || value > 32767 { return .Err(invalid("Invalid terminal size.")) }
@@ -78,7 +50,7 @@ priv fn start_session(
     if agent && body.is_true("createIfMissing") && (body.str_at("worktreePath") ?? "").is_empty() {
         return .Err(invalid("worktreePath is required."))
     }
-    let launch = if agent { thread_launch(ctx, tid, body)? } else { body.clone() }
+    let (launch, create) = if agent { thread_launch(ctx, tid, body)? } else { (body.clone(), false) }
     if agent {
         let saved_config = launch.copy_at("config")
         let requested_config = body.copy_at("config")
@@ -95,12 +67,17 @@ priv fn start_session(
     let structured = agent && launch.str_at("presentationMode") == .Some("gui")
     if !structured && prompt.len() >= supervisor_host_core.MAX_EXECD_INPUT_CHUNK_BYTES { return .Err(invalid("Prompt too large.")) }
     let kind = launch.owned_at("agentKind") ?? ""
+    let resume = launch.copy_at("sessionRef").owned_at("providerSessionId")
     let node = if agent {
-        match svc.select_sidecar(kind, launch.copy_at("config"), structured) {
+        match svc.select_sidecar(kind, launch.copy_at("config"), structured, resume) {
             .Ok(selected) => selected,
             .Err(msg) => return .Err(hostd_repositories.domain_err(400, "unsupported_runtime_selection", msg)),
         }
     } else { false }
+    if agent {
+        cwd = real_directory(cwd)?
+        if !verify_checkout(ctx, mut owner, mut pipes, job, launch, cwd)? { return .Ok(.None) }
+    }
     let program = if node {
         let .Some(exe) = owner.options.node else { return .Err(failed("Sidecar executable unavailable.")) }
         exe.clone()
@@ -123,15 +100,16 @@ priv fn start_session(
             let env: Map<str, str> = Map.new()
             if owner.options.electron { env.insert("ELECTRON_RUN_AS_NODE", "1") }
             cmd.env = .Some(provider_child.environment(env, owner.search.inherited_env, .None))
-            session.opening = supervisor_host_providers.sidecar_open(session.instance, tid, config, kind, cwd)
+            session.opening = supervisor_host_providers.sidecar_open(session.instance, tid, config, kind, cwd, resume)
         } else {
             let .Some(args) = supervisor_host_providers.structured_args(kind) else { return .Err(failed("Structured transport unavailable.")) }
             cmd.args = args
             cmd.env = .Some(provider_child.environment(supervisor_host_providers.structured_env(kind), owner.search.inherited_env, .None))
         }
+        if create { save_launch(ctx, tid, launch)? }
         let (_, init) = match svc.open_session(supervisor_host_providers.LiveSessionRequest {
             thread_id: tid.clone(), worktree_path: cwd.clone(), agent_kind: kind.clone(), command: program.clone(),
-            sidecar: node, remote_session_id: launch.copy_at("sessionRef").owned_at("providerSessionId"),
+            sidecar: node, remote_session_id: resume.clone(),
             model: config.owned_at("model") ?? "default", now_ms: hostd_core.now_unix_ms(),
         }) {
             .Ok(pair) => pair,
@@ -150,6 +128,7 @@ priv fn start_session(
             .Err(msg) => return .Err(invalid(msg)),
         }
         let .Some(request) = hostdb.read_json(spec.to_exec_json().encode()) else { return .Err(invalid("Invalid launch.")) }
+        if create { save_launch(ctx, tid, launch)? }
         if agent {
             let query = hostdb.record([("threadId", .Str(tid.clone()))])
             let .Ok(baseline) = ctx.db.with_mutex { mut db => db.exec_op_code("read_terminal_baseline", move query) }

@@ -60,15 +60,17 @@ priv fn git_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_reposito
 }
 
 priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
-    job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    job: hostd_repositories.SupervisorRequest, move waiting_launch: Option<hostd_repositories.SupervisorRequest>) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
     needs { hostdb.Engine, std.sys.Process, provider_child.Native, hostd_core.FsNative, paths.Native } {
     let method = job.procedure
     let body = job.payload
     let args = git_args(method, body)?
-    let .Some(helper) = owner.options.git else { return .Err(failed("Git helper unavailable.")) }
+    if method == "prepareWorktree" && (body.str_at("worktreePath") ?? "").trim().is_empty() {
+        return .Err(invalid("worktreePath is required."))
+    }
     let id = body.owned_at("projectId") ?? ""
     let project = if method == "relocateProject" {
-        let path = body.owned_at("path") ?? body.copy_at("newLocation").owned_at("path") ?? ""
+        let path = body.copy_at("newLocation").owned_at("path") ?? ""
         hostd_repositories.validate_project_path(path, std.os.target() is .Windows)?
         let loc = hostd_repositories.derive_location(path, std.os.target() is .Windows)
         ctx.db.with_mutex { mut db => hostd_repositories.check_relocation(mut db, id, loc) }?
@@ -91,8 +93,9 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     let .Some(pid) = project.owned_at("id") else {
         return .Err(hostd_repositories.domain_err(404, "project_not_found", "Project not found."))
     }
+    let .Some(helper) = owner.options.git else { return .Err(failed("Git helper unavailable.")) }
     let loc = project.copy_at("location")
-    let cwd = if method == "relocateProject" { body.owned_at("path") ?? body.copy_at("newLocation").owned_at("path") ?? "" }
+    let cwd = if method == "relocateProject" { body.copy_at("newLocation").owned_at("path") ?? "" }
         else { loc.owned_at("path") ?? "" }
     if cwd.is_empty() { return .Err(invalid("A native project location is required.")) }
     let class = supervisor_host_workspace.classify_git_process(args)
@@ -122,9 +125,9 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     cmd.cwd = ctx.root.clone()
     cmd.args = [if status { "--serve-v3" } else { "--exec-v1" }]
     cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
-    let state = Session { ticket: job.id, method: method.clone(), project: pid, cwd, deadline: job.deadline,
+    let state = Session { ticket: job.id, waiting_launch, method: method.clone(), project: pid, cwd, deadline: job.deadline,
         instance: body.owned_at("worktreePath") ?? body.owned_at("path") ?? "", git_class: .Some(class), before: project,
-        prompt: body.owned_at("message") ?? "", agent: method == "relocateProject" && body.has("newLocation") }
+        prompt: body.owned_at("message") ?? "" }
     if !queue_frame(mut state, request.serde()) { return .Err(invalid("Git request too large.")) }
     if owner.git.try_acquire(class, git_environment()) is .Err(reason) {
         return .Err(hostd_repositories.domain_err(503, "git_admission_wait_timeout", reason))
@@ -160,20 +163,17 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
             if current.copy_at("location").serde() != session.before.copy_at("location").serde() {
                 return .Err(hostd_repositories.domain_err(409, "project_conflict", "Project location changed."))
             }
-            ctx.bus.with_mutex { mut bus => {
-                ctx.removals.with_mutex { mut state => {
-                    hostd_repositories.project_git_status(mut state.supervisor, mut bus, ctx.desktop_id, session.project, status, now)
-                } }
+            let event = ctx.removals.with_mutex { mut state => {
+                hostd_repositories.project_git_status(mut state.supervisor, ctx.desktop_id, session.project, status, now)
             } }
+            if event is .Some(json) {
+                ctx.bus.with_mutex { mut bus => { let _ = bus.publish("remote-git-state", json) } }
+            }
             .Ok(status)
         },
         "gitAddWorktree" => .Ok(hostdb.record([("path", .Str(session.instance.clone()))])),
         "gitCommit" => {
-            let first = text.find("]") catch { NotFound { .. } => 0u64 }
-            let hash = ""
-            let prefix = text[0..first].clone()
-            for part in prefix.split(" ") { hash = part.clone() }
-            if hash.is_empty() || !std.enc.is_lower_hex(hash) {
+            let .Some(hash) = commit_hash(text) else {
                 return .Err(hostd_repositories.domain_err(503, "command_outcome_uncertain", "Committed, but the revision could not be read."))
             }
             .Ok(hostdb.record([("hash", .Str(hash)), ("message", .Str(session.prompt.clone()))]))
@@ -194,16 +194,10 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
             .Err(invalid_tree())
         },
         "relocateProject" => {
-            if session.agent {
-                let count: i64 = 0
-                let errors = response.owned_at("stderr") ?? ""
-                for line in errors.split("\n") { if line.starts_with("repair:") { count += 1 } }
-                return .Ok(hostdb.record([("repairedWorktrees", .Int(count))]))
-            }
-            let loc = hostd_repositories.derive_location(session.cwd, std.os.target() is .Windows)
-            ctx.db.with_mutex { mut db => ctx.bus.with_mutex { mut bus => {
-                hostd_repositories.complete_relocation(mut db, mut bus, session.project, session.before, loc)
-            } } }
+            let count: i64 = 0
+            let errors = response.owned_at("stderr") ?? ""
+            for line in errors.split("\n") { if line.starts_with("repair:") { count += 1 } }
+            .Ok(hostdb.record([("repairedWorktrees", .Int(count))]))
         },
         _ => .Ok(.Null),
     }
@@ -286,4 +280,17 @@ priv fn enqueue_setup(ctx: hostd_http_v3.ServerContext, s: Session) -> Result<bo
         })
         .Ok(true)
     } }
+}
+
+priv fn commit_hash(output: str) -> Option<str> {
+    for line in output.split("\n") {
+        let header = line.trim()
+        if !header.starts_with("[") { continue }
+        let end = header.find("]") catch { NotFound { .. } => continue }
+        let bracket = header[1..end].clone()
+        let hash = ""
+        for part in bracket.split(" ") { if !part.is_empty() { hash = part.clone() } }
+        if hash.len() >= 7 && std.enc.is_lower_hex(hash) { return .Some(hash) }
+    }
+    .None
 }

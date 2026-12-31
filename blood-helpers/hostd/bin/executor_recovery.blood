@@ -73,6 +73,8 @@ priv fn saved_tail(saved: hostdb.J) -> Vec<u8> {
     let bytes = std.enc.base64_decode_vec(saved.str_at("utf16le") ?? "", .Standard) catch { std.Malformed { .. } => return [] }
     let text = std.text.Builder.new()
     let start = bytes.len().saturating_sub(131072)
+    start -= start % 2
+    if start + 1 < bytes.len() && (bytes[start + 1] & 252) == 220 { start += 2 }
     hostdb.exports.push_utf16(mut text, bytes[start..bytes.len()])
     std.bytes.of_str(hostdb.exports.to_text(std.text.Builder.finish(move text)))
 }

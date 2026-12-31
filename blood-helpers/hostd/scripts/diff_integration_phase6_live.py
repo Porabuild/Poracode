@@ -83,6 +83,24 @@ def event_until(ws, tid, predicate):
     raise AssertionError((tid, output[-150:]))
 
 
+def expect_turn(ws, tid, reply):
+    # Rust may coalesce the last delta and completion into the same frame.
+    seen = False
+
+    def completed(envelope, _):
+        nonlocal seen
+        batch = envelope.get("events", [envelope.get("event", envelope)])
+        for event in batch:
+            if event.get("type") == "content.delta" and event.get("delta") == reply:
+                seen = True
+            if event.get("type") == "turn.completed":
+                assert seen and event["state"] == "completed", batch
+                return True
+        return False
+
+    event_until(ws, tid, completed)
+
+
 def git_case(binary):
     with host(binary) as (c, project, _):
         payload = {"projectLocation": project["location"]}
@@ -207,6 +225,10 @@ while IFS= read -r line; do printf 'response:%s\\n' "$line"; done
         with closing(sqlite3.connect(root / "state.sqlite")) as db:
             row = db.execute("SELECT output_length FROM thread_terminal_scrollback WHERE thread_id=?", (tid,)).fetchone()
             assert row and row[0] >= len("response:hello-agent"), row
+        history_path = f"/api/threads/{tid}/history"
+        history = c.call(history_path)
+        assert "response:hello-agent" in history.get("terminalScrollback", ""), history.keys()
+        assert not c.call(history_path + "?omitScrollback=1").get("terminalScrollback")
 
 
 def acp_case(binary):
@@ -258,8 +280,7 @@ for line in sys.stdin:
         try:
             c.call("/api/threads/start", {**base, "threadId": tid, "prompt": "say hello", "initialSize": {"cols": 90, "rows": 24},
                                           "projectLocation": project["location"]})
-            event_until(ws, tid, lambda e, _: "fixture-response" in json.dumps(e))
-            event_until(ws, tid, lambda e, _: "turn.completed" in json.dumps(e))
+            expect_turn(ws, tid, "fixture-response")
             c.call(f"/api/threads/{tid}/close", {})
         finally:
             ws.close()
@@ -356,7 +377,7 @@ def worktree_case(binary):
         assert str(moved.resolve()) in (checkout / ".git").read_text()
 
 
-def sidecar_case(binary):
+def sidecar_case(binary, *, expect_exit_event=True):
     import shutil
     node = shutil.which("node")
     assert node, "Node is required for the lazy sidecar fixture"
@@ -370,18 +391,19 @@ const send = msg => console.log(JSON.stringify(msg));
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { type, sessionId, turnId, prompt } = JSON.parse(line);
   if (type === "hello") send({type, protocolVersion:6, sidecarVersion:"test"});
-  if (type === "start_session" && JSON.parse(line).providerId !== "grok") process.exit(2);
+  if (type === "start_session" && JSON.parse(line).providerId !== "cursor") process.exit(2);
   if (type === "start_session") send({type:"session_started", sessionId});
   if (type === "send_prompt") {
     send({type:"runtime_event", sessionId, event:{type:"item.started", itemId:"fixture", itemType:"assistant_message"}});
     send({type:"runtime_event", sessionId, event:{type:"content.delta", itemId:"fixture", stream:"assistant_text", delta:prompt + "-reply"}});
-    send({type:"turn_completed", sessionId, turnId});
+    send({type:"runtime_event", sessionId, event:{type:"turn.completed", turnId, state:"completed"}});
+    send({type:"turn_completed", sessionId, turnId, stopReason:"end_turn"});
   }
   if (type === "end_session") process.exit(0);
 });
 """)
         flags = ["--supervisor-executable", node, "--supervisor-entry", str(script)]
-        with host(binary, flags=flags) as (c, project, _):
+        with host(binary, flags=flags, extra_env={"PORACODE_NODE_PATH": node, "PORACODE_SIDECAR_PATH": str(script)}) as (c, project, _):
             tid = str(uuid.uuid4())
             base = {"agentKind": "grok", "projectId": project["id"],
                     "config": {"model": "default", "runtimeVariant": "sdk"},
@@ -395,12 +417,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
                            "prompt": "sidecar", "initialSize": {"cols": 90, "rows": 24}}
                 c.call("/api/v1/thread-runtime/start", payload)
                 assert marker.exists()
-                event_until(ws, tid, lambda e, _: "sidecar-reply" in json.dumps(e))
-                event_until(ws, tid, lambda e, _: "turn.completed" in json.dumps(e))
+                expect_turn(ws, tid, "sidecar-reply")
                 c.call("/api/v1/thread-runtime/procedure",
                        {"procedure": "ensureThreadRunning", "payload": {**payload, "prompt": ""}})
-                c.call(f"/api/threads/{tid}/close", {})
-                event_until(ws, tid, lambda e, _: e["type"] == "thread-exited")
-                assert sp.run(["ps", "-p", marker.read_text()], capture_output=True).returncode != 0
+                from diff_integration_phase6_regressions import expect_sidecar_close
+                expect_sidecar_close(c, ws, tid, int(marker.read_text()), expect_exit_event)
             finally:
                 ws.close()

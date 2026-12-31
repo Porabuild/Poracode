@@ -23,6 +23,7 @@ priv struct Session {
     cwd: str = ""
     method: str = ""
     before: hostdb.J = .Null
+    waiting_launch: Option<hostd_repositories.SupervisorRequest> = .None
     git_class: Option<supervisor_host_workspace.GitProcessClass> = .None
     sidecar: bool = false
     opening: str = ""
@@ -44,6 +45,7 @@ priv struct Session {
     started: bool = false
     exit_code: i64 = 1
     turn: u64 = 0
+    completed_turn: Option<str> = .None
     emitted: bool = false
     received: u64 = 0
     decoder: supervisor_host_core.TerminalDecoder = supervisor_host_core.TerminalDecoder.new()
@@ -125,7 +127,7 @@ priv fn dispatch_job(
             if job.procedure == "detectWindowsAgents" { return .Ok(.Some(statuses.copy_at("windows"))) }
             .Ok(.Some(statuses))
         },
-        _ => start_git(ctx, mut owner, mut pipes, job),
+        _ => start_git(ctx, mut owner, mut pipes, job, .None),
     }
 }
 
@@ -145,7 +147,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
         .Ok(service) => move service,
         .Err(_) => return,
     }
-    defer hostd_repositories.LiveSupervisorHook.dispose(hostd_repositories.LiveSupervisorHook.attach(move svc))
+    defer supervisor_host_providers.ThreadSessionService.dispose(move svc)
     let children = Vec.new_linear<provider_child.StreamChild>()
     defer Vec.drain_with(move children) { move child => provider_child.StreamChild.abort(move child) }
     let ex = Executor { root: "", id: "", migration: "", endpoint: "", authority: .Null, incarnation: 0 }

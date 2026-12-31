@@ -42,8 +42,9 @@ def main() -> int:
         for binary in (args.rust, args.blood):
             case(binary)
             print(f"{case.__name__} passed for {binary}")
-    sidecar_case(args.blood)
-    print("versioned runtime and lazy sidecar passed")
+    for binary in (args.rust, args.blood):
+        sidecar_case(binary, expect_exit_event=binary == args.blood)
+        print(f"versioned runtime and lazy sidecar passed for {binary}")
     print(f"{len(TESTS)} full Rust integration scenarios still pending")
     return 0
 

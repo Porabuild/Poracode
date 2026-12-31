@@ -2,7 +2,7 @@ namespace hostd_http_v3
 
 priv fn procedure_scope(name: str) -> str {
     match name {
-        "readTerminalScrollback" | "readTerminalSnapshot" => "terminal:read",
+        "readTerminalScrollback" | "readTerminalSnapshot" |
         "getGitStatus" | "getGitDiff" | "gitListWorktrees" | "gitListBranches" => "session:read",
         "gitStage" | "gitUnstage" | "gitStageAll" | "gitUnstageAll" | "gitCommit" | "gitAddWorktree" => "session:operate",
         "startThread" | "ensureThreadRunning" | "sendThreadInput" | "interruptThread" | "closeThread" => "session:operate",

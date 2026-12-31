@@ -2,7 +2,7 @@ namespace hostd_bin
 
 priv fn publish_status(ctx: hostd_http_v3.ServerContext, tid: str, status: str) -> bool needs { hostdb.Engine } {
     let event = hostdb.record([("type", .Str("thread-state")), ("threadId", .Str(tid.clone())),
-        ("status", .Str(status.clone())), ("attention", .Str("none"))])
+        ("status", .Str(status.clone())), ("attention", .Str(if status == "error" { "error" } else { "none" }))])
     let applied = ctx.db.with_mutex { mut db => db.exec_op_code("persist_thread_state", event.clone()) }
     if !(applied is .Ok(.Bool(true))) { return false }
     ctx.bus.with_mutex { mut bus => { let _ = bus.publish("thread-state", event.serde()) } }
@@ -60,15 +60,23 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                 if !started(ctx, mut svc, mut s) { return false }
                 continue
             }
+            let completed = kind == "turn_completed" || kind == "turn_error" || kind == "turn.completed"
+            if s.sidecar && completed && !first_completion(mut s, event) { continue }
             if !persist_event(ctx, mut s, event) { return false }
-            if kind == "turn_completed" || kind == "turn_error" {
-                if !publish_status(ctx, s.thread, if kind == "turn_completed" { "idle" } else { "error" }) { return false }
+            if completed {
+                let failed_turn = kind == "turn_error" || event.is_text("state", "failed") || event.is_text("state", "error")
+                if !publish_status(ctx, s.thread, if failed_turn { "error" } else { "idle" }) { return false }
             }
         }
         return true
     }
     let .Some(msg) = hostdb.read_json(line) else { return false }
     let result = git_result(ctx, s, msg, now)
+    if s.waiting_launch is .Some(job) && result is .Ok(listing) {
+        if resume_checkout(ctx, job, listing, s.cwd) is .Err(err) { reply(ctx, s.ticket, .Err(err.clone())) }
+        s.ticket = 0
+        return false
+    }
     if s.method == "prepareWorktree" && result is .Ok(_) {
         match enqueue_setup(ctx, s) {
             .Ok(true) => { s.ticket = 0; return false },
@@ -122,8 +130,8 @@ priv fn persist_event(ctx: hostd_http_v3.ServerContext, mut session: Session, ev
             if session.emitted {
                 events.push(hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(item.clone()))]))
             }
-            events.push(hostdb.record([("type", .Str("turn.completed")), ("turnId", .Str(item)),
-                ("state", .Str(if kind == "turn_completed" { "completed" } else { "failed" }))]))
+            events.push(hostdb.record([("type", .Str("turn.completed")), ("turnId", .Str(event.owned_at("turnId") ?? item)),
+                ("state", .Str(event.owned_at("state") ?? if kind == "turn_completed" { "completed" } else { "failed" }))]))
         },
         _ => {
             if !session.sidecar { return true }
@@ -142,5 +150,15 @@ priv fn persist_event(ctx: hostd_http_v3.ServerContext, mut session: Session, ev
             }
         } }
     }
+    true
+}
+
+
+// The sidecar may send both a provider event and a protocol completion.
+// Only the first completion for this turn owns persistence and status.
+priv fn first_completion(mut session: Session, event: hostdb.J) -> bool {
+    let .Some(turn) = event.owned_at("turnId") else { return true }
+    if session.completed_turn == .Some(turn.clone()) { return false }
+    session.completed_turn = .Some(turn)
     true
 }

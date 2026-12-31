@@ -30,7 +30,6 @@ priv fn dispatch_v3_supervisor_routes(
         "/api/git/call" | "/api/v1/thread-runtime/procedure" => "procedure",
         "/api/terminal/start" => "startShell",
         "/api/threads/start" | "/api/v1/thread-runtime/start" => "startThread",
-        "/api/projects/command" => "project",
         _ => "",
     }
     let tid = ""
@@ -54,7 +53,7 @@ priv fn dispatch_v3_supervisor_routes(
     } else { match parse_json_body(req) {
         .Ok(v) => v,
         .Err(err) => {
-            if method == "command" || method == "project" { return .None }
+            if method == "command" { return .None }
             if require_auth(ctx, req, "session:read", now) is .Err(r) { return .Some(r) }
             return .Some(err)
         }
@@ -70,16 +69,12 @@ priv fn dispatch_v3_supervisor_routes(
             "interrupt" => "interruptThread",
             _ => return .None,
         }
-    } else if method == "project" {
-        if kind != "relocate" { return .None }
-        method = "relocateProject"
     }
     let proc_call = method == "procedure"
     if proc_call { method = body.owned_at("procedure") ?? "" }
     let scope = if proc_call {
         procedure_scope(method)
     } else if is_command || method == "startThread" || (thread_operation(path) is .Some((_, op)) && !op.starts_with("terminal/")) { "session:operate" }
-    else if method == "relocateProject" { "projects:manage" }
     else { "terminal:operate" }
     let (sid, _) = match require_auth(ctx, req, if scope.is_empty() { "session:read" } else { scope }, now) {
         .Ok(pair) => pair,
@@ -122,14 +117,8 @@ priv struct Watch {
 }
 
 priv struct TerminalSocket {
-    id: str
     watches: Map<str, Watch> = Map.new()
-    relay: bool = false
-    epoch: str = ""
-    remote: u64 = 0
     local: u64 = 0
-    fragments: std.bytes.Bytes = std.bytes.Bytes.new()
-    opcode: u8 = 0
 }
 
 priv fn install_watch(ctx: ServerContext, conn: hostd_transport.Conn, mut socket: TerminalSocket, doc: hostdb.J)
@@ -143,6 +132,7 @@ priv fn install_watch(ctx: ServerContext, conn: hostd_transport.Conn, mut socket
     let token = sync.owned_at("watchId") ?? ""
     if token.len() > 256 { return false }
     let after = ctx.bus.with_mutex { mut b => b.current_seq() }
+    if socket.watches.is_empty() { socket.local = after }
     let watch = Watch { token: token.clone(), after }
     if !sync.is_null() {
         let result = hostdb.J.object()
@@ -198,137 +188,42 @@ priv fn send_output(conn: hostd_transport.Conn, mut socket: TerminalSocket, entr
     conn.write_all(hostd_ws.encode_text(frame.serde()))
 }
 
-priv fn terminal_frame(ctx: ServerContext, conn: hostd_transport.Conn, mut socket: TerminalSocket,
-    frame: hostd_ws.WsFrame) -> bool needs { hostd_transport.NetNative, std.sys.Clock, hostd_core.SignalNative } {
-    if frame.opcode == hostd_ws.OP_CLOSE {
-        let _ = conn.write_all(hostd_ws.encode_close(hostd_ws.CLOSE_NORMAL, ""))
-        return false
-    }
-    if frame.opcode == hostd_ws.OP_PING { return conn.write_all(hostd_ws.encode_frame(hostd_ws.OP_PONG, frame.payload)) }
-    if frame.opcode == hostd_ws.OP_PONG { return true }
-    if (frame.opcode == hostd_ws.OP_CONT) != (socket.opcode != 0) { return false }
-    if socket.opcode == 0 { socket.opcode = frame.opcode }
-    if frame.payload.len() + socket.fragments.len() > hostd_ws.MAX_MESSAGE_BYTES { return false }
-    socket.fragments.push_bytes(frame.payload)
-    if !frame.fin { return true }
-    let op = socket.opcode
-    socket.opcode = 0
-    let data = std.mem.replace(mut socket.fragments, std.bytes.Bytes.new())
-    if op != hostd_ws.OP_TEXT { return true }
-    let text = std.text.from_utf8_slice(data) catch { std.Malformed { .. } => return false }
-    let .Some(doc) = hostdb.read_json(text) else { return true }
-    match doc.str_at("type") ?? "" {
-        "terminal-watch" | "terminal-unwatch" => install_watch(ctx, conn, mut socket, doc),
-        "ping" => {
-            let pong = hostdb.record([("type", .Str("pong")), ("receivedAt", .Int(hostd_core.now_unix_ms().to_i64()))])
-            if doc.str_at("id").is_some() { pong.set("id", doc.copy_at("id")) }
-            if doc.unsigned_at("sentAt").is_some() { pong.set("sentAt", doc.copy_at("sentAt")) }
-            conn.write_all(hostd_ws.encode_text(pong.serde()))
+priv fn drain_terminal_output(ctx: ServerContext, conn: hostd_transport.Conn, mut socket: TerminalSocket)
+    -> bool needs { hostd_transport.NetNative, std.sys.Clock, hostd_core.SignalNative } {
+    if socket.watches.is_empty() { return true }
+    let output = ctx.bus.with_mutex { mut b => {
+        let plan = b.replay_after(socket.local, b.epoch)
+        socket.local = b.current_seq()
+        plan
+    } }
+    match output {
+        .Replay(items) => {
+            for entry in items { if !send_output(conn, mut socket, entry) { return false } }
         },
-        "cross-host-read-result" => {
-            if socket.relay { ctx.cross_host_relay.with_mutex { mut r => r.respond(socket.id, doc) } }
-            true
+        .ResyncRequired { .. } => {
+            // The local output history is independent of the paired replay
+            // cursor. Reinstall reliable baselines without dropping the peer.
+            for id in socket.watches.keys() {
+                let .Some(watch) = socket.watches.get_view(id) else { continue }
+                if watch.token.is_empty() { continue }
+                let sync = hostdb.record([("version", .Int(1)), ("watchId", .Str(watch.token.clone()))])
+                let doc = hostdb.record([("id", .Str(id.clone())), ("cursorSync", sync)])
+                if !install_watch(ctx, conn, mut socket, doc) { return false }
+            }
         },
-        _ => true,
     }
+    true
 }
 
 priv fn serve_terminal_socket(ctx: ServerContext, conn: hostd_transport.Conn, req: hostd_transport.HttpRequest,
     initial: [u8], sid: str, scopes: Vec<str>)
     needs { hostd_transport.NetNative, hostd_core.SignalNative, std.sys.Clock, oscrypto.Native } {
-    defer conn.close()
-    let .Some(handshake) = hostd_ws.accept_header(req.header("sec-websocket-key") ?? "") else {
-        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(400, "bad_request", "Missing Sec-WebSocket-Key", false))
-        return
-    }
-    let .Some(id) = oscrypto.uuid() else { return }
-    let socket = TerminalSocket { id }
-    if req.query_param("crossHostReadRelay") is .Some(raw) && raw.starts_with("v1.") && hostd_transport.has_scope(scopes, "session:operate") {
-        let nonce = raw[3..raw.len()].clone()
-        if hostd_core.valid_uuid_v4(nonce) {
-            socket.relay = ctx.cross_host_relay.with_mutex { mut r => r.connect_socket(socket.id, sid, nonce) }
-            if !socket.relay { return }
+    let socket = TerminalSocket {}
+    hostd_ws.serve_ws_with_terminals(conn, req, initial, sid, scopes, ctx.bus, ctx.auth, ctx.cross_host_relay,
+        ctx.ws_active, ctx.shutdown) { command =>
+        match command {
+            .Some(doc) => install_watch(ctx, conn, mut socket, doc),
+            .None => drain_terminal_output(ctx, conn, mut socket),
         }
     }
-    defer { if socket.relay { ctx.cross_host_relay.with_mutex { mut r => r.disconnect_socket(socket.id) } } }
-    let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 15000)
-    let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 5000)
-    if !conn.write_all(std.bytes.of_str(handshake)) { return }
-    ctx.auth.with_mutex { mut a => a.ws_session_connected(sid, hostd_core.now_unix_ms()) }
-    ctx.ws_active.with_mutex { mut count => { count += 1 } }
-    defer {
-        ctx.auth.with_mutex { mut a => a.ws_session_disconnected(sid) }
-        ctx.ws_active.with_mutex { mut count => { count = count.saturating_sub(1) } }
-    }
-    let epoch = req.query_param("epoch") ?? req.query_param("lastSeenEpoch") ?? ""
-    let declared: Option<str> = if epoch.is_empty() { .None } else { .Some(epoch.clone()) }
-    let after: Option<u64> = .None
-    for key in ["afterSeq", "lastSeenSeq", "lastSeq", "seq"] {
-        if req.query_param(key) is .Some(raw) { after = (try std.num.parse_u64(raw.trim())).ok(); break }
-    }
-    ctx.bus.with_mutex { mut b => {
-        socket.epoch = b.remote_epoch.clone()
-        socket.local = b.current_seq()
-        socket.remote = b.remote_current_seq()
-        if req.query_param("eventEpoch") != .Some("v1") { declared = b.claim_stream_epoch(sid, declared, true) }
-    } }
-    let ready = hostdb.record([("type", .Str("ready")), ("seq", .Int(socket.remote.to_i64())), ("epoch", .Str(socket.epoch.clone()))])
-    if !conn.write_all(hostd_ws.encode_text(ready.serde())) { return }
-    let buffer = std.bytes.Bytes.new()
-    buffer.push_bytes(initial)
-    let scratch = Vec.filled<u8>(4096, 0)
-    if after.is_none() { after = .Some(socket.remote); declared = .Some(socket.epoch.clone()) }
-    while !(ctx.shutdown.with_mutex { mut s => s }) {
-        let now = hostd_core.now_unix_ms()
-        if !(ctx.auth.with_mutex { mut a => !a.is_session_revoked(sid) && (a.session_expiry_ms(sid) ?? 0) > now }) {
-            let _ = conn.write_all(hostd_ws.encode_close(hostd_ws.CLOSE_POLICY_VIOLATION, ""))
-            return
-        }
-        let (output, events) = ctx.bus.with_mutex { mut b => {
-            let local = if socket.watches.is_empty() { hostd_transport.ReplayPlan.Replay([]) }
-                else { b.replay_after(socket.local, b.epoch) }
-            socket.local = b.current_seq()
-            socket.remote = b.remote_current_seq()
-            (local, b.replay_plan(true, after, declared))
-        } }
-        match output {
-            .Replay(items) => { for entry in items { if !send_output(conn, mut socket, entry) { return } } },
-            .ResyncRequired { .. } => return,
-        }
-        match events {
-            .Replay(items) => {
-                for entry in items { if !conn.write_all(hostd_ws.encode_text(entry.to_ws_frame_json())) { return } }
-            },
-            .ResyncRequired { current_seq, epoch: current, reason } => {
-                let frame = hostdb.record([("type", .Str("resync-required")), ("seq", .Int(current_seq.to_i64())),
-                    ("epoch", .Str(current)), ("reason", .Str(reason))])
-                if !conn.write_all(hostd_ws.encode_text(frame.serde())) { return }
-            },
-        }
-        after = .Some(socket.remote)
-        declared = .Some(socket.epoch.clone())
-        if socket.relay {
-            let frames = ctx.cross_host_relay.with_mutex { mut r => r.take_outbound_frames(socket.id) }
-            for frame in frames { if !conn.write_all(hostd_ws.encode_text(frame)) { return } }
-        }
-        while !buffer.is_empty() {
-            match hostd_ws.decode_frame(buffer) {
-                .More => break,
-                .Error(code) => { let _ = conn.write_all(hostd_ws.encode_close(code, "protocol error")); return },
-                .Frame { frame, consumed } => {
-                    buffer.consume(consumed)
-                    if !terminal_frame(ctx, conn, mut socket, frame) { return }
-                },
-            }
-        }
-        let wait = if conn.has_pending() { 1 } else { conn.wait_readable_wake(hostd_core.SignalNative.fd(), 30) }
-        if wait < 0 { return }
-        if wait == 1 {
-            let n = conn.read(mut scratch.items.slice_mut(0, 4096))
-            if n == -2 { continue }
-            if n <= 0 { return }
-            buffer.push_bytes(scratch[0..n.to_u64()])
-        }
-    }
-    let _ = conn.write_all(hostd_ws.encode_close(hostd_ws.CLOSE_GOING_AWAY, "shutdown"))
 }

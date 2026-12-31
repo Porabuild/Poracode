@@ -1,3 +1,7 @@
+// UPSTREAM(blood/static-msvc-crt): use the static CRT declarations before any headers.
+#ifdef _WIN32
+#undef _DLL
+#endif
 #include <stdint.h>
 #include <string.h>
 #ifdef _WIN32

@@ -337,7 +337,7 @@ pub fn check_relocation(mut db: hostd_db.EmbeddedDb, id: str, location: hostdb.J
     .Err(domain_err(409, "project_has_running_threads", "Stop the running threads in this project first."))
 }
 
-pub fn complete_relocation(mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData,
+pub fn complete_relocation(mut db: hostd_db.EmbeddedDb,
     id: str, before: hostdb.J, location: hostdb.J) -> Result<hostdb.J, DomainError> needs { hostdb.Engine } {
     let current = check_relocation(mut db, id, location)?
     if current.copy_at("location").serde() != before.copy_at("location").serde() {
@@ -345,7 +345,5 @@ pub fn complete_relocation(mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport
     }
     let next = current.clone()
     next.set("location", location.clone())
-    let saved = save_project_diff(mut db, current, next)?
-    let projects = publish_projects_changed(mut db, mut bus)?
-    .Ok(hostdb.record([("project", sanitize_remote_project(saved)), ("projects", projects)]))
+    save_project_diff(mut db, current, next)
 }

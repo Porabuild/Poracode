@@ -1,6 +1,11 @@
 namespace supervisor_host_providers
 
-pub fn structured_env(kind: str) -> Map<str, str> {
+priv fn base_provider(kind: str) -> str {
+    if supervisor.split_provider_instance(kind) is .Some((base, _)) { base } else { kind.clone() }
+}
+
+pub fn structured_env(qualified: str) -> Map<str, str> {
+    let kind = base_provider(qualified)
     if kind == "antigravity" {
         let launch = antigravity.LaunchConfig {}.command()
         return launch.env
@@ -8,7 +13,8 @@ pub fn structured_env(kind: str) -> Map<str, str> {
     Map.new()
 }
 
-pub fn structured_args(kind: str) -> Option<Vec<str>> {
+pub fn structured_args(qualified: str) -> Option<Vec<str>> {
+    let kind = base_provider(qualified)
     match kind {
         "pi" => return .Some(["--mode", "rpc"]),
         "claude" => return .Some(claude_stream.protocol_args()),

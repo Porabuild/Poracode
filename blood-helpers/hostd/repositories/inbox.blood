@@ -8,6 +8,7 @@ pub struct SupervisorRequest {
     pub payload: hostdb.J
     pub size: u64
     pub deadline: u64
+    pub checkout: Option<(str, str, str)> = .None
 }
 
 pub struct SupervisorInbox {
