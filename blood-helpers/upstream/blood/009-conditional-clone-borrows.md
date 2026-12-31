@@ -1,6 +1,6 @@
 # A clone returned from one branch counts as a borrow
 
-- **Upstream:** `anomalyco/blood@v0.0.25`
+- **Upstream:** `anomalyco/blood@v0.0.28`
 - **Platforms:** All
 - **State:** Reproduced on 0.0.25 and 0.0.28.
 - **Tracking:** [#1610](https://github.com/anomalyco/blood/issues/1610) (open duplicate; reproduced on `0.0.28`)

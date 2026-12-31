@@ -8,9 +8,9 @@ import subprocess as sp
 import sys
 from pathlib import Path
 
-from campaign import tape_names
+from campaign import fuzz_files, tape_names
 from eligibility import STAGED, platforms, selection
-from inventory import NAMESPACE, resolve
+from inventory import resolve
 from reference import CRATES, platform_reference
 from workspace import Blood, packages, stage_runtime
 
@@ -106,31 +106,16 @@ def mutations(blood, plan, report):
 
 
 def fuzz(blood, groups, count):
-    # UPSTREAM(blood/tape-needs-vm): tape tests run in the VM outside the guard pass.
-    pkg = packages()
-    files = []
-    try:
-        for group in groups:
-            for driver in sorted((CRATES / "fuzz" / group).glob("*.blood")):
-                ns = NAMESPACE.search(driver.read_text(encoding="utf-8"))[1].split(".")[0]
-                target = blood.root / pkg[ns] / (driver.stem + "_fuzz_tests.blood")
-                if target.exists():
-                    raise ValueError(f"duplicate fuzz target {target}")
-                shutil.copyfile(driver, target)
-                files.append(target.relative_to(blood.root).as_posix())
-        if not files:
-            raise ValueError("no fuzz drivers selected")
-        blood.run("lint", *files)
-        report = blood.tests("--fuzz", str(count), *files)
-        if {c["name"] for c in report["choices"]} != tape_names(groups):
-            raise ValueError("some selected tapes did not run")
-        if any(not c["tape"] or c["observation"]["ran"] < count for c in report["choices"]):
-            raise ValueError("fuzz campaign did not execute the selected cases")
-        print(f"fuzz: {report['passed']} tapes x {count}", flush=True)
-        return report["passed"]
-    finally:
-        for f in files:
-            (blood.root / f).unlink()
+    files = fuzz_files(groups)
+    if not files:
+        raise ValueError("no fuzz drivers selected")
+    report = blood.tests("--fuzz", str(count), *files)
+    if {c["name"] for c in report["choices"]} != tape_names(groups):
+        raise ValueError("some selected tapes did not run")
+    if any(not c["tape"] or c["observation"]["ran"] < count for c in report["choices"]):
+        raise ValueError("fuzz campaign did not execute the selected cases")
+    print(f"fuzz: {report['passed']} tapes x {count}", flush=True)
+    return report["passed"]
 
 
 def platform_smoke(blood, transport):

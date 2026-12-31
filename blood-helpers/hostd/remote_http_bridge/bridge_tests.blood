@@ -86,7 +86,7 @@ test "bridge engine enforces retention budget, duplicates, upload grants, and st
 }
 
 test "bridge executes loopback GET and deflate decompression with credit gating" {
-    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, std.tasks.PoolTasks } {
     let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
     assert lfd >= 0
     let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
@@ -152,7 +152,7 @@ test "bridge executes loopback GET and deflate decompression with credit gating"
 }
 
 test "bridge executes loopback brotli decompression and strips headers" {
-    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, std.tasks.PoolTasks } {
     let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
     assert lfd >= 0
     let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
@@ -215,7 +215,7 @@ test "bridge executes loopback brotli decompression and strips headers" {
 }
 
 test "bridge enforces per-request deadline timeout against stalled socket" {
-    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, std.tasks.PoolTasks } {
     let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
     assert lfd >= 0
     let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
@@ -265,7 +265,7 @@ test "bridge enforces per-request deadline timeout against stalled socket" {
 }
 
 test "bridge keep-alive pool retries stale GET once and never retries stale POST" {
-    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, std.tasks.PoolTasks } {
     let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
     assert lfd >= 0
     let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()

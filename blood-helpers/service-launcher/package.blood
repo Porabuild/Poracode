@@ -9,5 +9,6 @@ Package {
     ffi: Ffi {
         symbols: ["pc_sl_*"]
         common: Link { c_sources: ["windows.c"] }
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
 }

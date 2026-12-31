@@ -56,7 +56,12 @@ pub fn Export.discard(e: Export) needs { hostdb.Sqlite } { e.reader.close() }
 // No file stays behind then, nor after a failure. An existing one is kept.
 pub fn Export.stage(e: Export) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
     defer e.reader.close()
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(e.path), .CreateNew, 384) catch { error => fail hostdb.failed(hostdb.io_text(error)) }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(e.path), .CreateNew, 384) catch {
+        error => fail hostdb.failed(
+            if error.kind is .Exists && std.os.target() is .Windows && hostdb.is_dir_entry(e.path) { hostdb.os_text(5) }
+            else { hostdb.io_text(error) }
+        )
+    }
     let result = try write_items(e.reader, e.thread, fd)
     std.sys.Fs.close_quiet(move fd)
     let keep = if result is .Ok(v) { !v.is_null() } else { false }

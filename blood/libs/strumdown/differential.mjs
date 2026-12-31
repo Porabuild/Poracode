@@ -114,6 +114,13 @@ try {
     } catch (error) {
       if (process.env.DETAIL)
         console.error("Streaming example " + example + ": " + error.message.slice(0, 200));
+      if (
+        error instanceof WebAssembly.RuntimeError ||
+        error instanceof RangeError ||
+        (m.api.__blood_last_trap_ptr?.() ?? 0) !== 0
+      ) {
+        throw error;
+      }
       failures.push("Streaming example " + example);
     }
   }
@@ -201,6 +208,8 @@ try {
       prefixes +
       " streaming prefixes and five 50 KiB replays",
   );
-} finally {
-  m.close();
+} catch (err) {
+  m.close(true);
+  throw err;
 }
+m.close();

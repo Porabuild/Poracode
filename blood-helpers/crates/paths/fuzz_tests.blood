@@ -1,0 +1,29 @@
+namespace paths
+
+test "addressable names remain ordinary components under both separator rules" (seed: u64, mut tape: std.Tape) {
+    let labels = ["", "file", ".", "..", ".git", "a..b", "π", "📁", " ", "\0", "a\0b", "a:b",
+        "con", "cOn.aux", "LPT¹", "COM¹.", "nul.txt", "a\\b", "a/b", "slash/."]
+    let path = "root-$seed"
+    let count = tape.pick(32)
+    for i in 0..count {
+        path.push("/")
+        path.push(labels[tape.pick(labels.len())])
+    }
+    assert (try components_in("$path/..", false)).is_err()
+    assert (try components_in("$path/..", true)).is_err()
+    for windows in [false, true] {
+        let candidate = if windows { std.text.replace(path, "\\", "/") } else { path.clone() }
+        if (try components_in(candidate, windows)) is .Ok(parts) {
+            assert !parts.is_empty()
+            for item in parts {
+                assert !item.is_empty() && item != "." && item != ".."
+                assert !item.contains("\0") && !item.contains(":") && !item.contains("\\") && !item.contains("/")
+                if windows {
+                    assert !item.ends_with(".") && !item.ends_with(" ")
+                    assert !reserved(item)
+                }
+            }
+            assert components_in(std.text.join(parts, "/"), windows)? == parts
+        }
+    }
+}

@@ -15,28 +15,25 @@ priv fn stream_response_body(
     worker_id: u64,
     credit_wake: std.sync.Channel<bool>,
     out_ch: std.sync.Channel<EngineMsg>
-) -> Result<bool, BridgeErr> needs { std.sys.Clock, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
-    let dec_opt: Option<BodyDecoder> = if enc == 1 {
+) -> Result<bool, BridgeErr> needs { std.sys.Clock, hostdb.Zlib, hostd_transport.NetNative } {
+    let dec = if enc == 1 {
         let .Ok(g) = (try hostdb.Gzip.reader()) else {
             return .Err(BridgeErr { code: "network", message: "Failed to initialize gzip decoder." })
         }
-        .Some(.Gzip(g))
+        BodyDecoder.from_gzip(g)
     } else if enc == 2 {
         let .Ok(g) = (try hostdb.Gzip.deflate_reader()) else {
             return .Err(BridgeErr { code: "network", message: "Failed to initialize deflate decoder." })
         }
-        .Some(.Gzip(g))
+        BodyDecoder.from_gzip(g)
     } else if enc == 3 {
-        let .Some(b) = BrotliStream.open() else {
-            return .Err(BridgeErr { code: "network", message: "Failed to initialize brotli decoder." })
-        }
-        .Some(.Brotli(b))
-    } else { .None }
-    defer {
-        if dec_opt is .Some(d) { d.close() }
+        BodyDecoder.from_brotli()
+    } else {
+        BodyDecoder.none()
     }
+    defer dec.close()
     let scratch = Vec.filled<u8>(READ_SCRATCH_BYTES, 0)
-    let out_buf = Vec.filled<u8>(if enc == 0 { 0 } else { DECODE_OUT_BYTES }, 0)
+    let out_buf = Vec.filled<u8>(if enc == 1 || enc == 2 { DECODE_OUT_BYTES } else { 0 }, 0)
     let read_total: u64 = 0
     let wire_bytes: u64 = 0
     let rid = item.descriptor.request_id.clone()
@@ -87,7 +84,7 @@ priv fn stream_response_body(
                 }
                 let take = std.num.min(left, buf.len() - pos)
                 wire_bytes += take
-                emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
+                emit_wire_chunk(mut dec, buf.view_range(pos, pos + take), mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
                 pos += take
                 left -= take
             }
@@ -110,7 +107,7 @@ priv fn stream_response_body(
                 std.num.min(initial_avail, cl)
             } else { initial_avail }
             wire_bytes += take
-            emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
+            emit_wire_chunk(mut dec, buf.view_range(pos, pos + take), mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
             read_total += take
         }
         loop {
@@ -139,13 +136,13 @@ priv fn stream_response_body(
                 filled += m.to_u64()
             }
             wire_bytes += filled
-            emit_wire_chunk(dec_opt, scratch.view_of()[0..filled], mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
+            emit_wire_chunk(mut dec, scratch.view_of()[0..filled], mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
             read_total += filled
         }
     }
     if wire_bytes > 0 && !signal_is_cancelled(signals, rid, gen) {
-        if dec_opt is .Some(d) {
-            decode_push(d, [], true, item.max_response_body_bytes, mut out_buf, signals, worker_id, credit_wake, item.descriptor, out_ch)?
+        if dec.is_active() {
+            decode_push(mut dec, [], true, item.max_response_body_bytes, mut out_buf, signals, worker_id, credit_wake, item.descriptor, out_ch)?
         }
     }
     .Ok(reusable && !signal_is_cancelled(signals, rid, gen))
@@ -255,7 +252,7 @@ pub fn execute_http_request(
     worker_id: u64,
     credit_wake: std.sync.Channel<bool>,
     out_ch: std.sync.Channel<EngineMsg>
-) -> Result<(), BridgeErr> needs { std.sys.Clock, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
+) -> Result<(), BridgeErr> needs { std.sys.Clock, hostdb.Zlib, hostd_transport.NetNative } {
     let rid = item.descriptor.request_id.clone()
     let gen = item.descriptor.generation
     let .Ok(cur_url) = parse_http_url(item.descriptor.url) else {

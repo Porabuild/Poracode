@@ -1,6 +1,6 @@
 # A fallible mutex callback cannot share its enclosing state
 
-- **Upstream:** `anomalyco/blood@v0.0.25`
+- **Upstream:** `anomalyco/blood@v0.0.28`
 - **Platforms:** macOS arm64
 - **State:** Reproduced on 0.0.25 and 0.0.28.
 - **Tracking:** [#13175](https://github.com/anomalyco/blood/issues/13175) (filed under `SDSLeon`, reproduced on `0.0.28`)

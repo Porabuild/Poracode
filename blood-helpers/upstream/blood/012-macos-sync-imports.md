@@ -1,6 +1,6 @@
 # The runtime imports functions that only macOS 14.4 has
 
-- **Upstream:** `anomalyco/blood@v0.0.25`
+- **Upstream:** `anomalyco/blood@v0.0.28`
 - **Platforms:** macOS
 - **State:** Reproduced on 0.0.25 and 0.0.28 (intentional per PR [#3683](https://github.com/anomalyco/blood/pull/3683); by design).
 - **Tracking:** [#10433](https://github.com/anomalyco/blood/issues/10433) (intentional per PR [#3683](https://github.com/anomalyco/blood/pull/3683); by design)

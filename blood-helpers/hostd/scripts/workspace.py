@@ -1,4 +1,4 @@
-"""Stage a link-free Blood 0.0.25 workspace for Wave 4 poracode-hostd."""
+"""Stage a link-free Blood 0.0.28 workspace for Wave 4 poracode-hostd."""
 from __future__ import annotations
 
 import argparse
@@ -18,7 +18,7 @@ ROOT = HELPERS.parent
 CRATES = HELPERS / "crates"
 SHARED = ("common", "crypto", "tls", "process")
 JOB_INPUTS = ("win.h", "child.h", "argv_windows.c")
-VERSION = "0.0.25"
+VERSION = "0.0.28"
 DEFAULT_BLOOD = Path.home() / ".blood/toolchains" / f"v{VERSION}" / (
     "blood.exe" if os.name == "nt" else "blood"
 )
@@ -118,7 +118,7 @@ def configure_musl_env(work: Path, musl_prefix: Path, env: dict[str, str]) -> st
     arch = linux_release.machine()
     prefix = musl_prefix.resolve(strict=True)
     lib, include = prefix / "lib", prefix / "include"
-    for name in ("crypto", "ssl", "brotlidec", "brotlicommon", "sqlite3"):
+    for name in ("crypto", "ssl", "sqlite3"):
         file = lib / f"lib{name}.a"
         if not file.is_file() or file.is_symlink():
             raise RuntimeError(f"missing static musl library {file.name} in {lib}")
@@ -163,14 +163,8 @@ def finish_windows_binary(env: dict[str, str], name: str, target: Path, *, gui: 
 
     subsystem = windows_subsystem(target)
     if gui:
-        # UPSTREAM(blood/gui-subsystem): prevent console creation on Windows desktop role binaries.
-        if subsystem == 3:
-            editbin = shutil.which("editbin.exe", path=env.get("PATH", ""))
-            if not editbin:
-                raise RuntimeError("build inside an MSVC x64 developer prompt with EDITBIN")
-            sp.run([editbin, "/NOLOGO", "/SUBSYSTEM:WINDOWS", str(target)], check=True, env=env)
-        if windows_subsystem(target) != 2:
-            raise RuntimeError(f"{name} is not a GUI subsystem PE image")
+        if subsystem != 2:
+            raise RuntimeError(f"{name} is not a GUI subsystem PE image (found subsystem {subsystem})")
     elif subsystem != 3:
         raise RuntimeError(f"{name} expected Console subsystem 3, found {subsystem}")
 
@@ -217,6 +211,22 @@ def stage(
             out / "hostdb-writer",
             ignore=shutil.ignore_patterns("__pycache__", ".blood"),
         )
+        # Blood 0.0.26+ (#8271) rejects `provide { std.sys.Host }` inside a package
+        # listed in another workspace member's `deps`. Hostd links `hostdb` strictly as
+        # a library, so strip its standalone CLI entry while keeping `@export` callbacks.
+        pkg_manifest = out / "hostdb-writer/package.blood"
+        pkg_manifest.write_text(
+            re.sub(r'^\s*entry:\s*"hostdb\.main"\n', "", pkg_manifest.read_text(encoding="utf-8"), flags=re.M),
+            encoding="utf-8",
+        )
+        cli_main = out / "hostdb-writer/cli/main.blood"
+        if cli_main.is_file():
+            cli_text = cli_main.read_text(encoding="utf-8")
+            export_idx = cli_text.find("@export(")
+            if export_idx != -1:
+                cli_main.write_text("namespace hostdb\n\n" + cli_text[export_idx:], encoding="utf-8")
+            else:
+                cli_main.unlink()
         members.append("hostdb-writer")
 
     if with_crates:
@@ -341,37 +351,7 @@ def stage(
     elif any((out / pkg).is_dir() for pkg in ("hostd/core", "hostd/transport")):
         raise RuntimeError("OpenSSL static prefix not found; set OPENSSL_PREFIX")
 
-    brotli_prefix = str(musl_prefix) if musl_prefix else os.environ.get("BROTLI_PREFIX")
-    if brotli_prefix is None and sys.platform == "darwin":
-        brew_br = Path("/opt/homebrew/opt/brotli")
-        if (brew_br / "lib/libbrotlidec.a").is_file() and (brew_br / "lib/libbrotlicommon.a").is_file():
-            brotli_prefix = str(brew_br)
-    if brotli_prefix and (out / "hostd/remote_http_bridge").is_dir():
-        br_src = Path(brotli_prefix)
-        vendor = out / "hostd/remote_http_bridge/vendor"
-        (vendor / "lib").mkdir(parents=True, exist_ok=True)
-        (vendor / "include").mkdir(parents=True, exist_ok=True)
-        copied_br = []
-        br_pairs = (
-            ("brotlidec.lib", ("brotlidec.lib", "brotlidec-static.lib")),
-            ("brotlicommon.lib", ("brotlicommon.lib", "brotlicommon-static.lib")),
-        ) if os.name == "nt" else (
-            ("libbrotlidec.a", ("libbrotlidec.a", "libbrotlidec-static.a")),
-            ("libbrotlicommon.a", ("libbrotlicommon.a", "libbrotlicommon-static.a")),
-        )
-        for dest_name, candidates in br_pairs:
-            cand = _find_static_lib(br_src, candidates)
-            if cand is not None:
-                shutil.copyfile(cand, vendor / "lib" / dest_name)
-                copied_br.append(dest_name)
-        inc_br = br_src / "include/brotli"
-        if not inc_br.is_dir() or len(copied_br) != 2:
-            raise RuntimeError(f"Brotli prefix {br_src} is missing required headers or static archives")
-        shutil.copytree(inc_br, vendor / "include/brotli", dirs_exist_ok=True)
-    elif (out / "hostd/remote_http_bridge").is_dir():
-        raise RuntimeError("Brotli static prefix not found; set BROTLI_PREFIX")
-
-    if with_crates and (CRATES / "package.lock").is_file():
+    if (with_crates or (out / "hostd/remote_http_bridge").is_dir()) and (CRATES / "package.lock").is_file():
         shutil.copyfile(CRATES / "package.lock", out / "package.lock")
     else:
         (out / "package.lock").write_text("Lock { deps: [] }\n", encoding="utf-8")

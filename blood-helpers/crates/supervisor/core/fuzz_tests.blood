@@ -1,0 +1,65 @@
+namespace supervisor
+
+test "hook field permutations never trust a supplied state" (seed: u64, mut tape: std.Tape) {
+    let keys = ["protocolVersion", "agentKind", "pluginVersion", "threadId", "sessionId", "ts", "intent", "extra", "change"]
+    let values = [
+        "null", "-1", "1.5", "1e2", "1e999", "9007199254740991", "9007199254740992",
+        "\"\"", "\"id\"", "\"session.started\"", "\"session.needs_reply\"", "true", "[]",
+        r#"{"status":"error","attention":"error"}"#, r#""\ud800""#
+    ]
+    let event = "{\"agentKind\":\"a\",\"pluginVersion\":\"p\",\"threadId\":\"$seed\",\"ts\":0,\"protocolVersion\":1,\"intent\":\"session.turn_started\""
+    let count = tape.pick(12)
+    for _ in 0..count {
+        let field = keys[tape.pick(keys.len())]
+        let value = values[tape.pick(values.len())]
+        event.push(",\"$field\":$value")
+    }
+    event.push("}")
+    let result = try HookCoordinator.accept(event)
+    let status = match result {
+        .Ok(ok) => ok.http_status(),
+        .Err(err) => err.http_status()
+    }
+    // The generator only produces short payloads. Version downgrade, success,
+    // rejection and upgrade are the only legal outcomes.
+    assert status == 200 || status == 202 || status == 400 || status == 426
+    if result is .Ok(ok) {
+        assert ok.envelope.ts <= 9007199254740991 && ok.routing_key().is_some()
+        assert ok.transition == hook_contract.intent_to_state(ok.envelope.intent)
+        let clean = ok.envelope.to_json()
+        assert clean.get_view("change").is_none()
+        let second = HookCoordinator.accept(clean.encode())?
+        assert second.envelope == ok.envelope && second.http_status() == ok.http_status()
+    } else if result is .Err(err) {
+        assert err.http_status() == 400 || err.http_status() == 426
+        assert err.issues().len() <= hook_contract.MAX_REPORTED_ISSUES
+    }
+}
+
+test "instance splitting keeps every interior separator" (seed: u64, mut tape: std.Tape) {
+    let text = ""
+    let pieces = ["a", ":", " ", "\t", "é", "界", "\u{3000}", "\0", "$seed"]
+    let count = tape.pick(30)
+    for _ in 0..count { text.push(pieces[tape.pick(pieces.len())]) }
+    let id = wire.trim(text)
+    let split = split_provider_instance(id)
+    if split is .Some((base, instance)) {
+        assert !base.is_empty() && wire.trim(base) == base && !base.contains(":")
+        if instance is .Some(name) {
+            assert !name.is_empty() && wire.trim(name) == name && "$base:$name" == id
+        } else { assert base == id }
+    } else { assert id.is_empty() || id.contains(":") }
+}
+
+test "event byte charge tracks serialized contents" (seed: u64, mut tape: std.Tape) {
+    let text = "$seed"
+    let pieces = ["\u{7f}", "\r", "\t", "😀", "界", "\\", "\n", "\0", "\u{8}", "\u{c}", "\"", "a"]
+    let count = tape.pick(96)
+    for _ in 0..count { text.push(pieces[tape.pick(pieces.len())]) }
+    let event = std.json.object()
+    event.push(text, .Str(text.clone()))
+    event.push("seed", std.json.Value.from_u64(seed))
+    event.push("empty", .Null)
+    let payload = std.json.ObjectBuilder.finish(move event)
+    assert measure_event(payload)?.bytes == payload.encode().len()
+}

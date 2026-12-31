@@ -1,6 +1,6 @@
 # Clearing a string prevents VM fuzzing
 
-- **Upstream** `anomalyco/blood@v0.0.25`
+- **Upstream** `anomalyco/blood@v0.0.28`
 - **Platform** Blood VM on macOS arm64
 - **State** Reproduced on 0.0.25 and 0.0.28
 - **Tracking** [#9142](https://github.com/anomalyco/blood/issues/9142) (open duplicate; reproduced on `0.0.28`)

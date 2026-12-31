@@ -82,6 +82,8 @@ try {
       malformed.length +
       " error fallbacks",
   );
-} finally {
-  m.close();
+} catch (err) {
+  m.close(true);
+  throw err;
 }
+m.close();

@@ -3,7 +3,7 @@ namespace strumdown.ui
 /// Replays prepared lines. A slot callback returns true if it painted the
 /// supplied box. Otherwise the adapter draws plain source. Only accepted,
 /// settled links can produce an action. Images remain inert alt text.
-pub fn block<Msg>(mut v: ui.View<Msg>, key: str, layout: Layout, theme: Theme,
+pub fn block<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, layout: Layout, theme: Theme,
     follow: u64 -> Msg, highlight: (mut ui.View<Msg>, move Slot) -> bool,
     math: (mut ui.View<Msg>, move Slot) -> bool) {
     let group = v.open_col(key, ui.Box { w: .Fixed(layout.width), h: .Fixed(layout.height) })

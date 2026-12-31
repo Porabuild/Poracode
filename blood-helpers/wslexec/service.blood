@@ -249,7 +249,7 @@ priv fn complete_snapshot(mut s: Commands, t: u64, run: Run, error: Option<str>)
     let work = std.mem.replace(mut s.tasks[t].work, Work.Single)
     let .Snapshot(checkpoint) = move work else { return }
     let stderr = std.text.from_utf8_lossy(run.err.data).trim()
-    let details = if stderr.is_empty() { error ?? "" } else { "$stderr ${error ?? ""}" }
+    let details = if stderr.is_empty() { (error ?? "").clone() } else { "$stderr ${error ?? ""}" }
     let outcome = try advance_checkpoint(mut checkpoint, error.is_none(), std.text.from_utf8_lossy(run.out.data), details)
     if outcome is .Ok(false) {
         s.tasks[t].commands[0] = git_command(checkpoint)

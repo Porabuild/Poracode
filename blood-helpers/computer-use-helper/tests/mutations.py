@@ -178,7 +178,7 @@ def run(output, pattern, resume=False):
         helper = workspace(work)
         env = dict(os.environ, BLOOD_DB=str(root / "db"))
         version = sp.check_output(["blood", "--version"], env=env, cwd=work, text=True).strip()
-        if not version.startswith("blood 0.0.25 "):
+        if not version.startswith("blood 0.0.28 "):
             raise ValueError("wrong toolchain")
         metadata = {"compiler": version, "system": platform.system(), "machine": platform.machine()}
         history = {}

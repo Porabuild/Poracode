@@ -1,0 +1,50 @@
+namespace acp
+
+test "the ACP registry never revives a duplicate without a matching response" (seed: u64, mut tape: std.Tape) {
+    let registry = RequestRegistry.new()
+    let state = [0u8; 16]
+    for _ in 0..(1 + seed % 64) {
+        let i = tape.pick(16)
+        let key = "$i"
+        if tape.bool() {
+            let got = registry.register(move key)
+            if state[i] == 0 { assert got == .Registered; state[i] = 1 }
+            else { assert got == .Duplicate; state[i] = 2 }
+        } else {
+            let got = registry.resolve(key)
+            if state[i] == 0 { assert got == .Unmatched }
+            else if state[i] == 1 { assert got == .Matched }
+            else { assert got == .Suppressed }
+            state[i] = 0
+        }
+    }
+}
+
+test "transport compatibility is idempotent and preserves opaque fields" (seed: u64, mut tape: std.Tape) {
+    let value = tape.utf8(96)
+    let marker = std.json.Value.from_u64(seed)
+    let params = streams.object([("args", text(value)), ("env", marker.clone()), ("extension", marker.clone())])
+    let msg = streams.request(text(value), "terminal/create", move params)
+    assert normalize_legacy_client_request(mut msg)
+    assert !normalize_legacy_client_request(mut msg)
+    assert wire.field(wire.field(msg, "params"), "extension") == marker
+    assert classify_transport_message(msg) == "request"
+    let raw = text(value)
+    assert id_key(raw).is_some() == (raw.encode().len() <= MAX_REQUEST_ID_BYTES)
+}
+
+test "mixed ACP lines never steal a live prompt or lose unknown content" (seed: u64, mut tape: std.Tape) {
+    let c = Client.new()
+    let _ = c.session_prompt("s", [])?
+    assert c.sent()? == .Prompt
+    let bytes: Vec<u8> = []
+    let count = tape.pick(192)
+    for _ in 0..count { bytes.push(tape.pick(256).to_u8()) }
+    let input = try c.receive_line(bytes)
+    if input is .Ok(.Ignored) | .Ok(.Write(_)) { assert c.awaiting_prompt() }
+    let kind = "unrecognized-$seed"
+    let payload = streams.object([("sessionUpdate", text(kind)), ("content", text(tape.utf8(128)))])
+    let params = streams.object([("sessionId", text("s")), ("update", payload.clone())])
+    let found = into_session_update(move params)?
+    assert found.kind == .Other(kind) && found.payload == payload
+}

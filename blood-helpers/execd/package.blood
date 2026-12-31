@@ -21,6 +21,6 @@ Package {
         common: Link { c_sources: ["database.c","identity.c"], include_dirs: ["vendor/include"], lib_dirs: ["vendor/lib"], libs: ["sqlite3"] }
         macos: Link { c_sources: ["child_posix.c","socket_posix.c","custody_posix.c"] }
         linux: Link { c_sources: ["child_posix.c","socket_posix.c","custody_posix.c"], libs: ["util", "m", "dl"] }
-        windows: Link { c_sources: ["argv_windows.c","child_windows.c","jobs_windows.c","socket_windows.c"], libs: ["wtsapi32","advapi32"] }
+        windows: Link { c_sources: ["argv_windows.c","child_windows.c","jobs_windows.c","socket_windows.c"], libs: ["wtsapi32","advapi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
 }

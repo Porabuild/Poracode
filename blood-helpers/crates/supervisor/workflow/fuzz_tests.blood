@@ -1,0 +1,25 @@
+namespace workflow
+
+test "acyclic stages settle under bounded batches" (seed: u64, mut tape: std.Tape) {
+    let count = tape.pick(15) + 1
+    let stages: Vec<Stage> = []
+    for i in 0..count {
+        let deps: Vec<str> = []
+        for j in 0..i { if tape.bool() { deps.push("s$j") } }
+        stages.push(Stage { id: "s$i", depends_on: deps })
+    }
+    let run = Execution.new(Dag.new(move stages)?)
+    let cap = seed % 4 + 1
+    let batch: Vec<u64> = []
+    for round in 0..count {
+        if run.is_finished() { break }
+        run.ready_indices(cap, mut batch)
+        assert !batch.is_empty() && batch.len() <= cap
+        for i in batch { run.start_at(i)? }
+        for i in batch {
+            if tape.bool() { run.complete_at(i)? } else { run.mark_failed("s$i")? }
+        }
+        assert run.statuses().len() == count
+    }
+    assert run.is_finished()
+}

@@ -76,6 +76,8 @@ try {
     }),
   );
   assert.ok(median < 200000 && wasm.median_ns < 200000);
-} finally {
-  m.close();
+} catch (err) {
+  m.close(true);
+  throw err;
 }
+m.close();

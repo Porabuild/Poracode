@@ -1,24 +1,23 @@
-"""Run the tape corpus outside the ordinary guarded suite."""
+"""Run the tape fuzz corpus for computer-use-helper."""
 
 import os
-import shutil
 import subprocess as sp
 import sys
 import tempfile
 from pathlib import Path
 
-from fixtures import TESTS, workspace
+from fixtures import workspace
 
 
 def run(cases=250):
-    # UPSTREAM(blood/tape-needs-vm): tape tests run separately under the VM.
     with tempfile.TemporaryDirectory(prefix="cu-fuzz-") as raw:
         root = Path(raw)
         work = root / "workspace"
         helper = workspace(work)
         path = helper / "fuzz_tests.blood"
-        shutil.copyfile(TESTS / "fuzz.blood.in", path)
         env = dict(os.environ, BLOOD_DB=str(root / "db"))
+        env.setdefault("BLOOD_CACHE_DIR", str(root / "cache"))
+        env.setdefault("BLOOD_PKG_CACHE", str(root / "pkg-cache"))
         if sys.platform in ("win32", "linux"):
             archive = "cu_desktop.lib" if sys.platform == "win32" else "libcu_desktop.a"
             if not (helper / "vendor/lib" / archive).is_file():

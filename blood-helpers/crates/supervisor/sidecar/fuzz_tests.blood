@@ -1,0 +1,15 @@
+namespace sidecar
+
+test "prompt contents stay in a single frame and out of diagnostics" (seed: u64, mut tape: std.Tape) {
+    let marker = "private-$seed"
+    let prompt = "$marker${tape.utf8(128)}"
+    let request = Request.SendPrompt(Prompt { session_id: "s", turn_id: "t", prompt })
+    let line = request.to_line()
+    assert !line.contains("\n") && !line.contains("\r")
+    assert Request.parse_line(line)? == request
+    assert !std.text.show(request).contains(marker)
+    let cut = std.text.floor_char_boundary(line, tape.pick(line.len()))
+    let bad = try Request.parse_line(line[0..cut].clone())
+    assert bad.is_err()
+    if bad is .Err(err) { assert !err.message().contains(marker) }
+}

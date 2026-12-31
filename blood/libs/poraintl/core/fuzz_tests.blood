@@ -1,0 +1,132 @@
+namespace poraintl
+
+priv fn next_u64(mut s: u64) -> u64 {
+    s ^= s << 13
+    s ^= s >> 7
+    s ^= s << 17
+    s
+}
+
+test "deterministic xorshift64 fuzzing never traps on arbitrary ICU, PO, locale, and number inputs" {
+    let seed = 0x9E37_79B9_7F4A_7C15u64
+    let tokens = [
+        "{", "}", ",", "#", "'", "''", "<0>", "</0>", "<1/>", "<bold>", "</bold>",
+        "plural", "select", "selectordinal", "number", "offset:1", "=0", "one", "other",
+        "count", "name", " ", "\n", "a", "é", "🌱", "msgid ", "msgstr ", "\"", "\\n"
+    ]
+    let out: [u8; 512] = [0; 512]
+    let runs: [RichRun; 64] = [RichRun { kind: 0, tag_id: 0, tag_off: 0, tag_len: 0, start: 0, end: 0, depth: 0, parent: 0 }; 64]
+    let args = [
+        Arg { name: "count", value: .Int(3) },
+        Arg { name: "name", value: .Str("x") },
+    ]
+    let locales = ["en", "uk", "fr", "es", "de", "pl", "ru", "tr", "ja", "zh-CN", "zh-TW", "invalid---tag"]
+
+    let checked = 0u64
+    for _iter in 0..200 {
+        let len = (next_u64(mut seed) % 24) + 1
+        let buf = ""
+        for _k in 0..len {
+            let idx = next_u64(mut seed) % tokens.len()
+            buf.push(tokens[idx])
+        }
+        let loc = locales[next_u64(mut seed) % locales.len()]
+        let valid = validate_icu(buf)
+        let r_plain = format_icu_into(loc, buf, args, mut out)
+        if !valid { assert r_plain.is_none() }
+        let _ = format_icu_rich_into(loc, buf, args, mut out, mut runs)
+        let _ = compile_po_into(buf, mut out)
+        let _ = canonicalize_locale_into(buf, mut out)
+        let _ = locale_profile(buf)
+        checked += 1
+    }
+    assert checked == 200
+
+    // Raw byte soup including invalid UTF-8 sequences.
+    let raw: [u8; 64] = [0; 64]
+    for _iter in 0..100 {
+        let n = (next_u64(mut seed) % 64) + 1
+        for i in 0..n { raw[i] = (next_u64(mut seed) & 0xFF).to_u8() }
+        let slice = raw[0..n]
+        let _ = validate_icu(slice)
+        let _ = format_icu_into("en", slice, args, mut out)
+        let _ = format_icu_rich_into("en", slice, args, mut out, mut runs)
+        let _ = compile_po_into(slice, mut out)
+        let _ = canonicalize_locale_into(slice, mut out)
+        let _ = validate_catalog(slice)
+    }
+
+    // Number fuzzing across styles and extreme values.
+    for _iter in 0..100 {
+        let loc = locales[next_u64(mut seed) % locales.len()]
+        let kind = (next_u64(mut seed) % 5).to_u32()
+        let min_f = (next_u64(mut seed) % 6).to_u8()
+        let max_f = (next_u64(mut seed) % 18).to_u8()
+        let grp = (next_u64(mut seed) & 1) == 1
+        let st = NumberStyle { kind, min_frac: min_f, max_frac: max_f, use_grouping: grp }
+        let v = next_u64(mut seed).to_i64()
+        let _ = format_int_into(loc, v, st, mut out)
+        let _ = format_number_into(loc, (v % 10_000_000).to_f64() / 100.0, st, mut out)
+    }
+}
+
+test "tape-driven ICU fuzzing maintains UTF-8 and short-buffer invariants" (_seed: u64, mut tape: std.Tape) {
+    let tokens = [
+        "{n, plural, one {#} other {#}}", "{a}", "'{'", "''", "<0>", "</0>", "<1/>",
+        "x", " ", "}", "{", "é", "🌱"
+    ]
+    let input = ""
+    for _i in 0..tape.pick(20) { input.push(tokens[tape.pick(tokens.len())]) }
+    let args = [Arg { name: "n", value: .Int(2) }, Arg { name: "a", value: .Str("ok") }]
+    let out: [u8; 256] = [0; 256]
+    let runs: [RichRun; 64] = [RichRun { kind: 0, tag_id: 0, tag_off: 0, tag_len: 0, start: 0, end: 0, depth: 0, parent: 0 }; 64]
+    let valid = validate_icu(input)
+    let plain_res = format_icu_into("en", input, args, mut out)
+    let rich_res = format_icu_rich_into("en", input, args, mut out, mut runs)
+    assert valid || plain_res.is_none()
+    if plain_res is .Some(len) {
+        if len <= 256 { assert std.bytes.is_valid_utf8(out[0..len]) }
+    }
+    if rich_res is .Some(res) {
+        if res.text_len <= 256 && res.run_count <= 64 {
+            assert std.bytes.is_valid_utf8(out[0..res.text_len])
+            for i in 0..res.run_count {
+                assert runs[i].start <= runs[i].end && runs[i].end.to_u64() <= res.text_len
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_icu_hot(mut out: [u8], mut runs: [RichRun]) -> u64 {
+    let total = 0u64
+    let pat = "<0>{name}</0> has {count, plural, =0 {no files} one {# file} other {# files}} <1/>"
+    let args = [
+        Arg { name: "name", value: .Str("Poracode") },
+        Arg { name: "count", value: .Int(1234) },
+    ]
+    let pool = b"namePoracodecount"
+    let ffi = [
+        FfiArg { name_off: 0, name_len: 4, kind: ARG_STRING, flags: 0, str_off: 4, str_len: 8, int_val: 0, float_val: 0.0 },
+        FfiArg { name_off: 12, name_len: 5, kind: ARG_INT, flags: 0, str_off: 0, str_len: 0, int_val: 1234, float_val: 0.0 },
+    ]
+    for _i in 0..25 {
+        if validate_icu(pat) { total += 1 }
+        total += format_icu_into("en", pat, args, mut out) ?? 0
+        total += format_icu_ffi_into("uk", pat, ffi, pool, mut out) ?? 0
+        if format_icu_rich_into("fr", pat, args, mut out, mut runs) is .Some(r1) {
+            total += r1.text_len + r1.run_count
+        }
+        if format_icu_rich_ffi_into("de", pat, ffi, pool, mut out, mut runs) is .Some(r2) {
+            total += r2.text_len + r2.run_count
+        }
+    }
+    total
+}
+
+test "ICU plain, rich, and FFI formatting allocate zero heap bytes" {
+    let out: [u8; 256] = [0; 256]
+    let runs: [RichRun; 32] = [RichRun { kind: 0, tag_id: 0, tag_off: 0, tag_len: 0, start: 0, end: 0, depth: 0, parent: 0 }; 32]
+    let n = zero_alloc_icu_hot(mut out, mut runs)
+    assert n > 0
+}

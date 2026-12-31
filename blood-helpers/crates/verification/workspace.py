@@ -18,7 +18,7 @@ HELPERS = CRATES.parent
 ROOT = HELPERS.parent
 JOB_INPUTS = ("win.h", "child.h", "argv_windows.c")
 SHARED = ("common", "crypto", "tls", "process")
-VERSION = "0.0.25"
+VERSION = "0.0.28"
 BANNED = re.compile(r"\bstd\.crypto\b|\bpkg/(?:tls|bls|jwt|kzg|merkle|secp256k1)\b")
 PACKAGE = re.compile(r'\bname:\s*"([\w.-]+)"')
 DEPENDENCY = re.compile(r'\bDep\s*\{\s*name:\s*"([\w.-]+)"')
@@ -86,6 +86,8 @@ def runtime_members():
 def dependencies(groups):
     paths = packages()
     pending = [group + "_driver" for group in groups]
+    if "helpers" in groups:
+        pending.append("forge_http_cli")
     selected = set()
     while pending:
         name = pending.pop()

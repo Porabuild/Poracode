@@ -42,6 +42,8 @@ try {
   assert.ok(warm.commands.every((c) => c.kind !== 2 || (c.h > 0 && c.h <= 0.16)));
   assert.deepEqual(Buffer.from(new Uint8Array(api.memory.buffer, out, count * bytes)), exact);
   compare(Buffer.concat([original, exact]));
-} finally {
-  m.close();
+} catch (err) {
+  m.close(true);
+  throw err;
 }
+m.close();

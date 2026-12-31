@@ -75,7 +75,7 @@ def build_drivers(blood, groups, work):
 
 def distro_cli(blood, work, rust=None):
     """The distro executable has exactly one Linux-only flag and one stdin request."""
-    app = blood.build("forge_http.main", work / ("forge-stdio" + EXE))
+    app = blood.build("forge_http_cli.main", work / ("forge-stdio" + EXE))
     if rust is None:
         if sys.platform != "linux":
             return 0

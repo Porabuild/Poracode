@@ -36,13 +36,7 @@ def configure(env, scratch):
 def finish(env, helper, target):
     subsystem = windows_subsystem(target)
     if helper in GUI:
-        # UPSTREAM(blood/gui-subsystem): keep the CRT entry point and the inherited standard handles, but
-        # prevent console creation when launched by a GUI owner.
-        if subsystem == 3:
-            editbin = shutil.which("editbin.exe")
-            require(editbin, "build inside an MSVC x64 developer prompt with EDITBIN")
-            sp.run([editbin, "/NOLOGO", "/SUBSYSTEM:WINDOWS", target], check=True, env=env)
-        require(windows_subsystem(target) == 2, "staged helper is not a GUI subsystem image")
+        require(subsystem == 2, "staged helper is not a GUI subsystem image")
     else:
         require(subsystem == 3, "expected a console executable")
 

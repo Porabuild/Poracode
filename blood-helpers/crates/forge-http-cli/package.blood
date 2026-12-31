@@ -1,0 +1,9 @@
+Package {
+    name: "forge_http_cli"
+    entry: "forge_http_cli.main"
+    deps: [
+        Dep { name: "forge_http", caps: [.Env, .Fs, .Stdio, .Net], allow_ffi: true }
+        Dep { name: "transport", caps: [.Env, .Fs], allow_ffi: true }
+    ]
+    caps: [.Env, .Fs, .Stdio, .Net]
+}

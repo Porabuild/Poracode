@@ -58,6 +58,8 @@ try {
   assert.deepEqual(m.frame(460, 80), [4, 5, 4, 5, 460, 420, 580, -1, 0, 0, 6]);
   assert.equal(api.koralist_allocs(), initial);
   compare(Buffer.concat([frame, navigation, new Uint8Array(api.memory.buffer, out, 88)]));
-} finally {
-  m.close();
+} catch (err) {
+  m.close(true);
+  throw err;
 }
+m.close();

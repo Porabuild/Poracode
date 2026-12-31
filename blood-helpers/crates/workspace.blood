@@ -1,8 +1,8 @@
 Workspace {
-    toolchain: "0.0.25"
+    toolchain: "0.0.28"
     members: [
         "common", "crypto", "process", "tls"
-        "custody", "forge-http", "framing", "hello", "hook-contract"
+        "custody", "forge-http", "forge-http-cli", "framing", "hello", "hook-contract"
         "json-fields", "paths", "terminal", "watch"
         "supervisor/**", "probe", "contracts/**", "bench"
     ]

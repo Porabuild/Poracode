@@ -68,7 +68,9 @@ for (const row of rows) {
       }),
     );
     assert.ok(median < 50000 && wasm.median_ns < 50000);
-  } finally {
-    m.close();
+  } catch (err) {
+    m.close(true);
+    throw err;
   }
+  m.close();
 }

@@ -1,0 +1,11 @@
+namespace skills
+
+test "indented metadata never overrides the skill name" (seed: u64, mut tape: std.Tape) {
+    let candidate = std.text.replace(tape.utf8(128), "\n", " ")
+    let key = "skill-$seed"
+    let text = "---\nname: $key\nmetadata:\n  name: $candidate\n---\n"
+    let (name, _) = identity(text)
+    assert name == key
+    let arbitrary = tape.utf8(256)
+    let _ = frontmatter_fields(arbitrary)
+}

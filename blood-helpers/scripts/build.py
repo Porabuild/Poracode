@@ -58,21 +58,10 @@ def copy_workspace(stage):
     require(not any(p.is_symlink() for p in stage.rglob("*")), "symlink in staged Blood workspace")
 
 
-def fuzz(scratch, cases):
-    # UPSTREAM(blood/tape-needs-vm): --guard refuses std.Tape and --fuzz requires it, so fuzz a separate copy.
-    stage = scratch / "fuzz"
-    copy_workspace(stage)
-    targets = []
-    for driver in sorted((ROOT / "fuzz").glob("*.blood")):
-        path = stage / driver.stem / "fuzz_tests.blood"
-        shutil.copy2(driver, path)
-        if driver.stem not in testable():
-            continue
-        targets.append(path.relative_to(stage).as_posix())
-    require(targets, "no VM fuzz tests found")
-    isolated = compiler_env(scratch / "fuzz-stores")
-    blood(isolated, "lint", *targets, cwd=stage, lint=True)
-    blood(isolated, "test", "--fuzz", str(cases), *targets, cwd=stage)
+def fuzz(env, cases):
+    targets = [f"{pkg}/fuzz_tests.blood" for pkg in testable() if (ROOT / pkg / "fuzz_tests.blood").is_file()]
+    require(targets, "no fuzz tests found")
+    blood(env, "test", "--fuzz", str(cases), *targets)
 
 
 def main():
@@ -114,7 +103,7 @@ def main():
             blood(env, "lint", lint=True)
             blood(env, "test", "--guard", *testable())
             blood(env, "test", "--guard", "--seeds", str(args.seeds), *testable())
-            fuzz(scratch, args.fuzz)
+            fuzz(env, args.fuzz)
         portable_targets = [h for h in selected if h != "execd"]
         if args.linux_musl_prefix and portable_targets:
             import linux_release

@@ -1,0 +1,45 @@
+namespace codex
+
+test "quoted call IDs remain bound to exactly one raw response" (seed: u64, mut tape: std.Tape) {
+    let registry = RpcRegistry.new()
+    let id = tape.utf8(120)
+    let channel = "thread-$seed"
+    let command = streams.object([("callId", .Str(id.clone())), ("channelId", .Str(channel)),
+        ("timeoutMs", std.json.Value.from_u64(1)), ("data", streams.request(.Str(id.clone()), "read", .Null))])
+    let accepted = registry.submit(command, 0, false)?
+    // Tape generates scalars. The relay enforces its limit in UTF-8 bytes.
+    if id.len() > 128 {
+        assert accepted.write.is_none() && wire.string(accepted.reply, "message") == "Codex request identity exceeds its limit"
+        assert registry.len() == 0 && registry.queued_bytes() == 0
+    } else {
+        assert accepted.write.is_some()
+        let response = streams.success(.Str(id.clone()), .Str(tape.utf8(100)))
+        let raw = response.encode()
+        let result = registry.response(response, raw)
+        assert result.is_some() && registry.response(response, raw).is_none()
+        if result is .Some(bytes) {
+            let reply = wire.parse(bytes)?
+            assert reply.get("callId")? == .Str(id.clone())
+            assert reply.get("raw")? == response
+        }
+        if accepted.write is .Some(write) { registry.release(write.token) }
+        assert registry.len() == 0 && registry.queued_bytes() == 0
+    }
+}
+
+test "partial lines never swallow the next idle event" (seed: u64, mut tape: std.Tape) {
+    let c = Client.new()
+    let h = Recorder {}
+    let payload = tape.utf8(164)
+    let info = streams.notification("future/event", .Str(payload.clone()))
+    let bytes = streams.encode_line(info)
+    let cut = tape.pick(bytes.len())
+    let at: u64 = 0
+    let time = Time { now_ms: seed, unix_seconds: 0 }
+    let _ = c.pump(bytes.view_range(0, cut), mut at, false, time, mut h)?
+    assert h.notices.is_empty()
+    at = 0
+    let _ = c.pump(bytes.view_range(cut, bytes.len()), mut at, true, time, mut h)?
+    assert h.notices.len() == 1
+    assert h.notices[0] is .Other { params, .. } && params == .Str(payload)
+}
