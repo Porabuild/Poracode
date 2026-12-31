@@ -433,6 +433,12 @@ typealias RoutesettingsU2DReadResponseU2DSettingsU2DDisabledBuiltInMcpServers_65
 typealias RoutesettingsU2DReadResponseU2DSettingsU2DEnabledMcpServers_2d677fb041 = Map<String, Boolean>
 
 @Serializable
+enum class RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntimeU2DActiveFrontend_cb6f60033c {
+    @SerialName("electron") ELECTRON,
+    @SerialName("blood") BLOOD,
+}
+
+@Serializable
 enum class RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntimeU2DFallbackReason_0c5bb71eac {
     @SerialName("missing") MISSING,
     @SerialName("invalid") INVALID,

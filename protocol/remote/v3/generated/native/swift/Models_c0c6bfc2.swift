@@ -54,7 +54,7 @@ public struct RoutesettingsU2DReadResponseU2DSettingsU2DUsage_18dc352c9a: Codabl
 
 public typealias RoutesettingsU2DReadResponseU2DSettingsU2DWslCrews_952c3730b7 = [String: [RoutesettingsU2DReadResponseU2DSettingsU2DCrewsU2DItem_94666c7698]]
 
-public struct RoutesettingsU2DReadResponseU2DSettings_03af8b738d: Codable, Sendable, RemoteModelMetadata {
+public struct RoutesettingsU2DReadResponseU2DSettings_c86174fb29: Codable, Sendable, RemoteModelMetadata {
   public var agentSettings: RoutesettingsU2DReadResponseU2DSettingsU2DAgentSettings_deb61378c1
   public var autoArchiveDoneAfterDays: RemoteField<Int64> = .missing
   public var autoMarkDoneOnPrMerge: RemoteField<Bool> = .missing
@@ -78,7 +78,7 @@ public struct RoutesettingsU2DReadResponseU2DSettings_03af8b738d: Codable, Senda
   public var disabledBuiltInMcpServers: RoutesettingsU2DReadResponseU2DSettingsU2DDisabledBuiltInMcpServers_65899fb957
   public var enabledMcpServers: RoutesettingsU2DReadResponseU2DSettingsU2DEnabledMcpServers_2d677fb041
   public var experimentJudgeSelection: RemoteField<ProcedureextractContextRequestU2DSelection_32c3720f64> = .missing
-  public var experimentalRuntime: RemoteField<RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntime_cc9c9853f6> = .missing
+  public var experimentalRuntime: RemoteField<RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntime_077157ccb7> = .missing
   public var followUpBehavior: RoutesettingsU2DReadResponseU2DSettingsU2DFollowUpBehavior_6fcb1a55c0
   public var hiddenModels: RoutesettingsU2DReadResponseU2DSettingsU2DCrossagentHiddenModels_86d5d72e84
   public var hostResourceAdmission: RemoteField<RoutesettingsU2DReadResponseU2DSettingsU2DHostResourceAdmission_055b174643> = .missing
@@ -148,7 +148,7 @@ public struct RoutesettingsU2DReadResponseU2DSettings_03af8b738d: Codable, Senda
     .init(wireName: "disabledBuiltInMcpServers", typeName: "RoutesettingsU2DReadResponseU2DSettingsU2DDisabledBuiltInMcpServers_65899fb957", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "enabledMcpServers", typeName: "RoutesettingsU2DReadResponseU2DSettingsU2DEnabledMcpServers_2d677fb041", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "experimentJudgeSelection", typeName: "ProcedureextractContextRequestU2DSelection_32c3720f64", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "experimentalRuntime", typeName: "RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntime_cc9c9853f6", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "experimentalRuntime", typeName: "RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntime_077157ccb7", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "followUpBehavior", typeName: "RoutesettingsU2DReadResponseU2DSettingsU2DFollowUpBehavior_6fcb1a55c0", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "hiddenModels", typeName: "RoutesettingsU2DReadResponseU2DSettingsU2DCrossagentHiddenModels_86d5d72e84", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "hostResourceAdmission", typeName: "RoutesettingsU2DReadResponseU2DSettingsU2DHostResourceAdmission_055b174643", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),

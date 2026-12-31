@@ -397,6 +397,6 @@ def service_drivers():
         if os.environ.get("BLOOD_MUSL_PREFIX"):
             # The released programs of Linux use musl, whose error texts are its own.
             import linux_release
-            target = ["--target", linux_release.prepare(stage, Path(os.environ["BLOOD_MUSL_PREFIX"]), env)]
+            target = ["--target", linux_release.prepare(stage, Path(os.environ["BLOOD_MUSL_PREFIX"]), env, helpers=("poracode-cli",))]
         blood(env, "build", "poracode_cli.main", *target, "--release", "-o", own, cwd=stage)
         yield rust, own

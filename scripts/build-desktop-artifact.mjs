@@ -126,6 +126,13 @@ const DEFAULT_TARGET_ARCHES = {
   linux: ["x64", "arm64"],
 };
 
+export function bloodFrontendTargetFor(platform, arch) {
+  if (platform === "mac") return arch ? `darwin-${arch}` : "darwin-universal";
+  if (platform === "win") return arch === "arm64" ? null : "win32-x64";
+  if (platform === "linux") return arch ? `linux-${arch}` : null;
+  return null;
+}
+
 export { ARCH_LINUX_DESKTOP_DEPENDS };
 
 // A Windows host may run either Linux architecture. Check the copied
@@ -477,6 +484,17 @@ async function main() {
       run("node", ["scripts/prepare-relay.mjs", ...targetArgs], { cwd: repoRoot, env: helperEnv });
       run("node", ["scripts/prepare-blood-helpers.mjs"], { cwd: repoRoot, env: helperEnv });
     }
+    const bloodFrontendTarget = bloodFrontendTargetFor(platform, arch);
+    if (
+      bloodFrontendTarget &&
+      (helperEnv.PORACODE_BLOOD_FRONTEND_BIN?.trim() ||
+        helperEnv.PORACODE_BLOOD_FRONTEND_SOURCE?.trim())
+    ) {
+      run("node", ["scripts/prepare-blood-frontend.mjs", "--target", bloodFrontendTarget], {
+        cwd: repoRoot,
+        env: helperEnv,
+      });
+    }
     if (platform === "mac") {
       run("node", ["scripts/prepare-locked-computer-use.mjs"], { cwd: repoRoot, env: helperEnv });
     }
@@ -579,6 +597,7 @@ async function main() {
     const stagedResources = {
       includeCredstore: true,
       includeTuiManifest: desktopCli.includeTuiManifest,
+      includeBloodFrontend: existsSync(join(stageRoot, "resources/blood-frontend/manifest.json")),
     };
 
     // 4. Generate stage package.json.
@@ -716,7 +735,11 @@ export function buildElectronBuilderConfig(
   includePtyOwner = platform === "win",
   arch,
   includeExecd = ["win", "mac", "linux"].includes(platform),
-  { includeCredstore = true, includeTuiManifest = false } = {},
+  {
+    includeCredstore = true,
+    includeTuiManifest = false,
+    includeBloodFrontend = existsSync(join(repoRoot, "resources/blood-frontend/manifest.json")),
+  } = {},
 ) {
   // Generate the staged electron-builder config with a drastically simplified
   // `files:` block — the stage's node_modules contains only the runtime
@@ -773,6 +796,11 @@ export function buildElectronBuilderConfig(
   const bloodResources = blood.includeBlood(process.env, platform, arch)
     ? '\n  - from: resources/relay\n    to: relay\n    filter:\n      - "**/*"\n  - from: resources/blood-helpers\n    to: blood-helpers\n    filter:\n      - "**/*"'
     : "";
+  const includeBloodFrontendForTarget =
+    includeBloodFrontend && !(platform === "win" && arch === "arm64");
+  const bloodFrontendResources = includeBloodFrontendForTarget
+    ? '\n  - from: resources/blood-frontend\n    to: blood-frontend\n    filter:\n      - "**/*"'
+    : "";
   // electron-builder matches suffixes, so qualify exclusions with the Blood
   // directory. The identically named Rust helpers must keep their usual signing.
   const signedBloodFiles =
@@ -789,6 +817,13 @@ export function buildElectronBuilderConfig(
           )
           .join("")
       : "";
+  const signedBloodFrontendFiles =
+    platform === "win" && bloodFrontendResources
+      ? "\n    - " +
+        JSON.stringify(
+          "!" + win32.join("blood-frontend", "win32-x64", "poracode-blood-frontend.exe"),
+        )
+      : "";
   // Ships unsigned like the Blood helpers. The folder keeps this to one file.
   const signedDesktopCli =
     platform === "win"
@@ -798,6 +833,8 @@ export function buildElectronBuilderConfig(
   if (platform === "mac" && process.env.PORACODE_PRESIGNED_EXECD === "1")
     macIgnore.push("Contents/Resources/execd/darwin-(arm64|x64)/execd-v1$");
   if (platform === "mac" && bloodResources) macIgnore.push("Contents/Resources/blood-helpers/");
+  if (platform === "mac" && bloodFrontendResources)
+    macIgnore.push("Contents/Resources/blood-frontend/");
   const hostdbWriterResources =
     '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"';
   const hostdResources = '\n  - from: resources/hostd\n    to: hostd\n    filter:\n      - "**/*"';
@@ -842,7 +879,7 @@ ${packagedDistFilesYaml}
   # binary per platform. We ship without it; users provide \`claude\` via PATH.
   - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**/*"
 
-extraResources:${bloodResources}${desktopCliResources}${tuiResources}${ptyOwnerResources}${execdResources}${credstoreResources}${hostdbWriterResources}${hostdResources}
+extraResources:${bloodResources}${bloodFrontendResources}${desktopCliResources}${tuiResources}${ptyOwnerResources}${execdResources}${credstoreResources}${hostdbWriterResources}${hostdResources}
   - from: resources/third-party
     to: third-party
     filter:
@@ -915,7 +952,7 @@ win:
   # change their bytes after verification, so they are not Authenticode-signed here.
   signExts:
     - "!execd-v1.exe"
-    - "!poracode-pty-job-owner.exe"${signedDesktopCli}${signedBloodFiles}
+    - "!poracode-pty-job-owner.exe"${signedDesktopCli}${signedBloodFiles}${signedBloodFrontendFiles}
   target:
     - target: nsis
       arch:

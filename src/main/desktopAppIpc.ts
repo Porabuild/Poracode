@@ -66,6 +66,7 @@ export function registerDesktopIpc(deps: DesktopIpcDeps): void {
       hostOffersOsNotifications: () =>
         desktopApp.hostServices?.capabilities.osNotifications === true,
       lockedComputerUse: () => desktopApp.lockedComputerUseAdmin ?? null,
+      getBloodFrontendStatus: () => desktopApp.bloodFrontend?.status() ?? null,
       windowChromeHeight: WINDOW_CHROME_HEIGHT,
     }),
     callSupervisor: (name, payload) => deps.backendHost.call(name, payload),

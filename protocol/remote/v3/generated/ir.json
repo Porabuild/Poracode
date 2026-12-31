@@ -81856,6 +81856,13 @@
               ],
               "type": "string"
             },
+            "__schema16": {
+              "enum": [
+                "electron",
+                "blood"
+              ],
+              "type": "string"
+            },
             "__schema2": {
               "type": "string"
             },
@@ -82112,6 +82119,9 @@
                     "activeBackend": {
                       "$ref": "#/$defs/__schema15"
                     },
+                    "activeFrontend": {
+                      "$ref": "#/$defs/__schema16"
+                    },
                     "available": {
                       "type": "boolean"
                     },
@@ -82137,6 +82147,26 @@
                     },
                     "frontendAvailable": {
                       "type": "boolean"
+                    },
+                    "frontendEnvironmentOverride": {
+                      "type": "boolean"
+                    },
+                    "frontendFallbackDetail": {
+                      "type": "string"
+                    },
+                    "frontendFallbackReason": {
+                      "enum": [
+                        "missing",
+                        "invalid",
+                        "timeout",
+                        "unavailable",
+                        "handshake",
+                        "crashed"
+                      ],
+                      "type": "string"
+                    },
+                    "frontendVersion": {
+                      "type": "string"
                     },
                     "helpers": {
                       "items": {
@@ -82174,6 +82204,9 @@
                     },
                     "requestedBackend": {
                       "$ref": "#/$defs/__schema15"
+                    },
+                    "requestedFrontend": {
+                      "$ref": "#/$defs/__schema16"
                     }
                   },
                   "required": [
@@ -83928,6 +83961,13 @@
               ],
               "type": "string"
             },
+            "__schema16": {
+              "enum": [
+                "electron",
+                "blood"
+              ],
+              "type": "string"
+            },
             "__schema2": {
               "type": "string"
             },
@@ -84184,6 +84224,9 @@
                     "activeBackend": {
                       "$ref": "#/$defs/__schema15"
                     },
+                    "activeFrontend": {
+                      "$ref": "#/$defs/__schema16"
+                    },
                     "available": {
                       "type": "boolean"
                     },
@@ -84209,6 +84252,26 @@
                     },
                     "frontendAvailable": {
                       "type": "boolean"
+                    },
+                    "frontendEnvironmentOverride": {
+                      "type": "boolean"
+                    },
+                    "frontendFallbackDetail": {
+                      "type": "string"
+                    },
+                    "frontendFallbackReason": {
+                      "enum": [
+                        "missing",
+                        "invalid",
+                        "timeout",
+                        "unavailable",
+                        "handshake",
+                        "crashed"
+                      ],
+                      "type": "string"
+                    },
+                    "frontendVersion": {
+                      "type": "string"
                     },
                     "helpers": {
                       "items": {
@@ -84246,6 +84309,9 @@
                     },
                     "requestedBackend": {
                       "$ref": "#/$defs/__schema15"
+                    },
+                    "requestedFrontend": {
+                      "$ref": "#/$defs/__schema16"
                     }
                   },
                   "required": [
@@ -108240,7 +108306,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:d7ecf980db25740d79516844c30512907bc093e5f820750e9ea6fface28b5e72",
+  "sourceHash": "sha256:609d99c24b8abd7820cfd06c1771a4cc3bfb0dd5ae3c27a0f7af681115182fe9",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [

@@ -28,15 +28,50 @@ DEPS = {
 }
 
 
+SEARCH_KINDS = frozenset({"dependency", "crate", "native", "framework", "all"})
+
+
 def optimized():
     """ThinLTO needs the bitcode that only the release profile keeps in its libraries."""
     return ["-Clto=thin", "-Copt-level=1"] if RUST.name == "release" else ["-Copt-level=1"]
 
 
+def link_search_flags(rust=None):
+    """Forward cargo:rustc-link-search paths emitted by Cargo build scripts under RUST/build."""
+    build = (rust or RUST) / "build"
+    if not build.is_dir():
+        return []
+    outputs = sorted(
+        {
+            *build.glob("*/output"),
+            *build.glob("*/*/output"),
+            *build.glob("*/*/run/stdout"),
+        }
+    )
+    flags, seen = [], set()
+    for path in outputs:
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            for prefix in ("cargo::rustc-link-search=", "cargo:rustc-link-search="):
+                if line.startswith(prefix):
+                    spec = line[len(prefix):].strip()
+                    kind, sep, rest = spec.partition("=")
+                    raw_path = rest if (sep and kind in SEARCH_KINDS) else spec
+                    if raw_path and Path(raw_path).is_dir() and spec not in seen:
+                        seen.add(spec)
+                        flags.extend(["-L", spec])
+                    break
+    return flags
+
+
 def target_flags():
-    if WINDOWS:
-        return ["--target", "x86_64-pc-windows-msvc", "-Ctarget-feature=+crt-static"]
-    return ["--target", RUST.parent.name] if RUST.parent.name.endswith("-musl") else []
+    flags = (
+        ["--target", "x86_64-pc-windows-msvc", "-Ctarget-feature=+crt-static"]
+        if WINDOWS
+        else (["--target", RUST.parent.name] if RUST.parent.name.endswith("-musl") else [])
+    )
+    return [*flags, *link_search_flags()]
 
 
 def link_dir(directory):
@@ -46,9 +81,11 @@ def link_dir(directory):
     deps = directory / "deps"
     deps.mkdir()
     for lib in (RUST / "build").glob("*/*/out/*"):
-        if lib.suffix not in {".rlib", ".dll", ".so", ".dylib"}:
+        if lib.suffix not in {".rlib", ".dll", ".so", ".dylib", ".lib", ".a"}:
             continue
         dest = deps / lib.name
+        if dest.exists():
+            continue
         try:
             os.link(lib, dest)
         except OSError:

@@ -34,7 +34,10 @@ export async function createDesktopTray(feed: DesktopTrayFeed): Promise<void> {
     getProjects: feed.getProjects,
     getThreads: feed.getThreads,
     onOpenThread: openThreadFromTray,
-    onShow: () => showAndFocusWindow(ensureMainWindow()),
+    onShow: () => {
+      if (desktopApp.bloodFrontend?.focus() || desktopApp.bloodFrontend?.isLaunching) return;
+      showAndFocusWindow(ensureMainWindow());
+    },
     onQuickComposer: toggleQuickComposerWindow,
     onQuit: () => {
       desktopApp.isQuitting = true;
@@ -119,6 +122,7 @@ export function registerDesktopAppLifecycle(deps: DesktopLifecycleDeps): void {
     // A quit in progress brings nothing back and opens no window: both would
     // be attached to a backend that is retiring.
     if (desktopApp.isQuitting) return;
+    if (desktopApp.bloodFrontend?.focus() || desktopApp.bloodFrontend?.isLaunching) return;
     if (desktopApp.mainWindow && !desktopApp.mainWindow.isDestroyed()) {
       showAndFocusWindow(desktopApp.mainWindow);
       return;
@@ -152,12 +156,16 @@ function registerBeforeQuitJoin(deps: DesktopLifecycleDeps): void {
     // retirement before releasing data custody. Main joins the native offer.
     const adoptionToDispose = desktopApp.hostCredentialAdoption;
     desktopApp.hostCredentialAdoption = null;
+    const bloodFrontendToDispose = desktopApp.bloodFrontend;
+    desktopApp.bloodFrontend = null;
+    let bloodFrontendDispose: Promise<void> | undefined;
     let ingressDispose: Promise<void> | undefined;
     try {
       // The joins below retire agents and close the database before the
       // process exits, which takes seconds when a child is slow. The UI leaves
       // now, so the close is seen immediately instead of after those joins.
       concealAppUiForQuit();
+      bloodFrontendDispose = bloodFrontendToDispose?.dispose();
       desktopApp.quickComposerShortcutManager?.dispose();
       desktopApp.quickComposerShortcutManager = null;
       desktopApp.quickComposerLifecycle?.dispose();
@@ -196,6 +204,7 @@ function registerBeforeQuitJoin(deps: DesktopLifecycleDeps): void {
     };
     const cleanup = joinRuntimeShutdown(
       [
+        () => bloodFrontendDispose ?? bloodFrontendToDispose?.dispose(),
         () => ingressDispose ?? hostServicesToClose?.dispose(adoptionToDispose),
         () => closeDesktopBackend(deps.shellState, deps.backendHost, APP_QUIT_CLEANUP_TIMEOUT_MS),
       ],
