@@ -1558,6 +1558,10 @@ msgid "Active: Blood"
 msgstr "Aktiv: Blood"
 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Active: Electron"
+msgstr "Aktiv: Electron"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "Active: Rust"
 msgstr "Aktiv: Rust"
 
@@ -2377,6 +2381,10 @@ msgstr "Eine Umgebungsvariable auf diesem Computer hält die Telemetrie deaktivi
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "An environment variable selects the backend."
 msgstr "Eine Umgebungsvariable legt das Backend fest."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "An environment variable selects the frontend."
+msgstr "Eine Umgebungsvariable legt das Frontend fest."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "An expected worktree owner requires a branch"
@@ -6864,6 +6872,10 @@ msgstr "Designer"
 msgid "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."
 msgstr "Entwirft und baut UI nach Designsystem und Plattformrichtlinien, prüft sie mit Screenshots in der laufenden App und meldet die Änderungen mit Belegen."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Desktop app only"
+msgstr "Nur in der Desktop-App"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Desktop endpoint"
 msgstr "Desktop-Endpunkt"
@@ -8568,6 +8580,10 @@ msgstr "Fehlgeschlagen"
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Fallback project"
 msgstr "Ersatzprojekt"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Fallback to Electron"
+msgstr "Zurück zu Electron gewechselt"
 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "Fallback to Rust"
@@ -21231,6 +21247,30 @@ msgstr "Die Automation benötigt eine Genehmigung, bevor sie fortgesetzt werden 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "The Blood credential store is unavailable."
 msgstr "Der Anmeldedatenspeicher von Blood ist nicht verfügbar."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend binary is missing."
+msgstr "Die Blood-Frontend-Binärdatei fehlt."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend exited unexpectedly."
+msgstr "Das Blood-Frontend wurde unerwartet beendet."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed its startup handshake."
+msgstr "Der Start-Handshake des Blood-Frontends ist fehlgeschlagen."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed verification."
+msgstr "Das Blood-Frontend hat die Prüfung nicht bestanden."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend is unavailable on this system."
+msgstr "Das Blood-Frontend ist auf diesem System nicht verfügbar."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend took too long to start."
+msgstr "Das Blood-Frontend hat zu lange zum Starten gebraucht."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The branch name was taken there, so the work continues on {branch}."

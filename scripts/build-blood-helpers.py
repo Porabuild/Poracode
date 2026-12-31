@@ -172,9 +172,7 @@ def prefer_msvc_linker():
         raise RuntimeError("MSVC link.exe is shadowed on PATH")
 
 
-def musl(prefix, work):
-    include = prefix / "include"
-    lib = prefix / "lib"
+def musl_openssl(prefix, work):
     kernel = work / "kernel"
     for folder in ("linux", "asm-generic", f"{CPU}-linux-gnu/asm"):
         shutil.copytree(Path("/usr/include") / folder, kernel / Path(folder).name)
@@ -184,6 +182,13 @@ def musl(prefix, work):
         *OPENSSL_COMMON_FLAGS, cwd=ssl, **env)
     run("make", "-j3", "build_libs", cwd=ssl, **env)
     run("make", "-j2", "install_dev", cwd=ssl, **env)
+    return kernel, env
+
+
+def musl(prefix, work):
+    include = prefix / "include"
+    lib = prefix / "lib"
+    kernel, env = musl_openssl(prefix, work)
     build_static_brotli(prefix, work, "brotli-build", "-DCMAKE_C_COMPILER=musl-gcc", "-DCMAKE_C_FLAGS=-O2 -fPIC")
     src = static_curl(work)
     env.update(PKG_CONFIG_LIBDIR=str(lib / "pkgconfig"), CPPFLAGS=f"-I{include}", LDFLAGS=f"-L{lib} -static")
@@ -226,9 +231,11 @@ def verify_cli():
     triple, env = {
         "darwin": ("aarch64-apple-darwin", {"MACOSX_DEPLOYMENT_TARGET": "15.0"}),
         # The released program of Linux uses musl, whose error texts differ from the ones of glibc.
-        "linux": (CPU + "-unknown-linux-musl", {f"CC_{CPU}_unknown_linux_musl": "musl-gcc", "BLOOD_MUSL_PREFIX": str(CACHE / "musl"), "BLOOD_MUSL_CC": "clang"}),
+        "linux": (CPU + "-unknown-linux-musl", {f"CC_{CPU}_unknown_linux_musl": "musl-gcc", "BLOOD_MUSL_CC": "clang"}),
         "win32": ("x86_64-pc-windows-msvc", {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+crt-static"}),
     }[sys.platform]
+    if sys.platform == "linux":
+        env["BLOOD_MUSL_PREFIX"] = str(linux_prefix(cli_only=True))
     # The MCP relay turns on `preserve_order` of serde_json, as the host does for the released CLI.
     # A target folder of its own holds exactly one copy of each library.
     target = TARGET.with_name("blood-cli")
@@ -371,14 +378,16 @@ def verify_hostd():
         "--rust", str(rust_bin), "--blood", str(blood_bin), cwd=ROOT)
 
 
-def linux_prefix():
+def linux_prefix(cli_only=False):
+    if cli_only and not (CACHE / "musl").exists():
+        return ensure_cached(CACHE / "musl-cli", musl_openssl)
     return ensure_cached(CACHE / "musl", musl)
 
 
 def build_cli():
     """The CLI alone, for a package without the opt-in helpers."""
     if sys.platform == "linux":
-        prefix = linux_prefix()
+        prefix = linux_prefix(cli_only=True)
         with linux_linker() as clang:
             run(sys.executable, "scripts/build.py", "--linux-musl-prefix", prefix, "poracode-cli", BLOOD_CC=clang, BLOOD_MUSL_CC="clang")
         return

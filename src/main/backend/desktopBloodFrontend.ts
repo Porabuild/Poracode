@@ -1,0 +1,715 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { createInterface, type Interface } from "node:readline";
+import {
+  BLOOD_FRONTEND_HANDSHAKE_TIMEOUT_MS,
+  BLOOD_FRONTEND_HELLO_TIMEOUT_MS,
+  BLOOD_FRONTEND_PROTOCOL_VERSION,
+  BLOOD_FRONTEND_STABILITY_WINDOW_MS,
+  bloodFrontendReadyMessageSchema,
+} from "@/shared/bloodFrontend";
+import type {
+  ExperimentalRuntime,
+  FrontendFallbackReason,
+  FrontendRuntime,
+} from "@/shared/experimentalRuntime";
+import type { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { terminateChildProcessTree } from "@/shared/processTree";
+import {
+  defaultExecHello,
+  probeBloodFrontendHello,
+  spawnErrorToFallbackReason,
+  verifyEnvOverrideBinary,
+  verifyStagedBinary,
+  type HelloExecFn,
+} from "./bloodFrontendVerification";
+
+export type { HelloExecFn } from "./bloodFrontendVerification";
+
+const MAX_HANDSHAKE_STDOUT_BYTES = 64 * 1024;
+const MAX_STDERR_TAIL_CHARS = 2048;
+const DEFAULT_DISPOSE_GRACE_MS = 1500;
+const KILL_HARD_WAIT_MS = 500;
+
+export interface BloodFrontendRuntimeStatus {
+  readonly frontendAvailable: boolean;
+  readonly requestedFrontend: FrontendRuntime;
+  readonly activeFrontend: FrontendRuntime;
+  readonly frontendEnvironmentOverride: boolean;
+  readonly frontendFallbackReason?: FrontendFallbackReason;
+  readonly frontendFallbackDetail?: string;
+  readonly frontendVersion?: string;
+}
+
+export interface BloodFrontendFallbackEvent {
+  readonly reason: FrontendFallbackReason;
+  readonly detail: string;
+  readonly afterReady: boolean;
+}
+
+export interface LaunchBloodFrontendOptions {
+  readonly ownerLease: {
+    readonly generation: string;
+    readonly paths: Pick<HostOwnerLease["paths"], "profileNamespace">;
+    assertActive(): void;
+  };
+  readonly rootDir: string;
+  readonly channel: string;
+  /** False for start-minimized / login launches so Blood Frontend starts hidden in tray. */
+  readonly showOnReady?: boolean;
+  readonly assignWindowsJobPid?: (pid: number) => Promise<void>;
+  readonly onFallback?: (event: BloodFrontendFallbackEvent) => void;
+  readonly onCleanExit?: () => void;
+}
+
+export type LaunchBloodFrontendResult =
+  | { readonly launched: true; readonly pid?: number }
+  | {
+      readonly launched: false;
+      readonly reason?: FrontendFallbackReason;
+      readonly detail?: string;
+    };
+
+export interface ResolveDesktopBloodFrontendOptions {
+  readonly resourcesDir: string;
+  readonly savedBloodFrontend: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform;
+  readonly arch?: string;
+  readonly helloTimeoutMs?: number;
+  readonly handshakeTimeoutMs?: number;
+  readonly stabilityWindowMs?: number;
+  readonly disposeGraceMs?: number;
+  readonly spawnProcess?: typeof spawn;
+  readonly execHello?: HelloExecFn;
+  readonly now?: () => number;
+}
+
+function summarizeStderr(stderrTail: string): string | undefined {
+  const compact = stderrTail.trim().replace(/\s+/g, " ");
+  if (!compact) return undefined;
+  return compact.length > 240 ? `${compact.slice(0, 237)}...` : compact;
+}
+
+function formatExitDetail(
+  code: number | null,
+  signal: NodeJS.Signals | null,
+  stderrTail: string,
+  duringStabilityWindow: boolean,
+): string {
+  const exitPart =
+    code !== null
+      ? `exited with code ${code}`
+      : signal !== null
+        ? `terminated by signal ${signal}`
+        : "exited unexpectedly";
+  const prefix = duringStabilityWindow
+    ? `Blood Frontend ${exitPart} during startup stability window.`
+    : `Blood Frontend ${exitPart}.`;
+  const tail = summarizeStderr(stderrTail);
+  return tail ? `${prefix} ${tail}` : prefix;
+}
+
+function terminateChildBounded(child: ChildProcess, graceMs: number): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve();
+  }
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      if (graceTimer) clearTimeout(graceTimer);
+      if (hardTimer) clearTimeout(hardTimer);
+      child.removeListener("exit", finish);
+      child.removeListener("close", finish);
+      resolvePromise();
+    };
+
+    child.once("exit", finish);
+    child.once("close", finish);
+
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      finish();
+      return;
+    }
+
+    graceTimer = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        finish();
+        return;
+      }
+      if (process.platform === "win32") {
+        terminateChildProcessTree(child);
+      } else {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Process already exited.
+        }
+      }
+      hardTimer = setTimeout(finish, KILL_HARD_WAIT_MS);
+      hardTimer.unref?.();
+    }, graceMs);
+    graceTimer.unref?.();
+  });
+}
+
+type FrontendLifecycleState =
+  | "idle"
+  | "launching"
+  | "active"
+  | "fallback"
+  | "exited-clean"
+  | "disposed";
+
+interface DesktopBloodFrontendConfig {
+  readonly requestedFrontend: FrontendRuntime;
+  readonly frontendEnvironmentOverride: boolean;
+  readonly frontendAvailable: boolean;
+  readonly binaryPath?: string;
+  readonly frontendVersion?: string;
+  readonly initialFallbackReason?: FrontendFallbackReason;
+  readonly initialFallbackDetail?: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly handshakeTimeoutMs: number;
+  readonly stabilityWindowMs: number;
+  readonly disposeGraceMs: number;
+  readonly spawnProcess: typeof spawn;
+  readonly now: () => number;
+}
+
+/**
+ * Manages the optional Blood Frontend child process under the single Electron
+ * desktop host owner lease. Any startup failure, handshake timeout, or
+ * unexpected crash permanently latches fallback to Electron for this session
+ * (never auto-relaunching Blood Frontend in a loop).
+ */
+export class DesktopBloodFrontend {
+  readonly requestedFrontend: FrontendRuntime;
+  readonly frontendEnvironmentOverride: boolean;
+  readonly frontendAvailable: boolean;
+  readonly frontendVersion: string | undefined;
+
+  private readonly binaryPath: string | undefined;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly handshakeTimeoutMs: number;
+  private readonly stabilityWindowMs: number;
+  private readonly disposeGraceMs: number;
+  private readonly spawnProcess: typeof spawn;
+  private readonly now: () => number;
+
+  private state: FrontendLifecycleState;
+  private activeFrontend: FrontendRuntime = "electron";
+  private fallbackReason: FrontendFallbackReason | undefined;
+  private fallbackDetail: string | undefined;
+  private fallbackCallbackFired = false;
+  private child: ChildProcess | null = null;
+  private stdoutReader: Interface | null = null;
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private readyAtMs: number | null = null;
+  private disposing = false;
+  private disposePromise: Promise<void> | null = null;
+  private launchAttempted = false;
+  private cancelPendingLaunch: (() => void) | null = null;
+
+  constructor(config: DesktopBloodFrontendConfig) {
+    this.requestedFrontend = config.requestedFrontend;
+    this.frontendEnvironmentOverride = config.frontendEnvironmentOverride;
+    this.frontendAvailable = config.frontendAvailable;
+    this.binaryPath = config.binaryPath;
+    this.frontendVersion = config.frontendVersion;
+    this.fallbackReason = config.initialFallbackReason;
+    this.fallbackDetail = config.initialFallbackDetail;
+    this.state = config.initialFallbackReason ? "fallback" : "idle";
+    this.env = config.env;
+    this.handshakeTimeoutMs = config.handshakeTimeoutMs;
+    this.stabilityWindowMs = config.stabilityWindowMs;
+    this.disposeGraceMs = config.disposeGraceMs;
+    this.spawnProcess = config.spawnProcess;
+    this.now = config.now;
+  }
+
+  /** True when Blood Frontend was requested, passed verification, and has not launched or fallen back. */
+  shouldLaunch(): boolean {
+    return (
+      this.requestedFrontend === "blood" &&
+      this.binaryPath !== undefined &&
+      this.state === "idle" &&
+      !this.launchAttempted &&
+      !this.disposing
+    );
+  }
+
+  /** True while the managed Blood Frontend child is completing its startup handshake. */
+  get isLaunching(): boolean {
+    return this.state === "launching" && !this.disposing;
+  }
+
+  /** True while the managed Blood Frontend child completed handshake and is alive. */
+  get isActive(): boolean {
+    return (
+      this.state === "active" &&
+      this.child !== null &&
+      this.child.exitCode === null &&
+      this.child.signalCode === null &&
+      !this.disposing
+    );
+  }
+
+  status(): BloodFrontendRuntimeStatus {
+    return {
+      frontendAvailable: this.frontendAvailable,
+      requestedFrontend: this.requestedFrontend,
+      activeFrontend: this.activeFrontend,
+      frontendEnvironmentOverride: this.frontendEnvironmentOverride,
+      ...(this.fallbackReason ? { frontendFallbackReason: this.fallbackReason } : {}),
+      ...(this.fallbackDetail ? { frontendFallbackDetail: this.fallbackDetail } : {}),
+      ...(this.frontendVersion ? { frontendVersion: this.frontendVersion } : {}),
+    };
+  }
+
+  /** Send a JSON focus command to an active Blood Frontend child. Returns true if sent. */
+  focus(): boolean {
+    if (!this.isActive) return false;
+    const stdin = this.child?.stdin;
+    if (!stdin || stdin.destroyed || !stdin.writable) return false;
+    try {
+      stdin.write(`${JSON.stringify({ type: "focus" })}\n`, () => undefined);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async launch(options: LaunchBloodFrontendOptions): Promise<LaunchBloodFrontendResult> {
+    if (!this.shouldLaunch() || !this.binaryPath) {
+      return {
+        launched: false,
+        ...(this.fallbackReason ? { reason: this.fallbackReason } : {}),
+        ...(this.fallbackDetail ? { detail: this.fallbackDetail } : {}),
+      };
+    }
+
+    // Single Host Owner Invariant: verify the parent desktop still holds the
+    // exclusive host owner lease before spawning a delegated UI child.
+    options.ownerLease.assertActive();
+
+    this.launchAttempted = true;
+    this.state = "launching";
+
+    const startHidden = options.showOnReady === false;
+    const args = [
+      "--managed-desktop",
+      "--protocol-version",
+      String(BLOOD_FRONTEND_PROTOCOL_VERSION),
+      "--parent-pid",
+      String(process.pid),
+      "--root",
+      options.rootDir,
+      "--owner-generation",
+      options.ownerLease.generation,
+      "--profile-namespace",
+      options.ownerLease.paths.profileNamespace,
+      "--channel",
+      options.channel,
+      ...(startHidden ? ["--start-hidden"] : []),
+    ];
+    const env: NodeJS.ProcessEnv = {
+      ...this.env,
+      PORACODE_BLOOD_FRONTEND_MANAGED: "1",
+      PORACODE_BLOOD_FRONTEND_PROTOCOL_VERSION: String(BLOOD_FRONTEND_PROTOCOL_VERSION),
+      PORACODE_OWNER_GENERATION: options.ownerLease.generation,
+      PORACODE_HOST_OWNER_LEASE: "delegated-client",
+      ...(startHidden ? { PORACODE_BLOOD_FRONTEND_START_HIDDEN: "1" } : {}),
+    };
+
+    let child: ChildProcess;
+    try {
+      child = this.spawnProcess(this.binaryPath, args, {
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      const reason = spawnErrorToFallbackReason(error);
+      const detail =
+        error instanceof Error ? error.message : "Failed to spawn Blood Frontend process.";
+      this.latchFallback(reason, detail, false, options.onFallback);
+      return { launched: false, reason, detail };
+    }
+
+    this.child = child;
+    child.stdin?.on("error", () => undefined);
+
+    if (typeof child.pid === "number" && options.assignWindowsJobPid) {
+      void options.assignWindowsJobPid(child.pid).catch(() => undefined);
+    }
+
+    let stderrTail = "";
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderrTail = `${stderrTail}${String(chunk)}`.slice(-MAX_STDERR_TAIL_CHARS);
+    });
+
+    return new Promise<LaunchBloodFrontendResult>((resolveLaunch) => {
+      let launchSettled = false;
+      let handshakeBytes = 0;
+
+      const clearHandshake = (): void => {
+        this.cancelPendingLaunch = null;
+        if (this.handshakeTimer) {
+          clearTimeout(this.handshakeTimer);
+          this.handshakeTimer = null;
+        }
+        if (this.stdoutReader) {
+          this.stdoutReader.removeAllListeners();
+          this.stdoutReader.close();
+          this.stdoutReader = null;
+        }
+      };
+
+      this.cancelPendingLaunch = () => {
+        if (launchSettled) return;
+        launchSettled = true;
+        clearHandshake();
+        resolveLaunch({ launched: false });
+      };
+
+      const failDuringLaunch = (
+        reason: FrontendFallbackReason,
+        detail: string,
+        terminate: boolean,
+      ): void => {
+        if (launchSettled) return;
+        launchSettled = true;
+        clearHandshake();
+        if (this.disposing) {
+          resolveLaunch({ launched: false });
+          return;
+        }
+        const finalize = (): void => {
+          if (this.child === child) this.child = null;
+          this.latchFallback(reason, detail, false, options.onFallback);
+          resolveLaunch({ launched: false, reason, detail });
+        };
+        if (terminate && child.exitCode === null && child.signalCode === null) {
+          void terminateChildBounded(child, this.disposeGraceMs).then(finalize, finalize);
+        } else {
+          finalize();
+        }
+      };
+
+      this.handshakeTimer = setTimeout(() => {
+        failDuringLaunch(
+          "timeout",
+          `Blood Frontend did not signal ready within ${this.handshakeTimeoutMs}ms.`,
+          true,
+        );
+      }, this.handshakeTimeoutMs);
+      this.handshakeTimer.unref?.();
+
+      if (child.stdout) {
+        child.stdout.on("data", (chunk: Buffer | string) => {
+          if (launchSettled) return;
+          handshakeBytes += Buffer.byteLength(chunk);
+          if (handshakeBytes > MAX_HANDSHAKE_STDOUT_BYTES) {
+            failDuringLaunch(
+              "handshake",
+              "Blood Frontend exceeded stdout limit before signaling ready.",
+              true,
+            );
+          }
+        });
+
+        const reader = createInterface({ input: child.stdout });
+        this.stdoutReader = reader;
+        reader.on("line", (line) => {
+          if (launchSettled) return;
+          const trimmed = line.trim();
+          if (!trimmed) return;
+
+          let parsedJson: unknown;
+          try {
+            parsedJson = JSON.parse(trimmed);
+          } catch {
+            failDuringLaunch(
+              "handshake",
+              "Blood Frontend emitted invalid JSON during startup handshake.",
+              true,
+            );
+            return;
+          }
+
+          const ready = bloodFrontendReadyMessageSchema.safeParse(parsedJson);
+          if (!ready.success) {
+            failDuringLaunch(
+              "handshake",
+              "Blood Frontend startup ready message failed validation.",
+              true,
+            );
+            return;
+          }
+
+          launchSettled = true;
+          clearHandshake();
+          // Keep draining stdout so the child never blocks on a full pipe.
+          child.stdout?.resume();
+
+          if (this.disposing) {
+            void terminateChildBounded(child, this.disposeGraceMs);
+            resolveLaunch({ launched: false });
+            return;
+          }
+
+          this.state = "active";
+          this.activeFrontend = "blood";
+          this.readyAtMs = this.now();
+          resolveLaunch({
+            launched: true,
+            ...(typeof child.pid === "number" ? { pid: child.pid } : {}),
+          });
+        });
+      } else {
+        failDuringLaunch("handshake", "Blood Frontend stdout pipe is unavailable.", true);
+        return;
+      }
+
+      child.once("error", (error) => {
+        if (!launchSettled) {
+          failDuringLaunch(
+            spawnErrorToFallbackReason(error),
+            error.message || "Blood Frontend failed to launch.",
+            false,
+          );
+        }
+      });
+
+      child.once("exit", (code, signal) => {
+        if (!launchSettled) {
+          failDuringLaunch("crashed", formatExitDetail(code, signal, stderrTail, false), false);
+          return;
+        }
+
+        if (this.child === child) this.child = null;
+        clearHandshake();
+
+        if (this.disposing || this.state !== "active") {
+          return;
+        }
+
+        const aliveMs = this.readyAtMs === null ? 0 : this.now() - this.readyAtMs;
+        if (aliveMs < this.stabilityWindowMs) {
+          this.latchFallback(
+            "crashed",
+            formatExitDetail(code, signal, stderrTail, true),
+            true,
+            options.onFallback,
+          );
+          return;
+        }
+
+        if (code === 0 && signal === null) {
+          this.state = "exited-clean";
+          this.activeFrontend = "electron";
+          options.onCleanExit?.();
+          return;
+        }
+
+        this.latchFallback(
+          "crashed",
+          formatExitDetail(code, signal, stderrTail, false),
+          true,
+          options.onFallback,
+        );
+      });
+    });
+  }
+
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise;
+    this.disposing = true;
+    this.cancelPendingLaunch?.();
+    if (this.handshakeTimer) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = null;
+    }
+    if (this.stdoutReader) {
+      this.stdoutReader.removeAllListeners();
+      this.stdoutReader.close();
+      this.stdoutReader = null;
+    }
+
+    const child = this.child;
+    this.child = null;
+    if (this.state === "active" || this.state === "launching" || this.state === "idle") {
+      this.state = "disposed";
+      this.activeFrontend = "electron";
+    }
+
+    if (!child) {
+      this.disposePromise = Promise.resolve();
+      return this.disposePromise;
+    }
+
+    this.disposePromise = terminateChildBounded(child, this.disposeGraceMs);
+    return this.disposePromise;
+  }
+
+  private latchFallback(
+    reason: FrontendFallbackReason,
+    detail: string,
+    afterReady: boolean,
+    onFallback?: (event: BloodFrontendFallbackEvent) => void,
+  ): void {
+    if (!this.fallbackReason) {
+      this.fallbackReason = reason;
+      this.fallbackDetail = detail;
+    }
+    this.state = "fallback";
+    this.activeFrontend = "electron";
+    if (!this.fallbackCallbackFired) {
+      this.fallbackCallbackFired = true;
+      onFallback?.({
+        reason: this.fallbackReason,
+        detail: this.fallbackDetail ?? detail,
+        afterReady,
+      });
+    }
+  }
+}
+
+export async function resolveDesktopBloodFrontend(
+  options: ResolveDesktopBloodFrontendOptions,
+): Promise<DesktopBloodFrontend> {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const helloTimeoutMs = options.helloTimeoutMs ?? BLOOD_FRONTEND_HELLO_TIMEOUT_MS;
+  const execHello = options.execHello ?? defaultExecHello;
+
+  const envFrontend = env.PORACODE_FRONTEND;
+  const frontendEnvironmentOverride = envFrontend === "electron" || envFrontend === "blood";
+  const requestedFrontend: FrontendRuntime = frontendEnvironmentOverride
+    ? envFrontend
+    : options.savedBloodFrontend
+      ? "blood"
+      : "electron";
+
+  const baseConfig = {
+    requestedFrontend,
+    frontendEnvironmentOverride,
+    env,
+    handshakeTimeoutMs: options.handshakeTimeoutMs ?? BLOOD_FRONTEND_HANDSHAKE_TIMEOUT_MS,
+    stabilityWindowMs: options.stabilityWindowMs ?? BLOOD_FRONTEND_STABILITY_WINDOW_MS,
+    disposeGraceMs: options.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
+    spawnProcess: options.spawnProcess ?? spawn,
+    now: options.now ?? Date.now,
+  };
+
+  // Full SHA-256 hashing and the `--hello` subprocess probe only run when Blood
+  // Frontend is actually requested, so default Electron launches never block on
+  // hashing a large staged binary or waiting on a 4.5s subprocess timeout.
+  const verifyForLaunch = requestedFrontend === "blood";
+  const envBin = env.PORACODE_BLOOD_FRONTEND_BIN?.trim();
+  const located = envBin
+    ? verifyEnvOverrideBinary(envBin)
+    : await verifyStagedBinary(options.resourcesDir, platform, arch, {
+        verifyChecksum: verifyForLaunch,
+      });
+
+  if (!located.ok) {
+    return new DesktopBloodFrontend({
+      ...baseConfig,
+      frontendAvailable: false,
+      ...(verifyForLaunch
+        ? { initialFallbackReason: located.reason, initialFallbackDetail: located.detail }
+        : {}),
+    });
+  }
+
+  if (!verifyForLaunch) {
+    return new DesktopBloodFrontend({
+      ...baseConfig,
+      frontendAvailable: true,
+      ...(located.manifestVersion ? { frontendVersion: located.manifestVersion } : {}),
+    });
+  }
+
+  const hello = await probeBloodFrontendHello(
+    located.binaryPath,
+    helloTimeoutMs,
+    platform,
+    arch,
+    located.manifestVersion,
+    execHello,
+  );
+  if (!hello.ok) {
+    return new DesktopBloodFrontend({
+      ...baseConfig,
+      frontendAvailable: false,
+      initialFallbackReason: hello.reason,
+      initialFallbackDetail: hello.detail,
+    });
+  }
+
+  return new DesktopBloodFrontend({
+    ...baseConfig,
+    frontendAvailable: true,
+    binaryPath: located.binaryPath,
+    frontendVersion: hello.hello.frontendVersion,
+  });
+}
+
+/**
+ * Merges desktop-owned Blood Frontend runtime projection onto the hostd-returned
+ * `experimentalRuntime` without overwriting any backend helper fields.
+ */
+export function mergeBloodFrontendRuntime(
+  base: ExperimentalRuntime | undefined,
+  frontend: BloodFrontendRuntimeStatus | null | undefined,
+): ExperimentalRuntime | undefined {
+  if (!frontend) return base;
+  const shouldSynthesize =
+    frontend.frontendAvailable ||
+    frontend.frontendFallbackReason !== undefined ||
+    frontend.activeFrontend === "blood" ||
+    frontend.frontendEnvironmentOverride;
+  if (!base && !shouldSynthesize) return undefined;
+
+  const {
+    frontendAvailable: _fa,
+    requestedFrontend: _rf,
+    activeFrontend: _af,
+    frontendEnvironmentOverride: _feo,
+    frontendFallbackReason: _ffr,
+    frontendFallbackDetail: _ffd,
+    frontendVersion: _fv,
+    ...backendFields
+  } = base ?? {
+    requestedBackend: "rust" as const,
+    activeBackend: "rust" as const,
+    available: false,
+    environmentOverride: false,
+    frontendAvailable: false,
+    helpers: [],
+  };
+
+  return {
+    ...backendFields,
+    frontendAvailable: frontend.frontendAvailable,
+    requestedFrontend: frontend.requestedFrontend,
+    activeFrontend: frontend.activeFrontend,
+    frontendEnvironmentOverride: frontend.frontendEnvironmentOverride,
+    ...(frontend.frontendFallbackReason
+      ? { frontendFallbackReason: frontend.frontendFallbackReason }
+      : {}),
+    ...(frontend.frontendFallbackDetail
+      ? { frontendFallbackDetail: frontend.frontendFallbackDetail }
+      : {}),
+    ...(frontend.frontendVersion ? { frontendVersion: frontend.frontendVersion } : {}),
+  };
+}

@@ -1558,6 +1558,10 @@ msgid "Active: Blood"
 msgstr "Etkin: Blood"
 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Active: Electron"
+msgstr "Etkin: Electron"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "Active: Rust"
 msgstr "Etkin: Rust"
 
@@ -2377,6 +2381,10 @@ msgstr "Bu makinedeki bir ortam değişkeni telemetriyi kapalı tutar."
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "An environment variable selects the backend."
 msgstr "Kullanılan arka ucu bir ortam değişkeni belirliyor."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "An environment variable selects the frontend."
+msgstr "Kullanılan ön yüzü bir ortam değişkeni belirliyor."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "An expected worktree owner requires a branch"
@@ -6864,6 +6872,10 @@ msgstr "Tasarımcı"
 msgid "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."
 msgstr "Arayüzü tasarım sistemi ve platform yönergelerine göre tasarlar ve uygular, uygulamada ekran görüntüleriyle doğrular ve değişiklikleri kanıtlarla bildirir."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Desktop app only"
+msgstr "Yalnızca masaüstü uygulaması"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Desktop endpoint"
 msgstr "Masaüstü uç noktası"
@@ -8568,6 +8580,10 @@ msgstr "Başarısız"
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Fallback project"
 msgstr "Yedek proje"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Fallback to Electron"
+msgstr "Electron’a geri dönüldü"
 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "Fallback to Rust"
@@ -21231,6 +21247,30 @@ msgstr "Otomasyonun devam edebilmesi için onay gerekiyor."
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "The Blood credential store is unavailable."
 msgstr "Blood kimlik bilgisi deposu kullanılamıyor."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend binary is missing."
+msgstr "Blood ön yüz ikili dosyası eksik."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend exited unexpectedly."
+msgstr "Blood ön yüzü beklenmedik şekilde kapandı."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed its startup handshake."
+msgstr "Blood ön yüzü başlangıç el sıkışmasında başarısız oldu."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed verification."
+msgstr "Blood ön yüzü doğrulanamadı."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend is unavailable on this system."
+msgstr "Blood ön yüzü bu sistemde kullanılamıyor."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend took too long to start."
+msgstr "Blood ön yüzünün başlaması çok uzun sürdü."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The branch name was taken there, so the work continues on {branch}."

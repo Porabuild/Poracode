@@ -104,7 +104,7 @@ jobs:
             tmp/blood-toolchain/*.tar.gz
             tmp/blood-toolchain/*.zip
             tmp/blood-deps
-          key: blood-0.0.25-static-1.101.0-ssl3.5.10-brotli1.1.0-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/git-helper/Cargo.toml', 'scripts/build-blood-helpers.py', 'blood-helpers/scripts/*deps.py', 'blood-helpers/scripts/*release.py', 'blood-helpers/hostd/scripts/workspace.py', 'blood-helpers/hostd/scripts/codegen.py') }}
+          key: blood-0.0.25-${{ inputs.cli_only && 'cli' || 'static' }}-1.101.0-ssl3.5.10-brotli1.1.0-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/git-helper/Cargo.toml', 'scripts/build-blood-helpers.py', 'blood-helpers/scripts/*deps.py', 'blood-helpers/scripts/linux_release.py', 'blood-helpers/scripts/macos_release.py', 'blood-helpers/scripts/windows_release.py', 'blood-helpers/hostd/scripts/workspace.py', 'blood-helpers/hostd/scripts/codegen.py') }}
       - name: Install packaging dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       # The ordinary PR Rust checks run on Linux. Use the existing Windows

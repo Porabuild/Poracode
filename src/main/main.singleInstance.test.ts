@@ -25,6 +25,11 @@ const mocks = vi.hoisted(() => ({
     poracodePaths: { settingsPath: "/profiles/poracode/shared-settings.json" },
     standaloneAttachShellState: null,
     deferredStandaloneProbe: null,
+    bloodFrontend: null as {
+      focus: () => boolean;
+      dispose: () => Promise<void>;
+      isActive: boolean;
+    } | null,
     isQuitting: false,
   },
   reportSingleInstanceRefusal: vi.fn<(userDataDir: string) => string>(),
@@ -119,6 +124,7 @@ beforeEach(() => {
   vi.spyOn(process, "on").mockReturnValue(process);
   mocks.app.requestSingleInstanceLock.mockReturnValue(false);
   mocks.desktopApp.isQuitting = false;
+  mocks.desktopApp.bloodFrontend = null;
   mocks.window.isMinimized.mockReturnValue(false);
   mocks.window.isVisible.mockReturnValue(false);
   mocks.ensureMainWindow.mockReturnValue(mocks.window);
@@ -177,6 +183,27 @@ describe("desktop single-instance launch", () => {
 
     expect(mocks.ensureMainWindow).not.toHaveBeenCalled();
     expect(mocks.window.show).not.toHaveBeenCalled();
+    expect(mocks.window.focus).not.toHaveBeenCalled();
+  });
+
+  it("focuses an active Blood Frontend on second-instance instead of opening Electron", async () => {
+    mocks.app.requestSingleInstanceLock.mockReturnValue(true);
+    const focus = vi.fn<() => boolean>(() => true);
+    mocks.desktopApp.bloodFrontend = {
+      focus,
+      dispose: async () => undefined,
+      isActive: true,
+    };
+    await import("./main");
+
+    const onSecondInstance = mocks.app.on.mock.calls.find(([event]) => event === "second-instance");
+    expect(onSecondInstance).toBeDefined();
+    onSecondInstance![1]({}, ["poracode"]);
+
+    await vi.waitFor(() => {
+      expect(focus).toHaveBeenCalledOnce();
+    });
+    expect(mocks.ensureMainWindow).not.toHaveBeenCalled();
     expect(mocks.window.focus).not.toHaveBeenCalled();
   });
 

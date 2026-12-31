@@ -5,6 +5,10 @@ import kotlinx.serialization.*
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
+internal val schema_d39fe03ba59cb6d3: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("arch", "helper", "helperVersion", "platform", "protocolVersion"), properties = mapOf("arch" to schema_bf0b727f7b1c6d07, "helper" to schema_bf0b727f7b1c6d07, "helperVersion" to schema_bf0b727f7b1c6d07, "platform" to schema_bf0b727f7b1c6d07, "protocolVersion" to schema_3d06117798bf5171), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_d3abf2cfac530357: RemoteSchema by lazy {
     RemoteSchema(type = "string", maxLength = 2000, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

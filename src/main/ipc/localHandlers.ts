@@ -56,6 +56,10 @@ import {
   UNSUPPORTED_LOCKED_COMPUTER_USE_STATUS,
   type LockedComputerUseActionResult,
 } from "@/shared/contracts/lockedComputerUse";
+import {
+  mergeBloodFrontendRuntime,
+  type BloodFrontendRuntimeStatus,
+} from "../backend/desktopBloodFrontend";
 
 interface CreateLocalIpcHandlersOptions {
   getMainWindow(): BrowserWindow | null;
@@ -84,6 +88,8 @@ interface CreateLocalIpcHandlersOptions {
   hostOffersOsNotifications?(): boolean;
   /** Main-local Locked Computer Use administrator prompt controller; null when unavailable. */
   lockedComputerUse?(): LockedComputerUseController | null;
+  /** Desktop-owned Blood Frontend runtime projection merged into shared settings reads. */
+  getBloodFrontendStatus?(): BloodFrontendRuntimeStatus | null;
   /** Title bar height (px) passed to setTitleBarOverlay on Windows and Linux. */
   windowChromeHeight?: number;
 }
@@ -302,7 +308,16 @@ export function createLocalIpcHandlers(
     publishRemoteGitSummaries: (payload) => {
       return callService("publishRemoteGitSummaries", payload);
     },
-    getSharedSettings: () => callService("getSharedSettings", {}),
+    getSharedSettings: async () => {
+      const settings = await callService("getSharedSettings", {});
+      const frontendStatus = options.getBloodFrontendStatus?.() ?? null;
+      const experimentalRuntime = mergeBloodFrontendRuntime(
+        settings.experimentalRuntime,
+        frontendStatus,
+      );
+      if (!experimentalRuntime) return settings;
+      return { ...settings, experimentalRuntime };
+    },
     setSharedSettings: (settings) => callService("setSharedSettings", settings),
     settingsTransactionMutate: (payload) => callService("settingsTransactionMutate", payload),
     settingsTransactionSnapshot: () => callService("settingsTransactionSnapshot", {}),
