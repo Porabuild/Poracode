@@ -339,20 +339,35 @@ uint32_t pc_bootstrap_wait(uint32_t parent, uint32_t timeout) {
     if (!owner) return 0;
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     ULONGLONG deadline = GetTickCount64() + timeout;
-    DWORD available = 0;
-    while (WaitForSingleObject(owner, 0) == WAIT_TIMEOUT &&
-           PeekNamedPipe(input, NULL, 0, NULL, &available, NULL) && !available &&
-           GetTickCount64() < deadline) {
+    uint32_t ready = 0;
+    while (WaitForSingleObject(owner, 0) == WAIT_TIMEOUT && GetTickCount64() < deadline) {
+        if (GetFileType(input) == FILE_TYPE_DISK) {
+            ready = 1;
+            break;
+        }
+        DWORD available = 0;
+        if (!PeekNamedPipe(input, NULL, 0, NULL, &available, NULL)) {
+            DWORD error = GetLastError();
+            ready = error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF;
+            break;
+        }
+        if (available > 0) {
+            ready = 1;
+            break;
+        }
         if (WaitForSingleObject(owner, 20) != WAIT_TIMEOUT) break;
     }
     CloseHandle(owner);
-    return available != 0;
+    return ready;
 #else
     struct pollfd input = {STDIN_FILENO, POLLIN, 0};
     while ((uint32_t)getppid() == parent && timeout) {
         int slice = timeout < 250 ? (int)timeout : 250;
         int result = poll(&input, 1, slice);
-        if (result > 0) return (input.revents & POLLIN) != 0;
+        // A final record may end at EOF without a newline. Let read_in
+        // distinguish that case from an empty pipe or an I/O failure.
+        if (result > 0) return (uint32_t)getppid() == parent &&
+                               (input.revents & (POLLIN | POLLHUP | POLLERR)) != 0;
         if (result < 0 && errno != EINTR) break;
         timeout -= slice;
     }

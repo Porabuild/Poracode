@@ -44,8 +44,8 @@ def pair(folder, root, env):
     return json.loads(result.stdout)["pairingUrl"]
 
 
-def run(folder, env, args, success=True, data=None):
-    child = subprocess.run([APP, *args], input=data, capture_output=True,
+def run(folder, env, args, success=True, data=None, *, stdin=None):
+    child = subprocess.run([APP, *args], input=data, stdin=stdin, capture_output=True,
                            cwd=folder, env=env, timeout=40)
     for marker in (b"#token=", b"pairingUrl", b"refreshToken", b"accessToken", b"fwt="):
         assert marker not in child.stderr + child.stdout
@@ -72,7 +72,16 @@ def brokers(folder, env):
         assert output.read_text().splitlines()[:2] == ["1", str(picked)]
         assert not (folder / "injected").exists()
         output.unlink()
-        run(folder, dict(env, PORACODE_TERMINAL=str(program)), ["--open-terminal", folder])
+        entry = folder / "linked tool"
+        entry.symlink_to(program)
+        linked_target = folder / "linked target"
+        linked_target.symlink_to(picked)
+        run(folder, dict(env, PORACODE_EDITOR=str(entry)), ["--open-editor", linked_target], False)
+        run(folder, dict(env, PORACODE_EDITOR=str(entry)), ["--open-editor", picked])
+        wait_for(lambda: output.exists() and output.stat().st_size)
+        assert output.read_text().splitlines()[:2] == ["1", str(picked)]
+        output.unlink()
+        run(folder, dict(env, PORACODE_TERMINAL=str(entry)), ["--open-terminal", folder])
         wait_for(lambda: output.exists() and output.stat().st_size)
         assert output.read_text().splitlines() == ["0", "", str(folder)]
         run(folder, dict(env, PORACODE_EDITOR="relative"), ["--open-editor", picked], False)
@@ -114,10 +123,28 @@ def attached_idle(folder, env):
         assert not children(child.pid)
 
 
+def bootstrap_eof(folder, env, root, args):
+    assert not run(folder, env, args, False, b"")
+    # Both pipe EOF and redirected file EOF terminate a final JSON record.
+    for source in ("pipe", "disk"):
+        boot = json.dumps(dict(type="bootstrap", protocolVersion=1, pairingUrl=pair(folder, root, env))).encode()
+        if source == "pipe":
+            run(folder, env, args, data=boot)
+        else:
+            with tempfile.TemporaryFile(dir=folder) as stream:
+                stream.write(boot)
+                stream.seek(0)
+                run(folder, env, args, stdin=stream)
+    print("PASS  bootstrap at pipe and file EOF without a newline")
+
+
 def delegated(folder, env, root):
     env = dict(env, PORACODE_HOST_OWNER_LEASE="delegated-client", BLOOD_UI_METAL_TRACE="2", PORACODE_BLOOD_TRACE_FRAMES="1")
     args = ["--managed-desktop", "--protocol-version", "1", "--parent-pid", str(os.getpid()),
             "--start-hidden", "--profile-namespace", str(folder / "client")]
+    bootstrap_eof(folder, env, root, args)
+    if os.name != "posix":
+        return
     assert not run(folder, env, args, False, b'{"type":"focus"}\n')
     with process([APP, *args], folder, env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                  stderr=subprocess.DEVNULL) as rejected:
@@ -174,7 +201,7 @@ print('ready' if p.stdout.readline() else 'failed', flush=True)
         finally:
             parent.stdin.close()
             name = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True)
-            if name.stdout.strip() == str(APP):
+            if Path(name.stdout.strip()).name == APP.name:
                 os.kill(pid, signal.SIGTERM)
     print("PASS  parent exit with inherited writer")
 
@@ -229,11 +256,24 @@ def exercise(folder):
         files = [control, root / "host-root.json", root / ".host-owner.json", Path(str(base)+".host-owner.json")]
         snapshot = [(f.stat().st_mtime_ns, f.read_bytes()) for f in files]
         generation = read_record(control)["ownerGeneration"]
-        for source in ("discovery", "suffixed", "argument", "environment"):
+        launches = {
+            "discovery": env,
+            "suffixed": dict(env, PORACODE_BASE_DIR=str(root)),
+            "trailing": dict(env, PORACODE_BASE_DIR=f" {root}{os.sep} "),
+            "argument": env,
+            "environment": env,
+        }
+        if os.name == "posix":
+            alias = folder / "alias"
+            alias.symlink_to(folder, target_is_directory=True)
+            launches["ancestor"] = dict(env, PORACODE_BASE_DIR=str(alias / base.name) + "/")
+            redirected = folder / "redirected"
+            Path(str(redirected) + ".host-v1").symlink_to(root, target_is_directory=True)
+            Path(str(redirected) + ".host-owner.json").write_bytes(files[-1].read_bytes())
+            run(folder, dict(env, PORACODE_BASE_DIR=str(redirected)),
+                ["--attach", "--snap", folder / "refused.png"], False)
+        for source, launch in launches.items():
             args = ["--attach"]
-            launch = env
-            if source == "suffixed":
-                launch = dict(env, PORACODE_BASE_DIR=str(root))
             if source == "argument":
                 args.append(pair(folder, root, env))
             if source == "environment":
@@ -246,8 +286,7 @@ def exercise(folder):
         print("PASS  standalone attach, pairing URL, environment and reattach")
         if sys.platform == "darwin":
             attached_idle(folder, env)
-        if os.name == "posix":
-            delegated(folder, env, root)
+        delegated(folder, env, root)
         assert snapshot == [(f.stat().st_mtime_ns, f.read_bytes()) for f in files]
         assert owner.poll() is None
         print("PASS  unchanged live owner generation, discovery and manifests")

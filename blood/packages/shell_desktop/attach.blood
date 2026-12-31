@@ -80,10 +80,21 @@ priv fn attach_pairing(url:str) -> protocol.Pairing
     if !url.is_empty() && (!protocol.loopback(url) || !protocol.address(url)?.prefix.is_empty()) {fail .Bootstrap}
     let home=std.sys.Env.var(if std.os.target() is .Windows {"USERPROFILE"} else {"HOME"})??""
     let raw=std.sys.Env.var("PORACODE_BASE_DIR")??local_path(home,".poracode")
-    let base=if raw.ends_with(".host-v1") {raw[0..raw.len()-8].clone()} else {raw.clone()}
-    if !safe_native_path(base,std.os.target() is .Windows) {fail .Profile}
+    let flavor=std.path.host_flavor()
+    let name=std.path.normalize_in(flavor,raw.trim())
+    let base=if name.ends_with(".host-v1") {name[0..name.len()-8].clone()} else {move name}
+    if !safe_native_path(base,std.os.target() is .Windows) || std.sys.Fs.lstat("$base.host-v1")?.kind!=.Dir {
+        fail .Profile
+    }
     let file="$base.host-owner.json"
     let record=read_private(file)?
+    // Only the existing parent may be an alias. The namespace itself need
+    // not exist, and resolving the data root could follow a redirected leaf.
+    if std.json.Cursor.new(record).field("profileNamespace")?.as_str()?!=base {
+        let parent=std.path.parent_in(flavor,base) catch {NotFound {..}=>fail .Profile}
+        let leaf=std.path.file_name_in(flavor,base) catch {NotFound {..}=>fail .Profile}
+        base=local_path(std.path.resolve(parent)?,leaf)
+    }
     let control=attach_control(base,record,private_discovery(base)?)?
     let endpoint=attach_endpoint(control,call_control(control,false)?,url)?
     let raw_pair=call_control(control,true)?

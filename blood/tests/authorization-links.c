@@ -7,7 +7,21 @@ static void check(const char *url, int expected) {
     assert(authorization_allowed((const uint8_t *)url, strlen(url)) == expected);
 }
 
+static void check_mail(const char *url, int expected) {
+    assert(mail_allowed((const uint8_t *)url, strlen(url)) == expected);
+}
+
 int main(void) {
+    check_mail("mailto:user@example.com", 1);
+    check_mail("mailto:user+tag@example.com?subject=Hi&body=Text", 1);
+    check_mail("mailto:user@example.com?attach=file:///tmp/note", 0);
+    check_mail("mailto:user@example.com?subject=Hi&cc=other@example.com", 0);
+    check_mail("mailto:user@example.com?body=Hi%0aBcc:other@example.com", 0);
+    check_mail("mailto:user@example.com?body=text#fragment", 0);
+    check_mail("mailto:user@example.com?subject=Hi;attach=x", 0);
+    check_mail("mailto:user.example.com", 0);
+    check_mail("mailto:user@@example.com", 0);
+
     check("https://login.example.test/request?next=%2Fwelcome", 1);
     check("http://127.0.0.1:49150/start", 1);
     check("HTTP://LOCALHOST?state=test", 1);

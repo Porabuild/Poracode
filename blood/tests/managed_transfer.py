@@ -7,9 +7,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 
-from managed import REPO, TMP, isolated
+from isolated_workspace import SOURCE, isolated_workspace
+from managed import REPO, isolated
 from managed_attach import serving
 
 sys.path.insert(0, str(REPO / "blood/scripts"))
@@ -42,8 +42,9 @@ test "native package crosses chunk boundaries, cleans rejected staging and impor
 '''
 
 
-def exercise(folder, database):
-    base = folder / "transfer"
+def exercise(work, env):
+    folder = work.parent
+    base = Path(env["PORACODE_BASE_DIR"])
     owner_env = isolated(folder, base)
     fixture = folder / "seed"
     seed(fixture, owner_env, True)
@@ -71,23 +72,12 @@ def exercise(folder, database):
         db.commit()
         with sqlite3.connect(root / "state.sqlite") as dest:
             db.backup(dest)
-    work = folder / "blood"
-    source = REPO / "blood"
-    work.mkdir()
-    for name in ("contracts", "libs", "packages", "tests/live"):
-        shutil.copytree(source / name, work / name)
-    for name in ("workspace.blood", "package.lock"):
-        shutil.copyfile(source / name, work / name)
-    fixtures = Path("protocol/remote/v3/fixtures")
-    shutil.copytree(REPO / fixtures, folder / fixtures)
     test = Path("packages/shell_desktop/bundle_live_tests.blood")
     (work / test).write_text(CASE)
     quick = test.with_name("quick_native_tests.blood")
-    shutil.copyfile(source / "tests/quick_window_native.blood", work / quick)
-    env = dict(os.environ, PORACODE_BASE_DIR=str(base), PORACODE_MOCK_AGENTS="1",
-               PORACODE_TELEMETRY_ENABLED="0", BLOOD_DB=str(database),
-               BLOOD_NO_VERDICT_CACHE="1", BLOOD_CC=str(source / "scripts/blood-cc"))
-    command = [shutil.which("blood"), "--db", str(database)]
+    shutil.copyfile(SOURCE / "tests/quick_window_native.blood", work / quick)
+    env["PORACODE_MOCK_AGENTS"] = "1"
+    command = ["blood", "--db", env["BLOOD_DB"]]
     subprocess.run([*command, "load", "."], cwd=work, env=env, check=True)
     with serving(folder, owner_env, base):
         subprocess.run([*command, "test", "--guard", test, quick], cwd=work, env=env, check=True)
@@ -108,9 +98,5 @@ def exercise(folder, database):
 
 
 if __name__ == "__main__":
-    TMP.mkdir(parents=True, exist_ok=True)
-    db_root = REPO / "tmp/blood-db"
-    db_root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="transfer-", dir=TMP) as area, \
-            tempfile.TemporaryDirectory(prefix="transfer-", dir=db_root) as db:
-        exercise(Path(area), Path(db))
+    with isolated_workspace("transfer") as (work, env):
+        exercise(work, env)

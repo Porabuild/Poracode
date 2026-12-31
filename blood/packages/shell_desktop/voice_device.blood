@@ -10,12 +10,9 @@ priv fn voice_id() -> str needs {transport_native.Network} {
 }
 
 priv fn speech_base(base:str,bin:str) -> SpeechRequest needs {std.sys.Env,Microphone} {
-    let profile=if base.is_empty() {std.sys.Env.var("PORACODE_BASE_DIR")??""} else {base.clone()}
-    if profile.is_empty() {
-        let home=std.sys.Env.var("HOME")??std.sys.Env.var("USERPROFILE")??""
-        if !home.is_empty() {profile=local_path(home,".poracode-blood")}
-    }
-    if !profile.is_empty() {profile=local_path(profile,"voice")}
+    // A client-only window has no writable profile, even when the owner
+    // namespace is present in the environment.
+    let profile=if base.is_empty() {""} else {local_path(base,"voice")}
     let suffix=if std.os.target() is .Windows {".exe"} else {""}
     let engine=local_path(bin,"libexec/poracode-speech$suffix")
     let environment:Vec<str>=["LANG=C","LC_ALL=C"]

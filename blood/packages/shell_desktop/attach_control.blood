@@ -78,9 +78,8 @@ priv fn call_control(c:AttachControl,pair:bool) -> str
     let random=[0u8;32]
     transport_native.random(mut random)?
     let nonce=std.enc.base64_str(random,.UrlNoPad)
-    transport_native.random(mut random)?
-    let hex=std.enc.hex_32(random)
-    let id="${hex[0..8]}-${hex[8..12]}-4${hex[13..16]}-8${hex[17..20]}-${hex[20..32]}"
+    let id=voice_id()
+    if id.is_empty() {fail .Admission}
     let authority="127.0.0.1:${c.port}"
     let body="{\"version\":$HOST_CONTROL_PROTOCOL_VERSION,\"requestId\":\"$id\",\"ownerGeneration\":\"${c.generation}\",\"operation\":\"$op\",\"payload\":{}}"
     let now=std.sys.Clock.wall().ns/1000000

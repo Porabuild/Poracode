@@ -11,7 +11,7 @@
 #elif defined(__APPLE__)
 #include <CommonCrypto/CommonHMAC.h>
 #else
-#include <openssl/hmac.h>
+#include <openssl/evp.h>
 #endif
 
 uint32_t pc_control_mac(const uint8_t *key, size_t kn, const uint8_t *message, size_t n,
@@ -28,8 +28,9 @@ uint32_t pc_control_mac(const uint8_t *key, size_t kn, const uint8_t *message, s
     CCHmac(kCCHmacAlgSHA256, key, kn, message, n, output);
     return 1;
 #else
-    unsigned len = 0;
-    return HMAC(EVP_sha256(), key, 32, message, n, output, &len) != NULL && len == 32;
+    size_t len = 0;
+    return EVP_Q_mac(NULL, "HMAC", NULL, "SHA256", NULL, key, 32, message, n,
+                     output, 32, &len) != NULL && len == 32;
 #endif
 }
 

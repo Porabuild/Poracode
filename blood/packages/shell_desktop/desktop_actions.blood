@@ -48,9 +48,11 @@ priv fn desktop_action(args:[str]) -> Option<u8> needs {Installation,std.sys.Env
     } else {
         std.sys.Env.var("PORACODE_EDITOR") ?? std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? ""
     }
+    // Blood's stat inspects the link itself. Check the resolved executable,
+    // but launch the configured name so multi-call shims keep their argv[0].
     if !reveal && (!safe_native_path(program,windows) ||
         (windows && !std.text.ascii_lower_str(program).ends_with(".exe")) ||
-        std.sys.Fs.lstat(program)?.kind!=.File) {fail .Action}
+        std.sys.Fs.stat(std.path.resolve(program)?)?.kind!=.File) {fail .Action}
     if Installation.launch(program,path,if terminal {1u32} else {0u32})==0 {fail .Action}
     .Some(0)
 }
