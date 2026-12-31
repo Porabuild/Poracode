@@ -57,8 +57,8 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(self.features["inventory"]["component"], 27)
         self.assertEqual(self.features["inventory"]["fixture"], 77)
         self.assertEqual(self.features["inventory"]["certificate"], 2)
-        self.assertEqual(self.tests["inventory"]["renderer"], 1362)
-        self.assertEqual(self.tests["inventory"]["main"], 131)
+        self.assertEqual(self.tests["inventory"]["renderer"], 1363)
+        self.assertEqual(self.tests["inventory"]["main"], 136)
         self.assertEqual(self.tests["inventory"]["protocol"], 17)
         self.assertTrue(all(row["cases"] for row in self.suites.values()))
 

@@ -2230,11 +2230,11 @@
     ],
     "suites": {
       "src/renderer/actions/clientDraftSubmission.test.ts": {
-        "digest": "73983cc4a4e791040b9e5ef9a77c8cd9b9c91d6c7ce1963806b48dbed343040b",
+        "digest": "6596661d13a78a7256cd22f4d5f0120ba848ebda81469bd1ab97bff047214f32",
         "cases": [1, 11]
       },
       "src/renderer/components/composer/useAttachments.test.tsx": {
-        "digest": "12ed4cff674da9e26ef04a1a12f1fc7c3e1ecc9ebb7bbf54334e9718695bdacf",
+        "digest": "bb4854bb31a9800aa7fe4d968a68bb06abe769a44bab3a2fe73b30ca7d558176",
         "cases": [1, 8]
       }
     }
@@ -24031,8 +24031,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [1]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [2]
       }
     }
   },
@@ -24055,8 +24055,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [2]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [3]
       }
     }
   },
@@ -24081,8 +24081,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [3]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [4]
       }
     }
   },
@@ -24107,8 +24107,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [4]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [5]
       }
     }
   },
@@ -24130,8 +24130,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [5]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [6]
       }
     }
   },
@@ -24153,8 +24153,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [6]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [7]
       }
     }
   },
@@ -24176,8 +24176,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [7]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [8]
       }
     }
   },
@@ -24199,8 +24199,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [8]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [9]
       }
     }
   },
@@ -24222,8 +24222,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [9]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [10]
       }
     }
   },
@@ -24245,8 +24245,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [10]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [11]
       }
     }
   },
@@ -24268,8 +24268,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [11]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [12]
       }
     }
   },
@@ -24292,8 +24292,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [12]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [13]
       }
     }
   },
@@ -24317,8 +24317,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [13]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [14]
       }
     }
   },
@@ -24340,8 +24340,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [14]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [15]
       }
     }
   },
@@ -24363,8 +24363,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [15]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [16]
       }
     }
   },
@@ -24385,8 +24385,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [16]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [17]
       }
     }
   },
@@ -24407,8 +24407,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [17]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [18]
       }
     }
   },
@@ -24430,8 +24430,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [18]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [19]
       }
     }
   },
@@ -24455,8 +24455,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [19]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [20]
       }
     }
   },
@@ -24477,8 +24477,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [20]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [21]
       }
     }
   },
@@ -24501,8 +24501,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [21]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [22]
       }
     }
   },
@@ -24523,8 +24523,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [22]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [23]
       }
     }
   },
@@ -24545,8 +24545,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [23]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [24]
       }
     }
   },
@@ -24568,8 +24568,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [24]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [25]
       }
     }
   },
@@ -24590,8 +24590,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [25]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [26]
       }
     }
   },
@@ -24612,8 +24612,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [26]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [27]
       }
     }
   },
@@ -24637,8 +24637,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [27]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [28]
       }
     }
   },
@@ -24659,8 +24659,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [28]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [29]
       }
     }
   },
@@ -24680,8 +24680,8 @@
     ],
     "suites": {
       "src/renderer/browser/remoteSettingsSync.test.ts": {
-        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
-        "cases": [29]
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [30]
       }
     }
   },
@@ -33488,7 +33488,7 @@
     ],
     "suites": {
       "src/renderer/actions/clientDraftSubmission.test.ts": {
-        "digest": "73983cc4a4e791040b9e5ef9a77c8cd9b9c91d6c7ce1963806b48dbed343040b",
+        "digest": "6596661d13a78a7256cd22f4d5f0120ba848ebda81469bd1ab97bff047214f32",
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
       }
     }
@@ -38707,6 +38707,26 @@
       "src/renderer/components/providers/hostUsage.test.ts": {
         "digest": "82a2aa698721c496a17bfba629416fb208563202114ebbf4aff5cb3ab5e2a8cb",
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-experimental-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/protocol/settings_keys_generated.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/app_web/bridge_prefs_web.blood"
+    ],
+    "checks": [
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs never copies cached experimental choices to a different or older desktop",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs policy separates host remote, client-owned and device-local keys"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
+        "cases": [1]
       }
     }
   }

@@ -1,10 +1,10 @@
 {
   "formatVersion": 1,
   "inventory": {
-    "renderer": 1362,
-    "main": 131,
+    "renderer": 1363,
+    "main": 136,
     "protocol": 17,
-    "declarations": 14716
+    "declarations": 14807
   },
   "suites": [
     {
@@ -378,10 +378,12 @@
     {
       "source": "src/main/attachments/localFiles.protocol.test.ts",
       "domain": "src/main/attachments",
-      "digest": "ad8cb390f3723cb256294ffac4862f54e2f9ed639362be2d5b8c56c01dc06395",
+      "digest": "4ac4e5b73395c8fc0454fd68aacb6fa14cb600b97b36b19691a1ca07c5bf333d",
       "cases": [
         "serves a resized PNG for a thumbnail request",
-        "serves the original file for full-size and failed thumbnail requests"
+        "serves the original file for full-size and failed thumbnail requests",
+        "streams client draft imports larger than 20 MiB without falling back to net.fetch",
+        "enforces token auth, origin, size, file type, method, and abort cleanup on draft imports"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -451,7 +453,7 @@
     {
       "source": "src/main/backend/BackendHostClient.test.ts",
       "domain": "src/main/backend",
-      "digest": "ded75fd9def714ae611ca4ab9162cf207b505279372287d0355b1a99a62bbbf4",
+      "digest": "ee871c58d9c8780b9b8f57a73b027c1c9b749bbd2ad061a86d2578e447fbc021",
       "cases": [
         "refuses an unsupported or foreign local-control acknowledgement before supervisor startup: %j",
         "retires a live backend when its framed transport closes",
@@ -486,6 +488,7 @@
         "rejects an in-flight request when the backend exits",
         "keeps recovery waiters alive across a failed initialization and completes on the next spawn",
         "lets the first caller survive a failed first initialization and complete on the retried spawn",
+        "retires Blood before the single Rust retry after failed %s",
         "bounds respawn attempts after repeated initialization failures",
         "resets the respawn backoff after a successful initialization",
         "stops recovery on disposal and ignores stale messages from a replaced child",
@@ -535,6 +538,19 @@
       "status": "verified"
     },
     {
+      "source": "src/main/backend/bloodFrontendVerification.test.ts",
+      "domain": "src/main/backend",
+      "digest": "19cc7e78ae13e2d36e2576d8674aa8f208eb0a6b6ecb3c4ee3844986cd1e2ebb",
+      "cases": [
+        "accepts staged bundles with regular files under assets/ as well as binary-only bundles",
+        "rejects symlinked assets root and symlinks nested inside assets/",
+        "accepts darwin-universal and matching native arch replies from --hello"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
       "source": "src/main/backend/desktopBackendInitialize.test.ts",
       "domain": "src/main/backend",
       "digest": "3ce5291c91a375adb521c363da5fbff16842d7d4fb61ca1216f51fa898b7a387",
@@ -569,6 +585,60 @@
       },
       "verifiedCases": 5,
       "status": "verified"
+    },
+    {
+      "source": "src/main/backend/desktopBloodFrontend.test.ts",
+      "domain": "src/main/backend",
+      "digest": "9b8b851dc029c6f0e3a61e2cdde83fbe4dae6c9c26bba40674f4904bba179bb7",
+      "cases": [
+        "reports unavailable without fallback when resources/blood-frontend is absent and saved is false",
+        "latches missing fallback when resources/blood-frontend is absent and saved is true",
+        "probes manifest availability without hashing or spawning --hello when saved is false",
+        "accepts darwin-universal when native darwin target is absent",
+        "rejects corrupt SHA-256 digest",
+        "rejects binary size mismatch",
+        "rejects unsafe relativePath (%s)",
+        "rejects symlinks inside staged resources/blood-frontend",
+        "rejects malformed manifest JSON and incompatible manifest target",
+        "maps --hello validation failures (wrong arch, bad JSON, timeout, version mismatch)",
+        "honors PORACODE_BLOOD_FRONTEND_BIN and PORACODE_FRONTEND environment overrides",
+        "runs real --hello child execution and enforces timeout cleanly",
+        "launches with delegated-client lease args/env, assigns job PID, focuses via stdin, and disposes cleanly",
+        "passes --start-hidden and env flag for start-minimized / login launches",
+        "invokes launch-phase fallback (afterReady: false) when a start-hidden launch fails",
+        "refuses to launch when the parent host owner lease is inactive",
+        "kills child and falls back with timeout when handshake stalls",
+        "kills child and falls back with handshake error on malformed ready line",
+        "records crashed fallback when child exits before ready",
+        "latches crashed fallback without restart loop when child exits inside stability window",
+        "treats clean exit (code 0) after stability window as clean exit without crash fallback",
+        "latches crashed fallback on non-zero exit after stability window",
+        "escalates to SIGKILL when a child ignores SIGTERM during dispose",
+        "delivers bootstrap pairingUrl privately over stdin before ready and never in argv or env",
+        "latches handshake fallback without spawning when pairingUrl is empty",
+        "handles stdin write failure safely during bootstrap without unhandled exceptions",
+        "recordFallback permanently latches fallback and clears shouldLaunch",
+        "merges desktop frontend status onto hostd experimentalRuntime without clobbering backend fields",
+        "keeps undefined when hostd omitted experimentalRuntime and Blood Frontend is inactive/absent",
+        "synthesizes a base experimentalRuntime when hostd omitted it but Blood Frontend has active/fallback status"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
+      "source": "src/main/backend/desktopHelperBackend.test.ts",
+      "domain": "src/main/backend",
+      "digest": "4c51dec3cd8cc3efcc6f78607d68282ff8ab38adbbd8c56649c90610e1357aee",
+      "cases": [
+        "never implicitly opts in when an old profile or verifier is present",
+        "requires every program of %s",
+        "accepts only a complete verified set for this system",
+        "pins the CLI slots and supervisor discovery to the same set, clearing them together on fallback"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/desktopOwnerAdmission.test.ts",
@@ -1446,7 +1516,7 @@
     {
       "source": "src/main/desktopAppLifecycle.test.ts",
       "domain": "src/main",
-      "digest": "0ccd98d02ff57943884defa9a07e79ab995aa78531f2a3dd0d6213656c738735",
+      "digest": "d60424a131fb7828d5442500add11796321218530a0395d579555a39ad090a93",
       "cases": [
         "restarts the supervisor for new contents, not for other file changes",
         "takes the UI off screen first and quits only after the shutdown joined",
@@ -1456,7 +1526,23 @@
         "still exits when the last step before the exit fails",
         "runs its cleanup once across the repeated before-quit of a deferred exit",
         "ignores a Dock click while the app is quitting",
-        "brings the main window back while the app is running"
+        "brings the main window back while the app is running",
+        "focuses an active Blood Frontend on activate instead of opening Electron",
+        "disposes the Blood Frontend child during before-quit shutdown"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
+      "source": "src/main/desktopAppReady.test.ts",
+      "domain": "src/main",
+      "digest": "ad60471cd9c4567da782820c6c1151ba4f0c7116a20726b5dffb71146058ac84",
+      "cases": [
+        "fetches managed loopback bootstrap and passes pairingUrl to bloodFrontend.launch",
+        "falls back cleanly to Electron and latches fallback when getManagedLoopbackBootstrap rejects",
+        "falls back cleanly to Electron and latches fallback when bootstrap returns %s",
+        "does not launch or open a fallback window if the app starts quitting while fetching bootstrap"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -1465,7 +1551,7 @@
     {
       "source": "src/main/desktopAppShell.test.ts",
       "domain": "src/main",
-      "digest": "3d1295d637fc208293eae683b4b6556ab692be3b59dc586b765841e0edd0e118",
+      "digest": "fbfc7b1d99b912b849bcc4aa0049954f4d7af4f2e6917f9d9705ded4235c66e7",
       "cases": [
         "seeds the cache from native-shell startup and never re-reads on thread events",
         "falls back to one read when a reaction runs before the shell seeds the cache",
@@ -1477,6 +1563,7 @@
         "drives the screen-lock channel from its own conditions",
         "re-evaluates both channels when Computer Use activity changes",
         "releases Computer Use keep-awake when the session outlives its thread",
+        "keeps stale credential paths out of a %s launch using Rust",
         "authorizes a fresh os-native key for a promoted database root on the real OS store",
         "seals mock-agent credstore records into a disposable vault inside the owned root",
         "does not authorize an unclaimed database that still carries a secret-key file"
@@ -1502,10 +1589,12 @@
     {
       "source": "src/main/desktopCliAppImage.test.ts",
       "domain": "src/main",
-      "digest": "7181fdb0accb80b0195f954161d9cda8bba04fdd5234609f5d1216413d4c6969",
+      "digest": "d9783360b12f778e6805dd36e01c977bf4b30071e07b480d2085fdead5c947e8",
       "cases": [
         "ignores an AppImage terminal's inherited identity when this app is installed separately",
-        "selects each fresh mount, forwards arguments literally, and clears Node injection"
+        "starts the native program of each fresh mount and forwards arguments and its exit code",
+        "keeps the v1 command of an older release working in an updated image",
+        "still opens the desktop app without the switch"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -1514,13 +1603,16 @@
     {
       "source": "src/main/desktopCliRegistration.test.ts",
       "domain": "src/main",
-      "digest": "219185f909bf6180eea426e351d3f004290086f9580989b96f285b09ca925570",
+      "digest": "7afa787cf0bdbb2f5578c2fb141cb838303baa0e25ede732e1ac263cddf5e2c3",
       "cases": [
         "admits ordinary packaged macOS launches and excludes disposable/other-platform launches",
         "registers the exact selected command and revalidates it after an in-place update",
         "preserves an existing npm-style command, including a broken foreign symlink",
         "creates a user-bin fallback when Finder PATH contains no suitable directory",
         "registers a durable AppImage shim and retains it across remounts and updates",
+        "replaces the v1 AppImage shim of an older release under the same registration",
+        "finishes a v1 shim replacement that stopped before its record was written",
+        "preserves an edited v1 AppImage shim",
         "prefers an existing writable shell directory over creating the fallback",
         "does not publish into a disposable version-manager directory on the shell PATH",
         "keeps Stable and Nightly commands and registration generations separate",
@@ -1545,7 +1637,7 @@
     {
       "source": "src/main/desktopCliShell.native.test.ts",
       "domain": "src/main",
-      "digest": "5246fee7103a99e8b24d28851f8b67226826e36f8fa5fcb95d5d62573f0ed34c",
+      "digest": "2e6a850a4beb3ee3e6222c75ba884dfdfa6e531117c9034b86df6708094d4725",
       "cases": [
         "`makes the fallback command available in new login and interactive ${shell} shells`"
       ],
@@ -1556,7 +1648,7 @@
     {
       "source": "src/main/desktopCliShell.test.ts",
       "domain": "src/main",
-      "digest": "6b625826d9317c2d89748f6df56a23994e16ee7524929394b0147e5854971791",
+      "digest": "9d9a7933afe05ccfc8113321a35e7912e9a9f73631334fc7a5801a65e4f65539",
       "cases": [
         "uses the interactive login PATH despite shell banners and Finder's minimal PATH",
         "falls back to the inherited PATH when shell startup fails",
@@ -1683,6 +1775,15 @@
       "status": "planned"
     },
     {
+      "source": "src/main/hostServices/chromeNativeHostRegistration.test.ts",
+      "domain": "src/main/hostServices",
+      "digest": "110c5e5fe420956e7d0aeb72b26d0931fb3a2ea399477688cb23b16b996e031c",
+      "cases": ["registers the default host again once the selection is given up"],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
       "source": "src/main/i18n/promotionMessages.generated.test.ts",
       "domain": "src/main/i18n",
       "digest": "2771215dda224853491ce2e32dc6a1af8980067ba3edb303e4fe00dbfd8d3ffd",
@@ -1722,7 +1823,7 @@
     {
       "source": "src/main/ipc/localHandlers.test.ts",
       "domain": "src/main/ipc",
-      "digest": "9420c4192a762985d018201a9de2c034df9be605e9cfc76bc079b493169949e0",
+      "digest": "0566d13c0569006ce914933c9a2d5e29f20f66b5f6fe36fdfc522901f6879e7f",
       "cases": [
         "delivers the sender's prewarmed credential through the existing handler",
         "leaves the loop free while a disk read is pending, then returns the bytes",
@@ -1734,7 +1835,8 @@
         "does nothing when the OS does not support the emoji panel",
         "applies the 36px chrome height when updating titleBarOverlay on Windows and Linux",
         "delegates SSH discovery, connect, and disconnect to backendHost callService",
-        "routes Locked Computer Use handlers through the main-local controller"
+        "routes Locked Computer Use handlers through the main-local controller",
+        "merges desktop Blood Frontend status into getSharedSettings without altering hostd backend fields"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -1905,13 +2007,15 @@
     {
       "source": "src/main/main.singleInstance.test.ts",
       "domain": "src/main",
-      "digest": "b0a32d1c3935daa068e716ce2c34d90a01888b2afe5b763cd5cefa47bf1e7fc7",
+      "digest": "a69d58decfbebb0bb37503b90fd1387ae71d4aaacba4bd491279ee176d584531",
       "cases": [
         "exits a second launch without showing an error or starting another app",
         "restores and focuses the running window when $state",
         "brings nothing back on screen while the running instance is quitting",
+        "focuses an active Blood Frontend on second-instance instead of opening Electron",
         "defers second-instance window creation until startDesktopApp completes",
-        "keeps an automatic startup launch minimized when configured"
+        "keeps an automatic startup launch minimized when configured",
+        "registers all privileged custom schemes in one registerSchemesAsPrivileged call"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -1955,13 +2059,28 @@
     {
       "source": "src/main/nativePackaging.test.ts",
       "domain": "src/main",
-      "digest": "a4a631e3427c9c24de8c5b781caba4a13bf369ac0c2b7dca70b3b53e3755f5ff",
+      "digest": "f9da8f503a3075d7af1765aa0ba5344d90bb7ca421ffd11b8732c76ab1a17443",
       "cases": [
         "rejects a missing native computer-use manifest even with the retired bypass set",
+        "requires the native command in a %s package of arch %i",
+        "prepares the AppImage entry",
+        "rejects a native command for another architecture",
+        "requires the complete staged set on nightly even when all Rust files are present",
+        "preserves verified Blood bytes and prunes the other macOS executor for %s",
         "rejects a thin macOS computer-use helper",
         "stages the Windows crash helper for %s on repeated packaging",
         "rejects a %s Windows crash helper",
-        "verifies and prunes the Linux computer-use helper for $target"
+        "verifies and prunes the Linux computer-use helper for $target",
+        "prunes foreign macOS Blood frontend targets and verifies $target",
+        "accepts a universal macOS Blood frontend for both arm64 and x64 packages",
+        "preserves regular Blood frontend assets across target pruning",
+        "rejects symlinked Blood frontend assets during afterPack",
+        "prunes foreign Linux Blood frontend targets and rejects tampered bytes",
+        "removes staged Blood frontend on Windows arm64 and verifies Windows x64",
+        "rejects symlinked Blood frontend resources during afterPack",
+        "rejects path traversal in Blood frontend manifest relativePath",
+        "drops optional Blood frontend cleanly when staged manifest lacks the packaged arch and rejects corrupt manifests",
+        "keeps build/blood-frontend.cjs constants and manifest schema in parity with src/shared/bloodFrontend.ts"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -2866,9 +2985,11 @@
     {
       "source": "src/main/windowsNativeJobObject.test.ts",
       "domain": "src/main",
-      "digest": "9d2582199b9fd5e13e71c794ab2355e64c7a8b28669b0909c37eeaad94db07fd",
+      "digest": "99cd7bd85d7b40b178556c3cf14b8c3cddd013cd14870d992d7719334b28b072",
       "cases": [
         "runs the v1 handshake and resolves once the helper assigns the pid",
+        "returns to the bundled helper when the selected one fails before assignment",
+        "never assigns twice once the selected helper may hold the backend",
         "spawns the helper with only the allowlisted environment",
         "rejects when the helper reports a protocol error",
         "rejects when the helper exits before assignment",
@@ -2882,6 +3003,7 @@
         "rejects new assignments after dispose",
         "resolves start without spawning a helper",
         "uses the bundled native helper for each supported architecture",
+        "verifies the selected helper before each assignment and otherwise keeps the bundled one",
         "falls back to the PowerShell manager when the artifact read fails or the arch has none"
       ],
       "mapped": {},
@@ -3131,7 +3253,7 @@
     {
       "source": "src/renderer/actions/clientDraftSubmission.test.ts",
       "domain": "src/renderer/actions",
-      "digest": "73983cc4a4e791040b9e5ef9a77c8cd9b9c91d6c7ce1963806b48dbed343040b",
+      "digest": "6596661d13a78a7256cd22f4d5f0120ba848ebda81469bd1ab97bff047214f32",
       "cases": [
         "uploads client bytes once at submission, preserving MIME and the original snapshot",
         "uploads distinct attachments three at a time and keeps segment order",
@@ -3149,7 +3271,8 @@
         "keeps a known acceptance receipt if local cleanup fails",
         "warms image draft asset previews during preserveDraftSubmission and skips non-images",
         "admits uploaded image bytes into paired remote store cache and skips non-images",
-        "admits uploaded image bytes into browser bridge cache and skips stale targets"
+        "admits uploaded image bytes into browser bridge cache and skips stale targets",
+        "resumes an unsaved desktop attachment via streaming import and preserves 413 size errors"
       ],
       "mapped": {
         "1": ["composer-attachment-workflow", "lane-a-draft-delivery"],
@@ -3171,7 +3294,7 @@
         "17": ["lane-a-draft-delivery"]
       },
       "verifiedCases": 17,
-      "status": "verified"
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/clientDraftSubmission.wait.test.ts",
@@ -5305,8 +5428,9 @@
     {
       "source": "src/renderer/browser/remoteSettingsSync.test.ts",
       "domain": "src/renderer/browser",
-      "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+      "digest": "76a40e52d7f3b928652a56d598c43071825ab050d7843a76d0db6b1fb99b0675",
       "cases": [
+        "cannot copy a cached experimental choice to a different or older desktop",
         "keeps PWA microphone and transcription choices device-local",
         "never sends the device-local terminal family to the paired desktop",
         "keeps %s device-local across remote hydration and edits",
@@ -5338,37 +5462,38 @@
         "still reports, and stays idle, when the host cannot be read either"
       ],
       "mapped": {
-        "1": ["bridge-prefs-remoteSettingsSync-1-covered"],
-        "2": ["bridge-prefs-remoteSettingsSync-2-covered"],
-        "3": ["bridge-prefs-remoteSettingsSync-3-covered"],
-        "4": ["bridge-prefs-remoteSettingsSync-4-covered"],
-        "5": ["bridge-prefs-remoteSettingsSync-5-covered"],
-        "6": ["bridge-prefs-remoteSettingsSync-6-covered"],
-        "7": ["bridge-prefs-remoteSettingsSync-7-covered"],
-        "8": ["bridge-prefs-remoteSettingsSync-8-covered"],
-        "9": ["bridge-prefs-remoteSettingsSync-9-covered"],
-        "10": ["bridge-prefs-remoteSettingsSync-10-covered"],
-        "11": ["bridge-prefs-remoteSettingsSync-11-covered"],
-        "12": ["bridge-prefs-remoteSettingsSync-12-covered"],
-        "13": ["bridge-prefs-remoteSettingsSync-13-covered"],
-        "14": ["bridge-prefs-remoteSettingsSync-14-covered"],
-        "15": ["bridge-prefs-remoteSettingsSync-15-covered"],
-        "16": ["bridge-prefs-remoteSettingsSync-16-covered"],
-        "17": ["bridge-prefs-remoteSettingsSync-17-covered"],
-        "18": ["bridge-prefs-remoteSettingsSync-18-covered"],
-        "19": ["bridge-prefs-remoteSettingsSync-19-covered"],
-        "20": ["bridge-prefs-remoteSettingsSync-20-covered"],
-        "21": ["bridge-prefs-remoteSettingsSync-21-covered"],
-        "22": ["bridge-prefs-remoteSettingsSync-22-covered"],
-        "23": ["bridge-prefs-remoteSettingsSync-23-covered"],
-        "24": ["bridge-prefs-remoteSettingsSync-24-covered"],
-        "25": ["bridge-prefs-remoteSettingsSync-25-covered"],
-        "26": ["bridge-prefs-remoteSettingsSync-26-covered"],
-        "27": ["bridge-prefs-remoteSettingsSync-27-covered"],
-        "28": ["bridge-prefs-remoteSettingsSync-28-covered"],
-        "29": ["bridge-prefs-remoteSettingsSync-29-covered"]
+        "2": ["bridge-prefs-remoteSettingsSync-1-covered"],
+        "3": ["bridge-prefs-remoteSettingsSync-2-covered"],
+        "4": ["bridge-prefs-remoteSettingsSync-3-covered"],
+        "5": ["bridge-prefs-remoteSettingsSync-4-covered"],
+        "6": ["bridge-prefs-remoteSettingsSync-5-covered"],
+        "7": ["bridge-prefs-remoteSettingsSync-6-covered"],
+        "8": ["bridge-prefs-remoteSettingsSync-7-covered"],
+        "9": ["bridge-prefs-remoteSettingsSync-8-covered"],
+        "10": ["bridge-prefs-remoteSettingsSync-9-covered"],
+        "11": ["bridge-prefs-remoteSettingsSync-10-covered"],
+        "12": ["bridge-prefs-remoteSettingsSync-11-covered"],
+        "13": ["bridge-prefs-remoteSettingsSync-12-covered"],
+        "14": ["bridge-prefs-remoteSettingsSync-13-covered"],
+        "15": ["bridge-prefs-remoteSettingsSync-14-covered"],
+        "16": ["bridge-prefs-remoteSettingsSync-15-covered"],
+        "17": ["bridge-prefs-remoteSettingsSync-16-covered"],
+        "18": ["bridge-prefs-remoteSettingsSync-17-covered"],
+        "19": ["bridge-prefs-remoteSettingsSync-18-covered"],
+        "20": ["bridge-prefs-remoteSettingsSync-19-covered"],
+        "21": ["bridge-prefs-remoteSettingsSync-20-covered"],
+        "22": ["bridge-prefs-remoteSettingsSync-21-covered"],
+        "23": ["bridge-prefs-remoteSettingsSync-22-covered"],
+        "24": ["bridge-prefs-remoteSettingsSync-23-covered"],
+        "25": ["bridge-prefs-remoteSettingsSync-24-covered"],
+        "26": ["bridge-prefs-remoteSettingsSync-25-covered"],
+        "27": ["bridge-prefs-remoteSettingsSync-26-covered"],
+        "28": ["bridge-prefs-remoteSettingsSync-27-covered"],
+        "29": ["bridge-prefs-remoteSettingsSync-28-covered"],
+        "30": ["bridge-prefs-remoteSettingsSync-29-covered"],
+        "1": ["bridge-prefs-remoteSettingsSync-experimental-covered"]
       },
-      "verifiedCases": 29,
+      "verifiedCases": 30,
       "status": "verified"
     },
     {
@@ -8119,7 +8244,7 @@
     {
       "source": "src/renderer/components/composer/useAttachments.test.tsx",
       "domain": "src/renderer/components/composer",
-      "digest": "12ed4cff674da9e26ef04a1a12f1fc7c3e1ecc9ebb7bbf54334e9718695bdacf",
+      "digest": "bb4854bb31a9800aa7fe4d968a68bb06abe769a44bab3a2fe73b30ca7d558176",
       "cases": [
         "exposes selected file references before React commits the update",
         "keeps a stable draft reference while waiting for the device write",
@@ -8138,6 +8263,10 @@
         "releases outstanding previews on unmount",
         "replaces the temporary native preview with the imported image bytes",
         "does not allocate an image preview URL for an imported non-image file",
+        "streams local files over poracode-local without invoking single-message IPC",
+        "removes the chip and shows the 2 GB toast when the local stream returns 413",
+        "suppresses toast and draft callbacks when a pending chip is removed before 413 settles",
+        "keeps the chip and source path for Send retry on non-413 stream failure",
         "shows the chip as uploading until the device write finishes",
         "keeps the chip with its reserved path when the device write fails",
         "removes the chip when the file is over the attachment limit",
@@ -25208,8 +25337,9 @@
     {
       "source": "src/renderer/state/pairedHostSettings.test.ts",
       "domain": "src/renderer/state",
-      "digest": "666746f09590b5d7790b63254d3e208a8f345080da12a9996d4e80420870ce6c",
+      "digest": "c8d5ae6a4f8cca1f8e669b3bdb8f3c1a8918cb8fe58c695a12774429d48b4572",
       "cases": [
+        "tracks only online paired runtimes without copying their settings (remote %s)",
         "mirrors an edit of the bridge host into the bridge's settings sync",
         "leaves the bridge's settings alone when another paired host is edited",
         "does not mirror on the desktop app, whose bridge is the local machine",
@@ -36544,6 +36674,26 @@
         "renders nothing without read scope",
         "omits credentialRef (never sends null) when the field is left empty",
         "sends a typed credential reference"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
+      "source": "src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.test.tsx",
+      "domain": "src/renderer/views/SettingsOverlay",
+      "digest": "68176392785743307801c4d3a477be09cc97fd4a050c9c44e494cb94b7199d56",
+      "cases": [
+        "uses a revision-checked local edit and only relaunches on the separate action",
+        "keeps the compact index scoped to the paired desktop and never restarts the browser",
+        "keeps opt-out enabled after a failed preflight and avoids a restart loop",
+        "does not grant authority to a %s host",
+        "hides experiments on stable hosts and honors overrides and rollback",
+        "toggles Blood Frontend locally and relaunches only via Restart to apply",
+        "shows Active: Blood and prompts restart when disabling Blood Frontend locally",
+        "shows fallback alert for %s, keeps opt-out enabled, and avoids a restart loop",
+        "disables Blood Frontend and shows info alert when frontendEnvironmentOverride is set",
+        "keeps Blood Frontend disabled on paired remote hosts and remote web sessions without mutating them"
       ],
       "mapped": {},
       "verifiedCases": 0,

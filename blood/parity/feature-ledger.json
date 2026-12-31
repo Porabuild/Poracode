@@ -1,9 +1,9 @@
 {
   "formatVersion": 1,
   "protocolVersion": 17,
-  "sourceHash": "sha256:91edb3b12dcac632df8094abe567c465488121876268995ee89ed4f0c95a8080",
+  "sourceHash": "sha256:609d99c24b8abd7820cfd06c1771a4cc3bfb0dd5ae3c27a0f7af681115182fe9",
   "inventory": {
-    "catalog": 20,
+    "catalog": 21,
     "certificate": 2,
     "client": 2,
     "component": 27,
@@ -15,7 +15,7 @@
     "procedure": 212,
     "pwa": 12,
     "runtime": 16,
-    "shell": 157,
+    "shell": 162,
     "shortcut": 56,
     "view": 17,
     "ws-client": 13,
@@ -66,6 +66,11 @@
       "id": "catalog:settings:dev",
       "status": "verified",
       "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
+    },
+    {
+      "id": "catalog:settings:experimental",
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "catalog:settings:general",
@@ -2033,117 +2038,117 @@
     {
       "id": "locale:de",
       "source": "src/renderer/locales/de/messages.po",
-      "keys": 5490,
-      "bytes": 431943,
-      "sha256": "37d8ddd453205731fec12c1f028e050baa11fc62b53c0ec66ab918d06f7cb857",
+      "keys": 5519,
+      "bytes": 434027,
+      "sha256": "514bf0ce5f2883d4576ca76dd6281393691f66c5832863a8c8fefa8d9837c091",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:en",
       "source": "src/renderer/locales/en/messages.po",
-      "keys": 5490,
-      "bytes": 385061,
-      "sha256": "16afb75729dfa16f75b64bc119692ee9a22255253f01162513b6821db229aff7",
+      "keys": 5519,
+      "bytes": 386919,
+      "sha256": "9d79795826b0c0f744d2db821b3dfdaa77fd876e0d86b12d036bc955968b192d",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:es",
       "source": "src/renderer/locales/es/messages.po",
-      "keys": 5490,
-      "bytes": 425102,
-      "sha256": "5434ad09a1ee6bdff70d2b1985aba40f4a35c2cad1524aeb48fda6ac1a3d932d",
+      "keys": 5519,
+      "bytes": 427151,
+      "sha256": "6726db6fcc2a0de6a152e125790e66f4972a033f0d24fd39a468c380c7e41f15",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:fr",
       "source": "src/renderer/locales/fr/messages.po",
-      "keys": 5490,
-      "bytes": 441495,
-      "sha256": "2778e18fd8c3589f6533a7bfc09cdc7fed7cdd8c8b46c63ce8cdc8ae0fe9209f",
+      "keys": 5519,
+      "bytes": 443642,
+      "sha256": "c74c930bad94a09baaf290234f65d0323c26db62ac1e16f822b3ec19adc4602e",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:ja",
       "source": "src/renderer/locales/ja/messages.po",
-      "keys": 5490,
-      "bytes": 487729,
-      "sha256": "51b7a4c742d33b68b36a2d49e5571a669a13400663e123b325902af28cbf68a8",
+      "keys": 5519,
+      "bytes": 490092,
+      "sha256": "3d8b50e580bd40aeb68cd44718f658a8ba58e2a6e204b21b55fcab3904a47afb",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:ko",
       "source": "src/renderer/locales/ko/messages.po",
-      "keys": 5490,
-      "bytes": 442224,
-      "sha256": "202b7d5355323f2efbb9ee9ed0206aab1b171b86416a5c1a6a8a7a812e678d70",
+      "keys": 5519,
+      "bytes": 444456,
+      "sha256": "169deacd6f2853ddebf2fd921a1f936851cb8bf2baf336407a0542b1427c586b",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:pl",
       "source": "src/renderer/locales/pl/messages.po",
-      "keys": 5490,
-      "bytes": 427007,
-      "sha256": "6a9cb68c70d403978bc08c2c31acea4a235aeaa5071b9d983763bd75cc4b36e0",
+      "keys": 5519,
+      "bytes": 429117,
+      "sha256": "7df54f22e952634991cde38f91613464339c9e5f32f97ba2ec3ca881b7d10b8f",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:pt-BR",
       "source": "src/renderer/locales/pt-BR/messages.po",
-      "keys": 5490,
-      "bytes": 422962,
-      "sha256": "4133b6c01adf4b65b809668b9e697b9c94b4ec39be90433964bf729f11736724",
+      "keys": 5519,
+      "bytes": 425017,
+      "sha256": "081a27d3f82d5ec4dcbb43f6b2796236b0582e573679fb70becbbbb66d23334c",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:ru",
       "source": "src/renderer/locales/ru/messages.po",
-      "keys": 5490,
-      "bytes": 564205,
-      "sha256": "f60564a23901bd1402b45c545130c6230848decf133abeca36515642a1df2395",
+      "keys": 5519,
+      "bytes": 566778,
+      "sha256": "c1a320d3040f851bfd0d0a300dccbebcaab4383817d540d406041d077421ec0a",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:tr",
       "source": "src/renderer/locales/tr/messages.po",
-      "keys": 5490,
-      "bytes": 424198,
-      "sha256": "a370daf8849642715037a28e2098b40fa188f9917f86a740250fde2428a330cf",
+      "keys": 5519,
+      "bytes": 426246,
+      "sha256": "ee11ff5c50f64c3abae968c3b8afeea01d86f3271406f579ec04d3b0cc62f45e",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:uk",
       "source": "src/renderer/locales/uk/messages.po",
-      "keys": 5490,
-      "bytes": 560042,
-      "sha256": "a92db05b6c0ba62fdde12e19495fa8344e8e044041c2285ef89e5df5cd59e62b",
+      "keys": 5519,
+      "bytes": 562630,
+      "sha256": "6a41f61dac30fb170b8f762a9ddd9f58b305b2b2d07ff23bca1be808dc44bdc1",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:vi",
       "source": "src/renderer/locales/vi/messages.po",
-      "keys": 5490,
-      "bytes": 458145,
-      "sha256": "fe6a6365651713cd01be286b7d998be81ee9799447ce91ae1f97d4cf7cf5b43a",
+      "keys": 5519,
+      "bytes": 460392,
+      "sha256": "febf8ba7cbaca1485de7d7fd5bfb2112e949dbcb399eb16ceef895820964db63",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:zh-CN",
       "source": "src/renderer/locales/zh-CN/messages.po",
-      "keys": 5490,
-      "bytes": 382485,
-      "sha256": "8e054fc667ad4e727747f2a57026479c30d35f03b8425edc1cec45236e5f8d06",
+      "keys": 5519,
+      "bytes": 384258,
+      "sha256": "d7211491f5edd0c5f22930d08974050242464249bd39e9fef7e9bfd738b30089",
       "status": "verified",
       "proofs": ["catalogs"]
     },
@@ -3622,12 +3627,13 @@
     {
       "id": "shell:src/main/attachments/localFiles.ts",
       "source": "src/main/attachments/localFiles.ts",
-      "digest": "de6879dafa943c11978416325df74705d3f320d072c599b4463caa48d83bf683",
+      "digest": "1d2b877a637f3197b82415fd8b7e361e3226c3dd2fa259a869d595b63f16243c",
       "exports": [
+        "LOCAL_FILE_PRIVILEGED_SCHEMES",
         "installLocalFileProtocolHandler",
         "readClientDraftFile",
+        "readClientDraftFileResponse",
         "readLocalImageFile",
-        "registerLocalFileProtocolScheme",
         "resolveProjectFsPath",
         "saveClipboardImageFile",
         "saveHandoffContextFile",
@@ -3647,7 +3653,7 @@
     {
       "id": "shell:src/main/backend/BackendHostClient.ts",
       "source": "src/main/backend/BackendHostClient.ts",
-      "digest": "46a89f016d799c31761bb46a3a38572b27cdb718d7d1b459bb75807b85783c3e",
+      "digest": "2cd9ab14a9d528761f2e57067a6e1473aa75a0d56fa76e10dc527f5a9809fbea",
       "exports": [
         "BACKEND_HOST_INITIALIZATION_DEADLINE_MS",
         "BACKEND_HOST_INIT_WAIT_TIMEOUT_MS",
@@ -3678,6 +3684,21 @@
       "proofs": ["desktop-diagnostics-policy"]
     },
     {
+      "id": "shell:src/main/backend/bloodFrontendVerification.ts",
+      "source": "src/main/backend/bloodFrontendVerification.ts",
+      "digest": "7b578d1eebf587bc7048b85e6cead3420544369b9ff87c84f9d95cf255168469",
+      "exports": [
+        "defaultExecHello",
+        "errorCode",
+        "probeBloodFrontendHello",
+        "spawnErrorToFallbackReason",
+        "verifyEnvOverrideBinary",
+        "verifyStagedBinary"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
       "id": "shell:src/main/backend/desktopActionBroker.ts",
       "source": "src/main/backend/desktopActionBroker.ts",
       "digest": "5af3b1d0e7baf9738c4bbf5756e345c009707b984787d8e57b084aa2d5cc5684",
@@ -3706,6 +3727,26 @@
       "exports": ["SHELL_STATE_QUIT_DRAIN_MS", "closeDesktopBackend"],
       "status": "verified",
       "proofs": ["desktop-backend-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/backend/desktopBloodFrontend.ts",
+      "source": "src/main/backend/desktopBloodFrontend.ts",
+      "digest": "b8b01b4ed3be4614997d9cb4a21cf45f616584a6b60fd3d6580bc83c2ec4fcb0",
+      "exports": [
+        "DesktopBloodFrontend",
+        "mergeBloodFrontendRuntime",
+        "resolveDesktopBloodFrontend"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/desktopHelperBackend.ts",
+      "source": "src/main/backend/desktopHelperBackend.ts",
+      "digest": "b22f70b6bba6c695a80bcf7f9df2d7bb6209b1be6e9bd7de1f56fb1be9eb63d4",
+      "exports": ["DesktopHelperBackend", "completeSet", "resolveDesktopHelpers"],
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/backend/desktopOwnerAdmission.ts",
@@ -4129,14 +4170,14 @@
     {
       "id": "shell:src/main/browser/index.ts",
       "source": "src/main/browser/index.ts",
-      "digest": "e6b8e12353fa92fd4896fe557978fe2c1bffd782451d4408028ba910fd5269a8",
+      "digest": "a4e496c6b60b6e4ac87d9b0773f409dfdee56471c0ea144ab835a29956d7a1f0",
       "exports": [
         "BrowserMcpIngress",
         "BrowserPanelManager",
         "ChromeBridgeServer",
         "ChromeMcpIngress",
-        "installPickerProtocolHandler",
-        "registerPickerProtocolScheme"
+        "PICKER_PRIVILEGED_SCHEME",
+        "installPickerProtocolHandler"
       ],
       "status": "planned",
       "proofs": []
@@ -4223,13 +4264,13 @@
     {
       "id": "shell:src/main/browser/picker/pickerProtocol.ts",
       "source": "src/main/browser/picker/pickerProtocol.ts",
-      "digest": "64e4388fcaffed69ecad3883597073977d50750087600185567d2e4b7a1cf252",
+      "digest": "ae00d1617e0e1361eaefc72fc16104bac4077de2f2e085d0790a71621bf87968",
       "exports": [
         "PICKER_COMMIT_ORIGIN",
+        "PICKER_PRIVILEGED_SCHEME",
         "PICKER_SCHEME",
         "installPickerProtocolHandler",
-        "onPickerCommit",
-        "registerPickerProtocolScheme"
+        "onPickerCommit"
       ],
       "status": "planned",
       "proofs": []
@@ -4332,7 +4373,7 @@
     {
       "id": "shell:src/main/desktopAppBackendHost.ts",
       "source": "src/main/desktopAppBackendHost.ts",
-      "digest": "651a52a496e879deb9d6af42e29b663dd8d68ea0386a57185ff48b9c5b000fea",
+      "digest": "ff25d4d171d5376864341e0a3197d59c4b0c227104917b5d205de13792a65a19",
       "exports": ["createDesktopBackendHost"],
       "status": "planned",
       "proofs": []
@@ -4340,7 +4381,7 @@
     {
       "id": "shell:src/main/desktopAppHostServices.ts",
       "source": "src/main/desktopAppHostServices.ts",
-      "digest": "a3e270ba333598a6dfd82da91fd2eb4ec4006a7e0289929d26316a22dccc289a",
+      "digest": "0dfa9af89445d4cdb5dc05a48d5c762933e5c24f40106a73f47d4e7f37f9bf98",
       "exports": ["createDesktopHostServices"],
       "status": "planned",
       "proofs": []
@@ -4348,7 +4389,7 @@
     {
       "id": "shell:src/main/desktopAppIpc.ts",
       "source": "src/main/desktopAppIpc.ts",
-      "digest": "2d59dfd6f743830b7e157c726d82382160d9de97f46f3e60e583480e61ead390",
+      "digest": "23d699057f236363f142e47664727fe16df9145bbc8328463bfe4c5de4c67800",
       "exports": ["registerDesktopIpc"],
       "status": "planned",
       "proofs": []
@@ -4356,7 +4397,7 @@
     {
       "id": "shell:src/main/desktopAppLifecycle.ts",
       "source": "src/main/desktopAppLifecycle.ts",
-      "digest": "5729163ab8d64806861037bbbf81597d19fb8f5b03dc638c3f88a36d613fb63b",
+      "digest": "8a55f7c36212ea865820bbb55c2647264c48c5e1a970dbe617a3166fe856d879",
       "exports": [
         "createDesktopTray",
         "publishDesktopOwnerServices",
@@ -4368,15 +4409,15 @@
     {
       "id": "shell:src/main/desktopAppReady.ts",
       "source": "src/main/desktopAppReady.ts",
-      "digest": "0d00a398727c4b41436aa1ec255c314be21f0e16eef54dd867a70e9d0698bbc6",
-      "exports": ["startDesktopApp"],
+      "digest": "97c12ac5fac302511503b62854e5d8eb2e4b06e99aacf6bd855c956c943b9a4d",
+      "exports": ["launchManagedBloodFrontend", "startDesktopApp"],
       "status": "partial",
       "proofs": ["managed"]
     },
     {
       "id": "shell:src/main/desktopAppShell.ts",
       "source": "src/main/desktopAppShell.ts",
-      "digest": "9202b8cb20743a1d2b32c88357975c0b458a0b55fdf80ebb0f2e44cbeea33331",
+      "digest": "dda1cf55550e7c3b0b1cc30b117af2ffaf2332f92fcc37a936bddb1d0eb380c3",
       "exports": [
         "applyThreadActivity",
         "handleSharedSettingsChanged",
@@ -4392,7 +4433,7 @@
     {
       "id": "shell:src/main/desktopAppState.ts",
       "source": "src/main/desktopAppState.ts",
-      "digest": "7c63e8871ccdd17030f28ea1eaed40543fb98f347ed3d49f930df9f0dc213854",
+      "digest": "c2f7adacbfb8a9af29eab28c81cfd66616d70ea985601d2a87d080fb5ce615e9",
       "exports": [
         "PENDING_THREAD_COMMAND_LIMIT",
         "WINDOW_CHROME_HEIGHT",
@@ -4439,9 +4480,17 @@
       "proofs": ["desktop-quick-composer"]
     },
     {
+      "id": "shell:src/main/desktopCliAppImage.ts",
+      "source": "src/main/desktopCliAppImage.ts",
+      "digest": "d09afe13baff4a9705885dbea3a99e2ef86879aad154121c311723c3677f4ecd",
+      "exports": ["appImageCliLauncher"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
       "id": "shell:src/main/desktopCliRegistration.ts",
       "source": "src/main/desktopCliRegistration.ts",
-      "digest": "fdffffc077221884e9822bedcfdba05be1b8ddd6397b0716fe4f35b5478bb5d9",
+      "digest": "b541d674d1a240e100b90a1cb5fbbba66af0b9fd6f84e59f506e9ef38a1ebe47",
       "exports": [
         "DESKTOP_CLI_REGISTRATION_VERSION",
         "registerPosixDesktopCli",
@@ -4531,9 +4580,17 @@
       "proofs": []
     },
     {
+      "id": "shell:src/main/hostServices/chromeNativeHostRegistration.ts",
+      "source": "src/main/hostServices/chromeNativeHostRegistration.ts",
+      "digest": "290da9442ff941bd205a758be929501f0795c92298057a0f884c8d0263881731",
+      "exports": ["registerSelectedChromeNativeHost"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
       "id": "shell:src/main/hostServices/composeHostServices.ts",
       "source": "src/main/hostServices/composeHostServices.ts",
-      "digest": "afae63ad73d23264b95cb07b2343c292bcee0987e6116f50e85c3010640e1c9a",
+      "digest": "31e26e3b3dc70370022a66468a87ad7cb0a4259e7fe476553f56d375c3fa0787",
       "exports": ["composeHostServices"],
       "status": "planned",
       "proofs": []
@@ -4585,7 +4642,7 @@
     {
       "id": "shell:src/main/ipc/localHandlers.ts",
       "source": "src/main/ipc/localHandlers.ts",
-      "digest": "50006e530b7ea848110cad18600bd65e60a06199865c62e5580406113ea46f22",
+      "digest": "40b10a61fc059c8c6946363c87ab8a089d804fb45a21f998fd942bfe52354310",
       "exports": ["createLocalIpcHandlers", "showAddFilesDialog"],
       "status": "planned",
       "proofs": []
@@ -4641,7 +4698,7 @@
     {
       "id": "shell:src/main/main.ts",
       "source": "src/main/main.ts",
-      "digest": "45dffb97947811d2100ec4984ecd3fcc4d24408ada6b33958b214bf385a81eb0",
+      "digest": "f861ac5d911185ff8c0a490c5d490a502a4a08b01583c5e04a2dc88cfda8e245",
       "exports": [],
       "status": "planned",
       "proofs": []
@@ -4665,7 +4722,7 @@
     {
       "id": "shell:src/main/preload.ts",
       "source": "src/main/preload.ts",
-      "digest": "4c60a44edc67957a7e6ed6168134929cb8385f85f0260bc0b8f538112efa0352",
+      "digest": "421aafc059a0d30e9c2e7c9e925a156cecb1f4f8c365fea58320fd294400ab18",
       "exports": [],
       "status": "planned",
       "proofs": []
@@ -5191,7 +5248,7 @@
     {
       "id": "shell:src/main/windowsNativeJobObject.ts",
       "source": "src/main/windowsNativeJobObject.ts",
-      "digest": "f43c8ed07baa500f4a81227b52d4248449a2fd1d13131824e2966edc70c6988c",
+      "digest": "3d6d6b9c7942ef9e6e5149995506161b8cec2982bab5aa222115cc1a627af546",
       "exports": ["NativeWindowsJobObjectManager", "createWindowsJobObjectOwner"],
       "status": "planned",
       "proofs": []

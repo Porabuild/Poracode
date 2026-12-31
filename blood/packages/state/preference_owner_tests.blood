@@ -54,6 +54,8 @@ priv fn po_missing_value(key: str) -> str {
         "browser" => "{\"allowEval\":false,\"allowDataAccess\":false,\"linkOpenTarget\":\"internal\",\"linkPresentationMode\":\"panel\"}",
         "notificationStatuses" => "{\"done\":true,\"needsAttention\":true,\"error\":true}",
         "privacy" => "{\"consentDecided\":false}",
+        "bloodHelpersBackend" => "\"rust\"",
+        "bloodFrontend" => "false",
         _ => "\"x\""
     }
 }
@@ -81,7 +83,7 @@ priv fn po_echo(request_body: str) -> str {
 test "preference authority whole-snapshot detection requires every own defined key" {
     let whole = po_full_snapshot("")
     assert preference_owner_is_whole_snapshot(whole)
-    assert protocol.shared_settings_snapshot_keys().len() == 141
+    assert protocol.shared_settings_snapshot_keys().len() == 143
     assert !preference_owner_is_whole_snapshot(protocol.model_choice_json_remove(whole, "themeMode"))
     let nested = protocol.model_choice_json_remove(whole, "themeMode")
     let nested_payload = protocol.model_choice_json_overlay(nested, "{\"nested\":{\"themeMode\":\"dark\"}}")

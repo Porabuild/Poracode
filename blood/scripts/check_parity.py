@@ -187,6 +187,9 @@ def audit_packages(providers):
             # The cursor key is the protocol's paging and terminal position.
             clean = re.sub(r'(\b(?:field|opt_field|opt_u64|u64_or|get_view|str_or)\()"cursor"', r'\1""', line)
             clean = re.sub(r'\\"cursor\\"\s*:', '""' + ":", clean)
+            # LaTeX Greek letters \Pi (U+03A0) and \pi (U+03C0) in Miramath's symbol table.
+            if label == "libs/miramath/core/symbols_data.blood":
+                clean = re.sub(r'"[Pp]i"(\s*=>\s*symbol\((?:928|960)\b)', r'""\1', clean)
             if re.search(rf"(?i)([\"'\x60])(?:{literals})\1", clean):
                 findings.append(f"provider literal in {label}:{n}")
             if re.search(r"\bkind\s*(?:==|!=|===|!==)\s*['\"]", clean) and re.search(

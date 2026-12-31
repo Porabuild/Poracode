@@ -68,7 +68,7 @@ priv fn bpt_str(raw: str, key: str) -> str {
 
 test "bridge prefs policy separates host remote, client-owned and device-local keys" {
     let keys = bridge_prefs_remote_keys()
-    assert keys.len() == 65
+    assert keys.len() == 68
     for key in keys {
         assert bridge_prefs_remote_key(key)
         assert !bridge_prefs_device_local_key(key)
@@ -77,7 +77,15 @@ test "bridge prefs policy separates host remote, client-owned and device-local k
     assert bridge_prefs_remote_key("enabledMcpServers")
     assert bridge_prefs_remote_key("usage")
     assert !bridge_prefs_remote_key("audio") && !bridge_prefs_remote_key("terminalFontFamily")
-    for key in ["newsLineEnabled", "newsLineActivity", "followUpBehavior", "prCreateMode"] {
+    for key in [
+        "bloodHelpersBackend",
+        "bloodFrontend",
+        "experimentalRuntime",
+        "newsLineEnabled",
+        "newsLineActivity",
+        "followUpBehavior",
+        "prCreateMode",
+    ] {
         assert bridge_prefs_remote_key(key) && bridge_prefs_client_owned_key(key)
         assert !bridge_prefs_device_local_key(key)
     }
@@ -159,7 +167,7 @@ test "bridge prefs policy separates host remote, client-owned and device-local k
     }
     let view_all = bridge_prefs_store_view(full, "")
     let view_keys = bpt_keys(view_all)?
-    assert view_keys.len() == keys.len() - 4
+    assert view_keys.len() == keys.len() - 7
     for key in keys {
         assert view_keys.contains(key) != bridge_prefs_client_owned_key(key)
     }
@@ -601,18 +609,18 @@ test "bridge prefs allowlist matches generated settings contract and usage defau
     assert route_id > 0 && patch_id > 0
     let edit_keys=bridge_prefs_write_keys()
     let patch_keys=bpt_rule_field_names(source,patch_id)
-    assert edit_keys.len()==63 && edit_keys.len()==patch_keys.len()
+    assert edit_keys.len()==65 && edit_keys.len()==patch_keys.len()
     for key in edit_keys {
         assert patch_keys.contains(key) && bridge_prefs_remote_key(key)
         assert !bridge_prefs_private_key(key)
     }
-    for key in ["newsLineActivity","newsLineEnabled"] {
+    for key in ["newsLineActivity","newsLineEnabled","experimentalRuntime"] {
         assert !edit_keys.contains(key) && bridge_prefs_remote_key(key)
     }
     let .Some(settings_rule) = bpt_rule_field_id(source, route_id, "settings") else { assert false; return }
     let contract_keys = bpt_rule_field_names(source, settings_rule)
     let remote_keys = bridge_prefs_remote_keys()
-    assert contract_keys.len() == remote_keys.len() && remote_keys.len() == 65
+    assert contract_keys.len() == remote_keys.len() && remote_keys.len() == 68
     for key in remote_keys {
         assert contract_keys.contains(key)
         assert bridge_prefs_remote_key(key)
@@ -627,4 +635,17 @@ test "bridge prefs allowlist matches generated settings contract and usage defau
         assert bridge_prefs_host_usage_key(name) || bridge_prefs_usage_display_key(name)
     }
     assert usage_fields.len() == 10
+}
+
+test "bridge prefs never copies cached experimental choices to a different or older desktop" {
+    let local = "{\"titleGenProvider\":\"v0\",\"bloodHelpersBackend\":\"blood\",\"bloodFrontend\":true}"
+    for remote in [
+        "{\"titleGenProvider\":\"v0\"}"
+        "{\"titleGenProvider\":\"v0\",\"bloodHelpersBackend\":\"rust\",\"bloodFrontend\":false}"
+    ] {
+        let diff = bridge_prefs_push_diff(local, remote)
+        assert !diff.changed && diff.patch == "{}"
+        let view = bridge_prefs_store_view(remote, "")
+        assert !view.contains("bloodHelpersBackend") && !view.contains("bloodFrontend")
+    }
 }

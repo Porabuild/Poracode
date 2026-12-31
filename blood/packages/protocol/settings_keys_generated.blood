@@ -141,6 +141,8 @@ pub fn shared_settings_snapshot_keys() -> Vec<str> {
         "audio"
         "usage"
         "usageDisplayMode"
+        "bloodHelpersBackend"
+        "bloodFrontend"
         "privacy"
         "hostResourceAdmission"
         "crossagentRoutingGuide"
@@ -154,6 +156,8 @@ pub fn bridge_prefs_remote_keys() -> Vec<str> {
         "agentSettings"
         "autoArchiveDoneAfterDays"
         "autoMarkDoneOnPrMerge"
+        "bloodFrontend"
+        "bloodHelpersBackend"
         "commitGenEffort"
         "commitGenFast"
         "commitGenModel"
@@ -172,6 +176,7 @@ pub fn bridge_prefs_remote_keys() -> Vec<str> {
         "disabledBuiltInMcpServers"
         "enabledMcpServers"
         "experimentJudgeSelection"
+        "experimentalRuntime"
         "followUpBehavior"
         "hiddenModels"
         "hostResourceAdmission"
@@ -224,6 +229,8 @@ pub fn bridge_prefs_remote_key(key:str) -> bool {
         "agentSettings" => true
         "autoArchiveDoneAfterDays" => true
         "autoMarkDoneOnPrMerge" => true
+        "bloodFrontend" => true
+        "bloodHelpersBackend" => true
         "commitGenEffort" => true
         "commitGenFast" => true
         "commitGenModel" => true
@@ -242,6 +249,7 @@ pub fn bridge_prefs_remote_key(key:str) -> bool {
         "disabledBuiltInMcpServers" => true
         "enabledMcpServers" => true
         "experimentJudgeSelection" => true
+        "experimentalRuntime" => true
         "followUpBehavior" => true
         "hiddenModels" => true
         "hostResourceAdmission" => true
@@ -296,6 +304,8 @@ pub fn bridge_prefs_write_keys() -> Vec<str> {
         "agentSettings"
         "autoArchiveDoneAfterDays"
         "autoMarkDoneOnPrMerge"
+        "bloodFrontend"
+        "bloodHelpersBackend"
         "commitGenEffort"
         "commitGenFast"
         "commitGenModel"
@@ -362,6 +372,9 @@ pub fn bridge_prefs_write_keys() -> Vec<str> {
 /// Fields retained in the protocol for compatibility but owned locally.
 pub fn bridge_prefs_client_owned_key(key:str) -> bool {
     match key {
+        "bloodHelpersBackend" => true
+        "bloodFrontend" => true
+        "experimentalRuntime" => true
         "newsLineEnabled" => true
         "newsLineActivity" => true
         "followUpBehavior" => true

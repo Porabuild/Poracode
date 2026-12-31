@@ -7,7 +7,7 @@ priv fn rules_data() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Ma
 test "every JSON contract links to one immutable runtime rule graph with a versioned checksum" {
     let source = provide { std.sys.Host } { rules_data()? }
     let schema = Schema.load(source)?
-    assert schema.len() == 678 && schema.document.rules.len() == 2126
+    assert schema.len() == 678 && schema.document.rules.len() == 2133
     assert schema.has("route.settings-read.response")
     assert schema.has("procedure.getGitStatus.request")
     assert schema.has("procedure.getGitStatus.result")
