@@ -5,6 +5,7 @@
 mod posix_runtime;
 mod protocol;
 mod pty_bridge;
+mod reconcile_decision;
 mod recovery;
 mod stderr_tail;
 mod store;
@@ -143,10 +144,12 @@ mod tests {
     }
 
     #[test]
-    fn hello_v6_only_adds_inventory_pages_capability() -> serde_json::Result<()> {
+    fn hello_v6_only_adds_inventory_pages_and_orphan_reconcile_capabilities()
+    -> serde_json::Result<()> {
         let v6: serde_json::Value = serde_json::from_str(&hello(INVENTORY_PROTOCOL_VERSION))?;
         let mut expected = protocol::v3::CAPABILITIES.to_vec();
         expected.push("executor-inventory-pages-v1");
+        expected.push("orphan-reconcile-v1");
         assert_eq!(v6["protocolVersion"], 6);
         assert_eq!(v6["capabilities"], json!(expected));
         Ok(())

@@ -862,6 +862,7 @@ struct MockSessionState {
     fail_start_turn: Option<String>,
     fail_steer: Option<String>,
     fail_close: bool,
+    close_delay: Option<Duration>,
     open_row: bool,
     takes_turn_context: bool,
     /// Text handed to the running turn.
@@ -888,6 +889,7 @@ impl Default for MockSessionState {
             fail_start_turn: None,
             fail_steer: None,
             fail_close: false,
+            close_delay: None,
             open_row: false,
             takes_turn_context: false,
             turn_context: Vec::new(),
@@ -1133,9 +1135,15 @@ impl ProviderSessionHandle for MockProviderHandle {
     }
 
     fn close(&self) -> Result<(), String> {
-        let mut st = lock_unpoisoned(&self.state);
-        st.calls.push(RecordedCall::Close);
-        if st.fail_close {
+        let (delay, fail) = {
+            let mut st = lock_unpoisoned(&self.state);
+            st.calls.push(RecordedCall::Close);
+            (st.close_delay, st.fail_close)
+        };
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
+        }
+        if fail {
             Err("close failed".to_owned())
         } else {
             Ok(())
@@ -1228,6 +1236,7 @@ impl ProviderBackend for MockBackend {
                 fail_start_turn: st.fail_start_turn.clone(),
                 fail_steer: st.fail_steer.clone(),
                 fail_close: st.fail_close,
+                close_delay: st.close_delay,
                 open_row: st.open_row,
                 takes_turn_context: st.takes_turn_context,
                 turn_context: Vec::new(),

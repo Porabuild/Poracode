@@ -50,7 +50,7 @@ fn parse(item: &Value) -> Option<ExecdInventoryItem> {
 }
 
 impl ExecdClient {
-    fn managed_connection(&self) -> Option<Arc<ExecdConnection>> {
+    pub(super) fn managed_connection(&self) -> Option<Arc<ExecdConnection>> {
         let ClientBackend::Execd(current) = &self.backend else {
             return None;
         };

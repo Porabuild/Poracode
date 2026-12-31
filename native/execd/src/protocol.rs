@@ -612,6 +612,20 @@ pub enum Request {
         execution: Execution,
         committed_high_water_byte: u64,
     },
+    RetireOrphan {
+        authority: Authority,
+        operation_id: String,
+        operation_seq: u64,
+        generation_id: String,
+        lease_id: String,
+    },
+    ReconcileScope {
+        authority: Authority,
+        operation_id: String,
+        operation_seq: u64,
+        generation_id: String,
+        lease_id: String,
+    },
     Action {
         execution: Execution,
         action: Action,
@@ -680,6 +694,32 @@ impl From<v3::Request> for Request {
             } => Self::CollectFinal {
                 execution,
                 committed_high_water_byte,
+            },
+            v3::Request::RetireOrphan {
+                authority,
+                operation_id,
+                operation_seq,
+                generation_id,
+                lease_id,
+            } => Self::RetireOrphan {
+                authority,
+                operation_id,
+                operation_seq,
+                generation_id,
+                lease_id,
+            },
+            v3::Request::ReconcileScope {
+                authority,
+                operation_id,
+                operation_seq,
+                generation_id,
+                lease_id,
+            } => Self::ReconcileScope {
+                authority,
+                operation_id,
+                operation_seq,
+                generation_id,
+                lease_id,
             },
             v3::Request::Action { execution, action } => Self::Action { execution, action },
         }

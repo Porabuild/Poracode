@@ -233,7 +233,14 @@ impl ThreadSessionService {
         drop(routing);
 
         let Some((generation, state_event, structured, pty)) = removed else {
-            let clear = self.inner.backend.execd().thread_scopes_clear(thread_id);
+            let mut clear = self.inner.backend.execd().thread_scopes_clear(thread_id);
+            if !clear && reconnected.is_ok() {
+                clear = self
+                    .inner
+                    .backend
+                    .execd()
+                    .reconcile_thread_scopes(thread_id, Duration::from_secs(6));
+            }
             return if clear {
                 self.settle_orphaned_thread_inactive(thread_id);
                 Ok(true)
@@ -268,7 +275,20 @@ impl ThreadSessionService {
         }
 
         let _ = &self.inner.base_dir;
-        if confirmed && self.inner.backend.execd().thread_scopes_clear(thread_id) {
+        let clear = if confirmed {
+            let mut clear = self.inner.backend.execd().thread_scopes_clear(thread_id);
+            if !clear && reconnected.is_ok() {
+                clear = self
+                    .inner
+                    .backend
+                    .execd()
+                    .reconcile_thread_scopes(thread_id, Duration::from_secs(6));
+            }
+            clear
+        } else {
+            false
+        };
+        if clear {
             Ok(true)
         } else {
             reconnected.map(|()| false)

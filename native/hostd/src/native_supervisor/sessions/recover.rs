@@ -37,6 +37,9 @@ impl ThreadSessionService {
                 );
             }
         }
+        // Structured GUI / ACP orphans cannot be reattached; retire them right
+        // away so resuming those threads does not wait out the 30s orphan lease.
+        self.inner.backend.execd().retire_non_terminal_orphans();
     }
 
     /// `None` when the scope is not a terminal thread that still exists and is

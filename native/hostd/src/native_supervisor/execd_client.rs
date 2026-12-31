@@ -1849,6 +1849,9 @@ struct ExecutionSlot {
 const LATE_FRAME_TTL: Duration = Duration::from_secs(300);
 const MAX_LATE_EXECUTIONS: usize = 4096;
 
+type ReconcileWaiter = (u64, mpsc::Sender<bool>);
+type ReconcileWaiters = HashMap<String, Vec<ReconcileWaiter>>;
+
 struct ExecdConnection {
     root_id: String,
     authority: ExecdAuthority,
@@ -1862,10 +1865,13 @@ struct ExecdConnection {
     pipe_custody: AtomicBool,
     merges_stderr: AtomicBool,
     tails_stderr: AtomicBool,
+    orphan_reconcile: AtomicBool,
     cmd_tx: Mutex<Option<tokio::sync::mpsc::Sender<IoCommand>>>,
     queue_budget: Arc<Semaphore>,
     stop_writer: tokio::sync::Notify,
     pending_global: Mutex<Option<PendingReply>>,
+    reconcile_waiters: Mutex<ReconcileWaiters>,
+    next_reconcile_waiter: AtomicU64,
     executions: Mutex<HashMap<String, ExecutionSlot>>,
     retired_acks: Mutex<HashMap<String, (Value, u64, Instant)>>,
     /// Launches the executor refused, until it reports that nothing is left of
@@ -1940,6 +1946,29 @@ impl ExecdConnection {
         };
         if let Some(pending) = pending {
             let _ = pending.tx.send(Err(reason.to_owned()));
+        }
+        self.cancel_reconcile_waiters();
+    }
+
+    fn wake_reconcile_waiters(&self, generation_id: &str, retired: bool) {
+        let key = generation_id.to_ascii_lowercase();
+        let waiters = lock_unpoisoned(&self.reconcile_waiters).remove(&key);
+        if let Some(waiters) = waiters {
+            for (_, tx) in waiters {
+                let _ = tx.send(retired);
+            }
+        }
+    }
+
+    fn cancel_reconcile_waiters(&self) {
+        let waiters: Vec<Vec<ReconcileWaiter>> = lock_unpoisoned(&self.reconcile_waiters)
+            .drain()
+            .map(|(_, list)| list)
+            .collect();
+        for list in waiters {
+            for (_, tx) in list {
+                let _ = tx.send(false);
+            }
         }
     }
 
@@ -2305,7 +2334,14 @@ impl ExecdConnection {
                     return Ok(());
                 }
                 "orphan-retired" if self.recovery.is_some() => {
-                    return recovery::orphan_retired(self, value);
+                    let (generation, completed) = recovery::orphan_retired(self, value)?;
+                    self.wake_reconcile_waiters(&generation, completed);
+                    return Ok(());
+                }
+                "reconcile-unresolved" if self.recovery.is_some() => {
+                    let generation = recovery::reconcile_unresolved(self, value)?;
+                    self.wake_reconcile_waiters(&generation, false);
+                    return Ok(());
                 }
                 "retired" => {
                     if self.recovery.is_some() {
@@ -2719,6 +2755,34 @@ impl ExecdClient {
                 Some(blocked)
             }
         }
+    }
+
+    /// Immediately retire non-terminal orphan executions (structured GUI / ACP
+    /// providers that cannot be reattached) when `execd` supports
+    /// `orphan-reconcile-v1`.
+    pub fn retire_non_terminal_orphans(&self) {
+        let Some(conn) = self.managed_connection() else {
+            return;
+        };
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        recovery::retire_non_terminal_orphans(&conn);
+    }
+
+    /// Ask `execd` to retire or re-verify any remaining orphan/unresolved
+    /// executions blocking `thread_id`, then recheck custody clearance.
+    pub fn reconcile_thread_scopes(&self, thread_id: &str, timeout: Duration) -> bool {
+        if self.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        let scopes = Self::thread_scopes(thread_id);
+        if let Some(conn) = self.managed_connection()
+            && !conn.failed.load(Ordering::Acquire)
+        {
+            recovery::reconcile_scopes(&conn, &scopes, timeout);
+        }
+        self.thread_scopes_clear(thread_id)
     }
 
     pub fn thread_scopes_clear(&self, thread_id: &str) -> bool {
@@ -3674,10 +3738,13 @@ fn establish_pipe_connection(
         pipe_custody: AtomicBool::new(false),
         merges_stderr: AtomicBool::new(false),
         tails_stderr: AtomicBool::new(false),
+        orphan_reconcile: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(Some(cmd_tx)),
         pending_global: Mutex::new(None),
+        reconcile_waiters: Mutex::new(HashMap::new()),
+        next_reconcile_waiter: AtomicU64::new(1),
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
@@ -3903,6 +3970,8 @@ async fn run_execd_io_loop(
         .store(supports("pipe-stderr-merge-v1"), Ordering::Release);
     conn.tails_stderr
         .store(supports("pipe-stderr-tail-v1"), Ordering::Release);
+    conn.orphan_reconcile
+        .store(supports("orphan-reconcile-v1"), Ordering::Release);
 
     // 2. Compute clientProof and send `connect`.
     let client_nonce = match random_hex(24) {

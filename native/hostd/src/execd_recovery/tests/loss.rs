@@ -341,3 +341,75 @@ fn a_launch_in_a_missing_folder_fails_alone() -> Result<(), String> {
     drop(running);
     host.stop()
 }
+
+#[test]
+fn retire_non_terminal_orphans_clears_pipe_scope_without_waiting_for_orphan_lease()
+-> Result<(), String> {
+    let Some(binary) = executor() else {
+        return Ok(());
+    };
+    let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let root = temp.path().to_path_buf();
+    let database = root.join("state.sqlite");
+    let pid = {
+        let lease = OwnerLease::acquire(&root).map_err(|e| e.to_string())?;
+        let fence = lease.acquire_data_fence().map_err(|e| e.to_string())?;
+        let db = Arc::new(EmbeddedDb::open(&database)?);
+        let client = managed_client(
+            Some(binary.clone()),
+            &db,
+            &database,
+            &root,
+            lease.custody(),
+            fence.environment_write_permit(),
+        )?;
+        let fixture = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut start = ExecdStartParams::new(
+            "pi:worker-orphan",
+            fixture.to_str().ok_or(CONFLICT)?,
+            root.to_str().ok_or(CONFLICT)?,
+        );
+        start.args = vec![
+            "--exact".into(),
+            "execd_recovery::tests::takeover_child".into(),
+        ];
+        start
+            .env
+            .insert("PORACODE_TEST_TAKEOVER_CHILD".into(), "1".into());
+        start.mode = StartMode::Pipe;
+        let handle = client.open_execution(start, ExecutionCallbacks::new(|_| {}, |_| {}))?;
+        let pid = handle.pid().ok_or("missing orphan pid")?;
+        // Simulate abrupt host exit without closing the live pipe execution.
+        std::mem::forget(handle);
+        std::mem::forget(client);
+        pid
+    };
+    let _ = pid;
+
+    let host = Host::start_in(binary, temp)?;
+    assert!(!host.client.thread_scopes_clear("worker-orphan"));
+    let started = std::time::Instant::now();
+    host.client.retire_non_terminal_orphans();
+    assert!(
+        host.client
+            .reconcile_thread_scopes("worker-orphan", Duration::from_secs(10)),
+        "non-terminal orphan scope must clear immediately via orphan-reconcile-v1"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "must not wait out the 30s orphan lease"
+    );
+    assert!(host.client.thread_scopes_clear("worker-orphan"));
+    assert_eq!(
+        host.journal::<i64>("SELECT COUNT(*) FROM execution_claims WHERE state <> 'retired'")?,
+        0
+    );
+
+    // Resuming the same thread scope launches cleanly with no double-execution conflict.
+    let (resumed, resumed_exit) = host.launch("pi:worker-orphan", host.root())?;
+    host.finish()?;
+    assert_eq!(resumed_exit.recv_timeout(WAIT), Ok(Some(0)));
+    assert_eq!(resumed.close(), Ok(true));
+    drop(resumed);
+    host.stop()
+}

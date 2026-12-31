@@ -144,6 +144,21 @@ pub(super) struct FencedInventory {
     active: bool,
 }
 
+#[cfg(test)]
+impl FencedInventory {
+    pub(super) fn test_active(orphans: std::collections::HashMap<String, Value>) -> Self {
+        Self {
+            binding: json!({}),
+            receipt: json!({}),
+            orphans,
+            finals: Default::default(),
+            latest: Default::default(),
+            on_release: None,
+            active: true,
+        }
+    }
+}
+
 pub(super) struct Transfer {
     owner: Arc<ExecdConnection>,
     binding: Option<Value>,
@@ -283,11 +298,13 @@ impl Transfer {
                         "page":{"ordinal":self.ordinal,"afterSeq":self.last_seq,"items":items}
                     }),
                 )?;
-                // A leader can exit before the executor finishes joining its workers.
+                // A leader can exit before the executor finishes joining its workers,
+                // or a previous crash may have left an unresolved record that can
+                // now be re-verified once the prior executor/process ends.
                 for item in items.iter().filter(|item| {
                     matches!(
                         item["state"].as_str(),
-                        Some("starting" | "orphaned" | "exited" | "retiring")
+                        Some("starting" | "orphaned" | "exited" | "retiring" | "unresolved")
                     )
                 }) {
                     let generation = uuid(item, "executionGenerationId")?;
@@ -485,7 +502,10 @@ fn project_retirement(
     Ok(())
 }
 
-pub(super) fn orphan_retired(conn: &Arc<ExecdConnection>, frame: &Value) -> Result<(), String> {
+pub(super) fn orphan_retired(
+    conn: &Arc<ExecdConnection>,
+    frame: &Value,
+) -> Result<(String, bool), String> {
     let generation = uuid(frame, "executionGenerationId")?;
     let mut guard = lock_unpoisoned(&conn.recovery_receipt);
     let state = guard
@@ -553,7 +573,168 @@ pub(super) fn orphan_retired(conn: &Arc<ExecdConnection>, frame: &Value) -> Resu
             state.on_release = None;
         }
     }
-    Ok(())
+    Ok((generation, completed))
+}
+
+pub(super) fn reconcile_unresolved(
+    conn: &ExecdConnection,
+    frame: &Value,
+) -> Result<String, String> {
+    if !exact(
+        frame,
+        &[
+            "v",
+            "type",
+            "rootId",
+            "operationId",
+            "operationSeq",
+            "executionGenerationId",
+            "leaseId",
+            "state",
+        ],
+    ) || frame["v"] != 6
+        || frame["rootId"] != conn.root_id
+        || frame["state"].as_str().is_none()
+    {
+        return Err("Invalid executor reconcile-unresolved frame.".into());
+    }
+    let generation = uuid(frame, "executionGenerationId")?;
+    let guard = lock_unpoisoned(&conn.recovery_receipt);
+    if let Some(state) = guard.as_ref().filter(|s| s.active)
+        && let Some(item) = state.orphans.get(&generation)
+        && ["operationId", "operationSeq", "leaseId"]
+            .iter()
+            .any(|key| frame[*key] != item[*key])
+    {
+        return Err("Executor reconcile-unresolved differs from the active inventory.".into());
+    }
+    Ok(generation)
+}
+
+fn orphan_control_frame(conn: &ExecdConnection, kind: &str, item: &Value) -> Option<Value> {
+    Some(json!({
+        "v": 6,
+        "type": kind,
+        "rootId": conn.root_id,
+        "rootEpoch": conn.authority.root_epoch,
+        "authorityInstanceId": conn.authority.authority_instance_id,
+        "operationId": item["operationId"].as_str()?,
+        "operationSeq": item["operationSeq"].as_u64()?,
+        "executionGenerationId": item["executionGenerationId"].as_str()?,
+        "leaseId": item["leaseId"].as_str()?,
+    }))
+}
+
+/// Immediately ask `execd` to retire non-terminal orphan executions (structured
+/// GUI / ACP / provider scopes) instead of waiting for their 30s orphan lease.
+pub(super) fn retire_non_terminal_orphans(conn: &ExecdConnection) {
+    if !conn
+        .orphan_reconcile
+        .load(std::sync::atomic::Ordering::Acquire)
+        || conn.failed.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
+    let frames: Vec<Value> = {
+        let guard = lock_unpoisoned(&conn.recovery_receipt);
+        let Some(state) = guard.as_ref().filter(|s| s.active) else {
+            return;
+        };
+        state
+            .orphans
+            .values()
+            .filter(|item| {
+                item["state"].as_str() == Some("orphaned")
+                    && item["scopeKey"]
+                        .as_str()
+                        .is_some_and(|scope| scope.contains(':'))
+            })
+            .filter_map(|item| orphan_control_frame(conn, "retire-orphan", item))
+            .collect()
+    };
+    for frame in frames {
+        let _ = conn.send_json_line(&frame);
+    }
+}
+
+/// Actively retire or re-verify any inventory orphans/unresolved records that
+/// block `scopes`, waiting up to `timeout` for `orphan-retired` or
+/// `reconcile-unresolved` replies before rechecking custody clearance.
+pub(super) fn reconcile_scopes(
+    conn: &ExecdConnection,
+    scopes: &[String],
+    timeout: std::time::Duration,
+) {
+    if !conn
+        .orphan_reconcile
+        .load(std::sync::atomic::Ordering::Acquire)
+        || conn.failed.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
+    let mut requests: Vec<(String, u64, Value, std::sync::mpsc::Receiver<bool>)> = Vec::new();
+    {
+        let guard = lock_unpoisoned(&conn.recovery_receipt);
+        let Some(state) = guard.as_ref().filter(|s| s.active) else {
+            return;
+        };
+        // Always acquire `recovery_receipt` before `reconcile_waiters` to match
+        // reader lock ordering and prevent a lost wakeup between lookup and insert.
+        let mut waiters = lock_unpoisoned(&conn.reconcile_waiters);
+        for (generation, item) in &state.orphans {
+            let Some(scope) = item["scopeKey"].as_str() else {
+                continue;
+            };
+            if !scopes.iter().any(|candidate| candidate == scope) {
+                continue;
+            }
+            let kind = match item["state"].as_str() {
+                Some("orphaned") => "retire-orphan",
+                Some("unresolved" | "exited" | "retiring" | "starting") => "reconcile-scope",
+                _ => continue,
+            };
+            let Some(frame) = orphan_control_frame(conn, kind, item) else {
+                continue;
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let waiter_id = conn
+                .next_reconcile_waiter
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let key = generation.to_ascii_lowercase();
+            waiters
+                .entry(key.clone())
+                .or_default()
+                .push((waiter_id, tx));
+            requests.push((key, waiter_id, frame, rx));
+        }
+    }
+    if requests.is_empty() {
+        return;
+    }
+    let remove_waiter = |key: &str, waiter_id: u64| {
+        let mut waiters = lock_unpoisoned(&conn.reconcile_waiters);
+        if let Some(list) = waiters.get_mut(key) {
+            list.retain(|(id, _)| *id != waiter_id);
+            if list.is_empty() {
+                waiters.remove(key);
+            }
+        }
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    let mut pending = Vec::with_capacity(requests.len());
+    for (key, waiter_id, frame, rx) in requests {
+        if conn.send_json_line(&frame).is_ok() {
+            pending.push((key, waiter_id, rx));
+        } else {
+            remove_waiter(&key, waiter_id);
+        }
+    }
+    for (key, waiter_id, rx) in pending {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() || rx.recv_timeout(remaining).is_err() {
+            remove_waiter(&key, waiter_id);
+        }
+    }
 }
 
 pub(super) fn authority(conn: &ExecdConnection) -> Value {

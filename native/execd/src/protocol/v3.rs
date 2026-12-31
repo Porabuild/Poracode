@@ -8,6 +8,7 @@ use base64::Engine as _;
 
 pub const VERSION: u64 = super::PROTOCOL_VERSION;
 pub const INVENTORY_CAPABILITY: &str = "executor-inventory-pages-v1";
+pub const ORPHAN_RECONCILE_CAPABILITY: &str = "orphan-reconcile-v1";
 #[cfg(windows)]
 pub const CAPABILITIES: [&str; 12] = [
     "windows-conpty-v2",
@@ -55,6 +56,7 @@ pub fn capabilities(version: u64) -> Vec<&'static str> {
     let mut capabilities = CAPABILITIES.to_vec();
     if version == INVENTORY_PROTOCOL_VERSION {
         capabilities.push(INVENTORY_CAPABILITY);
+        capabilities.push(ORPHAN_RECONCILE_CAPABILITY);
     }
     capabilities
 }
@@ -303,6 +305,20 @@ pub enum Request {
         execution: Execution,
         committed_high_water_byte: u64,
     },
+    RetireOrphan {
+        authority: Authority,
+        operation_id: String,
+        operation_seq: u64,
+        generation_id: String,
+        lease_id: String,
+    },
+    ReconcileScope {
+        authority: Authority,
+        operation_id: String,
+        operation_seq: u64,
+        generation_id: String,
+        lease_id: String,
+    },
     Action {
         execution: Execution,
         action: Action,
@@ -447,6 +463,30 @@ fn parse_version(bytes: &[u8], root_id: &str, version: u64) -> Result<Request, (
             Request::CollectFinal {
                 execution,
                 committed_high_water_byte,
+            }
+        }
+        "retire-orphan" | "reconcile-scope" if version == INVENTORY_PROTOCOL_VERSION => {
+            let authority = authority(&mut f)?;
+            let operation_id = uuid(&mut f, "operationId")?;
+            let operation_seq = positive(&mut f, "operationSeq")?;
+            let generation_id = uuid(&mut f, "executionGenerationId")?;
+            let lease_id = uuid(&mut f, "leaseId")?;
+            if kind == "retire-orphan" {
+                Request::RetireOrphan {
+                    authority,
+                    operation_id,
+                    operation_seq,
+                    generation_id,
+                    lease_id,
+                }
+            } else {
+                Request::ReconcileScope {
+                    authority,
+                    operation_id,
+                    operation_seq,
+                    generation_id,
+                    lease_id,
+                }
             }
         }
         "input" | "resize" | "pause" | "resume" | "clear" | "close" => {
@@ -704,5 +744,47 @@ mod tests {
         frame.as_object_mut().unwrap().remove("serviceNonce");
         frame["streamGenerationId"] = json!(1);
         assert!(parse(frame.to_string().as_bytes(), ROOT).is_err());
+    }
+
+    #[test]
+    fn orphan_reconcile_requests_are_closed_and_v6_only() {
+        for kind in ["retire-orphan", "reconcile-scope"] {
+            let mut frame = json!({
+                "v": 6,
+                "rootId": ROOT,
+                "type": kind,
+                "rootEpoch": 3,
+                "authorityInstanceId": INSTANCE,
+                "operationId": INSTANCE,
+                "operationSeq": 7,
+                "executionGenerationId": INSTANCE,
+                "leaseId": ROOT
+            });
+            let parsed = parse_version(frame.to_string().as_bytes(), ROOT, 6);
+            if kind == "retire-orphan" {
+                assert!(matches!(
+                    parsed,
+                    Ok(Request::RetireOrphan {
+                        operation_seq: 7,
+                        ..
+                    })
+                ));
+            } else {
+                assert!(matches!(
+                    parsed,
+                    Ok(Request::ReconcileScope {
+                        operation_seq: 7,
+                        ..
+                    })
+                ));
+            }
+            // Rejected on v5.
+            frame["v"] = json!(5);
+            assert!(parse_version(frame.to_string().as_bytes(), ROOT, 5).is_err());
+            // Rejects extra keys.
+            frame["v"] = json!(6);
+            frame["extra"] = json!(true);
+            assert!(parse_version(frame.to_string().as_bytes(), ROOT, 6).is_err());
+        }
     }
 }

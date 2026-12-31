@@ -1267,3 +1267,270 @@ fn serve_pipe_start_round_trips_raw_stdio_and_retires_cleanly() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_file(&endpoint);
 }
+
+#[test]
+fn v6_retire_orphan_stops_live_pipe_orphan_immediately_and_reconcile_scope_replies() {
+    let dir = unique_dir();
+    std::fs::create_dir_all(&dir).expect("state dir");
+    let endpoint = format!("/tmp/pxd-v6-{}.sock", std::process::id());
+    let _ = std::fs::remove_file(&endpoint);
+    let migration = "3b241101-e2bb-4255-8caf-4136c566a965";
+    let receipt = "3b241101-e2bb-4255-8caf-4136c566a966";
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+        .args(["--serve", dir.to_str().expect("state path")])
+        .env_remove("PORACODE_EXECD_BINARY_FRAMING")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let mut stdin = child.stdin.take().expect("stdin");
+    writeln!(
+        stdin,
+        "{}",
+        json!({
+            "rootId": ROOT,
+            "executorInstanceId": INSTANCE,
+            "pipeEndpoint": endpoint,
+            "controlKey": "ab".repeat(32),
+            "protocolVersion": 6,
+            "migrationId": migration,
+            "storeMode": "create"
+        })
+    )
+    .expect("provision");
+    drop(stdin);
+    let stdout = line_reader(child.stdout.take().expect("stdout"));
+    let ready = next_frame(&stdout);
+    assert_eq!(ready["type"], "service-ready", "{ready}");
+
+    let connect_v6 =
+        |incarnation: u64, nonce: &str| -> (UnixStream, mpsc::Receiver<String>, Vec<Value>) {
+            let mut socket = UnixStream::connect(&endpoint).expect("connect v6");
+            let frames = line_reader(socket.try_clone().expect("clone socket"));
+            let challenge_line = frames
+                .recv_timeout(Duration::from_secs(15))
+                .expect("server-challenge");
+            let challenge: Value = serde_json::from_str(&challenge_line).expect("challenge json");
+            assert_eq!(challenge["type"], "server-challenge", "{challenge}");
+            let caps = challenge["capabilities"].as_array().expect("capabilities");
+            assert!(
+                caps.iter()
+                    .any(|c| c.as_str() == Some("orphan-reconcile-v1")),
+                "v6 must advertise orphan-reconcile-v1: {caps:?}"
+            );
+
+            let mut transcript = Vec::new();
+            for field in [
+                b"execd-v6".as_slice(),
+                migration.as_bytes(),
+                challenge_line.as_bytes(),
+                endpoint.as_bytes(),
+                ROOT.as_bytes(),
+                b"1",
+                AUTHORITY.as_bytes(),
+                incarnation.to_string().as_bytes(),
+                nonce.as_bytes(),
+            ] {
+                transcript.extend_from_slice(field);
+                transcript.push(0);
+            }
+            let proof = hmac(&[0xab; 32], &transcript);
+            send_frame(
+                &mut socket,
+                json!({
+                    "type": "connect",
+                    "rootId": ROOT,
+                    "executorInstanceId": INSTANCE,
+                    "protocolVersion": 6,
+                    "migrationId": migration,
+                    "clientNonce": nonce,
+                    "rootEpoch": 1,
+                    "authorityInstanceId": AUTHORITY,
+                    "incarnation": incarnation,
+                    "clientProof": proof
+                }),
+            );
+            let accept = next_frame(&frames);
+            assert_eq!(accept["type"], "connect-accept", "{accept}");
+
+            let begin = next_frame(&frames);
+            assert_eq!(begin["type"], "inventory-begin", "{begin}");
+            let snapshot_id = begin["binding"]["snapshotId"]
+                .as_str()
+                .expect("snapshotId")
+                .to_owned();
+            let mut ordinal = 0u64;
+            let mut after_seq = 0u64;
+            let mut items = Vec::new();
+            loop {
+                send_frame(
+                    &mut socket,
+                    json!({
+                        "v": 6,
+                        "type": "inventory-next",
+                        "rootId": ROOT,
+                        "rootEpoch": 1,
+                        "authorityInstanceId": AUTHORITY,
+                        "snapshotId": snapshot_id,
+                        "ordinal": ordinal,
+                        "afterSeq": after_seq
+                    }),
+                );
+                let frame = next_frame(&frames);
+                match frame["type"].as_str() {
+                    Some("inventory-page") => {
+                        let page_items = frame["items"].as_array().expect("page items");
+                        for item in page_items {
+                            after_seq = item["operationSeq"].as_u64().expect("op seq");
+                            items.push(item.clone());
+                        }
+                        ordinal += 1;
+                    }
+                    Some("inventory-end") => break,
+                    other => {
+                        assert_eq!(
+                            other,
+                            Some("inventory-end"),
+                            "unexpected recovery frame: {frame}"
+                        );
+                        break;
+                    }
+                }
+            }
+            send_frame(
+                &mut socket,
+                json!({
+                    "v": 6,
+                    "type": "inventory-commit",
+                    "rootId": ROOT,
+                    "rootEpoch": 1,
+                    "authorityInstanceId": AUTHORITY,
+                    "snapshotId": snapshot_id,
+                    "receiptId": receipt
+                }),
+            );
+            let fenced = next_frame(&frames);
+            assert_eq!(fenced["type"], "inventory-fenced", "{fenced}");
+            send_frame(
+                &mut socket,
+                json!({
+                    "v": 6,
+                    "type": "open",
+                    "rootId": ROOT,
+                    "rootEpoch": 1,
+                    "authorityInstanceId": AUTHORITY,
+                    "snapshotId": snapshot_id,
+                    "receiptId": receipt
+                }),
+            );
+            let opened = next_frame(&frames);
+            assert_eq!(opened["type"], "opened", "{opened}");
+            (socket, frames, items)
+        };
+
+    let gen_id = "3b241101-e2bb-4255-8caf-4136c566a970";
+    let lease_id = "3b241101-e2bb-4255-8caf-4136c566a971";
+    let stream_id = "3b241101-e2bb-4255-8caf-4136c566a972";
+    {
+        let (mut socket, frames, items) = connect_v6(1, &"cd".repeat(24));
+        assert!(items.is_empty());
+        send_frame(
+            &mut socket,
+            json!({
+                "v": 6,
+                "type": "start",
+                "rootId": ROOT,
+                "rootEpoch": 1,
+                "authorityInstanceId": AUTHORITY,
+                "operationId": gen_id,
+                "operationSeq": 1,
+                "executionGenerationId": gen_id,
+                "leaseId": lease_id,
+                "streamGenerationId": stream_id,
+                "scopeKey": "pi:worker-1",
+                "mode": "pipe",
+                "command": "/bin/sleep",
+                "args": ["60"],
+                "cwd": dir.to_string_lossy(),
+                "env": {},
+                "cols": 80,
+                "rows": 24
+            }),
+        );
+        let started = next_frame(&frames);
+        assert_eq!(started["type"], "started", "{started}");
+        // Drop client #1 without closing so the live pipe execution becomes orphaned.
+    }
+
+    let (mut socket, frames, items) = connect_v6(2, &"ef".repeat(24));
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["state"], "orphaned", "{items:?}");
+    assert_eq!(items[0]["scopeKey"], "pi:worker-1");
+
+    let started_retire = Instant::now();
+    send_frame(
+        &mut socket,
+        json!({
+            "v": 6,
+            "type": "retire-orphan",
+            "rootId": ROOT,
+            "rootEpoch": 1,
+            "authorityInstanceId": AUTHORITY,
+            "operationId": gen_id,
+            "operationSeq": 1,
+            "executionGenerationId": gen_id,
+            "leaseId": lease_id
+        }),
+    );
+    let retired = next_frame(&frames);
+    assert_eq!(retired["type"], "orphan-retired", "{retired}");
+    assert_eq!(retired["executionGenerationId"], gen_id);
+    assert_eq!(retired["proof"]["executorConfirmed"], true);
+    assert_eq!(retired["proof"]["kernelEmpty"], true);
+    assert_eq!(retired["proof"]["resourcesJoined"], true);
+    assert_eq!(retired["proof"]["launchEffectsFenced"], true);
+    assert!(
+        started_retire.elapsed() < Duration::from_secs(10),
+        "retire-orphan must not wait out the 30s orphan lease"
+    );
+
+    // Asking reconcile-scope for an unknown generation replies immediately with reconcile-unresolved.
+    let missing_gen = "3b241101-e2bb-4255-8caf-4136c566a979";
+    let missing_lease = "3b241101-e2bb-4255-8caf-4136c566a97a";
+    send_frame(
+        &mut socket,
+        json!({
+            "v": 6,
+            "type": "reconcile-scope",
+            "rootId": ROOT,
+            "rootEpoch": 1,
+            "authorityInstanceId": AUTHORITY,
+            "operationId": missing_gen,
+            "operationSeq": 99,
+            "executionGenerationId": missing_gen,
+            "leaseId": missing_lease
+        }),
+    );
+    let unresolved = next_frame(&frames);
+    assert_eq!(unresolved["type"], "reconcile-unresolved", "{unresolved}");
+    assert_eq!(unresolved["executionGenerationId"], missing_gen);
+    assert_eq!(unresolved["state"], "missing");
+
+    send_frame(
+        &mut socket,
+        json!({
+            "v": 6,
+            "rootId": ROOT,
+            "type": "shutdown",
+            "rootEpoch": 1,
+            "authorityInstanceId": AUTHORITY
+        }),
+    );
+    assert_eq!(next_frame(&frames)["type"], "shutdown-complete");
+    let status = child.wait().expect("wait serve");
+    assert!(status.success(), "serve exited {status}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&endpoint);
+}

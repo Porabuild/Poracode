@@ -7,6 +7,7 @@ use super::workers::{
 };
 use super::{DRAIN_LIMIT, POLL};
 use crate::protocol::{Action, Execution, MAX_SAFE_INTEGER, Start};
+use crate::reconcile_decision::JobCompletion;
 use crate::stderr_tail::StderrTail;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -337,6 +338,7 @@ fn run(
             return;
         }
     };
+    let mut active_job = Some(run.job);
     let Some(creation) = run.creation.clone() else {
         let _ = send(
             &events,
@@ -543,7 +545,11 @@ fn run(
             }
             if !terminated {
                 terminated = true;
-                match run.job.terminate(Some((run.pid, run.process.0))) {
+                match active_job
+                    .as_ref()
+                    .ok_or(())
+                    .and_then(|j| j.terminate(Some((run.pid, run.process.0))))
+                {
                     Ok(result) => termination = Some(result),
                     Err(()) => failed = true,
                 }
@@ -643,18 +649,47 @@ fn run(
             && output_worker.is_none()
             && closer.is_none()
         {
-            let complete = termination
-                .as_ref()
-                .ok_or(())
-                .and_then(|t| t.complete(run.job.0));
-            if failed || complete != Ok(false) {
-                let retired = !failed && complete == Ok(true);
-                let _ = send(
-                    &events,
-                    &id,
-                    joined_completion(retired, exit_sent, stop, &input_failed),
-                );
-                return;
+            let status = match (failed, termination.as_ref(), active_job.as_ref()) {
+                (true, _, _) => JobCompletion::Failed,
+                (false, Some(t), Some(j)) => t.complete_status(j.0),
+                _ => JobCompletion::Failed,
+            };
+            match status {
+                JobCompletion::Pending => {}
+                JobCompletion::Proven => {
+                    let _ = send(
+                        &events,
+                        &id,
+                        joined_completion(true, exit_sent, stop, &input_failed),
+                    );
+                    return;
+                }
+                JobCompletion::CaptureMismatchActiveZero => {
+                    // All captured handles (including root) signaled and
+                    // ActiveProcesses is zero, but job_capture missed a
+                    // historic short-lived child. Drop our KILL_ON_JOB_CLOSE
+                    // job handle and verify kernel absence instead.
+                    let retired = active_job.take().is_some_and(|j| {
+                        j.close_and_verify_absent(
+                            Some(run.process.0),
+                            deadline.unwrap_or_else(Instant::now),
+                        )
+                    });
+                    let _ = send(
+                        &events,
+                        &id,
+                        joined_completion(retired, exit_sent, stop, &input_failed),
+                    );
+                    return;
+                }
+                JobCompletion::Failed => {
+                    let _ = send(
+                        &events,
+                        &id,
+                        joined_completion(false, exit_sent, stop, &input_failed),
+                    );
+                    return;
+                }
             }
         }
         if deadline.is_some()

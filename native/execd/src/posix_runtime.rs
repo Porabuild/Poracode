@@ -1890,6 +1890,22 @@ impl Daemon {
                     json!({"code":"retirement","detail":"retirement unconfirmed"}),
                 );
                 let _ = self.send_frame("error", fields);
+            } else if !self.ending
+                && controller.orphaned
+                && v6
+                && self.current.is_some()
+                && self.active.is_some()
+            {
+                let _ = self.send_frame(
+                    "reconcile-unresolved",
+                    json!({
+                        "operationId": controller.execution.operation_id,
+                        "operationSeq": controller.execution.operation_seq,
+                        "executionGenerationId": controller.execution.generation_id,
+                        "leaseId": controller.execution.lease_id,
+                        "state": "unresolved",
+                    }),
+                );
             }
             self.fatal = true;
             self.begin_shutdown();
@@ -2294,7 +2310,142 @@ impl Daemon {
                     }
                 }
             }
+            Request::RetireOrphan {
+                authority,
+                operation_id,
+                operation_seq,
+                generation_id,
+                lease_id,
+            } => self.handle_orphan_reconcile(
+                authority,
+                operation_id,
+                operation_seq,
+                generation_id,
+                lease_id,
+                true,
+                _session,
+            ),
+            Request::ReconcileScope {
+                authority,
+                operation_id,
+                operation_seq,
+                generation_id,
+                lease_id,
+            } => self.handle_orphan_reconcile(
+                authority,
+                operation_id,
+                operation_seq,
+                generation_id,
+                lease_id,
+                false,
+                _session,
+            ),
             Request::Action { execution, action } => self.handle_action(execution, action),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_orphan_reconcile(
+        &mut self,
+        authority: Authority,
+        operation_id: String,
+        operation_seq: u64,
+        generation_id: String,
+        lease_id: String,
+        retire_live_orphan: bool,
+        session: &str,
+    ) {
+        if self.active.as_ref() != Some(&authority) || self.current.is_none() {
+            self.invalid_protocol();
+            return;
+        }
+        let matches_id = |exec: &Execution| {
+            exec.operation_seq == operation_seq
+                && exec.operation_id.eq_ignore_ascii_case(&operation_id)
+                && exec.generation_id.eq_ignore_ascii_case(&generation_id)
+                && exec.lease_id.eq_ignore_ascii_case(&lease_id)
+        };
+        let key = generation_id.to_ascii_lowercase();
+        if let Some(controller) = self.controllers.get(&key) {
+            if retire_live_orphan && controller.orphaned && matches_id(&controller.execution) {
+                self.begin_close(&key);
+                return;
+            }
+            let state = if controller.orphaned {
+                "orphaned"
+            } else {
+                "running"
+            };
+            let _ = self.send_frame(
+                "reconcile-unresolved",
+                json!({
+                    "operationId": operation_id,
+                    "operationSeq": operation_seq,
+                    "executionGenerationId": generation_id,
+                    "leaseId": lease_id,
+                    "state": state,
+                }),
+            );
+            return;
+        }
+        let send_retired = |daemon: &mut Self| {
+            let _ = daemon.send_frame(
+                "orphan-retired",
+                json!({
+                    "operationId": operation_id,
+                    "operationSeq": operation_seq,
+                    "executionGenerationId": generation_id,
+                    "leaseId": lease_id,
+                    "proof": {
+                        "executorConfirmed": true,
+                        "kernelEmpty": true,
+                        "resourcesJoined": true,
+                        "launchEffectsFenced": true,
+                    },
+                }),
+            );
+        };
+        match self.store.record_by_generation(&generation_id) {
+            Ok(Some(record)) if matches_id(&record.execution) => {
+                if record.state == "retired" && record.proof {
+                    send_retired(self);
+                } else if matches!(
+                    record.state.as_str(),
+                    "starting" | "running" | "exited" | "retiring" | "unresolved"
+                ) && reconcile(&record, session).is_ok()
+                    && self
+                        .store
+                        .transition(&record.execution.generation_id, "retired", None, true, None)
+                        .is_ok()
+                {
+                    self.refresh_evidence();
+                    send_retired(self);
+                } else {
+                    let _ = self.send_frame(
+                        "reconcile-unresolved",
+                        json!({
+                            "operationId": operation_id,
+                            "operationSeq": operation_seq,
+                            "executionGenerationId": generation_id,
+                            "leaseId": lease_id,
+                            "state": record.state,
+                        }),
+                    );
+                }
+            }
+            Ok(_) => {
+                let _ = self.send_frame(
+                    "reconcile-unresolved",
+                    json!({
+                        "operationId": operation_id,
+                        "operationSeq": operation_seq,
+                        "executionGenerationId": generation_id,
+                        "leaseId": lease_id,
+                        "state": "missing",
+                    }),
+                );
+            }
+            Err(()) => self.invalid_protocol(),
         }
     }
 
@@ -2838,13 +2989,19 @@ impl Daemon {
             self.begin_shutdown();
         }
         // Finish controllers whose process and output stream are done and
-        // whose process group is empty.
-        let done: Vec<String> = self
-            .controllers
-            .iter()
-            .filter(|(_, c)| c.exited.is_some() && c.reader_eof)
-            .map(|(k, _)| k.clone())
-            .collect();
+        // whose process group is empty. Defer while a v6 recovery snapshot is
+        // in flight before `open` so an orphan finishing mid-transfer neither
+        // invalidates the snapshot revision nor drops its `orphan-retired` frame.
+        let done: Vec<String> = if self.recovery.is_some() && self.active.is_none() && !self.ending
+        {
+            Vec::new()
+        } else {
+            self.controllers
+                .iter()
+                .filter(|(_, c)| c.exited.is_some() && c.reader_eof)
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
         for key in done {
             let empty = self
                 .controllers

@@ -396,6 +396,67 @@ fn classify(store: &Store, local_unresolved: &HashSet<String>) -> Result<(), ()>
         }
     }
 }
+fn orphan_identity_fields(
+    operation_id: &str,
+    operation_seq: u64,
+    generation_id: &str,
+    lease_id: &str,
+) -> Value {
+    json!({
+        "operationId": operation_id,
+        "operationSeq": operation_seq,
+        "executionGenerationId": generation_id,
+        "leaseId": lease_id,
+    })
+}
+
+fn queue_orphan_retired(
+    pending: &mut VecDeque<WriteItem>,
+    identity: &Identity,
+    operation_id: &str,
+    operation_seq: u64,
+    generation_id: &str,
+    lease_id: &str,
+) -> Result<(), ()> {
+    let fields = merge(
+        orphan_identity_fields(operation_id, operation_seq, generation_id, lease_id),
+        json!({"proof":{
+            "executorConfirmed":true,"kernelEmpty":true,
+            "resourcesJoined":true,"launchEffectsFenced":true
+        }}),
+    );
+    queue(pending, identity, "orphan-retired", fields)
+}
+
+fn queue_reconcile_unresolved(
+    pending: &mut VecDeque<WriteItem>,
+    identity: &Identity,
+    operation_id: &str,
+    operation_seq: u64,
+    generation_id: &str,
+    lease_id: &str,
+    state: &str,
+) -> Result<(), ()> {
+    let fields = merge(
+        orphan_identity_fields(operation_id, operation_seq, generation_id, lease_id),
+        json!({"state": state}),
+    );
+    queue(pending, identity, "reconcile-unresolved", fields)
+}
+
+fn same_orphan_identity(
+    execution: &Execution,
+    operation_id: &str,
+    operation_seq: u64,
+    generation_id: &str,
+    lease_id: &str,
+) -> bool {
+    execution.operation_seq == operation_seq
+        && execution.operation_id.eq_ignore_ascii_case(operation_id)
+        && execution.generation_id.eq_ignore_ascii_case(generation_id)
+        && execution.lease_id.eq_ignore_ascii_case(lease_id)
+}
+
 fn finish_execution(
     store: &Store,
     pending: &mut VecDeque<WriteItem>,
@@ -405,9 +466,9 @@ fn finish_execution(
     ending: bool,
     orphaned: bool,
 ) -> Result<(), ()> {
+    let v6 = crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION;
     if retired {
         store.transition(&execution.generation_id, "retired", None, true, None)?;
-        let v6 = crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION;
         if !ending && (!orphaned || v6) {
             let fields = if v6 {
                 merge(
@@ -444,6 +505,16 @@ fn finish_execution(
                     execution.fields(),
                     json!({"code":"retirement","detail":"retirement unconfirmed"}),
                 ),
+            )?;
+        } else if !ending && orphaned && v6 {
+            queue_reconcile_unresolved(
+                pending,
+                identity,
+                &execution.operation_id,
+                execution.operation_seq,
+                &execution.generation_id,
+                &execution.lease_id,
+                "unresolved",
             )?;
         }
     }
@@ -907,7 +978,8 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
             if pending.len() >= 16
                 && matches!(&event, Control::Request(request)
                 if matches!(request.as_ref(), Request::Open(_) | Request::Inventory(_) | Request::InventoryNext(..)
-                    | Request::InventoryCommit(..) | Request::RecoveryOpen(..) | Request::Readopt { .. } | Request::Renew(_)))
+                    | Request::InventoryCommit(..) | Request::RecoveryOpen(..) | Request::Readopt { .. } | Request::Renew(_)
+                    | Request::RetireOrphan { .. } | Request::ReconcileScope { .. }))
             {
                 held_control = Some(event);
                 break;
@@ -979,7 +1051,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 && matches!(&event, Control::Request(request) if matches!(request.as_ref(),
                     Request::Start { .. } | Request::Readopt { .. } | Request::Renew(_)
                     | Request::OutputAck { .. } | Request::CollectFinal { .. } | Request::Action { .. }
-                    | Request::StderrTake { .. }
+                    | Request::StderrTake { .. } | Request::RetireOrphan { .. } | Request::ReconcileScope { .. }
                 ))
             {
                 recovery = None;
@@ -991,7 +1063,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 ) || active.is_none() && matches!(request.as_ref(),
                     Request::Start { .. } | Request::Readopt { .. } | Request::Renew(_)
                     | Request::OutputAck { .. } | Request::CollectFinal { .. } | Request::Action { .. }
-                    | Request::StderrTake { .. }
+                    | Request::StderrTake { .. } | Request::RetireOrphan { .. } | Request::ReconcileScope { .. }
                 ));
             if forbidden {
                 recovery_failed = true;
@@ -1668,6 +1740,284 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                     }
                                 }
                             }
+                            Request::RetireOrphan {
+                                authority,
+                                operation_id,
+                                operation_seq,
+                                generation_id,
+                                lease_id,
+                            } => {
+                                let _gate =
+                                    authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                                if current_connection.is_none_or(|id| {
+                                    active_connection.load(Ordering::Acquire) != id
+                                }) {
+                                    continue;
+                                }
+                                if active.as_ref() != Some(&authority) {
+                                    invalid = true;
+                                } else {
+                                    let key = generation_id.to_ascii_lowercase();
+                                    if let Some(controller) = controllers.get_mut(&key) {
+                                        if controller.orphaned
+                                            && same_orphan_identity(
+                                                &controller.execution,
+                                                &operation_id,
+                                                operation_seq,
+                                                &generation_id,
+                                                &lease_id,
+                                            )
+                                        {
+                                            if controller.close_deadline.is_none() {
+                                                if controller.started
+                                                    && store
+                                                        .transition(
+                                                            &controller.execution.generation_id,
+                                                            "retiring",
+                                                            None,
+                                                            false,
+                                                            None,
+                                                        )
+                                                        .is_err()
+                                                {
+                                                    invalid = true;
+                                                }
+                                                controller.gate.stop();
+                                                controller.close_deadline = Some(
+                                                    Instant::now()
+                                                        + DRAIN_LIMIT
+                                                        + Duration::from_secs(2),
+                                                );
+                                            }
+                                        } else {
+                                            invalid = queue_reconcile_unresolved(
+                                                &mut pending,
+                                                &identity,
+                                                &operation_id,
+                                                operation_seq,
+                                                &generation_id,
+                                                &lease_id,
+                                                "running",
+                                            )
+                                            .is_err();
+                                        }
+                                    } else if local_unresolved.contains(&key) {
+                                        invalid = queue_reconcile_unresolved(
+                                            &mut pending,
+                                            &identity,
+                                            &operation_id,
+                                            operation_seq,
+                                            &generation_id,
+                                            &lease_id,
+                                            "unresolved",
+                                        )
+                                        .is_err();
+                                    } else {
+                                        match store.record_by_generation(&generation_id) {
+                                            Ok(Some(record))
+                                                if same_orphan_identity(
+                                                    &record.execution,
+                                                    &operation_id,
+                                                    operation_seq,
+                                                    &generation_id,
+                                                    &lease_id,
+                                                ) =>
+                                            {
+                                                if record.state == "retired" && record.proof {
+                                                    invalid = queue_orphan_retired(
+                                                        &mut pending,
+                                                        &identity,
+                                                        &operation_id,
+                                                        operation_seq,
+                                                        &generation_id,
+                                                        &lease_id,
+                                                    )
+                                                    .is_err();
+                                                } else if matches!(
+                                                    record.state.as_str(),
+                                                    "starting"
+                                                        | "running"
+                                                        | "exited"
+                                                        | "retiring"
+                                                        | "unresolved"
+                                                ) && pty::reconcile(
+                                                    &record,
+                                                    &store.session,
+                                                    Instant::now() + DRAIN_LIMIT,
+                                                )
+                                                .is_ok()
+                                                    && store
+                                                        .transition(
+                                                            &record.execution.generation_id,
+                                                            "retired",
+                                                            None,
+                                                            true,
+                                                            None,
+                                                        )
+                                                        .is_ok()
+                                                {
+                                                    invalid = queue_orphan_retired(
+                                                        &mut pending,
+                                                        &identity,
+                                                        &operation_id,
+                                                        operation_seq,
+                                                        &generation_id,
+                                                        &lease_id,
+                                                    )
+                                                    .is_err();
+                                                } else {
+                                                    invalid = queue_reconcile_unresolved(
+                                                        &mut pending,
+                                                        &identity,
+                                                        &operation_id,
+                                                        operation_seq,
+                                                        &generation_id,
+                                                        &lease_id,
+                                                        &record.state,
+                                                    )
+                                                    .is_err();
+                                                }
+                                            }
+                                            Ok(_) => {
+                                                invalid = queue_reconcile_unresolved(
+                                                    &mut pending,
+                                                    &identity,
+                                                    &operation_id,
+                                                    operation_seq,
+                                                    &generation_id,
+                                                    &lease_id,
+                                                    "missing",
+                                                )
+                                                .is_err();
+                                            }
+                                            Err(()) => invalid = true,
+                                        }
+                                    }
+                                }
+                            }
+                            Request::ReconcileScope {
+                                authority,
+                                operation_id,
+                                operation_seq,
+                                generation_id,
+                                lease_id,
+                            } => {
+                                let _gate =
+                                    authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                                if current_connection.is_none_or(|id| {
+                                    active_connection.load(Ordering::Acquire) != id
+                                }) {
+                                    continue;
+                                }
+                                if active.as_ref() != Some(&authority) {
+                                    invalid = true;
+                                } else {
+                                    let key = generation_id.to_ascii_lowercase();
+                                    if controllers.contains_key(&key) {
+                                        invalid = queue_reconcile_unresolved(
+                                            &mut pending,
+                                            &identity,
+                                            &operation_id,
+                                            operation_seq,
+                                            &generation_id,
+                                            &lease_id,
+                                            "orphaned",
+                                        )
+                                        .is_err();
+                                    } else if local_unresolved.contains(&key) {
+                                        invalid = queue_reconcile_unresolved(
+                                            &mut pending,
+                                            &identity,
+                                            &operation_id,
+                                            operation_seq,
+                                            &generation_id,
+                                            &lease_id,
+                                            "unresolved",
+                                        )
+                                        .is_err();
+                                    } else {
+                                        match store.record_by_generation(&generation_id) {
+                                            Ok(Some(record))
+                                                if same_orphan_identity(
+                                                    &record.execution,
+                                                    &operation_id,
+                                                    operation_seq,
+                                                    &generation_id,
+                                                    &lease_id,
+                                                ) =>
+                                            {
+                                                if record.state == "retired" && record.proof {
+                                                    invalid = queue_orphan_retired(
+                                                        &mut pending,
+                                                        &identity,
+                                                        &operation_id,
+                                                        operation_seq,
+                                                        &generation_id,
+                                                        &lease_id,
+                                                    )
+                                                    .is_err();
+                                                } else if matches!(
+                                                    record.state.as_str(),
+                                                    "starting"
+                                                        | "running"
+                                                        | "exited"
+                                                        | "retiring"
+                                                        | "unresolved"
+                                                ) && pty::reconcile(
+                                                    &record,
+                                                    &store.session,
+                                                    Instant::now() + DRAIN_LIMIT,
+                                                )
+                                                .is_ok()
+                                                    && store
+                                                        .transition(
+                                                            &record.execution.generation_id,
+                                                            "retired",
+                                                            None,
+                                                            true,
+                                                            None,
+                                                        )
+                                                        .is_ok()
+                                                {
+                                                    invalid = queue_orphan_retired(
+                                                        &mut pending,
+                                                        &identity,
+                                                        &operation_id,
+                                                        operation_seq,
+                                                        &generation_id,
+                                                        &lease_id,
+                                                    )
+                                                    .is_err();
+                                                } else {
+                                                    invalid = queue_reconcile_unresolved(
+                                                        &mut pending,
+                                                        &identity,
+                                                        &operation_id,
+                                                        operation_seq,
+                                                        &generation_id,
+                                                        &lease_id,
+                                                        &record.state,
+                                                    )
+                                                    .is_err();
+                                                }
+                                            }
+                                            Ok(_) => {
+                                                invalid = queue_reconcile_unresolved(
+                                                    &mut pending,
+                                                    &identity,
+                                                    &operation_id,
+                                                    operation_seq,
+                                                    &generation_id,
+                                                    &lease_id,
+                                                    "missing",
+                                                )
+                                                .is_err();
+                                            }
+                                            Err(()) => invalid = true,
+                                        }
+                                    }
+                                }
+                            }
                             Request::Action { execution, action } => {
                                 let _gate =
                                     authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -2022,15 +2372,22 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 deadline = Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
             }
         }
-        let done: Vec<_> = controllers
-            .iter()
-            .filter(|(_, c)| {
-                c.pressure_error.is_none()
-                    && c.finished.is_some()
-                    && c.thread.as_ref().is_some_and(|t| t.is_finished())
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
+        // Defer draining finished controllers while a v6 recovery snapshot is
+        // in flight before `open` so an orphan finishing mid-transfer neither
+        // invalidates the snapshot revision nor drops its `orphan-retired` frame.
+        let done: Vec<_> = if recovery.is_some() && active.is_none() && !ending {
+            Vec::new()
+        } else {
+            controllers
+                .iter()
+                .filter(|(_, c)| {
+                    c.pressure_error.is_none()
+                        && c.finished.is_some()
+                        && c.thread.as_ref().is_some_and(|t| t.is_finished())
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
         for id in done {
             let Some(mut controller) = controllers.remove(&id) else {
                 continue;
@@ -2040,7 +2397,10 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 controller.finished.unwrap_or((false, false, false));
             let retired = retired && workers_joined && !panicked;
             unjoined_workers |= !workers_joined || panicked;
-            if !retired {
+            // Only pin generations whose workers failed to join or panicked.
+            // Cleanly joined controllers already dropped their job handle, so
+            // subsequent `reconcile-scope` calls may re-verify kernel state.
+            if !retired && (!workers_joined || panicked) {
                 local_unresolved.insert(id.clone());
             }
             let suppress = ending || active.is_none() || controller.orphaned;
