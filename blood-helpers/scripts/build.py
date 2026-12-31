@@ -86,15 +86,22 @@ def main():
     args = parser.parse_args()
     # UPSTREAM(blood/workspace-symlinks): a load refuses links in the workspace.
     require(not any(p.is_symlink() for p in ROOT.rglob("*")), "symlink in Blood workspace")
-    # The CLI has no C libraries of its own.
-    others = args.verify or args.helpers != ["poracode-cli"]
-    if others and (ROOT / 'git-helper/package.blood').is_file():
+    available = supported()
+    selected = args.helpers or list(available)
+    for helper in selected:
+        if helper not in available:
+            parser.error(f"unknown helper {helper} for this system")
+    # Stage host C dependencies only for targets built in ROOT (or when verifying the workspace).
+    host_targets = set(available) if args.verify else (
+        {"execd"} & set(selected) if args.linux_musl_prefix else set(selected)
+    )
+    if "git-helper" in host_targets and (ROOT / 'git-helper/package.blood').is_file():
         from git_deps import prepare
         prepare()
-    if others and (ROOT / 'tls/package.blood').is_file():
+    if "mcp-relay" in host_targets and (ROOT / 'tls/package.blood').is_file():
         from curl_deps import prepare
         prepare()
-    if others and (ROOT / 'execd/package.blood').is_file():
+    if (host_targets & {"execd", "hostdb-writer"}) and (ROOT / 'execd/package.blood').is_file():
         from sqlite_deps import prepare
         prepare()
     BIN.mkdir(exist_ok=True)
@@ -108,15 +115,14 @@ def main():
             blood(env, "test", "--guard", *testable())
             blood(env, "test", "--guard", "--seeds", str(args.seeds), *testable())
             fuzz(scratch, args.fuzz)
-        if args.linux_musl_prefix:
+        portable_targets = [h for h in selected if h != "execd"]
+        if args.linux_musl_prefix and portable_targets:
             import linux_release
             portable = scratch / "musl"
             copy_workspace(portable)
             static_env = compiler_env(scratch / "musl-stores")
-            triple = linux_release.prepare(portable, args.linux_musl_prefix, static_env)
-        for helper in args.helpers or supported():
-            if helper not in supported():
-                parser.error(f"unknown helper {helper} for this system")
+            triple = linux_release.prepare(portable, args.linux_musl_prefix, static_env, helpers=portable_targets)
+        for helper in selected:
             target = executable(BIN, helper)
             if args.linux_musl_prefix and helper != "execd":
                 blood(static_env, "build", ENTRIES[helper], "--target", triple, *release_flags(helper), "-o", target,
