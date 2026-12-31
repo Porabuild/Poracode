@@ -196,3 +196,20 @@ test "held renewals precede deferred launches after the writer drains" {
     assert dispatch(false, true, 8) == .Incoming
     assert dispatch(false, false, 0) == .Incoming
 }
+
+test "orphan-reconcile-v1 is advertised only on v6 and closed frames validate strictly" {
+    assert !capabilities(VERSION).contains("orphan-reconcile-v1")
+    assert capabilities(INVENTORY_VERSION).contains("orphan-reconcile-v1")
+    let v6 = test_config(INVENTORY_VERSION)
+    let v5 = test_config(VERSION)
+    let id = test_execution()
+    let auth = Authority { epoch: 2, instance: "3b241101-e2bb-4255-8caf-4136c566a968" }
+    let body = "${authority_fields(auth)},${reconcile_fields(id)}"
+    for kind in ["retire-orphan", "reconcile-scope"] {
+        let cmd = request(envelope(v6, kind, body), v6)?
+        assert cmd.kind == kind && cmd.auth == auth && same_execution(cmd.execution, id) && cmd.execution.stream.is_empty()
+        assert (try request(envelope(v5, kind, body), v5)).is_err()
+        assert (try request(envelope(v6, kind, "$body,\"extra\":1"), v6)).is_err()
+        assert (try request(envelope(v6, kind, "$body,\"streamGenerationId\":\"${id.stream}\""), v6)).is_err()
+    }
+}

@@ -91,11 +91,13 @@ priv fn complete(mut d: Daemon, mut child: Running, now: u64) needs { Sqlite, Pl
     child.tail.zeroize()
     settle_stream(mut d, mut child)?
     if child.failed {
-        let _ = d.streams.unresolved.insert(lower(id.generation))
+        if child.unjoined { let _ = d.streams.unresolved.insert(lower(id.generation)) }
         transition(d.store, id.generation, "unresolved", -1, "retirement unconfirmed")?
         if d.ending == 0 && !child.orphan {
             failure(mut d, id, "retirement", "retirement unconfirmed")
             track_completion(mut d, id, now + 7000)
+        } else if d.ending == 0 && child.orphan && child.reconcile_requested && d.store.recovery && d.opened && d.current.handle != 0 {
+            emit_reconcile_unresolved(mut d, id, "unresolved")
         }
         return
     }
@@ -168,6 +170,7 @@ priv fn pump_one(mut d: Daemon, mut child: Running, mut scratch: Vec<u8>, now: u
                 // A failed worker on natural exit cannot prove retirement.
                 // Keep its final bytes and service unrelated live children.
                 child.failed = true
+                child.unjoined = true
                 d.unjoined = true
                 complete(mut d, mut child, now)?
                 return true
@@ -201,6 +204,9 @@ priv fn pump_one(mut d: Daemon, mut child: Running, mut scratch: Vec<u8>, now: u
         }
         let proven = proof_ready(mut child, now)
         if proven || (std.os.target() is .Windows && child.failed) {
+            if child.orphan && d.store.recovery && !d.opened && !d.snapshot.id.is_empty() && d.ending == 0 {
+                return active
+            }
             complete(mut d, mut child, now)?
             return true
         }

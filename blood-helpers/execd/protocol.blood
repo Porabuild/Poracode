@@ -123,6 +123,17 @@ priv fn request(raw: [u8], cfg: Provision) -> Command fails { Invalid } {
             c.adopt = .Some(parse_adoption(mut f, c.execution)?)
             c.cursor = f.number("committedHighWaterByte")?
         },
+        "retire-orphan" | "reconcile-scope" => {
+            if !v6 { fail .Rejected }
+            c.auth = authority(mut f)?
+            c.execution = Execution {
+                operation: f.uuid("operationId")?,
+                seq: f.positive("operationSeq")?,
+                generation: f.uuid("executionGenerationId")?,
+                lease: f.uuid("leaseId")?,
+                stream: ""
+            }
+        },
         "renew" | "pause" | "resume" | "clear" | "close" => { c.execution = identity(mut f)? },
         "stderr-take" => {
             c.execution = identity(mut f)?

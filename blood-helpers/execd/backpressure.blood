@@ -89,7 +89,8 @@ priv fn defer_request(mut d: Daemon, c: Command, now: u64) -> bool
     // Match the Windows dispatcher's separate watermarks. An unrelated
     // running child must still be renewable while admissions are deferred.
     if d.current.queued.len() >= WINDOWS_CONTROL_LIMIT && (c.kind == "open" || c.kind == "inventory" ||
-        c.kind == "inventory-next" || c.kind == "inventory-commit" || c.kind == "readopt" || c.kind == "renew") {
+        c.kind == "inventory-next" || c.kind == "inventory-commit" || c.kind == "readopt" || c.kind == "renew" ||
+        c.kind == "retire-orphan" || c.kind == "reconcile-scope") {
         d.pressure.held = .Some(c.clone())
         return true
     }

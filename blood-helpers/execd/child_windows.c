@@ -11,6 +11,8 @@ typedef struct {
     HANDLE writer, write_ready;
     pc_job *capture;
     HPCON console;
+    wchar_t *job_name;
+    ULONGLONG job_drop_at;
     uint64_t ticks;
     volatile LONG owners, stopping, busy, broken;
     DWORD size;
@@ -29,6 +31,7 @@ void pc_ex_close_bootstrap(void) {
 // free the backing storage under a blocked synchronous WriteFile.
 static void release_child(pc_child *p) {
     if (InterlockedDecrement(&p->owners) != 0) return;
+    free(p->job_name);
     pc_close_handle(&p->write_ready);
     pc_close_handle(&p->input);
     SecureZeroMemory(p, sizeof(*p));
@@ -153,8 +156,10 @@ int64_t pc_ex_spawn(const uint8_t *bytes, size_t size, uint64_t argc, uint64_t e
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     int success = 0, reserved = 0;
     if (!p || !job || !cwd || !cmd || !env || !*job) goto done;
+    p->job_name = job;
+    job = NULL;
     SetLastError(ERROR_SUCCESS);
-    p->job = CreateJobObjectW(NULL, job);
+    p->job = CreateJobObjectW(NULL, p->job_name);
     // Never set limits on, resume, or terminate a job that we did not create.
     if (!p->job || GetLastError() == ERROR_ALREADY_EXISTS) goto done;
     reserved = 1;
@@ -280,7 +285,26 @@ int32_t pc_ex_empty(pc_child *p) {
     if (writer != 1) return writer;
     int closer = joined(p->closing);
     if (closer != 1) return closer;
-    return pc_all_ended(p->capture);
+    if (!p->job) {
+        if (!p->job_drop_at) return -1;
+        int32_t absent = pc_job_absent(p->job_name);
+        if (absent == 1) return joined(p->process) == 1 ? 1 : -1;
+        if (absent < 0 || GetTickCount64() >= p->job_drop_at + 500) return -1;
+        return 0;
+    }
+    int32_t ended = pc_all_ended(p->capture);
+    if (ended != -2) return ended;
+    // ActiveProcesses == 0 and all captured handles + root are signaled, only
+    // TotalProcesses mismatched due to an uncaptured transient child. Drop our
+    // KILL_ON_JOB_CLOSE handle and prove kernel absence of the named job.
+    pc_capture_stop(p->capture);
+    p->capture = NULL;
+    pc_close_handle(&p->job);
+    p->job_drop_at = GetTickCount64();
+    if (!p->job_drop_at) p->job_drop_at = 1;
+    int32_t absent = pc_job_absent(p->job_name);
+    if (absent == 1) return joined(p->process) == 1 ? 1 : -1;
+    return absent < 0 ? -1 : 0;
 }
 
 void pc_ex_wait(pc_child *p, int32_t input, int32_t writing, int32_t timeout) {
@@ -290,6 +314,7 @@ void pc_ex_wait(pc_child *p, int32_t input, int32_t writing, int32_t timeout) {
 
 int32_t pc_ex_stop(pc_child *p, int32_t number) {
     (void)number;
+    if (!p->job) return p->job_drop_at != 0;
     pc_capture_current(p->capture);
     return TerminateJobObject(p->job, 1) != 0;
 }

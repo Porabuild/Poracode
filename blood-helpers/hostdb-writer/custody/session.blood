@@ -129,7 +129,7 @@ priv fn retire_orphan(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostd
     let operation = text_or(params, "operationId", "Invalid orphan operation")?
     let generation = text_or(params, "executionGenerationId", "Invalid orphan generation")?
     let snapshot = text_or(params, "snapshotId", "Invalid orphan snapshot")?
-    if !hostdb.listed(["orphaned", "exited", "retiring", "starting"], orphan.text_at("state")) || !orphan.is_text("operationId", operation)
+    if !hostdb.listed(["orphaned", "exited", "retiring", "starting", "unresolved"], orphan.text_at("state")) || !orphan.is_text("operationId", operation)
         || !orphan.is_text("executionGenerationId", generation) || operation != generation || !orphan.same_at(evidence, "leaseId")
         || !orphan.same_at(evidence, "operationSeq") || !has_proof(evidence) { fail hostdb.failed("Invalid orphan retirement evidence") }
     let matched = false
@@ -153,21 +153,76 @@ priv fn retire_orphan(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostd
     let scope = text_or(orphan, "scopeKey", "Invalid orphan scope")?
     let blocked = hostdb.J.object()
     blocked.set("blocked", .Bool(true))
-    let claimed = db.holds(r#"SELECT EXISTS(SELECT 1 FROM execution_claims c JOIN execution_operations o
-        ON o.execution_generation_id=c.execution_generation_id AND o.scope_key=c.scope_key
-        WHERE c.execution_generation_id=?1 AND c.root_id=?2 AND c.executor_instance_id=?3
-        AND c.lease_id=?4 AND c.state='reconciling' AND c.scope_key=?5 AND c.os_pid=?6
-        AND c.os_creation_time=?7 AND c.job_name=?8 AND o.operation_id=?9 AND o.kind='launch' AND o.operation_seq=?10)"#, [
-        .Text(generation), authority.text_arg("rootId"), params.text_arg("currentExecutorInstanceId"), evidence.text_arg("leaseId"), .Text(scope),
-        int_arg(orphan, "pid"), orphan.text_arg("creationTicks"), orphan.text_arg("jobName"), .Text(operation), int_arg(evidence, "operationSeq")
-    ])?
-    if !claimed || is_quarantined(db, scope, .None, true)? { return blocked }
+    let claim_executor = ""
+    let claim_lease = ""
+    let claim_state = ""
+    let claim_epoch: Option<i64> = .None
+    let claimed = false
+    {
+        let rows = db.query(r#"SELECT c.executor_instance_id,c.lease_id,c.state,c.root_epoch
+            FROM execution_claims c JOIN execution_operations o
+            ON o.execution_generation_id=c.execution_generation_id AND o.scope_key=c.scope_key
+            JOIN executor_instances ci ON ci.executor_instance_id=c.executor_instance_id AND ci.root_id=c.root_id
+            JOIN executor_instances cur ON cur.executor_instance_id=?3 AND cur.root_id=c.root_id AND cur.executor_store_id=ci.executor_store_id
+            WHERE c.execution_generation_id=?1 AND c.root_id=?2
+            AND c.state IN ('reconciling','unresolved','dispatching','retiring') AND c.scope_key=?4
+            AND (c.os_pid IS NULL OR c.os_pid=?5)
+            AND (c.os_creation_time IS NULL OR c.os_creation_time=?6)
+            AND (c.job_name IS NULL OR c.job_name=?7)
+            AND o.operation_id=?8 AND o.kind='launch' AND o.operation_seq=?9"#, [
+            .Text(generation), authority.text_arg("rootId"), params.text_arg("currentExecutorInstanceId"), .Text(scope),
+            int_arg(orphan, "pid"), orphan.text_arg("creationTicks"), orphan.text_arg("jobName"), .Text(operation), int_arg(evidence, "operationSeq")
+        ])?
+        defer rows.end()
+        if rows.next()? {
+            claimed = true
+            claim_executor = rows.text(0)?
+            claim_lease = rows.text_opt(1)? ?? ""
+            claim_state = rows.text(2)?
+            claim_epoch = rows.int_opt(3)?
+        }
+    }
+    let ev_lease = evidence.text_at("leaseId")
+    if !claimed || claim_lease.is_empty() || claim_epoch is .None
+        || !is_lease_str_forward(db, generation, claim_lease, ev_lease)?
+        || is_quarantined(db, scope, .None, true)? { return blocked }
+    let now = hostdb.now_ms()
+    let current_executor = params.text_at("currentExecutorInstanceId")
     let id = retirement_id(operation)
+    if claim_executor != current_executor {
+        let _ = db.run_cached(r#"UPDATE execution_claims SET os_pid=COALESCE(os_pid,?1),os_creation_time=COALESCE(os_creation_time,?2),
+            job_name=COALESCE(job_name,?3),lease_id=?4,state='retired',desired_state='retire',updated_at=?5
+            WHERE execution_generation_id=?6"#, [
+            int_arg(orphan, "pid"), orphan.text_arg("creationTicks"), orphan.text_arg("jobName"),
+            .Text(ev_lease), .Int(now), .Text(generation)
+        ])?
+        let _ = db.run_cached(r#"UPDATE execution_operations SET state=CASE WHEN state IN ('dispatching','acknowledged','ambiguous') THEN 'completed' ELSE state END,
+            outcome=?1,updated_at=?2 WHERE operation_id=?3 AND kind='launch'"#, [.Text(INVENTORY_RETIRED), .Int(now), .Text(operation)])?
+        settle_readoptions(db, generation, ev_lease, now)?
+        close_retirements(db, generation, now)?
+        let _ = db.run(r#"UPDATE executor_instances SET highest_admitted_operation_seq=MAX(highest_admitted_operation_seq,?1),
+            updated_at=?2 WHERE executor_instance_id=?3"#, [int_arg(evidence, "operationSeq"), .Int(now), .Text(current_executor)])?
+        let result = hostdb.J.object()
+        result.set_text("operationId", id)
+        result.set_text("scopeKey", scope)
+        result.set("retired", .Bool(true))
+        return result
+    }
+    let next_state = if claim_state == "unresolved" { "reconciling" } else { claim_state }
+    let _ = db.run_cached(r#"UPDATE execution_claims SET os_pid=COALESCE(os_pid,?1),os_creation_time=COALESCE(os_creation_time,?2),
+        job_name=COALESCE(job_name,?3),lease_id=?4,state=?5,updated_at=?6
+        WHERE execution_generation_id=?7"#, [
+        int_arg(orphan, "pid"), orphan.text_arg("creationTicks"), orphan.text_arg("jobName"),
+        .Text(ev_lease), .Text(next_state), .Int(now), .Text(generation)
+    ])?
+    settle_readoptions(db, generation, ev_lease, now)?
     let state = db.find_text("SELECT state FROM execution_operations WHERE operation_id=?1 AND execution_generation_id=?2 AND kind='retire'", [.Text(id), .Text(generation)])? ?? ""
     if !hostdb.listed(["dispatching", "acknowledged", "ambiguous"], state) {
         let dispatch = params.clone()
         dispatch.set_text("action", "dispatchRetirement")
         let _ = retire(db, dispatch)?
+    } else if next_state == "dispatching" {
+        let _ = db.run_cached("UPDATE execution_claims SET state='reconciling',updated_at=?1 WHERE execution_generation_id=?2", [.Int(now), .Text(generation)])?
     }
     finish_executor_retirement(db, params, uuid_of(operation)?)?
 }

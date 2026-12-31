@@ -7,15 +7,21 @@ priv fn stored_object(text: str, message: str) -> hostdb.J fails { hostdb.Fault 
     if move found is .Some(v) { return v }
     fail hostdb.failed(message)
 }
-priv fn is_lease_forward(db: hostdb.Db, generation: str, old: hostdb.J, new: hostdb.J) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    if old.same_at(new, "leaseId") { return true }
+pub fn is_lease_str_forward(db: hostdb.Db, generation: str, old_lease: str, new_lease: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if old_lease == new_lease { return true }
     db.holds(r#"SELECT EXISTS(SELECT 1 FROM execution_operations a JOIN execution_operations b
         ON b.execution_generation_id=a.execution_generation_id
         WHERE a.execution_generation_id=?1 AND a.lease_id=?2 AND b.lease_id=?3
         AND a.operation_seq IS NOT NULL AND b.operation_seq>a.operation_seq
         AND (a.kind='launch' OR (a.kind='re-adopt' AND a.state IN ('dispatching','acknowledged','ambiguous','completed')))
         AND b.kind='re-adopt' AND b.state IN ('dispatching','acknowledged','ambiguous','completed'))"#,
-        [.Text(generation), old.text_arg("leaseId"), new.text_arg("leaseId")])?
+        [.Text(generation), .Text(old_lease), .Text(new_lease)])?
+}
+pub fn is_lease_forward(db: hostdb.Db, generation: str, old: hostdb.J, new: hostdb.J) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if old.same_at(new, "leaseId") { return true }
+    let .Some(old_id) = old.str_at("leaseId") else { return false }
+    let .Some(new_id) = new.str_at("leaseId") else { return false }
+    is_lease_str_forward(db, generation, old_id.to_owned(), new_id.to_owned())?
 }
 priv fn staged_item(db: hostdb.Db, snapshot: str, sequence: i64) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let body = db.find_text("SELECT body FROM inventory_v6_rows WHERE snapshot_id=?1 AND seq=?2", [.Text(snapshot), .Int(sequence)])?

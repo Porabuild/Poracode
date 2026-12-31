@@ -1469,6 +1469,16 @@ def wsl_rows_that_refuse_a_change():
     return j, [("!sql", "CREATE TRIGGER stop BEFORE UPDATE ON execution_claims BEGIN SELECT RAISE(IGNORE); END"), ask_, ("!sql", "DROP TRIGGER stop"), ask_]
 
 
+@case
+def paged_retires_rotated_readoption_lease():
+    """An active v6 inventory retires a reconciling claim whose lease rotated via an ambiguous re-adoption."""
+    j = (Journal().executor(witness=2)
+         .claim("a", seq=1, state="reconciling", pid=5, ticks="6", jobname=job("a", 5))
+         .op("ra", "a", state="ambiguous", seq=2, lease="l2", incarnation=2))
+    rows = [paged(item("a", 1, "retired", 5, "6", lease="l2"))]
+    return j, [*pages(binding(2, 1, "p-rot"), rows), ask("projection"), ask("claim", executionGenerationId=uid("a")), ask("operation", operationId=uid("ra"))]
+
+
 # Windows has no pipes in folders, and links need a privilege there.
 POSIX_ONLY = {"open_path_forms", "open_refuses_dangling_link", "open_refuses_link_to_journal", "open_refuses_pipe"}
 

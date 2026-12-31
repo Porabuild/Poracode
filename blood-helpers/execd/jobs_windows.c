@@ -1,6 +1,7 @@
 // Pin identities when the job reports a new member. A zero active count
 // alone is not proof: every historical member must have a signalled handle.
 #include "win.h"
+#include <stddef.h>
 #define JOB_LIMIT 256
 #define GLOBAL_LIMIT 1024
 static volatile LONG handle_count;
@@ -69,7 +70,10 @@ pc_job *pc_capture(HANDLE job) {
     JOBOBJECT_ASSOCIATE_COMPLETION_PORT port = {s, s->port};
     if (!s->port || !SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation, &port, sizeof(port))) goto fail;
     s->thread = CreateThread(NULL, 65536, capture_loop, s, 0, NULL);
-    if (s->thread) return s;
+    if (s->thread) {
+        SetThreadPriority(s->thread, THREAD_PRIORITY_TIME_CRITICAL);
+        return s;
+    }
 fail:
     pc_capture_stop(s);
     return NULL;
@@ -101,22 +105,43 @@ void pc_capture_current(pc_job *s) {
     for (DWORD i = 0; i < list.returned; ++i) record(s, (DWORD)list.ids[i]);
 }
 
+// Returns 1 if exact proof, 0 if still active/exiting, -1 on error,
+// -2 if ActiveProcesses == 0 and all captured handles + root are signaled
+// but TotalProcesses != captured (caller may drop KILL_ON_JOB_CLOSE job handle
+// and verify OpenJobObjectW == ERROR_FILE_NOT_FOUND).
 int32_t pc_all_ended(pc_job *s) {
     if (!s) return -1;
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info;
     if (!QueryInformationJobObject(s->job, JobObjectBasicAccountingInformation, &info, sizeof(info), NULL)) return -1;
     if (info.ActiveProcesses) return 0;
     EnterCriticalSection(&s->mutex);
-    uint64_t captured = (uint64_t)s->settled + s->live + (s->root ? 1 : 0);
-    int ok = captured == info.TotalProcesses ? 1 : -1;
-    for (DWORD i = 0; ok == 1 && i <= s->live; ++i) {
+    if (!s->root) {
+        LeaveCriticalSection(&s->mutex);
+        return info.TotalProcesses ? -1 : 1;
+    }
+    int ok = 1;
+    for (DWORD i = 0; i <= s->live; ++i) {
         HANDLE process = i == s->live ? s->root : s->members[i].process;
-        if (!process) { if (info.TotalProcesses) ok = -1; break; }
         DWORD status = WaitForSingleObject(process, 0);
-        if (status != WAIT_OBJECT_0) ok = status == WAIT_TIMEOUT ? 0 : -1;
+        if (status != WAIT_OBJECT_0) {
+            ok = status == WAIT_TIMEOUT ? 0 : -1;
+            break;
+        }
+    }
+    if (ok == 1) {
+        uint64_t captured = (uint64_t)s->settled + s->live + 1;
+        if (captured != info.TotalProcesses) ok = -2;
     }
     LeaveCriticalSection(&s->mutex);
     return ok;
+}
+
+int32_t pc_job_absent(const wchar_t *name) {
+    if (!name || !*name) return -1;
+    HANDLE h = OpenJobObjectW(JOB_OBJECT_QUERY, FALSE, name);
+    if (!h) return GetLastError() == ERROR_FILE_NOT_FOUND ? 1 : -1;
+    CloseHandle(h);
+    return 0;
 }
 
 void pc_capture_stop(pc_job *s) {
@@ -135,48 +160,190 @@ void pc_capture_stop(pc_job *s) {
     free(s);
 }
 
-// Recovery has no completion-port history. Pin the current membership and
-// compare to job accounting. Any earlier, uncaptured member vetoes proof.
+#ifndef STATUS_INFO_LENGTH_MISMATCH
+#define STATUS_INFO_LENGTH_MISMATCH ((LONG)0xC0000004L)
+#endif
+
+// Fixed NT kernel ABI layout for SYSTEM_PROCESS_INFORMATION header fields.
+typedef struct {
+    ULONG NextEntryOffset;
+    ULONG NumberOfThreads;
+    LARGE_INTEGER WorkingSetPrivateSize;
+    ULONG HardFaultCount;
+    ULONG NumberOfThreadsHighWatermark;
+    ULONGLONG CycleTime;
+    LARGE_INTEGER CreateTime;
+    LARGE_INTEGER UserTime;
+    LARGE_INTEGER KernelTime;
+    struct { USHORT Length; USHORT MaximumLength; PWSTR Buffer; } ImageName;
+    LONG BasePriority;
+    HANDLE UniqueProcessId;
+} pc_sys_proc_info;
+
+// Fallback when OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) fails with
+// ERROR_ACCESS_DENIED (e.g., PID reused by a protected/elevated process).
+// Returns 1 if PID found (*out_ticks populated), 0 if PID absent, -1 on error.
+static int pc_query_pid_creation_nt(DWORD pid, uint64_t *out_ticks) {
+    typedef LONG (WINAPI *query_fn)(ULONG, PVOID, ULONG, PULONG);
+    query_fn query = (query_fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation");
+    if (!query) return -1;
+    ULONG size = 65536;
+    uint8_t *buf = NULL;
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        uint8_t *next = realloc(buf, size);
+        if (!next) { free(buf); return -1; }
+        buf = next;
+        ULONG needed = 0;
+        LONG st = query(5 /* SystemProcessInformation */, buf, size, &needed);
+        if (st == STATUS_INFO_LENGTH_MISMATCH) {
+            ULONG grown = needed > size ? needed + 65536 : size * 2;
+            if (grown <= size || grown > 16U * 1024U * 1024U) { free(buf); return -1; }
+            size = grown;
+            continue;
+        }
+        if (st < 0) { free(buf); return -1; }
+        size_t offset = 0;
+        int found = 0;
+        while (offset + sizeof(pc_sys_proc_info) <= size) {
+            const pc_sys_proc_info *info = (const pc_sys_proc_info *)(buf + offset);
+            if ((DWORD)(uintptr_t)info->UniqueProcessId == pid) {
+                *out_ticks = (uint64_t)info->CreateTime.QuadPart;
+                found = 1;
+                break;
+            }
+            if (!info->NextEntryOffset) break;
+            if (info->NextEntryOffset > size - offset) { free(buf); return -1; }
+            offset += info->NextEntryOffset;
+        }
+        free(buf);
+        return found;
+    }
+    free(buf);
+    return -1;
+}
+
+static int pc_query_job_pids(HANDLE object, DWORD **out_pids, DWORD *out_count) {
+    int retries = 3;
+    size_t cap = 64;
+    for (;;) {
+        size_t bytes = offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) + cap * sizeof(ULONG_PTR);
+        JOBOBJECT_BASIC_PROCESS_ID_LIST *list = malloc(bytes);
+        if (!list) return 0;
+        if (!QueryInformationJobObject(object, JobObjectBasicProcessIdList, list, (DWORD)bytes, NULL)) {
+            DWORD err = GetLastError();
+            free(list);
+            if (err != ERROR_MORE_DATA || cap >= 65536) return 0;
+            cap *= 2;
+            continue;
+        }
+        DWORD assigned = list->NumberOfAssignedProcesses;
+        DWORD returned = list->NumberOfProcessIdsInList;
+        if (returned > assigned || assigned > cap) { free(list); return 0; }
+        if (returned < assigned) {
+            free(list);
+            if (retries-- <= 0) return 0;
+            Sleep(5);
+            continue;
+        }
+        DWORD *pids = returned ? malloc(returned * sizeof(DWORD)) : NULL;
+        if (returned && !pids) { free(list); return 0; }
+        for (DWORD i = 0; i < returned; ++i) pids[i] = (DWORD)list->ProcessIdList[i];
+        free(list);
+        *out_pids = pids;
+        *out_count = returned;
+        return 1;
+    }
+}
+
+// Recovery has no completion-port history. Pin current membership, terminate the
+// job, wait for active members + ActiveProcesses == 0, and if TotalProcesses
+// exceeds pinned members due to historic exited children, close our job handle
+// and prove kernel absence (OpenJobObjectW == ERROR_FILE_NOT_FOUND) + root exit.
 int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
     wchar_t *name = pc_wide(job);
     if (!name) return 0;
     HANDLE root = NULL, object = NULL;
-    HANDLE retained[JOB_LIMIT];
-    DWORD used = 0;
-    int ok = 0, live = 0;
+    HANDLE *retained = NULL;
+    DWORD *job_pids = NULL;
+    DWORD used = 0, job_pid_count = 0;
+    int ok = 0, live = 0, reused = 0, root_in_job = 0;
     if (pid) {
-        root = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
-        if (!root && GetLastError() != ERROR_INVALID_PARAMETER) goto done;
-        if (root) {
-            DWORD status = WaitForSingleObject(root, 0);
-            if (status != WAIT_OBJECT_0 && status != WAIT_TIMEOUT) goto done;
-            live = status == WAIT_TIMEOUT;
+        HANDLE q = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!q) {
+            DWORD err = GetLastError();
+            if (err == ERROR_ACCESS_DENIED) {
+                uint64_t nt_created = 0;
+                int nt_res = pc_query_pid_creation_nt(pid, &nt_created);
+                if (nt_res < 0) goto done;
+                if (nt_res == 1) {
+                    if (!ticks || !nt_created || nt_created == ticks) goto done;
+                    reused = 1;
+                }
+            } else if (err != ERROR_INVALID_PARAMETER) {
+                goto done;
+            }
+        } else {
+            uint64_t created = pc_creation(q);
+            CloseHandle(q);
+            if (!created) goto done;
+            if (ticks && created != ticks) {
+                reused = 1;
+            } else if (!ticks) {
+                goto done;
+            } else {
+                root = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+                if (!root) {
+                    if (GetLastError() != ERROR_INVALID_PARAMETER) goto done;
+                } else {
+                    uint64_t verify = pc_creation(root);
+                    if (!verify) goto done;
+                    if (verify != ticks) {
+                        pc_close_handle(&root);
+                        reused = 1;
+                    } else {
+                        DWORD status = WaitForSingleObject(root, 0);
+                        if (status != WAIT_OBJECT_0 && status != WAIT_TIMEOUT) goto done;
+                        live = status == WAIT_TIMEOUT;
+                    }
+                }
+            }
         }
     }
     object = OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, FALSE, name);
     if (!object) {
         if (GetLastError() != ERROR_FILE_NOT_FOUND || !pid || !ticks) goto done;
-        if (!live) { ok = 1; goto done; }
-        uint64_t created = pc_creation(root);
-        if (!created) goto done;
-        ok = created != ticks || WaitForSingleObject(root, 1000) == WAIT_OBJECT_0;
+        if (reused || !live) { ok = 1; goto done; }
+        ok = root && WaitForSingleObject(root, 1000) == WAIT_OBJECT_0;
         goto done;
     }
-    if (live) {
+    // If reused == true, proceed with known = NULL to terminate our named job.
+    if (!reused && root) {
         BOOL inside = FALSE;
-        if (!ticks || pc_creation(root) != ticks || !IsProcessInJob(root, object, &inside) || !inside) goto done;
+        if (!IsProcessInJob(root, object, &inside)) goto done;
+        if (inside) root_in_job = 1;
+        else if (live) goto done;
     }
-    struct { DWORD assigned, returned; ULONG_PTR ids[JOB_LIMIT]; } list;
-    if (!QueryInformationJobObject(object, JobObjectBasicProcessIdList, &list, sizeof(list), NULL) ||
-        list.assigned != list.returned || list.returned > JOB_LIMIT) goto done;
-    while (used < list.returned) {
-        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)list.ids[used]);
+    if (!pc_query_job_pids(object, &job_pids, &job_pid_count)) goto done;
+    size_t max_handles = (size_t)job_pid_count + (root_in_job ? 1 : 0);
+    if (max_handles) {
+        retained = calloc(max_handles, sizeof(HANDLE));
+        if (!retained) goto done;
+    }
+    int root_added = 0;
+    for (DWORD i = 0; i < job_pid_count; ++i) {
+        if (root_in_job && job_pids[i] == pid) root_added = 1;
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, job_pids[i]);
         BOOL member = FALSE;
         if (!h || !IsProcessInJob(h, object, &member) || !member) {
             pc_close_handle(&h);
             goto done;
         }
         retained[used++] = h;
+    }
+    if (root_in_job && !root_added) {
+        HANDLE dup = NULL;
+        if (!DuplicateHandle(GetCurrentProcess(), root, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS)) goto done;
+        retained[used++] = dup;
     }
     if (!TerminateJobObject(object, 1)) goto done;
     ULONGLONG deadline = GetTickCount64() + 5000;
@@ -186,10 +353,37 @@ int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
         if (WaitForSingleObject(retained[i], remaining) != WAIT_OBJECT_0) goto done;
     }
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info;
-    if (!QueryInformationJobObject(object, JobObjectBasicAccountingInformation, &info, sizeof(info), NULL)) goto done;
-    ok = info.TotalProcesses == used && !info.ActiveProcesses;
+    for (;;) {
+        if (!QueryInformationJobObject(object, JobObjectBasicAccountingInformation, &info, sizeof(info), NULL)) goto done;
+        if (!info.ActiveProcesses) break;
+        if (GetTickCount64() >= deadline) goto done;
+        Sleep(5);
+    }
+    if (info.TotalProcesses == used) {
+        ok = 1;
+        goto done;
+    }
+    // Historic exited children made TotalProcesses > used while ActiveProcesses == 0.
+    // Drop our KILL_ON_JOB_CLOSE handle and prove kernel absence of the named job.
+    pc_close_handle(&object);
+    for (;;) {
+        int32_t absent = pc_job_absent(name);
+        if (absent < 0) goto done;
+        if (absent == 1) break;
+        if (GetTickCount64() >= deadline) goto done;
+        Sleep(5);
+    }
+    if (reused || !root) {
+        ok = 1;
+    } else {
+        ULONGLONG now = GetTickCount64();
+        DWORD remaining = now < deadline ? (DWORD)(deadline - now) : 0;
+        ok = WaitForSingleObject(root, remaining) == WAIT_OBJECT_0;
+    }
 done:
     for (DWORD i = 0; i < used; ++i) CloseHandle(retained[i]);
+    free(retained);
+    free(job_pids);
     pc_close_handle(&object);
     pc_close_handle(&root);
     free(name);

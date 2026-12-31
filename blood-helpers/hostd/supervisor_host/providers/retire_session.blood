@@ -64,6 +64,12 @@ pub fn ThreadSessionService.settle_orphaned_thread_inactive(
     true
 }
 
+pub const RETIREMENT_UNCONFIRMED_MSG: str = "Previous thread execution retirement was not confirmed. Persisted thread history is intact; wait for the previous process to exit or restart the host before retrying, or start a new thread."
+
+pub fn ThreadSessionService.thread_scopes_clear(svc: ThreadSessionService, thread_id: str) -> bool {
+    svc.runtime.execd.thread_scopes_clear(thread_id)
+}
+
 pub fn ThreadSessionService.retire_thread_runtime(
     mut svc: ThreadSessionService,
     mut db: hostd_db.EmbeddedDb,
@@ -79,10 +85,23 @@ pub fn ThreadSessionService.retire_thread_runtime(
         let ev = inactive_thread_state_event(thread_id, now_ms)
         let _ = db.exec_op_code("persist_thread_state", ev.clone())
         let _ = bus.publish("thread-state", ev.serde())
-        return .Ok(true)
+        return .Ok(svc.thread_scopes_clear(thread_id))
+    }
+    if !svc.thread_scopes_clear(thread_id) {
+        return .Ok(false)
     }
     let _ = svc.settle_orphaned_thread_inactive(mut db, mut bus, thread_id, now_ms)
     .Ok(true)
+}
+
+pub fn ThreadSessionService.retire_for_replacement(
+    mut svc: ThreadSessionService,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    thread_id: str,
+    now_ms: u64
+) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+    svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)
 }
 
 pub fn ThreadSessionService.close_thread(

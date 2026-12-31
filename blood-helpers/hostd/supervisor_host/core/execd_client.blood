@@ -171,6 +171,7 @@ pub struct ExecdClient {
     pub launch_guard: LaunchGuard
     pub next_exec_seq: u64 = 1
     pub active: Vec<ExecdExecutionRecord> = []
+    pub unconfirmed_threads: Set<str> = Set.new()
 }
 
 pub fn host_root_id_from_str(root_id: str) -> custody.HostRootId {
@@ -288,6 +289,22 @@ pub fn ExecdClient.retire_execution(
         }
     }
     .Err("unknown execution id: $execution_id")
+}
+
+pub fn ExecdClient.mark_retirement_unconfirmed(mut client: ExecdClient, thread_id: str) {
+    let _ = client.unconfirmed_threads.insert(thread_id.clone())
+}
+
+pub fn ExecdClient.clear_unconfirmed_retirement(mut client: ExecdClient, thread_id: str) {
+    let _ = client.unconfirmed_threads.remove(thread_id)
+}
+
+pub fn ExecdClient.thread_scopes_clear(client: ExecdClient, thread_id: str) -> bool {
+    if client.unconfirmed_threads.contains(thread_id) { return false }
+    for rec in client.active {
+        if rec.alive && rec.thread_id == thread_id { return false }
+    }
+    true
 }
 
 pub fn ExecdClient.verify_input_chunk(data: [u8]) -> Result<(), str> {
