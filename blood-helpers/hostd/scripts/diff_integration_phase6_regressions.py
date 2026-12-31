@@ -83,6 +83,27 @@ def admission_case(binary):
             c.call(f"/api/threads/{tid}/terminal/close", {})
 
 
+def concurrent_launch_case(binary):
+    """The next start can arrive before execd confirms the previous dispatch."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    with host(binary) as (c, project, _), ThreadPoolExecutor(max_workers=3) as pool:
+        ids = [str(uuid.uuid4()) for _ in range(3)]
+        barrier = Barrier(len(ids))
+
+        def start(tid):
+            barrier.wait(timeout=5)
+            c.call("/api/terminal/start", dict(shellId=tid, projectLocation=project["location"],
+                                               initialSize=dict(cols=90, rows=24)))
+
+        list(pool.map(start, ids))
+        with closing(c.ws()) as ws:
+            for tid in ids:
+                watch(ws, tid)
+                c.call(f"/api/threads/{tid}/terminal/close", {})
+
+
 def read_case(binary):
     with host(binary) as (c, project, _):
         tid = str(uuid.uuid4())

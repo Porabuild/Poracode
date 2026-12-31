@@ -42,6 +42,12 @@ def transfer_checks(c, root, raw, pid, git, *, strict):
                                        env={"HOME": str(root.parent), "PATH": "/usr/bin:/bin"})
 
     initial = branches() if git else None
+    # The attachment directory uses a shortened thread ID. Check the
+    # entire private fixture for leftovers, including staging files.
+    def attachments():
+        return {p for p in (root / "attachments").rglob("*") if p.is_file()}
+
+    originals = attachments()
     for scenario in ("duplicate", "count", "import"):
         changed = dict(doc)
         if scenario == "import":
@@ -53,15 +59,17 @@ def transfer_checks(c, root, raw, pid, git, *, strict):
         transfer = str(uuid.uuid4())
         sha = hashlib.sha256(altered).hexdigest()
         url = "/api/thread-transfers"
-        path = f"{url}/{transfer}/package?offset=0&total={len(altered)}&sha256={sha}"
-        status, _, reply = http_req(c.host, c.port, "POST", path,
-                                    headers={**c.headers, "content-type": "application/octet-stream"}, body=altered)
-        assert status == 200, reply
+        for offset in range(0, len(altered), 4194304):
+            path = f"{url}/{transfer}/package?offset={offset}&total={len(altered)}&sha256={sha}"
+            status, _, reply = http_req(c.host, c.port, "POST", path,
+                                        headers={**c.headers, "content-type": "application/octet-stream"},
+                                        body=altered[offset:offset + 4194304])
+            assert status == 200 and json.loads(reply)["received"] == min(offset + 4194304, len(altered))
         tid = str(uuid.uuid4())
         resp = c.call(url + "/command", dict(kind="commit", transferId=transfer, threadId=tid,
                                              projectId=pid, byteLength=len(altered), sha256=sha), 400)
         assert resp["error"]["code"] == "thread_transfer_invalid_package", resp
-        assert not list((root / "attachments" / tid).glob("*"))
+        assert attachments() == originals
         assert set((root / "worktrees").glob("*")) == before
         if git:
             assert branches() == initial

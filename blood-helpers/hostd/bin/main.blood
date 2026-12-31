@@ -30,7 +30,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions, backend: Option<bool>) -> u8
         if opts.desktop_ipc && opts.delegated_owner {
             hostd_db.OwnerLease.delegated(root, opts)?
         } else {
-            hostd_db.OwnerLease.acquire(root, opts.profile_namespace, now_ms, hostd_core.SignalNative.pid())?
+            hostd_db.OwnerLease.acquire(root, opts.profile_namespace, now_ms, hostd_core.SignalNative.pid(), supplied)?
         }
     } catch {
         e => {

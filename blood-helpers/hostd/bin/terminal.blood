@@ -90,6 +90,27 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
             s.cols = cols.to_u64()
             s.rows = rows.to_u64()
         },
+        "setPendingSteer" => {
+            if !s.structured || !s.started || s.sidecar || !s.agent { return .Err(invalid("Live structured session required.")) }
+            if s.steer_ticket != 0 { return .Err(hostd_repositories.domain_err(409, "steer_pending", "Steering in progress.")) }
+            let prompt = job.payload.text_at("prompt")
+            if prompt.trim().is_empty() || prompt.len() > supervisor_host_core.MAX_EXECD_INPUT_CHUNK_BYTES ||
+                (job.payload.array_at("segments") is .Some(parts) && !parts.is_empty()) {
+                return .Err(invalid("A plain text prompt is required."))
+            }
+            let id = "poracode-steer-${job.id}"
+            let frame = match svc.steer_frame(tid, id, prompt) {
+                .Ok(value) => value,
+                .Err(msg) => return .Err(hostd_repositories.domain_err(409, "steer_rejected", msg)),
+            }
+            if !queue_frame(mut s, frame) {
+                svc.cancel_steer(tid, id)
+                return .Err(failed("Input queue full."))
+            }
+            s.steer_ticket = job.id
+            s.steer_deadline = std.num.min(job.deadline, hostd_core.now_unix_ms() + 15000)
+            return .Ok(.None)
+        },
         "interruptThread" => {
             if s.sidecar {
                 if !queue_frame(mut s, supervisor_host_providers.sidecar_stop(s.instance, false)) { return .Err(failed("Input queue full.")) }

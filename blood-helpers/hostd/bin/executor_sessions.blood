@@ -22,6 +22,7 @@ priv fn executor_admit(mut ex: Executor, j: hostd_execd_recovery.Journal, mut s:
         ("streamGenerationId", .Str(stream))])
     for key in s.identity.keys() { launch.set(key, s.identity.copy_at(key)) }
     executor_enqueue(mut ex, "start", move launch)?
+    ex.awaiting_start = s.instance.clone()
     ex.operations.insert(s.instance.clone(), "session:${s.thread}")
     .Ok(())
 }
@@ -66,7 +67,8 @@ priv fn executor_on_event(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx
                 ("currentExecutorInstanceId", .Str(ex.id.clone())), ("executorInstanceId", .Str(ex.id.clone())),
                 ("pid", msg.copy_at("pid")), ("creationTicks", msg.copy_at("creationTicks")), ("jobName", .Str(job))])
             if !custody(j, "recordExecutionStarted", move launch)?.is_true("changed") { return .Err(bad) }
-            if s.closing || !started(ctx, mut svc, mut s) {
+            if ex.awaiting_start == s.instance { ex.awaiting_start = "" }
+            if s.closing || !started(ctx, mut svc, mut s, .None) {
                 s.closing = true
                 executor_control(mut ex, s, "close", hostdb.J.object())?
             }
@@ -141,6 +143,7 @@ priv fn drive_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: h
         let .Some(s) = owner.sessions.remove(key) else { continue }
         let result = executor_on_event(mut ex, j, ctx, mut svc, mut s, msg)
         if result is .Ok(false) {
+            if ex.awaiting_start == id { ex.awaiting_start = "" }
             let _ = ex.operations.remove(id)
             finish_session(ctx, mut owner, mut svc, s)
         } else {

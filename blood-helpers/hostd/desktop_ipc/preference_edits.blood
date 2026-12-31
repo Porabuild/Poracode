@@ -1,0 +1,113 @@
+namespace hostd_desktop_ipc
+
+priv const BOOLEAN_PREFERENCES: [str; 8] = ["codeWordWrap", "newsLineEnabled", "colorfulProjectBadges", "sidebarTranslucency",
+        "notificationsEnabled", "notificationSound", "confirmThreadDelete", "autoShowTerminalPanel"]
+
+// Desktop IPC v19 carries transaction v1. Keep the revision opaque to the
+// client and use the same subject IDs and canonical pairs as the Rust owner.
+priv fn preference_id(field: str, key: str) -> str {
+    if key.is_empty() { hostdb.J.strings(["field", field.clone()]).serde() }
+    else { hostdb.J.strings(["entry", field.clone(), key.clone()]).serde() }
+}
+
+priv fn preference_revision(id: str, value: hostdb.J) -> Result<str, str> needs { oscrypto.Native } {
+    let pair = hostdb.J.array()
+    pair.push(.Str(id.clone()))
+    pair.push(hostd_db.canonical_json(value))
+    let .Some(hash) = hostd_transport.sha256_hex_opt(pair.serde()) else { return .Err("Cannot compute preference revision.") }
+    .Ok("s1:$hash")
+}
+
+priv fn preference_revisions(doc: hostdb.J) -> Result<hostdb.J, str> needs { oscrypto.Native } {
+    let result = hostdb.J.object()
+    for field in BOOLEAN_PREFERENCES {
+        if doc.has(field) {
+            let id = preference_id(field, "")
+            result.set_text(id, preference_revision(id, doc.copy_at(field))?)
+        }
+    }
+    let tools = doc.copy_at("disabledBuiltInMcpTools")
+    for key in tools.keys() {
+        let id = preference_id("disabledBuiltInMcpTools", key)
+        result.set_text(id, preference_revision(id, tools.copy_at(key))?)
+    }
+    .Ok(result)
+}
+
+priv fn edit_preference(mut doc: hostdb.J, edit: hostdb.J) -> Result<str, str> {
+    let subject = edit.copy_at("subject")
+    let field = subject.text_at("field")
+    let value = edit.copy_at("value")
+    if subject.is_text("kind", "field") && edit.is_text("operation", "set") && value is .Bool(_) {
+        for name in BOOLEAN_PREFERENCES {
+            if field == name {
+                doc.set(field, move value)
+                return .Ok(preference_id(field, ""))
+            }
+        }
+    }
+    if field != "disabledBuiltInMcpTools" || !subject.is_text("kind", "entry") {
+        return .Err("Unsupported desktop preference edit.")
+    }
+    let key = subject.text_at("key")
+    if key.trim().is_empty() || key.len() > 256 || key == "__proto__" || key == "constructor" || key == "prototype" {
+        return .Err("Invalid tool server.")
+    }
+    let tools = if doc.has(field) { doc.lift(field) } else { hostdb.J.object() }
+    if !tools.is_object() { return .Err("Invalid tool settings.") }
+    if edit.is_text("operation", "delete") && !edit.has("value") { tools.drop(key) }
+    else if edit.is_text("operation", "set") && value.as_array() is .Some(items) {
+        for item in items {
+            if !(item.as_str() is .Some(name) && !name.is_empty()) { return .Err("Invalid tool name.") }
+        }
+        tools.set(key, move value)
+    } else { return .Err("Invalid tool edit.") }
+    doc.set(field, move tools)
+    .Ok(preference_id(field, key))
+}
+
+priv fn mutate_preferences(ctx: hostd_http_v3.ServerContext, payload: hostdb.J) -> Result<str, str>
+    needs { std.sys.Fs, oscrypto.Native, hostdb.Engine, hostd_core.FsNative, hostd_core.SignalNative } {
+    if payload.int_at("version") != .Some(1) || payload.has("patch") { return .Err("Invalid settings transaction.") }
+    let .Some(edits) = payload.array_at("edits") else { return .Err("Missing preference edits.") }
+    if edits.is_empty() || edits.len() > 64 { return .Err("Invalid preference edit count.") }
+    let (raw, seq) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }?
+    let .Some(doc) = hostdb.read_json(raw) else { return .Err("Invalid settings document.") }
+    let before = preference_revisions(doc)?
+    let seen = Set.new<str>()
+    let changes = hostdb.J.array()
+    let reply = hostdb.record([("authorityId", .Str(ctx.owner_generation.clone())), ("sequence", .Int(seq)),
+        ("status", .Str("conflict")), ("revisions", before.clone())])
+    if !payload.is_text("authorityId", ctx.owner_generation) {
+        reply.set_text("reason", "authority-changed")
+        return .Ok(reply.serde())
+    }
+    for edit in edits {
+        let id = edit_preference(mut doc, edit)?
+        if !seen.insert(id.clone()) { return .Err("Duplicate preference edit.") }
+        if !edit.is_text("expectedRevision", before.str_at(id) ?? "missing") {
+            reply.set_text("reason", "revision-changed")
+            return .Ok(reply.serde())
+        }
+        let change = hostdb.record([("subject", edit.copy_at("subject"))])
+        let rev = if edit.has("value") {
+            change.set("value", edit.copy_at("value"))
+            preference_revision(id, edit.copy_at("value"))?
+        } else { "missing" }
+        change.set_text("revision", rev)
+        changes.push(move change)
+        before.set_text(id, rev)
+    }
+    let write = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.write_full(mut db, doc, .Some(seq), false) } }
+    let (saved, ver) = match write {
+        .Ok(result) => result,
+        .Err(reason) => return .Err(settings_write_err_msg(reason)),
+    }
+    let filtered = hostd_http_v3.filter_settings_view(saved)
+    let _ = ctx.bus.with_mutex { mut b => b.publish("settings-changed", "{\"sequence\":$ver,\"settings\":$filtered}") }
+    reply.set_text("status", "committed")
+    reply.set("sequence", .Int(ver))
+    reply.set("changes", move changes)
+    reply.set("revisions", move before)
+    .Ok(reply.serde())
+}

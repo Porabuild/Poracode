@@ -253,7 +253,7 @@ priv fn is_valid_iso8601_ts(s: str) -> bool {
     false
 }
 
-pub fn validate_host_root_manifest(root: str, profile_namespace: str) -> bool
+pub fn validate_host_root_manifest(root: str, profile_namespace: str, launch_root: str = "") -> bool
     needs { std.sys.Fs, hostd_core.FsNative } fails { OwnershipError } {
     let invalid = "host root manifest refused: invalid or inactive host root manifest"
     let path = std.path.join(root, HOST_ROOT_MANIFEST_FILE)
@@ -266,7 +266,12 @@ pub fn validate_host_root_manifest(root: str, profile_namespace: str) -> bool
             let ver_ok = doc.unsigned_at("layoutVersion") == .Some(1) || doc.unsigned_at("layoutVersion") == .Some(2)
             let ts_ok = if doc.str_at("createdAt") is .Some(ca) { is_valid_iso8601_ts(ca) } else { false }
             let source = doc.copy_at("source")
-            if !doc.is_object() || !ver_ok || !ts_ok || !manifest_paths_match(doc, root, profile_namespace)
+            // The launcher may have used an alias such as /tmp on macOS.
+            // Compare that spelling too, without resolving any path read
+            // from the manifest or changing the canonical lease location.
+            let paths_match = manifest_paths_match(doc, root, profile_namespace) ||
+                (!launch_root.is_empty() && launch_root != root && manifest_paths_match(doc, launch_root, profile_namespace))
+            if !doc.is_object() || !ver_ok || !ts_ok || !paths_match
                 || source.str_at("activation") != .Some("ready") {
                 fail OwnershipError.Busy { message: invalid }
             }
@@ -299,8 +304,8 @@ pub fn require_host_root_manifest(root: str, profile_namespace: str)
     }
 }
 
-pub fn ensure_host_root_manifest(root: str, profile_namespace: str, now_ms: u64) needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } fails { OwnershipError } {
-    if validate_host_root_manifest(root, profile_namespace)? { return }
+pub fn ensure_host_root_manifest(root: str, profile_namespace: str, now_ms: u64, launch_root: str = "") needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } fails { OwnershipError } {
+    if validate_host_root_manifest(root, profile_namespace, launch_root)? { return }
     let path = std.path.join(root, HOST_ROOT_MANIFEST_FILE)
     let ts = hostd_core.now_iso(now_ms)
     let ns = manifest_namespace(root, profile_namespace)
@@ -325,7 +330,7 @@ priv fn cleanup_acquire_err(
     rollback_sibling_pair(sib_owner, sib_writer)
 }
 
-pub fn OwnerLease.acquire(root: str, profile_namespace: str, now_ms: u64, pid: u32) -> OwnerLease
+pub fn OwnerLease.acquire(root: str, profile_namespace: str, now_ms: u64, pid: u32, launch_root: str = "") -> OwnerLease
     needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } fails { OwnershipError } {
     assert_root_usable(root)?
     assert_no_ts_sibling_lease(root)?
@@ -383,7 +388,7 @@ pub fn OwnerLease.acquire(root: str, profile_namespace: str, now_ms: u64, pid: u
             fail OwnershipError.Io { message: "failed to write owner metadata" }
         }
     }
-    ensure_host_root_manifest(root, profile_namespace, now_ms) catch {
+    ensure_host_root_manifest(root, profile_namespace, now_ms, launch_root) catch {
         e => {
             cleanup_acquire_err(owner_db, .Some(data_db), sib_owner, sib_writer, .Some(owner_json_path), sib_json)
             fail e

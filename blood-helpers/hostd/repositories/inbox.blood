@@ -31,6 +31,15 @@ pub fn SupervisorInbox.respond(mut box: SupervisorInbox, id: u64, move answer: R
     if box.waiting.contains(id) { box.replies.insert(id, move answer) }
 }
 
+pub fn SupervisorInbox.requeue(mut box: SupervisorInbox, job: SupervisorRequest) -> Result<(), DomainError> {
+    if box.pending.len() + box.browser.len() >= 64 || job.size + box.bytes > 8388608 {
+        return .Err(domain_err(503, "supervisor_busy", "Supervisor queue full."))
+    }
+    box.bytes += job.size
+    box.pending.push_back(job.clone())
+    .Ok(())
+}
+
 pub fn SupervisorInbox.take_request(mut box: SupervisorInbox) -> Option<SupervisorRequest> {
     while box.pending.pop_front() is .Some(job) {
         box.bytes = box.bytes.saturating_sub(job.size)

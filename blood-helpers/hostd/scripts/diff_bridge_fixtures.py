@@ -94,8 +94,13 @@ def round_trip(c, tid, pid, git, root, strict):
 
     package = command("export", threadId=tid, haves=[])
     length = package["byteLength"]
-    assert length <= 4194304
-    raw = base64.b64decode(command("read", offset=0, length=length)["data"], validate=True)
+    if git:
+        assert 4194304 < length < 2 * 4194304
+    else:
+        assert length <= 4194304
+    raw = b"".join(base64.b64decode(command("read", offset=i, length=min(length - i, 4194304))["data"],
+                                    validate=True) for i in range(0, length, 4194304))
+    assert len(raw) == length
     sha = hashlib.sha256(raw).hexdigest()
     assert sha == package["sha256"]
     transfer_checks(c, root, raw, pid, git, strict=strict)
@@ -113,6 +118,11 @@ def round_trip(c, tid, pid, git, root, strict):
             from pathlib import Path
             assert (Path(reply["worktreePath"]) / "tick-ran").read_text() == "scheduled"
         assert reply["branchRenamed"] == git
+        if strict:
+            files = [p for p in (root / "attachments").rglob("*") if p.is_file()]
+            source = root / "attachments/moving/sample.txt"
+            assert len(files) == 2 and source in files
+            assert next(p for p in files if p != source).read_bytes() == source.read_bytes()
     status, _, receipt = http_req(c.host, c.port, "POST", path,
                                   headers={**c.headers, "content-type": "application/octet-stream"}, body=chunk)
     assert status == 200 and json.loads(receipt)["received"] == length
@@ -173,7 +183,7 @@ def restart_case(binary, task, *, git=False, strict=False):
         settings = {"usage": dict(showEstimatedCost=True, autoRefresh=True, disabledProviders=fixture["disabledProviders"])}
         attachment = root / "attachments/moving/sample.txt"
         attachment.parent.mkdir(parents=True, exist_ok=True)
-        attachment.write_text("attachment-content")
+        attachment.write_bytes(b"a" * 5_000_000 if git else b"attachment-content")
         with closing(sqlite3.connect(root / "state.sqlite")) as db, db:
             db.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES ('shared-settings',?)", (json.dumps(settings),))
             db.execute("UPDATE scheduled_tasks SET next_run_at=?,enabled=1 WHERE id=?", (stamp, schedule["id"]))

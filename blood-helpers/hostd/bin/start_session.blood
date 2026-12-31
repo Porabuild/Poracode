@@ -65,6 +65,14 @@ priv fn start_session(
     if !agent && body.is_true("startInHome") { cwd = owner.search.home_dir.clone() ?? "" }
     if !std.path.is_abs_in(std.path.host_flavor(), cwd) || cwd.contains("\0") { return .Err(invalid("Invalid project location.")) }
     let structured = agent && launch.str_at("presentationMode") == .Some("gui")
+    // Reuse the bounded inbox so cancellation, expiry and scope checks
+    // still apply. The service must keep pumping execd and other clients.
+    if !structured && ex.established && !ex.awaiting_start.is_empty() {
+        let queued = job.clone()
+        if queued.size == 0 { queued.size = queued.payload.serde().len() }
+        ctx.removals.with_mutex { mut state => state.supervisor.requeue(queued) }?
+        return .Ok(.None)
+    }
     if !structured && prompt.len() >= supervisor_host_core.MAX_EXECD_INPUT_CHUNK_BYTES { return .Err(invalid("Prompt too large.")) }
     let kind = launch.owned_at("agentKind") ?? ""
     let resume = launch.copy_at("sessionRef").owned_at("providerSessionId")
@@ -93,7 +101,7 @@ priv fn start_session(
     } else { owner.options.shell.clone() }
     let .Some(instance) = oscrypto.uuid() else { return .Err(failed("Failed to allocate terminal identity.")) }
     let session = Session { schedule_run: job.schedule_run.clone(), thread: tid.clone(), project: launch.owned_at("projectId") ?? "", cwd: cwd.clone(),
-        ticket: job.id, deadline: job.deadline, sidecar: node, instance, cols: cols.to_u64(), rows: rows.to_u64(), structured, agent, prompt }
+        ticket: job.id, deadline: job.deadline, sidecar: node, resumed: resume.is_some(), instance, cols: cols.to_u64(), rows: rows.to_u64(), structured, agent, prompt }
     let cmd = std.sys.command(program)
     cmd.cwd = cwd.clone()
     cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))

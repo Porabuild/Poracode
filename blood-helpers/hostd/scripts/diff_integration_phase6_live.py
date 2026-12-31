@@ -105,6 +105,9 @@ def git_case(binary):
     with host(binary) as (c, project, _):
         payload = {"projectLocation": project["location"]}
         reply = c.call("/api/git/call", {"procedure": "getGitStatus", "payload": payload})
+        report = c.call("/api/git/call", {"procedure": "gitProjectSnapshot", "payload": payload})["result"]
+        assert report["status"]["branch"] == report["branches"]["current"] == "main"
+        assert report["worktrees"][0]["isMain"] and report["ghAvailable"] is None
         status = reply["result"]
         assert status["isRepo"] and status["branch"] == "main", status
         assert any(it["path"] == "untracked.txt" for it in status["unstaged"]), status
@@ -286,6 +289,36 @@ for line in sys.stdin:
             ws.close()
 
 
+def desktop_preferences(request):
+    import hashlib
+
+    def snapshot():
+        return request("call-service", dict(name="settingsTransactionSnapshot", payload={}))
+
+    def apply(authority, *edits):
+        mutation = dict(version=1, authorityId=authority, edits=list(edits))
+        return request("call-service", dict(name="settingsTransactionMutate", payload=mutation))
+
+    original = snapshot()
+    authority = original["authorityId"]
+    edit = dict(subject=dict(kind="field", field="codeWordWrap"), operation="set",
+                expectedRevision="missing", value=True)
+    assert apply("previous-owner", edit)["status"] == "conflict"
+    assert apply(authority, edit)["status"] == "committed"
+    field = '["field","codeWordWrap"]'
+    pair = json.dumps([field, True], separators=(",", ":")).encode()
+    revision = "s1:" + hashlib.sha256(pair).hexdigest()
+    assert snapshot()["revisions"][field] == revision
+    tools = dict(subject=dict(kind="entry", field="disabledBuiltInMcpTools", key="browser"),
+                 operation="set", expectedRevision="missing", value=["api"])
+    assert apply(authority, tools, edit)["status"] == "conflict"
+    assert "disabledBuiltInMcpTools" not in snapshot()["settings"]
+    assert apply(authority, tools)["status"] == "committed"
+    assert apply(authority, dict(edit, expectedRevision=revision, value=False))["status"] == "committed"
+    saved = snapshot()["settings"]
+    assert saved["codeWordWrap"] is False and saved["disabledBuiltInMcpTools"] == {"browser": ["api"]}
+
+
 def desktop_case(binary):
     import socket
     from diff_common import ipc_recv, ipc_send
@@ -312,6 +345,9 @@ def desktop_case(binary):
             request("initialize", {"baseDir": str(root), "dbPath": str(root / "state.sqlite"),
                                    "desktop": {}, "supervisor": {}})
             request("start-supervisor", {"extraEnv": {}})
+            desktop_preferences(request)
+            memory = request("call-database", {"name": "memoryCommand", "payload": {"action": "status"}})
+            assert memory["entryCount"] == memory["pendingCandidates"] == 0
             loc = {"projectLocation": project["location"]}
             assert supervisor("getGitStatus", loc)["branch"] == "main"
             tid = str(uuid.uuid4())

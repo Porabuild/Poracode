@@ -146,13 +146,9 @@ pub fn LiveProviderAdapter.begin_interrupt(mut adapter: LiveProviderAdapter) -> 
         .CodexJsonRpc => {
             let .Some(tid) = adapter.remote_session_id else { return .Err("Codex thread is not opened") }
             let .Some(turn_id) = adapter.active_turn_id else { return .Ok(.None) }
-            let step = adapter.codex_client.turn_interrupt(tid.clone(), turn_id.clone(), 0) catch {
-                err => return .Err(err.describe())
-            }
-            match move step.write {
-                .Some(b) => .Ok(.Some(std.bytes.Bytes.into_str_lossy(move b))),
-                .None => .Ok(.None),
-            }
+            // The numeric call still owns the prompt until turn/completed.
+            let params = streams.object([("threadId", .Str(tid.clone())), ("turnId", .Str(turn_id.clone()))])
+            .Ok(.Some(encode_json_line(streams.request(.Str("poracode-interrupt-$turn_id"), "turn/interrupt", move params))))
         },
         .ClaudeStreamJson => {
             let cmd = adapter.claude_client.interrupt()

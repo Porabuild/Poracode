@@ -3,7 +3,7 @@ namespace hostd_http_v3
 priv fn procedure_scope(name: str) -> str {
     match name {
         "readTerminalScrollback" | "readTerminalSnapshot" |
-        "getGitStatus" | "getGitDiff" | "gitListWorktrees" | "gitListBranches" => "session:read",
+        "gitProjectSnapshot" | "getGitStatus" | "getGitDiff" | "gitListWorktrees" | "gitListBranches" => "session:read",
         "gitStage" | "gitUnstage" | "gitStageAll" | "gitUnstageAll" | "gitCommit" | "gitAddWorktree" => "session:operate",
         "startThread" | "ensureThreadRunning" | "sendThreadInput" | "interruptThread" | "closeThread" => "session:operate",
         _ => "",
@@ -27,7 +27,9 @@ priv fn supervisor_reply(
         .Ok(value) => value,
         .Err(rej) => return reject_response(rej, req.keep_alive),
     }
-    match launch_owner(ctx, method, payload) {
+    let result = if method == "gitProjectSnapshot" { project_snapshot(ctx, payload) }
+        else { launch_owner(ctx, method, payload) }
+    match result {
         .Ok(reply) => {
             let raw = if procedure {
                 if reply.is_null() { "{}" } else { "{\"result\":${reply.serde()}}" }
@@ -44,4 +46,18 @@ priv fn supervisor_reply(
             domain_err_response(err, req.keep_alive)
         }
     }
+}
+
+// Each read goes through the supervisor's normal location and admission
+// checks. A repository without a first commit can lack a branch or worktree.
+priv fn project_snapshot(ctx: ServerContext, payload: hostdb.J) -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    let request = hostdb.record([("projectLocation", payload.copy_at("projectLocation"))])
+    let status = hostd_repositories.call_owner(ctx.removals, "getGitStatus", request)?
+    let branches = hostd_repositories.call_owner(ctx.removals, "gitListBranches", request)
+    let trees = hostd_repositories.call_owner(ctx.removals, "gitListWorktrees", request)
+    let snapshot = hostdb.record([("status", status), ("branches", .Null), ("worktrees", .Null), ("ghAvailable", .Null)])
+    if move branches is .Ok(value) { snapshot.set("branches", move value) }
+    if move trees is .Ok(value) { snapshot.set("worktrees", value.copy_at("worktrees")) }
+    .Ok(snapshot)
 }

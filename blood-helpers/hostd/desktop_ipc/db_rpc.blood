@@ -119,7 +119,12 @@ priv fn dispatch_memory_command(
 ) -> Result<DbRpcOutcome, DbRpcError> needs { hostdb.Engine } {
     let action = payload.owned_at("action") ?? ""
     match action {
-        "status" => .Err(.Refused("Memory status requires durable service hook.")),
+        "status" => {
+            let input = payload.clone()
+            input.drop("repoKey")
+            let status = run_db(ctx, "read_memory_status", move input)?
+            .Ok(DbRpcOutcome { data_json: status.serde() })
+        },
         "list" => {
             let p = payload.clone()
             let res = run_db(ctx, "read_memory_entries", move p)?
