@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
       focus: () => boolean;
       dispose: () => Promise<void>;
       isActive: boolean;
+      isLaunching?: boolean;
     } | null,
     isQuitting: false,
   },
@@ -205,6 +206,51 @@ describe("desktop single-instance launch", () => {
     });
     expect(mocks.ensureMainWindow).not.toHaveBeenCalled();
     expect(mocks.window.focus).not.toHaveBeenCalled();
+  });
+
+  it("defers a poracode URL until startup and only requests focus", async () => {
+    mocks.app.requestSingleInstanceLock.mockReturnValue(true);
+    const focus = vi.fn<() => boolean>(() => true);
+    mocks.desktopApp.bloodFrontend = { focus, dispose: async () => undefined, isActive: true };
+    const gate = Promise.withResolvers<void>();
+    mocks.startDesktopApp.mockReturnValueOnce(gate.promise);
+    await import("./main");
+    const open = mocks.app.on.mock.calls.find(([event]) => event === "open-url")?.[1];
+    const preventDefault = vi.fn<() => void>();
+    open?.({ preventDefault }, "https://example.com");
+    open?.({ preventDefault }, "poracode://open/#token=private");
+    expect(focus).not.toHaveBeenCalled();
+    gate.resolve();
+    await vi.waitFor(() => expect(focus).toHaveBeenCalledExactlyOnceWith());
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(mocks.ensureMainWindow).not.toHaveBeenCalled();
+  });
+
+  it("keeps a launching frontend alive on window-all-closed without a tray", async () => {
+    mocks.app.requestSingleInstanceLock.mockReturnValue(true);
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    try {
+      mocks.desktopApp.bloodFrontend = {
+        focus: () => true,
+        dispose: async () => undefined,
+        isActive: false,
+        isLaunching: true,
+      };
+      await import("./main");
+      const close = mocks.app.on.mock.calls.find(([event]) => event === "window-all-closed")![1];
+      close();
+      expect(mocks.app.quit).not.toHaveBeenCalled();
+      mocks.desktopApp.bloodFrontend = null;
+      mocks.desktopApp.isQuitting = true;
+      close();
+      expect(mocks.app.quit).not.toHaveBeenCalled();
+      mocks.desktopApp.isQuitting = false;
+      close();
+      expect(mocks.app.quit).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
   });
 
   it("defers second-instance window creation until startDesktopApp completes", async () => {

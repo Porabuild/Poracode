@@ -657,6 +657,29 @@ describe("BackendHostClient", () => {
     );
   });
 
+  it("projects the frozen helper fallback when desktop hostd returns only stored settings", async () => {
+    const child = makeFakeChild();
+    forkMock.mockReturnValue(child);
+    const helperBackend = new DesktopHelperBackend("/resources", "blood", undefined, "missing");
+    const { client } = createClient(undefined, { helperBackend });
+    await startClient(client, child);
+    const read = client.callService("getSharedSettings", {});
+    await vi.waitFor(() => expect(requestFor(child, "call-service")).toBeDefined());
+    const saved = { bloodHelpersBackend: "rust" };
+    reply(child, requestFor(child, "call-service"), saved);
+    await expect(read).resolves.toMatchObject({
+      ...saved,
+      experimentalRuntime: {
+        requestedBackend: "blood",
+        activeBackend: "rust",
+        available: false,
+        fallbackReason: "missing",
+        helpers: [],
+      },
+    });
+    expect(saved).not.toHaveProperty("experimentalRuntime");
+  });
+
   it("routes typed services and native callbacks across the backend boundary", async () => {
     const child = makeFakeChild();
     forkMock.mockReturnValue(child);
@@ -1576,6 +1599,9 @@ describe("BackendHostClient", () => {
       expect(args[args.indexOf("--device-hub-root") + 1]).toBe(hub);
       expect(args[args.indexOf("--device-hub-abi") + 1]).toBe(process.versions.modules);
       expect(args).toContain("--electron-run-as-node");
+      expect(args).toContain("--exit-on-stdin-eof");
+      expect(args.includes("--fd3")).toBe(os !== "win32");
+      expect(args[args.indexOf("--supervisor-entry") + 1]).toBe("/dist/supervisor.cjs");
       expect(args[args.indexOf("--supervisor-executable") + 1]).toBe(process.execPath);
     } finally {
       if (platform) Object.defineProperty(process, "platform", platform);

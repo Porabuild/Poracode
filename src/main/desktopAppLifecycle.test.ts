@@ -230,6 +230,30 @@ describe("before-quit", () => {
   });
 });
 
+it("forwards tray Show to the managed frontend and ignores late Show while quitting", async () => {
+  const { createTray } = await import("./tray");
+  vi.mocked(createTray).mockReturnValue({
+    available: true,
+    destroy: () => undefined,
+    refreshMenu: () => undefined,
+    setQuickComposerShortcut: () => undefined,
+  });
+  const { createDesktopTray } = await import("./desktopAppLifecycle");
+  const focus = vi.fn<() => boolean>(() => true);
+  desktopApp.bloodFrontend = { focus } as unknown as typeof desktopApp.bloodFrontend;
+  await createDesktopTray({
+    getProjects: () => [],
+    getThreads: () => [],
+    refresh: async () => undefined,
+  });
+  const tray = vi.mocked(createTray).mock.calls[0]![0];
+  tray.onShow();
+  tray.onQuit();
+  tray.onShow();
+  expect(focus).toHaveBeenCalledOnce();
+  expect(mocks.ensureMainWindow).not.toHaveBeenCalled();
+});
+
 describe("activate", () => {
   it("ignores a Dock click while the app is quitting", () => {
     registerLifecycle();

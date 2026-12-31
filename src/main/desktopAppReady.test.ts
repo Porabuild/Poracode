@@ -37,7 +37,7 @@ type BootstrapCallFn = (
 ) => Promise<ManagedLoopbackBootstrap | null>;
 
 type LaunchFn = (options: LaunchBloodFrontendOptions) => Promise<LaunchBloodFrontendResult>;
-type RecordFallbackFn = (reason: FrontendFallbackReason, detail: string) => void;
+type RecordFallbackFn = (reason: FrontendFallbackReason, detail: string) => boolean;
 
 function createLease() {
   return {
@@ -162,6 +162,27 @@ describe("launchManagedBloodFrontend", () => {
       expect(openElectronStartupWindow).toHaveBeenCalledOnce();
     },
   );
+
+  it("honors Show queued during a failed hidden bootstrap", async () => {
+    const show = vi.fn<() => void>();
+    const open = vi.fn<() => void>();
+    const launch = vi.fn<LaunchFn>();
+    const recordFallback = vi.fn<RecordFallbackFn>(() => true);
+    await launchManagedBloodFrontend({
+      bloodFrontend: { launch, recordFallback },
+      backendHost: { callService: async () => null },
+      ownerLease: createLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "stable",
+      showOnReady: false,
+      isQuitting: () => false,
+      openElectronStartupWindow: open,
+      showAndFocusElectronWindow: show,
+      onCleanExit: vi.fn<() => void>(),
+    });
+    expect(show).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+  });
 
   it("does not launch or open a fallback window if the app starts quitting while fetching bootstrap", async () => {
     let quitting = false;

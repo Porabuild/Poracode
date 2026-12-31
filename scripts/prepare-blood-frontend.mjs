@@ -203,6 +203,11 @@ function resolveBinaryFromSource(sourcePath, target) {
   const altFilename = altBinaryFilename(target);
   if (sourceStat.isFile()) return sourcePath;
   if (sourceStat.isDirectory()) {
+    const targetDir = join(sourcePath, target);
+    assert(
+      !lstatSync(targetDir, { throwIfNoEntry: false })?.isSymbolicLink(),
+      `Blood frontend target cannot be a symlink: ${targetDir}`,
+    );
     for (const candidate of [
       join(sourcePath, target, filename),
       join(sourcePath, filename),

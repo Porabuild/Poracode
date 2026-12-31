@@ -167,6 +167,47 @@ describe("native N-API packaging", () => {
     await expect(pack("linux", 1)).rejects.toThrow(/blood-helpers/);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "refuses a linked Blood executor before pruning any external files",
+    async () => {
+      prepare("darwin");
+      vi.stubEnv("PORACODE_INCLUDE_BLOOD_HELPERS", "1");
+      const root = join(fixture, "Poracode.app/Contents/Resources/blood-helpers");
+      const outside = join(fixture, "outside");
+      mkdirSync(root);
+      mkdirSync(outside);
+      writeFileSync(join(outside, "unrelated"), "keep");
+      symlinkSync(outside, join(root, "execd"));
+      await expect(pack("darwin", 3)).rejects.toThrow(/Invalid execd directory/u);
+      expect(existsSync(join(outside, "unrelated"))).toBe(true);
+    },
+  );
+
+  it("rejects a CLI-only archive in a package that requires Blood helpers", async () => {
+    prepare("linux");
+    vi.stubEnv("PORACODE_INCLUDE_BLOOD_HELPERS", "1");
+    const root = join(fixture, "resources/blood-helpers/cli");
+    mkdirSync(join(root, "linux-x64"), { recursive: true });
+    const data = Buffer.from("cli");
+    writeFileSync(join(root, "linux-x64", "poracode-cli"), data);
+    writeFileSync(
+      join(root, "manifest.json"),
+      JSON.stringify({
+        helper: "poracode-cli",
+        helperVersion: "0.1.0",
+        protocolVersion: 1,
+        targets: ["linux-x64"],
+        artifacts: {
+          "linux-x64": {
+            bytes: data.length,
+            sha256: createHash("sha256").update(data).digest("hex"),
+          },
+        },
+      }),
+    );
+    await expect(pack("linux", 1)).rejects.toThrow(/Blood helpers/);
+  });
+
   it.each(["arm64", "x64"] as const)(
     "preserves verified Blood bytes and prunes the other macOS executor for %s",
     async (arch) => {

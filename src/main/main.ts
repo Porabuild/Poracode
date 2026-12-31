@@ -154,13 +154,14 @@ if (!hasSingleInstanceLock) {
   let startupSucceeded = false;
   let startupReadyPromise: Promise<void> = Promise.resolve();
 
-  app.on("second-instance", (_event, commandLine) => {
+  const focusAfterStartup = (commandLine?: string[]): void => {
     // An instance that is quitting brings nothing back for a new launch.
-    if (!app.isReady() || desktopApp.isQuitting) return;
+    if (desktopApp.isQuitting) return;
     void startupReadyPromise
       .then(async () => {
         if (!startupSucceeded || !app.isReady() || desktopApp.isQuitting) return;
         if (
+          commandLine &&
           desktopApp.poracodePaths &&
           shouldStartMinimized(
             readSharedSettingsFile(desktopApp.poracodePaths.settingsPath),
@@ -185,6 +186,13 @@ if (!hasSingleInstanceLock) {
       .catch((error: unknown) => {
         captureMainException(error, { "poracode.feature_area": "second-instance-window" });
       });
+  };
+  app.on("second-instance", (_event, commandLine) => focusAfterStartup(commandLine));
+  app.on("open-url", (event, url) => {
+    // Managed v1 supports focus only. Never forward a URL or its credentials.
+    if (!url.startsWith("poracode://") || URL.parse(url)?.protocol !== "poracode:") return;
+    event.preventDefault();
+    focusAfterStartup();
   });
 
   startupReadyPromise = app
@@ -254,9 +262,12 @@ app.on("will-quit", () => {
 
 app.on("window-all-closed", () => {
   if (
+    desktopApp.isQuitting ||
     process.platform === "darwin" ||
     desktopApp.tray?.available ||
-    desktopApp.bloodFrontend?.isActive
+    desktopApp.bloodFrontend?.isActive ||
+    desktopApp.bloodFrontend?.isLaunching ||
+    desktopApp.bloodFrontend?.shouldLaunch()
   ) {
     return;
   }

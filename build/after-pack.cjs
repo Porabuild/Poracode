@@ -86,7 +86,13 @@ function pruneForeignDarwinExecd(resourcesDir, electronPlatformName, archName) {
   if (electronPlatformName !== "darwin" && electronPlatformName !== "mas") return [];
   if (archName !== "arm64" && archName !== "x64") return [];
   const root = join(resourcesDir, "execd");
-  if (!existsSync(root)) return [];
+  const directory = lstatSync(root, { throwIfNoEntry: false });
+  if (!directory) return [];
+  if (!directory.isDirectory()) throw new Error(`Invalid execd directory: ${root}`);
+  const manifestPath = join(root, "manifest.json");
+  const manifestStat = lstatSync(manifestPath, { throwIfNoEntry: false });
+  if (manifestStat && !manifestStat.isFile())
+    throw new Error(`Invalid execd manifest: ${manifestPath}`);
   const expected = `darwin-${archName}`;
   const removed = [];
   for (const entry of readdirSync(root)) {
@@ -95,8 +101,7 @@ function pruneForeignDarwinExecd(resourcesDir, electronPlatformName, archName) {
     rmSync(foreignPath, { recursive: true, force: true });
     removed.push(foreignPath);
   }
-  const manifestPath = join(root, "manifest.json");
-  if (removed.length > 0 && existsSync(manifestPath)) {
+  if (removed.length > 0 && manifestStat) {
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     if (
       manifest &&
@@ -251,11 +256,13 @@ module.exports = async function afterPack(context) {
   } else if (blood.includeBlood()) {
     const platform =
       context.electronPlatformName === "mas" ? "darwin" : context.electronPlatformName;
+    if (!lstatSync(bloodDir).isDirectory()) throw new Error(`Invalid Blood directory: ${bloodDir}`);
     pruneForeignDarwinExecd(bloodDir, platform, archName);
     const paths = blood.verifyBlood(
       bloodDir,
       platform,
       archName === "universal" ? ["arm64", "x64"] : [archName],
+      { requireHelpers: true },
     );
     if (platform !== "win32") for (const path of paths) ensureExecutable(path);
   } else if (existsSync(bloodDir)) {

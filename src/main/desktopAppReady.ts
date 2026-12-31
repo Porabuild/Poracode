@@ -108,8 +108,8 @@ export async function launchManagedBloodFrontend(
     const detail = bootstrapError
       ? `Managed loopback bootstrap failed: ${bootstrapError}`
       : "Managed loopback bootstrap did not provide a pairing URL.";
-    deps.bloodFrontend.recordFallback("handshake", detail);
-    deps.openElectronStartupWindow();
+    if (deps.bloodFrontend.recordFallback("handshake", detail)) deps.showAndFocusElectronWindow();
+    else deps.openElectronStartupWindow();
     return;
   }
 

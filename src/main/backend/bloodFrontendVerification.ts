@@ -1,7 +1,15 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { createReadStream, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import {
+  accessSync,
+  constants,
+  createReadStream,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
 import {
   BLOOD_FRONTEND_MAX_BYTES,
   bloodFrontendBinaryName,
@@ -50,6 +58,21 @@ export function spawnErrorToFallbackReason(error: unknown): FrontendFallbackReas
   return "crashed";
 }
 
+// A delegated UI (including its --hello probe) gets no parent authority.
+// Clear inherited launch flags before adding this generation's exact values.
+export function frontendEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...source };
+  for (const key of Object.keys(env)) {
+    if (
+      /^PORACODE_(?:SECRET_STORAGE_KEY|.*_TOKEN|.*_SECRET|HOST_OWNER_LEASE|OWNER_GENERATION|BLOOD_FRONTEND_(?:MANAGED|PROTOCOL_VERSION|START_HIDDEN))$/iu.test(
+        key,
+      )
+    )
+      delete env[key];
+  }
+  return env;
+}
+
 export function defaultExecHello(
   binaryPath: string,
   timeoutMs: number,
@@ -59,6 +82,7 @@ export function defaultExecHello(
       binaryPath,
       ["--hello"],
       {
+        env: frontendEnvironment(process.env),
         timeout: timeoutMs,
         killSignal: "SIGKILL",
         maxBuffer: MAX_HELLO_STDOUT_BYTES,
@@ -139,25 +163,22 @@ export function verifyEnvOverrideBinary(rawPath: string): BinaryLocationResult {
       detail: "PORACODE_BLOOD_FRONTEND_BIN file size is out of bounds.",
     };
   }
-  return { ok: true, binaryPath: resolve(trimmed) };
+  return executableError(trimmed) ?? { ok: true, binaryPath: resolve(trimmed) };
 }
 
-function parseSafeRelativeSegments(rawRelativePath: string): string[] | null {
-  if (!rawRelativePath || rawRelativePath.includes("\0")) return null;
-  if (
-    isAbsolute(rawRelativePath) ||
-    rawRelativePath.startsWith("/") ||
-    rawRelativePath.startsWith("\\") ||
-    /^[a-zA-Z]:/.test(rawRelativePath)
-  ) {
-    return null;
+function executableError(path: string): BinaryLocationFailure | null {
+  if (process.platform !== "win32") {
+    try {
+      accessSync(path, constants.X_OK);
+    } catch {
+      return {
+        ok: false,
+        reason: "unavailable",
+        detail: "Blood Frontend binary is not executable.",
+      };
+    }
   }
-  const segments = rawRelativePath.split(/[\\/]/);
-  if (segments.length === 0) return null;
-  for (const segment of segments) {
-    if (!segment || segment === "." || segment === "..") return null;
-  }
-  return segments;
+  return null;
 }
 
 function verifyStagedAssets(root: string, verifyNested: boolean): BinaryLocationFailure | null {
@@ -316,33 +337,9 @@ export async function verifyStagedBinary(
     };
   }
 
-  const segments = parseSafeRelativeSegments(artifact.relativePath);
-  if (!segments) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: `Blood Frontend artifact path for ${selectedTarget} is unsafe.`,
-    };
-  }
-  const expectedFileName = bloodFrontendBinaryName(platform);
-  if (segments[segments.length - 1] !== expectedFileName) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: `Blood Frontend artifact filename must be ${expectedFileName}.`,
-    };
-  }
-
-  const binaryPath = resolve(root, ...segments);
-  const rel = relative(root, binaryPath);
-  if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: `Blood Frontend artifact path escapes bundle root for ${selectedTarget}.`,
-    };
-  }
-
+  // The v1 schema pins the artifact to exactly this target and filename.
+  const segments = [selectedTarget, bloodFrontendBinaryName(platform)];
+  const binaryPath = join(root, ...segments);
   // Reject symlinks on every intermediate segment as well as the binary itself.
   let walk = root;
   for (let i = 0; i < segments.length; i++) {
@@ -400,6 +397,9 @@ export async function verifyStagedBinary(
       }
     }
   }
+
+  const permissionError = executableError(binaryPath);
+  if (permissionError) return permissionError;
 
   if (options.verifyChecksum) {
     let actualSha256: string;

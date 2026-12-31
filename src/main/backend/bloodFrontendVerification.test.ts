@@ -30,7 +30,7 @@ function stageFixture(
   const binaryPath = join(root, target, filename);
   mkdirSync(join(root, target), { recursive: true });
   const content = Buffer.from("staged-blood-frontend-binary");
-  writeFileSync(binaryPath, content);
+  writeFileSync(binaryPath, content, { mode: 0o755 });
   writeFileSync(
     join(root, "manifest.json"),
     JSON.stringify({

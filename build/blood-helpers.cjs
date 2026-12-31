@@ -121,17 +121,30 @@ function contents(root, platform, arches) {
   ];
 }
 
-function verifyBlood(root, platform, arches, { refresh = false } = {}) {
+function verifyBlood(root, platform, arches, { refresh = false, requireHelpers = false } = {}) {
   assert(lstatSync(root).isDirectory(), "Invalid Blood resource directory");
+  // Reject links before reading through a directory or refreshing a signed manifest.
+  const actual = readdirSync(root, { recursive: true }).filter((name) => {
+    const entry = lstatSync(join(root, name));
+    assert(!entry.isSymbolicLink(), "Linked Blood resource");
+    return !entry.isDirectory();
+  });
+  const inventory = contents(root, platform, arches);
+  if (requireHelpers)
+    assert(
+      inventory.some(({ slot }) => slot === "hostd"),
+      "Missing Blood helpers",
+    );
   const expected = [];
   const binaries = [];
-  for (const { slot, dir, pinned, files } of contents(root, platform, arches)) {
+  for (const { slot, dir, pinned, files } of inventory) {
     const primaryFiles = files.filter(({ role }) => !role);
     const roleFiles = files.filter(({ role }) => role);
     const targets = primaryFiles.map(({ target }) => target);
     const manifestPath = join(root, dir, "manifest.json");
     expected.push(join(dir, "manifest.json"));
-    assert(lstatSync(manifestPath).isFile(), "Missing Blood manifest: " + dir);
+    const stat = lstatSync(manifestPath);
+    assert(stat.isFile() && stat.size <= 65536, "Invalid Blood manifest: " + dir);
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     const records = pinned ? manifest.targets : manifest.artifacts;
     assert.equal(typeof manifest.helperVersion, "string");
@@ -151,7 +164,10 @@ function verifyBlood(root, platform, arches, { refresh = false } = {}) {
       expected.push(join(dir, target, filename));
       const path = join(root, dir, target, filename);
       const current = fingerprint(path);
-      if (checkRelativePath) assert.equal(record.relativePath, target + "/" + filename);
+      if (pinned)
+        assert(current.bytes <= 8 * 1024 * 1024, "Oversized pinned Blood binary: " + path);
+      if (checkRelativePath || record.relativePath !== undefined)
+        assert.equal(record.relativePath, target + "/" + filename);
       if (refresh) Object.assign(record, current);
       assert.equal(record.bytes, current.bytes, "Wrong Blood size: " + path);
       assert.equal(record.sha256, current.sha256, "Wrong Blood digest: " + path);
@@ -183,11 +199,6 @@ function verifyBlood(root, platform, arches, { refresh = false } = {}) {
     }
     if (refresh) writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   }
-  const actual = readdirSync(root, { recursive: true }).filter((name) => {
-    const entry = lstatSync(join(root, name));
-    assert(!entry.isSymbolicLink(), "Linked Blood resource");
-    return !entry.isDirectory();
-  });
   assert.deepEqual(actual.sort(), expected.sort(), "Unexpected Blood resources");
   return binaries;
 }

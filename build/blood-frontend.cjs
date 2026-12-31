@@ -104,7 +104,7 @@ function readManifestObject(root) {
   const manifestPath = join(root, "manifest.json");
   const manifestStat = lstatSync(manifestPath);
   assert(
-    !manifestStat.isSymbolicLink() && manifestStat.isFile(),
+    !manifestStat.isSymbolicLink() && manifestStat.isFile() && manifestStat.size <= 1024 * 1024,
     `Missing Blood frontend manifest: ${manifestPath}`,
   );
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));

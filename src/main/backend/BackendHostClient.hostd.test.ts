@@ -11,6 +11,7 @@ import { tcpDesktopReadyChannel } from "@/shared/ipc/transport/framedChild";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { NativeProfile } from "@/shared/hostOwnership/nativeProfile";
+import { resolveDesktopHelpers } from "./desktopHelperBackend";
 import { BackendHostClient } from "./BackendHostClient";
 
 const realHostdBinary = tryResolveHostdBinary();
@@ -55,6 +56,47 @@ describe.skipIf(!realHostdBinary)("BackendHostClient (real hostd)", () => {
     const second = await acquire();
     await second.profile.close();
     expect(second.generation).not.toBe(first.generation);
+  });
+
+  it("preserves Rust fallback across the native verifier and desktop IPC settings read", async () => {
+    const root = await mkdtemp(join(tmpdir(), "poracode-missing-helpers-"));
+    tempDirs.push(root);
+    await prepareRoot(root);
+    vi.stubEnv("PORACODE_HELPER_BACKEND", "blood");
+    const helpers = await resolveDesktopHelpers(realHostdBinary!, root, "rust");
+    expect(helpers.blood).toBe(false);
+    const client = new BackendHostClient({
+      backendHostPath: realHostdBinary!,
+      helperBackend: helpers,
+      initialize: {
+        baseDir: root,
+        dbPath: join(root, "state.sqlite"),
+        desktop: { channel: "stable", settingsPath: join(root, "settings.json") },
+        supervisor: {
+          appVersion: "2.0.0-test",
+          isDev: true,
+          supervisorPath: join(root, "sidecarEntry.cjs"),
+          wslHelpersDir: join(root, "wsl"),
+          secretStorageKey: Buffer.alloc(32, 7).toString("base64"),
+          preferUiResponsiveness: false,
+        },
+      },
+      resolveExtraEnv: () => ({}),
+      onReset: () => undefined,
+    });
+    try {
+      await client.startSupervisor();
+      const settings = await client.callService("getSharedSettings", {});
+      expect(settings.experimentalRuntime).toMatchObject({
+        requestedBackend: "blood",
+        activeBackend: "rust",
+        environmentOverride: true,
+        fallbackReason: "missing",
+        helpers: [],
+      });
+    } finally {
+      await client.disposeAsync();
+    }
   });
 
   it("completes the desktop-ipc handshake, initializes, queries DB and SSH, and disposes cleanly", async () => {
