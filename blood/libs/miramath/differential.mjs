@@ -5,7 +5,6 @@ import { formulas, malformed, regressions } from "./benchmarks/corpus.mjs";
 import { oracle, bounds, shape, identifiers } from "./benchmarks/reference.mjs";
 
 const m = engine();
-let trapped = false;
 try {
   assert.equal(katex.version, "0.19.1");
   const refs = formulas.concat(regressions).map(oracle);
@@ -84,8 +83,7 @@ try {
       " error fallbacks",
   );
 } catch (err) {
-  trapped = err instanceof WebAssembly.RuntimeError;
+  m.close(true);
   throw err;
-} finally {
-  m.close(trapped);
 }
+m.close();

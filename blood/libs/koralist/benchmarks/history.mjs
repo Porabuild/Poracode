@@ -24,7 +24,6 @@ function stats(times) {
 
 const m = model(input, page);
 const { api, tree, slots, data } = m;
-let failed = false;
 try {
   for (let batch = -5; batch < 31; batch++) {
     for (let j = 0; j < 2; j++) {
@@ -53,8 +52,7 @@ try {
     }),
   );
 } catch (err) {
-  failed = true;
+  m.close(true);
   throw err;
-} finally {
-  m.close(failed);
 }
+m.close();

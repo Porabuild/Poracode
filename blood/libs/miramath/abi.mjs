@@ -4,7 +4,6 @@ import { engine } from "./benchmarks/model.mjs";
 
 const m = engine(512);
 const { api, cap, bytes, out, load, tree, input } = m;
-let trapped = false;
 try {
   assert.equal(api.miramath_capacity(16385), 0);
   const tex = "\\frac{α_1+\\sqrt{x}}{\\sum_{k=1}^n k}";
@@ -44,8 +43,7 @@ try {
   assert.deepEqual(Buffer.from(new Uint8Array(api.memory.buffer, out, count * bytes)), exact);
   compare(Buffer.concat([original, exact]));
 } catch (err) {
-  trapped = err instanceof WebAssembly.RuntimeError;
+  m.close(true);
   throw err;
-} finally {
-  m.close(trapped);
 }
+m.close();

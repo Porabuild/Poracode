@@ -15,7 +15,6 @@ export function wasm() {
   api.__wasm_call_ctors?.();
   assert.equal(api[lib + "_abi_version"](), 1);
   const blocks = [];
-  let retired = false;
   return {
     api,
     allocate(bytes) {
@@ -25,17 +24,12 @@ export function wasm() {
       blocks.push([ptr, n]);
       return ptr;
     },
-    retire() {
-      retired = true;
-      blocks.length = 0;
-    },
-    close() {
-      if (retired || api.__blood_last_trap_ptr?.()) {
+    close(retired = false) {
+      if (retired || (api.__blood_last_trap_ptr?.() ?? 0) !== 0) {
         blocks.length = 0;
         return;
       }
-      for (const [ptr, size] of blocks.reverse()) api.blood_free(ptr, size);
-      blocks.length = 0;
+      for (const [ptr, size] of blocks.splice(0).reverse()) api.blood_free(ptr, size);
     },
   };
 }

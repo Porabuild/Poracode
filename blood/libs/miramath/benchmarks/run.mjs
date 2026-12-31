@@ -45,7 +45,6 @@ const [median, p95, check] = execFileSync(
   .split(" ")
   .map(Number);
 const m = engine(512);
-let trapped = false;
 try {
   const { api, input, tree, cap, out } = m;
   const encoder = new TextEncoder();
@@ -78,8 +77,7 @@ try {
   );
   assert.ok(median < 200000 && wasm.median_ns < 200000);
 } catch (err) {
-  trapped = err instanceof WebAssembly.RuntimeError;
+  m.close(true);
   throw err;
-} finally {
-  m.close(trapped);
 }
+m.close();

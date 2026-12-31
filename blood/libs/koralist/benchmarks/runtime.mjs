@@ -24,16 +24,12 @@ export function wasm() {
       blocks.push([ptr, n]);
       return ptr;
     },
-    close(trapped = false) {
-      const allocated = blocks.splice(0).reverse();
-      if (
-        trapped ||
-        (typeof api.__blood_last_trap_ptr === "function" &&
-          (api.__blood_last_trap_ptr() >>> 0) !== 0)
-      ) {
+    close(retired = false) {
+      if (retired || (api.__blood_last_trap_ptr?.() ?? 0) !== 0) {
+        blocks.length = 0;
         return;
       }
-      for (const [ptr, size] of allocated) api.blood_free(ptr, size);
+      for (const [ptr, size] of blocks.splice(0).reverse()) api.blood_free(ptr, size);
     },
   };
 }
