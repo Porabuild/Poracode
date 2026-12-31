@@ -41,6 +41,7 @@ pub struct ServerContext {
     pub managed_ssh: std.sync.Shared<std.sync.Mutex<hostd_managed_ssh.ManagedSshService>>
     pub removals: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>
     pub unsaved_settlements: std.sync.Shared<std.sync.Mutex<hostd_db.UnsavedSettlements>>
+    pub schedule_state: std.sync.Shared<std.sync.Mutex<hostd_durable.ScheduleLoopState>> = std.sync.Shared.new_mutex(hostd_durable.ScheduleLoopState.new())
     pub supervisor_hook: hostd_repositories.SupervisorHook = .Unavailable
     pub app_controls: Option<std.sync.Shared<std.sync.Mutex<hostd_app_controls.AppControlsState>>> = .None
     pub computer_use_env: hostd_computer_use.ComputerUseEnvSnapshot = hostd_computer_use.ComputerUseEnvSnapshot {}
@@ -99,6 +100,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         managed_ssh: ctx.managed_ssh.share(),
         removals: ctx.removals.share(),
         unsaved_settlements: ctx.unsaved_settlements.share(),
+        schedule_state: ctx.schedule_state.share(),
         supervisor_hook: ctx.supervisor_hook,
         app_controls: if ctx.app_controls is .Some(ac) { .Some(ac.share()) } else { .None },
         computer_use_env: ctx.computer_use_env.clone(),
@@ -108,6 +110,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
 }
 
 pub fn ServerContext.release(move ctx: ServerContext) needs { hostd_device_workspace.DeviceNative } {
+    std.sync.Shared.release_mutex(move ctx.schedule_state)
     std.sync.Shared.release_mutex(move ctx.requests_total)
     std.sync.Shared.release_mutex(move ctx.ws_active)
     std.sync.Shared.release_mutex(move ctx.shutdown)

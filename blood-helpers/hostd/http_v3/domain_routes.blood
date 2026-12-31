@@ -1,0 +1,112 @@
+namespace hostd_http_v3
+
+priv fn domain_route(method: str, path: str) -> Option<str> {
+    if method == "GET" {
+        return match path {
+            "/api/provider-usage" => .Some("provider-usage"),
+            "/api/automations" => .Some("automations-snapshot"),
+            "/api/schedules/runs" => .Some("schedule-runs-read"),
+            "/api/schedules/inbox" => .Some("schedule-run-inbox"),
+            "/api/profile/devices" => .Some("profile-devices"),
+            "/api/experiments" => .Some("experiment-state"),
+            "/api/host-update" => .Some("host-update"),
+            "/api/browser/state" => .Some("browser-state"),
+            _ => .None,
+        }
+    }
+    if method != "POST" { return .None }
+    if path.starts_with("/api/experiments/") && path.ends_with("/command") && path.len() > 25 {
+        if !path[17..path.len() - 8].contains("/") { return .Some("experiment-command") }
+    }
+    match path {
+        "/api/schedules/command" => .Some("schedules-command"),
+        "/api/schedules/runs/command" => .Some("schedule-run-command"),
+        "/api/pr-watches/scoped" => .Some("pr-watch-scoped-upsert"),
+        "/api/pr-watches/agent" => .Some("pr-watch-agent-sync"),
+        "/api/pr-watches/check" => .Some("pr-watch-check"),
+        "/api/memory/catalog" => .Some("memory-catalog"),
+        "/api/memory/sync" => .Some("memory-sync"),
+        "/api/profile/core-stats" => .Some("profile-core-stats"),
+        "/api/profile/token-stats" => .Some("profile-token-stats"),
+        "/api/profile/identity" => .Some("profile-identity"),
+        "/api/host-update/check" => .Some("host-update-check"),
+        "/api/host-update/install" => .Some("host-update-install"),
+        "/api/browser/command" => .Some("browser-command"),
+        _ => .None,
+    }
+}
+
+priv fn domain_scope(id: str) -> str {
+    match id {
+        "host-update" | "host-update-check" | "host-update-install" => "projects:manage",
+        "provider-usage" | "automations-snapshot" | "schedule-runs-read" | "schedule-run-inbox"
+        | "profile-devices" | "profile-core-stats" | "profile-token-stats"
+        | "experiment-state" | "browser-state" => "session:read",
+        _ => "session:operate",
+    }
+}
+
+priv fn domain_current_protocol(id: str) -> bool {
+    match id {
+        "provider-usage" | "profile-devices" | "profile-core-stats" | "profile-token-stats"
+        | "host-update" | "experiment-state" | "browser-state" => false,
+        _ => true,
+    }
+}
+
+priv fn domain_ok(req: hostd_transport.HttpRequest, value: hostdb.J) -> hostd_transport.HttpResponse {
+    hostd_transport.json_response(200, value.serde(), req.keep_alive)
+}
+
+priv fn domain_db(ctx: ServerContext, op: str, move params: hostdb.J) -> Result<hostdb.J, (str, str)>
+    needs { hostdb.Engine } {
+    ctx.db.with_mutex { mut db => db.exec_op_code(op, move params) }
+}
+
+priv fn dispatch_v3_domain_routes(ctx: ServerContext, req: hostd_transport.HttpRequest, path: str, now_ms: u64, is_loopback: bool)
+    -> Option<hostd_transport.HttpResponse>
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_device_workspace.DeviceNative } {
+    let id = domain_route(req.method, path)?
+    let (sid, scopes) = match require_auth(ctx, req, domain_scope(id), now_ms) {
+        .Ok(v) => v,
+        .Err(r) => {
+            if r.status == 403 {
+                return .Some(hostd_transport.error_response(403, "missing_scope", "Access token does not grant this operation.", req.keep_alive))
+            }
+            return .Some(r)
+        },
+    }
+    if domain_current_protocol(id) && require_protocol_version(req) is .Err(r) { return .Some(r) }
+    let body = if req.method == "GET" || id.starts_with("host-update") { hostdb.J.object() } else {
+        match checked_domain_body(id, req) {
+            .Ok(v) => v,
+            .Err(r) => return .Some(r),
+        }
+    }
+    .Some(match id {
+        "provider-usage" => usage_route(ctx, req),
+        "memory-catalog" | "memory-sync" => memory_route(ctx, req, id, move body, now_ms),
+        "profile-devices" | "profile-core-stats" | "profile-token-stats" | "profile-identity" =>
+            profile_route(ctx, req, id, body, now_ms),
+        "experiment-state" | "experiment-command" =>
+            experiment_route(ctx, req, id, move body, sid, now_ms, is_loopback),
+        "host-update" | "host-update-check" | "host-update-install" | "browser-state" | "browser-command" =>
+            system_route(ctx, req, id),
+        "pr-watch-agent-sync" | "pr-watch-check" | "pr-watch-scoped-upsert" =>
+            watch_route(ctx, req, id, body),
+        _ => durable_route(ctx, req, id, body, hostd_transport.has_scope(scopes, "terminal:operate"), now_ms),
+    })
+}
+
+priv fn domain_error(req: hostd_transport.HttpRequest, status: u64, code: str, message: str) -> hostd_transport.HttpResponse {
+    let public = match code {
+        "profile_devices_error" => "The profile devices could not be read.",
+        "profile_identity_error" => "The profile identity could not be read or saved.",
+        "profile_stats_error" => "The profile statistics could not be read.",
+        "schedule_failed" => "The schedule operation failed.",
+        "database_error" => "The host database operation failed.",
+        "internal_error" => "Internal server error.",
+        _ => if code.starts_with("SQLITE_") { "The host database operation failed." } else { message.clone() },
+    }
+    hostd_transport.error_response(status, code, public, req.keep_alive)
+}

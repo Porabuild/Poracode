@@ -1,0 +1,73 @@
+namespace hostd_durable
+
+priv fn manual_schedule(mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, mut state: ScheduleLoopState,
+    id: str, caller: ScheduleCaller, now_ms: u64) -> Result<hostdb.J, ScheduleError>
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
+    let task = match find_schedule_by_id(mut db, id) {
+        .Ok(.Some(v)) => v,
+        .Ok(.None) => return .Err(.NotFound { message: "Scheduled task not found." }),
+        .Err(message) => return .Err(.Failed { message }),
+    }
+    if schedule_is_shell(task) && caller is .Device { terminal: false } {
+        return .Err(.ShellForbidden { message: "This device does not have terminal access to this host." })
+    }
+    if state.is_schedule_busy(id) { return .Ok(task) }
+    // A displayed config can omit a binding that this host cannot interpret.
+    // Ask the writer to check the original bytes before any runtime mutation.
+    let admission = hostdb.record([("task", task.clone())])
+    if !(db.exec_op_code("admit_schedule_execution", move admission) is .Ok(.Str("accepted"))) {
+        return .Err(.Failed { message: "The schedule could not be started." })
+    }
+    if task.copy_at("automation").int_at("maxIterations") is .Some(max) && (task.int_at("iterationCount") ?? 0) >= max {
+        let patch = hostdb.record([("iterationCount", .Int(0)), ("updatedAt", .Str(format_iso_ms(now_ms)))])
+        let p = hostdb.record([("id", .string(id)), ("patch", patch)])
+        if db.exec_op_code("patch_schedule_runtime", move p) is .Err((_, message)) { return .Err(.Failed { message }) }
+        task.set("iterationCount", .Int(0))
+    }
+    let outcome = execute_schedule_attempt(.Unavailable, mut db, mut bus, mut state, task, "manual", 0, now_ms, false)
+    if outcome == "skipped" || outcome == "refused" { return .Err(.Failed { message: "The schedule could not be started." }) }
+    .Ok(task)
+}
+
+pub fn schedule_command(mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, mut state: ScheduleLoopState,
+    body: hostdb.J, terminal: bool, now_ms: u64) -> Result<hostdb.J, ScheduleError>
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
+    let caller = ScheduleCaller.Device { terminal }
+    let id = body.text_at("id")
+    let kind = body.text_at("kind")
+    if (kind == "update" || kind == "run" || kind == "delete") && id.is_empty() {
+        return .Err(.Invalid { message: "Schedule id is required." })
+    }
+    let changed = match kind {
+        "create" => create_schedule(mut db, mut bus, caller, body.copy_at("task"), now_ms)?,
+        "update" => {
+            let edited = update_schedule(mut db, mut bus, caller, id, body.copy_at("task"), now_ms)?
+            let _ = state.cancel_retry(id)
+            for i in 0..state.unsaved.len() {
+                if state.unsaved[i].schedule_id == id { state.unsaved[i].schedule_patch = .None }
+            }
+            edited
+        },
+        "run" => manual_schedule(mut db, mut bus, mut state, id, caller, now_ms)?,
+        "delete" => {
+            delete_schedule(mut db, mut bus, id)?
+            let _ = state.cancel_retry(id)
+            state.unsaved = [item.clone() for item in state.unsaved if item.schedule_id != id]
+            hostdb.J.Null
+        },
+        _ => return .Err(.Invalid { message: "Unknown schedule command kind." }),
+    }
+    let rows = match db.exec_op_code("read_schedules", hostdb.J.object()) {
+        .Ok(v) => v,
+        .Err((_, message)) => return .Err(.Failed { message }),
+    }
+    let out = hostdb.J.object()
+    for i in 0..rows.len() {
+        let row = rows.lift_item(i)
+        if row.get("projectId") is .Some(.Null) { row.drop("projectId") }
+        if !changed.is_null() && changed.same_at(row, "id") { out.set("schedule", row.clone()) }
+        rows.put_item(i, mut row)
+    }
+    out.set("schedules", move rows)
+    .Ok(out)
+}

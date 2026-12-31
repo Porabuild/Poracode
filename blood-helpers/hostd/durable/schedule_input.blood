@@ -109,7 +109,11 @@ pub fn parse_automation(raw_opt: Option<hostdb.J>) -> Result<AutomationConfig, s
         let .Some(parsed) = parse_action(a) else { return .Err("Invalid schedule action.") }
         cfg.action = parsed
     }
-    if doc.str_at("executionMode") is .Some(m) {
+    if doc.get("mode") is .Some(mode) {
+        let .Some(parsed) = parse_execution_mode(mode.text_at("kind")) else { return .Err("Invalid automation settings.") }
+        if parsed is .Heartbeat && mode.text_at("targetThreadId").is_empty() { return .Err("Invalid automation settings.") }
+        cfg.execution_mode = parsed
+    } else if doc.str_at("executionMode") is .Some(m) {
         let .Some(parsed) = parse_execution_mode(m) else { return .Err("Invalid execution mode.") }
         cfg.execution_mode = parsed
     }
@@ -227,20 +231,22 @@ pub fn parse_schedule_input(raw: hostdb.J, previous: Option<hostdb.J>) -> Result
     }
     let _ = Recurrence.parse(recurrence)?
 
-    let auto_val: Option<hostdb.J> = if raw.get("automation").is_some() {
-        .Some(raw.copy_at("automation"))
-    } else {
-        .None
-    }
-    let automation = parse_automation(auto_val)?
     let raw_agent = (raw.str_at("agentKind") ?? "").trim()
-    // Legacy clients omitting action preserve shell only if previous schedule was shell.
-    if auto_val.is_none() && raw_agent == SHELL_AGENT_KIND {
-        if previous is .Some(prev) && prev.str_at("agentKind") == .Some(SHELL_AGENT_KIND) {
-            automation.action = .Shell
+    let auto = raw.copy_at("automation")
+    if previous is .Some(prev) {
+        let old = prev.copy_at("automation")
+        if !raw.has("automation") { auto = old.clone() }
+        if !auto.has("endsAt") { auto.set_some("endsAt", old.owned_at("endsAt")) }
+        if !raw.copy_at("automation").has("action") {
+            if old.is_text("action", "shell") && raw_agent == SHELL_AGENT_KIND { auto.set_text("action", "shell") }
+            else { auto.drop("action") }
         }
     }
-
+    if auto.is_text("action", "agent") { auto.drop("action") }
+    if auto.get("endsAt") is .Some(.Null) { auto.drop("endsAt") }
+    let automation = parse_automation(.Some(auto.clone()))?
+    if automation.action is .Agent && raw_agent == SHELL_AGENT_KIND { return .Err("Choose an agent for this automation.") }
+    let target_thread_id = auto.copy_at("mode").owned_at("targetThreadId") ?? raw.text_at("targetThreadId")
     let agent_kind = raw_agent
     let config = raw.copy_at("config")
     match automation.action {
@@ -274,7 +280,7 @@ pub fn parse_schedule_input(raw: hostdb.J, previous: Option<hostdb.J>) -> Result
     }
     let repos_raw: Option<hostdb.J> = if raw.get("repositories").is_some() { .Some(raw.copy_at("repositories")) } else { .None }
     let repositories = validate_repositories(repos_raw)?
-    let automation_json: Option<str> = if auto_val is .Some(av) && !av.is_null() { .Some(av.serde()) } else { .None }
+    let automation_json: Option<str> = if !auto.is_null() { .Some(auto.serde()) } else { .None }
     .Ok(ScheduleInput {
         name,
         prompt,
@@ -286,6 +292,6 @@ pub fn parse_schedule_input(raw: hostdb.J, previous: Option<hostdb.J>) -> Result
         project_id: raw.owned_at("projectId"),
         automation,
         automation_json,
-        target_thread_id: raw.owned_at("targetThreadId"),
+        target_thread_id: if target_thread_id.is_empty() { .None } else { .Some(target_thread_id) },
     })
 }

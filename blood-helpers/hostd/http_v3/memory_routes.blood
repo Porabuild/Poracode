@@ -1,0 +1,140 @@
+namespace hostd_http_v3
+
+priv fn memory_refusal(req: hostd_transport.HttpRequest, code: str) -> hostd_transport.HttpResponse {
+    match code {
+        "project_not_found" => hostd_transport.error_response(404, code, "Project not found.", req.keep_alive),
+        "memory_not_found" => hostd_transport.error_response(404, code, "Memory not found.", req.keep_alive),
+        "memory_scope_conflict" => hostd_transport.error_response(409, code, "The memory scope has changed.", req.keep_alive),
+        _ => hostd_transport.error_response(400, code, "Choose a valid memory scope.", req.keep_alive),
+    }
+}
+
+priv fn memory_settings(ctx: ServerContext) -> Option<hostdb.J>
+    needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+    let .Ok((raw, _)) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } } else { return .None }
+    let settings = hostdb.read_json(raw)?.copy_at("memory")
+    let timing = match settings.text_at("captureTiming") {
+        "settle-90s" => "settle-90s",
+        "custom" => "custom",
+        "lifecycle" => "lifecycle",
+        _ => "settle-2m",
+    }
+    .Some(hostdb.record([("enabled", .Bool(settings.is_true("enabled"))),
+        ("learning", .Bool(settings.bool_at("learning") ?? true)), ("syncEnabled", .Bool(settings.bool_at("syncEnabled") ?? true)),
+        ("captureTiming", .Str(timing))]))
+}
+
+// Never derive sync identity from a client-supplied repoKey or copy URL credentials.
+priv fn memory_origin_key(raw: str) -> Option<str> {
+    let url = raw.trim()
+    let start: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return .None }
+    let rest = url[start..url.len()].clone()
+    let slash = (try rest.find("/")).ok()?
+    let authority = rest[0..slash].clone()
+    if authority.contains("?") || authority.contains("#") || authority.contains("\\") { return .None }
+    let from: u64 = 0
+    for i in 0..slash { if rest.byte(i) == 64 { from = i + 1 } }
+    let safe = "${url[0..start]}${rest[from..rest.len()]}"
+    let parsed = std.url.parse(safe) catch { std.Malformed { .. } => return .None }
+    let host = std.text.ascii_lower_str(parsed.host)
+    if host.contains("@") || host.is_empty() { return .None }
+    if parsed.port is .Some(port) && port != (if start == 8 { 443u16 } else { 80u16 }) { host = "$host:$port" }
+    let path = parsed.path.clone()
+    while path.starts_with("/") { path = path[1..path.len()].clone() }
+    while path.ends_with("/") { path = path[0..path.len()-1].clone() }
+    if path.ends_with(".git") { path = path[0..path.len()-4].clone() }
+    let segments: Vec<str> = []
+    for item in path.split("/") {
+        let segment = hostd_transport.percent_decode_segment(item)?
+        if segment.contains("\r") || segment.contains("\n") || segment.is_empty() || segment == "." || segment == ".." || segment.contains("\\") || segment.contains("/") { return .None }
+        segments.push(segment)
+    }
+    if segments.len() < 2 { return .None }
+    if host == "dev.azure.com" && segments.len() == 4 && segments[2] == "_git" {
+        return .Some(hostdb.lowercase("https://$host/${segments[0]}/${segments[1]}/${segments[3]}"))
+    }
+    if host.ends_with(".visualstudio.com") {
+        for i in 1..segments.len()-1 {
+            if segments[i] == "_git" { return .Some(hostdb.lowercase("https://$host/${segments[i-1]}/${segments[i+1]}")) }
+        }
+    }
+    .Some(hostdb.lowercase("https://$host/${hostd_durable.join_strs(segments.view_of(), "/")}"))
+}
+
+priv fn memory_repo_key(project: hostdb.J) -> Option<str>
+    needs { hostd_core.FsNative, hostd_device_workspace.DeviceNative } {
+    if project.is_text("id", hostd_db.HOME_PROJECT_ID) { return .None }
+    let loc = project.object_at("location")?
+    let wsl = loc.is_text("kind", "wsl")
+    let dir = loc.str_at(if wsl { "uncPath" } else { "path" })?
+    if !std.path.is_abs(dir) { return .None }
+    let .Ok(.Some(_)) = hostd_core.stat_info(std.path.join(dir, ".git")) else { return .None }
+    let args: Vec<str> = if wsl {
+        ["-d", loc.text_at("distro"), "--cd", loc.text_at("linuxPath"), "--exec", "git"]
+    } else { ["-C", dir.to_owned()] }
+    for arg in ["remote", "get-url", "origin"] { args.push(arg.clone()) }
+    let opts = hostd_device_workspace.DeviceCmdOpts { timeout_ms: 3000, max_stdout: 16384, max_stderr: 4096 }
+    let .Ok(data) = hostd_device_workspace.run_device_cmd(if wsl { "wsl.exe" } else { "git" }, args, opts) else { return .None }
+    memory_origin_key(std.text.from_utf8_lossy(data))
+}
+
+priv fn memory_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, move body: hostdb.J, now_ms: u64)
+    -> hostd_transport.HttpResponse needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native, hostd_device_workspace.DeviceNative } {
+    let sync = id == "memory-sync"
+    let action = body.text_at("action")
+    let settings = if sync || action == "status" {
+        let .Some(s) = memory_settings(ctx) else { return domain_error(req, 500, "database_error", "") }
+        s
+    } else { hostdb.J.Null }
+    if sync {
+        if body.array_at("entries").is_none() || body.array_at("tombstones").is_none() {
+            return domain_error(req, 400, "invalid_request", "Expected memory entries and tombstones.")
+        }
+        if !settings.is_true("enabled") || !settings.is_true("syncEnabled") {
+            return hostd_transport.json_response(200, r#"{"synced":false,"state":{"entries":[],"tombstones":[]}}"#, req.keep_alive)
+        }
+        let .Ok(projects) = domain_db(ctx, "read_projects", hostdb.J.object()) else { return domain_error(req, 500, "database_error", "") }
+        let keys = hostdb.J.object()
+        for project in projects.as_array() ?? [] {
+            if project.owned_at("id") is .Some(pid) && memory_repo_key(project) is .Some(key) { keys.set_text(pid, key) }
+        }
+        let minimal = req.header("prefer") == .Some("return=minimal")
+        let params = hostdb.record([("state", body), ("projectRepoKeys", keys), ("omitSnapshot", .Bool(minimal))])
+        return match domain_db(ctx, "sync_memory", move params) {
+            .Ok(v) => domain_ok(req, hostdb.record([("synced", .Bool(true)), ("state", v.lift("state"))])),
+            .Err((code, msg)) => domain_error(req, 400, code, msg),
+        }
+    }
+    let read = action == "status" || action == "list"
+    if !read && action != "save" && action != "delete" {
+        return domain_error(req, 400, "invalid_request", "action is required.")
+    }
+    let input = if action == "save" && body.has("entry") { body.lift("entry") } else { move body }
+    let bind = read || action == "delete" || (input.is_text("scope", "project") && input.present("id").is_none())
+    let key: Option<str> = .None
+    if bind && input.owned_at("projectId") is .Some(pid) {
+        let project = match domain_db(ctx, "read_project", hostdb.record([("id", .string(pid))])) {
+            .Ok(v) => v,
+            .Err((code, msg)) => return domain_error(req, 400, code, msg),
+        }
+        if read && project.is_null() { return memory_refusal(req, "project_not_found") }
+        key = memory_repo_key(project)
+    }
+    input.set("repoKey", .maybe(key))
+    input.set_text("action", action)
+    if action == "save" { input.set_text("now", hostd_core.now_iso(now_ms)) }
+    if action == "delete" {
+        input.set_text("deletedAt", hostd_core.now_iso(now_ms))
+        input.set("recordTombstone", .Bool(true))
+    }
+    let op = if read { if action == "status" { "read_memory_status" } else { "read_memory_entries" } } else { "edit_memory_catalog" }
+    let result = match domain_db(ctx, op, move input) {
+        .Ok(v) => v,
+        .Err((code, msg)) => return domain_error(req, 400, code, msg),
+    }
+    if result.str_at("refusal") is .Some(reason) { return memory_refusal(req, reason) }
+    if action == "status" {
+        for k in settings.keys() { result.set(k, settings.copy_at(k)) }
+    }
+    domain_ok(req, hostdb.record([("action", .Str(action)), ("result", result)]))
+}

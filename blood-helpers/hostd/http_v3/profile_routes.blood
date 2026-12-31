@@ -1,0 +1,163 @@
+namespace hostd_http_v3
+
+priv fn profile_env(ctx: ServerContext, key: str) -> Option<str> {
+    let prefix = "$key="
+    for pair in ctx.computer_use_env.inherited_env {
+        if pair.starts_with(prefix) {
+            let value = pair[prefix.len()..pair.len()].trim()
+            if !value.is_empty() { return .Some(value) }
+        }
+    }
+    .None
+}
+
+priv fn profile_name(ctx: ServerContext) -> str {
+    let user = ctx.computer_use_env.user ?? (profile_env(ctx, "USERNAME") ?? "")
+    let home = ctx.computer_use_env.home ?? ""
+    let name = if user.trim().is_empty() { std.path.file_name(home) ?? "You" } else { user.trim() }
+    hostdb.reads.title_case(name.replace(":", " "))
+}
+
+priv fn profile_slug(raw: str) -> str {
+    let s = std.text.ascii_lower_str(raw)
+    let out = ""
+    for i in 0..s.len() {
+        if hostd_core.is_ascii_alnum(s.byte(i)) { out = "$out${s[i..i+1]}" }
+        if out.len() == 40 { break }
+    }
+    if out.is_empty() { "you" } else { out }
+}
+
+priv fn avatar_color(seed: str) -> str {
+    let colors = ["oklch(0.62 0.11 245)", "oklch(0.6 0.14 295)", "oklch(0.58 0.15 25)",
+                  "oklch(0.6 0.13 150)", "oklch(0.66 0.13 78)", "oklch(0.6 0.12 200)"]
+    let units = hostdb.writes.utf16_bytes(seed)
+    let h: u64 = 0
+    let i: u64 = 0
+    while i < units.len() {
+        h = (h * 31 + units[i].to_u64() + 256 * units[i+1].to_u64()) % 4294967296
+        i += 2
+    }
+    if h == 2147483648 { h = 0 }
+    if h > 2147483648 { h = 4294967296 - h }
+    colors[h % 6].clone()
+}
+
+priv fn profile_identity(ctx: ServerContext, body: hostdb.J) -> hostdb.J {
+    let name = body.text_at("name").trim()
+    if name.is_empty() { name = profile_name(ctx) }
+    let handle = body.text_at("handle").trim()
+    let color = body.text_at("avatarColor").trim()
+    let plan = body.text_at("plan").trim()
+    hostdb.record([
+        ("name", .string(name)),
+        ("handle", .Str(profile_slug(if handle.is_empty() { name } else { handle }))),
+        ("avatarColor", .Str(if color.is_empty() { avatar_color(name) } else { color })),
+        ("plan", .Str(if plan.is_empty() { "Local" } else { plan })),
+    ])
+}
+
+priv fn stored_identity(ctx: ServerContext, raw: hostdb.J) -> hostdb.J {
+    let identity = hostdb.J.object()
+    for (key, limit) in [("name", 80u64), ("handle", 40), ("avatarColor", 64), ("plan", 40)] {
+        if key == "plan" && raw.str_at(key).is_none() { continue }
+        let .Some(s) = raw.str_at(key) else { return profile_identity(ctx, .Null) }
+        let i: u64 = 0
+        let chars: u64 = 0
+        while i < s.len() && chars <= limit {
+            i += std.text.decode_char(s, i).len
+            chars += 1
+        }
+        if chars > limit { return profile_identity(ctx, .Null) }
+        identity.set_text(key, s)
+    }
+    identity
+}
+
+priv fn profile_projection(ctx: ServerContext, body: hostdb.J, snapshot: hostdb.J, core: bool, now_ms: u64)
+    -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let offset = body.int_at("utcOffsetMinutes") ?? (body.int_at("offset") ?? 0)
+    let today = body.int_at("todayIndex") ?? current_day_index(now_ms, offset)
+    let scope = body.str_at("scope") ?? "device"
+    let current = snapshot.copy_at("device").text_at("id")
+    let target = body.text_at("deviceId")
+    let other = scope != "all" && !target.trim().is_empty() && target != current
+    let device = snapshot.copy_at("device")
+    for d in snapshot.array_at("devices") ?? [] {
+        if d.is_true("isCurrent") { device = d.clone() }
+        if other && d.is_text("id", target) { device = d.clone(); break }
+    }
+    let params = hostdb.record([("offset", .Int(offset)), ("todayIndex", .Int(today))])
+    if !core { params.set("nowMs", .unsigned(now_ms)) }
+    if body.is_text("window", "7d") { params.set("windowDays", .Int(7)) }
+    if body.is_text("window", "30d") { params.set("windowDays", .Int(30)) }
+    if body.str_at("provider") is .Some(p) && !p.is_empty() { params.set_text("provider", p) }
+    // A foreign device never inherits the local host's usage or accounts.
+    let stats = if other {
+        if core {
+            hostdb.reads.core_stats(hostdb.reads.Core {}, params) catch { hostdb.Fault { message, .. } => return .Err(message) }
+        } else {
+            hostdb.reads.token_stats(hostdb.reads.Usage {}, params) catch { hostdb.Fault { message, .. } => return .Err(message) }
+        }
+    } else {
+        let op = if core { "read_profile_core_stats" } else { "read_profile_token_stats" }
+        match domain_db(ctx, op, move params) {
+            .Ok(v) => v,
+            .Err((_, msg)) => return .Err(msg),
+        }
+    }
+    if other && !core {
+        let costs = stats.lift("costs")
+        costs.set("days", .array())
+        stats.set("costs", costs)
+    }
+    stats.drop("todayIndex")
+    stats.drop("validUntil")
+    if core {
+        if other { stats.drop("recent") }
+        let servers = stats.lift("mcps")
+        for i in 0..servers.len() {
+            let server = servers.lift_item(i)
+            let name = server.text_at("name")
+            let label = hostd_http_v3.providers.mcp_label(name)
+            if name != label { server.set_text("displayName", hostdb.reads.title_case(label)) }
+            servers.put_item(i, mut server)
+        }
+        stats.set("mcps", servers)
+        stats.set("identity", stored_identity(ctx, snapshot.copy_at("identity")))
+    }
+    stats.set_text("scope", scope)
+    stats.set("device", move device)
+    stats.set("generatedAt", .unsigned(now_ms))
+    stats.set("timezoneOffsetMinutes", .Int(offset))
+    .Ok(stats)
+}
+
+priv fn profile_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, body: hostdb.J, now_ms: u64)
+    -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    let stats = id.ends_with("-stats")
+    let code = if stats { "profile_stats_error" } else if id == "profile-devices" { "profile_devices_error" } else { "profile_identity_error" }
+    let status: u64 = if stats { 400 } else { 500 }
+    let .Some(candidate) = oscrypto.uuid() else {
+        return hostd_transport.error_response(status, code, "Unable to allocate device id.", req.keep_alive)
+    }
+    let label = profile_env(ctx, "COMPUTERNAME") ?? (profile_env(ctx, "HOSTNAME") ?? ctx.label.clone())
+    let input = hostdb.record([("candidateId", .Str(candidate)), ("label", .Str(label)),
+        ("platform", .Str(hostd_core.platform_name())), ("now", .unsigned(now_ms)), ("active", .Bool(stats))])
+    if id == "profile-identity" && body.has("name") { input.set("identity", profile_identity(ctx, body)) }
+    let snapshot = match domain_db(ctx, "profile_snapshot", move input) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return domain_error(req, status, code, msg),
+    }
+    if stats {
+        return match profile_projection(ctx, body, snapshot, id == "profile-core-stats", now_ms) {
+            .Ok(v) => domain_ok(req, v),
+            .Err(msg) => domain_error(req, status, code, msg),
+        }
+    }
+    let device = snapshot.lift("device")
+    if id == "profile-devices" {
+        return domain_ok(req, hostdb.record([("devices", snapshot.lift("devices")), ("currentDeviceId", device.copy_at("id"))]))
+    }
+    domain_ok(req, hostdb.record([("device", device), ("identity", stored_identity(ctx, snapshot.copy_at("identity")))]))
+}
