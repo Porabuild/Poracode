@@ -1,0 +1,47 @@
+namespace hostd_bin
+
+test "terminal byte acknowledgements exclude split UTF-8 suffixes" {
+    let decoder = supervisor_host_core.TerminalDecoder.new()
+    assert supervisor_host_core.decode_terminal_chunk(mut decoder, [97, 226, 130]) == "a"
+    assert decoder.pending() == 2
+    assert supervisor_host_core.decode_terminal_chunk(mut decoder, [172, 98]) == "€b"
+    assert decoder.pending() == 0
+    assert supervisor_host_core.decode_terminal_chunk(mut decoder, [226]) == ""
+    assert decoder.pending() == 1
+    assert decoder.finish() == "�"
+    assert decoder.pending() == 0
+    assert decoder.finish().is_empty()
+}
+
+test "incremental executor frames apply the byte bound per line" {
+    let pending = streams.LineBuffer.new(5)
+    assert read_frames(mut pending, "123") is .Ok(lines) && lines.is_empty()
+    assert read_frames(mut pending, "4\n1234\n") is .Ok(rows) && rows.len() == 2 && rows[0] == "1234" && rows[1] == "1234"
+    assert read_frames(mut pending, "12345\n") is .Err(_)
+}
+
+test "git file operations use literal paths and allow repository-wide diffs" {
+    let body = hostdb.record([("filePath", .Str("-file with spaces"))])
+    assert git_args("gitStage", body) is .Ok(argv) && argv.len() == 3 && argv[1] == "--" && argv[2] == "-file with spaces"
+    assert git_args("getGitDiff", hostdb.J.object()) is .Ok(argv) && argv.len() == 1
+    assert git_args("gitStage", hostdb.J.object()) is .Err(_)
+    assert git_args("exec", body) is .Err(_)
+    let create = hostdb.record([("branch", .Str("--help")), ("path", .Str("/tmp/checkout"))])
+    assert git_args("gitAddWorktree", create) is .Err(_)
+}
+
+test "worktree listing preserves spaces, branch slashes and detached heads" {
+    let listing = worktrees("worktree /a b\0HEAD 1234\0branch refs/heads/team/main\0\0worktree /b\0HEAD 5678\0detached\0\0")
+    let .Some(rows) = listing.as_array() else { assert false; return }
+    assert rows.len() == 2 && rows[0].is_true("isMain")
+    assert rows[0].is_text("branch", "team/main") && rows[0].is_text("path", "/a b")
+    assert !rows[1].is_true("isMain") && rows[1].is_text("branch", "")
+}
+
+test "backend flag is consumed without forwarding control values to the host parser" {
+    let cases: Vec<Vec<str>> = [["--serve", "--helper-backend", "blood"], ["--serve", "--helper-backend=blood"]]
+    for flags in cases {
+        assert select_backend(flags) is .Ok((args, mode)) && args.len() == 1 && args[0] == "--serve" && mode == .Some(true)
+    }
+    assert select_backend(["--serve", "--helper-backend"]) is .Err(_)
+}

@@ -7,6 +7,10 @@ pub linear enum LiveSupervisorHook {
     Live(supervisor_host_providers.ThreadSessionService)
 }
 
+pub fn LiveSupervisorHook.attach(move svc: supervisor_host_providers.ThreadSessionService) -> LiveSupervisorHook {
+    .Live(move svc)
+}
+
 pub fn LiveSupervisorHook.dispose(move hook: LiveSupervisorHook)
     needs { std.sys.Process, provider_child.Native } {
     match move hook {

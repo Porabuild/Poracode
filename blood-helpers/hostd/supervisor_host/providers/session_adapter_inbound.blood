@@ -18,10 +18,14 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                     adapter.remote_session_id = .Some(s.session_id.clone())
                     events.push(event_json("session_ready", s.session_id))
                 },
-                .Update(u) => events.push(event_json("session_update", u.session_id)),
+                .Update(u) => match u.kind {
+                    .AgentMessageChunk(.Text(text)) => events.push(event_json("text_delta", text)),
+                    .AgentThoughtChunk(.Text(text)) => events.push(event_json("reasoning_delta", text)),
+                    _ => events.push(event_json("session_update", u.session_id)),
+                },
                 .Prompt(p) => events.push(event_json("turn_completed", p.stop_reason)),
-                .Request(req) => events.push(event_json("control_request", req.name)),
-                .Write(_) => events.push(event_json("control_reply", "")),
+                .Request(req) => { adapter.outbound = .Some(encode_json_line(req.default_reply())) },
+                .Write(value) => { adapter.outbound = .Some(encode_json_line(move value)) },
                 .Result(_) => events.push(event_json("rpc_completed", "")),
                 _ => (),
             }
@@ -31,10 +35,15 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                 err => return .Err(err.message)
             }
             if move decoded is .Some(val) {
-                let handler = codex.NoopHandler {}
+                let handler = SessionNotifications {}
                 let time = codex.Time { now_ms, unix_seconds: now_ms / 1000 }
                 let step = adapter.codex_client.receive(move val, time, mut handler) catch {
                     err => return .Err(err.describe())
+                }
+                if handler.active is .Some(id) { adapter.active_turn_id = .Some(id.clone()) }
+                for delta in handler.text { events.push(event_json("text_delta", delta)) }
+                if move step.write is .Some(bytes) {
+                    adapter.outbound = .Some(std.bytes.Bytes.into_str_lossy(move bytes))
                 }
                 if step.done is .Some(done) {
                     match done {
@@ -57,7 +66,10 @@ pub fn LiveProviderAdapter.feed_inbound_line(
             if frame_opt is .Some(frame) {
                 match frame {
                     .System(sys) => events.push(event_json("system", sys.subtype)),
-                    .Assistant(_) => events.push(event_json("assistant", "")),
+                    .Assistant(msg) => {
+                        let text = msg.text()
+                        if !text.is_empty() { events.push(event_json("text_delta", text)) }
+                    },
                     .Result(res) => events.push(event_json(if res.is_error { "turn_error" } else { "turn_completed" }, res.subtype)),
                     .ControlRequest(req) => events.push(event_json("control_request", req.subtype)),
                     .ControlResponse(_) => events.push(event_json("control_response", "")),
@@ -115,8 +127,11 @@ pub fn LiveProviderAdapter.feed_inbound_line(
             }
         },
         .PiJsonl => {
-            let out = adapter.pi_client.receive_line(std.bytes.of_str(line), now_ms) { _ev =>
-                events.push(event_json("pi_event", ""))
+            let out = adapter.pi_client.receive_line(std.bytes.of_str(line), now_ms) { ev =>
+                if ev is .MessageUpdate(update) && update.delta() is .Some(delta) {
+                    let kind = if update.assistant_message_event is .ThinkingDelta { "reasoning_delta" } else { "text_delta" }
+                    events.push(event_json(kind, delta))
+                }
             } catch { err => return .Err(err.describe()) }
             match out {
                 .Prompt(_) => events.push(event_json("turn_completed", "")),

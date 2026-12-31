@@ -1,0 +1,69 @@
+namespace supervisor_host_providers
+
+// Live owners pump this wire alongside PTY and ACP pipes. Each child is
+// dedicated to one session, so closing the last turn cannot strand idle Node.
+pub fn ThreadSessionService.select_sidecar(svc: ThreadSessionService, kind: str, config: hostdb.J, gui: bool) -> Result<bool, str> {
+    let plan = svc.runtime.dispatcher.resolve(kind) catch { err => return .Err(err.message()) }
+    if plan.provider_id == "grok" && config.has("runtimeVariant") {
+        match config.str_at("runtimeVariant") ?? "" {
+            "sdk" => {
+                if !gui { return .Err("The selected SDK requires chat presentation.") }
+                return .Ok(true)
+            },
+            "cli" | "acp" => (),
+            _ => return .Err("The selected runtime is no longer available."),
+        }
+    }
+    .Ok(gui && plan.lane is .NodeSidecar)
+}
+
+pub fn sidecar_hello(version: str) -> str {
+    let req = sidecar.Request.Hello { protocol_version: sidecar.SIDECAR_PROTOCOL_VERSION, client_version: version.clone() }
+    req.to_line()
+}
+
+pub fn sidecar_open(id: str, thread: str, config: hostdb.J, kind: str, cwd: str) -> str {
+    let req = sidecar.Request.StartSession(sidecar.StartSession {
+        session_id: id.clone(), thread_id: thread.clone(), provider_id: kind.clone(),
+        cwd: cwd.clone(), model: config.owned_at("model"),
+    })
+    req.to_line()
+}
+
+pub fn sidecar_prompt(id: str, prompt: str) -> Option<str> needs { oscrypto.Native } {
+    let turn = oscrypto.uuid()?
+    let req = sidecar.Request.SendPrompt(sidecar.Prompt {
+        session_id: id.clone(), turn_id: turn, prompt: prompt.clone(),
+    })
+    .Some(req.to_line())
+}
+
+pub fn sidecar_stop(id: str, close: bool) -> str {
+    let req = if close { sidecar.Request.EndSession(id.clone()) }
+        else { sidecar.Request.Cancel { session_id: id.clone(), turn_id: .None } }
+    req.to_line()
+}
+
+pub fn sidecar_response(id: str, line: str) -> Result<Option<str>, str> {
+    let event = supervisor_host_core.SidecarHost.parse_event_line(line)?
+    match event {
+        .Hello { protocol_version, .. } => {
+            if protocol_version != sidecar.SIDECAR_PROTOCOL_VERSION { return .Err("Incompatible sidecar version.") }
+            .Ok(.Some(event_json("initialized", "")))
+        },
+        .SessionStarted(sid) => {
+            if sid != id { return .Err("Invalid session.") }
+            .Ok(.Some(event_json("session_ready", "")))
+        },
+        .RuntimeEvent { session_id, event: body } => {
+            if session_id != id { return .Err("Invalid session.") }
+            .Ok(.Some(body.encode()))
+        },
+        .TurnCompleted { session_id, .. } => {
+            if session_id != id { return .Err("Invalid session.") }
+            .Ok(.Some(event_json("turn_completed", "")))
+        },
+        .Error { .. } => .Err("Sidecar reported an error."),
+        _ => .Ok(.None),
+    }
+}

@@ -110,6 +110,7 @@ pub fn parse_loopback_socket_addr(raw: str) -> Result<std.sys.SocketAddr, str> {
 }
 
 pub struct LiveProviderAdapter {
+    pub outbound: Option<str> = .None
     pub lane: AdapterLaneKind
     pub remote_session_id: Option<str> = .None
     pub active_turn_id: Option<str> = .None

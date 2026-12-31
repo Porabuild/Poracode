@@ -1,0 +1,96 @@
+namespace supervisor_host_providers
+
+pub fn structured_env(kind: str) -> Map<str, str> {
+    if kind == "antigravity" {
+        let launch = antigravity.LaunchConfig {}.command()
+        return launch.env
+    }
+    Map.new()
+}
+
+pub fn structured_args(kind: str) -> Option<Vec<str>> {
+    match kind {
+        "pi" => return .Some(["--mode", "rpc"]),
+        "claude" => return .Some(claude_stream.protocol_args()),
+        "codex" => return .Some(["app-server"]),
+        "antigravity" => return .Some(antigravity.args()),
+        "devin" => return .Some(["acp"]),
+        "grok" => { let cfg = grok.LaunchConfig {}; return .Some(cfg.args()) },
+        _ => (),
+    }
+    let manifests = hostdb.read_json(default_class1_acp_manifests_json())?
+    for entry in manifests.as_array()? {
+        if entry.str_at("id") != .Some(kind) { continue }
+        let args: Vec<str> = []
+        for arg in entry.array_at("acpArgs")? { args.push(arg.as_str()?.to_owned()) }
+        return .Some(args)
+    }
+    .None
+}
+
+pub fn ThreadSessionService.open_wire_session(mut svc: ThreadSessionService, thread_id: str, config: hostdb.J, now: u64) -> Result<str, str> {
+    let .Some(idx) = find_entry_index(svc, thread_id) else { return .Err("Session closed.") }
+    let cwd = svc.entries[idx].worktree_path.clone()
+    match svc.entries[idx].adapter.lane {
+        .AcpGeneric | .GrokAcp | .AntigravityAcp => {
+            let resume = svc.entries[idx].adapter.remote_session_id.clone()
+            let frame = try {
+                if resume is .Some(id) { svc.entries[idx].adapter.acp_client.session_load(id, cwd, [])? }
+                else { svc.entries[idx].adapter.acp_client.session_new(cwd, [])? }
+            } catch { err => return .Err(err.describe()) }
+            .Ok(encode_json_line(move frame))
+        },
+        .DevinAcp => {
+            let frame = svc.entries[idx].adapter.devin_client.start_session(devin.DevinStartSession { cwd }) catch {
+                err => return .Err(err.describe())
+            }
+            .Ok(encode_json_line(move frame))
+        },
+        .CodexJsonRpc => {
+            let options = codex.ThreadOptions { model: config.owned_at("model"), sandbox: config.owned_at("sandboxMode"),
+                approval_policy: config.owned_at("approvalPolicy") }
+            let resume = svc.entries[idx].adapter.remote_session_id.clone()
+            let step = try {
+                if resume is .Some(id) {
+                    svc.entries[idx].adapter.codex_client.thread_resume(codex.ThreadResume { thread_id: id.clone(), cwd: .Some(cwd), options }, now)?
+                } else {
+                    svc.entries[idx].adapter.codex_client.thread_start(codex.ThreadStart { cwd, options }, now)?
+                }
+            } catch { err => return .Err(err.describe()) }
+            let .Some(bytes) = move step.write else { return .Err("Missing thread open frame.") }
+            .Ok(std.bytes.Bytes.into_str_lossy(move bytes))
+        },
+        _ => .Err("Session open is not supported on this transport."),
+    }
+}
+
+pub fn ThreadSessionService.take_wire_response(mut svc: ThreadSessionService, thread_id: str) -> Option<str> {
+    let idx = find_entry_index(svc, thread_id)?
+    std.mem.replace(mut svc.entries[idx].adapter.outbound, .None)
+}
+
+pub fn native_stream_enabled() -> bool needs { std.sys.Env } {
+    let value = std.sys.Env.var("PORACODE_CLAUDE_RUST_SPIKE") ?? ""
+    value == "1" || value == "true"
+}
+
+priv struct SessionNotifications {
+    text: Vec<str> = []
+    active: Option<str> = .None
+}
+
+impl codex.Handler for SessionNotifications {
+    fn notify(mut handler: SessionNotifications, move notification: codex.Notification) {
+        match move notification {
+            .AgentMessageDelta { delta, .. } => handler.text.push(delta),
+            .TurnStarted { turn_id, .. } => { handler.active = .Some(turn_id) },
+            _ => (),
+        }
+    }
+    fn started(mut handler: SessionNotifications, turn_id: str) { handler.active = .Some(turn_id.clone()) }
+    fn can_retarget(mut handler: SessionNotifications, previous: str, replacement: str) -> bool { false }
+    fn answer(mut handler: SessionNotifications, id: std.json.Value, method: str, move params: std.json.Value)
+        -> Option<Result<std.json.Value, codex.RpcError>> {
+        .Some(.Err(codex.RpcError.method_not_found(method)))
+    }
+}

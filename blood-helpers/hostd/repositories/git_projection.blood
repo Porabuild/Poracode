@@ -1,0 +1,39 @@
+namespace hostd_repositories
+
+pub fn empty_git_snapshot() -> hostdb.J {
+    let obj = hostdb.J.object()
+    obj.set("revision", .Int(0))
+    for k in ["projects", "targets", "pullRequests", "pullRequestKeyByBranch", "projectPullRequestLists"] {
+        obj.set(k, hostdb.J.object())
+    }
+    obj
+}
+
+pub fn project_git_status(
+    mut inbox: SupervisorInbox, mut bus: hostd_transport.EventBusData,
+    host: str, project: str, status: hostdb.J, now: u64
+) {
+    let rev = (inbox.git_state.unsigned_at("revision") ?? 0) + 1
+    let item = hostdb.J.object()
+    let target = hostdb.J.object()
+    target.set_text("hostId", host)
+    target.set_text("projectId", project)
+    item.set("ref", move target)
+    item.set("status", status.clone())
+    item.set_text("refreshedAt", hostd_core.now_iso(now))
+    let key = "project\0${hostd_core.utf16_len(host)}:$host\0${hostd_core.utf16_len(project)}:$project"
+    let projects = inbox.git_state.copy_at("projects")
+    projects.set(key, item.clone())
+    if projects.serde().len() > 4194304 { return }
+    inbox.git_state.set("revision", .Int(rev.to_i64()))
+    inbox.git_state.set("projects", move projects)
+    let change = hostdb.J.object()
+    change.set(key, move item)
+    let patch = hostdb.J.object()
+    patch.set("revision", .Int(rev.to_i64()))
+    patch.set("projects", move change)
+    let ev = hostdb.J.object()
+    ev.set_text("type", "remote-git-state")
+    ev.set("patch", move patch)
+    let _ = bus.publish("remote-git-state", ev.serde())
+}

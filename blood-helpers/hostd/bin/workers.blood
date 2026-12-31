@@ -230,19 +230,20 @@ priv struct WorkerLoopParams {
     relay_link: Option<hostd_relay_client.RelayLink>
 }
 
-priv fn run_worker_scope(
+priv fn serve_with_supervisor(
     params: WorkerLoopParams,
     ctx: hostd_http_v3.ServerContext,
-    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>, supervisor: SupervisorOptions, cfg: hostd_execd_recovery.ExecdClientConfig
 ) needs {
-    std.sys.Host, std.tasks.Tasks,
+    hostdb.custody.Files, Endpoint,
+    std.sys.Host, std.tasks.Tasks, std.sys.ProcSys, provider_child.Native, paths.Native,
     hostdb.Engine, hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
     hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
     hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative
 } {
     let job_ch: std.sync.Channel<WorkerJob> = std.sync.Channel.new(MAX_CONN_QUEUE)
     // Fit workers strictly within PoolTasks carrier_limit so low-core Windows runners never starve accept/IPC.
-    let worker_count = compute_worker_count(std.tasks.Tasks.carrier_limit(), 4)
+    let worker_count = compute_worker_count(std.tasks.Tasks.carrier_limit(), 5)
     let idle_limit = std.num.min(MAX_IDLE_HTTP, if worker_count > 2 { worker_count - 2 } else { 1 })
     let idle_slots = std.sync.Shared.new_mutex(IdleHttpSlots { active: 0, limit: idle_limit })
     scope {
@@ -289,30 +290,38 @@ priv fn run_worker_scope(
             })
         } else { .None }
 
-        if params.desktop_ipc_mode {
-            let router = hostd_desktop_ipc.DesktopHostRouter.new(ctx.http_base_url, ctx.ws_base_url)
-            if params.desktop_fd3 {
-                if !(std.os.target() is .Windows) {
-                    hostd_desktop_ipc.serve_desktop_v19_connection(hostd_transport.Conn { fd: 3, is_pipe: true }, .None, ctx, mut router)
+        ctx.removals.with_mutex { mut state => { state.supervisor.online = true } }
+        let home = supervisor.home.clone()
+        let controller = fork {
+            if params.desktop_ipc_mode {
+                let router = hostd_desktop_ipc.DesktopHostRouter.new(ctx.http_base_url, ctx.ws_base_url)
+                router.presence.home_dir = home.clone()
+                if params.desktop_fd3 {
+                    if !(std.os.target() is .Windows) {
+                        hostd_desktop_ipc.serve_desktop_v19_connection(hostd_transport.Conn { fd: 3, is_pipe: true }, .None, ctx, mut router)
+                    }
+                } else if params.ipc_fd >= 0 {
+                    while !(shutdown.with_mutex { mut s => s }) && !router.disposed {
+                        let cfd = hostd_transport.NetNative.tcp_accept(params.ipc_fd, 50)
+                        if cfd < 0 { continue }
+                        hostd_desktop_ipc.serve_desktop_v19_connection(hostd_transport.Conn { fd: cfd }, .Some(params.ipc_token.clone()), ctx, mut router)
+                    }
                 }
-            } else if params.ipc_fd >= 0 {
-                while !(shutdown.with_mutex { mut s => s }) && !router.disposed {
-                    let cfd = hostd_transport.NetNative.tcp_accept(params.ipc_fd, 50)
-                    if cfd < 0 { continue }
-                    hostd_desktop_ipc.serve_desktop_v19_connection(hostd_transport.Conn { fd: cfd }, .Some(params.ipc_token.clone()), ctx, mut router)
+            } else {
+                let poll_ipc = if !params.desktop_fd3 && params.ipc_fd >= 0 { params.ipc_fd } else { -1 }
+                let wake_fd = hostd_core.SignalNative.fd()
+                while !check_shutdown_signals(params.exit_on_stdin_eof, shutdown) {
+                    let has_fwd = poll_and_enqueue_forwards(job_ch, ctx.forwards)
+                    let mask = hostd_transport.NetNative.tcp_poll2_wake(params.listen_fd, poll_ipc, wake_fd, if has_fwd { 15 } else { 25 })
+                    if (mask & 1) != 0 { drain_accept(params.listen_fd, false, job_ch) }
+                    if poll_ipc >= 0 && (mask & 2) != 0 { drain_accept(poll_ipc, true, job_ch) }
                 }
             }
-        } else {
-            let poll_ipc = if !params.desktop_fd3 && params.ipc_fd >= 0 { params.ipc_fd } else { -1 }
-            let wake_fd = hostd_core.SignalNative.fd()
-            while !check_shutdown_signals(params.exit_on_stdin_eof, shutdown) {
-                let has_fwd = poll_and_enqueue_forwards(job_ch, ctx.forwards)
-                let mask = hostd_transport.NetNative.tcp_poll2_wake(params.listen_fd, poll_ipc, wake_fd, if has_fwd { 15 } else { 25 })
-                if (mask & 1) != 0 { drain_accept(params.listen_fd, false, job_ch) }
-                if poll_ipc >= 0 && (mask & 2) != 0 { drain_accept(poll_ipc, true, job_ch) }
-            }
+            shutdown.with_mutex { mut s => { s = true } }
         }
+        run_supervisor(move ctx.share(), supervisor, cfg)
         shutdown.with_mutex { mut s => { s = true } }
+        std.tasks.Task.join_ok(move controller)
         hostd_core.SignalNative.wake()
         job_ch.close()
         match move bg_accept { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }

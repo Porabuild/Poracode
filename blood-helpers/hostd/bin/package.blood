@@ -2,6 +2,10 @@ Package {
     name: "hostd_bin"
     entry: "hostd_bin.main"
     deps: [
+        Dep { name: "streams", caps: [] }
+        Dep { name: "hostd_execd_recovery", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+        Dep { name: "supervisor_host_workspace", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+        Dep { name: "paths", caps: [], allow_ffi: true }
         Dep { name: "hostd_profile_owner", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
         Dep { name: "wire", caps: [] }
         Dep { name: "oscrypto", caps: [], allow_ffi: true }
@@ -29,6 +33,9 @@ Package {
         Dep { name: "supervisor_host_providers", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process, .Tty, .Random]
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: ["pc_hd_image_path", "pc_hd_executor_connect", "pc_hd_executor_close", "pc_hd_executor_read", "pc_hd_executor_write"]
+        common: Link { c_sources: ["executor_endpoint.c", "image_path.c"] }
+    }
     test_caps: [.Env, .Fs, .Clock, .Net, .Scheduler, .Process]
 }

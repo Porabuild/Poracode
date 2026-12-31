@@ -141,7 +141,7 @@ pub fn handle_snapshot(ctx: ServerContext, req: hostd_transport.HttpRequest, now
         let proj = hostdb.J.object()
         proj.set("seq", .Int(seq.to_i64()))
         proj.set_text("snapshotEpoch", epoch)
-        // Omit the optional Git projection until a complete revision is available.
+        proj.set("gitState", ctx.removals.with_mutex { mut state => state.supervisor.git_state.clone() })
         proj.set("gitSummaries", hostdb.J.object())
         let params = hostdb.J.object()
         params.set("projection", move proj)

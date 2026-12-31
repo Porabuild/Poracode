@@ -1,0 +1,177 @@
+namespace hostd_bin
+
+priv fn executor_admit(mut ex: Executor, j: hostd_execd_recovery.Journal, mut s: Session, move launch: hostdb.J)
+    -> Result<(), str> needs { hostdb.Engine, hostdb.custody.Files, oscrypto.Native } {
+    if !ex.established || ex.operations.len() >= 64 { return .Err("Executor unavailable.") }
+    let .Some(stream) = oscrypto.uuid() else { return .Err("Stream unavailable.") }
+    launch.set_text("scopeKey", s.thread)
+    launch.set_text("mode", "pty")
+    launch.set("statusRules", hostdb.J.array())
+    launch.set("autoResponseRules", hostdb.J.array())
+    let .Some(digest) = oscrypto.sha256(std.bytes.of_str(launch.serde())) else { return .Err("Launch digest unavailable.") }
+    let request = hostdb.record([("operationId", .Str(s.instance.clone())), ("scopeKey", .Str(s.thread.clone())),
+        ("requestDigest", .Str(std.enc.hex_str(digest))), ("executorInstanceId", .Str(ex.id.clone())),
+        ("openedIncarnation", .Int(ex.incarnation))])
+    let receipt = custody(j, "admitLaunch", move request)?
+    if receipt.str_at("executionGenerationId") != .Some(s.instance) || receipt.str_at("scopeKey") != .Some(s.thread)
+        || receipt.str_at("leaseId").is_none() || receipt.unsigned_at("operationSeq").is_none() {
+        return .Err(hostd_execd_recovery.CONFLICT)
+    }
+    s.identity = hostdb.record([("operationId", .Str(s.instance.clone())), ("operationSeq", receipt.copy_at("operationSeq")),
+        ("executionGenerationId", .Str(s.instance.clone())), ("leaseId", receipt.copy_at("leaseId")),
+        ("streamGenerationId", .Str(stream))])
+    for key in s.identity.keys() { launch.set(key, s.identity.copy_at(key)) }
+    executor_enqueue(mut ex, "start", move launch)?
+    ex.operations.insert(s.instance.clone(), "session:${s.thread}")
+    .Ok(())
+}
+
+priv fn executor_control(mut ex: Executor, s: Session, op: str, move payload: hostdb.J) -> Result<(), str> {
+    for k in s.identity.keys() { payload.set(k, s.identity.copy_at(k)) }
+    executor_enqueue(mut ex, op, move payload)
+}
+
+priv fn executor_flush_session(mut ex: Executor, mut s: Session, renew: bool) -> Result<(), str> {
+    if renew && s.started && !s.closing { executor_control(mut ex, s, "renew", hostdb.J.object())? }
+    if s.input.is_empty() { return .Ok(()) }
+    let raw = std.text.from_utf8_lossy(s.input)
+    s.input = []
+    for line in raw.split("\n") {
+        if line.is_empty() { continue }
+        let .Some(command) = hostdb.read_json(line) else { return .Err("Invalid terminal command.") }
+        let op = command.owned_at("type") ?? ""
+        if op == "input" {
+            s.input_seq += 1
+            command.set("inputSeq", .Int(s.input_seq))
+        }
+        executor_control(mut ex, s, if op == "kill" { "close" } else { op }, move command)?
+    }
+    .Ok(())
+}
+
+priv fn executor_on_event(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: hostd_http_v3.ServerContext,
+    mut svc: supervisor_host_providers.ThreadSessionService, mut s: Session, msg: hostdb.J)
+    -> Result<bool, str> needs { hostdb.Engine, hostdb.custody.Files, std.sys.Clock, oscrypto.Native } {
+    let bad = hostd_execd_recovery.CONFLICT
+    if msg.is_text("type", "readopted") { return adopted(j, mut s, msg) }
+    for field in s.identity.keys() {
+        if msg.copy_at(field).serde() != s.identity.copy_at(field).serde() { return .Err(bad) }
+    }
+    match msg.str_at("type") ?? "" {
+        "started" => {
+            let pid = msg.unsigned_at("pid") ?? 0
+            let job = if std.os.target() is .Windows { "Local\\poracode-execd-${ex.root}-${s.instance}" }
+                else { "pgid:$pid:${s.instance}" }
+            let launch = hostdb.record([("operationId", .Str(s.instance.clone())), ("leaseId", msg.copy_at("leaseId")),
+                ("currentExecutorInstanceId", .Str(ex.id.clone())), ("executorInstanceId", .Str(ex.id.clone())),
+                ("pid", msg.copy_at("pid")), ("creationTicks", msg.copy_at("creationTicks")), ("jobName", .Str(job))])
+            if !custody(j, "recordExecutionStarted", move launch)?.is_true("changed") { return .Err(bad) }
+            if s.closing || !started(ctx, mut svc, mut s) {
+                s.closing = true
+                executor_control(mut ex, s, "close", hostdb.J.object())?
+            }
+        },
+        "output" => {
+            let from = msg.unsigned_at("fromByte") ?? std.u64.MAX
+            let to = msg.unsigned_at("toByte") ?? 0
+            let data = std.enc.base64_decode_vec(msg.str_at("data") ?? "", .Standard) catch { _ => return .Err(bad) }
+            if from != s.received || to <= from || to - from != data.len() { return .Err(bad) }
+            s.received = to
+            if !publish_output(ctx, mut s, data) { return .Err("Terminal scrollback write failed.") }
+            executor_control(mut ex, s, "output-ack", hostdb.record([("committedHighWaterByte", .Int(s.high_water.to_i64()))]))?
+        },
+        "exited" => {
+            if s.decoder.pending() > 0 && !publish_output(ctx, mut s, []) { return .Err("Final output write failed.") }
+            s.exit_code = msg.int_at("exitCode") ?? 1
+        },
+        "retired" => {
+            let proof = msg.copy_at("proof")
+            for flag in ["executorConfirmed", "kernelEmpty", "resourcesJoined", "launchEffectsFenced"] {
+                if !proof.is_true(flag) { return .Err(bad) }
+            }
+            proof.set_text("executorInstanceId", ex.id)
+            proof.set("leaseId", s.identity.copy_at("leaseId"))
+            proof.set("operationSeq", s.identity.copy_at("operationSeq"))
+            let _ = custody(j, "dispatchRetirement", hostdb.record([("operationId", .Str(s.instance.clone()))]))?
+            let claim = hostdb.record([("operationId", .Str(s.instance.clone())), ("currentExecutorInstanceId", .Str(ex.id.clone())),
+                ("currentExecutorOpenedEpoch", ex.authority.copy_at("rootEpoch")),
+                ("currentExecutorOpenedIncarnation", .Int(ex.incarnation)), ("evidence", proof)])
+            let _ = custody(j, "completeExecutorRetirement", move claim)?
+            executor_control(mut ex, s, "collect-final", hostdb.record([("committedHighWaterByte", .Int(s.high_water.to_i64()))]))?
+            return .Ok(false)
+        },
+        "error" => {
+            if msg.is_text("code", "launch") && !s.started {
+                let _ = custody(j, "dispatchRetirement", hostdb.record([("operationId", .Str(s.instance.clone()))]))?
+                let proof = hostdb.record([("executorInstanceId", .Str(ex.id.clone())), ("leaseId", s.identity.copy_at("leaseId")),
+                    ("operationSeq", s.identity.copy_at("operationSeq")), ("launchEffectsFenced", .Bool(true))])
+                let claim = hostdb.record([("operationId", .Str(s.instance.clone())), ("currentExecutorInstanceId", .Str(ex.id.clone())),
+                    ("currentExecutorOpenedEpoch", ex.authority.copy_at("rootEpoch")),
+                    ("currentExecutorOpenedIncarnation", .Int(ex.incarnation)), ("evidence", proof)])
+                let _ = custody(j, "recordExecutorNotAdmitted", move claim)?
+                return .Ok(false)
+            }
+            if !msg.is_text("code", "control") { return .Err("Executor refused the operation.") }
+        },
+        _ => (),
+    }
+    .Ok(true)
+}
+
+priv fn drive_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: hostd_http_v3.ServerContext,
+    mut owner: Owner, mut svc: supervisor_host_providers.ThreadSessionService) -> Result<bool, str>
+    needs { hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, std.sys.Clock } {
+    let now = hostd_core.now_unix_ms()
+    let renew = now >= ex.renewal
+    if renew { ex.renewal = now + 8000 }
+    for id in ex.operations.keys() {
+        let .Some(key) = ex.operations.get_view(id) else { continue }
+        if !renew && owner.sessions.get_view(key) is .Some(active) && active.input.is_empty() { continue }
+        let .Some(s) = owner.sessions.remove(key) else { continue }
+        let result = executor_flush_session(mut ex, mut s, renew)
+        owner.sessions.insert(key.to_owned(), move s)
+        result?
+    }
+    let lines = executor_pump(mut ex, mut owner.scratch)?
+    for line in lines {
+        let .Some(msg) = hostdb.read_json(line) else { return .Err("Invalid executor message.") }
+        if msg.str_at("rootId") != .Some(ex.root) || msg.int_at("v") != .Some(6) { return .Err(hostd_execd_recovery.CONFLICT) }
+        let id = msg.owned_at("executionGenerationId") ?? ""
+        let .Some(key) = ex.operations.get_view(id) else { continue }
+        let .Some(s) = owner.sessions.remove(key) else { continue }
+        let result = executor_on_event(mut ex, j, ctx, mut svc, mut s, msg)
+        if result is .Ok(false) {
+            let _ = ex.operations.remove(id)
+            finish_session(ctx, mut owner, mut svc, s)
+        } else {
+            owner.sessions.insert(key.to_owned(), move s)
+            let _ = result?
+        }
+    }
+    .Ok(!lines.is_empty())
+}
+
+priv fn stop_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: hostd_http_v3.ServerContext,
+    mut owner: Owner, mut svc: supervisor_host_providers.ThreadSessionService)
+    needs { hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
+    defer Endpoint.close(ex.fd)
+    let deadline = hostd_core.now_unix_ms() + 3000
+    for id in ex.operations.keys() {
+        let .Some(k) = ex.operations.get_view(id) else { continue }
+        if owner.sessions.get_view(k) is .Some(s) {
+            if executor_control(mut ex, s, "close", hostdb.J.object()) is .Err(_) { return }
+        }
+    }
+    while !ex.operations.is_empty() && hostd_core.now_unix_ms() < deadline {
+        if drive_executor(mut ex, j, ctx, mut owner, mut svc) is .Err(_) { return }
+        let _ = hostd_core.SignalNative.wait(2)
+    }
+    if !ex.operations.is_empty() || executor_enqueue(mut ex, "shutdown", hostdb.J.object()) is .Err(_) { return }
+    while hostd_core.now_unix_ms() < deadline {
+        let .Ok(lines) = executor_pump(mut ex, mut owner.scratch) else { return }
+        for line in lines {
+            if hostdb.read_json(line) is .Some(msg) && msg.str_at("type") == .Some("shutdown-complete") { return }
+        }
+        let _ = hostd_core.SignalNative.wait(2)
+    }
+}

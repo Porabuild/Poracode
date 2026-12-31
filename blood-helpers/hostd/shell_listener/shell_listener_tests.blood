@@ -2,30 +2,30 @@ namespace hostd_shell_listener
 
 test "shell_bind_allowed enforces count, tls, and host/port rules" {
     let local = hostdb.parse_json("{\"host\":\"127.0.0.1\",\"port\":4321,\"tls\":null}") catch { hostdb.Unreadable { .. } => { assert false; return } }
-    assert shell_bind_allowed(0, local)
-    assert shell_bind_allowed(7, local)
-    assert !shell_bind_allowed(8, local)
+    assert hostd_desktop_ipc.shell_bind_allowed(0, local)
+    assert hostd_desktop_ipc.shell_bind_allowed(7, local)
+    assert !hostd_desktop_ipc.shell_bind_allowed(8, local)
     let wild_zero = hostdb.parse_json("{\"host\":\"0.0.0.0\",\"port\":0}") catch { hostdb.Unreadable { .. } => { assert false; return } }
-    assert shell_bind_allowed(0, wild_zero)
+    assert hostd_desktop_ipc.shell_bind_allowed(0, wild_zero)
     let wild_fixed = hostdb.parse_json("{\"host\":\"0.0.0.0\",\"port\":8080}") catch { hostdb.Unreadable { .. } => { assert false; return } }
-    assert !shell_bind_allowed(0, wild_fixed)
+    assert !hostd_desktop_ipc.shell_bind_allowed(0, wild_fixed)
     let with_tls = hostdb.parse_json("{\"host\":\"127.0.0.1\",\"port\":0,\"tls\":{}}") catch { hostdb.Unreadable { .. } => { assert false; return } }
-    assert !shell_bind_allowed(0, with_tls)
+    assert !hostd_desktop_ipc.shell_bind_allowed(0, with_tls)
     let lan = hostdb.parse_json("{\"host\":\"192.168.1.5\",\"port\":0}") catch { hostdb.Unreadable { .. } => { assert false; return } }
-    assert !shell_bind_allowed(0, lan)
+    assert !hostd_desktop_ipc.shell_bind_allowed(0, lan)
 }
 
 test "handle_shell_request rejects invalid id, invalid bind, and loopback stub" {
     provide { std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative, hostd_transport.NetNative } {
         let listeners = hostd_media.ListenerManager.new()
         defer listeners.close_all()
-        let no_id = handle_shell_request(mut listeners, std.bytes.of_str("{\"op\":\"host.listener.probePort\"}\n"))
+        let no_id = hostd_desktop_ipc.handle_shell_request(mut listeners, std.bytes.of_str("{\"op\":\"host.listener.probePort\"}\n"))
         assert no_id is .Err(e) && e == "invalid listener request"
-        let bad_bind = handle_shell_request(mut listeners, std.bytes.of_str("{\"id\":7,\"op\":\"host.listener.bind\",\"params\":{\"id\":\"l1\",\"applicationProtocol\":1,\"host\":\"0.0.0.0\",\"port\":9999}}\n"))
+        let bad_bind = hostd_desktop_ipc.handle_shell_request(mut listeners, std.bytes.of_str("{\"id\":7,\"op\":\"host.listener.bind\",\"params\":{\"id\":\"l1\",\"applicationProtocol\":1,\"host\":\"0.0.0.0\",\"port\":9999}}\n"))
         assert bad_bind is .Ok(r) && r.contains("\"id\":7") && r.contains("Invalid shell listener")
-        let loop_res = handle_shell_request(mut listeners, std.bytes.of_str("{\"id\":9,\"op\":\"host.loopback.open\",\"params\":{\"id\":\"00000000-0000-0000-0000-000000000001\"}}\n"))
+        let loop_res = hostd_desktop_ipc.handle_shell_request(mut listeners, std.bytes.of_str("{\"id\":9,\"op\":\"host.loopback.open\",\"params\":{\"id\":\"00000000-0000-0000-0000-000000000001\"}}\n"))
         assert loop_res is .Ok(r) && r.contains("\"id\":9") && r.contains("\"ok\":false")
-        let probe = handle_shell_request(mut listeners, std.bytes.of_str("{\"id\":11,\"op\":\"host.listener.probePort\",\"params\":{\"host\":\"127.0.0.1\",\"port\":0}}\n"))
+        let probe = hostd_desktop_ipc.handle_shell_request(mut listeners, std.bytes.of_str("{\"id\":11,\"op\":\"host.listener.probePort\",\"params\":{\"host\":\"127.0.0.1\",\"port\":0}}\n"))
         assert probe is .Ok(r) && r.contains("\"id\":11") && r.contains("\"ok\":true")
     }
 }

@@ -99,6 +99,7 @@ pub struct ComputerUseRpcHook {
 }
 
 pub struct DesktopPresenceState {
+    pub home_dir: Option<str> = .None
     pub renderer_window_present: bool = false
     pub update_status_json: str = "null"
     pub git_supplemental_json: Option<str> = .None
@@ -151,7 +152,7 @@ pub fn dispatch_service_rpc(
     payload: hostdb.J,
     now_ms: u64
 ) -> Result<str, str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+    needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
     if !is_service_procedure(name) {
         return .Err("Unknown service procedure: $name")
     }
@@ -387,10 +388,14 @@ pub fn dispatch_service_rpc(
         },
         // --- Managed SSH (3) ---
         "sshDiscoverHosts" => {
-            let res = ctx.managed_ssh.with_mutex { mut ssh => ssh.discover_hosts() }?
+            let res = ctx.managed_ssh.with_mutex { mut ssh => {
+                if ssh.closing { return Result<hostdb.J, str>.Err("The SSH utility is shutting down.") }
+                let .Some(cfg) = ssh.config else { return Result<hostdb.J, str>.Err("SSH environment assets are not configured.") }
+                hostd_managed_ssh.discover_hosts_with_home(cfg.ssh_config_file, presence.home_dir)
+            } }?
             .Ok(res.serde())
         },
-        "sshConnect" => handle_ssh_connect(ctx, payload),
+        "sshConnect" => handle_ssh_connect(ctx, payload, presence.home_dir),
         "sshDisconnect" => {
             let cid = (payload.owned_at("connectionId") ?? "").trim()
             if cid.is_empty() { return .Err("connectionId must be a non-empty string.") }

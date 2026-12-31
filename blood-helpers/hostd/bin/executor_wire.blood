@@ -1,0 +1,155 @@
+namespace hostd_bin
+
+priv extern service Endpoint {
+    fn connect(name: [u8]) -> i64 = "pc_hd_executor_connect"
+    fn read(handle: i64, mut out: [u8]) -> i64 = "pc_hd_executor_read"
+    fn write(handle: i64, data: [u8]) -> i64 = "pc_hd_executor_write"
+    fn close(handle: i64) = "pc_hd_executor_close"
+}
+
+priv struct Executor {
+    fd: i64 = -1
+    id: str
+    root: str
+    authority: hostdb.J
+    incarnation: i64
+    migration: str
+    endpoint: str
+    expected_proof: str = ""
+    binding: hostdb.J = .Null
+    receipt: hostdb.J = .Null
+    ordinal: i64 = 0
+    last: i64 = 0
+    established: bool = false
+    pending: streams.LineBuffer = streams.LineBuffer.new(1048576)
+    output: Vec<u8> = []
+    sent: u64 = 0
+    survivors: Vec<hostdb.J> = []
+    operations: Map<str, str> = Map.new()
+    renewal: u64 = 0
+}
+
+priv fn executor_enqueue(mut ex: Executor, kind: str, move data: hostdb.J) -> Result<(), str> {
+    if kind != "connect" { data.set("v", .Int(6)) }
+    data.set_text("type", kind)
+    data.set_text("rootId", ex.root)
+    for name in ["connect", "inventory-next", "inventory-commit", "open", "start", "shutdown", "readopt"] {
+        if kind != name { continue }
+        data.set("rootEpoch", ex.authority.copy_at("rootEpoch"))
+        data.set("authorityInstanceId", ex.authority.copy_at("authorityInstanceId"))
+    }
+    let raw = data.serde()
+    if raw.len() >= 1048576 || ex.output.len() + raw.len() >= 16777216 { return .Err("Executor queue exhausted.") }
+    ex.output.append_move(std.bytes.of_str(raw))
+    ex.output.push(10)
+    .Ok(())
+}
+
+priv fn executor_pump(mut ex: Executor, mut scratch: Vec<u8>) -> Result<Vec<str>, str> needs { Endpoint } {
+    if ex.output.len() > ex.sent {
+        let n = Endpoint.write(ex.fd, ex.output[ex.sent..ex.output.len()])
+        if n < 0 { return .Err("Executor disconnected.") }
+        ex.sent += n.to_u64()
+        if ex.sent == ex.output.len() { ex.sent = 0; ex.output = [] }
+    }
+    let n = Endpoint.read(ex.fd, mut scratch[0..65536])
+    if n < 0 { return .Err("Executor disconnected.") }
+    read_frames(mut ex.pending, scratch[0..n.to_u64()])
+}
+
+priv fn custody(j: hostd_execd_recovery.Journal, action: str, move payload: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine, hostdb.custody.Files } {
+    payload.set("authority", j.authority.clone())
+    let answer = j.commit(action, move payload)?
+    let receipt = answer.copy_at("receipt")
+    if !answer.has("receipt") || receipt.has("contradiction") { return .Err(hostd_execd_recovery.CONFLICT) }
+    .Ok(receipt)
+}
+
+priv fn executor_challenge(mut ex: Executor, raw: str, hello_data: hostdb.J, key: Vec<u8>) -> Result<(), str>
+    needs { oscrypto.Native } {
+    if hello_data.str_at("type") != .Some("server-challenge") || hello_data.str_at("executorInstanceId") != .Some(ex.id)
+        || hello_data.str_at("migrationId") != .Some(ex.migration) || hello_data.str_at("pipeEndpoint") != .Some(ex.endpoint)
+        || hello_data.int_at("protocolVersion") != .Some(6) { return .Err(hostd_execd_recovery.CONFLICT) }
+    let .Some(nonce_bytes) = oscrypto.random(24) else { return .Err("No client nonce.") }
+    let nonce = std.enc.hex_str(nonce_bytes)
+    let epoch = ex.authority.int_at("rootEpoch") ?? 0
+    let instance = ex.authority.owned_at("authorityInstanceId") ?? ""
+    let transcript = std.bytes.Bytes.new()
+    for part in ["execd-v6", ex.migration.clone(), raw.clone(), ex.endpoint.clone(), ex.root.clone(),
+        "$epoch", instance, "${ex.incarnation}", nonce.clone()] {
+        transcript.push_str(part)
+        transcript.push_byte(0)
+    }
+    let .Some(proof) = oscrypto.hmac(key, transcript) else { return .Err("Executor authentication unavailable.") }
+    transcript.push_byte(1)
+    let .Some(server) = oscrypto.hmac(key, transcript) else { return .Err("Executor authentication unavailable.") }
+    ex.expected_proof = std.enc.hex_str(server)
+    executor_enqueue(mut ex, "connect", hostdb.record([("protocolVersion", .Int(6)), ("migrationId", .Str(ex.migration.clone())),
+        ("executorInstanceId", .Str(ex.id.clone())), ("clientNonce", .Str(nonce)),
+        ("clientProof", .Str(std.enc.hex_str(proof))), ("incarnation", .Int(ex.incarnation))]))
+}
+
+priv fn executor_inventory_next(mut ex: Executor) -> Result<(), str> {
+    let payload = hostdb.record([("snapshotId", ex.binding.copy_at("snapshotId")),
+        ("ordinal", .Int(ex.ordinal)), ("afterSeq", .Int(ex.last))])
+    executor_enqueue(mut ex, "inventory-next", move payload)
+}
+
+priv fn executor_inventory_step(mut ex: Executor, j: hostd_execd_recovery.Journal, msg: hostdb.J)
+    -> Result<(), str> needs { hostdb.Engine, hostdb.custody.Files } {
+    let bad = hostd_execd_recovery.CONFLICT
+    if msg.int_at("v") != .Some(6) || msg.str_at("rootId") != .Some(ex.root) { return .Err(bad) }
+    let kind = msg.owned_at("type") ?? ""
+    if kind == "inventory-begin" && ex.binding.is_null() {
+        let b = msg.copy_at("binding")
+        if b.str_at("executorInstanceId") != .Some(ex.id) || b.str_at("rootId") != .Some(ex.root)
+            || b.str_at("migrationId") != .Some(ex.migration) || b.int_at("incarnation") != .Some(ex.incarnation) {
+            return .Err(bad)
+        }
+        let _ = custody(j, "beginInventoryV6", hostdb.record([("binding", b.clone())]))?
+        ex.binding = b
+        return executor_inventory_next(mut ex)
+    }
+    if ex.binding.is_null() || msg.str_at("snapshotId") != ex.binding.str_at("snapshotId") { return .Err(bad) }
+    let record = hostdb.record([("binding", ex.binding.clone())])
+    if kind == "inventory-page" && ex.receipt.is_null() {
+        let page = hostdb.record([("ordinal", msg.copy_at("ordinal")), ("afterSeq", msg.copy_at("afterSeq")),
+            ("items", msg.copy_at("items"))])
+        record.set("page", move page)
+        let ack = custody(j, "stageInventoryPageV6", move record)?
+        if msg.array_at("items") is .Some(items) {
+            for item in items {
+                if item.is_text("state", "orphaned") {
+                    if ex.survivors.len() >= 64 { return .Err(bad) }
+                    ex.survivors.push(item.clone())
+                }
+            }
+        }
+        ex.ordinal += 1
+        if ack.int_at("nextOrdinal") != .Some(ex.ordinal) { return .Err(bad) }
+        ex.last = ack.int_at("lastSeq") ?? 0
+        return executor_inventory_next(mut ex)
+    }
+    if kind == "inventory-end" && ex.receipt.is_null() {
+        record.set("end", hostdb.record([("pageCount", msg.copy_at("pageCount")), ("lastSeq", msg.copy_at("lastSeq"))]))
+        ex.receipt = custody(j, "prepareInventoryV6", move record)?
+        let request = hostdb.record([("snapshotId", msg.copy_at("snapshotId")), ("receiptId", ex.receipt.copy_at("receiptId"))])
+        return executor_enqueue(mut ex, "inventory-commit", move request)
+    }
+    if ex.receipt.is_null() || msg.str_at("receiptId") != ex.receipt.str_at("receiptId") { return .Err(bad) }
+    record.set("receipt", ex.receipt.clone())
+    if kind == "inventory-fenced" {
+        let _ = custody(j, "fenceInventoryV6", move record)?
+        return executor_enqueue(mut ex, "open", hostdb.record([("snapshotId", msg.copy_at("snapshotId")), ("receiptId", msg.copy_at("receiptId"))]))
+    }
+    if kind != "opened" { return .Err(bad) }
+    let _ = custody(j, "activateInventoryV6", move record)?
+    let confirm = hostdb.record([("rootId", .Str(ex.root.clone())), ("rootEpoch", ex.authority.copy_at("rootEpoch")),
+        ("authorityInstanceId", ex.authority.copy_at("authorityInstanceId")), ("executorInstanceId", .Str(ex.id.clone())),
+        ("currentExecutorInstanceId", .Str(ex.id.clone())), ("controllerIncarnation", .Int(ex.incarnation)),
+        ("currentExecutorInventoryRequired", .Bool(false))])
+    let _ = custody(j, "confirmExecutorEpochOpened", move confirm)?
+    ex.established = true
+    .Ok(())
+}

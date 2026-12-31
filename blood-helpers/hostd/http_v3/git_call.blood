@@ -1,0 +1,47 @@
+namespace hostd_http_v3
+
+priv fn procedure_scope(name: str) -> str {
+    match name {
+        "readTerminalScrollback" | "readTerminalSnapshot" => "terminal:read",
+        "getGitStatus" | "getGitDiff" | "gitListWorktrees" | "gitListBranches" => "session:read",
+        "gitStage" | "gitUnstage" | "gitStageAll" | "gitUnstageAll" | "gitCommit" | "gitAddWorktree" => "session:operate",
+        "startThread" | "ensureThreadRunning" | "sendThreadInput" | "interruptThread" | "closeThread" => "session:operate",
+        _ => "",
+    }
+}
+
+priv fn supervisor_reply(
+    ctx: ServerContext, req: hostd_transport.HttpRequest, sid: str, original: hostdb.J,
+    method: str, payload: hostdb.J, procedure: bool
+) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
+    let reopen = method == "ensureThreadRunning" || (method == "startThread" && payload.is_true("ensureRunning"))
+    let cmd_id: Option<str> = if reopen || procedure_scope(method) == "session:read" || method == "writeTerminal" || method == "resizeTerminal" {
+        .None
+    } else { match parse_command_id(req) { .Ok(id) => id, .Err(r) => return r } }
+    let claim = ctx.db.with_mutex { mut db => {
+        ctx.unsaved_settlements.with_mutex { mut us => {
+            hostd_db.claim_command_with_unsaved(mut db, mut us, cmd_id, req.path, .Some(sid.clone()), original.clone())
+        } }
+    } }
+    let receipt = match claim {
+        .Ok(value) => value,
+        .Err(rej) => return reject_response(rej, req.keep_alive),
+    }
+    match hostd_repositories.call_owner(ctx.removals, method, payload) {
+        .Ok(reply) => {
+            let raw = if procedure {
+                if reply.is_null() { "{}" } else { "{\"result\":${reply.serde()}}" }
+            } else if reply.is_null() { "{\"ok\":true}" } else { reply.serde() }
+            ctx.db.with_mutex { mut db => receipt.complete_tracked(mut db, ctx.unsaved_settlements, raw) }
+            hostd_transport.json_response(200, raw, req.keep_alive)
+        },
+        .Err(err) => {
+            ctx.db.with_mutex { mut db => {
+                if err.code == "command_outcome_uncertain" {
+                    receipt.uncertain_tracked(mut db, ctx.unsaved_settlements)
+                } else { receipt.fail_tracked(mut db, ctx.unsaved_settlements) }
+            } }
+            domain_err_response(err, req.keep_alive)
+        }
+    }
+}

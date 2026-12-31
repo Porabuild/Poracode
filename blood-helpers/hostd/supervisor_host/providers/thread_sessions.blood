@@ -13,6 +13,7 @@ pub struct LiveSessionRequest {
     pub agent_kind: str
     pub command: str
     pub model: str = "default"
+    pub sidecar: bool = false
     pub remote_session_id: Option<str> = .None
     pub opencode_addr: Option<str> = .None
     pub opencode_auth: Option<str> = .None
@@ -79,7 +80,7 @@ priv fn find_entry_index(svc: ThreadSessionService, thread_id: str) -> Option<u6
 priv fn retire_entry_at(mut svc: ThreadSessionService, idx: u64) {
     svc.entries[idx].active = false
     svc.entries[idx].adapter.close_adapter()
-    svc.entries[idx].adapter.lane = .NodeSidecar
+    let _ = svc.entries.swap_remove(idx) catch { NotFound { .. } => return }
 }
 
 pub fn ThreadSessionService.open_session(
@@ -101,6 +102,10 @@ pub fn ThreadSessionService.open_session(
     let plan = svc.runtime.dispatcher.resolve(req.agent_kind) catch {
         err => return .Err(supervisor_host_core.sup_err(400, "unknown_provider", err.message()))
     }
+    if req.sidecar {
+        plan.lane = .NodeSidecar
+        plan.class = .Class3NodeSidecar
+    }
     let spec = AdapterLaunchSpec {
         provider_id: plan.provider_id.clone(),
         cwd: req.worktree_path.clone(),
@@ -118,6 +123,7 @@ pub fn ThreadSessionService.open_session(
     let session = svc.runtime.open_session(supervisor_host_core.OpenSessionRequest {
         thread_id: req.thread_id.clone(),
         provider_id: req.agent_kind.clone(),
+        sidecar: req.sidecar,
         command: req.command.clone(),
         cwd: req.worktree_path.clone(),
         now_ms: req.now_ms,

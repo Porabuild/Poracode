@@ -1,0 +1,27 @@
+namespace hostd_http_v3
+
+priv fn inventory(ctx: ServerContext, req: hostd_transport.HttpRequest, kind: str, now: u64) -> hostd_transport.HttpResponse
+    needs { oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
+    if require_auth(ctx, req, "session:read", now) is .Err(r) { return r }
+    let result = hostd_repositories.call_owner(ctx.removals, "getAgentStatuses", hostdb.J.object())
+    let statuses = match result {
+        .Ok(v) => v,
+        .Err(err) => {
+            if err.code != "supervisor_unavailable" { return domain_err_response(err, req.keep_alive) }
+            hostdb.record([("windows", hostdb.J.array()), ("wsl", hostdb.J.array()), ("updatedAt", .Str(hostd_core.now_iso(now)))])
+        },
+    }
+    if kind.is_empty() { return hostd_transport.json_response(200, statuses.serde(), req.keep_alive) }
+    for env in ["windows", "wsl"] {
+        if statuses.array_at(env) is .Some(rows) {
+            for row in rows {
+                if row.str_at("kind") != .Some(kind) { continue }
+                let caps = row.copy_at("capabilities")
+                let commands = if caps.array_at("slashCommands").is_some() { caps.copy_at("slashCommands") } else { hostdb.J.array() }
+                let out = hostdb.record([("kind", .Str(kind.clone())), ("commands", commands)])
+                return hostd_transport.json_response(200, out.serde(), req.keep_alive)
+            }
+        }
+    }
+    hostd_transport.error_response(404, "agent_not_found", "No detected agent \"$kind\".", req.keep_alive)
+}

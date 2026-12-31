@@ -1,0 +1,146 @@
+namespace hostd_bin
+
+priv fn publish_status(ctx: hostd_http_v3.ServerContext, tid: str, status: str) -> bool needs { hostdb.Engine } {
+    let event = hostdb.record([("type", .Str("thread-state")), ("threadId", .Str(tid.clone())),
+        ("status", .Str(status.clone())), ("attention", .Str("none"))])
+    let applied = ctx.db.with_mutex { mut db => db.exec_op_code("persist_thread_state", event.clone()) }
+    if !(applied is .Ok(.Bool(true))) { return false }
+    ctx.bus.with_mutex { mut bus => { let _ = bus.publish("thread-state", event.serde()) } }
+    true
+}
+
+priv fn started(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session) -> bool needs { hostdb.Engine, oscrypto.Native, std.sys.Clock } {
+    if s.started || s.closing { return false }
+    if !s.prompt.is_empty() {
+        let data = if s.structured { s.prompt.clone() } else { "${s.prompt}\r" }
+        if send_input(mut s, mut svc, data) is .Err(_) { return false }
+    }
+    if s.agent && !publish_status(ctx, s.thread, if s.prompt.is_empty() { "idle" } else { "working" }) { return false }
+    s.prompt = ""
+    s.started = true
+    s.deadline = 0
+    reply(ctx, s.ticket, .Ok(session_result(s)))
+    s.ticket = 0
+    true
+}
+
+priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, line: str, now: u64) -> bool
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.FsNative } {
+    if s.structured {
+        let .Some(gen) = svc.active_generation(s.thread) else { return false }
+        let events: Vec<str> = if s.sidecar {
+            match supervisor_host_providers.sidecar_response(s.instance, line) {
+                .Ok(.Some(raw)) => [raw],
+                .Ok(.None) => [],
+                .Err(_) => return false,
+            }
+        } else {
+            let .Ok(items) = svc.feed_inbound_line(s.thread, gen, line, now) else { return false }
+            let _ = svc.runtime.event_buffer.drain_thread(s.thread)
+            items
+        }
+        if svc.take_wire_response(s.thread) is .Some(frame) && !queue_frame(mut s, frame) { return false }
+        for raw in events {
+            let .Some(event) = hostdb.read_json(raw) else { return false }
+            let kind = event.owned_at("type") ?? ""
+            if kind == "initialized" {
+                if s.sidecar {
+                    let frame = std.mem.replace(mut s.opening, "")
+                    if frame.is_empty() || !queue_frame(mut s, frame) { return false }
+                    continue
+                }
+                let .Ok(open) = svc.open_wire_session(s.thread, s.before, now) else { return false }
+                s.acknowledge = true
+                if !queue_frame(mut s, open) { return false }
+                continue
+            }
+            if kind == "session_ready" {
+                if !started(ctx, mut svc, mut s) { return false }
+                continue
+            }
+            if !persist_event(ctx, mut s, event) { return false }
+            if kind == "turn_completed" || kind == "turn_error" {
+                if !publish_status(ctx, s.thread, if kind == "turn_completed" { "idle" } else { "error" }) { return false }
+            }
+        }
+        return true
+    }
+    let .Some(msg) = hostdb.read_json(line) else { return false }
+    let result = git_result(ctx, s, msg, now)
+    if s.method == "prepareWorktree" && result is .Ok(_) {
+        match enqueue_setup(ctx, s) {
+            .Ok(true) => { s.ticket = 0; return false },
+            .Ok(false) => (),
+            .Err(err) => { result = .Err(err.clone()) },
+        }
+    }
+    reply(ctx, s.ticket, move result)
+    s.ticket = 0
+    false
+}
+
+priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
+    mut svc: supervisor_host_providers.ThreadSessionService, session: Session)
+    needs { hostdb.Engine, std.sys.Clock } {
+    if session.ticket != 0 { reply(ctx, session.ticket, .Err(failed("Process closed before confirming the request."))) }
+    if session.git_class is .Some(class) {
+        owner.git.release(class, git_environment())
+        return
+    }
+    if session.agent {
+        let _ = hostd_repositories.retire_thread_runtime_ordered(mut svc, ctx.db, ctx.bus, session.thread, hostd_core.now_unix_ms())
+    }
+    if !session.started { return }
+    ctx.bus.with_mutex { mut bus => {
+        for kind in ["terminal-exited", "thread-exited"] {
+            if session.structured && kind == "terminal-exited" { continue }
+            let ev = hostdb.record([("type", .Str(kind.clone())), ("threadId", .Str(session.thread.clone())),
+                ("exitCode", .Int(session.exit_code))])
+            let _ = bus.publish(kind, ev.serde())
+        }
+    } }
+}
+
+priv fn persist_event(ctx: hostd_http_v3.ServerContext, mut session: Session, event: hostdb.J) -> bool
+    needs { hostdb.Engine } {
+    let events = hostdb.J.array()
+    let item = "${session.instance}:${session.turn}"
+    let kind = event.owned_at("type") ?? ""
+    match kind {
+        "text_delta" | "reasoning_delta" => {
+            if !session.emitted {
+                events.push(hostdb.record([("type", .Str("item.started")), ("itemType", .Str("assistant_message")), ("itemId", .Str(item.clone()))]))
+                session.emitted = true
+            }
+            let stream = if kind == "text_delta" { "assistant_text" } else { "reasoning_text" }
+            events.push(hostdb.record([("type", .Str("content.delta")), ("itemId", .Str(item.clone())),
+                ("stream", .Str(stream)), ("delta", event.copy_at("text"))]))
+        },
+        "turn_completed" | "turn_error" => {
+            if session.emitted {
+                events.push(hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(item.clone()))]))
+            }
+            events.push(hostdb.record([("type", .Str("turn.completed")), ("turnId", .Str(item)),
+                ("state", .Str(if kind == "turn_completed" { "completed" } else { "failed" }))]))
+        },
+        _ => {
+            if !session.sidecar { return true }
+            events.push(event.clone())
+        },
+    }
+    let params = hostdb.record([("threadId", .Str(session.thread.clone())), ("events", events.clone())])
+    let result = ctx.db.with_mutex { mut db => db.exec_op_code("apply_thread_runtime_events", move params) }
+    if !(result is .Ok(v) && v.is_text("outcome", "committed")) { return false }
+    if events.as_array() is .Some(batch) {
+        ctx.bus.with_mutex { mut bus => {
+            for ev in batch {
+                let envelope = hostdb.record([("type", .Str("thread-runtime-event")),
+                    ("threadId", .Str(session.thread.clone())), ("event", ev.clone())])
+                let _ = bus.publish("thread-runtime-event", envelope.serde())
+            }
+        } }
+    }
+    true
+}
