@@ -725,7 +725,14 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     "native/rust-toolchain.toml",
   ])
     assert(affectsBloodHelpers([path]));
-  assert(!affectsBloodHelpers(["src/renderer/app.tsx", "native/hostd/src/main.rs"]));
+  assert(
+    !affectsBloodHelpers([
+      "src/renderer/app.tsx",
+      "native/hostd/src/main.rs",
+      "blood-helpers/HANDOVER.md",
+      "blood-helpers/upstream/index.md",
+    ]),
+  );
   const workflow = (file) => parse(readFileSync(".github/workflows/" + file + ".yml", "utf8"));
   const build = workflow("_blood-helpers").jobs.helpers;
   const rows = [...build.strategy.matrix.include.matchAll(/'(\[[^']+\])'/gu)].map((match) =>
