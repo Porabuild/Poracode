@@ -39,6 +39,28 @@ function writeStubFrontend(path, payload) {
   });
 }
 
+void test(
+  "rejects a linked target directory before probing its binary",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const root = scratch(t);
+    const sourcePath = join(root, "source");
+    mkdirSync(sourcePath);
+    symlinkSync(root, join(sourcePath, "linux-arm64"));
+    writeStubFrontend(join(root, "poracode-blood-frontend"), {
+      frontend: "poracode-blood-frontend",
+      frontendVersion: "0.4.0",
+      protocolVersion: 1,
+      platform: "linux",
+      arch: "arm64",
+    });
+    assert.throws(
+      () => stageBloodFrontend({ sourcePath, outDir: join(root, "out"), target: "linux-arm64" }),
+      /symlink/u,
+    );
+  },
+);
+
 void test("skips cleanly without deleting pre-staged output unless --clean is passed", (t) => {
   const root = scratch(t);
   const out = join(root, "resources/blood-frontend");

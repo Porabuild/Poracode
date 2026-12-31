@@ -408,7 +408,11 @@ export function checkBlood(root, platform, arches) {
 /** Asks a packaged host whether it selects the set that lies next to it. */
 export function checkHostSelection(resources, platform = process.platform, arch = process.arch) {
   const name = "poracode-hostd" + (platform === "win32" ? ".exe" : "");
-  const hostd = join(resources, "hostd", platform + "-" + arch, name);
+  const universal = join(resources, "hostd", "darwin-universal", name);
+  const hostd =
+    platform === "darwin" && existsSync(universal)
+      ? universal
+      : join(resources, "hostd", platform + "-" + arch, name);
   const plan = () =>
     JSON.parse(
       execFileSync(hostd, ["--helper-plan-v1", resources], {

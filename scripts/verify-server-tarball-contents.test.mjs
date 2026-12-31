@@ -1,17 +1,71 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { assertNoLinkEntries, webClientIdentity } from "./assemble-server-tarball.mjs";
 import {
   requiredServerTarballMembers,
   verifyServerTarballContents,
 } from "./verify-server-tarball-contents.mjs";
 
 const execFileAsync = promisify(execFile);
+
+void test("link validation returns a globally sorted inventory and rejects nested links", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "web-inventory-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "assets"));
+  const files = [
+    join(root, "index.html"),
+    join(root, "assets", "app.js"),
+    join(root, "assets.json"),
+  ];
+  for (const file of files) await writeFile(file, "fixture");
+  assert.deepEqual(assertNoLinkEntries(root), files.toSorted());
+  if (process.platform !== "win32") {
+    await symlink(files[0], join(root, "assets", "linked"));
+    assert.throws(() => assertNoLinkEntries(root), /symbolic link.*assets\/linked/u);
+  }
+});
+
+void test("a Blood web client needs both Wasm modules under the index build hash", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "web-blood-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const hash = "0123456789abcdef0123";
+  const assets = join(root, "assets", hash);
+  await mkdir(assets, { recursive: true });
+  await writeFile(
+    join(root, "index.html"),
+    `<script type="module" src="./assets/${hash}/app.js"></script>`,
+  );
+  await writeFile(join(assets, "app.js"), "app");
+  await writeFile(join(root, "manifest.webmanifest"), "{}");
+  await writeFile(join(root, "service-worker.js"), "worker");
+  await mkdir(join(root, "assets", "old"));
+  const wasm = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
+  await writeFile(join(root, "assets", "old", "surface.wasm"), wasm);
+  assert.throws(() => webClientIdentity(root), /surface.wasm/u);
+  await writeFile(join(assets, "surface.wasm"), wasm);
+  assert.throws(() => webClientIdentity(root), /kodaqr.wasm/u);
+  await writeFile(join(assets, "kodaqr.wasm"), wasm);
+  assert.equal(webClientIdentity(root).files, 7);
+});
+
+void test("nightly target inventory exempts Windows arm64 and includes both x64 hostd roles", async (t) => {
+  const overlay = await mkdtemp(join(tmpdir(), "server-blood-"));
+  t.after(() => rm(overlay, { recursive: true, force: true }));
+  const targets = ["win32-arm64", "win32-x64"];
+  await writeFile(join(overlay, "overlay.json"), JSON.stringify({ formatVersion: 1, targets }));
+  const env = { PORACODE_RELEASE_CHANNEL: "nightly" };
+  const members = requiredServerTarballMembers(overlay, targets, env);
+  for (const role of ["profile-owner", "shell-listener"]) {
+    assert(members.includes(`resources/blood-helpers/hostd/win32-x64/poracode-${role}.exe`));
+  }
+  assert(!members.some((path) => path.includes("blood-helpers/") && path.includes("win32-arm64")));
+});
 
 void test("the command-line entrypoint fails closed", () => {
   const result = spawnSync(

@@ -224,6 +224,24 @@ function fixture(root, platform, arches, entries = blood.layout(platform, arches
   }
 }
 
+void test(
+  "checks the packaged universal macOS host before any thin override",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const root = scratch(t);
+    const dir = join(root, "hostd", "darwin-universal");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "poracode-hostd"),
+      `#!/bin/sh
+echo '{"status":{"activeBackend":"blood"}}'
+`,
+      { mode: 0o755 },
+    );
+    checkHostSelection(root, "darwin", "arm64");
+  },
+);
+
 // The stand-in for the packaged host is a shell script.
 void test(
   "a package is refused when its own host does not select the set",
@@ -686,6 +704,9 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     "scripts/prepare-blood-helpers.mjs",
     "scripts/build-blood-helpers.py",
     "scripts/prepare-credstore.mjs",
+    "scripts/prepare-hostd.mjs",
+    "build/blood-frontend.cjs",
+    "scripts/prepare-blood-frontend.mjs",
     "scripts/prepare-relay.mjs",
     "scripts/prepare-cli.mjs",
     "scripts/lib/native-helper-prepare.mjs",

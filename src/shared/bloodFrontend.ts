@@ -5,6 +5,7 @@ export const BLOOD_FRONTEND_MANIFEST_FORMAT_VERSION = 1 as const;
 export const BLOOD_FRONTEND_PROTOCOL_VERSION = 1 as const;
 export const BLOOD_FRONTEND_MAX_BYTES = 256 * 1024 * 1024;
 export const BLOOD_FRONTEND_SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u;
+export const BLOOD_FRONTEND_STDIN_LINE_MAX = 16384;
 export const BLOOD_FRONTEND_HELLO_TIMEOUT_MS = 4500;
 export const BLOOD_FRONTEND_HANDSHAKE_TIMEOUT_MS = 5000;
 export const BLOOD_FRONTEND_STABILITY_WINDOW_MS = 5000;
@@ -28,16 +29,28 @@ export const bloodFrontendArtifactSchema = z.object({
 });
 export type BloodFrontendArtifact = z.infer<typeof bloodFrontendArtifactSchema>;
 
-export const bloodFrontendManifestSchema = z.object({
-  formatVersion: z.literal(BLOOD_FRONTEND_MANIFEST_FORMAT_VERSION),
-  frontend: z.literal(BLOOD_FRONTEND_NAME),
-  frontendVersion: z.string().regex(BLOOD_FRONTEND_SEMVER_RE),
-  protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
-  targets: z.array(bloodFrontendTargetSchema).min(1),
-  artifacts: z.record(z.string(), bloodFrontendArtifactSchema),
-  builtAt: z.string().optional(),
-  gitSha: z.string().optional(),
-});
+export const bloodFrontendManifestSchema = z
+  .object({
+    formatVersion: z.literal(BLOOD_FRONTEND_MANIFEST_FORMAT_VERSION),
+    frontend: z.literal(BLOOD_FRONTEND_NAME),
+    frontendVersion: z.string().regex(BLOOD_FRONTEND_SEMVER_RE),
+    protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
+    targets: z.array(bloodFrontendTargetSchema).min(1),
+    artifacts: z.record(z.string(), bloodFrontendArtifactSchema),
+    builtAt: z.string().optional(),
+    gitSha: z.string().optional(),
+  })
+  .refine(
+    ({ targets, artifacts }) =>
+      new Set(targets).size === targets.length &&
+      Object.keys(artifacts).length === targets.length &&
+      targets.every(
+        (target) =>
+          artifacts[target]?.relativePath ===
+          `${target}/${BLOOD_FRONTEND_NAME}${target === "win32-x64" ? ".exe" : ""}`,
+      ),
+    "Expected one canonical artifact path per target",
+  );
 export type BloodFrontendManifest = z.infer<typeof bloodFrontendManifestSchema>;
 
 export const bloodFrontendHelloSchema = z.object({
@@ -60,7 +73,21 @@ export const bloodFrontendCommandSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("bootstrap"),
     protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
-    pairingUrl: z.string().min(1),
+    pairingUrl: z
+      .string()
+      .max(BLOOD_FRONTEND_STDIN_LINE_MAX)
+      .refine((value) => {
+        // Match shell_desktop's loopback_pairing. Never delegate a remote link.
+        const url = URL.parse(value);
+        if (!url || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?#/u.test(value))
+          return false;
+        const params = new URLSearchParams(url.hash.slice(1));
+        return (
+          !!params.get("token")?.trim() &&
+          params.getAll("token").length === 1 &&
+          !params.has("host")
+        );
+      }),
   }),
   z.object({
     type: z.literal("focus"),

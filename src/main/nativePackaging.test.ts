@@ -167,58 +167,123 @@ describe("native N-API packaging", () => {
     await expect(pack("linux", 1)).rejects.toThrow(/blood-helpers/);
   });
 
-  it.each(["arm64", "x64"] as const)(
-    "preserves verified Blood bytes and prunes the other macOS executor for %s",
-    async (arch) => {
+  it.skipIf(process.platform === "win32")(
+    "refuses a linked Blood executor before pruning any external files",
+    async () => {
       prepare("darwin");
       vi.stubEnv("PORACODE_INCLUDE_BLOOD_HELPERS", "1");
       const root = join(fixture, "Poracode.app/Contents/Resources/blood-helpers");
-      for (const slot of [
-        "credstore",
-        "relay",
-        "computer-use-helper",
-        "wsl-helpers/mcp-relay",
-        "wsl-helpers/git-helper",
-        "wsl-helpers/usage-scanner",
-        "wsl-helpers/hook",
-        "chrome-native-host",
-        "cli",
-        "execd",
-        "hostdb-writer",
-        "hostd",
-      ]) {
-        const bloodTargets =
-          slot === "execd" ? ["darwin-x64", "darwin-arm64"] : ["darwin-universal"];
-        const artifacts: Record<string, unknown> = {};
-        // The computer-use directory is the only one with a name of its own.
-        const helper =
-          slot === "computer-use-helper"
-            ? "poracode-computer-use"
-            : "poracode-" + slot.split("/").at(-1);
-        const filename = slot === "execd" ? "execd-v1" : helper;
-        for (const target of bloodTargets) {
-          const relativePath = target + "/" + filename;
-          mkdirSync(join(root, slot, target), { recursive: true });
-          const data = Buffer.from("signed " + relativePath);
-          writeFileSync(join(root, slot, relativePath), data);
-          artifacts[target] = {
-            relativePath,
+      const outside = join(fixture, "outside");
+      mkdirSync(root);
+      mkdirSync(outside);
+      writeFileSync(join(outside, "unrelated"), "keep");
+      symlinkSync(outside, join(root, "execd"));
+      await expect(pack("darwin", 3)).rejects.toThrow(/Invalid execd directory/u);
+      expect(existsSync(join(outside, "unrelated"))).toBe(true);
+    },
+  );
+
+  it("rejects a CLI-only archive in a package that requires Blood helpers", async () => {
+    prepare("linux");
+    vi.stubEnv("PORACODE_INCLUDE_BLOOD_HELPERS", "1");
+    const root = join(fixture, "resources/blood-helpers/cli");
+    mkdirSync(join(root, "linux-x64"), { recursive: true });
+    const data = Buffer.from("cli");
+    writeFileSync(join(root, "linux-x64", "poracode-cli"), data);
+    writeFileSync(
+      join(root, "manifest.json"),
+      JSON.stringify({
+        helper: "poracode-cli",
+        helperVersion: "0.1.0",
+        protocolVersion: 1,
+        targets: ["linux-x64"],
+        artifacts: {
+          "linux-x64": {
             bytes: data.length,
             sha256: createHash("sha256").update(data).digest("hex"),
-          };
-        }
-        const manifest =
-          slot === "execd"
-            ? {
-                targets: artifacts,
-                formatVersion: 1,
-                sourceSha256: "a".repeat(64),
-                helperVersion: "0.5.0",
-                protocolVersion: 5,
-              }
-            : { targets: bloodTargets, helper, helperVersion: "0.1.0", artifacts };
-        writeFileSync(join(root, slot, "manifest.json"), JSON.stringify(manifest));
+          },
+        },
+      }),
+    );
+    await expect(pack("linux", 1)).rejects.toThrow(/Blood helpers/);
+  });
+
+  function stageDarwinBloodHelpers() {
+    prepare("darwin");
+    vi.stubEnv("PORACODE_INCLUDE_BLOOD_HELPERS", "1");
+    const root = join(fixture, "Poracode.app/Contents/Resources/blood-helpers");
+    for (const slot of [
+      "credstore",
+      "relay",
+      "computer-use-helper",
+      "wsl-helpers/mcp-relay",
+      "wsl-helpers/git-helper",
+      "wsl-helpers/usage-scanner",
+      "wsl-helpers/hook",
+      "chrome-native-host",
+      "cli",
+      "execd",
+      "hostdb-writer",
+      "hostd",
+    ]) {
+      const bloodTargets = slot === "execd" ? ["darwin-x64", "darwin-arm64"] : ["darwin-universal"];
+      const artifacts: Record<string, unknown> = {};
+      // The computer-use directory is the only one with a name of its own.
+      const helper =
+        slot === "computer-use-helper"
+          ? "poracode-computer-use"
+          : "poracode-" + slot.split("/").at(-1);
+      const filename = slot === "execd" ? "execd-v1" : helper;
+      for (const target of bloodTargets) {
+        const relativePath = target + "/" + filename;
+        mkdirSync(join(root, slot, target), { recursive: true });
+        const data = Buffer.from("signed " + relativePath);
+        writeFileSync(join(root, slot, relativePath), data);
+        artifacts[target] = {
+          relativePath,
+          bytes: data.length,
+          sha256: createHash("sha256").update(data).digest("hex"),
+        };
       }
+      const manifest =
+        slot === "execd"
+          ? {
+              targets: artifacts,
+              formatVersion: 1,
+              sourceSha256: "a".repeat(64),
+              helperVersion: "0.5.0",
+              protocolVersion: 5,
+            }
+          : { targets: bloodTargets, helper, helperVersion: "0.1.0", artifacts };
+      writeFileSync(join(root, slot, "manifest.json"), JSON.stringify(manifest));
+    }
+    return root;
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a linked foreign macOS Blood executor slice",
+    async () => {
+      const root = stageDarwinBloodHelpers();
+      const foreign = join(root, "execd", "darwin-x64");
+      rmSync(foreign, { recursive: true });
+      symlinkSync(join(root, "execd", "darwin-arm64"), foreign);
+      await expect(pack("darwin", 3)).rejects.toThrow(/Linked Blood resource/u);
+      expect(existsSync(foreign)).toBe(true);
+    },
+  );
+
+  it("refuses unexpected files alongside macOS Blood executor slices", async () => {
+    const root = stageDarwinBloodHelpers();
+    const extra = join(root, "execd", "unexpected");
+    writeFileSync(extra, "unexpected");
+    await expect(pack("darwin", 1)).rejects.toThrow(/Unexpected Blood resources/u);
+    expect(existsSync(extra)).toBe(true);
+  });
+
+  it.each(["arm64", "x64"] as const)(
+    "preserves verified Blood bytes and prunes the other macOS executor for %s",
+    async (arch) => {
+      const root = stageDarwinBloodHelpers();
       await pack("darwin", arch === "arm64" ? 3 : 1);
       const executor = join(root, "execd");
       expect(

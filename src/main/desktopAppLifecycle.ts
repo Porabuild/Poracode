@@ -35,6 +35,7 @@ export async function createDesktopTray(feed: DesktopTrayFeed): Promise<void> {
     getThreads: feed.getThreads,
     onOpenThread: openThreadFromTray,
     onShow: () => {
+      if (desktopApp.isQuitting) return;
       if (desktopApp.bloodFrontend?.focus() || desktopApp.bloodFrontend?.isLaunching) return;
       showAndFocusWindow(ensureMainWindow());
     },

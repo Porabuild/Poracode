@@ -1,7 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { completeSet, DesktopHelperBackend, resolveDesktopHelpers } from "./desktopHelperBackend";
+
+// Use the packager's inventory to check the native plan consumer independently.
+const { layout } = createRequire(import.meta.url)("../../../build/blood-helpers.cjs") as {
+  layout(
+    platform: string,
+    arches: string[],
+  ): { slot: string; dir: string; files: { target: string; filename: string }[] }[];
+};
+function packagedPaths(root: string, platform: string, arch: string) {
+  return Object.fromEntries(
+    layout(platform, [arch]).map(({ slot, dir, files }) => [
+      slot,
+      join(root, "blood-helpers", dir, files[0]!.target, files[0]!.filename),
+    ]),
+  );
+}
 
 describe("desktop helper backend", () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -23,6 +40,50 @@ describe("desktop helper backend", () => {
     expect(forced.pinsHelperPaths()).toBe(true);
   });
 
+  it.each([true, false])("preserves experimentalBuild=%s on fallback", (experimentalBuild) => {
+    const backend = new DesktopHelperBackend("/resources", "blood", undefined, "missing", {
+      requestedBackend: "blood",
+      activeBackend: "rust",
+      available: false,
+      environmentOverride: false,
+      frontendAvailable: false,
+      experimentalBuild,
+      helpers: [],
+    });
+    expect(backend.status().experimentalBuild).toBe(experimentalBuild);
+  });
+
+  it("reports installed helpers on a Rust launch without running them and freezes the choice for respawns", async () => {
+    mkdirSync("tmp", { recursive: true });
+    const root = resolve(mkdtempSync(join("tmp", "helper-inventory-")));
+    try {
+      const paths = packagedPaths(root, process.platform, process.arch);
+      for (const [slot, path] of Object.entries(paths)) {
+        if (["hostd", "hostdb-writer", "computer-use"].includes(slot)) continue;
+        mkdirSync(join(path, ".."), { recursive: true });
+        writeFileSync(path, "fixture");
+        writeFileSync(join(path, "..", "..", "manifest.json"), "{}");
+      }
+      vi.stubEnv("PORACODE_HELPER_BACKEND", "rust");
+      const backend = await resolveDesktopHelpers("absent", root, "blood");
+      expect(backend.status()).toMatchObject({
+        requestedBackend: "rust",
+        activeBackend: "rust",
+        available: true,
+        environmentOverride: true,
+      });
+      const env: NodeJS.ProcessEnv = {
+        PORACODE_HELPER_BACKEND: "blood",
+        PORACODE_EXECD_PATH: paths.execd!,
+      };
+      backend.configure([], env);
+      expect(env.PORACODE_HELPER_BACKEND).toBe("rust");
+      expect(env.PORACODE_EXECD_PATH).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ["darwin", []],
     ["linux", ["wslfs", "wslexec"]],
@@ -40,7 +101,7 @@ describe("desktop helper backend", () => {
       "chrome-native-host",
       ...own,
     ];
-    const complete = (names: readonly string[]) =>
+    const complete = (names: readonly string[], arch = "x64") =>
       completeSet(
         {
           status: {
@@ -53,18 +114,18 @@ describe("desktop helper backend", () => {
               helper: `poracode-${slot}`,
               helperVersion: "0.1.0",
               protocolVersion: 1,
-              arch: "x64",
+              arch,
               platform,
             })),
           },
-          paths: Object.fromEntries(
-            slots.map((slot) => [slot, join(root, "blood-helpers", slot)]),
-          ) as Parameters<typeof completeSet>[0]["paths"],
+          paths: packagedPaths(root, platform, "x64") as Parameters<typeof completeSet>[0]["paths"],
         },
         root,
         platform,
+        "x64",
       );
     expect(complete(slots)).toBe(true);
+    expect(complete(slots, "arm64")).toBe(false);
     for (const slot of slots) expect(complete(slots.filter((name) => name !== slot))).toBe(false);
   });
 
@@ -96,7 +157,7 @@ describe("desktop helper backend", () => {
             helper: `poracode-${slot}`,
             helperVersion: "0.1.0",
             protocolVersion: 1,
-            arch: "arm64",
+            arch: process.arch,
             platform: process.platform,
           })),
         };
@@ -106,10 +167,21 @@ describe("desktop helper backend", () => {
         return (await resolveDesktopHelpers(hostd, root, "blood")).blood;
       };
       try {
-        const paths = Object.fromEntries(
-          slots.map((slot) => [slot, join(root, "blood-helpers", slot)]),
-        );
+        const paths = packagedPaths(root, process.platform, process.arch);
         expect(await plan(paths)).toBe(true);
+        const hostd = join(root, "hostd");
+        const selected = await resolveDesktopHelpers(hostd, root, "blood");
+        const next = await resolveDesktopHelpers(hostd, root, "rust");
+        expect(selected.status()).toMatchObject({ activeBackend: "blood", available: true });
+        expect(next.status().activeBackend).toBe("rust");
+        selected.fallback("initialization");
+        expect(selected.status()).toMatchObject({
+          activeBackend: "rust",
+          fallbackReason: "initialization",
+          helpers: [],
+        });
+        expect(await plan({ ...paths, credstore: paths.execd! })).toBe(false);
+        expect(await plan({ ...paths, execd: join(root, "blood-helpers") })).toBe(false);
         for (const slot of slots) {
           const { [slot]: _, ...others } = paths;
           expect(await plan(others)).toBe(false);
@@ -143,6 +215,9 @@ describe("desktop helper backend", () => {
     const args: string[] = [];
     const env: NodeJS.ProcessEnv = {
       poracode_execd_path: "stale",
+      poracode_helper_fallback: "timeout",
+      poracode_desktop_helper_backend: "rust",
+      poracode_helper_resources: "sibling",
       PORACODE_GIT_HELPER_BIN: "sibling",
     };
     backend.configure(args, env);

@@ -7,7 +7,7 @@ import { SIDECAR_RUNTIME_PACKAGES } from "./assemble-server-tarball.mjs";
 import { readServerNativeOverlay } from "./server-native-overlay.mjs";
 import { resolveTar, tarCommand } from "./server-host-tools.mjs";
 
-export function requiredServerTarballMembers(overlayRoot, targets) {
+export function requiredServerTarballMembers(overlayRoot, targets, env = process.env) {
   const overlay = readServerNativeOverlay(overlayRoot);
   if (!overlay || !Array.isArray(overlay.targets)) {
     throw new Error("native-overlay/overlay.json carries no staged targets.");
@@ -77,8 +77,8 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
       `resources/hostdb-writer/${helperTarget}/poracode-hostdb-writer${helperExtension}`,
     );
 
-    if (blood.includeBlood()) {
-      const [platform, arch] = target.replace(/^linuxmusl-/u, "linux-").split("-");
+    const [platform, arch] = target.replace(/^linuxmusl-/u, "linux-").split("-");
+    if (blood.includeBlood(env, platform, arch)) {
       // A Windows server also installs the programs for its WSL distributions.
       for (const { dir, files } of blood.layout(platform, [arch], platform === "win32")) {
         required.add(`resources/blood-helpers/${dir}/manifest.json`);

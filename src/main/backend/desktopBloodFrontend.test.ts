@@ -75,13 +75,13 @@ interface StagedBundleOptions {
 
 function stageBundle(resourcesDir: string, options: StagedBundleOptions = {}) {
   const target = options.target ?? hostTarget();
-  const binaryName = bloodFrontendBinaryName(process.platform);
+  const binaryName = bloodFrontendBinaryName(target === "win32-x64" ? "win32" : "linux");
   const root = join(resourcesDir, "blood-frontend");
   const targetDir = join(root, target);
   mkdirSync(targetDir, { recursive: true });
   const binaryPath = join(targetDir, binaryName);
   const content = options.binaryContent ?? "stub-blood-frontend-binary-content";
-  writeFileSync(binaryPath, content, "utf8");
+  writeFileSync(binaryPath, content, { mode: 0o755 });
   const bytes = Buffer.byteLength(content, "utf8");
   const sha256 = sha256Of(content);
   const manifest = {
@@ -216,7 +216,7 @@ describe("resolveDesktopBloodFrontend discovery & validation", () => {
     mkdirSync(targetDir, { recursive: true });
     const binaryPath = join(targetDir, "poracode-blood-frontend");
     const content = "universal-binary";
-    writeFileSync(binaryPath, content, "utf8");
+    writeFileSync(binaryPath, content, { mode: 0o755 });
     writeFileSync(
       join(root, "manifest.json"),
       JSON.stringify({
@@ -256,6 +256,47 @@ describe("resolveDesktopBloodFrontend discovery & validation", () => {
       frontendVersion: "0.5.0",
     });
   });
+
+  it("rejects duplicate targets and paths pointing at another directory before probing", async () => {
+    for (const duplicate of [true, false]) {
+      const dir = createTempDir("bf-target-");
+      const { root, target, binaryPath, manifest } = stageBundle(dir);
+      if (duplicate) manifest.targets.push(target);
+      else {
+        const name = bloodFrontendBinaryName(process.platform);
+        mkdirSync(join(root, "assets"));
+        writeFileSync(join(root, "assets", name), readFileSync(binaryPath), { mode: 0o755 });
+        manifest.artifacts[target]!.relativePath = `assets/${name}`;
+      }
+      writeFileSync(join(root, "manifest.json"), JSON.stringify(manifest));
+      const execHello = vi.fn<HelloExecFn>(validHelloReply());
+      const controller = await resolveDesktopBloodFrontend({
+        resourcesDir: dir,
+        savedBloodFrontend: true,
+        env: {},
+        execHello,
+      });
+      expect(controller.status().frontendFallbackReason).toBe("invalid");
+      expect(execHello).not.toHaveBeenCalled();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "does not advertise a non-executable frontend even before opt-in",
+    async () => {
+      const dir = createTempDir("bf-permissions-");
+      const { binaryPath } = stageBundle(dir);
+      chmodSync(binaryPath, 0o644);
+      for (const env of [{}, { PORACODE_BLOOD_FRONTEND_BIN: binaryPath }]) {
+        const controller = await resolveDesktopBloodFrontend({
+          resourcesDir: dir,
+          savedBloodFrontend: false,
+          env,
+        });
+        expect(controller.status().frontendAvailable).toBe(false);
+      }
+    },
+  );
 
   it("rejects corrupt SHA-256 digest", async () => {
     const resourcesDir = createTempDir("bf-sha-");
@@ -397,7 +438,7 @@ describe("resolveDesktopBloodFrontend discovery & validation", () => {
   it("honors PORACODE_BLOOD_FRONTEND_BIN and PORACODE_FRONTEND environment overrides", async () => {
     const dir = createTempDir("bf-env-");
     const overrideFile = join(dir, "custom-blood-frontend");
-    writeFileSync(overrideFile, "override-bin", "utf8");
+    writeFileSync(overrideFile, "override-bin", { mode: 0o755 });
     const subdir = join(dir, "a-directory");
     mkdirSync(subdir);
 
@@ -448,6 +489,66 @@ describe("resolveDesktopBloodFrontend discovery & validation", () => {
     });
     expect(dirBin.status().frontendFallbackReason).toBe("invalid");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "scrubs inherited attach and host secrets from --hello and --managed-desktop",
+    async () => {
+      const dir = createTempDir("bf-delegated-env-");
+      const binary = join(dir, "frontend.cjs");
+      const log = join(dir, "child-env.jsonl");
+      const keys = [
+        "PORACODE_ATTACH_URL",
+        "PORACODE_HOOK_NONCE",
+        "PORACODE_DEVICE_WORKSPACE_AGENT_KEY",
+        "poracode_other_nonce",
+      ];
+      for (const key of keys)
+        vi.stubEnv(
+          key,
+          key === "PORACODE_ATTACH_URL" ? "http://127.0.0.1/#token=test" : "parent-only",
+        );
+      vi.stubEnv("PORACODE_BLOOD_FRONTEND_BIN", binary);
+      vi.stubEnv("PORACODE_FRONTEND", "blood");
+      writeFileSync(
+        binary,
+        `#!/usr/bin/env node
+const mode = process.argv[2];
+const inherited = ${JSON.stringify(keys)}.filter(key => key in process.env);
+require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({mode, inherited}) + "\\n");
+if (mode === "--hello") {
+  console.log(${JSON.stringify((await validHelloReply()()).stdout)});
+} else if (mode === "--managed-desktop") {
+  console.log(JSON.stringify({ type: "ready", protocolVersion: 1 }));
+  process.stdin.resume();
+}
+`,
+        { mode: 0o755 },
+      );
+      const frontend = await resolveDesktopBloodFrontend({
+        resourcesDir: dir,
+        savedBloodFrontend: false,
+      });
+      try {
+        const result = await frontend.launch({
+          ownerLease: createFakeLease(),
+          rootDir: dir,
+          channel: "stable",
+        });
+        expect(result.launched).toBe(true);
+        expect(
+          readFileSync(log, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line)),
+        ).toEqual([
+          { mode: "--hello", inherited: [] },
+          { mode: "--managed-desktop", inherited: [] },
+        ]);
+      } finally {
+        await frontend.dispose();
+      }
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "runs real --hello child execution and enforces timeout cleanly",
@@ -1034,7 +1135,10 @@ setInterval(() => {}, 10000);
     const controller = await resolveDesktopBloodFrontend({
       resourcesDir: dir,
       savedBloodFrontend: true,
-      env: {},
+      env: {
+        PORACODE_BLOOD_FRONTEND_START_HIDDEN: "1",
+        PORACODE_SECRET_STORAGE_KEY: "parent-only",
+      },
       execHello: validHelloReply(),
       spawnProcess: spawner,
     });
@@ -1051,6 +1155,7 @@ setInterval(() => {}, 10000);
     expect(launched.launched).toBe(true);
     expect(calls[0]!.args).not.toContain("--start-hidden");
     expect(calls[0]!.env?.PORACODE_BLOOD_FRONTEND_START_HIDDEN).toBeUndefined();
+    expect(calls[0]!.env?.PORACODE_SECRET_STORAGE_KEY).toBeUndefined();
     await controller.dispose();
   });
 
@@ -1201,6 +1306,125 @@ setInterval(() => {}, 10000);
     });
 
     await controller.dispose();
+  });
+
+  it.each([
+    "https://example.com/#token=x",
+    "http://127.0.0.1:3100/#token=",
+    "http://localhost/#token=" + "a".repeat(16384),
+  ])("rejects invalid or oversized bootstrap before spawn (case %#)", async (pairingUrl) => {
+    const dir = createTempDir("bf-bootstrap-validation-");
+    stageBundle(dir);
+    const spawnProcess = vi.fn<() => never>(() => {
+      throw new Error("unexpected spawn");
+    });
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess,
+    });
+    const result = await controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: dir,
+      channel: "stable",
+      pairingUrl,
+    });
+    expect(result).toMatchObject({ launched: false, reason: "handshake" });
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it("refuses a ready acknowledgement from a different PID", async () => {
+    const dir = createTempDir("bf-wrong-pid-");
+    stageBundle(dir);
+    const script = join(dir, "foreign.cjs");
+    writeFileSync(
+      script,
+      'console.log(JSON.stringify({type:"ready",protocolVersion:1,pid:process.ppid}));process.stdin.resume()',
+    );
+    const { spawner } = createNodeStubSpawner(script);
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+    try {
+      await expect(
+        controller.launch({ ownerLease: createFakeLease(), rootDir: dir, channel: "stable" }),
+      ).resolves.toMatchObject({ launched: false, reason: "handshake" });
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it("keeps bootstrap credentials out of crash details", async () => {
+    const dir = createTempDir("bf-redact-");
+    stageBundle(dir);
+    const script = join(dir, "refuse.cjs");
+    writeFileSync(
+      script,
+      'process.stdin.once("data", data => process.stderr.write(data, () => process.exit(1)))',
+    );
+    const { spawner } = createNodeStubSpawner(script);
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+    const result = await controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: dir,
+      channel: "stable",
+      pairingUrl: "http://127.0.0.1:3210/#token=do-not-log",
+    });
+    expect(result.launched).toBe(false);
+    expect(JSON.stringify([result, controller.status()])).not.toContain("do-not-log");
+  });
+
+  it("retires the child and focuses the fallback when the focus pipe breaks", async () => {
+    const dir = createTempDir("bf-control-");
+    stageBundle(dir);
+    const script = join(dir, "ready.cjs");
+    writeFileSync(
+      script,
+      'console.log(JSON.stringify({type:"ready",protocolVersion:1}));setInterval(()=>{},10000)',
+    );
+    const { spawner, children } = createNodeStubSpawner(script);
+    const onFallback = vi.fn<(event: BloodFrontendFallbackEvent) => void>();
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+      disposeGraceMs: 100,
+    });
+    try {
+      await controller.launch({
+        ownerLease: createFakeLease(),
+        rootDir: dir,
+        channel: "stable",
+        showOnReady: false,
+        onFallback,
+      });
+      const child = children[0]!;
+      child.stdin!.destroy();
+      expect(controller.focus()).toBe(true);
+      await vi.waitFor(() =>
+        expect(onFallback).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ afterReady: true, wasVisible: true }),
+        ),
+      );
+      expect(child.signalCode ?? child.exitCode).not.toBeNull();
+      expect(controller.isActive).toBe(false);
+    } finally {
+      await controller.dispose();
+    }
   });
 
   it("latches handshake fallback without spawning when pairingUrl is empty", async () => {

@@ -15,6 +15,7 @@ import { createHash, randomUUID } from "node:crypto";
 import blood from "../build/blood-helpers.cjs";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -247,16 +248,6 @@ export function stageExecdResources(resourceRoot, stageResources, targets) {
   return inventory.files.map((file) => `resources/execd/${file.path}`);
 }
 
-function listFilesRecursive(root) {
-  const files = [];
-  for (const name of readdirSync(root)) {
-    const path = join(root, name);
-    if (lstatSync(path).isDirectory()) files.push(...listFilesRecursive(path));
-    else files.push(path);
-  }
-  return files.sort();
-}
-
 /**
  * The tarball contract forbids link entries: every installer (launcher,
  * prefix, upgrade, Docker) refuses them before extraction, so a staged link
@@ -265,13 +256,22 @@ function listFilesRecursive(root) {
  * before they are packed.
  */
 export function assertNoLinkEntries(root) {
-  for (const file of listFilesRecursive(root)) {
-    if (lstatSync(file).isSymbolicLink()) {
-      throw new Error(
-        `Refusing to pack a symbolic link into the server tarball: ${relative(root, file)}`,
-      );
+  const files = [];
+  function visit(directory) {
+    for (const name of readdirSync(directory)) {
+      const path = join(directory, name);
+      const entry = lstatSync(path);
+      if (entry.isSymbolicLink()) {
+        throw new Error(
+          `Refusing to pack a symbolic link into the server tarball: ${relative(root, path)}`,
+        );
+      }
+      if (entry.isDirectory()) visit(path);
+      else files.push(path);
     }
   }
+  visit(root);
+  return files.sort();
 }
 
 /** Copy only the native-overlay layout the installers consume. */
@@ -285,11 +285,30 @@ export function copyNativeOverlay(overlaySource, destination) {
 
 /** Content identity of the bundled web client, recorded in the metadata. */
 export function webClientIdentity(rendererDir) {
-  const files = listFilesRecursive(rendererDir);
+  if (!lstatSync(rendererDir).isDirectory()) throw new Error("Invalid web client directory");
+  const files = assertNoLinkEntries(rendererDir);
+  // Blood's build.py puts both modules next to the hashed app entry. An
+  // unrelated build left in assets/ cannot satisfy this generation.
+  const index = readFileSync(join(rendererDir, "index.html"), "utf8");
+  const bundle = /src=["']\.\/assets\/([0-9a-f]{20})\/app\.js["']/u.exec(index)?.[1];
+  const modules = new Set();
+  if (bundle) {
+    for (const name of ["surface.wasm", "kodaqr.wasm"]) {
+      const file = join(rendererDir, "assets", bundle, name);
+      if (!files.includes(file)) throw new Error(`Missing Blood web asset: ${file}`);
+      modules.add(file);
+    }
+  }
   const hash = createHash("sha256");
   let bytes = 0;
   for (const path of files) {
     const contents = readFileSync(path);
+    if (
+      modules.has(path) &&
+      !contents.subarray(0, 8).equals(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]))
+    ) {
+      throw new Error(`Invalid Blood web asset: ${path}`);
+    }
     bytes += contents.length;
     hash.update(relative(rendererDir, path).split(sep).join("/"));
     hash.update("\0");
@@ -405,11 +424,18 @@ export function assembleServerTarball(options = {}) {
   copyResourceDir(resourceRoot, join(stage, "resources"), "cli", false);
   copyResourceDir(resourceRoot, join(stage, "resources"), "relay", false);
   copyResourceDir(resourceRoot, join(stage, "resources"), "chrome-native-host", false);
-  if (blood.includeBlood()) {
+  const bloodArches = [...new Set(targets.map((target) => target.split("-")[1]))].filter((arch) =>
+    blood.includeBlood(process.env, process.platform, arch),
+  );
+  if (bloodArches.length) {
     copyResourceDir(resourceRoot, join(stage, "resources"), "blood-helpers", true);
-    blood.verifyBlood(join(stage, "resources/blood-helpers"), process.platform, [
-      ...new Set(targets.map((target) => target.split("-")[1])),
-    ]);
+    const binaries = blood.verifyBlood(
+      join(stage, "resources/blood-helpers"),
+      process.platform,
+      bloodArches,
+      { requireHelpers: true },
+    );
+    if (process.platform !== "win32") for (const binary of binaries) chmodSync(binary, 0o755);
   }
   const tuiFiles = stageTuiManifest(resourceRoot, join(stage, "resources"));
   const serviceLauncherFiles = stageServiceLaunchers(

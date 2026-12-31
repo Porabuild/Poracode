@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface, type Interface } from "node:readline";
 import {
   BLOOD_FRONTEND_HANDSHAKE_TIMEOUT_MS,
+  BLOOD_FRONTEND_STDIN_LINE_MAX,
   BLOOD_FRONTEND_HELLO_TIMEOUT_MS,
   BLOOD_FRONTEND_PROTOCOL_VERSION,
   BLOOD_FRONTEND_STABILITY_WINDOW_MS,
@@ -17,6 +18,7 @@ import type { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
 import { terminateChildProcessTree } from "@/shared/processTree";
 import {
   defaultExecHello,
+  frontendEnvironment,
   probeBloodFrontendHello,
   spawnErrorToFallbackReason,
   verifyEnvOverrideBinary,
@@ -252,6 +254,8 @@ export class DesktopBloodFrontend {
   private disposePromise: Promise<void> | null = null;
   private launchAttempted = false;
   private pendingFocus = false;
+  private onControlError: (() => void) | null = null;
+  private retirement: Promise<void> | null = null;
   private wasShown = false;
   private cancelPendingLaunch: (() => void) | null = null;
 
@@ -316,9 +320,11 @@ export class DesktopBloodFrontend {
    * is unavailable) so status reporting and restart prompts never treat Blood
    * Frontend as still launchable in this session.
    */
-  recordFallback(reason: FrontendFallbackReason, detail: string): void {
+  recordFallback(reason: FrontendFallbackReason, detail: string): boolean {
+    const show = this.pendingFocus;
     this.launchAttempted = true;
     this.latchFallback(reason, detail, false);
+    return show;
   }
 
   /**
@@ -333,15 +339,19 @@ export class DesktopBloodFrontend {
       return true;
     }
     if (!this.isActive) return false;
+    this.wasShown = true;
+    if (this.retirement) return true;
     const stdin = this.child?.stdin;
-    if (!stdin || stdin.destroyed || !stdin.writable) return false;
     try {
-      stdin.write(`${JSON.stringify({ type: "focus" })}\n`, () => undefined);
-      this.wasShown = true;
-      return true;
+      if (!stdin || stdin.destroyed || !stdin.writable) this.onControlError?.();
+      else
+        stdin.write(`${JSON.stringify({ type: "focus" })}\n`, (error) => {
+          if (error) this.onControlError?.();
+        });
     } catch {
-      return false;
+      this.onControlError?.();
     }
+    return true;
   }
 
   async launch(options: LaunchBloodFrontendOptions): Promise<LaunchBloodFrontendResult> {
@@ -365,7 +375,12 @@ export class DesktopBloodFrontend {
             pairingUrl: options.pairingUrl,
           })
         : null;
-    if (bootstrapCommand && !bootstrapCommand.success) {
+    const bootstrapLine = bootstrapCommand?.success ? JSON.stringify(bootstrapCommand.data) : "";
+    if (
+      bootstrapCommand &&
+      (!bootstrapCommand.success ||
+        Buffer.byteLength(bootstrapLine) > BLOOD_FRONTEND_STDIN_LINE_MAX)
+    ) {
       const detail = "Blood Frontend bootstrap pairing URL is invalid.";
       this.launchAttempted = true;
       this.latchFallback("handshake", detail, false, options.onFallback);
@@ -397,7 +412,7 @@ export class DesktopBloodFrontend {
       ...(startHidden ? ["--start-hidden"] : []),
     ];
     const env: NodeJS.ProcessEnv = {
-      ...this.env,
+      ...frontendEnvironment(this.env),
       PORACODE_BLOOD_FRONTEND_MANAGED: "1",
       PORACODE_BLOOD_FRONTEND_PROTOCOL_VERSION: String(BLOOD_FRONTEND_PROTOCOL_VERSION),
       PORACODE_OWNER_GENERATION: options.ownerLease.generation,
@@ -421,7 +436,6 @@ export class DesktopBloodFrontend {
     }
 
     this.child = child;
-    child.stdin?.on("error", () => undefined);
 
     if (typeof child.pid === "number" && options.assignWindowsJobPid) {
       void options.assignWindowsJobPid(child.pid).catch(() => undefined);
@@ -429,6 +443,8 @@ export class DesktopBloodFrontend {
 
     let stderrTail = "";
     child.stderr?.on("data", (chunk: Buffer | string) => {
+      // A refused bootstrap can echo its single-use operator credential.
+      if (bootstrapCommand) return;
       stderrTail = `${stderrTail}${String(chunk)}`.slice(-MAX_STDERR_TAIL_CHARS);
     });
 
@@ -469,16 +485,35 @@ export class DesktopBloodFrontend {
           return;
         }
         const finalize = (): void => {
+          this.onControlError = null;
           if (this.child === child) this.child = null;
-          this.latchFallback(reason, detail, false, options.onFallback);
+          if (!this.disposing) this.latchFallback(reason, detail, false, options.onFallback);
           resolveLaunch({ launched: false, reason, detail });
         };
         if (terminate && child.exitCode === null && child.signalCode === null) {
-          void terminateChildBounded(child, this.disposeGraceMs).then(finalize, finalize);
+          this.retirement = terminateChildBounded(child, this.disposeGraceMs);
+          void this.retirement.then(finalize, finalize);
         } else {
           finalize();
         }
       };
+
+      this.onControlError = () => {
+        if (this.disposing || this.child !== child || this.retirement) return;
+        const detail = "Blood Frontend control pipe closed.";
+        if (!launchSettled) {
+          failDuringLaunch("handshake", detail, true);
+          return;
+        }
+        // Keep ownership until termination. An exit racing the failed write
+        // must neither count as a clean close nor trigger a second fallback.
+        this.retirement = terminateChildBounded(child, this.disposeGraceMs);
+        void this.retirement.then(() => {
+          if (this.child === child) this.child = null;
+          if (!this.disposing) this.latchFallback("crashed", detail, true, options.onFallback);
+        });
+      };
+      child.stdin?.on("error", this.onControlError);
 
       this.handshakeTimer = setTimeout(() => {
         failDuringLaunch(
@@ -522,7 +557,7 @@ export class DesktopBloodFrontend {
           }
 
           const ready = bloodFrontendReadyMessageSchema.safeParse(parsedJson);
-          if (!ready.success) {
+          if (!ready.success || (ready.data.pid !== undefined && ready.data.pid !== child.pid)) {
             failDuringLaunch(
               "handshake",
               "Blood Frontend startup ready message failed validation.",
@@ -547,15 +582,7 @@ export class DesktopBloodFrontend {
           this.readyAtMs = this.now();
           if (this.pendingFocus) {
             this.pendingFocus = false;
-            const stdin = child.stdin;
-            if (stdin && !stdin.destroyed && stdin.writable) {
-              try {
-                stdin.write(`${JSON.stringify({ type: "focus" })}\n`, () => undefined);
-                this.wasShown = true;
-              } catch {
-                // Child exited concurrently; exit listener handles lifecycle.
-              }
-            }
+            this.focus();
           }
           resolveLaunch({
             launched: true,
@@ -586,7 +613,8 @@ export class DesktopBloodFrontend {
         if (this.child === child) this.child = null;
         clearHandshake();
 
-        if (this.disposing || this.state !== "active") {
+        this.onControlError = null;
+        if (this.disposing || this.retirement || this.state !== "active") {
           return;
         }
 
@@ -627,7 +655,9 @@ export class DesktopBloodFrontend {
           return;
         }
         try {
-          stdin.write(`${JSON.stringify(bootstrapCommand.data)}\n`, () => undefined);
+          stdin.write(`${bootstrapLine}\n`, (error) => {
+            if (error) this.onControlError?.();
+          });
         } catch {
           failDuringLaunch(
             "handshake",
@@ -666,9 +696,11 @@ export class DesktopBloodFrontend {
       return this.disposePromise;
     }
 
-    this.disposePromise = terminateChildBounded(child, this.disposeGraceMs, {
-      gracefulStdinEof: wasActive,
-    });
+    this.disposePromise =
+      this.retirement ??
+      terminateChildBounded(child, this.disposeGraceMs, {
+        gracefulStdinEof: wasActive,
+      });
     return this.disposePromise;
   }
 

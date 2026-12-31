@@ -795,10 +795,23 @@ export class BackendHostClient {
       await this.waitUntilInitialized();
       const timeoutMs = name === "sshConnect" ? SSH_CONNECT_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
       try {
-        return (await this.request(
+        const result = await this.request(
           createBackendServiceRequest(randomUUID(), name, payload),
           timeoutMs,
-        )) as BackendServiceResult<Name>;
+        );
+        if (
+          name === "getSharedSettings" &&
+          this.options.helperBackend &&
+          result &&
+          typeof result === "object" &&
+          !("experimentalRuntime" in result)
+        ) {
+          return {
+            ...result,
+            experimentalRuntime: this.options.helperBackend.status(),
+          } as BackendServiceResult<Name>;
+        }
+        return result as BackendServiceResult<Name>;
       } catch (error) {
         if (
           name === "sshConnect" &&
