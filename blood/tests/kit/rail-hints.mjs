@@ -6,12 +6,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
 import { inspectCapture } from "../ui-diff.mjs";
-import {
-  recordSupport,
-  reviewHintPalette,
-  reviewHintColumn,
-  reviewHintTint,
-} from "./swatch-support.mjs";
+import { reviewHintColumn, reviewHintTint } from "./swatch-support.mjs";
 import { captureControls } from "../visual-controls.mjs";
 
 export function railTrigger(job, name) {
@@ -158,7 +153,6 @@ export async function inspectRailHints(job, states) {
     const location = join(job.dir, "hints", slot);
     const files = dirs.map((dir) => join(dir, "hint.png"));
     const report = await inspectCapture(files, location, job.dpr);
-    await recordSupport(files, location, report.colors.tokens);
     const ink = [],
       tints = [];
     for (const dir of dirs) {
@@ -178,21 +172,11 @@ export async function inspectRailHints(job, states) {
     const column = await reviewHintColumn(job, slot, files, report, box, webBox);
     if (column)
       console.log("Reviewed fractional edge", column.key, "raw strict exit", column.strictExit);
-    const rank = await reviewHintPalette(job, slot, files, location, report);
     const passed =
       material &&
       (match || tint !== null) &&
-      (report.status === 0 || rank !== null || column !== null) &&
+      (report.status === 0 || column !== null) &&
       ink.every((n) => n > 5 * job.dpr ** 2);
-    if (rank)
-      console.log(
-        "Reviewed uidiff 009",
-        rank.key,
-        "released color exit",
-        rank.originalExit,
-        "corrected exit",
-        rank.correctedExit,
-      );
     const iou = report.perceptual.summary.fg_iou;
     hints.push({
       label,
@@ -203,7 +187,6 @@ export async function inspectRailHints(job, states) {
       material,
       colorExit: report.colors.colorExit,
       strictExit: report.perceptualExit,
-      ...(rank ? { rank } : {}),
       ...(column ? { column } : {}),
       ...(tint ? { tint } : {}),
     });

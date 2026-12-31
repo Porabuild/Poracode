@@ -6,7 +6,6 @@ import sharp from "sharp";
 import { sheet, webScale } from "./compare.mjs";
 import {
   inspectStates,
-  inspectInsetFocus,
   inspectCapture,
   inspectColors,
   inspectPair,
@@ -23,6 +22,18 @@ function fixture(w, h) {
         for (let i = 0; i < width; i++) {
           const offset = ((j + y) * w + i + x) * 3;
           data.writeUIntBE(rgb, offset, 3);
+        }
+    },
+    circle(cx, cy, radius, bg, shadow, rim, fill) {
+      this.paint(0, 0, w, h, bg);
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++) {
+          const d = Math.hypot(x - cx, y - cy);
+          let col = null;
+          if (d <= radius - 3) col = fill;
+          else if (d <= radius) col = rim;
+          else if (d <= radius + 6) col = shadow;
+          if (col !== null) data.writeUIntBE(col, (y * w + x) * 3, 3);
         }
     },
     save(file) {
@@ -276,26 +287,30 @@ await test("review editor controls retain their own trend while the commit field
   }
 });
 
-await test("an updated uidiff keeps the unmodified previous summary and labels cross-version trends", async (t) => {
+await test("native analysis fingerprint labels cross-version trends and keeps unmodified previous summary", async (t) => {
   const { ref, check, dir } = await pair(t);
   ref.paint(26, 35, 20, 20, 0xffeeee);
   const first = await check([], [], 2);
   assert.equal(first.status, 2);
   assert.equal(first.metadata.comparable, false);
-  const initial = await readFile(join(dir, "summary.json"), "utf8");
-  const original = JSON.parse(await readFile(join(dir, "uidiff.json"), "utf8"));
-  assert.match(original.sha256, /^[a-f0-9]{64}$/u);
-  await writeFile(
-    join(dir, "uidiff.json"),
-    JSON.stringify({ ...original, sha256: "another-binary" }),
-  );
+  assert.match(first.metadata.uidiff, /^\d+\.\d+\.\d+\/r\d+$/u);
+  assert.match(first.summary.analysis.config_hash, /^[a-f0-9]{64}$/u);
+  assert.match(first.summary.analysis.fingerprint_sha256, /^[a-f0-9]{64}$/u);
+  const mutated = JSON.stringify({
+    ...first.summary,
+    analysis: { ...first.summary.analysis, uidiff_version: "1.0.9" },
+  });
+  await writeFile(join(dir, "summary.json"), mutated);
   const changed = await check([], [], 2);
   assert.equal(changed.status, 2);
   assert.equal(changed.metadata.comparable, false);
-  assert.match(changed.report, /UIDIFF TOOL OR SCOPE CHANGED/u);
-  assert.equal(await readFile(join(dir, "previous/summary.json"), "utf8"), initial);
+  assert.match(changed.summary.trend.reason, /uidiff version changed/u);
+  assert.match(changed.report, /uidiff version changed/u);
+  assert.equal(await readFile(join(dir, "previous/summary.json"), "utf8"), mutated);
   const stable = await check([], [], 2);
   assert.equal(stable.metadata.comparable, true);
+  assert.equal(stable.summary.trend.comparable, true);
+  assert.equal(stable.summary.trend.reason, "");
   assert.equal(stable.summary.missing_count, 1);
 });
 
@@ -346,7 +361,11 @@ await test("the uidiff 1.0.2 profile rename carries a prior report once and keep
   after.paint(290, 220, 16, 16, 0xffffff);
   await check([control], [], 2);
   const prior = await inspectPair(files, join(dir, "cross-backend"), 2, null, "render-tolerant");
-  const marker = JSON.stringify({ ...prior.summary, profile: "cross-backend" });
+  const marker = JSON.stringify({
+    ...prior.summary,
+    profile: "cross-backend",
+    analysis: { ...prior.summary.analysis, profile: "cross-backend" },
+  });
   await writeFile(join(dir, "cross-backend/summary.json"), marker);
   const get = () => readFile(join(dir, "render-tolerant/previous/summary.json"), "utf8");
   const first = await inspectCapture(files, dir, 2);
@@ -356,6 +375,7 @@ await test("the uidiff 1.0.2 profile rename carries a prior report once and keep
   assert.equal(first.review.summary.aligned_w, 420);
   assert.equal(first.review.summary.aligned_h, 310);
   assert.equal(first.review.summary.missing_ctrl_count, 1);
+  assert.equal(first.review.summary.trend.comparable, true);
   assert.ok(first.review.summary.boxes.some((b) => b.controls_ref.includes("Add")));
   await inspectCapture(files, dir, 2);
   assert.equal(JSON.parse(await get()).profile, "render-tolerant");
@@ -379,10 +399,6 @@ await test("color-only changes fail the capture even when both missing gates are
       JSON.parse(await readFile(join(path, "tokens.json"), "utf8")),
       result.colors.tokens,
     );
-    assert.deepEqual(
-      JSON.parse(await readFile(join(path, "contrast.json"), "utf8")),
-      result.colors.contrast,
-    );
   }
   await ref.save(files[1]);
   const fixed = await inspectCapture(files, dir, 2);
@@ -394,7 +410,7 @@ await test("color-only changes fail the capture even when both missing gates are
   assert.equal(fixed.colors.tokens.bg_oklab_de, 0);
 });
 
-await test("token drift catches recolored glyphs and an independent candidate pass enforces contrast", async (t) => {
+await test("paired token drift catches recolored glyphs and reports introduced vs inherited contrast in one pass", async (t) => {
   const { ref, after, check, files, dir } = await pair(t, 400, 200);
   ref.paint(100, 50, 80, 40, 0xffffff);
   after.paint(100, 50, 80, 40, 0x303030);
@@ -403,22 +419,41 @@ await test("token drift catches recolored glyphs and an independent candidate pa
   assert.equal(changed.status, 2);
   assert.equal(changed.colors.counts.TOKEN_DRIFT, 1);
   assert.equal(changed.colors.counts.CONTRAST_LOW, 1);
+  assert.equal(changed.colors.tokens.contrast_status, "DIFF");
   assert.ok(
-    changed.colors.contrast.findings.some(
-      (row) => row.wcag_after < 3 && Math.abs(row.apca_lc_after) < 45,
+    changed.colors.tokens.contrast_findings.some(
+      (row) => row.origin === "introduced" && row.wcag < 3 && Math.abs(row.apca_lc) < 45,
     ),
   );
+  const introGate = await inspectColors(
+    files,
+    join(dir, "intro"),
+    1,
+    null,
+    "contrast-introduced",
+  );
+  assert.equal(introGate.contrastExit, 2);
   await after.save(files[0]);
   const same = await inspectCapture(files, dir, 1);
   assert.equal(same.colors.counts.BG_DRIFT, 0);
   assert.equal(same.colors.counts.TOKEN_DRIFT, 0);
   assert.equal(same.colors.counts.CONTRAST_LOW, 1);
+  assert.equal(same.colors.tokens.contrast_findings[0].origin, "inherited");
   assert.equal(same.status, 0);
   assert.equal(same.colors.contrastExit, 2);
   assert.equal(same.auditStatus, 2);
+  const inheritedGate = await inspectColors(
+    files,
+    join(dir, "inherited"),
+    1,
+    null,
+    "contrast-introduced",
+  );
+  assert.equal(inheritedGate.tokens.contrast_status, "DIFF");
+  assert.equal(inheritedGate.tokens.contrast_findings[0].origin, "inherited");
 });
 
-await test("a focused crop audits a small control independently of the global palette", async (t) => {
+await test("a focused crop audits a small control in viewport coordinates without clipping the tree in JS", async (t) => {
   const { ref, after, files, check, dir } = await pair(t, 1080, 720);
   const bounds = [80, 80, 64, 64];
   ref.paint(100, 100, 16, 16, 0xffffff);
@@ -427,15 +462,15 @@ await test("a focused crop audits a small control independently of the global pa
   const full = await check(tree, tree, 2);
   assert.equal(full.summary.boxes[0].kind, "CHANGED");
   const focus = join(dir, "glyph");
-  await mkdir(focus, { recursive: true });
-  const trees = [join(focus, "ref.json"), join(focus, "after.json")];
-  for (const path of trees) await writeFile(path, JSON.stringify([{ ...tree[0], x: 8, y: 8 }]));
-  const control = await inspectColors(files, focus, 2, { rect: bounds, trees });
+  const control = await inspectColors(files, focus, 2, { rect: bounds });
   assert.equal(control.status, 2);
   assert.ok(control.counts.TOKEN_DRIFT > 0);
+  assert.equal(control.tokens.control_count, 1);
+  assert.equal(control.tokens.control_findings[0].name, "Save");
+  assert.equal(control.tokens.control_findings[0].x, 8);
+  assert.equal(control.tokens.control_findings[0].y, 8);
 });
 
-// UPSTREAM(uidiff/tree-text): The version 1.0.4 regression test keeps both redundant and genuinely different captions covered.
 await test("a label repeated as DOM text matches an unnamed text slot while a genuinely different caption stays visible", async (t) => {
   const { check } = await pair(t);
   const control = { role: "button", label: "Connect", text: "Connect", x: 4, y: 4, w: 84, h: 38 };
@@ -444,9 +479,10 @@ await test("a label repeated as DOM text matches an unnamed text slot while a ge
   assert.equal(same.summary.missing_ctrl_count, 0);
   const edited = await check([control], [{ ...control, text: "Disconnect" }]);
   assert.equal(edited.summary.text_mismatch_count, 1);
+  const mismatch = edited.summary.tree_findings.find((r) => r.kind === "TEXT_MISMATCH");
+  assert.deepEqual([mismatch.ref_text, mismatch.after_text], ["Connect", "Disconnect"]);
 });
 
-// UPSTREAM(uidiff/control-colors): Version 1.0.4 covers per-control sampling. Keep the shifted-ink regression.
 await test("two independently positioned controls keep the shared ink drift and their actual DPR in COLOR_MAP", async (t) => {
   const { ref, after, files, dir, check } = await pair(t, 480, 240);
   const old = [],
@@ -481,6 +517,51 @@ await test("two independently positioned controls keep the shared ink drift and 
     );
     assert.ok((await readdir(join(dir, profile))).includes("boxes.png"));
   }
+});
+
+await test("native circular border sampling ignores exterior shadow changes and flags removed rims", async (t) => {
+  const { ref, after, files, dir, check } = await pair(t, 240, 240);
+  const tree = [{ role: "button", label: "Search", x: 18, y: 18, w: 44, h: 44 }];
+  ref.circle(120, 120, 66, 0xf6f6f9, 0xd8d8dc, 0xc8c8ce, 0xfafafb);
+  after.circle(120, 120, 66, 0xf6f6f9, 0xe8e8ec, 0xc8c8ce, 0xfafafb);
+  await check(tree, tree, 3);
+  const sameRim = await inspectColors(files, join(dir, "same-rim"), 3);
+  assert.deepEqual(sameRim.tokens.control_findings, []);
+  after.circle(120, 120, 66, 0xf6f6f9, 0xd8d8dc, 0xfafafb, 0xfafafb);
+  await after.save(files[1]);
+  const missingRim = await inspectColors(files, join(dir, "missing-rim"), 3);
+  assert.equal(missingRim.colorExit, 2);
+  assert.ok(
+    missingRim.tokens.control_findings.some(
+      (row) => row.kind === "CONTROL_BORDER_DRIFT" && row.name === "Search",
+    ),
+  );
+});
+
+await test("native palette bin support accepts shrunk swatches beyond the top-24 shortlist and flags missing ones", async (t) => {
+  const { ref, after, files, dir, check } = await pair(t, 800, 800);
+  const drawSwatches = (canvas, sqSize) => {
+    canvas.paint(0, 0, 800, 800, 0x101010);
+    for (let i = 0; i < 28; i++) {
+      const col =
+        (((i % 4) * 60 + 20) << 16) |
+        (((Math.floor(i / 4) % 4) * 60 + 20) << 8) |
+        (Math.floor(i / 16) * 120 + 20);
+      canvas.paint((i % 7) * 100 + 10, Math.floor(i / 7) * 100 + 10, 40, 40, col);
+    }
+    if (sqSize > 0) canvas.paint(700, 700, sqSize, sqSize, 0x63656a);
+  };
+  drawSwatches(ref, 50);
+  drawSwatches(after, 32);
+  await check();
+  const shrunk = await inspectColors(files, join(dir, "shrunk"), 2);
+  assert.equal(shrunk.colorExit, 0);
+  assert.deepEqual(shrunk.tokens.findings, []);
+  drawSwatches(after, 0);
+  await after.save(files[1]);
+  const absent = await inspectColors(files, join(dir, "absent"), 2);
+  assert.equal(absent.colorExit, 2);
+  assert.ok(absent.tokens.findings.some((row) => row.kind === "TOKEN_DRIFT" && row.ref_hex === "#63656a"));
 });
 
 await test("strict-ui perceptual comparison detects a dark tone difference below the eight-level RGB cutoff", async (t) => {
@@ -531,7 +612,7 @@ await test("interaction checks reject the mouse focus ring and keep all seven st
   );
 });
 
-await test("an inset focus wash left by a pointer click cannot escape the button leak gate", async (t) => {
+await test("native --focus-inset rejects an inset focus wash after click while allowing a committed toggle fill", async (t) => {
   const { dir } = await pair(t, 180, 120);
   await mkdir(dir, { recursive: true });
   const files = {};
@@ -553,14 +634,27 @@ await test("an inset focus wash left by a pointer click cannot escape the button
     await src.save(path);
     files[name] = path;
   }
+  const toggled = fixture(180, 120);
+  toggled.paint(40, 30, 100, 60, 0x2266cc);
+  const toggledPath = join(dir, "toggled.png");
+  await toggled.save(toggledPath);
+
   const rect = [40, 30, 100, 60];
-  const leak = { ...files, "click-after": files.focus };
-  // This legitimate six-step hover change must stay detectable.
-  const baseline = await inspectStates(leak, dir, 2, rect);
-  assert.equal(baseline.summary.checks.find((c) => c.check === "HOVER_LIVENESS").status, "PASS");
-  const failed = await inspectInsetFocus(leak, dir, 2, rect);
-  assert.equal(failed.status, 2);
-  assert.equal(failed.summary.checks[0].status, "FAIL");
-  const clean = await inspectInsetFocus({ ...files, "click-after": files.rest }, dir, 2, rect);
+  const leak = await inspectStates({ ...files, "click-after": files.focus }, dir, 2, rect, 4, 2);
+  assert.equal(leak.status, 2);
+  assert.equal(leak.summary.checks.find((c) => c.check === "HOVER_LIVENESS").status, "PASS");
+  const leakCheck = leak.summary.checks.find((c) => c.check === "MOUSE_FOCUS_RING_LEAK");
+  assert.equal(leakCheck.status, "FAIL");
+  assert.ok(leakCheck.ring_px > 0);
+
+  const clean = await inspectStates({ ...files, "click-after": files.rest }, dir, 2, rect, 4, 2);
   assert.equal(clean.status, 0);
+  assert.equal(clean.summary.passed, 7);
+
+  const toggleOk = await inspectStates({ ...files, "click-after": toggledPath }, dir, 2, rect, 4, 2);
+  assert.equal(toggleOk.status, 0);
+  assert.equal(
+    toggleOk.summary.checks.find((c) => c.check === "MOUSE_FOCUS_RING_LEAK").status,
+    "PASS",
+  );
 });

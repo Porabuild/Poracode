@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood) · `UPSTREAM(blood/metal-frost-radius)`
 
-Version `0.0.28` · Platforms macOS Metal · Status API gap
+Version `0.0.28` · Platforms macOS Metal · Status API gap ([#13332](https://github.com/anomalyco/blood/issues/13332))
 
 ## Root cause
 

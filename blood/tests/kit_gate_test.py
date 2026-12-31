@@ -17,13 +17,10 @@ class KitGateTest(unittest.TestCase):
         self.registry["kit-chrome"]["icons"] = []
         sample = {"center":[85]*3,"arms":[[85]*3 for _ in range(4)],"widths":[1.5,1.75,2,2.5,3,4]}
         ink = {"equalInk":True,"distinct":True,"colorDelta":1,"maxWidthError":0.2,"reference":sample,"blood":copy.deepcopy(sample)}
-        circles=[{"name":name,"rim":[[40]*3 for _ in range(4)],"surface":[[24]*3 for _ in range(4)]}
-                 for name in ("Filter threads","Search","More")]
-        circle_proof={"largest":0,"reference":circles,"candidate":copy.deepcopy(circles)}
         self.snapshot = {"inputs":"inputs","version":1,"comparisons":[
-            {"key":"/".join(key),"dpr":scale,"uidiff":"a"*64,"comparedControls":len(labels),
+            {"key":"/".join(key),"dpr":scale,"uidiff":"1.1.0/r2","comparedControls":len(labels),
              "fgIoU":0.97,"maxSwatchDelta":1,"stateChecks":len(labels)*7,"referenceFindings":[],
-             "pairedExit":0,"strictExit":0,"iconInk":ink,"circles":circle_proof,"stateExit":0,"colorExit":0}
+             "pairedExit":0,"strictExit":0,"iconInk":ink,"stateExit":0,"colorExit":0}
             for key,scale,labels in kit.expected_runs(self.registry)
         ]}
 
@@ -90,18 +87,6 @@ class KitGateTest(unittest.TestCase):
         self.registry["kit-chrome"].pop("icons")
         with self.assertRaisesRegex(ValueError,"icon coverage"):
             kit.verify_receipt_data(self.snapshot,self.registry,"inputs")
-
-    def test_circle_rim_measurement_is_additive_and_checks_all_four_sides(self):
-        for field in ("rim","surface"):
-            doc=copy.deepcopy(self.snapshot)
-            row=next(x for x in doc["comparisons"] if x["key"].startswith("kit-chrome/main/mobile-pwa/"))
-            row["circles"]["candidate"][2][field][1][2]+=4
-            row["circles"]["largest"]=4
-            with self.subTest(field=field),self.assertRaisesRegex(ValueError,"circle ink"):
-                kit.verify_receipt_data(doc,self.registry,"inputs")
-        row["circles"]["candidate"][0]["rim"].pop()
-        with self.assertRaisesRegex(ValueError,"circle axes"):
-            kit.verify_receipt_data(doc,self.registry,"inputs")
 
     def test_tolerant_edge_cannot_authorize_changed_images_controls_or_other_profiles(self):
         item=kit.read(kit.ROOT/"tests/kit/reviewed-edge.json")
@@ -182,55 +167,26 @@ class KitGateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 kit.original_response("kit-buttons",label,{"HOVER_LIVENESS"},"composer","desktop-pwa")
 
-    def test_confirmed_uidiff_rank_bugs_are_bound_to_delayed_frames_and_tools(self):
-        manifest=kit.read(kit.ROOT/"tests/kit/reviewed-swatches.json")
-        for key,row in manifest["samples"].items():
-            cli=manifest["uidiff"]
-            if "/hints/" in key:
-                folder,slot=key.split("/hints/")
-                context="kit-chrome/main/"+folder
-                for variant in kit.reviewed_swatch_variants(row):
-                    proof={"key":key,"originalExit":2,"patch":manifest["patch"],**variant}
-                    kit.verified_swatch_rank(proof,context,slot,2,cli)
-                    for change in ({"originalExit":0},{"reference":"different"},{"patch":"stale"},{"correctedExit":2}):
-                        with self.assertRaises(ValueError):
-                            kit.verified_swatch_rank({**proof,**change},context,slot,2,cli)
-                    for args in [(context,"other",2,cli),(context,slot,3,cli),
-                                 (context,slot,2,"new"),(context.replace("main","icons"),slot,2,cli)]:
-                        with self.assertRaises(ValueError):
-                            kit.verified_swatch_rank(proof,*args)
-            else:
-                context="kit-chrome/main/"+key
-                for variant in kit.reviewed_swatch_variants(row):
-                    proof={"key":key,"originalExit":2,"patch":manifest["patch"],**variant}
-                    kit.verified_frame_swatch_rank(proof,context,2,cli)
-                    for change in ({"originalExit":0},{"reference":"different"},{"patch":"stale"},{"correctedExit":2},{"replay":{"candidate":"1"*64,"pixels":0}}):
-                        with self.assertRaises(ValueError):
-                            kit.verified_frame_swatch_rank({**proof,**change},context,2,cli)
-                    for args in [(context.replace("dark","light"),2,cli),(context,3,cli),(context,2,"new")]:
-                        with self.assertRaises(ValueError):
-                            kit.verified_frame_swatch_rank(proof,*args)
-        sample=next(iter(manifest["samples"].values()))
-        bad_alt={"reference":"a"*64,"tokens":"b"*64,"support":"c"*64}
-        with self.assertRaises(ValueError):
-            kit.reviewed_swatch_variants({**sample,"alternates":[{**bad_alt,"candidate":"d"*64}]})
-        with self.assertRaises(ValueError):
-            kit.reviewed_swatch_variants({**sample,"alternates":[{**bad_alt,"tokens":"not-a-hash"}]})
-        term_key="electron/dark/1280x800/metal/hints/rail-terminal"
-        term_row=manifest["samples"][term_key]
-        alt_row={**term_row,"alternates":[{"reference":"1"*64,"tokens":"2"*64,"support":"3"*64}]}
-        term_variants=kit.reviewed_swatch_variants(alt_row)
-        self.assertEqual(len(term_variants),2)
-        term_ctx="kit-chrome/main/electron/dark/1280x800/metal"
-        primary,alternate=term_variants
-        for mismatch in (
-            {**primary,"tokens":alternate["tokens"]},
-            {**primary,"support":alternate["support"]},
-            {**alternate,"tokens":primary["tokens"]},
+    def test_tool_identity_requires_native_analysis_fingerprint(self):
+        valid = {
+            "analysis": {
+                "uidiff_version": "1.1.0",
+                "algo_rev": 2,
+                "config_hash": "a" * 64,
+                "fingerprint_sha256": "b" * 64,
+            }
+        }
+        self.assertEqual(kit.tool_identity(valid), "1.1.0/r2")
+        for patch in (
+            {"uidiff_version": ""},
+            {"algo_rev": 1},
+            {"algo_rev": True},
+            {"config_hash": "short"},
+            {"fingerprint_sha256": "short"},
         ):
-            proof={"key":term_key,"originalExit":2,"patch":manifest["patch"],**mismatch}
-            with self.assertRaises(ValueError):
-                kit.verified_swatch_rank(proof,term_ctx,"rail-terminal",2,manifest["uidiff"])
+            bad = {"analysis": {**valid["analysis"], **patch}}
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                kit.tool_identity(bad)
 
     def test_reviewed_metal_frost_tint_is_bound_to_exact_electron_light_hints(self):
         manifest=kit.read(kit.ROOT/"tests/kit/reviewed-hint-tint.json")

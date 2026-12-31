@@ -1,13 +1,10 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-// The CLI can classify a different number of shifts on identical pixels
-// after an upgrade. Retain the native reports and record who produced each.
 const bin = join(homedir(), ".local", "bin");
 const suffix = process.platform === "win32" ? ".exe" : "";
 const profiles = {
@@ -27,51 +24,73 @@ const profiles = {
   "strict-ui": ["--profile", "strict-ui", "--oklab-thresh", "2.5"],
   "render-tolerant": ["--profile", "render-tolerant"],
 };
-let lastTool;
-// UPSTREAM(uidiff/trend-provenance): tool fingerprints the actual executable for each comparison history.
+
+// Full-page color changes can join every control in a panel into one
+// connected component. Keep the primary measurement untouched while asking
+// uidiff for independent, magnified views of the comment and commit panels.
+const regionGroups = [
+  "review-comment:textbox:Review comment:Review comment,Comment,Cancel",
+  "commit:textbox:Commit message:Commit message,Commit,Generate commit message",
+];
+
+let cachedExecutable;
 async function tool() {
+  if (cachedExecutable) return cachedExecutable;
   let executable = join(bin, "uidiff" + suffix);
-  const info = await stat(executable, { bigint: true }).catch(async (error) => {
+  await stat(executable).catch(async (error) => {
     if (error.code !== "ENOENT") throw error;
     executable = join(bin, "ui-diff" + suffix);
-    return stat(executable, { bigint: true });
+    await stat(executable);
   });
-  const stamp = [info.ino, info.mtimeNs, info.size].join("/");
-  if (lastTool?.stamp !== stamp) {
-    const sha256 = createHash("sha256")
-      .update(await readFile(executable))
-      .digest("hex");
-    lastTool = { executable, stamp, sha256 };
-  }
-  return lastTool;
-}
-
-async function priorEngine(path) {
-  try {
-    return JSON.parse(await readFile(path, "utf8"));
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    return null;
-  }
+  cachedExecutable = { executable };
+  return cachedExecutable;
 }
 
 const colorKinds = ["BG_DRIFT", "TOKEN_DRIFT", "EXTRA_TOKEN", "CONTRAST_LOW"];
 const controlKinds = ["CONTROL_BG_DRIFT", "CONTROL_FG_DRIFT", "CONTROL_BORDER_DRIFT"];
-const colorFiles = ["tokens-summary.json", "tokens.json", "contrast.json", "tokens.txt"];
+const colorFiles = ["tokens-summary.json", "tokens.json", "tokens.txt"];
+
+function treeSpaceFor(region) {
+  if (!region) return "crop";
+  return region.treeSpace ?? (region.trees ? "crop" : "viewport");
+}
 
 function treeArgs([ref, after], dpr, region) {
   assert.ok(Number.isFinite(dpr) && dpr > 0, "Invalid capture scale");
   return [
     "--ref-tree",
-    region?.trees[0] ?? ref.replace(/\.png$/u, ".json"),
+    region?.trees?.[0] ?? ref.replace(/\.png$/u, ".json"),
     "--after-tree",
-    region?.trees[1] ?? after.replace(/\.png$/u, ".json"),
+    region?.trees?.[1] ?? after.replace(/\.png$/u, ".json"),
     "--scale",
     String(dpr),
   ];
 }
 
-function tokenReport(cli, images, options) {
+function cropArgs(region) {
+  if (!region) return [];
+  return ["--crop", region.rect.join(","), "--tree-space", treeSpaceFor(region)];
+}
+
+function expectedTokenExit(result, failOn) {
+  const dirty =
+    result.findings.length + result.control_findings.length + result.color_map.length > 0;
+  const contrastDirty = result.contrast_status === "DIFF";
+  const contrastIntroduced = result.contrast_findings.some((row) => row.origin === "introduced");
+  switch (failOn) {
+    case "contrast":
+      return contrastDirty ? 2 : 0;
+    case "contrast-introduced":
+      return contrastIntroduced ? 2 : 0;
+    case "any":
+      return dirty || contrastDirty ? 2 : 0;
+    case "color":
+    default:
+      return dirty ? 2 : 0;
+  }
+}
+
+export function tokenReport(cli, images, options) {
   const task = spawnSync(cli.executable, ["tokens", "--json", ...images, ...options], {
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
@@ -83,9 +102,17 @@ function tokenReport(cli, images, options) {
   );
   const result = JSON.parse(task.stdout);
   assert.equal(result.schema_version, 2);
-  for (const key of ["ref_palette", "after_palette", "findings", "control_findings", "color_map"]) {
-    assert.ok(Array.isArray(result[key]), "Require uidiff 1.0.4+ with " + key);
+  for (const key of [
+    "ref_palette",
+    "after_palette",
+    "findings",
+    "control_findings",
+    "color_map",
+    "contrast_findings",
+  ]) {
+    assert.ok(Array.isArray(result[key]), "Require uidiff 1.1.0+ with " + key);
   }
+  assert.ok(["PASS", "DIFF"].includes(result.contrast_status), "Missing contrast_status");
   assert.ok(Number.isSafeInteger(result.control_count) && result.control_count >= 0);
   assert.ok(Number.isFinite(result.bg_oklab_de));
   for (const row of result.findings) {
@@ -100,6 +127,11 @@ function tokenReport(cli, images, options) {
       ),
     );
   }
+  for (const row of result.contrast_findings) {
+    assert.equal(row.kind, "CONTRAST_LOW");
+    assert.ok(["inherited", "introduced"].includes(row.origin), "Unknown contrast origin");
+    assert.ok([row.oklab_de, row.wcag, row.apca_lc].every(Number.isFinite));
+  }
   for (const row of result.color_map) {
     assert.ok(["bg", "fg", "border"].includes(row.channel));
     assert.ok(row.count > 0 && Number.isFinite(row.oklab_de) && Array.isArray(row.sample_controls));
@@ -107,31 +139,34 @@ function tokenReport(cli, images, options) {
   const dirty =
     result.findings.length + result.control_findings.length + result.color_map.length > 0;
   assert.equal(result.status, dirty ? "DIFF" : "PASS");
-  assert.equal(task.status, dirty ? 2 : 0, "uidiff color exit disagrees with reported findings");
+  assert.equal(result.contrast_status, result.contrast_findings.length > 0 ? "DIFF" : "PASS");
+  const failOnIndex = options.lastIndexOf("--fail-on");
+  const failOn = failOnIndex >= 0 ? options[failOnIndex + 1] : "color";
+  assert.equal(
+    task.status,
+    expectedTokenExit(result, failOn),
+    "uidiff color exit disagrees with reported findings",
+  );
   return result;
 }
 
-export async function inspectColors(files, dir, dpr, region = null) {
+export async function inspectColors(files, dir, dpr, region = null, failOn = "color") {
   const cli = await tool();
-  const crop = region ? ["--crop", region.rect.join(",")] : [];
   await mkdir(dir, { recursive: true });
   const native = join(dir, "tokens-summary.json");
   await rm(native, { force: true });
   const tokens = tokenReport(cli, files, [
     ...treeArgs(files, dpr, region),
-    ...crop,
+    ...cropArgs(region),
     "--max-regions",
     "0",
     "--out",
     dir,
     "--fail-on",
-    "color",
+    failOn,
   ]);
   assert.deepEqual(JSON.parse(await readFile(native, "utf8")), tokens);
-  // UPSTREAM(uidiff/pair-contrast): inspectColors checks the candidate separately to catch CONTRAST_LOW.
-  const contrast = tokenReport(cli, [files[1]], [...crop, "--fail-on", "contrast"]);
-  // A paired background can differ from a single-image corner estimate.
-  const findings = [...tokens.findings, ...tokens.control_findings, ...contrast.findings];
+  const findings = [...tokens.findings, ...tokens.control_findings, ...tokens.contrast_findings];
   const counts = Object.fromEntries(
     [...colorKinds, ...controlKinds].map((kind) => [
       kind,
@@ -139,7 +174,7 @@ export async function inspectColors(files, dir, dpr, region = null) {
     ]),
   );
   const colorExit = tokens.status === "PASS" ? 0 : 2;
-  const contrastExit = contrast.status === "PASS" ? 0 : 2;
+  const contrastExit = tokens.contrast_status === "PASS" ? 0 : 2;
   const status = Math.max(colorExit, contrastExit);
   const report = Object.entries(counts)
     .map(([kind, count]) => kind + "=" + count)
@@ -159,7 +194,7 @@ export async function inspectColors(files, dir, dpr, region = null) {
       " " +
       JSON.stringify(row.sample_controls),
   );
-  return { tokens, contrast, status, colorExit, contrastExit, counts, report, map };
+  return { tokens, status, colorExit, contrastExit, counts, report, map };
 }
 
 async function archiveColors(dir) {
@@ -177,7 +212,27 @@ async function writeColors(dir, colors) {
   await writeFile(join(dir, "tokens-summary.json"), JSON.stringify(colors.tokens, null, 2) + "\n");
   await writeFile(join(dir, "tokens.txt"), [...colors.map, colors.report].join("\n") + "\n");
   await writeFile(join(dir, "tokens.json"), JSON.stringify(colors.tokens, null, 2) + "\n");
-  await writeFile(join(dir, "contrast.json"), JSON.stringify(colors.contrast, null, 2) + "\n");
+}
+
+function validateAnalysis(analysis, dpr, region) {
+  assert.ok(
+    analysis && typeof analysis === "object",
+    "Require uidiff 1.1.0+ PairSummary.analysis fingerprint",
+  );
+  assert.ok(
+    typeof analysis.uidiff_version === "string" && analysis.uidiff_version.length > 0,
+    "Missing analysis.uidiff_version",
+  );
+  assert.ok(
+    Number.isSafeInteger(analysis.algo_rev) && analysis.algo_rev >= 2,
+    "Missing analysis.algo_rev",
+  );
+  assert.equal(analysis.align, "viewport");
+  assert.equal(analysis.tree_space, treeSpaceFor(region));
+  assert.equal(analysis.control_scale, dpr);
+  assert.match(analysis.config_hash, /^[a-f0-9]{64}$/u);
+  assert.match(analysis.fingerprint_sha256, /^[a-f0-9]{64}$/u);
+  return analysis.uidiff_version + "/r" + analysis.algo_rev;
 }
 
 // Keep independent histories for the strict 8/255 gate, the quieter
@@ -199,9 +254,10 @@ async function inspectProfile([ref, after], dir, dpr, region, profile, measured)
   try {
     await rename(summary, previous);
     await archiveColors(dir);
-    const metadata = await priorEngine(identity);
-    if (metadata) await rename(identity, priorIdentity);
-    else await rm(priorIdentity, { force: true });
+    await rename(identity, priorIdentity).catch(async (err) => {
+      if (err.code !== "ENOENT") throw err;
+      await rm(priorIdentity, { force: true });
+    });
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     // The first capture has no reference hash. Keep the last complete report
@@ -216,6 +272,10 @@ async function inspectProfile([ref, after], dir, dpr, region, profile, measured)
     if (/^(?:boxes|crops(?:-\d+)?)\.png$/u.test(name)) await rm(join(dir, name));
   }
   const colors = measured ?? (await inspectColors([ref, after], dir, dpr, region));
+  const groupArgs =
+    !region && profile === "strict"
+      ? regionGroups.flatMap((spec) => ["--region-group", spec])
+      : [];
   const task = spawnSync(
     cli.executable,
     [
@@ -230,7 +290,8 @@ async function inspectProfile([ref, after], dir, dpr, region, profile, measured)
       "--out",
       dir,
       ...treeArgs([ref, after], dpr, region),
-      ...(region ? ["--crop", region.rect.join(",")] : []),
+      ...cropArgs(region),
+      ...groupArgs,
       "--previous",
       previous,
       "--fail-on",
@@ -239,16 +300,7 @@ async function inspectProfile([ref, after], dir, dpr, region, profile, measured)
     { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   );
   if (task.error) throw task.error;
-  const prior = await priorEngine(priorIdentity);
-  const scope = JSON.stringify([flags, "viewport", dpr, region?.rect ?? null]);
-  // UPSTREAM(uidiff/trend-provenance): inspectProfile checks the prior engine and comparison scope before showing a trend.
-  const comparable = prior?.sha256 === cli.sha256 && prior?.scope === scope;
-  const note = comparable
-    ? ""
-    : prior
-      ? "UIDIFF TOOL OR SCOPE CHANGED · read totals independently"
-      : "UIDIFF BASELINE · previous tool version unknown";
-  const report = note ? note + "\n" + task.stdout : task.stdout;
+  const report = task.stdout;
   await writeFile(join(dir, "boxes.txt"), report + task.stderr);
   assert.ok(task.status === 0 || task.status === 2, "uidiff failed: " + task.stderr.slice(-300));
   const result = JSON.parse(await readFile(summary, "utf8"));
@@ -257,6 +309,10 @@ async function inspectProfile([ref, after], dir, dpr, region, profile, measured)
   assert.equal(result.align, "viewport");
   assert.equal(result.cropped_to_content, false);
   assert.equal(result.control_scale, dpr);
+  const uidiff = validateAnalysis(result.analysis, dpr, region);
+  assert.ok(result.trend && typeof result.trend === "object", "Missing trend summary");
+  assert.equal(typeof result.trend.comparable, "boolean");
+  assert.equal(typeof result.trend.reason, "string");
   const missing =
     result.missing_count + result.extra_count + result.missing_ctrl_count + result.extra_ctrl_count;
   assert.equal(task.status, missing ? 2 : 0);
@@ -266,9 +322,10 @@ async function inspectProfile([ref, after], dir, dpr, region, profile, measured)
     contrastExit: colors.contrastExit,
     controlsAudited: colors.tokens.control_count,
     tokenCounts: colors.counts,
-    sha256: cli.sha256,
-    scope,
-    comparable: comparable && result.trend?.comparable === true,
+    uidiff,
+    analysis: result.analysis,
+    comparable: result.trend.comparable === true,
+    trendReason: result.trend.reason,
   };
   await writeFile(identity, JSON.stringify(metadata, null, 2) + "\n");
   return {
@@ -329,77 +386,42 @@ export async function inspectCapture(files, dir, dpr) {
   };
 }
 
-// Full-page color changes can join every control in a panel into one
-// connected component. Keep the primary measurement untouched, then ask
-// the same CLI for an independent, magnified view of the affected panel.
-// UPSTREAM(uidiff/merged-regions): inspectRegions keeps the comment editor and the commit footer observable independently.
-const groups = [
-  {
-    id: "review-comment",
-    anchor: "Review comment",
-    labels: ["Review comment", "Comment", "Cancel"],
-  },
-  {
-    id: "commit",
-    anchor: "Commit message",
-    labels: ["Commit message", "Commit", "Generate commit message"],
-  },
-];
-
-// UPSTREAM(uidiff/crop-coordinates): inRegion clips both control trees before a native pixel crop.
-function inRegion(rows, [left, top, width, height], scale) {
-  const x = left / scale,
-    y = top / scale,
-    w = width / scale,
-    h = height / scale;
-  const result = [];
-  // uidiff crops the pixels but treats supplied trees as local coordinates.
-  // Exclude the full-screen dismissal target and clip intersecting controls.
-  for (const row of rows) {
-    if (row.w > w && row.h > h) continue;
-    const startX = Math.max(row.x, x),
-      startY = Math.max(row.y, y);
-    const endX = Math.min(row.x + row.w, x + w),
-      endY = Math.min(row.y + row.h, y + h);
-    if (startX < endX && startY < endY)
-      result.push({ ...row, x: startX - x, y: startY - y, w: endX - startX, h: endY - startY });
-  }
-  return result;
-}
-
 export async function inspectRegions(files, dir, dpr, summary) {
   const regionRoot = join(dir, "regions");
-  const controls = await Promise.all(
-    files.map(async (file) => {
-      const data = JSON.parse(await readFile(file.replace(/\.png$/u, ".json"), "utf8"));
-      return Array.isArray(data) ? data : data.controls;
-    }),
-  );
-  const rows = controls.flat();
+  const nativeRegions = Array.isArray(summary?.regions) ? summary.regions : [];
   const results = [];
-  for (const group of groups) {
-    const out = join(regionRoot, group.id);
-    if (!rows.some((r) => r.role === "textbox" && r.label === group.anchor)) {
-      // Never present a region from an earlier capture of a different view.
-      await rm(out, { recursive: true, force: true });
-      continue;
-    }
-    const parts = rows.filter((r) => group.labels.includes(r.label));
-    const pad = 16 * dpr;
-    const min = (key) => Math.max(0, Math.floor(Math.min(...parts.map((r) => r[key])) * dpr) - pad);
-    const max = (pos, size, limit) =>
-      Math.min(limit, Math.ceil(Math.max(...parts.map((r) => r[pos] + r[size])) * dpr) + pad);
-    const x = min("x"),
-      y = min("y");
-    const rect = [x, y, max("x", "w", summary.ref_w) - x, max("y", "h", summary.ref_h) - y];
-    assert.ok(rect[2] > 0 && rect[3] > 0, "Empty visual region " + group.id);
-    await mkdir(out, { recursive: true });
-    const trees = [join(out, "ref.json"), join(out, "after.json")];
-    for (const [i, tree] of controls.entries())
-      await writeFile(trees[i], JSON.stringify(inRegion(tree, rect, dpr), null, 2) + "\n");
-    const result = await inspectPair(files, out, dpr, { rect, trees });
-    await writeFile(join(out, "region.json"), JSON.stringify({ rect, dpr }, null, 2) + "\n");
-    results.push({ name: group.id, rect, ...result });
+  for (const region of nativeRegions) {
+    const rect = [region.x, region.y, region.w, region.h];
+    assert.ok(rect[2] > 0 && rect[3] > 0, "Empty visual region " + region.id);
+    const out = join(regionRoot, region.id);
+    const detail = JSON.parse(await readFile(join(out, "summary.json"), "utf8"));
+    assert.equal(detail.schema_version, 2);
+    assert.equal(detail.control_scale, dpr);
+    validateAnalysis(detail.analysis, dpr, { rect, treeSpace: "viewport" });
+    if (region.trend !== undefined) detail.trend = region.trend;
+    const colors = await inspectColors(files, out, dpr, { rect, treeSpace: "viewport" });
+    await writeColors(out, colors);
+    await writeFile(
+      join(out, "region.json"),
+      JSON.stringify(
+        {
+          rect,
+          dpr,
+          historyKey: region.history_key,
+          containingBoxId: region.containing_box_id,
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    const missing =
+      detail.missing_count +
+      detail.extra_count +
+      detail.missing_ctrl_count +
+      detail.extra_ctrl_count;
+    const missingStatus = missing ? 2 : 0;
+    const status = Math.max(missingStatus, colors.status);
+    results.push({ name: region.id, rect, status, missingStatus, colors, summary: detail });
   }
   return results;
 }
@@ -424,8 +446,9 @@ export function strictKitExit(summary) {
 
 // State checks always cover the whole interaction, including the disabled
 // control and focus after pointer activation. A partial set cannot pass.
-export async function inspectStates(files, dir, dpr, target, sensitivity = 4) {
+export async function inspectStates(files, dir, dpr, target, sensitivity = 4, focusInset = 0) {
   assert.ok(Number.isInteger(sensitivity) && sensitivity >= 1 && sensitivity <= 4);
+  assert.ok(Number.isInteger(focusInset) && focusInset >= 0);
   const cli = await tool();
   assert.ok(Number.isFinite(dpr) && dpr > 0);
   assert.ok(Array.isArray(target) && target.length === 4 && target.every(Number.isSafeInteger));
@@ -448,6 +471,8 @@ export async function inspectStates(files, dir, dpr, target, sensitivity = 4) {
     // tighter threshold for all changes, including sibling and ring leaks.
     "--diff-thresh",
     String(sensitivity),
+    "--focus-inset",
+    String(focusInset),
     ...names.flatMap((name) => ["--" + name, files[name]]),
     "--target",
     target.join(","),
@@ -486,48 +511,4 @@ export async function inspectStates(files, dir, dpr, target, sensitivity = 4) {
   assert.equal(task.status, summary.failed === 0 ? 0 : 2);
   assert.equal(summary.status, summary.failed === 0 ? "PASS" : "FAIL");
   return { status: task.status, summary };
-}
-
-// UPSTREAM(uidiff/inset-focus): inspectInsetFocus also checks the inside perimeter on momentary buttons.
-// A toggle may deliberately change its entire fill after activation, so the
-// extra perimeter test is reserved for controls with a stable resting state.
-export async function inspectInsetFocus(files, dir, dpr, target) {
-  const cli = await tool();
-  const inset = Math.ceil(dpr);
-  const [x, y, w, h] = target;
-  assert.ok(dpr > 0 && w > inset * 2 && h > inset * 2);
-  assert.ok(target.every(Number.isSafeInteger));
-  const rect = [x + inset, y + inset, w - inset * 2, h - inset * 2];
-  const out = join(dir, "inset");
-  await mkdir(out, { recursive: true });
-  const args = [
-    "states",
-    "--json",
-    "--rest",
-    files.rest,
-    "--click-after",
-    files["click-after"],
-    "--target",
-    rect.join(","),
-    "--scale",
-    String(dpr),
-    "--out",
-    out,
-    "--fail-on",
-    "any",
-    "--diff-thresh",
-    "4",
-  ];
-  const proc = spawnSync(cli.executable, args, { encoding: "utf8", maxBuffer: 2 * 1024 * 1024 });
-  if (proc.error) throw proc.error;
-  assert.ok(
-    proc.status === 0 || proc.status === 2,
-    "uidiff inset focus failed: " + proc.stderr.slice(-300),
-  );
-  const report = JSON.parse(proc.stdout);
-  assert.deepEqual(JSON.parse(await readFile(join(out, "states-summary.json"), "utf8")), report);
-  assert.equal(report.checks.length, 1);
-  assert.equal(report.checks[0].check, "MOUSE_FOCUS_RING_LEAK");
-  assert.equal(proc.status, report.checks[0].status === "PASS" ? 0 : 2);
-  return { status: proc.status, summary: report };
 }

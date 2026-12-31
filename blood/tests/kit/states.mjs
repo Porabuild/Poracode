@@ -10,7 +10,7 @@ import { exerciseSplit } from "./split.mjs";
 import { exerciseInputs } from "./inputs.mjs";
 import { captureControls } from "../visual-controls.mjs";
 import { native, mount, kitPage } from "./capture.mjs";
-import { inspectStates, inspectInsetFocus } from "../ui-diff.mjs";
+import { inspectStates } from "../ui-diff.mjs";
 
 const names = [
   "rest",
@@ -175,16 +175,10 @@ async function evaluate(job, rows) {
       job.dpr,
       row.rect,
       job.scene === "kit-inputs" ? 2 : 4,
+      job.scene === "kit-buttons" ? Math.ceil(job.dpr) : 0,
     );
-    // UPSTREAM(uidiff/inset-focus): evaluate checks the inner perimeter of controls expected to return to rest.
-    const inset =
-      job.scene === "kit-buttons"
-        ? await inspectInsetFocus(row.files, row.dir, job.dpr, row.rect)
-        : null;
-    const status = Math.max(base.status, inset?.status ?? 0);
-    const { summary } = base;
+    const { status, summary } = base;
     const failed = summary.checks.filter((c) => c.status === "FAIL").map((c) => c.check);
-    if (inset?.status) failed.push("INSET_MOUSE_FOCUS_RING_LEAK");
     const referenceIssue = await referenceFinding(job.scene, row, failed);
     if (status !== 0)
       console.log(
@@ -201,7 +195,6 @@ async function evaluate(job, rows) {
       source: row.which,
       label: row.name,
       passed: summary.passed,
-      inset: inset?.summary.status ?? null,
       failed,
       status,
       referenceIssue,
