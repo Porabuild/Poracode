@@ -77,6 +77,13 @@ priv fn listener_reply(mut m:ui_app.Model,reply:Delivery,kind:state.PortPanelLoc
     true
 }
 
+/// Only the exact fresh enter path on this connection may leave the app.
+priv fn forward_link(endpoint:str,url:str) -> bool {
+    if protocol.cleartext_lan(endpoint) || !url.starts_with(endpoint) {return false}
+    let path=url[endpoint.len()..url.len()]
+    (protocol.port_panel_build_enter_url(endpoint,path) ?? "")==url && !url.is_empty()
+}
+
 priv fn listener_offers(mut m:ui_app.Model,mut window:ui.Window,jobs:std.sync.Channel<DeviceJob>) -> bool
     needs {ui.WindowHost,Installation} {
     if !m.ports.open {return false}
@@ -93,9 +100,9 @@ priv fn listener_offers(mut m:ui_app.Model,mut window:ui.Window,jobs:std.sync.Ch
     let .Some(effect)=m.ports.take_effect(m.connection) else {return changed}
     match effect {
         .CopyText {id,text}=>m.port_result(id,.Copy,window.clipboard_write(text))
-        .OpenExternalBrowser {id,url}=>m.port_result(id,.Open,Installation.open_authorization(url)!=0)
-        .OpenSystemBrowser {id,url}=>m.port_result(id,.Open,Installation.open_listener(url)!=0)
-        .OpenAppBrowser {id,..}=>m.port_result(id,.Open,false)
+        .OpenExternalBrowser {id,url}=>m.port_result(id,.Open,forward_link(m.connection.endpoint,url) && Installation.open_authorization(url)!=0)
+        .OpenSystemBrowser {id,url} | .OpenAppBrowser {id,url}=>
+            m.port_result(id,.Open,m.managed && !m.remote_session && Installation.open_listener(url)!=0)
     }
     true
 }

@@ -1,0 +1,122 @@
+/// Host-control v2 over discovery v1. Keep one discovery snapshot for both calls, so a
+/// replacement owner can never receive a pairing request for its predecessor.
+namespace shell_desktop
+
+priv const HOST_CONTROL_PROTOCOL_VERSION:u64=2
+
+priv struct AttachControl {
+    profile:str
+    root:str
+    generation:str
+    port:u32
+    key:Vec<u8>
+}
+
+priv fn attach_control(base:str,record:str,discovery:str) -> AttachControl
+    fails {Startup,std.json.Bad,std.Malformed} {
+    let owner=std.json.Cursor.new(record)
+    let doc=std.json.Cursor.new(discovery)
+    let root="$base.host-v1"
+    let generation=owner.field("generation")?.as_str()?
+    if !protocol.uuid(generation) || owner.field("formatVersion")?.as_u64()?!=1 ||
+        owner.field("phase")?.as_str()?!="ready" || owner.field("kind")?.as_str()?!="headless" ||
+        owner.field("profileNamespace")?.as_str()?!=base || owner.field("dataRoot")?.as_str()?!=root ||
+        doc.field("formatVersion")?.as_u64()?!=1 || doc.field("ownerGeneration")?.as_str()?!=generation ||
+        doc.field("dataRoot")?.as_str()?!=root {fail .Admission}
+    let profile=doc.field("profileNamespace")?.as_str()?
+    // The standalone CLI uses "default" for an implicit home namespace,
+    // and may supply its already suffixed root as the profile argument.
+    if profile!=base && profile!=root && profile!="default" {fail .Admission}
+    let transport=doc.field("transport")?
+    let port=transport.field("port")?.as_u64()?
+    if transport.field("kind")?.as_str()?!="http-loopback" || port==0 || port>65535 {fail .Admission}
+    let key=std.enc.base64_decode_vec(doc.field("token")?.as_str()?,.UrlNoPad)?
+    if key.len()!=32 {fail .Admission}
+    AttachControl {profile,root,generation,port:port.to_u32(),key:move key}
+}
+
+priv fn control_mac(c:AttachControl,direction:str,fields:str,body:str) -> Vec<u8>
+    needs {Installation} fails {Startup} {
+    let message="poracode-control-$direction:$HOST_CONTROL_PROTOCOL_VERSION\x00$fields\x00$body"
+    let mac=Vec.filled<u8>(32,0)
+    if Installation.mac(c.key.view_of(),message,mut mac)!=1 {fail .Admission}
+    move mac
+}
+
+priv fn control_response(c:AttachControl,raw:str,auth:str,id:str) -> str
+    needs {Installation} fails {Startup,std.json.Bad,std.Malformed} {
+    let .Ok(end)=try raw.find("\r\n\r\n") else {fail .Admission}
+    if end>8192 || !raw.starts_with("HTTP/1.1 200 ") {fail .Admission}
+    let body=raw[end+4..raw.len()].clone()
+    let proof=""
+    let size=""
+    for line in raw[0..end].clone().split("\r\n") {
+        let .Ok(i)=try line.find(":") else {continue}
+        let field=std.text.ascii_lower_str(line[0..i].clone())
+        if field=="x-poracode-control-proof" {
+            if !proof.is_empty() {fail .Admission}
+            proof=line[i+1..line.len()].trim()
+        } else if field=="content-length" {
+            if !size.is_empty() {fail .Admission}
+            size=line[i+1..line.len()].trim()
+        } else if field=="transfer-encoding" {fail .Admission}
+    }
+    if body.len()>16384 || parse_u64_strict(size)!=.Some(body.len()) {fail .Admission}
+    let expected=control_mac(c,"response","[${std.json.encode(auth)},200]",body)?
+    let received=std.enc.base64_decode_vec(proof,.UrlNoPad)?
+    if Installation.equal(expected.view_of(),received.view_of())!=1 {fail .Admission}
+    let row=std.json.Cursor.new(body)
+    if row.field("version")?.as_u64()?!=HOST_CONTROL_PROTOCOL_VERSION || row.field("requestId")?.as_str()?!=id ||
+        row.field("ownerGeneration")?.as_str()?!=c.generation || !row.field("ok")?.as_bool()? {fail .Admission}
+    protocol.field_json(row,"result")?
+}
+
+priv fn call_control(c:AttachControl,pair:bool) -> str
+    needs {Installation,transport_native.Network,std.sys.Clock}
+    fails {Startup,std.json.Bad,std.Malformed,transport_native.Failure} {
+    let op=if pair {"issue-pairing"} else {"describe"}
+    let random=[0u8;32]
+    transport_native.random(mut random)?
+    let nonce=std.enc.base64_str(random,.UrlNoPad)
+    transport_native.random(mut random)?
+    let hex=std.enc.hex_32(random)
+    let id="${hex[0..8]}-${hex[8..12]}-4${hex[13..16]}-8${hex[17..20]}-${hex[20..32]}"
+    let authority="127.0.0.1:${c.port}"
+    let body="{\"version\":$HOST_CONTROL_PROTOCOL_VERSION,\"requestId\":\"$id\",\"ownerGeneration\":\"${c.generation}\",\"operation\":\"$op\",\"payload\":{}}"
+    let now=std.sys.Clock.wall().ns/1000000
+    let fields="[\"POST\",\"/control\",\"$authority\",$now,\"$nonce\"]"
+    let mac=control_mac(c,"request",fields,body)?
+    let auth="Poracode-Control $now.$nonce.${std.enc.base64_str(mac.view_of(),.UrlNoPad)}"
+    let stream=transport_native.Stream.open("127.0.0.1",c.port,false,[])?
+    defer {transport_native.Stream.close(move stream)}
+    stream.write("POST /control HTTP/1.1\r\nHost: $authority\r\nContent-Type: application/json\r\nAuthorization: $auth\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")?
+    let deadline=std.sys.Clock.now()/1000000+5000
+    let bytes=std.bytes.Bytes.new()
+    let buf=[0u8;4096]
+    loop {
+        let stamp=std.sys.Clock.now()/1000000
+        if stamp>=deadline {fail .Deadline}
+        let count=stream.read(mut buf,(deadline-stamp).to_u32())?
+        if count==0 {break}
+        if bytes.len()+count>24580 {fail .Admission}
+        bytes.push_bytes(buf[0..count])
+    }
+    control_response(c,bytes.to_str()?,auth,id)?
+}
+
+priv fn private_discovery(base:str) -> str needs {Installation,std.sys.Fs}
+    fails {Startup,std.sys.IoError,std.Malformed} {
+    let root="$base.host-v1"
+    if std.sys.Fs.lstat(root)?.kind!=.Dir {fail .Profile}
+    let path=local_path(root,"host-control.json")
+    let lease=std.sys.Fs.lstat("$base.host-owner.sqlite")?
+    let named=std.sys.Fs.lstat(path)?
+    if named.kind!=.File || named.nlink!=1 || named.len==0 || named.len>4096 ||
+        (named.dev==lease.dev && named.inode==lease.inode && named.inode_hi==lease.inode_hi) {fail .Profile}
+    let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer {std.sys.Fs.close_quiet(move fd)}
+    if !same_snapshot(named,std.sys.Fs.stat_fd(fd)?) || Installation.private_file(path)==0 {fail .Profile}
+    let data=std.sys.Fs.read_exact_at(fd,0,named.len)?
+    if !same_snapshot(named,std.sys.Fs.lstat(path)?) || !same_snapshot(named,std.sys.Fs.stat_fd(fd)?) {fail .Profile}
+    std.text.from_utf8_slice(data.view_of())?
+}

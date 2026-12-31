@@ -141,7 +141,7 @@ test "managed-desktop stdin bootstrap reader preserves pipelined focus lines wit
         std.sys.Stdio.Capture.feed_text(
             "{\"type\":\"bootstrap\",\"protocolVersion\":1,\"pairingUrl\":\"http://127.0.0.1:5000/#token=abc\"}\n{\"type\":\"focus\"}\n"
         )
-        let boot = read_managed_bootstrap_line()?
+        let boot = read_managed_bootstrap_line({=>true})?
         assert !boot.eof
         let link = parse_managed_bootstrap(boot.line)?
         assert link.endpoint == "http://127.0.0.1:5000"
@@ -152,7 +152,7 @@ test "managed-desktop stdin bootstrap reader preserves pipelined focus lines wit
 
     // Empty stdin (immediate EOF) fails closed.
     provide { std.sys.Stdio.Capture } {
-        let missing: Option<ManagedBootstrapLine> = try read_managed_bootstrap_line()
+        let missing: Option<ManagedBootstrapLine> = try read_managed_bootstrap_line({=>true})
         assert missing.is_none()
     }
 
@@ -161,7 +161,7 @@ test "managed-desktop stdin bootstrap reader preserves pipelined focus lines wit
         std.sys.Stdio.Capture.feed_text(
             "{\"type\":\"bootstrap\",\"protocolVersion\":1,\"pairingUrl\":\"http://127.0.0.1:5000/#token=eof-tok\"}"
         )
-        let boot = read_managed_bootstrap_line()?
+        let boot = read_managed_bootstrap_line({=>true})?
         assert boot.eof
         let link = parse_managed_bootstrap(boot.line)?
         assert link.token == "eof-tok"
@@ -173,7 +173,7 @@ test "managed-desktop stdin bootstrap reader preserves pipelined focus lines wit
         for _ in 0u64..520u64 { huge.push("01234567890123456789012345678901") }
         huge.push("\n")
         std.sys.Stdio.Capture.feed_text(huge)
-        let over: Option<ManagedBootstrapLine> = try read_managed_bootstrap_line()
+        let over: Option<ManagedBootstrapLine> = try read_managed_bootstrap_line({=>true})
         assert over.is_none()
     }
 }

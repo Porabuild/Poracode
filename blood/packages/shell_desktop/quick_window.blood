@@ -45,6 +45,8 @@ priv fn quick_grip_visible(panel:ui.Rect,work:ui.Rect) -> bool {
 priv fn quick_window_show(mut q:QuickWindow,main:ui.Window,mut model:ui_app.Model,now:u64) -> bool needs {ui.WindowHost} {
     if q.displayed && q.window.is_open() && model.quick.visible && model.quick.session.phase!=.Closing &&
         model.quick.owns(model.connection) {
+        q.window.set_visible(true)
+        model.quick.focus=true
         model.quick_requested=false
         return true
     }
@@ -129,7 +131,16 @@ priv fn quick_window_pump(mut q:QuickWindow,mut main:ui.Window,mut model:ui_app.
     model.quick_tick(now)
     if recorded!=model.voice.elapsed {q.scene.invalidate()}
     if changed || opening || (before!=0 && before<=now) {q.scene.invalidate()}
-    if file_actions(mut model,mut q.window,store,jobs) {q.scene.invalidate()}
+    if file_actions(mut model,mut q.window,store,jobs) {
+        // A system picker temporarily owns key focus. Restore only a still
+        // visible composer, without reopening a closing or retired session.
+        if model.quick.visible && model.quick.session.phase!=.Closing && !q.window.panel_has_key_focus() {
+            q.window.set_visible(true)
+            model.quick.focus=true
+            q.focused=false
+        }
+        q.scene.invalidate()
+    }
     if model.quick.visible {
         if sync_window_style(mut q.style,mut q.window,mut model) {q.scene.invalidate()}
         if q.window.window_display() is .Some(display) && model.set_display_scale(display.scale) {

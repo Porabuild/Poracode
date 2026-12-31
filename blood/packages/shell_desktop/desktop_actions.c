@@ -1,0 +1,102 @@
+// One shot local launches. No command interpreter, shell expansion, PATH
+// lookup, or executable supplied by a host. Empty program means reveal only.
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#define COBJMACROS
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shlobj.h>
+#include <wchar.h>
+
+static int native_path(wchar_t *out, const uint8_t *input, size_t n) {
+    if (!input || n < 4 || n > 32767 || memchr(input, 0, n) || memchr(input, '"', n)) return 0;
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)input, (int)n, out, 32767);
+    if (count < 4) return 0;
+    out[count] = 0;
+    return out[1] == ':' && out[2] == L'\\' && !wcschr(out + 2, ':');
+}
+
+static int launch(const wchar_t *exe, const wchar_t *path, int terminal) {
+    if (!exe) {
+        HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        if (FAILED(hr)) return 0;
+        PIDLIST_ABSOLUTE item = ILCreateFromPathW(path);
+        int ok = item && SUCCEEDED(SHOpenFolderAndSelectItems(item, 0, NULL, 0));
+        if (item) ILFree(item);
+        CoUninitialize();
+        return ok;
+    }
+    wchar_t *cmd = calloc(32768, sizeof(wchar_t));
+    if (!cmd) return 0;
+    int len = terminal ? swprintf(cmd, 32768, L"\"%ls\"", exe)
+                       : swprintf(cmd, 32768, L"\"%ls\" \"%ls\"", exe, path);
+    STARTUPINFOW startup = {0};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process = {0};
+    int ok = len > 0 && len < 32767 && CreateProcessW(exe, cmd, NULL, NULL, FALSE,
+        terminal ? CREATE_NEW_CONSOLE : 0, NULL, terminal ? path : NULL, &startup, &process);
+    free(cmd);
+    if (ok) { CloseHandle(process.hThread); CloseHandle(process.hProcess); }
+    return ok;
+}
+#else
+#ifndef __APPLE__
+#include <libgen.h>
+#endif
+#include <unistd.h>
+#include <spawn.h>
+#include <fcntl.h>
+#include <stdio.h>
+extern char **environ;
+
+static int native_path(char *out, const uint8_t *input, size_t n) {
+    if (!input || n < 2 || n > 32767 || *input != '/' || memchr(input, 0, n)) return 0;
+    memcpy(out, input, n);
+    out[n] = 0;
+    return 1;
+}
+
+static int launch(char *exe, char *path, int terminal) {
+    char *args[] = {exe, terminal ? NULL : path, NULL, NULL};
+    if (!exe) {
+#ifdef __APPLE__
+        args[0] = "/usr/bin/open";
+        args[1] = "-R";
+        args[2] = path;
+#else
+        // Never ask the file manager to execute the selected file.
+        args[0] = "/usr/bin/xdg-open";
+        args[1] = dirname(path);
+#endif
+    }
+    // This entry point exits immediately and never runs a UI event loop.
+    if (terminal && chdir(path) != 0) return 0;
+    posix_spawn_file_actions_t io;
+    if (posix_spawn_file_actions_init(&io)) return 0;
+    pid_t pid;
+    int ok = !posix_spawn_file_actions_addopen(&io, 0, "/dev/null", O_RDONLY, 0) &&
+             !posix_spawn_file_actions_addopen(&io, 1, "/dev/null", O_WRONLY, 0) &&
+             !posix_spawn_file_actions_adddup2(&io, 1, 2) &&
+             !posix_spawn(&pid, args[0], &io, NULL, args, environ);
+    posix_spawn_file_actions_destroy(&io);
+    return ok;
+}
+#endif
+
+uint32_t pc_launch_local(const uint8_t *program, size_t pn, const uint8_t *target, size_t tn, uint32_t terminal) {
+#ifdef _WIN32
+    typedef wchar_t Char;
+#else
+    typedef char Char;
+#endif
+    Char *exe = pn ? calloc(32768, sizeof(Char)) : NULL;
+    Char *path = calloc(32768, sizeof(Char));
+    int ok = path && native_path(path, target, tn) && (!pn || (exe && native_path(exe, program, pn))) &&
+             launch(exe, path, terminal);
+    free(exe);
+    free(path);
+    return ok;
+}

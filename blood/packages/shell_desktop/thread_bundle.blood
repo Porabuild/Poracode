@@ -1,0 +1,139 @@
+/// One user-selected PCTXFR01 package. The private file path never appears
+/// on the wire. The host owns export, staging, validation and commit.
+namespace shell_desktop
+
+priv fn bundle_header(bytes:[u8]) -> bool {
+    if bytes.len()<12 || bytes.len()>protocol.THREAD_TRANSFER_PACKAGE_MAX_BYTES ||
+        (std.text.from_utf8_slice(bytes[0..8])??"")!="PCTXFR01" {return false}
+    let length=0u64
+    for i in 8..12 {length=length*256+bytes[i].to_u64()}
+    if length>4194304 || length>bytes.len()-12 {return false}
+    let header=std.text.from_utf8_slice(bytes[12..12+length])??""
+    if !command_object(header) {return false}
+    let row=std.json.Cursor.new(header)
+    let valid:Option<bool>=try {
+        row.field("formatVersion")?.as_u64()?==protocol.THREAD_TRANSFER_VERSION &&
+            row.field("parts")?.kind()? is .Array
+    }
+    valid??false
+}
+
+/// Synchronous only in the one-shot dialog process. Reuse the connection's
+/// authenticated receipt and bearer rotation, including the original chunk.
+priv fn bundle_receipt(mut c:state.Connection,move cmd:state.Command,chunk:[u8]) -> Option<state.Receipt>
+    needs {transport_native.Network,std.sys.Clock} {
+    let operation=if chunk.is_empty() {"thread-transfer-command"} else {"thread-transfer-upload"}
+    let epoch=c.epoch
+    let .Ok(token)=try c.request_json(operation,cmd) else {return .None}
+    for _step in 0..8 {
+        if c.epoch!=epoch {return .None}
+        if c.receipt(token) is .Some(done) {
+            return .Some(move done)
+        }
+        let .Some(req)=c.take() else {return .None}
+        if req.operation!=operation && req.operation!="token-exchange" {return .None}
+        let result=if req.upload.is_some() {
+            try transport_native.http_bytes(req,chunk)
+        } else {try transport_native.http(req)}
+        let .Ok(reply)=move result else {
+            let _=c.accept(req,0,"","")
+            return .None
+        }
+        let text=std.bytes.Bytes.into_str(move reply.body)??""
+        if !c.accept(req,reply.status,text,reply.fingerprint) {return .None}
+    }
+    .None
+}
+
+priv fn bundle_request(mut c:state.Connection,move cmd:state.Command,chunk:[u8]) -> Option<str>
+    needs {transport_native.Network,std.sys.Clock} {
+    let .Some(reply)=bundle_receipt(mut c,move cmd,chunk) else {return .None}
+    if !reply.ok() {return .None}
+    .Some(reply.data.clone())
+}
+
+priv fn bundle_command(mut c:state.Connection,body:Option<str>) -> Option<str>
+    needs {transport_native.Network,std.sys.Clock} {
+    let .Some(value)=body else {return .None}
+    bundle_request(mut c,state.Command {body:value.clone()},[])
+}
+
+priv fn export_bundle(mut c:state.Connection,id:str,thread:str,path:str) -> bool
+    needs {transport_native.Network,std.sys.Clock,std.sys.Fs} {
+    defer {let _=bundle_command(mut c,protocol.thread_transfer_command_release(id))}
+    let .Some(raw)=bundle_command(mut c,protocol.thread_transfer_command_export(id,thread,[])) else {return false}
+    let parsed:Option<protocol.ThreadTransferExport>=try protocol.thread_transfer_export_from_result(raw)
+    let .Some(info)=parsed else {return false}
+    if info.transfer_id!=id {return false}
+    let data=std.bytes.Bytes.with_capacity(info.byte_length)
+    while data.len()<info.byte_length {
+        let n=std.num.min(info.byte_length-data.len(),protocol.THREAD_TRANSFER_CHUNK_MAX_BYTES)
+        let .Some(result)=bundle_command(mut c,protocol.thread_transfer_command_read(id,data.len(),n)) else {return false}
+        let read:Option<protocol.ThreadTransferRead>=try protocol.thread_transfer_read_from_result(result)
+        let .Some(part)=read else {return false}
+        let .Some(chunk)=protocol.thread_transfer_decode_chunk(part.data) else {return false}
+        if part.offset!=data.len() || chunk.len()!=n {return false}
+        data.push_bytes(chunk.view_of())
+    }
+    bundle_header(data.view_of()) && (transport_native.sha256(data.view_of())??"")==info.sha256 &&
+        (try std.sys.Fs.write_atomic(path,data.view_of())).is_ok()
+}
+
+priv fn commit_rejected(reply:state.Receipt) -> bool {
+    !reply.ok() && !reply.possibly_applied()
+}
+
+priv fn import_bundle(mut c:state.Connection,id:str,project:str,path:str) -> bool
+    needs {transport_native.Network,std.sys.Clock,std.sys.Fs} fails {Startup} {
+    let .Ok(data)=try std.sys.Fs.read_regular_bounded_nofollow(path,protocol.THREAD_TRANSFER_PACKAGE_MAX_BYTES) else {return false}
+    if !bundle_header(data.view_of()) {return false}
+    let .Ok(hash)=try transport_native.sha256(data.view_of()) else {return false}
+    let thread="thread-$id"
+    let commit=protocol.thread_transfer_command_commit(id,thread,project,data.len(),hash,"","")
+    let .Some(body)=commit else {return false}
+    let offset=0u64
+    let staging=true
+    defer {if staging {let _=bundle_command(mut c,protocol.thread_transfer_command_abort(id))}}
+    while offset<data.len() {
+        let n=std.num.min(protocol.THREAD_TRANSFER_CHUNK_MAX_BYTES,data.len()-offset)
+        let .Some(route)=protocol.thread_transfer_upload_path(id,offset,data.len(),hash) else {return false}
+        let range=protocol.UploadRange {transfer:true,handle:1,offset,count:n,total:data.len()}
+        let cmd=state.Command {path:move route,upload:.Some(range)}
+        let .Some(result)=bundle_request(mut c,move cmd,data.view_of()[offset..offset+n]) else {return false}
+        if protocol.thread_transfer_upload_received_from_result(result)!=.Some(offset+n) {return false}
+        offset+=n
+    }
+    // Never abort or automatically replay an ambiguous commit.
+    staging=false
+    let .Some(reply)=bundle_receipt(mut c,state.Command {body:move body},[]) else {fail .Uncertain}
+    if commit_rejected(reply) {staging=true;return false}
+    let parsed:Option<protocol.ThreadTransferCommit>=try protocol.thread_transfer_commit_from_result(reply.data)
+    if parsed is .Some(saved) && saved.thread_id==thread && saved.project_id==project {return true}
+    fail .Uncertain
+}
+
+priv fn bundle_picker(exporting:bool) -> str needs {Installation,ui.WindowHost} fails {Startup} {
+    let host=ui.Window.open(560.0,400.0,"Poracode",.Dark,.Standard {start_hidden:true})
+    if !host.is_open() {fail .Install}
+    defer host.close()
+    let .Some(path)=choose_document(if exporting {3u32} else {4u32}) else {fail .Action}
+    if !path.is_empty() && (!safe_native_path(path,std.os.target() is .Windows) ||
+        !std.text.ascii_lower_str(path).ends_with(".pctxfr")) {fail .Action}
+    move path
+}
+
+priv fn transfer_dialog(mut model:ui_app.Model,opts:AttachOptions) -> u8
+    needs {Installation,transport_native.Network,std.sys.Clock,std.sys.Fs,std.sys.Stdio,ui.WindowHost,std.sys.Env}
+    fails {Startup,transport_native.Failure,std.Malformed,std.sys.IoError,std.json.Bad,protocol.InvalidLink} {
+    let exporting=opts.transfer=="--export-thread"
+    let path=bundle_picker(exporting)?
+    if path.is_empty() {return 0}
+    start_attached(mut model.connection,attach_pairing(opts.url)?)?
+    let socket=synchronize(mut model,"","")?
+    defer {transport_native.Socket.close(move socket)}
+    let .Some(id)=state.thread_transfer_minted_transfer_id(model.connection) else {fail .Action}
+    let ok=if exporting {export_bundle(mut model.connection,id,opts.target,path)}
+        else {import_bundle(mut model.connection,id,opts.target,path)?}
+    if !ok {fail .Action}
+    0
+}

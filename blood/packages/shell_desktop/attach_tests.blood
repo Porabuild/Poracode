@@ -1,0 +1,76 @@
+namespace shell_desktop
+
+test "attach never silently selects ownership and consumes no capture arguments" {
+    let absent=attach_options(["--snap","photo.png"],.None)?
+    assert !absent.requested && absent.capture==["--snap","photo.png"]
+    let cli=attach_options(["--attach=http://localhost:9001","--snap","photo.png"],.Some("other"))?
+    assert cli.requested && cli.url=="http://localhost:9001" && cli.capture==absent.capture
+    let bare=attach_options(["--attach","--snap","snap.png"],.None)?
+    assert bare.requested && bare.url.is_empty() && bare.capture.len()==2
+    let via_env=attach_options([],.Some("http://127.0.0.1:8080"))?
+    assert via_env.requested && via_env.capture.is_empty()
+    assert (try attach_options(["--attach="],.None)).is_err()
+    assert (try attach_options(["--attach","--attach"],.None)).is_err()
+    assert (try attach_options([],.Some(""))).is_err()
+    assert (try attach_options(["--managed-desktop","--attach"],.None)).is_err()
+    assert (try attach_options(["--export-thread","t"],.None)).is_err()
+    let transfer=attach_options(["--attach","--import-thread","dest"],.None)?
+    assert transfer.target=="dest" && transfer.transfer=="--import-thread"
+}
+
+test "attachment requires a matching authenticated generation and ready headless record" {
+    let record=r#"{"formatVersion":1,"profileNamespace":"/tmp/abc","dataRoot":"/tmp/abc.host-v1","kind":"headless","phase":"ready","generation":"3fdc9188-a561-4e51-8334-dd802f4f7114"}"#
+    let discovery=r#"{"formatVersion":1,"profileNamespace":"/tmp/abc","dataRoot":"/tmp/abc.host-v1","ownerGeneration":"3fdc9188-a561-4e51-8334-dd802f4f7114","transport":{"kind":"http-loopback","port":45001},"token":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#
+    let status=r#"{"profileNamespace":"/tmp/abc","dataRoot":"/tmp/abc.host-v1","mode":"headless","state":"ready","remoteProtocolVersion":17,"endpoint":"http://127.0.0.1:45001"}"#
+    let control=attach_control("/tmp/abc",record,discovery)?
+    assert attach_endpoint(control,status,"")?=="http://127.0.0.1:45001"
+    assert attach_endpoint(control,status.replace(":45001",":80"),"http://127.0.0.1")?=="http://127.0.0.1"
+    for (before,after) in [("headless","desktop"),("ready","preparing"),("host-v1","host-v2"),("3fdc","2fdc")] {
+        let rejected:Option<AttachControl>=try attach_control("/tmp/abc",record.replace(before,after),discovery)
+        assert rejected.is_none()
+    }
+    for (before,after) in [("headless","desktop"),("ready","preparing"),("17","16"),("abc","else")] {
+        let rejected:Option<str>=try attach_endpoint(control,status.replace(before,after),"")
+        assert rejected.is_none()
+    }
+}
+
+test "pairing and external handoffs reject authority changes and ambiguous control records" {
+    assert loopback_pairing("http://127.0.0.1:3100/#token=t")?.endpoint=="http://127.0.0.1:3100"
+    for url in ["file:///tmp/#token=x","https://else.test/#token=x","http://user@localhost/#token=x",
+        "http://localhost/?host=http://127.0.0.1#token=x","http://127.0.0.1:80/api/#token=x"] {
+        let link:Option<protocol.Pairing>=try loopback_pairing(url)
+        assert link.is_none()
+    }
+    assert parse_managed_control_command(r#"{"type":"focus","type":"unknown"}"#).is_none()
+    assert parse_managed_control_command(r#"{"type":"focus"}ignored"#).is_none()
+    assert (try parse_managed_desktop_args(["--managed-desktop","--protocol-version=1"],"delegated-client","")).is_err()
+    assert (try parse_managed_desktop_args(["--managed-desktop","--protocol-version=1","--parent-pid=1","--parent-pid=2"],"delegated-client","")).is_err()
+}
+
+test "only same-origin authenticated forward entries reach a browser" {
+    let host="http://127.0.0.1:4321"
+    assert forward_link(host,"$host/forward/demo/enter?fwt=one-time")
+    assert forward_link("https://test.example/org","https://test.example/org/forward/a/enter?fwt=b")
+    for url in ["$host/","$host/forward/demo/enter","$host/forward/demo/enter?fwt=a&fwt=b",
+        "${host}0/forward/demo/enter?fwt=t","$host/forward/../enter?fwt=t","javascript:alert(1)"] {
+        assert !forward_link(host,url)
+    }
+}
+
+test "control v2 signed replies bind generation, status, request and body before admission" {
+    provide {Installation} {
+        let c=AttachControl {profile:"p",root:"r",generation:"generation",port:1,key:Vec.filled<u8>(32,0)}
+        let body=r#"{"version":2,"requestId":"request","ownerGeneration":"generation","ok":true,"result":{"state":"ready"}}"#
+        let proof="6p30hwRGMFBqSFj8m-aD6dYrqHAAya74DxJRRBrJqNY"
+        let text="HTTP/1.1 200 OK\r\nX-Poracode-Control-Proof: $proof\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+        assert control_response(c,text,"test","request")?==r#"{"state":"ready"}"#
+        for corrupted in [text.replace("ready","stale"),text.replace("200 OK","401 No"),
+            text.replace(proof,"invalid"),text.replace(r#"version":2"#,r#"version":1"#)] {
+            let accepted:Option<str>=try control_response(c,corrupted,"test","request")
+            assert accepted.is_none()
+        }
+        let wrong:Option<str>=try control_response(c,text,"test","other")
+        assert wrong.is_none()
+    }
+}

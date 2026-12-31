@@ -142,5 +142,5 @@ priv fn describe_single_instance_refusal(
         .Some(raw) => " as hostname-PID: $raw"
         .None => ""
     }
-    "[poracode] Another Poracode instance appears to hold this profile's single-instance lock (lock could not be read$detail), so this launch is quitting. Profile: $user_data_dir"
+    "[poracode] This profile is in use. Another Poracode instance appears to hold the single-instance lock (lock could not be read$detail). Profile: $user_data_dir"
 }

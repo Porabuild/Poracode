@@ -1,0 +1,41 @@
+namespace shell_desktop
+
+test "local paths accept absolute native names only, never relative, UNC or alternate streams" {
+    assert safe_native_path("/tmp/space Ω",false)
+    assert safe_native_path("C:\\Projects\\space Ω",true)
+    for path in ["--help","file:///tmp/a","//share/data","/tmp/../x","/a\x00b","/a\nb"] {
+        assert !safe_native_path(path,false)
+    }
+    for path in ["C:foo","C:\\a:b","C:\\..\\x","C:\\foo.","C:\\a/../b","\\\\server\\file","\\\\?\\C:\\a"] {
+        assert !safe_native_path(path,true)
+    }
+}
+
+test "native thread transfer retains the v1 envelope and rejects truncated or incompatible packages" {
+    let data=std.bytes.Bytes.new()
+    data.push_str("PCTXFR01")
+    let header=r#"{"formatVersion":1,"parts":[]}"#
+    data.push_u32_be(header.len().to_u32())
+    assert !bundle_header(data.view_of())
+    data.push_str(header)
+    assert bundle_header(data.view_of())
+    let future=std.bytes.Bytes.new()
+    future.push_str("PCTXFR01")
+    future.push_u32_be(header.len().to_u32())
+    future.push_str(header.replace("1","2"))
+    assert !bundle_header(future.view_of())
+    assert !bundle_header([])
+}
+
+test "definite thread import rejections release staging, ambiguous outcomes retain it" {
+    let reply=state.Receipt {token:1,serial:1,epoch:1,name:"thread-transfer-command",completed:true,code:404,error:"project_not_found"}
+    assert commit_rejected(reply)
+    reply.code=0
+    reply.error="transport"
+    assert !commit_rejected(reply)
+    reply.code=200
+    reply.error="invalid-response"
+    assert !commit_rejected(reply)
+    reply.error=""
+    assert !commit_rejected(reply)
+}

@@ -1,10 +1,10 @@
 namespace shell_desktop
 
-priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native.Watch,
+priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, delegated: bool, watch: transport_native.Watch,
     inbox: std.sync.Channel<LinkTask>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>,
     files:std.sync.Mutex<LocalFiles>,feedback_files:std.sync.Mutex<FeedbackFiles>,reports:std.sync.Channel<FeedbackJob>,source:SpeechRequest,speech:std.sync.Channel<SpeechRequest>,
     recorder:std.sync.Mutex<SpeechControl>,sound:str) -> u8
-    needs { Notifier, ui.WindowHost, transport_native.Network, std.sys.Clock, std.sys.Fs, Installation, std.sys.Env } {
+    needs { std.sys.Stdio, Notifier, ui.WindowHost, transport_native.Network, std.sys.Clock, std.sys.Fs, Installation, std.sys.Env } {
     let scene = ui.Scene.open<ui_app.Msg>(1024, 1440.0, 900.0)
     defer scene.close()
     scene.escape_keeps_pointer_focus=true
@@ -33,6 +33,8 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     let notices=NoticeReader {}
     let alerts=start_notices(mut model,sh.host_handle(),sound)
     defer {Notifier.shutdown()}
+    let trace_frames=std.sys.Env.var("PORACODE_BLOOD_TRACE_FRAMES")==.Some("1")
+    let ready_sent = false
     let armed = false
     let reading_notes=false
     let font_request=0u64
@@ -193,6 +195,8 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             message_times(mut model)
             scene.invalidate()
         }
+        // Electron must be able to fall back when pairing was rejected.
+        if delegated && model.connection.phase == .Refused && !model.connection.can_resume_session() { return 1 }
         let sign_in=model.server_page.take_authorization(model.connection)
         if !sign_in.is_empty() && Installation.open_authorization(sign_in)==0 {
             model.server_page.oauth_flow.error=model.catalog.text("Connection failed.").to_owned()
@@ -204,7 +208,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         }
         if listener_offers(mut model,mut sh,jobs) {scene.invalidate()}
         let external=model.take_external_url()
-        if !external.is_empty() && Installation.open_https(external)==0 {
+        if !external.is_empty() && !open_external(external) {
             if model.gh_actions.open {model.gh_actions.set_notice(model.catalog.text("Error").to_owned(),true)}
             scene.invalidate()
         }
@@ -371,8 +375,13 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         }
         let active = scene.wants_frame()
         if !(frame is .Idle) || sh.has_pending_submit() || (armed && !active) {
+            if trace_frames {std.sys.Stdio.eprintln("Poracode frame submit")}
             let _ = sh.present(mut scene, frame, active)
             armed = active
+        }
+        if delegated && !ready_sent && model.connection.phase == .Live {
+            if (try write_ready_signal(std.os.current_pid())).is_err() { return 1 }
+            ready_sent = true
         }
         if model.managed && model.connection.phase==.Live && sandbox_epoch!=model.connection.epoch {
             sandbox_epoch=model.connection.epoch
@@ -404,94 +413,4 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         if focus_change(events) is .Some(focused) {model.notices.focused=focused}
     }
     0
-}
-
-pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
-    needs { Wake, Notifier, FontInventory, LocalListeners, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env, std.sys.Stdio, ManagedStdin }
-    fails { Startup, transport_native.Failure, std.sys.IoError } {
-    interactive_with_session(mut model, lease, backend, base, control, .None)?
-}
-
-pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>,move managed:Option<ManagedSession>) -> u8
-    needs { Wake, Notifier, FontInventory, LocalListeners, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env, std.sys.Stdio, ManagedStdin }
-    fails { Startup, transport_native.Failure, std.sys.IoError } {
-    let managed_active = false
-    let start_hidden = false
-    let initial_stdin: Vec<u8> = []
-    let initial_eof = false
-    if managed is .Some(session) {
-        managed_active = true
-        let ManagedSession { start_hidden: hidden, remainder, eof } = move session
-        start_hidden = hidden
-        initial_stdin = move remainder
-        initial_eof = eof
-    }
-    let sh = ui.Window.open(1440.0, 900.0, "Poracode", if model.theme.is_dark() { .Dark } else { .Light }, .Standard { start_hidden })
-    if !sh.is_open() { fail .Install }
-    defer sh.close()
-    let handle = sh.host_handle()
-    let watch = transport_native.Watch.open(lease, backend)?
-    defer { transport_native.Watch.close(move watch) }
-    let stdin_gate = if managed_active {
-        let g = ManagedStdin.open()
-        if g == 0 { fail .IPC }
-        g
-    } else { 0u64 }
-    defer { if stdin_gate != 0 { ManagedStdin.free(stdin_gate) } }
-    let inbox = std.sync.Channel.new<LinkTask>(32)
-    let out = std.sync.Channel.new<Delivery>(32)
-    defer { std.sync.Channel.release(move out) }
-    defer { std.sync.Channel.release(move inbox) }
-    let jobs=std.sync.Channel.new<DeviceJob>(16)
-    defer { std.sync.Channel.release(move jobs) }
-    let files=file_store()
-    defer {close_files(move files)}
-    let feedback_files=feedback_file_store()
-    defer {close_feedback_files(move feedback_files)}
-    let reports=std.sync.Channel.new<FeedbackJob>(4)
-    defer {std.sync.Channel.release(move reports)}
-    let install=install_dir()?
-    let assets=asset_dir()?
-    let speech_suffix=if std.os.target() is .Windows {".exe"} else {""}
-    let speech_root=if std.sys.Fs.exists(local_path(install,"libexec/poracode-speech$speech_suffix")) ?? false {
-        install.clone()
-    } else {
-        assets.clone()
-    }
-    let source=speech_base(base,speech_root)
-    let speech=std.sync.Channel.new<SpeechRequest>(2)
-    defer {std.sync.Channel.release(move speech)}
-    let recorder=std.sync.Mutex.new<SpeechControl>(SpeechControl {})
-    defer {let _=std.sync.Mutex.into_inner(move recorder)}
-    let initial_box=std.sync.Mutex.new<Vec<u8>>(move initial_stdin)
-    defer {let _=std.sync.Mutex.into_inner(move initial_box)}
-    let observer = watch.observer()
-    if managed_active {
-        write_ready_signal(std.os.current_pid())?
-    }
-    scope {
-        let work = fork { worker(handle, observer, inbox, out,files) }
-        let storage = fork { device_worker(handle,base,jobs,out,control,files) }
-        let feedback=fork {feedback_worker(handle,reports,out,feedback_files)}
-        let dictation=fork {speech_worker(handle,speech,out,recorder)}
-        let stdin_ctrl=fork {managed_stdin_worker(handle,stdin_gate,initial_box,initial_eof,out)}
-        let status = pump(mut sh, mut model, watch, inbox, out,jobs,files,feedback_files,reports,source,speech,recorder,local_path(assets,"notification.mp3"))
-        recorder.with {mut current=>current.active=0}
-        if stdin_gate != 0 { ManagedStdin.signal(stdin_gate) }
-        speech.close()
-        jobs.close()
-        reports.close()
-        inbox.close()
-        out.close()
-        watch.signal()
-        std.tasks.Task.join_ok(move stdin_ctrl)
-        std.tasks.Task.join_ok(move work)
-        std.tasks.Task.join_ok(move storage)
-        std.tasks.Task.join_ok(move dictation)
-        // The last edits of a closing window have no later turn to save them.
-        model.save_drafts()
-        if !model.unsent.store.changes.is_empty() {let _=save_unsent(base,model.unsent.store.document())}
-        std.tasks.Task.join_ok(move feedback)
-        status
-    }
 }
