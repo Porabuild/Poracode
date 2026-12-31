@@ -15,6 +15,7 @@ import type { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
 import type { HostCredentialAdoptionService } from "@/shared/hostOwnership/nativeSecretKey";
 import type { BackendHostClient } from "./backend/BackendHostClient";
 import type { BackendStateStore, ShellStateStore } from "./backend/BackendStateStore";
+import type { DesktopBloodFrontend } from "./backend/desktopBloodFrontend";
 import type { ComposedHostServices } from "@/main/hostServices/composeHostServices";
 import type {
   DeferredAttachProbe,
@@ -103,6 +104,7 @@ export interface DesktopAppState {
   browserExtractWindow: BrowserWindow | null;
   backendHostClient: BackendHostClient | null;
   backendStateStore: BackendStateStore | null;
+  bloodFrontend: DesktopBloodFrontend | null;
   // Retained so the native Tray icon stays reachable from GC.
   tray: TrayHandle | null;
   quickComposerShortcutManager: QuickComposerShortcutManager | null;
@@ -144,6 +146,7 @@ export const desktopApp: DesktopAppState = {
   browserExtractWindow: null,
   backendHostClient: null,
   backendStateStore: null,
+  bloodFrontend: null,
   tray: null,
   quickComposerShortcutManager: null,
   isQuitting: false,

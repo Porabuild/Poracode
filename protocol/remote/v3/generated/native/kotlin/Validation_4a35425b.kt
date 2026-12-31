@@ -33,6 +33,10 @@ internal val schema_0700d342f3ced655: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("items", "version"), properties = mapOf("items" to schema_6fefd760083e3b74, "version" to schema_e6cfd13a746cd290), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_077157ccb70ebecd: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("activeBackend", "available", "environmentOverride", "frontendAvailable", "helpers", "requestedBackend"), properties = mapOf("activeBackend" to schema_23db96c617f60bff, "activeFrontend" to schema_cb6f60033ceccfdd, "available" to schema_feeb8bb50144d96d, "environmentOverride" to schema_feeb8bb50144d96d, "experimentalBuild" to schema_feeb8bb50144d96d, "failedHelper" to schema_bf0b727f7b1c6d07, "fallbackReason" to schema_0c5bb71eac8bb6b8, "frontendAvailable" to schema_feeb8bb50144d96d, "frontendEnvironmentOverride" to schema_feeb8bb50144d96d, "frontendFallbackDetail" to schema_bf0b727f7b1c6d07, "frontendFallbackReason" to schema_030b737c4bdc6ca9, "frontendVersion" to schema_bf0b727f7b1c6d07, "helpers" to schema_cc94936c3c2f2ead, "requestedBackend" to schema_23db96c617f60bff, "requestedFrontend" to schema_cb6f60033ceccfdd), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_0771e438b72e51c1: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("projectId"), properties = mapOf("projectId" to schema_36fea325bf1aca70, "refresh" to schema_feeb8bb50144d96d), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

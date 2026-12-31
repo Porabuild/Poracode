@@ -247,4 +247,28 @@ describe("activate", () => {
 
     expect(mocks.showAndFocusWindow).toHaveBeenCalledExactlyOnceWith(desktopApp.mainWindow);
   });
+
+  it("focuses an active Blood Frontend on activate instead of opening Electron", () => {
+    registerLifecycle();
+    const focus = vi.fn<() => boolean>(() => true);
+    desktopApp.bloodFrontend = { focus } as unknown as typeof desktopApp.bloodFrontend;
+
+    mocks.app.emit("activate", undefined);
+
+    expect(focus).toHaveBeenCalledOnce();
+    expect(mocks.showAndFocusWindow).not.toHaveBeenCalled();
+    expect(mocks.ensureMainWindow).not.toHaveBeenCalled();
+  });
+
+  it("disposes the Blood Frontend child during before-quit shutdown", async () => {
+    registerLifecycle();
+    const dispose = vi.fn<() => Promise<void>>(async () => undefined);
+    desktopApp.bloodFrontend = { dispose } as unknown as typeof desktopApp.bloodFrontend;
+
+    mocks.app.emit("before-quit", quitEvent());
+
+    await vi.waitFor(() => expect(mocks.app.quit).toHaveBeenCalledOnce());
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(desktopApp.bloodFrontend).toBeNull();
+  });
 });

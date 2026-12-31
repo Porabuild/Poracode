@@ -5,6 +5,17 @@ import kotlinx.serialization.*
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
+@Serializable
+data class RoutesettingsU2DReadResponse_59dfc74ec5(
+    @SerialName("settings") val settings: RoutesettingsU2DReadResponseU2DSettings_c86174fb29,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("settings", "RoutesettingsU2DReadResponseU2DSettings_c86174fb29", true, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
 typealias RoutesettingsU2DWriteRequestU2DDisabledBuiltInMcpServers_79608b5ece = Map<String, Boolean>
 
 @Serializable

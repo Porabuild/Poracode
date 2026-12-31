@@ -29,6 +29,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_077157ccb70ebecd = RemoteSchema(type: "object", required: Set(["activeBackend", "available", "environmentOverride", "frontendAvailable", "helpers", "requestedBackend"]), properties: ["activeBackend": RemoteSchemas.schema_23db96c617f60bff, "activeFrontend": RemoteSchemas.schema_cb6f60033ceccfdd, "available": RemoteSchemas.schema_feeb8bb50144d96d, "environmentOverride": RemoteSchemas.schema_feeb8bb50144d96d, "experimentalBuild": RemoteSchemas.schema_feeb8bb50144d96d, "failedHelper": RemoteSchemas.schema_bf0b727f7b1c6d07, "fallbackReason": RemoteSchemas.schema_0c5bb71eac8bb6b8, "frontendAvailable": RemoteSchemas.schema_feeb8bb50144d96d, "frontendEnvironmentOverride": RemoteSchemas.schema_feeb8bb50144d96d, "frontendFallbackDetail": RemoteSchemas.schema_bf0b727f7b1c6d07, "frontendFallbackReason": RemoteSchemas.schema_030b737c4bdc6ca9, "frontendVersion": RemoteSchemas.schema_bf0b727f7b1c6d07, "helpers": RemoteSchemas.schema_cc94936c3c2f2ead, "requestedBackend": RemoteSchemas.schema_23db96c617f60bff, "requestedFrontend": RemoteSchemas.schema_cb6f60033ceccfdd], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_0771e438b72e51c1 = RemoteSchema(type: "object", required: Set(["projectId"]), properties: ["projectId": RemoteSchemas.schema_36fea325bf1aca70, "refresh": RemoteSchemas.schema_feeb8bb50144d96d], additionalAllowed: true, unknownPolicy: .strip)
 }
 

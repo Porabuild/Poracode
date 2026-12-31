@@ -6,52 +6,6 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 @Serializable
-data class RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntimeU2DHelpersU2DItem_d39fe03ba5(
-    @SerialName("arch") val arch: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b,
-    @SerialName("helper") val helper: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b,
-    @SerialName("helperVersion") val helperVersion: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b,
-    @SerialName("platform") val platform: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b,
-    @SerialName("protocolVersion") val protocolVersion: Long,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("arch", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("helper", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("helperVersion", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("platform", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("protocolVersion", "Long", true, false, -9007199254740991.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
-        ), listOf())
-    }
-}
-
-@Serializable
-data class RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntime_cc9c9853f6(
-    @SerialName("activeBackend") val activeBackend: RoutesettingsU2DReadResponseU2DSettingsU2DBloodHelpersBackend_23db96c617,
-    @SerialName("available") val available: Boolean,
-    @SerialName("environmentOverride") val environmentOverride: Boolean,
-    @SerialName("experimentalBuild") val experimentalBuild: RemoteField<Boolean> = RemoteField.Missing,
-    @SerialName("failedHelper") val failedHelper: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = RemoteField.Missing,
-    @SerialName("fallbackReason") val fallbackReason: RemoteField<RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntimeU2DFallbackReason_0c5bb71eac> = RemoteField.Missing,
-    @SerialName("frontendAvailable") val frontendAvailable: Boolean,
-    @SerialName("helpers") val helpers: List<RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntimeU2DHelpersU2DItem_d39fe03ba5>,
-    @SerialName("requestedBackend") val requestedBackend: RoutesettingsU2DReadResponseU2DSettingsU2DBloodHelpersBackend_23db96c617,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("activeBackend", "RoutesettingsU2DReadResponseU2DSettingsU2DBloodHelpersBackend_23db96c617", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("available", "Boolean", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("environmentOverride", "Boolean", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("experimentalBuild", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("failedHelper", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("fallbackReason", "RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntimeU2DFallbackReason_0c5bb71eac", false, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("frontendAvailable", "Boolean", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("helpers", "List<RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntimeU2DHelpersU2DItem_d39fe03ba5>", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("requestedBackend", "RoutesettingsU2DReadResponseU2DSettingsU2DBloodHelpersBackend_23db96c617", true, false, null, null, null, null, null, null, null, null, listOf()),
-        ), listOf())
-    }
-}
-
-@Serializable
 enum class RoutesettingsU2DReadResponseU2DSettingsU2DFollowUpBehavior_6fcb1a55c0 {
     @SerialName("steer") STEER,
     @SerialName("queue") QUEUE,
