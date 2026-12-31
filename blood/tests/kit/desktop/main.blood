@@ -70,7 +70,7 @@ fn kit_main() -> u8 needs {ui.WindowHost,Installation,std.sys.Fs,std.sys.Env,std
         std.json.Bad {at,..}=>refused("Invalid kit request at byte $at.")
         std.Malformed {..}=>refused("Invalid kit encoding.")
         std.sys.IoError {kind,..}=>refused("Kit I/O error ($kind).")
-        Startup.Profile | Startup.AlreadyOwned | Startup.Registry | Startup.Credentials |
+        Startup.Action | Startup.Uncertain | Startup.Profile | Startup.AlreadyOwned | Startup.Registry | Startup.Credentials |
         Startup.Admission | Startup.Deadline | Startup.Grant | Startup.IPC | Startup.Bootstrap =>
                 refused("Unexpected host operation in the isolated kit.")
     }
