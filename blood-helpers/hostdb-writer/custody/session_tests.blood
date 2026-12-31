@@ -379,3 +379,25 @@ test "orphan evidence has to be about the orphan" {
         }?
     }
 }
+
+test "open_private_fault maps windows existing directory to os error 5" {
+    provide { std.sys.Host, hostdb.Os } {
+        std.test.with_temp_dir("custody-open-fault") { dir =>
+            let folder = "$dir/folder"
+            std.sys.Fs.create_dir(folder)?
+            let regular = "$dir/regular.sqlite"
+            std.sys.Fs.write(regular, [])?
+            let win_folder = open_private_fault(std.sys.IoError { kind: .Exists, path: folder.clone() }, folder, true)
+            assert win_folder is .Some(f) && f.message == "Cannot create execution custody database: ${hostdb.os_text(5)}"
+            let posix_folder = open_private_fault(std.sys.IoError { kind: .Exists, path: folder.clone() }, folder, false)
+            assert posix_folder is .Some(f) && f.message == "Execution custody requires a regular database file"
+            assert open_private_fault(std.sys.IoError { kind: .Exists, path: regular.clone() }, regular, true) is .None
+            if !on_windows() {
+                let link = "$dir/link"
+                std.sys.Fs.symlink(regular, link)?
+                let win_link = open_private_fault(std.sys.IoError { kind: .Exists, path: link.clone() }, link, true)
+                assert win_link is .Some(f) && f.message == "Execution custody requires a regular database file"
+            }
+        }?
+    }
+}

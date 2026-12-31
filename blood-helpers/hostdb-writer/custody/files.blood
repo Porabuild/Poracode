@@ -82,15 +82,26 @@ pub fn is_regular(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.lstat(path)?.kind is .File } catch { std.sys.IoError { .. } => false }
 }
 
+// On Windows, Win32 CreateFileW(CREATE_NEW) returns ERROR_ACCESS_DENIED (5)
+// for an existing directory, whereas Blood 0.0.28 normalizes it to IoKind.Exists.
+pub fn open_private_fault(e: std.sys.IoError, path: str, windows: bool) -> Option<hostdb.Fault> needs { hostdb.Os, std.sys.Fs } {
+    if e.kind is .Exists {
+        if windows && hostdb.is_dir_entry(path) {
+            return .Some(hostdb.failed("Cannot create execution custody database: ${hostdb.os_text(5)}"))
+        }
+        if !is_regular(path) { return .Some(hostdb.failed(NOT_REGULAR)) }
+        return .None
+    }
+    .Some(hostdb.failed("Cannot create execution custody database: ${hostdb.io_text(e)}"))
+}
+
 // Create the journal for the owner only, or accept the regular file that is there.
 pub fn open_private(path: str) -> hostdb.Db needs { hostdb.Sqlite, hostdb.Os, std.sys.Fs } fails { hostdb.Fault } {
     try {
         let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
         std.sys.Fs.close_quiet(move file)
     } catch {
-        e => if !(e.kind is .Exists) {
-            fail hostdb.failed("Cannot create execution custody database: ${hostdb.io_text(e)}")
-        } else if !is_regular(path) { fail hostdb.failed(NOT_REGULAR) }
+        e => if open_private_fault(e, path, on_windows()) is .Some(fault) { fail fault }
     }
     hostdb.Db.open(path, SAFE_OPEN | 2)?
 }

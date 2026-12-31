@@ -65,6 +65,9 @@ pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
     let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
     if found is .Some(s) { s.kind is .Dir } else { false }
 }
+pub fn is_dir_entry(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
 // std::fs::create_dir_all: the error is the one of the deepest folder that the
 // system refused, not of the first that exists.
 pub fn make_dirs(path: str) needs { std.sys.Fs, Os } fails { Fault } {
