@@ -242,7 +242,9 @@ describe("remote v3 native binding generator", () => {
         // Schedule change signals move both hashes and grow only the replayable-event count.
         // Optional `detachOtherWorktree` on a branch switch moves only the source hash.
         // The optional runtime status adds four structural types without adding operations.
-        sourceHash: "sha256:d7ecf980db25740d79516844c30512907bc093e5f820750e9ea6fface28b5e72",
+        // Additive optional Blood Frontend runtime status fields add two structural enums
+        // and one Swift/Kotlin shard each without changing wire versions.
+        sourceHash: "sha256:609d99c24b8abd7820cfd06c1771a4cc3bfb0dd5ae3c27a0f7af681115182fe9",
         manifestHash: "sha256:2b332def5b5762e8efa85694c92fece352c1bf44bd70dff6ff3f044aa198fdd1",
         counts: {
           routes: 136,
@@ -253,12 +255,12 @@ describe("remote v3 native binding generator", () => {
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 14,
           schemaRoots: 678,
-          structuralTypes: 1745,
+          structuralTypes: 1747,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
-          swiftFiles: 190,
-          kotlinFiles: 157,
+          swiftFiles: 191,
+          kotlinFiles: 158,
           stateMachines: 5,
         },
       });

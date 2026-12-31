@@ -1558,6 +1558,10 @@ msgid "Active: Blood"
 msgstr "当前使用：Blood"
 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Active: Electron"
+msgstr "当前使用：Electron"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "Active: Rust"
 msgstr "当前使用：Rust"
 
@@ -2377,6 +2381,10 @@ msgstr "此计算机上的环境变量会使遥测保持关闭。"
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "An environment variable selects the backend."
 msgstr "后端由环境变量指定。"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "An environment variable selects the frontend."
+msgstr "前端由环境变量指定。"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "An expected worktree owner requires a branch"
@@ -6864,6 +6872,10 @@ msgstr "设计师"
 msgid "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."
 msgstr "依据设计系统和平台规范设计并构建界面，在运行中的应用里用截图验证，并附上证据报告改动。"
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Desktop app only"
+msgstr "仅限桌面应用"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Desktop endpoint"
 msgstr "桌面端点"
@@ -8568,6 +8580,10 @@ msgstr "失败"
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Fallback project"
 msgstr "备用项目"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Fallback to Electron"
+msgstr "已回退到 Electron"
 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "Fallback to Rust"
@@ -21230,6 +21246,30 @@ msgstr "自动化需要批准才能继续。"
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "The Blood credential store is unavailable."
 msgstr "Blood 凭据存储不可用。"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend binary is missing."
+msgstr "缺少 Blood 前端可执行文件。"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend exited unexpectedly."
+msgstr "Blood 前端意外退出。"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed its startup handshake."
+msgstr "Blood 前端启动握手失败。"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed verification."
+msgstr "Blood 前端未通过验证。"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend is unavailable on this system."
+msgstr "此系统不支持 Blood 前端。"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend took too long to start."
+msgstr "Blood 前端启动超时。"
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The branch name was taken there, so the work continues on {branch}."

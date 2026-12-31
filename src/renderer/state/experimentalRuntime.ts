@@ -15,6 +15,7 @@ export function offersExperiments(status: ExperimentalRuntime | undefined) {
     status?.available ||
     status?.frontendAvailable ||
     status?.fallbackReason ||
+    status?.frontendFallbackReason ||
     status?.experimentalBuild,
   );
 }
