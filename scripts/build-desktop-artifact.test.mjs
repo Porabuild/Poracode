@@ -22,6 +22,7 @@ import {
 import { SUPPORTED_LOCALES } from "../src/shared/locale.ts";
 import {
   ARCH_LINUX_DESKTOP_DEPENDS,
+  bloodFrontendTargetFor,
   buildElectronBuilderConfig,
   buildStagePackageJson,
   copyDesktopResources,
@@ -32,7 +33,12 @@ import {
   verifyLockedComputerUseResources,
   writeLinuxIcons,
 } from "./build-desktop-artifact.mjs";
-import { checkDiscovery, hasTerminalResponse, seedUpgrade } from "./qualify-desktop-launch.mjs";
+import {
+  checkCommand,
+  checkDiscovery,
+  hasTerminalResponse,
+  seedUpgrade,
+} from "./qualify-desktop-launch.mjs";
 
 const requireFromBuilder = createRequire(
   createRequire(import.meta.url).resolve("electron-builder"),
@@ -56,6 +62,31 @@ void test("packaged discovery rejects missing or malformed inventories", async (
   await assert.rejects(checkDiscovery(page({ windows: [{}], wsl: [] })));
   await assert.rejects(checkDiscovery(page({ windows: [], wsl: null })));
 });
+
+void test(
+  "packaged command must report the version of its package",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const resources = mkdtempSync(join(tmpdir(), "desktop command-"));
+    t.after(() => rmSync(resources, { recursive: true, force: true }));
+    mkdirSync(join(resources, "desktop-cli"));
+    const manifest = {
+      platform: process.platform,
+      appVersion: "2.0.0",
+      files: [{ path: "desktop-cli/poracode" }],
+    };
+    const command = (body) =>
+      writeFileSync(join(resources, "desktop-cli/poracode"), `#!/bin/sh\n${body}\n`, {
+        mode: 0o755,
+      });
+    command('[ "$*" = --version ] && echo 2.0.0');
+    checkCommand(resources, manifest);
+    command("echo 1.9.0");
+    assert.throws(() => checkCommand(resources, manifest), /another version/u);
+    command("exit 127");
+    assert.throws(() => checkCommand(resources, manifest), /command failed/u);
+  },
+);
 
 void test("desktop launch checks gate both release channels before upload", () => {
   const workflow = (name) =>
@@ -159,10 +190,21 @@ void test("Windows signing preserves both hash-verified helpers", async (t) => {
   writeFileSync(join(source, "other.exe"), "ordinary executable");
 
   const config = parse(buildElectronBuilderConfig("branded", "win"));
-  assert.deepEqual(config.win.signExts, ["!execd-v1.exe", "!poracode-pty-job-owner.exe"]);
+  assert.deepEqual(config.win.signExts, [
+    "!execd-v1.exe",
+    "!poracode-pty-job-owner.exe",
+    "!resources\\cli\\win32-x64\\poracode-cli.exe",
+  ]);
   const packager = Object.create(WinPackager.prototype);
   packager.platformSpecificBuildOptions = config.win;
   packager.signingQueue = Promise.resolve();
+  // Only the native command of the package stays unsigned, not one elsewhere.
+  for (const [file, isSigned] of [
+    ["resources\\cli\\win32-x64\\poracode-cli.exe", false],
+    ["resources\\hostd\\win32-x64\\poracode-hostd.exe", true],
+    ["resources\\other\\poracode-cli.exe", true],
+  ])
+    assert.equal(packager.shouldSignFile(`C:\\win-unpacked\\${file}`), isSigned, file);
   const signed = [];
   packager._sign = async (file) => {
     signed.push(file);
@@ -325,12 +367,11 @@ void test("pins runtime, required peers and packaging tools to installed version
     );
   }
   const stage = buildStagePackageJson(pkg, root);
-  assert.equal(Object.keys(stage.dependencies).length, 6);
+  assert.equal(Object.keys(stage.dependencies).length, 5);
   assert.equal(stage.dependencies.sharp, undefined);
   for (const [name, version] of Object.entries({ ...stage.dependencies, ...stage.devDependencies }))
     assert.equal(version, installed[name]);
   assert.equal(stage.dependencies.react, "1.2.3");
-  assert.equal(stage.dependencies.qrcode, installed.qrcode);
   assert.equal(stage.dependencies.typescript, undefined);
   assert.deepEqual(stage.overrides, pkg.overrides);
   rmSync(join(root, "ws", "package.json"));
@@ -364,13 +405,9 @@ void test("preserves supported Electron locales on Windows/Linux and macOS", () 
   for (const platform of ["win", "mac", "linux"]) {
     const platformConfig = parse(buildElectronBuilderConfig("branded", platform));
     assert.ok(platformConfig.asarUnpack.includes("dist/main/sidecarEntry.cjs"));
-    assert.ok(platformConfig.asarUnpack.includes("dist/cli-runtime/lib/sidecarEntry.cjs"));
     assert.ok(!platformConfig.asarUnpack.includes("dist/main/wslStagingWorker.cjs"));
-    assert.ok(!platformConfig.asarUnpack.includes("dist/cli-runtime/lib/wslStagingWorker.cjs"));
     assert.ok(!platformConfig.asarUnpack.includes("dist/main/remoteHttpBridge.cjs"));
-    assert.ok(!platformConfig.asarUnpack.includes("dist/cli-runtime/lib/remoteHttpBridge.cjs"));
     assert.ok(!platformConfig.asarUnpack.includes("dist/main/sshEnvironmentWorker.cjs"));
-    assert.ok(!platformConfig.asarUnpack.includes("dist/cli-runtime/lib/sshEnvironmentWorker.cjs"));
   }
 });
 
@@ -531,6 +568,21 @@ void test("desktop packaging verifies every required native helper target includ
   stageHelper("wsl-helpers/forge-http", "poracode-forge-http", ["linux-x64", "linux-arm64"]);
 
   verifyDesktopNativeHelpers(root, ["x64", "arm64"], "win");
+  const previous = process.env.PORACODE_RELEASE_CHANNEL;
+  try {
+    process.env.PORACODE_RELEASE_CHANNEL = "nightly";
+    verifyDesktopNativeHelpers(root, ["arm64"], "win");
+    stageHelper("relay", "poracode-relay", ["win32-x64"]);
+    assert.throws(
+      () => verifyDesktopNativeHelpers(root, ["x64", "arm64"], "win"),
+      /relay.*win32-arm64/u,
+    );
+    stageHelper("relay", "poracode-relay", ["win32-x64", "win32-arm64"]);
+    verifyDesktopNativeHelpers(root, ["x64", "arm64"], "win");
+  } finally {
+    if (previous === undefined) delete process.env.PORACODE_RELEASE_CHANNEL;
+    else process.env.PORACODE_RELEASE_CHANNEL = previous;
+  }
   rmSync(join(root, "hostd/win32-arm64/poracode-hostd.exe"));
   assert.throws(() => verifyDesktopNativeHelpers(root, ["x64", "arm64"], "win"), /win32-arm64/u);
 });
@@ -559,4 +611,63 @@ void test("unifies versioned installer artifact names across channels while keep
     if (original === undefined) delete process.env.PORACODE_CHANNEL;
     else process.env.PORACODE_CHANNEL = original;
   }
+});
+
+void test("includes optional Blood frontend extraResources and signing exclusions only when staged", () => {
+  for (const platform of ["mac", "linux", "win"]) {
+    const withoutFrontend = parse(
+      buildElectronBuilderConfig("branded", platform, platform === "win", undefined, true, {
+        includeBloodFrontend: false,
+      }),
+    );
+    assert.equal(
+      withoutFrontend.extraResources.some((entry) => entry.to === "blood-frontend"),
+      false,
+      platform,
+    );
+
+    const withFrontend = parse(
+      buildElectronBuilderConfig("branded", platform, platform === "win", undefined, true, {
+        includeBloodFrontend: true,
+      }),
+    );
+    assert.ok(
+      withFrontend.extraResources.some(
+        (entry) => entry.from === "resources/blood-frontend" && entry.to === "blood-frontend",
+      ),
+      platform,
+    );
+    if (platform === "mac") {
+      // Staged Blood frontend binaries are pre-signed before staging so their
+      // manifest SHA-256 matches the signed bytes and electron-builder must not re-sign them.
+      assert.ok(withFrontend.mac.signIgnore.includes("Contents/Resources/blood-frontend/"));
+    }
+    if (platform === "win") {
+      assert.ok(
+        withFrontend.win.signExts.includes(
+          "!blood-frontend\\win32-x64\\poracode-blood-frontend.exe",
+        ),
+      );
+      const winArm64 = parse(
+        buildElectronBuilderConfig("branded", "win", true, "arm64", true, {
+          includeBloodFrontend: true,
+        }),
+      );
+      assert.equal(
+        winArm64.extraResources.some((entry) => entry.to === "blood-frontend"),
+        false,
+      );
+    }
+  }
+});
+
+void test("maps desktop build platform and arch to the matching Blood frontend target", () => {
+  assert.equal(bloodFrontendTargetFor("mac", undefined), "darwin-universal");
+  assert.equal(bloodFrontendTargetFor("mac", "arm64"), "darwin-arm64");
+  assert.equal(bloodFrontendTargetFor("mac", "x64"), "darwin-x64");
+  assert.equal(bloodFrontendTargetFor("win", undefined), "win32-x64");
+  assert.equal(bloodFrontendTargetFor("win", "x64"), "win32-x64");
+  assert.equal(bloodFrontendTargetFor("win", "arm64"), null);
+  assert.equal(bloodFrontendTargetFor("linux", "x64"), "linux-x64");
+  assert.equal(bloodFrontendTargetFor("linux", "arm64"), "linux-arm64");
 });

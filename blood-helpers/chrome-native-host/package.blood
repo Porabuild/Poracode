@@ -1,0 +1,13 @@
+Package {
+    name: "chrome_native_host"
+    entry: "chrome_native_host.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "childio", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio, .Fs]
+    ffi: Ffi {
+        symbols: ["pc_chrome_deadline", "pc_chrome_alive"]
+        common: Link { c_sources: ["process.c"] }
+    }
+}

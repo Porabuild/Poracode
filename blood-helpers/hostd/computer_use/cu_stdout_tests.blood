@@ -1,0 +1,176 @@
+namespace hostd_computer_use
+
+priv fn make_repeated_byte(b: u8, n: u64) -> Vec<u8> {
+    Vec.filled<u8>(n, b)
+}
+
+test "stdout_reader PR #1930 handles back-to-back near-limit replies in one chunk without overflow" {
+    let limit: u64 = 1024
+    let scanner = StdoutLineScanner.new(limit)
+    // Reply 1: limit - 100 bytes + '\n', Reply 2: 400 bytes + '\n' in the SAME chunk.
+    let chunk: Vec<u8> = []
+    for _ in 0..(limit - 100) { chunk.push(97) }
+    chunk.push(10)
+    for _ in 0..400 { chunk.push(98) }
+    chunk.push(10)
+    let lines: Vec<str> = []
+    let out = scanner.feed(chunk.view_of(), mut lines)
+    assert out == .EofOrError
+    assert lines.len() == 2
+    assert lines[0].len() == limit - 100
+    assert lines[1].len() == 400
+}
+
+test "stdout_reader PR #1930 enforces exact per-line cap including newline without overshoot" {
+    let limit: u64 = 256
+    // Exact cap: (limit - 1) bytes + '\n' == limit wire bytes -> accepted (single chunk & split).
+    let s1 = StdoutLineScanner.new(limit)
+    let exact: Vec<u8> = []
+    for _ in 0..(limit - 1) { exact.push(120) }
+    exact.push(10)
+    let lines1: Vec<str> = []
+    assert s1.feed(exact.view_of(), mut lines1) == .EofOrError
+    assert lines1.len() == 1 && lines1[0].len() == limit - 1
+
+    // Split across two chunks: exact cap still accepted, two back-to-back exact-cap lines accepted.
+    let s2 = StdoutLineScanner.new(limit)
+    let lines2: Vec<str> = []
+    let half_a = make_repeated_byte(121, 128)
+    let half_b: Vec<u8> = []
+    for _ in 0..127 { half_b.push(121) }
+    half_b.push(10)
+    for _ in 0..255 { half_b.push(122) }
+    half_b.push(10)
+    assert s2.feed(half_a.view_of(), mut lines2) == .EofOrError
+    assert s2.feed(half_b.view_of(), mut lines2) == .EofOrError
+    assert lines2.len() == 2 && lines2[0].len() == 255 && lines2[1].len() == 255
+
+    // Over-cap by 1 byte: limit bytes + '\n' (limit + 1 wire bytes) -> BufferOverflow, cap <= limit.
+    let s3 = StdoutLineScanner.new(limit)
+    let over: Vec<u8> = []
+    for _ in 0..limit { over.push(97) }
+    over.push(10)
+    let lines3: Vec<str> = []
+    assert s3.feed(over.view_of(), mut lines3) == .BufferOverflow
+    assert s3.buffer_cap <= limit
+    assert lines3.is_empty()
+
+    // Unterminated limit + 1 bytes -> BufferOverflow, cap <= limit.
+    let s4 = StdoutLineScanner.new(limit)
+    let unterm = make_repeated_byte(97, limit + 1)
+    let lines4: Vec<str> = []
+    assert s4.feed(unterm.view_of(), mut lines4) == .BufferOverflow
+    assert s4.buffer_cap <= limit
+}
+
+test "stdout_reader PR #1930 delivers valid line before overflow, shrinks after power-of-two boundary" {
+    // Valid line followed by oversized line in the same chunk -> valid line IS delivered.
+    let s1 = StdoutLineScanner.new(64)
+    let chunk: Vec<u8> = []
+    for b in std.bytes.of_str("{\"ok\":true}\n") { chunk.push(b) }
+    for _ in 0..70 { chunk.push(97) }
+    let lines1: Vec<str> = []
+    assert s1.feed(chunk.view_of(), mut lines1) == .BufferOverflow
+    assert lines1.len() == 1 && lines1[0] == "{\"ok\":true}"
+
+    // Power-of-two boundary: LIMIT = 256 KiB, reply1 = 255 KiB, boundary chunk = '\n' + reply2.
+    let lim256: u64 = 262144
+    let s2 = StdoutLineScanner.new(lim256)
+    let lines2: Vec<str> = []
+    let p1 = make_repeated_byte(65, 261120)
+    assert s2.feed(p1.view_of(), mut lines2) == .EofOrError
+    assert s2.buffer_cap <= lim256
+    let bnd: Vec<u8> = [10]
+    for b in std.bytes.of_str("{\"second\":1}\n") { bnd.push(b) }
+    assert s2.feed(bnd.view_of(), mut lines2) == .EofOrError
+    assert lines2.len() == 2 && lines2[0].len() == 261120 && lines2[1] == "{\"second\":1}"
+    assert s2.buffer_cap <= STDOUT_BUFFER_SHRINK_TARGET_BYTES
+}
+
+test "stdout_reader PR #1930 retries EINTR, reassembles split UTF-8, skips CRLF/empty, caps stderr tail" {
+    // Split multi-byte UTF-8 "🌊日本語" across chunk boundaries + EINTR + CRLF/whitespace lines.
+    let utf8_bytes = std.bytes.of_str("\r\n   \r\n🌊日本語\r\n")
+    let c1: Vec<u8> = []
+    let c2: Vec<u8> = []
+    for i in 0..utf8_bytes.len() {
+        if i < 9 { c1.push(utf8_bytes[i]) } else { c2.push(utf8_bytes[i]) }
+    }
+    let scanner = StdoutLineScanner.new(1024)
+    let lines: Vec<str> = []
+    let out = read_stdout_chunks_with_scanner(
+        [.Interrupted, .Data(c1), .Interrupted, .Data(c2), .Eof],
+        mut scanner,
+        mut lines
+    )
+    assert out == .EofOrError
+    assert lines.len() == 1 && lines[0] == "🌊日本語"
+
+    // Stderr tail keeps only the newest 4096 bytes.
+    let tail: Vec<u8> = []
+    append_stderr_tail(mut tail, make_repeated_byte(65, 3000).view_of())
+    append_stderr_tail(mut tail, make_repeated_byte(66, 2000).view_of())
+    assert tail.len() == MAX_STDERR_TAIL_BYTES
+    assert tail[0] == 65 && tail[tail.len() - 1] == 66
+}
+
+test "HelperProcess exchanges NDJSON hello, input, top-level errors, multi-line chunks, and EOF with live stub" {
+    provide { provider_child.Native, std.sys.Host, std.sys.ProcSys } {
+        assert is_retryable_io(.WouldBlock) && is_retryable_io(.TimedOut) && is_retryable_io(.Other { code: 4 })
+        assert !is_retryable_io(.BrokenPipe)
+        let dir = "/tmp/poracode-cu-stub-test"
+        let _ = try std.sys.Fs.make_dir_all(dir)
+        let script = "$dir/stub-helper.sh"
+        // Verifies "input" (not "params"), hello protocolVersion+clientVersion, non-empty helperVersion,
+        // top-level {"ok":false,"error":...,"code":...}, multi-line single-chunk replies, and immediate EOF exit.
+        let body = "#!/bin/sh\nwhile IFS= read -r line; do\n  case \"$$line\" in\n    *\"\\\"action\\\":\\\"hello\\\"\"*\"\\\"input\\\":\"*\"\\\"clientVersion\\\":\\\"poracode\\\"\"*) printf '{\"id\":1,\"ok\":true,\"result\":{\"protocolVersion\":4,\"helperVersion\":\"0.5.1\",\"notes\":[\"stub-note\"],\"capabilities\":{\"background\":true}}}\\n' ;;\n    *\"\\\"action\\\":\\\"batch_first\\\"\"*) printf '{\"id\":2,\"ok\":true,\"result\":{\"seq\":1}}\\n{\"id\":3,\"ok\":true,\"result\":{\"seq\":2}}\\n' ;;\n    *\"\\\"action\\\":\\\"batch_second\\\"\"*) ;;\n    *\"\\\"action\\\":\\\"fail_internal\\\"\"*) printf '{\"id\":4,\"ok\":false,\"error\":\"relock broke\",\"code\":\"internal\"}\\n' ;;\n    *\"\\\"action\\\":\\\"crash\\\"\"*) printf 'fatal boom\\n' >&2; exit 42 ;;\n  esac\ndone\n"
+        let _ = try std.sys.Fs.write(script, std.bytes.of_str(body))
+        let cfg = HelperChildConfig {
+            binary_path: "/bin/sh",
+            state_dir: dir.clone(),
+            standard_timeout_ms: 5000,
+        }
+        let cmd = std.sys.command("/bin/sh")
+        cmd.args = [script]
+        cmd.env = .Some(["PATH=/usr/bin:/bin"])
+        match try provider_child.StreamChild.spawn(cmd) {
+            .Ok(child) => {
+                let proc = HelperProcess {
+                    child: move child,
+                    scanner: StdoutLineScanner.new(cfg.max_stdout_bytes),
+                    read_buf: Vec.filled<u8>(STDOUT_READ_CHUNK_BYTES, 0),
+                    err_buf: Vec.filled<u8>(4096, 0),
+                    stderr_tail: [],
+                    pending_lines: [],
+                    next_id: 1,
+                    hello_status: .None,
+                }
+                let hello = proc.ensure_hello(5000)
+                assert hello is .Ok(_)
+                if hello is .Ok(st) { assert st.available && st.notes == ["stub-note"] }
+                // Two replies emitted in one printf must BOTH be served via pending_lines.
+                let r1 = proc.request("batch_first", hostdb.J.object(), 5000)
+                assert r1 is .Ok(_)
+                if r1 is .Ok(v) { assert v.int_at("seq") == .Some(1) }
+                let r2 = proc.request("batch_second", hostdb.J.object(), 5000)
+                assert r2 is .Ok(_)
+                if r2 is .Ok(v) { assert v.int_at("seq") == .Some(2) }
+                // Top-level {"ok":false,"error":...,"code":"internal"} preserves code & message.
+                let ferr = proc.request("fail_internal", hostdb.J.object(), 5000)
+                assert ferr is .Err(_)
+                if ferr is .Err(e) {
+                    assert e.kind == .Action && e.code == "internal" && e.message == "relock broke"
+                }
+                // Crash EOF returns code=42 and stderr tail promptly.
+                let crashed = proc.request("crash", hostdb.J.object(), 5000)
+                assert crashed is .Err(_)
+                if crashed is .Err(e) {
+                    assert e.kind == .Unavailable && e.code == "exited"
+                    assert e.message.contains("code=42") && e.message.contains("fatal boom")
+                }
+                HelperProcess.close(move proc)
+            },
+            .Err(_) => { assert false }
+        }
+        let _ = try std.sys.Fs.remove_tree(dir)
+    }
+}

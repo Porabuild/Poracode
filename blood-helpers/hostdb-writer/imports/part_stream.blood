@@ -1,0 +1,83 @@
+namespace hostdb.imports
+
+pub extern service Gunzip {
+    fn room(g: i64) -> i64 = "pc_gz_room"
+    fn place(g: i64) -> i32 = "pc_gz_place"
+}
+
+// The expanded text of a part in pieces. The part may have several gzip
+// members. The digest covers the stored bytes, also those behind the text.
+const TAKE: u64 = 32 * 1024
+const GIVE: u64 = 64 * 1024
+const WRONG_SUM: str = "corrupt gzip stream does not have a matching checksum"
+
+pub struct PartStream {
+    priv at: u64, priv end: u64, priv input: std.bytes.Bytes, priv used: u64
+    priv gzip: hostdb.Gzip, priv digest: hostdb.exports.Digest, priv counted: bool
+    // Where the current member starts, whether it has ended, and the problem
+    // that the next read reports.
+    priv member: u64, priv between: bool, priv problem: str
+    pub out: Vec<u8>, pub made: u64, pub seen: u64
+}
+pub fn PartStream.new(part: Part) -> PartStream needs { hostdb.Zlib, oscrypto.Digests } fails { hostdb.Fault } {
+    let gzip = hostdb.Gzip.reader()?
+    errdefer gzip.close()
+    PartStream { at: part.at, end: part.at + part.len, input: std.bytes.Bytes.new(), used: 0, gzip, digest: hostdb.exports.Digest.new()?, counted: false,
+                 member: part.at, between: false, problem: "", out: Vec.filled<u8>(GIVE, 0), made: 0, seen: 0 }
+}
+pub fn PartStream.close(s: PartStream) needs { hostdb.Zlib, oscrypto.Digests } {
+    s.gzip.close()
+    if !s.counted { s.digest.discard() }
+}
+
+priv struct Unreadable { message: str }
+priv fn refill(mut s: PartStream, fd: std.os.Fd) needs { std.sys.Fs, hostdb.Os, oscrypto.Digests } fails { Unreadable, hostdb.Fault } {
+    s.input.clear()
+    s.used = 0
+    let count = std.sys.Fs.read_at(fd, s.at, std.num.min(TAKE, s.end - s.at), mut s.input) catch { e => fail Unreadable { message: hostdb.io_text(e) } }
+    s.at += count
+    s.digest.add(s.input)?
+}
+// Fill `out` with the next piece. Nothing is made at the end of the part.
+priv fn expand(mut s: PartStream, fd: std.os.Fd, limit: u64) needs { std.sys.Fs, hostdb.Os, hostdb.Zlib, Gunzip, oscrypto.Digests } fails { Unreadable, hostdb.Fault } {
+    s.made = 0
+    while s.made == 0 {
+        if !s.problem.is_empty() { fail Unreadable { message: s.problem.clone() } }
+        if s.used == s.input.len() { refill(mut s, fd)? }
+        let empty = s.used == s.input.len()
+        if s.between {
+            if empty { return }
+            s.gzip.next_member()
+            s.between = false
+            s.member = s.at - (s.input.len() - s.used)
+        }
+        try {
+            let flow = s.gzip.run(s.input.view_range(s.used, s.input.len()), mut s.out.slice_mut(0, GIVE), false)?
+            s.used += flow.used
+            s.made = flow.made
+            s.between = flow.ended
+            if empty && flow.made == 0 && !flow.ended { s.problem = if Gunzip.place(s.gzip.handle) == 1 { "incomplete deflate stream" } else { "unexpected end of file" } }
+        } catch {
+            hostdb.GzipProblem.Header => {
+                s.problem = if s.end - s.member < 10 { "unexpected end of file" } else if Gunzip.place(s.gzip.handle) == 2 { WRONG_SUM } else { "invalid gzip header" }
+            },
+            hostdb.GzipProblem.Data => { s.problem = "corrupt deflate stream" },
+            hostdb.GzipProblem.Checksum => {
+                s.problem = WRONG_SUM
+                s.made = GIVE - Gunzip.room(s.gzip.handle).to_u64()
+            }
+        }
+    }
+    s.seen += s.made
+    if s.seen > limit { fail Unreadable { message: "decompressed transcript exceeds the byte cap" } }
+}
+// The digest of the whole part, with what the text did not need.
+pub fn PartStream.finish(mut s: PartStream, fd: std.os.Fd) -> str needs { std.sys.Fs, hostdb.Os, oscrypto.Digests } fails { hostdb.Fault } {
+    while s.at < s.end {
+        let before = s.at
+        refill(mut s, fd) catch { Unreadable { message } => fail invalid(message), _ => ? }
+        if s.at == before { break }
+    }
+    s.counted = true
+    s.digest.finish()?
+}

@@ -1,0 +1,66 @@
+namespace trees_driver
+
+priv fn booleans(values: Vec<bool>) -> std.json.Value {
+    let output = std.buf.new<std.json.Value>()
+    for flag in values { output.push(.Bool(flag)) }
+    .List(output)
+}
+
+priv fn noise(name: str) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    out.push(.Bool(paths.is_normal_relative_path(name)))
+    out.push(.Bool(paths.ignored_tree(name)))
+    out.push(.Bool(paths.project_noise(name)))
+    out.push(.Bool(paths.git_noise(name)))
+    let kinds: Vec<watch.Change> = [.AddedFolder, .RemovedFolder, .AddedFile, .Modified]
+    let events: Vec<bool> = []
+    for kind in kinds { events.push(watch.git_event_noise(watch.Event { kind }, name)) }
+    out.push(booleans(events))
+    .List(out)
+}
+
+priv fn live() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, watch.Inotify, watch.Registration } fails { std.sys.IoError } {
+    let tmp = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close(move tmp)?
+    let root = std.text.replace(tmp.path(), "\\", "/")
+    std.sys.Fs.make_dir_all("$root/node_modules/pkg")?
+    std.sys.Fs.make_dir_all("$root/src")?
+    let watcher = watch.TreeWatcher.start()?
+    defer watch.TreeWatcher.close(move watcher)
+    watcher.set_roots([root.clone()])?
+    watcher.watch(root)?
+    let marker = "$root/src/marker"
+    std.sys.Fs.write("$root/node_modules/pkg/file", b"noise")?
+    std.sys.Fs.write(marker, b"visible")?
+    let deadline = wire.milliseconds() + 10000
+    loop {
+        let remain = deadline.saturating_sub(wire.milliseconds())
+        if remain == 0 { return false }
+        let .Some(event) = watcher.poll(remain.to_i32())? else { continue }
+        if event.need_rescan() { return false }
+        watcher.follow(event)?
+        for path in event.paths {
+            if path.contains("/node_modules/pkg/") { return false }
+            if path == marker { watcher.unwatch(root)?; return true }
+        }
+    }
+}
+
+priv fn run(input: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, paths.Native, watch.Inotify, watch.Registration } {
+    match wire.string(input, "op") {
+        "fs" => filesystem(wire.field(input, "steps")) catch {
+            paths.ContainmentError.Refused(reason) => .Str(reason.message()),
+            paths.ContainmentError.Io(code) => .Str("root open failed ($code)"),
+            std.sys.IoError { .. } => .Str("fixture I/O failed"),
+            std.os.Errno { code } => .Str("link setup failed ($code)"),
+            std.Malformed { .. } => .Str("invalid fixture text")
+        },
+        "live" => .Bool(live() ?? false),
+        _ => noise(wire.string(input, "path"))
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    provide { paths.Native, watch.Inotify, std.os.Libc, watch.Live } { probe.serve(run) }
+}

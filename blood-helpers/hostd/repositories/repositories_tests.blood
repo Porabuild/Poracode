@@ -1,0 +1,238 @@
+namespace hostd_repositories
+
+test "project validation, CRUD, MCP redaction and remote-projects-changed broadcast" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-proj-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+    let bus = hostd_transport.EventBusData.new()
+
+    assert validate_project_name("my-app").is_ok()
+    assert validate_project_name("../evil").is_err()
+    assert validate_project_path("/tmp/ok", false).is_ok()
+    assert validate_project_path("/tmp/../evil", false).is_err()
+    assert validate_clone_url("https://github.com/org/repo.git").is_ok()
+    assert validate_clone_url("--upload-pack=evil").is_err()
+    assert validate_clone_url("ext::sh -c id").is_err()
+    assert valid_mcp_name("custom_mcp")
+    assert !valid_mcp_name("poracode")
+
+    let add = hostdb.J.object()
+    add.set_text("kind", "add-existing")
+    add.set_text("path", tmp.path())
+    add.set_text("name", "Alpha")
+    let res = run_project_command(mut db, mut bus, add, 1735689600000)?
+    assert res.created == .Some(true)
+    let .Some(proj) = res.project else { assert false; db.clean_shutdown(); return }
+    let pid = proj.text_at("id")
+
+    let upd = hostdb.J.object()
+    upd.set_text("kind", "update")
+    upd.set_text("projectId", pid)
+    let patch = hostdb.J.object()
+    patch.set_text("name", "Alpha Two")
+    upd.set("patch", move patch)
+    let res2 = run_project_command(mut db, mut bus, upd, 1735689601000)?
+    let .Some(proj2) = res2.project else { assert false; db.clean_shutdown(); return }
+    assert proj2.str_at("name") == .Some("Alpha Two")
+
+    let listed = publish_projects_changed(mut db, mut bus)?
+    assert listed.len() == 1
+    assert bus.remote_current_seq() == 1
+
+    let srv = hostdb.parse_json("{\"id\":\"s1\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"env\":{\"TOKEN\":\"secret\"}}}")?
+    let red = redact_mcp_server(srv)
+    assert !red.serde().contains("secret")
+
+    let rem = hostdb.J.object()
+    rem.set_text("kind", "remove")
+    rem.set_text("projectId", pid)
+    let _ = run_project_command(mut db, mut bus, rem, 1735689602000)?
+    db.clean_shutdown()
+    }
+}
+
+test "project icon discovery finds assets and skips excluded dirs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, hostd_core.FsNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-icons-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "public"))?
+    std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "node_modules/assets"))?
+    std.sys.Fs.write(std.path.join(tmp.path(), "public/favicon.svg"), std.bytes.of_str("<svg/>"))?
+    std.sys.Fs.write(std.path.join(tmp.path(), "node_modules/assets/icon.png"), std.bytes.of_str("pngdata"))?
+    let icons = discover_project_icons(tmp.path())
+    assert icons.contains("public/favicon.svg")
+    assert !icons.contains("node_modules/assets/icon.png")
+    }
+}
+
+test "git repo probe and worktree list run safely without shell" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-git-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let init = std.sys.command("git")
+    init.args = ["init", "-q", tmp.path()]
+    let _ = std.sys.Process.run(init)?
+    let info_opt = probe_git_repo(tmp.path())
+    assert info_opt.is_some()
+    let wts = list_git_worktrees(tmp.path())
+    assert !wts.is_empty()
+    }
+}
+
+test "PCTXFR01 transfer package round-trips and rejects corruption and invalid ids" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+    assert is_valid_transfer_id("xfer-12345678")
+    assert !is_valid_transfer_id("../bad")
+    assert !is_valid_transfer_id("short")
+    let hdr = hostdb.J.object()
+    hdr.set_text("threadId", "t1")
+    let parts: Vec<TransferPartInput> = [TransferPartInput { name: "meta.json", data: std.bytes.of_str("{\"ok\":true}") }]
+    let (pkg, meta) = encode_transfer_package(hdr, parts)?
+    assert meta.byte_length == pkg.len()
+    let opened = decode_transfer_package(move pkg.clone())?
+    assert opened.parts.len() == 1
+    assert opened.parts[0].name == "meta.json"
+    let corrupt = pkg.clone()
+    corrupt[corrupt.len() - 1] = corrupt[corrupt.len() - 1] ^ 1
+    assert decode_transfer_package(move corrupt).is_err()
+    // Reject bad part names and duplicate upload overwrite.
+    let bad_parts: Vec<TransferPartInput> = [TransferPartInput { name: "../escape", data: std.bytes.of_str("x") }]
+    assert encode_transfer_package(hostdb.J.object(), bad_parts).is_err()
+    let tmp = std.r#test.TempDir.with_prefix("hostd-xfer-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    assert handle_transfer_upload(tmp.path(), "xfer-12345678", std.bytes.of_str("first")).is_ok()
+    match handle_transfer_upload(tmp.path(), "xfer-12345678", std.bytes.of_str("second")) {
+        .Err(e) => assert e.status == 409,
+        .Ok(_) => assert false
+    }
+    // Project name trims first, rejects internal C0/C1 controls, supports WSL UNC, and checks UTF-16 length.
+    assert validate_project_name("\nAlpha").is_ok()
+    assert validate_project_name("Al\npha").is_err()
+    assert validate_project_name("Al\u{85}pha").is_err()
+    assert parse_wsl_unc_path("\\\\wsl.localhost\\Ubuntu\\home\\dev").is_some()
+    assert parse_wsl_unc_path("\\\\wsl$\\-bad\\home").is_none()
+    assert validate_project_path("\\\\wsl.localhost\\Ubuntu\\repo", false).is_ok()
+    assert validate_project_path("1:\\repo", true).is_err()
+
+    // Full MCP redaction covers stdio secret args, HTTP/SSE URL query, and http<->sse restore.
+    let srv_args = hostdb.parse_json("{\"id\":\"s1\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"args\":[\"--api-key=shh\",\"---api-key=keep\"],\"env\":{\"K\":\"sec\"}}}")?
+    let red_args = redact_mcp_server(srv_args).serde()
+    assert !red_args.contains("shh") && red_args.contains("---api-key=keep") && !red_args.contains("\"sec\"")
+    let srv_url = hostdb.parse_json("{\"id\":\"u1\",\"name\":\"web\",\"transport\":{\"type\":\"http\",\"url\":\"https://user:pw@example.com/mcp?token=topsecret#frag\",\"headers\":{\"Authorization\":\"Bearer tok\"}}}")?
+    let red_url = redact_mcp_server(srv_url).serde()
+    assert !red_url.contains("topsecret") && !red_url.contains("user:pw") && !red_url.contains("#frag") && !red_url.contains("Bearer tok")
+
+    let prev = hostdb.parse_json("{\"id\":\"p1\",\"mcpServers\":[{\"id\":\"s1\",\"name\":\"custom\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"args\":[\"--token=argsec\"],\"env\":{\"K\":\"sec\"}}},{\"id\":\"u1\",\"name\":\"web\",\"transport\":{\"type\":\"http\",\"url\":\"https://example.com/mcp?key=qsec\",\"headers\":{\"H\":\"hsec\"}}}]}")?
+    let p_ok = hostdb.parse_json("{\"icon\":\"lucide:git-branch\",\"mcpServers\":[{\"id\":\"s1\",\"name\":\"custom\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"args\":[\"--token=\u{ab}redacted\u{bb}\"],\"env\":{\"K\":\"\u{ab}redacted\u{bb}\"}}},{\"id\":\"u1\",\"name\":\"web\",\"transport\":{\"type\":\"sse\",\"url\":\"https://example.com/mcp?key=\u{ab}redacted\u{bb}\",\"headers\":{\"H\":\"\u{ab}redacted\u{bb}\"}}}]}")?
+    let patched = apply_project_patch(prev, p_ok)?
+    let pser = patched.serde()
+    assert pser.contains("\"sec\"") && pser.contains("argsec") && pser.contains("qsec") && pser.contains("hsec")
+    let p_bad = hostdb.parse_json("{\"mcpServers\":[{\"id\":\"s2\",\"name\":\"other\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"env\":{\"K\":\"\u{ab}redacted\u{bb}\"}}}]}")?
+    match apply_project_patch(prev, p_bad) {
+        .Err(e) => assert e.code == "mcp_redaction_without_existing_secret",
+        .Ok(_) => assert false
+    }
+    let p_bad_arg = hostdb.parse_json("{\"mcpServers\":[{\"id\":\"s1\",\"name\":\"custom\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"args\":[\"--missing=\u{ab}redacted\u{bb}\"]}}]}")?
+    match apply_project_patch(prev, p_bad_arg) {
+        .Err(e) => assert e.code == "mcp_redaction_without_existing_secret",
+        .Ok(_) => assert false
+    }
+    }
+}
+
+priv fn pick_acp_provider_kind() -> str {
+    for cap in supervisor_host_providers.capability_registry() {
+        if cap.first_class_acp_registry_id.is_some() { return cap.kind.clone() }
+    }
+    ""
+}
+
+test "start validates required worktreePath and LiveSupervisorHook handles start close retire and 503" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, provider_child.Native, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-hook-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+    defer db.clean_shutdown()
+    let bus = hostd_transport.EventBusData.new()
+    let rem = std.sync.Shared.new_mutex(RemovalsState.new())
+    defer std.sync.Shared.release_mutex(move rem)
+
+    let add = hostdb.J.object()
+    add.set_text("kind", "add-existing")
+    add.set_text("path", tmp.path())
+    add.set_text("name", "HookProj")
+    let res = run_project_command(mut db, mut bus, add, 1735689600000)?
+    let .Some(proj) = res.project else { assert false; return }
+    let pid = proj.text_at("id")
+
+    // 1. Missing worktreePath on "start" returns 400 invalid_request BEFORE saving launch record!
+    let start_no_wt = hostdb.J.object()
+    start_no_wt.set_text("kind", "start")
+    start_no_wt.set_text("projectId", pid)
+    start_no_wt.set_text("agentKind", "generic")
+    match run_extended_thread_command(mut db, mut bus, rem, "t-missing-wt", start_no_wt, 1735689600100) {
+        .Err(e) => {
+            assert e.status == 400
+            assert e.code == "invalid_request"
+        },
+        .Ok(_) => assert false,
+    }
+    let chk_missing = hostdb.J.object()
+    chk_missing.set_text("id", "t-missing-wt")
+    let .Ok(missing_row) = db.exec_op_code("read_thread", move chk_missing) else { assert false; return }
+    assert missing_row.is_null()
+
+    // 2. Live supervisor hook: start -> stop -> orphaned launching close/retire -> prepare-worktree 503.
+    let agent = pick_acp_provider_kind()
+    assert !agent.is_empty()
+    let sup_cfg = supervisor_host_core.SupervisorConfig.new(tmp.path(), "11111111-2222-4333-8444-555555555555", 1)
+    let .Ok(svc) = supervisor_host_providers.ThreadSessionService.new(sup_cfg, false, "ep-repo") else {
+        assert false; return
+    }
+    defer supervisor_host_providers.ThreadSessionService.dispose(move svc)
+
+    let start_ok = hostdb.J.object()
+    start_ok.set_text("kind", "start")
+    start_ok.set_text("projectId", pid)
+    start_ok.set_text("worktreePath", tmp.path())
+    start_ok.set_text("agentKind", agent)
+    let started = match run_thread_command_live(mut db, mut bus, rem, mut svc, "t-live-1", start_ok, 1735689600200) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    assert started.bool_at("ok") == .Some(true)
+    assert started.str_at("status") == .Some("admitted")
+    let gen_hex = started.owned_at("generationHex") ?? ""
+    assert gen_hex.len() == 32
+    assert !svc.has_live_sidecar_process()
+
+    let stop_cmd = hostdb.J.object()
+    stop_cmd.set_text("kind", "stop")
+    stop_cmd.set_text("generationHex", gen_hex)
+    assert run_thread_command_live(mut db, mut bus, rem, mut svc, "t-live-1", stop_cmd, 1735689600300).is_ok()
+
+    // Seed an orphaned launching row with no active session and verify close resets it to inactive.
+    let orphan = hostdb.parse_json("{\"thread\":{\"id\":\"t-orphan\",\"projectId\":${hostd_core.json_escape(pid)},\"title\":\"Orphan\",\"agentKind\":\"generic\",\"presentationMode\":\"gui\",\"status\":\"launching\",\"archived\":false,\"done\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"},\"sortOrder\":0}")?
+    assert db.exec_op_code("upsert_thread", move orphan).is_ok()
+    let seq_before = bus.remote_current_seq()
+    let close_cmd = hostdb.J.object()
+    close_cmd.set_text("kind", "close")
+    assert run_thread_command_live(mut db, mut bus, rem, mut svc, "t-orphan", close_cmd, 1735689600400).is_ok()
+    let chk_orphan = hostdb.J.object()
+    chk_orphan.set_text("id", "t-orphan")
+    let .Ok(after_row) = db.exec_op_code("read_thread", move chk_orphan) else { assert false; return }
+    assert after_row.str_at("status") == .Some("inactive")
+    assert bus.remote_current_seq() > seq_before
+
+    // Unimplemented prepare-worktree and import-session still fail closed with honest 503.
+    let prep_wt = hostdb.J.object()
+    prep_wt.set_text("kind", "prepare-worktree")
+    prep_wt.set_text("projectId", pid)
+    prep_wt.set_text("worktreePath", tmp.path())
+    match run_thread_command_live(mut db, mut bus, rem, mut svc, "t-live-1", prep_wt, 1735689600500) {
+        .Err(e) => assert e.status == 503,
+        .Ok(_) => assert false,
+    }
+    }
+}

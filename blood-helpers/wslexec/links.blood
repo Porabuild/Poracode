@@ -1,0 +1,391 @@
+namespace wslexec
+
+// Version 2 connections. The newest attachment is the only one that may
+// change anything or receive events. A lost connection leaves its commands
+// running until their leases expire.
+priv struct Link {
+    id: u64,
+    out: Outbox,
+    input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    searched: u64 = 0,
+    attached: bool = false,
+    // A claim of a command that is being retired waits for the decision.
+    stalled: bool = false,
+    ended: bool = false,
+    closing: bool = false
+}
+
+priv struct Attachment { link: u64, epoch: u64, incarnation: str }
+
+// A finished command whose last output the host has not acknowledged yet.
+priv struct Final { id: str, pid: i32, generation: str, retained: Retained, status: i32, proof: Option<Proof>, unresolved: Option<str> }
+
+priv struct Links {
+    listener: i64 = -1,
+    instance: str = "",
+    lease_ms: u64 = 30000,
+    checked: u64 = 0,
+    next: u64 = 1,
+    open: Vec<Link> = [],
+    current: Option<Attachment> = .None,
+    // Commands the current attachment spawned or adopted, and how far each
+    // was sent to it.
+    adopted: Set<str> = Set.new(),
+    cursors: Map<str, u64> = Map.new(),
+    finals: Vec<Final> = [],
+    held: u64 = 0,
+    // The last connection could not be accepted.
+    refusing: bool = false
+}
+
+priv const OPERATIONS: str = "attach,spawn,input,resize,close,output-ack,readopt,collect-final,renew,shutdown"
+
+priv fn final_named(links: Links, id: str) -> Option<u64> {
+    for i in 0..links.finals.len() { if links.finals[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn current_index(links: Links) -> Option<u64> {
+    let .Some(current) = links.current else { return .None }
+    for i in 0..links.open.len() { if links.open[i].id == current.link { return .Some(i) } }
+    .None
+}
+
+priv fn current_waiting(links: Links) -> bool {
+    let .Some(i) = current_index(links) else { return false }
+    waiting(links.open[i].out) > 0
+}
+
+priv fn send_current(mut d: Daemon, line: str) { if current_index(d.links) is .Some(i) { send(mut d.links.open[i].out, line) } }
+
+priv fn route(mut d: Daemon, id: str, line: str) { if d.links.adopted.contains(id) { send_current(mut d, line) } }
+
+priv fn route_output(mut d: Daemon, id: str, start: u64, count: u64) {
+    d.links.held += count
+    if !d.links.adopted.contains(id) { return }
+    let line = output_event(id, d.scratch[0..count], .Some(start))
+    send_current(mut d, line)
+    d.links.cursors.insert(id.clone(), start + count)
+}
+
+priv fn archive(mut d: Daemon, i: u64) {
+    let retained = std.mem.replace(mut d.custody.running[i].retained, Retained {})
+    if retained.end == retained.first || d.closing.is_some() {
+        d.links.held -= retained.end - retained.first
+        return
+    }
+    let e = d.custody.running[i]
+    d.links.finals.push(Final { id: e.id.clone(), pid: e.pid, generation: e.generation.clone(), retained, status: e.status,
+        proof: e.proof, unresolved: e.unresolved.clone() })
+}
+
+priv fn watch_links(d: Daemon, mut items: Vec<Watch>) {
+    items.push(Watch { fd: if d.closing.is_some() { -1 } else { d.links.listener }, wanted: 1 })
+    for link in d.links.open {
+        let reading: i32 = if link.closing || link.stalled || link.ended { 0 } else { 1 }
+        let wanted = reading + (if waiting(link.out) > 0 { 2 } else { 0 })
+        items.push(Watch { fd: if wanted == 0 { -1 } else { link.out.fd }, wanted })
+    }
+}
+
+priv fn serve_links(mut d: Daemon, items: Vec<Watch>, own: u64) needs { Kernel, std.sys.Clock, std.sys.Stdio } {
+    let count = items.len() - own - 1
+    for k in 0..count {
+        if items[own + 1 + k].ready & 1 != 0 && items[own + 1 + k].wanted & 1 != 0 {
+            read_link(mut d, k)
+            process_link(mut d, k)
+        }
+    }
+    if items[own].ready != 0 { accept_links(mut d) }
+    let now = wire.milliseconds()
+    if now >= d.links.checked + 200 {
+        d.links.checked = now
+        for i in 0..d.custody.running.len() {
+            if d.custody.running[i].expires <= now && d.custody.running[i].status < 0 { queue_retirement(mut d, i, true) }
+        }
+    }
+    for k in 0..d.links.open.len() {
+        if waiting(d.links.open[k].out) > 0 { drain(mut d.links.open[k].out, 65536) }
+        if d.links.open[k].out.dead { close_link(mut d, k) }
+    }
+    let k = d.links.open.len()
+    while k > 0 {
+        k -= 1
+        if !d.links.open[k].closing || waiting(d.links.open[k].out) > 0 { continue }
+        Kernel.close(d.links.open[k].out.fd)
+        discard_at(mut d.links.open, k)
+    }
+}
+
+priv fn accept_links(mut d: Daemon) needs { Kernel, std.sys.Clock, std.sys.Stdio } {
+    loop {
+        let fd = Kernel.local_accept(d.links.listener)
+        if fd == EAGAIN { return }
+        if fd < 0 {
+            // The connection stays in the queue, so the next poll returns at once.
+            if !d.links.refusing { log("cannot accept a v2 connection: ${os_error(fd)}") }
+            d.links.refusing = true
+            std.sys.Clock.sleep(std.time.millis(20))
+            return
+        }
+        d.links.refusing = false
+        if fd == 0 { continue }
+        let link = Link { id: d.links.next, out: Outbox { fd } }
+        d.links.next += 1
+        send(mut link.out, daemon_hello(d.links.instance))
+        d.links.open.push(link)
+    }
+}
+
+priv fn read_link(mut d: Daemon, k: u64) needs { Kernel } {
+    let chunk = [0u8; 65536]
+    while d.links.open[k].input.len() <= MAX_LINE {
+        let n = Kernel.read(d.links.open[k].out.fd, mut chunk)
+        if n == EAGAIN { return }
+        if n <= 0 { d.links.open[k].ended = true; return }
+        d.links.open[k].input.push_bytes(chunk[0..n.to_u64()])
+    }
+}
+
+priv fn process_link(mut d: Daemon, k: u64) needs { Kernel, std.sys.Clock, std.sys.Stdio } {
+    while !d.links.open[k].closing && !d.links.open[k].stalled {
+        let size = d.links.open[k].input.len()
+        let end = std.bytes.find_byte(d.links.open[k].input, d.links.open[k].searched, size, 10)
+        if std.num.min(size, end + 1) > MAX_LINE {
+            log("v2 request line exceeded the 16 MiB limit; closing the connection")
+            close_link(mut d, k)
+            return
+        }
+        if end == size && (!d.links.open[k].ended || size == 0) {
+            d.links.open[k].searched = size
+            break
+        }
+        let line = std.bytes.Bytes.new()
+        line.push_bytes(d.links.open[k].input.view_range(0, end))
+        if !link_request(mut d, k, line) { close_link(mut d, k); return }
+        if d.links.open[k].stalled { return }
+        d.links.open[k].input.consume(std.num.min(size, end + 1))
+        d.links.open[k].searched = 0
+    }
+    if d.links.open[k].ended && !d.links.open[k].stalled && d.links.open[k].input.is_empty() { close_link(mut d, k) }
+}
+
+priv fn close_link(mut d: Daemon, k: u64) {
+    if d.links.open[k].closing { return }
+    d.links.open[k].closing = true
+    let id = d.links.open[k].id
+    detach(mut d, id)
+}
+
+priv fn disown(mut d: Daemon, link: u64) {
+    for i in 0..d.custody.running.len() { if d.custody.running[i].owner == link { d.custody.running[i].owner = 0 } }
+}
+
+priv fn detach(mut d: Daemon, link: u64) {
+    if !(d.links.current is .Some(current) && current.link == link) { return }
+    disown(mut d, link)
+    d.links.current = .None
+    d.links.cursors.clear()
+    d.links.adopted.clear()
+}
+
+priv fn resume_links(mut d: Daemon) needs { Kernel, std.sys.Clock, std.sys.Stdio } {
+    for k in 0..d.links.open.len() {
+        if !d.links.open[k].stalled { continue }
+        d.links.open[k].stalled = false
+        process_link(mut d, k)
+    }
+}
+
+priv fn answer(mut d: Daemon, k: u64, line: str) { send(mut d.links.open[k].out, line) }
+
+priv fn fenced(links: Links) -> Failure {
+    let .Some(current) = links.current else { return Failure { code: "EFENCED", detail: "connection is not attached" } }
+    Failure { code: "EFENCED", detail: "connection was fenced by attachment epoch ${current.epoch} incarnation ${current.incarnation}" }
+}
+
+// False closes the connection.
+priv fn link_request(mut d: Daemon, k: u64, line: [u8]) -> bool needs { Kernel, std.sys.Clock, std.sys.Stdio } {
+    let bytes = trimmed_frame(line)
+    if bytes.is_empty() { return true }
+    let doc = wire.document(bytes, .LastWins) catch { bad => {
+        answer(mut d, k, failed(0, invalid("invalid v2 request frame: ${wire.describe(bytes, wire.syntax(bytes, bad))}")))
+        return true
+    } }
+    let root = doc.root()
+    let .Some(id) = frame_id(root) else {
+        log("v2 request without a numeric id; closing the connection")
+        return false
+    }
+    if root.get("protocolVersion") is .Some(version) && wire.unsigned(version) != .Some(2) {
+        answer(mut d, k, failed(id, Failure { code: "EPROTOCOL", detail: "protocolVersion ${wire.encoded_sorted(version)} is not v2 (expected 2)" }))
+        return false
+    }
+    let result = try {
+        let .Some(given) = root.get("request") else { fail wire.Invalid { reason: "missing field ${wire.quoted("request")}" } }
+        let keyed = std.json.Doc.parse(if given.is_array() { keyed_request(given, OPERATIONS.split(","))? } else { "null" }) ?? std.json.Doc.new()
+        let request = if given.is_array() { keyed.root() } else { given }
+        let op = operation(request, "V2RequestBody", OPERATIONS.split(","))?
+        perform(mut d, k, id, op, request)?
+    } catch {
+        wire.Invalid { reason } => { answer(mut d, k, failed(id, invalid("invalid v2 request: $reason"))); true },
+        Failure { code, detail } => { answer(mut d, k, failed(id, Failure { code: code.clone(), detail })); code != "EPROTOCOL" }
+    }
+    result
+}
+
+priv fn perform(mut d: Daemon, k: u64, id: u64, op: str, request: std.json.DocNode) -> bool
+    needs { Kernel, std.sys.Clock } fails { Failure } {
+    let link = d.links.open[k].id
+    if op == "attach" { attach(mut d, k, id, request)?; return true }
+    if !d.links.open[k].attached {
+        fail Failure { code: "EPROTOCOL", detail: "attach is required before v2 control frames; v1 clients must use --serve-v1" }
+    }
+    if !(d.links.current is .Some(current) && current.link == link) { fail fenced(d.links) }
+    match op {
+        "spawn" => {
+            let reply = spawn(mut d, id, request, link)?
+            answer(mut d, k, reply)
+            let last = d.custody.running.len() - 1
+            let _ = d.links.adopted.insert(d.custody.running[last].id.clone())
+        },
+        "output-ack" => {
+            release(mut d, string_of(request, "executionId"), number_of(request, "highWater"))
+            answer(mut d, k, acknowledged(id))
+        },
+        "readopt" => readopt(mut d, k, id, request)?,
+        "collect-final" => collect_final(mut d, k, id, string_of(request, "executionId"))?,
+        "renew" => {
+            let until = wire.milliseconds() + d.links.lease_ms
+            for i in 0..d.custody.running.len() { if d.custody.running[i].owner == link { d.custody.running[i].expires = until } }
+            answer(mut d, k, acknowledged(id))
+        },
+        "shutdown" => {
+            answer(mut d, k, acknowledged(id))
+            stop(mut d, 0)
+            return false
+        },
+        _ => {
+            let reply = control(mut d, id, op, request)?
+            answer(mut d, k, reply)
+        }
+    }
+    true
+}
+
+priv fn attach(mut d: Daemon, k: u64, id: u64, request: std.json.DocNode) fails { Failure } {
+    let version = number_of(request, "protocolVersion")
+    if version != 2 { fail Failure { code: "EPROTOCOL", detail: "attach protocolVersion $version refused; this daemon speaks v2 only" } }
+    let epoch = number_of(request, "epoch")
+    let previous: u64 = 0
+    if d.links.current is .Some(current) {
+        if epoch < current.epoch { fail fenced(d.links) }
+        previous = current.link
+    }
+    if previous != 0 { disown(mut d, previous) }
+    let link = d.links.open[k].id
+    d.links.current = .Some(Attachment { link, epoch, incarnation: string_of(request, "incarnation") })
+    d.links.cursors.clear()
+    d.links.adopted.clear()
+    d.links.open[k].attached = true
+    let reply = succeeded(id, "{\"executorInstanceId\":\"${d.links.instance}\",\"inventory\":[${inventory(d)}]}")
+    answer(mut d, k, reply)
+}
+
+priv struct Listed { id: str, text: str }
+
+priv fn listed(id: str, pid: i32, generation: str, r: Retained, status: i32, proven: bool, unresolved: bool) -> Listed {
+    let state = if proven { "retired" } else if unresolved { "unresolved" } else if status >= 0 { "exited" } else { "running" }
+    let code = if status >= 0 && status < 256 { "\"exitCode\":$status," } else { "" }
+    let retired = if proven { "\"retired\":true," } else { "" }
+    let signalled = if status >= 256 { "\"signal\":${status - 256}," } else { "" }
+    let text = "{\"executionId\":${std.json.encode(id)},$code\"pid\":$pid,\"retainedFrom\":${r.first},\"retainedTo\":${r.end},$retired$signalled\"state\":\"$state\",\"streamGenerationId\":\"$generation\"}"
+    Listed { id: id.clone(), text }
+}
+
+priv fn inventory(d: Daemon) -> str {
+    let items: Vec<Listed> = []
+    for e in d.custody.running { items.push(listed(e.id, e.pid, e.generation, e.retained, e.status, e.proof.is_some(), e.unresolved.is_some())) }
+    for f in d.links.finals { items.push(listed(f.id, f.pid, f.generation, f.retained, f.status, f.unresolved.is_none(), f.unresolved.is_some())) }
+    items.sort_by { a, b => std.Ord.cmp(a.id, b.id) }
+    let texts: Vec<str> = []
+    for item in items { texts.push(item.text.clone()) }
+    std.text.join(texts, ",")
+}
+
+// Unknown commands and repeated or lower positions are expected noise.
+priv fn release(mut d: Daemon, id: str, high: u64) {
+    if named(d.custody, id) is .Some(i) {
+        d.links.held -= acknowledge(mut d.custody.running[i].retained, high)
+    } else if final_named(d.links, id) is .Some(i) {
+        d.links.held -= acknowledge(mut d.links.finals[i].retained, high)
+        if d.links.finals[i].retained.first == d.links.finals[i].retained.end {
+            discard_at(mut d.links.finals, i)
+        }
+    }
+}
+
+priv fn replay(mut d: Daemon, k: u64, id: str, r: Retained, position: u64) {
+    let at = std.num.max(position, r.first)
+    while at < r.end {
+        let bytes = retained_from(r, at, REPLAY_CHUNK)
+        send(mut d.links.open[k].out, output_event(id, bytes, .Some(at)))
+        at += bytes.len()
+    }
+}
+
+// The reply is the ordering marker: the replay follows it up to retainedTo,
+// and the next live output starts exactly there.
+priv fn readopt(mut d: Daemon, k: u64, id: u64, request: std.json.DocNode) needs { Kernel, std.sys.Clock } fails { Failure } {
+    let name = string_of(request, "executionId")
+    let high = number_of(request, "highWater")
+    let running = named(d.custody, name)
+    if running is .Some(i) && d.custody.running[i].retiring { d.links.open[k].stalled = true; return }
+    let archived = if running.is_some() { Option<u64>.None } else { final_named(d.links, name) }
+    if running.is_none() && archived.is_none() { fail unknown_execution(name) }
+    let first: u64 = 0
+    let generation = ""
+    if running is .Some(i) {
+        d.custody.running[i].owner = d.links.open[k].id
+        d.custody.running[i].expires = wire.milliseconds() + d.links.lease_ms
+        first = d.custody.running[i].retained.first
+        generation = d.custody.running[i].generation.clone()
+    }
+    if archived is .Some(i) {
+        first = d.links.finals[i].retained.first
+        generation = d.links.finals[i].generation.clone()
+    }
+    let preserved = first <= high && generation == string_of(request, "streamGenerationId")
+    if !preserved {
+        let .Some(fresh) = uuid() else { fail internal("cannot mint a stream generation: entropy unavailable") }
+        generation = fresh
+        if running is .Some(i) { d.custody.running[i].generation = generation.clone() }
+        if archived is .Some(i) { d.links.finals[i].generation = generation.clone() }
+    }
+    // Detach the window while it is sent, so it is never copied.
+    let window = if running is .Some(i) { std.mem.replace(mut d.custody.running[i].retained, Retained {}) }
+        else { std.mem.replace(mut d.links.finals[archived ?? 0].retained, Retained {}) }
+    let verdict = if preserved { "preserved" } else { "replaced" }
+    answer(mut d, k, succeeded(id, "{\"executionId\":${std.json.encode(name)},\"retainedFrom\":${window.first},\"retainedTo\":${window.end},\"streamGenerationId\":\"$generation\",\"verdict\":\"$verdict\"}"))
+    replay(mut d, k, name, window, high)
+    d.links.cursors.insert(name.clone(), window.end)
+    if running is .Some(i) {
+        let _ = d.links.adopted.insert(name)
+        d.custody.running[i].retained = window
+    } else { d.links.finals[archived ?? 0].retained = window }
+}
+
+priv fn collect_final(mut d: Daemon, k: u64, id: u64, name: str) fails { Failure } {
+    let .Some(i) = final_named(d.links, name) else { fail invalid("execution \"$name\" has no collectable final record") }
+    let window = std.mem.replace(mut d.links.finals[i].retained, Retained {})
+    let cursor = d.links.cursors.lookup(name) ?? window.first
+    replay(mut d, k, name, window, cursor)
+    d.links.cursors.insert(name.clone(), window.end)
+    d.links.finals[i].retained = window
+    let lines: Vec<str> = []
+    if d.links.finals[i].status >= 0 { lines.push(exited_event(name, d.links.finals[i].status)) }
+    if d.links.finals[i].proof is .Some(proof) { lines.push(retired_event(name, proof)) }
+    else if d.links.finals[i].unresolved is .Some(detail) { lines.push(unresolved_event(name, detail)) }
+    lines.push(acknowledged(id))
+    for line in lines { answer(mut d, k, line) }
+}

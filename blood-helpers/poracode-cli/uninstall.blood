@@ -1,0 +1,175 @@
+namespace poracode_cli
+
+priv fn managed(name: str) -> bool {
+    match name {
+        "current" | "releases" | "service-registration.json" | "service-definition-v1.json" | "service-launcher-v1.exe" | "upgrade-journal.json" | "upgrade.lock" |
+        "legacy-install-migration.json" | "service-profile-migration.json" | ".legacy-migration" | ".native-service-profile-v1.json" | "poracode-server.pid" => true,
+        _ => false
+    }
+}
+
+// Only a prefix that holds nothing but an installed release is ever removed.
+priv fn qualify_uninstall(prefix: str) needs { Os } fails { Failure } {
+    for name in told(try list(prefix))? {
+        if windows() && name == "service-startup.log" { verify_startup_log(join(prefix, name))?; continue }
+        if !managed(name) { fail Failure { text: "Install prefix contains an unowned entry: ${join(prefix, name)}" } }
+    }
+    for name in [".native-service-profile-v1.json", "service-registration.json", "service-definition-v1.json", "service-launcher-v1.exe",
+        "legacy-install-migration.json", "service-profile-migration.json", ".legacy-migration"] {
+        let found = try entry(join(prefix, name))
+        if found is .Ok(_) { fail Failure { text: "Resolve the registered service or pending installation migration before uninstalling." } }
+        if found is .Err(e) && !e.missing() { fail Failure { text: e.show() } }
+    }
+    let releases = join(prefix, "releases")
+    if told(try entry(releases))?.kind != .Folder || !same_path(told(try canonical_plain(releases))?, releases) { fail Failure { text: "The releases directory is not owned by this prefix." } }
+    let current = join(prefix, "current")
+    let link = told(try entry(current))?
+    let release = told(try canonical_plain(current))?
+    if !(if windows() { junction(link) } else { link.kind == .Link }) || !same_path(parent(release) ?? "", releases) { fail Failure { text: "The current release is not linked inside this prefix." } }
+    let text = read_metadata(join(release, "standalone.json"), 65536) catch { Fault { .. } => fail Failure { text: "The current release has no valid standalone marker." } }
+    let marker = parse(text) catch { Failure { .. } => fail Failure { text: "Invalid standalone marker." } }
+    let format = marker.count("formatVersion") ?? 0
+    if (format != 1 && format != 2) || !marker.is("kind", "poracode-standalone-runtime") || wire.trim(marker.text("version") ?? "").is_empty() {
+        fail Failure { text: "The current release is not an installer-managed standalone release." }
+    }
+    if !is_file(join(join(release, "bin"), binary_name("poracode"))) && !(windows() && is_file(join(release, "bin/poracode.cmd"))) {
+        fail Failure { text: "The current release has no CLI launcher." }
+    }
+}
+
+priv fn default_bin_folder(explicit: Option<str>) -> str needs { Os, std.sys.Env } {
+    if explicit is .Some(folder) { return against_current(folder) }
+    if setting("PORACODE_BIN_DIR") is .Some(folder) { return against_current(folder) }
+    if windows() { return join_all(local_app_data(.Some(home_folder())) ?? "", ["Poracode", "bin"]) }
+    join_all(home_folder(), [".local", "bin"])
+}
+
+// The launcher that a command shim of the Windows installer starts.
+pub fn shim_target(text: str, bin: str) -> Option<str> {
+    let lines: Vec<str> = []
+    for line in text.lines() { lines.push(wire.trim(line).to_owned()) }
+    if lines.len() != 4 || lines[0] != "@echo off" || !std.text.eq_ignore_ascii_case(lines[1], "setlocal DisableDelayedExpansion") ||
+        lines[2] != "rem poracode-installer-shim v1" { return .None }
+    let last = lines[3].clone()
+    if last.len() < 5 || !last.starts_with("\"") || !last.ends_with("\" %*") { return .None }
+    let launcher = last[1..last.len() - 4].clone()
+    if launcher.len() < 5 || !std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(std.bytes.of_str(launcher).view_of()[0..5]), "%~dp0") { return .Some(launcher) }
+    let rest = launcher[5..launcher.len()].clone()
+    while rest.starts_with("\\") || rest.starts_with("/") { rest = rest[1..rest.len()].clone() }
+    .Some(join(bin, rest))
+}
+
+priv fn named_as(name: Option<str>, expected: str) -> bool {
+    let .Some(found) = name else { return false }
+    if windows() { std.text.eq_ignore_ascii_case(found, expected) } else { found == expected }
+}
+
+// Whether a command starts the active release of exactly this prefix.
+priv fn targets_prefix(command: str, bin: str, prefix: str) -> bool needs { Os } {
+    let facts = entry(command) catch { Fault { .. } => return false }
+    let goal = ""
+    if facts.kind == .Link {
+        let link = link_target(command) catch { Fault { .. } => return false }
+        goal = if absolute(link) { link } else { join(bin, link) }
+    } else if windows() && facts.kind == .File && facts.size <= 65536 {
+        let bytes = read_file(command) catch { Fault { .. } => return false }
+        let .Some(found) = shim_target(bytes.to_str() ?? "", bin) else { return false }
+        goal = found
+    } else { return false }
+    let .Some(folder) = parent(goal) else { return false }
+    let .Some(current) = parent(folder) else { return false }
+    let .Some(root) = parent(current) else { return false }
+    let own = named_as(file_name(goal), "poracode") || (windows() && (named_as(file_name(goal), "poracode.cmd") || named_as(file_name(goal), "poracode.exe")))
+    if !absolute(goal) || !named_as(file_name(folder), "bin") || !named_as(file_name(current), "current") || !own { return false }
+    let physical = canonical_plain(root) catch { Fault { .. } => return false }
+    if windows() { std.text.eq_ignore_ascii_case(physical, prefix) } else { same_path(physical, prefix) }
+}
+
+priv fn uninstall_prefix(options: UninstallOptions) -> Json needs { Sys } fails { Failure } {
+    let prefix = told_as(try canonical_plain(resolve_install_prefix(options.prefix)?), "Cannot resolve install prefix")?
+    if parent(prefix).is_none() { fail Failure { text: "Refusing to remove filesystem root." } }
+    let lock = PrefixLock.acquire(prefix, "uninstall")?
+    defer lock.release()
+    qualify_uninstall(prefix)?
+    let root = default_host_root()
+    let protected: Vec<str> = [root.clone()]
+    if setting("PORACODE_BASE_DIR") is .Some(base) { protected.push(base) }
+    if known_home() is .Some(home) { protected.push(home) }
+    for path in protected { if within(canonical_install_path(path)?, prefix) { fail Failure { text: "Refusing to remove a prefix containing profile or home data." } } }
+    if !confirmed_stopped(root) { fail Failure { text: "The host owner is active or uncertain; stop it before uninstalling." } }
+    let bin = default_bin_folder(options.bin_dir)
+    let commands: Vec<str> = []
+    if is_folder(bin) {
+        for name in if windows() { ["poracode.cmd", "poracode.exe"].to_vec() } else { ["poracode"].to_vec() } {
+            if targets_prefix(join(bin, name), bin, prefix) { commands.push(join(bin, name)) }
+        }
+    }
+    lock.check()?
+    qualify_uninstall(prefix)?
+    if !confirmed_stopped(root) { fail Failure { text: "The host owner changed; uninstall was refused." } }
+    let removed: Vec<Json> = []
+    for command in commands {
+        lock.check()?
+        if !targets_prefix(command, bin, prefix) { fail Failure { text: "The command entry changed; uninstall was refused." } }
+        told_as(try remove_file(command), "could not remove $command")?
+        removed.push(quoted(command))
+    }
+    lock.check()?
+    let removal = remove_prefix(prefix)?
+    object([("ok", .Bool(true)), ("prefix", quoted(prefix)), ("removedCommands", .List(removed)), ("prefixRemoval", .Str(removal))])
+}
+
+// Whether no host owns the root, beyond doubt.
+pub fn confirmed_stopped(root: str) -> bool needs { Os, oscrypto.Native } { let owner = inspect(root); owner.owner == .Stopped && owner.error.is_none() }
+
+// Move the prefix away first. A delayed removal must never follow the public
+// path into a new installation.
+priv fn remove_prefix(prefix: str) -> str needs { Sys } fails { Failure } {
+    if !told(try exists_or_fails(prefix))? { return "removed" }
+    let retired = beside(prefix, ".poracode-uninstall-${uuid()}")
+    told_as(try rename(prefix, retired), "could not retire $prefix")?
+    if windows() { drop_junctions(retired) }
+    let removed = try remove_tree(retired)
+    if removed is .Err(_) && windows() { return schedule_removal(retired)? }
+    told_as(move removed, "could not remove $retired")?
+    "removed"
+}
+
+// `current` dangles after the move. Remove such junctions before anything
+// reads them.
+priv fn drop_junctions(retired: str) needs { Os } {
+    for name in list(retired) ?? [] {
+        let path = join(retired, name)
+        if (try entry(path)) is .Ok(facts) && junction(facts) && facts.attributes & 0x10 != 0 { drop_folder(path) }
+    }
+}
+
+priv fn exists_or_fails(path: str) -> bool needs { Os } fails { Fault } {
+    let _ = target(path) catch { e => { if e.missing() { return false }; fail e } }
+    true
+}
+
+priv const RETIRE_SCRIPT: str = r#"$owner = Get-Process -Id $env:PORACODE_RETIRING_PID -ErrorAction SilentlyContinue; try { if ($owner -and !$owner.WaitForExit(30000)) { exit 1 } } catch {}; $target = $env:PORACODE_RETIRED_INSTALL; $deadline = [DateTime]::UtcNow.AddSeconds(30); while ([IO.Directory]::Exists($target) -and [DateTime]::UtcNow -lt $deadline) { try { foreach ($dir in [IO.Directory]::EnumerateDirectories($target)) { if (([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { [IO.Directory]::Delete($dir) } }; [IO.Directory]::Delete($target, $true); break } catch { Start-Sleep -Milliseconds 100 } }; if ([IO.Directory]::Exists($target)) { exit 1 }"#
+
+// Windows keeps the image of a running program. PowerShell waits for this
+// process and gets the retired path as data, outside of the script.
+priv fn schedule_removal(retired: str) -> str needs { Os, std.sys.Env } fails { Failure } {
+    let system = need(path_variable("SystemRoot"), "Missing Windows system root")?
+    let program = Program {
+        path: join(system, "System32/WindowsPowerShell/v1.0/powershell.exe"), args: ["-NoProfile", "-NonInteractive", "-Command", RETIRE_SCRIPT],
+        env: ["PORACODE_RETIRING_PID=${Os.own_pid()}", "PORACODE_RETIRED_INSTALL=$retired"], folder: need(parent(retired), "Missing install parent")?,
+        input: .Null, output: .Null, errors: .Null, creation: NO_WINDOW
+    }
+    let _ = told_as(try start(program), "could not schedule removal of $retired")?
+    "scheduled"
+}
+
+pub fn run_uninstall(options: UninstallOptions) -> i64 needs { Sys } {
+    if !options.yes { warn("Pass --yes to uninstall from a script."); return 1 }
+    let result = uninstall_prefix(options) catch { Failure { text } => { warn(text); return 1 } }
+    if options.json { say_line(result.compact()); return 0 }
+    for command in result.at("removedCommands").items() { say_line("Removed ${command.as_str() ?? ""}") }
+    let prefix = result.text("prefix") ?? ""
+    say_line(if result.is("prefixRemoval", "scheduled") { "$prefix will be removed once this command exits." } else { "Removed $prefix" })
+    0
+}

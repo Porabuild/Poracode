@@ -1,0 +1,83 @@
+namespace pi
+
+// Private registry requests replace the id. Direct client requests also own
+// the command name. Strip every occurrence of a supplied field before setting it.
+priv fn with_id(message: std.json.Value, id: str, command: Option<str>) -> std.json.Value {
+    let builder = std.json.object()
+    if message is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == "id" || (command.is_some() && keys[i] == "type") { continue }
+            builder.push(keys[i], values[i])
+        }
+    }
+    builder.push("id", .Str { value: id.clone() })
+    if command is .Some(name) { builder.push("type", .Str { value: name.clone() }) }
+    std.json.ObjectBuilder.finish(move builder)
+}
+
+priv fn reserve_id(mut c: PiClient) -> str fails { PiClientError } {
+    if !c.idle() { fail .InvalidMessage("Pi RPC command already in flight") }
+    if c.next_id == std.u64.MAX { fail .InvalidMessage("Pi RPC command id overflow") }
+    let id = c.next_id
+    c.next_id += 1
+    "$id"
+}
+
+// Write the returned frame as a single streams.encode_line message. The caller
+// reports a failed write through transport_error before starting another call.
+pub fn PiClient.prompt(mut c: PiClient, message: str, move images: Vec<std.json.Value>)
+    -> std.json.Value fails { PiClientError } {
+    if wire.trim(message).is_empty() && images.is_empty() {
+        fail .InvalidMessage("prompt message must not be empty")
+    }
+    let id = reserve_id(mut c)?
+    c.active = .Prompt(id.clone())
+    c.run = Run {}
+    let fields: Vec<(str, std.json.Value)> = [
+        ("id", .Str(id)), ("type", .Str("prompt")),
+        ("message", .Str(message.clone())), ("source", .Str("rpc"))
+    ]
+    if !images.is_empty() {
+        let items = std.buf.new<std.json.Value>()
+        items.reserve(images.len())
+        for image in move images { items.push(image) }
+        fields.push(("images", .List { items }))
+    }
+    streams.object(move fields)
+}
+
+pub fn PiClient.request(mut c: PiClient, command: str, params: std.json.Value)
+    -> std.json.Value fails { PiClientError } {
+    if wire.trim(command).is_empty() { fail .InvalidMessage("Pi RPC command must not be empty") }
+    let id = reserve_id(mut c)?
+    if !params.is_null() && !params.is_object() {
+        fail .InvalidMessage("Pi RPC params must be an object or null")
+    }
+    c.active = .Command { name: command.clone(), id: id.clone() }
+    with_id(params, id, .Some(command.clone()))
+}
+
+pub fn PiClient.get_session_id(mut c: PiClient) -> std.json.Value fails { PiClientError } {
+    c.request("get_session_stats", .Null)?
+}
+
+pub fn session_id(data: std.json.Value) -> str fails { PiClientError } {
+    let value = wire.string(data, "sessionId")
+    let id = wire.trim(value)
+    if id.is_empty() { fail .InvalidMessage("Pi get_session_stats did not return a sessionId") }
+    id.to_owned()
+}
+
+pub fn PiClient.switch_session(mut c: PiClient, path: str) -> std.json.Value fails { PiClientError } {
+    if wire.trim(path).is_empty() { fail .InvalidMessage("Pi sessionPath must not be empty") }
+    c.request("switch_session", streams.object([("sessionPath", .Str(path.clone()))]))?
+}
+
+pub fn PiClient.abort_request(mut c: PiClient) -> std.json.Value fails { PiClientError } {
+    c.request("abort", .Null)?
+}
+
+// Fire-and-forget abort cannot displace an in-flight prompt.
+pub fn abort() -> std.json.Value {
+    streams.object([("type", .Str("abort"))])
+}

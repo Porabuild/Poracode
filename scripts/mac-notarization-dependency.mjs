@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import blood from "../build/blood-helpers.cjs";
+import { verifyMacCodeSignature } from "./sign-mac-execd.mjs";
 
 // 3.1.2 fixes stapling retries without changing signed artifact formats.
 // https://github.com/electron/notarize/releases/tag/v3.1.2
@@ -25,3 +28,15 @@ export function verifyMacNotarizationDependency(stageRoot) {
   }
   return notarizePackage.version;
 }
+
+// Verify the exact nested code in both the application and the updater ZIP.
+// A successful stapling step alone cannot detect an omitted helper.
+export function verifyMacBloodSignatures(root, arches, team) {
+  if (!team) throw new Error("Missing Apple team for Blood release verification");
+  for (const path of blood.verifyBlood(root, "darwin", arches)) {
+    verifyMacCodeSignature(path, team);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  verifyMacBloodSignatures(process.argv[2], process.argv.slice(3), process.env.APPLE_TEAM_ID);

@@ -1,0 +1,150 @@
+namespace supervisor_host_providers
+
+// The single composition point for all built-in provider manifests, capability
+// entries, MCP blocking timeouts, and framed mode routing.
+// Strictly delegates dispatcher creation to Wave 3B provider_registry.dispatcher
+// and framed mode binding to Wave 3B router.bind.
+
+pub fn default_class1_acp_manifests_json() -> str {
+    let items = hostdb.J.array()
+    let specs: [(str, str, str, Vec<str>, bool, bool, bool, bool); 10] = [
+        ("qwen", "Qwen Code", "qwen", ["--acp"], true, false, true, true),
+        ("qoder", "Qoder", "qodercli", ["--acp"], true, false, true, true),
+        ("factory", "Factory Droid", "droid", ["exec", "--output-format", "acp"], true, true, true, false),
+        ("fx", "fx", "fx", ["acp"], true, true, true, false),
+        ("copilot", "GitHub Copilot", "copilot", ["--acp", "--stdio"], true, false, true, true),
+        ("deepseek", "DeepSeek Harness", "dsh", ["acp"], true, false, true, false),
+        ("commandcode", "Command Code", "command-code", ["acp"], true, false, true, true),
+        ("gemini", "Gemini", "gemini", ["--acp", "--skip-trust"], true, false, true, true),
+        ("kimi", "Kimi Code", "kimi", ["acp"], true, true, true, false),
+        ("acp-generic", "Generic ACP", "", [], true, false, false, false),
+    ]
+    for (id, display, bin, args, mcp, steer, resume, hook) in specs {
+        let obj = hostdb.J.object()
+        obj.set_text("id", id)
+        obj.set_text("displayName", display)
+        obj.set_text("binary", bin)
+        obj.set("acpArgs", hostdb.J.strings(args))
+        obj.set("supportsMcp", .Bool(mcp))
+        obj.set("supportsSteering", .Bool(steer))
+        obj.set("supportsSessionResume", .Bool(resume))
+        obj.set("hookSupported", .Bool(hook))
+        items.push(move obj)
+    }
+    items.serde()
+}
+
+pub fn build_dispatcher(claude_stream_enabled: bool) -> Result<supervisor.ProviderRuntimeDispatcher, str> {
+    let manifests = default_class1_acp_manifests_json()
+    let disp = provider_registry.dispatcher(manifests, claude_stream_enabled) catch {
+        err => return .Err(err.message())
+    }
+    .Ok(disp)
+}
+
+pub fn bind_framed_mode(name: str) -> Result<router.Binding, str> {
+    let binding = router.bind(name) catch {
+        err => return .Err(err.reason)
+    }
+    .Ok(binding)
+}
+
+pub fn builtin_mcp_timeout_ms(server_name: str) -> u64 {
+    match server_name {
+        "poracode" => 1860000,
+        "crossagents" => 600000,
+        _ => 30000,
+    }
+}
+
+pub fn capability_registry() -> Vec<supervisor_host_core.ProviderCapabilityEntry> {
+    [
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "claude", label: "Claude Code", binaries: ["claude"], version_args: ["--version"],
+            supports_steering: true, hook_supported: true, mcp_max_blocking_call_ms: 1860000,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "codex", label: "Codex", binaries: ["codex"], version_args: ["--version"],
+            supports_steering: true, hook_supported: true, mcp_max_blocking_call_ms: 1860000,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "cursor", label: "Cursor", binaries: ["cursor-agent"], version_args: ["--version"],
+            supports_steering: false, hook_supported: true,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "opencode", label: "OpenCode", binaries: ["opencode"], version_args: ["--version"],
+            supports_steering: true, hook_supported: false,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "muse", label: "Muse", binaries: ["muse"], version_args: ["--version"],
+            supports_steering: true, hook_supported: false,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "pi", label: "Pi", binaries: ["pi"], version_args: ["--version"],
+            supports_steering: true, hook_supported: false,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "devin", label: "Devin", binaries: ["devin"], version_args: ["--version"],
+            first_class_acp_registry_id: .Some("devin"), supports_steering: true, hook_supported: false,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "antigravity", label: "Antigravity", binaries: ["agy"], version_args: ["--version"],
+            supports_steering: false, hook_supported: false,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "grok", label: "Grok", binaries: ["grok"], version_args: ["--version"],
+            supports_steering: false, hook_supported: false,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "qwen", label: "Qwen Code", binaries: ["qwen"], version_args: ["--version"],
+            first_class_acp_registry_id: .Some("qwen"), supports_steering: false, hook_supported: true,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "qoder", label: "Qoder", binaries: ["qodercli"], version_args: ["--version"],
+            first_class_acp_registry_id: .Some("qoder"), supports_steering: false, hook_supported: true,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "factory", label: "Factory Droid", binaries: ["droid"], version_args: ["--version"],
+            first_class_acp_registry_id: .Some("factory-droid"), supports_steering: true, hook_supported: false,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "fx", label: "fx", binaries: ["fx"], version_args: ["--version"],
+            first_class_acp_registry_id: .Some("fx"), supports_steering: true, hook_supported: false,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "copilot", label: "GitHub Copilot", binaries: ["copilot"], version_args: ["--version"],
+            first_class_acp_registry_id: .Some("github-copilot-cli"), supports_steering: false, hook_supported: true,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "deepseek", label: "DeepSeek Harness", binaries: ["dsh"], version_args: ["--version"],
+            first_class_acp_registry_id: .Some("deepseek"), supports_steering: false, hook_supported: false,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "commandcode", label: "Command Code", binaries: ["command-code"], version_args: ["--version"],
+            first_class_acp_registry_id: .Some("command-code"), supports_steering: false, hook_supported: true,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "gemini", label: "Gemini", binaries: ["gemini"], version_args: ["--version"],
+            first_class_acp_registry_id: .Some("gemini"), supports_steering: false, hook_supported: true,
+        },
+        supervisor_host_core.ProviderCapabilityEntry {
+            kind: "kimi", label: "Kimi Code", binaries: ["kimi"], version_args: ["--version"],
+            first_class_acp_registry_id: .Some("kimi"), supports_steering: true, hook_supported: false,
+        },
+    ]
+}
+
+pub fn find_capability(kind: str) -> Option<supervisor_host_core.ProviderCapabilityEntry> {
+    let base = match supervisor.split_provider_instance(kind) {
+        .Some((b, _)) => b,
+        .None => kind.clone(),
+    }
+    for entry in capability_registry() {
+        if entry.kind == base { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+pub fn default_adapter_kind(agent_id: str) -> str {
+    supervisor_host_core.default_adapter_kind_from_registry(capability_registry(), agent_id)
+}

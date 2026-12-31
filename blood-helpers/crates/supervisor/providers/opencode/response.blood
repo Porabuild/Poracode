@@ -1,0 +1,145 @@
+namespace opencode
+
+// A response head keeps only the first value of each framing header. All
+// other fields count against the same budget, even when received separately.
+pub struct ResponseHead {
+    priv lines: Lines = Lines {},
+    priv bytes: u64 = 0,
+    priv status_code: Option<u16> = .None,
+    priv encoding: Option<str> = .None,
+    priv length: Option<str> = .None,
+    priv complete: bool = false
+}
+
+pub fn ResponseHead.new() -> ResponseHead { ResponseHead {} }
+
+pub fn ResponseHead.status(head: ResponseHead) -> Option<u16> { head.status_code }
+
+pub fn ResponseHead.success(head: ResponseHead) -> bool {
+    let code = head.status_code ?? 0
+    code >= 200 && code < 300
+}
+
+priv fn status_line(line: str) -> u16 fails { OpenCodeClientError } {
+    let words = wire.words(line)
+    if words.is_empty() || !words[0].starts_with("HTTP/1.") {
+        fail .MalformedResponse("unsupported status line: $line")
+    }
+    if words.len() >= 2 && unsigned(words[1], 10) is .Some(code) && code <= 65535 {
+        return code.to_u16()
+    }
+    fail .MalformedResponse("bad status: $line")
+}
+
+pub fn ResponseHead.read(mut head: ResponseHead, bytes: [u8], mut at: u64, eof: bool)
+    -> bool fails { OpenCodeClientError } {
+    while !head.complete {
+        let next = read_line(mut head.lines, bytes, mut at, eof, MAX_HEADER_BYTES - head.bytes) catch {
+            OpenCodeClientError.Io { message, .. } => {
+                if head.bytes == 0 { fail .MalformedResponse(message.clone()) }
+                fail .MalformedResponse("response head exceeds the size limit")
+            },
+            _ => ?
+        }
+        let .Some(line) = next else {
+            if !eof { return false }
+            if head.bytes == 0 { fail .MalformedResponse("server closed before the status line") }
+            fail .MalformedResponse("server closed before the header terminator")
+        }
+        head.bytes += head.lines.count
+        if head.status_code.is_none() {
+            head.status_code = .Some(status_line(line)?)
+            continue
+        }
+        if line.is_empty() { head.complete = true; break }
+        let end = line.find(":") catch { NotFound { .. } => fail .MalformedResponse("invalid header line: $line") }
+        let key = std.text.ascii_lower_str(wire.trim(line[0..end]).to_owned())
+        let value = wire.trim(line[end + 1..line.len()])
+        if key == "content-length" && head.length.is_none() { head.length = .Some(value.to_owned()) }
+        if key == "transfer-encoding" && head.encoding.is_none() { head.encoding = .Some(value.to_owned()) }
+    }
+    true
+}
+
+priv fn chunked(head: ResponseHead) -> bool {
+    let .Some(encoding) = head.encoding else { return false }
+    for token in move encoding.split(",") {
+        if std.text.ascii_lower_str(wire.trim(token).to_owned()) == "chunked" { return true }
+    }
+    false
+}
+
+// A finite reply can finish on a declared length, a zero-sized chunk or EOF.
+// Live SSE instead ignores Content-Length and budgets each event separately.
+pub struct ResponseBody {
+    priv chunks: ChunkedReader = ChunkedReader.new(),
+    priv uses_chunks: bool,
+    priv remaining: Option<u64> = .None,
+    priv complete: bool = false,
+    priv live: bool,
+    priv received: u64 = 0
+}
+
+pub fn ResponseBody.new(head: ResponseHead, events: bool) -> ResponseBody fails { OpenCodeClientError } {
+    if !head.complete { fail .MalformedResponse("incomplete response head") }
+    let live = events && head.success()
+    let body = ResponseBody { uses_chunks: chunked(head), live }
+    if live { return body }
+    if head.status_code == .Some(204) || head.status_code == .Some(304) {
+        body.complete = true
+    } else if !body.uses_chunks && head.length is .Some(text) {
+        let .Some(size) = unsigned(text, 10) else { fail .InvalidMessage("invalid Content-Length header: $text") }
+        if size > MAX_BODY_BYTES { fail .InvalidMessage("HTTP response body length $size exceeds the size limit") }
+        body.remaining = .Some(size)
+        body.complete = size == 0
+    }
+    body
+}
+
+pub fn ResponseBody.finished(body: ResponseBody) -> bool { body.complete }
+
+// Read at most one block into a reusable buffer. A socket with several
+// events already in its buffer need not read more before draining them.
+pub fn ResponseBody.read(mut body: ResponseBody, bytes: [u8], mut at: u64, eof: bool, mut out: std.bytes.Bytes)
+    fails { OpenCodeClientError } {
+    if body.complete { return }
+    let mark = out.len()
+    if body.uses_chunks {
+        body.chunks.read(bytes, mut at, eof, mut out)?
+        body.complete = body.chunks.finished()
+    } else {
+        let count = std.num.min(bytes.len() - at, std.num.min(BLOCK, body.remaining ?? BLOCK))
+        out.push_bytes(bytes[at..at + count])
+        at += count
+        if body.remaining is .Some(remaining) {
+            body.remaining = .Some(remaining - count)
+            body.complete = remaining == count
+            if !body.complete && eof && at == bytes.len() { fail truncated("failed to fill whole buffer") }
+        } else if eof && at == bytes.len() { body.complete = true }
+    }
+    if !body.live {
+        body.received += out.len() - mark
+        if body.received > MAX_BODY_BYTES {
+            out.truncate(mark)
+            fail .InvalidMessage("HTTP response body exceeds the size limit")
+        }
+    }
+}
+
+priv fn require_success(head: ResponseHead, bytes: [u8]) fails { OpenCodeClientError } {
+    if !head.success() { fail .HttpStatus { status: head.status_code ?? 0, body: std.text.from_utf8_lossy(bytes) } }
+}
+
+priv fn json_response(head: ResponseHead, bytes: [u8], command: bool)
+    -> Option<std.json.Value> fails { OpenCodeClientError } {
+    require_success(head, bytes)?
+    if command || bytes.is_empty() { return .None }
+    let value = streams.parse_json(bytes) catch {
+        bad => fail .MalformedJson {
+            context: "OpenCode HTTP response",
+            body: std.text.from_utf8_lossy(bytes),
+            message: wire.describe(bytes, wire.syntax(bytes, bad))
+        }
+    }
+    .Some(value)
+}

@@ -1259,6 +1259,18 @@ msgstr "5 plików · po 10 MB"
 msgid "7d"
 msgstr "7d"
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "A Blood helper failed verification."
+msgstr "Weryfikacja jednego z programów pomocniczych Blood nie powiodła się."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "A Blood helper is missing."
+msgstr "Brakuje programu pomocniczego Blood."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "A Blood helper took too long to respond."
+msgstr "Program pomocniczy Blood nie odpowiedział na czas."
+
 #: src/renderer/actions/experimentDecisionActions.ts
 #: src/renderer/actions/experimentWorktreeActions.ts
 msgid "A candidate is no longer on its experiment branch."
@@ -1540,6 +1552,18 @@ msgstr "Aktywne dzisiaj"
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Active yesterday"
 msgstr "Aktywność wczoraj"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Active: Blood"
+msgstr "Aktywny: Blood"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Active: Electron"
+msgstr "Aktywny: Electron"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Active: Rust"
+msgstr "Aktywny: Rust"
 
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
@@ -2354,6 +2378,14 @@ msgstr "Agent naprawia ten PR."
 msgid "An environment variable on this machine keeps telemetry off."
 msgstr "Zmienna środowiskowa na tym komputerze utrzymuje telemetrię wyłączoną."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "An environment variable selects the backend."
+msgstr "Zmienna środowiskowa określa używany silnik."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "An environment variable selects the frontend."
+msgstr "Zmienna środowiskowa określa używany interfejs."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "An expected worktree owner requires a branch"
 msgstr "Oczekiwany właściciel drzewa roboczego wymaga gałęzi"
@@ -3129,6 +3161,20 @@ msgstr "Zablokowano w ustawieniach przeglądarki. Zezwól na powiadomienia dla t
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "blocked:"
 msgstr "zablokowane:"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Blood Backend"
+msgstr "Silnik Blood"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Blood Frontend"
+msgstr "Interfejs Blood"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Blood is unavailable on this system."
+msgstr "Blood jest niedostępny w tym systemie."
 
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
@@ -5742,6 +5788,14 @@ msgstr "Nie można odczytać pliku."
 msgid "Could not read the thread context for side chat. Try again."
 msgstr "Nie udało się odczytać kontekstu wątku dla rozmowy pobocznej. Spróbuj ponownie."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Could not restart Poracode."
+msgstr "Nie udało się ponownie uruchomić Poracode."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Could not save the runtime preference."
+msgstr "Nie udało się zapisać ustawienia środowiska uruchomieniowego."
+
 #. placeholder {0}: account.serverName
 #. placeholder {0}: server.name
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
@@ -6818,6 +6872,10 @@ msgstr "Projektant"
 msgid "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."
 msgstr "Projektuje i buduje interfejs zgodnie z systemem designu i wytycznymi platformy, weryfikuje go zrzutami ekranu w aplikacji i raportuje zmiany z dowodami."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Desktop app only"
+msgstr "Tylko aplikacja desktopowa"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Desktop endpoint"
 msgstr "Punkt końcowy pulpitu"
@@ -7148,10 +7206,12 @@ msgstr "Odrzuć"
 msgid "Discard {0}"
 msgstr "Odrzuć {0}"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 msgid "Discard changes"
 msgstr "Odrzuć zmiany"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/views/AutomationsView/AutomationsView.tsx
 msgid "Discard changes?"
 msgstr "Odrzucić zmiany?"
@@ -8352,6 +8412,12 @@ msgstr "Zwycięzca wskazany przez sędziego eksperymentu musi mieścić się w z
 msgid "Experiment prompt must not be blank"
 msgstr "Prompt eksperymentu nie może być pusty"
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
+msgid "Experimental"
+msgstr "Funkcje eksperymentalne"
+
 #: src/renderer/state/managedRootCatalog/rootExperimentAuthority.ts
 msgid "Experiments are unavailable on this host. The change was not saved."
 msgstr "Eksperymenty są niedostępne na tym hoście. Zmiana nie została zapisana."
@@ -8514,6 +8580,14 @@ msgstr "Niezaliczone"
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Fallback project"
 msgstr "Projekt zapasowy"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Fallback to Electron"
+msgstr "Przywrócono Electron"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Fallback to Rust"
+msgstr "Przywrócono Rust"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/modelFamilyDisplay.ts
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
@@ -17535,6 +17609,14 @@ msgstr "Przebudowano warstw: {0}."
 msgid "Restart Poracode"
 msgstr "Uruchom Poracode ponownie"
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Restart the host to apply this change."
+msgstr "Uruchom ponownie hosta, aby zastosować zmianę."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Restart to apply"
+msgstr "Uruchom ponownie, aby zastosować"
+
 #: src/renderer/components/composer/DraftRecoveryNotice.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 msgid "Restore"
@@ -18231,6 +18313,10 @@ msgstr "Opcje środowiska wykonawczego"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Runtime target"
 msgstr "Środowisko docelowe"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Runtimes"
+msgstr "Środowiska uruchomieniowe"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Same login as Devin"
@@ -21158,6 +21244,34 @@ msgstr "Automatyzacja wymaga odpowiedzi, zanim będzie mogła kontynuować."
 msgid "The automation needs approval before it can continue."
 msgstr "Automatyzacja wymaga zatwierdzenia, zanim będzie mogła kontynuować."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood credential store is unavailable."
+msgstr "Magazyn poświadczeń Blood jest niedostępny."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend binary is missing."
+msgstr "Brakuje pliku binarnego interfejsu Blood."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend exited unexpectedly."
+msgstr "Interfejs Blood zakończył działanie nieoczekiwanie."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed its startup handshake."
+msgstr "Uzgadnianie startowe interfejsu Blood nie powiodło się."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed verification."
+msgstr "Weryfikacja interfejsu Blood nie powiodła się."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend is unavailable on this system."
+msgstr "Interfejs Blood jest niedostępny w tym systemie."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend took too long to start."
+msgstr "Uruchamianie interfejsu Blood trwało zbyt długo."
+
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The branch name was taken there, so the work continues on {branch}."
 msgstr "Nazwa gałęzi była tam zajęta, więc praca jest kontynuowana na {branch}."
@@ -21370,6 +21484,10 @@ msgstr "Nie udało się odczytać powiadomienia o historii z serwera."
 #: src/renderer/actions/clientDraftSubmission.ts
 msgid "The host accepted this message, but local recovery cleanup failed. Check the thread before retrying."
 msgstr "Host przyjął tę wiadomość, ale nie udało się usunąć lokalnej kopii odzyskiwania. Sprawdź wątek przed ponowną próbą."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The host could not start with Blood."
+msgstr "Nie udało się uruchomić hosta z silnikiem Blood."
 
 #: src/renderer/components/providers/settings/AgentSettingsHostContext.tsx
 msgid "The host did not return the agent profile."
@@ -21906,6 +22024,7 @@ msgstr "Ta kompilacja nie zawiera instalatora Obsługi zablokowanego komputera."
 msgid "This candidate's response is too large to compare. Split the experiment or shorten the transcript."
 msgstr "Odpowiedź tego kandydata jest zbyt duża do porównania. Podziel eksperyment lub skróć transkrypcję."
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "Tej operacji nie można cofnąć."
@@ -23293,6 +23412,10 @@ msgstr "Niedostępna rozmowa"
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Unavailable in development builds"
 msgstr "Niedostępne w kompilacjach deweloperskich"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Unavailable in this build"
+msgstr "Niedostępne w tej kompilacji"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -24978,13 +25101,13 @@ msgstr "z.ai"
 msgid "Zoom"
 msgstr "Powiększenie"
 
-#: src/renderer/components/composer/ImageLightboxView.tsx
+#: src/renderer/components/composer/ImageLightboxChrome.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Zoom in"
 msgstr "Powiększ"
 
-#: src/renderer/components/composer/ImageLightboxView.tsx
+#: src/renderer/components/composer/ImageLightboxChrome.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Zoom out"

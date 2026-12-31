@@ -1,0 +1,78 @@
+namespace claude_stream
+
+pub struct ClaudeMcpSetResult {
+    pub added: Vec<str>,
+    pub removed: Vec<str>,
+    pub failed: Vec<str>
+}
+
+priv fn names(response: std.json.Value, key: str) -> Vec<str> fails { ClaudeStreamError } {
+    let .Some(list) = response.get_view(key) else { fail .InvalidMessage("Invalid Claude MCP update response") }
+    let .List { items } = list else { fail .InvalidMessage("Invalid Claude MCP update response") }
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        let .Some(name) = items[i].as_str() else { fail .InvalidMessage("Invalid Claude MCP update response") }
+        out.push(name)
+    }
+    out
+}
+
+priv fn mcp_result(response: ClaudeControlResponse) -> ClaudeMcpSetResult fails { ClaudeStreamError } {
+    let .Some(result) = response.response else { fail .InvalidMessage("Invalid Claude MCP update response") }
+    let .Some(errors) = result.get_view("errors") else { fail .InvalidMessage("Invalid Claude MCP update response") }
+    let .Object { keys, .. } = errors else { fail .InvalidMessage("Invalid Claude MCP update response") }
+    let failed: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for i in 0..keys.len() {
+        if seen.insert(keys[i].clone()) { failed.push(keys[i].clone()) }
+    }
+    // The standalone supervisor uses serde_json’s sorted object keys.
+    failed.sort()
+    ClaudeMcpSetResult { added: names(result, "added")?, removed: names(result, "removed")?, failed }
+}
+
+@derive(Copy, Eq)
+priv enum Operation { Turn, SetServers, Reconnect }
+
+pub struct Exchange {
+    priv operation: Operation,
+    priv request_id: str = "",
+    priv deadline_ms: u64 = 0,
+    priv finished: bool = false
+}
+
+pub fn Exchange.is_finished(exchange: Exchange) -> bool { exchange.finished }
+
+// Forward Result as a normal event as well as terminating a turn. In contrast
+// an MCP response is consumed here, never forwarded to the event sink.
+pub enum Step {
+    Event { frame: ClaudeStreamFrame, reply: Option<std.bytes.Bytes> },
+    Applied(ClaudeMcpSetResult),
+    Reconnected
+}
+
+// Check before polling the next frame and again on delivery. The host can
+// expire a request even while the child is silent, with no background timer.
+pub fn Exchange.check_deadline(mut exchange: Exchange, now_ms: u64) fails { ClaudeStreamError } {
+    if exchange.finished { fail .InvalidMessage("Claude exchange is already complete") }
+    if exchange.operation != .Turn && now_ms >= exchange.deadline_ms {
+        exchange.finished = true
+        fail .InvalidMessage("Claude MCP request timed out")
+    }
+}
+
+pub fn Exchange.accept<H: ClaudeControlHandler>(mut exchange: Exchange, move frame: ClaudeStreamFrame, now_ms: u64,
+    mut handler: H) -> Step fails { ClaudeStreamError } {
+    exchange.check_deadline(now_ms)?
+    if exchange.operation != .Turn && frame is .ControlResponse(response) &&
+        response.request_id is .Some(id) && id == exchange.request_id {
+        exchange.finished = true
+        if !response.is_success() { fail .InvalidMessage("Claude MCP request was rejected") }
+        if exchange.operation == .Reconnect { return .Reconnected }
+        return .Applied(mcp_result(response)?)
+    }
+    let reply: Option<std.bytes.Bytes> = .None
+    if frame is .ControlRequest(request) { reply = .Some(answer_control_request(request, mut handler)) }
+    if exchange.operation == .Turn && frame is .Result(_) { exchange.finished = true }
+    .Event { frame, reply }
+}

@@ -1,0 +1,10 @@
+namespace transport_driver
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let binding = router.bind(args[0]) catch { wire.Invalid { .. } => return 2 }
+    provide { childio.Input, std.os.Libc, std.sys.ProcSys, provider_child.Native, provider_transport.HostOutput } {
+        provider_transport.serve(move binding.profile, move binding.protocol)
+    }
+}

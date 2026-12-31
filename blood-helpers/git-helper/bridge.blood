@@ -1,0 +1,168 @@
+namespace git_helper
+
+// Borrowed C strings live only for one arena. Repository pointers never
+// cross the wire or survive their request. A negative result is a libgit2
+// error code and must not be used as a handle.
+pub shareable extern service Git {
+    fn dir_open(root: i64, parent: i64, name: std.ffi.CStr, mut target: [u8]) -> i64 = "pc_dir_open"
+    fn dir_next(dir: i64, @ptr mut kind: [u8], mut name: [u8]) -> i64 = "pc_dir_next"
+    fn dir_close(dir: i64) = "pc_dir_close"
+    fn drives() -> u32 = "pc_drive_mask"
+    fn init() -> i32 = "pc_git_init"
+    fn shutdown() = "pc_git_shutdown"
+    fn open(root: std.ffi.CStr) -> i64 = "pc_repo_open"
+    fn close(repo: i64) = "pc_repo_close"
+    fn flag(repo: i64, operation: i32, key: std.ffi.CStr) -> i32 = "pc_repo_flag"
+    fn text(repo: i64, operation: i32, key: std.ffi.CStr, mut out: [u8]) -> i64 = "pc_repo_text"
+    fn distance(repo: i64, upstream: std.ffi.CStr, mut counts: [u64]) -> i32 = "pc_repo_distance"
+    fn unset(path: std.ffi.CStr, key: std.ffi.CStr) -> i32 = "pc_repo_unset"
+    fn config_start(repo: i64) -> i32 = "pc_repo_config_start"
+    fn config_next(repo: i64, mut out: [u8]) -> i64 = "pc_repo_config_next"
+    fn config_parse(data: [u8]) -> i64 = "pc_config_parse"
+    fn config_memory(repo: i64, bytes: [u8]) -> i32 = "pc_repo_config_memory"
+    fn index(repo: i64) -> i64 = "pc_index_open"
+    fn intent(repo: i64) -> i32 = "pc_index_intents"
+    fn attributes(repo: i64, no_system: i32) -> i32 = "pc_index_attributes"
+    fn status(repo: i64, untracked: u8, rename: u8) -> i64 = "pc_status_open"
+    fn entry(repo: i64, index: u64, @ptr mut flags: [u32], mut paths: [u8]) -> i64 = "pc_status_get"
+    fn diff(repo: i64, mode: i32, rename: u8, spec: std.ffi.CStr) -> i64 = "pc_diff_open"
+    fn delta(repo: i64, index: u64, @ptr mut kind: [i32], mut path: [u8]) -> i64 = "pc_diff_path"
+    fn stats(repo: i64, index: u64, mut counts: [u64]) -> i32 = "pc_diff_stats"
+    fn update(repo: i64, index: u64, remove: u8) -> i32 = "pc_index_update"
+    fn tree(repo: i64) -> i32 = "pc_index_tree"
+    fn identity(repo: i64, which: i32, name: std.ffi.CStr, email: std.ffi.CStr) -> i32 = "pc_index_identity"
+    fn commit(repo: i64, message: std.ffi.CStr) -> i32 = "pc_index_commit"
+    fn reference(repo: i64, name: std.ffi.CStr) -> i32 = "pc_index_reference"
+}
+
+priv const WORKDIR: i32 = 0
+priv const GIT_DIR: i32 = 1
+priv const COMMON_DIR: i32 = 2
+priv const HEAD_NAME: i32 = 3
+priv const HEAD_ID: i32 = 4
+priv const UPSTREAM: i32 = 5
+priv const CONFIG: i32 = 6
+priv const FETCH_URL: i32 = 7
+priv const PUSH_URL: i32 = 8
+priv const TREE_ID: i32 = 9
+priv const COMMIT_ID: i32 = 10
+priv const DIAGNOSTIC: i32 = 11
+priv const WINDOWS_PATH: i32 = 12
+
+priv const BARE: i32 = 0
+priv const BOOLEAN: i32 = 1
+priv const VALID_REF: i32 = 2
+priv const CONFLICTS: i32 = 3
+priv const IGNORED: i32 = 4
+priv const TRACKED: i32 = 5
+priv const PARSE_BOOL: i32 = 6
+priv const ERROR_CLASS: i32 = 8
+priv const TRACKED_FILE: i32 = 9
+
+priv fn open_repo(root: str) -> i64 needs { Git } {
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(root) catch { std.Malformed { .. } => return -1 }
+        Git.open(path)
+    }
+}
+
+priv fn flag(repo: i64, operation: i32, key: str) -> i32 needs { Git } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(key) catch { std.Malformed { .. } => return -1 }
+        Git.flag(repo, operation, name)
+    }
+}
+
+priv fn text(repo: i64, operation: i32, key: str) -> Option<str> needs { Git } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(key) catch { std.Malformed { .. } => return .None }
+        let buf = [0u8; 1024]
+        let n = Git.text(repo, operation, name, mut buf)
+        if n < 0 || n > 16777216 { return .None }
+        if n <= 1024 { return .Some(std.text.from_utf8_lossy(buf[0..n.to_u64()])) }
+        let large = Vec.filled<u8>(n.to_u64(), 0)
+        if Git.text(repo, operation, name, mut large.slice_mut(0, n.to_u64())) != n { return .None }
+        .Some(std.text.from_utf8_lossy(large))
+    }
+}
+
+priv fn physical_path(path: str) -> str needs { Git, std.sys.Fs } fails { std.sys.IoError } {
+    let resolved = std.sys.Fs.resolve(path)?
+    if !(std.os.target() is .Windows) { return resolved }
+    let .Some(raw) = text(0, WINDOWS_PATH, resolved) else {
+        fail std.sys.IoError { path: path.clone(), kind: .NotFound }
+    }
+    let plain = slash(raw)
+    if plain.starts_with("//?/UNC/") { return "//${plain[8..plain.len()]}" }
+    if plain.starts_with("//?/") { return plain[4..plain.len()].clone() }
+    plain
+}
+
+priv fn canonical(path: str) -> Option<str> needs { Git, std.sys.Fs } {
+    let raw = physical_path(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(slash(raw))
+}
+
+priv fn config(repo: i64, key: str) -> Option<str> needs { Git } {
+    text(repo, CONFIG, key)
+}
+
+priv fn error_text() -> str needs { Git } { text(0, DIAGNOSTIC, "") ?? "Git error" }
+
+priv fn unsupported() -> bool needs { Git } {
+    let code = flag(0, ERROR_CLASS, "")
+    let error = error_text()
+    code == 7 || error.starts_with("unknown object format ") ||
+        error.starts_with("unsupported extension name ") ||
+        error.starts_with("unsupported repository version ") ||
+        error.starts_with("unsupported mandatory extension:")
+}
+
+priv fn command_config() -> bool needs { std.sys.Env } {
+    std.sys.Env.var("GIT_CONFIG_COUNT").is_some() || std.sys.Env.var("GIT_CONFIG_PARAMETERS").is_some()
+}
+
+priv struct Options {
+    inherited_config: bool,
+    attr_flags: i32,
+    custom_index: bool,
+    author: Identity,
+    committer: Identity,
+    global_override: bool,
+    home: str,
+    search_env: Vec<str>
+}
+
+// Git's own order. A Windows service or a trimmed environment can lack HOME
+// while the profile lives on another drive.
+priv fn home_folder() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) { return home }
+    if std.os.target() is .Windows {
+        if std.sys.Env.var("HOMEDRIVE") is .Some(drive) && std.sys.Env.var("HOMEPATH") is .Some(path) { return "$drive$path" }
+    }
+    std.sys.Env.var("USERPROFILE") ?? ""
+}
+
+priv fn options() -> Options needs { Git, std.sys.Env } {
+    let no_system: i32 = if std.sys.Env.var("GIT_ATTR_SOURCE").is_some() { -1 }
+        else if std.sys.Env.var("GIT_ATTR_NOSYSTEM") is .Some(v) { flag(0, PARSE_BOOL, v) } else { 0 }
+    let search_env: Vec<str> = ["GIT_OPTIONAL_LOCKS=0"]
+    for entry in std.sys.Env.vars() {
+        if !std.text.eq_ignore_ascii_case(entry.0, "GIT_OPTIONAL_LOCKS") {
+            search_env.push("${entry.0}=${entry.1}")
+        }
+    }
+    Options { search_env, inherited_config: command_config(), attr_flags: no_system,
+        custom_index: std.sys.Env.var("GIT_INDEX_FILE").is_some(),
+        author: identity("AUTHOR"), committer: identity("COMMITTER"),
+        global_override: std.sys.Env.var("GIT_CONFIG_GLOBAL").is_some(),
+        home: home_folder() }
+}
+
+priv fn attributes(repo: i64, opts: Options) -> bool needs { Git } {
+    opts.attr_flags >= 0 && Git.attributes(repo, opts.attr_flags) == 0
+}
+
+priv fn slash(path: str) -> str { path.replace("\\", "/") }
+
+priv fn as_bit(value: bool) -> u8 { if value { 1 } else { 0 } }

@@ -1,0 +1,12 @@
+namespace hello
+
+// Run against the same staged bundle as the Rust packaging gate.
+test "staged_bundle_matches_host_contract" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys, oscrypto.Native, Platform } {
+        let resources = std.sys.Env.var_non_empty("PORACODE_TEST_RESOURCES")
+        assert resources.is_some()
+        let plan = resolve(move resources, true, .None)
+        assert plan.active()
+        assert plan.verified().len() >= specs(wire.platform()).len()
+    }
+}

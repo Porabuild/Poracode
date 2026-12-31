@@ -100,12 +100,12 @@ fn verified(
 
 fn dimensions(conn: &Connection, entry: &Verified) -> OpResult<Option<(i64, i64)>> {
     let stub = &entry.stub;
-    if stub.get("oriented") != Some(&json!(1))
-        && matches!(
-            stub["mime"].as_str(),
-            Some("image/jpeg" | "image/png" | "image/webp")
-        )
-    {
+    // Measure the image itself. Older versions stored a wrong height for every
+    // JPEG and ignored the rotation of some PNG and WebP images.
+    if matches!(
+        stub["mime"].as_str(),
+        Some("image/jpeg" | "image/png" | "image/webp")
+    ) {
         let size=conn.prepare_cached("SELECT mime,substr(raw_bytes,1,32768),length(raw_bytes) FROM runtime_inline_image_blobs WHERE blob_hash=?")
             .map_err(sql_failed)?.query_row([&entry.hash],|r|{
                 let bytes=r.get::<_,Vec<u8>>(1)?;
@@ -663,4 +663,46 @@ pub(super) fn resolve_reference(conn: &Connection, input: &Value) -> OpResult<Va
         params![entry.hash,preview,input["bytes"].as_i64().unwrap_or(0)], |r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))
     ).optional().map_err(sql_failed)?;
     Ok(source.map_or(Value::Null,|(mime,data)|json!({"kind":"blob","hash":entry.hash,"mime":mime,"data":base64::engine::general_purpose::STANDARD.encode(data)})))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::{Verified, dimensions};
+    use rusqlite::{Connection, params};
+    use serde_json::json;
+
+    #[test]
+    fn a_wrong_stored_size_is_corrected_from_the_image() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::migrations::migrate_on_connection(&conn).unwrap();
+        // A 300x200 JPEG that an older version stored as 300x769.
+        let mut jpeg = b"\xff\xd8\xff\xc0\0\x11\x08\0\xc8\x01\x2c\x03".to_vec();
+        jpeg.extend([1, 34, 0, 2, 17, 1, 3, 17, 1, 0xff, 0xda]);
+        let hash = "a".repeat(64);
+        conn.execute(
+            "INSERT INTO runtime_inline_image_blobs
+               (blob_hash, encoding, header, mime, raw_bytes, inline_utf8_bytes, width, height)
+             VALUES (?, 'raw_base64', '', 'image/jpeg', ?, 9000, 300, 769)",
+            params![hash, jpeg],
+        )
+        .unwrap();
+        let stub = json!({"$poracodeInlineImageBlob":1,"hash":hash,"mime":"image/jpeg",
+            "bytes":9000,"width":300,"height":769,"oriented":1});
+        let entry = |stub: &serde_json::Value, hash: &str| Verified {
+            path: Vec::new(),
+            hash: hash.to_owned(),
+            stub: stub.as_object().unwrap().clone(),
+        };
+        assert_eq!(
+            dimensions(&conn, &entry(&stub, &hash)).unwrap(),
+            Some((300, 200))
+        );
+        // Without the image the stored size is all there is.
+        assert_eq!(
+            dimensions(&conn, &entry(&stub, "missing")).unwrap(),
+            Some((300, 769))
+        );
+    }
 }

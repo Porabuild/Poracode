@@ -34,8 +34,16 @@ const fixture = vi.hoisted(() => ({
     withClient(run: (client: unknown) => Promise<unknown>): Promise<unknown>;
   } | null,
   save: vi.fn<(...args: unknown[]) => Promise<string>>(),
+  draftImportToken: null as string | null,
 }));
 vi.mock("@/renderer/bridge", () => ({ readBridge: () => ({ saveClipboardImage: fixture.save }) }));
+vi.mock("@/renderer/clientRuntime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/renderer/clientRuntime")>()),
+  readElectronHostBridge: () =>
+    fixture.draftImportToken !== null
+      ? ({ getClientDraftImportToken: async () => fixture.draftImportToken! } as never)
+      : null,
+}));
 vi.mock("@/renderer/state/entityHost", () => ({
   entityHost: () => fixture.owner,
   hostHandle: () => fixture.owner,
@@ -84,6 +92,7 @@ function withStubbedObjectUrls(
 
 beforeEach(() => {
   fixture.owner = null;
+  fixture.draftImportToken = null;
   fixture.save.mockReset().mockResolvedValue("/host/submitted.png");
 });
 
@@ -558,5 +567,80 @@ describe("explicit draft submission", () => {
         setRemoteBridgeClient(null);
       }
     });
+  });
+
+  it("resumes an unsaved desktop attachment via streaming import and preserves 413 size errors", async () => {
+    fixture.draftImportToken = "submission-token";
+    const videoBytes = new Uint8Array([1, 2, 3, 4]);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(videoBytes, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response("Client draft attachment exceeds the upload size limit.", { status: 413 }),
+      );
+    try {
+      const okPath = "poracode-draft-asset:resume-video/BloodHeroUI.mp4";
+      const submission = await preserveDraftSubmission({
+        kind: "project",
+        ownerId: "p",
+        target: project,
+        content: {
+          segments: [],
+          attachments: [
+            {
+              id: "vid",
+              path: okPath,
+              name: "BloodHeroUI.mp4",
+              mimeType: "video/mp4",
+              isImage: false,
+              source: { path: "C:\\Users\\me\\Downloads\\BloodHeroUI.mp4" },
+            },
+          ],
+        },
+        segments: [{ kind: "attachment", path: okPath, mimeType: "video/mp4" }],
+        intent: "launch",
+        configuration: {},
+      });
+      expect(submission.segments).toEqual([
+        { kind: "attachment", path: okPath, mimeType: "video/mp4" },
+      ]);
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        1,
+        "poracode-local://local/C:/Users/me/Downloads/BloodHeroUI.mp4?draftImport=submission-token",
+      );
+
+      const hugePath = "poracode-draft-asset:resume-huge/Huge.mp4";
+      await expect(
+        preserveDraftSubmission({
+          kind: "project",
+          ownerId: "p",
+          target: project,
+          content: {
+            segments: [],
+            attachments: [
+              {
+                id: "huge",
+                path: hugePath,
+                name: "Huge.mp4",
+                mimeType: "video/mp4",
+                isImage: false,
+                source: { path: "C:\\Users\\me\\Downloads\\Huge.mp4" },
+              },
+            ],
+          },
+          segments: [{ kind: "attachment", path: hugePath, mimeType: "video/mp4" }],
+          intent: "launch",
+          configuration: {},
+        }),
+      ).rejects.toMatchObject({ code: "attachment_too_large" });
+    } finally {
+      fetchSpy.mockRestore();
+      fixture.draftImportToken = null;
+    }
   });
 });

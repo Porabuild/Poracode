@@ -2,6 +2,7 @@ vi.mock(
   "@/shared/ipc/transport/framedChild",
   async () => import("@/shared/ipc/transport/framedChild.testFixtures"),
 );
+import { DesktopHelperBackend } from "./desktopHelperBackend";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -143,6 +144,7 @@ function createClient(
   assignPid = vi.fn<(pid: number) => Promise<void>>(async () => undefined),
   options: {
     bundledPluginsDir?: string;
+    helperBackend?: DesktopHelperBackend;
     initWaitTimeoutMs?: number;
     queueDiagnostics?: IpcQueueCapture;
     localControl?: DesktopHostControlGrant;
@@ -158,6 +160,7 @@ function createClient(
   const onNativeEvent = vi.fn<(event: BackendNativeEvent) => void>();
   const client = new BackendHostClient({
     backendHostPath: "/dist/backendHost.cjs",
+    ...(options.helperBackend ? { helperBackend: options.helperBackend } : {}),
     initialize: {
       baseDir: "/data",
       dbPath: "/data/state.sqlite",
@@ -1203,6 +1206,51 @@ describe("BackendHostClient", () => {
     await expect(call).resolves.toEqual([{ id: "project" }]);
     expect(requests(second).filter((r) => r.operation === "start-supervisor")).toHaveLength(1);
   });
+
+  it.each(["initialize", "start-supervisor"] as const)(
+    "retires Blood before the single Rust retry after failed %s",
+    async (operation) => {
+      vi.useFakeTimers();
+      const first = makeFakeChild(1),
+        second = makeFakeChild(2);
+      forkMock.mockReturnValueOnce(first).mockReturnValueOnce(second);
+      const backend = new DesktopHelperBackend("/resources", "blood", {
+        execd: "blood/execd",
+        credstore: "blood/credstore",
+        "mcp-relay": "blood/mcp",
+        "git-helper": "blood/git",
+        "usage-scanner": "blood/scan",
+        hook: "hook",
+        "chrome-native-host": "chrome",
+        relay: "blood/relay",
+      });
+      const { client } = createClient(undefined, { helperBackend: backend });
+      const start = client.startSupervisor();
+      const env = (index: number) =>
+        (forkMock.mock.calls[index]![2] as { env: NodeJS.ProcessEnv }).env;
+      expect(env(0).PORACODE_EXECD_PATH).toBe("blood/execd");
+      await vi.waitFor(() => expect(requests(first)).toHaveLength(1));
+      if (operation === "start-supervisor") reply(first, requestFor(first, "initialize"));
+      await vi.waitFor(() => expect(requests(first).at(-1)?.operation).toBe(operation));
+      replyFailure(first, requestFor(first, operation), "failed to start");
+      await vi.waitFor(() => expect(backend.blood).toBe(false));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(forkMock).toHaveBeenCalledTimes(1);
+      first.emit("exit", 1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(forkMock).toHaveBeenCalledTimes(2);
+      expect(env(1).PORACODE_HELPER_FALLBACK).toBe("initialization");
+      expect(env(1).PORACODE_EXECD_PATH).toBeUndefined();
+      expect(env(1).PORACODE_MCP_RELAY_BIN).toBeUndefined();
+      expect(env(1).PORACODE_GIT_HELPER_BIN).toBeUndefined();
+      reply(second, requestFor(second, "initialize"));
+      await vi.waitFor(() => expect(requests(second)).toHaveLength(2));
+      reply(second, requestFor(second, "start-supervisor"));
+      await start;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(forkMock).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("bounds respawn attempts after repeated initialization failures", async () => {
     vi.useFakeTimers();

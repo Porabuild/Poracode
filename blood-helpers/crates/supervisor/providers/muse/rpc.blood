@@ -1,0 +1,231 @@
+namespace muse
+
+priv const MAX_TIMEOUT_MS: u64 = 86400000
+priv const MAX_PENDING: u64 = 4096
+priv const MAX_SERVER_REQUESTS: u64 = 4096
+priv const MAX_REQUEST_ID_BYTES: u64 = 128
+priv const MAX_METHOD_BYTES: u64 = 256
+
+priv struct Pending {
+    request_id: str,
+    method: str,
+    deadline: u64,
+    slot: u64
+}
+
+// Each registry belongs to exactly one provider transport. The host chooses
+// opaque string IDs and only the counter crosses the provider boundary.
+pub struct MuseRpcRegistry {
+    priv next_id: u64 = 0,
+    priv pending: Map<u64, Pending> = Map.new(),
+    priv by_request: Map<str, u64> = Map.new(),
+    priv server_requests: Set<str> = Set.new(),
+    priv initialized: bool = false,
+    priv initialized_notified: bool = false,
+    priv initialize_id: Option<u64> = .None,
+    // Provider ids are monotonic, timer slots are dense and recycled. Neither
+    // cancellation nor a very long session can grow this past MAX_PENDING.
+    priv deadlines: std.sys.TimerHeap = std.sys.TimerHeap.new(),
+    priv slot_ids: Vec<u64> = [],
+    priv free: Vec<u64> = []
+}
+
+pub fn MuseRpcRegistry.new() -> MuseRpcRegistry { MuseRpcRegistry {} }
+
+@budget(max_heap_allocs: 0)
+pub fn MuseRpcRegistry.next_deadline(r: MuseRpcRegistry) -> Option<u64> { r.deadlines.next() }
+
+pub fn MuseRpcRegistry.len(r: MuseRpcRegistry) -> u64 { r.pending.len() }
+
+priv fn retire(mut r: MuseRpcRegistry, id: u64) -> Option<Pending> {
+    let .Some(p) = r.pending.remove(id) else { return .None }
+    let _ = r.by_request.remove(p.request_id)
+    if r.initialize_id == .Some(id) { r.initialize_id = .None }
+    r.deadlines.set(p.slot, .None)
+    r.free.push(p.slot)
+    .Some(p)
+}
+
+priv fn string_field(cmd: std.json.Value, name: str) -> str fails { ProtocolError } {
+    let .Some(value) = optional_text(cmd, name) else {
+        fail refused("Muse RPC command is missing string field $name")
+    }
+    value
+}
+
+priv fn rpc_method(cmd: std.json.Value) -> str fails { ProtocolError } {
+    let method = string_field(cmd, "method")?
+    if wire.trim(method).is_empty() || method.len() > MAX_METHOD_BYTES {
+        fail refused("Muse MSP method must be non-empty and at most 256 bytes")
+    }
+    method
+}
+
+priv fn rpc_timeout(cmd: std.json.Value) -> u64 fails { ProtocolError } {
+    let .Some(timeout) = cmd.get_view("timeoutMs") else { return 30000 }
+    let .Some(ms) = timeout.as_u64() else { fail refused("Muse MSP timeoutMs must be a positive integer") }
+    if ms == 0 || ms > MAX_TIMEOUT_MS { fail refused("Muse MSP timeout must be between 1ms and 24h") }
+    ms
+}
+
+priv fn server_key(id: std.json.Value) -> str fails { ProtocolError } {
+    if id.as_str_view() is .Some(s) {
+        if s.len() <= MAX_REQUEST_ID_BYTES { return "s:$s" }
+    } else if id.is_number() {
+        let number = wire.number_text(id.encode())
+        if number.len() <= MAX_REQUEST_ID_BYTES { return "n:$number" }
+    } else { fail refused("Muse server request id must be a string or number") }
+    fail refused("Muse server request id exceeds 128 bytes")
+}
+
+priv fn rpc_frame(cmd: std.json.Value, id: Option<u64>, move method: str) -> std.json.Value {
+    let frame = std.json.object()
+    put(mut frame, "jsonrpc", text("2.0"))
+    if id is .Some(n) { put(mut frame, "id", std.json.Value.from_u64(n)) }
+    put(mut frame, "method", .Str { value: method })
+    if cmd.get_view("params") is .Some(params) { frame.push("params", params) }
+    std.json.ObjectBuilder.finish(move frame)
+}
+
+priv fn rpc_request(mut r: MuseRpcRegistry, cmd: std.json.Value, now: u64) -> std.json.Value fails { ProtocolError } {
+    let request_id = string_field(cmd, "requestId")?
+    if request_id.is_empty() || request_id.len() > MAX_REQUEST_ID_BYTES {
+        fail refused("Muse MSP request id is empty or exceeds 128 bytes")
+    }
+    if r.by_request.contains(request_id) { fail refused("Muse MSP request id is already pending") }
+    let method = rpc_method(cmd)?
+    if r.pending.len() >= MAX_PENDING { fail refused("too many outstanding Muse MSP requests") }
+    if method == "initialize" {
+        if r.initialized || r.initialize_id.is_some() || !r.pending.is_empty() {
+            fail refused("Muse MSP initialize is out of sequence")
+        }
+    } else if !r.initialized_notified {
+        fail refused("Muse MSP request sent before initialized notification")
+    }
+    let deadline = now.saturating_add(rpc_timeout(cmd)?)
+    if r.next_id == std.u64.MAX { fail refused("Muse MSP request id space exhausted") }
+    r.next_id += 1
+    let id = r.next_id
+    if method == "initialize" { r.initialize_id = .Some(id) }
+    let slot = r.free.try_pop() ?? r.slot_ids.len()
+    if slot == r.slot_ids.len() { r.slot_ids.push(id) }
+    else { r.slot_ids[slot] = id }
+    r.deadlines.set(slot, .Some(deadline))
+    r.pending.insert(id, Pending { request_id: request_id.clone(), method: method.clone(), deadline, slot })
+    r.by_request.insert(move request_id, id)
+    rpc_frame(cmd, .Some(id), move method)
+}
+
+priv fn rpc_notification(mut r: MuseRpcRegistry, cmd: std.json.Value) -> std.json.Value fails { ProtocolError } {
+    let method = rpc_method(cmd)?
+    if method == "initialized" {
+        if !r.initialized || r.initialize_id.is_some() || r.initialized_notified {
+            fail refused("Muse MSP initialized notification is out of sequence")
+        }
+        r.initialized_notified = true
+    } else if !r.initialized_notified {
+        fail refused("Muse MSP notification sent before initialized notification")
+    }
+    rpc_frame(cmd, .None, move method)
+}
+
+priv fn rpc_respond(mut r: MuseRpcRegistry, cmd: std.json.Value) -> std.json.Value fails { ProtocolError } {
+    let id = wire.field(cmd, "id")
+    if !id.is_number() && !id.is_str() { fail refused("Muse server response id must be a string or number") }
+    let key = server_key(id)?
+    if !r.server_requests.contains(key) { fail refused("Muse server request was already answered or is unknown") }
+    let result = cmd.get_view("result").is_some()
+    if result == cmd.get_view("error").is_some() {
+        fail refused("Muse server response requires exactly one of result or error")
+    }
+    let _ = r.server_requests.remove(key)
+    let name = if result { "result" } else { "error" }
+    let value = wire.field(cmd, name)
+    streams.object([("jsonrpc", text("2.0")), ("id", id), (name, value)])
+}
+
+pub fn MuseRpcRegistry.outbound(mut r: MuseRpcRegistry, command: std.json.Value, now_ms: u64)
+    -> Option<std.json.Value> fails { ProtocolError } {
+    if !command.is_object() { fail refused("Muse RPC command must be an object") }
+    let .Some(op) = optional_text(command, "msp") else { fail refused("Muse RPC command is missing msp") }
+    match op {
+        "request" => .Some(rpc_request(mut r, command, now_ms)?),
+        "notification" => .Some(rpc_notification(mut r, command)?),
+        "respond" => .Some(rpc_respond(mut r, command)?),
+        "cancel" => {
+            let key = string_field(command, "requestId")?
+            if r.by_request.lookup(key) is .Some(id) { let _ = retire(mut r, id) }
+            .None
+        },
+        _ => fail refused("unsupported Muse RPC command: $op")
+    }
+}
+
+priv fn rpc_failure(move p: Pending, code: str, move message: str) -> std.json.Value {
+    let data = streams.object([("kind", text(code)), ("method", .Str { value: p.method })])
+    let error = streams.object([("code", std.json.Value.from_i64(-32000)), ("message", .Str { value: message }), ("data", data)])
+    streams.object([("jsonrpc", text("2.0")), ("id", .Str { value: p.request_id }), ("error", error)])
+}
+
+priv fn expired(move p: Pending) -> std.json.Value {
+    rpc_failure(move p, "ETIMEDOUT", "Muse MSP request timed out.")
+}
+
+pub fn MuseRpcRegistry.timeouts(mut r: MuseRpcRegistry, now_ms: u64) -> Vec<std.json.Value> {
+    let replies: Vec<std.json.Value> = []
+    while r.deadlines.pop_due(now_ms) is .Some(slot) {
+        let id = r.slot_ids[slot]
+        if retire(mut r, id) is .Some(p) { replies.push(expired(move p)) }
+    }
+    replies
+}
+
+// Change the id in place, retaining extension fields and the owned result.
+priv fn correlate(move raw: std.json.Value, request_id: str) -> std.json.Value {
+    let _ = streams.edit_field(mut raw, "id") { mut id =>
+        id = text(request_id)
+        true
+    }
+    raw
+}
+
+// Rust keeps the handshake fence when the reply wins the polling race
+// exactly as it expires. An owner that chooses to retry on the same pipe
+// can release just that retired fence. Never release a live request or
+// rewind the numeric id, since an old reply could then match the retry.
+pub fn MuseRpcRegistry.reset_after_timeout(mut r: MuseRpcRegistry) -> bool {
+    let .Some(id) = r.initialize_id else { return false }
+    if r.initialized || r.pending.contains(id) { return false }
+    r.initialize_id = .None
+    true
+}
+
+pub fn MuseRpcRegistry.translate(mut r: MuseRpcRegistry, classification: str, move raw: std.json.Value, now_ms: u64)
+    -> Option<std.json.Value> fails { ProtocolError } {
+    if classification == "request" {
+        let id = wire.field(raw, "id")
+        if !id.is_number() && !id.is_str() { fail refused("Muse server request has an invalid id") }
+        let key = server_key(id)?
+        if r.server_requests.contains(key) { return .None }
+        if r.server_requests.len() >= MAX_SERVER_REQUESTS {
+            fail refused("too many outstanding Muse server requests")
+        }
+        let _ = r.server_requests.insert(move key)
+    }
+    if classification != "response" { return .Some(raw) }
+    let .Some(id) = uint(raw, "id") else { return .None }
+    let initializing = r.initialize_id == .Some(id)
+    let .Some(p) = retire(mut r, id) else { return .None }
+    if now_ms >= p.deadline {
+        if initializing { r.initialize_id = .Some(id) }
+        return .Some(expired(move p))
+    }
+    if initializing && raw.get_view("result") is .Some(result) {
+        let version = schema_version(result)
+        if version != 1 {
+            return .Some(rpc_failure(move p, "EPROTO", "Unsupported Muse MSP schema version: $version"))
+        }
+        r.initialized = true
+    }
+    .Some(correlate(move raw, p.request_id))
+}

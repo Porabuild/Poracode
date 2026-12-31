@@ -1,0 +1,27 @@
+namespace hostd_http_v3
+
+pub fn handle_cross_host_relay_register(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    now_ms: u64
+) -> hostd_transport.HttpResponse needs { oscrypto.Native } {
+    let (sid, _) = match require_auth(ctx, req, "session:operate", now_ms) {
+        .Ok(v) => v,
+        .Err(r) => return r
+    }
+    if require_protocol_version(req) is .Err(r) { return r }
+    if req.body.len() > hostd_ws.MAX_CROSS_HOST_BODY_BYTES {
+        return hostd_transport.error_response(413, "request_body_too_large", "Request body is too large.", req.keep_alive)
+    }
+    let text = std.text.from_utf8(req.body) catch {
+        std.Malformed { .. } => return hostd_transport.error_response(400, "invalid_json", "Request body must be valid JSON.", req.keep_alive)
+    }
+    let doc = hostdb.parse_json(text) catch {
+        hostdb.Unreadable { .. } => return hostd_transport.error_response(400, "invalid_json", "Request body must be valid JSON.", req.keep_alive)
+    }
+    let reg = ctx.cross_host_relay.with_mutex { mut r => r.register(sid, doc, now_ms) }
+    match reg {
+        .Some(reference) => hostd_transport.json_response(200, "{\"ok\":true,\"reference\":${hostd_core.json_escape(reference)}}", req.keep_alive),
+        .None => hostd_transport.error_response(409, "relay_registration_refused", "Cross-host read relay registration was refused.", req.keep_alive)
+    }
+}

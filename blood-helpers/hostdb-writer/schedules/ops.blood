@@ -1,0 +1,43 @@
+namespace hostdb.schedules
+
+pub fn execute(conn: hostdb.Db, op: str, params: hostdb.J) -> Option<hostdb.J> needs { hostdb.Engine } fails { hostdb.Fault } {
+    let result = match op {
+        "change_schedule_timer" => change_timer(conn, params)?,
+        "upsert_schedule_reviewed" => save_reviewed_schedule(conn, params)?,
+        "upsert_schedule" => save_schedule(conn, params)?,
+        "delete_schedule" => delete_schedule(conn, params)?,
+        "patch_schedule_runtime" => patch_schedule(conn, params)?,
+        "normalize_schedule_ids" => normalize_ids(conn)?,
+        "insert_schedule_run" => insert_run(conn, params)?,
+        "update_schedule_run" => update_run(conn, params)?,
+        "update_schedule_run_state" => update_run_state(conn, params)?,
+        "transition_schedule_retry" => retry_run(conn, params)?,
+        "delete_schedule_runs" => delete_runs(conn, params)?,
+        "interrupt_schedule_runs" => interrupt_runs(conn, params)?,
+        "change_review_watch" => change_watch(conn, params)?,
+        "upsert_pr_watch_reviewed" => save_reviewed_watch(conn, params)?,
+        "upsert_pr_watch" => save_watch(conn, params)?,
+        "delete_pr_watch" => delete_watch(conn, params)?,
+        "patch_pr_watch_runtime" => patch_watch(conn, params)?,
+        "index_pending_conversations" => index_conversations(conn)?,
+        "claim_remote_command" | "claim_remote_command_v2" => claim_command(conn, params, false)?,
+        "claim_remote_checkpoint_revert" => claim_command(conn, params, true)?,
+        "complete_remote_command" => complete_command(conn, params)?,
+        "fail_remote_command" => fail_command(conn, params)?,
+        "mark_remote_command_uncertain" => doubt_command(conn, params)?,
+        "reset_remote_command" => reset_command(conn, params)?,
+        "create_thread_fork_context" => create_fork_context(conn, params)?,
+        "acknowledge_thread_fork_initial_instructions" => acknowledge_fork(conn, params)?,
+        "read_transfer_source" => transfer_source(conn, params)?,
+        "read_saved_session" => saved_session(conn, params)?,
+        "read_workspace_launch" => workspace_launch(conn, params)?,
+        "begin_thread_workspace_grant_operation" => begin_grant(conn, params)?,
+        "mark_thread_workspace_grant_dispatched" => dispatch_grant(conn, params)?,
+        "commit_thread_workspace_grants" => commit_grant(conn, params)?,
+        "settle_thread_workspace_grant_failure" => settle_grant(conn, params)?,
+        "append_usage_events" => append_usage(conn, params)?,
+        "record_usage_token_sample" => record_sample(conn, params)?,
+        _ => return .None
+    }
+    .Some(result)
+}

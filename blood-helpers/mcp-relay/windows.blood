@@ -1,0 +1,135 @@
+namespace mcp_relay
+
+priv fn win_path(base: str, name: str) -> str {
+    if std.path.is_abs_in(.Windows, name) { return name.clone() }
+    std.path.join_in(.Windows, base, name)
+}
+
+priv fn file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    st.kind is .File
+}
+
+priv fn win_lookup(command: str, dir: str, env: Map<str, str>) -> str needs { std.sys.Fs } {
+    let search: Vec<str> = [win_path(dir, command)]
+    if !command.contains("\\") && !command.contains("/") && !std.path.is_abs_in(.Windows, command) {
+        let path = env.get("PATH") ?? ""
+        for part in path.split(";") {
+            let item = std.text.replace(part, "\"", "")
+            search.push(win_path(win_path(dir, item), command))
+        }
+    }
+    let extensions: Vec<str> = []
+    let ext = env.get("PATHEXT") ?? ""
+    if ext.is_empty() { ext = ".EXE;.CMD;.BAT;.COM" }
+    for suffix in ext.split(";") {
+        extensions.push(if suffix.is_empty() || suffix.starts_with(".") { suffix.clone() } else { ".$suffix" })
+    }
+    for base in search {
+        if command.contains(".") && file(base) {
+            let folded = std.text.ascii_lower_str(base)
+            for suffix in extensions {
+                if folded.ends_with(std.text.ascii_lower_str(suffix)) { return base.clone() }
+            }
+        }
+        for suffix in extensions {
+            let candidate = "$base$suffix"
+            if file(candidate) { return candidate }
+        }
+    }
+    for base in search { if file(base) { return base.clone() } }
+    ""
+}
+
+priv fn interpreter(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "" }
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return "" }
+    defer std.sys.Fs.close_quiet(move fd)
+    let prefix = std.bytes.Bytes.with_capacity(150)
+    let n = std.sys.Fs.read_some_max(fd, mut prefix, 150) ?? 0
+    let text = std.text.from_utf8_lossy(prefix)
+    if n < 3 || !text.starts_with("#!") { return "" }
+    let length = std.bytes.find_byte(text, 0, text.len(), 10)
+    length = std.bytes.find_byte(text, 0, length, 13)
+    let pos: u64 = if text.starts_with("#! ") { 3 } else { 2 }
+    if length <= pos { return "" }
+    let split = std.bytes.find_byte(text, pos, length, 32)
+    let bin = ""
+    let first = text[pos..split].clone()
+    for part in first.split("/") { bin = part.clone() }
+    let arg = ""
+    if split < length {
+        let stop = std.bytes.find_byte(text, split + 1, length, 32)
+        arg = text[split + 1..stop].clone()
+    }
+    if bin == "env" { return arg }
+    if arg.is_empty() || bin.is_empty() { return bin }
+    "$bin $arg"
+}
+
+priv fn meta_escape(text: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if std.bytes.find_byte_opt("()[]%!^\"\u{60}<>&|;, *?", b).is_some() { buf.push_byte(94) }
+        buf.push_byte(b)
+    }
+    std.text.from_utf8_lossy(buf)
+}
+
+priv fn batch_arg(text: str, double: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(34)
+    let count: u64 = 0
+    for i in 0..text.len() {
+        let ch = text.byte(i)
+        if ch == 92 { count += 1; continue }
+        if ch == 34 { count = count * 2 + 1 }
+        for _ in 0..count { out.push_byte(92) }
+        out.push_byte(ch)
+        count = 0
+    }
+    for _ in 0..(2 * count) { out.push_byte(92) }
+    out.push_byte(34)
+    let quoted = meta_escape(std.text.from_utf8_lossy(out))
+    if double { meta_escape(quoted) } else { quoted }
+}
+
+priv fn prepare_windows(mut cmd: std.sys.Command, env: Map<str, str>) needs { std.sys.Fs, Signals } {
+    let buffer = Vec.filled<u8>(131072, 0)
+    let n = Signals.cwd(mut buffer.slice_mut(0, buffer.len()))
+    let dir = win_path(std.text.from_utf8_lossy(buffer[0..n]), cmd.cwd)
+    let path = win_lookup(cmd.program, dir, env)
+    let extension = std.text.ascii_lower_str(cmd.program)
+    let script = interpreter(path)
+    if !script.is_empty() {
+        let args: Vec<str> = [path.clone()]
+        for arg in cmd.args { args.push(arg.clone()) }
+        cmd.args = args
+        cmd.program = script.clone()
+        path = win_lookup(script, dir, env)
+    }
+    let found = std.text.ascii_lower_str(std.text.replace(path, "/", "\\"))
+    let batch = script.is_empty() && (extension.ends_with(".bat") || extension.ends_with(".cmd"))
+    if !batch && (found.ends_with(".com") || found.ends_with(".exe")) { cmd.program = path; return }
+    if !batch && path.is_empty() && script.is_empty() { return }
+    let parts: Vec<str> = []
+    for part in found.split("\\") { parts.push(part.clone()) }
+    let len = parts.len()
+    let double = len >= 3 && parts[len-3] == "node_modules" && parts[len-2] == ".bin"
+        && parts[len-1].len() > 4 && found.ends_with(".cmd")
+    let shell = env.get("COMSPEC") ?? ""
+    if shell.is_empty() {
+        let base = env.get("SYSTEMROOT") ?? ""
+        shell = if base.is_empty() { "cmd.exe" } else { "$base\\System32\\cmd.exe" }
+    }
+    let normalized = std.text.replace(std.path.normalize_in(.Windows, cmd.program), "/", "\\")
+    let line = meta_escape(normalized)
+    for arg in cmd.args {
+        line.push(" ")
+        line.push(batch_arg(arg, double))
+    }
+    cmd.program = shell
+    cmd.args = []
+    cmd.raw_win_args = .Some("/d /s /c \"$line\"")
+}

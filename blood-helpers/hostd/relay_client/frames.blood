@@ -1,0 +1,155 @@
+namespace hostd_relay_client
+
+pub const OP_CONT: u8 = hostd_transport.WS_OP_CONT
+pub const OP_TEXT: u8 = hostd_transport.WS_OP_TEXT
+pub const OP_BINARY: u8 = hostd_transport.WS_OP_BINARY
+pub const OP_CLOSE: u8 = hostd_transport.WS_OP_CLOSE
+pub const OP_PING: u8 = hostd_transport.WS_OP_PING
+pub const OP_PONG: u8 = hostd_transport.WS_OP_PONG
+
+pub const CLOSE_NORMAL: u16 = hostd_transport.WS_CLOSE_NORMAL
+pub const CLOSE_PROTOCOL_ERROR: u16 = hostd_transport.WS_CLOSE_PROTOCOL_ERROR
+pub const CLOSE_INVALID_PAYLOAD: u16 = hostd_transport.WS_CLOSE_INVALID_PAYLOAD
+pub const CLOSE_POLICY_VIOLATION: u16 = hostd_transport.WS_CLOSE_POLICY_VIOLATION
+pub const CLOSE_MESSAGE_TOO_BIG: u16 = hostd_transport.WS_CLOSE_MESSAGE_TOO_BIG
+priv const FRAME_READ_DEADLINE_MS: u64 = 30000
+
+pub struct RawFrame {
+    pub fin: bool
+    pub opcode: u8
+    pub payload: Vec<u8>
+}
+
+pub enum FrameReadOutcome {
+    Frame(RawFrame)
+    Timeout
+    Closed
+    ProtocolError(u16)
+}
+
+pub fn build_close_payload(code: u16, reason: str) -> Vec<u8> {
+    hostd_transport.ws_build_close_payload(code, reason)
+}
+
+pub fn parse_close_payload(payload: [u8]) -> (Option<u16>, str) {
+    hostd_transport.ws_parse_close_payload(payload)
+}
+
+pub fn encode_masked_frame(opcode: u8, payload: [u8], mask: [u8]) -> Vec<u8> {
+    hostd_transport.ws_encode_frame(opcode, payload, .Some(mask))
+}
+
+pub fn write_masked_frame(conn: hostd_transport.Conn, opcode: u8, payload: [u8]) -> bool
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    let .Some(mask) = oscrypto.random(4) else { return false }
+    conn.write_all(encode_masked_frame(opcode, payload, mask))
+}
+
+pub fn write_text_frame(conn: hostd_transport.Conn, text: str) -> bool
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    write_masked_frame(conn, OP_TEXT, std.bytes.of_str(text))
+}
+
+pub fn write_close_frame(conn: hostd_transport.Conn, code: u16, reason: str) -> bool
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    write_masked_frame(conn, OP_CLOSE, build_close_payload(code, reason))
+}
+
+pub fn write_pong_frame(conn: hostd_transport.Conn, payload: [u8]) -> bool
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    write_masked_frame(conn, OP_PONG, payload)
+}
+
+pub fn validate_handshake_head(head: [u8], key: str) -> Result<(), str> needs { oscrypto.Native } {
+    hostd_transport.validate_ws_upgrade_response(head, key, false)
+}
+
+pub fn perform_ws_handshake(conn: hostd_transport.Conn, authority: str, path: str) -> Result<Vec<u8>, str>
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    let hs = hostd_transport.ws_client_handshake(conn, hostd_transport.WsClientHandshakeOpts {
+        authority: authority.clone(),
+        path: path.clone(),
+        max_head_bytes: MAX_HANDSHAKE_HEAD_BYTES,
+    })?
+    .Ok(hs.leftover)
+}
+
+pub struct ClientFrameReader {
+    pub buf: std.bytes.Bytes
+    pub pos: u64 = 0
+    pub max_message: u64 = MAX_MESSAGE_BYTES
+    pub scratch: Vec<u8>
+    pub partial_deadline_ms: Option<u64> = .None
+}
+
+pub fn ClientFrameReader.with_initial(initial: Vec<u8>) -> ClientFrameReader {
+    let b = std.bytes.Bytes.new()
+    if !initial.is_empty() { b.push_bytes(initial) }
+    ClientFrameReader { buf: b, scratch: Vec.filled<u8>(8192, 0) }
+}
+
+priv fn ClientFrameReader.compact(mut r: ClientFrameReader) {
+    if r.pos > 0 && r.pos >= r.buf.len() {
+        r.buf.clear()
+        r.pos = 0
+    } else if r.pos >= 65536 {
+        r.buf.consume(r.pos)
+        r.pos = 0
+    }
+}
+
+priv fn ClientFrameReader.read_more(mut r: ClientFrameReader, conn: hostd_transport.Conn) -> i32
+    needs { hostd_transport.NetNative, std.sys.Clock } {
+    r.compact()
+    let n = conn.read(mut r.scratch.items.slice_mut(0, 8192))
+    if n > 0 {
+        r.buf.push_bytes(r.scratch.view_of()[0..n.to_u64()])
+        return 1
+    }
+    if n == -2 {
+        if r.buf.len() == r.pos {
+            r.partial_deadline_ms = .None
+            return -2
+        }
+        let now = hostd_core.now_unix_ms()
+        let deadline = match r.partial_deadline_ms {
+            .Some(d) => d,
+            .None => {
+                let d = now + FRAME_READ_DEADLINE_MS
+                r.partial_deadline_ms = .Some(d)
+                d
+            }
+        }
+        if now >= deadline {
+            r.partial_deadline_ms = .None
+            return 0
+        }
+        return -2
+    }
+    r.partial_deadline_ms = .None
+    0
+}
+
+pub fn ClientFrameReader.read_frame(mut r: ClientFrameReader, conn: hostd_transport.Conn) -> FrameReadOutcome
+    needs { hostd_transport.NetNative, std.sys.Clock } {
+    loop {
+        if r.pos < r.buf.len() {
+            match hostd_transport.ws_decode_frame(r.buf.view_range(r.pos, r.buf.len()), false, r.max_message) {
+                .More => (),
+                .Error(code) => {
+                    r.partial_deadline_ms = .None
+                    return .ProtocolError(code)
+                },
+                .Frame { fin, opcode, payload, consumed } => {
+                    r.pos += consumed
+                    r.compact()
+                    r.partial_deadline_ms = .None
+                    return .Frame(RawFrame { fin, opcode, payload })
+                }
+            }
+        }
+        let rc = r.read_more(conn)
+        if rc == -2 { return .Timeout }
+        if rc != 1 { return .Closed }
+    }
+}

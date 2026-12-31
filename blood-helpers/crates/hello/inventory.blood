@@ -1,0 +1,98 @@
+namespace hello
+
+priv const PREFLIGHT_MS: u64 = 3000
+
+// Only these public diagnostics may leave the owner. Never retain a rejected
+// response or a path as part of a failure.
+@derive(Copy, Eq)
+pub enum Reason { Unavailable, Missing, Invalid, Timeout, Credentials, Initialization }
+
+pub fn Reason.name(reason: Reason) -> str {
+    match reason {
+        .Unavailable => "unavailable",
+        .Missing => "missing",
+        .Invalid => "invalid",
+        .Timeout => "timeout",
+        .Credentials => "credentials",
+        .Initialization => "initialization"
+    }
+}
+
+priv enum Authority { Rust, Verified(Stamp), Invalid }
+priv struct Candidate { image: Image, authority: Authority }
+
+priv fn authorize(move image: Image, root: str, blood: bool) -> Candidate needs { std.sys.Fs, oscrypto.Native } {
+    let authority: Authority = if !blood { .Rust }
+        else if verify_bytes(image, root) is .Some(stamp) { .Verified(stamp) }
+        else { .Invalid }
+    Candidate { image, authority }
+}
+
+priv fn current(candidate: Candidate, root: str) -> bool needs { std.sys.Fs } {
+    match candidate.authority {
+        .Rust => true,
+        .Invalid => false,
+        .Verified(stamp) => unchanged(candidate.image, root, stamp)
+    }
+}
+
+priv fn with_inventory(hello: std.json.Value) -> std.json.Value {
+    let obj = std.json.object()
+    if hello is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != "inventoryProtocolVersion" { obj.push(keys[i], values[i]) }
+        }
+    }
+    obj.push("inventoryProtocolVersion", std.json.Value.from_u64(6))
+    std.json.ObjectBuilder.finish(move obj)
+}
+
+// Start each verified image before hashing the next, then publish only
+// after every child has been reaped. Report failures in catalog order.
+priv fn verify(mut plan: Selection, root: str, move images: Vec<Image>, blood: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, provider_child.Native, std.sys.ProcSys, std.sys.Env, oscrypto.Native } {
+    let batch = batch_for(images.len())
+    let candidates: Vec<Candidate> = Vec.with_capacity(images.len())
+    for image in move images {
+        let candidate = authorize(move image, root, blood)
+        launch(mut batch, candidate, candidates.len(), root, .None)
+        candidates.push(candidate)
+    }
+    let results = collect(move batch, candidates, root)
+    let index: u64 = 0
+    for result in move results {
+        let image = candidates[index].image
+        match result {
+            .Ok(value) => {
+                if !current(candidates[index], root) {
+                    plan.fallback(.Invalid, .Some(image.spec.slot.clone()))
+                    return
+                }
+                plan.entries.insert(key_of(image), value)
+            },
+            .Err(reason) => {
+                if blood {
+                    plan.fallback(reason, .Some(image.spec.slot.clone()))
+                    return
+                }
+            }
+        }
+        index += 1
+    }
+}
+
+priv fn host_started(slot: str) -> bool {
+    for (_, name) in OVERRIDES { if slot == name { return true } }
+    false
+}
+
+pub fn Selection.record_rust_identities(mut plan: Selection, launch: Launch)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, provider_child.Native, std.sys.ProcSys, std.sys.Env, oscrypto.Native } {
+    if plan.active() || !(plan.present || plan.wanted) || launch.pinned_service() { return }
+    let .Some(root) = plan.root.clone() else { return }
+    let images: Vec<Image> = []
+    for spec in move specs(wire.platform()) {
+        if host_started(spec.slot) { images.push(Image { spec }) }
+    }
+    verify(mut plan, root, move images, false)
+}

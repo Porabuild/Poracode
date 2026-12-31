@@ -1,0 +1,152 @@
+namespace paths
+
+priv struct Pinned { fd: i64, names: Vec<str> }
+priv struct Walk { fds: Vec<i64> = [], names: Vec<str> = [] }
+
+priv fn prefix(text: str) -> str {
+    if !(std.os.target() is .Windows) { return text.clone() }
+    let path = std.text.lower(std.text.replace(text, "\\", "/"))
+    if path.starts_with("//?/") { return path[4..path.len()].clone() }
+    path
+}
+
+priv fn close_chain(chain: Vec<i64>) needs { Native } {
+    for fd in chain { Native.close(fd) }
+}
+
+priv fn strict(root: i64, parts: Vec<str>, kind: u8) -> i64 needs { Native } fails { ContainmentError } {
+    if parts.is_empty() { return checked(Native.dup(root))? }
+    if std.os.target() is .Linux {
+        let direct = Native.resolve(root, std.text.join(parts, "/"), kind, 0)
+        if direct != -10005 { return checked(direct)? }
+    }
+    // POSIX openat pins its result independently. Release the previous
+    // parent immediately to stay within the file limit on deep trees.
+    if !(std.os.target() is .Windows) {
+        let current = root
+        for i in 0..parts.len() {
+            let next = Native.open(current, parts[i], if i + 1 == parts.len() { kind } else { DIRECTORY })
+            if i > 0 { Native.close(current) }
+            current = checked(next)?
+        }
+        return current
+    }
+    // NT handles deny delete sharing. Retain all ancestors until the final
+    // component has been opened and its reparse status checked.
+    let chain: Vec<i64> = []
+    defer close_chain(chain)
+    let current = root
+    for i in 0..parts.len() {
+        let last = i + 1 == parts.len()
+        current = checked(Native.open(current, parts[i], if last { kind } else { DIRECTORY }))?
+        if !last { chain.push(current) }
+    }
+    current
+}
+
+priv fn release(mut walk: Walk) needs { Native } {
+    for fd in walk.fds { Native.close(fd) }
+    walk.fds.clear()
+    walk.names.clear()
+}
+
+priv fn split(text: str, windows_absolute: bool) -> Vec<str> {
+    let parts: Vec<str> = []
+    for part in move text.split("/") {
+        if !part.is_empty() && (windows_absolute || part != ".") { parts.push(move part) }
+    }
+    parts
+}
+
+// A matching prefix only chooses which components to replay. Absolute
+// link names are never passed to an open. ".." may only pop a pinned dir.
+priv fn below(anchor: Anchor, target: str) -> Vec<str> fails { ContainmentError } {
+    let parts = split(prefix(target), std.os.target() is .Windows)
+    for name in anchor.prefixes {
+        let base = split(name, std.os.target() is .Windows)
+        if base.len() > parts.len() { continue }
+        let same = for i in 0..base.len() {
+            if base[i] != parts[i] { break false }
+        } else { true }
+        if same { return parts.slice(base.len(), parts.len()) }
+    }
+    fail .Refused(.EscapesRoot)
+}
+
+priv fn expand(anchor: Anchor, mut walk: Walk, mut queue: Vec<str>, text: str, absolute: bool)
+    needs { Native } fails { ContainmentError } {
+    let windows = std.os.target() is .Windows
+    let parts = if absolute { below(anchor, text)? } else if windows { split(std.text.replace(text, "\\", "/"), false) }
+        else { split(text, false) }
+    if absolute { release(mut walk) }
+    if windows {
+        // A Windows relative symlink restarts from the root with a
+        // normalized lexical target. Never traverse a cancelled component.
+        let result = walk.names.clone()
+        for name in parts {
+            if name == ".." && !absolute {
+                if (try result.pop()).is_err() { fail .Refused(.EscapesRoot) }
+            } else {
+                validate_component(name)?
+                result.push(name.clone())
+            }
+        }
+        release(mut walk)
+        parts = move result
+    } else {
+        for name in parts { if name != ".." { validate_component(name)? } }
+    }
+    while !parts.is_empty() { queue.push(parts.pop() ?? "") }
+}
+
+priv fn step(anchor: Anchor, mut walk: Walk, mut queue: Vec<str>, mut links: u64,
+    directory: bool, mut scratch: Vec<u8>) -> Option<i64> needs { Native } fails { ContainmentError } {
+    let part = queue.pop() ?? ""
+    if part == ".." {
+        let fd = walk.fds.pop() catch { std.NotFound { .. } => fail .Refused(.EscapesRoot) }
+        Native.close(fd)
+        let _ = walk.names.pop() ?? ""
+        return .None
+    }
+    validate_component(part)?
+    let parent = if walk.fds.is_empty() { anchor.fd } else { walk.fds[walk.fds.len() - 1] }
+    let absolute = [0u8]
+    let n = checked(Native.link(parent, part, mut absolute, mut scratch.slice_mut(0, scratch.len())))?
+    if n > 0 {
+        links += 1
+        if std.os.target() is .Windows {
+            if links > 63 { fail .Refused(.DepthLimit) }
+        } else if links > 40 { fail .Refused(.ReparsePoint) }
+        expand(anchor, mut walk, mut queue, path_text(scratch[0..n.to_u64()])?, absolute[0] != 0)?
+        return .None
+    }
+    let last = queue.is_empty() && !directory
+    let fd = checked(Native.open(parent, part, if last { READ } else { DIRECTORY }))?
+    if last { return .Some(fd) }
+    walk.fds.push(fd)
+    walk.names.push(part)
+    .None
+}
+
+priv fn follow(anchor: Anchor, parts: Vec<str>, directory: bool) -> Pinned needs { Native } fails { ContainmentError } {
+    if std.os.target() is .Linux {
+        let direct = Native.resolve(anchor.fd, std.text.join(parts, "/"), if directory { DIRECTORY } else { READ }, 1)
+        // The kernel refuses all absolute links, including internal ones.
+        // On EXDEV only, replay against the pinned root to distinguish them.
+        if direct != -10001 { return Pinned { fd: checked(direct)?, names: parts.clone() } }
+    }
+    let queue = parts.clone()
+    queue.reverse()
+    let walk = Walk {}
+    defer release(mut walk)
+    let links: u64 = 0
+    let scratch = Vec.filled<u8>(if std.os.target() is .Windows { PATH_BYTES } else { 4096 }, 0)
+    while !queue.is_empty() {
+        if step(anchor, mut walk, mut queue, mut links, directory, mut scratch)? is .Some(fd) {
+            return Pinned { fd, names: [] }
+        }
+    }
+    if !directory { fail .Refused(.WrongKind) }
+    let fd = if walk.fds.is_empty() { checked(Native.dup(anchor.fd))? } else { walk.fds.pop() ?? -1 }
+    Pinned { fd, names: std.mem.replace(mut walk.names, []) }
+}

@@ -1,0 +1,274 @@
+namespace hostd_device_workspace
+
+pub enum PreviewDispatch {
+    Done(DeviceHttpReply)
+    ProxyHttp { base_http: str, suffix: str, token: Option<str> }
+}
+
+priv fn find_preview_idx(st: WorkspaceState, preview_id: str, req: DeviceRouteReq) -> Option<u64> {
+    for i in 0..st.previews.len() {
+        let p = st.previews[i]
+        if p.id == preview_id && p.thread_id == req.thread_id && p.session_id == req.session_id && p.principal == req.caller.principal {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn remove_previews_for_session(mut st: WorkspaceState, session_id: str) {
+    let removed_ids: Vec<str> = []
+    let kept: Vec<PreviewSession> = []
+    for p in st.previews {
+        if p.session_id == session_id { removed_ids.push(p.id.clone()) }
+        else { kept.push(p.clone()) }
+    }
+    st.previews = kept
+    cancel_removed_previews(mut st, removed_ids)
+    let kept_t: Vec<PreviewTicketBinding> = []
+    for t in st.tickets {
+        if t.session_id != session_id { kept_t.push(t.clone()) }
+    }
+    st.tickets = kept_t
+}
+
+priv fn remove_preview_by_id(mut st: WorkspaceState, preview_id: str) {
+    let kept: Vec<PreviewSession> = []
+    for p in st.previews {
+        if p.id != preview_id { kept.push(p.clone()) }
+    }
+    st.previews = kept
+    cancel_removed_previews(mut st, [preview_id.clone()])
+    let kept_t: Vec<PreviewTicketBinding> = []
+    for t in st.tickets {
+        if t.preview_id != preview_id { kept_t.push(t.clone()) }
+    }
+    st.tickets = kept_t
+}
+
+priv fn obj_field_count(doc: hostdb.J) -> Option<u64> {
+    if !doc.is_object() { return .None }
+    .Some(doc.len())
+}
+
+pub fn prepare_preview_route(
+    mut st: WorkspaceState,
+    route_id: str,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> PreviewDispatch needs { oscrypto.Native, DeviceNative } {
+    st.ensure_init(now_ms)
+    let principal = req.caller.principal.clone()
+    if req.thread_id.is_empty() || req.session_id.is_empty() {
+        return .Done(err_reply(400, "invalid_request", "Missing route parameter."))
+    }
+    let body = req.body.clone()
+    if req.method == "POST" {
+        let .Some(b) = body else {
+            return .Done(err_reply(400, "invalid_request", "Expected a v1 preview request."))
+        }
+        if b.unsigned_at("version") != .Some(DEVICE_PREVIEW_VERSION) {
+            return .Done(err_reply(400, "invalid_request", "Expected a v1 preview request."))
+        }
+    }
+    if route_id == "device-preview-open" {
+        let .Some(b) = body else { return .Done(err_reply(400, "invalid_request", "Expected a v1 preview request.")) }
+        let gen = b.str_at("generation") ?? ""
+        if !is_valid_ir_uuid(gen) {
+            return .Done(err_reply(400, "invalid_request", "Request payload is invalid."))
+        }
+        if gen != st.generation {
+            return .Done(err_reply(409, "stale_device_generation", "Refresh the device inventory."))
+        }
+        if obj_field_count(b) != .Some(2) {
+            return .Done(err_reply(400, "invalid_request", "Unexpected device preview fields."))
+        }
+        let lidx = match st.checked_lease(req.thread_id, req.session_id, principal, LeaseCheckOpts { require_control: false, renew: true }, now_ms) {
+            .Ok(i) => i,
+            .Err(r) => return .Done(r)
+        }
+        let dev = st.leases[lidx].session.copy_at("device")
+        let http_raw = dev.str_at("previewHttpBaseUrl") ?? ""
+        let ws_raw = dev.str_at("previewWsUrl") ?? ""
+        let http_opt: Option<str> = if is_valid_loopback_http(http_raw) { .Some(http_raw.to_owned()) } else { .None }
+        let ws_opt: Option<str> = if is_valid_loopback_ws(ws_raw) { .Some(ws_raw.to_owned()) } else { .None }
+        if http_opt.is_none() && ws_opt.is_none() {
+            return .Done(err_reply(501, "device_preview_unavailable", "This device has no live preview."))
+        }
+        let .Some(preview_id) = oscrypto.uuid() else {
+            return .Done(err_reply(500, "crypto_error", "Failed to allocate preview session id."))
+        }
+        let exp = st.leases[lidx].expires_at_ms
+        let desc = hostdb.J.object()
+        desc.set("version", .Int(DEVICE_PREVIEW_VERSION.to_i64()))
+        desc.set_text("id", preview_id)
+        desc.set_text("generation", st.leases[lidx].session.str_at("generation") ?? st.generation)
+        desc.set_text("sessionId", req.session_id)
+        desc.set_text("platform", dev.str_at("platform") ?? "")
+        desc.set_text("clientDeviceId", dev.str_at("id") ?? "")
+        desc.set_text("access", st.leases[lidx].session.str_at("access") ?? "view")
+        desc.set_text("mode", "h264")
+        desc.set("expiresAt", .Int(exp.to_i64()))
+        let tok_opt: Option<str> = if dev.str_at("previewToken") is .Some(tk) { .Some(tk.to_owned()) } else { .None }
+        remove_previews_for_session(mut st, req.session_id)
+        st.previews.push(PreviewSession {
+            id: preview_id, descriptor: desc.clone(), thread_id: req.thread_id.clone(),
+            session_id: req.session_id.clone(), principal, upstream_http_base: http_opt,
+            upstream_ws_url: ws_opt, upstream_token: tok_opt, expires_at_ms: exp,
+        })
+        return .Done(json_reply(200, desc.serde()))
+    }
+    let preview_id: Option<str> = if req.method == "POST" {
+        let want: u64 = if route_id == "device-preview-websocket-ticket" { 3 } else { 2 }
+        if body is .Some(b) {
+            if obj_field_count(b) == .Some(want) {
+                if b.str_at("previewId") is .Some(pid) { .Some(pid.to_owned()) } else { .None }
+            } else { .None }
+        } else { .None }
+    } else {
+        if req.query_count == 1 || (req.query_count == 2 && req.query_device.is_some()) {
+            req.query_preview_id.clone()
+        } else { .None }
+    }
+    let .Some(pid) = preview_id else { return .Done(err_reply(400, "invalid_request", "previewId is required.")) }
+    if pid.is_empty() { return .Done(err_reply(400, "invalid_request", "previewId is required.")) }
+    if req.method == "POST" && !is_valid_ir_uuid(pid) {
+        return .Done(err_reply(400, "invalid_request", "Request payload is invalid."))
+    }
+    let .Some(pidx) = find_preview_idx(st, pid, req) else {
+        return .Done(err_reply(410, "device_preview_expired", "Device-preview access expired."))
+    }
+    if route_id == "device-preview-renew" {
+        let lidx = match st.checked_lease(req.thread_id, req.session_id, principal, LeaseCheckOpts { require_control: false, renew: true }, now_ms) {
+            .Ok(i) => i,
+            .Err(r) => return .Done(r)
+        }
+        let exp = st.leases[lidx].expires_at_ms
+        st.previews[pidx].expires_at_ms = exp
+        st.previews[pidx].descriptor.set("expiresAt", .Int(exp.to_i64()))
+        return .Done(json_reply(200, st.previews[pidx].descriptor.serde()))
+    }
+    if route_id == "device-preview-close" {
+        remove_preview_by_id(mut st, pid)
+        return .Done(json_reply(200, "{\"ok\":true}"))
+    }
+    if route_id == "device-preview-websocket-ticket" {
+        let .Some(b) = body else { return .Done(err_reply(400, "invalid_request", "channel is required.")) }
+        let .Some(channel) = b.str_at("channel") else { return .Done(err_reply(400, "invalid_request", "channel is required.")) }
+        let plat = st.previews[pidx].descriptor.str_at("platform") ?? ""
+        let ch_ok = (plat == "android" && channel == "android") || (plat == "ios" && (channel == "ios" || channel == "ios-video"))
+        if !ch_ok {
+            return .Done(err_reply(400, "invalid_device_preview_channel", "Preview channel mismatch."))
+        }
+        let access = st.previews[pidx].descriptor.str_at("access") ?? "view"
+        if access != "control" {
+            return .Done(err_reply(403, "device_control_forbidden", "The preview bridge requires control access."))
+        }
+        if st.previews[pidx].upstream_ws_url.is_none() {
+            return .Done(err_reply(503, "device_preview_unavailable", "This device has no preview socket."))
+        }
+        let princ_count: u64 = 0
+        for tk in st.tickets {
+            if tk.principal == principal { princ_count += 1 }
+        }
+        if st.tickets.len() >= MAX_PENDING_TICKETS || princ_count >= MAX_TICKETS_PER_PRINCIPAL {
+            return .Done(err_reply(429, "device_preview_busy", "Too many pending device-preview connections."))
+        }
+        let .Some(ticket) = hostd_transport.random_token_opt(DEVICE_PREVIEW_TICKET_PREFIX) else {
+            return .Done(err_reply(500, "crypto_error", "Failed to generate preview ticket."))
+        }
+        let .Some(token_hash) = hostd_transport.sha256_hex_opt(ticket) else {
+            return .Done(err_reply(500, "crypto_error", "Failed to hash preview ticket."))
+        }
+        let exp = std.num.min(now_ms + DEVICE_PREVIEW_TICKET_TTL_MS, st.previews[pidx].expires_at_ms)
+        st.tickets.push(PreviewTicketBinding {
+            token_hash,
+            control: access == "control",
+            principal,
+            thread_id: req.thread_id.clone(),
+            session_id: req.session_id.clone(),
+            preview_id: pid,
+            channel: channel.to_owned(),
+            upstream_ws_url: st.previews[pidx].upstream_ws_url.clone(),
+            upstream_token: st.previews[pidx].upstream_token.clone(),
+            expires_at_ms: exp,
+        })
+        return .Done(json_reply(200, "{\"version\":$DEVICE_PREVIEW_VERSION,\"ticket\":${hostd_core.json_escape(ticket)},\"expiresAt\":$exp}"))
+    }
+    let expected = st.previews[pidx].descriptor.str_at("clientDeviceId") ?? ""
+    let qdev_bad = if req.query_device is .Some(qd) { qd != expected } else { false }
+    let pdev_bad = !req.device_param.is_empty() && (
+        req.device_param != expected || req.device_param == "." || req.device_param == ".." ||
+        req.device_param.contains("/") || req.device_param.contains("\\") ||
+        req.device_param.contains("?") || req.device_param.contains("#")
+    )
+    let is_ios_route = route_id.starts_with("device-preview-ios-")
+    let is_ios_plat = st.previews[pidx].descriptor.str_at("platform") == .Some("ios")
+    if qdev_bad || pdev_bad || is_ios_route != is_ios_plat {
+        return .Done(err_reply(403, "device_preview_mismatch", "The preview does not belong to this device."))
+    }
+    let .Some(base_http) = st.previews[pidx].upstream_http_base else {
+        return .Done(err_reply(503, "device_preview_unavailable", "No upstream preview HTTP endpoint configured."))
+    }
+    let suffix = match route_id {
+        "device-preview-android-api" => "/vendor/serve-emu/api",
+        "device-preview-android-devices" => "/vendor/serve-emu/api/devices",
+        "device-preview-ios-api" => "/vendor/serve-sim/api",
+        "device-preview-ios-config" => "/vendor/serve-sim/helper/${req.device_param}/config",
+        "device-preview-ios-video" => "/vendor/serve-sim/helper/${req.device_param}/stream.avcc",
+        _ => return .Done(err_reply(404, "not_found", "Device preview route not found.")),
+    }
+    .ProxyHttp { base_http: base_http.clone(), suffix, token: st.previews[pidx].upstream_token.clone() }
+}
+
+pub fn handle_preview_route(
+    mut st: WorkspaceState,
+    route_id: str,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { oscrypto.Native, hostd_transport.NetNative, DeviceNative } {
+    match prepare_preview_route(mut st, route_id, req, now_ms) {
+        .Done(reply) => reply,
+        .ProxyHttp { base_http, suffix, token } => proxy_preview_http(base_http, suffix, token),
+    }
+}
+
+pub fn consume_preview_ws_ticket(
+    mut st: WorkspaceState,
+    check: PreviewWsCheck,
+    now_ms: u64
+) -> Result<PreviewTicketBinding, (str, str)> needs { oscrypto.Native, DeviceNative } {
+    st.ensure_init(now_ms)
+    let .Some(hash) = hostd_transport.sha256_hex_opt(check.ticket) else {
+        return .Err(("invalid_device_preview_ticket", "Device-preview connection authorization expired."))
+    }
+    let found: Option<PreviewTicketBinding> = .None
+    let kept: Vec<PreviewTicketBinding> = []
+    for tk in st.tickets {
+        if found.is_none() && hostd_transport.constant_eq(tk.token_hash, hash) {
+            found = .Some(tk.clone())
+        } else {
+            kept.push(tk.clone())
+        }
+    }
+    st.tickets = kept
+    let .Some(binding) = found else {
+        return .Err(("invalid_device_preview_ticket", "Device-preview connection authorization expired."))
+    }
+    if binding.expires_at_ms <= now_ms || binding.thread_id != check.thread_id ||
+       binding.session_id != check.session_id || binding.channel != check.channel {
+        return .Err(("invalid_device_preview_ticket", "Device-preview connection authorization expired."))
+    }
+    let prev_ok = for p in st.previews {
+        if p.id == binding.preview_id && p.principal == binding.principal &&
+           p.session_id == check.session_id && p.thread_id == check.thread_id &&
+           p.descriptor.str_at("clientDeviceId") == .Some(check.device) {
+            break true
+        }
+    } else {
+        false
+    }
+    if !prev_ok {
+        return .Err(("invalid_device_preview_ticket", "Device-preview connection authorization expired."))
+    }
+    .Ok(binding)
+}

@@ -153,4 +153,20 @@
     <string name="settings_profile_prompts_count">%1$s プロンプト</string>
     <string name="settings_open_github_pull_requests_in_poracode">GitHub のプルリクエストを Poracode で開く</string>
     <string name="settings_open_github_pull_requests_in_poracode_description">リポジトリがワークスペースにある場合、チャットのリンクはレビュー表示で開きます。</string>
+    <string name="settings_experimental_invalid">Blood ヘルパーの検証に失敗しました。</string>
+    <string name="settings_experimental_missing">Blood ヘルパーが見つかりません。</string>
+    <string name="settings_experimental_timeout">Blood ヘルパーの応答がタイムアウトしました。</string>
+    <string name="settings_experimental_active_blood">使用中: Blood</string>
+    <string name="settings_experimental_active_rust">使用中: Rust</string>
+    <string name="settings_experimental_override">環境変数でバックエンドが指定されています。</string>
+    <string name="settings_experimental_backend">Blood バックエンド</string>
+    <string name="settings_experimental_frontend">Blood フロントエンド</string>
+    <string name="settings_experimental_unsupported">このシステムでは Blood を利用できません。</string>
+    <string name="settings_experimental_title">試験的な機能</string>
+    <string name="settings_experimental_fallback">Rust に切り替えました</string>
+    <string name="settings_experimental_remote_restart">変更を適用するにはホストを再起動してください。</string>
+    <string name="settings_experimental_runtimes">ランタイム</string>
+    <string name="settings_experimental_credentials">Blood の認証情報ストアを利用できません。</string>
+    <string name="settings_experimental_initialization">Blood でホストを起動できませんでした。</string>
+    <string name="settings_experimental_unavailable">このビルドでは利用できません</string>
 </resources>

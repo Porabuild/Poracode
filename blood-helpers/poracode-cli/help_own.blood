@@ -1,0 +1,126 @@
+namespace poracode_cli
+
+// The help of the commands that this program has from the native CLI, and the
+// overview of all commands.
+priv const OVERVIEW: str = r#"Poracode runs coding agents on this machine and connects your devices to them.
+
+Usage: poracode [COMMAND] [--base-dir PATH]
+
+Work
+  poracode                 Open the terminal UI (also: tui)
+  -p PROMPT                Run one prompt and print the answer
+  run                      Run a task with full control, or continue a session
+  sessions                 List, inspect, export, stop or archive sessions
+  projects                 List, inspect or add projects
+
+This machine
+  setup                    Answer a few questions and start
+  up                       Keep the server running and reachable from your devices
+  serve                    Run the server in this terminal (--open for the web app)
+  service                  Install, start, stop or remove the background service
+  status, stop             Show or stop the running server
+  configure                Read or change the server settings
+  logs, doctor             Read the log, find problems
+  backup                   Copy the profile while no server runs
+
+Devices and accounts
+  pair, pairings, clients  Pair a device, list or revoke access
+  providers, auth          Agents, their settings and their logins
+  plugins, mcp             Extensions and tool servers
+
+Installation
+  update, uninstall        Update or remove this installation
+  upgrade                  Install a downloaded release, or recover an upgrade
+  completion               Shell completion for bash, zsh, fish and powershell
+  version                  Show the version
+
+More: init-tls (own certificate), relay (run a relay server).
+Run poracode COMMAND --help for one command.
+
+  --base-dir PATH          Use another profile. PORACODE_BASE_DIR does the same.
+  PORACODE_HELPER_BACKEND  Use the rust or blood helper programs.
+  PORACODE_<HELPER>_BIN    Use this file for a helper that doctor lists.
+"#
+
+pub fn overview() -> str { OVERVIEW }
+
+pub fn own_help(topic: str) -> Option<str> {
+    let text = match topic {
+        "setup" => SETUP_HELP,
+        "serve" => r#"  serve [--open | --no-open] [--config PATH] [--host HOST] [--port PORT] [--trusted-proxies ADDRESS,CIDR,...] [--root PATH] [-- HOST_ARGUMENTS]
+    Run the server for this profile in this terminal. Ctrl+C stops it after its running work is saved.
+    --open opens the web app. The web app is served either way.
+    A value given here wins over the environment, the settings file and the saved settings, in this order.
+    --port 0 takes a free port, which status shows. Use configure for TLS, reach and logging.
+    A server that already runs is never replaced.
+"#,
+        "status" => r#"  status [--details] [--json] [--root PATH]
+    Show whether a server runs for this profile. It reads files only and changes nothing.
+    --details asks the running server for its version, address and services.
+"#,
+        "stop" => r#"  stop [--if-pid PID] [--root PATH]
+    Ask the running server to finish and wait until it has. No process is killed.
+    --if-pid refuses another process than the expected one.
+"#,
+        "pair" | "connect" => r#"  pair [--scope viewer|operator] [--json] [--root PATH]
+    Print a one-time link that connects another device to the running server.
+    Use pairings create --qr for a code to scan, or for a label and exact rights.
+"#,
+        "doctor" => r#"  doctor [--json] [--log-file PATH] [--root PATH] [--resources PATH]
+    Check the profile, the server, its settings and the installed programs. It changes nothing.
+    --log-file also shows the last lines of this log, without secrets that it recognizes.
+    It ends with 1 when it finds an error.
+"#,
+        "logs" => r#"  logs [--follow] [--lines N] [--log-file PATH] [--json] [--root PATH]
+    Show the end of the log of this profile, without secrets that it recognizes. Check it before you share it.
+    --follow waits for new lines until Ctrl+C.
+"#,
+        "backup" => r#"  backup --to PATH [--json] [--root PATH]
+    Copy this profile into a new folder and verify the copy: the database, settings, attachments and the
+    key of the saved credentials, but no worktrees. Keep it private. Stop the server first.
+  backup --out PATH [--allow-live] [--json] [--root PATH]
+    Copy only the database and the settings. --allow-live copies while the server runs and can miss changes.
+"#,
+        "up" => r#"  up [--tailnet | --lan | --local-only] [--relay-url URL] [--host HOST] [--port PORT] [--no-service] [--no-pair]
+    Make this machine reachable from your other devices and keep its server running in the background.
+    It asks how: over Tailscale (--tailnet), in the local network over HTTPS with its own certificate (--lan),
+    or on this machine only (--local-only). A script must choose the first time. Later runs keep the choice.
+    --relay-url also connects through a relay.
+    It restarts a running server only for a changed setting, and asks first, because that ends running work.
+    In a terminal it then shows a code to scan. --no-pair skips it. --no-service only saves the settings.
+"#,
+        "service" => r#"  service install|start|stop|restart [--json] [--prefix PATH | --root PATH]
+  service status|uninstall [--json] [--prefix PATH | --root PATH]
+    The background service of this installation. It starts at your login, without a password or more rights.
+    install registers and starts it, and start, stop and restart control it.
+    uninstall removes it and keeps the profile. Stop it first.
+    A server that you started another way is never taken over.
+"#,
+        "update" => r#"  update [VERSION] [--channel stable|nightly] [--prefix PATH] [--json]
+    Download a release, verify it and switch to it. A running service moves over, or stays on the old release if the new one fails.
+    Without a choice it takes the newest release of the channel that is installed.
+"#,
+        "upgrade" => r#"  upgrade --from ARCHIVE [--prefix PATH] [--json]
+    Install a release that you downloaded, with the same checks as update.
+  upgrade --resume [--from ARCHIVE] [--confirm] [--prefix PATH] [--json]
+  upgrade --abandon-journal --confirm [--prefix PATH] [--json]
+    Finish an interrupted upgrade, or give it up without touching the data or the current release.
+"#,
+        "uninstall" => r#"  uninstall [--yes] [--bin-dir PATH] [--prefix PATH] [--json]
+    Remove this installation, its background service and its command. The profile stays.
+    A script must pass --yes.
+"#,
+        "install-command" => r#"  install-command
+    Make poracode available in new terminals, for a program that npx or an archive brought along.
+    It installs the release for your account when needed, and never replaces another poracode.
+"#,
+        "relay" => r#"  relay [--host HOST] [--port PORT] [-- RELAY_ARGUMENTS]
+    Run a relay server in this terminal, for machines that no other device can reach directly.
+"#,
+        "version" => r#"  version [--json]
+    Show the installed version. --json describes this program instead.
+"#,
+        _ => return .None
+    }
+    .Some(text)
+}

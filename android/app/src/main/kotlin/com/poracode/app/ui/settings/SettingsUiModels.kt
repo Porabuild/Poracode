@@ -17,6 +17,7 @@ enum class SettingsPane {
     Workspace,
     Threads,
     Search,
+    Experimental,
     Environments,
 }
 

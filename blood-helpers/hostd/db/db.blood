@@ -1,0 +1,429 @@
+namespace hostd_db
+
+pub const SETTINGS_KEY: str = "shared-settings"
+pub const SETTINGS_VERSION_KEY: str = "shared-settings-version"
+pub const HOME_PROJECT_ID: str = "__lightcode_home__"
+
+pub struct DbError { pub message: str }
+
+pub struct EmbeddedDb {
+    pub path: str
+    pub schema_version: i64
+    conn: hostdb.Db
+    state: hostdb.server.State
+}
+
+pub fn EmbeddedDb.open(path: str) -> EmbeddedDb needs { hostdb.Engine } fails { DbError } {
+    let conn = hostdb.migrations.open_and_migrate(path) catch {
+        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
+    }
+    let version = hostdb.migrations.checked_version(conn) catch {
+        hostdb.Fault { message, .. } => { conn.close(); fail DbError { message: message.clone() } }
+    }
+    EmbeddedDb {
+        path: path.clone(),
+        schema_version: version,
+        conn,
+        state: hostdb.server.State.new(),
+    }
+}
+
+pub fn EmbeddedDb.dispatch_j(mut db: EmbeddedDb, op: str, move params: hostdb.J) -> hostdb.J
+    needs { hostdb.Engine } fails { DbError } {
+    let req = hostdb.server.Request { id: .Int(1), op: op.clone(), params }
+    db.state.handle(db.conn, req) catch {
+        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
+    }
+}
+
+pub fn EmbeddedDb.dispatch(mut db: EmbeddedDb, op: str, params_json: str) -> hostdb.J
+    needs { hostdb.Engine } fails { DbError } {
+    let parsed = hostdb.parse_json(params_json) catch {
+        hostdb.Unreadable { message } => fail DbError { message: "invalid params: $message" }
+    }
+    db.dispatch_j(op, move parsed)?
+}
+
+pub fn EmbeddedDb.exec_op(mut db: EmbeddedDb, op: str, move params: hostdb.J) -> hostdb.J
+    needs { hostdb.Engine } fails { DbError } {
+    match db.exec_op_code(op, move params) {
+        .Ok(res) => res,
+        .Err((code, msg)) => fail DbError { message: "$code: $msg" }
+    }
+}
+
+pub fn EmbeddedDb.exec_op_code(mut db: EmbeddedDb, op: str, move params: hostdb.J) -> Result<hostdb.J, (str, str)>
+    needs { hostdb.Engine } {
+    let reply = db.dispatch_j(op, move params) catch {
+        DbError { message } => return .Err(("database_error", message))
+    }
+    if reply.get("error") is .Some(err) {
+        let msg = if err.str_at("message") is .Some(m) { m.to_owned() } else { err.serde() }
+        let code = if err.str_at("code") is .Some(c) { c.to_owned() } else { "database_error" }
+        return .Err((code, msg))
+    }
+    .Ok(reply.lift("result"))
+}
+
+pub fn EmbeddedDb.get_state(mut db: EmbeddedDb, key: str) -> Option<str>
+    needs { hostdb.Engine } fails { DbError } {
+    let params = hostdb.J.object()
+    let keys = hostdb.J.array()
+    keys.push(.Str(key.clone()))
+    params.set("keys", keys)
+    let reply = db.dispatch_j("read_state_keys", move params)?
+    let .Some(res) = reply.get("result") else { return .None }
+    if res.str_at(key) is .Some(s) { .Some(s.to_owned()) } else { .None }
+}
+
+pub fn EmbeddedDb.set_state(mut db: EmbeddedDb, key: str, value: str)
+    needs { hostdb.Engine } fails { DbError } {
+    let params = hostdb.J.object()
+    params.set_text("key", key)
+    params.set_text("value", value)
+    let reply = db.dispatch_j("set_state", move params)?
+    if reply.get("error").is_some() {
+        fail DbError { message: "set_state failed: ${reply.serde()}" }
+    }
+}
+
+pub fn EmbeddedDb.read_settings_json(mut db: EmbeddedDb) -> (str, i64)
+    needs { hostdb.Engine } fails { DbError } {
+    let params = hostdb.J.object()
+    let keys = hostdb.J.array()
+    keys.push(.Str(SETTINGS_KEY))
+    keys.push(.Str(SETTINGS_VERSION_KEY))
+    params.set("keys", keys)
+    let reply = db.dispatch_j("read_state_keys", move params)?
+    let raw = "{}"
+    let ver_str = "0"
+    if reply.get("result") is .Some(res) {
+        if res.str_at(SETTINGS_KEY) is .Some(s) { raw = s.to_owned() }
+        if res.str_at(SETTINGS_VERSION_KEY) is .Some(vs) { ver_str = vs.to_owned() }
+    }
+    let ver = std.num.parse_i64(ver_str.trim()) catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0
+    }
+    (raw, ver)
+}
+
+pub fn read_schema_version_readonly(path: str) -> i64 needs { hostdb.Sqlite } fails { DbError } {
+    let conn = hostdb.Db.open(path, hostdb.READ_ONLY) catch {
+        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
+    }
+    defer conn.close()
+    conn.batch("PRAGMA busy_timeout = 5000;") catch {
+        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
+    }
+    let rows = conn.query("SELECT value FROM app_state WHERE key = 'schema_version'", []) catch {
+        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
+    }
+    defer rows.end()
+    if !(rows.next() catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }) {
+        fail DbError { message: "error[invalid-schema-version]: The profile database reports an invalid schema version." }
+    }
+    let raw = (rows.text_opt(0) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }) ?? ""
+    std.num.parse_i64(raw.trim()) catch {
+        std.Malformed { .. } | std.Overflow { .. } => {
+            fail DbError { message: "error[invalid-schema-version]: The profile database reports an invalid schema version." }
+        }
+    }
+}
+
+priv fn read_settings_in_tx(db: EmbeddedDb) -> (str, i64) needs { hostdb.Sqlite } fails { DbError } {
+    let raw = "{}"
+    let ver_str = "0"
+    let rows = db.conn.query(
+        "SELECT key, value FROM app_state WHERE key IN (?, ?)",
+        [.Text(SETTINGS_KEY), .Text(SETTINGS_VERSION_KEY)]
+    ) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+    defer rows.end()
+    while rows.next() catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } } {
+        let k = (rows.text_opt(0) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }) ?? ""
+        let v = (rows.text_opt(1) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }) ?? ""
+        if k == SETTINGS_KEY { raw = v }
+        else if k == SETTINGS_VERSION_KEY { ver_str = v }
+    }
+    let ver = std.num.parse_i64(ver_str.trim()) catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0
+    }
+    (raw, ver)
+}
+
+priv fn upsert_state_in_tx(db: EmbeddedDb, key: str, value: str) needs { hostdb.Sqlite } fails { DbError } {
+    let _ = db.conn.run(
+        "INSERT INTO app_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [.Text(key), .Text(value)]
+    ) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+}
+
+pub fn EmbeddedDb.write_settings_json_atomic(mut db: EmbeddedDb, next_json: str, next_ver: i64)
+    needs { hostdb.Sqlite } fails { DbError } {
+    db.conn.batch("BEGIN IMMEDIATE;") catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+    let ok = try {
+        upsert_state_in_tx(db, SETTINGS_KEY, next_json)?
+        upsert_state_in_tx(db, SETTINGS_VERSION_KEY, std.text.show(next_ver))?
+        db.conn.batch("COMMIT;") catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+        true
+    } catch {
+        e => {
+            db.conn.attempt("ROLLBACK;")
+            fail e
+        }
+    }
+    let _ = ok
+}
+
+pub fn EmbeddedDb.save_settings_json(mut db: EmbeddedDb, next_json: str, expected_version: Option<i64>) -> Result<i64, i64>
+    needs { hostdb.Engine } fails { DbError } {
+    db.conn.batch("BEGIN IMMEDIATE;") catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+    let (_, current) = read_settings_in_tx(db) catch {
+        e => { db.conn.attempt("ROLLBACK;"); fail e }
+    }
+    if expected_version is .Some(exp) && exp != current {
+        db.conn.attempt("ROLLBACK;")
+        return .Err(current)
+    }
+    let next_ver = current + 1
+    try {
+        upsert_state_in_tx(db, SETTINGS_KEY, next_json)?
+        upsert_state_in_tx(db, SETTINGS_VERSION_KEY, std.text.show(next_ver))?
+        db.conn.batch("COMMIT;") catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+    } catch {
+        e => { db.conn.attempt("ROLLBACK;"); fail e }
+    }
+    .Ok(next_ver)
+}
+
+pub struct RuntimeGapAckInputs {
+    pub episode_id: str
+    pub reason: str
+    pub refused_events: i64
+    pub refused_bytes: i64
+    pub current_epoch: i64
+}
+
+priv const MAX_SAFE_INT_I64: i64 = 9007199254740991
+
+priv fn runtime_notice_reason(reason: str) -> str {
+    match reason {
+        "thread-events" | "thread-bytes" | "global-events" | "global-bytes" | "oversize"
+        | "age" | "degraded" | "rebase-dropped" | "shutdown" | "unclean-epoch" => reason.clone(),
+        _ => "degraded",
+    }
+}
+
+priv fn valid_runtime_notice_token(token: str) -> bool {
+    if token.starts_with("gap2:e") {
+        return hostd_core.is_uuid_layout(token[6..token.len()].clone())
+    }
+    if token.starts_with("gap2:s") {
+        let ep = token[6..token.len()].clone()
+        let v = std.num.parse_u64(ep) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+        return v <= MAX_SAFE_INT_I64.to_u64() && std.text.show(v) == ep
+    }
+    false
+}
+
+priv fn check_runtime_num(v: i64) fails { DbError } {
+    if v < 0 || v > MAX_SAFE_INT_I64 {
+        fail DbError { message: "invalid runtime notice counter" }
+    }
+}
+
+pub fn EmbeddedDb.read_runtime_gap_and_notice(mut db: EmbeddedDb, thread_id: str) -> (Option<hostdb.J>, Option<hostdb.J>)
+    needs { hostdb.Sqlite } fails { DbError } {
+    let gap: Option<hostdb.J> = .None
+    {
+        let rows = db.conn.query(
+            "SELECT episode_id, reason, refused_events, refused_bytes, epoch, created_at FROM thread_runtime_gaps WHERE thread_id = ?",
+            [.Text(thread_id.clone())]
+        ) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+        defer rows.end()
+        if rows.next() catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } } {
+            let ep_opt = rows.text_opt(0) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            let .Some(ep) = ep_opt else { fail DbError { message: "invalid runtime gap identity" } }
+            if !hostd_core.is_uuid_layout(ep) { fail DbError { message: "invalid runtime gap identity" } }
+            let reason = (rows.text_opt(1) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }) ?? ""
+            let refused_events = rows.int(2) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            let refused_bytes = rows.int(3) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            let created_at = rows.int(5) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            check_runtime_num(refused_events)?
+            check_runtime_num(refused_bytes)?
+            check_runtime_num(created_at)?
+            let g = hostdb.J.object()
+            g.set_text("token", "gap2:e$ep")
+            g.set_text("source", "exact")
+            g.set_text("reason", runtime_notice_reason(reason))
+            g.set("refusedEvents", .Int(refused_events))
+            g.set("refusedBytes", .Int(refused_bytes))
+            g.set("createdAt", .Int(created_at))
+            gap = .Some(move g)
+        }
+    }
+    let notice: Option<hostdb.J> = .None
+    {
+        let rows = db.conn.query(
+            "SELECT source, reason, refused_events, refused_bytes, acknowledged_count, first_acknowledged_at, last_acknowledged_at, acknowledged_token FROM thread_runtime_gap_notices WHERE thread_id = ?",
+            [.Text(thread_id.clone())]
+        ) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+        defer rows.end()
+        if rows.next() catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } } {
+            let source = (rows.text_opt(0) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }) ?? ""
+            let reason = (rows.text_opt(1) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }) ?? ""
+            let events = rows.int(2) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            let bytes = rows.int(3) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            let count = rows.int(4) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            let first = rows.int(5) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            let last = rows.int(6) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            let token = (rows.text_opt(7) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }) ?? ""
+            check_runtime_num(events)?
+            check_runtime_num(bytes)?
+            check_runtime_num(count)?
+            check_runtime_num(first)?
+            check_runtime_num(last)?
+            if count == 0 { fail DbError { message: "invalid runtime notice acknowledgement count" } }
+            if (source != "exact" && source != "suspect") || !valid_runtime_notice_token(token) {
+                fail DbError { message: "invalid runtime notice identity" }
+            }
+            let n = hostdb.J.object()
+            n.set_text("kind", "history-incomplete")
+            n.set_text("source", source)
+            n.set_text("reason", runtime_notice_reason(reason))
+            n.set("refusedEvents", .Int(events))
+            n.set("refusedBytes", .Int(bytes))
+            n.set("acknowledgedCount", .Int(count))
+            n.set("firstAcknowledgedAt", .Int(first))
+            n.set("lastAcknowledgedAt", .Int(last))
+            notice = .Some(move n)
+        }
+    }
+    (gap, notice)
+}
+
+pub fn EmbeddedDb.read_runtime_gap_ack_inputs(mut db: EmbeddedDb, thread_id: str, now_ms: u64) -> Option<RuntimeGapAckInputs>
+    needs { hostdb.Sqlite } fails { DbError } {
+    let ep_str = ""
+    let reason = ""
+    let refused_events: i64 = 0
+    let refused_bytes: i64 = 0
+    let gap_epoch: i64 = 0
+    let found = false
+    {
+        let rows = db.conn.query(
+            "SELECT episode_id, reason, refused_events, refused_bytes, epoch FROM thread_runtime_gaps WHERE thread_id = ?",
+            [.Text(thread_id.clone())]
+        ) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+        defer rows.end()
+        if rows.next() catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } } {
+            let ep_opt = rows.text_opt(0) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            let .Some(ep) = ep_opt else { return .None }
+            ep_str = ep
+            reason = (rows.text_opt(1) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }) ?? ""
+            refused_events = rows.int(2) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            refused_bytes = rows.int(3) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            gap_epoch = rows.int(4) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            found = true
+        }
+    }
+    if !found { return .None }
+    check_runtime_num(refused_events)?
+    check_runtime_num(refused_bytes)?
+    if !hostd_core.is_uuid_layout(ep_str) { fail DbError { message: "invalid runtime gap identity" } }
+    let current_epoch: i64 = 0
+    let armed: i64 = 0
+    {
+        let rows = db.conn.query("SELECT epoch, armed FROM runtime_persistence_epoch WHERE id = 1", []) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+        defer rows.end()
+        if rows.next() catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } } {
+            current_epoch = rows.int(0) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+            armed = rows.int(1) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+        }
+    }
+    if armed == 0 {
+        let next_ep = std.num.max(std.num.max(current_epoch, gap_epoch), 1i64)
+        let _ = db.conn.run(
+            "UPDATE runtime_persistence_epoch SET epoch = ?, armed = 1, armed_at = ? WHERE id = 1",
+            [.Int(next_ep), .Int(now_ms.to_i64())]
+        ) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+        current_epoch = next_ep
+    }
+    .Some(RuntimeGapAckInputs {
+        episode_id: ep_str,
+        reason: runtime_notice_reason(reason),
+        refused_events,
+        refused_bytes,
+        current_epoch,
+    })
+}
+
+pub fn EmbeddedDb.read_runtime_ack_token(mut db: EmbeddedDb, thread_id: str) -> Option<str>
+    needs { hostdb.Sqlite } fails { DbError } {
+    let rows = db.conn.query(
+        "SELECT acknowledged_token FROM thread_runtime_gap_notices WHERE thread_id = ?",
+        [.Text(thread_id.clone())]
+    ) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+    defer rows.end()
+    if !(rows.next() catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }) {
+        return .None
+    }
+    rows.text_opt(0) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+}
+
+pub fn valid_runtime_notice_token_pub(token: str) -> bool {
+    valid_runtime_notice_token(token)
+}
+
+pub fn EmbeddedDb.clean_shutdown(db: EmbeddedDb) needs { hostdb.Sqlite } {
+    db.conn.attempt("PRAGMA wal_checkpoint(TRUNCATE);")
+    db.conn.close()
+}
+
+pub fn EmbeddedDb.workspace_location_rows(db: EmbeddedDb) -> (Vec<(str, hostdb.J)>, Vec<(str, str)>)
+    needs { hostdb.Sqlite } fails { DbError } {
+    let projects: Vec<(str, hostdb.J)> = []
+    let p_rows = db.conn.query(
+        "SELECT id, location_kind, location_path, location_distro, location_linux_path, location_unc_path FROM projects ORDER BY sort_order, id",
+        []
+    ) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+    defer p_rows.end()
+    while p_rows.next() catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } } {
+        let id = (p_rows.text_opt(0) catch { hostdb.Fault { .. } => .None }) ?? ""
+        let kind = (p_rows.text_opt(1) catch { hostdb.Fault { .. } => .None }) ?? ""
+        if id.is_empty() || kind.is_empty() { continue }
+        let loc = hostdb.J.object()
+        loc.set_text("kind", kind)
+        if kind == "wsl" {
+            let distro = (p_rows.text_opt(3) catch { hostdb.Fault { .. } => .None }) ?? ""
+            let lpath = (p_rows.text_opt(4) catch { hostdb.Fault { .. } => .None }) ?? ""
+            let upath = (p_rows.text_opt(5) catch { hostdb.Fault { .. } => .None }) ?? ""
+            if !distro.is_empty() { loc.set_text("distro", distro) }
+            if !lpath.is_empty() { loc.set_text("linuxPath", lpath) }
+            if !upath.is_empty() { loc.set_text("uncPath", upath) }
+        } else {
+            let path = (p_rows.text_opt(2) catch { hostdb.Fault { .. } => .None }) ?? ""
+            if !path.is_empty() { loc.set_text("path", path) }
+        }
+        projects.push((id, move loc))
+    }
+    let worktrees: Vec<(str, str)> = []
+    let w_rows = db.conn.query(
+        "SELECT project_id, worktree_path FROM threads WHERE worktree_path IS NOT NULL AND worktree_path <> '' UNION SELECT project_id, path FROM project_repositories WHERE source='added' AND path <> '' UNION SELECT project_id, checkout_path FROM worktree_repositories WHERE checkout_path <> '' UNION SELECT project_id, worktree_path FROM worktree_repositories WHERE worktree_path <> ''",
+        []
+    ) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+    defer w_rows.end()
+    while w_rows.next() catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } } {
+        let pid = (w_rows.text_opt(0) catch { hostdb.Fault { .. } => .None }) ?? ""
+        let wt = (w_rows.text_opt(1) catch { hostdb.Fault { .. } => .None }) ?? ""
+        if !pid.is_empty() && !wt.is_empty() { worktrees.push((pid, wt)) }
+    }
+    (projects, worktrees)
+}
+
+pub fn latest_schema_version() -> i64 {
+    hostdb.migrations.LATEST_SCHEMA_VERSION
+}
+
+pub fn EmbeddedDb.conn_handle(db: EmbeddedDb) -> hostdb.Db {
+    db.conn
+}

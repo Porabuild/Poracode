@@ -1,0 +1,27 @@
+namespace hostdb.history
+
+pub fn execute(conn: hostdb.Db, op: str, params: hostdb.J) -> Option<hostdb.J> needs { hostdb.Engine } fails { hostdb.Fault } {
+    .Some(match op {
+        "read_thread_runtime_cursor" => runtime_cursor(conn, params)?,
+        "read_completed_turns" => completed_turns(conn, hostdb.need_text(params, "threadId")?)?,
+        "read_context_usage" => context_usage(conn, hostdb.need_text(params, "threadId")?)?,
+        "read_token_usage" => token_usage(conn, params)?,
+        "read_thread_open_request_items" => open_requests(conn, params)?,
+        "read_thread_runtime_items" => thread_items(conn, params)?,
+        "read_thread_runtime_items_after" => newer_items(conn, params)?,
+        "read_thread_runtime_item" => single_item(conn, params)?,
+        "read_latest_thread_goal" => latest_goal(conn, params)?,
+        "read_thread_conversation_page" => conversation_page(conn, params)?,
+        "read_thread_runtime_page" => runtime_page(conn, params)?,
+        "read_committed_runtime_snapshot" => committed_snapshot(conn, params)?,
+        "read_image_reference" => image_reference(conn, params)?,
+        "read_completed_turn_page" => turn_page(conn, params)?,
+        "read_conversation_search" => search_conversations(conn, params)?,
+        "read_history_detail" => item_detail(conn, params)?,
+        "read_history_resume" => history_resume(conn, params)?,
+        "read_bounded_snapshot" => bounded_snapshot(conn, params)?,
+        "read_bounded_history_items" => bounded_items(conn, params)?,
+        "read_handoff_transcript" => transcript(conn, params)?,
+        _ => return .None
+    })
+}

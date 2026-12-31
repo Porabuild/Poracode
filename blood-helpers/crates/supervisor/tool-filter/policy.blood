@@ -1,0 +1,53 @@
+namespace tool_filter
+
+// A missing allow list grants all tools except those explicitly denied.
+@derive(Eq)
+pub struct McpToolFilterPolicy {
+    pub allow: Vec<str> = [],
+    pub deny: Vec<str> = []
+}
+
+pub fn McpToolFilterPolicy.new(move allow: Vec<str>, move deny: Vec<str>) -> McpToolFilterPolicy {
+    McpToolFilterPolicy { allow, deny }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn McpToolFilterPolicy.is_allowed(policy: McpToolFilterPolicy, name: str) -> bool {
+    for pattern in policy.deny { if glob_matches(pattern, name) { return false } }
+    for pattern in policy.allow { if glob_matches(pattern, name) { return true } }
+    policy.allow.is_empty()
+}
+
+// Only * is special. Advance the last star by whole scalars on backtracking.
+// The literal comparison comes first, matching Rust even for a literal * in
+// the tool name. All offsets are UTF-8 boundaries.
+@budget(max_heap_allocs: 0)
+priv fn glob_matches(pattern: str, name: str) -> bool {
+    if !pattern.contains("*") { return pattern == name }
+    let pattern_index: u64 = 0
+    let name_index: u64 = 0
+    let resume: u64 = 0
+    let absorbed: u64 = 0
+    while name_index < name.len() {
+        if pattern_index < pattern.len() {
+            let token = std.text.decode_char(pattern, pattern_index)
+            if token.c == std.text.decode_char(name, name_index).c {
+                pattern_index += token.len
+                name_index += token.len
+                continue
+            }
+            if token.c == 42 {
+                pattern_index += 1
+                resume = pattern_index
+                absorbed = name_index
+                continue
+            }
+        }
+        if resume == 0 { return false }
+        pattern_index = resume
+        absorbed += std.text.decode_char(name, absorbed).len
+        name_index = absorbed
+    }
+    while pattern_index < pattern.len() && pattern.byte(pattern_index) == 42 { pattern_index += 1 }
+    pattern_index == pattern.len()
+}

@@ -1,0 +1,299 @@
+namespace hostd_relay_client
+
+pub struct RelayLink {
+    pub conn: hostd_transport.Conn
+    pub registration: RelayRegistration
+    pub reader: ClientFrameReader
+}
+
+pub fn connect_and_register(cfg: RelayClientConfig) -> Result<RelayLink, str>
+    needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    let ep = parse_relay_endpoint(cfg.relay_addr)?
+    let conn = hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+        host: ep.host,
+        port: ep.port,
+        tls: ep.tls,
+        verify_ca: true,
+        timeout_ms: HANDSHAKE_TIMEOUT_MS,
+    })?
+    let initial = match perform_ws_handshake(conn, ep.authority, ep.path) {
+        .Ok(rest) => rest,
+        .Err(msg) => { conn.close(); return .Err(msg) }
+    }
+    let reg_json = register_frame_json(cfg)
+    if !write_text_frame(conn, reg_json) {
+        conn.close()
+        return .Err("failed sending register frame")
+    }
+    let reader = ClientFrameReader.with_initial(initial)
+    let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 15000)
+    let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 1000)
+    let deadline = hostd_core.now_unix_ms() + REGISTRATION_TIMEOUT_MS
+    loop {
+        if hostd_core.now_unix_ms() >= deadline {
+            conn.close()
+            return .Err("timed out waiting for registered")
+        }
+        match reader.read_frame(conn) {
+            .Timeout => continue,
+            .Closed => {
+                conn.close()
+                return .Err("relay closed before registration")
+            },
+            .ProtocolError(code) => {
+                let _ = write_close_frame(conn, code, "protocol error")
+                conn.close()
+                return .Err("relay violated RFC 6455 during registration")
+            },
+            .Frame(frame) => {
+                if frame.opcode == OP_CLOSE {
+                    let (code_opt, reason) = parse_close_payload(frame.payload)
+                    conn.close()
+                    let cstr = if code_opt is .Some(c) { "$c" } else { "none" }
+                    return .Err("rejected:$cstr:$reason")
+                } else if frame.opcode == OP_PING {
+                    if !write_pong_frame(conn, frame.payload) {
+                        conn.close()
+                        return .Err("failed writing pong during registration")
+                    }
+                } else if frame.opcode == OP_TEXT {
+                    let text = std.text.from_utf8_lossy(frame.payload)
+                    let doc = hostdb.parse_json(text) catch {
+                        hostdb.Unreadable { .. } => continue
+                    }
+                    if (doc.owned_at("t") ?? "") == "ping" {
+                        if !write_text_frame(conn, text_pong_json(doc)) {
+                            conn.close()
+                            return .Err("failed writing text pong during registration")
+                        }
+                        continue
+                    }
+                    match parse_registered(doc, cfg.server_id) {
+                        .Ok(reg) => {
+                            if verified_forward_origin(cfg, reg) is .Err(msg) {
+                                conn.close()
+                                return .Err(msg)
+                            }
+                            return .Ok(RelayLink { conn, registration: reg, reader })
+                        },
+                        .Err(msg) => {
+                            conn.close()
+                            return .Err(msg)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn dispatch_relay_data(
+    link: RelayLink,
+    target: RelayLocalTarget,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    mut channels: RelayChannels,
+    req_ch: std.sync.Channel<RelayReqJob>,
+    mut in_flight_reqs: u64,
+    opcode: u8,
+    payload: [u8]
+) -> bool needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    if opcode == OP_BINARY {
+        channels.handle_binary(link.conn, payload)
+        return true
+    }
+    if opcode != OP_TEXT { return true }
+    let text = std.text.from_utf8_slice(payload) catch {
+        std.Malformed { .. } => {
+            let _ = write_close_frame(link.conn, CLOSE_INVALID_PAYLOAD, "invalid utf-8")
+            return false
+        }
+    }
+    let doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return true }
+    let kind = doc.owned_at("t") ?? ""
+    if kind == "ws-open" || kind == "ws-data" || kind == "ws-close" {
+        channels.handle_frame(link.conn, target, forwards, doc, hostd_core.now_unix_ms())
+    } else if kind == "ping" {
+        if !write_text_frame(link.conn, text_pong_json(doc)) { return false }
+    } else if kind == "req" {
+        if parse_relay_request(doc) is .Some(req) {
+            let rid = req.id.clone()
+            let job = RelayReqJob { req, http_streaming: link.registration.http_streaming }
+            match req_ch.try_send(job) {
+                .Ok(()) => { in_flight_reqs += 1 },
+                .Err(_) => {
+                    if !write_text_frame(link.conn, request_error_json(rid, "relay request queue full")) {
+                        return false
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn drain_tx_queue(
+    conn: hostd_transport.Conn,
+    tx_ch: std.sync.Channel<RelayTxMsg>,
+    mut in_flight_reqs: u64
+) -> bool needs { hostd_transport.NetNative, oscrypto.Native } {
+    let drained: u64 = 0
+    while drained < 64 {
+        match tx_ch.try_recv() {
+            .Ok(msg) => {
+                drained += 1
+                match msg {
+                    .Frame(json) => {
+                        if !write_text_frame(conn, json) { return false }
+                    },
+                    .Done => {
+                        in_flight_reqs = in_flight_reqs.saturating_sub(1)
+                    }
+                }
+            },
+            .Err(_) => break
+        }
+    }
+    true
+}
+
+pub fn pump_until_disconnect(
+    mut link: RelayLink,
+    target: RelayLocalTarget,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { std.tasks.Tasks, hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    let _ = hostd_transport.NetNative.tcp_set_write_timeout(link.conn.fd, 15000)
+    let _ = hostd_transport.NetNative.tcp_set_read_timeout(link.conn.fd, 50)
+    let req_ch: std.sync.Channel<RelayReqJob> = std.sync.Channel.new(32)
+    let tx_ch: std.sync.Channel<RelayTxMsg> = std.sync.Channel.new(128)
+    let next_ping = hostd_core.now_unix_ms() + CONTROL_HEARTBEAT_MS
+    let awaiting_pong = false
+    let frag_opcode: Option<u8> = .None
+    let frag_buf = std.bytes.Bytes.new()
+    let channels = RelayChannels.new()
+    let in_flight_reqs: u64 = 0
+    scope {
+        let w1 = fork { relay_req_worker(req_ch, tx_ch, target.clone(), move forwards.share()) }
+        let w2 = fork { relay_req_worker(req_ch, tx_ch, target.clone(), move forwards.share()) }
+        let w3 = fork { relay_req_worker(req_ch, tx_ch, target.clone(), move forwards.share()) }
+        let w4 = fork { relay_req_worker(req_ch, tx_ch, target.clone(), move forwards.share()) }
+        loop {
+            if (shutdown.with_mutex { mut s => s }) {
+                let _ = write_close_frame(link.conn, CLOSE_NORMAL, "client closed")
+                break
+            }
+            if !drain_tx_queue(link.conn, tx_ch, mut in_flight_reqs) { break }
+            if !channels.is_empty() {
+                channels.poll_all(link.conn, forwards)
+            }
+            let now = hostd_core.now_unix_ms()
+            if now >= next_ping {
+                if awaiting_pong || !write_masked_frame(link.conn, OP_PING, []) { break }
+                awaiting_pong = true
+                next_ping = now + CONTROL_HEARTBEAT_MS
+            }
+            let poll_ms: i32 = if in_flight_reqs > 0 || !channels.is_empty() { 5 } else { 50 }
+            let readable = if link.reader.pos < link.reader.buf.len() || link.conn.has_pending() {
+                1
+            } else {
+                link.conn.wait_readable(poll_ms)
+            }
+            if readable < 0 { break }
+            if readable == 0 { continue }
+            match link.reader.read_frame(link.conn) {
+                .Timeout => continue,
+                .Closed => break,
+                .ProtocolError(code) => {
+                    let _ = write_close_frame(link.conn, code, "protocol error")
+                    break
+                },
+                .Frame(frame) => {
+                    if frame.opcode == OP_CLOSE {
+                        let _ = write_masked_frame(link.conn, OP_CLOSE, frame.payload)
+                        break
+                    } else if frame.opcode == OP_PING {
+                        if !write_pong_frame(link.conn, frame.payload) { break }
+                    } else if frame.opcode == OP_PONG {
+                        awaiting_pong = false
+                    } else if frame.opcode == OP_TEXT || frame.opcode == OP_BINARY {
+                        if frag_opcode.is_some() {
+                            let _ = write_close_frame(link.conn, CLOSE_PROTOCOL_ERROR, "protocol error")
+                            break
+                        }
+                        if frame.fin {
+                            if !dispatch_relay_data(link, target, forwards, mut channels, req_ch, mut in_flight_reqs, frame.opcode, frame.payload) { break }
+                        } else {
+                            frag_opcode = .Some(frame.opcode)
+                            frag_buf = std.bytes.Bytes.new()
+                            frag_buf.push_bytes(frame.payload)
+                        }
+                    } else if frame.opcode == OP_CONT {
+                        let .Some(op) = frag_opcode else {
+                            let _ = write_close_frame(link.conn, CLOSE_PROTOCOL_ERROR, "protocol error")
+                            break
+                        }
+                        if frag_buf.len() + frame.payload.len() > MAX_MESSAGE_BYTES {
+                            let _ = write_close_frame(link.conn, CLOSE_MESSAGE_TOO_BIG, "message too big")
+                            break
+                        }
+                        frag_buf.push_bytes(frame.payload)
+                        if frame.fin {
+                            let whole = std.bytes.Bytes.into_vec(move frag_buf)
+                            frag_buf = std.bytes.Bytes.new()
+                            frag_opcode = .None
+                            if !dispatch_relay_data(link, target, forwards, mut channels, req_ch, mut in_flight_reqs, op, whole) { break }
+                        }
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
+        req_ch.close()
+        tx_ch.close()
+        std.tasks.Task.join_ok(move w1)
+        std.tasks.Task.join_ok(move w2)
+        std.tasks.Task.join_ok(move w3)
+        std.tasks.Task.join_ok(move w4)
+    }
+    std.sync.Channel.release(move req_ch)
+    std.sync.Channel.release(move tx_ch)
+    channels.close_all()
+    link.conn.close()
+    forwards.with_mutex { mut f => { f.origin = .None } }
+}
+
+pub fn run_relay_loop(
+    cfg: RelayClientConfig,
+    mut initial: RelayLink,
+    target: RelayLocalTarget,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { std.tasks.Tasks, hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    pump_until_disconnect(mut initial, target, forwards, shutdown)
+    let delay_ms: u64 = 1000
+    while !(shutdown.with_mutex { mut s => s }) {
+        let waited: u64 = 0
+        while waited < delay_ms && !(shutdown.with_mutex { mut s => s }) {
+            let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 200)
+            waited += 200
+        }
+        if (shutdown.with_mutex { mut s => s }) { break }
+        match connect_and_register(cfg) {
+            .Ok(next_link) => {
+                if verified_forward_origin(cfg, next_link.registration) is .Ok(orig) {
+                    forwards.with_mutex { mut f => { f.origin = orig } }
+                    delay_ms = 1000
+                    let next_m = next_link
+                    pump_until_disconnect(mut next_m, target, forwards, shutdown)
+                } else {
+                    next_link.conn.close()
+                    delay_ms = std.num.min(delay_ms * 2, 30000u64)
+                }
+            },
+            .Err(_) => {
+                delay_ms = std.num.min(delay_ms * 2, 30000u64)
+            }
+        }
+    }
+}

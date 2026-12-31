@@ -23,10 +23,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import blood from "../build/blood-helpers.cjs";
 import { scanRuntimeExternals } from "./runtime-externals.mjs";
 import { prepareDesktopCli } from "./prepare-desktop-cli.mjs";
+import { desktopCliProgram } from "../packages/poracode-cli/lib/desktopBundle.mjs";
 import { WINDOWS_HOSTD_ROLES } from "./lib/native-helper-prepare.mjs";
 import { preparePackagedDeviceHub } from "./prepare-device-hub.mjs";
 import { pinInstalledVersions, readRuntimeClosure } from "./runtime-closure.mjs";
@@ -53,13 +55,7 @@ const { supportEmail } = requireFromHere("../branding/contact.json");
 
 // Runtime externals — packages tsdown does NOT inline into dist/main/*.cjs.
 // Regenerate with `node scripts/scan-runtime-externals.mjs`.
-const RUNTIME_DEPS = [
-  "@anthropic-ai/claude-agent-sdk",
-  "@sentry/electron",
-  "@sentry/node",
-  "qrcode",
-  "ws",
-];
+const RUNTIME_DEPS = ["@anthropic-ai/claude-agent-sdk", "@sentry/electron", "@sentry/node", "ws"];
 
 // devDependencies the stage needs to run electron-builder.
 const STAGE_DEV_DEPS = ["electron", "electron-builder"];
@@ -129,6 +125,13 @@ const DEFAULT_TARGET_ARCHES = {
   mac: ["x64", "arm64"],
   linux: ["x64", "arm64"],
 };
+
+export function bloodFrontendTargetFor(platform, arch) {
+  if (platform === "mac") return arch ? `darwin-${arch}` : "darwin-universal";
+  if (platform === "win") return arch === "arm64" ? null : "win32-x64";
+  if (platform === "linux") return arch ? `linux-${arch}` : null;
+  return null;
+}
 
 export { ARCH_LINUX_DESKTOP_DEPENDS };
 
@@ -215,6 +218,13 @@ export function verifyDesktopNativeHelpers(resourceRoot, arches, platform = "win
       : arches.map((arch) => `${platform === "win" ? "win32" : "linux"}-${arch}`);
   for (const helper of DESKTOP_HOST_HELPERS) {
     verifyStagedHelperTargets(resourceRoot, helper, hostTargets);
+  }
+  if (arches.some((arch) => blood.includeBlood(process.env, platform, arch))) {
+    verifyStagedHelperTargets(
+      resourceRoot,
+      { dir: "relay", binary: "poracode-relay" },
+      hostTargets,
+    );
   }
   if (platform === "win") {
     for (const binary of WINDOWS_HOSTD_ROLES) {
@@ -468,6 +478,23 @@ async function main() {
     ]) {
       run("node", [script, ...targetArgs], { cwd: repoRoot, env: helperEnv });
     }
+    // Builds for this machine only. prepareDesktopCli refuses another target.
+    run("node", ["scripts/prepare-cli.mjs", "--require"], { cwd: repoRoot, env: helperEnv });
+    if (blood.includeBlood(helperEnv, platform, arch)) {
+      run("node", ["scripts/prepare-relay.mjs", ...targetArgs], { cwd: repoRoot, env: helperEnv });
+      run("node", ["scripts/prepare-blood-helpers.mjs"], { cwd: repoRoot, env: helperEnv });
+    }
+    const bloodFrontendTarget = bloodFrontendTargetFor(platform, arch);
+    if (
+      bloodFrontendTarget &&
+      (helperEnv.PORACODE_BLOOD_FRONTEND_BIN?.trim() ||
+        helperEnv.PORACODE_BLOOD_FRONTEND_SOURCE?.trim())
+    ) {
+      run("node", ["scripts/prepare-blood-frontend.mjs", "--target", bloodFrontendTarget], {
+        cwd: repoRoot,
+        env: helperEnv,
+      });
+    }
     if (platform === "mac") {
       run("node", ["scripts/prepare-locked-computer-use.mjs"], { cwd: repoRoot, env: helperEnv });
     }
@@ -559,24 +586,26 @@ async function main() {
       arch ? [arch] : DEFAULT_TARGET_ARCHES[platform],
       platform,
     );
-    const stagedNativeHelperResources = {
+    const rootPkg = JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8"));
+    // Fails before the install below when the native program was not staged.
+    const desktopCli = prepareDesktopCli({
+      stageRoot,
+      appVersion: rootPkg.version,
+      platform: nodePlatform(platform),
+      arch,
+    });
+    const stagedResources = {
       includeCredstore: true,
+      includeTuiManifest: desktopCli.includeTuiManifest,
+      includeBloodFrontend: existsSync(join(stageRoot, "resources/blood-frontend/manifest.json")),
     };
 
     // 4. Generate stage package.json.
-    const rootPkg = JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8"));
     const stagePkg = buildStagePackageJson(rootPkg);
     if (platform === "mac") {
       stagePkg.overrides = { ...stagePkg.overrides, "@electron/notarize": MAC_NOTARIZE_VERSION };
     }
     writeFileSync(join(stageRoot, "package.json"), `${JSON.stringify(stagePkg, null, 2)}\n`);
-
-    const desktopCli = prepareDesktopCli({
-      stageRoot,
-      mainBundleDir: join(repoRoot, "dist", "main"),
-      rendererDir: join(repoRoot, "dist", "renderer"),
-      appVersion: rootPkg.version,
-    });
 
     // 5. Stage the initial electron-builder config.
     const initialMacArtifactKind = macArtifactKindFor(platform, target);
@@ -588,7 +617,7 @@ async function main() {
         includePtyOwner,
         arch,
         includeExecd,
-        stagedNativeHelperResources,
+        stagedResources,
       ),
     );
 
@@ -627,7 +656,6 @@ async function main() {
       macArtifactKind = macArtifactKindFor(platform, selectedTarget),
     ) => {
       desktopCli.writeManifest({
-        platform: platform === "mac" ? "darwin" : platform === "win" ? "win32" : "linux",
         channel,
         executableName:
           platform === "mac"
@@ -635,7 +663,6 @@ async function main() {
             : platform === "linux"
               ? linuxDesktopExecutableName(channel)
               : `${channelTable.productNameFor(channel)}.exe`,
-        electronVersion: rootPkg.devDependencies.electron,
       });
       if (platform === "mac") {
         writeFileSync(
@@ -646,7 +673,7 @@ async function main() {
             includePtyOwner,
             arch,
             includeExecd,
-            stagedNativeHelperResources,
+            stagedResources,
           ),
         );
       }
@@ -708,7 +735,11 @@ export function buildElectronBuilderConfig(
   includePtyOwner = platform === "win",
   arch,
   includeExecd = ["win", "mac", "linux"].includes(platform),
-  { includeCredstore = true } = {},
+  {
+    includeCredstore = true,
+    includeTuiManifest = false,
+    includeBloodFrontend = existsSync(join(repoRoot, "resources/blood-frontend/manifest.json")),
+  } = {},
 ) {
   // Generate the staged electron-builder config with a drastically simplified
   // `files:` block — the stage's node_modules contains only the runtime
@@ -730,11 +761,18 @@ export function buildElectronBuilderConfig(
   const macExecutableName = channelTable.macExecutableNameFor(channel, macArtifactKind);
   const publishChannelLine = updaterChannel ? `\n  channel: ${updaterChannel}` : "";
   const includeDesktopCli = ["win", "mac", "linux"].includes(platform);
-  const desktopCliFiles = includeDesktopCli
-    ? '\n  - dist/cli-runtime/**/*\n  - "!dist/cli-runtime/**/*.map"'
+  // electron-builder expands ${arch} for each package that it builds. Only this
+  // folder is copied, without the manifest.json of resources/cli.
+  const desktopCliProgramPath = includeDesktopCli
+    ? desktopCliProgram(nodePlatform(platform), "x64").replace("linux-x64", "linux-${arch}")
     : "";
+  const desktopCliFolder = dirname(desktopCliProgramPath);
   const desktopCliResources = includeDesktopCli
-    ? '\n  - from: resources/desktop-cli\n    to: desktop-cli\n    filter:\n      - "**/*"'
+    ? `\n  - from: resources/desktop-cli\n    to: desktop-cli\n    filter:\n      - "**/*"` +
+      `\n  - from: resources/${desktopCliFolder}\n    to: ${desktopCliFolder}\n    filter:\n      - "**/*"`
+    : "";
+  const tuiResources = includeTuiManifest
+    ? "\n  - from: resources/tui/manifest.json\n    to: tui/manifest.json"
     : "";
   // The plug-in bundle is signed as a whole (electron-builder only walks
   // .app/.framework directories and loose Mach-O files on its own).
@@ -755,14 +793,51 @@ export function buildElectronBuilderConfig(
   const credstoreResources = includeCredstore
     ? '\n  - from: resources/credstore\n    to: credstore\n    filter:\n      - "**/*"'
     : "";
+  const bloodResources = blood.includeBlood(process.env, platform, arch)
+    ? '\n  - from: resources/relay\n    to: relay\n    filter:\n      - "**/*"\n  - from: resources/blood-helpers\n    to: blood-helpers\n    filter:\n      - "**/*"'
+    : "";
+  const includeBloodFrontendForTarget =
+    includeBloodFrontend && !(platform === "win" && arch === "arm64");
+  const bloodFrontendResources = includeBloodFrontendForTarget
+    ? '\n  - from: resources/blood-frontend\n    to: blood-frontend\n    filter:\n      - "**/*"'
+    : "";
+  // electron-builder matches suffixes, so qualify exclusions with the Blood
+  // directory. The identically named Rust helpers must keep their usual signing.
+  const signedBloodFiles =
+    platform === "win" && bloodResources
+      ? blood
+          .layout("win32", ["x64"])
+          .filter((item) => item.slot !== "execd")
+          .flatMap(({ dir, files }) =>
+            files.map(
+              ({ target, filename }) =>
+                "\n    - " +
+                JSON.stringify("!" + win32.join("blood-helpers", dir, target, filename)),
+            ),
+          )
+          .join("")
+      : "";
+  const signedBloodFrontendFiles =
+    platform === "win" && bloodFrontendResources
+      ? "\n    - " +
+        JSON.stringify(
+          "!" + win32.join("blood-frontend", "win32-x64", "poracode-blood-frontend.exe"),
+        )
+      : "";
+  // Ships unsigned like the Blood helpers. The folder keeps this to one file.
+  const signedDesktopCli =
+    platform === "win"
+      ? `\n    - ${JSON.stringify(`!${win32.join("resources", desktopCliProgramPath)}`)}`
+      : "";
+  const macIgnore = [];
+  if (platform === "mac" && process.env.PORACODE_PRESIGNED_EXECD === "1")
+    macIgnore.push("Contents/Resources/execd/darwin-(arm64|x64)/execd-v1$");
+  if (platform === "mac" && bloodResources) macIgnore.push("Contents/Resources/blood-helpers/");
+  if (platform === "mac" && bloodFrontendResources)
+    macIgnore.push("Contents/Resources/blood-frontend/");
   const hostdbWriterResources =
     '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"';
   const hostdResources = '\n  - from: resources/hostd\n    to: hostd\n    filter:\n      - "**/*"';
-  const desktopCliUnpack = includeDesktopCli
-    ? ["cursorSdkWorker.mjs", "sidecarEntry.cjs"]
-        .map((file) => `\n  - dist/cli-runtime/lib/${file}`)
-        .join("")
-    : "";
   const macEntitlements = "build/entitlements.mac.plist";
   const macEntitlementsInherit = "build/entitlements.mac.plist";
   const electronLanguages = [
@@ -795,7 +870,7 @@ directories:
   buildResources: build
 
 files:
-${packagedDistFilesYaml}${desktopCliFiles}
+${packagedDistFilesYaml}
   - package.json
   - node_modules/**/*
   - "!node_modules/**/*.map"
@@ -804,7 +879,7 @@ ${packagedDistFilesYaml}${desktopCliFiles}
   # binary per platform. We ship without it; users provide \`claude\` via PATH.
   - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**/*"
 
-extraResources:${desktopCliResources}${ptyOwnerResources}${execdResources}${credstoreResources}${hostdbWriterResources}${hostdResources}
+extraResources:${bloodResources}${bloodFrontendResources}${desktopCliResources}${tuiResources}${ptyOwnerResources}${execdResources}${credstoreResources}${hostdbWriterResources}${hostdResources}
   - from: resources/third-party
     to: third-party
     filter:
@@ -863,7 +938,7 @@ asarUnpack:
   - dist/renderer/**/*
   - dist/main/cursorSdkWorker.mjs
   - dist/main/sidecarEntry.cjs
-  - node_modules/@anthropic-ai/claude-agent-sdk/**/*${desktopCliUnpack}
+  - node_modules/@anthropic-ai/claude-agent-sdk/**/*
 
 afterPack: build/after-pack.cjs
 
@@ -877,7 +952,7 @@ win:
   # change their bytes after verification, so they are not Authenticode-signed here.
   signExts:
     - "!execd-v1.exe"
-    - "!poracode-pty-job-owner.exe"
+    - "!poracode-pty-job-owner.exe"${signedDesktopCli}${signedBloodFiles}${signedBloodFrontendFiles}
   target:
     - target: nsis
       arch:
@@ -931,7 +1006,7 @@ ${archListYaml("mac")}
   icon: build/icon${iconSuffix}.icns
   category: public.app-category.developer-tools
   artifactName: Poracode-\${version}-\${arch}.\${ext}
-  hardenedRuntime: true${process.env.PORACODE_PRESIGNED_EXECD === "1" && platform === "mac" ? '\n  signIgnore: ["Contents/Resources/execd/darwin-(arm64|x64)/execd-v1$"]' : ""}
+  hardenedRuntime: true${macIgnore.length ? `\n  signIgnore: ${JSON.stringify(macIgnore)}` : ""}
   gatekeeperAssess: false
   extendInfo:
     NSMicrophoneUsageDescription: Poracode uses the microphone for local voice input in the composer.
@@ -941,6 +1016,10 @@ ${archListYaml("mac")}
 
 npmRebuild: false
 `;
+}
+
+function nodePlatform(platform) {
+  return platform === "mac" ? "darwin" : platform === "win" ? "win32" : platform;
 }
 
 function linuxDesktopExecutableName(channel) {

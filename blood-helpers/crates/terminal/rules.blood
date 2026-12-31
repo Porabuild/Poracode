@@ -1,0 +1,251 @@
+namespace terminal
+
+// The workspace stages the executor's Unicode tables and regex NFA in this
+// namespace, so both clients compile the same syntax without runtime I/O.
+@derive(Copy)
+priv enum Invalid { Rejected }
+
+@derive(Copy, Eq)
+pub enum TerminalStatus { Inactive, Launching, Working, Idle, Finished, NeedsApproval, NeedsReply, Error }
+
+pub fn TerminalStatus.as_str(status: TerminalStatus) -> str {
+    match status {
+        .Inactive => "inactive", .Launching => "launching", .Working => "working",
+        .Idle => "idle", .Finished => "finished", .NeedsApproval => "needs_approval",
+        .NeedsReply => "needs_reply", .Error => "error"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum StatusAttention { None, Working, NeedsApproval, NeedsReply, Error }
+
+pub fn StatusAttention.as_str(attention: StatusAttention) -> str {
+    match attention {
+        .None => "none", .Working => "working", .NeedsApproval => "needs_approval",
+        .NeedsReply => "needs_reply", .Error => "error"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum StatusCondition { Always, CurrentStatus(TerminalStatus) }
+
+@derive(Copy, Eq)
+pub enum PatternKind { Substring, Regex }
+
+pub struct RuleError { pub rule_id: str, pub pattern: str, pub message: str }
+
+pub fn RuleError.describe(err: RuleError) -> str {
+    "invalid rule ${err.rule_id} pattern ${wire.debug_text(err.pattern)}: ${err.message}"
+}
+
+priv enum CompiledPattern { Literal(str), Expression(Regex) }
+
+priv fn compile_pattern(kind: PatternKind, move pattern: str, id: str) -> CompiledPattern fails { RuleError } {
+    if kind == .Substring { return .Literal(pattern) }
+    let compiled = compile_regex(pattern) catch {
+        Invalid.Rejected => fail RuleError { rule_id: id.clone(), pattern, message: "invalid or oversized regular expression" }
+    }
+    .Expression(compiled)
+}
+
+priv fn matches_pattern(pattern: CompiledPattern, line: str) -> bool {
+    match pattern {
+        .Literal(needle) => needle.is_empty() || line.contains(needle),
+        .Expression(regex) => regex_matches(regex, line)
+    }
+}
+
+@derive(Eq)
+pub struct StatusHints {
+    pub plan_mode: Option<bool> = .None,
+    pub approval_policy: Option<str> = .None,
+    pub model: Option<str> = .None,
+    pub effort: Option<str> = .None,
+    pub corroborated: Option<bool> = .None
+}
+
+pub struct StatusRuleSpec {
+    pub id: str,
+    pub status: TerminalStatus,
+    pub attention: StatusAttention,
+    pub priority: i32 = 0,
+    pub condition: StatusCondition = .Always,
+    pub kind: PatternKind = .Substring,
+    pub pattern: str,
+    pub hints: StatusHints = StatusHints {}
+}
+
+pub struct StatusRule {
+    pub id: str,
+    pub status: TerminalStatus,
+    pub attention: StatusAttention,
+    pub priority: i32,
+    pub condition: StatusCondition,
+    priv hints: StatusHints,
+    priv pattern: CompiledPattern
+}
+
+pub struct StatusRuleTable { priv rows: Vec<StatusRule> = [] }
+
+pub fn StatusRule.matches(rule: StatusRule, line: str) -> bool { matches_pattern(rule.pattern, line) }
+
+pub fn StatusRuleTable.try_new(move specs: Vec<StatusRuleSpec>) -> StatusRuleTable fails { RuleError } {
+    let rows = Vec.with_capacity<StatusRule>(specs.len())
+    for spec in move specs {
+        let pattern = compile_pattern(spec.kind, move spec.pattern, spec.id)?
+        rows.push(StatusRule {
+            id: spec.id, status: spec.status, attention: spec.attention, priority: spec.priority,
+            condition: spec.condition, hints: spec.hints, pattern
+        })
+    }
+    StatusRuleTable { rows }
+}
+
+pub fn StatusRuleTable.rules(table: StatusRuleTable) -> [StatusRule] from { table } { table.rows.view_of() }
+pub fn StatusRuleTable.is_empty(table: StatusRuleTable) -> bool { table.rows.is_empty() }
+
+@derive(Eq)
+pub struct StatusMatch {
+    pub rule_id: str,
+    pub status: TerminalStatus,
+    pub attention: StatusAttention,
+    pub line: str,
+    pub plan_mode: Option<bool>,
+    pub approval_policy: Option<str>,
+    pub model: Option<str>,
+    pub effort: Option<str>,
+    pub corroborated: Option<bool>
+}
+
+pub struct StatusMatcher {
+    priv table: StatusRuleTable,
+    priv scratch: RuleScratch = RuleScratch {},
+    priv current: TerminalStatus = .Inactive,
+    priv focus: StatusAttention = .None
+}
+
+pub fn StatusMatcher.new(move table: StatusRuleTable) -> StatusMatcher { StatusMatcher { table } }
+pub fn StatusMatcher.with_state(move table: StatusRuleTable, status: TerminalStatus, attention: StatusAttention) -> StatusMatcher {
+    StatusMatcher { table, current: status, focus: attention }
+}
+
+pub fn StatusMatcher.status(m: StatusMatcher) -> TerminalStatus { m.current }
+pub fn StatusMatcher.attention(m: StatusMatcher) -> StatusAttention { m.focus }
+
+pub fn StatusMatcher.set_state(mut m: StatusMatcher, status: TerminalStatus, attention: StatusAttention) {
+    m.current = status
+    m.focus = attention
+}
+
+pub struct AutoResponseRuleSpec {
+    pub id: str,
+    pub response: str,
+    pub priority: i32 = 0,
+    pub condition: StatusCondition = .Always,
+    pub kind: PatternKind = .Substring,
+    pub pattern: str
+}
+
+pub struct AutoResponseRule {
+    pub id: str,
+    pub response: str,
+    pub priority: i32,
+    pub condition: StatusCondition,
+    priv pattern: CompiledPattern
+}
+
+pub struct AutoResponseTable { priv rows: Vec<AutoResponseRule> = [] }
+
+pub fn AutoResponseRule.matches(rule: AutoResponseRule, line: str) -> bool { matches_pattern(rule.pattern, line) }
+
+pub fn AutoResponseTable.try_new(move specs: Vec<AutoResponseRuleSpec>) -> AutoResponseTable fails { RuleError } {
+    let rows = Vec.with_capacity<AutoResponseRule>(specs.len())
+    for spec in move specs {
+        let pattern = compile_pattern(spec.kind, move spec.pattern, spec.id)?
+        rows.push(AutoResponseRule {
+            id: spec.id, response: spec.response, priority: spec.priority, condition: spec.condition, pattern
+        })
+    }
+    AutoResponseTable { rows }
+}
+
+pub fn AutoResponseTable.rules(table: AutoResponseTable) -> [AutoResponseRule] from { table } { table.rows.view_of() }
+pub fn AutoResponseTable.is_empty(table: AutoResponseTable) -> bool { table.rows.is_empty() }
+
+@derive(Eq)
+pub struct AutoResponseMatch { pub rule_id: str, pub response: str, pub line: str }
+
+@derive(Copy)
+priv struct Winner { index: u64, start: u64, end: u64 }
+
+// Line order, then declaration order, breaks ties. The callback sees only
+// eligible priorities; the winning line is copied once, after the scan.
+priv fn best_match(text: str, count: u64, mut scratch: RuleScratch,
+    candidate: (u64, u64, u64, i64, mut RuleScratch) -> Option<i32> from {}) -> Option<Winner> {
+    if count == 0 { return .None }
+    let at: u64 = 0
+    let best: Option<Winner> = .None
+    let priority: i64 = -2147483649
+    while at < text.len() {
+        let start = at
+        let lf = std.bytes.find_byte(text, start, text.len(), 10)
+        let end = if lf < text.len() && lf > start && text.byte(lf - 1) == 13 { lf - 1 } else { lf }
+        at = lf + 1
+        if start == end { continue }
+        for i in 0..count {
+            if candidate(i, start, end, priority, mut scratch) is .Some(next) {
+                best = .Some(Winner { index: i, start, end })
+                priority = next.to_i64()
+            }
+        }
+    }
+    best
+}
+
+priv fn eligible(condition: StatusCondition, status: TerminalStatus, priority: i32, best: i64) -> bool {
+    priority.to_i64() > best && (condition == .Always || condition == .CurrentStatus(status))
+}
+
+priv fn status_winner(text: str, table: StatusRuleTable, status: TerminalStatus,
+    mut scratch: RuleScratch) -> Option<Winner> {
+    best_match(text, table.rows.len(), mut scratch) { i, start, end, best, mut work =>
+        let rule = table.rows[i]
+        if eligible(rule.condition, status, rule.priority, best) && scan_pattern(mut work, rule.pattern, text[start..end]) {
+            .Some(rule.priority)
+        } else { .None }
+    }
+}
+
+pub fn StatusMatcher.evaluate(mut m: StatusMatcher, text: str) -> Option<StatusMatch> {
+    let found = status_winner(text, m.table, m.current, mut m.scratch)
+    let .Some(win) = found else { return .None }
+    let rule = m.table.rows[win.index]
+    m.current = rule.status
+    m.focus = rule.attention
+    .Some(StatusMatch {
+        rule_id: rule.id.clone(), status: rule.status, attention: rule.attention,
+        line: text[win.start..win.end].clone(),
+        plan_mode: rule.hints.plan_mode, approval_policy: rule.hints.approval_policy.clone(),
+        model: rule.hints.model.clone(), effort: rule.hints.effort.clone(), corroborated: rule.hints.corroborated
+    })
+}
+
+pub fn AutoResponseTable.first_match(table: AutoResponseTable, text: str, status: TerminalStatus) -> Option<AutoResponseMatch> {
+    let scratch = RuleScratch.new()
+    table.first_match_with(text, status, mut scratch)
+}
+
+pub fn AutoResponseTable.first_match_with(table: AutoResponseTable, text: str, status: TerminalStatus,
+    mut scratch: RuleScratch) -> Option<AutoResponseMatch> {
+    let found = best_match(text, table.rows.len(), mut scratch) { i, start, end, best, mut work =>
+        let rule = table.rows[i]
+        if eligible(rule.condition, status, rule.priority, best) && scan_pattern(mut work, rule.pattern, text[start..end]) {
+            .Some(rule.priority)
+        } else { .None }
+    }
+    let .Some(win) = found else { return .None }
+    let rule = table.rows[win.index]
+    .Some(AutoResponseMatch {
+        rule_id: rule.id.clone(), response: rule.response.clone(), line: text[win.start..win.end].clone()
+    })
+}

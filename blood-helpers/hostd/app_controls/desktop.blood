@@ -1,0 +1,49 @@
+namespace hostd_app_controls
+
+priv const NO_DESKTOP_PORTS: str = "Local port controls require the owning desktop."
+
+pub fn dispatch_desktop_tool(
+    env: AppControlsEnv,
+    name: str,
+    _args: hostdb.J,
+    _identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>> {
+    match name {
+        "open_thread" => {
+            match env.desktop_hook {
+                .Unavailable => {
+                    let out = hostdb.J.object()
+                    out.set("opened", .Bool(false))
+                    out.set_text("reason", "No Poracode UI is connected, so the thread could not be opened.")
+                    .Some(.Ok(out))
+                },
+            }
+        },
+        "notify_user" => {
+            match env.desktop_hook {
+                .Unavailable => {
+                    let out = hostdb.J.object()
+                    out.set("delivered", .Bool(false))
+                    out.set_text("reason", "No Poracode desktop app is connected, so no OS notification could be shown.")
+                    .Some(.Ok(out))
+                },
+            }
+        },
+        "check_for_update" => {
+            match env.desktop_hook {
+                .Unavailable => {
+                    let out = hostdb.J.object()
+                    out.set_text("status", "not-supported")
+                    out.set_text("currentVersion", env.app_version)
+                    .Some(.Ok(out))
+                },
+            }
+        },
+        "list_local_ports" | "open_local_port" | "close_local_port" => {
+            match env.desktop_hook {
+                .Unavailable => .Some(.Err(NO_DESKTOP_PORTS)),
+            }
+        },
+        _ => .None,
+    }
+}

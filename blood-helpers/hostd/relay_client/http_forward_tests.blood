@@ -1,0 +1,102 @@
+namespace hostd_relay_client
+
+test "relay_visitor validates client ids and falls back to legacy" {
+    assert relay_visitor(.None) == "legacy"
+    assert relay_visitor(.Some("")) == "legacy"
+    assert relay_visitor(.Some("client_1-abc")) == "client_1-abc"
+    assert relay_visitor(.Some("bad space")) == "legacy"
+    assert relay_visitor(.Some("bad\r\nheader")) == "legacy"
+    assert relay_visitor(.Some("127.0.0.1")) == "legacy"
+    let long_id = std.bytes.Bytes.with_capacity(129)
+    for _ in 0..129 { long_id.push_byte(97) }
+    assert relay_visitor(.Some(std.bytes.Bytes.into_str_lossy(move long_id))) == "legacy"
+}
+
+test "relay HTTP forward injects X-Forwarded-For, Accept-Encoding identity, and forward stream marker" {
+    provide { hostd_transport.NetNative, oscrypto.Native, std.tasks.PoolTasks } {
+        let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert lfd >= 0
+        let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+        let fwd_st = std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(port))
+        let fid = "11111111-1111-4111-8111-111111111111"
+        let owner = "0123456789abcdef01234567"
+        let orig = "https://f-$owner-11111111111141118111111111111111.fwd.example.test"
+        fwd_st.with_mutex { mut f => {
+            f.origin = .Some(hostd_environment_proxy.RelayForwardOrigin { base_url: "https://fwd.example.test", owner_id: owner })
+            f.forwards.push(hostd_environment_proxy.ForwardEntry {
+                id: fid.clone(), target_port: 3000, listen_port: 4000, listen_fd: -1, created_at_ms: 1,
+            })
+        } }
+        let seen_xff_a = std.sync.Shared.new_mutex<str>("")
+        let seen_xff_b = std.sync.Shared.new_mutex<str>("")
+        let seen_ae = std.sync.Shared.new_mutex<str>("")
+        let seen_stream = std.sync.Shared.new_mutex<str>("")
+        defer {
+            std.sync.Shared.release_mutex(move fwd_st)
+            std.sync.Shared.release_mutex(move seen_xff_a)
+            std.sync.Shared.release_mutex(move seen_xff_b)
+            std.sync.Shared.release_mutex(move seen_ae)
+            std.sync.Shared.release_mutex(move seen_stream)
+        }
+        scope {
+            let srv = fork {
+                let xa = seen_xff_a.share(); let xb = seen_xff_b.share()
+                let ae = seen_ae.share(); let fs = seen_stream.share()
+                defer {
+                    std.sync.Shared.release_mutex(move xa); std.sync.Shared.release_mutex(move xb)
+                    std.sync.Shared.release_mutex(move ae); std.sync.Shared.release_mutex(move fs)
+                }
+                for idx in 0..2 {
+                    let cfd = hostd_transport.NetNative.tcp_accept(lfd, 3000)
+                    if cfd >= 0 {
+                        let hc = hostd_transport.Conn { fd: cfd }
+                        let left = std.bytes.Bytes.new()
+                        if hostd_transport.read_http_request(hc, mut left) is .Some(req) {
+                            let xff = req.header("x-forwarded-for") ?? ""
+                            if idx == 0 {
+                                xa.with_mutex { mut v => { v = xff } }
+                                ae.with_mutex { mut v => { v = req.header("accept-encoding") ?? "" } }
+                            } else {
+                                xb.with_mutex { mut v => { v = xff } }
+                                fs.with_mutex { mut v => { v = req.header("x-poracode-forward-stream") ?? "" } }
+                            }
+                            let _ = hostd_transport.write_response(hc, hostd_transport.json_response(200, "{\"ok\":true}", false))
+                        }
+                        hc.close()
+                    }
+                }
+                hostd_transport.NetNative.tcp_close(lfd)
+            }
+            // Request 1: distinct visitor A, spoofed inbound x-forwarded-for must be overwritten.
+            let r1 = forward_to_local_http_streaming(
+                RelayLocalTarget { port, hop: "hop-sec" },
+                RelayRequest {
+                    id: "req-a", method: "POST", path: "/oauth/token",
+                    headers: [("X-Forwarded-For", "spoofed"), ("Accept-Encoding", "gzip")],
+                    client_id: .Some("visitor_alpha"),
+                },
+                fwd_st,
+                false
+            )
+            assert r1.status == 200
+            // Request 2: distinct visitor B on a streaming forward route.
+            let r2 = forward_to_local_http_streaming(
+                RelayLocalTarget { port, hop: "hop-sec" },
+                RelayRequest {
+                    id: "req-b", method: "GET", path: "/",
+                    headers: [],
+                    client_id: .Some("visitor_beta"),
+                    forward: .Some(RelayForwardContext { forward_id: fid, origin: orig }),
+                },
+                fwd_st,
+                true
+            )
+            assert r2.status == 200
+            std.tasks.Task.join_ok(move srv)
+        }
+        assert (seen_xff_a.with_mutex { mut v => v.clone() }) == "relay:visitor_alpha"
+        assert (seen_xff_b.with_mutex { mut v => v.clone() }) == "relay:visitor_beta"
+        assert (seen_ae.with_mutex { mut v => v.clone() }) == "identity"
+        assert (seen_stream.with_mutex { mut v => v.clone() }) == "1"
+    }
+}

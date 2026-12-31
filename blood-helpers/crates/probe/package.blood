@@ -1,0 +1,5 @@
+Package {
+    name: "probe"
+    caps: [.Stdio]
+    deps: [Dep { name: "wire", caps: [] }]
+}

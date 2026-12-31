@@ -1,0 +1,397 @@
+namespace hostd_http_v3
+
+pub const REMOTE_BOUNDED_READS: str = "bounded-v1"
+pub const REMOTE_PROTOCOL_VERSION_HEADER: str = "x-poracode-protocol-version"
+pub const REMOTE_PROJECT_COMMAND_RESULT_HEADER: str = "x-poracode-project-command-result"
+pub const HOST_WIRE_MAX: i64 = 33554432
+pub const HOST_DECODE_MAX: i64 = 67108864
+pub const SOFT_PACK_WIRE: i64 = 524288
+
+pub fn require_protocol_version(req: hostd_transport.HttpRequest) -> Result<(), hostd_transport.HttpResponse> {
+    let raw = req.header(REMOTE_PROTOCOL_VERSION_HEADER) ?? ""
+    if raw.trim() == std.text.show(hostd_core.REMOTE_PROTOCOL_VERSION) {
+        return .Ok(())
+    }
+    .Err(hostd_transport.error_response(
+        409,
+        "protocol_version_mismatch",
+        "Remote protocol version mismatch: this operation requires the client's current protocol generation, and the request was not performed. Update the Poracode client and retry.",
+        req.keep_alive
+    ))
+}
+
+pub fn domain_err_response(err: hostd_repositories.DomainError, keep_alive: bool) -> hostd_transport.HttpResponse {
+    hostd_transport.error_response(err.status, err.code, err.message, keep_alive)
+}
+
+pub fn reject_response(rej: hostd_db.ReceiptReject, keep_alive: bool) -> hostd_transport.HttpResponse {
+    if rej.raw_json is .Some(raw) {
+        hostd_transport.json_response(rej.status, raw, keep_alive)
+    } else {
+        hostd_transport.error_response(rej.status, rej.code, rej.message, keep_alive)
+    }
+}
+
+pub fn req_query_i64(req: hostd_transport.HttpRequest, key: str) -> Option<i64> {
+    let raw = req.query_param(key)?
+    (try std.num.parse_i64(raw.trim())).ok()
+}
+
+pub fn resolve_catalog_caps(req: hostd_transport.HttpRequest) -> hostdb.J {
+    let max_wire = std.num.clamp(req_query_i64(req, "maxBytes") ?? HOST_WIRE_MAX, 0i64, HOST_WIRE_MAX)
+    let max_decode = std.num.clamp(req_query_i64(req, "maxDecodeBytes") ?? HOST_DECODE_MAX, 0i64, HOST_DECODE_MAX)
+    let soft_pack = std.num.min(SOFT_PACK_WIRE, max_wire)
+    let caps = hostdb.J.object()
+    caps.set("maxWireBytes", .Int(max_wire))
+    caps.set("maxDecodeBytes", .Int(max_decode))
+    caps.set("softPackWireBytes", .Int(soft_pack))
+    caps
+}
+
+pub fn parse_json_body(req: hostd_transport.HttpRequest) -> Result<hostdb.J, hostd_transport.HttpResponse> {
+    let text = std.text.from_utf8(req.body) catch {
+        std.Malformed { .. } => return .Err(hostd_transport.error_response(400, "invalid_request", "Request payload must be valid UTF-8.", req.keep_alive))
+    }
+    let parsed = hostdb.parse_json(text) catch {
+        hostdb.Unreadable { .. } => return .Err(hostd_transport.error_response(400, "invalid_request", "Request payload must be valid JSON.", req.keep_alive))
+    }
+    .Ok(parsed)
+}
+
+pub fn parse_command_id(req: hostd_transport.HttpRequest) -> Result<Option<str>, hostd_transport.HttpResponse> {
+    match hostd_db.validate_command_id(req.header(hostd_db.REMOTE_COMMAND_ID_HEADER)) {
+        .Ok(id) => .Ok(id),
+        .Err(rej) => .Err(reject_response(rej, req.keep_alive))
+    }
+}
+
+pub fn attach_runtime_notice_json(raw_json: str, notice: Option<hostdb.J>) -> str {
+    let .Some(n) = notice else { return raw_json.clone() }
+    let t = raw_json.trim()
+    if t.len() < 2 || !t.starts_with("{") || !t.ends_with("}") { return raw_json.clone() }
+    let body = t[0..t.len() - 1].trim()
+    let sep = if body.len() <= 1 { "" } else { "," }
+    "$body$sep\"runtimeNotice\":${n.serde()}}"
+}
+
+priv fn map_catalog_read_result(val: hostdb.J, is_shell: bool, now_ms: u64, keep_alive: bool) -> hostd_transport.HttpResponse {
+    map_catalog_read_result_with_notice(val, is_shell, .None, now_ms, keep_alive)
+}
+
+priv fn map_catalog_read_result_with_notice(
+    val: hostdb.J,
+    is_shell: bool,
+    notice: Option<hostdb.J>,
+    now_ms: u64,
+    keep_alive: bool
+) -> hostd_transport.HttpResponse {
+    if val.get("$$poracodeReadFailure") is .Some(failure) {
+        let kind = failure.str_at("kind") ?? "read_failure"
+        let msg = failure.str_at("message") ?? "Catalog read refused."
+        if kind == "history-too-large" || kind == "catalog-too-large" || kind == "legacy-too-large" {
+            if failure.get("body") is .Some(body) {
+                if body.is_object() {
+                    let status: u64 = if kind == "legacy-too-large" { 503 } else { 422 }
+                    return hostd_transport.json_response(status, body.serde(), keep_alive)
+                }
+            }
+        }
+        if kind == "catalog-cursor" {
+            let code = if failure.str_at("resource") == .Some("project") { "invalid_project_cursor" } else { "invalid_thread_cursor" }
+            return hostd_transport.error_response(400, code, msg, keep_alive)
+        }
+        if kind == "http" {
+            let st = failure.unsigned_at("status") ?? 503
+            let code = failure.str_at("code") ?? "read_failure"
+            return hostd_transport.error_response(st, code, msg, keep_alive)
+        }
+        return hostd_transport.error_response(503, "read_failure", msg, keep_alive)
+    }
+    if !is_shell {
+        let raw_json = if val.as_str() is .Some(raw) { raw.to_owned() } else { val.serde() }
+        return hostd_transport.json_response(200, attach_runtime_notice_json(raw_json, notice), keep_alive)
+    }
+    if val.str_at("jsonPrefix") is .Some(prefix) {
+        let ts = hostd_core.json_escape(hostd_core.now_iso(now_ms))
+        return hostd_transport.json_response(200, "$prefix,\"updatedAt\":$ts}\n", keep_alive)
+    }
+    hostd_transport.json_response(200, val.serde(), keep_alive)
+}
+
+pub fn handle_snapshot(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    if req.query_param("reads") is .Some(reads) {
+        if reads != REMOTE_BOUNDED_READS {
+            return hostd_transport.error_response(400, "invalid_bounded_read", "reads must be \"bounded-v1\" when present.", req.keep_alive)
+        }
+        let neg = hostdb.J.object()
+        neg.set("caps", resolve_catalog_caps(req))
+        neg.set_text("order", req.query_param("order") ?? "manual")
+        neg.set("limit", .Int(req_query_i64(req, "threadLimit") ?? 100))
+        neg.set("projectLimit", .Int(req_query_i64(req, "projectLimit") ?? 50))
+        let sum_raw = req.query_param("summaries") ?? ""
+        neg.set("summaries", .Bool(sum_raw == "1" || sum_raw == "true"))
+        let epoch = ""
+        let seq: u64 = 0
+        ctx.bus.with_mutex { mut b => {
+            epoch = b.remote_epoch.clone()
+            seq = b.remote_current_seq()
+        } }
+        let proj = hostdb.J.object()
+        proj.set("seq", .Int(seq.to_i64()))
+        proj.set_text("snapshotEpoch", epoch)
+        proj.set("gitState", hostdb.J.object())
+        proj.set("gitSummaries", hostdb.J.object())
+        let params = hostdb.J.object()
+        params.set("projection", move proj)
+        params.set("negotiation", move neg)
+        let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_catalog_shell", move params) }
+        return match res {
+            .Ok(val) => map_catalog_read_result(val, true, now_ms, req.keep_alive),
+            .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+        }
+    }
+    let query = hostdb.J.object()
+    if req.query_param("threadLimit") is .Some(raw) {
+        let lim = std.num.parse_i64(raw.trim()) catch {
+            std.Malformed { .. } | std.Overflow { .. } => return hostd_transport.error_response(400, "invalid_thread_limit", "threadLimit must be an integer between 1 and 200.", req.keep_alive)
+        }
+        if lim < 1 || lim > 200 {
+            return hostd_transport.error_response(400, "invalid_thread_limit", "threadLimit must be an integer between 1 and 200.", req.keep_alive)
+        }
+        query.set("threadListLimit", .Int(lim))
+    }
+    let params = hostdb.J.object()
+    params.set("query", move query)
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_legacy_shell_catalog", move params) }
+    match res {
+        .Ok(val) => {
+            if val.is_object() && val.has("threads") {
+                let next = val.clone()
+                let overlaid = ctx.removals.with_mutex { mut r => r.overlay_threads_array(val.copy_at("threads")) }
+                next.set("threads", move overlaid)
+                return map_catalog_read_result(next, false, now_ms, req.keep_alive)
+            }
+            map_catalog_read_result(val, false, now_ms, req.keep_alive)
+        },
+        .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+    }
+}
+
+pub fn handle_project_list(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let reads_opt: Option<str> = .None
+    let mode_opt: Option<str> = .None
+    let limit_opt: Option<i64> = .None
+    let reads_seen = false
+    let mode_seen = false
+    let limit_seen = false
+    if !req.query.is_empty() {
+        for pair in req.query.split("&") {
+            let eq = pair.find("=") catch { NotFound { .. } => pair.len() }
+            let k = pair[0..eq]
+            if k == "reads" && !reads_seen {
+                reads_seen = true
+                reads_opt = if eq < pair.len() { hostd_transport.percent_decode(pair[eq + 1..pair.len()]) } else { Option.Some("") }
+            } else if k == "mode" && !mode_seen {
+                mode_seen = true
+                mode_opt = if eq < pair.len() { hostd_transport.percent_decode(pair[eq + 1..pair.len()]) } else { Option.Some("") }
+            } else if k == "projectLimit" && !limit_seen {
+                limit_seen = true
+                if eq < pair.len() && hostd_transport.percent_decode(pair[eq + 1..pair.len()]) is .Some(dec) {
+                    let parsed: Option<i64> = try std.num.parse_i64(dec.trim())
+                    if parsed is .Some(v) { limit_opt = .Some(v) }
+                }
+            }
+        }
+    }
+    if reads_opt is .Some(reads) && reads == REMOTE_BOUNDED_READS {
+        let neg = hostdb.J.object()
+        neg.set("caps", resolve_catalog_caps(req))
+        neg.set_text("mode", mode_opt ?? "page")
+        neg.set("projectLimit", .Int(limit_opt ?? 50))
+        let params = hostdb.J.object()
+        params.set("negotiation", move neg)
+        if req.query_param("cursor") is .Some(c) { params.set_text("cursor", c) } else { params.set("cursor", .Null) }
+        let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_catalog_project_page", move params) }
+        return match res {
+            .Ok(val) => map_catalog_read_result(val, false, now_ms, req.keep_alive),
+            .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive),
+        }
+    }
+    if req.header(REMOTE_PROTOCOL_VERSION_HEADER).is_some() {
+        return hostd_transport.error_response(400, "invalid_bounded_read", "GET /api/projects requires reads=bounded-v1.", req.keep_alive)
+    }
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_projects", hostdb.J.object()) }
+    match res {
+        .Ok(val) => {
+            let cleaned = hostdb.J.array()
+            if val.as_array() is .Some(items) {
+                for item in items { cleaned.push(hostd_repositories.sanitize_remote_project(item)) }
+            }
+            let out = hostdb.J.object()
+            out.set("projects", move cleaned)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err((code, msg)) => hostd_transport.error_response(500, code, msg, req.keep_alive)
+    }
+}
+
+pub fn handle_catalog_membership(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    for key in ["threadIds", "projectIds"] {
+        if body.array_at(key) is .Some(arr) {
+            if arr.len() > 200 {
+                return hostd_transport.error_response(400, "invalid_request", "Membership query exceeds the 200-id limit.", req.keep_alive)
+            }
+        }
+    }
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_catalog_membership", move body) }
+    match res {
+        .Ok(val) => hostd_transport.json_response(200, val.serde(), req.keep_alive),
+        .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+    }
+}
+
+pub fn handle_project_notes(ctx: ServerContext, req: hostd_transport.HttpRequest, project_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if req.method == "GET" {
+        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+        let p = hostdb.J.object()
+        p.set_text("projectId", project_id)
+        p.set("requireProject", .Bool(true))
+        let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_project_notes", move p) }
+        return match res {
+            .Ok(val) => {
+                if val.is_null() {
+                    let empty = hostdb.J.object()
+                    empty.set_text("projectId", project_id)
+                    empty.set("doc", .Null)
+                    empty.set("todos", hostdb.J.array())
+                    empty.set_text("updatedAt", "")
+                    empty.set("revision", .Null)
+                    hostd_transport.json_response(200, "{\"notes\":${empty.serde()}}", req.keep_alive)
+                } else {
+                    hostd_transport.json_response(200, "{\"notes\":${val.serde()},\"guardedWrites\":1}", req.keep_alive)
+                }
+            },
+            .Err((code, _)) => {
+                if code == "project_not_found" {
+                    hostd_transport.error_response(404, "project_not_found", "Project not found.", req.keep_alive)
+                } else {
+                    hostd_transport.error_response(500, "database_error", "The host database read failed.", req.keep_alive)
+                }
+            }
+        }
+    }
+    if req.method == "POST" {
+        if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+        if require_protocol_version(req) is .Err(r) { return r }
+        let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+        if !body.is_object() {
+            return hostd_transport.error_response(400, "invalid_request", "Notes body must be a JSON object.", req.keep_alive)
+        }
+        let updated_at = body.str_at("updatedAt") ?? hostd_core.now_iso(now_ms)
+        if body.get("replacement") is .Some(repl) {
+            if !repl.is_object() {
+                return hostd_transport.error_response(400, "invalid_notes", "Replacement notes must be an object.", req.keep_alive)
+            }
+            let p = hostdb.J.object()
+            p.set_text("projectId", project_id)
+            p.set("replacement", repl.to_owned())
+            p.set("baseRevision", body.copy_at("baseRevision"))
+            p.set_text("updatedAt", updated_at)
+            let res = ctx.db.with_mutex { mut db => db.exec_op_code("compare_and_set_project_notes", move p) }
+            return match res {
+                .Ok(val) => {
+                    let status = val.str_at("status") ?? ""
+                    if status == "missing" || status == "project_not_found" {
+                        hostd_transport.error_response(404, "project_not_found", "Project not found.", req.keep_alive)
+                    } else if status == "conflict" {
+                        hostd_transport.error_response(409, "project_notes_conflict", "Project notes changed since they were read.", req.keep_alive)
+                    } else {
+                        let notes_val = val.copy_at("notes")
+                        ctx.bus.with_mutex { mut b => {
+                            let ev = hostdb.J.object()
+                            ev.set_text("type", "project-notes-updated")
+                            ev.set_text("kind", "project-notes-updated")
+                            ev.set_text("projectId", project_id)
+                            ev.set("notes", notes_val.clone())
+                            let _ = b.publish("project-notes-updated", ev.serde())
+                        } }
+                        hostd_transport.json_response(200, "{\"result\":{\"status\":\"saved\",\"notes\":${notes_val.serde()}}}", req.keep_alive)
+                    }
+                },
+                .Err((code, msg)) => {
+                    if code == "project_not_found" {
+                        hostd_transport.error_response(404, "project_not_found", "Project not found.", req.keep_alive)
+                    } else {
+                        hostd_transport.error_response(400, "invalid_notes", msg, req.keep_alive)
+                    }
+                }
+            }
+        }
+        let notes = if body.get("notes") is .Some(n) { n.to_owned() } else { body.clone() }
+        if !notes.is_object() {
+            return hostd_transport.error_response(400, "invalid_request", "Notes body must be a JSON object.", req.keep_alive)
+        }
+        notes.set_text("projectId", project_id)
+        notes.set_text("updatedAt", updated_at)
+        let p = hostdb.J.object()
+        p.set("notes", move notes)
+        let res = ctx.db.with_mutex { mut db => db.exec_op_code("set_project_notes", move p) }
+        return match res {
+            .Ok(_) => {
+                let rp = hostdb.J.object()
+                rp.set_text("projectId", project_id)
+                let read_back = ctx.db.with_mutex { mut db => db.exec_op_code("read_project_notes", move rp) }
+                if read_back is .Ok(saved_notes) {
+                    ctx.bus.with_mutex { mut b => {
+                        let ev = hostdb.J.object()
+                        ev.set_text("type", "project-notes-updated")
+                        ev.set_text("kind", "project-notes-updated")
+                        ev.set_text("projectId", project_id)
+                        ev.set("notes", saved_notes.clone())
+                        let _ = b.publish("project-notes-updated", ev.serde())
+                    } }
+                }
+                hostd_transport.json_response(200, "{}", req.keep_alive)
+            },
+            .Err((code, msg)) => {
+                if code == "project_not_found" {
+                    hostd_transport.error_response(404, "project_not_found", "Project not found.", req.keep_alive)
+                } else if code == "project_notes_conflict" {
+                    hostd_transport.error_response(409, "project_notes_conflict", "Project notes changed since they were read.", req.keep_alive)
+                } else {
+                    hostd_transport.error_response(400, "invalid_notes", msg, req.keep_alive)
+                }
+            }
+        }
+    }
+    hostd_transport.error_response(405, "method_not_allowed", "Method not allowed.", req.keep_alive)
+}
+
+pub fn handle_project_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, project_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "projects:manage", now_ms) is .Err(r) { return r }
+    let p = hostdb.J.object()
+    p.set_text("id", project_id)
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_project", move p) }
+    match res {
+        .Ok(val) => {
+            if val.is_null() { return hostd_transport.error_response(404, "project_not_found", "Project not found.", req.keep_alive) }
+            let out = hostdb.J.object()
+            if val.array_at("mcpServers") is .Some(arr) {
+                let redacted = hostdb.J.array()
+                for s in arr { redacted.push(hostd_repositories.redact_mcp_server(s)) }
+                out.set("mcpServers", move redacted)
+            }
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err((_, _)) => hostd_transport.error_response(500, "database_error", "The host database read failed.", req.keep_alive)
+    }
+}

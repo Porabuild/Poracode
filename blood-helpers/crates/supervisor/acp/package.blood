@@ -1,0 +1,8 @@
+Package {
+    name: "acp"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "streams", caps: [] }
+    ]
+    caps: []
+}

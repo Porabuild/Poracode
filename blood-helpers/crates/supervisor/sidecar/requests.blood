@@ -1,0 +1,189 @@
+namespace sidecar
+
+@derive(Eq)
+pub struct WslLocation {
+    pub distro: str,
+    pub linux_path: str,
+    pub relay_path: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct StartSession {
+    pub session_id: str,
+    pub thread_id: str,
+    pub provider_id: str,
+    pub cwd: str,
+    pub wsl_location: Option<WslLocation> = .None,
+    pub model: Option<str> = .None,
+    pub resume_session_id: Option<str> = .None,
+    pub mcp_servers: Vec<std.json.Value> = [],
+    pub profile_env: Option<Map<str, str>> = .None,
+    pub context_size: Option<str> = .None,
+    pub agent_settings: Option<std.json.Value> = .None
+}
+
+@derive(Eq)
+pub struct Prompt {
+    pub session_id: str,
+    pub turn_id: str,
+    pub prompt: str,
+    pub segments: Option<std.json.Value> = .None,
+    // None leaves the active servers intact. Some([]) removes all of them.
+    pub mcp_servers: Option<Vec<std.json.Value>> = .None,
+    pub relay_path: Option<str> = .None,
+    pub config: Option<std.json.Value> = .None
+}
+
+@derive(Eq)
+pub enum Request {
+    Hello { protocol_version: u32, client_version: str },
+    StartSession(StartSession),
+    SendPrompt(Prompt),
+    Cancel { session_id: str, turn_id: Option<str> },
+    EndSession(str),
+    ResolveServerRequest { rpc_id: str, session_id: str, request_id: str, response: std.json.Value },
+    SteerTurn { rpc_id: str, session_id: str, turn_id: str, prompt: str, segments: Option<std.json.Value>, config: Option<std.json.Value> },
+    Rollback { rpc_id: str, session_id: str, num_turns: u64 },
+    CreateRevertAnchor { rpc_id: str, session_id: str, num_turns: u64 },
+    RestoreRevertAnchor { rpc_id: str, session_id: str, anchor: std.json.Value },
+    InvokeSessionAction { rpc_id: str, session_id: str, action_id: str, payload: std.json.Value },
+    Shutdown
+}
+
+impl std.Show for Request {
+    fn show(request: Request, mut out: str) {
+        let kind = match request {
+            .Hello { .. } => "Hello", .StartSession(_) => "StartSession", .SendPrompt(_) => "SendPrompt",
+            .Cancel { .. } => "Cancel", .EndSession(_) => "EndSession", .ResolveServerRequest { .. } => "ResolveServerRequest",
+            .SteerTurn { .. } => "SteerTurn", .Rollback { .. } => "Rollback", .CreateRevertAnchor { .. } => "CreateRevertAnchor",
+            .RestoreRevertAnchor { .. } => "RestoreRevertAnchor", .InvokeSessionAction { .. } => "InvokeSessionAction",
+            .Shutdown => "Shutdown"
+        }
+        out.push("$kind(\"[redacted]\")")
+    }
+}
+
+priv fn location(node: std.json.DocNode) -> Option<WslLocation> fails { WireError } {
+    let .Some(child) = optional(node, "wslLocation", 5)? else { return .None }
+    check_record(child, 3)?
+    .Some(WslLocation {
+        distro: text(child, "distro", 0)?, linux_path: text(child, "linuxPath", 1)?,
+        relay_path: maybe_text(child, "relayPath", 2)?
+    })
+}
+
+priv fn environment(node: std.json.DocNode) -> Option<Map<str, str>> fails { WireError } {
+    let .Some(child) = optional(node, "profileEnv", 9)? else { return .None }
+    if !child.is_object() { fail invalid() }
+    let it = child.fields()
+    let env: Map<str, str> = Map.new()
+    while it.next(child) is .Some(item) {
+        let .Some(value) = item.value.as_str() else { fail invalid() }
+        env.insert(item.key_str(), value)
+    }
+    .Some(env)
+}
+
+priv fn servers(node: std.json.DocNode, pos: u64, replace: bool) -> Option<Vec<std.json.Value>> fails { WireError } {
+    let .Some(child) = member(node, "mcpServers", pos)? else { return .None }
+    if replace && child.is_null() { return .None }
+    if !child.is_array() { fail invalid() }
+    let it = child.elems()
+    let values = Vec.with_capacity<std.json.Value>(child.len())
+    while it.next(child) is .Some(item) { values.push(payload(item)) }
+    .Some(values)
+}
+
+priv fn start_session(node: std.json.DocNode) -> Request fails { WireError } {
+    check_record(node, 12)?
+    .StartSession(StartSession {
+        session_id: text(node, "sessionId", 1)?, thread_id: text(node, "threadId", 2)?,
+        provider_id: text(node, "providerId", 3)?, cwd: text(node, "cwd", 4)?,
+        wsl_location: location(node)?, model: maybe_text(node, "model", 6)?,
+        resume_session_id: maybe_text(node, "resumeSessionId", 7)?,
+        mcp_servers: servers(node, 8, false)? ?? [], profile_env: environment(node)?,
+        context_size: maybe_text(node, "contextSize", 10)?, agent_settings: maybe_value(node, "agentSettings", 11)?
+    })
+}
+
+priv fn prompt(node: std.json.DocNode) -> Request fails { WireError } {
+    check_record(node, 8)?
+    .SendPrompt(Prompt {
+        session_id: text(node, "sessionId", 1)?, turn_id: text(node, "turnId", 2)?,
+        prompt: text(node, "prompt", 3)?, segments: maybe_value(node, "segments", 4)?,
+        mcp_servers: servers(node, 5, true)?, relay_path: maybe_text(node, "relayPath", 6)?,
+        config: maybe_value(node, "config", 7)?
+    })
+}
+
+priv fn rpc(node: std.json.DocNode, tag: str) -> Request fails { WireError } {
+    let rpc_id = text(node, "rpcId", 1)?
+    let session_id = text(node, "sessionId", 2)?
+    match tag {
+        "resolve_server_request" => {
+            check_record(node, 5)?
+            .ResolveServerRequest { rpc_id, session_id, request_id: text(node, "requestId", 3)?,
+                response: payload(mandatory(node, "response", 4)?) }
+        },
+        "steer_turn" => {
+            check_record(node, 7)?
+            .SteerTurn { rpc_id, session_id, turn_id: text(node, "turnId", 3)?, prompt: text(node, "prompt", 4)?,
+                segments: maybe_value(node, "segments", 5)?, config: maybe_value(node, "config", 6)? }
+        },
+        "rollback" => {
+            check_record(node, 4)?
+            .Rollback { rpc_id, session_id, num_turns: number(node, "numTurns", 3)? }
+        },
+        "create_revert_anchor" => {
+            check_record(node, 4)?
+            .CreateRevertAnchor { rpc_id, session_id, num_turns: number(node, "numTurns", 3)? }
+        },
+        "restore_revert_anchor" => {
+            check_record(node, 4)?
+            .RestoreRevertAnchor { rpc_id, session_id, anchor: payload(mandatory(node, "anchor", 3)?) }
+        },
+        "invoke_session_action" => {
+            check_record(node, 5)?
+            .InvokeSessionAction { rpc_id, session_id, action_id: text(node, "actionId", 3)?,
+                payload: payload(mandatory(node, "payload", 4)?) }
+        },
+        _ => fail invalid()
+    }
+}
+
+@derive(Copy, Eq)
+priv enum RequestKind { Hello, StartSession, SendPrompt, Cancel, EndSession, Shutdown, Rpc, Unknown }
+
+priv fn request_kind(tag: str) -> RequestKind {
+    match tag {
+        "hello" => .Hello, "start_session" => .StartSession, "send_prompt" => .SendPrompt,
+        "cancel" => .Cancel, "end_session" => .EndSession, "shutdown" => .Shutdown,
+        "resolve_server_request" | "steer_turn" | "rollback" | "create_revert_anchor" |
+        "restore_revert_anchor" | "invoke_session_action" => .Rpc,
+        _ => .Unknown
+    }
+}
+
+priv fn known_request(tag: str) -> bool { request_kind(tag) != .Unknown }
+
+pub fn Request.parse_line(line: str) -> Request fails { WireError } {
+    let doc = frame_document(line, known_request)?
+    let node = doc.root()
+    let tag = frame_tag(node)?
+    match request_kind(tag) {
+        .Hello => {
+            check_record(node, 3)?
+            .Hello { protocol_version: protocol(node)?, client_version: text(node, "clientVersion", 2)? }
+        },
+        .StartSession => start_session(node)?,
+        .SendPrompt => prompt(node)?,
+        .Cancel => {
+            check_record(node, 3)?
+            .Cancel { session_id: text(node, "sessionId", 1)?, turn_id: maybe_text(node, "turnId", 2)? }
+        },
+        .EndSession => { check_record(node, 2)?; .EndSession(text(node, "sessionId", 1)?) },
+        .Shutdown => { check_record(node, 1)?; .Shutdown },
+        .Rpc => rpc(node, tag)?,
+        .Unknown => fail tag_error(node, false)
+    }
+}

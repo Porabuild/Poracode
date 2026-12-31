@@ -1,0 +1,62 @@
+namespace hostd_environment_proxy
+
+pub const MAX_CONNECT_TICKET_LINE_BYTES: u64 = 512
+
+priv fn read_connect_ticket_line(conn: hostd_transport.Conn, timeout_ms: i32) -> Option<str>
+    needs { hostd_transport.NetNative, std.sys.Clock } {
+    let deadline = hostd_core.now_unix_ms() + (if timeout_ms > 0 { timeout_ms.to_u64() } else { 1u64 })
+    let buf = std.bytes.Bytes.with_capacity(64)
+    let byte_buf: Vec<u8> = [0]
+    let total_read: u64 = 0
+    while total_read <= MAX_CONNECT_TICKET_LINE_BYTES {
+        let now = hostd_core.now_unix_ms()
+        if now >= deadline { return .None }
+        let rem = std.num.clamp(deadline - now, 1u64, 60000u64).to_i32()
+        let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, rem)
+        let n = conn.read(mut byte_buf.items.slice_mut(0, 1))
+        if n <= 0 { return .None }
+        total_read += 1
+        let b = byte_buf[0]
+        if b == 10 {
+            let text = std.text.from_utf8_slice(buf.view_range(0, buf.len())) catch {
+                std.Malformed { .. } => return .None
+            }
+            return .Some(text.trim())
+        }
+        if b != 13 { buf.push_byte(b) }
+    }
+    .None
+}
+
+pub fn connect_loopback_target(target_port: u16, timeout_ms: i32) -> Option<hostd_transport.Conn>
+    needs { hostd_transport.NetNative } {
+    let fd4 = hostd_transport.NetNative.tcp_connect_timeout(std.bytes.of_str("127.0.0.1"), target_port, timeout_ms)
+    if fd4 >= 0 { return .Some(hostd_transport.Conn { fd: fd4 }) }
+    let fd6 = hostd_transport.NetNative.tcp_connect_timeout(std.bytes.of_str("::1"), target_port, timeout_ms)
+    if fd6 >= 0 { return .Some(hostd_transport.Conn { fd: fd6 }) }
+    .None
+}
+
+pub fn serve_forward_tcp_client(
+    client_fd: i64,
+    forward_id: str,
+    forwards: std.sync.Shared<std.sync.Mutex<ForwardRegistryState>>,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    let client = hostd_transport.Conn { fd: client_fd }
+    defer client.close()
+    let .Some(ticket) = read_connect_ticket_line(client, 5000) else { return }
+    let now_ms = hostd_core.now_unix_ms()
+    let .Some(target_port) = forwards.with_mutex { mut f => f.consume_connect_ticket(forward_id, ticket, now_ms) } else {
+        return
+    }
+    let .Some(upstream) = connect_loopback_target(target_port, 5000) else { return }
+    defer upstream.close()
+    let _ = hostd_transport.NetNative.tcp_set_timeout(client.fd, 15000)
+    let _ = hostd_transport.NetNative.tcp_set_timeout(upstream.fd, 15000)
+    let opts = TunnelLiveness {
+        shutdown: shutdown.share(),
+    }
+    pump_bidirectional_with_liveness(client, upstream, opts)
+    TunnelLiveness.release(move opts)
+}

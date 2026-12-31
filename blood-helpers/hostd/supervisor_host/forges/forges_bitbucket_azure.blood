@@ -1,0 +1,60 @@
+namespace supervisor_host_forges
+
+// Mirrors native_supervisor/forges_bitbucket_azure.rs URL builders, repo
+// validation, and Azure/Bitbucket constants.
+pub const AZURE_RESOURCE_ID: str = "499b84ac-1321-427f-aa17-267ca6975798"
+pub const AZURE_API_VERSION: str = "7.1"
+pub const AZURE_PREVIEW_VERSION: str = "7.1-preview.1"
+pub const AZURE_LABEL_LIMIT: u64 = 300
+pub const AZURE_MEMBER_LIMIT: u64 = 200
+pub const AZURE_TEAM_LIMIT: u64 = 100
+pub const REVIEWER_CANDIDATE_LIMIT: u64 = 50
+pub const FORGE_COMMENT_CHANGED: str = "This comment changed while you were editing it. Refresh before saving."
+pub const FORGE_DIFF_UNAVAILABLE: str = "The source host omitted this file's diff content. Open the review on its source host."
+
+pub fn encode_repo_segments(repository: str) -> str {
+    let parts: Vec<str> = []
+    for seg in repository.split("/") {
+        parts.push(url_encode_component(seg))
+    }
+    std.text.join(parts, "/")
+}
+
+pub fn azure_project_and_repo(repository: str) -> Result<(str, str, str, str), str> {
+    let parts = repository.split("/")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+        return .Err("Invalid Azure DevOps repository format; expected <project>/<repo>")
+    }
+    let project = parts[0].clone()
+    let enc_project = url_encode_component(project)
+    let enc_name = url_encode_component(parts[1])
+    let repo_prefix = "$enc_project/_apis/git/repositories/$enc_name"
+    .Ok((enc_project, enc_name, project, repo_prefix))
+}
+
+pub fn bitbucket_pr_base(root: str, repository: str, pr_number: Option<u64>) -> str {
+    let enc_repo = encode_repo_segments(repository)
+    match pr_number {
+        .Some(n) => "$root/repositories/$enc_repo/pullrequests/$n",
+        .None => "$root/repositories/$enc_repo/pullrequests",
+    }
+}
+
+pub fn azure_api_url(root: str, path: str, query: Vec<(str, str)>) -> str {
+    let has_ver = false
+    let pairs: Vec<str> = []
+    for (k, v) in query {
+        if k == "api-version" { has_ver = true }
+        pairs.push("${url_encode_component(k)}=${url_encode_component(v)}")
+    }
+    if !has_ver {
+        let with_ver: Vec<str> = ["api-version=${url_encode_component(AZURE_API_VERSION)}"]
+        for p in pairs { with_ver.push(p.clone()) }
+        pairs = with_ver
+    }
+    let base = root.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let rel = path.clone()
+    while rel.starts_with("/") { rel = rel[1..rel.len()].clone() }
+    "$base/$rel?${std.text.join(pairs, "&")}"
+}

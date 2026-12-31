@@ -1,0 +1,140 @@
+namespace opencode
+
+pub struct OpenCodeCreateSession {
+    pub title: Option<str> = .None,
+    pub directory: Option<str> = .None
+}
+
+pub struct OpenCodeSession { pub id: str, pub raw: std.json.Value }
+
+pub fn encode_path_segment(segment: str) -> str {
+    let encoded = std.bytes.Bytes.with_capacity(segment.len())
+    let bytes: [u8] = segment
+    for byte in bytes {
+        if std.text.is_ascii_alnum(byte) || byte == 45 || byte == 46 || byte == 95 || byte == 126 {
+            encoded.push_byte(byte)
+        } else {
+            encoded.push_byte(37)
+            encoded.push_hex(byte.to_u64(), 2, .Upper)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move encoded)
+}
+
+priv fn session_path(id: str) -> str fails { OpenCodeClientError } {
+    if wire.trim(id).is_empty() { fail .InvalidMessage("session id must not be empty") }
+    "/api/session/${encode_path_segment(id)}"
+}
+
+priv fn create_request(params: OpenCodeCreateSession) -> Request {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    if params.title is .Some(title) { writer.field_str("title", title) }
+    if params.directory is .Some(directory) {
+        writer.key("location")
+        writer.begin_object()
+        writer.field_str("directory", directory)
+        writer.end_object()
+    }
+    writer.end_object()
+    Request { method: "POST", path: "/api/session", body: .Some(std.json.Writer.finish(move writer)) }
+}
+
+// Move the nested object out of a V2 envelope without copying its entire
+// payload. Unwrapped responses from earlier CLI builds remain valid.
+priv fn unwrap_data(move value: std.json.Value) -> std.json.Value {
+    if value.get_view("data").is_none() { return value }
+    if move value is .Object { keys, values } {
+        while keys.len() > 0 {
+            let item = values.pop()
+            if keys.pop() == "data" { return item }
+        }
+    }
+    .Null
+}
+
+priv fn session_response(move response: Option<std.json.Value>, action: str) -> OpenCodeSession fails { OpenCodeClientError } {
+    let .Some(value) = move response else { fail .InvalidMessage("session $action response is empty") }
+    let raw = unwrap_data(move value)
+    let id = wire.string(raw, "id")
+    if wire.trim(id).is_empty() { fail .InvalidMessage("session $action response is missing a string id") }
+    OpenCodeSession { id, raw }
+}
+
+pub fn OpenCodeClient.create_session(client: OpenCodeClient, params: OpenCodeCreateSession)
+    -> OpenCodeSession needs { Network } fails { OpenCodeClientError } {
+    session_response(request_json(client, create_request(params))?, "create")?
+}
+
+priv fn get_request(id: str) -> Request fails { OpenCodeClientError } {
+    Request { method: "GET", path: session_path(id)? }
+}
+
+pub fn OpenCodeClient.get_session(client: OpenCodeClient, id: str)
+    -> OpenCodeSession needs { Network } fails { OpenCodeClientError } {
+    session_response(request_json(client, get_request(id)?)?, "get")?
+}
+
+priv fn interrupt_request(id: str) -> Request fails { OpenCodeClientError } {
+    let base = session_path(id)?
+    Request { method: "POST", path: "$base/interrupt", body: .Some("{}") }
+}
+
+priv fn interrupted(response: Option<std.json.Value>) -> bool fails { OpenCodeClientError } {
+    if response is .Some(value) && value.get_view("interrupted") is .Some(flag) && flag.as_bool() is .Some(answer) {
+        return answer
+    }
+    fail .InvalidMessage("interrupt response is missing interrupted")
+}
+
+pub fn OpenCodeClient.interrupt_session(client: OpenCodeClient, id: str) -> bool needs { Network } fails { OpenCodeClientError } {
+    interrupted(request_json(client, interrupt_request(id)?)?)?
+}
+
+priv fn model_request(id: str, provider_id: str, model_id: str, variant: Option<str>) -> Request fails { OpenCodeClientError } {
+    if wire.trim(id).is_empty() || provider_id.is_empty() || model_id.is_empty() {
+        fail .InvalidMessage("session and model identifiers must not be empty")
+    }
+    let body = std.json.Writer.new()
+    body.begin_object()
+    body.key("model")
+    body.begin_object()
+    body.field_str("providerID", provider_id)
+    body.field_str("id", model_id)
+    if variant is .Some(v) && !v.is_empty() { body.field_str("variant", v) }
+    body.end_object()
+    body.end_object()
+    Request { method: "POST", path: "/api/session/${encode_path_segment(id)}/model", body: .Some(std.json.Writer.finish(move body)) }
+}
+
+pub fn OpenCodeClient.switch_model(client: OpenCodeClient, id: str, provider_id: str, model_id: str, variant: Option<str>)
+    needs { Network } fails { OpenCodeClientError } {
+    let _ = request_json(client, model_request(id, provider_id, model_id, variant)?)?
+}
+
+pub fn OpenCodeClient.switch_agent(client: OpenCodeClient, id: str, agent: str) needs { Network } fails { OpenCodeClientError } {
+    if wire.trim(id).is_empty() || agent.is_empty() { fail .InvalidMessage("session and agent identifiers must not be empty") }
+    let path = "/api/session/${encode_path_segment(id)}/agent"
+    let body = "{\"agent\":${std.json.encode(agent)}}"
+    let _ = request_json(client, Request { method: "POST", path, body: .Some(body) })?
+}
+
+pub fn OpenCodeClient.set_permissions(client: OpenCodeClient, id: str, rules: Vec<std.json.Value>)
+    needs { Network } fails { OpenCodeClientError } {
+    let path = session_path(id)?
+    let body = "{\"permissions\":${std.json.encode(rules)}}"
+    let _ = request_json(client, Request { method: "PATCH", path, body: .Some(body) })?
+}
+
+pub fn OpenCodeClient.generate(client: OpenCodeClient, id: str, prompt: str) -> str needs { Network } fails { OpenCodeClientError } {
+    let base = session_path(id)?
+    let body = "{\"prompt\":${std.json.encode(prompt)}}"
+    let response = request_json(client, Request { method: "POST", path: "$base/generate", body: .Some(body) })?
+    if response is .Some(value) && value.get_view("data") is .Some(data) &&
+        data.get_view("text") is .Some(text) && text.as_str() is .Some(answer) { return answer }
+    fail .InvalidMessage("generate response has no text")
+}
+
+pub fn OpenCodeClient.delete_session(client: OpenCodeClient, id: str) needs { Network } fails { OpenCodeClientError } {
+    let _ = request_json(client, Request { method: "DELETE", path: session_path(id)? })?
+}

@@ -1,0 +1,173 @@
+namespace poraintl
+
+priv fn fmt_plain(locale: str, pattern: str, args: [Arg]) -> Option<str> {
+    format_icu(locale, pattern, args)
+}
+
+test "plain text, simple placeholders, missing args, and apostrophe escaping" {
+    let empty: [Arg; 0] = []
+    assert (fmt_plain("en", "Hello world", empty) ?? "") == "Hello world"
+    assert (fmt_plain("en", "Hello {name}!", [Arg { name: "name", value: .Str("Alice") }]) ?? "") == "Hello Alice!"
+    assert (fmt_plain("en", "Hello { name }!", [Arg { name: "name", value: .Str("Alice") }]) ?? "") == "Hello Alice!"
+    assert (fmt_plain("en", "Hello {name}", empty) ?? "") == "Hello "
+    assert (fmt_plain("en", "Count: {n}", [Arg { name: "n", value: .Int(1234) }]) ?? "") == "Count: 1234"
+    assert (fmt_plain("en", "Val: {x}", [Arg { name: "x", value: .Float(1.5) }]) ?? "") == "Val: 1.5"
+    assert (fmt_plain("en", "Branch '{branch}' has changes", [Arg { name: "branch", value: .Str("main") }]) ?? "") == "Branch {branch} has changes"
+    assert (fmt_plain("en", "It's {name}'s turn", [Arg { name: "name", value: .Str("Bob") }]) ?? "") == "It's Bob's turn"
+    assert (fmt_plain("en", "Use '' for quote", empty) ?? "") == "Use ' for quote"
+    assert (fmt_plain("en", "a'{b}c", [Arg { name: "b", value: .Str("X") }]) ?? "") == "a'Xc"
+    assert (fmt_plain("en", "a'''{b}'", [Arg { name: "b", value: .Str("X") }]) ?? "") == "a'{b}"
+    assert (fmt_plain("en", "Open PR #{pr}", [Arg { name: "pr", value: .Int(42) }]) ?? "") == "Open PR #42"
+    assert (fmt_plain("en", "a'#'b", empty) ?? "") == "a'#'b"
+}
+
+test "plural with exact matches, offset, locale # formatting, and multi-locale rules" {
+    let p = "{count, plural, =0 {none} one {# item} other {# items}}"
+    assert (fmt_plain("en", p, [Arg { name: "count", value: .Int(0) }]) ?? "") == "none"
+    assert (fmt_plain("en", p, [Arg { name: "count", value: .Int(1) }]) ?? "") == "1 item"
+    assert (fmt_plain("en", p, [Arg { name: "count", value: .Int(1234) }]) ?? "") == "1,234 items"
+    assert (fmt_plain("fr", p, [Arg { name: "count", value: .Int(1234) }]) ?? "") == "1\u{202F}234 items"
+    assert (fmt_plain("en", p, [Arg { name: "count", value: .Str("3") }]) ?? "") == "3 items"
+
+    let off = "{count, plural, offset:1 =0 {nobody} =1 {just you} one {you and # other} other {you and # others}}"
+    assert (fmt_plain("en", off, [Arg { name: "count", value: .Int(0) }]) ?? "") == "nobody"
+    assert (fmt_plain("en", off, [Arg { name: "count", value: .Int(1) }]) ?? "") == "just you"
+    assert (fmt_plain("en", off, [Arg { name: "count", value: .Int(2) }]) ?? "") == "you and 1 other"
+    assert (fmt_plain("en", off, [Arg { name: "count", value: .Int(5) }]) ?? "") == "you and 4 others"
+
+    let uk = "{n, plural, one {# файл} few {# файли} many {# файлів} other {# файлу}}"
+    assert (fmt_plain("uk", uk, [Arg { name: "n", value: .Int(1) }]) ?? "") == "1 файл"
+    assert (fmt_plain("uk", uk, [Arg { name: "n", value: .Int(2) }]) ?? "") == "2 файли"
+    assert (fmt_plain("uk", uk, [Arg { name: "n", value: .Int(5) }]) ?? "") == "5 файлів"
+    assert (fmt_plain("uk", uk, [Arg { name: "n", value: .Int(21) }]) ?? "") == "21 файл"
+
+    let esc = "{c, plural, one {'#' is #} other {'#' is #}}"
+    assert (fmt_plain("en", esc, [Arg { name: "c", value: .Int(1) }]) ?? "") == "# is 1"
+}
+
+test "selectordinal, select, inline number, and nested messages" {
+    let ord = "{n, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}"
+    assert (fmt_plain("en", ord, [Arg { name: "n", value: .Int(1) }]) ?? "") == "1st"
+    assert (fmt_plain("en", ord, [Arg { name: "n", value: .Int(2) }]) ?? "") == "2nd"
+    assert (fmt_plain("en", ord, [Arg { name: "n", value: .Int(3) }]) ?? "") == "3rd"
+    assert (fmt_plain("en", ord, [Arg { name: "n", value: .Int(11) }]) ?? "") == "11th"
+    assert (fmt_plain("en", ord, [Arg { name: "n", value: .Int(22) }]) ?? "") == "22nd"
+
+    let sel = "{gender, select, male {He} female {She} other {They}}"
+    let empty: [Arg; 0] = []
+    assert (fmt_plain("en", sel, [Arg { name: "gender", value: .Str("female") }]) ?? "") == "She"
+    assert (fmt_plain("en", sel, empty) ?? "") == "They"
+
+    // Select nested inside plural treats `#` as literal `#` (matching @lingui/core).
+    let nested = "{c, plural, one {{d, select, x {#} other {no}}} other {many}}"
+    assert (fmt_plain("en", nested, [
+        Arg { name: "c", value: .Int(1) },
+        Arg { name: "d", value: .Str("x") },
+    ]) ?? "") == "#"
+
+    let nested2 = "{c, plural, one {nested {d, plural, one {#} other {#}}} other {#}}"
+    assert (fmt_plain("en", nested2, [
+        Arg { name: "c", value: .Int(1) },
+        Arg { name: "d", value: .Int(5) },
+    ]) ?? "") == "nested 5"
+
+    assert (fmt_plain("en", "{n, number}", [Arg { name: "n", value: .Float(12345.67) }]) ?? "") == "12,345.67"
+    assert (fmt_plain("en", "{n, number, percent}", [Arg { name: "n", value: .Float(0.42) }]) ?? "") == "42%"
+    assert (fmt_plain("en", "{n, number, integer}", [Arg { name: "n", value: .Float(1234.6) }]) ?? "") == "1,235"
+    assert (fmt_plain("en", "{n, number, compact}", [Arg { name: "n", value: .Int(1500000) }]) ?? "") == "1.5M"
+}
+
+test "plain mode preserves tags while rich mode emits structured runs and keeps unmatched tags literal" {
+    let empty: [Arg; 0] = []
+    let pat = "<0>hello <1>{who}</1></0> <2/>"
+    let args = [Arg { name: "who", value: .Str("world") }]
+    assert (fmt_plain("en", pat, args) ?? "") == "<0>hello <1>world</1></0> <2/>"
+
+    let text: [u8; 128] = [0; 128]
+    let runs: [RichRun; 16] = [RichRun { kind: 0, tag_id: 0, tag_off: 0, tag_len: 0, start: 0, end: 0, depth: 0, parent: 0 }; 16]
+    let .Some(res) = format_icu_rich_into("en", pat, args, mut text, mut runs) else { assert false; return }
+    assert std.bytes.eq(text[0..res.text_len], b"hello world ")
+    assert res.run_count == 6
+    assert runs[0].kind == RUN_TAG_SPAN && runs[0].tag_id == 0 && runs[0].start == 0 && runs[0].end == 11 && runs[0].depth == 0 && runs[0].parent == NO_TAG_ID
+    assert runs[1].kind == RUN_TEXT && runs[1].start == 0 && runs[1].end == 6 && runs[1].depth == 1 && runs[1].parent == 0
+    assert runs[2].kind == RUN_TAG_SPAN && runs[2].tag_id == 1 && runs[2].start == 6 && runs[2].end == 11 && runs[2].depth == 1 && runs[2].parent == 0
+    assert runs[3].kind == RUN_TEXT && runs[3].start == 6 && runs[3].end == 11 && runs[3].depth == 2 && runs[3].parent == 2
+    assert runs[4].kind == RUN_TEXT && runs[4].start == 11 && runs[4].end == 12 && runs[4].depth == 0 && runs[4].parent == NO_TAG_ID
+    assert runs[5].kind == RUN_SELF_CLOSING && runs[5].tag_id == 2 && runs[5].start == 12 && runs[5].end == 12 && runs[5].depth == 0 && runs[5].parent == NO_TAG_ID
+
+    // Named tags and unmatched literal `<objective>` / `a < b`.
+    let lit = "Usage: /goal edit <objective> (a < b <= 5) <bold>ok</bold>"
+    let .Some(r2) = format_icu_rich_into("en", lit, empty, mut text, mut runs) else { assert false; return }
+    assert std.bytes.eq(text[0..r2.text_len], b"Usage: /goal edit <objective> (a < b <= 5) ok")
+    assert r2.run_count == 3
+    assert runs[1].kind == RUN_TAG_SPAN && runs[1].tag_id == NO_TAG_ID
+    assert std.bytes.eq(lit[runs[1].tag_off.to_u64()..runs[1].tag_off.to_u64() + runs[1].tag_len.to_u64()], b"bold")
+
+    // Interleaved/overlapping tags: `<1>` closes outside `<0>`, so `<1>` stays literal and `<0>` closes cleanly.
+    let overlap = "<0>a <1>b</0> c</1>"
+    let .Some(r3) = format_icu_rich_into("en", overlap, empty, mut text, mut runs) else { assert false; return }
+    assert std.bytes.eq(text[0..r3.text_len], b"a <1>b c</1>")
+    assert r3.run_count == 3
+    assert runs[0].kind == RUN_TAG_SPAN && runs[0].tag_id == 0 && runs[0].start == 0 && runs[0].end == 6 && runs[0].depth == 0
+    assert runs[1].kind == RUN_TEXT && runs[1].start == 0 && runs[1].end == 6 && runs[1].depth == 1 && runs[1].parent == 0
+    assert runs[2].kind == RUN_TEXT && runs[2].start == 6 && runs[2].end == 12 && runs[2].depth == 0 && runs[2].parent == NO_TAG_ID
+}
+
+test "FFI arg path matches Blood Arg path and rejects invalid pool offsets" {
+    let pool = b"countnameAlice"
+    let ffi = [
+        FfiArg { name_off: 0, name_len: 5, kind: ARG_INT, flags: 0, str_off: 0, str_len: 0, int_val: 2, float_val: 0.0 },
+        FfiArg { name_off: 5, name_len: 4, kind: ARG_STRING, flags: 0, str_off: 9, str_len: 5, int_val: 0, float_val: 0.0 },
+    ]
+    let pat = "{name} has {count, plural, one {# file} other {# files}}"
+    let out: [u8; 64] = [0; 64]
+    let .Some(n) = format_icu_ffi_into("en", pat, ffi, pool, mut out) else { assert false; return }
+    assert std.bytes.eq(out[0..n], b"Alice has 2 files")
+
+    let bad = [FfiArg { name_off: 0, name_len: 99, kind: ARG_INT, flags: 0, str_off: 0, str_len: 0, int_val: 1, float_val: 0.0 }]
+    assert format_icu_ffi_into("en", pat, bad, pool, mut out).is_none()
+}
+
+test "strict validation rejects malformed ICU and short buffers stay untouched" {
+    assert !validate_icu(b"{unclosed")
+    assert !validate_icu(b"extra}")
+    assert !validate_icu(b"{}")
+    assert !validate_icu(b"{n, plural, one {a}}")
+    assert !validate_icu(b"{n, select, a {x}}")
+    assert !validate_icu(b"{n, plural, offset:abc other {x}}")
+    assert !validate_icu(b"{n, unknown, other {x}}")
+    assert !validate_icu([0xFFu8, 0xFEu8])
+
+    let empty: [Arg; 0] = []
+    let small_t: [u8; 3] = [0xCC; 3]
+    let small_r: [RichRun; 1] = [RichRun { kind: 99, tag_id: 99, tag_off: 0, tag_len: 0, start: 0, end: 0, depth: 0, parent: 0 }; 1]
+    let .Some(res) = format_icu_rich_into("en", "<0>hello</0>", empty, mut small_t, mut small_r) else { assert false; return }
+    assert res.text_len == 5 && res.run_count == 2
+    for b in small_t { assert b == 0xCC }
+    assert small_r[0].kind == 99
+}
+
+test "deep-review ICU regressions: quoted pound brace, large float ordinal, inner close tag, double minus" {
+    // Quoted `#` crossing `}` inside plural must balance braces cleanly
+    let c1 = [Arg { name: "c", value: .Int(1) }]
+    assert (format_icu("en", "{c, plural, one {'#}'} other {x}}", c1) ?? "") == "#}"
+    assert (format_icu("en", "{c, plural, one {'# {'} other {x}}", c1) ?? "") == "# {"
+
+    // Large float in selectordinal must not trap (falls back to `other`)
+    let big = [Arg { name: "n", value: .Float(1.0e19) }]
+    assert format_icu("en", "{n, selectordinal, one {#st} other {big}}", big) == .Some("big")
+    let frac = [Arg { name: "n", value: .Float(1.5) }]
+    assert format_icu("en", "{n, selectordinal, one {first} other {other}}", frac) == .Some("other")
+
+    // Double minus string must not parse as positive number
+    let dneg = [Arg { name: "n", value: .Str("--5.5") }]
+    assert (format_icu("en", "{n, number}", dneg) ?? "") == "NaN"
+
+    // Literal `</0>` inside plural branch must not pop enclosing outer `<0>`
+    let text: [u8; 64] = [0; 64]
+    let runs: [RichRun; 8] = [RichRun {}; 8]
+    let pat = "<0>hello {c, plural, one {a</0>b} other {ok}}</0>"
+    let .Some(r) = format_icu_rich_into("en", pat, c1, mut text, mut runs) else { assert false; return }
+    assert std.bytes.eq(text[0..r.text_len], b"hello a</0>b")
+    assert runs[0].kind == RUN_TAG_SPAN && runs[0].tag_id == 0 && runs[0].start == 0 && runs[0].end == 12
+}

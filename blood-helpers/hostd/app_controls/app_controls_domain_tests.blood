@@ -1,0 +1,187 @@
+namespace hostd_app_controls
+
+priv fn parse_j(raw: str) -> hostdb.J {
+    hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { message } => {
+            assert false
+            hostdb.J.Null
+        },
+    }
+}
+
+priv fn make_test_env(dir: str) -> Option<(AppControlsState, AppControlsEnv)>
+    needs { std.sys.Fs, hostdb.Sqlite, hostdb.Os, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let db_path = std.path.join(dir, "state.sqlite")
+    let db = try { hostd_db.EmbeddedDb.open(db_path)? } catch {
+        hostd_db.DbError { .. } => return .None,
+    }
+    let state = AppControlsState.new("secret-mcp-token", "1.0.0")
+    let env = AppControlsEnv {
+        db: std.sync.Shared.new_mutex(db),
+        settings: std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(dir)),
+        bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
+        devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.new()),
+        root: dir.clone(),
+        app_version: "1.0.0",
+    }
+    .Some((state, env))
+}
+
+priv fn close_test_env(move env: AppControlsEnv) needs { hostdb.Sqlite, hostd_device_workspace.DeviceNative } {
+    env.db.with_mutex { mut db => db.clean_shutdown() }
+    std.sync.Shared.release_mutex(move env.db)
+    std.sync.Shared.release_mutex(move env.settings)
+    std.sync.Shared.release_mutex(move env.bus)
+    std.sync.Shared.release_mutex_with(move env.devices) { move d => hostd_device_workspace.WorkspaceState.close(move d) }
+}
+
+test "HTTP /mcp protocol, unknown tool, gateway read-only guard, and hook ingress" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = try { std.r#test.TempDir.with_prefix("hostd-ac-")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+        }
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Some((state, env)) = make_test_env(tmp.path()) else { assert false; return }
+        defer close_test_env(move env)
+        state.hook_secret = .Some("hk-secret")
+        let hdrs: [(str, str)] = [("host", "127.0.0.1"), ("authorization", "Bearer secret-mcp-token")]
+
+        // OPTIONS CORS, 401 unauthorized, 405 non-POST, 403 bad host, 404 wrong path.
+        assert handle_http_request_with_scope(state, env, "OPTIONS", "/mcp", "", [("host", "127.0.0.1")], [], false, .None).status == 204
+        assert handle_http_request_with_scope(state, env, "POST", "/mcp", "", [("host", "127.0.0.1")], [], false, .None).status == 401
+        assert handle_http_request_with_scope(state, env, "GET", "/mcp", "", hdrs, [], false, .None).status == 405
+        assert handle_http_request_with_scope(state, env, "POST", "/mcp", "", [("host", "evil.test"), ("authorization", "Bearer secret-mcp-token")], [], false, .None).status == 403
+        assert handle_http_request_with_scope(state, env, "POST", "/other", "", hdrs, [], false, .None).status == 404
+
+        // Parse error -> 400 -32700; notification -> 202 empty.
+        let bad = handle_http_request_with_scope(state, env, "POST", "/mcp", "", hdrs, std.bytes.of_str("{"), false, .None)
+        assert bad.status == 400 && std.text.from_utf8_lossy(bad.body).contains("-32700")
+        let notif = handle_http_request_with_scope(state, env, "POST", "/mcp", "", hdrs, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"), false, .None)
+        assert notif.status == 202 && notif.body.is_empty()
+
+        // initialize & tools/list & unknown/non-direct rejection.
+        let init = handle_http_request_with_scope(state, env, "POST", "/mcp", "", hdrs, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}"), false, .None)
+        assert init.status == 200 && std.text.from_utf8_lossy(init.body).contains(MCP_PROTOCOL_VERSION)
+        let list = handle_http_request_with_scope(state, env, "POST", "/mcp", "", hdrs, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"), false, .None)
+        let list_txt = std.text.from_utf8_lossy(list.body)
+        assert list.status == 200 && list_txt.contains("poracode_discover") && !list_txt.contains("\"name\":\"get_settings\"")
+
+        let non_direct = handle_http_request_with_scope(state, env, "POST", "/mcp", "", hdrs, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"get_settings\",\"arguments\":{}}}"), false, .None)
+        assert std.text.from_utf8_lossy(non_direct.body).contains("Unknown tool: get_settings")
+        let bogus = handle_http_request_with_scope(state, env, "POST", "/mcp", "", hdrs, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"no_such_tool\",\"arguments\":{}}}"), false, .None)
+        assert std.text.from_utf8_lossy(bogus.body).contains("Unknown tool: no_such_tool")
+
+        // Gateway read refuses mutating tool and recursion.
+        let ro_ref = dispatch_tool(state, env, "poracode_read", parse_j("{\"operation\":\"update_settings\",\"params\":{\"patch\":{\"themeMode\":\"dark\"}}}"), McpThreadIdentity.empty())
+        assert ro_ref is .Err(_)
+        let rec = dispatch_tool(state, env, "poracode_read", parse_j("{\"operation\":\"poracode_read\"}"), McpThreadIdentity.empty())
+        assert rec is .Err(_)
+
+        // Revoked scoped token over HTTP /mcp returns JSON-RPC -32000 error.
+        apply_app_controls_policy(mut state.scopes, 1, parse_j("{}"))
+        let mint_sc = state.mint_session_scope("t-rev", .None, [], .AppControls)
+        assert mint_sc is .Ok(_)
+        if mint_sc is .Ok((sc_tok, sc_gid)) {
+            let sc_hdrs: [(str, str)] = [("host", "127.0.0.1"), ("authorization", "Bearer $sc_tok")]
+            state.mark_scope_revoked(sc_gid)
+            let rev_resp = handle_http_request_with_scope(state, env, "POST", "/mcp", "", sc_hdrs, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}"), true, .None)
+            assert rev_resp.status == 200 && std.text.from_utf8_lossy(rev_resp.body).contains("revoked")
+        }
+
+        // Hooks endpoint enforces auth (trimmed case-insensitive Bearer), method, and sink availability.
+        assert handle_hook_event(state, "GET", [], []).status == 405
+        assert handle_hook_event(state, "POST", [("authorization", "Bearer wrong")], []).status == 401
+        assert handle_hook_event(state, "POST", [("authorization", "  bearer   hk-secret  ")], std.bytes.of_str("{}")).status == 503
+
+        // Stopped ingress refuses requests with 503.
+        state.stopped = true
+        assert handle_http_request_with_scope(state, env, "POST", "/mcp", "", hdrs, [], false, .None).status == 503
+    }
+}
+
+test "domain dispatch: settings guard, notes CAS, MCP secrets, devices, memory, desktop, self-guard" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = try { std.r#test.TempDir.with_prefix("hostd-acd-")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+        }
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Some((state, env)) = make_test_env(tmp.path()) else { assert false; return }
+        defer close_test_env(move env)
+        let id = McpThreadIdentity { thread_id: .Some("t-self"), verified: true }
+
+        // update_settings rejects privacy variants via dispatch_tool, saves valid key, enforces expectedVersion CAS.
+        assert dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"update_settings\",\"params\":{\"patch\":{\"privacy\":{\"productAnalytics\":true}}}}"), id) is .Err(_)
+        assert dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"update_settings\",\"params\":{\"patch\":{\"Privacy\":{\"crashReports\":true}}}}"), id) is .Err(_)
+        assert dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"update_settings\",\"params\":{\"patch\":{\"pri_vacy\":{}}}}"), id) is .Err(_)
+        assert dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"update_settings\",\"params\":{\"patch\":{\"themeMode\":\"dark\",\"nested\":{\"privacy\":true}}}}"), id) is .Err(_)
+        // dispatch_operation enforces disabled tools even when invoked directly.
+        let dis_id = McpThreadIdentity { thread_id: .Some("t-self"), verified: true, disabled_tools: ["get_app_info"] }
+        assert dispatch_operation(state, env, "get_app_info", parse_j("{}"), dis_id) is .Err(_)
+        let upd = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"update_settings\",\"params\":{\"patch\":{\"themeMode\":\"dark\"}}}"), id)
+        assert upd is .Ok(_)
+        assert dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"update_settings\",\"params\":{\"patch\":{\"themeMode\":\"light\"},\"expectedVersion\":999}}"), id) is .Err(_)
+        let info = dispatch_tool(state, env, "poracode_read", parse_j("{\"operation\":\"get_app_info\"}"), id)
+        assert info is .Ok(_)
+        if info is .Ok(iv) {
+            assert iv.str_at("version") == .Some("1.0.0")
+            assert iv.str_at("helperVersion") == .Some(hostd_core.HELPER_VERSION)
+        }
+
+        // Create project + test notes CAS + search.
+        let proj = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"create_project\",\"params\":{\"path\":${hostd_core.json_escape(tmp.path())},\"name\":\"Alpha\"}}"), id)
+        assert proj is .Ok(_)
+        let pid = match proj {
+            .Ok(pv) => (pv.copy_at("project").str_at("id") ?? "").to_owned(),
+            .Err(_) => "",
+        }
+        assert !pid.is_empty()
+        let saved_n = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"update_project_notes\",\"params\":{\"projectId\":\"$pid\",\"baseRevision\":null,\"replacement\":{\"doc\":null,\"todos\":[]}}}"), id)
+        assert saved_n is .Ok(_)
+        let stale_n = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"update_project_notes\",\"params\":{\"projectId\":\"$pid\",\"baseRevision\":\"stale-rev\",\"replacement\":{\"doc\":null,\"todos\":[]}}}"), id)
+        if stale_n is .Ok(sn) {
+            assert sn.str_at("status") == .Some("conflict")
+        } else { assert false }
+
+        // search requires projectId for files and finds Alpha project.
+        assert dispatch_tool(state, env, "search", parse_j("{\"query\":\"Alpha\",\"scope\":\"files\"}"), id) is .Err(_)
+        let s_res = dispatch_tool(state, env, "search", parse_j("{\"query\":\"alpha\",\"scope\":\"projects\"}"), id)
+        if s_res is .Ok(sr) {
+            assert sr.serde().contains("Alpha")
+        } else { assert false }
+
+        // MCP server add/list/update/remove preserves redacted secret and never leaks it.
+        let add_m = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"add_mcp_server\",\"params\":{\"name\":\"docs\",\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[\"--token=topsecret\"],\"env\":{\"API_KEY\":\"hiddenkey\"}}}}"), id)
+        assert add_m is .Ok(_)
+        let sid = match add_m {
+            .Ok(mv) => {
+                let raw_m = mv.serde()
+                assert !raw_m.contains("topsecret") && !raw_m.contains("hiddenkey")
+                assert raw_m.contains(REDACTED_VALUE)
+                (mv.copy_at("server").str_at("id") ?? "").to_owned()
+            },
+            .Err(_) => "",
+        }
+        assert !sid.is_empty()
+        let upd_m = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"update_mcp_server\",\"params\":{\"serverId\":\"$sid\",\"enabled\":false,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[\"--token=$REDACTED_VALUE\"],\"env\":{\"API_KEY\":\"$REDACTED_VALUE\"}}}}"), id)
+        assert upd_m is .Ok(_)
+        // Move global -> project -> global cleanly without duplication.
+        let mv_p = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"move_mcp_server\",\"params\":{\"serverId\":\"$sid\",\"destination\":\"project\",\"destinationProjectId\":\"$pid\"}}"), id)
+        assert mv_p is .Ok(_)
+        let mv_g = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"move_mcp_server\",\"params\":{\"serverId\":\"$sid\",\"sourceProjectId\":\"$pid\",\"destination\":\"global\"}}"), id)
+        assert mv_g is .Ok(_)
+        let rem_m = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"remove_mcp_server\",\"params\":{\"serverId\":\"$sid\"}}"), id)
+        assert rem_m is .Ok(_)
+
+        // Self-action guard, unverified device/memory refusal, headless desktop behavior, and launch override guard.
+        let self_int = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"interrupt_thread\",\"params\":{\"threadId\":\"t-self\"}}"), id)
+        assert self_int is .Err(msg) && msg.contains("your own thread")
+        assert dispatch_tool(state, env, "poracode_read", parse_j("{\"operation\":\"list_devices\"}"), McpThreadIdentity { thread_id: .Some("t-self"), verified: false }) is .Err(_)
+        assert dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"manage_memory\",\"params\":{\"action\":\"list\"}}"), McpThreadIdentity.empty()) is .Err(_)
+        assert has_untrusted_launch_overrides("spawnAgent", parse_j("{\"binaryPath\":\"/bin/sh\"}"))
+        let open_t = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"open_thread\",\"params\":{\"threadId\":\"t-1\"}}"), id)
+        if open_t is .Ok(ov) { assert ov.bool_at("opened") == .Some(false) } else { assert false }
+        let ntf = dispatch_tool(state, env, "poracode_run", parse_j("{\"operation\":\"notify_user\",\"params\":{\"title\":\"Hi\"}}"), id)
+        if ntf is .Ok(nv) { assert nv.bool_at("delivered") == .Some(false) } else { assert false }
+        assert dispatch_tool(state, env, "poracode_read", parse_j("{\"operation\":\"list_local_ports\"}"), id) is .Err(_)
+    }
+}

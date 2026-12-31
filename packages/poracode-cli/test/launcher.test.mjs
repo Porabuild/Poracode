@@ -1223,53 +1223,19 @@ void test("runCli answers --version and --help without touching the cache", asyn
   output.length = 0;
   assert.equal(await runCli(["--help"], { stdout }), 0);
   const help = output.join("");
-  assert.match(help, /start server \+ open web app/u);
-  assert.match(help, /serve or --no-open for server only/u);
-  assert.match(help, /poracode pair\|connect.*\[--json\]/u);
   assert.match(help, /--base-dir PATH/u);
-  assert.match(help, /poracode auth list\|accounts\|methods\|login\|logout/u);
-  assert.match(help, /poracode pairings create/u);
-  assert.match(help, /service install\|start\|stop\|restart\|status\|uninstall --prefix PATH/u);
-  assert.match(help, /One registration per explicit installed prefix/u);
-  assert.match(help, /remove\|unset-env/u);
   assert.match(help, /PORACODE_SERVER_TARBALL/u);
-  assert.match(help, /--effective/u);
-  assert.match(help, /--prompt-env NAME/u);
-  assert.match(help, /--env-stdin/u);
-  assert.match(help, /poracode setup/u);
-  assert.match(help, /--profile-env/u);
-  assert.match(help, /--new-profile ID --driver DRIVER/u);
-  assert.match(help, /--profile-config-file JSON/u);
-  assert.match(help, /providers list\|catalog\|drivers\|install/u);
-  assert.match(help, /not installation\/account status/u);
-  assert.match(help, /local-admin v5/u);
-  assert.match(help, /scripts supply an explicit ID/u);
-  assert.match(help, /--shutdown-drain-deadline-ms/u);
-  assert.match(help, /poracode providers configure --help/u);
-  assert.match(help, /poracode auth login --help/u);
-  assert.match(help, /poracode plugins list\|refresh/u);
-  assert.match(help, /poracode plugins catalogs list\|add\|inspect\|refresh\|remove/u);
-  assert.match(help, /poracode plugins inspect\|install\|update CATALOG_ID ENTRY/u);
-  assert.match(help, /--review-digest SHA256/u);
-  assert.match(help, /poracode plugins accounts login PLUGIN --server NAME --label TEXT/u);
-  assert.match(help, /poracode mcp auth status\|login\|logout SERVER_ID/u);
-  assert.match(help, /Provider logins, plugin service accounts and user MCP OAuth are separate/u);
-  assert.match(help, /poracode sessions list/u);
-  assert.match(help, /poracode sessions stop THREAD_ID/u);
-  assert.match(help, /systemd --user, Windows scheduled task, or macOS launchd/u);
-  assert.match(help, /Windows and macOS require a logged-on graphical user/u);
-  assert.doesNotMatch(help, /systemd user manager only/u);
-  assert.match(help, /poracode mcp list\|inspect/u);
-  assert.match(help, /mcp list\|inspect\|enable\|disable\|remove/u);
-  assert.match(help, /local-admin v6/u);
-  assert.match(help, /mcp add\|configure SERVER_ID/u);
-  assert.match(help, /--config-file JSON \| --config-stdin/u);
-  assert.match(help, /local-admin v7/u);
-  assert.match(help, /refuses a changed target/u);
-  assert.match(help, /removal requires typed confirmation or --yes/u);
-  assert.match(help, /local-admin v4/u);
-  assert.match(help, /completion bash\|zsh\|fish\|powershell/u);
-  assert.match(help, /No shell profile is edited/u);
+  // It names every command of the native overview, which a user sees after the download.
+  const own = readFileSync(
+    new URL("../../../blood-helpers/poracode-cli/help_own.blood", import.meta.url),
+    "utf8",
+  );
+  const overview = own.slice(own.indexOf('OVERVIEW: str = r#"'), own.indexOf('"#'));
+  const commands = [...overview.matchAll(/^  ([a-z][a-z, -]*?) {2,}[A-Z]/gmu)]
+    .flatMap((match) => match[1].split(", "))
+    .filter((name) => name !== "poracode" && name !== "version");
+  assert(commands.length > 20, commands.join());
+  for (const name of commands) assert.match(help, new RegExp(`\\b${name}\\b`, "u"), name);
 });
 
 void test("resolveRuntimeDir selects the manifest entry and reports offline installs", async () => {

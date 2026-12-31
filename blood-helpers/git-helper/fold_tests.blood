@@ -1,0 +1,20 @@
+namespace git_helper
+
+test "NFD, combining marks, Hangul and full lowercasing" {
+    assert fold("src/Café.ts") == "src/cafe.ts"
+    assert fold("Cafe\u{0301}.ts") == "cafe.ts"
+    assert fold("über_señor.md") == "uber_senor.md"
+    assert fold("ḃeta.ts") == "beta.ts"
+    assert fold("가.ts") == "\u{1100}\u{1161}.ts"
+    assert fold("a\u{0903}\u{20dd}") == "a"
+    assert fold("אב־גד") == "אב־גד"
+    assert fold("đelta.ts") == "đelta.ts"
+    assert fold("İstanbul.ts") == "istanbul.ts"
+    assert fold("ΟΣ") == "ος"
+    assert fold("ΟΣ.ts") == "οσ.ts"
+    assert fold("ΟΣΑ.ts") == "οσα.ts"
+    assert fold("ΟΣ-Α.ts") == "ος-α.ts"
+    assert fold("AΣ\u{0345}") == "aς"
+    assert natural("file2", "file10") is .Less
+    assert utf16_len("a🦊e") == 4
+}

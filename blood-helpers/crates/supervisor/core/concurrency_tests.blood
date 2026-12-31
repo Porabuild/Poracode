@@ -1,0 +1,59 @@
+namespace supervisor
+
+test "competing admissions cannot wrap the final generation" {
+    let identity = CustodyGuard.new(.{ bytes: [1u8; 32] }, .{ value: 7 })
+    let owner = SupervisorAdmissionGuard.new(identity)
+    owner.count.store(std.u64.MAX - 1, .Release)
+    provide { std.tasks.PoolTasks } {
+        let outcomes = std.tasks.for_n_bounded(8, 3) { worker =>
+            try owner.admit(.{ thread_id: "thread-$worker", command: "agent", cwd: "/tmp" })
+        }
+        let winners = 0u64
+        let rejected = 0u64
+        for result in outcomes {
+            if result is .Ok(spec) {
+                assert spec.execution_generation_hex() == "0000000000000000ffffffffffffffff"
+                winners += 1
+            }
+            if result is .Err(.GenerationExhausted) { rejected += 1 }
+        }
+        assert winners == 1 && rejected == 7
+    }
+    assert owner.issued() == std.u64.MAX
+}
+
+test "concurrent producers share a single sequence and never consume refused payloads" {
+    let b = RuntimeEventBuffer.new(.{
+        max_pending_events_per_thread: 64, max_pending_events_global: 64,
+        max_pending_bytes_per_thread: 1024, max_pending_bytes_global: 1024
+    })
+    defer RuntimeEventBuffer.close(move b)
+    provide { std.tasks.PoolTasks } {
+        let results = std.tasks.for_n_bounded(8, 3) { worker =>
+            let accepted = 0u64
+            let blocked = 0u64
+            for i in 0..25 {
+                let value = std.json.Value.from_u64(worker * 25 + i)
+                let result = try b.enqueue("thread", mut value)
+                if result.is_ok() && value.is_null() { accepted += 1 }
+                if result is .Err(.Backpressure { scope: .Thread, .. }) &&
+                    value.as_u64() == .Some(worker * 25 + i) { blocked += 1 }
+            }
+            (accepted, blocked)
+        }
+        let accepted = 0u64
+        let blocked = 0u64
+        for pair in results { accepted += pair.0; blocked += pair.1 }
+        assert accepted == 64 && blocked == 136
+    }
+    let bytes = b.pending_bytes()
+    let .Some(batch) = b.drain_thread("thread") else { assert false; return }
+    assert batch.events.len() == 64 && batch.estimated_bytes == bytes
+    let ids: Set<u64> = Set.new()
+    for i in 0..batch.events.len() {
+        assert batch.events[i].seq == i + 1
+        assert ids.insert(batch.events[i].event.as_u64() ?? 200)
+    }
+    assert !ids.contains(200) && b.pending_bytes() == 0 && b.is_empty()
+    assert b.append("thread", .Null)?.seq == 65
+}

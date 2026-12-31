@@ -1,0 +1,139 @@
+namespace supervisor_host_core
+
+// Mirrors native_supervisor/acp_sign_in.rs: ACP authenticate and logout
+// JSON-RPC 2.0 exchange, refusing agent-initiated requests with -32601.
+pub const ACP_SIGN_IN_CANCELLED: str = "Provider login cancelled."
+pub const ACP_LOGOUT_UNSUPPORTED: str = "ACP logout is not supported by this agent."
+pub const ACP_AUTHENTICATE_TIMEOUT_MS: u64 = 600000
+pub const ACP_LOGOUT_TIMEOUT_MS: u64 = 120000
+
+pub struct AcpSignInExchange {
+    pub sent_frames: Vec<str> = []
+    pub incoming_queue: Vec<str> = []
+    pub next_read_idx: u64 = 0
+}
+
+pub fn AcpSignInExchange.new(move replies: Vec<str>) -> AcpSignInExchange {
+    AcpSignInExchange { incoming_queue: replies }
+}
+
+priv fn build_jsonrpc_request(id: u64, method: str, params: hostdb.J) -> str {
+    let frame = hostdb.J.object()
+    frame.set_text("jsonrpc", "2.0")
+    frame.set("id", .Int(id.to_i64()))
+    frame.set_text("method", method)
+    frame.set("params", params.clone())
+    frame.serde()
+}
+
+priv fn build_method_not_found_reply(request_id: hostdb.J) -> str {
+    let err = hostdb.J.object()
+    err.set("code", .Int(-32601))
+    err.set_text("message", "Method not found")
+    let reply = hostdb.J.object()
+    reply.set_text("jsonrpc", "2.0")
+    reply.set("id", request_id.clone())
+    reply.set("error", move err)
+    reply.serde()
+}
+
+priv fn acp_request(
+    mut peer: AcpSignInExchange,
+    id: u64,
+    method: str,
+    params: hostdb.J,
+    cancelled: bool,
+    client_version: str
+) -> Result<hostdb.J, str> {
+    let _ = client_version
+    peer.sent_frames.push(build_jsonrpc_request(id, method, params))
+    loop {
+        if cancelled {
+            return .Err(ACP_SIGN_IN_CANCELLED)
+        }
+        if peer.next_read_idx >= peer.incoming_queue.len() {
+            return .Err("The ACP agent stopped before answering $method.")
+        }
+        let raw = peer.incoming_queue[peer.next_read_idx].clone()
+        peer.next_read_idx += 1
+        let msg = hostdb.parse_json(raw) catch {
+            hostdb.Unreadable { .. } => continue
+        }
+        if !msg.is_object() { continue }
+        if msg.has("method") {
+            if msg.get("id") is .Some(req_id) && !req_id.is_null() {
+                peer.sent_frames.push(build_method_not_found_reply(req_id.to_owned()))
+            }
+            continue
+        }
+        if msg.unsigned_at("id") != .Some(id) {
+            continue
+        }
+        if msg.get("error") is .Some(err_node) && !err_node.is_null() {
+            let detail_raw = (err_node.str_at("message") ?? "unknown error").to_owned()
+            let limit = std.num.min(detail_raw.len(), 300u64)
+            let detail = detail_raw[0..limit].clone()
+            return .Err("ACP $method failed: $detail")
+        }
+        return .Ok(msg.copy_at("result"))
+    }
+}
+
+priv fn acp_initialize(
+    mut peer: AcpSignInExchange,
+    cancelled: bool,
+    client_version: str
+) -> Result<hostdb.J, str> {
+    let info = hostdb.J.object()
+    info.set_text("name", "poracode-auth")
+    info.set_text("version", client_version)
+    let params = hostdb.J.object()
+    params.set("protocolVersion", .Int(1))
+    params.set("clientInfo", move info)
+    acp_request(mut peer, 1, "initialize", params, cancelled, client_version)
+}
+
+pub fn acp_authenticate_over(
+    mut peer: AcpSignInExchange,
+    method_id: str,
+    cancelled: bool,
+    client_version: str
+) -> Result<(), str> {
+    let init = acp_initialize(mut peer, cancelled, client_version)?
+    let found = false
+    if init.array_at("authMethods") is .Some(methods) {
+        for m in methods {
+            if m.str_at("id") == .Some(method_id) {
+                found = true
+                break
+            }
+        }
+    }
+    if !found {
+        return .Err("ACP auth method not found: $method_id")
+    }
+    let params = hostdb.J.object()
+    params.set_text("methodId", method_id)
+    let _ = acp_request(mut peer, 2, "authenticate", params, cancelled, client_version)?
+    .Ok(())
+}
+
+pub fn acp_logout_over(
+    mut peer: AcpSignInExchange,
+    client_version: str
+) -> Result<(), str> {
+    let init = acp_initialize(mut peer, false, client_version)?
+    let supports = false
+    if init.get("agentCapabilities") is .Some(caps) && caps.is_object() {
+        if caps.get("auth") is .Some(auth) && auth.is_object() {
+            if auth.get("logout") is .Some(lo) {
+                supports = lo.is_object() || lo.as_bool() == .Some(true)
+            }
+        }
+    }
+    if !supports {
+        return .Err(ACP_LOGOUT_UNSUPPORTED)
+    }
+    let _ = acp_request(mut peer, 2, "logout", hostdb.J.object(), false, client_version)?
+    .Ok(())
+}

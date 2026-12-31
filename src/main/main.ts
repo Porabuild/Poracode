@@ -1,8 +1,8 @@
 import { startNodePerformanceDiagnostics } from "@/shared/diagnostics/nodePerformanceDiagnostics";
-import { app } from "electron";
+import { app, protocol } from "electron";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
-import { registerLocalFileProtocolScheme } from "./attachments/localFiles";
-import { registerPickerProtocolScheme } from "./browser/picker/pickerProtocol";
+import { LOCAL_FILE_PRIVILEGED_SCHEMES } from "./attachments/localFiles";
+import { PICKER_PRIVILEGED_SCHEME } from "./browser/picker/pickerProtocol";
 import { buildBrowserUserAgent } from "./browser/userAgent";
 import { sampleElectronAppMetrics } from "./diagnostics/appMetricsSample";
 import { shouldStartMinimized } from "./startupSettings";
@@ -141,8 +141,9 @@ desktopApp.performanceDiagnostics =
     sampleAppMetrics: sampleElectronAppMetrics,
   }) ?? null;
 
-registerLocalFileProtocolScheme();
-registerPickerProtocolScheme();
+// Electron allows only one registerSchemesAsPrivileged call; subsequent calls
+// replace earlier registrations, so register every privileged scheme together.
+protocol.registerSchemesAsPrivileged([...LOCAL_FILE_PRIVILEGED_SCHEMES, PICKER_PRIVILEGED_SCHEME]);
 
 if (!hasSingleInstanceLock) {
   // Electron has forwarded this launch to the running app's second-instance
@@ -169,6 +170,7 @@ if (!hasSingleInstanceLock) {
         ) {
           return;
         }
+        if (desktopApp.bloodFrontend?.focus()) return;
         const [{ ensureMainWindow }, { showAndFocusWindow }] = await Promise.all([
           import("./desktopAppWindows"),
           import("./window/showAndFocusWindow"),
@@ -214,7 +216,6 @@ if (!hasSingleInstanceLock) {
             resourcesDir: process.resourcesPath,
             executablePath: process.execPath,
             appVersion: app.getVersion(),
-            electronVersion: process.versions.electron,
             channel,
             appDataDir: app.getPath("appData"),
             path: process.env.PATH ?? "",
@@ -242,6 +243,8 @@ if (!hasSingleInstanceLock) {
 }
 
 app.on("will-quit", () => {
+  void desktopApp.bloodFrontend?.dispose();
+  desktopApp.bloodFrontend = null;
   desktopApp.backendHostClient?.dispose();
   desktopApp.backendHostClient = null;
   desktopApp.backendStateStore = null;
@@ -250,6 +253,12 @@ app.on("will-quit", () => {
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform === "darwin" || desktopApp.tray?.available) return;
+  if (
+    process.platform === "darwin" ||
+    desktopApp.tray?.available ||
+    desktopApp.bloodFrontend?.isActive
+  ) {
+    return;
+  }
   app.quit();
 });

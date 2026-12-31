@@ -1,0 +1,115 @@
+namespace git_helper
+
+@budget(max_heap_allocs: 0)
+priv fn mapping(ranges: [u32], cp: u32, fallback: u32) -> u32 {
+    let lo: u64 = 0
+    let hi = ranges.len() / 3
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let at = mid * 3
+        if cp < ranges[at] { hi = mid }
+        else if cp > ranges[at + 1] { lo = mid + 1 }
+        else { return ranges[at + 2] }
+    }
+    fallback
+}
+
+priv fn bases(raw: str) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(raw.len())
+    for cp in raw.chars() {
+        if cp >= 0xac00 && cp <= 0xd7a3 {
+            let code = cp - 0xac00
+            let _ = bytes.push_scalar(0x1100 + code / 588)
+            let _ = bytes.push_scalar(0x1161 + (code / 28) % 21)
+            if code % 28 != 0 { let _ = bytes.push_scalar(0x11a7 + code % 28) }
+        } else if cp >= 0x16d68 && cp <= 0x16d6a {
+            let _ = bytes.push_scalar(if cp == 0x16d68 { 0x16d67 } else { 0x16d63 })
+            let _ = bytes.push_scalar(0x16d67)
+            if cp == 0x16d6a { let _ = bytes.push_scalar(0x16d67) }
+        } else {
+            let mapped = mapping(DECOMPOSE, cp, cp)
+            if mapped != 0 || cp == 0 { let _ = bytes.push_scalar(mapped) }
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move bytes)
+}
+
+priv fn followed_by_letter(text: str, offset: u64) -> bool {
+    let i = offset
+    while i < text.len() {
+        let next = std.text.decode_char(text, i)
+        let kind = mapping(SIGMA_CONTEXT, next.c, 0)
+        if kind != 1 { return kind == 2 }
+        i += next.len
+    }
+    false
+}
+
+priv fn lowercase(raw: str) -> str {
+    if std.text.is_ascii(raw) { return std.text.ascii_lower_str(raw) }
+    if !raw.contains("Σ") && !raw.contains("İ") { return std.text.lower(raw) }
+    let out = ""
+    let preceded = false
+    let i: u64 = 0
+    while i < raw.len() {
+        let decoded = std.text.decode_char(raw, i)
+        i += decoded.len
+        if decoded.c == 0x3a3 && preceded && !followed_by_letter(raw, i) { out.push("ς") }
+        else if decoded.c == 0x130 { out.push("i\u{307}") }
+        else { std.text.push_char(mut out, std.text.lower_char(decoded.c)) }
+        let kind = mapping(SIGMA_CONTEXT, decoded.c, 0)
+        if kind != 1 { preceded = kind == 2 }
+    }
+    out
+}
+
+priv fn fold(raw: str) -> str {
+    if std.text.is_ascii(raw) { std.text.ascii_lower_str(raw) } else { lowercase(bases(raw)) }
+}
+
+priv fn utf16_len(text: str) -> u64 {
+    if std.text.is_ascii(text) { return text.len() }
+    let n: u64 = 0
+    for ch in text.chars() { n += if ch >= 65536 { 2 } else { 1 } }
+    n
+}
+
+priv fn digit_end(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+    i
+}
+
+priv fn natural(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let x = a.byte(i)
+        let y = b.byte(j)
+        if std.text.is_ascii_digit(x) && std.text.is_ascii_digit(y) {
+            let stop_a = digit_end(a, i)
+            let stop_b = digit_end(b, j)
+            while i < stop_a && a.byte(i) == 48 { i += 1 }
+            while j < stop_b && b.byte(j) == 48 { j += 1 }
+            if stop_a - i != stop_b - j { return std.Ord.cmp(stop_a - i, stop_b - j) }
+            let cmp = std.text.cmp(a[i..stop_a], b[j..stop_b])
+            if !(cmp is .Equal) { return cmp }
+            i = stop_a
+            j = stop_b
+        } else if x < 128 && y < 128 {
+            let cmp = std.Ord.cmp(std.text.ascii_lower(x), std.text.ascii_lower(y))
+            if !(cmp is .Equal) { return cmp }
+            i += 1
+            j += 1
+        } else {
+            let left = std.text.decode_char(a, i)
+            let right = std.text.decode_char(b, j)
+            let cmp = std.text.cmp(fold(std.text.from_scalar(left.c)), fold(std.text.from_scalar(right.c)))
+            if !(cmp is .Equal) { return cmp }
+            i += left.len
+            j += right.len
+        }
+    }
+    if a.len() != b.len() { return std.Ord.cmp(a.len(), b.len()) }
+    std.text.cmp(a, b)
+}

@@ -1,0 +1,76 @@
+namespace computer_use
+
+@repr(C)
+@derive(Copy)
+priv struct WindowInfo {
+    id: i64 = 0, frame: Rect = Rect {}, pid: u32 = 0, flags: u32 = 0
+}
+
+priv struct Window {
+    info: WindowInfo = WindowInfo {},
+    app: str = "", name: str = "", title: str = "", source: str = ""
+}
+
+priv fn write_rect(mut w: std.json.Writer, r: Rect) {
+    w.field_i64("x", r.x.to_i64())
+    w.field_i64("y", r.y.to_i64())
+    w.field_i64("width", r.width.to_i64())
+    w.field_i64("height", r.height.to_i64())
+}
+
+priv fn write_window(mut w: std.json.Writer, window: Window) {
+    w.begin_object()
+    w.field_str("app", window.app)
+    w.field_i64("id", window.info.id)
+    w.field_str("title", window.title)
+    write_rect(mut w,window.info.frame)
+    if window.info.flags & 16 == 0 { w.field_u64("pid", window.info.pid.to_u64()) }
+    if !window.name.is_empty() { w.field_str("displayName",window.name) }
+    if window.info.flags & 8 == 0 { w.field_bool("minimized", window.info.flags & 1 != 0) }
+    if !window.source.is_empty() { w.field_str("source", window.source) }
+    w.end_object()
+}
+
+priv fn window_json(window: Window) -> str {
+    let w = std.json.Writer.new()
+    write_window(mut w, window)
+    std.json.Writer.finish(move w)
+}
+
+priv fn write_windows(mut w: std.json.Writer, windows: Vec<Window>) {
+    w.begin_array()
+    for window in windows { write_window(mut w,window) }
+    w.end_array()
+}
+
+priv fn windows_json(windows: Vec<Window>) -> str {
+    let w = std.json.Writer.new()
+    write_windows(mut w,windows)
+    std.json.Writer.finish(move w)
+}
+
+priv fn ascii_lower(s: str) -> str { std.text.ascii_lower_str(s) }
+
+priv fn id_leaf(app: str) -> str {
+    let at = app.len()
+    while at > 0 && app.byte(at-1) != 47 && app.byte(at-1) != 92 { at -= 1 }
+    app[at..app.len()].clone()
+}
+
+priv fn app_leaf(app: str) -> str {
+    let leaf = id_leaf(app)
+    if (try leaf.rfind(".")) is .Ok(index) && index > 0 { return leaf[0..index].clone() }
+    leaf
+}
+
+priv fn matches_app(window: Window, app: str) -> bool {
+    let wanted = trimmed(app)
+    if wanted.is_empty() || ascii_lower(window.app) == ascii_lower(wanted) { return true }
+    let leaf = ascii_lower(app_leaf(wanted))
+    !leaf.is_empty() && (ascii_lower(window.name) == leaf || ascii_lower(app_leaf(window.app)) == leaf)
+}
+
+priv fn trimmed(value: str) -> str {
+    let v = wire.trim(value)
+    v[0..v.len()].clone()
+}

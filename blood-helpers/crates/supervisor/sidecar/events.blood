@@ -1,0 +1,124 @@
+namespace sidecar
+
+@derive(Eq)
+pub enum Event {
+    Hello { protocol_version: u32, sidecar_version: str },
+    SessionStarted(str),
+    RuntimeEvent { session_id: str, event: std.json.Value },
+    TurnCompleted { session_id: str, turn_id: str, stop_reason: Option<str> },
+    SessionStatus {
+        session_id: str, status: str, attention: Option<str>,
+        provider_session_id: Option<str>, slash_commands: Option<std.json.Value>
+    },
+    RpcResult {
+        rpc_id: str, session_id: Option<str>, ok: bool,
+        result: Option<std.json.Value>, error: Option<str>
+    },
+    Error { session_id: Option<str>, code: str, message: str, fatal: bool }
+}
+
+@derive(Copy, Eq)
+priv enum EventKind { Hello, SessionStarted, RuntimeEvent, TurnCompleted, SessionStatus, RpcResult, Error, Unknown }
+
+priv fn event_kind(tag: str) -> EventKind {
+    match tag {
+        "hello" => .Hello, "session_started" => .SessionStarted, "runtime_event" => .RuntimeEvent,
+        "turn_completed" => .TurnCompleted, "session_status" => .SessionStatus,
+        "rpc_result" => .RpcResult, "error" => .Error, _ => .Unknown
+    }
+}
+
+priv fn known_event(tag: str) -> bool { event_kind(tag) != .Unknown }
+
+pub fn Event.parse_line(line: str) -> Event fails { WireError } {
+    let doc = frame_document(line, known_event)?
+    let node = doc.root()
+    match event_kind(frame_tag(node)?) {
+        .Hello => {
+            check_record(node, 3)?
+            .Hello { protocol_version: protocol(node)?, sidecar_version: text(node, "sidecarVersion", 2)? }
+        },
+        .SessionStarted => {
+            check_record(node, 2)?
+            .SessionStarted(text(node, "sessionId", 1)?)
+        },
+        .RuntimeEvent => {
+            check_record(node, 3)?
+            .RuntimeEvent { session_id: text(node, "sessionId", 1)?, event: payload(mandatory(node, "event", 2)?) }
+        },
+        .TurnCompleted => {
+            check_record(node, 4)?
+            .TurnCompleted { session_id: text(node, "sessionId", 1)?, turn_id: text(node, "turnId", 2)?,
+                stop_reason: maybe_text(node, "stopReason", 3)? }
+        },
+        .SessionStatus => {
+            check_record(node, 6)?
+            .SessionStatus { session_id: text(node, "sessionId", 1)?, status: text(node, "status", 2)?,
+                attention: maybe_text(node, "attention", 3)?, provider_session_id: maybe_text(node, "providerSessionId", 4)?,
+                slash_commands: maybe_value(node, "slashCommands", 5)? }
+        },
+        .RpcResult => {
+            check_record(node, 6)?
+            .RpcResult { rpc_id: text(node, "rpcId", 1)?, session_id: maybe_text(node, "sessionId", 2)?,
+                ok: flag(node, "ok", 3)?, result: maybe_value(node, "result", 4)?, error: maybe_text(node, "error", 5)? }
+        },
+        .Error => {
+            check_record(node, 5)?
+            .Error { session_id: maybe_text(node, "sessionId", 1)?, code: text(node, "code", 2)?,
+                message: text(node, "message", 3)?, fatal: flag(node, "fatal", 4)? }
+        },
+        .Unknown => fail tag_error(node, false)
+    }
+}
+
+pub fn Event.to_line(event: Event) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match event {
+        .Hello { protocol_version, sidecar_version } => {
+            w.field_str("type", "hello")
+            w.field_u64("protocolVersion", protocol_version.to_u64())
+            w.field_str("sidecarVersion", sidecar_version)
+        },
+        .SessionStarted(session_id) => {
+            w.field_str("type", "session_started")
+            w.field_str("sessionId", session_id)
+        },
+        .RuntimeEvent { session_id, event: body } => {
+            w.field_str("type", "runtime_event")
+            w.field_str("sessionId", session_id)
+            w.field("event", body)
+        },
+        .TurnCompleted { session_id, turn_id, stop_reason } => {
+            w.field_str("type", "turn_completed")
+            w.field_str("sessionId", session_id)
+            w.field_str("turnId", turn_id)
+            w.field_opt("stopReason", stop_reason)
+        },
+        .SessionStatus { session_id, status, attention, provider_session_id, slash_commands } => {
+            w.field_str("type", "session_status")
+            w.field_str("sessionId", session_id)
+            w.field_str("status", status)
+            w.field_opt("attention", attention)
+            w.field_opt("providerSessionId", provider_session_id)
+            w.field_opt("slashCommands", slash_commands)
+        },
+        .RpcResult { rpc_id, session_id, ok, result, error } => {
+            w.field_str("type", "rpc_result")
+            w.field_str("rpcId", rpc_id)
+            w.field_opt("sessionId", session_id)
+            w.field_bool("ok", ok)
+            w.field_opt("result", result)
+            w.field_opt("error", error)
+        },
+        .Error { session_id, code, message, fatal } => {
+            w.field_str("type", "error")
+            w.field_opt("sessionId", session_id)
+            w.field_str("code", code)
+            w.field_str("message", message)
+            w.field_bool("fatal", fatal)
+        }
+    }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}

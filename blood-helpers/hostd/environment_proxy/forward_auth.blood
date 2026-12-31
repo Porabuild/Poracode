@@ -1,0 +1,305 @@
+namespace hostd_environment_proxy
+
+pub const FORWARD_COOKIE_NAME: str = "__Host-poracode-forward"
+pub const ENTER_TTL_MS: u64 = 600000
+pub const EXCHANGE_TTL_MS: u64 = 60000
+pub const SESSION_TTL_MS: u64 = 43200000
+pub const MAX_ENTERS: u64 = 4096
+pub const MAX_EXCHANGES: u64 = 8192
+pub const MAX_SESSIONS: u64 = 4096
+
+pub struct RelayForwardOrigin {
+    pub base_url: str
+    pub owner_id: str
+}
+
+pub fn derive_forward_owner(secret: str, desktop_id: str) -> Result<str, str> needs { oscrypto.Native } {
+    if desktop_id.is_empty() { return .Err("Invalid forward origin identity.") }
+    let .Some(key) = (try std.enc.base64_decode_vec_with(std.bytes.of_str(secret), .UrlNoPad, .Strict)).ok() else {
+        return .Err("Invalid forward origin identity.")
+    }
+    if key.len() != 32 {
+        return .Err("Invalid forward origin identity.")
+    }
+    let msg = std.bytes.Bytes.with_capacity(32 + desktop_id.len())
+    msg.push_str("poracode-forward-origin-v1")
+    msg.push_byte(0)
+    msg.push_str(desktop_id)
+    let .Some(digest) = oscrypto.hmac(key, msg) else {
+        return .Err("Invalid forward origin identity.")
+    }
+    if digest.len() < 12 { return .Err("Invalid forward origin identity.") }
+    let first12 = Vec.with_capacity<u8>(12)
+    for i in 0..12 { first12.push(digest[i]) }
+    .Ok(std.enc.hex_str(first12))
+}
+
+priv fn valid_domain_host(host: str) -> bool {
+    if host.is_empty() || host.len() > 193 { return false }
+    for label in host.split(".") {
+        if label.is_empty() || label.len() > 63 { return false }
+        if label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            let b = label.byte(i)
+            let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
+            if !ok { return false }
+        }
+    }
+    true
+}
+
+pub fn valid_forward_origin(origin: RelayForwardOrigin) -> bool {
+    if origin.owner_id.len() != 24 { return false }
+    for i in 0..24 {
+        let b = origin.owner_id.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+    }
+    if !origin.base_url.starts_with("https://") { return false }
+    let rest = origin.base_url[8..origin.base_url.len()].clone()
+    if rest.contains("/") || rest.contains("?") || rest.contains("#") || rest.contains("@") { return false }
+    let host = rest.clone()
+    if (try rest.find(":")) is .Ok(ci) {
+        host = rest[0..ci].clone()
+        let p = (try std.num.parse_u64(rest[ci + 1..rest.len()].clone())).ok() ?? 0
+        if p == 0 || p > 65535 { return false }
+    }
+    valid_domain_host(host)
+}
+
+priv fn uuid_simple(id: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(32)
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if b != 45 { out.push_byte(b) }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn origin_for(origin: RelayForwardOrigin, forward_id: str) -> Option<str> {
+    if !valid_uuid_str(forward_id) || !valid_forward_origin(origin) { return .None }
+    let authority = origin.base_url[8..origin.base_url.len()].clone()
+    let simple = uuid_simple(forward_id)
+    .Some("https://f-${origin.owner_id}-$simple.$authority")
+}
+
+priv fn valid_origin_for_id(forward_id: str, origin: str) -> bool {
+    if !valid_uuid_str(forward_id) || !origin.starts_with("https://") { return false }
+    let rest = origin[8..origin.len()].clone()
+    if rest.contains("/") || rest.contains("?") || rest.contains("#") || rest.contains("@") { return false }
+    let .Some(dot) = (try rest.find(".")).ok() else { return false }
+    let label = rest[0..dot].clone()
+    let base = rest[dot + 1..rest.len()].clone()
+    let suffix = "-${uuid_simple(forward_id)}"
+    if base.is_empty() || !label.starts_with("f-") || !label.ends_with(suffix) { return false }
+    let owner = label[2..label.len() - suffix.len()].clone()
+    if owner.len() != 24 { return false }
+    for i in 0..24 {
+        let b = owner.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+    }
+    true
+}
+
+priv fn valid_token43(value: str) -> bool {
+    if value.len() != 43 { return false }
+    for i in 0..43 {
+        let b = value.byte(i)
+        if !is_ascii_alnum(b) && b != 45 && b != 95 { return false }
+    }
+    true
+}
+
+pub fn is_reserved_forward_cookie_name(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name.trim())
+    low == "__host-poracode-forward" || low == "lc_forward" || low == "lc_relay"
+}
+
+pub fn strip_reserved_forward_cookies(raw: str) -> Option<str> {
+    let kept: Vec<str> = []
+    for part in raw.split(";") {
+        let trimmed = part.trim()
+        let eq = (try trimmed.find("=")).ok() ?? continue
+        let name = trimmed[0..eq].trim()
+        if !is_reserved_forward_cookie_name(name) {
+            kept.push(trimmed)
+        }
+    }
+    if kept.is_empty() { return .None }
+    let out = std.bytes.Bytes.new()
+    for i in 0..kept.len() {
+        if i > 0 { out.push_str("; ") }
+        out.push_str(kept[i])
+    }
+    .Some(std.bytes.Bytes.into_str_lossy(move out))
+}
+
+pub fn strict_forward_cookie(header: str) -> Option<str> {
+    let found: Option<str> = .None
+    for crumb in header.split(";") {
+        let .Some(eq) = (try crumb.find("=")).ok() else { continue }
+        let name = crumb[0..eq].trim()
+        let val = crumb[eq + 1..crumb.len()].trim()
+        if name == FORWARD_COOKIE_NAME {
+            if found.is_some() { return .None }
+            found = .Some(val)
+        }
+    }
+    let .Some(tok) = found else { return .None }
+    if valid_token43(tok) { .Some(tok) } else { .None }
+}
+
+pub struct AuthEntry {
+    pub token_hash: str
+    pub forward_id: str
+    pub origin: str
+    pub expires_at_ms: u64
+}
+
+pub struct ForwardAuthStore {
+    pub enters: Vec<AuthEntry> = []
+    pub exchanges: Vec<AuthEntry> = []
+    pub sessions: Vec<AuthEntry> = []
+}
+
+pub fn ForwardAuthStore.new() -> ForwardAuthStore { ForwardAuthStore {} }
+
+priv fn prune_entries(entries: Vec<AuthEntry>, now_ms: u64) -> Vec<AuthEntry> {
+    let kept: Vec<AuthEntry> = []
+    for e in entries {
+        if e.expires_at_ms > now_ms { kept.push(e.clone()) }
+    }
+    kept
+}
+
+priv fn mint_token43() -> Option<str> needs { oscrypto.Native } {
+    let raw = oscrypto.random(32)?
+    .Some(std.enc.base64_str(raw, .UrlNoPad))
+}
+
+pub fn ForwardAuthStore.issue_enter(mut s: ForwardAuthStore, forward_id: str, origin: str, now_ms: u64) -> Option<str>
+    needs { oscrypto.Native } {
+    if !valid_origin_for_id(forward_id, origin) { return .None }
+    s.enters = prune_entries(s.enters, now_ms)
+    if s.enters.len() >= MAX_ENTERS { return .None }
+    let tok = mint_token43()?
+    let token_hash = hostd_transport.sha256_hex_opt(tok)?
+    s.enters.push(AuthEntry {
+        token_hash,
+        forward_id: forward_id.clone(),
+        origin: origin.clone(),
+        expires_at_ms: now_ms + ENTER_TTL_MS,
+    })
+    .Some("/forward/$forward_id/enter?fwt=$tok")
+}
+
+priv fn consume_entry(
+    entries: Vec<AuthEntry>,
+    forward_id: str,
+    raw_token: str,
+    origin: str,
+    now_ms: u64
+) -> (bool, Vec<AuthEntry>) needs { oscrypto.Native } {
+    if !valid_token43(raw_token) || !valid_origin_for_id(forward_id, origin) {
+        return (false, prune_entries(entries, now_ms))
+    }
+    let .Some(h) = hostd_transport.sha256_hex_opt(raw_token) else {
+        return (false, prune_entries(entries, now_ms))
+    }
+    let matched = false
+    let kept: Vec<AuthEntry> = []
+    for e in entries {
+        if e.expires_at_ms <= now_ms { continue }
+        if !matched && hostd_transport.constant_eq(e.token_hash, h)
+            && e.forward_id == forward_id && e.origin == origin {
+            matched = true
+        } else {
+            kept.push(e.clone())
+        }
+    }
+    (matched, kept)
+}
+
+pub fn ForwardAuthStore.begin_exchange_for_origin(
+    mut s: ForwardAuthStore,
+    forward_id: str,
+    raw_token: str,
+    origin: str,
+    now_ms: u64
+) -> Option<str> needs { oscrypto.Native } {
+    if !valid_token43(raw_token) || !valid_origin_for_id(forward_id, origin) { return .None }
+    let h = hostd_transport.sha256_hex_opt(raw_token)?
+    s.enters = prune_entries(s.enters, now_ms)
+    // Keep fwt reusable across retries/reloads within its TTL.
+    let ok = for e in s.enters {
+        if hostd_transport.constant_eq(e.token_hash, h) && e.forward_id == forward_id && e.origin == origin {
+            break true
+        }
+    } else { false }
+    if !ok { return .None }
+    s.exchanges = prune_entries(s.exchanges, now_ms)
+    if s.exchanges.len() >= MAX_EXCHANGES { return .None }
+    let code = mint_token43()?
+    let code_hash = hostd_transport.sha256_hex_opt(code)?
+    s.exchanges.push(AuthEntry {
+        token_hash: code_hash,
+        forward_id: forward_id.clone(),
+        origin: origin.clone(),
+        expires_at_ms: now_ms + EXCHANGE_TTL_MS,
+    })
+    .Some("$origin/.poracode-forward/exchange?fx=$code")
+}
+
+pub fn ForwardAuthStore.complete_exchange(
+    mut s: ForwardAuthStore,
+    forward_id: str,
+    raw_code: str,
+    origin: str,
+    now_ms: u64
+) -> Option<str> needs { oscrypto.Native } {
+    let (ok, kept) = consume_entry(s.exchanges, forward_id, raw_code, origin, now_ms)
+    s.exchanges = kept
+    if !ok { return .None }
+    s.sessions = prune_entries(s.sessions, now_ms)
+    if s.sessions.len() >= MAX_SESSIONS { return .None }
+    let sid = mint_token43()?
+    let sid_hash = hostd_transport.sha256_hex_opt(sid)?
+    s.sessions.push(AuthEntry {
+        token_hash: sid_hash,
+        forward_id: forward_id.clone(),
+        origin: origin.clone(),
+        expires_at_ms: now_ms + SESSION_TTL_MS,
+    })
+    .Some(sid)
+}
+
+pub fn ForwardAuthStore.authenticate_cookie(
+    mut s: ForwardAuthStore,
+    forward_id: str,
+    cookie_header: str,
+    origin: str,
+    now_ms: u64
+) -> bool needs { oscrypto.Native } {
+    let .Some(tok) = strict_forward_cookie(cookie_header) else { return false }
+    let .Some(h) = hostd_transport.sha256_hex_opt(tok) else { return false }
+    s.sessions = prune_entries(s.sessions, now_ms)
+    for i in 0..s.sessions.len() {
+        if hostd_transport.constant_eq(s.sessions[i].token_hash, h)
+            && s.sessions[i].forward_id == forward_id && s.sessions[i].origin == origin {
+            s.sessions[i].expires_at_ms = now_ms + SESSION_TTL_MS
+            return true
+        }
+    }
+    false
+}
+
+pub fn ForwardAuthStore.revoke(mut s: ForwardAuthStore, forward_id: str) {
+    let kept_e: Vec<AuthEntry> = []
+    for e in s.enters { if e.forward_id != forward_id { kept_e.push(e.clone()) } }
+    s.enters = kept_e
+    let kept_x: Vec<AuthEntry> = []
+    for e in s.exchanges { if e.forward_id != forward_id { kept_x.push(e.clone()) } }
+    s.exchanges = kept_x
+    let kept_s: Vec<AuthEntry> = []
+    for e in s.sessions { if e.forward_id != forward_id { kept_s.push(e.clone()) } }
+    s.sessions = kept_s
+}

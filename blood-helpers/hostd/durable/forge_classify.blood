@@ -1,0 +1,247 @@
+namespace hostd_durable
+
+pub const MAX_WRAPPER_DEPTH: u64 = 8
+
+pub struct ForgeActivity {
+    pub action: str
+    pub branch: Option<str> = .None
+}
+
+priv fn is_ws(b: u8) -> bool { b == 32 || b == 9 || b == 13 }
+
+priv fn is_shell_sep(tok: str) -> bool {
+    tok == ";" || tok == "&&" || tok == "||" || tok == "|" || tok == "&" || tok == "\n"
+}
+
+priv fn is_shell_name(name: str) -> bool {
+    match name {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "pwsh" | "powershell" | "cmd" | "cmd.exe" => true,
+        _ => false,
+    }
+}
+
+priv fn base_cmd_name(tok: str) -> str {
+    let low = std.text.ascii_lower_str(tok)
+    let slash: Option<u64> = .None
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if b == 47 || b == 92 { slash = .Some(i) }
+    }
+    match slash {
+        .Some(pos) => if pos + 1 < low.len() { low[pos + 1..low.len()].clone() } else { low },
+        .None => low,
+    }
+}
+
+// Tokenizes shell commands preserving quotes and command separators.
+pub fn tokenize_shell(cmd: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = cmd.len()
+    while i < n {
+        let b = cmd.byte(i)
+        if is_ws(b) { i += 1; continue }
+        if b == 10 { out.push("\n"); i += 1; continue }
+        if b == 35 && (out.is_empty() || is_shell_sep(out[out.len() - 1])) {
+            while i < n && cmd.byte(i) != 10 { i += 1 }
+            continue
+        }
+        if b == 59 { out.push(";"); i += 1; continue }
+        if b == 38 {
+            if i + 1 < n && cmd.byte(i + 1) == 38 { out.push("&&"); i += 2 }
+            else { out.push("&"); i += 1 }
+            continue
+        }
+        if b == 124 {
+            if i + 1 < n && cmd.byte(i + 1) == 124 { out.push("||"); i += 2 }
+            else { out.push("|"); i += 1 }
+            continue
+        }
+        let buf = std.bytes.Bytes.new()
+        let quote: u8 = 0
+        while i < n {
+            let c = cmd.byte(i)
+            if quote == 0 {
+                if is_ws(c) || c == 10 || c == 59 || c == 38 || c == 124 { break }
+                if c == 39 || c == 34 { quote = c; i += 1; continue }
+                if c == 92 && i + 1 < n { buf.push_byte(cmd.byte(i + 1)); i += 2; continue }
+                buf.push_byte(c)
+                i += 1
+            } else if c == quote {
+                quote = 0
+                i += 1
+            } else if quote == 34 && c == 92 && i + 1 < n {
+                buf.push_byte(cmd.byte(i + 1))
+                i += 2
+            } else {
+                buf.push_byte(c)
+                i += 1
+            }
+        }
+        out.push(std.bytes.Bytes.into_str_lossy(move buf))
+    }
+    out
+}
+
+priv fn is_env_assign(tok: str) -> bool {
+    let eq = match try tok.find("=") { .Ok(pos) => pos, .Err(NotFound { .. }) => return false }
+    if eq == 0 { return false }
+    let first = tok.byte(0)
+    let ok0 = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95
+    if !ok0 { return false }
+    for i in 1..eq {
+        let b = tok.byte(i)
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn extract_flag_value(tokens: Vec<str>, start: u64, flag: str) -> Option<str> {
+    let i = start
+    while i < tokens.len() {
+        let t = tokens[i]
+        if t == flag && i + 1 < tokens.len() { return .Some(tokens[i + 1].clone()) }
+        if t.starts_with("$flag=") { return .Some(t[flag.len() + 1..t.len()].clone()) }
+        i += 1
+    }
+    .None
+}
+
+priv fn parse_git_push_branch(tokens: Vec<str>, idx: u64) -> Option<str> {
+    let pos: Vec<str> = []
+    let i = idx
+    while i < tokens.len() {
+        let t = tokens[i]
+        if t == "--" { i += 1; continue }
+        if t.starts_with("-") { i += 1; continue }
+        pos.push(t.clone())
+        i += 1
+    }
+    if pos.len() < 2 { return .None }
+    let refspec = pos[1]
+    if refspec.contains(":") {
+        let ci = match try refspec.find(":") { .Ok(p) => p, .Err(NotFound { .. }) => return .None }
+        let dst = refspec[ci + 1..refspec.len()].clone()
+        return .Some(dst.replace("refs/heads/", ""))
+    }
+    .Some(refspec.replace("refs/heads/", ""))
+}
+
+priv fn classify_segment(tokens: Vec<str>, depth: u64) -> Option<ForgeActivity> {
+    if depth >= MAX_WRAPPER_DEPTH || tokens.is_empty() { return .None }
+    let i: u64 = 0
+    while i < tokens.len() {
+        let t = tokens[i]
+        if is_env_assign(t) { i += 1; continue }
+        let name = base_cmd_name(t)
+        if name == "env" || name == "command" || name == "nohup" || name == "time" || name == "sudo" {
+            i += 1
+            while i < tokens.len() && (tokens[i].starts_with("-") || is_env_assign(tokens[i])) { i += 1 }
+            continue
+        }
+        break
+    }
+    if i >= tokens.len() { return .None }
+    let cmd = base_cmd_name(tokens[i])
+    if is_shell_name(cmd) {
+        let j = i + 1
+        while j < tokens.len() {
+            let fl = std.text.ascii_lower_str(tokens[j])
+            if (fl == "-c" || fl == "-lc" || fl == "-command" || fl == "/c") && j + 1 < tokens.len() {
+                return classify_command_depth(tokens[j + 1], depth + 1)
+            }
+            j += 1
+        }
+        return .None
+    }
+    let j = i + 1
+    if cmd == "git" {
+        while j < tokens.len() {
+            let t = tokens[j]
+            if (t == "-C" || t == "-c") && j + 1 < tokens.len() { j += 2; continue }
+            if t.starts_with("-") { j += 1; continue }
+            break
+        }
+        if j < tokens.len() && tokens[j] == "push" {
+            return .Some(ForgeActivity { action: "git-push", branch: parse_git_push_branch(tokens, j + 1) })
+        }
+        return .None
+    }
+    if j + 1 >= tokens.len() { return .None }
+    let sub = tokens[j]
+    let verb = tokens[j + 1]
+    if cmd == "gh" && sub == "pr" {
+        match verb {
+            "create" | "edit" | "merge" | "close" | "reopen" | "ready" | "comment" | "review" => {
+                return .Some(ForgeActivity { action: "pr-$verb", branch: extract_flag_value(tokens, j + 2, "--head") })
+            },
+            _ => return .None,
+        }
+    }
+    if cmd == "glab" && sub == "mr" {
+        match verb {
+            "create" | "update" | "merge" | "close" | "reopen" | "approve" | "note" => {
+                return .Some(ForgeActivity { action: "pr-$verb", branch: extract_flag_value(tokens, j + 2, "--source-branch") })
+            },
+            _ => return .None,
+        }
+    }
+    if (cmd == "tea" && sub == "pulls") || (cmd == "fj" && sub == "pr") || (cmd == "berg" && sub == "pull") {
+        match verb {
+            "create" | "merge" | "close" | "reopen" | "edit" | "comment" | "review" => {
+                return .Some(ForgeActivity { action: "pr-$verb" })
+            },
+            _ => return .None,
+        }
+    }
+    if cmd == "az" && sub == "repos" && verb == "pr" && j + 2 < tokens.len() {
+        match tokens[j + 2] {
+            "create" | "update" | "complete" | "abandon" | "reactivate" => {
+                return .Some(ForgeActivity { action: "pr-${tokens[j + 2]}" })
+            },
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+pub fn classify_command_depth(cmd: str, depth: u64) -> Option<ForgeActivity> {
+    if depth >= MAX_WRAPPER_DEPTH { return .None }
+    let tokens = tokenize_shell(cmd)
+    let seg: Vec<str> = []
+    for tok in tokens {
+        if is_shell_sep(tok) {
+            if classify_segment(seg, depth) is .Some(act) { return .Some(act) }
+            seg = []
+        } else {
+            seg.push(tok.clone())
+        }
+    }
+    if !seg.is_empty() {
+        return classify_segment(seg, depth)
+    }
+    .None
+}
+
+pub fn classify_command(cmd: str) -> Option<ForgeActivity> {
+    classify_command_depth(cmd, 0)
+}
+
+pub fn classify_tool_call(name: str, args: hostdb.J) -> Option<ForgeActivity> {
+    let low = std.text.ascii_lower_str(name)
+    if low.contains("pull_request") || low.contains("merge_request") || low.contains("create_pr") || low.contains("merge_pr") {
+        let br: Option<str> = if args.owned_at("head") is .Some(h) {
+            .Some(h)
+        } else if args.owned_at("sourceBranch") is .Some(sb) {
+            .Some(sb)
+        } else {
+            args.owned_at("branch")
+        }
+        return .Some(ForgeActivity { action: "pr-tool", branch: br })
+    }
+    if args.str_at("command") is .Some(cmd) {
+        return classify_command(cmd)
+    }
+    .None
+}

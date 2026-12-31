@@ -81849,6 +81849,20 @@
               "type": "object",
               "x-poracode-unknownFields": "reject"
             },
+            "__schema15": {
+              "enum": [
+                "rust",
+                "blood"
+              ],
+              "type": "string"
+            },
+            "__schema16": {
+              "enum": [
+                "electron",
+                "blood"
+              ],
+              "type": "string"
+            },
             "__schema2": {
               "type": "string"
             },
@@ -81997,6 +82011,12 @@
                 "autoMarkDoneOnPrMerge": {
                   "type": "boolean"
                 },
+                "bloodFrontend": {
+                  "type": "boolean"
+                },
+                "bloodHelpersBackend": {
+                  "$ref": "#/$defs/__schema15"
+                },
                 "commitGenEffort": {
                   "type": "string"
                 },
@@ -82092,6 +82112,113 @@
                 },
                 "experimentJudgeSelection": {
                   "$ref": "#/$defs/__schema1"
+                },
+                "experimentalRuntime": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "activeBackend": {
+                      "$ref": "#/$defs/__schema15"
+                    },
+                    "activeFrontend": {
+                      "$ref": "#/$defs/__schema16"
+                    },
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "environmentOverride": {
+                      "type": "boolean"
+                    },
+                    "experimentalBuild": {
+                      "type": "boolean"
+                    },
+                    "failedHelper": {
+                      "type": "string"
+                    },
+                    "fallbackReason": {
+                      "enum": [
+                        "missing",
+                        "invalid",
+                        "timeout",
+                        "unavailable",
+                        "credentials",
+                        "initialization"
+                      ],
+                      "type": "string"
+                    },
+                    "frontendAvailable": {
+                      "type": "boolean"
+                    },
+                    "frontendEnvironmentOverride": {
+                      "type": "boolean"
+                    },
+                    "frontendFallbackDetail": {
+                      "type": "string"
+                    },
+                    "frontendFallbackReason": {
+                      "enum": [
+                        "missing",
+                        "invalid",
+                        "timeout",
+                        "unavailable",
+                        "handshake",
+                        "crashed"
+                      ],
+                      "type": "string"
+                    },
+                    "frontendVersion": {
+                      "type": "string"
+                    },
+                    "helpers": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "arch": {
+                            "type": "string"
+                          },
+                          "helper": {
+                            "type": "string"
+                          },
+                          "helperVersion": {
+                            "type": "string"
+                          },
+                          "platform": {
+                            "type": "string"
+                          },
+                          "protocolVersion": {
+                            "maximum": 9007199254740991,
+                            "minimum": -9007199254740991,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "helper",
+                          "helperVersion",
+                          "protocolVersion",
+                          "arch",
+                          "platform"
+                        ],
+                        "type": "object",
+                        "x-poracode-unknownFields": "strip"
+                      },
+                      "type": "array"
+                    },
+                    "requestedBackend": {
+                      "$ref": "#/$defs/__schema15"
+                    },
+                    "requestedFrontend": {
+                      "$ref": "#/$defs/__schema16"
+                    }
+                  },
+                  "required": [
+                    "requestedBackend",
+                    "activeBackend",
+                    "available",
+                    "environmentOverride",
+                    "frontendAvailable",
+                    "helpers"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
                 },
                 "followUpBehavior": {
                   "default": "steer",
@@ -83037,6 +83164,16 @@
             "autoMarkDoneOnPrMerge": {
               "type": "boolean"
             },
+            "bloodFrontend": {
+              "type": "boolean"
+            },
+            "bloodHelpersBackend": {
+              "enum": [
+                "rust",
+                "blood"
+              ],
+              "type": "string"
+            },
             "commitGenEffort": {
               "type": "string"
             },
@@ -83817,6 +83954,20 @@
               "type": "object",
               "x-poracode-unknownFields": "reject"
             },
+            "__schema15": {
+              "enum": [
+                "rust",
+                "blood"
+              ],
+              "type": "string"
+            },
+            "__schema16": {
+              "enum": [
+                "electron",
+                "blood"
+              ],
+              "type": "string"
+            },
             "__schema2": {
               "type": "string"
             },
@@ -83965,6 +84116,12 @@
                 "autoMarkDoneOnPrMerge": {
                   "type": "boolean"
                 },
+                "bloodFrontend": {
+                  "type": "boolean"
+                },
+                "bloodHelpersBackend": {
+                  "$ref": "#/$defs/__schema15"
+                },
                 "commitGenEffort": {
                   "type": "string"
                 },
@@ -84060,6 +84217,113 @@
                 },
                 "experimentJudgeSelection": {
                   "$ref": "#/$defs/__schema1"
+                },
+                "experimentalRuntime": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "activeBackend": {
+                      "$ref": "#/$defs/__schema15"
+                    },
+                    "activeFrontend": {
+                      "$ref": "#/$defs/__schema16"
+                    },
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "environmentOverride": {
+                      "type": "boolean"
+                    },
+                    "experimentalBuild": {
+                      "type": "boolean"
+                    },
+                    "failedHelper": {
+                      "type": "string"
+                    },
+                    "fallbackReason": {
+                      "enum": [
+                        "missing",
+                        "invalid",
+                        "timeout",
+                        "unavailable",
+                        "credentials",
+                        "initialization"
+                      ],
+                      "type": "string"
+                    },
+                    "frontendAvailable": {
+                      "type": "boolean"
+                    },
+                    "frontendEnvironmentOverride": {
+                      "type": "boolean"
+                    },
+                    "frontendFallbackDetail": {
+                      "type": "string"
+                    },
+                    "frontendFallbackReason": {
+                      "enum": [
+                        "missing",
+                        "invalid",
+                        "timeout",
+                        "unavailable",
+                        "handshake",
+                        "crashed"
+                      ],
+                      "type": "string"
+                    },
+                    "frontendVersion": {
+                      "type": "string"
+                    },
+                    "helpers": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "arch": {
+                            "type": "string"
+                          },
+                          "helper": {
+                            "type": "string"
+                          },
+                          "helperVersion": {
+                            "type": "string"
+                          },
+                          "platform": {
+                            "type": "string"
+                          },
+                          "protocolVersion": {
+                            "maximum": 9007199254740991,
+                            "minimum": -9007199254740991,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "helper",
+                          "helperVersion",
+                          "protocolVersion",
+                          "arch",
+                          "platform"
+                        ],
+                        "type": "object",
+                        "x-poracode-unknownFields": "strip"
+                      },
+                      "type": "array"
+                    },
+                    "requestedBackend": {
+                      "$ref": "#/$defs/__schema15"
+                    },
+                    "requestedFrontend": {
+                      "$ref": "#/$defs/__schema16"
+                    }
+                  },
+                  "required": [
+                    "requestedBackend",
+                    "activeBackend",
+                    "available",
+                    "environmentOverride",
+                    "frontendAvailable",
+                    "helpers"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
                 },
                 "followUpBehavior": {
                   "default": "steer",
@@ -108042,7 +108306,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:91edb3b12dcac632df8094abe567c465488121876268995ee89ed4f0c95a8080",
+  "sourceHash": "sha256:609d99c24b8abd7820cfd06c1771a4cc3bfb0dd5ae3c27a0f7af681115182fe9",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [

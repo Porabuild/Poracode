@@ -1,0 +1,89 @@
+namespace hostd_durable
+
+pub fn recover_schedules(
+    mut db: hostd_db.EmbeddedDb,
+    now_ms: u64
+) -> Result<(), str> needs { std.sys.Fs, hostdb.Engine } {
+    let list_res = match db.exec_op_code("read_schedules", hostdb.J.object()) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    let schedules = list_res.array_at("schedules") ?? (list_res.as_array() ?? [])
+    let now_iso = format_iso_ms(now_ms)
+    for sched in schedules {
+        let .Some(sid) = sched.str_at("id") else { continue }
+        let intr_p = hostdb.J.object()
+        intr_p.set_text("scheduleId", sid)
+        intr_p.set_text("completedAt", now_iso)
+        if db.exec_op_code("interrupt_schedule_runs", move intr_p) is .Err((_, msg)) {
+            return .Err(msg)
+        }
+
+        let last_status = sched.str_at("lastStatus") ?? ""
+        let patch_body = hostdb.J.object()
+        let changed = false
+        if last_status == "running" || last_status == "waiting-for-approval" {
+            patch_body.set_text("lastStatus", "interrupted")
+            changed = true
+        }
+        let enabled = sched.bool_at("enabled") ?? false
+        if enabled {
+            let rec_val = sched.copy_at("recurrence")
+            let next_str = sched.str_at("nextRunAt")
+            let due_opt: Option<i64> = match next_str {
+                .Some(ns) => parse_rfc3339_ms(ns),
+                .None => .None,
+            }
+            let auto_opt: Option<hostdb.J> = if sched.get("automation").is_some() { .Some(sched.copy_at("automation")) } else { .None }
+            let ends_at: Option<i64> = match parse_automation(auto_opt) {
+                .Ok(a) => a.ends_at_ms,
+                .Err(_) => .None,
+            }
+            match due_opt {
+                .Some(due_ms) => {
+                    // Preserve due missed runs for misfire policy and future anchored intervals.
+                    if ends_at is .Some(ea) && due_ms > ea {
+                        patch_body.set("enabled", .Bool(false))
+                        patch_body.set("nextRunAt", .Null)
+                        changed = true
+                    }
+                },
+                .None => {
+                    match Recurrence.parse(rec_val) {
+                        .Ok(rec) => match rec.next_after(now_ms.to_i64()) {
+                            .Ok(.Some(next_ms)) => {
+                                if ends_at is .Some(ea) && next_ms > ea {
+                                    patch_body.set("enabled", .Bool(false))
+                                    patch_body.set("nextRunAt", .Null)
+                                } else {
+                                    patch_body.set_text("nextRunAt", format_iso_ms(next_ms.to_u64()))
+                                }
+                                changed = true
+                            },
+                            _ => {
+                                patch_body.set("enabled", .Bool(false))
+                                patch_body.set("nextRunAt", .Null)
+                                changed = true
+                            },
+                        },
+                        .Err(_) => {
+                            patch_body.set("enabled", .Bool(false))
+                            patch_body.set("nextRunAt", .Null)
+                            changed = true
+                        },
+                    }
+                },
+            }
+        }
+        if changed {
+            patch_body.set_text("updatedAt", now_iso)
+            let req = hostdb.J.object()
+            req.set_text("id", sid)
+            req.set("patch", move patch_body)
+            if db.exec_op_code("patch_schedule_runtime", move req) is .Err((_, msg)) {
+                return .Err(msg)
+            }
+        }
+    }
+    .Ok(())
+}

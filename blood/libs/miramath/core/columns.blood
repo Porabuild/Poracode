@@ -1,0 +1,104 @@
+namespace miramath
+
+@derive(Copy)
+priv struct Preamble { start: u64 = 0, end: u64 = 0 }
+
+// A preamble is a list of column and rule tokens, not a control word.
+// Keep only offsets into the input, including for all 64 columns.
+priv fn preamble(mut p: Parser, limit: u64) -> Preamble fails { Error } {
+    skip(mut p)
+    required(mut p, '{')?
+    let start = p.pos
+    let count = 0u64
+    while p.pos < p.src.len() && peek(p) != '}' {
+        let c = peek(p)
+        if c == 'l' || c == 'c' || c == 'r' {
+            count += 1
+            if count > limit { fail .Limit }
+        } else if c != '|' && c != ':' && !whitespace(c) { fail .Syntax }
+        p.pos += 1
+    }
+    let end = p.pos
+    required(mut p, '}')?
+    Preamble { start, end }
+}
+
+@derive(Copy)
+priv struct Column {
+    width: f32 = 0.0
+    start: f32 = 0.0
+    align: u8 = 0
+}
+
+@derive(Copy)
+priv struct Grid {
+    columns: u64
+    aligned: bool
+    cases: bool
+    small: bool
+    explicit: bool
+    spec: Preamble
+    total: f32
+    up: f32
+    color: u32
+}
+
+priv fn separator(mut p: Parser, mut t: [Node], grid: Grid, x: f32,
+    dashed: bool, mut rules: Chain) fails { Error } {
+    if grid.total <= 0.0 { return }
+    // One node per separator, regardless of height. Expand dashes only
+    // during display-list replay, subject to the same output budget as paths.
+    let rule = alloc(mut p, mut t, Node {
+        kind: if dashed { STRETCH } else { RULE }, code: if dashed { 58 } else { 0 },
+        x: x - 0.02, y: -grid.up, width: 0.04, descent: grid.total, rgba: grid.color
+    })?
+    link(mut rules, mut t, rule)
+}
+
+// Compute aligned column origins just once, then walk only actual cells.
+// Ragged rows do not require a padded matrix allocation.
+priv fn position_cells(mut p: Parser, mut t: [Node], grid: Grid, mut tracks: [Column], mut rows: Chain) -> f32 fails { Error } {
+    let x = 0.0f32
+    let rules = Chain {}
+    let at = grid.spec.start
+    for i in 0..=grid.columns {
+        let side: u8 = if grid.aligned { if i % 2 == 0 { 'r' } else { 'l' } } else if grid.cases { 'l' } else { 'c' }
+        let consecutive = false
+        while at < grid.spec.end {
+            let c = p.src[at]
+            at += 1
+            if whitespace(c) { continue }
+            if c != '|' && c != ':' { side = c; break }
+            if consecutive { x += 0.2 }
+            separator(mut p, mut t, grid, x, c == ':', mut rules)?
+            consecutive = true
+        }
+        if i == grid.columns { break }
+        if grid.explicit { x += 0.5 }
+        else if i > 0 {
+            if grid.aligned { if i % 2 == 0 { x += 2.0 } }
+            else { x += if grid.small { 0.389f32 } else { 1.0f32 } }
+        }
+        tracks[i].start = x
+        tracks[i].align = side
+        x += tracks[i].width
+        if grid.explicit { x += 0.5 }
+    }
+    let row = rows.first
+    while row != 0 {
+        t[row].y -= grid.up
+        t[row].width = x
+        let cell = t[row].first
+        let col = 0u64
+        while cell != 0 {
+            let spare = tracks[col].width - t[cell].width
+            let shift: f32 = match tracks[col].align { 'l' => 0.0, 'r' => spare, _ => spare * 0.5 }
+            t[cell].x = tracks[col].start + shift
+            col += 1
+            cell = t[cell].next
+        }
+        row = t[row].next
+    }
+    if rules.first != 0 { link(mut rows, mut t, rules.first) }
+    x
+}

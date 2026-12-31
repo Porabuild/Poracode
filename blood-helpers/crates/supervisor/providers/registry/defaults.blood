@@ -1,0 +1,22 @@
+namespace provider_registry
+
+// This is the composition point for the built-in adapters. Additional
+// runtimes can pass an extended profile list to the same dispatcher.
+pub fn builtin_profiles(claude_stream_enabled: bool) -> Vec<supervisor.RuntimeProfile> {
+    [
+        .Native { provider: "codex", adapter: "codex_json_rpc" },
+        .Native { provider: "opencode", adapter: "opencode_http_sse" },
+        .Native { provider: "muse", adapter: "muse_msp" },
+        .Native { provider: "pi", adapter: "pi_jsonl" },
+        .Native { provider: "devin", adapter: "devin_acp" },
+        .Native { provider: "antigravity", adapter: "antigravity_acp" },
+        .Native { provider: "grok", adapter: "grok_acp" },
+        .Sidecar { provider: "cursor", override_adapter: .None },
+        .Sidecar { provider: "claude", override_adapter: if claude_stream_enabled { .Some("claude_stream_json") } else { .None } }
+    ]
+}
+
+pub fn dispatcher(manifests: str, claude_stream_enabled: bool)
+    -> supervisor.ProviderRuntimeDispatcher fails { supervisor.DispatcherError } {
+    supervisor.ProviderRuntimeDispatcher.from_manifests_json(manifests, builtin_profiles(claude_stream_enabled))?
+}

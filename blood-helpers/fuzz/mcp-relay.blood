@@ -1,0 +1,20 @@
+namespace mcp_relay
+
+test "untrusted MCP envelopes and protocol error paths stay bounded" (seed: u64, mut tape: std.Tape) {
+    let n = tape.pick(160)
+    let d = Decoder { auto: true }
+    if seed % 2 == 0 { d.bytes.push_str("Content-Length: ") }
+    for i in 0..n { d.bytes.push_byte(tape.pick(256).to_u8()) }
+    d.bytes.push_str("\r\n\r\n")
+    if (try next_frame(mut d)) is .Ok(frame) && frame is .Some(item) { assert valid_rpc(item.value) }
+    assert d.scan <= d.bytes.len()
+}
+
+test "regex parser and quoted metadata preserve valid text" (seed: u64, mut tape: std.Tape) {
+    let text = "$seed"
+    let letters = ["(", ")", "?", "[", "]", "^", "\\", "p", "{", "1", "m", "λ", "0", "🙂", "-", "+", "\u{24}"]
+    let n = tape.pick(60)
+    for i in 0..n { text.push(letters[tape.pick(letters.len())]) }
+    let _ = valid_pattern(text)
+    assert (json(quote(text)).as_str() ?? "") == text
+}

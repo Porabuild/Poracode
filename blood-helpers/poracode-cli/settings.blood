@@ -1,0 +1,72 @@
+namespace poracode_cli
+
+pub fn read_settings(path: str) -> Json needs { Os } fails { Failure } {
+    let found = entry(path) catch { e => { if e.missing() { return object([]) }; fail Failure { text: "could not inspect $path: ${e.show()}" } } }
+    if found.kind != .File { fail Failure { text: "$path must be a regular file, not a symlink" } }
+    if found.size > 16777216 { fail Failure { text: "$path exceeds maximum settings size" } }
+    let bytes = told_as(try read_file(path), "could not read $path")?
+    if (try std.bytes.validate_utf8(bytes)).is_err() { fail Failure { text: "could not read $path: stream did not contain valid UTF-8" } }
+    let settings = parse(bytes) catch { Failure { text } => fail Failure { text: "$path contains invalid JSON: $text" } }
+    if !settings.is_object() { fail Failure { text: "$path must contain a JSON object" } }
+    if settings.has("$$poracodeSettingsVersion") {
+        let version = settings.count("$$poracodeSettingsVersion") ?? 0
+        if version < 1 || version > 6 { fail Failure { text: "$path has unsupported settings version ${settings.at("$$poracodeSettingsVersion").compact()}" } }
+    }
+    settings
+}
+
+pub fn ensure_private_folder(path: str) needs { Os } fails { Failure } {
+    if exists(path) {
+        if told_as(try entry(path), "could not inspect $path")?.kind != .Folder { fail Failure { text: "$path must be a regular directory" } }
+        return
+    }
+    told_as(try make_folders(path, 0o777), "could not create $path")?
+    told_as(try set_mode(path, 0o700), "could not restrict $path")?
+}
+
+pub fn write_new(path: str, data: [u8], mode: u32) needs { Os } fails { Fault } {
+    let file = open(path, .Create, mode)?
+    defer close(file)
+    write_all(file, data)?
+    sync(file)?
+}
+
+// Readers see either the old file or the whole new one.
+pub fn write_private_atomic(path: str, data: [u8]) needs { Os, std.sys.Clock } fails { Failure } {
+    let folder = need(parent(path), "$path has no parent directory")?
+    let temporary = join(folder, ".${file_name(path) ?? "settings.json"}.${Os.own_pid()}.${wall_ns()}.tmp")
+    let replaced = try {
+        told_as(try write_new(temporary, data, 0o600), "could not write $path")?
+        told_as(try set_mode(temporary, 0o600), "could not restrict $path")?
+        told_as(try rename(temporary, path), "could not replace $path")?
+    }
+    if replaced is .Err(_) { drop_file(temporary) }
+    replaced?
+}
+
+// What `serve` will read from this profile.
+pub fn saved_remote(root: str) -> Json needs { Os } fails { Failure } {
+    let remote = remote_of(read_settings(join(root, "settings.json"))?)
+    apply_config(mut remote, load_config(default_config_path(root))? ?? object([]), false, .None)
+    remote
+}
+
+pub fn remote_of(settings: Json) -> Json { let remote = settings.at("remoteAccess"); if remote.is_object() { remote } else { object([]) } }
+
+// Save where the next `serve` reads: the configuration file when there is
+// one, otherwise the settings of the profile.
+pub fn save_remote_fields(root: str, move fields: Vec<(str, Json)>) needs { Os, std.sys.Clock } fails { Failure } {
+    let config = default_config_path(root)
+    let in_config = load_config(config)?.is_some()
+    let path = if in_config { config } else { join(root, "settings.json") }
+    let settings = read_settings(path)?
+    if in_config { for (key, value) in move fields { settings.put(key, value) } }
+    else {
+        if !settings.has("$$poracodeSettingsVersion") { settings.put("$$poracodeSettingsVersion", number(3)) }
+        let remote = remote_of(settings)
+        for (key, value) in move fields { remote.put(key, value) }
+        settings.put("remoteAccess", remote)
+        ensure_private_folder(root)?
+    }
+    write_private_atomic(path, "${settings.pretty()}\n")?
+}

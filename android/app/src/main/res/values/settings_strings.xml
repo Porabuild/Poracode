@@ -153,4 +153,20 @@
     <string name="settings_profile_prompts_count">%1$s prompts</string>
     <string name="settings_open_github_pull_requests_in_poracode">Open GitHub pull requests in Poracode</string>
     <string name="settings_open_github_pull_requests_in_poracode_description">Chat links open in the review view when the repository is in your workspace.</string>
+    <string name="settings_experimental_invalid">A Blood helper failed verification.</string>
+    <string name="settings_experimental_missing">A Blood helper is missing.</string>
+    <string name="settings_experimental_timeout">A Blood helper took too long to respond.</string>
+    <string name="settings_experimental_active_blood">Active: Blood</string>
+    <string name="settings_experimental_active_rust">Active: Rust</string>
+    <string name="settings_experimental_override">An environment variable selects the backend.</string>
+    <string name="settings_experimental_backend">Blood Backend</string>
+    <string name="settings_experimental_frontend">Blood Frontend</string>
+    <string name="settings_experimental_unsupported">Blood is unavailable on this system.</string>
+    <string name="settings_experimental_title">Experimental</string>
+    <string name="settings_experimental_fallback">Fallback to Rust</string>
+    <string name="settings_experimental_remote_restart">Restart the host to apply this change.</string>
+    <string name="settings_experimental_runtimes">Runtimes</string>
+    <string name="settings_experimental_credentials">The Blood credential store is unavailable.</string>
+    <string name="settings_experimental_initialization">The host could not start with Blood.</string>
+    <string name="settings_experimental_unavailable">Unavailable in this build</string>
 </resources>

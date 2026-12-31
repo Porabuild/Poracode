@@ -1,0 +1,89 @@
+namespace streams
+
+priv fn feed(mut b: LineBuffer, text: [u8], step: u64) -> bool fails { LineError } {
+    let at = 0u64
+    while at < text.len() {
+        let end = std.num.min(at + step, text.len())
+        let chunk = text[at..end]
+        let read = 0u64
+        if b.read(chunk, mut read, false)?.is_some() { return end == text.len() && read == chunk.len() }
+        at = end
+    }
+    false
+}
+
+test "a split line and its envelope become one buffer at every split" {
+    let line = b"{\"n\":1.00}\r\n"
+    for step in 1..line.len() {
+        for room in [0u64, 3, 4, 32] {
+            let b = LineBuffer.with_headroom(line.len(), room)
+            assert b.buffered_len() == 0 && feed(mut b, line, step)? && b.holds_line()
+            let out = std.bytes.Bytes.new()
+            out.push_str("head")
+            let .Some(at) = b.wrap(mut out, 125) else { assert false; return }
+            assert std.bytes.eq(out.view_range(at, out.len()), b"head{\"n\":1.00}\r\n}")
+            // A header which does not fit falls back to an ordinary append.
+            assert at == if room < 4 { 0 } else { room - 4 }
+            assert !b.holds_line() && b.buffered_len() == 0
+            assert feed(mut b, line, step)?
+        }
+    }
+}
+
+test "headroom never counts as input and an empty read leaves none behind" {
+    let b = LineBuffer.with_headroom(4, 128)
+    let at = 0u64
+    assert b.read("", mut at, false)?.is_none() && b.read("", mut at, true)?.is_none()
+    assert b.read("ab", mut at, false)?.is_none() && b.buffered_len() == 2 && b.reclaimable_bytes() == 0
+    at = 0
+    assert b.read("c\n", mut at, false)? is .Some(line) && std.bytes.eq(line, b"abc\n")
+    at = 0
+    assert b.read("abc", mut at, false)?.is_none()
+    at = 0
+    assert (try b.read("d\n", mut at, false)).is_err()
+    let out = std.bytes.Bytes.new()
+    assert b.wrap(mut out, 125).is_none() && out.is_empty()
+}
+
+test "large split lines grow in few steps within the line limit" {
+    let limit: u64 = 5 * 1024 * 1024
+    let b = LineBuffer.with_headroom(limit, 128)
+    let chunk = std.text.repeat("x", 65536)
+    let steps = 0u64
+    let cap = 0u64
+    for _ in 0..limit / 65536 {
+        let at = 0u64
+        assert b.read(chunk, mut at, false)?.is_none()
+        if b.tail.cap() != cap && cap >= LARGE_LINE { steps += 1 }
+        cap = b.tail.cap()
+    }
+    assert b.buffered_len() == limit && steps <= 3 && cap <= limit + 4096
+}
+
+test "the fields around a power-of-two payload take no extra block" {
+    let b = LineBuffer.with_headroom(MAX_JSON_LINE_BYTES, 128)
+    let chunk = std.text.repeat("x", 65536)
+    for _ in 0..64 {
+        let at = 0u64
+        assert b.read(chunk, mut at, false)?.is_none()
+    }
+    let cap = b.tail.cap()
+    let at = 0u64
+    assert b.read("\"}}\n", mut at, false)?.is_some() && b.tail.cap() == cap && cap < 5 * 1024 * 1024
+}
+
+test "a drained owner buffer returns only when it saves an allocation" {
+    let b = LineBuffer.with_headroom(8192, 8)
+    let big = std.bytes.Bytes.with_capacity(4096)
+    big.push_byte(1)
+    b.recycle(mut big)
+    assert big.len() == 1 && b.reclaimable_bytes() == 0
+    big.clear()
+    b.recycle(mut big)
+    assert b.reclaimable_bytes() >= 4096 && big.cap() < 4096
+    let at = 0u64
+    assert b.read("partial", mut at, false)?.is_none()
+    let other = std.bytes.Bytes.with_capacity(65536)
+    b.recycle(mut other)
+    assert b.buffered_len() == 7 && other.cap() >= 65536
+}

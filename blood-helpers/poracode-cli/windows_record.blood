@@ -1,0 +1,59 @@
+namespace poracode_cli
+
+// What binds a service to one release: its CLI, its host and the digests of
+// the five programs that the launcher starts or passes on.
+pub struct Binding { pub cli: str, pub hostd: str, pub hashes: Vec<str> }
+
+pub struct TaskRecord { pub version: u64 = 2, pub account: str, pub nonce: str, pub root: str, pub prefix: str, pub launcher: str, pub binding: Binding }
+
+pub fn Images.binding(images: Images) -> Binding { Binding { cli: images.cli.clone(), hostd: images.hostd.clone(), hashes: images.hashes.clone() } }
+pub fn Binding.same(a: Binding, b: Binding) -> bool { same_path(a.cli, b.cli) && same_path(a.hostd, b.hostd) && a.hashes == b.hashes }
+
+pub fn TaskRecord.json(r: TaskRecord) -> Json {
+    let hashes: Vec<Json> = []
+    for hash in r.binding.hashes { hashes.push(quoted(hash)) }
+    object([("version", number(r.version)), ("accountSid", quoted(r.account)), ("nonce", quoted(r.nonce)), ("root", quoted(r.root)), ("prefix", quoted(r.prefix)), ("launcherHash", quoted(r.launcher)),
+        ("binding", object([("cli", quoted(r.binding.cli)), ("hostd", quoted(r.binding.hostd)), ("hashes", .List(hashes))]))])
+}
+
+pub fn TaskRecord.same(a: TaskRecord, b: TaskRecord) -> bool {
+    a.version == b.version && a.account == b.account && a.nonce == b.nonce && same_path(a.root, b.root) && same_path(a.prefix, b.prefix) && a.launcher == b.launcher && a.binding.same(b.binding)
+}
+
+// Whether the record was made for exactly these programs.
+pub fn TaskRecord.matches(r: TaskRecord, images: Images) -> bool { r.binding.same(images.binding()) && r.launcher == images.launcher.hash }
+
+pub fn TaskRecord.from_json(value: Json) -> Option<TaskRecord> {
+    let f = strict_record(value, ["version", "accountSid", "nonce", "root", "prefix", "launcherHash", "binding"])?
+    let b = strict_record(f.at("binding"), ["cli", "hostd", "hashes"])?
+    let hashes: Vec<str> = []
+    for item in b.at("hashes").items() { hashes.push(item.as_str()?) }
+    let version = f.count("version")?
+    if version > 255 || hashes.len() != 5 { return .None }
+    .Some(TaskRecord { version, account: f.text("accountSid")?, nonce: f.text("nonce")?, root: f.text("root")?, prefix: f.text("prefix")?, launcher: f.text("launcherHash")?,
+        binding: Binding { cli: b.text("cli")?, hostd: b.text("hostd")?, hashes } })
+}
+
+// A path that needs no escape on the command line of a task.
+pub fn checked_task_path(path: str) -> str fails { Failure } {
+    let text = path.replace("/", "\\")
+    let good = absolute_in(path, true) && file_name_in(path, true).is_some() && !text.starts_with("\\\\") && !text.contains("\"") && !text.contains("%") && !text.contains("$$(") && control_free(text)
+    let parts = text.split("\\")
+    for i in 1..parts.len() { if parts[i].is_empty() || parts[i].ends_with(".") || parts[i].ends_with(" ") || parts[i].contains(":") { good = false } }
+    if !good { fail Failure { text: "Unsafe Windows service path." } }
+    text
+}
+
+pub fn TaskRecord.definition(r: TaskRecord) -> Json fails { Failure } {
+    let root = checked_task_path(r.root)?
+    let profile = profile_namespace(root)
+    let _ = checked_task_path(profile)?
+    let prefix = checked_task_path(r.prefix)?
+    let words: Vec<str> = ["--run-native-v2", r.nonce.clone(), prefix.clone(), profile]
+    for hash in r.binding.hashes { words.push(hash.clone()) }
+    words.push(root.clone())
+    let line: Vec<str> = []
+    for word in words { line.push("\"$word\"") }
+    object([("accountSid", quoted(r.account)), ("nonce", quoted(r.nonce)), ("executable", .Str(checked_task_path(join_in(r.prefix, TASK_LAUNCHER, true))?)), ("arguments", .Str(std.text.join(line, " "))),
+        ("prefix", .Str(prefix)), ("cli", .Str(checked_task_path(r.binding.cli)?)), ("hostd", .Str(checked_task_path(r.binding.hostd)?)), ("root", .Str(root))])
+}

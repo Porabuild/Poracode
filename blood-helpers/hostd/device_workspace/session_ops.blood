@@ -1,0 +1,345 @@
+namespace hostd_device_workspace
+
+priv fn capture_device_frame(
+    env: DeviceToolEnv,
+    platform: str,
+    device_id: str,
+    display_id: Option<u32>,
+    android_target: Option<AndroidTarget>,
+    cancel_ptr: i64
+) -> Result<Vec<u8>, str> needs { std.sys.Fs, DeviceNative } {
+    if platform == "android" {
+        let .Some(target) = android_target else { return .Err("Device identity unavailable") }
+        return run_android_target_cmd(env, target, ["exec-out", "screencap", "-p"], MAX_FRAME_PNG_BYTES, cancel_ptr)
+    }
+    if platform != "ios" { return .Err("Unsupported device platform") }
+    if !device_id.starts_with("ios:") { return .Err("Invalid iOS device") }
+    let udid = device_id[4..device_id.len()].clone()
+    if !is_valid_ir_uuid(udid) { return .Err("Invalid iOS device") }
+    if !(std.os.target() is .MacOs) { return .Err("Unsupported device platform") }
+    let dir = match make_private_tmpdir("poracode-device-shot-") { .Ok(d) => d, .Err(e) => return .Err(e) }
+    defer cleanup_private_tmpdir(dir, "screen.png")
+    let path = "$dir/screen.png"
+    let args: Vec<str> = ["simctl", "io", udid, "screenshot", "--type=png"]
+    if display_id is .Some(did) { args.push("--display=$did") }
+    args.push(path.clone())
+    if run_device_cmd("/usr/bin/xcrun", args, DeviceCmdOpts { timeout_ms: 15000, max_stdout: 65536, cancel_ptr }) is .Err(e) {
+        return .Err(e)
+    }
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => return .Err("The simulator returned no screenshot")
+    }
+    if bytes.len() > MAX_FRAME_PNG_BYTES { return .Err(DEVICE_OUTPUT_LIMIT_ERROR) }
+    .Ok(bytes)
+}
+
+priv fn same_cmp(a: u32, b: u32, c: u32, d: u32) -> bool {
+    let ab: i32 = if a < b { -1 } else if a > b { 1 } else { 0 }
+    let cd: i32 = if c < d { -1 } else if c > d { 1 } else { 0 }
+    ab == cd
+}
+
+priv fn check_device_auth(
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    principal: str,
+    want_ctl: bool,
+    now_ms: u64
+) -> Result<(), DeviceHttpReply> {
+    let req_scopes: Vec<str> = if want_ctl { ["session:read", "session:operate"] } else { ["session:read"] }
+    let ok = auth.with_mutex { mut a => a.verify_session_scopes(principal, req_scopes, now_ms) }
+    if ok { .Ok(()) } else { .Err(err_reply(401, "invalid_access_token", "Invalid access token.")) }
+}
+
+pub fn handle_attach_unlocked(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { std.sys.Fs, oscrypto.Native, DeviceNative } {
+    if req.thread_id.is_empty() { return err_reply(400, "invalid_request", "threadId is required.") }
+    let .Some(body) = req.body else { return err_reply(400, "invalid_request", "Invalid device attachment.") }
+    let .Some(device_id) = body.owned_at("deviceId") else { return err_reply(400, "invalid_request", "deviceId is required.") }
+    if device_id.is_empty() { return err_reply(400, "invalid_request", "deviceId is required.") }
+    let access = body.str_at("access") ?? ""
+    let agent_access = body.str_at("agentAccess") ?? ""
+    if body.len() != 5 || body.unsigned_at("version") != .Some(DEVICE_WORKSPACE_VERSION) ||
+       (access != "view" && access != "control") ||
+       (agent_access != "none" && agent_access != "view" && agent_access != "control") ||
+       (agent_access == "control" && access != "control") {
+        return err_reply(400, "invalid_request", "Invalid device attachment.")
+    }
+    if (access == "control" || agent_access == "control") && !req.caller.can_operate {
+        return err_reply(403, "forbidden", "Missing required scope: session:operate")
+    }
+    let gen = body.str_at("generation") ?? ""
+    if !is_valid_ir_uuid(gen) { return err_reply(400, "invalid_request", "Request payload is invalid.") }
+    let .Some(id) = oscrypto.uuid() else {
+        return err_reply(500, "device_session_failed", "Unable to generate device session id.")
+    }
+    let prep = st_shared.with_mutex { mut st => {
+        st.ensure_init(now_ms)
+        if gen != st.generation {
+            return Result.Err(err_reply(409, "stale_device_generation", "Refresh the device inventory."))
+        }
+        let found: Option<hostdb.J> = .None
+        if st.inventory is .Some(inv) {
+            for d in inv {
+                if d.str_at("id") == .Some(device_id) { found = .Some(d.clone()); break }
+            }
+        }
+        let .Some(dev) = found else {
+            return Result.Err(err_reply(404, "device_not_found", "Refresh the device inventory."))
+        }
+        Result.Ok((dev, !st.injected_devices.is_empty(), st.tool_env.clone(), st.bind_permits.share(), st.probe_permits.share()))
+    } }
+    let (device, injected, env, bind_p, probe_p) = match move prep { .Ok((d, inj, e, bp, pp)) => (d, inj, e, bp, pp), .Err(r) => return r }
+    defer {
+        std.sync.Shared.release_mutex(move bind_p)
+        std.sync.Shared.release_mutex(move probe_p)
+    }
+    let ios_target: Option<IosDeviceHandle> = if !injected && device.str_at("platform") == .Some("ios") && device.bool_at("input") == .Some(true) {
+        match ios_device_bind(env, device_id, device.bool_at("foldable") == .Some(true)) {
+            .Ok(t) => .Some(t),
+            .Err(_) => return err_reply(409, "device_identity_changed", "Refresh the device inventory and attach again."),
+        }
+    } else { .None }
+    let android_target: Option<AndroidTarget> = if !injected && device.str_at("platform") == .Some("android") && device.str_at("state") == .Some("running") {
+        match bind_android_target(env, device, bind_p, probe_p, st_shared) {
+            .Ok(t) => .Some(t),
+            .Err(_) => {
+                match move ios_target { .Some(ih) => IosDeviceHandle.release(move ih), .None => () }
+                return err_reply(409, "device_identity_changed", "Refresh the device inventory and attach again.")
+            }
+        }
+    } else { .None }
+    if android_target.is_some() {
+        if check_device_auth(auth, req.caller.principal, access == "control", now_ms) is .Err(r) {
+            match move ios_target { .Some(ih) => IosDeviceHandle.release(move ih), .None => () }
+            return r
+        }
+    }
+    st_shared.with_mutex { mut st => {
+        st.ensure_init(now_ms)
+        let still_present = if st.inventory is .Some(inv) {
+            let dev_raw = device.serde()
+            for d in inv { if d.serde() == dev_raw { break true } } else { false }
+        } else { false }
+        if st.generation != gen || !still_present {
+            match move ios_target { .Some(ih) => IosDeviceHandle.release(move ih), .None => () }
+            return err_reply(409, "stale_device_generation", "Refresh the device inventory.")
+        }
+        let prev_ids: Vec<str> = []
+        for l in st.leases {
+            if l.thread_id == req.thread_id && l.principal == req.caller.principal { prev_ids.push(l.id.clone()) }
+        }
+        if access == "control" {
+            let busy = for l in st.leases {
+                if !prev_ids.contains(l.id) && l.session.copy_at("device").str_at("id") == .Some(device_id) && l.session.str_at("access") == .Some("control") {
+                    break true
+                }
+            } else { false }
+            if busy {
+                match move ios_target { .Some(ih) => IosDeviceHandle.release(move ih), .None => () }
+                return err_reply(409, "device_busy", "Another client controls this device.")
+            }
+        }
+        if st.leases.len() - prev_ids.len() >= MAX_DEVICE_SESSIONS {
+            match move ios_target { .Some(ih) => IosDeviceHandle.release(move ih), .None => () }
+            return err_reply(429, "device_session_limit", "Too many device sessions.")
+        }
+        let old_l = std.mem.replace(mut st.leases, [])
+        let removed_devs: Vec<str> = []
+        std.Vec.drain_with(move old_l) { move l => {
+            if prev_ids.contains(l.id) {
+                removed_devs.push(l.session.copy_at("device").owned_at("id") ?? "")
+                cancel_flag_trip(l.cancel)
+                DeviceLease.release(move l)
+            } else { st.leases.push(move l) }
+        } }
+        for did in removed_devs { release_lane_ref(mut st, did) }
+        let kept_p: Vec<PreviewSession> = []
+        let removed_pids: Vec<str> = []
+        for p in st.previews {
+            if prev_ids.contains(p.session_id) { removed_pids.push(p.id.clone()) }
+            else { kept_p.push(p.clone()) }
+        }
+        st.previews = kept_p
+        cancel_removed_previews(mut st, removed_pids)
+        prune_orphaned_tickets(mut st)
+        let exp = now_ms + DEVICE_LEASE_TTL_MS
+        let next_dev = device.clone()
+        if android_target is .Some(at) { advertise_android_controls(mut next_dev, at) }
+        let dev_session = hostdb.J.object()
+        dev_session.set("version", .Int(DEVICE_WORKSPACE_VERSION.to_i64()))
+        dev_session.set_text("generation", st.generation)
+        dev_session.set_text("id", id)
+        dev_session.set_text("threadId", req.thread_id)
+        dev_session.set("device", move next_dev)
+        dev_session.set_text("access", access)
+        dev_session.set_text("agentAccess", agent_access)
+        dev_session.set("expiresAt", .Int(exp.to_i64()))
+        let mock_png: Option<Vec<u8>> = .None
+        if device.str_at("mockFrameBase64") is .Some(b64) {
+            if b64.len() <= MAX_MOCK_FRAME_B64_BYTES { mock_png = hostd_core.strict_base64_decode(b64) }
+        }
+        let c_ptr = DeviceNative.cancel_new()
+        let cancel = std.sync.Shared.new_mutex(CancelState { cancelled: false, c_ptr })
+        let lane = acquire_lane_ref(mut st, device_id)
+        st.leases.push(DeviceLease {
+            id, session: dev_session.clone(), thread_id: req.thread_id.clone(),
+            principal: req.caller.principal.clone(), agent_owned: false,
+            expires_at_ms: exp, mock_frame_png: mock_png, android_target, ios_target, cancel, lane,
+        })
+        let out = public_session(dev_session)
+        let stripped = strip_fold_for_peer(req.caller.has_current_proto, out.copy_at("device"))
+        out.set("device", move stripped)
+        json_reply(200, out.serde())
+    } }
+}
+
+pub struct OpContext {
+    pub platform: str
+    pub device_id: str
+    pub env: DeviceToolEnv
+    pub mock: Option<Vec<u8>>
+    pub foldable: bool
+    pub accessibility: bool
+    pub android_target: Option<AndroidTarget>
+    pub ios_target: Option<IosDeviceHandle>
+    pub cancel: std.sync.Shared<std.sync.Mutex<CancelState>>
+    pub frame_permits: std.sync.Shared<std.sync.Mutex<u64>>
+    pub probe_permits: std.sync.Shared<std.sync.Mutex<u64>>
+    pub bind_permits: std.sync.Shared<std.sync.Mutex<u64>>
+    pub controls: hostdb.J
+}
+
+pub fn OpContext.release(move op: OpContext) needs { DeviceNative } {
+    match move op.ios_target { .Some(h) => IosDeviceHandle.release(move h), .None => () }
+    release_cancel(move op.cancel)
+    std.sync.Shared.release_mutex(move op.frame_permits)
+    std.sync.Shared.release_mutex(move op.probe_permits)
+    std.sync.Shared.release_mutex(move op.bind_permits)
+}
+
+pub fn handle_frame_op(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    move op: OpContext,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { std.sys.Fs, oscrypto.Native, DeviceNative } {
+    defer OpContext.release(move op)
+    if !try_acquire_permit(op.frame_permits) {
+        return err_reply(429, "device_busy", "Too many concurrent device frames.")
+    }
+    defer release_permit(op.frame_permits)
+    let cptr = cancel_flag_ptr(op.cancel)
+    let display: Option<IosDisplay> = if op.foldable && op.mock.is_none() && op.platform == "ios" {
+        match ios_active_display(op.device_id, cptr) {
+            .Ok(d) => .Some(d),
+            .Err(msg) => return err_reply(502, "device_frame_failed", msg),
+        }
+    } else { .None }
+    let raw_bytes = match op.mock {
+        .Some(b) => b.clone(),
+        .None => match capture_device_frame(op.env, op.platform, op.device_id, display.map { move d => d.id }, op.android_target, cptr) {
+            .Ok(b) => b,
+            .Err(msg) => return err_reply(502, "device_frame_failed", msg),
+        }
+    }
+    let encoded = match encode_device_frame(raw_bytes) {
+        .Ok(f) => f,
+        .Err(msg) => return err_reply(502, "device_frame_failed", msg),
+    }
+    let geom = if display is .Some(panel) {
+        let now_disp = ios_active_display(op.device_id, cptr)
+        let still_same = match now_disp { .Ok(cur) => IosDisplay.eq(cur, panel), .Err(_) => false }
+        if !still_same || !same_cmp(panel.width, panel.height, encoded.source_w, encoded.source_h) {
+            return err_reply(409, "stale_frame", "The display changed. Capture a fresh frame.")
+        }
+        (panel.width, panel.height)
+    } else if op.ios_target is .Some(it) {
+        match ios_screen_geometry(it, op.cancel, now_ms) {
+            .Ok((gw, gh)) => if same_cmp(gw, gh, encoded.source_w, encoded.source_h) { (gw, gh) } else { (gh, gw) },
+            .Err(msg) => return err_reply(502, "device_frame_failed", msg),
+        }
+    } else { (encoded.source_w, encoded.source_h) }
+    if check_device_auth(auth, req.caller.principal, false, now_ms) is .Err(r) { return r }
+    let .Some(fid) = oscrypto.uuid() else {
+        return err_reply(500, "device_frame_failed", "Unable to generate device frame id.")
+    }
+    let check_res = st_shared.with_mutex { mut st => {
+        let lidx = match st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: false, renew: req.caller.renews }, now_ms) {
+            .Ok(i) => i,
+            .Err(r) => return Result.Err(r),
+        }
+        if st.leases[lidx].frames.len() >= 4 {
+            let kept: Vec<StoredFrame> = []
+            for fi in 1..st.leases[lidx].frames.len() { kept.push(st.leases[lidx].frames[fi].clone()) }
+            st.leases[lidx].frames = kept
+        }
+        st.leases[lidx].frames.push(StoredFrame {
+            id: fid.clone(),
+            frame: DeviceFrame { geom_w: geom.0, geom_h: geom.1, source_w: encoded.source_w, source_h: encoded.source_h, captured_ms: now_ms, display },
+        })
+        Result.Ok(fid.clone())
+    } }
+    let stored_fid = match check_res { .Ok(id) => id, .Err(r) => return r }
+    let out = hostdb.J.object()
+    out.set("version", .Int(1))
+    out.set_text("id", stored_fid)
+    out.set("capturedAt", .Int(now_ms.to_i64()))
+    out.set_text("mimeType", "image/jpeg")
+    out.set_text("base64", std.enc.base64_str(encoded.jpeg, .Standard))
+    out.set("width", .Int(encoded.width.to_i64()))
+    out.set("height", .Int(encoded.height.to_i64()))
+    json_reply(200, out.serde())
+}
+
+pub fn handle_inspect_op(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    move op: OpContext,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { std.sys.Fs, oscrypto.Native, DeviceNative } {
+    defer OpContext.release(move op)
+    if !op.accessibility && op.platform == "ios" {
+        return err_reply(409, "missing_idb", "Install Meta idb and idb_companion on the macOS host for simulator input and accessibility.")
+    }
+    if !op.accessibility {
+        return err_reply(501, "device_inspection_unavailable", "Device inspection is unavailable.")
+    }
+    let (format, result): (str, Result<str, str>) = if op.ios_target is .Some(it) {
+        let raw = ios_companion_run(it, ["ui", "describe-all", "--json"], MAX_INSPECTION_BYTES, op.cancel, now_ms)
+        let redacted: Result<str, str> = match raw {
+            .Ok(b) => redact_ios_secure_json(b),
+            .Err(err) => if err == DEVICE_OUTPUT_LIMIT_ERROR { .Err("inspection_too_large") } else { .Err("inspection_unavailable") },
+        }
+        ("ios-idb-json", redacted)
+    } else if op.platform == "android" {
+        let raw: Result<Vec<u8>, str> = if op.android_target is .Some(at) {
+            run_android_target_cmd(op.env, at, ["exec-out", "uiautomator", "dump", "/dev/tty"], 524288, cancel_flag_ptr(op.cancel))
+        } else { .Err("inspection_unavailable") }
+        ("android-uiautomator-xml", parse_android_inspection(raw))
+    } else { ("android-uiautomator-xml", .Err("inspection_unavailable")) }
+    let lcheck = st_shared.with_mutex { mut st => {
+        st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: false, renew: req.caller.renews }, now_ms)
+    } }
+    if lcheck is .Err(r) { return r }
+    if check_device_auth(auth, req.caller.principal, false, now_ms) is .Err(r) { return r }
+    match result {
+        .Ok(text) => {
+            let out = hostdb.J.object()
+            out.set("version", .Int(1))
+            out.set_text("format", format)
+            out.set_text("text", text)
+            json_reply(200, out.serde())
+        },
+        .Err(code) => if code == "inspection_too_large" {
+            err_reply(413, "inspection_too_large", "Accessibility hierarchy exceeds the inspection limit.")
+        } else {
+            err_reply(502, "inspection_unavailable", "No accessibility hierarchy was returned.")
+        },
+    }
+}

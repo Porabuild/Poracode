@@ -1,0 +1,190 @@
+namespace pi
+
+// Only the envelope owns the payload. Accessors lend deltas, tool data and
+// history directly to the host, including fields added by future Pi versions.
+@derive(Copy, Eq)
+pub enum PiAssistantMessageEvent { TextDelta, ThinkingDelta, Error, Other }
+
+pub struct PiMessageUpdate {
+    pub assistant_message_event: PiAssistantMessageEvent,
+    pub raw: std.json.Value
+}
+
+pub struct PiToolExecutionStart {
+    pub tool_call_id: str,
+    pub tool_name: str,
+    pub raw: std.json.Value
+}
+
+pub struct PiToolExecutionEnd {
+    pub tool_call_id: str,
+    pub tool_name: str,
+    pub is_error: bool,
+    pub raw: std.json.Value
+}
+
+pub struct PiAgentEnd {
+    pub will_retry: bool,
+    pub raw: std.json.Value
+}
+
+pub enum PiEvent {
+    MessageUpdate(PiMessageUpdate),
+    ToolExecutionStart(PiToolExecutionStart),
+    ToolExecutionEnd(PiToolExecutionEnd),
+    AgentEnd(PiAgentEnd),
+    Other { event_type: str, raw: std.json.Value }
+}
+
+pub fn PiEvent.raw(event: PiEvent) -> view std.json.Value from { event } {
+    match event {
+        .MessageUpdate(v) => v.raw,
+        .ToolExecutionStart(v) => v.raw,
+        .ToolExecutionEnd(v) => v.raw,
+        .AgentEnd(v) => v.raw,
+        .Other { raw, .. } => raw
+    }
+}
+
+pub fn PiMessageUpdate.assistant(update: PiMessageUpdate) -> Option<view std.json.Value> from { update } {
+    update.raw.get_view("assistantMessageEvent")
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PiMessageUpdate.delta(update: PiMessageUpdate) -> Option<view str> from { update } {
+    if !(update.assistant_message_event is .TextDelta | .ThinkingDelta) { return .None }
+    let .Some(assistant) = update.assistant() else { return .None }
+    streams.str_field(assistant, "delta")
+}
+
+pub fn PiMessageUpdate.error_message(update: PiMessageUpdate) -> Option<str> {
+    if !(update.assistant_message_event is .Error) { return .None }
+    let error = update.assistant()?.get_view("error")
+    if error is .Some(details) {
+        let field = if details.get_view("errorMessage").is_some() { "errorMessage" } else { "message" }
+        if streams.str_field(details, field) is .Some(message) { return .Some(message.to_owned()) }
+    }
+    .Some("Pi model request failed")
+}
+
+pub fn PiToolExecutionStart.args(tool: PiToolExecutionStart) -> Option<view std.json.Value> from { tool } {
+    tool.raw.get_view("args")
+}
+
+pub fn PiToolExecutionEnd.result(tool: PiToolExecutionEnd) -> Option<view std.json.Value> from { tool } {
+    tool.raw.get_view("result")
+}
+
+pub fn PiAgentEnd.messages(end: PiAgentEnd) -> Option<view std.json.Value> from { end } {
+    end.raw.get_view("messages")
+}
+
+// A retry can carry the previous error in its history. Only the very last
+// assistant response of a run that will not retry can fail the turn here.
+pub fn PiAgentEnd.final_error(end: PiAgentEnd) -> Option<str> {
+    if end.will_retry { return .None }
+    let messages = end.messages()?
+    if !messages.is_array() || messages.len() == 0 { return .None }
+    let last = messages.at_view(messages.len() - 1)?
+    if wire.string(last, "role") != "assistant" || wire.string(last, "stopReason") != "error" {
+        return .None
+    }
+    let reason = wire.string(last, "errorMessage")
+    if wire.trim(reason).is_empty() { .Some("Pi model request failed") } else { .Some(reason) }
+}
+
+priv fn flag(raw: std.json.Value, key: str) -> bool {
+    if raw.get_view(key) is .Some(value) { return value.as_bool() ?? false }
+    false
+}
+
+priv fn required(raw: std.json.Value, field: str, label: str) -> view str from { raw } fails { PiClientError } {
+    if streams.str_field(raw, field) is .Some(data) && !data.is_empty() { return data }
+    fail .InvalidMessage("Pi event is missing a string $label")
+}
+
+priv fn assistant_kind(raw: std.json.Value) -> PiAssistantMessageEvent fails { PiClientError } {
+    let .Some(assistant) = raw.get_view("assistantMessageEvent") else {
+        fail .InvalidMessage("message_update is missing the assistantMessageEvent object")
+    }
+    if !assistant.is_object() {
+        fail .InvalidMessage("message_update is missing the assistantMessageEvent object")
+    }
+    let .Some(kind) = streams.str_field(assistant, "type") else {
+        fail .InvalidMessage("assistantMessageEvent is missing a string type")
+    }
+    match kind {
+        "text_delta" | "thinking_delta" => {
+            let _ = required(assistant, "delta", "assistantMessageEvent.delta")?
+            if kind == "text_delta" { .TextDelta } else { .ThinkingDelta }
+        },
+        "error" => .Error,
+        _ => .Other
+    }
+}
+
+priv fn event_type(raw: std.json.Value) -> view str from { raw } fails { PiClientError } {
+    if !raw.is_object() { fail .InvalidMessage("Pi RPC message must be an object") }
+    let .Some(kind) = streams.str_field(raw, "type") else {
+        fail .InvalidMessage("Pi RPC message is missing a string type")
+    }
+    kind
+}
+
+pub fn parse_event(move raw: std.json.Value) -> PiEvent fails { PiClientError } {
+    let kind = event_type(raw)?
+    match kind {
+        "message_update" => {
+            let assistant_message_event = assistant_kind(raw)?
+            .MessageUpdate(PiMessageUpdate { assistant_message_event, raw })
+        },
+        "tool_execution_start" | "tool_execution_end" => {
+            let tool_call_id = required(raw, "toolCallId", "toolCallId")?.to_owned()
+            let tool_name = required(raw, "toolName", "toolName")?.to_owned()
+            if kind == "tool_execution_start" {
+                .ToolExecutionStart(PiToolExecutionStart { tool_call_id, tool_name, raw })
+            } else {
+                let is_error = flag(raw, "isError")
+                .ToolExecutionEnd(PiToolExecutionEnd { tool_call_id, tool_name, is_error, raw })
+            }
+        },
+        "agent_end" => {
+            let will_retry = flag(raw, "willRetry")
+            .AgentEnd(PiAgentEnd { will_retry, raw })
+        },
+        _ => {
+            let event_type = kind.to_owned()
+            .Other { event_type, raw }
+        }
+    }
+}
+
+// Transport validation must not clone the event, in particular the potentially
+// large message history in agent_end or incremental tool output.
+priv fn classify(raw: std.json.Value) -> str fails { PiClientError } {
+    let kind = event_type(raw)?
+    match kind {
+        "message_update" => {
+            let _ = assistant_kind(raw)?
+            "message_update"
+        },
+        "tool_execution_start" | "tool_execution_end" => {
+            let _ = required(raw, "toolCallId", "toolCallId")?
+            let _ = required(raw, "toolName", "toolName")?
+            kind.to_owned()
+        },
+        _ => plain_class(kind)
+    }
+}
+
+pub fn classify_transport_message(message: std.json.Value) -> str fails { RpcError } {
+    if streams.str_field(message, "type") is .Some(kind) && kind == "response" {
+        if message.get_view("success") is .Some(value) && value.is_bool() { return "response" }
+        fail RpcError { message: "Pi response is missing a boolean success flag" }
+    }
+    classify(message) catch { e => fail RpcError { message: e.describe() } }
+}
+
+pub fn validate_transport_message(message: std.json.Value) fails { RpcError } {
+    let _ = classify_transport_message(message)?
+}

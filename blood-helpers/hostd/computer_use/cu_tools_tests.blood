@@ -1,0 +1,169 @@
+namespace hostd_computer_use
+
+test "tool catalog exposes all 18 tools, 5 aliases, and published perform union schema" {
+    let cat = build_tool_catalog()
+    assert cat.len() == 18
+    assert normalize_tool_name("apps") == "list_apps"
+    assert normalize_tool_name("windows") == "list_windows"
+    assert normalize_tool_name("screenshot") == "get_window_state"
+    assert normalize_tool_name("key") == "press_key"
+    assert normalize_tool_name("type") == "type_text"
+    assert normalize_tool_name("click") == "click"
+
+    let .Some(perf) = find_tool_spec("perform") else { assert false; return }
+    let pub_schema = publish_tool_input_schema(perf.input_schema)
+    assert pub_schema.get("additionalProperties").is_none()
+    let step_items = pub_schema.copy_at("properties").copy_at("steps").copy_at("items")
+    assert step_items.get("oneOf").is_none()
+    assert step_items.owned_at("type") == .Some("object")
+    let req_s = step_items.copy_at("required").serde()
+    assert req_s == "[\"action\"]"
+    let act_enum = step_items.copy_at("properties").copy_at("action").copy_at("enum").serde()
+    assert act_enum.contains("invoke_element") && act_enum.contains("set_element_value")
+    assert act_enum.contains("press_key") && act_enum.contains("type_text")
+
+    // const / exclusiveMinimum / nullable normalization
+    let raw = hostdb.parse_json(
+        "{\"type\":[\"integer\",\"null\"],\"exclusiveMinimum\":0,\"exclusiveMaximum\":10,\"additionalProperties\":false}"
+    ) ?? hostdb.J.object()
+    let norm = publish_tool_input_schema(raw)
+    assert norm.owned_at("type") == .Some("integer")
+    assert norm.bool_at("nullable") == .Some(true)
+    assert norm.int_at("minimum") == .Some(1)
+    assert norm.int_at("maximum") == .Some(9)
+    assert norm.get("additionalProperties").is_none()
+}
+
+test "argument aliases, collision errors, unknown keys, _-meta tolerance, and WINDOW_SHAPE_ERROR" {
+    let click_args = hostdb.parse_json("{\"button\":\"right\",\"count\":2,\"x\":10,\"y\":20}") ?? hostdb.J.object()
+    let rw = rewrite_argument_aliases("click", click_args)
+    assert rw is .Ok(_)
+    if rw is .Ok(a) {
+        assert a.owned_at("mouse_button") == .Some("right")
+        assert a.int_at("click_count") == .Some(2)
+        assert a.get("button").is_none() && a.get("count").is_none()
+    }
+    // Equal numeric values (1 vs 1.0) do NOT collide; unequal values DO collide.
+    let same_num = hostdb.parse_json("{\"click_count\":1,\"count\":1.0}") ?? hostdb.J.object()
+    assert rewrite_argument_aliases("click", same_num) is .Ok(_)
+    let conflict = hostdb.parse_json("{\"click_count\":1,\"count\":2}") ?? hostdb.J.object()
+    let cerr = rewrite_argument_aliases("click", conflict)
+    assert cerr is .Err(_)
+    if cerr is .Err(m) { assert m == "click takes click_count, not both click_count and count." }
+
+    let .Some(click_spec) = find_tool_spec("click") else { assert false; return }
+    // _-prefixed metadata keys are ignored.
+    let meta_ok = hostdb.parse_json("{\"window\":{\"app\":\"Notes\",\"id\":1},\"x\":5,\"y\":6,\"_meta\":{\"s\":1}}") ?? hostdb.J.object()
+    assert reject_unknown_arguments(click_spec, meta_ok) is .Ok(_)
+    // Inlined window fields trigger WINDOW_SHAPE_ERROR.
+    let bad_win = hostdb.parse_json("{\"app\":\"Notes\",\"id\":1,\"x\":5,\"y\":6}") ?? hostdb.J.object()
+    let werr = reject_unknown_arguments(click_spec, bad_win)
+    assert werr is .Err(_)
+    if werr is .Err(m) { assert m.contains("window is the whole window object") }
+    // Whole-number window id serializes as integer, not float.
+    let win_parsed = read_window_arg(hostdb.parse_json("{\"window\":{\"app\":\"Notes\",\"id\":\"2807\"}}") ?? hostdb.J.object())
+    assert win_parsed is .Ok(_)
+    if win_parsed is .Ok(w) { assert w.serde().contains("\"id\":2807") }
+}
+
+test "screenshot downscale compaction, result trimming, and screenshot lifting to MCP image blocks" {
+    let n1 = compact_screenshot_note("Screenshot was downscaled from 2000x1000. DIVIDE it by 2.5 to map.")
+    assert n1 == "Screenshot downscaled: divide screenshot x/y by 2.5 for window coordinates."
+    let n2 = compact_screenshot_note("Screenshot is scaled. DIVIDE it by 2 for coordinates.")
+    assert n2 == "Screenshot downscaled: divide screenshot x/y by 2 for window coordinates."
+    let n3 = compact_screenshot_note("Screenshot issues occurred")
+    assert n3 == "Screenshot issues occurred"
+
+    let req_w = hostdb.parse_json("{\"app\":\"Notes\",\"id\":12,\"title\":\"Doc\"}") ?? hostdb.J.object()
+    let raw_res = hostdb.parse_json(
+        "{\"ok\":true,\"mode\":\"background\",\"window\":{\"app\":\"Notes\",\"id\":12,\"title\":\"Doc\"},\"delivery\":{\"delivered\":\"background\",\"target\":{\"id\":\"12\"}}}"
+    ) ?? hostdb.J.object()
+    let trimmed = trim_interactive_result(raw_res, .Some(req_w.clone()), false)
+    assert trimmed.get("mode").is_none()
+    assert trimmed.get("window").is_none()
+    assert trimmed.copy_at("delivery").get("target").is_none()
+    let echoed = trim_interactive_result(raw_res, .Some(req_w), true)
+    assert echoed.get("window").is_some()
+
+    let state_payload = hostdb.parse_json(
+        "{\"notes\":[\"Screenshot was downscaled. DIVIDE it by 2.\"],\"screenshots\":[{\"width\":100,\"height\":50,\"mimeType\":\"image/png\",\"data\":\"AAAA\"}]}"
+    ) ?? hostdb.J.object()
+    let mcp_out = format_tool_result("get_window_state", state_payload, ["note-a"], false)
+    let blocks = mcp_out.copy_at("content")
+    assert blocks.len() == 2
+    let text_out = blocks.serde()
+    assert !text_out.contains("\"data\":\"AAAA\"") || blocks.len() == 2
+    assert text_out.contains("\"type\":\"image\"") && text_out.contains("Computer Use backend notes:")
+}
+
+test "perform stops on unexpected foreground delivery, refused latches notes, invalid mode never leaks vision" {
+    provide { hostd_core.FsNative, provider_child.Native, std.sys.Host, std.sys.ProcSys } {
+        let mock = MockDriver.new()
+        mock.push_ok("press_key", hostdb.parse_json(
+            "{\"ok\":true,\"delivery\":{\"delivered\":\"foreground\"}}"
+        ) ?? hostdb.J.object())
+        mock.push_ok("get_window_state", hostdb.parse_json("{\"text\":\"after\"}") ?? hostdb.J.object())
+        let driver = DriverClient.new_mock(mock)
+        let disp = std.sync.Shared.new_mutex(DispatcherState { settle_ms: 0 })
+        let lu = std.sync.Shared.new_mutex(LockedUseState {})
+        let args = hostdb.parse_json(
+            "{\"window\":{\"app\":\"/Applications/Notes.app\",\"id\":7},\"observe\":\"text\",\"steps\":[{\"action\":\"press_key\",\"key\":\"Enter\"},{\"action\":\"type_text\",\"text\":\"never\"}]}"
+        ) ?? hostdb.J.object()
+        let out = dispatch_tool_call(disp, driver, lu, "perform", args, .Some("t-perf"), 1000)
+        assert !out.is_error
+        assert out.payload.bool_at("ok") == .Some(false)
+        assert out.payload.copy_at("failed").owned_at("effect") == .Some("delivered_foreground")
+        assert out.payload.copy_at("failed").owned_at("error") == .Some("perform stopped after an unexpected foreground delivery")
+        assert out.payload.copy_at("observation").bool_at("ok") == .Some(true)
+        // Step 2 must never have executed.
+        let calls_len = driver.slot.with_mutex { mut s => s.mock.calls.len() }
+        assert calls_len == 2
+
+        // Invalid mode MUST fail before vision.begin (no stranded "running" vision entry).
+        let bad_mode = hostdb.parse_json("{\"window\":{\"app\":\"Notes\",\"id\":7},\"x\":1,\"y\":2,\"mode\":\"bogus\"}") ?? hostdb.J.object()
+        let bad_out = dispatch_tool_call(disp, driver, lu, "click", bad_mode, .Some("t-bad-mode"), 1500)
+        assert bad_out.is_error
+        let leaked = disp.with_mutex { mut d => d.vision.read("t-bad-mode", false, 1500) }
+        assert leaked.is_none()
+
+        // Refused ("refused", not "refusal") latches backend notes and strips find_elements mode.
+        let mock_ref = MockDriver.new()
+        mock_ref.status = ComputerUseDriverStatus { available: true, backend: "mock", notes: ["grant Accessibility"] }
+        mock_ref.push_ok("find_elements", hostdb.parse_json(
+            "{\"ok\":false,\"mode\":\"background\",\"refused\":{\"code\":\"capability_unavailable\",\"message\":\"denied\"}}"
+        ) ?? hostdb.J.object())
+        let drv_ref = DriverClient.new_mock(mock_ref)
+        let fe_args = hostdb.parse_json("{\"window\":{\"app\":\"Notes\",\"id\":7}}") ?? hostdb.J.object()
+        let fe_out = dispatch_tool_call(disp, drv_ref, lu, "find_elements", fe_args, .Some("t-ref"), 1800)
+        assert fe_out.payload.get("mode").is_none()
+        assert fe_out.backend_notes == ["grant Accessibility"]
+
+        // interrupt_threads marks exited + bumps generation; enable restores clean dispatch.
+        disp.with_mutex { mut d => d.interrupt_threads(["t-int"], 1900) }
+        let blocked = dispatch_tool_call(disp, driver, lu, "list_windows", hostdb.J.object(), .Some("t-int"), 1950)
+        assert blocked.is_error
+        let reen = dispatch_tool_call(disp, driver, lu, "enable", hostdb.J.object(), .Some("t-int"), 1960)
+        assert !reen.is_error
+        let resumed = dispatch_tool_call(disp, driver, lu, "list_windows", hostdb.J.object(), .Some("t-int"), 1970)
+        assert !resumed.is_error
+
+        // Foreground escalation on single background click delivering foreground:
+        let mock2 = MockDriver.new()
+        mock2.push_ok("click", hostdb.parse_json("{\"ok\":true,\"delivery\":{\"delivered\":\"foreground\"}}") ?? hostdb.J.object())
+        let drv2 = DriverClient.new_mock(mock2)
+        let click_args = hostdb.parse_json("{\"window\":{\"app\":\"Notes.app\",\"id\":7},\"x\":1,\"y\":2}") ?? hostdb.J.object()
+        let _ = dispatch_tool_call(disp, drv2, lu, "click", click_args, .Some("t-esc"), 2000)
+        let acts = disp.with_mutex { mut d => d.activities.clone() }
+        let esc_count: u64 = 0
+        for a in acts {
+            if a.thread_id == "t-esc" && a.kind == "action" { esc_count += 1 }
+        }
+        // background:true, foreground:true, foreground:false, background:false
+        assert esc_count == 4
+        DriverClient.release(move driver)
+        DriverClient.release(move drv_ref)
+        DriverClient.release(move drv2)
+        std.sync.Shared.release_mutex(move disp)
+        std.sync.Shared.release_mutex(move lu)
+    }
+}

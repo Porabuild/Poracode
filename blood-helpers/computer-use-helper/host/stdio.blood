@@ -1,0 +1,141 @@
+namespace computer_use
+
+priv fn submit(s: Host, req_id: u64, move action: str, input_node: Option<std.json.DocNode>) needs { Tokens } fails { Failure } {
+    if action == "cancel" {
+        let id = decode_node(input_node, "cancel")?.cancel_id
+        let stopped = cancel_request(s, id)
+        enqueue_reply(s,success(req_id, "{\"cancelled\":$stopped,\"id\":$id}"))
+        return
+    }
+    // Keep the reserved control slot small even if a caller pads the
+    // envelope with ignored fields. Only the validated reason is needed.
+    let input = if action == "locked_use_end" && input_node is .Some(node) && node.raw_bytes().len() > END_BYTES {
+        let reason = decode_node(input_node, "locked_use_end")?.locked.reason
+        "{\"reason\":${std.json.encode(reason)}}"
+    } else if input_node is .Some(node) {
+        std.text.from_utf8_lossy(node.raw_bytes())
+    } else { "null" }
+    let r = Request { id: req_id, action, input }
+    // A turn end can overtake a begin that is still in the input queue.
+    // UPSTREAM(blood/mutex-block-expand): sample before the fallible mutex callback.
+    let epoch = if r.action == "locked_use_begin" { current_epoch(s.guard_epoch) } else { 0u64 }
+    register(s,move r,epoch)?
+}
+
+priv fn receive(s: Host, line: str) -> bool needs { Tokens } {
+    let raw = wire.trim(line)
+    let doc = parse_doc_last_wins(raw) catch { bad => {
+        let reason = wire.describe(raw, wire.syntax(raw, bad))
+        enqueue_reply(s,error_line(.None,invalid("invalid request: $reason")))
+        return true
+    } }
+    let (req_id, action, input_node) = read_envelope(raw, doc.root()) catch { wire.Invalid { reason } => {
+        let id: Option<u64> = if doc.root().get("id") is .Some(n) { wire.unsigned(n) } else { .None }
+        enqueue_reply(s,error_line(id,invalid("invalid request: $reason")))
+        return true
+    } }
+    if action == "shutdown" {
+        enqueue_reply(s,success(req_id, "{\"shuttingDown\":true}"))
+        return false
+    }
+    submit(s, req_id, move action, input_node) catch { failure => {
+        enqueue_reply(s,error_line(.Some(req_id), failure))
+    } }
+    true
+}
+
+priv fn read_loop(s: Host) -> u8 needs { childio.Input, Tokens, std.sys.Stdio } {
+    let reader = childio.LineReader.new()
+    loop {
+        // With no outstanding replies only stdin can cause more work.
+        // Observe the writer's final status after its release of the count.
+        let delay: i32 = if s.outstanding.load(.Acquire) == 0 { -1 } else { 200 }
+        if s.broken.load(.Acquire) || s.abandoned.load(.Acquire) >= 3 { break }
+        // The delimiter consumes one byte of the reader's allowance.
+        match reader.read(REQUEST_BYTES+1,delay,.Drain) {
+            .Eof => break,
+            .Idle => continue,
+            .Error => return 1,
+            .Large(prefix) => reject_large(s,prefix),
+            .Line { bytes, .. } => {
+                if bytes.len() > REQUEST_BYTES { reject_large(s,bytes); continue }
+                let text = std.bytes.Bytes.into_str(move bytes) catch { std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("computer-use host failed: stream did not contain valid UTF-8")
+                    return 1
+                } }
+                let _ = s.outstanding.fetch_add(1,.AcqRel)
+                if !receive(s, text) { break }
+            }
+        }
+    }
+    if s.abandoned.load(.Acquire) >= 3 { 3 } else { 0 }
+}
+
+// Count and byte limits are independent. One large frame can occupy the
+// budget alone. Release its permits even on a write failure or peer exit.
+priv const REPLY_BYTES: u64 = 67108864
+
+priv fn framed_reply(move body: Payload, recycle: bool) -> Reply {
+    if body.image.is_empty() { body.prefix.push("\n") } else { body.suffix.push("\n") }
+    Reply { body, recycle }
+}
+
+priv fn enqueue_reply(s: Host, move line: str) {
+    enqueue_payload(s,Payload { prefix: move line })
+}
+
+priv fn enqueue_payload(s: Host, move body: Payload) {
+    if s.broken.load(.Acquire) { return }
+    let reply = framed_reply(move body,false)
+    let bytes = std.num.min(payload_size(reply.body),REPLY_BYTES)
+    s.budget.acquire(bytes)
+    if s.replies.send(move reply).is_err() { s.budget.release(bytes) }
+}
+
+// Give a healthy writer a chance to flush the final timeout. Never take
+// a budget permit or wait on stdout here. The guard relocks on parent EOF
+// even if a wedged native call also holds the guard operation.
+priv fn recycle_after(s: Host, move line: str) needs { Tokens, std.sys.Clock } {
+    if !s.broken.load(.Acquire) && line.len() < 4096 {
+        let _ = s.replies.try_send(framed_reply(Payload { prefix: move line },true))
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    Tokens.exit(3)
+}
+
+priv fn written(s: Host, size: u64, recycle: bool) needs { Tokens } {
+    if recycle { Tokens.exit(3); return }
+    s.budget.release(size)
+    let _ = s.outstanding.fetch_sub(1,.AcqRel)
+}
+
+// Only this writer owns stdout. After the prefix, finish the line or
+// report a disconnected peer. A later cancel cannot split a JSON value.
+priv fn write_body(body: Payload) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out_no_sigpipe(body.prefix)?
+    if body.image.is_empty() { return }
+    let block = block_buffer(body.image)
+    let at: u64 = 0
+    while at < body.image.len() {
+        let (used,size) = encode_block(body.image,at,mut block.slice_mut(0,block.len()))
+        std.sys.Stdio.write_out_no_sigpipe(block[0..size])?
+        at += used
+    }
+    std.sys.Stdio.write_out_no_sigpipe(body.suffix)?
+}
+
+priv fn writer(s: Host) needs { std.sys.Stdio, Tokens } {
+    loop {
+        let reply = s.replies.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let bytes = std.num.min(payload_size(reply.body),REPLY_BYTES)
+        defer written(s,bytes,reply.recycle)
+        if s.broken.load(.Acquire) { continue }
+        write_body(reply.body) catch { std.sys.IoError { .. } => {
+            s.broken.store(true, .Release)
+            s.requests.with { mut state =>
+                state.disconnected = true
+                for token in state.active.values_view() { Tokens.cancel(token) }
+            }
+        } }
+    }
+}

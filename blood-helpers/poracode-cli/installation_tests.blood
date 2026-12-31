@@ -1,0 +1,243 @@
+namespace poracode_cli
+
+test "a prefix has one lock and only a dead holder loses it" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let prefix = sandbox()?
+        defer discard(prefix)
+        let path = join(prefix, "upgrade.lock")
+        let lock = PrefixLock.acquire(prefix, "one")?
+        assert lock.held() && refusal(try PrefixLock.acquire(prefix, "two")).contains("locked")
+        store(path, "someone else")?
+        assert (try lock.check()).is_err()
+        lock.release()
+        assert load(path) == "someone else" && refusal(try PrefixLock.acquire(prefix, "two")).contains("locked")
+        let stale = parse(lock.record)?
+        stale.put("pid", number(2147483646))
+        store(path, stale.compact())?
+        let next = PrefixLock.acquire(prefix, "three")?
+        assert next.held() && !lock.held() && parse(next.record)?.is("releaseId", "three")
+        next.release()
+        assert !exists(path)
+        // The same record from another machine says nothing about its holder.
+        stale.put("hostname", quoted("other-${host_name()}"))
+        store(path, stale.compact())?
+        assert (try PrefixLock.acquire(prefix, "four")).is_err()
+        // A successor that appears between the look and the rename is put back.
+        assert !quarantine(path, "older") && load(path) == stale.compact() && list(prefix)?.len() == 1
+        assert quarantine(path, stale.compact()) && list(prefix)?.is_empty()
+    }
+}
+
+test "the journal is replaced at once and only under the lock" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let prefix = sandbox()?
+        defer discard(prefix)
+        assert read_upgrade_journal(prefix)?.is_none()
+        let lock = PrefixLock.acquire(prefix, "x")?
+        let journal = new_journal(prefix, "2.0.0", join(prefix, "releases/2.0.0"), .None)
+        write_journal(lock, prefix, mut journal, "staging", .Some("detail"))?
+        let found = read_upgrade_journal(prefix)? ?? Json.Null
+        assert found.same(journal) && journal_phase(found) == "staging" && !journal_ended(found) && found.is_true("forwardOnlyMigration") && list(prefix)?.len() == 2
+        lock.release()
+        let before = journal.clone()
+        assert (try write_journal(lock, prefix, mut journal, "staged", .None)).is_err() && journal.same(before)
+        assert refusal(try PrefixLock.acquire(prefix, "y")).contains("upgrade --resume") && !exists(join(prefix, "upgrade.lock"))
+        for (phase, open) in [("complete", false), ("failed", false), ("recovery-required", true), ("swapped", true)] {
+            found.put("phase", quoted(phase))
+            store(join(prefix, "upgrade-journal.json"), found.compact())?
+            let claimed = try PrefixLock.acquire(prefix, "z")
+            assert claimed.is_err() == open
+            if claimed is .Ok(held) { held.release() }
+        }
+        for key in ["formatVersion", "phase", "previousTarget", "forwardOnlyMigration", "updatedAt"] {
+            let broken = found.clone()
+            broken.remove(key)
+            store(join(prefix, "upgrade-journal.json"), broken.compact())?
+            assert refusal(try read_upgrade_journal(prefix)).contains("Invalid or unsupported")
+        }
+    }
+}
+
+test "a failed write never changes what the journal says" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let prefix = sandbox()?
+        defer discard(prefix)
+        let path = join(prefix, "upgrade-journal.json")
+        let lock = PrefixLock.acquire(prefix, "x")?
+        let journal = new_journal(prefix, "new", join(prefix, "releases/new"), .None)
+        write_journal(lock, prefix, mut journal, "staged", .None)?
+        let checkpoint = journal.clone()
+        // The rename over a folder fails after the new record was written.
+        rename(path, join(prefix, "kept"))?
+        make_folder(path)?
+        store(join(path, "x"), "")?
+        assert (try write_journal(lock, prefix, mut journal, "swapped", .None)).is_err() && journal.same(checkpoint) && list(prefix)?.len() == 3
+        remove_tree(path)?
+        rename(join(prefix, "kept"), path)?
+        // Records that an interruption left behind are never read.
+        store(join(prefix, ".upgrade-journal-partial.tmp"), "{\"phase\":")?
+        assert read_upgrade_journal(prefix)?.is_some() && (read_upgrade_journal(prefix)? ?? .Null).same(checkpoint)
+        let text = checkpoint.compact()
+        store(path, text[0..text.len() / 2])?
+        assert (try read_upgrade_journal(prefix)).is_err() && load(path) == text[0..text.len() / 2]
+        store(path, text)?
+        if !windows() && Os.user() > 0 {
+            // Without read access the folder cannot be written through, but the record is there.
+            set_mode(prefix, 0o300)?
+            let result = try write_journal(lock, prefix, mut journal, "drained", .None)
+            set_mode(prefix, 0o700)?
+            assert result.is_err() && journal_phase(journal) == "drained" && (read_upgrade_journal(prefix)? ?? .Null).same(journal)
+        }
+        lock.release()
+    }
+}
+
+test "interrupted release names are plain" {
+    for (id, good) in [("1.2.3-nightly.4", true), ("a_b", true), ("..", false), (".", false), ("", false), ("a/b", false), ("a b", false)] {
+        assert (try release_id(object([("releaseId", quoted(id))]))).is_ok() == good
+    }
+}
+
+// A release as an archive holds it. The first bytes of the CLI name it.
+priv fn build_release(folder: str, version: str) needs { Os } fails { Fault } {
+    store(join(folder, "standalone.json"), "{\"kind\":\"poracode-standalone-runtime\",\"version\":\"$version\",\"target\":\"test-x\"}")?
+    let launcher = join(join(folder, "bin"), binary_name("poracode"))
+    store(launcher, "cli $version")?
+    if !windows() { set_mode(launcher, 0o755)? }
+}
+
+priv fn active_version(prefix: str) -> str needs { Os } { let (version, _) = release_marker(join(prefix, "current")) ?? ("", ""); version }
+
+test "the current link moves whole and comes back" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let prefix = sandbox()?
+        defer discard(prefix)
+        let link = join(prefix, "current")
+        let releases = join(prefix, "releases")
+        for version in ["1.0.0", "2.0.0"] { build_release(join(releases, version), version)? }
+        assert current_release(prefix)?.is_none()
+        for version in ["1.0.0", "2.0.0"] {
+            swap_current_link(prefix, version, join(releases, version))?
+            assert active_version(prefix) == version && same_release(current_release(prefix)?, .Some(join(releases, version)))
+        }
+        assert list(prefix)?.len() == 2 && !same_release(.None, .Some(link.clone())) && same_release(.None, .None)
+        let lock = PrefixLock.acquire(prefix, "x")?
+        defer lock.release()
+        restore_previous_link(lock, prefix, link, .Some(join(releases, "1.0.0")))?
+        assert active_version(prefix) == "2.0.0"
+        if windows() { remove_folder(link)? } else { remove_file(link)? }
+        assert (try restore_previous_link(lock, prefix, link, .Some(prefix.clone()))).is_err()
+        restore_previous_link(lock, prefix, link, .Some(join(releases, "1.0.0")))?
+        assert active_version(prefix) == "1.0.0" && (try staged_launcher(join(releases, "1.0.0"))).is_ok()
+        store(join(prefix, "service-profile-migration.json"), "{}")?
+        assert (try refuse_pending_migration(prefix)).is_err()
+    }
+}
+
+// Pruning also removes the terminal UI of a version, which must not be the
+// one of the user.
+priv fn own_cache(base: str) -> std.sys.EnvPatch { std.sys.EnvPatch.new().set("PORACODE_TUI_CACHE_DIR", join(base, "tui")) ?? std.sys.EnvPatch.new() }
+
+test "a staged launcher is an executable file inside its release" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if windows() { return }
+        let base = sandbox()?
+        defer discard(base)
+        let release = join(base, "release")
+        let launcher = join(release, "bin/poracode")
+        make_folders(join(release, "bin"), 0o755)?
+        assert (try staged_launcher(release)).is_err()
+        store(launcher, "fixture")?
+        set_mode(launcher, 0o644)?
+        assert refusal(try staged_launcher(release)).contains("not executable")
+        set_mode(launcher, 0o755)?
+        assert staged_launcher(release)? == launcher
+        rename(launcher, join(base, "external"))?
+        release_link(join(base, "external"), launcher)?
+        assert refusal(try staged_launcher(release)).contains("not a regular file within")
+    }
+}
+
+// `web` holds what the network would answer, by the last part of a URL.
+priv layer OutsideFixture(move web: str, used: bool): Outside needs { Os, oscrypto.Native } {
+    fn fetch(item: Download) fails { Failure } {
+        note_call(web, item.url)
+        let source = join(web, file_name_in(item.url, false) ?? "")
+        let data = read_file(source) catch { Fault { .. } => fail Failure { text: "http-error:404" } }
+        if item.sha256 is .Some(digest) && hash(data) != digest { fail Failure { text: "sha256-mismatch" } }
+        told(try store(item.to, data))?
+    }
+    fn probe(release: str) -> str fails { Failure } { let (version, _) = need(release_marker(release), "no marker")?; version }
+    fn in_use(_prefix: str) -> bool fails { Failure } { used }
+    fn upgrade(archive: str, _prefix: str) fails { Failure } { note_call(web, "upgrade:${file_name(archive) ?? ""}") }
+}
+
+priv fn offer(web: str, version: str) needs { Sys } fails { Failure, Fault } {
+    let name = "poracode-$version-test-x.tar.gz"
+    let source = join(web, "tree-$version")
+    build_release(source, version)?
+    let packed = told(try capture(background(tar_program(), ["-czf", join(web, name), "-C", source, "."])))?
+    if !packed.exit.ok() { fail Failure { text: packed.error_text() } }
+    store(join(web, "SHA256SUMS"), "${hash_file(join(web, name))?}  $name\n")?
+    store(join(web, "latest"), "{\"tag_name\":\"v$version\"}")?
+}
+
+test "an update keeps the previous release and prunes older ones" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let prefix = join(base, "p")
+        let web = join(base, "web")
+        let releases = join(prefix, "releases")
+        for version in ["0.8.0", "0.9.0"] { build_release(join(releases, version), version)? }
+        swap_current_link(prefix, "0.9.0", join(releases, "0.9.0"))?
+        offer(web, "1.0.0")?
+        let options = UpdateOptions { prefix: .Some(prefix.clone()), json: true }
+        store(join(base, "tui/0.8.0/x"), "old")?
+        store(join(base, "tui/0.9.0/x"), "kept")?
+        provide { OutsideFixture(web.clone(), false), std.sys.Env.Overlay(own_cache(base)) } {
+            let answer = update(options)?
+            assert answer.is_true("ok") && answer.is("outcome", "installed") && answer.is("version", "1.0.0") && answer.is("previous", "0.9.0") && (answer.text("detail") ?? "").ends_with("Removed 1 older release(s).")
+            assert active_version(prefix) == "1.0.0" && list(releases)?.len() == 2 && list(prefix)?.len() == 2 && list(join(base, "tui"))? == ["0.9.0"].to_vec()
+            assert update(options)?.is("outcome", "current")
+            assert refusal(try update(UpdateOptions { version: .Some("2.0.0-nightly.1"), ..options.clone() })).contains("separate profiles")
+            assert refusal(try update(UpdateOptions { version: .Some("7.0.0"), ..options.clone() })).contains("no self-contained archive")
+            // A changed archive never reaches tar.
+            offer(web, "1.1.0")?
+            store(join(web, "poracode-1.1.0-test-x.tar.gz"), "changed")?
+            assert refusal(try update(options)) == "Checksum mismatch for poracode-1.1.0-test-x.tar.gz; nothing was changed." && active_version(prefix) == "1.0.0" && list(prefix)?.len() == 2
+            // An archive of another version leaves no trace.
+            let archive = join(web, "poracode-1.0.0-test-x.tar.gz")
+            assert refusal(try place_release(prefix, .Some(join(releases, "1.0.0")), archive, "3.0.0", "test-x")).contains("not Poracode 3.0.0") && list(releases)?.len() == 2 && active_version(prefix) == "1.0.0"
+        }
+        offer(web, "1.2.0")?
+        provide { OutsideFixture(web.clone(), true) } { assert update(options)?.is("outcome", "upgraded") && load(join(web, "calls")).ends_with("upgrade:poracode-1.2.0-test-x.tar.gz ") }
+        assert active_version(prefix) == "1.0.0"
+    }
+}
+
+priv layer ConsentFixture(answer: bool): Consent { fn granted() -> bool { answer } }
+
+test "a shared installation never moves backwards" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let web = join(base, "web")
+        let prefix = join(base, "shared")
+        offer(web, "1.0.0")?
+        provide { OutsideFixture(web.clone(), false), ConsentFixture(false), std.sys.Env.Overlay(own_cache(base)) } {
+            assert same_path(parent(share_release(prefix, "1.0.0", "test-x")?) ?? "", join(prefix, "releases")) && active_version(prefix) == "1.0.0"
+            let _ = share_release(prefix, "0.5.0", "test-x")?
+            assert active_version(prefix) == "1.0.0"
+            assert refusal(try share_release(prefix, "1.0.0-nightly.3", "test-x")).contains("separate profiles")
+            offer(web, "1.1.0")?
+            let _ = share_release(prefix, "1.1.0", "test-x")?
+            assert active_version(prefix) == "1.1.0"
+            store(join(base, "foreign/file"), "x")?
+            assert refusal(try share_release(join(base, "foreign"), "1.0.0", "test-x")).contains("not empty")
+        }
+        offer(web, "1.2.0")?
+        provide { OutsideFixture(web.clone(), true), ConsentFixture(false) } { assert refusal(try share_release(prefix, "1.2.0", "test-x")).contains("Nothing was changed") }
+        assert active_version(prefix) == "1.1.0"
+    }
+}

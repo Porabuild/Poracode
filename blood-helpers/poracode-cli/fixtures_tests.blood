@@ -1,0 +1,63 @@
+namespace poracode_cli
+
+// Shared by the tests: a private folder, and service managers that answer
+// from files, because a layer holds no state of its own.
+priv fn sandbox() -> str needs { Sys } fails { Fault } {
+    let base = setting("TMPDIR") ?? setting("TEMP") ?? "/tmp"
+    let folder = join(base, "bh-test-${uuid()}")
+    make_folder(folder)?
+    canonical_plain(folder)?
+}
+
+priv fn discard(folder: str) needs { Os } { let _ = try remove_tree(folder) }
+
+priv fn store(path: str, data: [u8]) needs { Os } fails { Fault } {
+    make_folders(parent(path) ?? "", 0o700)?
+    let _ = try remove_file(path)
+    write_new(path, data, 0o600)?
+}
+
+priv fn load(path: str) -> str needs { Os } { (read_file(path) ?? std.bytes.Bytes.new()).to_str() ?? "" }
+priv fn note_call(folder: str, call: str) needs { Os } { let old = load(join(folder, "calls")); let _ = try store(join(folder, "calls"), "$old$call ") }
+
+priv fn refusal<T>(move result: Result<T, Failure>) -> str { match move result { .Ok(_) => "", .Err(e) => e.text } }
+
+priv fn environment(pairs: [(str, str)]) -> std.sys.EnvMap { std.sys.EnvMap.from(pairs) ?? std.sys.EnvMap.empty() }
+
+priv fn words(text: str) -> Vec<str> { if text.is_empty() { [] } else { text.split(" ") } }
+
+// `run`, `loaded` and `calls` hold what launchd knows and was asked.
+priv layer LaunchdFixture(move folder: str): Launchd needs { Os } {
+    fn query(_label: str) -> Json fails { Failure } { parse(load(join(folder, "job")))? }
+    fn bootstrap(plist: str) fails { Failure } { if !is_file(plist) { fail Failure { text: "missing plist" } }; note_call(folder, "bootstrap") }
+    fn bootout(_label: str) fails { Failure } { note_call(folder, "bootout"); let _ = try store(join(folder, "job"), "{\"version\":1,\"job\":null}") }
+    fn kickstart(_label: str) fails { Failure } { note_call(folder, "kickstart") }
+    fn enable(_label: str, enabled: bool) fails { Failure } { note_call(folder, if enabled { "enable" } else { "disable" }) }
+}
+
+// A task scheduler with one task, as native/poracode-cli tests it.
+priv layer SchedulerFixture(move folder: str): Scheduler needs { Os } {
+    fn run(request: Json) -> TaskAnswer fails { Failure } {
+        let stored = join(folder, "task")
+        let operation = request.text("operation") ?? ""
+        let failure = load(join(folder, "failure"))
+        let running = is_file(join(folder, "running"))
+        let definition = request.at("definition")
+        if definition.is_object() {
+            let previous = if request.at("previous").is_object() { request.at("previous") } else { definition.clone() }
+            if is_file(stored) && load(stored) != (previous.text("arguments") ?? "") { fail Failure { text: "foreign task" } }
+            if failure == "$operation-before" { let _ = try remove_file(join(folder, "failure")); fail Failure { text: "refused" } }
+            if operation == "register" || operation == "replace" {
+                if running { fail Failure { text: "running" } }
+                if operation == "replace" { note_call(folder, "replace") }
+                let _ = try store(stored, definition.text("arguments") ?? "")
+            }
+            if operation == "start" { let _ = try store(join(folder, "running"), "x"); running = true }
+            if operation == "remove" { let _ = try remove_file(stored) }
+            if failure == "$operation-after" { let _ = try remove_file(join(folder, "failure")); fail Failure { text: "answer lost" } }
+        }
+        let count: u64 = if running { 1 } else { 0 }
+        let task: Option<Task> = if is_file(stored) { .Some(Task { enabled: true, instances: count, wrapper: (count * 11).to_u32(), host: (count * 12).to_u32() }) } else { .None }
+        TaskAnswer { account: "S-1-5-21-1", task }
+    }
+}

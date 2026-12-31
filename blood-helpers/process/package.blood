@@ -1,0 +1,8 @@
+Package {
+    name: "childio"
+    caps: []
+    ffi: Ffi {
+        symbols: ["pc_input", "pc_end_group"]
+        common: Link { c_sources: ["input.c"] }
+    }
+}

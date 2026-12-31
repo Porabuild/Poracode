@@ -557,6 +557,46 @@ fn websocket_channels_forward_text_and_binary_both_ways() {
 }
 
 #[test]
+fn websocket_close_only_removes_the_sending_hosts_channel() {
+    let relay = start_relay(RelaxedConfig::default());
+    let addr = address(&relay);
+    let (mut owner, _) = register_host(addr, "owner", "first");
+    let (mut other, _) = register_host(addr, "other", "second");
+    let mut visitor = WsClient::connect(addr, "/s/owner/ws", &[]);
+    let mut other_visitor = WsClient::connect(addr, "/s/other/ws", &[]);
+    let open = owner.read_json();
+    let id = open["id"].as_str().unwrap();
+    let other_open = other.read_json();
+    let other_id = other_open["id"].as_str().unwrap();
+
+    owner.send_text(&json!({"t":"ws-data", "id":id, "data":"before"}).to_string());
+    assert!(matches!(visitor.read_message(), TestMessage::Text(text) if text == "before"));
+
+    other.send_text(&ws_close_frame(id, None));
+    // Both closes travel on the same control socket. Seeing the second close
+    // proves the relay processed the first before we check the owner's route.
+    other.send_text(&ws_close_frame(other_id, None));
+    assert!(matches!(
+        other_visitor.read_message(),
+        TestMessage::Close(None)
+    ));
+
+    owner.send_text(&json!({"t":"ws-data", "id":id, "data":"after"}).to_string());
+    assert!(matches!(visitor.read_message(), TestMessage::Text(text) if text == "after"));
+    visitor.send_text("reply");
+    assert_eq!(
+        owner.read_json(),
+        json!({"t":"ws-data", "id":id, "data":"reply"})
+    );
+
+    owner.send_text(&ws_close_frame(id, Some("payload too large")));
+    assert!(matches!(
+        visitor.read_message(),
+        TestMessage::Close(Some(1009))
+    ));
+}
+
+#[test]
 fn visitor_websocket_close_notifies_the_host() {
     let relay = start_relay(RelaxedConfig::default());
     let (mut host, _) = register_host(address(&relay), "srv", "secret");

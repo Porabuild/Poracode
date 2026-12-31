@@ -1,0 +1,438 @@
+namespace hostd_http_v3
+
+priv fn handle_v1_put_project_notes(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    project_id: str,
+    now_ms: u64
+) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    if !body.is_object() {
+        return hostd_transport.error_response(400, "invalid_request", "Notes body must be a JSON object.", req.keep_alive)
+    }
+    if body.has("replacement") {
+        let repl_in = body.copy_at("replacement")
+        if !repl_in.is_object() {
+            return hostd_transport.error_response(400, "invalid_request", "replacement must be a JSON object.", req.keep_alive)
+        }
+        let caller_base: Option<hostdb.J> = if body.has("baseRevision") {
+            .Some(body.copy_at("baseRevision"))
+        } else if body.has("expectedRevision") {
+            .Some(body.copy_at("expectedRevision"))
+        } else if body.has("revision") {
+            .Some(body.copy_at("revision"))
+        } else {
+            .None
+        }
+        let repl = hostdb.J.object()
+        repl.set("doc", if repl_in.has("doc") { repl_in.copy_at("doc") } else { hostdb.J.Null })
+        repl.set("todos", if repl_in.has("todos") { repl_in.copy_at("todos") } else { hostdb.J.array() })
+        let updated_at = body.str_at("updatedAt") ?? hostd_core.now_iso(now_ms)
+        let res = ctx.db.with_mutex { mut db => {
+            let base_rev: hostdb.J = match caller_base {
+                .Some(b) => b.clone(),
+                .None => {
+                    let rp = hostdb.J.object()
+                    rp.set_text("projectId", project_id)
+                    rp.set("requireProject", .Bool(true))
+                    match db.exec_op_code("read_project_notes", move rp) {
+                        .Ok(cur) => if cur.is_null() { hostdb.J.Null } else { cur.copy_at("revision") },
+                        .Err(e) => return Result<hostdb.J, (str, str)>.Err(e),
+                    }
+                }
+            }
+            let p = hostdb.J.object()
+            p.set_text("projectId", project_id)
+            p.set("baseRevision", move base_rev)
+            p.set("replacement", repl.clone())
+            p.set_text("updatedAt", updated_at)
+            db.exec_op_code("compare_and_set_project_notes", move p)
+        } }
+        return match res {
+            .Ok(val) => {
+                let st = val.str_at("status") ?? ""
+                if st == "missing" || st == "project_not_found" {
+                    hostd_transport.error_response(404, "project_not_found", "Project not found.", req.keep_alive)
+                } else if st == "conflict" {
+                    hostd_transport.error_response(409, "project_notes_conflict", "Project notes changed since they were read.", req.keep_alive)
+                } else {
+                    let notes = val.copy_at("notes")
+                    let ev = hostdb.J.object()
+                    ev.set_text("projectId", project_id)
+                    ev.set("notes", notes.clone())
+                    publish_v1_event(ctx, "project-notes-updated", mut ev)
+                    let out = hostdb.J.object()
+                    out.set_text("projectId", project_id)
+                    out.set("notes", move notes)
+                    hostd_transport.json_response(200, out.serde(), req.keep_alive)
+                }
+            },
+            .Err((code, _)) => {
+                if code == "project_not_found" {
+                    hostd_transport.error_response(404, "project_not_found", "Project not found.", req.keep_alive)
+                } else {
+                    hostd_transport.error_response(500, "database_error", "The host database write failed.", req.keep_alive)
+                }
+            }
+        }
+    }
+    let notes_src = if body.get("notes") is .Some(n) && n.is_object() {
+        n.to_owned()
+    } else if body.has("doc") || body.has("todos") {
+        body.clone()
+    } else {
+        return hostd_transport.error_response(400, "invalid_request", "Notes body must contain notes, doc, or todos.", req.keep_alive)
+    }
+    let updated_at = body.str_at("updatedAt") ?? (notes_src.str_at("updatedAt") ?? hostd_core.now_iso(now_ms))
+    let notes_obj = hostdb.J.object()
+    notes_obj.set_text("projectId", project_id)
+    notes_obj.set("doc", if notes_src.has("doc") { notes_src.copy_at("doc") } else { hostdb.J.Null })
+    notes_obj.set("todos", if notes_src.has("todos") { notes_src.copy_at("todos") } else { hostdb.J.array() })
+    notes_obj.set_text("updatedAt", updated_at)
+    let legacy_res: Result<hostdb.J, (str, str)> = ctx.db.with_mutex { mut db => {
+        let chk = hostdb.J.object()
+        chk.set_text("id", project_id)
+        match db.exec_op_code("read_project", move chk) {
+            .Ok(v) => { if v.is_null() { return .Err(("project_not_found", "Project not found.")) } },
+            .Err(e) => return .Err(e),
+        }
+        let p = hostdb.J.object()
+        p.set("notes", notes_obj.clone())
+        if db.exec_op_code("set_project_notes", move p) is .Err(e) { return .Err(e) }
+        let rp = hostdb.J.object()
+        rp.set_text("projectId", project_id)
+        rp.set("requireProject", .Bool(true))
+        db.exec_op_code("read_project_notes", move rp)
+    } }
+    let notes = match legacy_res {
+        .Ok(v) => v,
+        .Err((code, _)) => {
+            if code == "project_not_found" {
+                return hostd_transport.error_response(404, "project_not_found", "Project not found.", req.keep_alive)
+            }
+            if code == "project_notes_conflict" {
+                return hostd_transport.error_response(409, "project_notes_conflict", "Project notes changed since they were read.", req.keep_alive)
+            }
+            return hostd_transport.error_response(500, "database_error", "The host database write failed.", req.keep_alive)
+        }
+    }
+    let ev = hostdb.J.object()
+    ev.set_text("projectId", project_id)
+    ev.set("notes", notes.clone())
+    publish_v1_event(ctx, "project-notes-updated", mut ev)
+    let out = hostdb.J.object()
+    out.set_text("projectId", project_id)
+    out.set("notes", move notes)
+    hostd_transport.json_response(200, out.serde(), req.keep_alive)
+}
+
+priv fn handle_v1_upsert_project(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "projects:manage", now_ms) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let .Some(proj) = unwrap_nested_object(body, "project") else {
+        return hostd_transport.error_response(400, "invalid_project", "Invalid project payload.", req.keep_alive)
+    }
+    let pid = (proj.str_at("id") ?? "").trim()
+    if pid.is_empty() {
+        return hostd_transport.error_response(400, "invalid_project", "project id must be a non-empty string", req.keep_alive)
+    }
+    let sort_order = body.int_at("sortOrder") ?? 0
+    let p = hostdb.J.object()
+    p.set("project", move proj)
+    p.set("sortOrder", .Int(sort_order))
+    let res = ctx.db.with_mutex { mut db => {
+        if db.exec_op_code("upsert_project", move p) is .Err((_, msg)) { return Result<hostdb.J, str>.Err(msg) }
+        let rp = hostdb.J.object()
+        rp.set_text("id", pid)
+        match db.exec_op_code("read_project", move rp) { .Ok(v) => .Ok(v), .Err((_, msg)) => .Err(msg) }
+    } }
+    match res {
+        .Ok(stored) => {
+            let ev = hostdb.J.object()
+            ev.set("project", stored.clone())
+            publish_v1_event(ctx, "project-upserted", mut ev)
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("project", move stored)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(400, "invalid_project", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_delete_project(ctx: ServerContext, req: hostd_transport.HttpRequest, pid: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "projects:manage", now_ms) is .Err(r) { return r }
+    if pid.trim().is_empty() {
+        return hostd_transport.error_response(400, "invalid_project", "project id must be a non-empty string", req.keep_alive)
+    }
+    let res = ctx.db.with_mutex { mut db => {
+        let rp = hostdb.J.object()
+        rp.set_text("id", pid)
+        let existed = match db.exec_op_code("read_project", move rp) {
+            .Ok(v) => !v.is_null(),
+            .Err((_, msg)) => return Result<bool, str>.Err(msg),
+        }
+        let dp = hostdb.J.object()
+        dp.set_text("projectId", pid)
+        match db.exec_op_code("delete_project", move dp) { .Ok(_) => .Ok(existed), .Err((_, msg)) => .Err(msg) }
+    } }
+    match res {
+        .Ok(deleted) => {
+            if deleted {
+                let ev = hostdb.J.object()
+                ev.set_text("projectId", pid)
+                publish_v1_event(ctx, "project-deleted", mut ev)
+            }
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("deleted", .Bool(deleted))
+            out.set_text("projectId", pid)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_upsert_thread(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let .Some(th) = unwrap_nested_object(body, "thread") else {
+        return hostd_transport.error_response(400, "invalid_thread", "Invalid thread payload.", req.keep_alive)
+    }
+    let tid = (th.str_at("id") ?? "").trim()
+    if tid.is_empty() {
+        return hostd_transport.error_response(400, "invalid_thread", "thread id must be a non-empty string", req.keep_alive)
+    }
+    let sort_order = body.int_at("sortOrder") ?? 0
+    let p = hostdb.J.object()
+    p.set("thread", move th)
+    p.set("sortOrder", .Int(sort_order))
+    let res = ctx.db.with_mutex { mut db => {
+        if db.exec_op_code("upsert_thread", move p) is .Err((_, msg)) { return Result<hostdb.J, str>.Err(msg) }
+        let rp = hostdb.J.object()
+        rp.set_text("id", tid)
+        match db.exec_op_code("read_thread", move rp) { .Ok(v) => .Ok(v), .Err((_, msg)) => .Err(msg) }
+    } }
+    match res {
+        .Ok(stored) => {
+            let ev = hostdb.J.object()
+            ev.set("thread", stored.clone())
+            publish_v1_event(ctx, "thread-upserted", mut ev)
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("thread", move stored)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(400, "invalid_thread", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_patch_thread(ctx: ServerContext, req: hostd_transport.HttpRequest, tid: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if tid.trim().is_empty() {
+        return hostd_transport.error_response(400, "invalid_thread", "thread id must be a non-empty string", req.keep_alive)
+    }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let .Some(update) = unwrap_nested_object(body, "update") else {
+        return hostd_transport.error_response(400, "invalid_thread", "Invalid thread update payload.", req.keep_alive)
+    }
+    let has_field = update.has("title") || update.has("done") || update.has("doneAt")
+        || update.has("starred") || update.has("archived") || update.has("archivedAt") || update.has("updatedAt")
+    if !has_field {
+        return hostd_transport.error_response(400, "invalid_thread", "update must contain at least one thread metadata field.", req.keep_alive)
+    }
+    if update.bool_at("archived") == .Some(false) {
+        if (ctx.removals.with_mutex { mut r => r.is_removing_thread(tid) }) {
+            return hostd_transport.error_response(400, "invalid_thread", "Thread removal is in progress.", req.keep_alive)
+        }
+    }
+    let res: Result<Option<hostdb.J>, str> = ctx.db.with_mutex { mut db => {
+        let chk = hostdb.J.object()
+        chk.set_text("id", tid)
+        match db.exec_op_code("read_thread", move chk) {
+            .Err((_, msg)) => return .Err(msg),
+            .Ok(v) => { if v.is_null() { return .Ok(.None) } },
+        }
+        let p = hostdb.J.object()
+        p.set_text("threadId", tid)
+        p.set("update", move update)
+        if db.exec_op_code("catalog_thread_patch", move p) is .Err((_, msg)) { return .Err(msg) }
+        let rp = hostdb.J.object()
+        rp.set_text("id", tid)
+        match db.exec_op_code("read_thread", move rp) {
+            .Ok(v) => if v.is_null() { .Ok(.None) } else { .Ok(.Some(v)) },
+            .Err((_, msg)) => .Err(msg),
+        }
+    } }
+    match res {
+        .Ok(.Some(row)) => {
+            let ev = hostdb.J.object()
+            ev.set_text("threadId", tid)
+            ev.set("thread", row.clone())
+            publish_v1_event(ctx, "thread-metadata-updated", mut ev)
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set_text("threadId", tid)
+            out.set("thread", move row)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Ok(.None) => hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive),
+        .Err(msg) => hostd_transport.error_response(400, "invalid_thread", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_delete_thread(ctx: ServerContext, req: hostd_transport.HttpRequest, tid: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if tid.trim().is_empty() {
+        return hostd_transport.error_response(400, "invalid_thread", "thread id must be a non-empty string", req.keep_alive)
+    }
+    let res = ctx.db.with_mutex { mut db => {
+        let rp = hostdb.J.object()
+        rp.set_text("id", tid)
+        let existed = match db.exec_op_code("read_thread", move rp) {
+            .Ok(v) => !v.is_null(),
+            .Err((_, msg)) => return Result<bool, str>.Err(msg),
+        }
+        let dp = hostdb.J.object()
+        dp.set_text("threadId", tid)
+        match db.exec_op_code("delete_thread", move dp) { .Ok(_) => .Ok(existed), .Err((_, msg)) => .Err(msg) }
+    } }
+    match res {
+        .Ok(deleted) => {
+            if deleted {
+                let ev = hostdb.J.object()
+                ev.set_text("threadId", tid)
+                publish_v1_event(ctx, "thread-deleted", mut ev)
+            }
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("deleted", .Bool(deleted))
+            out.set_text("threadId", tid)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_thread_runtime_events(ctx: ServerContext, req: hostd_transport.HttpRequest, tid: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if tid.trim().is_empty() {
+        return hostd_transport.error_response(400, "invalid_thread", "thread id must be a non-empty string", req.keep_alive)
+    }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let .Some(events) = body.array_at("events") else {
+        return hostd_transport.error_response(400, "invalid_runtime_events", "events must be an array.", req.keep_alive)
+    }
+    for ev in events {
+        if !ev.is_object() {
+            return hostd_transport.error_response(400, "invalid_runtime_events", "Every runtime event must be an object.", req.keep_alive)
+        }
+    }
+    let count = events.len().to_i64()
+    let events_val = body.copy_at("events")
+    let res: Result<bool, str> = ctx.db.with_mutex { mut db => {
+        let chk = hostdb.J.object()
+        chk.set_text("id", tid)
+        match db.exec_op_code("read_thread", move chk) {
+            .Err((_, msg)) => return .Err(msg),
+            .Ok(v) => { if v.is_null() { return .Ok(false) } },
+        }
+        if count > 0 {
+            let p = hostdb.J.object()
+            p.set_text("threadId", tid)
+            p.set("events", events_val.clone())
+            if db.exec_op_code("apply_thread_runtime_events", move p) is .Err((_, msg)) { return .Err(msg) }
+        }
+        .Ok(true)
+    } }
+    match res {
+        .Ok(false) => hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive),
+        .Ok(true) => {
+            if count > 0 {
+                let ev = hostdb.J.object()
+                ev.set_text("threadId", tid)
+                ev.set("events", move events_val)
+                ev.set("count", .Int(count))
+                publish_v1_event(ctx, "thread-runtime-events", mut ev)
+            }
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set_text("threadId", tid)
+            out.set("count", .Int(count))
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(400, "invalid_runtime_events", msg, req.keep_alive),
+    }
+}
+
+pub fn dispatch_v1_crud(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    path: str,
+    now_ms: u64
+) -> Option<hostd_transport.HttpResponse> needs { hostdb.Engine, oscrypto.Native } {
+    if !path.starts_with("/api/v1/") { return .None }
+    if path == "/api/v1/projects" && req.method == "POST" { return .Some(handle_v1_upsert_project(ctx, req, now_ms)) }
+    if path.starts_with("/api/v1/projects/") {
+        let rest = path[17..path.len()].clone()
+        if rest.ends_with("/notes") && req.method == "PUT" {
+            let .Some(pid) = hostd_transport.percent_decode_segment(rest[0..rest.len() - 6].clone()) else { return .Some(bad_path_param(req)) }
+            return .Some(handle_v1_put_project_notes(ctx, req, pid, now_ms))
+        }
+        if !rest.contains("/") && req.method == "DELETE" {
+            let .Some(pid) = hostd_transport.percent_decode_segment(rest) else { return .Some(bad_path_param(req)) }
+            return .Some(handle_v1_delete_project(ctx, req, pid, now_ms))
+        }
+    }
+    if path == "/api/v1/threads" && req.method == "POST" { return .Some(handle_v1_upsert_thread(ctx, req, now_ms)) }
+    if path.starts_with("/api/v1/threads/") {
+        let rest = path[16..path.len()].clone()
+        if rest.ends_with("/runtime-events") && req.method == "POST" {
+            let .Some(tid) = hostd_transport.percent_decode_segment(rest[0..rest.len() - 15].clone()) else { return .Some(bad_path_param(req)) }
+            return .Some(handle_v1_thread_runtime_events(ctx, req, tid, now_ms))
+        }
+        if !rest.contains("/") && req.method == "PATCH" {
+            let .Some(tid) = hostd_transport.percent_decode_segment(rest) else { return .Some(bad_path_param(req)) }
+            return .Some(handle_v1_patch_thread(ctx, req, tid, now_ms))
+        }
+        if !rest.contains("/") && req.method == "DELETE" {
+            let .Some(tid) = hostd_transport.percent_decode_segment(rest) else { return .Some(bad_path_param(req)) }
+            return .Some(handle_v1_delete_thread(ctx, req, tid, now_ms))
+        }
+    }
+    if path == "/api/v1/schedules" && req.method == "POST" { return .Some(handle_v1_upsert_schedule(ctx, req, now_ms)) }
+    if path.starts_with("/api/v1/schedules/") && req.method == "DELETE" {
+        let rest = path[18..path.len()].clone()
+        if !rest.contains("/") {
+            let .Some(sid) = hostd_transport.percent_decode_segment(rest) else { return .Some(bad_path_param(req)) }
+            return .Some(handle_v1_delete_schedule(ctx, req, sid, now_ms))
+        }
+    }
+    if path == "/api/v1/pr-watches" && req.method == "POST" { return .Some(handle_v1_upsert_pr_watch(ctx, req, now_ms)) }
+    if path.starts_with("/api/v1/pr-watches/") && req.method == "DELETE" {
+        let rest = path[19..path.len()].clone()
+        if !rest.contains("/") {
+            let .Some(wid) = hostd_transport.percent_decode_segment(rest) else { return .Some(bad_path_param(req)) }
+            return .Some(handle_v1_delete_pr_watch(ctx, req, wid, now_ms))
+        }
+    }
+    if path == "/api/v1/memory/entries" && req.method == "GET" { return .Some(handle_v1_memory_list(ctx, req, now_ms)) }
+    if path == "/api/v1/memory/entries" && req.method == "POST" { return .Some(handle_v1_upsert_memory(ctx, req, now_ms)) }
+    if path.starts_with("/api/v1/memory/entries/") && req.method == "DELETE" {
+        let rest = path[23..path.len()].clone()
+        if !rest.contains("/") {
+            let .Some(eid) = hostd_transport.percent_decode_segment(rest) else { return .Some(bad_path_param(req)) }
+            return .Some(handle_v1_delete_memory(ctx, req, eid, now_ms))
+        }
+    }
+    if path == "/api/v1/usage/events" && req.method == "POST" { return .Some(handle_v1_usage_events(ctx, req, now_ms)) }
+    if path == "/api/v1/usage/summary" && req.method == "GET" { return .Some(handle_v1_usage_summary(ctx, req, now_ms)) }
+    .None
+}

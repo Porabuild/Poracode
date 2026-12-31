@@ -153,4 +153,20 @@
     <string name="settings_profile_prompts_count">%1$s promptów</string>
     <string name="settings_open_github_pull_requests_in_poracode">Otwieraj żądania ściągnięcia GitHub w Poracode</string>
     <string name="settings_open_github_pull_requests_in_poracode_description">Linki z czatu otwierają się w widoku recenzji, gdy repozytorium jest w Twoim obszarze roboczym.</string>
+    <string name="settings_experimental_invalid">Weryfikacja jednego z programów pomocniczych Blood nie powiodła się.</string>
+    <string name="settings_experimental_missing">Brakuje programu pomocniczego Blood.</string>
+    <string name="settings_experimental_timeout">Program pomocniczy Blood nie odpowiedział na czas.</string>
+    <string name="settings_experimental_active_blood">Aktywny: Blood</string>
+    <string name="settings_experimental_active_rust">Aktywny: Rust</string>
+    <string name="settings_experimental_override">Zmienna środowiskowa określa używany silnik.</string>
+    <string name="settings_experimental_backend">Silnik Blood</string>
+    <string name="settings_experimental_frontend">Interfejs Blood</string>
+    <string name="settings_experimental_unsupported">Blood jest niedostępny w tym systemie.</string>
+    <string name="settings_experimental_title">Funkcje eksperymentalne</string>
+    <string name="settings_experimental_fallback">Przywrócono Rust</string>
+    <string name="settings_experimental_remote_restart">Uruchom ponownie hosta, aby zastosować zmianę.</string>
+    <string name="settings_experimental_runtimes">Środowiska uruchomieniowe</string>
+    <string name="settings_experimental_credentials">Magazyn poświadczeń Blood jest niedostępny.</string>
+    <string name="settings_experimental_initialization">Nie udało się uruchomić hosta z silnikiem Blood.</string>
+    <string name="settings_experimental_unavailable">Niedostępne w tej kompilacji</string>
 </resources>

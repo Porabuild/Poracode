@@ -1,0 +1,122 @@
+namespace acp
+
+priv fn remove_options(mut options: std.json.Value) {
+    options = .List { items: std.buf.new<std.json.Value>() }
+}
+
+priv fn recognizes_drop(error: RpcError) -> bool { error.code == -100 && error.message == "session gone" }
+
+test "capability hooks reshape options and recognize dropped sessions once" {
+    let c = Client.new()
+    c.shape_options = .Some(remove_options)
+    c.dropped_check = .Some(recognizes_drop)
+    let _ = c.session_load("session-1", "/project", [])?
+    let _ = c.sent()?
+    let event = update_message(wire.parse(r#"{"sessionUpdate":"config_option_update","configOptions":[1,2]}"#)?)
+    let .Update(update) = c.receive(move event)? else { assert false; return }
+    assert wire.field(update.payload, "configOptions") == wire.parse("[]")?
+    let .Opened(o) = finish(mut c, 1, wire.parse(r#"{"configOptions":[1]}"#)?)? else { assert false; return }
+    assert o.config_options() is .Some(opts) && opts.is_array() && opts.len() == 0
+    let _ = c.session_set_mode("session-1", "standard")?
+    let _ = c.sent()?
+    let error = try c.receive_line(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-100,"message":"session gone"}}"#)
+    assert error is .Err(.Rpc(_)) && c.take_dropped_session()
+    assert !c.take_dropped_session()
+}
+
+test "extension calls, steering acknowledgements and direct requests use separate correlation" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    assert c.waiters.register("poracode-steer-2")
+    let notice = c.receive_line(r#"{"jsonrpc":"2.0","method":"vendor/count","params":{"count":3}}"#)?
+    assert notice is .ExtensionNotification { method, params } && method == "vendor/count" && wire.field(params, "count").as_u64() == .Some(3)
+    let emitted = c.publish_update(wire.parse(r#"{"sessionId":"session-1","update":{"sessionUpdate":"plan"}}"#)?)?
+    assert emitted is .Update(u) && u.kind == .Other("plan")
+    let ext = c.extension_request("vendor/query", streams.object([]))?
+    assert wire.field(ext, "id").as_u64() == .Some(2)
+    assert c.receive_line(r#"{"jsonrpc":"2.0","id":"poracode-steer-2","result":false}"#)? is .Ignored
+    assert c.waiters.take("poracode-steer-2") is .Some(.Ok(.Bool(false)))
+    let reply = finish(mut c, 2, .Null)?
+    assert reply is .ExtensionResponse { method, outcome: .Ok(.Null) } && method == "vendor/query"
+    assert end_prompt(mut c, 1)?
+    assert c.extension_reply("ext-1")?.is_none()
+    let next = c.receive_line(r#"{"jsonrpc":"2.0","id":"ext-1","result":123}"#)?
+    assert next is .Result(number) && number.as_u64() == .Some(123)
+}
+
+test "request sequence rejects wraparound and duplicate dispatch" {
+    let c = Client.new()
+    c.next_id = std.u64.MAX - 1
+    let _ = c.session_close("s")?
+    assert (try c.session_close("s")) is .Err(.InvalidMessage(_))
+    assert c.sent()? == .Request
+    assert (try c.sent()) is .Err(.InvalidMessage(_))
+    assert finish(mut c, std.u64.MAX - 1, .Null)? is .Result(.Null)
+    assert (try c.session_close("s")) is .Err(.InvalidMessage(_))
+}
+
+test "extension cancellation and malformed injected updates release the correct owner" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    let req = c.extension_request("query", streams.object([]))?
+    let id = wire.field(req, "id")
+    assert c.cancel_extension(id) && !c.cancel_extension(id)
+    assert c.extensions.is_empty() && c.extension_bytes == 0
+    assert (try c.publish_update(.Null)) is .Err(.InvalidMessage(_))
+    assert !c.waiting()
+    let _ = start_prompt(mut c)?
+    let _ = c.end_prompt_early()?
+    assert c.unanswered_bytes == 1
+    assert finish(mut c, 3, .Null)? is .Ignored
+    assert c.unanswered_bytes == 0 && c.take_late_reply()
+}
+
+test "cancelled extension replies cannot interrupt this prompt or its successor" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    for _ in 2..5 {
+        let req = c.extension_request("query", streams.object([]))?
+        assert c.cancel_extension(wire.field(req, "id"))
+    }
+    assert (try finish(mut c, 2, .Null)) is .Ok(.Ignored)
+    assert !c.take_late_reply() && c.awaiting_prompt() && end_prompt(mut c, 1)?
+    assert finish(mut c, 3, .Null)? is .Ignored && !c.take_late_reply()
+    let _ = start_prompt(mut c)?
+    let err = r#"{"jsonrpc":"2.0","id":4,"error":{"code":-1,"message":"cancelled"}}"#
+    assert c.receive_line(err)? is .Ignored && !c.take_late_reply()
+    assert c.awaiting_prompt() && end_prompt(mut c, 5)?
+}
+
+test "cancelled extension ids occupy bounded slots until answered or closed" {
+    let c = Client.new()
+    for _ in 0..MAX_PENDING_REQUESTS {
+        let req = c.extension_request("query", .Null)?
+        assert c.cancel_extension(wire.field(req, "id"))
+    }
+    assert (try c.extension_request("blocked", .Null)) is .Err(.InvalidMessage(_))
+    assert c.cancelled.len() == MAX_PENDING_REQUESTS && c.extension_bytes == 0
+    assert finish(mut c, 1, .Null)? is .Ignored
+    let _ = c.extension_request("unblocked", .Null)?
+    assert !c.closed()? && c.cancelled.is_empty() && c.extensions.is_empty()
+    assert (try c.extension_request("after-close", .Null)) is .Err(.Closed)
+}
+
+test "the unread command backlog charges escaped bytes until replay" {
+    let notice = wire.parse(r#"{"sessionUpdate":"available_commands_update","text":"😀\n\""}"#)?
+    let bytes = "session-1".len() + notice.encode().len()
+    for limit in [bytes, bytes - 1] {
+        let c = Client.new()
+        c.unheard = streams.Backlog.with_limits<SessionUpdate>(2, limit)
+        let _ = c.session_close("session-1")?
+        let _ = c.sent()?
+        assert c.receive(update_message(notice.clone()))? is .Ignored && !c.has_buffered_input()
+        let result = try finish(mut c, 1, .Null)
+        if limit == bytes {
+            assert result.is_ok() && c.unheard.used() == bytes
+            assert c.pump_buffered() is .Some(row) && row.payload == notice
+        } else {
+            assert result is .Err(.InvalidMessage(message)) && message.contains("buffer limit")
+        }
+        assert !c.has_buffered_input() && c.unheard.used() == 0
+    }
+}

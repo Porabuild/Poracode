@@ -2076,6 +2076,14 @@ fn repair_duplicate_projects(conn: &Connection) -> Result<(), String> {
     if duplicate_ids.is_empty() {
         return Ok(());
     }
+    // The upsert below writes every current column. A database from before
+    // schema 50 gets some of them only from later migrations, which accept
+    // columns that already exist.
+    for (table, column, definition) in super::SAFE_COLUMN_REPAIRS {
+        if *table == "projects" {
+            add_column_if_missing(conn, table, column, definition)?;
+        }
+    }
     for (index, project) in unique.iter().enumerate() {
         crate::writer::run_project_upsert(conn, &Value::Object(project.clone()), index as i64)
             .map_err(|error| error.message)?;
@@ -3362,7 +3370,8 @@ fn probe_png(bytes: &[u8], truncated: bool) -> Probe {
         if is_idat_or_iend {
             return Probe::Settled(Some(dimensions));
         }
-        if c0 == 0x65 && c1 == 0x58 && c2 == 0x69 && c3 == 0x66 {
+        // eXIf
+        if c0 == 0x65 && c1 == 0x58 && c2 == 0x49 && c3 == 0x66 {
             if truncated && offset as i64 + 8 + length > bytes.len() as i64 {
                 return Probe::NeedMore(Some(dimensions));
             }
@@ -3440,7 +3449,7 @@ fn probe_jpeg(bytes: &[u8], truncated: bool) -> Probe {
             }
         } else if is_jpeg_sof(marker) && dimensions.is_none() && offset + 7 <= bytes.len() {
             dimensions =
-                read_positive_dimensions(u16be(bytes, offset + 5), u16be(bytes, offset + 7));
+                read_positive_dimensions(u16be(bytes, offset + 5), u16be(bytes, offset + 3));
         }
         if dimensions.is_some() && orientation.is_some() {
             return Probe::Settled(apply_exif_orientation(dimensions, orientation));
@@ -3495,6 +3504,9 @@ fn probe_webp(bytes: &[u8], truncated: bool) -> Probe {
         while offset + 8 <= bytes.len() {
             let sub_size = u32le(bytes, offset + 4) as usize;
             if &bytes[offset..offset + 4] == b"EXIF" {
+                if truncated && offset + 8 + sub_size > bytes.len() {
+                    return Probe::NeedMore(Some(dimensions));
+                }
                 let data_end = (offset + 8 + sub_size).min(bytes.len());
                 return Probe::Settled(apply_exif_orientation(
                     Some(dimensions),
@@ -3775,7 +3787,10 @@ type _DeterministicMap = BTreeMap<String, String>;
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use super::{Connection, ImageKind, classify_inline_image, match_context_suffix, params};
+    use super::{
+        Connection, ImageKind, Probe, classify_inline_image, match_context_suffix, params,
+        probe_webp, stored_image_dimensions,
+    };
 
     #[test]
     fn inline_image_backfill_covers_multiple_batches() -> Result<(), String> {
@@ -3915,6 +3930,96 @@ mod tests {
             .query_row("SELECT count(*) FROM pr_watches", [], |row| row.get(0))
             .map_err(|e| e.to_string())?;
         assert_eq!(watches, 2);
+        Ok(())
+    }
+
+    /// A TIFF block whose only entry is the orientation.
+    fn orientation(turn: u8) -> Vec<u8> {
+        let mut block = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
+        block.extend([turn, 0, 0]);
+        block
+    }
+
+    fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+        chunk.extend(kind);
+        chunk.extend(data);
+        chunk.extend([0; 4]);
+        chunk
+    }
+
+    #[test]
+    fn jpeg_height_comes_from_the_frame_header() {
+        // SOF0: length 17, precision 8, height 200, width 300, 3 components.
+        let mut jpeg = b"\xff\xd8\xff\xc0\0\x11\x08\0\xc8\x01\x2c\x03".to_vec();
+        jpeg.extend([1, 34, 0, 2, 17, 1, 3, 17, 1, 0xff, 0xda]);
+        assert_eq!(
+            stored_image_dimensions(&jpeg, "image/jpeg", false),
+            Some((300, 200))
+        );
+    }
+
+    #[test]
+    fn png_orientation_comes_from_the_exif_chunk() {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend(png_chunk(
+            b"IHDR",
+            b"\0\0\x02\x80\0\0\x01\xe0\x08\x06\0\0\0",
+        ));
+        png.extend(png_chunk(b"eXIf", &orientation(6)));
+        png.extend(png_chunk(b"IDAT", &[0; 8]));
+        assert_eq!(
+            stored_image_dimensions(&png, "image/png", false),
+            Some((480, 640))
+        );
+    }
+
+    #[test]
+    fn a_cut_webp_exif_chunk_asks_for_more_bytes() {
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x08\0\0\0\x63\0\0\x31\0\0".to_vec();
+        let block = orientation(6);
+        webp.extend(b"EXIF");
+        webp.extend((block.len() as u32).to_le_bytes());
+        webp.extend(&block);
+        assert!(matches!(
+            probe_webp(&webp[..46], true),
+            Probe::NeedMore(Some((100, 50)))
+        ));
+        assert!(matches!(
+            probe_webp(&webp, true),
+            Probe::Settled(Some((50, 100)))
+        ));
+    }
+
+    #[test]
+    fn duplicate_folders_merge_when_upgrading_from_before_schema_50() -> Result<(), String> {
+        for stored in [1, 33, 49] {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let path = dir.path().join("state.sqlite");
+            let conn =
+                crate::migrations::tests::database_at(&path, stored).map_err(|e| e.to_string())?;
+            conn.execute_batch(
+                "INSERT INTO projects (id, name, location_kind, location_path, created_at)
+                 VALUES ('old', 'Old', 'posix', '/work/app', '2026-01-01'),
+                        ('new', 'New', 'posix', '/work/app/', '2026-01-02');
+                 INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at)
+                 VALUES ('t', 'new', 'T', 'claude', '{}', 'inactive', 'none', '2026-01-02', '2026-01-02');",
+            )
+            .map_err(|e| e.to_string())?;
+            drop(conn);
+            crate::migrations::migrate_database(&path)
+                .map_err(|error| format!("from schema {stored}: {error}"))?;
+            let conn = Connection::open(&path).map_err(|e| e.to_string())?;
+            let kept: (String, String, i64) = conn
+                .query_row(
+                    "SELECT p.id, t.project_id, (SELECT count(*) FROM projects)
+                     FROM projects p, threads t",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .map_err(|e| e.to_string())?;
+            assert_eq!(kept, ("old".to_string(), "old".to_string(), 1));
+        }
         Ok(())
     }
 }

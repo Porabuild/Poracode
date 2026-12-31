@@ -1,0 +1,98 @@
+namespace hook_contract
+
+pub const PROTOCOL_VERSION: i64 = 1
+pub const MIN_PROTOCOL_VERSION: i64 = 1
+pub const MAX_BODY_BYTES: u64 = 65536
+pub const MAX_SAFE_INTEGER: i64 = 9007199254740991
+pub const HTTP_UPGRADE_REQUIRED: u16 = 426
+pub const MAX_REPORTED_ISSUES: u64 = 5
+
+@derive(Eq)
+pub struct AgentEventEnvelope {
+    pub protocol_version: i64,
+    pub agent_kind: str,
+    pub plugin_version: str,
+    pub session_id: Option<str> = .None,
+    pub thread_id: Option<str> = .None,
+    pub ts: u64,
+    pub intent: AgentEventIntent,
+    pub extra: Option<std.json.Value> = .None
+}
+
+@derive(Copy)
+pub enum RoutingKey { Thread(view str), Session(view str) }
+
+pub fn AgentEventEnvelope.routing_key(event: AgentEventEnvelope) -> Option<RoutingKey> from { event } {
+    if event.thread_id is .Some(id) { return .Some(.Thread(id)) }
+    if event.session_id is .Some(id) { return .Some(.Session(id)) }
+    .None
+}
+
+// Only the validated fields can cross the boundary to a host. Absent
+// optionals must stay absent because explicit null fails ingress validation.
+pub fn AgentEventEnvelope.to_json(event: AgentEventEnvelope) -> std.json.Value {
+    let output = std.json.object()
+    output.push("protocolVersion", std.json.Value.from_i64(event.protocol_version))
+    output.push("agentKind", .Str(event.agent_kind.clone()))
+    output.push("pluginVersion", .Str(event.plugin_version.clone()))
+    if event.session_id is .Some(id) { output.push("sessionId", .Str(id.clone())) }
+    if event.thread_id is .Some(id) { output.push("threadId", .Str(id.clone())) }
+    output.push("ts", std.json.Value.from_u64(event.ts))
+    output.push("intent", .Str(event.intent.as_str()))
+    if event.extra is .Some(extra) { output.push("extra", extra) }
+    std.json.ObjectBuilder.finish(move output)
+}
+
+@derive(Copy, Eq)
+pub enum AgentEventDisposition { Accepted, AcceptedDowngraded { supported_protocol: i64 } }
+
+@budget(max_heap_allocs: 0)
+pub fn AgentEventDisposition.http_status(disposition: AgentEventDisposition) -> u16 {
+    match disposition { .Accepted => 202, .AcceptedDowngraded(_) => 200 }
+}
+
+pub struct ValidatedAgentEvent {
+    pub envelope: AgentEventEnvelope,
+    pub disposition: AgentEventDisposition
+}
+
+@derive(Eq)
+pub enum HookEventRejection {
+    PayloadTooLarge { limit: u64 },
+    InvalidJson { message: str },
+    UpgradeRequired { supported_protocol: i64, min_protocol: i64 },
+    InvalidEnvelope { issues: Vec<str> }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HookEventRejection.http_status(err: HookEventRejection) -> u16 {
+    match err {
+        .PayloadTooLarge(_) => 413,
+        .InvalidJson(_) | .InvalidEnvelope(_) => 400,
+        .UpgradeRequired { .. } => HTTP_UPGRADE_REQUIRED
+    }
+}
+
+pub fn HookEventRejection.error_code(err: HookEventRejection) -> str {
+    match err {
+        .PayloadTooLarge(_) => "payload_too_large",
+        .InvalidJson(_) => "invalid_json",
+        .UpgradeRequired { .. } => "upgrade_required",
+        .InvalidEnvelope(_) => "invalid_envelope"
+    }
+}
+
+pub fn HookEventRejection.issues(err: HookEventRejection) -> Vec<str> {
+    if err is .InvalidEnvelope(issues) { return issues.clone() }
+    []
+}
+
+pub fn HookEventRejection.message(err: HookEventRejection) -> str {
+    match err {
+        .PayloadTooLarge(limit) => "agent-event body exceeds $limit bytes",
+        .InvalidJson(message) => "invalid agent-event JSON: $message",
+        .UpgradeRequired { supported_protocol, min_protocol } =>
+            "agent-event protocol is older than $min_protocol; supported protocol is $supported_protocol",
+        .InvalidEnvelope(issues) => "invalid agent-event envelope: ${std.text.join(issues, "; ")}"
+    }
+}

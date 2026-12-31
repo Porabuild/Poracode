@@ -1,0 +1,71 @@
+namespace supervisor_host_workspace
+
+// Mirrors native_supervisor/generation.rs method catalog, timeouts, limits,
+// and hostResourceAdmission parsing.
+pub const GENERATION_METHODS: [str; 10] = [
+    "extractContext",
+    "cancelExtractContext",
+    "evaluateScheduleCompletion",
+    "cancelScheduleCompletionEvaluation",
+    "generateCommitMessage",
+    "generateTitle",
+    "generateMemoryText",
+    "generatePrSummary",
+    "judgeExperimentSnapshot",
+    "cancelJudgeExperiment"
+]
+
+pub const DEFAULT_MAX_CONCURRENT_GENERATIONS: u64 = 4
+pub const TITLE_GEN_TIMEOUT_MS: u64 = 30000
+pub const SCHEDULE_EVAL_TIMEOUT_MS: u64 = 45000
+pub const EXTRACTION_TIMEOUT_MS: u64 = 60000
+pub const COMMIT_MESSAGE_TIMEOUT_MS: u64 = 120000
+pub const MEMORY_GEN_TIMEOUT_MS: u64 = 180000
+pub const PR_SUMMARY_TIMEOUT_MS: u64 = 120000
+pub const JUDGE_TIMEOUT_MS: u64 = 300000
+pub const REVIEW_GUIDE_TIMEOUT_MS: u64 = 600000
+
+pub const MAX_TITLE_PROMPT_CHARS: u64 = 2000
+pub const MAX_TITLE_OUTPUT_CHARS: u64 = 50
+pub const MAX_MEMORY_PROMPT_CHARS: u64 = 20000
+pub const MEMORY_COMPACT_CHARS: u64 = 18000
+pub const MAX_PR_LOG_CHARS: u64 = 4000
+pub const MAX_PR_DIFF_CONTEXT_CHARS: u64 = 24000
+pub const MAX_CONTEXT_CHARS: u64 = 50000
+pub const MAX_INLINE_SOURCE_CHARS: u64 = 80000
+pub const MAX_SCHEDULE_REASON_CHARS: u64 = 1000
+
+pub fn model_run_timeout_ms(method: str) -> Option<u64> {
+    match method {
+        "generateTitle" => .Some(TITLE_GEN_TIMEOUT_MS),
+        "evaluateScheduleCompletion" => .Some(SCHEDULE_EVAL_TIMEOUT_MS),
+        "extractContext" => .Some(EXTRACTION_TIMEOUT_MS * 4),
+        "generateCommitMessage" => .Some(COMMIT_MESSAGE_TIMEOUT_MS),
+        "generateMemoryText" => .Some(MEMORY_GEN_TIMEOUT_MS),
+        "generatePrSummary" => .Some(PR_SUMMARY_TIMEOUT_MS),
+        "judgeExperimentSnapshot" => .Some(JUDGE_TIMEOUT_MS),
+        _ => .None,
+    }
+}
+
+pub fn handles_generation_method(method: str) -> bool {
+    for m in GENERATION_METHODS {
+        if m == method { return true }
+    }
+    false
+}
+
+pub fn read_admission_limit(document: hostdb.J, key: str) -> Result<u64, str> {
+    let .Some(policy) = document.get("hostResourceAdmission") else {
+        return .Ok(0)
+    }
+    if !policy.is_object() {
+        return .Err("host_resource_policy_unavailable")
+    }
+    for field in ["maxActiveAgentSessions", "maxActiveTerminalShells", "maxActiveGenerationHelpers"] {
+        if policy.get(field) is .Some(v) && v.as_unsigned().is_none() {
+            return .Err("host_resource_policy_unavailable")
+        }
+    }
+    .Ok(policy.unsigned_at(key) ?? 0)
+}

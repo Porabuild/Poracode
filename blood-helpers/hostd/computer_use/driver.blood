@@ -1,0 +1,270 @@
+namespace hostd_computer_use
+
+priv fn now_ns() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
+pub fn is_retryable_io(kind: std.sys.IoKind) -> bool {
+    kind is .WouldBlock | .TimedOut | .Other { code: 4 }
+}
+
+pub struct HelperChildConfig {
+    pub binary_path: str
+    pub state_dir: str
+    pub max_stdout_bytes: u64 = MAX_STDOUT_BUFFER_BYTES
+    pub standard_timeout_ms: u64 = STANDARD_REQUEST_TIMEOUT_MS
+    pub locked_timeout_ms: u64 = LOCKED_USE_REQUEST_TIMEOUT_MS
+    pub env_pairs: Vec<str> = []
+}
+
+pub linear struct HelperProcess {
+    pub child: provider_child.StreamChild
+    pub scanner: StdoutLineScanner
+    pub read_buf: Vec<u8>
+    pub err_buf: Vec<u8>
+    pub stderr_tail: Vec<u8>
+    pub pending_lines: Vec<str>
+    pub next_id: u64
+    pub hello_status: Option<ComputerUseDriverStatus>
+}
+
+pub fn HelperProcess.close(move p: HelperProcess) needs { provider_child.Native, std.sys.Process } {
+    let HelperProcess { child, .. } = move p
+    provider_child.StreamChild.abort(move child)
+}
+
+priv fn build_helper_env(env: ComputerUseEnvSnapshot) -> Vec<str> {
+    if !env.inherited_env.is_empty() { return env.inherited_env.clone() }
+    let pairs: Vec<str> = []
+    if env.path_env is .Some(v) { pairs.push("PATH=$v") }
+    if env.home is .Some(v) { pairs.push("HOME=$v") }
+    if env.tmpdir is .Some(v) { pairs.push("TMPDIR=$v") }
+    if env.user is .Some(v) { pairs.push("USER=$v") }
+    pairs
+}
+
+pub fn HelperProcess.spawn(cfg: HelperChildConfig, env: ComputerUseEnvSnapshot) -> Result<HelperProcess, DriverError>
+    needs { provider_child.Native, std.sys.Process } {
+    let cmd = std.sys.command(cfg.binary_path)
+    cmd.args = ["--state-dir", cfg.state_dir.clone()]
+    cmd.env = .Some(if cfg.env_pairs.is_empty() { build_helper_env(env) } else { cfg.env_pairs.clone() })
+    let child = provider_child.StreamChild.spawn(cmd) catch {
+        std.sys.IoError { .. } => return .Err(driver_unavailable("spawn_failed", "Failed to start computer-use helper")),
+    }
+    .Ok(HelperProcess {
+        child: move child,
+        scanner: StdoutLineScanner.new(cfg.max_stdout_bytes),
+        read_buf: Vec.filled<u8>(STDOUT_READ_CHUNK_BYTES, 0),
+        err_buf: Vec.filled<u8>(4096, 0),
+        stderr_tail: [],
+        pending_lines: [],
+        next_id: 1,
+        hello_status: .None,
+    })
+}
+
+priv fn write_all_stdin(mut p: HelperProcess, data: [u8], deadline_ns: u64) -> Result<(), DriverError>
+    needs { provider_child.Native, std.sys.Clock } {
+    let sent: u64 = 0
+    while sent < data.len() {
+        if now_ns() >= deadline_ns {
+            return .Err(driver_unavailable("timeout", "computer-use helper write timed out"))
+        }
+        let n = p.child.write_some(data[sent..data.len()]) catch {
+            err => {
+                if is_retryable_io(err.kind) {
+                    let _ = p.child.wait_ready(provider_child.Interests { stdin: true, exit: true }, 50) catch {
+                        std.sys.IoError { .. } => false
+                    }
+                    continue
+                }
+                return .Err(driver_unavailable("write_failed", "Failed writing to computer-use helper"))
+            }
+        }
+        if n == 0 {
+            let _ = p.child.wait_ready(provider_child.Interests { stdin: true, exit: true }, 50) catch {
+                std.sys.IoError { .. } => false
+            }
+            continue
+        }
+        sent += n
+    }
+    .Ok(())
+}
+
+priv fn drain_stderr_nonblock(mut p: HelperProcess) needs { provider_child.Native } {
+    for _ in 0..8 {
+        let got = p.child.read_available(true, mut p.err_buf.items.slice_mut(0, 4096)) catch {
+            std.sys.IoError { .. } => return
+        }
+        if got == 0 { return }
+        append_stderr_tail(mut p.stderr_tail, p.err_buf.view_of()[0..got])
+    }
+}
+
+priv fn format_exit_error(mut p: HelperProcess) -> DriverError needs { provider_child.Native, std.sys.ProcSys, std.sys.Clock } {
+    let exit_opt: Option<provider_child.Exit> = .None
+    for _ in 0..10 {
+        drain_stderr_nonblock(mut p)
+        exit_opt = p.child.status() catch { std.sys.IoError { .. } => .None }
+        if exit_opt.is_some() { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    drain_stderr_nonblock(mut p)
+    let (code_s, sig_s) = match exit_opt {
+        .Some(.Code(c)) => (std.text.show(c), "none"),
+        .Some(.Signal(s)) => ("none", std.text.show(s)),
+        _ => ("none", "none"),
+    }
+    let tail = std.text.from_utf8_lossy(p.stderr_tail.view_of()).trim()
+    let msg = if tail.is_empty() {
+        "computer-use helper exited unexpectedly (code=$code_s, signal=$sig_s)"
+    } else {
+        "computer-use helper exited unexpectedly (code=$code_s, signal=$sig_s): $tail"
+    }
+    driver_unavailable("exited", msg)
+}
+
+priv fn parse_helper_reply_error(doc: hostdb.J) -> DriverError {
+    // Wire protocol: top-level {"ok": false, "error": "<msg>", "code": "<snake_case>"}
+    let code = doc.owned_at("code") ?? ""
+    let msg = doc.owned_at("error") ?? ""
+    if msg.is_empty() {
+        let err_obj = doc.copy_at("error")
+        if err_obj.is_object() {
+            let nested_code = err_obj.owned_at("code") ?? (if code.is_empty() { "helper_error" } else { code })
+            let nested_msg = err_obj.owned_at("message") ?? "computer-use helper request failed"
+            return driver_action_err(nested_code, nested_msg)
+        }
+    }
+    driver_action_err(
+        if code.is_empty() { "helper_error" } else { code },
+        if msg.is_empty() { "computer-use helper request failed" } else { msg }
+    )
+}
+
+priv fn take_matching_reply(mut pending: Vec<str>, req_id: u64) -> Option<Result<hostdb.J, DriverError>> {
+    if pending.is_empty() { return .None }
+    let next_lines: Vec<str> = []
+    let matched: Option<Result<hostdb.J, DriverError>> = .None
+    for i in 0..pending.len() {
+        if matched.is_some() { next_lines.push(pending[i].clone()); continue }
+        let doc = hostdb.parse_json(pending[i]) catch { hostdb.Unreadable { .. } => continue }
+        if doc.unsigned_at("id") == .Some(req_id) {
+            if doc.bool_at("ok") == .Some(true) {
+                matched = .Some(.Ok(doc.copy_at("result")))
+            } else {
+                matched = .Some(.Err(parse_helper_reply_error(doc)))
+            }
+        } else {
+            next_lines.push(pending[i].clone())
+        }
+    }
+    pending = next_lines
+    matched
+}
+
+pub fn HelperProcess.request(
+    mut p: HelperProcess,
+    action: str,
+    input: hostdb.J,
+    timeout_ms: u64
+) -> Result<hostdb.J, DriverError> needs { provider_child.Native, std.sys.ProcSys, std.sys.Clock } {
+    let req_id = p.next_id
+    p.next_id += 1
+    let envelope = hostdb.J.object()
+    envelope.set("id", .Int(req_id.to_i64()))
+    envelope.set_text("action", action)
+    envelope.set("input", input.clone())
+    let line = "${envelope.serde()}\n"
+    let deadline_ns = now_ns().saturating_add(timeout_ms * 1000000u64)
+    if write_all_stdin(mut p, std.bytes.of_str(line), deadline_ns) is .Err(e) { return .Err(e) }
+    loop {
+        if take_matching_reply(mut p.pending_lines, req_id) is .Some(res) { return res }
+        let cur = now_ns()
+        if cur >= deadline_ns {
+            return .Err(driver_unavailable("timeout", "computer-use helper request timed out"))
+        }
+        drain_stderr_nonblock(mut p)
+        let rem_ms = std.num.max(std.num.min((deadline_ns - cur) / 1000000u64, 50u64), 1u64)
+        let _ = p.child.wait_ready(provider_child.Interests { stdout: true, stderr: true, exit: true }, rem_ms.to_i32()) catch {
+            err => {
+                if is_retryable_io(err.kind) { continue }
+                return .Err(format_exit_error(mut p))
+            }
+        }
+        drain_stderr_nonblock(mut p)
+        let got = p.child.read_available(false, mut p.read_buf.items.slice_mut(0, STDOUT_READ_CHUNK_BYTES)) catch {
+            err => {
+                if is_retryable_io(err.kind) { continue }
+                return .Err(format_exit_error(mut p))
+            }
+        }
+        if got == 0 {
+            return .Err(format_exit_error(mut p))
+        }
+        let outcome = p.scanner.feed(p.read_buf.view_of()[0..got], mut p.pending_lines)
+        if outcome == .BufferOverflow {
+            return .Err(driver_unavailable("buffer_overflow", "computer-use helper response exceeded the buffer limit"))
+        }
+    }
+}
+
+pub fn HelperProcess.ensure_hello(mut p: HelperProcess, timeout_ms: u64) -> Result<ComputerUseDriverStatus, DriverError>
+    needs { provider_child.Native, std.sys.ProcSys, std.sys.Clock } {
+    if p.hello_status is .Some(st) { return .Ok(st.clone()) }
+    let hello_in = hostdb.J.object()
+    hello_in.set("protocolVersion", .Int(COMPUTER_USE_HELPER_PROTOCOL_VERSION.to_i64()))
+    hello_in.set_text("clientVersion", "poracode")
+    let res = match p.request("hello", hello_in, timeout_ms) {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e),
+    }
+    let proto = res.unsigned_at("protocolVersion") ?? 0
+    if proto != COMPUTER_USE_HELPER_PROTOCOL_VERSION {
+        return .Err(driver_unavailable("protocol_mismatch", "Unsupported computer-use helper protocol version: $proto"))
+    }
+    let helper_ver = (res.owned_at("helperVersion") ?? "").trim()
+    if helper_ver.is_empty() {
+        return .Err(driver_unavailable("protocol_mismatch", "computer-use helper returned an empty helperVersion"))
+    }
+    let notes: Vec<str> = []
+    if res.get("notes") is .Some(nv) {
+        if nv.as_array() is .Some(arr) {
+            for item in arr {
+                if item.as_str() is .Some(s) { notes.push(s.to_owned()) }
+            }
+        }
+    }
+    let st = ComputerUseDriverStatus {
+        available: true,
+        backend: "helper",
+        notes,
+        capabilities: res.copy_at("capabilities"),
+    }
+    p.hello_status = .Some(st.clone())
+    .Ok(st)
+}
+
+pub struct CompositeDegradation {
+    pub degraded: bool = false
+    pub reason: Option<str> = .None
+}
+
+// Latch degradation ONLY on Unavailable errors, never on Action errors.
+pub fn CompositeDegradation.record_error(mut d: CompositeDegradation, err: DriverError) {
+    if err.kind == .Unavailable {
+        d.degraded = true
+        d.reason = .Some(err.message.clone())
+    }
+}
+
+pub fn refusal_result(code: str, message: str) -> hostdb.J {
+    let out = hostdb.J.object()
+    out.set("ok", .Bool(false))
+    let ref_obj = hostdb.J.object()
+    ref_obj.set_text("code", code)
+    ref_obj.set_text("message", message)
+    out.set("refused", move ref_obj)
+    out
+}

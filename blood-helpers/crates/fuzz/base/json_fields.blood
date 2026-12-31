@@ -1,0 +1,37 @@
+namespace json_fields
+
+// UPSTREAM(blood/tape-needs-vm): the verifier stages tapes only for the VM run.
+test "only unselected values may carry invalid scalar escapes" (seed: u64, mut tape: std.Tape) {
+    let values = ["-1", "null", "[]", "false", "{}", r#""a""#, "1e999", r#""\ud800""#]
+    let i = tape.pick(values.len())
+    let keep = tape.pick(2) == 1
+    let name = if keep { "y" } else { "z" }
+    let text = "{\"x\":$seed,\"$name\":${values[i]}}"
+    let fields = JsonFields.new(["x", "y"])
+    let projected = try fields.parse_str(text)
+    assert projected.is_err() == (keep && i >= 6)
+    if projected is .Ok(obj) {
+        assert obj.get("x")?.as_u64() == .Some(seed)
+        assert obj.get_view("z").is_none()
+    }
+}
+
+test "paged projection and in-memory projection agree on fragmented tokens" (seed: u64, mut tape: std.Tape) {
+    let choices = ["{", "}", "[", "]", "false", "null", "\"a\"", ":", ",", "-0", "0.12", "1e20", "\"x\"", " ", "2", "\\u1234"]
+    let raw = "{\"a\":"
+    let count = tape.pick(30)
+    for i in 0..count { raw.push(choices[tape.pick(choices.len())]) }
+    raw.push("}")
+    let f = JsonFields.new(["a"])
+    let bytes: [u8] = raw
+    let r = f.stream()
+    let cut = seed % raw.len()
+    let streamed = try {
+        r.feed(bytes[0..cut])?
+        r.feed(bytes[cut..bytes.len()])?
+        ProjectionReader.finish(move r)?
+    }
+    let direct = try f.parse_str(raw)
+    assert streamed.is_ok() == direct.is_ok()
+    if streamed is .Ok(item) { assert direct == .Ok(item.clone()) }
+}

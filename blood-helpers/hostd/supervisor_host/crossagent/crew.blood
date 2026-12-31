@@ -1,0 +1,198 @@
+namespace supervisor_host_crossagent
+
+// Mirrors native_supervisor/crossagent_crew.rs: crew binding parser (v1..=3),
+// role lookup, edit reminder, and compact brief generation.
+pub const CREW_BINDING_VERSION: u64 = 3
+pub const CREW_MAX_ROLES: u64 = 64
+pub const CREW_ABSENT_TEXT: str = "[crew] This thread has no crew. Delegate to other agents only if the user asks."
+pub const CREW_ONLY_TEXT: str = "Crew only: use roles for automatic delegation. When the user explicitly requests other agents or models, omit role and pass user_requested=true with the requested selection; no crew change or additional confirmation is needed."
+pub const CREW_RULES_HINT: str = "The full current rules are available by calling crew_instructions."
+
+pub struct CrewSelection {
+    pub provider: str
+    pub model: str
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub context_size: Option<str> = .None
+    pub runtime_variant: Option<str> = .None
+}
+
+pub fn CrewSelection.configured_json(sel: CrewSelection) -> hostdb.J {
+    let out = hostdb.J.object()
+    out.set_text("provider", sel.provider)
+    out.set_text("model", sel.model)
+    if sel.runtime_variant is .Some(rv) { out.set_text("runtimeVariant", rv) } else { out.set("runtimeVariant", .Null) }
+    if sel.context_size is .Some(cs) { out.set_text("contextSize", cs) } else { out.set("contextSize", .Null) }
+    if sel.effort is .Some(ef) { out.set_text("effort", ef) } else { out.set("effort", .Null) }
+    if sel.fast is .Some(f) { out.set("fast", .Bool(f)) } else { out.set("fast", .Null) }
+    out
+}
+
+pub struct CrewRole {
+    pub id: str
+    pub label: str
+    pub brief: Option<str> = .None
+    pub no_edits: bool = false
+    pub selection: CrewSelection
+    pub fallbacks: Vec<CrewSelection> = []
+    pub parallel: u64 = 1
+}
+
+pub fn CrewRole.matches(role: CrewRole, query: str) -> bool {
+    let q = std.text.ascii_lower_str(supervisor_host_core.trim_ascii_str(query))
+    if q.is_empty() { return false }
+    role.id == q || std.text.ascii_lower_str(role.label) == q
+}
+
+pub struct Crew {
+    pub name: Option<str> = .None
+    pub crew_only: bool = false
+    pub roles: Vec<CrewRole> = []
+}
+
+priv fn collapse_words(raw: str) -> str {
+    std.text.join(hostd_core.split_ascii_ws(raw), " ")
+}
+
+priv fn valid_role_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 32 || id.starts_with("-") { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn parse_selection(node: hostdb.J) -> Option<CrewSelection> {
+    if !node.is_object() { return .None }
+    let provider = (node.str_at("agentKind") ?? "").to_owned()
+    let model = (node.str_at("model") ?? "").to_owned()
+    if provider.is_empty() || model.is_empty() { return .None }
+    let effort: Option<str> = if node.str_at("effort") is .Some(s) && !s.is_empty() { .Some(s.to_owned()) } else { .None }
+    let context_size: Option<str> = if node.str_at("contextSize") is .Some(s) && !s.is_empty() { .Some(s.to_owned()) } else { .None }
+    let runtime_variant: Option<str> = if node.str_at("runtimeVariant") is .Some(s) && !s.is_empty() { .Some(s.to_owned()) } else { .None }
+    .Some(CrewSelection {
+        provider,
+        model,
+        effort,
+        fast: node.bool_at("fast"),
+        context_size,
+        runtime_variant,
+    })
+}
+
+priv fn parse_role(node: hostdb.J) -> Option<CrewRole> {
+    if !node.is_object() { return .None }
+    let id = (node.str_at("id") ?? "").to_owned()
+    if !valid_role_id(id) { return .None }
+    let label = collapse_words((node.str_at("label") ?? "").to_owned())
+    if label.is_empty() { return .None }
+    let sel = parse_selection(node.copy_at("selection"))?
+    let brief_opt: Option<str> = if node.str_at("brief") is .Some(b) {
+        let cleaned = collapse_words(b.to_owned())
+        if cleaned.is_empty() { .None } else { .Some(cleaned) }
+    } else { .None }
+    let fallbacks: Vec<CrewSelection> = []
+    if node.array_at("fallbacks") is .Some(arr) {
+        let lim = std.num.min(3u64, arr.len())
+        for i in 0..lim {
+            if parse_selection(arr[i].clone()) is .Some(fs) {
+                fallbacks.push(fs)
+            }
+        }
+    }
+    let par = std.num.max(1u64, node.unsigned_at("parallel") ?? 1u64)
+    .Some(CrewRole {
+        id,
+        label,
+        brief: brief_opt,
+        no_edits: node.bool_at("noEdits") == .Some(true),
+        selection: sel,
+        fallbacks,
+        parallel: par,
+    })
+}
+
+pub fn Crew.parse(config: hostdb.J) -> Option<Crew> {
+    if !config.is_object() { return .None }
+    let crew = config.copy_at("crew")
+    if !crew.is_object() { return .None }
+    let .Some(ver) = crew.unsigned_at("version") else { return .None }
+    if ver == 0 || ver > CREW_BINDING_VERSION { return .None }
+    let crew_only = match crew.str_at("policy") {
+        .Some("crew-only") => true,
+        .Some("crew-first") => false,
+        _ => return .None,
+    }
+    let .Some(arr) = crew.array_at("roles") else { return .None }
+    let roles: Vec<CrewRole> = []
+    let seen_ids: Set<str> = Set.new()
+    let seen_labels: Set<str> = Set.new()
+    let lim = std.num.min(CREW_MAX_ROLES, arr.len())
+    for i in 0..lim {
+        if parse_role(arr[i].clone()) is .Some(r) {
+            let low_label = std.text.ascii_lower_str(r.label)
+            if !seen_ids.contains(r.id) && !seen_labels.contains(low_label) {
+                let _ = seen_ids.insert(r.id.clone())
+                let _ = seen_labels.insert(low_label)
+                roles.push(r)
+            }
+        }
+    }
+    if roles.is_empty() { return .None }
+    let name_opt: Option<str> = if crew.str_at("name") is .Some(n) {
+        let cleaned = collapse_words(n.to_owned())
+        if cleaned.is_empty() { .None } else { .Some(cleaned) }
+    } else { .None }
+    .Some(Crew { name: name_opt, crew_only, roles })
+}
+
+pub fn Crew.role_ids(crew: Crew) -> str {
+    let ids: Vec<str> = []
+    for r in crew.roles { ids.push(r.id.clone()) }
+    std.text.join(ids, ", ")
+}
+
+pub fn Crew.edit_reminder(crew: Crew) -> Option<str> {
+    let ids: Vec<str> = []
+    for r in crew.roles {
+        if !r.no_edits { ids.push(r.id.clone()) }
+    }
+    if ids.is_empty() { return .None }
+    let target = if ids.len() == 1 {
+        "role=${ids[0]}"
+    } else {
+        "role=<id> (${std.text.join(ids, ", ")})"
+    }
+    .Some("[crew] Last turn you edited project files directly. For remaining work spanning 3+ files or independent slices, consider handing it to spawn_agent $target to save tokens and context.")
+}
+
+pub fn Crew.brief(crew: Crew, max_units: u64) -> str {
+    if max_units == 0 { return "" }
+    let policy = if crew.crew_only { "Crew only" } else { "Crew first" }
+    let head = match crew.name {
+        .Some(n) => "This thread has a Poracode crew named ${hostd_core.json_escape(n)} ($policy).",
+        .None => "This thread has a Poracode crew ($policy).",
+    }
+    let lines: Vec<str> = [head]
+    for r in crew.roles {
+        let edit_txt = if r.no_edits { "read-only" } else { "may edit" }
+        lines.push("- ${r.id} (${r.label}; $edit_txt; up to ${r.parallel} at once).")
+    }
+    if crew.crew_only { lines.push(CREW_ONLY_TEXT.clone()) }
+    lines.push(CREW_RULES_HINT.clone())
+    let out = std.text.join(lines, "\n")
+    if hostd_core.utf16_len(out) <= max_units { return out }
+    let fitted = std.bytes.Bytes.new()
+    let used: u64 = 0
+    for i in 0..lines.len() {
+        let extra = if i > 0 { 1u64 } else { 0u64 }
+        let line_u = hostd_core.utf16_len(lines[i])
+        if used + extra + line_u > max_units { break }
+        if i > 0 { fitted.push_byte(10); used += 1 }
+        fitted.push_str(lines[i])
+        used += line_u
+    }
+    std.bytes.Bytes.into_str_lossy(move fitted)
+}

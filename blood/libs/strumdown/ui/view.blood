@@ -1,0 +1,56 @@
+namespace strumdown.ui
+
+/// Replays prepared lines. A slot callback returns true if it painted the
+/// supplied box. Otherwise the adapter draws plain source. Only accepted,
+/// settled links can produce an action. Images remain inert alt text.
+pub fn block<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, layout: Layout, theme: Theme,
+    follow: u64 -> Msg, highlight: (mut ui.View<Msg>, move Slot) -> bool,
+    math: (mut ui.View<Msg>, move Slot) -> bool) {
+    let group = v.open_col(key, ui.Box { w: .Fixed(layout.width), h: .Fixed(layout.height) })
+    for i in 0..layout.lines.len() {
+        let line = layout.lines[i]
+        let row = v.open_row_ix(i, ui.Box { h: .Fixed(line.height), align: .Center })
+        if line.quote {
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect { x: 2.0, y: 0.0, w: 2.0, h: line.height }, fill: theme.muted
+            })
+        }
+        let x = 0.0f32
+        for j in line.first..line.end {
+            let run = layout.runs[j]
+            if run.x > x {
+                let blank = v.open_stack_at("indent", j, ui.Box { w: .Fixed(run.x - x), h: .Fixed(1.0) })
+                v.end(move blank)
+            }
+            let w = run.slot.width
+            let kind = run.slot.kind
+            let code = kind == strumdown.CODE_BLOCK || kind == strumdown.CODE
+            let style = v.style(ui.Style {
+                clip_children: true,
+                bg: if code { .Some(theme.code) } else if kind == strumdown.THEMATIC { .Some(theme.muted) } else { .None }
+            })
+            let item = v.open_stack_ix(j, ui.Box { w: .Fixed(w), h: .Fixed(run.height), style })
+            let ink = if run.link > 0 { theme.link } else if run.muted { theme.muted } else { theme.ink }
+            if run.strike {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect { x: 0.0, y: run.height * 0.5, w, h: 1.0 }, fill: ink
+                })
+            }
+            let custom = false
+            if kind == strumdown.CODE_BLOCK { custom = highlight(mut v, run.slot) }
+            else if kind == strumdown.MATH || kind == strumdown.DISPLAY_MATH { custom = math(mut v, run.slot) }
+            if !custom && kind != strumdown.THEMATIC {
+                let text_style = v.style(ui.Style { color: .Some(ink), font: run.font })
+                v.text_box("text", run.content[0..run.visible.to_u64()], .Fill, .Fill, text_style)
+            }
+            v.end(move item)
+            if run.link > 0 {
+                v.on_click(follow(run.link - 1))
+                v.on_key(.Enter, ui.Mods {}, follow(run.link - 1))
+            }
+            x = run.x + w
+        }
+        v.end(move row)
+    }
+    v.end(move group)
+}

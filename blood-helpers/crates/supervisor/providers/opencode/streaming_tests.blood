@@ -1,0 +1,171 @@
+namespace opencode
+
+priv fn response(raw: str) -> ResponseHead fails { OpenCodeClientError } {
+    let head = ResponseHead.new()
+    let at: u64 = 0
+    let _ = head.read(raw, mut at, true)?
+    head
+}
+
+priv fn chunks(input: [u8], width: u64) -> std.bytes.Bytes fails { OpenCodeClientError } {
+    let out = std.bytes.Bytes.new()
+    let reader = ChunkedReader.new()
+    let start: u64 = 0
+    while !reader.finished() {
+        let end = std.num.min(start + width, input.len())
+        let at: u64 = 0
+        reader.read(input[start..end], mut at, end == input.len(), mut out)?
+        start += at
+    }
+    out
+}
+
+priv fn events(input: [u8], width: u64) -> Vec<SseEvent> fails { OpenCodeClientError } {
+    let out: Vec<SseEvent> = []
+    let reader = SseReader.new()
+    let start: u64 = 0
+    loop {
+        let end = std.num.min(start + width, input.len())
+        let at: u64 = 0
+        let event = reader.next_event(input[start..end], mut at, end == input.len())?
+        start += at
+        if move event is .Some(item) { out.push(item) }
+        else if start == input.len() { break }
+    }
+    out
+}
+
+test "sse_stream_parses_chunked_events_and_skips_keepalives" {
+    let text = request_head(fixture_client(), subscribe_request())?.to_str()?
+    assert text.starts_with("GET /api/event HTTP/1.1\r\n") && text.contains("Accept: text/event-stream\r\n")
+    let head = response("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")?
+    let body = ResponseBody.new(head, true)?
+    let encoded = std.bytes.Bytes.new()
+    for data in ["event: session.text.delta\ndata: {\"delta\":\"Hi\"}\n\n", ": keepalive\n\n", "data: {\"type\":\"session.idle\"}\ndata: second\n\n"] {
+        encoded.push_hex(data.len(), 2, .Upper)
+        encoded.push_str("\r\n")
+        encoded.push_str(data)
+        encoded.push_str("\r\n")
+    }
+    encoded.push_str("0\r\n\r\n")
+    let at: u64 = 0
+    let decoded = std.bytes.Bytes.new()
+    while !body.finished() { body.read(encoded, mut at, true, mut decoded)? }
+    let stream = events(decoded, 7)?
+    assert stream.len() == 2
+    assert stream[0].event == .Some("session.text.delta") && stream[0].data == r#"{"delta":"Hi"}"#
+    assert stream[1].event.is_none() && stream[1].data == "{\"type\":\"session.idle\"}\nsecond"
+}
+
+test "http_errors_surface_the_status_and_body" {
+    let head = response("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n\r\n")?
+    let result = try json_response(head, r#"{"error":"unauthorized"}"#, false)
+    assert result is .Err(.HttpStatus { .. })
+    if result is .Err(.HttpStatus { status, body }) { assert status == 401 && body.contains("unauthorized") }
+}
+
+test "a_malformed_status_line_is_reported" {
+    let bad = try response("SSE/1.1 200 OK\r\n\r\n")
+    assert bad is .Err(.MalformedResponse(_))
+    if bad is .Err(.MalformedResponse(message)) { assert message.contains("status line") }
+    assert (try response("HTTP/1.1 99999 Oops\r\n\r\n")).is_err()
+    assert (try response("HTTP/1.1 200 OK\r\nx\r\n\r\n")).is_err()
+}
+
+test "chunked_reader_decodes_split_chunks_with_extensions" {
+    let encoded = "4;name=value\r\nWiki\r\n5\r\npedia\r\n0\r\nTrailer: yes\r\n\r\n"
+    for width in 1..=encoded.len() { assert chunks(encoded, width)?.to_str()? == "Wikipedia" }
+}
+
+test "chunked_reader_reports_a_truncated_chunk" {
+    let failed = try chunks("5\r\nWiki", 8)
+    assert failed is .Err(.Io { kind: .UnexpectedEof, .. })
+    assert (try chunks("1\r\nx\r", 1)).is_err()
+    assert (try chunks("1\r\nx!\n", 1)).is_err()
+    assert (try chunks("10000000000000000\r\n", 3)).is_err()
+}
+
+test "sse_reader_handles_incremental_crlf_and_multiline_data" {
+    let input = "event: session.text.delta\r\ndata: one\r\ndata: two\r\n\r\n: comment\r\n\r\ndata: three\n\n"
+    let stream = events(input, 1)?
+    assert stream.len() == 2
+    assert stream[0].event == .Some("session.text.delta") && stream[0].data == "one\ntwo"
+    assert stream[1].event.is_none() && stream[1].data == "three"
+}
+
+test "sse_reader_dispatches_an_unterminated_final_event" {
+    let stream = events("event: session.idle\ndata: {}", 4)?
+    assert stream.len() == 1
+    assert stream[0].event == .Some("session.idle") && stream[0].data == "{}"
+}
+
+test "oversized_headers_chunks_and_sse_events_are_rejected" {
+    let header = "HTTP/1.1 200 ${std.text.repeat("x", MAX_HEADER_BYTES)}\r\n\r\n"
+    assert (try response(header)) is .Err(.MalformedResponse(_))
+    let oversized = "${std.text.repeat("1", MAX_HEADER_BYTES + 1)};\r\n"
+    assert (try chunks(oversized, 512)).is_err()
+    let line = std.bytes.Bytes.zeroed(MAX_BODY_BYTES + 1)
+    line.copy_from_str(0, "data: ", 0, 6)
+    line.push_str("\n\n")
+    assert (try events(line, line.len())).is_err()
+}
+
+test "fragmented HTTP heads survive byte splits and stop before the body" (seed: u64) {
+    let text = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nTransfer-Encoding: identity, CHUNKED\r\n\r\n3\r\nxyz\r\n0\r\n\r\n"
+    let head = ResponseHead.new()
+    let at: u64 = 0
+    let cut = seed % text.len()
+    let complete = head.read(text[0..cut], mut at, false)?
+    if !complete { assert head.read(text, mut at, true)? }
+    assert head.status() == .Some(200) && text[at..text.len()].starts_with("3\r\n")
+    let body = ResponseBody.new(head, false)?
+    let out = std.bytes.Bytes.new()
+    while !body.finished() { body.read(text, mut at, true, mut out)? }
+    assert out.to_str()? == "xyz"
+}
+
+test "body lengths, JSON diagnostics and command replies keep distinct contracts" {
+    let short = response("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")?
+    let body = ResponseBody.new(short, false)?
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    assert (try body.read("abc", mut at, true, mut out)) is .Err(.Io { kind: .UnexpectedEof, .. })
+    assert (try json_response(short, "test", false)) is .Err(.MalformedJson { .. })
+    assert json_response(short, "test", true)?.is_none()
+    let giant = response("HTTP/1.1 200 OK\r\nContent-Length: 16777217\r\n\r\n")?
+    assert (try ResponseBody.new(giant, false)).is_err()
+    let unknown = response("HTTP/1.0 200 OK\r\nContent-Length: -1\r\n\r\n")?
+    assert (try ResponseBody.new(unknown, false)).is_err()
+}
+
+test "SSE ids, retry, empty lines and split UTF-8 keep wire order" (seed: u64) {
+    let text = ": comment\n\nid: 01\nretry:+42\ndata\ndata:  ☃\n\nretry: invalid\n\nunknown\n\nevent: next"
+    let stream = events(text, 1 + seed % text.len())?
+    assert stream.len() == 2
+    assert stream[0].id == .Some("01") && stream[0].retry == .Some(42) && stream[0].data == "\n ☃"
+    assert stream[1].event == .Some("next") && stream[1].id.is_none() && stream[1].retry.is_none()
+    let invalid: Vec<u8> = [100, 97, 116, 97, 58, 255, 10]
+    assert (try events(invalid, 2)).is_err()
+}
+
+test "malformed SSE does not contaminate the next event" {
+    let reader = SseReader.new()
+    let prefix = "data: partial\n"
+    let at: u64 = 0
+    assert reader.next_event(prefix, mut at, false)?.is_none()
+    let bad: Vec<u8> = [100, 97, 116, 97, 58, 255, 10]
+    at = 0
+    assert (try reader.next_event(bad, mut at, false)).is_err()
+    at = 0
+    let next = reader.next_event("data: good\n\n", mut at, true)?
+    assert next is .Some(item) && item.data == "good"
+}
+
+test "duplicate HTTP members collapse to the last value in nested vendor fields" {
+    let head = response("HTTP/1.1 200 OK\r\n\r\n")?
+    let body = r#"{"data":{"id":"previous","id":"active","tools":[{"n":1,"\u006e":2}]}}"#
+    let session = session_response(json_response(head, body, false)?, "get")?
+    assert session.id == "active" && session.raw.len() == 2
+    let tools = wire.field(session.raw, "tools")
+    assert tools.len() == 1 && tools.at(0)?.encode() == r#"{"n":2}"#
+}

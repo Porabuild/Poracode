@@ -1,0 +1,10 @@
+namespace poracode_cli
+
+test "a QR code has its known pattern" {
+    // The library `qrcode` 1.5 made this one from the same bytes with level M.
+    let text = qr_text("https://a.b") ?? ""
+    assert text.split("\n").len() == 13 && text.starts_with("\u{1b}[47m\u{1b}[30m ▄▄▄▄▄▄▄ ")
+    let g = qr_grid("https://a.b") ?? Grid { size: 0, dark: [], fixed: [] }
+    assert g.size == 21
+    assert qr_grid(std.text.repeat("a", 2331)).is_some() && qr_grid(std.text.repeat("a", 2332)).is_none()
+}

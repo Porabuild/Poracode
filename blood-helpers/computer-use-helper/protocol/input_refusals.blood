@@ -1,0 +1,89 @@
+namespace computer_use
+
+priv fn unmapped_symbol(symbol: u32) -> str {
+    let digits = "0123456789abcdef"
+    let hex = ""
+    let value = symbol
+    loop {
+        let digit = (value & 15).to_u64()
+        hex = "${digits[digit..digit+1]}$hex"
+        value = value >> 4
+        if value == 0 { break }
+    }
+    "No X11 keycode maps keysym 0x$hex"
+}
+
+priv fn key_problem(keys: Vec<str>, index: u32) -> str {
+    if wire.platform() == "linux" { return unmapped_symbol(index) }
+    if index.to_u64() >= keys.len() { return "Unsupported key" }
+    let key = keys[index.to_u64()]
+    if wire.platform() == "darwin" {
+        if key.starts_with("f") && key.len() > 1 { return "The key Named(Function(${key[1..key.len()]})) has no macOS virtual-key mapping." }
+        return "The key Char('$key') has no macOS virtual-key mapping."
+    }
+    "Unsupported key: $key"
+}
+
+priv fn portal_refusal(code: i32, reason: str) -> Refusal {
+    Refusal { code: if code == -14 { "wayland_raw_input_unsupported" } else { "permission_denied" },
+        reason: reason.clone(),
+        hint: "Grant Poracode's Remote Desktop portal request and retry. The portal controls the real pointer and keyboard." }
+}
+
+priv fn input_refusal(code: i32, source: str) -> Refusal {
+    match code {
+        -2 => screen_locked(),
+        -3 => if source == "atspi" { portal_refusal(code,"Wayland portal permission was denied.") }
+            else { permission_refusal(false) },
+        -5 => background_unavailable("The target app did not accept an in-app accessibility focus change."),
+        -7 => background_unavailable("Windows background messages cannot reliably deliver modifier keys. Use an accessibility action or type_text for literal text."),
+        -8 => Refusal { code: "secure_desktop", reason: "The interactive desktop is not the user's Default desktop.",
+            hint: "Unlock or dismiss the secure desktop, then retry." },
+        -9 => Refusal { code: "elevated_target", reason: "Windows blocked background messages at the target's integrity boundary.",
+            hint: "Windows will not let this session reach an elevated target in the background at all. Tell the user it needs Poracode running at the same integrity level; do not take over their desktop instead." },
+        -10 => Refusal { code: "target_not_responding", reason: "The target window did not answer a bounded message probe.",
+            hint: "Wait for the app to respond and retry, or reach it through find_elements + invoke_element, which does not depend on the window answering messages." },
+        -11 => Refusal { code: "decoration_target", reason: "The coordinate is on the window decoration, outside the X11 client area.",
+            hint: "Choose a point inside the app content from the latest screenshot." },
+        -12 => background_unavailable("The target has not selected core X11 events, so synthetic core events cannot be reported as delivered."),
+        -13 => window_minimized(),
+        -14 => Refusal { code: "wayland_raw_input_unsupported", reason: "The target window could not be proven active before portal input.",
+            hint: "Activate the target manually and retry, or use find_elements with invoke_element or set_element_value." },
+        -15 => if source == "x11" {
+            Refusal { code: "target_not_responding", reason: "The window manager did not confirm foreground activation within 500 ms.",
+                hint: "Activate the target window manually and retry, or use background element actions." }
+        } else if source == "cg" { background_unavailable("macOS declined the window activation request.") }
+        else { background_unavailable("Focus did not reach the target window. The desktop may be locked or another secure surface may be active.") },
+        -18 | -19 | -20 => portal_refusal(code,match code {
+                -18 => "The Wayland portal did not grant both keyboard and pointer access.",
+                -19 => "The Wayland portal did not grant a monitor for coordinate input.",
+                _ => "The target coordinate is outside the monitors shared through the Wayland portal."
+            }),
+        -21 => background_unavailable("The compositor declined the AT-SPI focus request."),
+        -22 => Refusal { code: "wayland_raw_input_unsupported",
+            reason: "The target window did not become active after the AT-SPI focus request.",
+            hint: BACKGROUND_RECOVERY_HINT },
+        _ => if source == "win32" { background_unavailable("This Windows UI host does not accept reliable background window messages.") }
+            else { background_unavailable("The requested background event could not be delivered to this window.") }
+    }
+}
+
+priv fn browser_refusal(action: str, p: Pointer) -> Refusal {
+    if action == "scroll" {
+        return Refusal { code: "background_unavailable",
+            reason: "Chromium ignores process-targeted scroll events, so a background coordinate scroll here would be dropped without any sign of failure.",
+            hint: ELEMENT_SCROLL_HINT }
+    }
+    if action == "drag" {
+        return background_unavailable("Chromium ignores process-targeted drag events, so a background coordinate drag here would be dropped without any sign of failure.")
+    }
+    if p.button == "right" {
+        return Refusal { code: "background_unavailable",
+            reason: "Chromium ignores process-targeted mouse events, so a background right click here would be dropped without any sign of failure.",
+            hint: CONTEXT_MENU_HINT }
+    }
+    if !single_left(action,p) {
+        return background_unavailable("A background press carries no button or repeat count, so this gesture has no accessibility route, and Chromium ignores process-targeted mouse events — it would be dropped without any sign of failure.")
+    }
+    background_unavailable("No pressable accessibility element sits under this coordinate — neither the app's own hit test nor its window tree found one — and Chromium ignores process-targeted mouse events, so a coordinate click here would be dropped without any sign of failure.")
+}

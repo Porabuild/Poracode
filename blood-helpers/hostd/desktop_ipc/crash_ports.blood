@@ -1,0 +1,9 @@
+namespace hostd_desktop_ipc
+
+pub shareable extern service CrashPortsNative {
+    fn detach() -> i32 = "pc_hd_detach_crash_ports"
+}
+
+pub fn detach_inherited_crash_ports() -> i32 needs { CrashPortsNative } {
+    CrashPortsNative.detach()
+}

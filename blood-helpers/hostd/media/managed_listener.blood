@@ -1,0 +1,183 @@
+namespace hostd_media
+
+pub struct ManagedListenerEntry {
+    pub id: str
+    pub fd: i64
+    pub host: str
+    pub port: i32
+    pub event_epoch: str
+    pub cursor_seq: u64
+    pub local_owner: Option<str>
+    pub connection_limit: u64
+}
+
+pub struct ListenerManager {
+    pub entries: Vec<ManagedListenerEntry> = []
+}
+
+pub fn ListenerManager.new() -> ListenerManager {
+    ListenerManager {}
+}
+
+priv fn strip_brackets(host: str) -> str {
+    let t = host.trim()
+    if t.starts_with("[") && t.ends_with("]") && t.len() > 2 {
+        t[1..t.len() - 1].clone()
+    } else {
+        t.clone()
+    }
+}
+
+priv fn parse_ipv4_octets(host: str) -> Option<(u8, u8, u8, u8)> {
+    let parts = host.split(".")
+    if parts.len() != 4 { return .None }
+    let a = (try std.num.parse_u64(parts[0])).ok()?
+    let b = (try std.num.parse_u64(parts[1])).ok()?
+    let c = (try std.num.parse_u64(parts[2])).ok()?
+    let d = (try std.num.parse_u64(parts[3])).ok()?
+    if a > 255 || b > 255 || c > 255 || d > 255 { return .None }
+    .Some((a.to_u8(), b.to_u8(), c.to_u8(), d.to_u8()))
+}
+
+pub fn is_loopback_or_tailnet(raw_host: str) -> bool {
+    let h = std.text.ascii_lower_str(strip_brackets(raw_host))
+    if h == "localhost" || h == "::1" { return true }
+    if parse_ipv4_octets(h) is .Some((a, b, _, _)) {
+        if a == 127 { return true }
+        if a == 100 && b >= 64 && b <= 127 { return true }
+        return false
+    }
+    if h.starts_with("::ffff:") {
+        if parse_ipv4_octets(h[7..h.len()].clone()) is .Some((a, b, _, _)) {
+            if a == 127 { return true }
+            if a == 100 && b >= 64 && b <= 127 { return true }
+        }
+    }
+    false
+}
+
+pub fn ListenerManager.close_all(mut m: ListenerManager) needs { hostd_transport.NetNative } {
+    for e in m.entries {
+        hostd_transport.NetNative.tcp_close(e.fd)
+    }
+    m.entries.clear()
+}
+
+pub fn ListenerManager.dispatch(mut m: ListenerManager, op: str, params: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_transport.NetNative } {
+    if op == "host.listener.probePort" {
+        let host = params.str_at("host") ?? "127.0.0.1"
+        let .Some(port_u64) = params.unsigned_at("port") else { return .Err("Invalid port") }
+        if port_u64 > 65535 { return .Err("Invalid port") }
+        let rc = hostd_transport.NetNative.tcp_probe_port(std.bytes.of_str(host), port_u64.to_u16())
+        let out = hostdb.J.object()
+        if rc == 1 {
+            out.set("available", .Bool(true))
+        } else if rc == 0 {
+            out.set("available", .Bool(false))
+            out.set_text("code", "EADDRINUSE")
+        } else {
+            return .Err("Port probe failed")
+        }
+        return .Ok(out)
+    }
+    let .Some(id) = params.str_at("id") else { return .Err("Missing listener ID") }
+    if op == "host.listener.bind" {
+        for e in m.entries {
+            if e.id == id { return .Err("Listener already bound") }
+        }
+        if params.unsigned_at("applicationProtocol") != .Some(1) {
+            return .Err("Incompatible listener application protocol")
+        }
+        let .Some(host) = params.str_at("host") else { return .Err("Invalid native listener parameters") }
+        let .Some(port_u64) = params.unsigned_at("port") else { return .Err("Invalid native listener parameters") }
+        if port_u64 > 65535 { return .Err("Invalid native listener parameters") }
+        let local_owner: Option<str> = .None
+        let conn_limit: u64 = 0
+        if params.get("localOwner") is .Some(lo) {
+            if !lo.is_null() {
+                let .Some(lo_str) = lo.as_str() else { return .Err("Invalid local listener owner") }
+                if lo_str == "control" { local_owner = .Some("control"); conn_limit = 8 }
+                else if lo_str == "adoption" { local_owner = .Some("adoption"); conn_limit = 2 }
+                else { return .Err("Invalid local listener owner") }
+            }
+        }
+        let has_tls = match params.get("tls") {
+            .None => false,
+            .Some(v) => {
+                if v.is_null() { false }
+                else if !v.is_object() { return .Err("Invalid local listener configuration") }
+                else { true }
+            }
+        }
+        let has_web = params.get("webRoot") is .Some(v) && !v.is_null()
+        let has_ing = params.get("ingress") is .Some(v) && !v.is_null()
+        if local_owner.is_some() && (host != "127.0.0.1" || port_u64 != 0 || has_tls || has_web || has_ing) {
+            return .Err("Invalid local listener configuration")
+        }
+        if has_tls {
+            return .Err("Managed TLS listeners are not yet supported on this host.")
+        }
+        let lan_ack = params.bool_at("plaintextLanAcknowledged") == .Some(true)
+        if !has_tls && !lan_ack && !is_loopback_or_tailnet(host) {
+            return .Err("Refusing plaintext LAN exposure without acknowledgement")
+        }
+        let fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str(host), port_u64.to_u16())
+        if fd < 0 {
+            let probe = hostd_transport.NetNative.tcp_probe_port(std.bytes.of_str(host), port_u64.to_u16())
+            if probe == 0 {
+                let busy = hostdb.J.object()
+                busy.set_text("code", "EADDRINUSE")
+                return .Ok(busy)
+            }
+            return .Err("Cannot bind $host:$port_u64")
+        }
+        let bound_port = hostd_transport.NetNative.tcp_port(fd)
+        let epoch = oscrypto.uuid() ?? "epoch-$bound_port"
+        let artifacts = hostdb.J.array()
+        if params.str_at("webRoot") is .Some(wr) {
+            for p in available_pairing_paths(wr) { artifacts.push(.Str(p.clone())) }
+        }
+        m.entries.push(ManagedListenerEntry {
+            id: id.to_owned(), fd, host: host.to_owned(), port: bound_port,
+            event_epoch: epoch.clone(), cursor_seq: 0, local_owner: local_owner.clone(),
+            connection_limit: conn_limit,
+        })
+        let receipt = hostdb.J.object()
+        receipt.set("applicationProtocol", .Int(1))
+        receipt.set("port", .Int(bound_port.to_i64()))
+        receipt.set_text("eventEpoch", epoch)
+        receipt.set("pairingArtifacts", move artifacts)
+        if local_owner is .Some(lo) { receipt.set_text("localOwner", lo) } else { receipt.set("localOwner", .Null) }
+        return .Ok(receipt)
+    }
+    if op == "host.listener.resume" {
+        for i in 0..m.entries.len() {
+            if m.entries[i].id == id {
+                let out = hostdb.J.object()
+                out.set_text("eventEpoch", m.entries[i].event_epoch.clone())
+                out.set("cursor", .Int(m.entries[i].cursor_seq.to_i64()))
+                if params.unsigned_at("cursor") is .Some(c) { m.entries[i].cursor_seq = c }
+                return .Ok(out)
+            }
+        }
+        return .Err("Event listener unavailable")
+    }
+    if op == "host.listener.close" {
+        let kept: Vec<ManagedListenerEntry> = []
+        let closed = false
+        for e in m.entries {
+            if e.id == id {
+                hostd_transport.NetNative.tcp_close(e.fd)
+                closed = true
+            } else {
+                kept.push(e.clone())
+            }
+        }
+        m.entries = kept
+        let out = hostdb.J.object()
+        out.set("closed", .Bool(closed))
+        return .Ok(out)
+    }
+    .Err("unsupported listener operation: $op")
+}

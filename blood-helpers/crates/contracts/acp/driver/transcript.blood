@@ -1,0 +1,111 @@
+namespace acp_driver
+
+priv struct Transcript {
+    client: acp.Client = acp.Client.new(),
+    writes: Vec<std.json.Value> = [],
+    updates: Vec<std.json.Value> = [],
+    cursor: u64 = 0
+}
+
+priv fn update(u: acp.SessionUpdate) -> std.json.Value {
+    let kind = match u.kind {
+        .AgentMessageChunk(block) => pair("message", block.to_value()),
+        .AgentThoughtChunk(block) => pair("thought", block.to_value()),
+        .ToolCall(id) => pair("call", string(id)),
+        .ToolCallUpdate(id) => pair("status", string(id)),
+        .Other(name) => pair("other", string(name))
+    }
+    streams.object([("session", string(u.session_id)), ("kind", move kind), ("payload", u.payload.clone())])
+}
+
+priv fn answer(req: acp.ClientRequest) -> std.json.Value {
+    match req.method {
+        .Permission => streams.success(req.id, streams.object([
+            ("outcome", streams.object([("outcome", string("selected")), ("optionId", string("allow-once"))]))
+        ])),
+        .ReadTextFile => streams.success(req.id, streams.object([("content", string("handler file contents"))])),
+        .TerminalCreate => req.failure(.{ code: -32602, message: "missing command", data: .Some(streams.object([("field", string("command"))])) }),
+        _ => req.default_reply()
+    }
+}
+
+priv fn init_response(init: acp.InitializeResponse) -> std.json.Value {
+    let caps = init.agent_capabilities
+    let agent = if init.agent_info is .Some(info) {
+        streams.object([("name", string(info.name)), ("version", string(info.version)), ("title", probe.optional_text(info.title))])
+    } else { std.json.Value.Null }
+    let auth = std.buf.new<std.json.Value>()
+    for item in init.auth_methods { auth.push(item.clone()) }
+    streams.object([
+        ("version", std.json.Value.from_u64(init.protocol_version)), ("agent", move agent), ("meta", init.meta.clone()),
+        ("load", boolean(caps.load_session)), ("image", boolean(caps.prompt_capabilities.image)),
+        ("resume", boolean(caps.session_capabilities.supports_resume())),
+        ("close", boolean(caps.session_capabilities.supports_close())), ("auth", .List(auth))
+    ])
+}
+
+priv fn exchange(mut t: Transcript, move msg: std.json.Value, lines: std.json.Value) -> std.json.Value fails { acp.ClientError } {
+    t.writes.push(move msg)
+    let _ = t.client.sent()?
+    while t.cursor < lines.len() {
+        let .Some(row) = lines.at_view(t.cursor) else { break }
+        t.cursor += 1
+        let line = row.as_str() ?? row.encode()
+        let action = t.client.receive_line(line)?
+        match move action {
+            .Ignored | .ExtensionNotification { .. } | .ExtensionResponse { .. } => {},
+            .Request(req) => t.writes.push(answer(req)),
+            .Write(v) => t.writes.push(move v),
+            .Update(u) => t.updates.push(update(u)),
+            .Initialized(init) => return init_response(init),
+            .Opened(o) => return streams.object([("session", string(o.session_id)), ("raw", move o.raw)]),
+            .Prompt(p) => return streams.object([("stop", string(p.stop_reason)), ("usage", move p.usage), ("meta", move p.meta)]),
+            .Result(v) => return v
+        }
+    }
+    let _ = t.client.closed()?
+    .Null
+}
+
+priv fn call(mut t: Transcript, input: std.json.Value, lines: std.json.Value) -> std.json.Value fails { acp.ClientError } {
+    let action = wire.string(input, "action")
+    let session = wire.field(input, "session").as_str() ?? "s"
+    let cwd = wire.field(input, "cwd").as_str() ?? "/work/project"
+    if action == "initialize" || action == "conversation" {
+        let req = t.client.initialize(.{ name: "poracode", version: "0.1.0" }, .{})?
+        let init = exchange(mut t, move req, lines)?
+        if action == "initialize" { return init }
+        let open = t.client.session_new(cwd, [acp.McpServer.stdio("poracode", "poracode-mcp", [])])?
+        session = wire.string(exchange(mut t, move open, lines)?, "session")
+    }
+    let msg = match action {
+        "new" => t.client.session_new(cwd, [])?,
+        "load" => t.client.session_load(session, cwd, [])?,
+        "resume" => t.client.session_resume(session, cwd, [])?,
+        "close" => t.client.session_close(session)?,
+        "cancel" => { t.writes.push(acp.session_cancel(session)?); return .Null },
+        "config" => t.client.session_set_config_option(session, "model", "a")?,
+        "mode" => t.client.session_set_mode(session, "plan")?,
+        "model" => t.client.session_set_model(session, "a")?,
+        _ => t.client.send_prompt(session, wire.field(input, "text").as_str() ?? "Hello")?
+    }
+    exchange(mut t, move msg, lines)?
+}
+
+priv fn values(move rows: Vec<std.json.Value>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for row in move rows { items.push(move row) }
+    .List(items)
+}
+
+priv fn transcript(input: std.json.Value) -> std.json.Value {
+    let t = Transcript {}
+    t.client.compatibility = grok.compatibility()
+    let lines = wire.field(input, "lines")
+    let outcome = call(mut t, input, lines) catch { error => failure(error.describe()) }
+    let fields: Vec<(str, std.json.Value)> = [
+        ("requests", values(move t.writes)), ("updates", values(move t.updates)), ("outcome", move outcome)
+    ]
+    if t.client.take_warning() is .Some(warning) { fields.push(("warning", .Str(warning))) }
+    streams.object(move fields)
+}

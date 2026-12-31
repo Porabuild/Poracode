@@ -1,0 +1,10 @@
+namespace pty_job_owner
+
+test "a number is accepted only in its own digits" (seed: u64, mut t: std.Tape) {
+    let pieces = ["0", "1", "42949", "67295", "67296", "-", " ", "x", "${seed % 100}"]
+    let text = ""
+    let count = t.pick(6)
+    for i in 0..count { text.push(pieces[t.pick(pieces.len())]) }
+    let value = positive(text) ?? 0
+    assert positive(text).is_none() || (value > 0 && (std.num.parse_u64(text) ?? 0) == value.to_u64())
+}

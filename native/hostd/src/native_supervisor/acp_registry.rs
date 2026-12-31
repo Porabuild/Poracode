@@ -487,7 +487,7 @@ pub fn remove_agent(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Valu
     remove_acp_registry_install_dir(&install_dir);
     #[cfg(windows)]
     for distro in &wsl_distros {
-        if let Some(home) = resolve_wsl_home(distro)
+        if let Some(home) = super::wsl::resolve_wsl_home(distro)
             && let Ok(unc) = to_wsl_unc_path(
                 distro,
                 &format!("{home}/.poracode/{ACP_REGISTRY_INSTALL_DIR}/{agent_id}"),
@@ -888,7 +888,7 @@ fn build_binary_instance(
             }
             #[cfg(windows)]
             {
-                let home = resolve_wsl_home(distro)
+                let home = super::wsl::resolve_wsl_home(distro)
                     .ok_or_else(|| format!("Unable to resolve home directory for WSL {distro}"))?;
                 let linux_root = format!(
                     "{home}/.poracode/{ACP_REGISTRY_INSTALL_DIR}/{agent_id}/{agent_version}"
@@ -2264,14 +2264,6 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         e.to_string()
     })
-}
-
-#[cfg(windows)]
-fn resolve_wsl_home(distro: &str) -> Option<String> {
-    run_wsl_command(distro, &["sh", "-lc", "printf %s \"$HOME\""])
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| s.starts_with('/'))
 }
 
 #[cfg(windows)]

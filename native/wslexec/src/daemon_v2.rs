@@ -2350,8 +2350,11 @@ fn refresh_execution_descendants(
 }
 
 fn scan_descendants(shared: &Shared) {
-    let views = execution_views(shared);
+    // Read the processes first. A spawn holds the registry from the fork until
+    // the registration, so every leader in the table is in these views. In the
+    // other order a leader that starts in between looks like an orphan.
     let table = process::proc_table();
+    let views = execution_views(shared);
     let by_pid: HashMap<i32, process::ProcStat> =
         table.iter().map(|stat| (stat.pid, *stat)).collect();
 

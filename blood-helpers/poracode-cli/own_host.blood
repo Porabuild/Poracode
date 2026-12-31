@@ -1,0 +1,94 @@
+namespace poracode_cli
+
+// Hosts that a command starts itself: one in the background that stays, and a
+// private one that ends with its task.
+priv const START_LIMIT: u64 = 30000
+
+pub fn serve_program(profile: str, move more: Vec<str>, open_page: bool) -> Program needs { Os } fails { Failure } {
+    let args: Vec<str> = ["serve", if open_page { "--open" } else { "--no-open" }, "--root", "$profile.host-v1", "--profile-namespace", profile.clone()]
+    args.append_move(move more)
+    // The name of the profile also reaches the programs that the host starts.
+    Program { path: told(try program_path())?, args, env: ["PORACODE_BASE_DIR=$profile"], input: .Null, output: .Null, errors: .Null, creation: NO_WINDOW }
+}
+
+priv fn owner_lives(paths: ProfilePaths) -> bool needs { Os, oscrypto.Native } { inspect(paths.root).owner == .Live }
+
+// An AppImage is mounted only while its command runs. A server that outlives
+// the command enters the image again, for a mount of its own.
+priv fn durable(program: Program) -> Program needs { Os, std.sys.Env } {
+    let (.Some(image), .Some(mounted)) = (raw_setting("APPIMAGE"), raw_setting("APPDIR")) else { return program.clone() }
+    let mount = canonical(mounted) ?? mounted
+    if desktop_app().is_none() || !is_file(image) || !within(program.path, mount) { return program.clone() }
+    let entry = program.clone()
+    entry.path = image
+    for name in ["PORACODE_APPIMAGE_CLI=1", "APPDIR"] { entry.env.push(name.clone()) }
+    for (name, folder) in RESOURCE_FOLDERS { if raw_setting(name) is .Some(path) && within(path, mount) { entry.env.push(name.clone()) } }
+    entry
+}
+
+// The host of the profile, or a new one in the background.
+pub fn ensure_host(profile: str) needs { Sys } fails { Failure } {
+    let paths = profile_paths(profile)?
+    let reached = try connect(profile)
+    if reached.is_ok() { return }
+    if owner_lives(paths) {
+        sleep_ms(250)
+        if (try connect(profile)).is_ok() { return }
+        fail Failure { text: "A Poracode owner exists but its local control endpoint is unavailable; refusing to start another server." }
+    }
+    warn_text("Starting Poracode background server:\n")
+    let program = durable(serve_program(paths.profile, [], false)?)
+    program.group = true
+    program.creation = NO_WINDOW | DETACHED
+    let child = start(program) catch { Fault { .. } => fail Failure { text: "Could not start the Poracode background server." } }
+    await_host(profile, child, "")?
+}
+
+// Waits until a host that was just started answers. A refusal says `failure`,
+// or where to look when there is none.
+pub fn await_host(profile: str, child: Child, failure: str) needs { Sys } fails { Failure } {
+    let paths = profile_paths(profile)?
+    let hint = "Check ${join_all(paths.root, ["logs", "server.log"])} and run poracode doctor with the same --base-dir."
+    let deadline = wire.milliseconds() + START_LIMIT
+    while wire.milliseconds() < deadline {
+        if (try connect(profile)).is_ok() { return }
+        if told(try ended(child.handle, 250))? is .Some(exit) { fail Failure { text: if !failure.is_empty() { failure.clone() } else { "The Poracode background server exited with code ${exit.code_or(1)} before becoming ready. $hint" } } }
+        if Os.stop_requested() == 1 { fail Failure { text: "Startup was cancelled." } }
+    }
+    fail Failure { text: "Timed out waiting for the Poracode ${if failure.is_empty() { "background " } else { "" }}server. $hint" }
+}
+
+pub struct PrivateHost { pub link: Link, child: Child }
+
+priv const PRIVATE_LEFT: str = "The private host did not end. Run poracode status, and poracode stop if it still runs."
+
+pub fn PrivateHost.start(profile: str) -> PrivateHost needs { Sys } fails { Failure } {
+    let paths = profile_paths(profile)?
+    if owner_lives(paths) { fail Failure { text: "A Poracode host already runs for this profile. Run without --standalone, or stop it first." } }
+    let program = serve_program(paths.profile, ["--host", "127.0.0.1", "--port", "0", "--", "--exit-on-stdin-eof"], false)?
+    // The host ends when this program does, even without a goodbye.
+    program.input = .Pipe
+    program.errors = .Inherit
+    for name in ["PORACODE_PRIVATE_HOST=1", "PORACODE_REMOTE_RELAY_URL", "PORACODE_HOSTD_RELAY_ADDR"] { program.env.push(name.clone()) }
+    let child = told_as(try start(program), "Could not start a private host")?
+    let deadline = wire.milliseconds() + START_LIMIT
+    loop {
+        let reached: Option<Link> = try connect(profile)
+        if reached is .Some(link) { return PrivateHost { link: link.clone(), child } }
+        let exit = told(try ended(child.handle, 50))?
+        if exit is .Some(e) { close(child.input); fail Failure { text: "The private host exited with code ${e.code_or(1)} before becoming ready. Run poracode doctor." } }
+        if wire.milliseconds() >= deadline || Os.stop_requested() == 1 {
+            close(child.input)
+            let exit = ended(child.handle, 10000) ?? Option.None
+            if exit.is_none() { fail Failure { text: PRIVATE_LEFT } }
+            fail Failure { text: if Os.stop_requested() == 1 { "CLI run cancelled." } else { "The private host did not become ready. Run poracode doctor." } }
+        }
+    }
+}
+
+pub fn PrivateHost.end(host: PrivateHost) needs { Sys } fails { Failure } {
+    let asked = try host.link.shut_down()
+    close(host.child.input)
+    let exit = told(try ended(host.child.handle, if asked.is_ok() { 30000 } else { 10000 }))?
+    if exit.is_none() { let _ = Os.kill(host.child.handle); fail Failure { text: PRIVATE_LEFT } }
+}

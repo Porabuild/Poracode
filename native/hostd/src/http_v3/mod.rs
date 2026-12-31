@@ -616,14 +616,20 @@ fn map_supervisor_reply_error(method: &str, msg: &str) -> V3Response {
             return V3Response::error(status, code, shown);
         }
     }
-    if (method.starts_with("gh") || method.starts_with("forge"))
-        && let Some(reason) = public_errors::github_failure(msg)
-    {
+    let mapped = if method.starts_with("gh") || method.starts_with("forge") {
+        public_errors::github_failure(msg).map(|reason| (502, "github_request_failed", reason))
+    } else if crate::native_supervisor::git_workspace::is_git_operation_method(method) {
+        public_errors::git_failure(msg)
+            .map(|(status, reason)| (status, "git_request_failed", reason))
+    } else {
+        None
+    };
+    if let Some((status, code, reason)) = mapped {
         eprintln!(
             "[poracode-hostd] {method} failed: {}",
             public_errors::loggable(msg)
         );
-        return V3Response::error(502, "github_request_failed", &reason);
+        return V3Response::error(status, code, &reason);
     }
     V3Response::error(502, "supervisor_bridge_error", msg)
 }
@@ -2028,18 +2034,28 @@ fn require_runtime_route(launch: Option<&Value>, versioned: bool) -> Result<(), 
     Ok(())
 }
 
-/// The settings a request saves with a thread must name a model. Clients refuse a
-/// whole thread list when one thread in it has none.
+/// The settings a request saves with a thread must name a model and, when
+/// present, a recognized thread mode (`agent`, `plan`, or `autopilot`).
+/// Clients refuse a whole thread list when one thread in it violates the
+/// thread config contract.
 fn require_config_model(body: &Value, required: bool) -> Result<(), V3Response> {
     let config = &body["config"];
-    if (config.is_null() && !required) || config["model"].as_str().is_some_and(|s| !s.is_empty()) {
+    if config.is_null() && !required {
         return Ok(());
     }
-    Err(V3Response::error(
-        400,
-        "invalid_request",
-        "A thread configuration requires a model.",
-    ))
+    if !config["model"].as_str().is_some_and(|s| !s.is_empty()) {
+        return Err(V3Response::error(
+            400,
+            "invalid_request",
+            "A thread configuration requires a model.",
+        ));
+    }
+    if let Err(message) =
+        poracode_hostdb_writer::reader::validate_optional_thread_mode(config, "thread mode")
+    {
+        return Err(V3Response::error(400, "invalid_request", &message));
+    }
+    Ok(())
 }
 
 /// Reject process-launch fields reserved for trusted host callers.

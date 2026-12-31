@@ -1,0 +1,227 @@
+[
+  {
+    "path": "supervisor/providers/opencode/replies.blood",
+    "before": "\"acceptForSession\" | \"always\" => \"always\"",
+    "after": "\"acceptForSession\" | \"always\" => \"once\"",
+    "tests": ["permission_and_form_replies_use_v2_routes"]
+  },
+  {
+    "path": "supervisor/providers/opencode/catalog.blood",
+    "before": "scoped(\"rpc/opencode.goal/get\"",
+    "after": "scoped(\"rpc/opencode.goal/list\"",
+    "tests": ["goal_commands_and_discovery_use_scoped_endpoints"]
+  },
+  {
+    "path": "supervisor/providers/opencode/sessions.blood",
+    "before": "writer.field_str(\"directory\", directory)",
+    "after": "writer.field_str(\"dir\", directory)",
+    "tests": ["create_session_posts_the_title_and_location"]
+  },
+  {
+    "path": "supervisor/providers/opencode/rollback.blood",
+    "before": "streams.str_field(message, \"type\")",
+    "after": "streams.str_field(message, \"kind\")",
+    "tests": [
+      "rollback_boundary_reads_v2_page_data",
+      "rollback_boundary_follows_escaped_user_cursors_and_stops_at_requested_turn"
+    ]
+  },
+  {
+    "path": "supervisor/providers/opencode/rollback.blood",
+    "before": "\\\"files\\\":false",
+    "after": "\\\"files\\\":true",
+    "tests": ["revert_stages_without_files_then_commits"]
+  },
+  {
+    "path": "supervisor/providers/opencode/sessions.blood",
+    "before": "body.field_str(\"variant\", v)",
+    "after": "body.field_str(\"effort\", v)",
+    "tests": ["switch_model_posts_provider_id_model_id_and_variant"]
+  },
+  {
+    "path": "supervisor/providers/opencode/prompts.blood",
+    "before": "path.push(\"/prompt\")",
+    "after": "path.push(\"/message\")",
+    "tests": ["send_prompt_posts_text_and_accepts_no_content"]
+  },
+  {
+    "path": "supervisor/providers/opencode/prompts.blood",
+    "before": "body.field(\"files\", files)",
+    "after": "body.field(\"attachments\", files)",
+    "tests": ["a_prompt_carries_its_file_references"]
+  },
+  {
+    "path": "supervisor/providers/opencode/prompts.blood",
+    "before": "body.field_str(\"delivery\", \"steer\")",
+    "after": "body.field_str(\"delivery\", \"send\")",
+    "tests": ["compact_command_and_skills_use_v2_bodies", "steer_prompt_uses_v2_delivery"]
+  },
+  {
+    "path": "supervisor/providers/opencode/client.blood",
+    "before": "\"Accept: text/event-stream",
+    "after": "\"Accept: application/json",
+    "tests": ["sse_stream_parses_chunked_events_and_skips_keepalives"]
+  },
+  {
+    "path": "supervisor/providers/opencode/response.blood",
+    "before": "status: head.status_code ?? 0",
+    "after": "status: 400",
+    "tests": ["http_errors_surface_the_status_and_body"]
+  },
+  {
+    "path": "supervisor/providers/opencode/sessions.blood",
+    "before": "let id = wire.string(raw, \"id\")",
+    "after": "let id = wire.string(raw, \"id\")\n    if id.is_empty() { id = \"unverified\" }",
+    "tests": ["a_session_response_without_an_id_is_invalid"]
+  },
+  {
+    "path": "supervisor/providers/opencode/response.blood",
+    "before": "!words[0].starts_with(\"HTTP/1.\")",
+    "after": "!words[0].starts_with(\"SSE/1.\")",
+    "tests": ["a_malformed_status_line_is_reported"]
+  },
+  {
+    "path": "supervisor/providers/opencode/chunks.blood",
+    "before": "out.push_bytes(reader.tail)",
+    "after": "out.push_bytes(reader.tail.view_range(0, reader.tail.len().saturating_sub(1)))",
+    "tests": ["chunked_reader_decodes_split_chunks_with_extensions"]
+  },
+  {
+    "path": "supervisor/providers/opencode/chunks.blood",
+    "before": "if eof { fail truncated(\"chunked body ended mid-chunk\") }",
+    "after": "if eof { reader.phase = .End }",
+    "tests": ["chunked_reader_reports_a_truncated_chunk"]
+  },
+  {
+    "path": "supervisor/providers/opencode/sse.blood",
+    "before": "reader.event.data.push(\"\\n\")",
+    "after": "reader.event.data.push(\" \")",
+    "tests": ["sse_reader_handles_incremental_crlf_and_multiline_data"]
+  },
+  {
+    "path": "supervisor/providers/opencode/sse.blood",
+    "before": "if eof { return dispatch(mut reader) }",
+    "after": "if eof { return .None }",
+    "tests": ["sse_reader_dispatches_an_unterminated_final_event"]
+  },
+  {
+    "path": "supervisor/providers/opencode/sessions.blood",
+    "before": "encoded.push_hex(byte.to_u64(), 2, .Upper)",
+    "after": "encoded.push_hex(byte.to_u64(), 2, .Lower)",
+    "tests": ["path_segments_are_percent_encoded"]
+  },
+  {
+    "path": "supervisor/providers/opencode/sessions.blood",
+    "before": "path: \"$base/interrupt\"",
+    "after": "path: \"$base/stop\"",
+    "tests": ["get_and_interrupt_session_issue_expected_http_requests"]
+  },
+  {
+    "path": "supervisor/providers/opencode/response.blood",
+    "before": "if head.bytes == 0 { fail .MalformedResponse(message.clone()) }",
+    "after": "if head.bytes == 0 { fail .InvalidMessage(message.clone()) }",
+    "tests": ["oversized_headers_chunks_and_sse_events_are_rejected"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/assistant.blood",
+    "before": "if block is .Text(s) { out.push(s) }",
+    "after": "if block is .Thinking(s) { out.push(s) }",
+    "tests": ["run_turn_streams_assistant_frames_and_parses_the_result"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/permissions.blood",
+    "before": "writer.field(\"updatedInput\", input)",
+    "after": "writer.field(\"updatedInput\", permission.input)",
+    "tests": ["run_turn_answers_a_can_use_tool_request_and_keeps_reading"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/permissions.blood",
+    "before": "writer.field_str(\"message\", reason)",
+    "after": "writer.field_str(\"error\", reason)",
+    "tests": ["run_turn_answers_a_denied_tool_request"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/client.blood",
+    "before": "writer.newline()\n    Command",
+    "after": "writer.newline()\n    writer.newline()\n    Command",
+    "tests": ["sends_each_frame_in_one_write"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/client.blood",
+    "before": "client.next_request_id.saturating_add(1)",
+    "after": "client.next_request_id.saturating_add(2)",
+    "tests": ["interrupt_sends_correlated_control_requests_and_parses_responses"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/exchange.blood",
+    "before": "added: names(result, \"added\")?",
+    "after": "added: names(result, \"removed\")?",
+    "tests": ["mcp_updates_correlate_responses_and_answer_permissions"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/client.blood",
+    "before": "if now_ms >= deadline_ms { fail .InvalidMessage(\"Claude MCP request timed out\") }\n    let request = command(mut client, \"mcp_set_servers\")",
+    "after": "if now_ms > deadline_ms { fail .InvalidMessage(\"Claude MCP request timed out\") }\n    let request = command(mut client, \"mcp_set_servers\")",
+    "tests": ["mcp_updates_reject_expired_malformed_and_failed_responses"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/permissions.blood",
+    "before": "let .Some(subtype) = text(response, \"subtype\")",
+    "after": "let .Some(subtype) = text(response, \"request_id\")",
+    "tests": ["control_response_without_subtype_is_rejected"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/client.blood",
+    "before": "--permission-prompt-tool=stdio",
+    "after": "--permission-prompt-tool=external",
+    "tests": ["protocol_args_enable_stdio_permission_prompting"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/frames.blood",
+    "before": "wire.field(raw, \"is_error\").as_bool()",
+    "after": "wire.field(raw, \"failed\").as_bool()",
+    "tests": ["run_turn_returns_error_results_with_usage_and_messages"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/permissions.blood",
+    "before": "out.push(\"ClaudeControlResponse { subtype: $kind, .. }\")",
+    "after": "out.push(\"ClaudeControlResponse { subtype: $kind, error: ${response.error.clone() ?? \"\"} }\")",
+    "tests": ["control_errors_do_not_debug_sensitive_payloads"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/permissions.blood",
+    "before": "writer.field_str(\"error\", \"Unsupported control request subtype\")",
+    "after": "writer.field_str(\"error\", request.subtype)",
+    "tests": ["unsupported_control_requests_are_answered_without_echoing_subtype"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/client.blood",
+    "before": ".Closed => fail .Closed",
+    "after": ".Closed => fail .Io(message)",
+    "tests": ["malformed_lines_and_early_close_are_typed_errors"]
+  },
+  {
+    "path": "supervisor/providers/opencode/rollback.blood",
+    "before": "page.seen.len() >= MAX_ROLLBACK_CURSORS",
+    "after": "page.seen.len() > MAX_ROLLBACK_CURSORS",
+    "tests": ["rollback rejects endless unique empty pages before retaining another cursor"]
+  },
+  {
+    "path": "supervisor/providers/claude_stream/exchange.blood",
+    "before": "    failed.sort()\n",
+    "after": "",
+    "tests": ["MCP failures expose unique names in reference order"]
+  },
+  {
+    "path": "supervisor/providers/opencode/sse.blood",
+    "before": "    errdefer { reader = SseReader.new() }\n",
+    "after": "",
+    "tests": ["malformed SSE does not contaminate the next event"]
+  },
+  {
+    "path": "supervisor/providers/opencode/response.blood",
+    "before": "streams.parse_json(bytes)",
+    "after": "wire.parse(bytes)",
+    "tests": ["duplicate HTTP members collapse to the last value in nested vendor fields"]
+  }
+]

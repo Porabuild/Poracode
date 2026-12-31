@@ -153,4 +153,20 @@
     <string name="settings_profile_prompts_count">%1$s запитів</string>
     <string name="settings_open_github_pull_requests_in_poracode">Відкривати запити на злиття GitHub у Poracode</string>
     <string name="settings_open_github_pull_requests_in_poracode_description">Посилання з чату відкриваються в режимі перегляду, якщо репозиторій є у вашому робочому просторі.</string>
+    <string name="settings_experimental_invalid">Одна з утиліт Blood не пройшла перевірку.</string>
+    <string name="settings_experimental_missing">Бракує однієї з утиліт Blood.</string>
+    <string name="settings_experimental_timeout">Одна з утиліт Blood не відповіла вчасно.</string>
+    <string name="settings_experimental_active_blood">Активний: Blood</string>
+    <string name="settings_experimental_active_rust">Активний: Rust</string>
+    <string name="settings_experimental_override">Бекенд задає змінна середовища.</string>
+    <string name="settings_experimental_backend">Бекенд Blood</string>
+    <string name="settings_experimental_frontend">Інтерфейс Blood</string>
+    <string name="settings_experimental_unsupported">Blood недоступний у цій системі.</string>
+    <string name="settings_experimental_title">Експериментальні функції</string>
+    <string name="settings_experimental_fallback">Повернення до Rust</string>
+    <string name="settings_experimental_remote_restart">Перезапустіть хост, щоб застосувати зміну.</string>
+    <string name="settings_experimental_runtimes">Середовища виконання</string>
+    <string name="settings_experimental_credentials">Сховище облікових даних Blood недоступне.</string>
+    <string name="settings_experimental_initialization">Не вдалося запустити хост із Blood.</string>
+    <string name="settings_experimental_unavailable">Недоступно в цій збірці</string>
 </resources>

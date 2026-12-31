@@ -1,0 +1,111 @@
+namespace hello
+
+// One owner, one selection. Once fallback is recorded, no lookup may
+// resurrect an earlier verified Blood image, even for an unrelated slot.
+pub struct Selection {
+    priv root: Option<str>,
+    priv wanted: bool,
+    priv present: bool = false,
+    priv failure: Option<Reason> = .None,
+    priv failed_slot: Option<str> = .None,
+    priv entries: Map<str, std.json.Value> = Map.new()
+}
+
+pub fn resolve(move resources: Option<str>, requested: bool, forced: Option<Reason>) -> Selection
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, provider_child.Native, std.sys.ProcSys, std.sys.Env, oscrypto.Native, Platform } {
+    if resources is .Some(path) && !absolute(path) { resources = .None }
+    let result = Selection { root: resources, wanted: requested }
+    if result.root.is_none() || Platform.supported() != 1 {
+        if requested { result.fallback(.Unavailable, .None) }
+        return result
+    }
+    let root = wire.path(result.root.clone() ?? "", "blood-helpers")
+    let images = installed(root, std.os.target() is .Windows)
+    for image in images {
+        if !complete(image, root) {
+            if requested { result.fallback(.Missing, .Some(image.spec.slot.clone())) }
+            return result
+        }
+    }
+    result.present = true
+    if !requested { return result }
+    if forced is .Some(reason) { result.fallback(reason, .None); return result }
+    verify(mut result, root, move images, true)
+    result
+}
+
+pub fn Selection.fallback(mut plan: Selection, reason: Reason, move slot: Option<str>) {
+    plan.entries.clear()
+    plan.failure = .Some(reason)
+    plan.failed_slot = if slot is .Some(name) && known_slot(name) { slot } else { .None }
+}
+
+pub fn Selection.requested(plan: Selection) -> bool { plan.wanted }
+pub fn Selection.available(plan: Selection) -> bool { plan.present }
+pub fn Selection.active(plan: Selection) -> bool { plan.wanted && plan.failure.is_none() }
+
+pub fn Selection.path(plan: Selection, slot: str) -> Option<str> {
+    let .Some(root) = plan.root else { return .None }
+    for spec in SPECS {
+        if spec.slot == slot && (spec.platform.is_empty() || spec.platform == wire.platform()) {
+            let base = if plan.active() { wire.path(root, "blood-helpers") } else { root.clone() }
+            return .Some(executable(Image { spec: spec.clone() }, base))
+        }
+    }
+    .None
+}
+
+pub fn Selection.paths(plan: Selection) -> Map<str, str> {
+    let paths: Map<str, str> = Map.new()
+    for spec in SPECS {
+        if plan.path(spec.slot) is .Some(path) { paths.insert(spec.slot.clone(), path) }
+    }
+    paths
+}
+
+pub fn Selection.wsl_path(plan: Selection, slot: str, foreign: str) -> Option<str> {
+    if !plan.active() || !plan.entries.contains("$slot/$foreign") { return .None }
+    if foreign != WSL_TARGETS[0] && foreign != WSL_TARGETS[1] { return .None }
+    let .Some(root) = plan.root else { return .None }
+    for spec in SPECS {
+        if spec.slot == slot {
+            let image = Image { spec: spec.clone(), foreign: foreign.clone() }
+            return .Some(executable(image, wire.path(root, "blood-helpers")))
+        }
+    }
+    .None
+}
+
+pub fn Selection.verified(plan: Selection) -> view Map<str, std.json.Value> from { plan } { plan.entries }
+
+priv fn experimental(plan: Selection) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("PORACODE_IS_DEV") == .Some("1") || std.sys.Env.var("PORACODE_CHANNEL") == .Some("nightly") { return true }
+    let .Some(root) = plan.root else { return false }
+    let path = std.path.OsPath.from_str(wire.path(root, "blood-helpers"))
+    let stat = std.sys.Fs.stat_follow_os(path) catch { std.sys.IoError { .. } => return false }
+    stat.kind == .Dir
+}
+
+pub fn Selection.status(plan: Selection, launch: Launch) -> std.json.Value needs { std.sys.Env, std.sys.Fs } {
+    let helpers = std.buf.new<std.json.Value>()
+    let names = plan.entries.keys()
+    names.sort()
+    for name in names {
+        let .Some(entry) = plan.entries.get_view(name) else { continue }
+        let obj = std.json.object()
+        for key in ["helper", "helperVersion", "platform", "arch"] { obj.push(key, wire.field(entry, key)) }
+        obj.push("protocolVersion", wire.field(entry, protocol_key(name)))
+        helpers.push(std.json.ObjectBuilder.finish(move obj))
+    }
+    let status = std.json.object()
+    status.push("requestedBackend", .Str(if plan.wanted { "blood" } else { "rust" }))
+    status.push("activeBackend", .Str(if plan.active() { "blood" } else { "rust" }))
+    status.push("available", .Bool(plan.present))
+    status.push("environmentOverride", .Bool(launch.backend_override().is_some()))
+    status.push("experimentalBuild", .Bool(experimental(plan)))
+    status.push("frontendAvailable", .Bool(FRONTEND_AVAILABLE))
+    status.push("helpers", .List { items: helpers })
+    if plan.failure is .Some(reason) { status.push("fallbackReason", .Str(reason.name())) }
+    if plan.failed_slot is .Some(slot) { status.push("failedHelper", .Str(slot.clone())) }
+    std.json.ObjectBuilder.finish(move status)
+}

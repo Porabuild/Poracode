@@ -1,0 +1,119 @@
+namespace sidecar
+
+pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 60000
+pub const DEFAULT_MAX_CONCURRENT_SESSIONS: u64 = 256
+
+@derive(Copy, Eq)
+pub struct Policy {
+    pub idle_timeout_ms: u64 = DEFAULT_IDLE_TIMEOUT_MS,
+    pub max_concurrent_sessions: u64 = DEFAULT_MAX_CONCURRENT_SESSIONS
+}
+
+pub fn Policy.new(idle_timeout_ms: u64, max_concurrent_sessions: u64) -> Policy {
+    Policy { idle_timeout_ms, max_concurrent_sessions }
+}
+
+@derive(Copy, Eq)
+pub enum State { Stopped, Starting, Running(u64), Draining(u64) }
+
+pub fn State.as_str(state: State) -> str {
+    match state {
+        .Stopped => "stopped", .Starting => "starting", .Running(_) => "running", .Draining(_) => "draining"
+    }
+}
+
+@derive(Eq)
+pub enum LifecycleError {
+    InvalidTransition { state: State, action: str },
+    SessionLimit(u64),
+    SessionUnderflow
+}
+
+pub fn LifecycleError.message(error: LifecycleError) -> str {
+    match error {
+        .InvalidTransition { state, action } => "cannot $action while the sidecar is ${state.as_str()}",
+        .SessionLimit(limit) => "sidecar session limit of $limit is already reached",
+        .SessionUnderflow => "no active sidecar session to end"
+    }
+}
+
+// One owner drives this state machine. All times are caller-supplied Unix
+// milliseconds. No action waits for a process or reads the wall clock.
+@derive(Copy, Eq)
+pub struct Lifecycle {
+    priv policy: Policy,
+    priv state: State = .Stopped,
+    priv idle_since_ms: Option<u64> = .None
+}
+
+pub fn Lifecycle.new(policy: Policy) -> Lifecycle { Lifecycle { policy } }
+pub fn Lifecycle.policy(life: Lifecycle) -> Policy { life.policy }
+pub fn Lifecycle.state(life: Lifecycle) -> State { life.state }
+
+pub fn Lifecycle.active_sessions(life: Lifecycle) -> u64 {
+    match life.state { .Running(n) | .Draining(n) => n, _ => 0 }
+}
+
+pub fn Lifecycle.is_idle(life: Lifecycle) -> bool { life.state == .Running(0) }
+
+pub fn Lifecycle.begin_start(mut life: Lifecycle) fails { LifecycleError } {
+    if life.state != .Stopped { fail .InvalidTransition { state: life.state, action: "begin_start" } }
+    life.state = .Starting
+    life.idle_since_ms = .None
+}
+
+pub fn Lifecycle.mark_ready(mut life: Lifecycle, now_ms: u64) fails { LifecycleError } {
+    if life.state != .Starting { fail .InvalidTransition { state: life.state, action: "mark_ready" } }
+    life.state = .Running(0)
+    life.idle_since_ms = .Some(now_ms)
+}
+
+pub fn Lifecycle.begin_session(mut life: Lifecycle) fails { LifecycleError } {
+    let .Running(n) = life.state else { fail .InvalidTransition { state: life.state, action: "begin_session" } }
+    let limit = life.policy.max_concurrent_sessions
+    if n >= limit { fail .SessionLimit(limit) }
+    life.state = .Running(n + 1)
+    life.idle_since_ms = .None
+}
+
+pub fn Lifecycle.end_session(mut life: Lifecycle, now_ms: u64) fails { LifecycleError } {
+    match life.state {
+        .Running(0) | .Draining(0) => fail .SessionUnderflow,
+        .Running(n) => {
+            life.state = .Running(n - 1)
+            if n == 1 { life.idle_since_ms = .Some(now_ms) }
+        },
+        .Draining(n) => life.state = .Draining(n - 1),
+        _ => fail .InvalidTransition { state: life.state, action: "end_session" }
+    }
+}
+
+pub fn Lifecycle.begin_drain(mut life: Lifecycle) fails { LifecycleError } {
+    if !(life.state is .Starting | .Running(_)) {
+        fail .InvalidTransition { state: life.state, action: "begin_drain" }
+    }
+    life.state = .Draining(life.active_sessions())
+    life.idle_since_ms = .None
+}
+
+// Includes crash recovery. A process that died with live sessions cannot
+// carry its count or idle deadline into the next incarnation.
+pub fn Lifecycle.mark_stopped(mut life: Lifecycle) fails { LifecycleError } {
+    if life.state == .Stopped { fail .InvalidTransition { state: life.state, action: "mark_stopped" } }
+    life.state = .Stopped
+    life.idle_since_ms = .None
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Lifecycle.idle_remaining_ms(life: Lifecycle, now_ms: u64) -> Option<u64> {
+    if !life.is_idle() { return .None }
+    let .Some(since) = life.idle_since_ms else { return .None }
+    let timeout = life.policy.idle_timeout_ms
+    if now_ms < since { return .Some((since - now_ms).saturating_add(timeout)) }
+    .Some(timeout.saturating_sub(now_ms - since))
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Lifecycle.should_reap_idle(life: Lifecycle, now_ms: u64) -> bool {
+    life.idle_remaining_ms(now_ms) == .Some(0)
+}

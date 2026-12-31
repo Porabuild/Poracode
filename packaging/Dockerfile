@@ -3,7 +3,8 @@
 FROM node:26-bookworm-slim
 
 # Standalone Poracode server image (V6 D.3). Expects the published tarball
-# layout: lib/server.cjs, resources/, and package.json at the image workdir.
+# layout: lib/, resources/, and package.json at the image workdir. The CLI is
+# native. Node runs only the agents that are JavaScript.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git openssh-client ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -24,6 +25,7 @@ COPY scripts/server-release-install.mjs ./scripts/server-release-install.mjs
 # Use the staged bindings; no compiler or install-time native build is needed.
 RUN npm install --omit=dev --ignore-scripts --no-audit --no-fund \
     && node --input-type=module -e 'import { applyServerNativeOverlay } from "./scripts/server-native-overlay.mjs"; applyServerNativeOverlay({ prefix: process.cwd(), overlayRoot: "native-overlay" });' \
+    && install -D -m 0755 "resources/cli/linux-$(node -p process.arch)/poracode-cli" bin/poracode \
     && mkdir -p /var/lib/poracode \
     && chown node:node /var/lib/poracode
 
@@ -35,4 +37,4 @@ ENV NODE_ENV=production \
 VOLUME ["/var/lib/poracode"]
 EXPOSE 49152
 USER node
-CMD ["node", "lib/server.cjs"]
+CMD ["bin/poracode", "serve"]

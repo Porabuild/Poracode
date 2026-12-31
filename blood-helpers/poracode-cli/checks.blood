@@ -1,0 +1,98 @@
+namespace poracode_cli
+
+// What `doctor` concludes. Every line names one thing, its state and, when it
+// is not in order, what to do. Nothing is changed.
+@derive(Copy, Eq)
+pub enum Health { Good, Attention, Broken }
+
+pub struct Check { pub name: str, pub health: Health, pub detail: str }
+
+pub fn Health.name(health: Health) -> str { match health { .Good => "ok", .Attention => "warn", .Broken => "error" } }
+pub fn Check.json(check: Check) -> Json { object([("name", quoted(check.name)), ("status", quoted(check.health.name())), ("detail", quoted(check.detail))]) }
+
+priv fn check(name: str, health: Health, detail: str) -> Check { Check { name: name.clone(), health, detail: detail.clone() } }
+
+priv fn profile_check(root: str) -> Check needs { Os } {
+    if !is_folder(root) { return check("profile", .Attention, "Nothing is stored at $root yet. The first start of the server creates it.") }
+    if !is_file(join(root, "host-root.json")) { return check("profile", .Attention, "$root has no record of its owner. A server of this version writes it at its next start.") }
+    check("profile", .Good, "The profile data is at $root.")
+}
+
+priv fn owner_check(root: str) -> Check needs { Sys } {
+    let found = inspect(root)
+    match found.owner {
+        .Stopped => check("server", .Good, "No server runs for this profile. Start one with poracode up or poracode serve."),
+        .Stale => check("server", .Attention, "The last server did not end properly${if found.error is .Some(reason) { " ($reason)" } else { "" }}. The next start recovers from it."),
+        .Live => {
+            let link = connect(profile_folder(root)) catch { Failure { text } => return check("server", .Broken, "A server runs (process ${found.pid ?? 0}) but does not answer: $text") }
+            let live = link.status() catch { Failure { .. } => object([]) }
+            if live.is("admission", "held") { return check("server", .Attention, "The server waits for an upgrade to finish and accepts no clients. Run poracode upgrade --resume.") }
+            check("server", .Good, "A server runs (process ${found.pid ?? 0}) and answers${if live.text("endpoint") is .Some(place) { " at $place" } else { "" }}.")
+        }
+    }
+}
+
+priv fn settings_checks(root: str) -> Vec<Check> needs { Sys } {
+    let path = default_config_path(root)
+    let resolved = try {
+        let config = load_config(path)? ?? object([])
+        provide { SystemTailnet } { resolve_serve_options(ServeOptions {}, root, config)? }
+    }
+    if resolved is .Err(Failure { text }) { return [check("settings", .Broken, "The server cannot start with these settings: $text")] }
+    let saved = saved_remote(root) catch { Failure { text } => return [check("settings", .Broken, text)] }
+    let checks: Vec<Check> = [check("settings", .Good, describe_reach(saved, Addresses.detect()))]
+    for (flag, name) in [("tlsCert", "certificate"), ("tlsKey", "key")] {
+        if saved.text(flag) is .Some(file) && !is_file(file) { checks.push(check("certificate", .Broken, "The $name of the server is missing: $file. Create a new pair with poracode init-tls, or run poracode up again.")) }
+    }
+    checks
+}
+
+priv fn helper_check(reports: Vec<Report>) -> Check needs { Os } {
+    let missing: Vec<str> = []
+    let host = true
+    // A desktop package leaves the relay server out on purpose.
+    let desktop = desktop_app().is_some()
+    for report in reports { if !report.available && !(desktop && report.name == "poracode-relay") { missing.push(report.name.clone()); if report.name == "poracode-hostd" { host = false } } }
+    if missing.is_empty() { return check("programs", .Good, "All helper programs answer.") }
+    check("programs", if host { .Attention } else { .Broken }, "Missing or damaged: ${std.text.join(missing, ", ")}. Reinstall this release.")
+}
+
+priv fn service_check(root: str) -> Option<Check> needs { Sys } {
+    if !(present(join(root, SERVICE_RECORD)) ?? true) { return .None }
+    let found = try service_inspect(root)
+    .Some(match found {
+        .Ok(true) => check("service", .Good, "The background service belongs to this installation."),
+        .Ok(false) => check("service", .Attention, "The background service is not registered. Run poracode service install."),
+        .Err(Failure { text }) => check("service", .Broken, "The background service is not usable: $text")
+    })
+}
+
+// The service of the server CLI in Node, which this program replaced. It is
+// never changed from here, so the user learns how to remove it.
+priv fn old_service_check(prefix: str) -> Option<Check> needs { Os } {
+    let path = join(prefix, NODE_REGISTRATION)
+    let record = json_file(path)?
+    let id = record.text("registrationId")?
+    let definition = record.at("definition").text("locator") ?? ""
+    let stop = match std.os.target() { .MacOs => "launchctl bootout gui/${Os.user()}/$id", .Windows => "schtasks /delete /tn \"$id\" /f", _ => "systemctl --user disable --now $id.service" }
+    let files = if definition.is_empty() || windows() { path } else { "$definition and $path" }
+    .Some(check("service", .Attention, "An older version registered the background service, and this one cannot manage it. Run `$stop`, delete $files, and run poracode service install."))
+}
+
+priv fn upgrade_check() -> Option<Check> needs { Os } {
+    let prefix = installed_prefix(release_root()?)?
+    let journal = read_upgrade_journal(prefix) catch { Failure { text } => return .Some(check("upgrade", .Broken, text)) }
+    let open = journal?
+    if journal_ended(open) { return .Some(check("upgrade", .Good, "The last upgrade ended.")) }
+    .Some(check("upgrade", .Attention, "An upgrade to ${open.text("releaseId") ?? "another release"} did not finish (${journal_phase(open)}). Run poracode upgrade --resume."))
+}
+
+pub fn doctor_checks(root: str, reports: Vec<Report>) -> Vec<Check> needs { Sys } {
+    let checks: Vec<Check> = [profile_check(root), owner_check(root)]
+    checks.append_move(settings_checks(root))
+    checks.push(helper_check(reports))
+    if service_check(root) is .Some(found) { checks.push(found) }
+    if release_root() is .Some(release) && installed_prefix(release) is .Some(prefix) && old_service_check(prefix) is .Some(found) { checks.push(found) }
+    if upgrade_check() is .Some(found) { checks.push(found) }
+    checks
+}

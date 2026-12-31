@@ -1,0 +1,84 @@
+namespace koralist.ui
+
+priv fn draw_list(model: koralist.List, mut v: ui.View<Action>) {
+    viewport(mut v, "items", model, v.width(), 2, { msg => msg }) { mut v, move row, move pin =>
+        let label = if pin { "pinned" } else if row.heading { "header" } else { "item" }
+        v.text("body", label, v.style(ui.Style {}))
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint(mut scene: ui.Scene<Action>, list: koralist.List, mut shell: ui.FakeShell) {
+    scene.invalidate()
+    let _ = scene.step_with(list, mut shell, ui.TestText {}, draw_list)
+}
+
+test "only visible and overscan rows mount with stable identities across prepend" {
+    let .Some(list) = koralist.List.new(Vec.filled(10_000, 20.0f64), 100.0) else { assert false; return }
+    let scene = ui.Scene.open<Action>(128, 320.0, 100.0)
+    let shell = ui.FakeShell {}
+    assert list.edit(0, .Heading(true))
+    assert list.scroll(1005.0)
+    let _ = scene.step_with(list, mut shell, ui.TestText {}, draw_list)
+    let id = ui.Id.root().child("items")
+    let .Some(item) = scene.rect_of(id.index(51)) else { assert false; return }
+    assert item.y == -5.0
+    assert scene.rect_of(id.index(700)).is_none()
+    assert scene.rect_of(id.child("sticky").index(1)).is_some()
+    assert list.prepend([33.0])
+    scene.invalidate()
+    let _ = scene.step_with(list, mut shell, ui.TestText {}, draw_list)
+    assert scene.rect_of(id.index(51)) is .Some(row) && row.y == item.y
+    paint(mut scene, list, mut shell)
+    assert list.scroll(2038.0)
+    paint(mut scene, list, mut shell)
+    assert scene.rect_of(id.index(51)).is_none()
+    assert scene.rect_of(id.index(101)).is_some()
+}
+
+priv fn dispatch(move kind: ui.InputKind, top: f64, bottom: f64) -> ui.Reply<Action> {
+    reply(ui.InputEvent {
+        kind: move kind, x: 0.0, y: 0.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 0
+    }, top, bottom, { action => action })
+}
+
+test "wheel and keyboard intent respect scroll boundaries" {
+    assert dispatch(.Wheel { dx: 0.0, dy: -45.0, precise: true }, 0.0, 100.0) is .Pass
+    assert dispatch(.Wheel { dx: 0.0, dy: 45.0, precise: true }, 100.0, 100.0) is .Pass
+    let move_down = dispatch(.Wheel { dx: 0.0, dy: 45.0, precise: false }, 80.0, 100.0)
+    assert move_down is .Send(action) && action is .Scroll(v) && v == 100.0
+    let key = dispatch(.Key { key: .PageUp, repeat: false }, 80.0, 100.0)
+    assert key is .Send(action) && action is .Navigate(nav) && nav == .PageUp
+    assert dispatch(.Key { key: .Escape, repeat: false }, 80.0, 100.0) is .Pass
+}
+
+priv fn dispatch_list(mut l: koralist.List, move a: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
+    match a {
+        .Scroll(top) => { let _ = l.scroll(top) }
+        .Navigate(key) => { let _ = l.navigate(0, key) }
+    }
+    cmds
+}
+
+test "a real pointer press routes PageDown to the viewport" {
+    let .Some(list) = koralist.List.new(Vec.filled(64, 20.0f64), 100.0) else { assert false; return }
+    let scene = ui.Scene.open<Action>(128, 320.0, 100.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(list, mut shell, ui.TestText {}, draw_list)
+    scene.input_with(mut list, .Down { x: 250.0, y: 30.0 }, draw_list, dispatch_list)
+    scene.input_with(mut list, .Up { x: 250.0, y: 30.0 }, draw_list, dispatch_list)
+    assert scene.focused() == ui.Id.root().child("items")
+    scene.input_with(mut list, .Key { key: .PageDown }, draw_list, dispatch_list)
+    assert list.scroll_top() == 20.0
+}
+
+test "scene routes notched and page wheel events to the viewport" {
+    let .Some(list) = koralist.List.new(Vec.filled(64, 20.0f64), 100.0) else { assert false; return }
+    let scene = ui.Scene.open<Action>(128, 320.0, 100.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(list, mut shell, ui.TestText {}, draw_list)
+    scene.input_with(mut list, .Wheel { x: 100.0, y: 30.0, dy: 45.0, notch: true, page: false }, draw_list, dispatch_list)
+    assert list.scroll_top() == 45.0
+    scene.input_with(mut list, .Wheel { x: 100.0, y: 30.0, dy: 80.0, notch: true, page: true }, draw_list, dispatch_list)
+    assert list.scroll_top() == 125.0
+}

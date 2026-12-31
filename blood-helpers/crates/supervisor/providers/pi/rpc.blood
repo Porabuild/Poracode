@@ -1,0 +1,167 @@
+namespace pi
+
+pub struct RpcError { pub message: str }
+
+pub const MAX_PENDING: u64 = 4096
+priv const MAX_TIMEOUT_MS: u64 = 86400000
+priv const MAX_ID_BYTES: u64 = 128
+priv const MAX_COMMAND_BYTES: u64 = 256
+
+priv struct Pending {
+    id: str,
+    command: str
+}
+
+// One registry per process. Slots are reused on reply, timeout and cancel.
+// Nothing is added to the heap for idless messages or ordinary stream events.
+pub struct PiRpcRegistry {
+    priv index: Map<str, u64> = Map.new(),
+    priv slots: Vec<Option<Pending>> = [],
+    priv free: Vec<u64> = [],
+    priv deadlines: std.sys.TimerHeap = std.sys.TimerHeap.new()
+}
+
+pub fn PiRpcRegistry.new() -> PiRpcRegistry { PiRpcRegistry {} }
+
+pub fn wrapped(command: std.json.Value) -> bool {
+    command.get_view("pi").is_some()
+}
+
+pub fn PiRpcRegistry.len(r: PiRpcRegistry) -> u64 { r.index.len() }
+
+@budget(max_heap_allocs: 0)
+pub fn PiRpcRegistry.next_deadline(r: PiRpcRegistry) -> Option<u64> {
+    r.deadlines.next()
+}
+
+priv fn request_id(command: std.json.Value) -> str fails { RpcError } {
+    let .Some(text) = streams.str_field(command, "requestId") else {
+        fail RpcError { message: "Pi RPC command is missing string field requestId" }
+    }
+    if text.is_empty() || text.len() > MAX_ID_BYTES {
+        fail RpcError { message: "Pi RPC request id must be non-empty and at most 128 bytes" }
+    }
+    text.to_owned()
+}
+
+priv fn timeout_ms(command: std.json.Value) -> u64 fails { RpcError } {
+    let .Some(value) = command.get_view("timeoutMs") else { return MAX_TIMEOUT_MS }
+    let .Some(ms) = value.as_u64() else {
+        fail RpcError { message: "Pi RPC timeoutMs must be a positive integer" }
+    }
+    if ms == 0 || ms > MAX_TIMEOUT_MS {
+        fail RpcError { message: "Pi RPC timeout must be between 1ms and 24h" }
+    }
+    ms
+}
+
+priv fn allowed_fields(command: std.json.Value, mode: str) -> bool {
+    let .Object { keys, .. } = command else { return false }
+    for i in 0..keys.len() {
+        let valid = match keys[i] {
+            "pi" => true,
+            "requestId" => mode != "send",
+            "message" => mode != "cancel",
+            "timeoutMs" => mode == "request",
+            _ => false
+        }
+        if !valid { return false }
+    }
+    true
+}
+
+priv fn PiRpcRegistry.release(mut r: PiRpcRegistry, slot: u64) -> Option<Pending> {
+    let .Some(entry) = std.mem.replace(mut r.slots[slot], .None) else { return .None }
+    let _ = r.index.remove(entry.id)
+    r.deadlines.set(slot, .None)
+    r.free.push(slot)
+    .Some(entry)
+}
+
+priv fn PiRpcRegistry.start(mut r: PiRpcRegistry, command: std.json.Value, now_ms: u64)
+    -> std.json.Value fails { RpcError } {
+    let id = request_id(command)?
+    if r.index.contains(id) { fail RpcError { message: "Pi RPC request id is already pending" } }
+    if r.index.len() >= MAX_PENDING {
+        fail RpcError { message: "too many outstanding Pi RPC requests" }
+    }
+    let .Some(message) = command.get_view("message") else {
+        fail RpcError { message: "Pi RPC request message must be an object" }
+    }
+    if !message.is_object() { fail RpcError { message: "Pi RPC request message must be an object" } }
+    let name = streams.str_field(message, "type") ?? ""
+    if name.len() > MAX_COMMAND_BYTES || wire.trim(name).is_empty() {
+        fail RpcError { message: "Pi RPC request type must be non-empty and at most 256 bytes" }
+    }
+    let due = now_ms.saturating_add(timeout_ms(command)?)
+    let request = with_id(message, id, .None)
+    let slot = r.free.try_pop() ?? r.slots.len()
+    if slot == r.slots.len() { r.slots.push(.None) }
+    r.index.insert(id.clone(), slot)
+    r.slots[slot] = .Some(Pending { id, command: name.to_owned() })
+    r.deadlines.set(slot, .Some(due))
+    request
+}
+
+// A private wrapper is consumed here. No wrapper fields leak into Pi's JSONL.
+pub fn PiRpcRegistry.outbound(mut r: PiRpcRegistry, command: std.json.Value, now_ms: u64)
+    -> Option<std.json.Value> fails { RpcError } {
+    if !command.is_object() { fail RpcError { message: "Pi RPC command must be an object" } }
+    let .Some(mode) = streams.str_field(command, "pi") else { fail RpcError { message: "Pi RPC command is missing pi" } }
+    match mode {
+        "request" => {
+            if !allowed_fields(command, mode) {
+                fail RpcError { message: "Pi RPC command contains an unknown wrapper field" }
+            }
+            .Some(r.start(command, now_ms)?)
+        },
+        "send" => {
+            if !allowed_fields(command, mode) {
+                fail RpcError { message: "Pi RPC send command contains an unknown wrapper field" }
+            }
+            if command.get_view("message") is .Some(message) && message.is_object() {
+                return .Some(message.to_owned())
+            }
+            fail RpcError { message: "Pi RPC send message must be an object" }
+        },
+        "cancel" => {
+            if !allowed_fields(command, mode) {
+                fail RpcError { message: "Pi RPC cancel command contains an unknown wrapper field" }
+            }
+            let id = request_id(command)?
+            if r.index.lookup(id) is .Some(slot) { let _ = r.release(slot) }
+            .None
+        },
+        _ => fail RpcError { message: "unsupported Pi RPC command: $mode" }
+    }
+}
+
+priv fn timeout_response(move entry: Pending) -> std.json.Value {
+    streams.object([
+        ("type", .Str("response")), ("id", .Str(entry.id)),
+        ("command", .Str(entry.command)), ("success", .Bool(false)),
+        ("error", .Str("Pi RPC request timed out."))
+    ])
+}
+
+// Drop unsolicited and duplicate string ids. Numeric or absent ids denote
+// uncorrelated activity. A response at the deadline loses to the timeout.
+pub fn PiRpcRegistry.translate(mut r: PiRpcRegistry, classification: str, move raw: std.json.Value,
+    now_ms: u64) -> Option<std.json.Value> {
+    if classification != "response" { return .Some(raw) }
+    let .Some(value) = raw.get_view("id") else { return .Some(raw) }
+    let .Some(id) = value.as_str_view() else { return .Some(raw) }
+    let slot = r.index.lookup(id)?
+    let due = r.deadlines.due_of(slot)?
+    let entry = r.release(slot)?
+    if now_ms >= due { return .Some(timeout_response(move entry)) }
+    .Some(raw)
+}
+
+pub fn PiRpcRegistry.timeouts(mut r: PiRpcRegistry, now_ms: u64) -> Vec<std.json.Value> {
+    let expired: Vec<std.json.Value> = []
+    while r.deadlines.pop_due(now_ms) is .Some(slot) {
+        if r.release(slot) is .Some(entry) { expired.push(timeout_response(move entry)) }
+    }
+    expired
+}

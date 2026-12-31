@@ -1,0 +1,10 @@
+namespace poracode_cli
+
+pub const HELPER_NAME: str = "poracode-cli"
+pub const HELPER_VERSION: str = "0.1.0"
+pub const PROTOCOL_VERSION: u64 = 1
+
+pub fn version_json() -> Json {
+    object([("binary", .Str(HELPER_NAME)), ("version", .Str(HELPER_VERSION)), ("protocolVersion", number(PROTOCOL_VERSION)),
+        ("platform", .Str(wire.platform())), ("arch", .Str(wire.arch()))])
+}

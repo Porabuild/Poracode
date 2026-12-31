@@ -1,0 +1,72 @@
+namespace poracode_cli
+
+// The files of the terminal UI in `<profile>/tui`: its session with the own
+// host, the servers it has paired with, and its wish to change the server.
+// A file of an unknown version counts as none and is never overwritten.
+priv const SERVERS_FILE: str = "servers.json"
+priv const SWITCH_FILE: str = "server-switch.json"
+pub struct TuiServer { pub id: str, pub name: str, pub endpoint: str, pub added: str }
+
+priv fn server_id(text: str) -> bool { text.len() == 14 && text.starts_with("s-") && std.enc.is_lower_hex(text[2..14].clone()) }
+
+priv fn server_json(s: TuiServer) -> Json { object([("id", quoted(s.id)), ("name", quoted(s.name)), ("endpoint", quoted(s.endpoint)), ("addedAt", quoted(s.added))]) }
+
+pub fn saved_servers(home: str) -> Vec<TuiServer> needs { Os } {
+    let one = Shape.Fields([part("id", some_text()), part("name", .Text(1, 80)), part("endpoint", some_text()), part("addedAt", some_text())])
+    let file = json_file(join(home, SERVERS_FILE)) ?? .Null
+    let found = fit(.Fields([part("version", .Number(1)), part("servers", list_of(one))]), file) ?? .Null
+    let out: Vec<TuiServer> = []
+    for item in found.at("servers").items() {
+        let id = item.text("id") ?? ""
+        let endpoint = item.text("endpoint") ?? ""
+        if !server_id(id) || parse_url(endpoint).is_none() { return [] }
+        out.push(TuiServer { id, name: item.text("name") ?? "", endpoint, added: item.text("addedAt") ?? "" })
+    }
+    out
+}
+
+pub fn save_server(home: str, server: TuiServer) needs { Os, std.sys.Clock } fails { Failure } {
+    let path = join(home, SERVERS_FILE)
+    let before = json_file(path) ?? .Null
+    if before.has("version") && !before.counts("version", 1) { fail Failure { text: "The saved server list was written by a newer Poracode; update first." } }
+    let list = saved_servers(home).filter(|item| item.id != server.id).map(|item| server_json(item))
+    list.push(server_json(server))
+    write_private_atomic(path, "${object([("version", number(1)), ("servers", .List(list))]).pretty()}\n")?
+}
+
+pub fn server_for(endpoint: str, name: Option<str>) -> TuiServer needs { oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let digest = need(oscrypto.sha256(std.bytes.of_str(endpoint)), "The system could not create a digest.")?
+    let host = need(parse_url(endpoint), "That is not the address of a server.")?.host ?? ""
+    TuiServer { id: "s-${std.enc.hex_str(digest)[0..12]}", name: (name ?? host).clone(), endpoint: endpoint.clone(), added: now_iso8601() }
+}
+
+pub fn find_server(servers: Vec<TuiServer>, query: str) -> Option<TuiServer> {
+    for s in servers { if s.id == query { return .Some(s.clone()) } }
+    let wanted = wire.lowercase(script_trim(query))
+    for s in servers { if wire.lowercase(s.name) == wanted { return .Some(s.clone()) } }
+    .None
+}
+
+pub enum Target { Local, Saved(str), Pair(str, Option<str>) }
+
+// Reads the wish and removes it, because it can hold a pairing link.
+pub fn take_switch(home: str) -> Option<Target> needs { Os } {
+    let path = join(home, SWITCH_FILE)
+    let file = json_file(path) ?? .Null
+    drop_file(path)
+    let kinds: Vec<(str, Shape)> = [("local", .Fields([part("kind", any_text())])), ("server", .Fields([part("kind", any_text()), part("id", some_text())])), ("pair", .Fields([part("kind", any_text()), part("pairingUrl", some_text()), optional("name", .Text(1, 80))]))]
+    let target = fit(.Fields([part("version", .Number(1)), part("target", .Either("kind", kinds))]), file)?.at("target")
+    match target.text("kind")? {
+        "local" => .Some(.Local),
+        "server" => { let id = target.text("id")?; if server_id(id) { .Some(.Saved(id)) } else { .None } },
+        _ => .Some(.Pair(target.text("pairingUrl")?, target.text("name")))
+    }
+}
+
+// A session that has not run out. Its id is empty for one of an old version.
+pub fn live_session(folder: str) -> Option<str> needs { Os, std.sys.Clock } {
+    let shape = Shape.Fields([part("version", .Number(1)), part("endpoint", some_text()), optional("sessionId", some_text()), optional("certFingerprint", some_text()), part("accessToken", some_text()), part("refreshToken", some_text()), part("refreshExpiresAtMs", .Count(1, 9007199254740991))])
+    let found = fit(shape, json_file(join(folder, "session.json"))?)?
+    if (found.count("refreshExpiresAtMs") ?? 0) <= (wall_ns() / 1000000).to_u64() { return .None }
+    .Some(found.text("sessionId") ?? "")
+}

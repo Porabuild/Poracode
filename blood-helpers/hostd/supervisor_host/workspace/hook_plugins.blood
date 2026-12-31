@@ -1,0 +1,66 @@
+namespace supervisor_host_workspace
+
+// Mirrors native_supervisor/hook_plugins.rs: shell quoting for the staged hook
+// forwarder binary across POSIX sh, bash, and PowerShell, plus staged dir paths.
+pub struct HookLines {
+    pub native: str
+    pub bash: str
+    pub powershell: Option<str>
+}
+
+priv fn escape_single_posix(path: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(path.len() + 2)
+    out.push_byte(39)
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 39 {
+            out.push_str("'\\''")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(39)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn escape_single_powershell(path: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(path.len() + 4)
+    out.push_str("& '")
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 39 {
+            out.push_str("''")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(39)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn build_hook_lines(binary_path: str, is_windows: bool) -> Result<HookLines, str> {
+    if binary_path.is_empty() || binary_path.contains("\0") {
+        return .Err("The hook forwarder path is invalid.")
+    }
+    let bash = escape_single_posix(binary_path)
+    if is_windows {
+        return .Ok(HookLines {
+            native: "\"$binary_path\"",
+            bash,
+            powershell: .Some(escape_single_powershell(binary_path)),
+        })
+    }
+    .Ok(HookLines {
+        native: bash.clone(),
+        bash,
+        powershell: .None,
+    })
+}
+
+pub fn hook_staged_dir(data_dir: str, kind: str) -> str {
+    "$data_dir/agent-plugins/$kind"
+}
+
+pub fn hook_binary_name(is_windows: bool) -> str {
+    if is_windows { "poracode-hook.exe" } else { "poracode-hook" }
+}

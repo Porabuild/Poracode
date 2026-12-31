@@ -1,0 +1,121 @@
+namespace hostdb.schedules
+
+priv fn schedule_id(params: hostdb.J) -> str fails { hostdb.Fault } {
+    if params.str_at("id") is .Some(id) { return id.to_owned() }
+    hostdb.need_text(params, "scheduleId")?
+}
+
+// The launcher checked the stored bytes of the config. They are compared again
+// under the write lock before they are replaced or a new row is made.
+priv fn save_reviewed_schedule(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params.copy_at("task"), "id")?
+    let given = params.copy_at("expectedConfig")
+    if !given.is_str() && !(params.has("expectedConfig") && given.is_null()) { fail hostdb.failed("Missing schedule configuration review") }
+    let expected = params.owned_at("expectedConfig")
+    conn.begin()?
+    defer conn.finish()
+    let actual = conn.find_text("SELECT config FROM scheduled_tasks WHERE id=?", [.Text(id)])?
+    if !hostdb.writes.same_text(actual, expected) { fail hostdb.failed("Schedule configuration changed during save") }
+    let _ = save_schedule(conn, params)?
+    conn.commit()?
+    .Null
+}
+
+priv fn automation_of(v: hostdb.J, key: str) -> str { v.script_at(key) ?? hostdb.reads.default_automation().script() }
+
+priv fn save_schedule(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let task = hostdb.nested(params, "task")?
+    hostdb.writes.guard_saved(conn, "SELECT config FROM scheduled_tasks WHERE id=?", [text_of(task, "id")])?
+    let config = if task.get("config") is .Some(v) { v.script() } else { "{}" }
+    let recurrence = if task.get("recurrence") is .Some(v) { v.script() } else { "{}" }
+    let repositories = Option<str>.None
+    if task.get("repositories") is .Some(v) { if v.is_array() { repositories = .Some(v.script()) } }
+    let automation = automation_of(task, "automation")
+    let _ = conn.run(r#"INSERT INTO scheduled_tasks (
+           id, name, prompt, agent_kind, config, recurrence, enabled, project_id, next_run_at, last_run_at, last_completed_at, last_status,
+           last_result, last_error, created_at, updated_at, automation, iteration_count, repositories)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           prompt = excluded.prompt,
+           agent_kind = excluded.agent_kind,
+           config = excluded.config,
+           recurrence = excluded.recurrence,
+           enabled = excluded.enabled,
+           project_id = excluded.project_id,
+           next_run_at = excluded.next_run_at,
+           last_run_at = excluded.last_run_at,
+           last_completed_at = excluded.last_completed_at,
+           last_status = excluded.last_status,
+           last_result = excluded.last_result,
+           last_error = excluded.last_error,
+           updated_at = excluded.updated_at,
+           automation = excluded.automation,
+           iteration_count = excluded.iteration_count,
+           repositories = excluded.repositories"#,
+                     [text_of(task, "id"), text_of(task, "name"), text_of(task, "prompt"), text_of(task, "agentKind"), .Text(config), .Text(recurrence), hostdb.flag(task.is_on("enabled")),
+                      task.text_arg("projectId"), task.text_arg("nextRunAt"), task.text_arg("lastRunAt"), task.text_arg("lastCompletedAt"), text_of(task, "lastStatus"),
+                      task.text_arg("lastResult"), task.text_arg("lastError"), text_of(task, "createdAt"), text_of(task, "updatedAt"), .Text(automation),
+                      int_of(task, "iterationCount", 0), hostdb.text_or_null(repositories)])?
+    .Null
+}
+
+// Early native hosts made ids of the form `sched_<uuid>`, which clients refuse.
+// Keep the uuid, and move the runs with it.
+priv fn normalize_ids(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.begin()?
+    defer conn.finish()
+    conn.batch("PRAGMA defer_foreign_keys = ON")?
+    for (table, column) in [("scheduled_tasks", "id"), ("scheduled_task_runs", "schedule_id")] {
+        let _ = conn.run("UPDATE $table SET $column = substr($column, 7) WHERE $column GLOB 'sched_????????-????-????-????-????????????'", [])?
+    }
+    conn.commit()?
+    .Null
+}
+
+priv fn delete_schedule(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let id = schedule_id(params)?
+    conn.begin()?
+    defer conn.finish()
+    keep_out_of_memory(conn, id, hostdb.now_iso())?
+    let _ = conn.run("DELETE FROM scheduled_tasks WHERE id = ?", [.Text(id)])?
+    conn.commit()?
+    .Null
+}
+
+// With `expected`, the change happens only while the schedule is still as the
+// caller saw it, and the reply says whether it did.
+priv fn patch_schedule(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = schedule_id(params)?
+    let patch = hostdb.nested(params, "patch")?
+    if patch.str_at("updatedAt") is .None { fail hostdb.failed("patch.updatedAt must be a string") }
+    let change = Change.new()
+    change.set("updated_at", patch.copy_at("updatedAt"))
+    for (field, column) in [("iterationCount", "iteration_count"), ("enabled", "enabled"), ("nextRunAt", "next_run_at"), ("lastRunAt", "last_run_at"),
+                            ("lastCompletedAt", "last_completed_at"), ("lastStatus", "last_status"), ("lastResult", "last_result"), ("lastError", "last_error")] {
+        if patch.has(field) { change.set(column, if field == "enabled" { hostdb.J.Bool(patch.is_on(field)) } else { patch.copy_at(field) }) }
+    }
+    let .Some(expected) = params.get("expected") else {
+        let _ = change.run(conn, "scheduled_tasks", "id = ?", [.string(id)])?
+        return .Null
+    }
+    if !expected.has("nextRunAt") { fail hostdb.failed("expected.nextRunAt is required") }
+    let .Some(enabled) = expected.bool_at("enabled") else { fail hostdb.failed("expected.enabled must be a boolean") }
+    if expected.str_at("updatedAt") is .None { fail hostdb.failed("expected.updatedAt must be a string") }
+    let changed = change.run(conn, "scheduled_tasks", "id = ? AND next_run_at IS ? AND enabled = ? AND updated_at IS ?",
+                             [.string(id), expected.copy_at("nextRunAt"), .Bool(enabled), expected.copy_at("updatedAt")])?
+    .Bool(changed == 1)
+}
+
+// The change of a timer, and the timer as it is stored then. Requests are
+// handled one at a time, so no later change can come between.
+priv fn change_timer(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let change = hostdb.reads.timer_change(input)?
+    let params = input.copy_at("params")
+    let _ = match change.op {
+        "upsert_schedule_reviewed" => save_reviewed_schedule(conn, params)?,
+        "patch_schedule_runtime" => patch_schedule(conn, params)?,
+        _ => delete_schedule(conn, params)?
+    }
+    hostdb.reads.committed_timer(conn, change.id)?
+}

@@ -1,0 +1,107 @@
+namespace poracode_cli
+
+// The counterpart of cli_services.rs. It takes the place of main.blood in a
+// copy of the workspace.
+priv fn keyed(args: Vec<str>) -> str {
+    if args[0] != "show" { return args[0].clone() }
+    if args[2] == "--property=ActiveState,MainPID" { "state" } else { "loaded" }
+}
+
+// The answers live in files, because a service holds no state of its own.
+priv layer Scripted(move folder: str): Systemctl needs { Sys } {
+    fn run(args: Vec<str>) -> str fails { Failure } {
+        say_line("  ${std.text.join(args, " ")}")
+        let path = join(folder, keyed(args))
+        let text = read_metadata(path, 65536) catch { Fault { .. } => return "" }
+        let lines = text.split("\t")
+        if lines.len() > 1 {
+            let _ = try remove_file(path)
+            write_new(path, std.text.join(lines.slice(1, lines.len()), "\t"), 0o600) catch { Fault { .. } => fail Failure { text: "script" } }
+        }
+        if lines[0].starts_with("!") { fail Failure { text: lines[0][1..lines[0].len()].clone() } }
+        lines[0].replace("|", "\n")
+    }
+}
+priv layer Related(answer: bool): Ancestry { fn belongs(_pid: u32, _above: u32) -> bool { answer } }
+priv layer Announced(answer: bool): Shutdown needs { Os } { fn request() fails { Failure } { say_line("  shutdown"); if !answer { fail Failure { text: "refused" } } } }
+
+priv fn host(text: str) -> str { match parse_url("wss://$text/") { .Some(url) => url.host ?? "-", .None => "-" } }
+
+priv fn show(result: Result<(), Failure>) needs { Os } { match result { .Ok(_) => say_line("= ok"), .Err(e) => say_line("= ${e.text}") } }
+
+// `restart` without the wait, which the reference also leaves to its caller. The
+// unit tests "a restart waits for the process of the service" cover the whole.
+priv fn restarted(u: Unit, pid: u32) needs { Sys, Systemctl, Ancestry, Shutdown } fails { Failure } {
+    u.qualify_owner(pid)?
+    Shutdown.request()?
+    say_line("  waited ${u.id}")
+    u.start()?
+}
+
+priv fn listed(values: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for value in values { parts.push(wire.debug_text(value)) }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+priv fn step(words: Vec<str>, folder: str, mut service: Service, mut agent: Option<Job>) needs { Sys } {
+    let number: u32 = if words.len() > 1 { (unsigned(words[1], 4294967295) ?? 0).to_u32() } else { 0 }
+    provide { Scripted(folder.clone()) } {
+        match words[0] {
+            "unit" => { service = Service { root: words[1].clone(), executable: words[2].clone(), definitions: words[3].clone() } },
+            "reply" => {
+                let _ = try remove_file(join(folder, words[1]))
+                let _ = try write_new(join(folder, words[1]), std.text.join(words.slice(2, words.len()), "\t"), 0o600)
+            },
+            "install" => show(try { Unit.create(service)?.install()? }),
+            "start" => show(try { Unit.create(service)?.start()? }),
+            "owner" => { provide { Related(words[2] == "yes") } { show(try { Unit.create(service)?.qualify_owner(number)? }) } },
+            "restart" => { provide { Related(true), Announced(words[2] == "yes") } { show(try { restarted(Unit.create(service)?, number)? }) } },
+            "uninstall" => show(try { Unit.create(service)?.uninstall(words[1] == "yes")? }),
+            "root" => { match try unit_registered_root(words[1]) { .Ok(root) => say_line("= $root"), .Err(e) => say_line("= ${e.text}") } },
+            "job" => match try Job.create(words[1], words[2], words[3], unsigned(words[4], 4294967295) ?? 0, words[5]) {
+                .Ok(job) => { say_line("= ${job.label}\n${job.plist}${listed(job.arguments)}"); agent = .Some(job.clone()) },
+                .Err(e) => say_line("= ${e.text}")
+            },
+            "loaded" => {
+                if agent is .Some(job) && (try parse(words[1])) is .Ok(answer) {
+                    match try job.loaded(answer) {
+                        .Ok(.Some(pid)) => say_line("= Ok(Some($pid))"),
+                        .Ok(.None) => say_line("= Ok(None)"),
+                        .Err(e) => say_line("= Err(${wire.debug_text(e.text)})")
+                    }
+                } else { say_line("= no job") }
+            },
+            "domain" => { for text in words.slice(1, words.len()) { say_line("$text=${host(text)}") } },
+            "characters" => {
+                let refused: u64 = 0
+                let shown = ""
+                for point in 0..0x110000u32 {
+                    if point >= 0xd800 && point < 0xe000 { continue }
+                    let found = host("${words[1]}${std.text.from_scalar(point)}${words[2]}")
+                    if found == "-" { refused += 1; continue }
+                    shown.push("${hex_code(point)}=$found $refused\n")
+                    refused = 0
+                    if shown.len() > 60000 { say(shown); shown = "" }
+                }
+                say_line("$shown$refused")
+            },
+            _ => Os.exit(90)
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Clock } {
+    provide { Os, oscrypto.Native } {
+        let folder = std.sys.Env.var("CLI_SCRIPT") ?? ""
+        let service = Service { root: "", executable: "", definitions: "" }
+        let agent: Option<Job> = .None
+        loop {
+            let line = read_line() ?? ""
+            if line.is_empty() { break }
+            line = line[0..line.len() - 1].clone()
+            say_line("> $line")
+            step(line.split("\t"), folder, mut service, mut agent)
+        }
+    }
+}

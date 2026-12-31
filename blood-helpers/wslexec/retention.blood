@@ -1,0 +1,46 @@
+namespace wslexec
+
+// Output the host has not durably acknowledged. Nothing is dropped for
+// capacity: a full window stops the terminal read, and the command blocks on
+// its own terminal as it would against a slow one.
+priv const EXECUTION_LIMIT: u64 = 4194304
+priv const DAEMON_LIMIT: u64 = 67108864
+priv const REPLAY_CHUNK: u64 = 65536
+priv const READ_CHUNK: u64 = 8192
+
+priv struct Retained { data: std.bytes.Bytes = std.bytes.Bytes.new(), offset: u64 = 0, first: u64 = 0, end: u64 = 0 }
+
+priv fn append(mut r: Retained, bytes: [u8]) -> u64 {
+    r.data.push_bytes(bytes)
+    r.end += bytes.len()
+    r.end - bytes.len()
+}
+
+// Release the acknowledged prefix and return its size.
+priv fn acknowledge(mut r: Retained, high: u64) -> u64 {
+    let target = std.num.min(high, r.end)
+    if target <= r.first { return 0 }
+    let count = target - r.first
+    r.first = target
+    r.offset += count
+    if r.first == r.end {
+        r.data = std.bytes.Bytes.new()
+        r.offset = 0
+    } else if r.offset >= REPLAY_CHUNK && r.offset >= r.data.len() / 2 {
+        r.data.consume(r.offset)
+        r.offset = 0
+    }
+    count
+}
+
+priv fn retained_from(r: Retained, position: u64, count: u64) -> [u8] from { r } {
+    let start = std.num.clamp(position, r.first, r.end) - r.first + r.offset
+    r.data.view_range(start, std.num.min(r.data.len(), start + count))
+}
+
+// How much the next terminal read may add.
+priv fn read_room(r: Retained, held: u64, draining: bool) -> u64 {
+    if draining { return READ_CHUNK }
+    let own = EXECUTION_LIMIT.saturating_sub(r.end - r.first)
+    std.num.min(READ_CHUNK, std.num.min(own, DAEMON_LIMIT.saturating_sub(held)))
+}

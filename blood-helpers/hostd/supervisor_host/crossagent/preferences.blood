@@ -1,0 +1,137 @@
+namespace supervisor_host_crossagent
+
+// Mirrors native_supervisor/crossagent_preferences.rs + ranking helpers.
+pub const OVERRIDES_SETTING_KEY: str = "crossagentRoutingOverrides"
+pub const USAGE_SETTING_KEY: str = "crossagentSelectionUsage"
+pub const MAX_ROUTING_OVERRIDES: u64 = 100
+pub const MAX_SELECTION_USAGE: u64 = 100
+pub const MAX_PREF_VALUE_LEN: u64 = 256
+pub const MAX_PREF_FALLBACKS: u64 = 3
+
+pub fn normalize_tags(raw: Option<hostdb.J>) -> Vec<str> {
+    let .Some(val) = raw else { return [] }
+    let .Some(arr) = val.as_array() else { return [] }
+    let out: Vec<str> = []
+    for item in arr {
+        if item.as_str() is .Some(sv) {
+            let t = std.text.ascii_lower_str(supervisor_host_core.trim_ascii_str(sv.to_owned()))
+            if !t.is_empty() && t.len() <= 64 && !out.contains(t) {
+                out.push(t)
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn stored_selection_entry(options: hostdb.J) -> Result<hostdb.J, str> {
+    if !options.is_object() { return .Err("Invalid delegation options.") }
+    let entry = hostdb.J.object()
+    let fields: [(str, str, u64); 4] = [
+        ("provider", "agentKind", MAX_PREF_VALUE_LEN),
+        ("runtimeVariant", "runtimeVariant", 64),
+        ("model", "modelId", MAX_PREF_VALUE_LEN),
+        ("reasoning", "effort", MAX_PREF_VALUE_LEN),
+    ]
+    for (from_k, to_k, max_len) in fields {
+        if options.str_at(from_k) is .Some(sv) {
+            let val = sv.to_owned()
+            if !val.is_empty() {
+                if val.len() > max_len {
+                    return .Err("Invalid routing preference: $to_k: too long")
+                }
+                entry.set_text(to_k, val)
+            }
+        }
+    }
+    if options.bool_at("fast") is .Some(f) {
+        entry.set("fast", .Bool(f))
+    }
+    .Ok(entry)
+}
+
+pub fn build_routing_override(args: hostdb.J, now_ms: u64) -> Result<hostdb.J, str> {
+    if !args.is_object() { return .Err("Invalid delegation options.") }
+    let tags = normalize_tags(if args.get("tags") is .Some(tv) { .Some(tv.to_owned()) } else { .None })
+    if tags.is_empty() {
+        return .Err("tags must contain at least one valid task tag")
+    }
+    let provider = (args.str_at("provider") ?? "").to_owned()
+    if provider.is_empty() { return .Err("provider is required") }
+    let entry = stored_selection_entry(args)?
+    if args.get("fallbacks") is .Some(fv) {
+        let .Some(arr) = fv.as_array() else { return .Err("fallbacks must be an array") }
+        if arr.len() > MAX_PREF_FALLBACKS {
+            return .Err("fallbacks supports at most 3 alternate selections")
+        }
+        let saved = hostdb.J.array()
+        for i in 0..arr.len() {
+            let fb = arr[i].clone()
+            let f_entry = stored_selection_entry(fb)?
+            if !f_entry.has("agentKind") {
+                return .Err("fallbacks[$i].provider is required")
+            }
+            saved.push(move f_entry)
+        }
+        entry.set("fallbacks", move saved)
+    }
+    if args.get("retry_on") is .Some(rv) {
+        match rv.as_str() {
+            .Some("startup") | .Some("any-failure") => entry.set_text("retryMode", (rv.as_str() ?? "").to_owned()),
+            _ => return .Err("retry_on must be startup or any-failure"),
+        }
+    }
+    entry.set("tags", hostdb.J.strings(tags))
+    entry.set("updatedAt", .Int(now_ms.to_i64()))
+    .Ok(entry)
+}
+
+pub fn upsert_override(existing: Vec<hostdb.J>, new_entry: hostdb.J) -> Vec<hostdb.J> {
+    let target_tags = normalize_tags(if new_entry.get("tags") is .Some(tv) { .Some(tv.to_owned()) } else { .None })
+    let out: Vec<hostdb.J> = [new_entry.clone()]
+    for item in existing {
+        if out.len() >= MAX_ROUTING_OVERRIDES { break }
+        let tags = normalize_tags(if item.get("tags") is .Some(tv) { .Some(tv.to_owned()) } else { .None })
+        if tags != target_tags { out.push(item.clone()) }
+    }
+    out
+}
+
+pub fn rank_candidates_by_tags(
+    overrides: Vec<hostdb.J>,
+    query_tags: Vec<str>,
+    available: Vec<str>
+) -> Vec<str> {
+    let pinned: Vec<str> = []
+    let q = query_tags.clone()
+    q.sort()
+    for ov in overrides {
+        let ov_tags = normalize_tags(if ov.get("tags") is .Some(tv) { .Some(tv.to_owned()) } else { .None })
+        let all_match = !ov_tags.is_empty()
+        for t in ov_tags {
+            if !q.contains(t) { all_match = false; break }
+        }
+        if all_match {
+            if ov.str_at("agentKind") is .Some(ak) {
+                let kind = ak.to_owned()
+                if available.contains(kind) && !pinned.contains(kind) {
+                    pinned.push(kind)
+                }
+            }
+            if ov.array_at("fallbacks") is .Some(fbs) {
+                for fb in fbs {
+                    if fb.str_at("agentKind") is .Some(fk) {
+                        let kind = fk.to_owned()
+                        if available.contains(kind) && !pinned.contains(kind) {
+                            pinned.push(kind)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for cand in available {
+        if !pinned.contains(cand) { pinned.push(cand.clone()) }
+    }
+    pinned
+}

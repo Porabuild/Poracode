@@ -1,0 +1,106 @@
+namespace hostd_remote_http_bridge
+
+pub shareable extern service BrotliNative {
+    fn open() -> i64 = "pc_hd_br_open"
+    fn close(h: i64) = "pc_hd_br_close"
+    fn run(h: i64, data: [u8], mut out: [u8], mut used: i64, mut ended: u8) -> i64 = "pc_hd_br_run"
+}
+
+@derive(Copy)
+pub struct BrotliStream {
+    priv handle: i64
+}
+
+@derive(Copy)
+pub struct BrotliFlow {
+    pub used: u64
+    pub made: u64
+    pub ended: bool
+}
+
+pub fn BrotliStream.open() -> Option<BrotliStream> needs { BrotliNative } {
+    let h = BrotliNative.open()
+    if h == 0 { .None } else { .Some(BrotliStream { handle: h }) }
+}
+
+pub fn BrotliStream.close(b: BrotliStream) needs { BrotliNative } {
+    BrotliNative.close(b.handle)
+}
+
+pub fn BrotliStream.run(b: BrotliStream, data: [u8], mut out: [u8]) -> Option<BrotliFlow> needs { BrotliNative } {
+    let used: i64 = 0
+    let ended: u8 = 0
+    let made = BrotliNative.run(b.handle, data, mut out, mut used, mut ended)
+    if made < 0 { return .None }
+    .Some(BrotliFlow { used: used.to_u64(), made: made.to_u64(), ended: ended != 0 })
+}
+
+@derive(Copy)
+pub enum BodyDecoder {
+    Gzip(hostdb.Gzip)
+    Brotli(BrotliStream)
+}
+
+pub fn BodyDecoder.close(d: BodyDecoder) needs { hostdb.Zlib, BrotliNative } {
+    match d {
+        .Gzip(g) => g.close(),
+        .Brotli(b) => b.close(),
+    }
+}
+
+pub fn BodyDecoder.step(
+    d: BodyDecoder,
+    input: [u8],
+    mut out: [u8],
+    finish: bool
+) -> Result<(u64, u64, bool), BridgeErr> needs { hostdb.Zlib, BrotliNative } {
+    match d {
+        .Gzip(g) => {
+            let flow = g.run(input, mut out, finish) catch {
+                _ => return .Err(BridgeErr { code: "network", message: "Failed to decompress response body." })
+            }
+            .Ok((flow.used, flow.made, flow.ended))
+        },
+        .Brotli(b) => {
+            let .Some(flow) = b.run(input, mut out) else {
+                return .Err(BridgeErr { code: "network", message: "Failed to decompress response body." })
+            }
+            .Ok((flow.used, flow.made, flow.ended))
+        }
+    }
+}
+
+pub fn decode_push(
+    dec: BodyDecoder,
+    input: [u8],
+    finish: bool,
+    max_bytes: u64,
+    mut out_buf: Vec<u8>,
+    signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    worker_id: u64,
+    credit_wake: std.sync.Channel<bool>,
+    desc: OpenDescriptor,
+    out_ch: std.sync.Channel<EngineMsg>
+) -> Result<(), BridgeErr> needs { hostdb.Zlib, BrotliNative } {
+    let pos: u64 = 0
+    let ended = false
+    loop {
+        if signal_is_cancelled(signals, desc.request_id, desc.generation) { return .Ok(()) }
+        let slice = if pos < input.len() { input[pos..input.len()] } else { [] }
+        let (used, made, is_ended) = dec.step(slice, mut out_buf.items.slice_mut(0, out_buf.len()), finish)?
+        pos += used
+        if made > 0 {
+            if signal_add_received(signals, desc.request_id, desc.generation, made, max_bytes) {
+                return .Err(BridgeErr { code: "too-large", message: "response body too large" })
+            }
+            emit_credit_gated(out_buf.view_of()[0..made], desc, signals, worker_id, credit_wake, out_ch)?
+        }
+        if is_ended { ended = true; break }
+        if pos >= input.len() && made == 0 { break }
+        if used == 0 && made == 0 { break }
+    }
+    if finish && !ended {
+        return .Err(BridgeErr { code: "network", message: "Failed to finish response decompression." })
+    }
+    .Ok(())
+}

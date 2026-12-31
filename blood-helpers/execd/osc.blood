@@ -1,0 +1,238 @@
+namespace execd
+
+@derive(Copy, Eq)
+priv enum Escape { Ground, Esc, Intermediate, Csi, Osc, EndOsc, Other, EndOther }
+priv struct Terminal {
+    state: Escape = .Ground,
+    body: str = "",
+    overflow: bool = false,
+    title: str = "null",
+    cwd: str = "null",
+    pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+    offset: u64 = 0,
+    units: u64 = 0
+}
+
+priv struct Scan { events: Vec<str> = [], text: str = "" }
+
+priv fn pair(text: str, separator: str) -> (str, str) {
+    let at = text.find(separator) catch { NotFound { .. } => return (text.clone(), "") }
+    (text[0..at].clone(), text[at + separator.len()..text.len()].clone())
+}
+
+priv fn osc_argument(text: str) -> str {
+    let raw = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    while pos < text.len() {
+        let c = text.byte(pos)
+        pos += 1
+        if c == 92 && pos < text.len() {
+            if text.byte(pos) == 92 { raw.push_byte(92); pos += 1; continue }
+            if text.byte(pos) == 120 && pos + 2 < text.len()
+               && std.enc.hex_nibble(text.byte(pos+1)) is .Some(hi)
+               && std.enc.hex_nibble(text.byte(pos+2)) is .Some(lo) {
+                let _ = raw.push_scalar(((hi * 16) + lo).to_u32())
+                pos += 3
+                continue
+            }
+        }
+        raw.push_byte(c)
+    }
+    std.text.from_utf8_lossy(raw)
+}
+
+priv fn leading_decimal(s: str) -> str {
+    let text = s.trim_start()
+    let negative = text.starts_with("-")
+    let at: u64 = if negative || text.starts_with("+") { 1 } else { 0 }
+    let end = at
+    while end < text.len() && std.text.is_ascii_digit(text.byte(end)) { end += 1 }
+    if end == at { return "null" }
+    let value = std.num.parse_u64(text[at..end].clone()) ?? std.u64.MAX
+    if value > 2147483647 { return "null" }
+    if negative && value != 0 { "-$value" } else { "$value" }
+}
+
+priv fn shell_marker(code: str, payload: str) -> str {
+    let (marker, rest) = pair(payload, ";")
+    let detail = match marker {
+        "A" => r#"{"kind":"prompt-start"}"#,
+        "B" => r#"{"kind":"prompt-end"}"#,
+        "C" => r#"{"kind":"command-pre-exec"}"#,
+        "D" => "{\"kind\":\"command-finished\",\"exitCode\":${leading_decimal(rest)}}",
+        "E" => {
+            if code != "633" { return "" }
+            let (command, nonce) = pair(rest, ";")
+            "{\"kind\":\"command-line\",\"command\":${quote(osc_argument(command))},\"nonce\":${optional_string(nonce)}}"
+        },
+        "P" => {
+            if code != "633" || !rest.contains("=") { return "" }
+            let (key, value) = pair(rest, "=")
+            if key.is_empty() { return "" }
+            "{\"kind\":\"property\",\"key\":${quote(key)},\"value\":${quote(osc_argument(value))}}"
+        },
+        _ => return ""
+    }
+    "{\"kind\":\"shell\",\"code\":$code,\"event\":$detail}"
+}
+
+priv fn program_status(payload: str) -> str {
+    let state = ""
+    let reason = ""
+    let app = ""
+    for field in payload.split(":") {
+        if !field.contains("=") { continue }
+        let (key, value) = pair(field, "=")
+        match key {
+            "state" => { state = value },
+            "kind" => { reason = value },
+            "app" => { app = value },
+            _ => {}
+        }
+    }
+    match state {
+        "idle" | "working" | "blocked" | "done" | "error" | "clear" => {},
+        _ => return ""
+    }
+    "{\"kind\":\"program-status\",\"code\":7501,\"state\":\"$state\",\"reason\":${optional_string(reason)},\"app\":${optional_string(app)}}"
+}
+
+priv fn notification(code: str, title: str, body: str) -> str {
+    let payload = "null"
+    if body.trim_start().starts_with("{") {
+        if (try std.json.Doc.parse_with(body, .{ max_depth: 65 })) is .Ok(doc) && doc.root().is_object() {
+            payload = quote(body)
+        }
+    }
+    "{\"kind\":\"notification\",\"code\":$code,\"title\":${quote(title)},\"body\":${quote(body)},\"payload\":$payload}"
+}
+
+priv fn osc_body(mut term: Terminal, body: str) -> str {
+    if !body.contains(";") { return "" }
+    let (code, payload) = pair(body, ";")
+    match code {
+        "0" | "2" => {
+            term.title = quote(payload)
+            "{\"kind\":\"title\",\"code\":$code,\"text\":${term.title}}"
+        },
+        "7" => {
+            let path = payload.clone()
+            if payload.starts_with("file://") {
+                let rest = payload[7..payload.len()].clone()
+                let start = rest.find("/") ?? 0
+                path = rest[start..rest.len()].clone()
+            }
+            term.cwd = quote(path)
+            "{\"kind\":\"cwd\",\"path\":${term.cwd}}"
+        },
+        "9" => notification("9", "", payload),
+        "99" => {
+            let value = ""
+            let title = false
+            for part in payload.split(";") {
+                if !part.starts_with("p=") { continue }
+                let rest = part[2..part.len()].clone()
+                if rest.contains(":") {
+                    let (kind, item) = pair(rest, ":")
+                    title = kind == "title"
+                    value = item
+                } else { title = false; value = rest }
+            }
+            if value.is_empty() { return "" }
+            if title { notification("99", value, "") } else { notification("99", "", value) }
+        },
+        "777" => {
+            if !payload.starts_with("notify;") { return "" }
+            let (title, text) = pair(payload[7..payload.len()].clone(), ";")
+            notification("777", title, text)
+        },
+        "133" | "633" => shell_marker(code, payload),
+        "7501" => program_status(payload),
+        _ => ""
+    }
+}
+
+priv fn finish_osc(mut t: Terminal, mut scan: Scan) {
+    let body = std.mem.replace(mut t.body, "")
+    if !t.overflow {
+        let event = osc_body(mut t, body)
+        if !event.is_empty() { scan.events.push(event) }
+    }
+    t.overflow = false
+    t.state = .Ground
+}
+
+priv fn osc_char(mut term: Terminal, c: u32) {
+    if term.body.len() < 65536 { term.body.push_scalar(c) } else { term.overflow = true }
+}
+
+priv fn scan_char(mut term: Terminal, c: u32, mut scan: Scan) {
+    match term.state {
+        .Ground => {
+            if c == 27 { term.state = .Esc } else { scan.text.push_scalar(c) }
+        },
+        .Esc | .Intermediate => {
+            if term.state == .Esc && c == 91 { term.state = .Csi }
+            else if term.state == .Esc && c == 93 { term.state = .Osc; term.body = ""; term.overflow = false }
+            else if term.state == .Esc && (c == 80 || c == 88 || c == 94 || c == 95) { term.state = .Other }
+            else if c >= 32 && c <= 47 { term.state = .Intermediate }
+            else { term.state = .Ground; if c < 48 || c > 126 { scan.text.push_scalar(c) } }
+        },
+        .Csi => {
+            if c < 32 || c > 126 { term.state = .Ground; scan.text.push_scalar(c) }
+            else if c >= 64 { term.state = .Ground }
+        },
+        .Osc | .EndOsc => {
+            if term.state == .EndOsc {
+                if c == 92 { finish_osc(mut term, mut scan); return }
+                osc_char(mut term, 27)
+                term.state = .Osc
+            }
+            if c == 7 { finish_osc(mut term, mut scan) }
+            else if c == 27 { term.state = .EndOsc }
+            else { osc_char(mut term, c) }
+        },
+        .Other => {
+            if c == 7 { term.state = .Ground }
+            else if c == 27 { term.state = .EndOther }
+        },
+        .EndOther => { term.state = if c == 92 { .Ground } else { .Other } }
+    }
+}
+
+// Decode only complete scalars from this read. Raw output and replay byte
+// cursors never depend on the UTF-16 offsets used by the terminal parser.
+priv fn terminal_text(mut term: Terminal, bytes: [u8]) -> str {
+    term.pending.push_bytes(bytes)
+    let n = term.pending.len()
+    let at = n
+    let raw = term.pending.view_of()
+    while at > 0 && n - at < 3 && raw[at-1] >= 128 && raw[at-1] < 192 { at -= 1 }
+    let end = n
+    if at != 0 {
+        let lead = raw[at-1]
+        let needed: u64 = if lead < 194 || lead > 244 { 0 } else if lead < 224 { 1 } else if lead < 240 { 2 } else { 3 }
+        if n - at < needed { end = at - 1 }
+    }
+    let text = std.text.from_utf8_lossy(raw[0..end])
+    term.offset += end
+    if end == n { term.pending.clear() }
+    else if end > 0 {
+        let trailing = std.bytes.Bytes.with_capacity(3)
+        trailing.push_bytes(raw[end..n])
+        term.pending = trailing
+    }
+    text
+}
+
+priv fn scan_terminal(mut term: Terminal, data: [u8]) -> Scan {
+    let text = terminal_text(mut term, data)
+    let scan = Scan {}
+    let plain = term.state == .Ground && !text.contains("\u{1b}")
+    for c in text.chars() {
+        term.units += if c > 65535 { 2 } else { 1 }
+        if !plain { scan_char(mut term, c.to_u64().to_u32(), mut scan) }
+    }
+    if plain { scan.text = text }
+    scan
+}

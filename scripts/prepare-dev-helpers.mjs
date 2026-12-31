@@ -5,6 +5,7 @@
 // toolchain probes for each of them, which is most of a launch with nothing to
 // build.
 
+import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cargoWorkspace, isMain, runNativeHelperPrepare } from "./lib/native-helper-prepare.mjs";
@@ -45,6 +46,12 @@ export function prepareDevHelpers({ prepare = runNativeHelperPrepare } = {}) {
 if (isMain(import.meta.url)) {
   try {
     prepareDevHelpers();
+    if (process.env.PORACODE_INCLUDE_BLOOD_HELPERS === "1") {
+      execFileSync(process.execPath, ["scripts/prepare-blood-helpers.mjs"], {
+        cwd: repoRoot,
+        stdio: "inherit",
+      });
+    }
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

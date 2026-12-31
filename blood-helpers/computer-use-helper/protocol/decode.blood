@@ -1,0 +1,154 @@
+namespace computer_use
+
+priv const FORMAT_CHOICES: [str;2] = ["jpeg", "png"]
+priv const MODE_CHOICES: [str;2] = ["background", "foreground"]
+priv const VERIFY_CHOICES: [str;3] = ["none", "fast", "effect"]
+priv const END_REASONS: [str;5] = ["turn_end", "disabled", "idle", "shutdown", "host_request"]
+
+priv fn read_field(mut i: Input, fname: str, nullable: bool, n: std.json.DocNode, action: str) fails { wire.Invalid } {
+    if n.is_null() && nullable { return }
+    match fname {
+        "protocolVersion" => { i.version = .Some(unsigned_value(n, "u32")?) },
+        "clientVersion" => { let _ = string_value(n)? },
+        "id" => { i.cancel_id = unsigned_value(n, "u64")? },
+        "window" => { i.window = window_ref(n)? },
+        "include_screenshot" => { i.observe.screenshot = bool_value(n)? },
+        "include_text" => { i.observe.text = bool_value(n)? },
+        "max_dimension" => {
+            let dimension = decimal(n)?
+            if dimension >= 0.0 { i.observe.dimension = dimension.to_u32().to_u64() }
+        },
+        "format" => { i.observe.format = choice(n, FORMAT_CHOICES)? },
+        "tree_max_nodes" => { i.observe.nodes = std.num.clamp(unsigned_value(n, "usize")?, 1, 20000) },
+        "mode" => { i.foreground = choice(n, MODE_CHOICES)? == "foreground" },
+        "verify" => { i.verify = choice(n, VERIFY_CHOICES)? },
+        "x" | "from_x" => { i.pointer.x = decimal(n)? },
+        "y" | "from_y" => { i.pointer.y = decimal(n)? },
+        "to_x" => { i.pointer.to_x = decimal(n)? },
+        "to_y" => { i.pointer.to_y = decimal(n)? },
+        "scrollX" => { i.pointer.dx = decimal(n)? },
+        "scrollY" => { i.pointer.dy = decimal(n)? },
+        "mouse_button" => { i.pointer.button = string_value(n)? },
+        "click_count" => { i.pointer.count = decimal(n)? },
+        "steps" => { i.pointer.steps = .Some(unsigned_value(n, "u32")?.to_u32()) },
+        "key" => { i.key = string_value(n)? },
+        "text" => {
+            if action == "find_elements" { i.query.text = string_value(n)? }
+            else { i.text = string_value(n)? }
+        },
+        "app" | "query" => { i.app = string_value(n)? },
+        "role" => { i.query.role = string_value(n)? },
+        "name" => { i.query.name = string_value(n)? },
+        "automation_id" => { i.query.automation = string_value(n)? },
+        "snapshot_id" => { i.query.snapshot = .Some(string_value(n)?) },
+        "max_results" => { i.query.max_results = std.num.clamp(unsigned_value(n, "usize")?, 1, 200) },
+        "action" => { i.operation = choice_element_action(n)? },
+        "element_id" => { i.element = string_value(n)? },
+        "value" => { i.value = string_value(n)? },
+        "threadId" => { i.locked.thread = string_value(n)? },
+        "dimDisplay" => { i.locked.dim = bool_value(n)? },
+        "overlayTitle" => { i.locked.title = overlay(string_value(n)?, TITLE) },
+        "overlaySubtitle" => { i.locked.subtitle = overlay(string_value(n)?, SUBTITLE) },
+        "maxSessionMs" => { i.locked.limit_ms = decimal(n)? },
+        "reason" => { i.locked.reason = choice(n, END_REASONS)? },
+        _ => fail wire.Invalid { reason: "unknown input field" }
+    }
+}
+
+priv fn read_fields(n: std.json.DocNode, action: str, name: str, fields: [(str,bool,bool)], sorted: [u64]) -> Input fails { wire.Invalid } {
+    let input = Input {}
+    if n.is_array() {
+        for j in 0..fields.len() {
+            let (fname, req, nullable) = fields[j]
+            if n.at(j) is .Some(item) { read_field(mut input, fname, nullable, item, action)? }
+            else if req { fail length_error(j, name, fields.len()) }
+        }
+        if n.len() > fields.len() { fail length_error(n.len(), name, fields.len()) }
+        return input
+    }
+    if !n.is_object() { fail wire.value_mismatch(n, "struct $name") }
+    // Visit known fields in pre-sorted key order with a single lookup per field.
+    let seen: u32 = 0
+    for j in 0..sorted.len() {
+        let idx = sorted[j]
+        let (fname, _, nullable) = fields[idx]
+        if n.get(fname) is .Some(node) {
+            seen = seen | (1u32 << idx.to_u8())
+            read_field(mut input, fname, nullable, node, action)?
+        }
+    }
+    for j in 0..fields.len() {
+        let (fname, req, _) = fields[j]
+        if req && (seen & (1u32 << j.to_u8())) == 0 {
+            fail wire.Invalid { reason: "missing field ${wire.quoted(fname)}" }
+        }
+    }
+    input
+}
+
+priv fn decode_fields(n: std.json.DocNode, action: str, name: str, fields: [(str,bool,bool)], sorted: [u64]) -> Input fails { wire.Invalid } {
+    if action == "get_window" {
+        if (try read_fields(n, action, name, fields, sorted)) is .Ok(nested) { return nested }
+        return Input { window: window_ref(n)? }
+    }
+    let input = read_fields(n, action, name, fields, sorted)?
+    if action == "locked_use_begin" { validate_begin(mut input.locked)? }
+    if action == "click" {
+        input.pointer.button = button_name(input.pointer.button)?
+        if input.pointer.count != 1.0 && input.pointer.count != 2.0 {
+            fail wire.Invalid { reason: "click_count must be 1 or 2" }
+        }
+    }
+    if action == "press_key" { input.chord = chord(input.key)? }
+    input
+}
+
+priv fn decode_schema(node: Option<std.json.DocNode>, raw: str, action: str, name: str, fields: [(str,bool,bool)], sorted: [u64]) -> Input fails { Failure } {
+    let parsed = if node is .None {
+        std.json.Doc.parse_bytes_with(raw, .{ max_depth: 127 }) catch {
+            std.json.Bad { .. } => fail invalid("invalid request input")
+        }
+    } else { std.json.Doc.new() }
+    let root = if node is .Some(n) { n } else { parsed.root() }
+    let input = decode_fields(root, action, name, fields, sorted) catch { wire.Invalid { reason } => {
+        if reason.contains("\u{60}window\u{60}") || reason.contains("struct WindowRef") {
+            fail invalid("$reason. \u{60}window\u{60} is the whole window object from list_windows or get_window, not an id.")
+        }
+        fail invalid(reason)
+    } }
+    if input.version is .Some(v) && (v < MIN_CLIENT || v > PROTOCOL) {
+        fail Failure { code: "protocol_mismatch", message: "client protocol $v is incompatible with helper protocol $PROTOCOL" }
+    }
+    input
+}
+
+priv fn decode_input(node: Option<std.json.DocNode>, raw: str, action: str) -> Input fails { Failure } {
+    match action {
+        "list_windows" | "locked_use_status" | "shutdown" => Input {},
+        "hello" => decode_schema(node, raw, action, "HelloInput", HELLO_FIELDS, HELLO_SORTED)?,
+        "cancel" => decode_schema(node, raw, action, "CancelInput", CANCEL_FIELDS, CANCEL_SORTED)?,
+        "list_apps" => decode_schema(node, raw, action, "ListAppsInput", LIST_APPS_FIELDS, LIST_APPS_SORTED)?,
+        "get_window" | "activate_window" => decode_schema(node, raw, action, "WindowOnlyInput", WINDOW_ONLY_FIELDS, WINDOW_ONLY_SORTED)?,
+        "get_window_state" => decode_schema(node, raw, action, "GetWindowStateInput", GET_WINDOW_STATE_FIELDS, GET_WINDOW_STATE_SORTED)?,
+        "click" => decode_schema(node, raw, action, "ClickInput", CLICK_FIELDS, CLICK_SORTED)?,
+        "press_key" => decode_schema(node, raw, action, "PressKeyInput", PRESS_KEY_FIELDS, PRESS_KEY_SORTED)?,
+        "type_text" => decode_schema(node, raw, action, "TypeTextInput", TYPE_TEXT_FIELDS, TYPE_TEXT_SORTED)?,
+        "scroll" => decode_schema(node, raw, action, "ScrollInput", SCROLL_FIELDS, SCROLL_SORTED)?,
+        "drag" => decode_schema(node, raw, action, "DragInput", DRAG_FIELDS, DRAG_SORTED)?,
+        "launch_app" => decode_schema(node, raw, action, "LaunchAppInput", LAUNCH_APP_FIELDS, LAUNCH_APP_SORTED)?,
+        "find_elements" => decode_schema(node, raw, action, "FindElementsInput", FIND_ELEMENTS_FIELDS, FIND_ELEMENTS_SORTED)?,
+        "invoke_element" => decode_schema(node, raw, action, "InvokeElementInput", INVOKE_ELEMENT_FIELDS, INVOKE_ELEMENT_SORTED)?,
+        "set_element_value" => decode_schema(node, raw, action, "SetElementValueInput", SET_ELEMENT_VALUE_FIELDS, SET_ELEMENT_VALUE_SORTED)?,
+        "locked_use_begin" => decode_schema(node, raw, action, "LockedUseBeginInput", LOCKED_USE_BEGIN_FIELDS, LOCKED_USE_BEGIN_SORTED)?,
+        "locked_use_end" => decode_schema(node, raw, action, "LockedUseEndInput", LOCKED_USE_END_FIELDS, LOCKED_USE_END_SORTED)?,
+        _ => fail Failure { code: "unknown_action", message: "unknown action: $action" }
+    }
+}
+
+priv fn decode_node(node: Option<std.json.DocNode>, action: str) -> Input fails { Failure } {
+    decode_input(node, "null", action)?
+}
+
+priv fn decode(r: Request) -> Input fails { Failure } {
+    decode_input(.None, r.input, r.action)?
+}

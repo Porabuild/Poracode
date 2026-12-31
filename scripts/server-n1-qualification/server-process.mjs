@@ -6,15 +6,32 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { createServer } from "node:net";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { forceStopChild, stopQualificationChild } from "../server-install-qualification.mjs";
+import {
+  allocateLoopbackPort,
+  forceStopChild,
+  readOwnerRecord,
+  stopQualificationChild,
+  waitForOwnerPhase,
+} from "../server-install-qualification.mjs";
+import { activeProgram, standaloneHostRelativePath } from "../standalone-runtime.mjs";
 import { redactSecrets } from "./redaction.mjs";
 
-/** Run an installed-server CLI command; every failure output is redacted. */
+export { activeProgram, allocateLoopbackPort, waitForOwnerPhase };
+
+/** The newest schema the active release under `prefix` knows, from its host. */
+export function latestSchemaVersion(prefix, databasePath) {
+  const target = `${process.platform}-${process.arch}`;
+  const host = join(prefix, "current", ...standaloneHostRelativePath(target).split("/"));
+  const run = spawnSync(host, ["--upgrade-plan", databasePath], { encoding: "utf8" });
+  const version = run.status === 0 ? JSON.parse(run.stdout).latestSchemaVersion : null;
+  return Number.isSafeInteger(version) ? version : null;
+}
+
+/** Run a command of an installed release; every failure output is redacted. */
 export function runServerCli(entry, args, env, { timeoutMs = 300_000 } = {}) {
-  const run = spawnSync(process.execPath, [entry, ...args], {
+  const run = spawnSync(entry, args, {
     encoding: "utf8",
     cwd: env.HOME,
     env,
@@ -44,23 +61,6 @@ export function pairingCredentialFromCliOutput(output) {
   );
   if (!credential) throw new Error("pair --json output carries no credential token");
   return credential;
-}
-
-export function allocateLoopbackPort() {
-  return new Promise((resolvePort, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close();
-        reject(new Error("failed to allocate port"));
-        return;
-      }
-      const port = address.port;
-      server.close((error) => (error ? reject(error) : resolvePort(port)));
-    });
-  });
 }
 
 /** Environment for a spawned server/CLI step. `port === null` selects a
@@ -212,35 +212,6 @@ export async function stopChild(child, entry, env) {
   );
 }
 
-function readOwnerRecord(profile) {
-  const path = `${profile}.host-owner.json`;
-  if (!existsSync(path)) return null;
-  return JSON.parse(readFileSync(path, "utf8"));
-}
-
-export async function waitForOwnerPhase(profile, phase, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const record = readOwnerRecord(profile);
-    let holderGone = true;
-    if (record && Number.isSafeInteger(record.pid) && record.pid > 0) {
-      try {
-        process.kill(record.pid, 0);
-        holderGone = false;
-      } catch {
-        holderGone = true;
-      }
-    }
-    if (record?.phase === phase && holderGone) return record;
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `owner lease did not reach phase=${phase}: ${JSON.stringify(readOwnerRecord(profile))}`,
-      );
-    }
-    await new Promise((resolveWait) => setTimeout(resolveWait, 250));
-  }
-}
-
 /**
  * Stop a daemon this script does not own as a child — the upgrade CLI
  * respawns the candidate detached and records its pid at
@@ -252,18 +223,13 @@ export async function stopPidFileDaemon(prefix, profile, env) {
   if (!existsSync(pidPath)) return;
   const owner = readOwnerRecord(profile);
   if (owner?.phase !== "stopped") {
-    // The PID marker can identify the Node launcher. The authenticated stop
-    // command checks the profile owner, which can be its native host child.
+    // The PID marker can be from a host that has ended. The authenticated stop
+    // command checks the profile owner.
     const pid = owner?.pid;
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("invalid daemon owner PID");
-    runServerCli(
-      join(prefix, "current", "lib", "server.cjs"),
-      ["stop", "--if-pid", String(pid)],
-      env,
-      {
-        timeoutMs: 60_000,
-      },
-    );
+    runServerCli(activeProgram(prefix), ["stop", "--if-pid", String(pid)], env, {
+      timeoutMs: 60_000,
+    });
   }
   await waitForOwnerPhase(profile, "stopped", 30_000);
 }

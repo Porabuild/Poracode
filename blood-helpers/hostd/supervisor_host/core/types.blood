@@ -1,0 +1,159 @@
+namespace supervisor_host_core
+
+// Shared internal method names owned by the embedded supervisor runtime.
+pub const CLEAN_UP_CHECKPOINTS: str = "cleanUpCheckpoints"
+pub const DESCRIBE_REPOSITORIES: str = "describeRepositories"
+pub const REMOVE_THREAD_FOLDER: str = "removeThreadFolder"
+pub const CHECK_THREAD_FOLDER: str = "checkThreadFolder"
+pub const REMOVE_PROJECT_FOLDER: str = "removeProjectFolder"
+
+pub const HOST_ONLY_ENV: [str; 12] = [
+    "PORACODE_HOSTD_FRAMED_IPC_TOKEN",
+    "PORACODE_HOSTD_SUPERVISOR_FRAMED_TOKEN",
+    "PORACODE_HOSTD_HOOK_SECRET",
+    "PORACODE_HOSTD_RELAY_SECRET",
+    "PORACODE_HOSTD_RELAY_ORIGIN_SECRET",
+    "PORACODE_SECRET_STORAGE_KEY",
+    "PORACODE_COMPUTER_USE_MCP_TOKEN",
+    "PORACODE_COMPUTER_USE_MCP_URL",
+    "PORACODE_BROWSER_MCP_TOKEN",
+    "PORACODE_BROWSER_MCP_URL",
+    "PORACODE_CHROME_MCP_TOKEN",
+    "PORACODE_CHROME_MCP_URL"
+]
+
+pub fn is_host_only_env(name: str) -> bool {
+    if hello.host_only(name) { return true }
+    for key in HOST_ONLY_ENV {
+        if std.text.eq_ignore_ascii_case(name, key) { return true }
+    }
+    false
+}
+
+pub fn filter_child_env(raw: Map<str, str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for key in raw.keys() {
+        if is_host_only_env(key) { continue }
+        if raw.get_view(key) is .Some(val) {
+            out.insert(key.clone(), val.to_owned())
+        }
+    }
+    out
+}
+
+pub fn filter_child_env_entries(raw: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (key, val) in raw {
+        if key.is_empty() || key.contains("=") || is_host_only_env(key) { continue }
+        out.push((key.clone(), val.clone()))
+    }
+    out
+}
+
+// Snapshot inherited environment outside forked workers (std.sys.Env is non-shareable).
+pub fn capture_filtered_child_env() -> Vec<(str, str)> needs { std.sys.Env } {
+    filter_child_env_entries(std.sys.Env.vars())
+}
+
+@derive(Copy, Eq)
+pub enum StartMode {
+    Pty
+    Pipe
+}
+
+pub fn StartMode.as_str(mode: StartMode) -> str {
+    match mode {
+        .Pty => "pty",
+        .Pipe => "pipe",
+    }
+}
+
+pub struct SupervisorError {
+    pub status: u64
+    pub code: str
+    pub message: str
+}
+
+pub fn sup_err(status: u64, code: str, message: str) -> SupervisorError {
+    SupervisorError { status, code: code.clone(), message: message.clone() }
+}
+
+pub fn validate_env_key(key: str) -> bool {
+    if key.is_empty() || key.contains("=") || key.contains("\0") { return false }
+    let first = key.byte(0)
+    if !(first == 95 || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+        return false
+    }
+    for i in 1..key.len() {
+        let b = key.byte(i)
+        let ok = b == 95 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if !ok { return false }
+    }
+    true
+}
+
+pub struct SupervisorConfig {
+    pub base_dir: str
+    pub root_id: str
+    pub fencing_epoch: u64
+    pub authority_instance_id: str
+    pub incarnation: u64
+    pub execd_binary: Option<str> = .None
+    pub force_direct_fallback: bool = true
+    pub sidecar_script: Option<str> = .None
+    pub node_executable: Option<str> = .None
+    pub electron_run_as_node: bool = false
+    pub sidecar_base_env: Vec<(str, str)> = []
+    pub client_version: str = "0.1.0"
+    pub sidecar_policy: sidecar.Policy = sidecar.Policy {}
+    pub event_limits: supervisor.RuntimeEventBufferLimits = supervisor.RuntimeEventBufferLimits {}
+    pub launch_guard: LaunchGuard = LaunchGuard {}
+}
+
+pub fn SupervisorConfig.new(base_dir: str, root_id: str, fencing_epoch: u64) -> SupervisorConfig {
+    SupervisorConfig {
+        base_dir: base_dir.clone(),
+        root_id: root_id.clone(),
+        fencing_epoch,
+        authority_instance_id: root_id.clone(),
+        incarnation: 1,
+    }
+}
+
+// Capability descriptor registered by provider modules; shared code never
+// branches on provider identifiers.
+pub struct ProviderCapabilityEntry {
+    pub kind: str
+    pub label: str
+    pub binaries: Vec<str>
+    pub version_args: Vec<str>
+    pub first_class_acp_registry_id: Option<str> = .None
+    pub supports_mcp: bool = true
+    pub supports_steering: bool = false
+    pub supports_session_resume: bool = true
+    pub hook_supported: bool = false
+    pub supports_terminal: bool = true
+    pub supports_gui: bool = true
+    pub mcp_max_blocking_call_ms: u64 = 30000
+    pub base_spawn_env: Vec<(str, str)> = []
+}
+
+pub fn is_valid_wsl_distro_name(distro: str) -> bool {
+    if distro.is_empty() || distro.len() > 128 { return false }
+    if distro.starts_with("-") || distro.contains("\0") || distro.contains("/") || distro.contains("\\") {
+        return false
+    }
+    for i in 0..distro.len() {
+        let b = distro.byte(i)
+        if b < 32 || b == 127 || b == 32 { return false }
+    }
+    true
+}
+
+pub fn trim_ascii_str(s: str) -> str {
+    let start: u64 = 0
+    let end = s.len()
+    while start < end && std.text.is_ascii_space(s.byte(start)) { start += 1 }
+    while end > start && std.text.is_ascii_space(s.byte(end - 1)) { end -= 1 }
+    s[start..end].clone()
+}

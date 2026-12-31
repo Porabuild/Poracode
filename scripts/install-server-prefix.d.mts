@@ -1,6 +1,6 @@
 /**
- * Type surface for `install-server-prefix.mjs` so the vitest suite in
- * `src/server/serverUpgrade.integration.test.ts` imports it typed.
+ * Type surface for `install-server-prefix.mjs`, which
+ * `src/server/assemble-server-tarball.test.ts` imports typed.
  */
 export interface InstallServerPrefixOptions {
   /** Assembled `poracode-server-*.tar.gz` to install. */

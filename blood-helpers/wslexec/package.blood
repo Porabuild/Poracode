@@ -1,0 +1,13 @@
+Package {
+    name: "wslexec"
+    entry: "wslexec.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "childio", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio, .Fs, .Clock]
+    ffi: Ffi {
+        symbols: ["pc_wx_*"]
+        common: Link { c_sources: ["processes.c", "spawn.c", "channels.c", "watches.c"] }
+    }
+}

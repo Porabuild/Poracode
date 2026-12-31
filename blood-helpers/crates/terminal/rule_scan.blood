@@ -1,0 +1,91 @@
+namespace terminal
+
+// A matcher owns the work lists for its largest regex. Auto-response callers
+// may also reuse one across chunks. No line text survives in these lists.
+pub struct RuleScratch {
+    priv active: Vec<u64> = [],
+    priv next: Vec<u64> = [],
+    priv seen: Vec<u64> = [],
+    priv epoch: u64 = 0
+}
+
+pub fn RuleScratch.new() -> RuleScratch { RuleScratch {} }
+
+priv fn start_line(mut work: RuleScratch, count: u64) {
+    work.active.clear()
+    work.next.clear()
+    if work.seen.len() < count {
+        work.seen = Vec.filled<u64>(count, 0)
+        work.active.reserve(count)
+        work.next.reserve(count)
+    }
+}
+
+// Use the executor's compiled NFA, Unicode predicates and assertions. Mark
+// each instruction upon insertion so even nested empty alternatives fit in
+// one program-sized list. The next list contains at most one edge from each
+// consuming instruction. Epochs avoid clearing all marks for each scalar.
+priv fn offer(mut work: RuleScratch, pc: u64) {
+    if work.seen[pc] != work.epoch {
+        work.seen[pc] = work.epoch
+        work.active.push(pc)
+    }
+}
+
+priv fn scan_expression(mut work: RuleScratch, regex: Regex, line: str) -> bool {
+    start_line(mut work, regex.program.len())
+    let entry = regex.program[regex.begin]
+    let anchored = entry.op == .Start && (entry.value != 0 || !entry.flags.multiline)
+    let previous = SCALAR_END
+    let at: u64 = 0
+    loop {
+        if at > 0 && anchored && work.next.is_empty() { return false }
+        let current = SCALAR_END
+        let width: u64 = 0
+        if at < line.len() {
+            if line.byte(at) < 128 {
+                current = line.byte(at).to_u32()
+                width = 1
+            } else {
+                let item = std.text.decode_char(line, at)
+                current = item.c.to_u64().to_u32()
+                width = item.len
+            }
+        }
+        if work.epoch == std.u64.MAX {
+            for mark in mut work.seen { mark = 0 }
+            work.epoch = 0
+        }
+        work.epoch += 1
+        work.active.clear()
+        if at == 0 || !anchored { offer(mut work, regex.begin) }
+        for i in 0..work.next.len() {
+            let pc = work.next[i]
+            offer(mut work, pc)
+        }
+        work.next.clear()
+        let i: u64 = 0
+        while i < work.active.len() {
+            let code = regex.program[work.active[i]]
+            i += 1
+            match code.op {
+                .Match => return true,
+                .Split => { offer(mut work, code.next); offer(mut work, code.value) },
+                .Literal | .Class | .Dot => {
+                    if accepts_char(regex, code, current) { work.next.push(code.next) }
+                },
+                _ => { if assertion(regex, code, previous, current) { offer(mut work, code.next) } }
+            }
+        }
+        if current == SCALAR_END { return false }
+        previous = current
+        at += width
+    }
+}
+
+priv fn scan_pattern(mut work: RuleScratch, pattern: CompiledPattern, line: str) -> bool {
+    match pattern {
+        .Literal(needle) => needle.is_empty() || line.contains(needle),
+        .Expression(regex) => scan_expression(mut work, regex, line)
+    }
+}

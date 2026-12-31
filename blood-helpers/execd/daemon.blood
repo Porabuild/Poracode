@@ -1,0 +1,299 @@
+namespace execd
+
+// The authority loop is the only owner of the store, the active connection,
+// every process handle, and retained streams. Unauthenticated clients share
+// neither output nor a writer. Promotion immediately fences the old channel.
+priv struct Daemon {
+    cfg: Provision,
+    store: Store,
+    binary: bool,
+    streams: Streams = Streams {},
+    current: Link = Link {},
+    pressure: Pressure = Pressure {},
+    offered: Authority = Authority {},
+    opened: bool = false,
+    incarnation: u64 = 0,
+    snapshot: Snapshot = Snapshot {},
+    idle_since: u64 = 0,
+    recovery_deadline: u64 = 0,
+    ending: u64 = 0,
+    reply: bool = false,
+    fatal: bool = false,
+    unjoined: bool = false,
+    closed: bool = false
+}
+
+priv fn emit(mut d: Daemon, kind: str, data: str) {
+    let line = envelope(d.cfg, kind, data)
+    write_control(mut d.current, line, d.binary)
+}
+
+priv fn event(mut d: Daemon, kind: str, id: Execution, extra: str) {
+    let fields = execution_fields(id)
+    if !extra.is_empty() { fields.push(","); fields.push(extra) }
+    emit(mut d, kind, fields)
+}
+
+priv fn failure(mut d: Daemon, id: Execution, code: str, detail: str) {
+    event(mut d, "error", id, "\"code\":\"$code\",\"detail\":${quote(detail)}")
+}
+
+priv fn retire_all(mut d: Daemon, now: u64) needs { Platform, Sqlite } {
+    if d.ending != 0 { return }
+    d.ending = now + 7000
+    d.opened = false
+    let list = d.streams.active.values_view_mut()
+    for child in mut list {
+        if child.closing != 0 { continue }
+        child.closing = now
+        child.failed = Platform.stop(child.handle, 15) == 0
+        try { transition(d.store, child.exec.generation, "retiring", -1, "")? }
+        catch { StoreError.Corrupt | StoreError.Busy => { d.fatal = true } }
+    }
+}
+
+priv fn disconnect(mut d: Daemon, now: u64) needs { Channel } {
+    orphan(mut d.streams)
+    dispose(mut d.current)
+    d.pressure = Pressure {}
+    d.opened = false
+    d.offered = Authority {}
+    d.snapshot = Snapshot {}
+    d.recovery_deadline = 0
+    d.idle_since = now
+}
+
+priv fn reject_request(mut d: Daemon, now: u64, recovery_error: bool) needs { Platform, Sqlite, Channel } {
+    if d.ending != 0 { return }
+    // A malformed Windows control is fatal on either generation. Rejected
+    // recovery steps only revoke this connection. POSIX v6 disconnects on both.
+    if d.store.recovery && (recovery_error || !(std.os.target() is .Windows)) {
+        disconnect(mut d, now)
+    } else {
+        emit(mut d, "error", r#""code":"protocol","detail":"invalid request or executor state""#)
+        d.fatal = true
+        retire_all(mut d, now)
+    }
+}
+
+priv fn barrier(mut d: Daemon, now: u64) needs { Platform, Sqlite, oscrypto.Native } fails { StoreError } {
+    if d.store.recovery { open_epoch(mut d.store, d.offered, d.incarnation)? }
+    classify(d.store, d.streams)?
+    if d.store.recovery {
+        d.snapshot = snapshot_begin(d.store, d.cfg, d.offered, d.incarnation, now)?
+        let fields = "\"binding\":${d.snapshot.binding},${authority_fields(d.offered)}"
+        emit(mut d, "inventory-begin", fields)
+        if std.os.target() is .Windows { d.recovery_deadline = now + LEASE }
+    } else {
+        let fields = inventory(d.store, d.streams, d.offered, now)?
+        emit(mut d, "barrier", fields)
+    }
+}
+
+priv fn connections(mut d: Daemon, mut l: Listener, now: u64) -> bool
+    needs { Channel, Sqlite, Platform, oscrypto.Native } {
+    let any = accept_clients(mut l, d.cfg, d.store.evidence, d.current.handle != 0, now) catch {
+        Invalid.Rejected => { d.fatal = true; retire_all(mut d, now); return true }
+    }
+    let i: u64 = 0
+    while i < l.candidates.len() {
+        let c = l.candidates.swap_remove(i) catch { NotFound { .. } => break }
+        if authorize(mut c, mut l, d.cfg, d.store.evidence, now) is .Some(req) {
+            disconnect(mut d, now)
+            d.current = c.link
+            d.offered = req.auth
+            d.incarnation = req.incarnation
+            d.idle_since = 0
+            try { barrier(mut d, now)? } catch { StoreError.Corrupt | StoreError.Busy => reject_request(mut d, now, true) }
+            any = true
+            continue
+        }
+        let _ = flush(mut c.link, now)
+        if c.link.failed || (c.rejected && c.link.bytes == 0) || now >= c.deadline {
+            dispose(mut c.link)
+        } else {
+            l.candidates.push(move c)
+            l.candidates.swap(i, l.candidates.len() - 1)
+            i += 1
+        }
+    }
+    any
+}
+
+priv fn recover(mut d: Daemon, c: Command, now: u64) needs { Sqlite } fails { StoreError } {
+    if d.offered.epoch == 0 && !d.opened { return }
+    if d.offered != c.auth || d.snapshot.id.is_empty() { fail .Corrupt }
+    if !snapshot_current(d.store, d.snapshot) {
+        if std.os.target() is .Windows { fail .Corrupt }
+        emit(mut d, "inventory-stale", "\"snapshotId\":\"${c.snapshot}\"")
+        orphan(mut d.streams)
+        d.opened = false
+        d.offered = Authority {}
+        d.snapshot = Snapshot {}
+        return
+    }
+    let line = if c.kind == "inventory-next" {
+        inventory_next(d.cfg, d.store, mut d.snapshot, d.streams, c)?
+    } else { seal_snapshot(d.cfg, d.store, mut d.snapshot, c)? }
+    if c.kind == "open" { d.opened = true; d.recovery_deadline = 0 }
+    else if std.os.target() is .Windows && !d.opened { d.recovery_deadline = now + LEASE }
+    write_control(mut d.current, line, d.binary)
+}
+
+priv fn handle_control(mut d: Daemon, c: Command, now: u64)
+    needs { Sqlite, Platform, Kernel, std.sys.Stdio } fails { StoreError } {
+    if d.store.recovery {
+        if c.kind == "inventory-next" || c.kind == "inventory-commit" || c.kind == "open" {
+            recover(mut d, c, now)?
+            return
+        }
+        let shutdown = std.os.target() is .Windows && c.kind == "shutdown" && d.offered.epoch != 0
+        if (!d.opened && !shutdown) || c.kind == "inventory" { fail .Corrupt }
+        if std.os.target() is .Windows && c.kind != "shutdown" { d.snapshot = Snapshot {} }
+    }
+    match c.kind {
+        "open" => {
+            if c.auth != d.offered { fail .Corrupt }
+            open_epoch(mut d.store, c.auth, d.incarnation)?
+            d.opened = true
+            emit(mut d, "opened", authority_fields(c.auth))
+        },
+        "inventory" => {
+            if c.auth != d.offered { fail .Corrupt }
+            let fields = inventory(d.store, d.streams, c.auth, now)?
+            emit(mut d, "inventory", fields)
+        },
+        "shutdown" => {
+            if c.auth != d.offered { fail .Corrupt }
+            d.reply = true
+            retire_all(mut d, now)
+        },
+        "output-ack" => acknowledge_output(d.store, mut d.streams, c)?,
+        "collect-final" => collect_final(d.store, mut d.streams, c),
+        "start" => launch(mut d, c, now, false)?,
+        "readopt" => readopt(mut d, c, now),
+        _ => action(mut d, c, now)?
+    }
+}
+
+priv fn receive(mut d: Daemon, mut l: Listener, now: u64) -> bool
+    needs { Channel, Platform, Sqlite, Kernel, std.sys.Stdio } {
+    let active = false
+    for _ in 0..64 {
+        if d.current.handle == 0 || d.ending != 0 { break }
+        let held = d.pressure.held.is_some()
+        let next = dispatch(held, !d.pressure.waiting.is_empty(), d.current.queued.len())
+        if next == .Blocked { break }
+        if next == .Admit {
+            try { drain_starts(mut d, 1, now)? } catch {
+                StoreError.Corrupt | StoreError.Busy => { reject_request(mut d, now, false); break }
+            }
+            active = true
+            continue
+        }
+        let cmd = if next == .Held {
+            let .Some(saved) = std.mem.replace(mut d.pressure.held, .None) else { break }
+            saved
+        } else {
+            match read_line(mut d.current, mut l.scratch) {
+                .Idle => break,
+                .Closed => { disconnect(mut d, now); break },
+                .Oversized => { reject_request(mut d, now, false); break },
+                .Data(raw) => request(raw, d.cfg) catch {
+                    Invalid.Rejected => { reject_request(mut d, now, false); break }
+                }
+            }
+        }
+        let recovery_error = recovery_control(d, cmd)
+        try {
+            if held || !defer_request(mut d, cmd, now)? { handle_control(mut d, cmd, now)? }
+        } catch {
+            StoreError.Corrupt | StoreError.Busy => { reject_request(mut d, now, recovery_error); break }
+        }
+        active = true
+    }
+    active
+}
+
+priv fn stopped(mut d: Daemon, now: u64) -> bool needs { Sqlite } {
+    if d.ending == 0 { return false }
+    if now >= d.ending {
+        d.fatal = true
+        for child in d.streams.active.values_view() {
+            try { transition(d.store, child.exec.generation, "unresolved", -1, "retirement deadline exceeded")? }
+            catch { StoreError.Corrupt | StoreError.Busy => { d.fatal = true } }
+        }
+        return true
+    }
+    if !d.streams.active.is_empty() { return false }
+    if !d.closed {
+        d.closed = true
+        if d.unjoined {
+            // Keep the durable instance open for reconciliation on restart.
+            d.fatal = true
+        } else {
+            try { close_instance(d.store.db, d.cfg.instance)? }
+            catch { StoreError.Corrupt | StoreError.Busy => { d.fatal = true } }
+        }
+        if d.reply && !d.fatal { emit(mut d, "shutdown-complete", "") }
+    }
+    d.current.failed || d.current.bytes == 0
+}
+
+priv fn run_service(mut d: Daemon, mut l: Listener)
+    needs { Platform, Channel, Sqlite, Kernel, oscrypto.Native, std.sys.Stdio, std.sys.Clock } {
+    loop {
+        let now = wire.milliseconds()
+        let active = false
+        if d.ending == 0 {
+            active = connections(mut d, mut l, now)
+            if d.recovery_deadline != 0 && now >= d.recovery_deadline { disconnect(mut d, now) }
+            if receive(mut d, mut l, now) { active = true }
+            if std.os.target() is .Windows && d.current.handle == 0 && d.streams.active.is_empty() && d.streams.archives.is_empty() {
+                if d.idle_since == 0 { d.idle_since = now }
+                if now >= d.idle_since + LEASE { retire_all(mut d, now) }
+            } else { d.idle_since = 0 }
+        }
+        if d.ending == 0 { pump_replays(d.cfg, mut d.current, d.binary, mut d.streams) }
+        if pump_children(mut d, now) { active = true }
+        if d.fatal && d.ending == 0 { retire_all(mut d, now) }
+        if flush(mut d.current, now) { active = true }
+        if d.store.recovery && !(std.os.target() is .Windows) && d.current.queued.len() >= 16
+            && d.current.blocked != 0 && now >= d.current.blocked + 100 { d.current.failed = true }
+        if expired_completion(mut d, now) {
+            d.fatal = true
+            retire_all(mut d, now)
+            d.current.failed = true
+        }
+        if d.current.failed { disconnect(mut d, now) }
+        if stopped(mut d, now) { break }
+        if !active {
+            let wait: u64 = if d.streams.active.is_empty() && d.ending == 0 { 100 } else { 5 }
+            pause(l, d.current, wait)
+        }
+    }
+}
+
+priv fn serve(cfg: Provision, dir: str, binary: bool) -> u8
+    needs { Platform, Channel, Sqlite, Kernel, oscrypto.Native, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let store = open_store(cfg, dir) catch { error => {
+        let detail = if error == .Busy { "executor store busy" } else { "executor store unavailable" }
+        let _ = wire.emit(envelope(cfg, "error", "\"code\":\"control\",\"detail\":\"$detail\""))
+        return 1
+    } }
+    let db = store.db.handle
+    defer Sqlite.close(db)
+    let handle = listen(cfg)
+    if handle == 0 { return 1 }
+    let l = Listener { handle }
+    if wire.emit(service_info(cfg, store.evidence, "")) != 0 {
+        stop_listener(move l)
+        return 1
+    }
+    let d = Daemon { cfg: cfg.clone(), store: move store, binary }
+    run_service(mut d, mut l)
+    dispose(mut d.current)
+    for child in d.streams.active.values_view() { Platform.close(child.handle) }
+    stop_listener(move l)
+    if d.fatal { 1 } else { 0 }
+}

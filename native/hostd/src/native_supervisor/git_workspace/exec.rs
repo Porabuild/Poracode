@@ -216,18 +216,31 @@ impl GitCommandError {
     }
 }
 
+pub(super) fn git_argv(location: &ProjectLocation, args: &[&str]) -> Vec<String> {
+    let windows = matches!(location, ProjectLocation::Windows { .. });
+    let mut full_args: Vec<String> = Vec::with_capacity(args.len() + if windows { 4 } else { 2 });
+    full_args.push("-c".to_owned());
+    full_args.push("core.quotepath=false".to_owned());
+    // Worktrees add a nested prefix (`~/.poracode/worktrees/<repo>-<hash>/<branch>`),
+    // which pushes deep repositories past Windows' 260-char MAX_PATH unless long paths
+    // are enabled for the Git process.
+    if windows {
+        full_args.push("-c".to_owned());
+        full_args.push("core.longpaths=true".to_owned());
+    }
+    for arg in args {
+        full_args.push((*arg).to_owned());
+    }
+    full_args
+}
+
 pub(super) fn exec_git_detailed(
     location: &ProjectLocation,
     args: &[&str],
     opts: &GitExecOptions<'_>,
 ) -> Result<String, GitCommandError> {
     let subcommand = args.first().copied().unwrap_or("git").to_owned();
-    let mut full_args: Vec<String> = Vec::with_capacity(args.len() + 2);
-    full_args.push("-c".to_owned());
-    full_args.push("core.quotepath=false".to_owned());
-    for arg in args {
-        full_args.push((*arg).to_owned());
-    }
+    let full_args = git_argv(location, args);
 
     let shell_env = shell_env::for_command(location, args);
     let mut env_pairs: Vec<(&str, &str)> = shell_env
@@ -514,15 +527,8 @@ pub(super) fn packaged_wsl_helpers(exe: &Path) -> Option<PathBuf> {
 }
 
 pub(super) fn discover_git_helper_binary(base_dir: &Path) -> Option<PathBuf> {
-    if let Ok(override_path) = std::env::var("PORACODE_GIT_HELPER_BIN") {
-        let trimmed = override_path.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            if p.is_file() {
-                return Some(p);
-            }
-            return None;
-        }
+    if let Some(path) = crate::helper_backend::selected_path("git-helper") {
+        return path.is_file().then_some(path);
     }
 
     let exe_name = if cfg!(windows) {
@@ -919,5 +925,43 @@ mod tests {
         ] {
             assert!(spawn_failure(program, &cwd, &missing).starts_with("Failed to run "));
         }
+    }
+
+    #[test]
+    fn windows_git_argv_enables_longpaths_while_posix_and_wsl_do_not() {
+        let win = ProjectLocation::Windows {
+            path: r"C:\work\repo".to_owned(),
+            remote_server_id: None,
+        };
+        let posix = ProjectLocation::Posix {
+            path: "/work/repo".to_owned(),
+            remote_server_id: None,
+        };
+        let wsl = ProjectLocation::Wsl {
+            distro: "Ubuntu".to_owned(),
+            linux_path: "/home/dev/repo".to_owned(),
+            unc_path: r"\\wsl.localhost\Ubuntu\home\dev\repo".to_owned(),
+            remote_server_id: None,
+        };
+        assert_eq!(
+            git_argv(&win, &["worktree", "add", "dest"]),
+            vec![
+                "-c",
+                "core.quotepath=false",
+                "-c",
+                "core.longpaths=true",
+                "worktree",
+                "add",
+                "dest",
+            ]
+        );
+        assert_eq!(
+            git_argv(&posix, &["worktree", "add", "dest"]),
+            vec!["-c", "core.quotepath=false", "worktree", "add", "dest"]
+        );
+        assert_eq!(
+            git_argv(&wsl, &["worktree", "add", "dest"]),
+            vec!["-c", "core.quotepath=false", "worktree", "add", "dest"]
+        );
     }
 }

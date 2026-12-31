@@ -1,0 +1,181 @@
+namespace codex
+
+pub const MAX_IDLE_JSON_LINE_BYTES: u64 = streams.MAX_JSON_LINE_BYTES
+priv const MAX_ABANDONED: u64 = 1024
+
+// The caller supplies both clocks. Monotonic milliseconds drive timers,
+// Unix seconds answer currentTime/read. Never derive one from the other.
+@derive(Copy)
+pub struct Time { pub now_ms: u64, pub unix_seconds: u64 }
+
+pub enum Outcome {
+    Initialized(InitializeResponse),
+    Thread(ThreadOpened),
+    Turn { thread_id: str, turn: Turn },
+    Recent(Vec<str>),
+    Reloaded(bool),
+    Returned(std.json.Value),
+    Acknowledged
+}
+
+// Write the complete line as one queue entry before publishing the result.
+// No operation waits for I/O, a person, a backoff or a second message.
+pub struct Step {
+    pub write: Option<std.bytes.Bytes> = .None,
+    pub done: Option<Outcome> = .None,
+    pub closed: bool = false
+}
+
+priv enum Intent {
+    Initialize, Return, Acknowledge,
+    Open(Option<str>),
+    Reload(Reload),
+    Recent(Pages),
+    Follow(Follow)
+}
+
+priv struct Call {
+    method: str,
+    params: std.json.Value,
+    intent: Intent,
+    id: u64 = 0,
+    attempts: u64 = 0,
+    retry_at: Option<u64> = .None,
+    deadline: Option<u64> = .None
+}
+
+pub struct Client {
+    pub waiters: streams.OobResponseWaiters = streams.OobResponseWaiters.new(),
+    pub bound_requests: bool = false,
+    pub outer_deadline: Option<u64> = .None,
+    priv lines: streams.LineBuffer = streams.LineBuffer.new(MAX_IDLE_JSON_LINE_BYTES),
+    priv next_id: u64 = 1,
+    priv active: Option<Call> = .None,
+    priv pending: streams.Backlog<Notification> = streams.Backlog.new<Notification>(MAX_NOTIFICATIONS),
+    priv abandoned: Set<u64> = Set.new<u64>()
+}
+
+pub fn Client.new() -> Client { Client {} }
+
+pub fn Client.busy(c: Client) -> bool { c.active.is_some() }
+
+// Retain the caller's unread window during backoff. Wake on tick before
+// advancing the stream so an early reply cannot preempt the new request.
+@budget(max_heap_allocs: 0)
+pub fn Client.can_read(c: Client) -> bool {
+    if c.active is .Some(call) { return call.retry_at.is_none() }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Client.next_deadline(c: Client) -> Option<u64> {
+    let .Some(call) = c.active else { return c.outer_deadline }
+    if call.retry_at is .Some(retry) { return .Some(std.num.min(retry, c.outer_deadline ?? std.u64.MAX)) }
+    if call.deadline is .Some(limit) { return .Some(std.num.min(limit, c.outer_deadline ?? std.u64.MAX)) }
+    c.outer_deadline
+}
+
+priv fn finish(move done: Outcome) -> Step { Step { done: .Some(done) } }
+
+priv fn owner_expired(c: Client, now: u64) -> bool {
+    c.outer_deadline is .Some(owner) && now >= owner
+}
+
+// Reserve room for a possible late reply before issuing an ID. Never evict
+// an unknown reply into a future request. At capacity, drain late replies
+// or reconnect with a fresh client and a fresh transport.
+priv fn can_issue(c: Client, method: str, now_ms: u64) fails { ClientError } {
+    if c.busy() { fail .Invalid("a Codex request is already in flight") }
+    if owner_expired(c, now_ms) { fail .TimedOut(method.clone()) }
+    if c.abandoned.len() >= MAX_ABANDONED { fail .Invalid("Codex abandoned request limit reached") }
+    if c.next_id == std.u64.MAX { fail .Invalid("JSON-RPC request id overflow") }
+}
+
+priv fn issue(mut c: Client, move call: Call, now_ms: u64) -> Step fails { ClientError } {
+    can_issue(c, call.method, now_ms) catch {
+        error => { end_replay(mut c, call)?; fail error }
+    }
+    call.id = c.next_id
+    c.next_id += 1
+    call.retry_at = .None
+    if c.bound_requests {
+        let duration: u64 = if call.method == "thread/resume" { 120000 } else { 30000 }
+        call.deadline = .Some(now_ms.saturating_add(duration))
+    }
+    // Serialize by reference. Keep the parameters only until the response
+    // because an overload retry has to send them again with a fresh ID.
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_str("jsonrpc", "2.0")
+    writer.field_u64("id", call.id)
+    writer.field_str("method", call.method)
+    writer.field("params", call.params)
+    writer.end_object()
+    writer.newline()
+    c.active = .Some(call)
+    Step { write: .Some(std.json.Writer.finish_bytes(move writer)) }
+}
+
+pub fn Client.initialize(mut c: Client, info: ClientInfo, caps: Capabilities, now_ms: u64) -> Step fails { ClientError } {
+    issue(mut c, Call { method: "initialize", params: initialize_params(info, caps), intent: .Initialize }, now_ms)?
+}
+
+pub fn Client.read_config(mut c: Client, cwd: str, now_ms: u64) -> Step fails { ClientError } {
+    let params = streams.object([("cwd", .Str(cwd.clone())), ("includeLayers", .Bool(false))])
+    issue(mut c, Call { method: "config/read", params, intent: .Return }, now_ms)?
+}
+
+pub fn Client.thread_start(mut c: Client, input: ThreadStart, now_ms: u64) -> Step fails { ClientError } {
+    issue(mut c, Call { method: "thread/start", params: input.params()?, intent: .Open(.None) }, now_ms)?
+}
+
+pub fn Client.thread_resume(mut c: Client, input: ThreadResume, now_ms: u64) -> Step fails { ClientError } {
+    let params = input.params(.None)?
+    issue(mut c, Call { method: "thread/resume", params, intent: .Open(.Some(input.thread_id.clone())) }, now_ms)?
+}
+
+pub fn Client.thread_fork(mut c: Client, input: ThreadResume, last_turn_id: str, now_ms: u64) -> Step fails { ClientError } {
+    let params = input.params(.Some(last_turn_id.clone()))?
+    issue(mut c, Call { method: "thread/fork", params, intent: .Open(.None) }, now_ms)?
+}
+
+priv fn thread_ref(thread_id: str) -> std.json.Value {
+    streams.object([("threadId", .Str(thread_id.clone()))])
+}
+
+pub fn Client.thread_unsubscribe(mut c: Client, thread_id: str, now_ms: u64) -> Step fails { ClientError } {
+    issue(mut c, Call { method: "thread/unsubscribe", params: thread_ref(thread_id), intent: .Acknowledge }, now_ms)?
+}
+
+pub fn Client.turn_start<H: Handler>(mut c: Client, input: TurnStart, now_ms: u64, mut handler: H) -> Step fails { ClientError } {
+    can_issue(c, "turn/start", now_ms)?
+    while c.pending.pop_front() is .Some(n) { handler.notify(move n) }
+    let follow = Follow { thread_id: input.thread_id.clone() }
+    issue(mut c, Call { method: "turn/start", params: input.params()?, intent: .Follow(follow) }, now_ms)?
+}
+
+pub fn Client.turn_interrupt(mut c: Client, thread_id: str, turn_id: str, now_ms: u64) -> Step fails { ClientError } {
+    non_empty(thread_id, "thread id")?
+    non_empty(turn_id, "turn id")?
+    let params = interrupt_params(thread_id, turn_id)
+    issue(mut c, Call { method: "turn/interrupt", params, intent: .Acknowledge }, now_ms)?
+}
+
+pub fn Client.turn_steer(mut c: Client, thread_id: str, expected_turn_id: str, prompt: str, now_ms: u64)
+    -> Step fails { ClientError } {
+    non_empty(thread_id, "thread id")?
+    non_empty(expected_turn_id, "expected turn id")?
+    non_empty(prompt, "steer prompt")?
+    let item = streams.object([("type", .Str("text")), ("text", .Str(prompt.clone()))])
+    let params = streams.object([("threadId", .Str(thread_id.clone())), ("expectedTurnId", .Str(expected_turn_id.clone())),
+        ("input", .List(std.buf.one(move item)))])
+    issue(mut c, Call { method: "turn/steer", params, intent: .Return }, now_ms)?
+}
+
+pub fn Client.thread_rollback(mut c: Client, thread_id: str, num_turns: u64, now_ms: u64)
+    -> Step fails { ClientError } {
+    non_empty(thread_id, "thread id")?
+    if num_turns == 0 { fail .Invalid("numTurns must be >= 1") }
+    let params = streams.object([("threadId", .Str(thread_id.clone())), ("numTurns", std.json.Value.from_u64(num_turns))])
+    issue(mut c, Call { method: "thread/rollback", params, intent: .Return }, now_ms)?
+}

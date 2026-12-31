@@ -7,7 +7,10 @@ import {
 } from "./historyPresentation";
 import { persistedPromptIndexSchema } from "../ipc/schemas";
 import { parseResponse } from "./clientParse";
-import { REMOTE_BOUNDED_READ_DEFAULT_MAX_DECODE_BYTES } from "./clientBoundedReads";
+import {
+  REMOTE_BOUNDED_READ_DEFAULT_MAX_DECODE_BYTES,
+  normalizeInboundHistoryResumeBody,
+} from "./clientBoundedReads";
 import { historyResumeResponseSchema, historyResumeQuerySchema } from "./historyResume";
 import {
   conversationSearchPageSchema,
@@ -77,7 +80,11 @@ export abstract class RemoteClientHistoryApi extends RemoteClientExperimentsApi 
       options.signal ? { signal: options.signal } : {},
     );
     options.signal?.throwIfAborted();
-    const result = parseResponse(historyResumeResponseSchema, body, "thread history resume");
+    const result = parseResponse(
+      historyResumeResponseSchema,
+      normalizeInboundHistoryResumeBody(body),
+      "thread history resume",
+    );
     const owner = result.kind === "snapshot" ? result.snapshot.thread : result.thread;
     if (
       owner.id !== threadId ||

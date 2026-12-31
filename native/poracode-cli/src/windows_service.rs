@@ -347,7 +347,7 @@ impl Service {
         let record = read_registration(root, prefix)?;
         let images = images::inspect(prefix)?;
         let launcher = images.verify_launcher(prefix)?;
-        if record.launcher_hash != images.launcher_hash {
+        if record.launcher_hash != images.launcher.hash {
             return Err("Windows service launcher changed.".into());
         }
         let current = Registration {
@@ -509,7 +509,7 @@ fn install(
         nonce: nonce[..48].to_owned(),
         root: root.to_owned(),
         prefix: prefix.to_owned(),
-        launcher_hash: images.launcher_hash.clone(),
+        launcher_hash: images.launcher.hash.clone(),
         binding: Binding::from(images),
     };
     record.definition()?;
@@ -525,7 +525,7 @@ fn complete_install(
 ) -> Result<(), String> {
     if read_pending_registration(&record.root, &record.prefix)? != *record
         || record.binding != Binding::from(images)
-        || record.launcher_hash != images.launcher_hash
+        || record.launcher_hash != images.launcher.hash
     {
         return Err("Service installation ownership changed.".into());
     }
@@ -554,12 +554,14 @@ pub(crate) fn install_and_start(root: &Path, _: &Path, prefix: &Path) -> Result<
     stopped(root)?;
     let service = if registration_present(&root.join(RECORD))? {
         let record = read_pending_registration(root, prefix)?;
-        let images = images::inspect(prefix)?;
+        let mut images = images::inspect(prefix)?;
+        images.select_launcher(&record.launcher_hash);
         complete_install(&record, &images, &Windows)?;
         drop(images);
         Service::open(root, prefix, false)?
     } else {
-        let images = images::inspect(prefix)?;
+        let mut images = images::inspect(prefix)?;
+        images.prefer_blood_launcher(root);
         let record = install(root, prefix, &images, &Windows)?;
         let launcher = images.verify_launcher(prefix)?;
         if read_registration(root, prefix)? != record {
@@ -622,8 +624,9 @@ pub(crate) fn uninstall(root: &Path) -> Result<(), String> {
         return Ok(());
     }
     let record = read_pending_registration(&root, &prefix)?;
-    let images = images::inspect(&prefix)?;
-    if record.binding != Binding::from(&images) || record.launcher_hash != images.launcher_hash {
+    let mut images = images::inspect(&prefix)?;
+    images.select_launcher(&record.launcher_hash);
+    if record.binding != Binding::from(&images) || record.launcher_hash != images.launcher.hash {
         return Err("Windows service release changed.".into());
     }
     if registration_present(&prefix.join(LAUNCHER))? {
@@ -647,7 +650,7 @@ pub(crate) fn uninstall(root: &Path) -> Result<(), String> {
 fn remove_installation_files(record: &Registration, images: &Images) -> Result<(), String> {
     if read_pending_registration(&record.root, &record.prefix)? != *record
         || record.binding != Binding::from(images)
-        || record.launcher_hash != images.launcher_hash
+        || record.launcher_hash != images.launcher.hash
     {
         return Err("Service registration changed.".into());
     }

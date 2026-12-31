@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { buildIdentityEvidence } from "./server-n1-qualification/server-session.mjs";
@@ -25,21 +26,21 @@ import {
   compareSemver,
   fingerprintPayloads,
   pairingCredentialFromCliOutput,
-  n1TarballAssetName,
   parsePlainSemver,
   parseTarget,
   prepareN1FixtureProvider,
   readRunningStatus,
   redactSecrets,
   selectN1Release,
-  serverArtifactAssetName,
   TYPED_EXIT_CODES,
 } from "./server-n1-qualification.mjs";
+import { standaloneArchiveName, standaloneMetadataName } from "./standalone-runtime.mjs";
 import {
   assertPrefixOutsideCheckout,
   createQualificationDirectory,
 } from "./server-n1-qualification/workspace.mjs";
 import {
+  activeProgram,
   stopPidFileDaemon,
   waitForDaemonReady,
 } from "./server-n1-qualification/server-process.mjs";
@@ -72,14 +73,16 @@ void test("N-1 cleanup never signals a stale pid marker", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "n1-stop-test-"));
   try {
     const prefix = join(root, "prefix");
-    const entryDir = join(prefix, "current", "lib");
     const profile = join(root, "profile");
     const argsFile = join(root, "args.json");
-    mkdirSync(entryDir, { recursive: true });
+    mkdirSync(join(prefix, "current", "bin"), { recursive: true });
     writeFileSync(join(prefix, "poracode-server.pid"), "67890\n");
     writeFileSync(`${profile}.host-owner.json`, JSON.stringify({ phase: "running", pid: 12345 }));
+    // Node stands in for the program and reads `stop` as the script to run.
+    if (process.platform === "win32") copyFileSync(process.execPath, activeProgram(prefix));
+    else symlinkSync(process.execPath, activeProgram(prefix));
     writeFileSync(
-      join(entryDir, "server.cjs"),
+      join(root, "stop"),
       `require("node:fs").writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2))); process.exitCode = 1;`,
     );
     const kill = t.mock.method(process, "kill", () => {
@@ -88,7 +91,7 @@ void test("N-1 cleanup never signals a stale pid marker", async (t) => {
     await assert.rejects(
       stopPidFileDaemon(prefix, profile, { HOME: root, PORACODE_BASE_DIR: profile }),
     );
-    assert.deepEqual(JSON.parse(readFileSync(argsFile, "utf8")), ["stop", "--if-pid", "12345"]);
+    assert.deepEqual(JSON.parse(readFileSync(argsFile, "utf8")), ["--if-pid", "12345"]);
     assert.equal(kill.mock.callCount(), 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -184,10 +187,10 @@ void test("target helpers produce the published asset names", () => {
   assert.deepEqual(parseTarget("linux-x64"), { platform: "linux", arch: "x64" });
   assert.throws(() => parseTarget("darwin"), /invalid server target/u);
   assert.throws(() => parseTarget("-x64"), /invalid server target/u);
-  assert.equal(serverArtifactAssetName("darwin-arm64"), "server-artifact-darwin-arm64.json");
+  assert.equal(standaloneMetadataName("darwin-arm64"), "standalone-darwin-arm64.json");
   assert.equal(
-    n1TarballAssetName("1.7.0", "darwin-arm64"),
-    "poracode-server-1.7.0-darwin-arm64.tar.gz",
+    standaloneArchiveName("1.7.0", "darwin-arm64"),
+    "poracode-1.7.0-darwin-arm64.tar.gz",
   );
 });
 
@@ -207,8 +210,8 @@ function release(tag, { draft = false, prerelease = false, assets = [] } = {}) {
 
 const CANDIDATE = "1.8.1";
 const TARGET = "darwin-arm64";
-const META = serverArtifactAssetName(TARGET);
-const stableAssets = (version) => [META, n1TarballAssetName(version, TARGET)];
+const META = standaloneMetadataName(TARGET);
+const stableAssets = (version) => [META, standaloneArchiveName(version, TARGET)];
 
 void test("selects the newest stable release strictly below the candidate", () => {
   const releases = [
@@ -238,7 +241,7 @@ void test("prefers the highest qualifier and records every ignored release", () 
   assert.equal(byTag.get("v2.0.0").reason, "version 2.0.0 is not below candidate 1.8.1");
   assert.equal(byTag.get("v1.9.0").reason, "draft");
   assert.equal(byTag.get("nightly-2026-09-01").reason, "tag is not plain X.Y.Z");
-  assert.match(byTag.get("v1.7.9").reason, /no server-artifact-darwin-arm64\.json asset/u);
+  assert.match(byTag.get("v1.7.9").reason, /no standalone-darwin-arm64\.json asset/u);
   assert.equal(byTag.get("v1.5.0").decision, "selected");
 });
 
@@ -264,7 +267,7 @@ void test("skips a stable release without its target tarball", () => {
 void test("the first stable server release can qualify from the latest eligible published nightly", () => {
   const candidateVersion = "2.0.0";
   const nightly = "2.0.0-nightly.202611261547";
-  const assetNames = (version) => [META, n1TarballAssetName(version, TARGET)];
+  const assetNames = (version) => [META, standaloneArchiveName(version, TARGET)];
   const releases = [
     release("v1.8.2", { assets: ["Poracode-1.8.2-arm64.dmg"] }),
     release(`v${nightly}`, { prerelease: true, assets: assetNames(nightly) }),
@@ -710,13 +713,15 @@ void test("candidate identity comes from the archive and rejects ambiguous membe
   const root = mkdtempSync(join(tmpdir(), "n1-candidate-"));
   try {
     const stage = join(root, "stage");
-    mkdirSync(join(stage, "lib"), { recursive: true });
+    const host = "resources/hostd/linux-x64/poracode-hostd";
+    const read = () => readCandidateArtifact(archive, root, "linux-x64");
+    mkdirSync(dirname(join(stage, host)), { recursive: true });
     writeFileSync(
       join(stage, "package.json"),
       JSON.stringify({ name: "poracode-server", version: "2.1.0" }),
     );
-    const entry = "candidate server bytes";
-    writeFileSync(join(stage, "lib", "server.cjs"), entry);
+    const entry = "candidate host bytes";
+    writeFileSync(join(stage, host), entry);
     const archive = join(root, "candidate.tar.gz");
     const make = (...members) => {
       const [command, args] = tarCommand(resolveTar(), ["-czf", archive, "-C", stage, ...members]);
@@ -724,24 +729,25 @@ void test("candidate identity comes from the archive and rejects ambiguous membe
       assert.equal(result.status, 0, result.stderr);
     };
     make(".");
-    const identity = await readCandidateArtifact(archive, root);
+    const identity = await read();
     assert.equal(identity.version, "2.1.0");
     assert.equal(identity.entrypointSha256, createHash("sha256").update(entry).digest("hex"));
     const duplicate = join(root, "duplicate");
     mkdirSync(duplicate);
     writeFileSync(join(duplicate, "package.json"), "{}");
-    make("package.json", "-C", duplicate, "package.json", "-C", stage, "lib/server.cjs");
-    await assert.rejects(readCandidateArtifact(archive, root), /exactly one package\.json/u);
+    make("package.json", "-C", duplicate, "package.json", "-C", stage, host);
+    await assert.rejects(read(), /exactly one package\.json/u);
     make("package.json");
-    await assert.rejects(readCandidateArtifact(archive, root), /exactly one lib\/server\.cjs/u);
+    await assert.rejects(read(), /exactly one resources\/hostd/u);
     const other = join(root, "other");
-    mkdirSync(join(other, "lib"), { recursive: true });
-    writeFileSync(join(other, "lib", "SERVER.cjs"), "different server");
+    const shouted = host.replace("poracode-hostd", "PORACODE-HOSTD");
+    mkdirSync(dirname(join(other, shouted)), { recursive: true });
+    writeFileSync(join(other, shouted), "different host");
     writeFileSync(join(other, "PACKAGE.JSON"), "{}");
-    make("package.json", "lib/server.cjs", "-C", other, "lib/SERVER.cjs");
-    await assert.rejects(readCandidateArtifact(archive, root), /exactly one lib\/server\.cjs/u);
-    make("package.json", "lib/server.cjs", "-C", other, "PACKAGE.JSON");
-    await assert.rejects(readCandidateArtifact(archive, root), /exactly one package\.json/u);
+    make("package.json", host, "-C", other, shouted);
+    await assert.rejects(read(), /exactly one resources\/hostd/u);
+    make("package.json", host, "-C", other, "PACKAGE.JSON");
+    await assert.rejects(read(), /exactly one package\.json/u);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

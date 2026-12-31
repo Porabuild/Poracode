@@ -1,0 +1,208 @@
+namespace poracode_cli
+
+// `run` and `-p`: one task on the host, followed until its history is saved
+// and its runtime has ended.
+pub struct RunIdentity { pub id: str, pub thread: str, pub format: u64 }
+
+pub fn RunIdentity.shape(_run: RunIdentity, more: Vec<Part>) -> Shape {
+    let parts: Vec<Part> = [part("formatVersion", .Count(1, 2)), part("scope", exactly("controlled-run")), part("runId", .Matches(.Uuid)), part("threadId", .Text(1, 200))]
+    parts.append_cloned(more)
+    .Fields(parts)
+}
+
+pub fn RunIdentity.check(run: RunIdentity, value: Json, refusal: str) fails { Failure } { if !value.is("runId", run.id) || !value.is("threadId", run.thread) { fail Failure { text: refusal.clone() } } }
+
+priv const OTHER_RUN: str = "The owner returned a different CLI run. No output was accepted."
+
+priv fn finished_shape() -> Shape {
+    .Fields([part("type", exactly("run.finished")), part("state", .OneOf(["completed", "failed", "cancelled", "blocked"])), part("historyCommitted", .Flag), part("retirementConfirmed", .Flag), optional("error", .Text(1, 2000))])
+}
+
+priv fn event_shape() -> Shape {
+    let items = ["user_message", "assistant_message", "reasoning", "plan", "goal", "command_execution", "file_change", "tool_call", "mcp_tool_call", "image_view", "dynamic_tool_call", "web_search", "question_answer", "provider_handoff", "model_switch", "error"]
+    let tool = Shape.Fields([part("type", any_text()), part("itemId", .Text(1, 200)), part("itemType", .OneOf(items.to_vec())), part("toolName", .Text(1, 128)), part("inputSummary", .Text(0, 2048)), optional("outputSummary", .Text(0, 2048))])
+    .Either("type", [("text.delta", .Fields([part("type", any_text()), part("itemId", .Text(1, 200)), part("text", .Text(0, 4096)), part("replace", .Flag)])),
+        ("request.required", .Fields([part("type", any_text()), part("requestType", .Text(1, 200)), part("summary", .Text(0, 2000))])),
+        ("tool.started", tool.clone()), ("tool.updated", tool.clone()), ("tool.completed", tool), ("run.finished", finished_shape())])
+}
+
+priv fn print_part(text: str) needs { Os } fails { Failure } {
+    let code = Os.emit(text)
+    if code < 0 { fail Failure { text: if code == -3 { STOPPED } else { "CLI run output closed unexpectedly." } } }
+}
+priv const STOPPED: str = "CLI run cancelled."
+
+// The text of the assistant, item by item. A later part can replace an item.
+priv struct Texts { ids: Vec<str>, texts: Vec<str>, size: u64 }
+
+priv fn Texts.add(mut t: Texts, event: Json) fails { Failure } {
+    let id = event.text("itemId") ?? ""
+    let text = event.text("text") ?? ""
+    let at = t.ids.len()
+    // The newest item is the one that grows.
+    for back in 1..t.ids.len() + 1 { if t.ids[t.ids.len() - back] == id { at = t.ids.len() - back; break } }
+    if at == t.ids.len() {
+        if at >= 4096 { fail Failure { text: "Text output exceeds 4,096 items. Use --format json to stream larger output." } }
+        t.ids.push(id)
+        t.texts.push("")
+    }
+    if event.is_true("replace") { t.size -= t.texts[at].len(); t.texts[at] = "" }
+    t.size += text.len()
+    if t.size > 1048576 { fail Failure { text: "Text output exceeds 1 MiB. Use --format json to stream larger output." } }
+    t.texts[at].push(text)
+}
+
+priv fn prompt_of(call: RunCall) -> str needs { Os } fails { Failure } {
+    let text = (call.prompt ?? "").clone()
+    if call.prompt.is_none() {
+        let bytes = std.bytes.Bytes.new()
+        let part_of = Vec.filled<u8>(8192, 0)
+        loop {
+            let count = Os.keys(mut part_of.slice_mut(0, 8192), 100)
+            if count == -1 { break }
+            if count == -3 { fail Failure { text: STOPPED } }
+            if count < 0 { fail Failure { text: "Run prompt input closed before EOF." } }
+            bytes.push_bytes(part_of[0..count.to_u64()])
+            if bytes.len() > 65536 { fail Failure { text: "Run prompt stdin exceeds 64 KiB." } }
+        }
+        text = bytes.to_str() catch { std.Malformed { .. } => fail Failure { text: "The run prompt is not valid UTF-8." } }
+        if text.starts_with("\u{feff}") { text = text[3..text.len()].clone() }
+    }
+    let plain = script_trim(text)
+    if plain.is_empty() || plain.starts_with("/") || units(text) > 16384 { fail Failure { text: "Run requires a plain prompt of up to 16,384 characters. Use an interactive client for slash commands." } }
+    text
+}
+
+// The request that prepares the task, with everything that it needs.
+priv fn prepared_command(call: RunCall, link: Link) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let command = call.command.clone()
+    let repositories: Json = .Null
+    if !call.repositories.is_empty() {
+        let place: Vec<(str, Json)> = [("action", quoted("run-repositories"))]
+        for key in ["directory", "projectId"] { if command.has(key) { place.push((key.clone(), command.at(key))) } }
+        let reply = link.ask(object(place)) catch { Failure { text } => fail Failure { text: if too_old(text) { "This host does not support --repo. Update Poracode on the host and try again. No thread was started." } else { text } } }
+        repositories = chosen_repositories(call.repositories, reply)?
+    }
+    if call.defaults is .Some(defaults) { command = filled_task(defaults, command, run_choices(command, link.ask(command)?)?)? }
+    command.put("prompt", quoted(call.prompt ?? ""))
+    if call.interactive { command = object([("action", quoted("run-interactive-prepare")), ("command", command)]) }
+    if repositories.is_null() { return command }
+    if call.json { command = with_tools(command) }
+    object([("action", quoted("run-repositories-prepare")), ("command", command), ("repositories", repositories)])
+}
+
+priv fn with_tools(command: Json) -> Json { object([("action", quoted("run-tool-events-prepare")), ("command", command.clone())]) }
+
+priv fn prepare(call: RunCall, link: Link) -> RunIdentity needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let command = prepared_command(call, link)?
+    let reply: Json = .Null
+    if call.json && !command.is("action", "run-repositories-prepare") {
+        // An owner without the events of tools still has those of the text.
+        let first = try link.ask(with_tools(command))
+        match move first { .Ok(value) => { reply = value }, .Err(Failure { text }) => if too_old(text) { reply = link.ask(command)? } else { fail Failure { text } } }
+    } else { reply = link.ask(command)? }
+    let blank = RunIdentity { id: "", thread: "", format: 0 }
+    if call.command.text("directory") is .Some(directory) {
+        let parts = directory_parts()
+        parts.push(part("run", blank.shape([])))
+        let whole = expect(.Fields(parts), reply)?
+        same_directory(directory, whole.at("project"))?
+        reply = whole.at("run")
+    } else { reply = expect(blank.shape([]), reply)? }
+    let run = RunIdentity { id: reply.text("runId") ?? "", thread: reply.text("threadId") ?? "", format: reply.count("formatVersion") ?? 1 }
+    if call.command.text("threadId") is .Some(thread) && thread != run.thread { fail Failure { text: "The owner returned a different saved session. No start or cancellation was submitted." } }
+    run
+}
+
+// The answer to the start comes only when the run has ended.
+priv struct Started { later: Option<Later>, result: Json }
+
+priv fn Started.look(mut s: Started, wait: bool) needs { Os, oscrypto.Native } fails { Failure } {
+    let .Some(later) = s.later else { return }
+    if !wait && !later.ready() { return }
+    let answer = try later.collect()
+    s.later = .None
+    s.result = match move answer { .Ok(value) => value, .Err(Failure { text }) => fail Failure { text } }
+}
+
+priv struct Followed { last: Json, texts: Texts }
+
+// Copies the events until the host says that there are no more.
+priv fn follow_run(call: RunCall, link: Link, run: RunIdentity, mut start: Started, mut asking: Asking) -> Followed needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let page_shape = run.shape([part("cursor", .Count(0, 9007199254740991)), part("nextCursor", .Count(0, 9007199254740991)), part("events", few_of(event_shape(), 128)), part("finished", .Flag)])
+    let head = object([("formatVersion", number(run.format)), ("scope", quoted("controlled-run")), ("runId", quoted(run.id)), ("threadId", quoted(run.thread))]).compact()
+    let out = Followed { last: .Null, texts: Texts { ids: [], texts: [], size: 0 } }
+    let cursor: u64 = 0
+    loop {
+        if Os.stop_requested() == 1 { fail Failure { text: STOPPED } }
+        let page = expect(page_shape, link.ask(object([("action", quoted("run-read")), ("runId", quoted(run.id)), ("cursor", number(cursor))]))?)?
+        run.check(page, OTHER_RUN)?
+        let events = page.at("events").items()
+        if !page.counts("cursor", cursor) || !page.counts("nextCursor", cursor + events.len()) { fail Failure { text: "CLI output cursor mismatch. Output was not accepted." } }
+        for event in events {
+            if !out.last.is_null() { fail Failure { text: "The owner sent output after CLI run completion." } }
+            if call.json { let text = event.compact(); print_part("${head[0..head.len() - 1]},${text[1..text.len()]}\n")? }
+            if event.is("type", "run.finished") { out.last = event.clone() } else if !call.json && event.is("type", "text.delta") { out.texts.add(event)? }
+        }
+        cursor += events.len()
+        if page.is_true("finished") { return out }
+        // A start that failed explains why nothing more will come.
+        start.look(false)?
+        if call.interactive { asking.poll(link, run)? } else { sleep_ms(50) }
+    }
+}
+
+priv fn finish_run(call: RunCall, link: Link, run: RunIdentity) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let start = Started { later: .Some(link.begin(object([("action", quoted("run-start")), ("runId", quoted(run.id))]))?), result: .Null }
+    let asking = nobody()
+    let outcome = try follow_run(call, link, run, mut start, mut asking)
+    asking.stop()
+    let done = match move outcome { .Ok(value) => value, .Err(Failure { text }) => { if start.later is .Some(later) { later.drop_answer() }; fail Failure { text } } }
+    start.look(true)?
+    let result = expect(run.shape([part("result", finished_shape())]), start.result)?
+    run.check(result, OTHER_RUN)?
+    if done.last.is_null() || result.at("result").compact() != done.last.compact() { fail Failure { text: "The CLI run did not confirm matching output, history and retirement." } }
+    if !done.texts.ids.is_empty() { print_part("${std.text.join(done.texts.texts, "\n")}\n")? }
+    let state = done.last.text("state") ?? ""
+    if state != "completed" || !done.last.is_true("historyCommitted") || !done.last.is_true("retirementConfirmed") {
+        fail Failure { text: "${done.last.text("error") ?? "CLI run ended as $state."} Run sessions inspect ${run.thread}." }
+    }
+}
+
+priv fn stopped_text(text: str) -> str { if text.contains("request was cancelled") || text.starts_with("Input cancelled") { STOPPED } else { text.clone() } }
+
+pub fn run_task(call: RunCall, link: Link) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    if call.options {
+        let found = run_choices(call.command, link.ask(call.command)?)?
+        print_part(if call.json { "${found.compact()}\n" } else { choices_text(found) })?
+        return
+    }
+    let run = prepare(call, link)?
+    let outcome = try finish_run(call, link, run)
+    // The host keeps a prepared run until it is told that nobody follows it.
+    Os.clear_stop()
+    let closed: Option<Json> = try link.ask(object([("action", quoted("run-cancel")), ("runId", quoted(run.id))]))
+    let right = if closed is .Some(reply) { fit(run.shape([part("retired", .True)]), reply).is_some() && reply.is("runId", run.id) && reply.is("threadId", run.thread) } else { false }
+    if !right { fail Failure { text: "CLI run cleanup was not confirmed. Inspect the retained session and doctor output." } }
+    if outcome is .Err(Failure { text }) { fail Failure { text: text.clone() } }
+}
+
+pub fn run_command_for(args: Vec<str>, profile: str, one_shot: bool) needs { Sys } fails { Failure } {
+    let last: Json = if needs_defaults(args, one_shot)? { last_choice(profile)? } else { .Null }
+    let call = run_call(args, one_shot, last)?
+    if call.interactive && !(terminal(0) && terminal(2)) { fail Failure { text: "--interactive requires terminal stdin and stderr. Use a noninteractive run for scripts." } }
+    if call.defaults.is_some() && !call.standalone { ensure_host(profile)? }
+    let watched = Os.watch_stop(1) == 0
+    let outcome = try with_host(call, profile)
+    if watched { let _ = Os.watch_stop(0) }
+    if outcome is .Err(Failure { text }) { fail Failure { text: stopped_text(text) } }
+}
+
+priv fn with_host(move call: RunCall, profile: str) needs { Sys } fails { Failure } {
+    if !call.options { call.prompt = .Some(prompt_of(call)?) }
+    if !call.standalone { run_task(call, connect(profile)?)?; return }
+    let host = PrivateHost.start(profile)?
+    let outcome = try run_task(call, host.link)
+    host.end()?
+    if outcome is .Err(Failure { text }) { fail Failure { text: text.clone() } }
+}

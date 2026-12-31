@@ -64,6 +64,8 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   const hostdSource = commit("native/hostd/src/main.rs");
   const hostWriterPrepare = commit("scripts/prepare-hostdb-writer.mjs");
   const selection = commit("scripts/ci-change-scope.mjs");
+  const unfamiliar = commit("Dockerfile");
+  const blood = commit("scripts/prepare-blood-helpers.mjs");
   git(root, "init", "--quiet", checkout);
   git(checkout, "remote", "add", "origin", origin);
   const output = join(root, "outputs");
@@ -311,12 +313,22 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
       test_projects: "renderer",
     },
   );
-  // Draft PRs skip all heavy CI lanes until marked ready for review, while still
-  // emitting a valid tree and preflight=true so draft runs can never qualify master.
+  // Only an affected native packaging guard runs on drafts. Keep preflight=true
+  // so draft runs can never qualify master.
+  assert.equal(
+    classify("pull_request", "refs/pull/42/merge", base, renderer, "", "ci", true).blood_helpers,
+    "false",
+  );
+  const draftBlood = (from, to) =>
+    classify("pull_request", "refs/pull/42/merge", from, to, "", "ci", true).blood_helpers;
+  assert.equal(draftBlood(selection, unfamiliar), "false");
+  assert.equal(draftBlood(selection, blood), "true");
+  assert.equal(draftBlood("", blood), "true");
   assert.partialDeepStrictEqual(
     classify("pull_request", "refs/pull/42/merge", base, hostdSource, "", "ci", true),
     {
       tree,
+      blood_helpers: "true",
       preflight: "true",
       core: "false",
       web_build: "false",

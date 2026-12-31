@@ -1,0 +1,141 @@
+namespace execd
+
+pub extern service Sqlite {
+    fn open(path: std.ffi.CStr, readonly: u8) -> i64 = "pc_db_open"
+    fn close(db: i64) = "pc_db_close"
+    fn batch(db: i64, statements: std.ffi.CStr) -> i32 = "pc_db_batch"
+    fn busy(db: i64, ms: i32) -> i32 = "pc_db_busy"
+    fn changed(db: i64) -> i32 = "pc_db_changed"
+    fn prepare(db: i64, sql: std.ffi.CStr, count: u64) -> i64 = "pc_db_prepare"
+    fn end(stmt: i64) = "pc_db_end"
+    fn bind_int(stmt: i64, pos: i32, n: i64) -> i32 = "pc_db_bind_int"
+    fn bind_text(stmt: i64, pos: i32, text: [u8]) -> i32 = "pc_db_bind_text"
+    fn step(stmt: i64) -> i32 = "pc_db_step"
+    fn count(stmt: i64) -> i32 = "pc_db_count"
+    fn kind(stmt: i64, pos: i32) -> i32 = "pc_db_type"
+    fn integer(stmt: i64, pos: i32) -> i64 = "pc_db_int"
+    fn size(stmt: i64, pos: i32) -> i32 = "pc_db_size"
+    fn read(stmt: i64, pos: i32, mut out: [u8]) -> i32 = "pc_db_read"
+}
+
+@derive(Copy, Eq)
+pub enum StoreError { Busy, Corrupt }
+@derive(Copy)
+pub struct Db { handle: i64 }
+pub enum Cell { Null, Integer(i64), Text(str) }
+pub struct Row { columns: Vec<Cell> = [] }
+
+priv fn t(s: str) -> Cell { .Text(s.clone()) }
+priv fn n(value: u64) -> Cell { .Integer(value.to_i64()) }
+priv fn maybe_text(s: str) -> Cell { if s.is_empty() { .Null } else { t(s) } }
+
+priv fn db_open(path: str, readonly: bool) -> Db needs { Sqlite } fails { StoreError } {
+    let handle = provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { _ => fail .Corrupt }
+        Sqlite.open(name, if readonly { 1 } else { 0 })
+    }
+    if handle == 0 { fail .Corrupt }
+    Db { handle }
+}
+
+pub fn Db.batch(db: Db, sql: str) needs { Sqlite } fails { StoreError } {
+    let code = provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { _ => fail .Corrupt }
+        Sqlite.batch(db.handle, text)
+    }
+    if code == 5 { fail .Busy }
+    if code != 0 { fail .Corrupt }
+}
+
+pub fn Db.rollback(db: Db) needs { Sqlite } {
+    provide { std.mem.Arena } {
+        let sql = std.ffi.CStr.from_str("ROLLBACK") catch { std.Malformed { .. } => return }
+        let _ = Sqlite.batch(db.handle, sql)
+    }
+}
+
+priv fn statement(db: Db, sql: str, args: Vec<Cell>) -> i64 needs { Sqlite } fails { StoreError } {
+    let handle = provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { _ => fail .Corrupt }
+        Sqlite.prepare(db.handle, text, args.len())
+    }
+    if handle == 0 { fail .Corrupt }
+    for i in 0..args.len() {
+        let pos = (i + 1).to_i32()
+        let code = match args[i] {
+            .Null => 0,
+            .Integer(value) => Sqlite.bind_int(handle, pos, value),
+            .Text(value) => Sqlite.bind_text(handle, pos, value)
+        }
+        if code != 0 { Sqlite.end(handle); fail .Corrupt }
+    }
+    handle
+}
+
+priv fn read_cell(s: i64, i: i32) -> Cell needs { Sqlite } fails { StoreError } {
+    match Sqlite.kind(s, i) {
+        5 => .Null,
+        1 => .Integer(Sqlite.integer(s, i)),
+        3 => {
+            let count = Sqlite.size(s, i)
+            if count < 0 || count > 1048576 { fail .Corrupt }
+            let bytes = Vec.filled<u8>(count.to_u64(), 0)
+            if Sqlite.read(s, i, mut bytes.slice_mut(0, bytes.len())) != 1 { fail .Corrupt }
+            .Text(std.text.from_utf8_slice(bytes) catch { _ => fail .Corrupt })
+        },
+        _ => fail .Corrupt
+    }
+}
+
+pub fn Db.query(db: Db, sql: str, args: Vec<Cell>) -> Vec<Row> needs { Sqlite } fails { StoreError } {
+    let s = statement(db, sql, args)?
+    defer Sqlite.end(s)
+    let rows: Vec<Row> = []
+    let width = Sqlite.count(s)
+    if width <= 0 || width > 64 { fail .Corrupt }
+    loop {
+        let code = Sqlite.step(s)
+        if code == 101 { break }
+        if code != 100 { fail .Corrupt }
+        let row = Row {}
+        for i in 0..width.to_u64() { row.columns.push(read_cell(s, i.to_i32())?) }
+        rows.push(row)
+    }
+    rows
+}
+
+pub fn Db.one(db: Db, sql: str, args: Vec<Cell>) -> Row needs { Sqlite } fails { StoreError } {
+    let rows = db.query(sql, args)?
+    if rows.len() != 1 { fail .Corrupt }
+    rows.pop() catch { _ => fail .Corrupt }
+}
+
+pub fn Db.change(db: Db, sql: str, args: Vec<Cell>) -> i32 needs { Sqlite } fails { StoreError } {
+    let s = statement(db, sql, args)?
+    defer Sqlite.end(s)
+    if Sqlite.step(s) != 101 { fail .Corrupt }
+    Sqlite.changed(db.handle)
+}
+
+pub fn Db.exec(db: Db, sql: str, args: Vec<Cell>) needs { Sqlite } fails { StoreError } {
+    if db.change(sql, args)? != 1 { fail .Corrupt }
+}
+
+pub fn Row.is_null(row: Row, i: u64) -> bool { i < row.columns.len() && row.columns[i] is .Null }
+
+pub fn Row.num(row: Row, i: u64) -> u64 fails { StoreError } {
+    if i >= row.columns.len() { fail .Corrupt }
+    let .Integer(value) = row.columns[i] else { fail .Corrupt }
+    if value < 0 { fail .Corrupt }
+    value.to_u64()
+}
+
+pub fn Row.text(row: Row, i: u64) -> str fails { StoreError } {
+    if i >= row.columns.len() { fail .Corrupt }
+    let .Text(value) = row.columns[i] else { fail .Corrupt }
+    value.clone()
+}
+
+pub fn Row.optional(row: Row, i: u64) -> str fails { StoreError } {
+    if row.is_null(i) { "" } else { row.text(i)? }
+}

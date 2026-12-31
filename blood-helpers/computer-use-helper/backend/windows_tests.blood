@@ -1,0 +1,200 @@
+namespace computer_use
+
+priv fn example_window(id: i64, title: str) -> Window {
+    Window { app: "/Applications/Sample.app", name: "Sample", title: title.clone(), source: "cg",
+        info: WindowInfo { id, pid: 7, frame: Rect { x: -40, y: 3, width: 300, height: 100 } } }
+}
+
+test "stable window identity requires the exact app and one unambiguous recreated title" {
+    let a = example_window(1,"Pending")
+    let b = example_window(2,"Dialog")
+    let ref = WindowRef { id: 1, title: "Dialog", app: "sample" }
+    assert (select_window([a.clone(),b.clone()],ref,"darwin") ?? Window {}).info.id == 1
+    assert (select_window([b.clone()],ref,"darwin") ?? Window {}).info.id == 2
+    assert select_window([a.clone(),b.clone()],WindowRef { id: 5 },"darwin").is_none()
+    assert select_window([b.clone(),example_window(3,"Dialog")],ref,"darwin").is_none()
+    assert select_window([example_window(4,"Dialog 2")],ref,"darwin").is_none()
+    assert select_window([b.clone()],WindowRef { title: "Dialog", app: "other" },"darwin").is_none()
+    assert window_json(a).contains("\"displayName\":\"Sample\"")
+    assert matches_app(b,"C:\\Apps\\SAMPLE.exe") && !matches_app(b,"calc")
+}
+
+test "only minimized Win32 windows defer pointer validation until restoration" {
+    let w = example_window(1,"Editor")
+    let point = Pointer { x: -1.0, y: 1.0 }
+    w.info.flags = 1
+    for source in ["cg","atspi","x11"] {
+        w.source = source.clone()
+        assert (try validate_pointer(w,"click",point)).is_err()
+    }
+    w.source = "win32"
+    validate_pointer(w,"click",point)?
+    validate_pointer(w,"drag",point)?
+    w.info.flags = 0
+    assert (try validate_pointer(w,"click",point)).is_err()
+    validate_pointer(w,"press_key",point)?
+}
+
+test "X11 and AT-SPI merge by process, title and close bounds only" {
+    let a = example_window(1,"Page")
+    let b = example_window(2,"Page")
+    b.source = "atspi"
+    b.info.frame.x += 32
+    assert same_window(a,b) && same_window(b,a)
+    b.info.frame.x += 1
+    assert !same_window(a,b) && !same_window(b,a)
+    b.info.frame.x -= 1
+    b.title = ""
+    assert !same_window(a,b)
+    b.title = "Page"
+    b.source = a.source.clone()
+    assert !same_window(a,b)
+    b.info.id = 1
+    b.info.pid = 8
+    b.app = "wrong"
+    assert matches_app(b,"Sample")
+    b.name = "Other"
+    assert select_window([b],WindowRef { id: 1, app: "Sample" },"win32").is_none()
+}
+
+test "installed search ignores parent directories and merges only matching ids or names" {
+    let running = group_apps([example_window(1,"Other"),example_window(2,"App")])
+    assert running.len() == 1 && running[0].windows.len() == 2
+    assert app_contains(running[0],"applications")
+    let file = App { id: "/Applications/org.gnome.Nautilus.desktop", display: "FÍLES", running: false }
+    assert app_contains(file,"fíles") && app_contains(file,"nautilus") && !app_contains(file,"applications")
+    let store = App { id: "shell:AppsFolder\\Microsoft.Calculator_123!App", display: "Calc", running: false }
+    assert app_contains(store,"calculator_123")
+    let installed: Vec<App> = [App { id: "/tmp/abc", display: "Other", running: false },
+        App { id: "/Applications/SAMPLE.app", display: "New", running: false }]
+    let merged = merge_apps(move running,move installed)
+    assert merged.len() == 2 && merged[0].running && !merged[1].running
+    assert merged[0].display == "New" && merged[0].windows.len() == 2
+}
+
+test "launch validation rejects schemes, traversal, relative paths and NUL" {
+    for os in ["darwin","linux","win32"] {
+        validate_launch("Editor",os)?
+        for raw in ["", "http://example.test", "abc:def", "\\\\server\\app", "../a", "foo/bar", "a\u{0}b"] {
+            assert (try validate_launch(raw,os)).is_err()
+        }
+    }
+    validate_launch("/Applications/Editor.app","darwin")?
+    validate_launch("shell:AppsFolder\\Editor!App","win32")?
+    validate_launch("C:\\Apps\\Editor.exe","win32")?
+    validate_launch("/usr/bin/editor","linux")?
+    assert (try validate_launch("/bin/sh","darwin")).is_err()
+    assert (try validate_launch("-g","darwin")).is_err()
+    assert launch_matches(example_window(1,"Foo"),"Sample","darwin")
+    assert !launch_matches(example_window(1,"Foo"),"Foo","darwin")
+    assert !launch_matches(example_window(1,"Foo"),"/Elsewhere/Sample.app","darwin")
+    assert !launch_matches(example_window(1,"Foo"),"Foo","linux")
+}
+
+test "bundle extensions use the final normal path component" {
+    validate_launch("/Applications/Editor.app/","darwin")?
+    validate_launch("/Applications/Editor.app/./","darwin")?
+    assert (try validate_launch("/Applications/.app","darwin")).is_err()
+    assert (try validate_launch("/Applications/Foo.App","darwin")).is_err()
+    assert (try validate_launch("/Applications/Editor.app/../Editor.app","darwin")).is_err()
+    assert (try validate_launch("//Applications/Editor.app","darwin")).is_err()
+}
+
+test "Windows distinguishes slash paths from UNC and passes long names to the launcher" {
+    let problem = try validate_launch("//example/share","win32")
+    let .Err(error) = problem else { assert false; return }
+    assert error.message == "Relative paths are not allowed for launch_app."
+    let raw = ""
+    for _ in 0..4097 { raw.push("abcdefgh") }
+    validate_launch(raw,"win32")?
+    assert (try validate_launch(raw,"linux")).is_err()
+    assert (try validate_launch(raw,"darwin")).is_err()
+}
+
+test "delivery labels describe actual launch and refusals never offer takeover" {
+    assert launched(.None,true,false,"linux").contains("\"delivered\":\"foreground\"")
+    assert launched(.Some(example_window(1,"title")),false,true,"darwin").contains("\"screen_locked\"")
+    assert !input_of("launch_app","{\"app\":\"X\"}")?.foreground
+    for hint in [BACKGROUND_RECOVERY_HINT,CONTEXT_MENU_HINT,ELEMENT_SCROLL_HINT] {
+        assert !hint.contains("activate_window") && !hint.contains("mode:\"foreground\"")
+    }
+    let raw = refused(example_window(1,"x"), stale_snapshot())
+    assert raw.contains("\"ok\":false") && raw.contains("\"refused\":{\"code\":\"stale_snapshot\"")
+}
+
+test "catalog refresh retries misses, expires and never overwrites a newer scan" {
+    let c = Catalog {}
+    install_catalog(mut c,0,1,[],true)
+    assert !catalog_fresh(c,1) && !catalog_fresh(c,2)
+    install_catalog(mut c,2,3,[App { id: "A", display: "Éditeur", running: false }],false)
+    assert catalog_fresh(c,600002) && !catalog_fresh(c,600003)
+    assert catalog_matches(c.entries,"édit").len() == 1
+    assert search_catalog(c,"édit",600002).len() == 1
+    // A failed refresh leaves the previous stamp in place. Omit those
+    // results while a later request retries the scan.
+    assert search_catalog(c,"édit",600003).is_empty()
+    install_catalog(mut c,1,5,[],false)
+    assert c.entries.len() == 1 && c.loaded == .Some(3)
+    let many: Vec<App> = []
+    for i in 0..55 { many.push(App { id: "$i", display: "Name", running: false }) }
+    assert catalog_matches(many,"name").len() == 50
+}
+
+test "merge_apps preserves earliest match priority, running sort and id dedup" {
+    let w0 = example_window(10, "First")
+    let w1 = example_window(20, "Second")
+    let w2 = example_window(30, "Third")
+    let running: Vec<App> = [
+        App { id: "com.example.Zero", display: "Alpha", running: true, windows: [w0] },
+        App { id: "com.example.One", display: "Beta", running: true, windows: [w1] },
+        App { id: "com.example.Dup", display: "Zeta", running: true, windows: [w2.clone()] },
+        App { id: "COM.EXAMPLE.DUP", display: "Gamma", running: true, windows: [w2] }
+    ]
+    let installed: Vec<App> = [
+        App { id: "COM.EXAMPLE.ONE", display: "alpha", running: false },
+        App { id: "com.example.Idle", display: "aardvark", running: false }
+    ]
+    let merged = merge_apps(move running, move installed)
+    assert merged.len() == 3
+    // Earliest running entry (index 0, display "Alpha") must be claimed over index 1 (id match),
+    // and dedup keeps the lowest displayName entry for each lowercased id.
+    assert merged[0].running && merged[0].id == "COM.EXAMPLE.ONE" && merged[0].windows[0].info.id == 10
+    assert merged[1].running && merged[1].id == "COM.EXAMPLE.DUP" && merged[1].display == "Gamma"
+    assert !merged[2].running && merged[2].id == "com.example.Idle"
+}
+
+test "merge_apps advances dead buckets, resets exhausted keys and preserves tie order" {
+    let w1 = example_window(1, "One")
+    let w2 = example_window(2, "Two")
+    let w3 = example_window(3, "Three")
+    let w4 = example_window(4, "Four")
+    let w5 = example_window(5, "Five")
+    let running: Vec<App> = [
+        App { id: "dup.shared", display: "Same", running: true, windows: [w1] },
+        App { id: "dup.shared", display: "Same", running: true, windows: [w2] },
+        App { id: "sole.id", display: "Sole", running: true, windows: [w3] },
+        // Equal (running=true, lower_display="tie") preserves input order without merging.
+        App { id: "tie.first", display: "Tie", running: true, windows: [w4] },
+        App { id: "tie.second", display: "tie", running: true, windows: [w5] }
+    ]
+    let installed: Vec<App> = [
+        // Claim first "dup.shared", advancing its bucket head to index 1.
+        App { id: "DUP.SHARED", display: "ClaimFirst", running: false },
+        // Claim second "dup.shared" via the advanced bucket head.
+        App { id: "dup.other", display: "same", running: false },
+        // Tombstone "sole.id" via display "Sole", then query "sole.id" (exhausts id bucket to NO_APP).
+        App { id: "sole.alias", display: "SOLE", running: false },
+        App { id: "sole.id", display: "Reborn", running: false },
+        // Chain-match the re-appended "sole.id" after its bucket was previously marked NO_APP.
+        App { id: "SOLE.ID", display: "Final", running: false }
+    ]
+    let merged = merge_apps(move running, move installed)
+    assert merged.len() == 6
+    assert merged[0].running && merged[0].id == "DUP.SHARED" && merged[0].windows[0].info.id == 1
+    // Chained installed-on-installed match follows Rust merge_installed_apps parity (isRunning=true, empty windows).
+    assert merged[1].running && merged[1].id == "SOLE.ID" && merged[1].display == "Final" && merged[1].windows.is_empty()
+    assert merged[2].running && merged[2].id == "dup.other" && merged[2].windows[0].info.id == 2
+    assert merged[3].running && merged[3].id == "sole.alias" && merged[3].windows[0].info.id == 3
+    assert merged[4].running && merged[4].id == "tie.first" && merged[4].windows[0].info.id == 4
+    assert merged[5].running && merged[5].id == "tie.second" && merged[5].windows[0].info.id == 5
+}

@@ -1041,6 +1041,7 @@
 		5C4000000000000000000023 /* SettingsGitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000023 /* SettingsGitView.swift */; };
 		5C4000000000000000000024 /* SettingsMemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000024 /* SettingsMemoryView.swift */; };
 		5C4000000000000000000025 /* SettingsSearchExclusionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000025 /* SettingsSearchExclusionsView.swift */; };
+		72D937AD8050ACCE35B91BA4 /* SettingsExperimentalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52E81A127CC5246E196EED6A /* SettingsExperimentalView.swift */; };
 		5C4000000000000000000026 /* SettingsWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000026 /* SettingsWorkspaceView.swift */; };
 		5C4000000000000000000027 /* SettingsDevicesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000027 /* SettingsDevicesView.swift */; };
 		5C4000000000000000000028 /* SettingsRouteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000028 /* SettingsRouteView.swift */; };
@@ -2123,6 +2124,7 @@
 		5C3000000000000000000023 /* SettingsGitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsGitView.swift; sourceTree = "<group>"; };
 		5C3000000000000000000024 /* SettingsMemoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsMemoryView.swift; sourceTree = "<group>"; };
 		5C3000000000000000000025 /* SettingsSearchExclusionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSearchExclusionsView.swift; sourceTree = "<group>"; };
+		52E81A127CC5246E196EED6A /* SettingsExperimentalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsExperimentalView.swift; sourceTree = "<group>"; };
 		5C3000000000000000000026 /* SettingsWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWorkspaceView.swift; sourceTree = "<group>"; };
 		5C3000000000000000000027 /* SettingsDevicesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsDevicesView.swift; sourceTree = "<group>"; };
 		5C3000000000000000000028 /* SettingsRouteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsRouteView.swift; sourceTree = "<group>"; };
@@ -4003,6 +4005,7 @@
 				5C3000000000000000000023 /* SettingsGitView.swift */,
 				5C3000000000000000000024 /* SettingsMemoryView.swift */,
 				5C3000000000000000000025 /* SettingsSearchExclusionsView.swift */,
+				52E81A127CC5246E196EED6A /* SettingsExperimentalView.swift */,
 				5C3000000000000000000026 /* SettingsWorkspaceView.swift */,
 			);
 			path = Pages;
@@ -5007,6 +5010,7 @@
 				5C4000000000000000000023 /* SettingsGitView.swift in Sources */,
 				5C4000000000000000000024 /* SettingsMemoryView.swift in Sources */,
 				5C4000000000000000000025 /* SettingsSearchExclusionsView.swift in Sources */,
+				72D937AD8050ACCE35B91BA4 /* SettingsExperimentalView.swift in Sources */,
 				5C4000000000000000000026 /* SettingsWorkspaceView.swift in Sources */,
 				5C4000000000000000000027 /* SettingsDevicesView.swift in Sources */,
 				5C4000000000000000000028 /* SettingsRouteView.swift in Sources */,

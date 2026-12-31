@@ -1,0 +1,66 @@
+namespace acp_process
+
+// This owner is for directly supervised ACP clients. Multiplexed host
+// transports use the supervisor's framed service. An admitted spec is the
+// only way to launch. Every owner must be killed or reaped on every path.
+pub linear struct Process {
+    priv child: provider_child.Child,
+    pub client: acp.Client,
+    priv output: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv sent: u64 = 0,
+    priv acknowledge: bool = false,
+    priv input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv at: u64 = 0,
+    priv eof: bool = false,
+    priv lines: streams.LineBuffer = streams.LineBuffer.new(streams.MAX_JSON_LINE_BYTES)
+}
+
+pub fn Process.spawn(spec: supervisor.ExecdSpawnSpec) -> Process needs { std.sys.Process, provider_child.Native } fails { std.sys.IoError } {
+    let request = spec.request()
+    let cmd = std.sys.command(request.command)
+    cmd.args = request.args.clone()
+    cmd.cwd = request.cwd.clone()
+    // Only the environment selected by the owner crosses this boundary.
+    // In particular, never inject helper overrides or host credentials.
+    cmd.env = .Some(provider_child.environment(request.env, [], .None))
+    let child = provider_child.Child.spawn(cmd, false)?
+    Process { child: move child, client: acp.Client.new() }
+}
+
+pub fn Process.id(p: Process) -> u32 { p.child.pid() }
+
+pub fn Process.kill(move p: Process) needs { std.sys.Process, provider_child.Native } {
+    let Process { child, .. } = move p
+    provider_child.Child.abort(move child)
+}
+
+pub fn Process.close_stdin(mut p: Process) needs { std.sys.Process, provider_child.Native } { p.child.close_stdin() }
+
+pub fn Process.try_wait(p: Process) -> Option<provider_child.Exit>
+    needs { provider_child.Native, std.sys.ProcSys } fails { std.sys.IoError } { p.child.status()? }
+
+// Use only at final retirement, never from a shared service loop. Keep the
+// deadline even when a descendant inherited stdout or the peer floods it.
+// The abort guard also cleans up any surviving process group after exit.
+pub fn Process.wait(move p: Process, timeout_ns: u64) -> provider_child.Exit
+    needs { std.sys.Process, std.sys.Clock, provider_child.Native, std.sys.ProcSys } fails { std.sys.IoError } {
+    let Process { child, input, eof, .. } = move p
+    defer provider_child.Child.abort(move child)
+    child.close_stdin()
+    let deadline = std.sys.Clock.now().saturating_add(timeout_ns)
+    loop {
+        if child.status()? is .Some(status) { break status }
+        let left = deadline.saturating_sub(std.sys.Clock.now())
+        if left == 0 { fail std.sys.IoError { kind: .TimedOut, path: "" } }
+        if eof {
+            std.sys.Clock.sleep(std.time.nanos(std.num.min(left, 1000000)))
+        } else {
+            input.clear()
+            let n = child.read_stdout_within(mut input, std.num.min(left, 25000000)) catch {
+                std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => continue,
+                other => fail other
+            }
+            eof = n == 0
+        }
+    }
+}

@@ -1,0 +1,114 @@
+namespace codex
+
+priv struct Retarget { attempted: str, replacement: str }
+
+priv struct Follow {
+    thread_id: str,
+    expected: Option<str> = .None,
+    notified: Option<str> = .None,
+    completion: Option<Turn> = .None,
+    pending: Option<Retarget> = .None,
+    retry_id: Option<str> = .None,
+    retried: bool = false
+}
+
+priv fn clean_token(token: str) -> str {
+    let end = token.len()
+    while end > 0 {
+        match token.byte(end - 1) {
+            46 | 44 | 59 | 58 | 39 | 34 | 41 | 93 => end -= 1,
+            _ => break
+        }
+    }
+    token[0..end].clone()
+}
+
+// Some releases put the attempted ID first, others last. Refuse an
+// ambiguous rejection and never take an unrelated thread's interrupt.
+priv fn interrupt_retry_id(attempted: str, message: str) -> Option<str> {
+    let marker = "expected active turn id "
+    let at = std.text.ascii_lower_str(message).find(marker) catch { NotFound { .. } => return .None }
+    let parts = wire.words(message[at + marker.len()..message.len()])
+    if parts.len() < 4 || std.text.ascii_lower_str(parts[1]) != "but" || std.text.ascii_lower_str(parts[2]) != "found" {
+        return .None
+    }
+    let expected = clean_token(parts[0])
+    let found = clean_token(parts[3])
+    if expected == found { return .None }
+    if expected == attempted && !found.is_empty() { return .Some(found) }
+    if found == attempted && !expected.is_empty() { return .Some(expected) }
+    .None
+}
+
+priv fn observe<H: Handler>(mut follow: Follow, move notice: Notification, mut handler: H) {
+    match notice {
+        .TurnStarted { thread_id, turn_id } if thread_id == follow.thread_id && follow.expected.is_none() => {
+            follow.notified = .Some(turn_id.clone())
+            handler.started(turn_id)
+        },
+        .TurnCompleted { thread_id, turn } if thread_id == follow.thread_id &&
+            (follow.expected.is_none() || follow.expected == .Some(turn.id.clone())) => {
+            follow.completion = .Some(turn.clone())
+        },
+        _ => {}
+    }
+    handler.notify(move notice)
+}
+
+priv fn matches_completion(follow: Follow, id: str) -> bool {
+    if follow.completion is .Some(turn) { return turn.id == id }
+    false
+}
+
+priv fn started<H: Handler>(mut follow: Follow, move result: std.json.Value, mut handler: H) fails { ClientError } {
+    let turn = parse_turn(extract(move result, "turn", "turn/start response")?)?
+    if !matches_completion(follow, turn.id) { handler.started(turn.id) }
+    follow.expected = .Some(turn.id)
+}
+
+priv fn interrupt_reply(mut follow: Follow, id: str, outcome: Result<std.json.Value, ClientError>) fails { ClientError } {
+    if follow.retry_id is .Some(retry) && retry == id {
+        if outcome is .Err(error) { fail error.clone() }
+        follow.retry_id = .None
+        return
+    }
+    if follow.retried { return }
+    let .Err(.Rpc(error)) = outcome else { return }
+    let attempted = id.strip_prefix("poracode-interrupt-") catch { NotFound { .. } => return }
+    let target = if follow.expected.is_some() { follow.expected.clone() } else { follow.notified.clone() }
+    let .Some(active) = target else { return }
+    if active != attempted { return }
+    if interrupt_retry_id(attempted, error.message) is .Some(replacement) {
+        follow.pending = .Some(Retarget { attempted, replacement })
+    }
+}
+
+// Notification IDs are provisional until the start response arrives. Only
+// after confirmation may the owner opt in to one replacement interrupt.
+priv fn retarget<H: Handler>(mut follow: Follow, mut handler: H) -> Option<std.bytes.Bytes> {
+    let .Some(expected) = follow.expected else { return .None }
+    let .Some(retry) = std.mem.replace(mut follow.pending, .None) else { return .None }
+    if retry.attempted != expected || matches_completion(follow, expected) ||
+        !handler.can_retarget(retry.attempted, retry.replacement) { return .None }
+    let id = "poracode-interrupt-retry-${retry.replacement}"
+    let params = interrupt_params(follow.thread_id, retry.replacement)
+    let request = streams.request(.Str(id.clone()), "turn/interrupt", move params)
+    follow.expected = .Some(retry.replacement)
+    follow.retry_id = .Some(id)
+    follow.retried = true
+    .Some(streams.encode_line(request))
+}
+
+priv fn continue_turn(mut c: Client, move call: Call, move follow: Follow, move write: Option<std.bytes.Bytes>) -> Step {
+    if follow.expected is .Some(expected) {
+        if matches_completion(follow, expected) {
+            if move follow.completion is .Some(turn) {
+                return finish(.Turn { thread_id: follow.thread_id, turn })
+            }
+        }
+        follow.completion = .None
+    }
+    call.intent = .Follow(follow)
+    c.active = .Some(call)
+    Step { write }
+}

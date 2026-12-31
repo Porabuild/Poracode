@@ -1,0 +1,146 @@
+namespace computer_use
+
+priv const TREE_HEADER: str = "# actions= omits set_value,scroll,context_menu and click on every node, invoke on button/link/menuitem/splitbutton. find_elements lists advertised actions (macOS adds scroll). ids stay actionable\n"
+priv const INDENT_SPACES: str = "                                "
+
+priv fn invisible(c: std.text.Char) -> bool {
+    (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) ||
+        (c >= 0x2066 && c <= 0x2069) || c == 0xfeff
+}
+
+priv fn ascii_eq_ignore_case(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if std.text.ascii_lower(a[i]) != std.text.ascii_lower(b[i]) { return false }
+    }
+    true
+}
+
+priv fn push_spaces(mut out: std.bytes.Bytes, depth: u64) {
+    let left = depth
+    while left > 0 {
+        let take = std.num.min(left, INDENT_SPACES.len())
+        out.push_str(INDENT_SPACES[0..take])
+        left -= take
+    }
+}
+
+priv fn has_visible_text(value: str) -> bool {
+    let at: u64 = 0
+    let end = value.len()
+    while at < end {
+        let b = value.byte(at)
+        if b < 128 { return true }
+        let d = std.text.decode_char_bounded(value, at, end)
+        if !invisible(d.c) { return true }
+        at += d.len
+    }
+    false
+}
+
+priv fn push_display_text(mut out: std.bytes.Bytes, value: str, limit: u64) {
+    let count: u64 = 0
+    let at: u64 = 0
+    let end = value.len()
+    while at < end {
+        let b = value.byte(at)
+        let step: u64 = 1
+        if b >= 128 {
+            let d = std.text.decode_char_bounded(value, at, end)
+            if invisible(d.c) { at += d.len; continue }
+            step = d.len
+        }
+        if count == limit { out.push_str("…"); break }
+        if step == 1 {
+            if b == 34 { out.push_str("\\\"") }
+            else if b == 92 { out.push_str("\\\\") }
+            else if b == 10 { out.push_str("\\n") }
+            else if b == 13 { out.push_str("\\r") }
+            else { out.push_byte(b) }
+        } else {
+            out.push_str(value[at..at + step])
+        }
+        at += step
+        count += 1
+    }
+}
+
+priv fn display_text(value: str, limit: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.reserve(std.num.min(value.len(), limit.saturating_mul(2)).saturating_add(4))
+    push_display_text(mut out, value, limit)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn automation_id_view(n: Node) -> view str from { n } {
+    let id = wire.trim(n.automation)
+    if id.is_empty() || ascii_eq_ignore_case(wire.trim(n.name), id) { return id[0..0] }
+    if id.starts_with("_NS:") && id.len() > 4 {
+        for j in 4..id.len() { if id.byte(j) < 48 || id.byte(j) > 57 { return id } }
+        return id[0..0]
+    }
+    id
+}
+
+priv fn ambient(action: str) -> bool {
+    action == "set_value" || action == "scroll" || action == "context_menu"
+}
+
+priv fn collapsible(n: Node) -> bool {
+    let role = n.role
+    if role != "group" && role != "pane" && role != "splitgroup" { return false }
+    for action in n.actions { if !ambient(action) { return false } }
+    n.enabled && !n.focused && !n.offscreen && !has_visible_text(n.name) &&
+        !has_visible_text(n.value) && automation_id_view(n).is_empty()
+}
+
+priv fn push_quoted_field(mut out: std.bytes.Bytes, prefix: str, value: str, limit: u64) {
+    if value.is_empty() { return }
+    let mark = out.len()
+    out.push_str(prefix)
+    push_display_text(mut out, value, limit)
+    if out.len() == mark + prefix.len() { out.truncate(mark) } else { out.push_byte(34) }
+}
+
+priv fn push_render_line(mut out: std.bytes.Bytes, n: Node, id: str, index: u64, depth: u64) {
+    push_spaces(mut out, depth)
+    out.push_byte(91)
+    out.push_str(id)
+    out.push_byte(58)
+    out.push_u64(index)
+    out.push_str("] ")
+    out.push_str(n.role)
+    push_quoted_field(mut out, " \"", n.name, 120)
+    let r = n.bounds
+    if r.width <= 1 || r.height <= 1 { out.push_str(" clipped") }
+    else if n.actions.is_empty() {
+        out.push_str(" (")
+        out.push_i64(r.x.to_i64())
+        out.push_byte(44)
+        out.push_i64(r.y.to_i64())
+        out.push_byte(32)
+        out.push_i64(r.width.to_i64())
+        out.push_byte(120)
+        out.push_i64(r.height.to_i64())
+        out.push_byte(41)
+    }
+    if !n.enabled { out.push_str(" disabled") }
+    if n.focused { out.push_str(" focused") }
+    if n.offscreen { out.push_str(" offscreen") }
+    push_quoted_field(mut out, " value=\"", n.value, 200)
+    let automation = automation_id_view(n)
+    if !automation.is_empty() {
+        out.push_str(" id=")
+        out.push_str(automation)
+    }
+    let role = n.role
+    let implicit = role == "button" || role == "link" || role == "menuitem" || role == "splitbutton"
+    let first = true
+    for action in n.actions {
+        if ambient(action) || action == "click" || (implicit && action == "invoke") { continue }
+        out.push_str(if first { " actions=" } else { "," })
+        first = false
+        out.push_str(action)
+    }
+    out.push_byte(10)
+}

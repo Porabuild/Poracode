@@ -11,7 +11,7 @@ import { release, tryAcquire } from "./heavy-run-gate.mjs";
 void test("PR plan carries workflow commands, all six shards, and platform conditions", () => {
   const hosted = [];
   const jobs = plan(["package.json", ".github/workflows/ci.yml"], hosted, "darwin");
-  assert.deepEqual(hosted, ["server_install_qualification"]);
+  assert.deepEqual(hosted, ["blood_helpers", "server_cli", "server_install_qualification"]);
   const android = jobs.filter((job) => job.id.startsWith("android"));
   assert.deepEqual(
     android.map((job) => job.id),
@@ -260,6 +260,19 @@ void test("local helper matrices match the PR runner selection", () => {
       .map((job) => job.os);
   assert.deepEqual(systems("scripts/prepare-execd.mjs"), ["Linux"]);
   assert.deepEqual(systems("native/execd/src/main.rs"), ["Linux", "Windows", "macOS"]);
+});
+
+void test("the hosted Blood build is required only for its own inputs", () => {
+  for (const [file, required] of [
+    ["blood-helpers/execd/main.blood", true],
+    ["scripts/prepare-blood-helpers.mjs", true],
+    ["src/renderer/app.tsx", false],
+  ]) {
+    const hosted = [];
+    const jobs = plan([file], hosted);
+    assert.equal(hosted.includes("blood_helpers"), required);
+    assert(!jobs.some((job) => job.id === "blood_helpers"));
+  }
 });
 
 void test("Windows defers only macOS jobs to hosted CI", () => {

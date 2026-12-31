@@ -1,0 +1,51 @@
+namespace pi
+
+// An agent_end may be followed by a retry, compaction, or queued work. Keep
+// its final record until agent_settled, or a quiet timeout on older servers.
+priv struct Run {
+    accepted: bool = false,
+    announced: bool = false,
+    started: bool = false,
+    end: Option<PiAgentEnd> = .None,
+    quiet_since: Option<u64> = .None
+}
+
+priv fn accepted(mut run: Run, disposition: str, now: u64) {
+    run.accepted = true
+    run.announced = disposition == "started" || disposition == "queued"
+    if !run.started || run.quiet_since.is_some() { run.quiet_since = .Some(now) }
+}
+
+priv fn settles(mut run: Run, move event: PiEvent, now: u64) -> bool {
+    match move event {
+        .AgentEnd(end) => {
+            run.started = true
+            run.quiet_since = if end.will_retry { .None } else { .Some(now) }
+            run.end = .Some(end)
+            return false
+        },
+        .Other { event_type, .. } => {
+            if event_type == "agent_start" { run.started = true }
+            if event_type == "agent_settled" { return run.accepted }
+        },
+        _ => {}
+    }
+    if run.started { run.quiet_since = .None }
+    false
+}
+
+priv fn finish_run(mut c: PiClient) -> Outcome {
+    c.active = .Idle
+    let run = std.mem.replace(mut c.run, Run {})
+    .Prompt(run.end)
+}
+
+// The owner supplies a monotonic timestamp and decides whether data is still
+// pending (including an open extension dialog). Never infer EOF from silence.
+pub fn PiClient.prompt_until(mut c: PiClient, has_buffered_line: bool, no_more: u64 -> bool) -> Outcome {
+    if c.active is .Prompt(_) && c.run.accepted && !c.run.announced && !has_buffered_line &&
+        c.pending.is_empty() && c.run.quiet_since is .Some(since) && no_more(since) {
+        return finish_run(mut c)
+    }
+    .Waiting
+}

@@ -1,0 +1,13 @@
+Package {
+    name: "service-launcher"
+    entry: "service_launcher.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env]
+    ffi: Ffi {
+        symbols: ["pc_sl_*"]
+        common: Link { c_sources: ["windows.c"] }
+    }
+}

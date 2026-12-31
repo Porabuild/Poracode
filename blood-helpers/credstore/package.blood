@@ -1,0 +1,12 @@
+Package {
+    name: "credstore"
+    entry: "credstore.main"
+    deps: [Dep { name: "wire", caps: [] }]
+    caps: [.Env, .Stdio, .Fs, .Process]
+    ffi: Ffi {
+        symbols: ["pc_keychain", "pc_dpapi"]
+        common: Link { c_sources: ["platform.c"] }
+        macos: Link { frameworks: ["CoreFoundation", "Security"] }
+        windows: Link { libs: ["crypt32"] }
+    }
+}

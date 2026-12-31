@@ -1,0 +1,46 @@
+namespace grok
+
+pub const ACP_COMMAND: str = "grok"
+
+pub struct LaunchConfig {
+    pub binary: str = ACP_COMMAND,
+    pub cwd: Option<str> = .None,
+    pub model: Option<str> = .None,
+    pub reasoning_effort: Option<str> = .None,
+    pub always_approve: bool = false,
+    pub rules: Option<str> = .None
+}
+
+pub fn compatibility() -> acp.Compatibility { acp.Compatibility { ignore_reply: .Some("skills-reload") } }
+
+priv fn selection(mut args: Vec<str>, key: str, option: Option<str>) {
+    if option is .Some(value) {
+        let trimmed = wire.trim(value)
+        if trimmed.is_empty() { return }
+        args.push(key.clone())
+        args.push(trimmed.to_owned())
+    }
+}
+
+pub fn LaunchConfig.args(config: LaunchConfig) -> Vec<str> {
+    let args: Vec<str> = ["--no-auto-update"]
+    if config.rules is .Some(rules) {
+        args.push("--rules")
+        args.push(rules.clone())
+    }
+    selection(mut args, "-m", config.model)
+    selection(mut args, "--reasoning-effort", config.reasoning_effort)
+    if config.always_approve { args.push("--always-approve") }
+    args.push("agent")
+    args.push("stdio")
+    args
+}
+
+pub fn LaunchConfig.command(config: LaunchConfig) -> acp.Launch {
+    acp.Launch {
+        binary: config.binary.clone(), args: config.args(), cwd: config.cwd.clone(),
+        compatibility: compatibility()
+    }
+}
+
+pub fn describe(error: acp.ClientError) -> str { "Grok ACP error: ${error.describe()}" }

@@ -1,0 +1,228 @@
+namespace hostdb.writes
+
+pub struct Scrollback {
+    pub transcript: str, pub length: i64, pub chunked: bool, pub stored: i64, pub next_seq: i64,
+    pub changes: Option<str>, pub boundaries: Option<str>
+}
+pub fn read_scrollback(conn: hostdb.Db, thread: str) -> Option<Scrollback> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT transcript, output_length, chunked, stored_chars, next_seq, column_changes, generation_boundaries FROM thread_terminal_scrollback WHERE thread_id = ?",
+                          [.Text(thread)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    .Some(Scrollback {
+        transcript: rows.text(0)?, length: rows.int(1)?, chunked: rows.int(2)? != 0, stored: rows.int(3)?, next_seq: rows.int(4)?,
+        changes: rows.text_opt(5)?, boundaries: rows.text_opt(6)?
+    })
+}
+priv fn create_scrollback(conn: hostdb.Db, thread: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run(r#"INSERT INTO thread_terminal_scrollback
+        (thread_id, transcript, output_length, chunked, stored_chars, next_seq) VALUES (?, '', 0, 1, 0, 0)"#, [.Text(thread)])?
+}
+
+// How many bytes of a stream are safely stored. It never goes back.
+priv fn commit_high_water(conn: hostdb.Db, commit: hostdb.J) needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let mark = commit.int_at("highWaterByte") ?? -1
+    if !is_safe(mark) { fail hostdb.failed("Stream ledger high-water must be a non-negative safe integer.") }
+    let at = commit.owned_at("committedAt") ?? hostdb.now_iso()
+    let execution = commit.str_at("executionGenerationId") ?? ""
+    let stream = commit.str_at("streamGenerationId") ?? ""
+    let scope = commit.str_at("scopeKey") ?? ""
+    let root = commit.str_at("rootId") ?? ""
+    let known = Option<i64>.None
+    {
+        let rows = conn.query("SELECT scope_key, root_id, committed_high_water_byte FROM thread_terminal_stream_ledger WHERE execution_generation_id = ? AND stream_generation_id = ?",
+                              [.Text(execution), .Text(stream)])?
+        defer rows.end()
+        if rows.next()? {
+            let same = rows.text(0)? == scope && rows.text(1)? == root
+            known = .Some(rows.int(2)?)
+            if !same { fail hostdb.failed("Stream ledger identity mismatch for an existing generation.") }
+        }
+    }
+    if known is .Some(before) {
+        if mark < before { fail hostdb.failed("Stream ledger high-water regression refused: $mark < $before.") }
+        if mark > before {
+            let changed = conn.run(r#"UPDATE thread_terminal_stream_ledger
+                 SET committed_high_water_byte = ?, commit_seq = commit_seq + 1, committed_at = ?
+                 WHERE execution_generation_id = ? AND stream_generation_id = ? AND committed_high_water_byte <= ?"#,
+                                   [.Int(mark), .Text(at), .Text(execution), .Text(stream), .Int(mark)])?
+            if changed != 1 { fail hostdb.failed("Stream ledger high-water advance lost a concurrent update.") }
+        }
+    } else {
+        let _ = conn.run(r#"INSERT INTO thread_terminal_stream_ledger (
+               execution_generation_id, stream_generation_id, scope_key, root_id,
+               committed_high_water_byte, commit_seq, committed_at
+             ) VALUES (?, ?, ?, ?, ?, 1, ?)"#,
+                         [.Text(execution), .Text(stream), .Text(scope), .Text(root), .Int(mark), .Text(at)])?
+    }
+    let _ = conn.run("DELETE FROM thread_terminal_stream_ledger WHERE execution_generation_id = ? AND stream_generation_id != ?",
+                     [.Text(execution), .Text(stream)])?
+}
+
+priv struct Chunk { seq: i64, chars: i64, data: Vec<u8> }
+priv fn last_chunk(conn: hostdb.Db, thread: str) -> Option<Chunk> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT seq, chars, data FROM thread_terminal_scrollback_chunks WHERE thread_id = ? ORDER BY seq DESC LIMIT 1", [.Text(thread)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    .Some(Chunk { seq: rows.int(0)?, chars: rows.int(1)?, data: rows.blob(2)? })
+}
+priv fn chunk_sizes(conn: hostdb.Db, thread: str) -> Vec<(i64, i64)> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT seq, chars FROM thread_terminal_scrollback_chunks WHERE thread_id = ? ORDER BY seq", [.Text(thread)])?
+    defer rows.end()
+    let found: Vec<(i64, i64)> = []
+    while rows.next()? { found.push((rows.int(0)?, rows.int(1)?)) }
+    found
+}
+
+// Fill the last chunk, then add new ones, then drop whole chunks from the
+// front while the rest still holds the window.
+@derive(Copy)
+priv struct Counts { stored: i64, next: i64 }
+@overflow(wrap)
+priv fn store_units(conn: hostdb.Db, thread: str, units: [u8], mut c: Counts) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let at: u64 = 0
+    if last_chunk(conn, thread)? is .Some(last) {
+        if last.seq == std.i64.MAX || last.seq + 1 != c.next { fail hostdb.failed("Terminal scrollback tail sequence mismatch.") }
+        if last.chars < 0 || last.data.len() % 2 != 0 || last.chars != (last.data.len() / 2).to_i64() { fail hostdb.failed("Terminal scrollback tail length mismatch.") }
+        if last.chars < CHUNK_CHARS {
+            let count = std.num.min(CHUNK_CHARS - last.chars, (units.len() / 2).to_i64())
+            at = 2 * count.to_u64()
+            let data = last.data.clone()
+            data.push_bytes(units[0..at])
+            let _ = conn.run("UPDATE thread_terminal_scrollback_chunks SET chars = ?, data = ? WHERE thread_id = ? AND seq = ?",
+                             [.Int(last.chars + count), .Blob(data), .Text(thread), .Int(last.seq)])?
+            c.stored += count
+        }
+    } else if c.stored != 0 { fail hostdb.failed("Terminal scrollback tail is missing.") }
+    while at < units.len() {
+        let end = std.num.min(at + 2 * CHUNK_CHARS.to_u64(), units.len())
+        let chars = ((end - at) / 2).to_i64()
+        let _ = conn.run_cached("INSERT INTO thread_terminal_scrollback_chunks (thread_id, seq, chars, data) VALUES (?, ?, ?, ?)",
+                                [.Text(thread), .Int(c.next), .Int(chars), .Blob(units[at..end])])?
+        c.next += 1
+        c.stored += chars
+        at = end
+    }
+    if c.stored <= KEPT_CHARS { return }
+    let through = Option<i64>.None
+    for size in chunk_sizes(conn, thread)? {
+        if c.stored - size.1 < KEPT_CHARS { break }
+        c.stored -= size.1
+        through = .Some(size.0)
+    }
+    if through is .Some(seq) {
+        let _ = conn.run("DELETE FROM thread_terminal_scrollback_chunks WHERE thread_id = ? AND seq <= ?", [.Text(thread), .Int(seq)])?
+    }
+}
+
+@overflow(wrap)
+priv fn stored_geometry(row: Option<view Scrollback>, contiguous: bool, incoming: [ColumnChange], from: i64, length: i64, kept_from: i64) -> Option<str> {
+    if length < 0 || from < 0 || from > length { return .None }
+    let history = ColumnHistory.new()
+    let before: Vec<ColumnChange> = []
+    if row is .Some(r) {
+        if contiguous { before = stored_changes(r.changes, from) }
+        if !before.is_empty() {
+            let units = if r.chunked { r.stored } else { hostdb.js_len(r.transcript).to_i64() }
+            history.record_changes(std.num.max(from - units, 0), from, before)
+        }
+    }
+    if before.is_empty() && incoming.is_empty() { return .None }
+    history.record_changes(from, length, incoming)
+    let changes = history.snapshot(kept_from, length)
+    if !any_known(changes) { return .None }
+    let v = hostdb.J.object()
+    v.set("toCursor", .Int(length))
+    v.set("changes", changes_json(changes))
+    .Some(v.script())
+}
+
+@overflow(wrap)
+priv fn append_output(conn: hostdb.Db, thread: str, data: str, length: i64, incoming: [ColumnChange], commit: Option<view hostdb.J>) -> bool needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let previous = read_scrollback(conn, thread)?
+    if previous is .None {
+        if !conn.has_thread(thread)? { return false }
+        create_scrollback(conn, thread)?
+    }
+    let row: Option<view Scrollback> = if previous is .Some(r) { .Some(r) } else { .None }
+    let units = utf16_bytes(data)
+    let added = (units.len() / 2).to_i64()
+    let from = length - added
+    let contiguous = if row is .Some(r) { r.length == from } else { false }
+    let counts = Counts { stored: 0, next: 0 }
+    let appending = false
+    if row is .Some(r) {
+        if contiguous && r.chunked { counts = Counts { stored: r.stored, next: r.next_seq }; appending = added < KEPT_CHARS }
+    }
+    if !appending {
+        let _ = conn.run("DELETE FROM thread_terminal_scrollback_chunks WHERE thread_id = ?", [.Text(thread)])?
+        counts = Counts { stored: 0, next: 0 }
+        if row is .Some(r) {
+            if contiguous && !r.chunked { let all = utf16_bytes(r.transcript); all.push_bytes(units); units = all }
+        }
+        let most = 2 * KEPT_CHARS.to_u64()
+        if units.len() > most { units.drop_front(units.len() - most) }
+    }
+    store_units(conn, thread, units, mut counts)?
+    let kept_from = std.num.max(length - std.num.min(counts.stored, KEPT_CHARS), 0)
+    let geometry = stored_geometry(row, contiguous, incoming, from, length, kept_from)
+    let marks = Option<str>.None
+    if row is .Some(r) {
+        let kept = boundaries_between(r.boundaries, kept_from, length)
+        if !kept.is_empty() { marks = .Some(hostdb.J.Arr(kept).script()) }
+    }
+    let _ = conn.run(r#"UPDATE thread_terminal_scrollback SET transcript = '',
+        output_length = ?, chunked = 1, stored_chars = ?, next_seq = ?, column_changes = ?, generation_boundaries = ? WHERE thread_id = ?"#,
+                     [.Int(length), .Int(counts.stored), .Int(counts.next), hostdb.text_or_null(geometry), hostdb.text_or_null(marks), .Text(thread)])?
+    if commit is .Some(c) { commit_high_water(conn, c)? }
+    true
+}
+
+pub fn append_terminal_output(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let data = hostdb.need_text(params, "data")?
+    if data.is_empty() { return .Bool(false) }
+    let length = hostdb.need_int(params, "outputLength", "params.outputLength must be an integer")?
+    let incoming = requested_changes(params.get("columnChanges"))
+    let commit = params.get("streamCommit")
+    if commit is .Some(c) {
+        hostdb.need_object(c)?
+        for key in ["executionGenerationId", "streamGenerationId", "scopeKey", "rootId"] {
+            if (c.str_at(key) ?? "").is_empty() { fail hostdb.failed("Invalid terminal stream $key.") }
+        }
+    }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let stored = append_output(conn, thread, data, length, incoming, commit)?
+    conn.commit()?
+    .Bool(stored)
+}
+
+pub fn mark_terminal_generation(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let next = hostdb.need(params, "boundary")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let raw = Option<str>.None
+    if read_scrollback(conn, thread)? is .Some(row) { raw = row.boundaries.clone() } else {
+        if !conn.has_thread(thread)? { return .Null }
+        create_scrollback(conn, thread)?
+    }
+    let all = stored_boundaries(raw)
+    append_boundary(mut all, next)
+    let _ = conn.run("UPDATE thread_terminal_scrollback SET generation_boundaries = ? WHERE thread_id = ?", [.Text(hostdb.J.Arr(all).script()), .Text(thread)])?
+    conn.commit()?
+    .Null
+}
+
+// Another terminal may reuse the thread and its cursors, so what is known
+// about the old bytes goes with them.
+pub fn clear_terminal_scrollback(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let _ = conn.run("DELETE FROM thread_terminal_scrollback WHERE thread_id = ?", [.Text(thread)])?
+    let _ = conn.run("DELETE FROM thread_terminal_stream_ledger WHERE scope_key = ?", [.Text(thread)])?
+    conn.commit()?
+    .Bool(true)
+}

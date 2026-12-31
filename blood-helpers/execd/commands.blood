@@ -1,0 +1,199 @@
+namespace execd
+
+priv fn refusal(mut d: Daemon, id: Execution, recorded: bool) {
+    failure(mut d, id, "launch", if recorded { "terminal launch not admitted" } else { "terminal launch failed" })
+}
+
+priv fn stale(mut d: Daemon, id: Execution) needs { std.sys.Stdio } {
+    if std.os.target() is .Windows { std.sys.Stdio.eprintln("executor: stale execution control rejected") }
+    failure(mut d, id, "control", "stale execution control")
+}
+
+priv fn admit(mut d: Daemon, c: Command, handle: i64, job: str, now: u64) -> bool
+    needs { Platform, Sqlite, Kernel } fails { StoreError } {
+    let .Some(start) = c.start else { fail .Corrupt }
+    let id = c.execution
+    if !record_start(mut d.store, c, job, false)? { refusal(mut d, id, false); return false }
+    let pid = Platform.pid(handle)
+    if pid == 0 {
+        if !(std.os.target() is .Windows) { fail .Corrupt }
+        refusal(mut d, id, false)
+        let reservation = Running { exec: id.clone(), handle, mode: start.mode, cols: start.cols, rows: start.rows,
+            until: 0, closing: now, unstarted: true }
+        d.streams.active.insert(lower(id.generation), move reservation)
+        return true
+    }
+    let ticks = "${Platform.ticks(handle)}"
+    try { record_pid(d.store, id.generation, pid, ticks)? }
+    catch { error => {
+        if std.os.target() is .Windows {
+            d.fatal = true
+            return false
+        }
+        fail error
+    } }
+    let running = Running { exec: id.clone(), handle, mode: start.mode, cols: start.cols, rows: start.rows,
+        until: now + LEASE, rules: c.rules.clone() }
+    let _ = running.streams.insert(lower(id.stream))
+    if Platform.start(handle) == 0 { fail .Corrupt }
+    d.streams.active.insert(lower(id.generation), move running)
+    let extra = "\"pid\":$pid,\"creationTicks\":\"$ticks\",\"cols\":${start.cols},\"rows\":${start.rows},\"outputByteCursor\":0"
+    event(mut d, "started", id, extra)
+    true
+}
+
+priv fn launch(mut d: Daemon, c: Command, now: u64, canceled: bool) needs { Platform, Sqlite, Kernel } fails { StoreError } {
+    if c.auth != d.offered || !d.opened { fail .Corrupt }
+    let id = c.execution
+    let win = std.os.target() is .Windows
+    let job = if win { windows_job(d.cfg.root, id.generation) } else { "pgid:1" }
+    if overlap(d.store, id)? is .Some(row) {
+        if row.state == "not-admitted" && same_execution(row.exec, id) && row.scope == c.scope
+           && (!win || lower(row.job) == lower(job)) {
+            refusal(mut d, id, true)
+            return
+        }
+        fail .Corrupt
+    }
+    if !d.store.recovery && d.store.saturated { refusal(mut d, id, false); return }
+    if id.seq <= d.store.evidence.highest || scope_busy(d.store, c.scope)? { fail .Corrupt }
+    let available = capacity(mut d.store, id, c.scope, job)?
+    if !available && !d.store.recovery { refusal(mut d, id, false); return }
+    let .Some(start) = c.start else { fail .Corrupt }
+    let handle = if available && !canceled { spawn(start, job, true) } else { 0 }
+    if handle == 0 {
+        if !win { job = "pgid:0:${lower(id.generation)}" }
+        let recorded = record_start(mut d.store, c, job, true)?
+        refusal(mut d, id, recorded)
+        return
+    }
+    if !win {
+        job = "pgid:${Platform.pid(handle)}"
+        if d.store.recovery { job.push(":${lower(id.generation)}") }
+    }
+    let admitted = admit(mut d, c, handle, job, now) catch { error => {
+        if handle > 0 { Platform.close(handle) }
+        fail error
+    } }
+    if !admitted && handle > 0 { Platform.close(handle) }
+}
+
+priv fn adoptable(d: Daemon, c: Command, claim: Adoption, now: u64) -> bool needs { Sqlite, Kernel } {
+    if !d.opened || d.offered != c.auth || claim.incarnation != d.incarnation || d.cfg.instance != claim.instance
+        || d.store.evidence.store != claim.store || d.current.handle == 0 { return false }
+    let id = c.execution
+    let .Some(row) = (by_generation(d.store, id.generation) ?? std.Option.None) else { return false }
+    let .Some(child) = d.streams.active.get_view(lower(id.generation)) else { return false }
+    if !child.orphan || now >= child.until || row.state != "running" || row.pid != claim.pid
+        || row.ticks != claim.ticks || lower(child.exec.lease) != lower(id.lease)
+        || child.streams.contains(lower(id.stream)) { return false }
+    Kernel.alive(claim.pid, std.num.parse_u64(claim.ticks) ?? 0, 1) == 1
+}
+
+priv fn readopt(mut d: Daemon, c: Command, now: u64) needs { Sqlite, Kernel, std.sys.Stdio } {
+    let id = c.execution
+    let .Some(claim) = c.adopt else { stale(mut d, id); return }
+    if !adoptable(d, c, claim, now) { stale(mut d, id); return }
+    try { record_adoption(mut d.store, c, claim)? } catch {
+        StoreError.Corrupt | StoreError.Busy => { stale(mut d, id); return }
+    }
+    let key = lower(id.generation)
+    let .Some(child) = d.streams.active.remove(key) else { stale(mut d, id); return }
+    let start = child.stream.start
+    let end = child.stream.end
+    let from_byte = std.num.max(start, c.cursor)
+    let kept = start <= c.cursor && lower(child.exec.stream) == lower(claim.stream)
+    let continuity = if kept { "preserved" } else { "replaced" }
+    let reply = id.clone()
+    reply.lease = claim.lease.clone()
+    if kept { reply.stream = claim.stream.clone() } else { child.exec.stream = id.stream.clone() }
+    child.exec.lease = claim.lease.clone()
+    let _ = child.streams.insert(lower(id.stream))
+    child.orphan = false
+    child.until = now + LEASE
+    let extra = "\"retainedFromByte\":$start,\"retainedToByte\":$end,\"disconnectByte\":${child.stream.disconnected},\"replayFromByte\":$from_byte,\"continuity\":\"$continuity\",\"highestInputSeq\":${child.next_input-1},\"cols\":${child.cols},\"rows\":${child.rows}"
+    event(mut d, "readopted", reply, extra)
+    replay(mut d.streams, child.exec, from_byte, end)
+    d.streams.active.insert(key, move child)
+}
+
+priv fn begin_close(s: Store, mut child: Running, now: u64) needs { Platform, Sqlite } fails { StoreError } {
+    if child.closing != 0 { return }
+    child.closing = now
+    child.forced = now + 7000
+    child.paused = false
+    child.failed = Platform.stop(child.handle, 15) == 0
+    transition(s, child.exec.generation, "retiring", -1, "")?
+}
+
+priv fn no_child(mut d: Daemon, c: Command, now: u64) needs { Sqlite, std.sys.Stdio } fails { StoreError } {
+    let id = c.execution
+    if c.kind == "renew" && !(std.os.target() is .Windows) { stale(mut d, id); return }
+    if overlap(d.store, id)? is .Some(row) {
+        if !same_launch(row.exec, id) { fail .Corrupt }
+        if lower(row.exec.lease) != lower(id.lease) || c.kind == "renew" { stale(mut d, id); return }
+        if row.state != "retired" && row.state != "not-admitted" { fail .Corrupt }
+        if c.kind == "close" && row.state == "retired" { force_completion(mut d, id, now) }
+    } else if c.kind == "renew" { stale(mut d, id) }
+}
+
+priv fn take_tail(mut d: Daemon, c: Command, now: u64) needs { Platform } {
+    let text = ""
+    let key = lower(c.execution.generation)
+    if d.streams.active.remove(key) is .Some(child) {
+        if d.opened && !child.orphan && child.until > now && child.mode == .Tail && same_live(child.exec, c.execution) {
+            let _ = read_tail(mut child, mut d.streams.scratch)
+            text = std.enc.base64_str(child.tail, .Standard)
+            child.tail.zeroize()
+        }
+        d.streams.active.insert(key, move child)
+    }
+    event(mut d, "stderr", c.execution, "\"takeId\":${c.cursor},\"data\":\"$text\"")
+}
+
+priv fn action(mut d: Daemon, c: Command, now: u64) needs { Platform, Sqlite, std.sys.Stdio } fails { StoreError } {
+    if c.kind == "stderr-take" { take_tail(mut d, c, now); return }
+    let id = c.execution
+    let .Some(i) = d.streams.active.index_of_opt(lower(id.generation)) else { no_child(mut d, c, now)?; return }
+    let list = d.streams.active.values_view_mut()
+    if !same_launch(list[i].exec, id) {
+        if c.kind == "renew" && !(std.os.target() is .Windows) { stale(mut d, id); return }
+        fail .Corrupt
+    }
+    if !d.opened || list[i].orphan || !same_live(list[i].exec, id) || now >= list[i].until { stale(mut d, id); return }
+    if c.kind == "renew" {
+        if list[i].status >= 0 && !(std.os.target() is .Windows) { stale(mut d, id); return }
+        list[i].until = now + LEASE
+        event(mut d, "renewed", id, "\"remainingLeaseMs\":$LEASE")
+        return
+    }
+    if list[i].closing != 0 {
+        if c.kind == "close" && list[i].forced == 0 { list[i].forced = now + 7000 }
+        return
+    }
+    match c.kind {
+        "input" => {
+            if c.cursor != list[i].next_input { stale(mut d, id); return }
+            list[i].next_input += 1
+            if list[i].outstanding + c.bytes.len() > STREAM_LIMIT || list[i].input.len() >= 4096 {
+                begin_close(d.store, mut list[i], now)?
+                failure(mut d, id, "control", "terminal input budget exhausted")
+            } else if !c.bytes.is_empty() {
+                list[i].outstanding += c.bytes.len()
+                list[i].input.push_back(Chunk { bytes: c.bytes.clone() })
+            }
+        },
+        "resize" => {
+            if list[i].mode == .Pty {
+                let _ = Platform.resize(list[i].handle, c.cols, c.rows)
+                list[i].cols = c.cols
+                list[i].rows = c.rows
+            }
+        },
+        "pause" => { list[i].paused = true },
+        "resume" => { list[i].paused = false },
+        "clear" => {},
+        "close" => begin_close(d.store, mut list[i], now)?,
+        _ => fail .Corrupt
+    }
+}

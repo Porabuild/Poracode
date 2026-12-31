@@ -1,0 +1,57 @@
+namespace hostdb.cli
+
+pub struct Options {
+    pub hello: bool = false
+    pub migrate: bool = false
+    pub compact: bool = false
+    pub serve: bool = false
+    pub batch: bool = false
+    pub chromium: bool = false
+    pub export: bool = false
+    pub parse_only: bool = false
+    pub package: Option<str> = .None
+    pub items_out: Option<str> = .None
+    pub thread_file: Option<str> = .None
+    pub database: Option<str> = .None
+    pub thread: Option<str> = .None
+    pub notice: Option<str> = .None
+}
+pub struct Misused { pub message: str }
+
+pub fn parse_options(args: [str]) -> Options fails { Misused } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let name = args[i]
+        let missing = match name {
+            "--hello" => { o.hello = true; "" },
+            "--migrate" => { o.migrate = true; "" },
+            "--compact" => { o.compact = true; "" },
+            "--serve" => { o.serve = true; "" },
+            "--batch" => { o.batch = true; "" },
+            "--chromium-import-stdio" => { o.chromium = true; "" },
+            "--export-session" => { o.export = true; "" },
+            "--parse-only" => { o.parse_only = true; "" },
+            "--import-transfer" => "a package path",
+            "--thread-id" => "an id",
+            "--runtime-notice" => "JSON text",
+            "--items-out" | "--thread-file" | "--database" | "--data-dir" => "a path",
+            _ => fail Misused { message: "unknown argument: $name" }
+        }
+        i += 1
+        if missing.is_empty() { continue }
+        if i >= args.len() { fail Misused { message: "$name requires $missing" } }
+        let value: Option<str> = .Some(args[i].clone())
+        i += 1
+        match name {
+            "--import-transfer" => { o.package = value },
+            "--thread-id" => { o.thread = value },
+            "--runtime-notice" => { o.notice = value },
+            "--items-out" => { o.items_out = value },
+            "--thread-file" => { o.thread_file = value },
+            "--database" => { o.database = value },
+            _ => {}
+        }
+    }
+    o
+}

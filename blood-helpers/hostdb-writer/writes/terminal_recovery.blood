@@ -1,0 +1,149 @@
+namespace hostdb.writes
+
+// What an executor or a viewer needs to go on with a terminal, from one state
+// of the database. Cursors count UTF-16 units. The ledger counts raw bytes.
+priv struct Runtime { place: Place, worktree: Option<str>, status: str, attention: str, error: Option<str>, active: bool }
+priv fn read_runtime(conn: hostdb.Db, thread: str) -> Option<Runtime> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.query(r#"SELECT p.location_kind,p.location_path,p.location_distro,p.location_linux_path,
+               p.location_unc_path,t.worktree_path,t.status,t.attention,t.error_message,
+               (coalesce(t.active_turn_started_at,'') <> '' OR coalesce(t.interrupted_turn,'') = 'restart')
+         FROM threads t JOIN projects p ON p.id=t.project_id WHERE t.id=?"#, [.Text(thread)])?
+    defer r.end()
+    if !r.next()? { return .None }
+    .Some(Runtime {
+        place: Place { kind: r.text(0)?, path: r.text_opt(1)?, distro: r.text_opt(2)?, linux: r.text_opt(3)?, unc: r.text_opt(4)? },
+        worktree: filled(r.text_opt(5)?), status: r.text(6)?, attention: r.text(7)?, error: r.text_opt(8)?, active: r.flag(9)?
+    })
+}
+priv fn Runtime.location(m: Runtime) -> Option<hostdb.J> {
+    let p = m.place.clone()
+    if p.kind == "windows" || p.kind == "posix" {
+        let .Some(path) = (if m.worktree is .Some(_) { m.worktree.clone() } else { p.path.clone() }) else { return .None }
+        return .Some(hostdb.record([("kind", .Str(p.kind)), ("path", .Str(path))]))
+    }
+    if p.kind != "wsl" { return .None }
+    let .Some(distro) = p.distro.clone() else { return .None }
+    let .Some(linux) = (if m.worktree is .Some(_) { m.worktree.clone() } else { p.linux.clone() }) else { return .None }
+    let unc = p.unc.clone()
+    if m.worktree is .Some(_) {
+        let at: u64 = 0
+        while at < linux.len() && linux.byte(at) == 47 { at += 1 }
+        unc = .Some("\\\\wsl.localhost\\$distro\\${hostdb.own(linux[at..linux.len()]).replace("/", "\\")}")
+    }
+    let .Some(share) = unc else { return .None }
+    .Some(hostdb.record([("kind", .string("wsl")), ("distro", .Str(distro)), ("linuxPath", .Str(linux)), ("uncPath", .Str(share))]))
+}
+
+// The kept output. It can start with the second half of a pair.
+priv fn kept_output(conn: hostdb.Db, id: str, row: Scrollback) -> Vec<u8> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let most = 2 * KEPT_CHARS.to_u64()
+    let bytes: Vec<u8> = []
+    if row.chunked {
+        // At most one chunk lies partly before the window.
+        if row.stored < 0 || row.stored >= KEPT_CHARS + CHUNK_CHARS { fail hostdb.failed("Invalid retained terminal length.") }
+        let size = 2 * row.stored.to_u64()
+        let r = conn.query("SELECT seq,chars,data FROM thread_terminal_scrollback_chunks WHERE thread_id=? ORDER BY seq", [.Text(id)])?
+        defer r.end()
+        let next = Option<i64>.None
+        while r.next()? {
+            let seq = r.int(0)?
+            let chars = r.int(1)?
+            if chars < 0 || chars > 65535 { fail hostdb.failed("Integer $chars out of range at index 1") }
+            let data = r.blob(2) catch { hostdb.Fault { .. } => fail hostdb.failed("Invalid terminal chunk encoding.") }
+            if seq < 0 || seq == std.i64.MAX || (next ?? seq) != seq || chars < 1 || chars > CHUNK_CHARS || data.len().to_i64() != 2 * chars || bytes.len() + data.len() > size {
+                fail hostdb.failed("Invalid terminal recovery chunk.")
+            }
+            bytes.push_bytes(data)
+            next = .Some(seq + 1)
+        }
+        if (next ?? 0) != row.next_seq || bytes.len() != size { fail hostdb.failed("Incomplete terminal recovery window.") }
+    } else { bytes = utf16_bytes(row.transcript) }
+    if bytes.len() > most { bytes.drop_front(bytes.len() - most) }
+    bytes
+}
+
+priv fn read_ledger(conn: hostdb.Db, id: str, execution: str) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.query(r#"SELECT scope_key, root_id, stream_generation_id, committed_high_water_byte
+         FROM thread_terminal_stream_ledger WHERE execution_generation_id=? ORDER BY rowid DESC LIMIT 1"#, [.Text(execution)])?
+    defer r.end()
+    if !r.next()? { return .None }
+    let scope = r.text(0)?
+    let root = r.text(1)?
+    let generation = r.text(2)?
+    let at = r.int(3)?
+    if scope != id || root.is_empty() || generation.is_empty() || !is_safe(at) { fail hostdb.failed("Invalid terminal recovery ledger identity or offset.") }
+    .Some(hostdb.record([("rootId", .Str(root)), ("streamGenerationId", .Str(generation)), ("highWaterByte", .Int(at))]))
+}
+priv fn set_boundaries(mut v: hostdb.J, row: Scrollback, from: i64, to: i64) {
+    let found = boundaries_between(row.boundaries, from, to)
+    if !found.is_empty() { v.set("generationBoundaries", .Arr(found)) }
+}
+
+// The output for a viewer. A thread without any starts empty, and only a
+// missing thread is null. A damaged cursor also gives an empty start, because a
+// viewer replaces everything that it shows.
+pub fn terminal_baseline(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "threadId")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let .Some(valid) = conn.find_int(r#"SELECT typeof(s.output_length)='integer' AND s.output_length BETWEEN 0 AND ?
+         FROM threads t LEFT JOIN thread_terminal_scrollback s ON t.id=s.thread_id WHERE t.id=?"#, [.Int(hostdb.MAX_SAFE), .Text(id)])? else { return .Null }
+    let v = hostdb.record([("threadId", .string(id)), ("utf16le", .string("")), ("fromCursor", .Int(0)), ("toCursor", .Int(0))])
+    if valid != 0 { if read_scrollback(conn, id)? is .Some(row) {
+        let bytes = kept_output(conn, id, row)?
+        let to = row.length
+        let units = std.num.min(to, (bytes.len() / 2).to_i64())
+        let from = to - units
+        v.set("fromCursor", .Int(from))
+        v.set("toCursor", .Int(to))
+        v.set("utf16le", .Str(hostdb.images.encode64(bytes.view_range(bytes.len() - 2 * units.to_u64(), bytes.len()))))
+        set_boundaries(mut v, row, from, to)
+        let history = ColumnHistory.new()
+        history.record_changes(from, to, stored_changes(row.changes, to))
+        let changes = history.snapshot(from, to)
+        if any_known(changes) { v.set("columnChanges", changes_json(changes)) }
+    } }
+    conn.commit()?
+    v
+}
+
+pub fn terminal_recovery(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "threadId")?
+    let execution = hostdb.need_text(params, "executionGenerationId")?
+    if id.is_empty() || execution.is_empty() { fail hostdb.failed("Missing terminal recovery identity.") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let .Some(thread) = read_stored_thread(conn, id)? else { return .Null }
+    if thread.mode == "gui" { return .Null }
+    let .Some(runtime) = read_runtime(conn, id)? else { return .Null }
+    let .Some(location) = runtime.location() else { return .Null }
+    let parsed = hostdb.parse_json(thread.config) catch { hostdb.Unreadable { .. } => fail hostdb.failed("Invalid terminal thread configuration.") }
+    let config = hostdb.reads.shown_config(parsed)
+    if runtime.place.kind == "windows" && config.copy_at("executionEnvironment").is_text("kind", "wsl") { return .Null }
+    let fenced = runtime.status == "error" && hostdb.says(runtime.error, CUSTODY_ERROR)
+    let status = if !fenced { runtime.status.clone() } else if runtime.active { "working" } else { "idle" }
+    let attention = if !fenced { runtime.attention.clone() } else if runtime.active { "working" } else { "none" }
+    let session = hostdb.record([
+        ("threadId", .string(id)), ("agentKind", .string(thread.kind)), ("config", config), ("projectLocation", location.clone()), ("status", .Str(status)),
+        ("attention", .Str(attention)), ("canResumeWithConfig", .Bool(thread.resumable == 1)), ("outputLength", .Int(0))
+    ])
+    if filled(thread.session) is .Some(raw) {
+        let reference = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => fail hostdb.failed("Invalid terminal session reference.") }
+        if !reference.is_null() { session.set("sessionRef", reference) }
+    }
+    let v = hostdb.J.object()
+    let bytes: Vec<u8> = []
+    // Without output, an old ledger proves nothing. The executor starts over.
+    if read_scrollback(conn, id)? is .Some(row) {
+        bytes = kept_output(conn, id, row)?
+        let units = (bytes.len() / 2).to_i64()
+        if row.length < units || row.length > hostdb.MAX_SAFE { fail hostdb.failed("Invalid terminal output cursor.") }
+        session.set("outputLength", .Int(row.length))
+        set_boundaries(mut session, row, row.length - units, row.length)
+        if read_ledger(conn, id, execution)? is .Some(mark) { v.set("ledger", mark.clone()) }
+    }
+    conn.commit()?
+    v.set("session", session)
+    v.set("utf16le", .Str(hostdb.images.encode64(bytes)))
+    v
+}

@@ -1,0 +1,144 @@
+[
+  {
+    "path": "terminal/cursor.blood",
+    "before": "value: c.bytes.value + byte_len",
+    "after": "value: c.bytes.value + byte_len.saturating_sub(1)",
+    "tests": [
+      "advances_raw_bytes_and_arbitrary_utf16_units_independently",
+      "text_cursor_checked_advance_handles_boundaries"
+    ]
+  },
+  {
+    "path": "terminal/cursor.blood",
+    "before": "return .None",
+    "after": "return .Some(c)",
+    "tests": ["rejects_offset_overflow"]
+  },
+  {
+    "path": "terminal/cursor.blood",
+    "before": "scalar > 65535 { 2 }",
+    "after": "scalar > 65535 { 1 }",
+    "tests": [
+      "utf16_helpers_count_surrogate_pairs_as_two_units",
+      "valid_utf8_is_chunk_boundary_invariant"
+    ]
+  },
+  {
+    "path": "terminal/cursor.blood",
+    "before": "d.position.bytes.value.saturating_add(chunk.len())",
+    "after": "d.position.bytes.value.saturating_add(chunk.len().saturating_sub(1))",
+    "tests": [
+      "decoder_counts_ascii_empty_and_control_chunks",
+      "decoder_holds_multibyte_sequences_across_chunks",
+      "decoder_counts_astral_scalars_as_two_units",
+      "decoder_resumes_from_a_nonzero_cursor",
+      "arbitrary_bytes_never_panic_and_match_single_shot"
+    ]
+  },
+  {
+    "path": "terminal/cursor.blood",
+    "before": "d.used > 1 && out_of_range(d.pending[0], d.pending[1])",
+    "after": "d.used > 2 && out_of_range(d.pending[0], d.pending[1])",
+    "tests": ["decoder_replaces_malformed_utf8_like_node"]
+  },
+  {
+    "path": "terminal/ansi.blood",
+    "before": "s.state == .Esc && c == 91",
+    "after": "s.state == .Esc && c == 90",
+    "tests": [
+      "stripper_removes_sgr_and_csi_sequences",
+      "stripper_handles_sequences_split_across_chunks",
+      "preserves_layout_for_cup_and_cuf_when_enabled",
+      "status_rules_match_ansi_stripped_terminal_output"
+    ]
+  },
+  {
+    "path": "terminal/ansi.blood",
+    "before": "out.text.push(chunk[at..end])",
+    "after": "if end < chunk.len() { out.text.push(chunk[at..end]) }",
+    "tests": ["stripper_preserves_plain_text_and_control_characters"]
+  },
+  {
+    "path": "terminal/ansi.blood",
+    "before": "s.state == .Esc && c == 93",
+    "after": "s.state == .Esc && c == 94",
+    "tests": [
+      "extracts_titles_terminated_by_bel_and_st_across_chunks",
+      "extracts_osc7_cwd_urls",
+      "extracts_osc9_and_osc777_notifications",
+      "strips_unknown_osc_and_string_sequences_without_events",
+      "extracts_osc99_kitty_notifications",
+      "extracts_json_notification_payloads",
+      "extracts_osc133_shell_integration_markers",
+      "extracts_osc633_shell_integration_markers",
+      "extracts_osc7501_program_status_variants"
+    ]
+  },
+  {
+    "path": "terminal/ansi.blood",
+    "before": "if !s.overflow && parse_osc(s.body)",
+    "after": "if parse_osc(s.body)",
+    "tests": ["drops_oversized_osc_bodies_and_recovers"]
+  },
+  {
+    "path": "terminal/rules.blood",
+    "before": "plan_mode: rule.hints.plan_mode",
+    "after": "plan_mode: .None",
+    "tests": ["status_match_carries_extended_terminal_status_hints"]
+  },
+  {
+    "path": "terminal/rules.blood",
+    "before": "if kind == .Substring",
+    "after": "if kind == .Regex",
+    "tests": [
+      "status_rules_match_substrings_and_regexes",
+      "status_evaluation_ignores_empty_lines_and_reports_invalid_regexes",
+      "auto_response_uses_priority_and_state_conditions"
+    ]
+  },
+  {
+    "path": "terminal/rules.blood",
+    "before": "priority.to_i64() > best",
+    "after": "priority.to_i64() >= best",
+    "tests": [
+      "status_priority_wins_across_lines_and_table_order_breaks_ties",
+      "auto_response_prefers_higher_priority_and_table_order_for_ties"
+    ]
+  },
+  {
+    "path": "terminal/rules.blood",
+    "before": "condition == .CurrentStatus(status)",
+    "after": "condition != .CurrentStatus(status)",
+    "tests": [
+      "status_state_rules_require_the_current_status",
+      "status_conditions_read_one_state_snapshot_per_evaluation"
+    ]
+  },
+  {
+    "path": "terminal/linux_session.blood",
+    "before": "return .NeedsConfirmation",
+    "after": "return .Known(Session { id: 0, state })",
+    "tests": [
+      "a_peer_reaped_during_stat_does_not_abort_the_session_scan",
+      "an_unresolved_session_still_blocks_retirement"
+    ]
+  },
+  {
+    "path": "terminal/ansi.blood",
+    "before": "else { out.text.clear() }",
+    "after": "else { out.text = \"\" }",
+    "tests": ["warm reusable printable reads allocate no additional heap storage"]
+  },
+  {
+    "path": "terminal/ansi.blood",
+    "before": "else { out.events.clear() }",
+    "after": "else { let _ = out.events.len() }",
+    "tests": ["reusable output matches owned chunks across every split and empty read"]
+  },
+  {
+    "path": "terminal/ansi.blood",
+    "before": "if out.events.cap() > 1024",
+    "after": "if out.events.cap() > 8388608",
+    "tests": ["reusable output releases burst storage without truncation"]
+  }
+]

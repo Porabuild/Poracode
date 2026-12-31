@@ -1,0 +1,53 @@
+Package {
+    name: "hostd_device_workspace"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+        Dep { name: "hostdb", caps: [.Env, .Stdio, .Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "hostd_core", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
+        Dep { name: "hostd_transport", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+    ]
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
+    ffi: Ffi {
+        symbols: [
+            "pc_hd_frame_png_dims",
+            "pc_hd_frame_encode_jpeg",
+            "pc_hd_dev_is_exec",
+            "pc_hd_dev_cancel_new",
+            "pc_hd_dev_cancel_trip",
+            "pc_hd_dev_cancel_free",
+            "pc_hd_dev_run",
+            "pc_hd_dev_status",
+            "pc_hd_dev_exit_code",
+            "pc_hd_dev_stdout_len",
+            "pc_hd_dev_stderr_len",
+            "pc_hd_dev_copy_stdout",
+            "pc_hd_dev_copy_stderr",
+            "pc_hd_dev_free",
+            "pc_hd_dev_spawn_detached",
+            "pc_hd_dev_poll_exit",
+            "pc_hd_dev_mkdtemp",
+            "pc_hd_dev_cleanup_tmp",
+            "pc_hd_idb_start",
+            "pc_hd_idb_status",
+            "pc_hd_idb_handshake_len",
+            "pc_hd_idb_copy_handshake",
+            "pc_hd_idb_alive",
+            "pc_hd_idb_stop"
+        ]
+        common: Link {
+            c_sources: ["device_proc.c", "frame_encode.c", "frame_encode_linux.c"]
+        }
+        macos: Link {
+            frameworks: ["ImageIO", "CoreGraphics", "CoreFoundation"]
+        }
+        linux: Link {
+            include_dirs: ["vendor/include"]
+            libs: ["m", "pthread"]
+        }
+        windows: Link {
+            libs: ["windowscodecs", "ole32", "oleaut32", "uuid"]
+        }
+    }
+    test_caps: [.Env, .Fs, .Clock, .Net, .Process, .Scheduler]
+}

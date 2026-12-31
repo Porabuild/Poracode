@@ -1,0 +1,44 @@
+namespace computer_use
+
+priv fn argument_bytes(values: [str]) -> Vec<std.bytes.Bytes> {
+    let v: Vec<std.bytes.Bytes> = []
+    for value in values {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(value)
+        v.push(move bytes)
+    }
+    v
+}
+
+test "all entry flags are parsed before choosing the operation" {
+    let args = argument_bytes(["--hello","--state-dir","A","--version","--locked-use-guard",
+        "--state-dir","dir ü","--overlay-title","one","--overlay-title","two","--overlay-subtitle","sub",
+        "--restore-brightness","[]"])
+    let options = arguments(args)?
+    assert options.version && options.hello && options.guard
+    assert options.title == "two" && options.subtitle == "sub" && options.brightness == "[]"
+    let .Some(folder) = options.state else { assert false; return }
+    assert folder.to_str()? == "dir ü"
+    let .Err(error) = try arguments(argument_bytes(["--version","-v"])) else { assert false; return }
+    assert error.reason == "unknown argument: -v"
+    let .Err(missing) = try arguments(argument_bytes(["--state-dir"])) else { assert false; return }
+    assert missing.reason == "--state-dir requires a path"
+}
+
+test "raw OS paths survive invalid UTF-8 while guard strings refuse it" {
+    let invalid_bytes = std.bytes.Bytes.new()
+    invalid_bytes.push_byte(255)
+    for flag in ["--overlay-title","--overlay-subtitle","--restore-brightness"] {
+        let args = argument_bytes([flag.clone()])
+        let .Err(missing) = try arguments(args) else { assert false; return }
+        assert missing.reason == "$flag requires a UTF-8 value"
+        args.push(invalid_bytes.clone())
+        let .Err(bad) = try arguments(args) else { assert false; return }
+        assert bad.reason == missing.reason
+    }
+    let raw = argument_bytes(["--state-dir"])
+    raw.push(move invalid_bytes)
+    let options = arguments(raw)?
+    let .Some(path) = options.state else { assert false; return }
+    assert path.len() == 1 && path.byte(0) == 255
+}

@@ -1,0 +1,174 @@
+namespace hostd_computer_use
+
+priv fn is_alnum_or_underscore(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+pub fn compact_screenshot_note(note: str) -> str {
+    let matches_prefix = note.starts_with("Screenshot was downscaled") || (
+        note.starts_with("Screenshot is") && (
+            note.len() == 13 || !is_alnum_or_underscore(note.byte(13))
+        )
+    )
+    if !matches_prefix { return note.clone() }
+    let marker = "DIVIDE it by "
+    let pos = note.find(marker) catch { NotFound { .. } => return note.clone() }
+    let rest = note[pos + marker.len()..note.len()].clone()
+    let end: u64 = 0
+    while end < rest.len() {
+        let b = rest.byte(end)
+        let ok = (b >= 48 && b <= 57) || b == 46
+        if !ok { break }
+        end += 1
+    }
+    if end == 0 { return note.clone() }
+    let scale = rest[0..end].clone()
+    "Screenshot downscaled: divide screenshot x/y by $scale for window coordinates."
+}
+
+priv fn window_unchanged(req_win: hostdb.J, res_win: hostdb.J) -> bool {
+    if !req_win.is_object() || !res_win.is_object() { return false }
+    let keys = ["app", "id", "title", "x", "y", "width", "height", "minimized"]
+    for k in keys {
+        let a = req_win.copy_at(k)
+        let b = res_win.copy_at(k)
+        if !json_values_equal(a, b) { return false }
+    }
+    true
+}
+
+priv fn copy_without_keys(obj: hostdb.J, drop: Vec<str>) -> hostdb.J {
+    if !obj.is_object() { return obj.clone() }
+    let out = hostdb.J.object()
+    for k in obj.keys() {
+        if drop.contains(k) { continue }
+        if obj.get(k) is .Some(v) { out.set(k, v.to_owned()) }
+    }
+    out
+}
+
+pub fn trim_interactive_result(
+    res: hostdb.J,
+    requested_window: Option<hostdb.J>,
+    always_echo_window: bool
+) -> hostdb.J {
+    if !res.is_object() { return res.clone() }
+    let drop_keys: Vec<str> = ["mode"]
+    if !always_echo_window {
+        if requested_window is .Some(rw) {
+            if res.get("window") is .Some(resw) {
+                if window_unchanged(rw, resw.to_owned()) { drop_keys.push("window") }
+            }
+        }
+    }
+    let out = copy_without_keys(res, drop_keys)
+    if out.get("delivery") is .Some(dv) {
+        if dv.is_object() {
+            let deliv = dv.to_owned()
+            if deliv.get("target") is .Some(tv) {
+                let target_obj = tv.to_owned()
+                let has_rn = target_obj.str_at("role").is_some() || target_obj.str_at("name").is_some()
+                let win_id: Option<str> = if requested_window is .Some(rw) {
+                    if rw.int_at("id") is .Some(n) { Option.Some(std.text.show(n)) } else { rw.owned_at("id") }
+                } else { .None }
+                if !has_rn && win_id is .Some(wid) && target_obj.owned_at("id") == .Some(wid) {
+                    out.set("delivery", copy_without_keys(deliv, ["target"]))
+                }
+            }
+        }
+    }
+    if out.get("observation") is .Some(ov) {
+        if ov.is_object() {
+            let obs = ov.to_owned()
+            if obs.get("state") is .Some(sv) {
+                let st = sv.to_owned()
+                if requested_window is .Some(rw) {
+                    if st.get("window") is .Some(sw) {
+                        if window_unchanged(rw, sw.to_owned()) {
+                            obs.set("state", copy_without_keys(st, ["window"]))
+                        }
+                    }
+                }
+            }
+            out.set("observation", move obs)
+        }
+    }
+    out
+}
+
+priv fn lift_screenshots(state: hostdb.J, mut images: Vec<(str, str)>) -> hostdb.J {
+    if !state.is_object() { return state.clone() }
+    let out = state.clone()
+    if state.get("notes") is .Some(nv) {
+        if nv.as_array() is .Some(arr) {
+            let next_notes = hostdb.J.array()
+            for item in arr {
+                if item.as_str() is .Some(s) {
+                    next_notes.push(.Str(compact_screenshot_note(s.to_owned())))
+                } else { next_notes.push(item.clone()) }
+            }
+            out.set("notes", move next_notes)
+        }
+    }
+    if state.get("screenshots") is .Some(sv) {
+        if sv.as_array() is .Some(arr) {
+            let meta = hostdb.J.array()
+            for shot in arr {
+                if shot.owned_at("data") is .Some(b64) {
+                    if !b64.is_empty() {
+                        let mime = shot.owned_at("mimeType") ?? "image/png"
+                        images.push((b64, mime))
+                    }
+                }
+                meta.push(copy_without_keys(shot, ["data"]))
+            }
+            out.set("screenshots", move meta)
+        }
+    }
+    out
+}
+
+pub fn format_tool_result(
+    canonical_tool: str,
+    payload: hostdb.J,
+    backend_notes: Vec<str>,
+    is_error: bool
+) -> hostdb.J {
+    let images: Vec<(str, str)> = []
+    let cleaned = payload.clone()
+    if canonical_tool == "get_window_state" {
+        cleaned = lift_screenshots(payload, mut images)
+    } else if payload.get("observation") is .Some(ov) {
+        if ov.bool_at("ok") == .Some(true) {
+            if ov.get("state") is .Some(sv) {
+                let next_obs = ov.to_owned()
+                next_obs.set("state", lift_screenshots(sv.to_owned(), mut images))
+                cleaned.set("observation", move next_obs)
+            }
+        }
+    }
+    let text = cleaned.serde()
+    if !backend_notes.is_empty() {
+        let buf = std.bytes.Bytes.new()
+        buf.push_str(text)
+        buf.push_str("\n\nComputer Use backend notes:")
+        for n in backend_notes { buf.push_str("\n- $n") }
+        text = std.bytes.Bytes.into_str_lossy(move buf)
+    }
+    let content = hostdb.J.array()
+    let txt_block = hostdb.J.object()
+    txt_block.set_text("type", "text")
+    txt_block.set_text("text", text)
+    content.push(move txt_block)
+    for (data, mime) in images {
+        let img = hostdb.J.object()
+        img.set_text("type", "image")
+        img.set_text("data", data)
+        img.set_text("mimeType", mime)
+        content.push(move img)
+    }
+    let out = hostdb.J.object()
+    out.set("content", move content)
+    if is_error { out.set("isError", .Bool(true)) }
+    out
+}

@@ -1,0 +1,156 @@
+namespace poracode_cli
+
+// `tui`, and `poracode` alone at a terminal: opens the terminal UI against the
+// own host or a paired server. The program itself is a separate download that
+// the release pins by its size and digest.
+priv const REPAIR: i64 = 77
+priv const OTHER_SERVER: i64 = 78
+// TUI_BOOTSTRAP_VERSION in src/shared/tuiBootstrap.ts: the UI refuses any other.
+priv const TUI_BOOTSTRAP: u64 = 3
+pub const NO_TUI: str = "No TUI binary for "
+
+pub struct TuiCall { pub start: Json, pub directory: str, pub target: Target, pub server: Option<str>, pub prefetch: bool }
+
+pub fn tui_call(args: Vec<str>) -> TuiCall needs { Os } fails { Failure } {
+    let usage = "Usage: poracode tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | poracode tui --prefetch"
+    let line = args.slice(1, args.len()).map(|word| if word == "-c" { "--continue" } else { word.clone() })
+    let g = node_args(line, [switch("continue"), takes_text("session"), takes_text("prompt"), switch("auto"), takes_texts("repo"), takes_text("pair"), takes_text("name"), takes_text("server"), switch("prefetch")])?
+    let blank = g.text("session") == Option.Some("") || g.text("pair") == Option.Some("") || g.text("server") == Option.Some("") || (g.has("name") && script_trim(g.text("name") ?? "").is_empty()) || (!g.plain.is_empty() && g.plain[0].is_empty())
+    if blank || g.plain.len() > 1 || (g.has("pair") && g.has("server")) || (g.has("name") && !g.has("pair")) || (g.on("prefetch") && args.len() != 2) { fail Failure { text: usage } }
+    let repositories = g.all("repo")
+    for name in repositories { if script_trim(name).is_empty() || name.starts_with("@") { fail Failure { text: "--repo requires a repository name or id: --repo NAME_OR_ID[@BASE_BRANCH]." } } }
+    if !repositories.is_empty() && (g.on("continue") || g.has("session")) { fail Failure { text: "--repo is for new threads. Remove --continue or --session." } }
+    let start: Vec<(str, Json)> = []
+    if g.on("continue") { start.push(("continue", .Bool(true))) }
+    if g.text("session") is .Some(id) { start.push(("sessionId", .Str(id))) }
+    if g.text("prompt") is .Some(text) { start.push(("prompt", .Str(text))) }
+    if g.on("auto") { start.push(("auto", .Bool(true))) }
+    if !repositories.is_empty() { start.push(("repositories", .List(repositories.map(|name| quoted(name))))) }
+    let name: Option<str> = if g.text("name") is .Some(text) { .Some(script_trim(text)) } else { .None }
+    let target: Target = if g.text("pair") is .Some(link) { .Pair(link, name) } else { .Local }
+    TuiCall { start: object(start), directory: resolved_path(if g.plain.is_empty() { "" } else { g.plain[0] })?, target, server: g.text("server"), prefetch: g.on("prefetch") }
+}
+
+priv fn pinned_asset(target_name: str) -> Option<(Json, str)> needs { Sys } {
+    let asset = Shape.Fields([part("name", .Text(1, 255)), part("size", .Count(1, 9007199254740991)), part("sha256", .Matches(.Digest))])
+    for root in resource_roots(.None) {
+        let Option.Some(file) = json_file(join_all(root, ["tui", "manifest.json"])) else { continue }
+        if !file.counts("formatVersion", 1) || file.text("appVersion").is_none() { continue }
+        let found = fit(asset, file.at("assets").at(target_name)) ?? .Null
+        if !found.is_null() { return .Some((found, file.text("downloadBaseUrl") ?? "https://github.com/$REPOSITORY/releases/download")) }
+    }
+    .None
+}
+
+// The program for this system, downloaded when it is not there yet.
+priv fn tui_program(version: str) -> Option<str> needs { Sys, Outside } fails { Failure } {
+    if setting("PORACODE_TUI_BIN") is .Some(given) {
+        let path = resolved_path(given)?
+        if !is_file(path) { fail Failure { text: "PORACODE_TUI_BIN is not a file: $path" } }
+        return .Some(path)
+    }
+    let place = machine_target()
+    let (asset, source) = pinned_asset(place)?
+    let size = asset.count("size") ?? 0
+    let digest = asset.text("sha256") ?? ""
+    let name = "poracode-tui-$place${if windows() { ".exe" } else { "" }}"
+    let folder = join_all(need(tui_cache(), "Cannot find the cache folder of this account.")?, [version.clone(), place.clone()])
+    let path = join(folder, name)
+    let marker = join(folder, ".poracode-tui.json")
+    let kept = json_file(marker) ?? .Null
+    let there: Option<Facts> = try target(path)
+    if kept.counts("formatVersion", 1) && kept.is("sha256", digest) && kept.counts("size", size) && there is .Some(facts) && facts.size == size { return .Some(path) }
+    let base = setting("PORACODE_TUI_DOWNLOAD_BASE_URL") ?? source
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let url = "$base/v$version/${asset.text("name") ?? ""}"
+    let tenths = (size * 10 + 524288) / 1048576
+    warn_text("Downloading the Poracode TUI ($place, ${tenths / 10}.${tenths % 10} MiB)…\n")
+    if !exists(folder) { told_as(try make_folders(folder, 0o700), "could not create $folder")? }
+    let staged = join(folder, ".$name.${uuid()}.part")
+    let fetched = try Outside.fetch(Download { url: url.clone(), to: staged.clone(), sha256: .Some(digest.clone()), most: size })
+    if fetched is .Err(Failure { text }) {
+        drop_file(staged)
+        fail Failure { text: if text == "sha256-mismatch" { "TUI download checksum mismatch for $url." } else { "TUI download failed for $url: $text" } }
+    }
+    told(try set_mode(staged, 0o755))?
+    told(try rename(staged, path))?
+    write_private_atomic(marker, "${object([("formatVersion", number(1)), ("sha256", quoted(digest)), ("size", number(size))]).compact()}\n")?
+    warn_text("Poracode TUI ready ($name, sha256 verified).\n")
+    .Some(path)
+}
+
+priv struct Session { program: str, home: str, directory: str, version: str }
+
+// Runs the UI in this terminal. It reads its saved session itself, so only a
+// pairing link ever travels in its environment.
+priv fn Session.run(s: Session, start_with: Json, link: Option<str>, server: Option<TuiServer>) -> i64 needs { Sys } fails { Failure } {
+    let members: Vec<(str, Json)> = [("version", number(TUI_BOOTSTRAP)), ("appVersion", quoted(s.version)), ("home", quoted(s.home)), ("directory", quoted(s.directory)), ("args", start_with.clone())]
+    if server is .Some(place) { members.push(("server", object([("id", quoted(place.id)), ("name", quoted(place.name))]))) }
+    members.push(("auth", quoted(if link.is_some() { "pairing" } else { "session" })))
+    if link is .Some(url) { members.push(("pairingUrl", quoted(url))) }
+    let program = Program { path: s.program.clone(), args: [], env: ["PORACODE_TUI_BOOTSTRAP=${object(members).compact()}", "PORACODE_TUI_HOME=${s.home}"], folder: s.directory.clone() }
+    let _ = Os.watch_stop(1)
+    let result = try { wait(start(program)?)? }
+    let _ = Os.watch_stop(0)
+    told_as(result, "could not run ${s.program}")?.code_or(1)
+}
+
+priv fn Session.local(s: Session, profile: str, start_with: Json) -> i64 needs { Sys } fails { Failure } {
+    ensure_host(profile)?
+    let link = connect(profile)?
+    let before = live_session(s.home)
+    if before.is_some() {
+        let code = s.run(start_with, .None, .None)?
+        if code != REPAIR { return code }
+        link = connect(profile)?
+    }
+    let grant = link.ask(object([("action", quoted("pairings-create")), ("preset", quoted("operator")), ("label", quoted("Terminal UI")), ("ttlMs", number(600000))]))?
+    let url = need(if grant.has("localPairingUrl") { grant.text("localPairingUrl") } else { grant.text("pairingUrl") }, UNEXPECTED)?
+    // The refused session is dead. Only its own entry goes, and only after its successor exists.
+    if before is .Some(id) && !id.is_empty() { let _ = link.ask(object([("action", quoted("clients-revoke")), ("sessionId", quoted(id))])) ?? Json.Null }
+    s.run(start_with, .Some(url), .None)?
+}
+
+priv fn repair_hint(server: TuiServer) needs { Os } { warn_text("The saved session for ${terminal_text(server.name)} expired or was revoked. Create a pairing link on that host and run: poracode tui --pair <link>\n") }
+
+priv fn Session.remote(s: Session, server: TuiServer, start_with: Json, link: Option<str>) -> i64 needs { Sys } fails { Failure } {
+    if link.is_none() && live_session(join_all(s.home, ["servers", server.id.clone()])).is_none() { repair_hint(server); return REPAIR }
+    let code = s.run(start_with, link, .Some(server.clone()))?
+    if code == REPAIR { repair_hint(server) }
+    code
+}
+
+pub fn run_tui(args: Vec<str>, profile: str) -> i64 needs { Sys } fails { Failure } {
+    let call = tui_call(args)?
+    if !call.prefetch && !(terminal(0) && terminal(1)) { fail Failure { text: "poracode tui requires an interactive terminal." } }
+    let version = release_version() ?? HELPER_VERSION
+    // Before a host is started, so that an install without the UI leaves nothing behind.
+    let found = provide { RealOutside } { tui_program(version)? }
+    if call.prefetch { say_line(if found is .Some(path) { "Poracode TUI ready: $path" } else { "This install offers no terminal UI binary for this platform." }); return 0 }
+    let program = need(found, "$NO_TUI${machine_target()} in this install; set PORACODE_TUI_BIN or use `poracode serve --open`.")?
+    let home = join(profile_paths(profile)?.profile, "tui")
+    if !exists(home) { told_as(try make_folders(home, 0o700), "could not create $home")? }
+    told(try set_mode(home, 0o700))?
+    let s = Session { program, home, directory: call.directory.clone(), version }
+    let target = call.target.clone()
+    if call.server is .Some(query) { target = .Saved(need(find_server(saved_servers(s.home), query), "No saved server named ${terminal_text(query)}. Pair it first with poracode tui --pair <link>.")?.id) }
+    let start_with = call.start.clone()
+    loop {
+        let code = match target {
+            .Local => s.local(profile, start_with)?,
+            .Saved(id) => s.remote(need(find_server(saved_servers(s.home), id), "The selected server is no longer saved.")?, start_with, .None)?,
+            .Pair(link, name) => {
+                let wrong = "That is not a Poracode pairing link. Copy a fresh link from the other host."
+                if link_token(link).is_none() { fail Failure { text: wrong } }
+                let server = server_for(need(link_endpoint(link), wrong)?, name)?
+                save_server(s.home, server)?
+                s.remote(server, start_with, .Some(link.clone()))?
+            }
+        }
+        // The UI ends with this code after it noted where the user wants to go.
+        if code != OTHER_SERVER { return code }
+        let Option.Some(next) = take_switch(s.home) else { return code }
+        target = next
+        start_with = object([])
+    }
+}

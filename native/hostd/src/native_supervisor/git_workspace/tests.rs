@@ -3385,6 +3385,38 @@ fn hooks_find_tools_from_the_login_shell_path() {
     assert_eq!(captured["PATH"], "/login/bin:/usr/bin");
 }
 
+/// `PORACODE_TEST_BLOOD_RESOURCES` names a disposable resources folder whose
+/// `poracode-wslexec` images do not start but match their manifest.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires PORACODE_TEST_WSL_DISTRO, PORACODE_WSL_HELPERS_DIR and PORACODE_TEST_BLOOD_RESOURCES"]
+fn a_selected_wsl_program_that_does_not_start_gives_way_to_rust() {
+    let distro = std::env::var("PORACODE_TEST_WSL_DISTRO").unwrap();
+    let resources = PathBuf::from(std::env::var("PORACODE_TEST_BLOOD_RESOURCES").unwrap());
+    let plan = poracode_hello::backend::Selection::resolve(Some(resources), true, None);
+    assert!(plan.active(), "{}", plan.status());
+    crate::helper_backend::activate(plan).unwrap();
+    let selected = |distro| {
+        ["linux-x64", "linux-arm64"]
+            .map(|target| crate::helper_backend::selected_wsl_path(distro, "wslexec", target))
+            .iter()
+            .all(Option::is_some)
+    };
+    assert!(selected(&distro));
+    let (code, stdout, _) = wsl_commands::run_git(
+        &distro,
+        "/",
+        &["--version".to_owned()],
+        &[],
+        &GitExecOptions::default(),
+    )
+    .expect("a connection")
+    .unwrap();
+    assert!(code.success() && stdout.starts_with("git version"));
+    assert!(!selected(&distro));
+    assert!(selected("another"));
+}
+
 #[cfg(windows)]
 #[test]
 #[ignore = "requires a WSL distro named by PORACODE_TEST_WSL_DISTRO"]
@@ -3821,4 +3853,117 @@ fn a_refused_file_action_says_why_without_naming_a_host_path() {
             "{hidden}"
         );
     }
+}
+
+#[test]
+fn git_add_worktree_prunes_stale_registration_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let (svc, _events) = make_service(dir.path());
+    let kind = if cfg!(windows) { "windows" } else { "posix" };
+    let loc = json!({ "kind": kind, "path": repo.to_string_lossy() });
+
+    // Create a worktree on a new branch, then delete its directory on disk
+    // without unregistering it in Git (simulating a deferred Windows removal or
+    // external folder deletion).
+    let stale_path = dir.path().join("wt-stale");
+    svc.dispatch(
+        "gitAddWorktree",
+        &json!({
+            "projectLocation": loc,
+            "path": stale_path.to_string_lossy(),
+            "branch": "feature/reused",
+            "createBranch": true,
+        }),
+    )
+    .expect("initial worktree add");
+    fs::remove_dir_all(&stale_path).expect("delete stale worktree directory");
+
+    // Re-adding a worktree on the same branch (or at the same stale path)
+    // automatically prunes the stale registration and succeeds.
+    let retry_path = dir.path().join("wt-fresh");
+    let retried = svc
+        .dispatch(
+            "gitAddWorktree",
+            &json!({
+                "projectLocation": loc,
+                "path": retry_path.to_string_lossy(),
+                "branch": "feature/reused",
+                "createBranch": false,
+            }),
+        )
+        .expect("stale registration should be pruned and retried");
+    assert_eq!(retried["path"], json!(retry_path.to_string_lossy()));
+    assert!(retry_path.join(".git").is_file());
+
+    // A live worktree on disk is NOT pruned and still refuses a duplicate checkout.
+    let duplicate_path = dir.path().join("wt-dup");
+    let err = svc
+        .dispatch(
+            "gitAddWorktree",
+            &json!({
+                "projectLocation": loc,
+                "path": duplicate_path.to_string_lossy(),
+                "branch": "feature/reused",
+                "createBranch": false,
+            }),
+        )
+        .expect_err("live worktree must remain protected");
+    assert!(
+        err.to_ascii_lowercase().contains("already")
+            && err.to_ascii_lowercase().contains("feature/reused"),
+        "{err}"
+    );
+    svc.clean_shutdown();
+}
+
+#[test]
+fn resolve_home_from_env_handles_windows_and_posix_fallbacks() {
+    use std::ffi::OsString;
+    let map = |pairs: &[(&str, &str)]| {
+        let owned: Vec<(String, OsString)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), OsString::from(v)))
+            .collect();
+        move |key: &str| owned.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    };
+
+    assert_eq!(
+        location::resolve_home_from_env(
+            true,
+            map(&[("USERPROFILE", r"C:\Users\alice"), ("HOME", "/home/alice")]),
+        ),
+        Some(PathBuf::from(r"C:\Users\alice"))
+    );
+    assert_eq!(
+        location::resolve_home_from_env(
+            true,
+            map(&[
+                ("USERPROFILE", ""),
+                ("HOMEDRIVE", "C:"),
+                ("HOMEPATH", r"\Users\bob"),
+            ]),
+        ),
+        Some(PathBuf::from(r"C:\Users\bob"))
+    );
+    assert_eq!(
+        location::resolve_home_from_env(
+            true,
+            map(&[("HOMEDRIVE", "C:"), ("HOMEPATH", ""), ("HOME", r"D:\home")]),
+        ),
+        Some(PathBuf::from(r"D:\home"))
+    );
+    assert_eq!(
+        location::resolve_home_from_env(
+            false,
+            map(&[("USERPROFILE", r"C:\Users\alice"), ("HOME", "/home/alice")]),
+        ),
+        Some(PathBuf::from("/home/alice"))
+    );
+    assert_eq!(
+        location::resolve_home_from_env(false, map(&[("HOME", "")])),
+        None
+    );
 }

@@ -1,0 +1,8 @@
+Package {
+    name: "grok"
+    deps: [
+        Dep { name: "acp", caps: [] }
+        Dep { name: "wire", caps: [] }
+    ]
+    caps: []
+}

@@ -1,0 +1,154 @@
+namespace computer_use
+
+priv fn input_of(action: str, raw: str) -> Input fails { Failure } {
+    decode(Request { action: action.clone(), input: raw.clone() })?
+}
+
+priv fn reason_of(action: str, raw: str) -> str {
+    let _ = input_of(action, raw) catch { Failure { message, .. } => return message }
+    ""
+}
+
+test "request envelopes are strict, preserve Unicode and salvage only numeric ids" {
+    let r = request("{\"id\":7,\"action\":\"type_text\",\"input\":{\"text\":\"héllo \\ud83d\\ude42\",\"window\":{\"id\":\"42\"}}}")?
+    assert r.id == 7 && r.action == "type_text"
+    let i = decode(r)?
+    assert i.text == "héllo 🙂" && i.window.id == 42
+    let bad = "{\"id\":12,\"action\":5}"
+    assert (try request(bad)).is_err() && salvage(bad) == .Some(12)
+    assert (try request("not json")).is_err() && salvage("not json").is_none()
+    assert (try request("{\"id\":1,\"id\":2,\"action\":\"shutdown\"}")).is_err()
+    assert (try request("{\"id\":\"1\",\"action\":\"shutdown\"}")).is_err()
+    assert request("[18446744073709551615,\"hello\",{}]")?.id == std.u64.MAX
+    let line = error_line(.None, invalid("a\nb"))
+    assert !line.contains("\n") && line.contains("a\\nb") && line.contains("\"id\":null")
+}
+
+test "v1 through v4 clients negotiate the same capabilities" {
+    for version in 1u64..5 {
+        assert input_of("hello", "{\"protocolVersion\":$version}")?.version == .Some(version)
+    }
+    for version in [0u64,5,4294967295] {
+        assert reason_of("hello", "{\"protocolVersion\":$version}").contains("is incompatible with helper protocol 4")
+    }
+    assert reason_of("hello", "null") == "invalid type: null, expected struct HelloInput"
+    let mac = hello(Session {}, "darwin", "arm64")
+    assert mac.contains("\"helperVersion\":\"0.5.1\"") && mac.contains("\"stableWindowIds\":true")
+    assert mac.contains("\"signed\":false") && mac.contains("\"screenRecording\":\"denied\"")
+    let windows = hello(Session {}, "win32", "x64")
+    assert windows.contains("\"backgroundChords\":false") && windows.contains("\"stableWindowIds\":false")
+    let wayland = hello(Session { display: 2 }, "linux", "arm64")
+    assert wayland.contains("cannot be restored") && wayland.contains("\"backgroundPointer\":false")
+    assert hello(Session { display: 1, x11: true }, "linux", "x64").contains("\"backgroundKeyboard\":true")
+}
+
+test "window object and numeric fields match serde defaults and diagnostics" {
+    let input = input_of("click", "{\"window\":{\"id\":\" 42 \",\"width\":12},\"x\":\"1.5\",\"y\":-2,\"click_count\":\"2\",\"mouse_button\":\" R \"}")?
+    assert input.window.id == 42
+    assert input.pointer.x == 1.5 && input.pointer.y == -2.0 && input.pointer.count == 2.0
+    assert input.pointer.button == "right" && input.verify == "fast" && !input.foreground
+    assert input_of("get_window", "{\"id\":42.9}")?.window.id == 42
+    assert input_of("get_window", "{\"window\":{\"id\":12}}")?.window.id == 12
+    assert input_of("get_window_state", "{\"window\":{\"id\":1}}")?.observe.dimension == 1280
+    assert input_of("get_window_state", "{\"window\":{\"id\":1},\"tree_max_nodes\":50000}")?.observe.nodes == 20000
+    assert input_of("find_elements", "{\"window\":{\"id\":1},\"max_results\":0}")?.query.max_results == 1
+    assert reason_of("click", "{\"window\":1}").contains("whole window object")
+    assert reason_of("click", "{\"window\":{\"id\":1},\"x\":0,\"y\":1,\"click_count\":3}") == "click_count must be 1 or 2"
+    assert reason_of("click", "{\"mouse_button\":true}").contains("expected a string")
+    for value in ["true","null","\"\"","\"nan\"","\"1e500\"","\"Inf\"","[]"] {
+        assert reason_of("click", "{\"x\":$value}") == "expected a number"
+    }
+}
+
+test "key synonyms and trailing plus stay distinct from named keys" {
+    let a = chord("Control_L+Shift+Escape")?
+    assert a.modifiers == (SHIFT | CONTROL) && a.keys[0] == "escape"
+    assert chord("option+cmd+q")?.modifiers == (ALT | META)
+    let combo = chord("ctrl++")?
+    let plus = chord("+")?
+    assert combo.modifiers == CONTROL && combo.keys.len() == 1 && combo.keys[0] == "+"
+    assert plus.keys.len() == 1 && plus.keys[0] == "+"
+    assert chord("shift")?.keys.is_empty()
+    assert chord("F24")?.keys[0] == "f24" && chord("KP_0")?.keys[0] == "kp_0"
+    assert chord("numpad_7")?.keys[0] == "kp_7"
+    for bad in ["","  ","hello","f01","F25","kp_11"] { assert (try chord(bad)).is_err() }
+}
+
+test "locked use defaults, clamping, opt-in and line-safe identity" {
+    let old = input_of("locked_use_begin", "{\"threadId\":\"a:b_0.c-1\"}")?.locked
+    assert !old.dim && old.title == TITLE && old.subtitle == SUBTITLE && old.limit_ms == 900000.0
+    let current = input_of("locked_use_begin", "{\"threadId\":\"foo\",\"overlayTitle\":\" \\nMy title\\t \",\"dimDisplay\":true,\"maxSessionMs\":\"1\"}")?.locked
+    assert current.dim && current.title == "My title" && current.limit_ms == 5000.0
+    assert input_of("locked_use_begin", "{\"threadId\":\"foo\",\"maxSessionMs\":9000001}")?.locked.limit_ms == 3600000.0
+    assert overlay(std.text.repeat("é", 205), TITLE).len() == 400 && overlay(" \n ", TITLE) == TITLE
+    assert overlay("First\nline\tand\u{85}second", TITLE) == "Firstlineandsecond"
+    assert !valid_thread("a\nb") && !valid_thread("") && !valid_thread(std.text.repeat("a",129))
+    assert reason_of("locked_use_begin", "{\"threadId\":\"x\",\"maxSessionMs\":0}") == "maxSessionMs must be a positive number"
+    assert reason_of("locked_use_end", "{\"reason\":\"bad\"}").contains("unknown variant")
+}
+
+test "positional arrays preserve field order while mixed invalid keys sort" {
+    assert reason_of("activate_window", "[]") == "invalid length 0, expected struct WindowOnlyInput with 1 element"
+    assert input_of("click", "[{\"id\":1},3,4]")?.pointer.y == 4.0
+    assert reason_of("click", "[]") == "invalid length 0, expected struct ClickInput with 7 elements"
+    assert reason_of("cancel", "[1,2]") == "invalid length 2, expected fewer elements in array"
+    assert reason_of("click", "{\"x\":false,\"mode\":42}") == "invalid type: integer \u{60}42\u{60}, expected string or map"
+}
+
+test "thread ids accept exactly the ASCII socket alphabet" (seed: u64) {
+    let id = std.text.repeat("Z", seed)
+    assert valid_thread(id) == (seed > 0 && seed <= 128)
+    assert !valid_thread("$id\n")
+}
+
+priv fn assert_sorted_indices(fields: [(str,bool,bool)], sorted: [u64]) {
+    assert fields.len() == sorted.len()
+    let seen: u32 = 0
+    for j in 0..sorted.len() {
+        let idx = sorted[j]
+        assert idx < fields.len()
+        let bit = 1u32 << idx.to_u8()
+        assert (seen & bit) == 0
+        seen = seen | bit
+        if j > 0 {
+            assert fields[sorted[j - 1]].0 < fields[idx].0
+        }
+    }
+}
+
+test "static schema sorted index tables stay strictly ordered and complete" {
+    assert_sorted_indices(HELLO_FIELDS, HELLO_SORTED)
+    assert_sorted_indices(CANCEL_FIELDS, CANCEL_SORTED)
+    assert_sorted_indices(LIST_APPS_FIELDS, LIST_APPS_SORTED)
+    assert_sorted_indices(WINDOW_ONLY_FIELDS, WINDOW_ONLY_SORTED)
+    assert_sorted_indices(GET_WINDOW_STATE_FIELDS, GET_WINDOW_STATE_SORTED)
+    assert_sorted_indices(CLICK_FIELDS, CLICK_SORTED)
+    assert_sorted_indices(PRESS_KEY_FIELDS, PRESS_KEY_SORTED)
+    assert_sorted_indices(TYPE_TEXT_FIELDS, TYPE_TEXT_SORTED)
+    assert_sorted_indices(SCROLL_FIELDS, SCROLL_SORTED)
+    assert_sorted_indices(DRAG_FIELDS, DRAG_SORTED)
+    assert_sorted_indices(LAUNCH_APP_FIELDS, LAUNCH_APP_SORTED)
+    assert_sorted_indices(FIND_ELEMENTS_FIELDS, FIND_ELEMENTS_SORTED)
+    assert_sorted_indices(INVOKE_ELEMENT_FIELDS, INVOKE_ELEMENT_SORTED)
+    assert_sorted_indices(SET_ELEMENT_VALUE_FIELDS, SET_ELEMENT_VALUE_SORTED)
+    assert_sorted_indices(LOCKED_USE_BEGIN_FIELDS, LOCKED_USE_BEGIN_SORTED)
+    assert_sorted_indices(LOCKED_USE_END_FIELDS, LOCKED_USE_END_SORTED)
+    let dup_id = try request("{\"id\":1,\"action\":\"hello\",\"id\":2}")
+    assert dup_id is .Err(e1) && e1.reason == "duplicate field \u{60}id\u{60} at line 1 column 29"
+    let dup_action = try request("{\"action\":\"hello\",\"id\":1,\"action\":\"cancel\"}")
+    assert dup_action is .Err(e2) && e2.reason == "duplicate field \u{60}action\u{60} at line 1 column 33"
+    let dup_after_unknown = try request("{\"other\":1,\"id\":1,\"action\":\"hello\",\"id\":2}")
+    assert dup_after_unknown is .Err(e3) && e3.reason == "duplicate field \u{60}id\u{60} at line 1 column 39"
+    let dup_escaped = try request("{\"\\u0069d\":1,\"action\":\"hello\",\"id\":2}")
+    assert dup_escaped is .Err(e4) && e4.reason == "duplicate field \u{60}id\u{60} at line 1 column 34"
+    assert request("{\"id\":18446744073709551615,\"action\":\"hello\"}")?.id == std.u64.MAX
+    let arr_cancel = request("[1,\"cancel\",{\"id\":9}]")?
+    assert arr_cancel.id == 1 && arr_cancel.action == "cancel" && decode(arr_cancel)?.cancel_id == 9
+    assert (try decode_node(.None, "cancel")).is_err()
+    assert reason_of("cancel", "null") == "invalid type: null, expected struct CancelInput"
+    assert reason_of("cancel", "{\"id\":-0}") == "invalid type: floating point \u{60}-0.0\u{60}, expected u64"
+    assert reason_of("cancel", "{\"id\":1.0}") == "invalid type: floating point \u{60}1.0\u{60}, expected u64"
+    assert reason_of("cancel", "{\"id\":1e2}") == "invalid type: floating point \u{60}100.0\u{60}, expected u64"
+    assert input_of("cancel", "{\"id\":18446744073709551615}")?.cancel_id == std.u64.MAX
+    assert reason_of("cancel", "{\"id\":18446744073709551616}") == "invalid type: floating point \u{60}1.8446744073709552e+19\u{60}, expected u64"
+}

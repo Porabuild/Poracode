@@ -1,0 +1,63 @@
+namespace execd
+
+priv const VERSION: u64 = 5
+priv const INVENTORY_VERSION: u64 = 6
+priv const MAX_FRAME: u64 = 1048576
+priv const SAFE: u64 = 9007199254740991
+priv const CHUNK: u64 = 16384
+
+priv fn capabilities(version: u64) -> Vec<str> {
+    let values: Vec<str> = if std.os.target() is .Windows {
+        ["windows-conpty-v2", "executor-inventory-v2", "epoch-barrier-v1", "named-job-custody-v1",
+            "named-pipe-custody-v1", "mutual-hmac-v1", "lease-renewal-v1", "execution-readoption-v1",
+            "stream-writeback-v1", "pipe-custody-v1", "pipe-stderr-merge-v1", "pipe-stderr-tail-v1"]
+    } else {
+        ["posix-pty-v1", "executor-inventory-v2", "epoch-barrier-v1", "process-group-custody-v1",
+            "pipe-custody-v1", "unix-socket-custody-v1", "mutual-hmac-v1", "lease-renewal-v1",
+            "execution-readoption-v1", "stream-writeback-v1", "pipe-stderr-merge-v1", "pipe-stderr-tail-v1"]
+    }
+    if version == INVENTORY_VERSION { values.push("executor-inventory-pages-v1") }
+    values
+}
+
+priv fn hello(version: u64) -> u8 needs { std.sys.Stdio } {
+    let caps = std.json.encode(capabilities(version))
+    wire.emit("{\"helper\":\"poracode-execd\",\"helperVersion\":\"0.5.0\",\"protocolVersion\":$version,\"platform\":\"${wire.platform()}\",\"arch\":\"${wire.arch()}\",\"capabilities\":$caps}")
+}
+
+priv fn invalid_provisioning() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("executor: invalid provisioning")
+    1
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Fs } {
+    let args: Vec<str> = []
+    let flag = std.sys.Env.var("PORACODE_EXECD_BINARY_FRAMING") ?? ""
+    let binary = flag == "1" || std.text.ascii_lower_str(flag) == "true"
+    for arg in std.os.args() {
+        if arg == "--binary-framing" { binary = true } else { args.push(arg.clone()) }
+    }
+    if args.len() == 1 && args[0] == "--hello" { return hello(VERSION) }
+    if args.len() == 1 && args[0] == "--hello-v6" { return hello(INVENTORY_VERSION) }
+    provide { childio.Input, Platform, oscrypto.Native, Sqlite, Kernel, Channel } {
+        Platform.init()
+        if args.len() == 1 && args[0] == "--pty" {
+            // Complete the native fork before starting any scheduler workers.
+            let input = childio.LineReader.new()
+            let child = open_bridge(mut input)
+            if child <= 0 { return 1 }
+            defer Platform.close(child)
+            return provide { OutputReader, std.tasks.PoolTasks } { bridge_io(child, mut input) }
+        }
+        if args.len() != 2 || args[0] != "--serve" {
+            std.sys.Stdio.eprintln("executor: invalid arguments")
+            return 1
+        }
+        let reader = childio.LineReader.new()
+        let .Line { bytes, terminated } = reader.read(MAX_FRAME, -1, .Reject) else { return invalid_provisioning() }
+        if !terminated { return invalid_provisioning() }
+        let cfg = provision(bytes) catch { Invalid.Rejected => return invalid_provisioning() }
+        Platform.close_bootstrap()
+        serve(cfg, args[1], binary)
+    }
+}

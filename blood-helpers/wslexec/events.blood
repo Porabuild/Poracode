@@ -1,0 +1,93 @@
+namespace wslexec
+
+// The hook envelope that every agent plugin sends.
+priv const HOOK_LIMIT: u64 = 65536
+priv const MAX_SAFE: f64 = 9007199254740991.0
+
+// `line` is what the host is told about an accepted event.
+priv struct Verdict { status: u64, body: str, line: str = "" }
+
+priv fn hook_refusal(status: u64, code: str) -> Verdict { Verdict { status, body: "{\"error\":\"$code\"}" } }
+
+priv fn state_change(intent: str) -> Option<str> {
+    match intent {
+        "session.started" => .Some("null"),
+        "session.turn_started" => .Some("{\"attention\":\"working\",\"status\":\"working\"}"),
+        "session.needs_approval" => .Some("{\"attention\":\"needs_approval\",\"status\":\"needs_approval\"}"),
+        "session.needs_reply" => .Some("{\"attention\":\"needs_reply\",\"status\":\"needs_reply\"}"),
+        "session.turn_finished" => .Some("{\"attention\":\"none\",\"status\":\"idle\"}"),
+        "session.turn_errored" => .Some("{\"attention\":\"error\",\"status\":\"error\"}"),
+        _ => .None
+    }
+}
+
+priv fn number_value(node: Option<std.json.DocNode>) -> Option<f64> {
+    let value = node?
+    if value.is_number() { .Some(wire.float_value(std.text.from_utf8_lossy(value.raw_bytes()))) } else { .None }
+}
+
+// JavaScript's exactly representable integers, in any notation.
+priv fn safe_integer(node: Option<std.json.DocNode>) -> Option<f64> {
+    let value = number_value(node)?
+    if value >= 0.0 - MAX_SAFE && value <= MAX_SAFE && std.f64.floor(value) == value { .Some(value) } else { .None }
+}
+
+// An intent is its name, or an object with that name as its only key.
+priv fn intent_of(node: std.json.DocNode) -> str {
+    if !node.is_object() { return node.as_str() ?? "" }
+    let names = wire.sorted_keys(node)
+    if names.len() != 1 { return "" }
+    if node.get(names[0]) is .Some(value) && value.is_null() { names[0].clone() } else { "" }
+}
+
+priv fn filled(root: std.json.DocNode, name: str) -> bool { !wire_text(root.get(name)).is_empty() }
+
+// None for an envelope that is not valid.
+priv fn event_change(root: std.json.DocNode) -> Option<str> {
+    let routed = false
+    for name in ["threadId", "sessionId"] {
+        if root.get(name).is_none() { continue }
+        if !filled(root, name) { return .None }
+        routed = true
+    }
+    if root.get("extra") is .Some(extra) && !extra.is_object() { return .None }
+    let _version = safe_integer(root.get("protocolVersion"))?
+    if safe_integer(root.get("ts"))? < 0.0 || !filled(root, "agentKind") || !filled(root, "pluginVersion") || !routed { return .None }
+    state_change(intent_of(root.get("intent")?))
+}
+
+priv fn hook_verdict(body: [u8], supported: u64) -> Verdict {
+    let doc = wire.document(body, .LastWins) catch { std.json.Bad { .. } => return hook_refusal(400, "invalid_json") }
+    let root = doc.root()
+    if !root.is_object() { return hook_refusal(400, "invalid_envelope") }
+    for name in ["threadId", "sessionId", "extra"] {
+        if root.get(name) is .Some(value) && value.is_null() { return hook_refusal(400, "invalid_envelope") }
+    }
+    let version = number_value(root.get("protocolVersion")) ?? 1.0
+    if version < 1.0 {
+        return Verdict { status: 426, body: "{\"error\":\"upgrade_required\",\"minProtocol\":1,\"supportedProtocol\":$supported}" }
+    }
+    let .Some(change) = event_change(root) else { return hook_refusal(400, "invalid_envelope") }
+    let line = "{\"change\":$change,\"payload\":${wire.encoded_sorted(root)},\"type\":\"event\"}"
+    if version > supported.to_f64() {
+        Verdict { status: 200, body: "{\"downgraded\":true,\"ok\":true,\"supportedProtocol\":$supported}", line }
+    } else { Verdict { status: 202, body: "{\"ok\":true}", line } }
+}
+
+// Digits with one optional point, sign and exponent, as Rust reads a number.
+priv fn protocol_number(text: str) -> u64 {
+    let digits: u64 = 0
+    let point = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 48 && c <= 57 { digits += 1; continue }
+        if (c == 43 || c == 45) && (i == 0 || text.byte(i - 1) | 32 == 101) { continue }
+        if c == 46 && !point { point = true; continue }
+        if c | 32 == 101 && digits > 0 && i + 1 < text.len() { digits = 0; point = true; continue }
+        return 1
+    }
+    if digits == 0 { return 1 }
+    let plain = if text.starts_with("+") { text[1..text.len()].clone() } else { text.clone() }
+    let value = std.num.parse_f64(plain) catch { std.Malformed { .. } => return 1 }
+    if value >= 1.0 && value <= 4294967295.0 && std.f64.floor(value) == value { value.to_u64() } else { 1 }
+}

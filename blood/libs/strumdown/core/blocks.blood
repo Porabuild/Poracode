@@ -1,0 +1,141 @@
+namespace strumdown
+
+priv fn white(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+priv fn trim(s: [u8]) -> [u8] {
+    let i = 0u64
+    let j = s.len()
+    while i < j && white(s[i]) { i += 1 }
+    while j > i && white(s[j - 1]) { j -= 1 }
+    s[i..j]
+}
+
+priv fn code_block(mut b: Builder, info: [u8], body: [u8]) {
+    let raw = trim(info)
+    let decoded = decoded_info(raw)
+    let label: [u8] = if decoded.is_empty() { raw } else { decoded.view_of() }
+    let end = body.len()
+    if end != 0 && body[end - 1] == '\n' { end -= 1 }
+    if b.math && math_label(label) {
+        leaf(mut b, DISPLAY_MATH, body[0..end])
+    } else {
+        add(mut b, Node { kind: CODE_BLOCK }, body[0..end], label)
+    }
+}
+
+priv fn item(mut b: Builder, kind: md.ListKind, position: md.ItemPosition, task: md.TaskState) {
+    let ordinal = 0u32
+    let flags = 0u32
+    if kind is .Ordered(n) { ordinal = n.to_u32(); flags = ORDERED }
+    if position is .First(fit) {
+        if fit is .Tight { flags |= TIGHT }
+        open(mut b, Node { kind: LIST, flags, value: ordinal })
+    }
+    if !(task is .None) { flags |= TASK }
+    if task is .Checked { flags |= CHECKED }
+    open(mut b, Node { kind: ITEM, flags, value: ordinal })
+}
+
+priv fn blocks(mut b: Builder, batch: md.Batch, mut sc: md.Inlines,
+    source: [u8], equations: [Display], mut order: u64) {
+    for i in 0..batch.events.len() {
+        if b.failed { return }
+        bounds(mut b, batch.sources[i])
+        match batch.events[i] {
+            .Para { text, .. } => {
+                let content = text.slice(batch.text)
+                if b.math && display_body(content) is .Some(body) {
+                    display(mut b, body)
+                } else {
+                    let flags = if md.is_tight_para(batch.events, i) { TIGHT } else { 0u32 }
+                    open(mut b, Node { kind: PARAGRAPH, flags })
+                    inlines(mut b, content, mut sc, false)
+                    close(mut b)
+                }
+            }
+            .Heading { level, text } => {
+                open(mut b, Node { kind: HEADING, value: level.to_u32() })
+                inlines(mut b, text.slice(batch.text), mut sc, false)
+                close(mut b)
+            }
+            .Rule => {
+                if order < equations.len() && batch.sources[i].start == equations[order].start {
+                    let span = equations[order]
+                    bounds(mut b, md.Span { start: span.start, end: span.end })
+                    display(mut b, span.body.slice(source))
+                    order += 1
+                } else { leaf(mut b, THEMATIC, b"") }
+            }
+            .Code { info, text } => code_block(mut b, info.slice(batch.text), text.slice(batch.text))
+            .Raw { text } => leaf(mut b, HTML, text.slice(batch.text))
+            .Table { text, layout } => {
+                table(mut b, text.slice(batch.text), batch.columns[layout.start..layout.end], layout.body, mut sc)
+            }
+            .Quote(n) => {
+                if n > MAX_DEPTH { b.failed = true; return }
+                for _level in 0..n { open(mut b, Node { kind: QUOTE }) }
+            }
+            .EndQuote(n) => { for _level in 0..n { close(mut b) } }
+            .Item { kind, position, task } => item(mut b, kind, position, task)
+            .EndItem => close(mut b)
+            .EndList { count, .. } => {
+                for _j in 0..count {
+                    close(mut b)
+                    close(mut b)
+                }
+            }
+        }
+    }
+}
+
+// Keep the event reader and the two callbacks in one place. Both
+// the projected pass and the fallback use exactly this event order.
+priv fn read_blocks(mut b: Builder, bytes: [u8], dialect: md.Flavor, plan: Displays) -> u64 {
+    let parser = md.EventStream.new(dialect)
+    let input: [u8] = if plan.projected.is_empty() { bytes } else { plan.projected.view_of() }
+    let order = 0u64
+    parser.feed(input) { batch, mut sc => blocks(mut b, batch, mut sc, bytes, plan.spans, mut order) }
+    parser.finish { batch, mut sc => blocks(mut b, batch, mut sc, bytes, plan.spans, mut order) }
+    order
+}
+
+priv fn parse_range(mut b: Builder, bytes: [u8], dialect: md.Flavor, start: u64, limit: u64) {
+    if b.failed || bytes.is_empty() { return }
+    b.base = start
+    b.limit = limit
+    let plan = if b.math { displays(bytes) } else { Displays {} }
+    let first = b.doc.nodes.len()
+    let offset = b.doc.pool.len()
+    let order = read_blocks(mut b, bytes, dialect, plan)
+    if !b.failed && order != plan.spans.len() {
+        // An enclosing construct took precedence. Never expose a synthetic
+        // rule or substitute it into an opaque HTML or code payload.
+        b.doc.nodes.truncate(first)
+        b.doc.pool.truncate(offset)
+        let _ = read_blocks(mut b, bytes, dialect, Displays {})
+    }
+    if !b.stack.is_empty() { b.failed = true }
+}
+
+@derive(Copy, Eq)
+pub enum Mode { Chat, Gfm, CommonMark }
+
+/// Parse complete Markdown. Only Chat interprets TeX delimiters.
+pub fn parse(source: str, mode: Mode = .Chat) -> Option<Document> {
+    parse_bytes(source, mode == .Chat, mode == .CommonMark)
+}
+
+priv fn parse_bytes(data: [u8], math: bool, commonmark: bool) -> Option<Document> {
+    if data.len() > MAX_INPUT || !std.bytes.is_valid_utf8(data) { return .None }
+    let b = Builder { math: math && !commonmark }
+    // Reserve a small initial arena for long batches. Cap the estimate
+    // at 64 KiB of text and 256 nodes even for a 1 MiB blank document.
+    if data.len() >= 4096 {
+        b.doc.pool.reserve(std.num.min(data.len(), 65_536))
+        b.doc.nodes.reserve(std.num.min(data.len() / 64, 256))
+    }
+    let flavor: md.Flavor = if commonmark { .CommonMark } else { .Gfm }
+    parse_range(mut b, data, flavor, 0, data.len())
+    if b.failed { return .None }
+    .Some(move b.doc)
+}

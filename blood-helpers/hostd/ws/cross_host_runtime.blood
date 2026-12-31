@@ -1,0 +1,355 @@
+namespace hostd_ws
+
+priv const MAX_SAFE_INT: u64 = 9007199254740991
+
+priv fn has_exact_fields(obj: hostdb.J, required: [str], optional: [str]) -> bool {
+    if !obj.is_object() { return false }
+    let keys = obj.keys()
+    for req in required {
+        if !obj.has(req) { return false }
+    }
+    for k in keys {
+        let in_req = for a in required { if a == k { break true } } else { false }
+        let in_opt = for a in optional { if a == k { break true } } else { false }
+        if !in_req && !in_opt { return false }
+    }
+    true
+}
+
+priv fn safe_uint(doc: hostdb.J, key: str) -> Option<u64> {
+    let raw = doc.get(key)?
+    match raw {
+        .Int(n) => if n >= 0 && n.to_u64() <= MAX_SAFE_INT { .Some(n.to_u64()) } else { .None },
+        .Big(u) => if u <= MAX_SAFE_INT { .Some(u) } else { .None },
+        _ => .None
+    }
+}
+
+pub fn valid_relay_page(page: hostdb.J) -> bool {
+    if !has_exact_fields(page, ["threadId", "messageCount", "items"], ["nextCursor"]) {
+        return false
+    }
+    let tid = page.owned_at("threadId") ?? ""
+    if tid.is_empty() { return false }
+    if safe_uint(page, "messageCount").is_none() { return false }
+    if page.get("nextCursor").is_some() {
+        if safe_uint(page, "nextCursor").is_none() { return false }
+    }
+    let .Some(items) = page.array_at("items") else { return false }
+    if items.len() > 100 { return false }
+    for item in items {
+        if !has_exact_fields(item, ["itemId", "role", "type", "state"], ["text", "truncated"]) {
+            return false
+        }
+        let iid = item.owned_at("itemId") ?? ""
+        let role = item.owned_at("role") ?? ""
+        let kind = item.owned_at("type") ?? ""
+        let st = item.owned_at("state") ?? ""
+        if iid.is_empty() || kind.is_empty() { return false }
+        if role != "user" && role != "assistant" { return false }
+        if st != "started" && st != "updated" && st != "completed" { return false }
+        if item.get("text") is .Some(tv) {
+            if !(tv is .Str(_)) { return false }
+        }
+        if item.get("truncated") is .Some(tr) {
+            if tr.as_bool() != .Some(true) { return false }
+        }
+    }
+    true
+}
+
+pub fn checked_page(
+    req_ref: str,
+    limit: u64,
+    before: Option<u64>,
+    max_chars: u64,
+    page: hostdb.J
+) -> Result<hostdb.J, str> {
+    if !valid_relay_page(page) { return .Err(CROSS_HOST_UNAVAILABLE) }
+    if (page.owned_at("threadId") ?? "") != req_ref { return .Err(CROSS_HOST_UNAVAILABLE) }
+    let .Some(items) = page.array_at("items") else { return .Err(CROSS_HOST_UNAVAILABLE) }
+    let msg_count = safe_uint(page, "messageCount") ?? u64.MAX
+    if msg_count != items.len() || items.len() > limit {
+        return .Err(CROSS_HOST_UNAVAILABLE)
+    }
+    for item in items {
+        let role = item.owned_at("role") ?? ""
+        let kind = item.owned_at("type") ?? ""
+        if kind != "${role}_message" { return .Err(CROSS_HOST_UNAVAILABLE) }
+        if item.owned_at("text") is .Some(t) {
+            if hostd_core.utf16_len(t) > max_chars + 1 { return .Err(CROSS_HOST_UNAVAILABLE) }
+        }
+    }
+    if safe_uint(page, "nextCursor") is .Some(next) {
+        if items.is_empty() { return .Err(CROSS_HOST_UNAVAILABLE) }
+        if before is .Some(b) {
+            if next >= b { return .Err(CROSS_HOST_UNAVAILABLE) }
+        }
+    }
+    .Ok(page.clone())
+}
+
+pub fn CrossHostReadRelay.stage(
+    r: CrossHostReadRelay,
+    mut db: hostd_db.EmbeddedDb,
+    body: hostdb.J,
+    now_ms: u64
+) -> Result<Option<str>, str> needs { hostdb.Engine, oscrypto.Native } {
+    let .Some(segments) = body.array_at("segments") else { return .Ok(.None) }
+    let target_tid = body.owned_at("threadId") ?? ""
+    let refs = hostdb.J.array()
+    for seg in segments {
+        if (seg.owned_at("kind") ?? "") != "thread" { continue }
+        let .Some(reference) = seg.owned_at("threadId") else { continue }
+        if !reference.starts_with("xhost-thread-read:v2.") { continue }
+        let matched: Option<CrossHostBinding> = .None
+        for b in r.bindings {
+            if b.reference == reference && b.expires_at_ms > now_ms && b.target_thread_id == target_tid {
+                matched = .Some(b.clone())
+                break
+            }
+        }
+        let .Some(b) = matched else { return .Err(CROSS_HOST_UNAVAILABLE) }
+        let row = hostdb.J.object()
+        row.set_text("reference", b.reference)
+        row.set_text("sourceHostId", b.source_host_id)
+        row.set_text("sourceThreadId", b.source_thread_id)
+        refs.push(move row)
+    }
+    if refs.len() == 0 { return .Ok(.None) }
+    let .Some(id) = oscrypto.uuid() else { return .Err(CROSS_HOST_UNAVAILABLE) }
+    let item_id = body.owned_at("userMessageItemId") ?? id.clone()
+    let params = hostdb.J.object()
+    params.set_text("action", "grant")
+    params.set_text("receivingThreadId", target_tid)
+    params.set_text("grantId", id)
+    params.set_text("sourceItemId", item_id)
+    params.set_text("createdAt", hostd_core.now_iso(now_ms))
+    params.set("references", move refs)
+    let _ = db.exec_op("cross_host_grants", move params) catch {
+        hostd_db.DbError { message } => return .Err(message)
+    }
+    .Ok(.Some(id))
+}
+
+pub fn CrossHostReadRelay.begin_read(
+    mut r: CrossHostReadRelay,
+    target: str,
+    args: hostdb.J,
+    now_ms: u64
+) -> Result<str, str> needs { oscrypto.Native } {
+    let .Some(reference) = args.owned_at("threadId") else { return .Err(CROSS_HOST_UNAVAILABLE) }
+    let b_opt: Option<CrossHostBinding> = .None
+    for b in r.bindings {
+        if b.reference == reference && b.expires_at_ms > now_ms && b.target_thread_id == target {
+            b_opt = .Some(b.clone())
+            break
+        }
+    }
+    let .Some(b) = b_opt else { return .Err(CROSS_HOST_UNAVAILABLE) }
+    let .Some(conn_id) = b.connection_id else { return .Err(CROSS_HOST_UNAVAILABLE) }
+    if r.pending.len() >= MAX_CROSS_HOST_PENDING { return .Err(CROSS_HOST_UNAVAILABLE) }
+
+    let limit: u64 = 30
+    let before: Option<u64> = .None
+    let max_chars: u64 = 2000
+    if args.get("limit").is_some() {
+        let .Some(v) = safe_uint(args, "limit") else { return .Err("Invalid limit.") }
+        if v < 1 || v > 100 { return .Err("Invalid limit.") }
+        limit = v
+    }
+    if args.get("before").is_some() {
+        let .Some(v) = safe_uint(args, "before") else { return .Err("Invalid before.") }
+        before = .Some(v)
+    }
+    if args.get("maxChars").is_some() {
+        let .Some(v) = safe_uint(args, "maxChars") else { return .Err("Invalid maxChars.") }
+        if v < 500 || v > 10000 { return .Err("Invalid maxChars.") }
+        max_chars = v
+    }
+    let request_id = oscrypto.uuid() ?? return .Err(CROSS_HOST_UNAVAILABLE)
+    let frame = hostdb.J.object()
+    frame.set_text("type", "cross-host-read-request")
+    frame.set_text("requestId", request_id)
+    frame.set_text("targetThreadId", target)
+    frame.set_text("reference", reference)
+    frame.set_text("sourceHostId", b.source_host_id)
+    frame.set_text("sourceThreadId", b.source_thread_id)
+    frame.set_text("grantId", b.grant_id)
+    frame.set("timeoutMs", .Int(CROSS_HOST_TIMEOUT_MS.to_i64()))
+    if args.get("limit").is_some() { frame.set("limit", .Int(limit.to_i64())) }
+    if before is .Some(bv) { frame.set("before", .Int(bv.to_i64())) }
+    if args.get("maxChars").is_some() { frame.set("maxChars", .Int(max_chars.to_i64())) }
+    if !r.enqueue_frame(conn_id, frame.serde()) {
+        return .Err(CROSS_HOST_UNAVAILABLE)
+    }
+    r.pending.push(CrossHostPending {
+        request_id: request_id.clone(),
+        connection_id: conn_id,
+        target_thread_id: target.clone(),
+        reference,
+        grant_id: b.grant_id,
+        limit,
+        before,
+        max_chars,
+    })
+    .Ok(request_id)
+}
+
+pub fn CrossHostReadRelay.poll_read(mut r: CrossHostReadRelay, request_id: str) -> Option<Result<hostdb.J, str>> {
+    let found: Option<u64> = .None
+    for i in 0..r.pending.len() {
+        if r.pending[i].request_id == request_id && r.pending[i].done {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = found else { return .None }
+    let .Ok(p) = (try r.pending.remove(idx)) else { return .None }
+    if p.ok_page is .Some(page) {
+        .Some(.Ok(page))
+    } else {
+        .Some(.Err(p.err_msg ?? CROSS_HOST_UNAVAILABLE))
+    }
+}
+
+pub fn CrossHostReadRelay.cancel(mut r: CrossHostReadRelay, request_id: str) {
+    let found: Option<u64> = .None
+    for i in 0..r.pending.len() {
+        if r.pending[i].request_id == request_id { found = .Some(i); break }
+    }
+    let .Some(idx) = found else { return }
+    let conn_id = r.pending[idx].connection_id.clone()
+    let gid = r.pending[idx].grant_id.clone()
+    r.pending[idx].done = true
+    r.pending[idx].err_msg = .Some("Cross-host thread read cancelled.")
+    let _ = r.enqueue_frame(conn_id, "{\"type\":\"cross-host-read-cancel\",\"requestId\":${hostd_core.json_escape(request_id)},\"grantId\":${hostd_core.json_escape(gid)}}")
+}
+
+pub fn CrossHostReadRelay.cancel_thread(mut r: CrossHostReadRelay, thread_id: str) {
+    let ids: Vec<str> = []
+    for p in r.pending {
+        if p.target_thread_id == thread_id && !p.done { ids.push(p.request_id.clone()) }
+    }
+    for id in ids { r.cancel(id) }
+}
+
+pub fn CrossHostReadRelay.respond(mut r: CrossHostReadRelay, conn_id: str, doc: hostdb.J) {
+    let .Some(req_id) = doc.owned_at("requestId") else { return }
+    let idx_opt: Option<u64> = .None
+    for i in 0..r.pending.len() {
+        if r.pending[i].request_id == req_id && !r.pending[i].done {
+            idx_opt = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = idx_opt else { return }
+    let p_conn = r.pending[idx].connection_id.clone()
+    let p_tid = r.pending[idx].target_thread_id.clone()
+    let p_ref = r.pending[idx].reference.clone()
+    let p_gid = r.pending[idx].grant_id.clone()
+    if p_conn != conn_id ||
+       (doc.owned_at("targetThreadId") ?? "") != p_tid ||
+       (doc.owned_at("reference") ?? "") != p_ref ||
+       (doc.owned_at("grantId") ?? "") != p_gid {
+        return
+    }
+    let serialized = doc.serde()
+    if serialized.len() > MAX_CROSS_HOST_FRAME_BYTES {
+        r.pending[idx].done = true
+        r.pending[idx].err_msg = .Some(CROSS_HOST_UNAVAILABLE)
+        return
+    }
+    let outcome = doc.get("outcome") ?? hostdb.J.Null
+    let status = outcome.owned_at("status") ?? ""
+    if status != "ok" {
+        let code = outcome.owned_at("code") ?? ""
+        let msg = match code {
+            "cancelled" => "Cross-host thread read cancelled.",
+            "timeout" => "Cross-host thread read timed out.",
+            "401" | "403" => "The source host refused access to the thread.",
+            "404" => "The referenced thread no longer exists on its host.",
+            "409" => "The source host could not provide complete thread history.",
+            "500" => "The source host could not read the thread.",
+            _ => CROSS_HOST_UNAVAILABLE,
+        }
+        r.pending[idx].done = true
+        r.pending[idx].err_msg = .Some(msg)
+        return
+    }
+    let page = outcome.copy_at("page")
+    let limit = r.pending[idx].limit
+    let before = r.pending[idx].before
+    let max_chars = r.pending[idx].max_chars
+    match checked_page(p_ref, limit, before, max_chars, page) {
+        .Ok(valid_page) => {
+            r.pending[idx].done = true
+            r.pending[idx].ok_page = .Some(valid_page)
+        },
+        .Err(err) => {
+            r.pending[idx].done = true
+            r.pending[idx].err_msg = .Some(err)
+        }
+    }
+}
+
+pub fn read_cross_host_blocking(
+    relay_shared: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>,
+    db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    target: str,
+    args: hostdb.J,
+    timeout_ms: u64
+) -> Result<hostdb.J, str> needs { hostdb.Engine, oscrypto.Native, hostd_transport.NetNative, std.sys.Clock } {
+    let .Some(reference) = args.owned_at("threadId") else { return .Err(CROSS_HOST_UNAVAILABLE) }
+    let grant_params = hostdb.J.object()
+    grant_params.set_text("action", "read")
+    grant_params.set_text("receivingThreadId", target)
+    grant_params.set_text("reference", reference)
+    let grant_res = db_shared.with_mutex { mut db => {
+        try db.exec_op("cross_host_grants", move grant_params)
+    } }
+    let grant_val = match grant_res {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e.message)
+    }
+    if (grant_val.as_str() ?? "") != "active" {
+        return .Err("Cross-host thread read has no active mention grant.")
+    }
+    let now_ms = hostd_core.now_unix_ms()
+    let req_id = match (relay_shared.with_mutex { mut r => r.begin_read(target, args, now_ms) }) {
+        .Ok(id) => id,
+        .Err(e) => return .Err(e)
+    }
+    let deadline = now_ms + timeout_ms
+    loop {
+        if (relay_shared.with_mutex { mut r => r.poll_read(req_id) }) is .Some(done) {
+            return done
+        }
+        if hostd_core.now_unix_ms() >= deadline {
+            relay_shared.with_mutex { mut r => r.cancel(req_id) }
+            let _ = relay_shared.with_mutex { mut r => r.poll_read(req_id) }
+            return .Err("Cross-host thread read timed out.")
+        }
+        let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 20)
+    }
+}
+
+pub fn retire_thread_grants(
+    relay_shared: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>,
+    bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    thread_id: str
+) -> Result<(), str> needs { hostdb.Engine } {
+    let params = hostdb.J.object()
+    params.set_text("action", "retire")
+    params.set_text("receivingThreadId", thread_id)
+    let res = db_shared.with_mutex { mut db => {
+        try db.exec_op("cross_host_grants", move params)
+    } }
+    if res is .Err(e) { return .Err(e.message) }
+    relay_shared.with_mutex { mut r => r.cancel_thread(thread_id) }
+    bus_shared.with_mutex { mut b => {
+        let _ = b.publish("cross-host-thread-grants-retired", "{\"type\":\"cross-host-thread-grants-retired\",\"threadId\":${hostd_core.json_escape(thread_id)}}")
+    } }
+    .Ok(())
+}

@@ -1,0 +1,205 @@
+namespace poracode_cli
+
+// One attempt to replace the active release. The journal on the disk always
+// says how far it came, and nothing is rolled back once the new host could
+// have started.
+priv struct Attempt {
+    lock: PrefixLock,
+    prefix: str,
+    id: str,
+    release: str,
+    root: str,
+    previous: Option<str>,
+    journal: Json,
+    // What the disk held when this attempt last looked.
+    last: Option<Json>,
+    phase: str = "staging",
+    host: Option<Previous> = .None,
+    stop_requested: bool = false,
+    created: bool = false
+}
+
+priv fn journal_is(found: Option<Json>, expected: Option<Json>) -> bool {
+    match (found, expected) { (.Some(a), .Some(b)) => a.same(b), (.None, .None) => true, _ => false }
+}
+
+priv fn Attempt.checkpoint(mut a: Attempt, phase: str) needs { Sys } fails { Failure } {
+    if !journal_is(read_upgrade_journal(a.prefix)?, a.last) { fail Failure { text: "The upgrade journal was replaced." } }
+    let result = try write_journal(a.lock, a.prefix, mut a.journal, phase, .None)
+    if result.is_ok() || journal_is(read_upgrade_journal(a.prefix) ?? .None, .Some(a.journal.clone())) { a.last = .Some(a.journal.clone()) }
+    result?
+}
+
+priv fn Attempt.reach(mut a: Attempt, phase: str) needs { Sys } fails { Failure } { a.phase = phase.clone(); a.checkpoint(phase)? }
+priv fn Attempt.unchanged(a: Attempt) needs { Os } fails { Failure } { check_recovery_state(a.lock, a.prefix, a.previous, a.journal)? }
+
+pub fn perform_upgrade(o: UpgradeOptions) -> Json needs { Sys } fails { Failure } {
+    let recovering = o.resume || o.abandon_journal
+    if o.from is .Some(path) {
+        if told_as(try target(path), "cannot read tarball $path")?.kind != .File { fail Failure { text: "tarball $path is not a regular file" } }
+    }
+    let given = resolve_install_prefix(o.prefix)?
+    let folder = join(given, "releases")
+    if !recovering { told_as(try make_folders(folder, 0o777), "could not create $folder")? }
+    let prefix = told(try canonical_plain(given))?
+    if !same_path(told(try canonical_plain(folder))?, join(prefix, "releases")) { fail Failure { text: "The releases directory is outside the selected prefix." } }
+    let id = "upgrade-${wall_ns() / 1000000}-${Os.own_pid()}"
+    let lock = if recovering { PrefixLock.claim(prefix, "upgrade-recovery")? } else { PrefixLock.acquire(prefix, id)? }
+    let result = try upgrade_locked(o, prefix, id, lock)
+    lock.release()
+    result?
+}
+
+priv fn upgrade_locked(o: UpgradeOptions, prefix: str, id: str, lock: PrefixLock) -> Json needs { Sys } fails { Failure } {
+    refuse_pending_migration(prefix)?
+    let interrupted: Option<Json> = .None
+    if o.resume || o.abandon_journal {
+        let journal = need(read_upgrade_journal(prefix)?, "No interrupted upgrade journal.")?
+        if recover_upgrade(o, prefix, lock, current_release(prefix)?, journal)? is .Some(answer) { return answer }
+        interrupted = .Some(journal)
+    }
+    let previous = current_release(prefix)?
+    if interrupted is .Some(journal) && !journal.at("previousTarget").same(maybe(previous)) { fail Failure { text: "The previous release changed during recovery." } }
+    let tarball = against_current(need(o.from.clone(), "Restaging requires --from <tarball>.")?)
+    check_archive(tarball)?
+    let release = join(join(prefix, "releases"), id)
+    let root = upgrade_profile(prefix)?
+    let journal = new_journal(prefix, id, release, previous)
+    journal.put("nativeProfileRoot", quoted(root))
+    if interrupted is .Some(known) { check_recovery_state(lock, prefix, previous, known)? }
+    let last = read_upgrade_journal(prefix)?
+    let open_journal = if last is .Some(found) { !journal_ended(found) } else { false }
+    if !journal_is(last, interrupted) && (interrupted.is_some() || open_journal) { fail Failure { text: "The upgrade journal changed during staging." } }
+    let a = Attempt { lock: lock.clone(), prefix: prefix.clone(), id: id.clone(), release, root, previous, journal, last }
+    a.checkpoint("staging")?
+    match try a.activate(tarball, o.resume) { .Ok(answer) => answer.clone(), .Err(e) => fail a.explain(e.text) }
+}
+
+priv fn Attempt.activate(mut a: Attempt, tarball: str, resumed: bool) -> Json needs { Sys } fails { Failure } {
+    told_as(try make_folder(a.release), "could not create ${a.release}")?
+    a.created = true
+    extract_archive(tarball, a.release)?
+    let entrypoint = staged_launcher(a.release)?
+    let c = Candidate.inspect(a.release, .None)?
+    let schema = c.required_backup(a.root)?
+    a.journal.put("forwardOnlyMigration", .Bool(schema.is_some()))
+    a.journal.put("nativeHostSha256", quoted(c.digest))
+    a.journal.put("expectedVersion", quoted(c.version))
+    a.journal.put("expectedEntrypointSha256", .Str(file_digest(entrypoint)?))
+    if windows() && (present(join(a.prefix, SERVICE_MARKER))? || present(join(a.root, SERVICE_RECORD))?) {
+        a.journal.put("nativeWindowsService", stage_windows_upgrade(a.prefix, a.root, a.release)?)
+    }
+    a.reach("staged")?
+    if a.previous is .Some(previous) { a.host = Previous.capture(a.prefix, previous, c, a.release, a.root)? }
+    let service = a.stop_owner(c)?
+    a.reach("drained")?
+    a.unchanged()?
+    if c.required_backup(a.root)? != schema { fail Failure { text: "The database migration plan changed during shutdown." } }
+    if schema is .Some(version) {
+        let path = c.capture_backup(a.root, a.prefix, a.id, version)?
+        a.unchanged()?
+        a.journal.put("nativeBackupReceiptSha256", .Str(file_digest(join(path, "poracode-backup.json"))?))
+        a.journal.put("backupPath", .Str(path))
+        a.reach("backup-captured")?
+    }
+    a.unchanged()?
+    let link = join(a.prefix, "current")
+    if (try swap_current_link(a.prefix, a.id, a.release)) is .Err(e) {
+        restore_previous_link(a.lock, a.prefix, link, a.previous) catch { Failure { text } => fail Failure { text: "${e.text}; could not restore the previous link: $text" } }
+        fail e.clone()
+    }
+    a.reach("swapped")?
+    a.reach("candidate-started")?
+    check_recovery_state(a.lock, a.prefix, .Some(a.release.clone()), a.journal)?
+    if !a.journal.is("expectedEntrypointSha256", file_digest(entrypoint)?) || file_digest(c.hostd)? != c.digest { fail Failure { text: "The staged entrypoint changed before launch." } }
+    start_candidate(a.prefix, a.release, c, service, a.lock)?
+    c.qualify(a.lock, a.prefix, a.journal, service, true)?
+    a.checkpoint("complete")?
+    object([("ok", .Bool(true)), ("rolledBack", .Bool(false)), ("prefix", quoted(a.prefix)), ("current", quoted(link)), ("releaseId", quoted(a.id)), ("resumed", .Bool(resumed)),
+        ("backupPath", a.journal.at("backupPath")), ("releaseDir", quoted(a.release))])
+}
+
+// Stop the host of the previous release, once it is certain that its launch
+// can be repeated.
+priv fn Attempt.stop_owner(mut a: Attempt, c: Candidate) -> Option<Service> needs { Sys } fails { Failure } {
+    let service = upgrade_service(a.prefix, a.release, a.root)?
+    let owner = inspect(a.root)
+    if owner.error.is_some() || owner.owner == .Stale { fail Failure { text: "Host owner state is uncertain; upgrade was not activated." } }
+    if owner.owner == .Stopped { if service is .Some(s) { service_wait_stopped(s)? }; return service }
+    let pid = owner.pid ?? 0
+    if pid == 0 { fail Failure { text: "Missing host owner PID." } }
+    let generation = owner_generation(a.root, pid)?
+    let release = told_as(try canonical(join(a.prefix, "current")), "Cannot qualify the current release")?
+    if !same_path(parent(release) ?? "", told(try canonical(join(a.prefix, "releases")))?) { fail Failure { text: "Current release is outside the selected prefix." } }
+    let hostd = release_hostd(release)?
+    if !owner_runs(pid, hostd) { fail Failure { text: "The running owner does not belong to the selected release; upgrade was not activated." } }
+    if service is .Some(s) { service_qualify_running(s, pid)? }
+    let root = canonical_install_path(a.root)?
+    let running = c.control(root, generation, false) catch {
+        Failure { .. } => fail Failure { text: "Cannot verify the running host uses this profile and its default database. Check for --database or an older host before stopping it manually." }
+    }
+    if inspect(a.root).pid != Option.Some(pid) || owner_generation(a.root, pid)? != generation { fail Failure { text: "Host owner changed before shutdown." } }
+    let (_, digest) = c.saved_launch(root)?
+    if !running.is("launchSha256", digest) { fail Failure { text: "The live listener, TLS, relay or supervisor options cannot be reproduced. Save matching settings before upgrading." } }
+    a.begin_drain(digest)?
+    let output = told_as(try capture(background(hostd, ["--host-stop", "--root", a.root.clone(), "--owner-generation", generation])), "Could not request host shutdown")?
+    if !output.exit.ok() { fail Failure { text: "Authenticated host shutdown failed; upgrade was not activated." } }
+    wait_for_retirement(pid, 10000)?
+    if !confirmed_stopped(a.root) { fail Failure { text: "Host shutdown was not confirmed; upgrade was not activated." } }
+    if service is .Some(s) { service_wait_stopped(s)? }
+    service
+}
+
+priv fn Attempt.begin_drain(mut a: Attempt, launch: str) needs { Sys } fails { Failure } {
+    a.unchanged()?
+    let known = need(a.host.clone(), "The host started during upgrade preparation.")?
+    if inspect(a.root).pid != Option.Some(known.pid) || owner_generation(a.root, known.pid)? != known.generation { fail Failure { text: "The previous host owner changed before shutdown." } }
+    a.journal.put("nativeLaunchSha256", quoted(launch))
+    a.checkpoint("draining")?
+    a.stop_requested = true
+    a.phase = "draining"
+}
+
+// Record a failure and say what is left to do. A stop request can have
+// worked although its confirmation failed.
+priv fn Attempt.explain(mut a: Attempt, error: str) -> Failure needs { Sys } {
+    let found = read_upgrade_journal(a.prefix) catch { Failure { text } => return Failure { text } }
+    if !journal_is(found, a.last) { return Failure { text: "$error; preserving a changed upgrade journal." } }
+    if a.stop_requested && (a.phase == "drained" || a.phase == "backup-captured") && a.host is .Some(previous) {
+        a.restart(previous.clone()) catch {
+            Failure { text } => return Failure { text: "$error; previous host recovery was not confirmed: $text. Check service status before running poracode up --root <profile>." }
+        }
+        return Failure { text: "$error; the previous host was restarted and verified." }
+    }
+    let recorded = a.phase.clone()
+    if a.phase == "staging" || a.phase == "staged" {
+        if a.created {
+            a.lock.check() catch { Failure { text } => return Failure { text } }
+            if (try remove_tree(a.release)) is .Err(e) { return Failure { text: "$error Could not remove staged release: ${e.show()}" } }
+        }
+        recorded = "failed"
+    }
+    write_journal(a.lock, a.prefix, mut a.journal, recorded, .Some("Upgrade interrupted; inspect the installation before retrying.")) catch {
+        Failure { text } => return Failure { text: "$error; $text" }
+    }
+    let guidance = if a.stop_requested { " Check service status and the upgrade journal before restarting or resuming." } else { "" }
+    Failure { text: "$error; upgrade journal records $recorded.$guidance" }
+}
+
+priv fn Attempt.restart(mut a: Attempt, previous: Previous) needs { Sys } fails { Failure } {
+    let c = Candidate.inspect(a.release, .Some(a.journal.clone()))?
+    previous.restart(a.lock, a.prefix, mut a.journal, c)?
+}
+
+pub fn run_upgrade(o: UpgradeOptions) -> i64 needs { Sys } {
+    let result = perform_upgrade(o) catch {
+        Failure { text } => {
+            if o.json { say_line(object([("ok", .Bool(false)), ("rolledBack", .Bool(false)), ("detail", quoted(text))]).compact()) } else { warn(text) }
+            return 1
+        }
+    }
+    if o.json { say_line(result.compact()) }
+    else if result.text("detail") is .Some(detail) { say_line(detail) }
+    else if result.text("current") is .Some(current) { say_line("Upgraded $current") }
+    0
+}

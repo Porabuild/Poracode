@@ -1,0 +1,142 @@
+namespace framing
+
+pub const FRAME_KIND_JSON: u8 = 1
+pub const FRAME_KIND_PTY_OUTPUT: u8 = 2
+pub const FRAME_HEADER_BYTES: u64 = 5
+priv const PTY_OUTPUT_HEADER_BYTES: u64 = 20
+
+@derive(Copy, Eq)
+pub struct FrameLimit { pub max_bytes: u64 }
+
+@derive(Copy, Eq)
+pub enum Malformed {
+    EmptyId, LongId, Reversed, Mismatch, Overflow, UnknownKind, Truncated, InvalidUtf8
+}
+
+@derive(Copy, Eq)
+pub enum FrameError {
+    TooLarge { actual: u64, maximum: u64 },
+    Invalid(Malformed)
+}
+
+pub fn FrameError.message(error: FrameError) -> str {
+    match error {
+        .TooLarge { actual, maximum } => "frame payload of $actual bytes exceeds the $maximum-byte limit",
+        .Invalid(kind) => {
+            let why = match kind {
+                .EmptyId => "execution id is empty",
+                .LongId => "execution id is too long",
+                .Reversed => "byte cursors are reversed",
+                .Mismatch => "byte cursor range differs from its output length",
+                .Overflow => "payload length overflows",
+                .UnknownKind => "unknown frame kind",
+                .Truncated => "PTY output header is truncated",
+                .InvalidUtf8 => "execution id is not UTF-8"
+            }
+            "malformed frame: $why"
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FrameLimit.validate(limit: FrameLimit, length: u64) fails { FrameError } {
+    if length > limit.max_bytes { fail .TooLarge { actual: length, maximum: limit.max_bytes } }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn span(start: u64, end: u64, size: u64) fails { FrameError } {
+    if end < start { fail .Invalid(.Reversed) }
+    if end - start != size { fail .Invalid(.Mismatch) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn payload_length(limit: FrameLimit, length: u64) -> u32 fails { FrameError } {
+    limit.validate(length)?
+    if length > 4294967295 { fail .TooLarge { actual: length, maximum: 4294967295 } }
+    length.to_u32()
+}
+
+// Append to storage owned by the sender. A failed validation writes nothing.
+pub fn append_json(mut out: std.bytes.Bytes, limit: FrameLimit, json: [u8]) fails { FrameError } {
+    out.push_u32_be(payload_length(limit, json.len())?)
+    out.push_byte(FRAME_KIND_JSON)
+    out.push_bytes(json)
+}
+
+pub fn encode_json_frame(limit: FrameLimit, json: [u8]) -> std.bytes.Bytes fails { FrameError } {
+    let len = payload_length(limit, json.len())?
+    let out = std.bytes.Bytes.with_capacity(FRAME_HEADER_BYTES + len.to_u64())
+    append_json(mut out, limit, json)?
+    out
+}
+
+priv fn checked_pty(limit: FrameLimit, exec_id: str, start: u64, end: u64, data: [u8]) -> u32 fails { FrameError } {
+    if exec_id.is_empty() { fail .Invalid(.EmptyId) }
+    if exec_id.len() > 4294967295 { fail .Invalid(.LongId) }
+    span(start, end, data.len())?
+    let header = PTY_OUTPUT_HEADER_BYTES + exec_id.len()
+    if data.len() > std.u64.MAX - header { fail .Invalid(.Overflow) }
+    payload_length(limit, header + data.len())?
+}
+
+pub fn encode_pty_output_frame(limit: FrameLimit, exec_id: str, from_byte: u64, to_byte: u64,
+    data: [u8]) -> std.bytes.Bytes fails { FrameError } {
+    let length = checked_pty(limit, exec_id, from_byte, to_byte, data)?
+    let out = std.bytes.Bytes.with_capacity(FRAME_HEADER_BYTES + length.to_u64())
+    out.push_u32_be(length)
+    out.push_byte(FRAME_KIND_PTY_OUTPUT)
+    out.push_u32_be(exec_id.len().to_u32())
+    out.push_str(exec_id)
+    out.push_u64_be(from_byte)
+    out.push_u64_be(to_byte)
+    out.push_bytes(data)
+    out
+}
+
+// The raw PTY data is arbitrary bytes. Only exec_id has been checked as UTF-8.
+// Views are valid until the caller next changes its input buffer.
+@derive(Copy)
+pub struct PtyOutput {
+    pub exec_id: [u8],
+    pub from_byte: u64,
+    pub to_byte: u64,
+    pub data: [u8]
+}
+
+@derive(Copy)
+pub enum Frame { Json([u8]), PtyOutput(PtyOutput) }
+
+@budget(max_heap_allocs: 0)
+pub fn Frame.kind(frame: Frame) -> u8 {
+    match frame { .Json(_) => FRAME_KIND_JSON, .PtyOutput(_) => FRAME_KIND_PTY_OUTPUT }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn decode_pty_output(bytes: [u8]) -> PtyOutput from { bytes } fails { FrameError } {
+    if bytes.len() < PTY_OUTPUT_HEADER_BYTES { fail .Invalid(.Truncated) }
+    let id_len = std.bytes.load_u32_be(bytes, 0).to_u64()
+    let data_at = PTY_OUTPUT_HEADER_BYTES + id_len
+    if data_at > bytes.len() { fail .Invalid(.Truncated) }
+    let id = bytes[4..4 + id_len]
+    if !std.bytes.is_valid_utf8(id) { fail .Invalid(.InvalidUtf8) }
+    let from_byte = std.bytes.load_u64_be(bytes, 4 + id_len)
+    let to_byte = std.bytes.load_u64_be(bytes, 12 + id_len)
+    span(from_byte, to_byte, bytes.len() - data_at)?
+    PtyOutput { exec_id: id, from_byte, to_byte, data: bytes[data_at..bytes.len()] }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn decode_frame(limit: FrameLimit, bytes: [u8]) -> Option<(Frame, u64)> from { bytes } fails { FrameError } {
+    if bytes.len() < FRAME_HEADER_BYTES { return .None }
+    let length = std.bytes.load_u32_be(bytes, 0).to_u64()
+    limit.validate(length)?
+    let total = FRAME_HEADER_BYTES + length
+    if bytes.len() < total { return .None }
+    let payload = bytes[FRAME_HEADER_BYTES..total]
+    let frame: Frame = match bytes[4] {
+        1 => .Json(payload),
+        2 => .PtyOutput(decode_pty_output(payload)?),
+        _ => fail .Invalid(.UnknownKind)
+    }
+    .Some((frame, total))
+}

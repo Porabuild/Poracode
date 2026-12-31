@@ -1,0 +1,47 @@
+namespace opencode
+
+pub const MAX_HEADER_BYTES: u64 = 65536
+pub const MAX_BODY_BYTES: u64 = 16777216
+pub const DEFAULT_TIMEOUT_MS: u64 = 30000
+
+// Preserve the HTTP body for callers checking a native session error. Never
+// retain request headers or credentials in a transport error.
+pub enum OpenCodeClientError {
+    Io { kind: std.sys.IoKind, message: str },
+    MalformedResponse(str),
+    HttpStatus { status: u16, body: str },
+    MalformedJson { context: str, body: str, message: str },
+    InvalidMessage(str)
+}
+
+pub fn OpenCodeClientError.describe(error: OpenCodeClientError) -> str {
+    match error {
+        .Io { message, .. } => "OpenCode transport error: $message",
+        .MalformedResponse(message) => "malformed OpenCode HTTP response: $message",
+        .HttpStatus { status, body } => "OpenCode HTTP status $status: $body",
+        .MalformedJson { context, message, .. } => "malformed JSON in $context: $message",
+        .InvalidMessage(message) => "invalid OpenCode response: $message"
+    }
+}
+
+priv fn invalid_data(message: str) -> OpenCodeClientError {
+    .Io { kind: .Invalid, message: message.clone() }
+}
+
+priv fn truncated(message: str) -> OpenCodeClientError {
+    .Io { kind: .UnexpectedEof, message: message.clone() }
+}
+
+// Rust's unsigned decimal and radix parsers accept an optional leading '+'.
+priv fn unsigned(text: str, base: u64) -> Option<u64> {
+    let first: u64 = if text.starts_with("+") { 1 } else { 0 }
+    if first == text.len() { return .None }
+    let n: u64 = 0
+    for i in first..text.len() {
+        let .Some(nibble) = std.enc.hex_nibble(text.byte(i)) else { return .None }
+        let d = nibble.to_u64()
+        if d >= base || n > (std.u64.MAX - d) / base { return .None }
+        n = n * base + d
+    }
+    .Some(n)
+}

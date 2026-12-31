@@ -1,0 +1,111 @@
+namespace git_helper
+
+// A link target is untrusted path text. Absolute prefixes only choose which
+// components to replay. All actual opens stay relative to pinned handles.
+priv fn link_path(text: str) -> str {
+    if std.os.target() is .Windows { return std.text.lower(slash(text)) }
+    let parts: Vec<str> = []
+    for part in text.split("/") {
+        if !part.is_empty() && part != "." { parts.push(part.clone()) }
+    }
+    if text.starts_with("/") { "/${std.text.join(parts, "/")}" } else { std.text.join(parts, "/") }
+}
+
+priv fn relative_target(base: str, absolute: str) -> str needs { Git, std.sys.Fs } fails { Failure } {
+    let resolved = physical_path(base) ?? ""
+    for path in [resolved, base.clone()] {
+        if !std.path.OsPath.from_str(path).is_absolute() { continue }
+        let prefix = link_path(path)
+        if std.os.target() is .Windows && prefix.starts_with("//?/") {
+            prefix = prefix[4..prefix.len()].clone()
+        }
+        let n = prefix.len()
+        while n > 0 && prefix.byte(n - 1) == 47 { n -= 1 }
+        if !absolute.starts_with(prefix[0..n]) { continue }
+        if absolute.len() == n { return "" }
+        if absolute.byte(n) == 47 { return absolute[n + 1..absolute.len()].clone() }
+    }
+    fail dir_failure(-10001, true)
+}
+
+priv fn close_walk(mut stack: Vec<i64>) needs { Git } {
+    while !stack.is_empty() { Git.dir_close(stack.pop() ?? 0) }
+}
+
+priv fn expand_link(base: str, bytes: [u8], mut stack: Vec<i64>, mut todo: Vec<str>)
+    needs { Git, std.sys.Fs } fails { Failure } {
+    let n = std.bytes.find_byte(bytes, 1, bytes.len(), 0)
+    if n <= 1 || n == bytes.len() { fail dir_failure(-10003, true) }
+    let text = std.text.from_utf8_slice(bytes[1..n]) catch { _ => fail dir_failure(-10003, true) }
+    let target = link_path(text)
+    let absolute = bytes[0] == 2
+    if absolute {
+        target = relative_target(base, target)?
+        close_walk(mut stack)
+    }
+    let parts: Vec<str> = []
+    for item in target.split("/") {
+        if item.is_empty() { continue }
+        if item == "." && !(absolute && std.os.target() is .Windows) { continue }
+        if item == ".." {
+            if std.os.target() is .Windows {
+                if absolute { fail dir_failure(-10003, true) }
+                if !parts.is_empty() { let _ = parts.pop() ?? "" }
+                else if !stack.is_empty() { Git.dir_close(stack.pop() ?? 0) }
+                else { fail dir_failure(-10001, true) }
+                continue
+            }
+        } else if !valid_part(item) { fail dir_failure(-10003, true) }
+        parts.push(item.clone())
+    }
+    while !parts.is_empty() { todo.push(parts.pop() ?? "") }
+}
+
+priv fn walk_handles(root: i64, base: str, parts: Vec<str>, follow: bool, mut stack: Vec<i64>)
+    -> i64 needs { Git, std.sys.Fs } fails { Failure } {
+    let todo = parts.clone()
+    todo.reverse()
+    let hops: u64 = 0
+    while !todo.is_empty() {
+        let part = todo.pop() ?? ""
+        if part == ".." {
+            if stack.is_empty() { fail dir_failure(-10001, true) }
+            Git.dir_close(stack.pop() ?? 0)
+            continue
+        }
+        if !valid_part(part) { fail dir_failure(-10003, true) }
+        let parent = if stack.is_empty() { root } else { stack[stack.len() - 1] }
+        let next = open_dir(root, parent, part)
+        if next == -10004 && follow {
+            hops += 1
+            if std.os.target() is .Windows && hops > 63 { fail dir_failure(-10002, true) }
+            if !(std.os.target() is .Windows) && hops > 40 { fail dir_failure(-10005, true) }
+            // Read only links into scratch storage. If a link was replaced by
+            // a directory between opens, the new handle is still no-follow.
+            let bytes = Vec.filled<u8>(32770, 0)
+            next = open_component(root, parent, part, mut bytes)
+            if next == 0 {
+                expand_link(base, bytes, mut stack, mut todo)?
+                continue
+            }
+        }
+        if next <= 0 { fail dir_failure(next, true) }
+        stack.push(next)
+    }
+    if !stack.is_empty() { return stack.pop() ?? 0 }
+    let fresh = open_dir(root, root, "")
+    if fresh <= 0 { fail dir_failure(fresh, true) }
+    fresh
+}
+
+priv fn open_beneath(root: i64, base: str, parts: Vec<str>, follow: bool)
+    -> i64 needs { Git, std.sys.Fs } fails { Failure } {
+    if parts.is_empty() { return root }
+    for part in parts { if !valid_part(part) { fail dir_failure(-10003, true) } }
+    let stack: Vec<i64> = []
+    let dir = walk_handles(root, base, parts, follow, mut stack) catch {
+        Failure { reason } => { close_walk(mut stack); fail Failure { reason } }
+    }
+    close_walk(mut stack)
+    dir
+}

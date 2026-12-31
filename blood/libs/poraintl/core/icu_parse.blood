@@ -1,0 +1,414 @@
+namespace poraintl
+
+priv const ICU_SIMPLE: u32 = 0
+priv const ICU_PLURAL: u32 = 1
+priv const ICU_SELECTORDINAL: u32 = 2
+priv const ICU_SELECT: u32 = 3
+priv const ICU_NUMBER: u32 = 4
+
+priv const TAG_OPEN: u32 = 1
+priv const TAG_CLOSE: u32 = 2
+priv const TAG_SELF_CLOSING: u32 = 3
+
+@derive(Copy)
+priv struct Span {
+    start: u64 = 0
+    end: u64 = 0
+}
+
+@derive(Copy)
+priv struct ArgHeader {
+    name: Span
+    kind: u32
+    body_start: u64
+    body_end: u64
+}
+
+@derive(Copy)
+priv struct OffsetParse {
+    offset: i64
+    next: u64
+}
+
+@derive(Copy)
+priv struct Branch {
+    selector: Span
+    body: Span
+    next: u64
+}
+
+@derive(Copy)
+priv struct TagToken {
+    kind: u32
+    name_start: u64
+    name_end: u64
+    next: u64
+    tag_id: u32
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn skip_ws(src: [u8], pos: u64, end: u64) -> u64 {
+    let i = pos
+    while i < end && is_ws(src[i]) { i += 1 }
+    i
+}
+
+priv fn trim_span(src: [u8], start: u64, end: u64) -> Span {
+    let a = skip_ws(src, start, end)
+    let b = end
+    while b > a && is_ws(src[b - 1]) { b -= 1 }
+    Span { start: a, end: b }
+}
+
+priv fn is_quote_starter(b: u8, in_plural: bool) -> bool {
+    b == '{' || b == '}' || (in_plural && b == '#')
+}
+
+// Scans from an opening `'` at `pos` (where `src[pos+1]` starts an ICU quote)
+// for its matching closing `'`, skipping doubled `''` pairs.
+priv fn scan_quoted_end(src: [u8], pos: u64, end: u64, in_plural: bool) -> Option<u64> {
+    if pos + 1 >= end || !is_quote_starter(src[pos + 1], in_plural) { return .None }
+    let i = pos + 2
+    while i < end {
+        if src[i] == '\'' {
+            if i + 1 < end && src[i + 1] == '\'' {
+                i += 2
+            } else {
+                return .Some(i)
+            }
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+// Peeks `{name, plural, ...}` or `{name, selectordinal, ...}` at `open_pos`.
+priv fn is_plural_arg_open(src: [u8], open_pos: u64, end: u64) -> bool {
+    let .Some(c1) = find_top_comma(src, open_pos + 1, end) else { return false }
+    let .Some(c2) = find_top_comma(src, c1 + 1, end) else { return false }
+    let typ = trim_span(src, c1 + 1, c2)
+    let slice = src[typ.start..typ.end]
+    std.bytes.eq(slice, b"plural") || std.bytes.eq(slice, b"selectordinal")
+}
+
+// Finds matching `}` for `{` at `open_pos`, tracking per-depth plural state so
+// ICU apostrophe quoting of `#` inside plural branches never breaks brace balance.
+priv fn find_matching_brace(src: [u8], open_pos: u64, end: u64, in_plural: bool, is_branch: bool) -> Option<u64> {
+    if open_pos >= end || src[open_pos] != '{' { return .None }
+    let is_branch_stack: [bool; 40] = [false; 40]
+    let in_plural_stack: [bool; 40] = [false; 40]
+    is_branch_stack[0] = is_branch
+    in_plural_stack[0] = if is_branch { in_plural } else { is_plural_arg_open(src, open_pos, end) }
+    let depth = 1u32
+    let i = open_pos + 1
+    while i < end {
+        let b = src[i]
+        let top = (depth - 1).to_u64()
+        if b == '\'' {
+            if i + 1 < end && src[i + 1] == '\'' {
+                i += 2
+                continue
+            }
+            let q_plural = is_branch_stack[top] && in_plural_stack[top]
+            let .Some(qend) = scan_quoted_end(src, i, end, q_plural) else {
+                i += 1
+                continue
+            }
+            i = qend + 1
+            continue
+        }
+        if b == '{' {
+            if depth >= 40 { return .None }
+            let next_branch = !is_branch_stack[top]
+            is_branch_stack[depth.to_u64()] = next_branch
+            in_plural_stack[depth.to_u64()] = if next_branch {
+                in_plural_stack[top]
+            } else {
+                is_plural_arg_open(src, i, end)
+            }
+            depth += 1
+        } else if b == '}' {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn is_valid_arg_name(s: [u8]) -> bool {
+    if s.len() == 0 { return false }
+    let i = 0u64
+    while i < s.len() {
+        let b = s[i]
+        if is_ws(b) || b == '{' || b == '}' || b == ',' || b == '#' || b == '\'' {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn find_top_comma(src: [u8], start: u64, end: u64) -> Option<u64> {
+    let i = start
+    while i < end {
+        let b = src[i]
+        if b == ',' { return .Some(i) }
+        if b == '{' || b == '}' { return .None }
+        i += 1
+    }
+    .None
+}
+
+priv fn parse_arg_header(src: [u8], inner_start: u64, inner_end: u64) -> Option<ArgHeader> {
+    let c1 = find_top_comma(src, inner_start, inner_end)
+    let .Some(comma1) = c1 else {
+        let name = trim_span(src, inner_start, inner_end)
+        if !is_valid_arg_name(src[name.start..name.end]) { return .None }
+        return .Some(ArgHeader { name, kind: ICU_SIMPLE, body_start: inner_end, body_end: inner_end })
+    }
+    let name = trim_span(src, inner_start, comma1)
+    if !is_valid_arg_name(src[name.start..name.end]) { return .None }
+    let c2 = find_top_comma(src, comma1 + 1, inner_end)
+    let .Some(comma2) = c2 else {
+        let typ = trim_span(src, comma1 + 1, inner_end)
+        if std.bytes.eq(src[typ.start..typ.end], b"number") {
+            return .Some(ArgHeader { name, kind: ICU_NUMBER, body_start: inner_end, body_end: inner_end })
+        }
+        return .None
+    }
+    let typ = trim_span(src, comma1 + 1, comma2)
+    let ts = src[typ.start..typ.end]
+    let kind = if std.bytes.eq(ts, b"plural") { ICU_PLURAL }
+        else if std.bytes.eq(ts, b"selectordinal") { ICU_SELECTORDINAL }
+        else if std.bytes.eq(ts, b"select") { ICU_SELECT }
+        else if std.bytes.eq(ts, b"number") { ICU_NUMBER }
+        else { return .None }
+    .Some(ArgHeader { name, kind, body_start: comma2 + 1, body_end: inner_end })
+}
+
+priv fn parse_i64_digits(s: [u8]) -> Option<i64> {
+    if s.len() == 0 { return .None }
+    let neg = false
+    let i = 0u64
+    if s[0] == '-' {
+        neg = true
+        i = 1
+        if s.len() == 1 { return .None }
+    }
+    let acc = 0u64
+    while i < s.len() {
+        let b = s[i]
+        if b < '0' || b > '9' { return .None }
+        let d = (b - '0').to_u64()
+        if acc > 922_337_203_685_477_580u64 { return .None }
+        acc = acc * 10 + d
+        if !neg && acc > 9_223_372_036_854_775_807u64 { return .None }
+        if neg && acc > 9_223_372_036_854_775_808u64 { return .None }
+        i += 1
+    }
+    if neg {
+        if acc == 9_223_372_036_854_775_808u64 { return .Some(std.i64.MIN) }
+        .Some(0i64 - acc.to_i64())
+    } else {
+        .Some(acc.to_i64())
+    }
+}
+
+priv fn parse_plural_offset(src: [u8], start: u64, end: u64) -> Option<OffsetParse> {
+    let i = skip_ws(src, start, end)
+    if i + 7 > end || !std.bytes.eq(src[i..i + 7], b"offset:") {
+        return .Some(OffsetParse { offset: 0, next: i })
+    }
+    let num_start = skip_ws(src, i + 7, end)
+    let j = num_start
+    while j < end && src[j] >= '0' && src[j] <= '9' { j += 1 }
+    if j == num_start { return .None }
+    if j < end && !is_ws(src[j]) { return .None }
+    let .Some(val) = parse_i64_digits(src[num_start..j]) else { return .None }
+    .Some(OffsetParse { offset: val, next: j })
+}
+
+priv fn next_branch(src: [u8], pos: u64, end: u64, is_plural: bool) -> Option<Branch> {
+    let s_start = skip_ws(src, pos, end)
+    if s_start >= end { return .None }
+    let i = s_start
+    while i < end && !is_ws(src[i]) && src[i] != '{' && src[i] != '}' { i += 1 }
+    if i == s_start { return .None }
+    let s_end = i
+    let brace = skip_ws(src, s_end, end)
+    if brace >= end || src[brace] != '{' { return .None }
+    let .Some(close) = find_matching_brace(src, brace, end, is_plural, true) else { return .None }
+    .Some(Branch {
+        selector: Span { start: s_start, end: s_end },
+        body: Span { start: brace + 1, end: close },
+        next: close + 1,
+    })
+}
+
+priv fn parse_exact_selector(sel: [u8]) -> Option<i64> {
+    if sel.len() < 2 || sel[0] != '=' { return .None }
+    parse_i64_digits(sel[1..sel.len()])
+}
+
+priv fn is_valid_plural_selector(sel: [u8]) -> bool {
+    if sel.len() == 0 { return false }
+    if sel[0] == '=' { return parse_exact_selector(sel).is_some() }
+    std.bytes.eq(sel, b"zero") || std.bytes.eq(sel, b"one") || std.bytes.eq(sel, b"two") ||
+        std.bytes.eq(sel, b"few") || std.bytes.eq(sel, b"many") || std.bytes.eq(sel, b"other")
+}
+
+priv fn parse_number_style_token(tok: [u8]) -> Option<NumberStyle> {
+    if tok.len() == 0 || std.bytes.eq(tok, b"decimal") {
+        return .Some(NumberStyle { kind: NUM_DECIMAL, min_frac: 0, max_frac: 3, use_grouping: true })
+    }
+    if std.bytes.eq(tok, b"integer") {
+        return .Some(NumberStyle { kind: NUM_INTEGER, min_frac: 0, max_frac: 0, use_grouping: true })
+    }
+    if std.bytes.eq(tok, b"percent") {
+        return .Some(NumberStyle { kind: NUM_PERCENT, min_frac: 0, max_frac: 0, use_grouping: true })
+    }
+    if std.bytes.eq(tok, b"compact") || std.bytes.eq(tok, b"compact-short") {
+        return .Some(NumberStyle { kind: NUM_COMPACT_SHORT, min_frac: 0, max_frac: 1, use_grouping: true })
+    }
+    .None
+}
+
+priv fn is_tag_char(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+priv fn parse_tag_id(name: [u8]) -> u32 {
+    if name.len() == 0 || name.len() > 10 { return NO_TAG_ID }
+    let acc = 0u64
+    let i = 0u64
+    while i < name.len() {
+        let b = name[i]
+        if b < '0' || b > '9' { return NO_TAG_ID }
+        acc = acc * 10 + (b - '0').to_u64()
+        if acc >= NO_TAG_ID.to_u64() { return NO_TAG_ID }
+        i += 1
+    }
+    acc.to_u32()
+}
+
+priv fn try_parse_tag(src: [u8], pos: u64, end: u64) -> Option<TagToken> {
+    if pos + 2 >= end || src[pos] != '<' { return .None }
+    let i = pos + 1
+    let closing = false
+    if src[i] == '/' {
+        closing = true
+        i += 1
+    }
+    let name_start = i
+    while i < end && is_tag_char(src[i]) { i += 1 }
+    let name_end = i
+    if name_end == name_start || name_end - name_start > 32 { return .None }
+    if closing {
+        if i >= end || src[i] != '>' { return .None }
+        let tid = parse_tag_id(src[name_start..name_end])
+        return .Some(TagToken { kind: TAG_CLOSE, name_start, name_end, next: i + 1, tag_id: tid })
+    }
+    if i < end && src[i] == ' ' { i += 1 }
+    if i + 1 < end && src[i] == '/' && src[i + 1] == '>' {
+        let tid = parse_tag_id(src[name_start..name_end])
+        return .Some(TagToken { kind: TAG_SELF_CLOSING, name_start, name_end, next: i + 2, tag_id: tid })
+    }
+    if i == name_end && i < end && src[i] == '>' {
+        let tid = parse_tag_id(src[name_start..name_end])
+        return .Some(TagToken { kind: TAG_OPEN, name_start, name_end, next: i + 1, tag_id: tid })
+    }
+    .None
+}
+
+priv fn find_matching_close_tag(src: [u8], start: u64, end: u64, name: [u8], in_plural: bool) -> Option<u64> {
+    let depth = 0u32
+    let i = start
+    while i < end {
+        let b = src[i]
+        if b == '\'' {
+            if i + 1 < end && src[i + 1] == '\'' { i += 2; continue }
+            let .Some(qend) = scan_quoted_end(src, i, end, in_plural) else { i += 1; continue }
+            i = qend + 1
+            continue
+        }
+        if b == '{' {
+            let .Some(close) = find_matching_brace(src, i, end, in_plural, false) else { return .None }
+            i = close + 1
+            continue
+        }
+        if b == '<' {
+            let .Some(tok) = try_parse_tag(src, i, end) else { i += 1; continue }
+            let tname = src[tok.name_start..tok.name_end]
+            if std.bytes.eq(tname, name) {
+                if tok.kind == TAG_OPEN { depth += 1 }
+                else if tok.kind == TAG_CLOSE {
+                    if depth == 0 { return .Some(i) }
+                    depth -= 1
+                }
+            }
+            i = tok.next
+            continue
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn validate_range(src: [u8], start: u64, end: u64, in_plural: bool, depth: u32) -> bool {
+    if depth > MAX_ICU_DEPTH { return false }
+    let i = start
+    while i < end {
+        let b = src[i]
+        if b == '\'' {
+            if i + 1 < end && src[i + 1] == '\'' { i += 2; continue }
+            let .Some(qend) = scan_quoted_end(src, i, end, in_plural) else { i += 1; continue }
+            i = qend + 1
+            continue
+        }
+        if b == '}' { return false }
+        if b == '{' {
+            let .Some(close) = find_matching_brace(src, i, end, in_plural, false) else { return false }
+            let .Some(hdr) = parse_arg_header(src, i + 1, close) else { return false }
+            if hdr.kind == ICU_NUMBER {
+                let tok = trim_span(src, hdr.body_start, hdr.body_end)
+                if parse_number_style_token(src[tok.start..tok.end]).is_none() { return false }
+            } else if hdr.kind == ICU_PLURAL || hdr.kind == ICU_SELECTORDINAL || hdr.kind == ICU_SELECT {
+                let is_p = hdr.kind != ICU_SELECT
+                let pos = hdr.body_start
+                if is_p {
+                    let .Some(off) = parse_plural_offset(src, pos, hdr.body_end) else { return false }
+                    pos = off.next
+                }
+                let has_other = false
+                let branches = 0u32
+                while true {
+                    let next_pos = skip_ws(src, pos, hdr.body_end)
+                    if next_pos >= hdr.body_end { break }
+                    let .Some(br) = next_branch(src, next_pos, hdr.body_end, is_p) else { return false }
+                    let sel = src[br.selector.start..br.selector.end]
+                    if is_p && !is_valid_plural_selector(sel) { return false }
+                    if std.bytes.eq(sel, b"other") { has_other = true }
+                    if !validate_range(src, br.body.start, br.body.end, is_p, depth + 1) { return false }
+                    branches += 1
+                    pos = br.next
+                }
+                if !has_other || branches == 0 { return false }
+            }
+            i = close + 1
+            continue
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn validate_icu(pattern: [u8]) -> bool {
+    if pattern.len() > MAX_MESSAGE_BYTES { return false }
+    if !std.bytes.is_valid_utf8(pattern) { return false }
+    validate_range(pattern, 0, pattern.len(), false, 0)
+}

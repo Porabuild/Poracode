@@ -1,0 +1,248 @@
+namespace hostd_ws
+
+pub const MAX_CROSS_HOST_BINDINGS: u64 = 4096
+pub const MAX_CROSS_HOST_PENDING: u64 = 256
+pub const MAX_CROSS_HOST_FRAME_BYTES: u64 = 524288
+pub const MAX_CROSS_HOST_BODY_BYTES: u64 = 8192
+pub const MAX_CROSS_HOST_TTL_MS: u64 = 3600000
+pub const CROSS_HOST_TIMEOUT_MS: u64 = 60000
+pub const CROSS_HOST_UNAVAILABLE: str = "The referenced thread could not be read from its host."
+
+pub struct CrossHostBinding {
+    pub reference: str
+    pub connection_id: Option<str>
+    pub target_thread_id: str
+    pub source_host_id: str
+    pub source_thread_id: str
+    pub grant_id: str
+    pub expires_at_ms: u64
+}
+
+pub struct CrossHostSocket {
+    pub id: str
+    pub principal: str
+    pub nonce: str
+    pub generation: u64
+    pub superseded: Vec<str> = []
+    pub outbound: Vec<str> = []
+}
+
+pub struct CrossHostPending {
+    pub request_id: str
+    pub connection_id: str
+    pub target_thread_id: str
+    pub reference: str
+    pub grant_id: str
+    pub limit: u64
+    pub before: Option<u64>
+    pub max_chars: u64
+    pub done: bool = false
+    pub ok_page: Option<hostdb.J> = .None
+    pub err_msg: Option<str> = .None
+}
+
+pub struct CrossHostReadRelay {
+    pub epoch: str
+    pub key: Vec<u8>
+    pub desktop_attached: bool = false
+    pub generation: u64 = 0
+    pub sockets: Vec<CrossHostSocket> = []
+    pub bindings: Vec<CrossHostBinding> = []
+    pub pending: Vec<CrossHostPending> = []
+}
+
+pub fn CrossHostReadRelay.new() -> CrossHostReadRelay needs { oscrypto.Native } {
+    CrossHostReadRelay {
+        epoch: oscrypto.uuid() ?? "00000000-0000-4000-8000-000000000000",
+        key: oscrypto.random(32) ?? [],
+    }
+}
+
+priv fn valid_cross_host_id(s: str, max_units: u64) -> bool {
+    if s.is_empty() || hostd_core.utf16_len(s) > max_units { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 { return false }
+    }
+    true
+}
+
+priv fn is_allowed_reg_key(k: str) -> bool {
+    match k {
+        "targetThreadId" | "reference" | "sourceHostId" | "sourceThreadId" |
+        "grantId" | "responder" | "socketNonce" | "ttlMs" => true,
+        _ => false
+    }
+}
+
+priv fn hmac_b64url(key: [u8], payload: str) -> Option<str> needs { oscrypto.Native } {
+    let digest = oscrypto.hmac(key, std.bytes.of_str(payload))?
+    .Some(std.enc.base64_str(digest, .UrlNoPad))
+}
+
+priv fn parse_ttl_ms(doc: hostdb.J) -> Option<u64> {
+    let raw = doc.get("ttlMs")?
+    match raw {
+        .Int(v) => if v >= 1 && v.to_u64() <= MAX_CROSS_HOST_TTL_MS { .Some(v.to_u64()) } else { .None },
+        .Big(v) => if v >= 1 && v <= MAX_CROSS_HOST_TTL_MS { .Some(v) } else { .None },
+        _ => .None
+    }
+}
+
+pub fn CrossHostReadRelay.connect_socket(mut r: CrossHostReadRelay, id: str, principal: str, nonce: str) -> bool {
+    if !hostd_core.valid_uuid_v4(nonce) { return false }
+    for s in r.sockets {
+        if s.principal == principal && s.nonce == nonce { return false }
+    }
+    r.generation += 1
+    r.sockets.push(CrossHostSocket {
+        id: id.clone(),
+        principal: principal.clone(),
+        nonce: nonce.clone(),
+        generation: r.generation,
+    })
+    true
+}
+
+pub fn CrossHostReadRelay.disconnect_socket(mut r: CrossHostReadRelay, id: str) {
+    let kept_s: Vec<CrossHostSocket> = []
+    for s in r.sockets {
+        if s.id != id { kept_s.push(s.clone()) }
+    }
+    r.sockets = kept_s
+    let kept_b: Vec<CrossHostBinding> = []
+    for b in r.bindings {
+        if b.connection_id != .Some(id.clone()) { kept_b.push(b.clone()) }
+    }
+    r.bindings = kept_b
+    for i in 0..r.pending.len() {
+        if r.pending[i].connection_id == id && !r.pending[i].done {
+            r.pending[i].done = true
+            r.pending[i].err_msg = .Some(CROSS_HOST_UNAVAILABLE)
+        }
+    }
+}
+
+pub fn CrossHostReadRelay.take_outbound_frames(mut r: CrossHostReadRelay, id: str) -> Vec<str> {
+    for i in 0..r.sockets.len() {
+        if r.sockets[i].id == id {
+            let out = r.sockets[i].outbound.clone()
+            r.sockets[i].outbound = []
+            return out
+        }
+    }
+    []
+}
+
+pub fn CrossHostReadRelay.enqueue_frame(mut r: CrossHostReadRelay, id: str, frame_json: str) -> bool {
+    for i in 0..r.sockets.len() {
+        if r.sockets[i].id == id {
+            r.sockets[i].outbound.push(frame_json.clone())
+            return true
+        }
+    }
+    false
+}
+
+pub fn CrossHostReadRelay.register(
+    mut r: CrossHostReadRelay,
+    principal: str,
+    body: hostdb.J,
+    now_ms: u64
+) -> Option<str> needs { oscrypto.Native } {
+    if principal.is_empty() || r.key.len() != 32 || !body.is_object() { return .None }
+    for k in body.keys() {
+        if !is_allowed_reg_key(k) { return .None }
+    }
+    if body.get("reference") is .Some(.Null) { return .None }
+    if body.get("socketNonce") is .Some(.Null) { return .None }
+
+    let target_thread_id = body.owned_at("targetThreadId")?
+    let source_host_id = body.owned_at("sourceHostId")?
+    let source_thread_id = body.owned_at("sourceThreadId")?
+    let grant_id = body.owned_at("grantId")?
+    let responder = body.owned_at("responder")?
+    let ttl_ms = parse_ttl_ms(body)?
+
+    let expected_ref: Option<str> = .None
+    if body.get("reference") is .Some(rv) {
+        let s = rv.as_str()?
+        expected_ref = .Some(s.to_owned())
+    }
+    let socket_nonce: Option<str> = .None
+    if body.get("socketNonce") is .Some(nv) {
+        let s = nv.as_str()?
+        socket_nonce = .Some(s.to_owned())
+    }
+
+    if !valid_cross_host_id(target_thread_id, 512) ||
+       !valid_cross_host_id(source_thread_id, 512) ||
+       !valid_cross_host_id(source_host_id, 256) ||
+       !hostd_core.valid_uuid_v4(grant_id) {
+        return .None
+    }
+
+    let owner = hmac_b64url(r.key, "[\"principal\",${hostd_core.json_escape(principal)}]")?
+    let proof_input = "[\"reference\",${hostd_core.json_escape(target_thread_id)},${hostd_core.json_escape(source_host_id)},${hostd_core.json_escape(source_thread_id)},${hostd_core.json_escape(grant_id)},${hostd_core.json_escape(r.epoch)},${hostd_core.json_escape(owner)},${hostd_core.json_escape(responder)}]"
+    let proof = hmac_b64url(r.key, proof_input)?
+    let ref_json = "{\"sourceHostId\":${hostd_core.json_escape(source_host_id)},\"sourceThreadId\":${hostd_core.json_escape(source_thread_id)},\"grantId\":${hostd_core.json_escape(grant_id)},\"brokerEpoch\":${hostd_core.json_escape(r.epoch)},\"owner\":${hostd_core.json_escape(owner)},\"responder\":${hostd_core.json_escape(responder)},\"proof\":${hostd_core.json_escape(proof)}}"
+    let reference = "xhost-thread-read:v2.${std.enc.base64_str(std.bytes.of_str(ref_json), .UrlNoPad)}"
+    if reference.len() > 2048 { return .None }
+    if expected_ref is .Some(want) {
+        if want != reference { return .None }
+    }
+
+    let active: Vec<CrossHostBinding> = []
+    let has_ref = false
+    for b in r.bindings {
+        if b.expires_at_ms > now_ms {
+            if b.reference == reference { has_ref = true }
+            active.push(b.clone())
+        }
+    }
+    r.bindings = active
+    if r.bindings.len() >= MAX_CROSS_HOST_BINDINGS && !has_ref { return .None }
+
+    let conn_id: Option<str> = .None
+    if responder == "managed" && socket_nonce.is_none() && r.desktop_attached {
+        conn_id = .None
+    } else if responder == "relay" && socket_nonce is .Some(nonce) {
+        let matched_idx: Option<u64> = .None
+        for i in 0..r.sockets.len() {
+            if r.sockets[i].principal == principal && r.sockets[i].nonce == nonce {
+                matched_idx = .Some(i)
+                break
+            }
+        }
+        let .Some(idx) = matched_idx else { return .None }
+        if r.sockets[idx].superseded.len() >= MAX_CROSS_HOST_BINDINGS { return .None }
+        for sup in r.sockets[idx].superseded {
+            if sup == reference { return .None }
+        }
+        let gen = r.sockets[idx].generation
+        conn_id = .Some(r.sockets[idx].id.clone())
+        for i in 0..r.sockets.len() {
+            if r.sockets[i].principal == principal && r.sockets[i].generation < gen && r.sockets[i].superseded.len() < MAX_CROSS_HOST_BINDINGS {
+                r.sockets[i].superseded.push(reference.clone())
+            }
+        }
+    } else {
+        return .None
+    }
+
+    let updated: Vec<CrossHostBinding> = []
+    for b in r.bindings {
+        if b.reference != reference { updated.push(b.clone()) }
+    }
+    updated.push(CrossHostBinding {
+        reference: reference.clone(),
+        connection_id: conn_id,
+        target_thread_id,
+        source_host_id,
+        source_thread_id,
+        grant_id,
+        expires_at_ms: now_ms + ttl_ms,
+    })
+    r.bindings = updated
+    .Some(reference)
+}

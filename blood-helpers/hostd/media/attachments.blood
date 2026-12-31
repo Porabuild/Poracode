@@ -1,0 +1,193 @@
+namespace hostd_media
+
+pub const MAX_ATTACHMENT_BYTES: u64 = 16777216
+pub const MAX_UPLOAD_BODY_BYTES: u64 = 22442326
+priv const MAX_ENCODED_BYTES: u64 = 22369624 // ceil(16MiB/3)*4
+
+pub struct AttachmentRecord {
+    pub id: str
+    pub mime_type: str
+    pub size_bytes: u64
+    pub filename: Option<str> = .None
+}
+
+pub struct StoredAttachment {
+    pub record: AttachmentRecord
+    pub bytes: Vec<u8>
+}
+
+@derive(Copy, Eq)
+pub enum AttachmentError {
+    InvalidRequest
+    UnsupportedMimeType
+    TooLarge
+    NotFound
+    Storage
+}
+
+pub fn AttachmentError.http_status(e: AttachmentError) -> u64 {
+    match e {
+        .InvalidRequest | .UnsupportedMimeType => 400,
+        .TooLarge => 413,
+        .NotFound => 404,
+        .Storage => 500,
+    }
+}
+
+pub fn AttachmentError.wire_code(e: AttachmentError) -> str {
+    match e {
+        .InvalidRequest | .UnsupportedMimeType => "invalid_attachment",
+        .TooLarge => "attachment_too_large",
+        .NotFound => "attachment_not_found",
+        .Storage => "attachment_store_error",
+    }
+}
+
+pub fn AttachmentError.message(e: AttachmentError) -> str {
+    match e {
+        .InvalidRequest | .UnsupportedMimeType => "The request is not a valid attachment upload.",
+        .TooLarge => "The attachment exceeds the 16 MiB limit.",
+        .NotFound => "Attachment not found.",
+        .Storage => "The attachment could not be stored or read.",
+    }
+}
+
+pub fn is_allowed_attachment_mime(mime: str) -> bool {
+    mime == "image/png" || mime == "image/jpeg" || mime == "image/webp" || mime == "image/gif"
+        || mime == "text/plain" || mime == "application/pdf" || mime == "application/json"
+}
+
+pub fn is_attachment_id(id: str) -> bool {
+    hostd_core.is_valid_sha256_hex(id)
+}
+
+pub fn AttachmentRecord.to_json(r: AttachmentRecord) -> str {
+    let base = "{\"id\":${hostd_core.json_escape(r.id)},\"mimeType\":${hostd_core.json_escape(r.mime_type)},\"sizeBytes\":${r.size_bytes}"
+    if r.filename is .Some(name) {
+        "$base,\"filename\":${hostd_core.json_escape(name)}}"
+    } else {
+        "$base}"
+    }
+}
+
+priv fn validate_filename(name: str) -> bool {
+    if name.len() > 1020 { return false }
+    let chars: u64 = 0
+    for ch in name.chars() {
+        chars += 1
+        let code = ch.to_u64().to_u32()
+        if chars > 255 || code < 32 || (code >= 127 && code <= 159) { return false }
+    }
+    true
+}
+
+priv fn normalize_filename_val(val: hostdb.J) -> Result<Option<str>, AttachmentError> {
+    if val.is_null() { return .Ok(.None) }
+    let .Some(raw) = val.as_str() else { return .Err(.InvalidRequest) }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .Ok(.None) }
+    if !validate_filename(trimmed) { return .Err(.InvalidRequest) }
+    .Ok(.Some(trimmed.clone()))
+}
+
+pub fn attachments_root(base_dir: str) -> str {
+    std.path.join(base_dir, "attachments")
+}
+
+pub fn attachment_put_json(base_dir: str, body: hostdb.J) -> Result<AttachmentRecord, AttachmentError>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    if !body.is_object() { return .Err(.InvalidRequest) }
+    let .Some(mime_v) = body.str_at("mimeType") else { return .Err(.InvalidRequest) }
+    let mime = mime_v.to_owned()
+    let .Some(encoded) = body.str_at("dataBase64") else { return .Err(.InvalidRequest) }
+    if encoded.len() > MAX_ENCODED_BYTES { return .Err(.TooLarge) }
+    let .Some(bytes) = hostd_core.strict_base64_decode(encoded) else { return .Err(.InvalidRequest) }
+    let filename: Option<str> = if body.get("filename") is .Some(fv) {
+        match normalize_filename_val(fv.to_owned()) {
+            .Ok(f) => f,
+            .Err(e) => return .Err(e)
+        }
+    } else {
+        .None
+    }
+    attachment_put(base_dir, mime, bytes, filename)
+}
+
+pub fn attachment_put(base_dir: str, mime: str, bytes: [u8], filename: Option<str>) -> Result<AttachmentRecord, AttachmentError>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    if !is_allowed_attachment_mime(mime) { return .Err(.UnsupportedMimeType) }
+    if bytes.len() > MAX_ATTACHMENT_BYTES { return .Err(.TooLarge) }
+    let clean_name: Option<str> = .None
+    if filename is .Some(raw) {
+        let trimmed = raw.trim()
+        if !trimmed.is_empty() {
+            if !validate_filename(trimmed) { return .Err(.InvalidRequest) }
+            clean_name = .Some(trimmed.clone())
+        }
+    }
+    let root = attachments_root(base_dir)
+    std.sys.Fs.make_dir_all(root) catch { std.sys.IoError { .. } => return .Err(.Storage) }
+    let .Some(digest) = oscrypto.sha256(bytes) else { return .Err(.Storage) }
+    let id = std.enc.hex_str(digest)
+    let record = AttachmentRecord {
+        id: id.clone(),
+        mime_type: mime.clone(),
+        size_bytes: bytes.len(),
+        filename: clean_name,
+    }
+    let body_path = std.path.join(root, id)
+    let sidecar_path = std.path.join(root, "$id.json")
+    let existed = (try std.sys.Fs.exists(body_path)).ok() == .Some(true)
+    hostd_core.replace_private_file(body_path, bytes) catch {
+        std.sys.IoError { .. } => return .Err(.Storage)
+    }
+    let sidecar = "${record.to_json()}\n"
+    hostd_core.replace_private_file(sidecar_path, std.bytes.of_str(sidecar)) catch {
+        std.sys.IoError { .. } => {
+            if !existed {
+                let _ = try { std.sys.Fs.remove(body_path)?; true } catch { std.sys.IoError { .. } => false }
+            }
+            return .Err(.Storage)
+        }
+    }
+    .Ok(record)
+}
+
+pub fn attachment_get(base_dir: str, id: str) -> Result<StoredAttachment, AttachmentError>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    if !is_attachment_id(id) { return .Err(.InvalidRequest) }
+    let root = attachments_root(base_dir)
+    let sidecar_path = std.path.join(root, "$id.json")
+    let sidecar_stat = match hostd_core.lstat_info(sidecar_path) {
+        .Ok(.Some(s)) => s,
+        .Ok(.None) => return .Err(.NotFound),
+        .Err(_) => return .Err(.Storage),
+    }
+    if !sidecar_stat.is_file() || sidecar_stat.size > 65536 { return .Err(.Storage) }
+    let .Some(sidecar_bytes) = hostd_core.read_regular_bounded(sidecar_path, 65536) else { return .Err(.Storage) }
+    let sidecar_text = std.text.from_utf8(sidecar_bytes) catch { std.Malformed { .. } => return .Err(.Storage) }
+    let doc = hostdb.parse_json(sidecar_text) catch { hostdb.Unreadable { .. } => return .Err(.Storage) }
+    let .Some(rec_id) = doc.str_at("id") else { return .Err(.Storage) }
+    let .Some(rec_mime) = doc.str_at("mimeType") else { return .Err(.Storage) }
+    let .Some(rec_size) = doc.unsigned_at("sizeBytes") else { return .Err(.Storage) }
+    if rec_id != id || !is_allowed_attachment_mime(rec_mime) || rec_size > MAX_ATTACHMENT_BYTES {
+        return .Err(.Storage)
+    }
+    let body_path = std.path.join(root, id)
+    let body_stat = match hostd_core.lstat_info(body_path) {
+        .Ok(.Some(s)) => s,
+        .Ok(.None) => return .Err(.NotFound),
+        .Err(_) => return .Err(.Storage),
+    }
+    if !body_stat.is_file() || body_stat.size != rec_size || body_stat.size > MAX_ATTACHMENT_BYTES {
+        return .Err(.Storage)
+    }
+    let .Some(bytes) = hostd_core.read_regular_bounded(body_path, MAX_ATTACHMENT_BYTES) else { return .Err(.Storage) }
+    let .Some(digest) = oscrypto.sha256(bytes) else { return .Err(.Storage) }
+    if std.enc.hex_str(digest) != id { return .Err(.Storage) }
+    let fname: Option<str> = if doc.str_at("filename") is .Some(f) { .Some(f.to_owned()) } else { .None }
+    .Ok(StoredAttachment {
+        record: AttachmentRecord { id: rec_id.to_owned(), mime_type: rec_mime.to_owned(), size_bytes: rec_size, filename: fname },
+        bytes,
+    })
+}

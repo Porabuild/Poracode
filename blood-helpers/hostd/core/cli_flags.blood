@@ -1,0 +1,92 @@
+namespace hostd_core
+
+pub struct ServeOptions {
+    pub root: Option<str> = .None
+    pub host: str = "127.0.0.1"
+    pub port: u16 = 0
+    pub port_explicit: bool = false
+    pub shutdown_drain_ms: u64 = 10000
+    pub exit_on_stdin_eof: bool = false
+    pub hostdb_writer: Option<str> = .None
+    pub execd: Option<str> = .None
+    pub mcp_relay: Option<str> = .None
+    pub credstore: Option<str> = .None
+    pub database: Option<str> = .None
+    pub web_root: Option<str> = .None
+    pub acp_manifests: Option<str> = .None
+    pub mint_pairing_token: bool = false
+    pub session_ttl_ms: Option<u64> = .None
+    pub framed_ipc: bool = false
+    pub framed_ipc_token: Option<str> = .None
+    pub supervisor_framed_addr: Option<str> = .None
+    pub supervisor_framed_token: Option<str> = .None
+    pub hook_ingress: bool = false
+    pub hook_secret: Option<str> = .None
+    pub tls_cert: Option<str> = .None
+    pub tls_key: Option<str> = .None
+    pub relay_url: Option<str> = .None
+    pub relay_addr: Option<str> = .None
+    pub relay_server_id: Option<str> = .None
+    pub relay_secret: Option<str> = .None
+    pub relay_origin_secret: Option<str> = .None
+    pub trusted_proxies: Option<str> = .None
+    pub log_level: Option<str> = .None
+    pub log_max_bytes: u64 = 10485760
+    pub log_max_files: u32 = 5
+    pub desktop_ipc: bool = false
+    pub desktop_fd3: bool = false
+    pub delegated_owner: bool = false
+    pub data_fence: Option<str> = .None
+    pub owner_generation: Option<str> = .None
+    pub supervisor_executable: Option<str> = .None
+    pub device_hub_root: Option<str> = .None
+    pub device_hub_abi: Option<str> = .None
+    pub supervisor_entry: Option<str> = .None
+    pub electron_run_as_node: bool = false
+    pub host_control: bool = false
+    pub server_banner: bool = false
+    pub open_browser: bool = false
+    pub profile_namespace: str = "default"
+    pub staging: bool = false
+    pub host_mode: str = "helper"
+    pub build_version: Option<str> = .None
+    pub build_revision: Option<str> = .None
+    pub build_entrypoint_sha256: Option<str> = .None
+    pub build_root: Option<str> = .None
+    pub build_layout_kind: Option<str> = .None
+}
+
+pub enum Command {
+    Hello
+    HelperPlanV1 { resources: Option<str> }
+    TlsProbeStdio
+    ReadSchemaVersion { database: Option<str> }
+    SshProbe { port: u16 }
+    Serve(ServeOptions)
+    Submode { flag: str, args: Vec<str> }
+}
+
+pub struct CliError { pub message: str }
+
+priv fn bad_cli(msg: str) -> CliError { CliError { message: msg.clone() } }
+
+priv fn known_submode(flag: str) -> bool {
+    match flag {
+        "--acp-terminal" | "--acp-transport" | "--backup-database" | "--checkpoint-snapshot" |
+        "--codex-transport" | "--dev-servers-stdio" | "--device-hub-stdio" | "--device-launch-stdio" |
+        "--device-preview-stdio" | "--drain-audit-v1" | "--finalize-custody-snapshot" |
+        "--forge-http-stdio" | "--forward-stdio" | "--host-stop" | "--internal-read-wsl-resolv-conf" |
+        "--local-image-thumb-v1" | "--managed-stdio-v2" | "--mcp-private-temp-stdio" |
+        "--muse-transport" | "--offline-import-stdio" | "--one-shot-transport" |
+        "--own-desktop-v1" | "--own-desktop-v2" | "--own-headless-v1" | "--own-writer-v1" |
+        "--pi-transport" | "--plugin-digest-stdio" | "--probe-lease" | "--provider-registry-stdio" |
+        "--provider-store-read" | "--push-gateway-stdio" | "--queue-spill" |
+        "--remote-http-bridge-v1" | "--runtime-download-stdio" | "--shell-listeners-v1" |
+        "--ssh-environment-v1" | "--ssh-owner-status" | "--ssh-pair" | "--ssh-pick-port" |
+        "--ssh-transport" | "--upgrade-admit" | "--upgrade-backup" | "--upgrade-config" |
+        "--upgrade-plan" | "--upgrade-status" | "--upgrade-verify-backup" |
+        "--usage-http-stdio" | "--windows-process-ticks-v1" | "--windows-registry-path-stdio" |
+        "--wsl-staging-v1" => true,
+        _ => false
+    }
+}

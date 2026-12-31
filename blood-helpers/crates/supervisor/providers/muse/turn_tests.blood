@@ -1,0 +1,228 @@
+namespace muse
+
+priv fn prompted() -> MuseClient needs { std.sys.Random, std.sys.Clock } fails { MuseClientError } {
+    let c = MuseClient.new(.Standard)
+    let _ = c.send_prompt("session-1","Ping")?
+    c
+}
+
+test "send_prompt_streams_items_deltas_tools_and_completion" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let request = c.send_prompt("session-1","List the files")?
+        assert wire.string(request,"method") == "turn/start"
+        let params = parameters(request)
+        assert wire.string(params,"sessionId") == "session-1" && wire.string(params,"displayText") == "List the files"
+        assert wire.field(params,"input") == wire.parse(r#"[{"type":"text","text":"List the files"}]"#)?
+        assert wire.field(params,"commandId").is_str() && params.get_view("reasoningEffort").is_none()
+        let start = ack(mut c,1,"turn-1","started")?
+        assert start.events.len() == 1 && start.events[0] is .TurnStarted { turn_id: "turn-1", .. }
+        let duplicate = notify(mut c,"turn/started",r#"{"sessionId":"session-1","turnId":"turn-1","commandId":"command-1"}"#)?
+        assert duplicate.events.is_empty()
+        let item = notify(mut c,"item/started",r#"{"item":{"itemId":"item-1","kind":"agentMessage","status":"inProgress","text":""}}"#)?
+        assert item.events.len() == 1 && item.events[0] is .Item(row) && row.item_id == "item-1"
+        let a = notify(mut c,"item/delta",r#"{"itemId":"item-1","field":"text","delta":"Hel"}"#)?
+        let b = notify(mut c,"item/delta",r#"{"itemId":"item-1","delta":"lo"}"#)?
+        assert a.events[0] is .ContentDelta(chunk) && chunk.stream == .AssistantText && chunk.delta == "Hel"
+        assert b.events[0] is .ContentDelta(chunk) && chunk.stream == .AssistantText && chunk.delta == "lo"
+        let final = notify(mut c,"item/completed",r#"{"item":{"itemId":"item-1","kind":"agentMessage","status":"completed","text":"Hello"}}"#)?
+        assert final.events.len() == 1 && final.events[0] is .Item(row) && row.text == .Some("Hello")
+        let begin_tool = notify(mut c,"item/started",r#"{"item":{"itemId":"item-2","kind":"toolCall","status":"inProgress","tool":"bash","callId":"call-1","args":"{\"command\":\"ls\"}","displayLabel":"{\"active\":\"Running ls\"}"}}"#)?
+        assert begin_tool.events.len() == 2 && begin_tool.events[0] is .Item(row) && row.kind == "toolCall"
+        assert begin_tool.events[1] is .ToolCall(t) && t.phase == .Started && t.status == .Running && t.title == .Some("Running ls")
+        let completed_tool = notify(mut c,"item/completed",r#"{"item":{"itemId":"item-2","kind":"toolCall","status":"completed","tool":"bash","callId":"call-1","args":"{\"command\":\"ls\"}","visibleOutput":"a.txt","displayLabel":"{\"done\":\"Ran ls\"}"}}"#)?
+        assert completed_tool.events.len() == 2 && completed_tool.events[0] is .Item(row) && row.kind == "toolCall"
+        assert completed_tool.events[1] is .ToolCall(_)
+        if completed_tool.events[1] is .ToolCall(tool) {
+            assert tool.phase == .Completed && tool.status == .Success && tool.item_id == "item-2"
+            assert tool.call_id == .Some("call-1") && tool.name == "bash" && tool.title == .Some("Ran ls")
+            assert tool.args == .Some(wire.parse(r#"{"command":"ls"}"#)?) && tool.result == .Some("a.txt")
+        }
+        let result = done(mut c,"turn-1","completed")?
+        assert result.events[0] is .TurnCompleted(t) && t.turn_id == "turn-1" && t.status == .Completed &&
+            t.error.is_none() && t.model_access_failure.is_none()
+        assert !c.busy()
+    }
+}
+
+test "send_prompt_classifies_the_model_access_rejection" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let _ = c.start_session(MuseStartSession { workspace_root: "/tmp/project", model: "muse-spark-1.3-contributor" })?
+        let _ = start_result(mut c,1)?
+        let _ = c.send_prompt("session-1","Ping")?
+        let _ = ack(mut c,2,"turn-1","started")?
+        let step = notify(mut c,"turn/completed",r#"{"sessionId":"session-1","turnId":"turn-1","terminal":"failed","error":{"kind":"modelError","message":"model `muse-spark-1.3` does not exist or you lack access [request_id=abc-123]","retryable":false}}"#)?
+        assert step.events.len() == 1 && step.events[0] is .TurnCompleted(_)
+        if step.events[0] is .TurnCompleted(t) {
+            assert t.status == .Failed && t.error is .Some(e) && e.kind == "modelError" && e.retryable == .Some(false)
+            assert t.model_access_failure is .Some(f) && f.model_id == "muse-spark-1.3" && f.message.contains("does not exist or you lack access")
+        }
+    }
+}
+
+test "send_prompt_keeps_other_failures_unclassified" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = prompted()?
+        let _ = ack(mut c,1,"turn-1","started")?
+        let step = notify(mut c,"turn/completed",r#"{"sessionId":"session-1","turnId":"turn-1","terminal":"failed","error":{"kind":"stepLimit","message":"the step limit was reached","retryable":true}}"#)?
+        assert step.events[0] is .TurnCompleted(t) && t.status == .Failed && t.model_access_failure.is_none() &&
+            t.error is .Some(e) && e.kind == "stepLimit"
+    }
+}
+
+test "send_prompt_maps_cancelled_and_unknown_terminals" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        for terminal in ["cancelled","futureTerminal"] {
+            let c = prompted()?
+            let _ = ack(mut c,1,"turn-1","started")?
+            let step = done(mut c,"turn-1",terminal)?
+            assert step.events[0] is .TurnCompleted(t) && t.error.is_none()
+            if step.events[0] is .TurnCompleted(completion) {
+                if terminal == "cancelled" { assert completion.status == .Cancelled }
+                else { assert completion.status == .Unknown("futureTerminal") }
+            }
+        }
+    }
+}
+
+test "send_prompt_handles_a_completion_that_arrives_before_the_ack" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = prompted()?
+        let start = notify(mut c,"turn/started",r#"{"sessionId":"session-1","turnId":"turn-1"}"#)?
+        assert start.events.len() == 1 && start.events[0] is .TurnStarted { .. }
+        let _ = notify(mut c,"item/started",r#"{"item":{"itemId":"i","kind":"agentMessage","text":""}}"#)?
+        let _ = notify(mut c,"item/completed",r#"{"item":{"itemId":"i","kind":"agentMessage","text":"Fast"}}"#)?
+        assert done(mut c,"turn-1","completed")?.events.is_empty()
+        assert c.busy()
+        let complete = ack(mut c,1,"turn-1","started")?
+        assert complete.events.len() == 1 && complete.events[0] is .TurnCompleted(t) && t.turn_id == "turn-1" && t.status == .Completed
+        assert !c.busy()
+    }
+}
+
+test "send_prompt_ignores_notifications_for_other_sessions" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = prompted()?
+        let _ = ack(mut c,1,"turn-1","started")?
+        assert notify(mut c,"session/goalChanged",r#"{"sessionId":"other"}"#)?.events.is_empty()
+        assert notify(mut c,"turn/completed",r#"{"sessionId":"other","turnId":"turn-1","terminal":"failed"}"#)?.events.is_empty()
+        assert done(mut c,"turn-1","completed")?.events[0] is .TurnCompleted(t) && t.turn_id == "turn-1"
+    }
+}
+
+test "send_prompt_reports_turn_start_rpc_errors" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = prompted()?
+        let frame = wire.parse(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32030,"message":"command rejected","data":{"kind":"commandRejected","retryable":false}}}"#)?
+        let result = try feed(mut c,frame)
+        assert result is .Err(.Rpc(_)) && !c.busy()
+        if result is .Err(.Rpc(error)) {
+            assert error.method == "turn/start" && error.code == -32030 && error.kind == .Some("commandRejected")
+            assert error.retryable == .Some(false) && error.message == "command rejected"
+        }
+    }
+}
+
+test "send_prompt_answers_approval_server_requests" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = prompted()?
+        let request = wire.parse(r#"{"jsonrpc":"2.0","id":7,"method":"approval/request","params":{"approvalId":"approval-1"}}"#)?
+        let step = feed(mut c,request)?
+        assert step.events[0] is .Request(req) && req.id == .Some(std.json.Value.from_u64(7)) && req.method == "approval/request"
+        assert step.outbound == .Some(wire.parse(r#"{"jsonrpc":"2.0","id":7,"result":{}}"#)?)
+        let _ = ack(mut c,1,"turn-1","started")?
+        assert done(mut c,"turn-1","completed")?.events[0] is .TurnCompleted(_)
+    }
+}
+
+test "send_prompt_rejects_empty_prompts_and_sessions_without_writing" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        assert (try c.send_prompt("session-1","   ")) is .Err(.InvalidMessage(s)) && s.contains("prompt")
+        assert (try c.send_prompt("  ","Ping")) is .Err(.InvalidMessage(s)) && s.contains("session id")
+        assert c.sent_commands().is_empty() && !c.busy()
+    }
+}
+
+test "reasoning_deltas_add_part_boundaries_and_output_maps_to_command_output" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = prompted()?
+        let _ = ack(mut c,1,"turn-1","started")?
+        let _ = notify(mut c,"item/started",r#"{"item":{"itemId":"item-1","kind":"reasoning","status":"inProgress"}}"#)?
+        let a = notify(mut c,"item/delta",r#"{"itemId":"item-1","field":"summary.0","delta":"Plan"}"#)?
+        let b = notify(mut c,"item/delta",r#"{"itemId":"item-1","field":"summary.1","delta":"Step 1"}"#)?
+        let d = notify(mut c,"item/delta",r#"{"itemId":"item-1","field":"text","delta":"more"}"#)?
+        let _ = notify(mut c,"item/started",r#"{"item":{"itemId":"item-2","kind":"toolCall","status":"inProgress","tool":"bash","args":{}}}"#)?
+        let e = notify(mut c,"item/delta",r#"{"itemId":"item-2","field":"output","delta":"out"}"#)?
+        assert a.events[0] is .ContentDelta(chunk) && chunk.stream == .ReasoningText && chunk.delta == "Plan"
+        assert b.events[0] is .ContentDelta(chunk) && chunk.stream == .ReasoningText && chunk.delta == "\n\nStep 1"
+        assert d.events[0] is .ContentDelta(chunk) && chunk.stream == .ReasoningText && chunk.delta == "more"
+        assert e.events[0] is .ContentDelta(chunk) && chunk.stream == .CommandOutput && chunk.delta == "out"
+        assert done(mut c,"turn-1","completed")?.events[0] is .TurnCompleted(_)
+    }
+}
+
+test "steer_can_arrive_inline_or_start_a_follow_up_before_the_next_prompt" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        for inline in [false,true] {
+            let c = MuseClient.new(.Standard)
+            let _ = c.send_prompt("s","hello")?
+            assert ack(mut c,1,"one","started")?.events[0] is .TurnStarted { turn_id: "one", .. }
+            let _ = feed(mut c,wire.parse(r#"{"jsonrpc":"2.0","id":"poracode-steer-1","result":{"status":"accepted","turnId":"one","commandId":"follow"}}"#)?)?
+            if inline {
+                let _ = notify(mut c,"item/completed",r#"{"sessionId":"s","item":{"itemId":"user","kind":"userMessage","commandId":"follow","steered":true}}"#)?
+                assert done(mut c,"one","completed")?.events[0] is .TurnCompleted(t) && t.turn_id == "one"
+            } else {
+                assert done(mut c,"one","completed")?.events.is_empty() && c.busy()
+                let next = notify(mut c,"turn/started",r#"{"sessionId":"s","turnId":"next","commandId":"follow"}"#)?
+                assert next.events[0] is .TurnStarted { turn_id: "next", .. }
+                assert done(mut c,"next","completed")?.events[0] is .TurnCompleted(t) && t.turn_id == "next"
+            }
+            let _ = c.send_prompt("s","again")?
+            let _ = ack(mut c,2,"two","started")?
+            assert done(mut c,"two","completed")?.events[0] is .TurnCompleted(t) && t.turn_id == "two"
+        }
+    }
+}
+
+test "resumed_predecessor_cannot_claim_a_queued_prompt" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = prompted()?
+        assert notify(mut c,"turn/started",r#"{"turnId":"old","commandId":"previous"}"#)?.events.is_empty()
+        assert ack(mut c,1,"new","queued")?.events.is_empty()
+        assert done(mut c,"old","completed")?.events.is_empty()
+        assert notify(mut c,"turn/started",r#"{"turnId":"new"}"#)?.events[0] is .TurnStarted { turn_id: "new", .. }
+        assert done(mut c,"new","completed")?.events[0] is .TurnCompleted(t) && t.turn_id == "new"
+    }
+}
+
+test "send_prompt_surfaces_a_queued_turn_when_it_starts" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = prompted()?
+        assert ack(mut c,1,"turn-1","queued")?.events.is_empty()
+        let started = notify(mut c,"turn/started",r#"{"sessionId":"session-1","turnId":"turn-1"}"#)?
+        assert started.events.len() == 1 && started.events[0] is .TurnStarted { turn_id: "turn-1", .. }
+        assert done(mut c,"turn-1","completed")?.events[0] is .TurnCompleted(t) && t.turn_id == "turn-1"
+    }
+}
+
+test "classify_model_access_failure_matches_only_the_exact_sentence" {
+    let selected: Option<str> = .Some("muse-spark-1.3")
+    for valid in [
+        "model `muse-spark-1.3-contributor` does not exist or you lack access [request_id=abc].",
+        "model \"muse-spark-1.3\" does not exist or you lack access",
+        "MODEL `MUSE-SPARK-1.3` DOES NOT EXIST OR YOU LACK ACCESS",
+        "model muse-spark-1.3 does not exist or you lack access"
+    ] {
+        assert classify_model_access_failure("modelError",valid,.Some(false),selected).is_some()
+    }
+    let message = "model `muse-spark-1.3` does not exist or you lack access"
+    assert classify_model_access_failure("modelError","model `muse-ember-1.0` does not exist or you lack access",.Some(false),selected).is_none()
+    assert classify_model_access_failure("authRequired",message,.Some(false),selected).is_none()
+    assert classify_model_access_failure("modelError",message,.Some(true),selected).is_none()
+    assert classify_model_access_failure("modelError",message,.None,selected).is_none()
+    assert classify_model_access_failure("modelError","$message and more",.Some(false),selected).is_none()
+    assert classify_model_access_failure("modelError",message,.Some(false),.None).is_some()
+    assert classify_model_access_failure("modelError","model `gpt-5` does not exist or you lack access",.Some(false),.None).is_none()
+}

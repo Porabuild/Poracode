@@ -255,7 +255,8 @@ impl TerminalProvider {
 }
 
 /// The hooks files in the user's home that terminal providers have written.
-pub(super) const HOOK_FILES: [(&str, &HookFile); 4] = [
+pub(super) const HOOK_FILES: [(&str, &HookFile); 5] = [
+    ("claude", &claude::LEFTOVER_HOOKS),
     ("codex", &codex::LEFTOVER_HOOKS),
     ("commandcode", &commandcode::USER_HOOKS.file),
     ("copilot", &copilot::USER_HOOKS.file),

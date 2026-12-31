@@ -1,0 +1,201 @@
+namespace poracode_cli
+
+// The commands that administer the running host. They print on the output
+// stream, and report a failure in the same form as the server CLI.
+
+pub fn administers(command: str) -> bool { match command { "run" | "-p" | "--print" | "providers" | "projects" | "auth" | "clients" | "pairings" | "plugins" | "mcp" | "sessions" | "configure" | "init-tls" | "tui" | "setup" => true, _ => false } }
+
+pub fn report(reason: str, json: bool) -> i64 needs { Os } {
+    let text = redacted(reason)
+    let folded = std.text.ascii_lower_str(text)
+    // The words after the last `control` count, as long as they are on its line.
+    let lost = folded.contains("enoent")
+    for line in folded.split("\n") {
+        let at = std.bytes.find(line, 0, line.len(), "control")
+        if at < line.len() { let rest = line[at + 7..line.len()].clone(); lost = lost || rest.contains("unavailable") || rest.contains("reached") }
+    }
+    let hint = if lost { " Start poracode serve with the same --base-dir, or run poracode doctor." } else { "" }
+    if json { say_line(object([("ok", .Bool(false)), ("error", .Str("${text.replace(LINE, "\n")}$hint"))]).compact()) }
+    else { warn_text("[poracode] ${std.text.join(text.split(LINE).map(|line| terminal_text(line)), "\n")}$hint\n") }
+    1
+}
+
+pub fn print_reply(value: Json, json: bool) needs { Os } { say_line(if json { value.compact() } else { value.pretty() }) }
+
+// Refuses a change without the name of its target, before the host hears of it.
+priv fn confirm(call: AdminCall, command: Json) needs { Os } fails { Failure } {
+    if call.given.on("yes") { return }
+    let asks = interactive(call.json)
+    match command.text("action") ?? "" {
+        "providers-remove" => {
+            if !asks { fail Failure { text: "Profile removal deletes its saved configuration and environment values. Pass --yes with the explicit profile ID to confirm; history is preserved. Use supported auth logout before removal to sign out the provider account." } }
+            let id = command.text("instanceId") ?? ""
+            if script_trim(ask("Remove saved profile ${terminal_text(id)} and its configuration/environment values? Type its ID to confirm: ")?) != id { fail Failure { text: "Profile removal cancelled." } }
+        },
+        "mcp-remove" => {
+            if !asks { fail Failure { text: "MCP removal deletes this saved user-server configuration. Pass --yes with its exact ID to confirm. OAuth credentials and running sessions are managed separately." } }
+            let id = command.text("serverId") ?? ""
+            confirm_exact("Remove saved MCP server ${terminal_text(id)} configuration? Type its exact ID to confirm: ", id, "MCP configuration removal cancelled.")?
+        },
+        "sessions-stop" | "sessions-update" => {
+            if call.action != "stop" && call.action != "archive" && call.action != "done" { return }
+            if !asks { fail Failure { text: "Session ${call.action} retires its live runtime. Pass --yes with the exact thread ID to confirm. Existing history-retention settings still apply." } }
+            let id = command.text("threadId") ?? ""
+            confirm_exact("${call.action} session ${terminal_text(id)}? Type its exact ID to confirm: ", id, "Session ${call.action} cancelled.")?
+        },
+        _ => {}
+    }
+}
+
+priv fn choose_provider(call: AdminCall, link: Link) -> str needs { Sys } fails { Failure } {
+    let request: Vec<(str, Json)> = [("action", quoted("providers-list"))]
+    if call.given.text("wsl") is .Some(distro) && !distro.is_empty() { request.push(("wslDistro", .Str(distro))) }
+    let found = link.ask(object(request))?.at("providers").items().filter(|entry| entry.is_true("installed"))
+    if found.is_empty() { fail Failure { text: "No installed providers. Run providers catalog, then providers install <id>." } }
+    for i in 0..found.len() { warn_text("${i + 1}. ${terminal_text(found[i].text("label") ?? "")} (${terminal_text(found[i].text("kind") ?? "")})\n") }
+    let at = need(chosen(ask("Provider number: ")?, found.len()), "Invalid provider selection.")?
+    need(found[at].text("kind"), UNEXPECTED)?
+}
+
+// A login that offers several methods needs one of them. Older hosts do not
+// say which they prefer; then a terminal login stays first.
+priv fn choose_method(command: Json, link: Link) -> Json needs { Sys } fails { Failure } {
+    let request = command.clone()
+    request.put("action", quoted("auth-methods"))
+    let found = link.ask(request)?
+    let preferred = found.at(if found.has("terminalPreferred") { "terminalPreferred" } else { "terminalLogin" }).as_bool() == Option.Some(true)
+    let methods = found.at("methods").items()
+    if preferred || methods.len() < 2 { return command.clone() }
+    for i in 0..methods.len() { warn_text("${i + 1}. ${terminal_text(methods[i].text("name") ?? "")} (${terminal_text(methods[i].text("id") ?? "")}; ${terminal_text(methods[i].text("type") ?? "")})\n") }
+    let method = methods[need(chosen(ask("Authentication method number: ")?, methods.len()), "Invalid authentication method selection.")?].clone()
+    if method.is("type", "env_var") {
+        let names = method.at("variables").items().map(|v| v.text("name") ?? "").filter(|name| matches(.Variable, name) && name != "__proto__")
+        let options = if names.is_empty() { "--env-file <JSON>" } else { std.text.join(names.map(|name| "--prompt-env $name"), " ") }
+        fail Failure { text: "This method uses environment credentials. For a compatible saved profile, run providers configure <profile-id> $options; other providers need their supported server environment setup. This does not create an upstream account." }
+    }
+    let out = command.clone()
+    out.put("methodId", .Str(need(method.text("id"), UNEXPECTED)?))
+    out
+}
+
+priv fn show_pairing(call: AdminCall, link: Link, grant: Json) needs { Sys } fails { Failure } {
+    let shape = Shape.Open([part("id", any_text()), part("pairingUrl", some_text()), part("expiresAt", any_text()), part("scopes", list_of(any_text())), optional("label", any_text())])
+    let found = expect(shape, grant)?
+    let id = found.text("id") ?? ""
+    let url = found.text("pairingUrl") ?? ""
+    if call.given.on("qr") {
+        let .Some(code) = qr_text(url) else {
+            // Nobody can use a grant that was never shown.
+            let _ = link.ask(object([("action", quoted("pairings-revoke")), ("pairingId", .Str(id))])) catch { Failure { .. } => fail Failure { text: "QR generation failed and grant revocation was not confirmed. Run pairings list with the same --base-dir." } }
+            fail Failure { text: "The amount of data is too big to be stored in a QR Code" }
+        }
+        warn_text(code)
+    }
+    if call.json { print_reply(grant, true); return }
+    let label = if found.has("label") && found.text("label") != Option.Some("") { "Label: ${found.at("label").compact()}\n" } else { "" }
+    say("Pairing: $id\n${label}Expires: ${found.text("expiresAt") ?? ""}\nScopes: ${std.text.join(names_in(found, "scopes"), ", ")}\n$url\nRevoke: poracode pairings revoke $id (use the same --base-dir)\n")
+}
+
+priv fn finish_login(call: AdminCall, link: Link, command: Json, started: Json) needs { Sys } fails { Failure } {
+    if started.is_true("authenticated") { print_reply(object([("authenticated", .Bool(true)), ("agentKind", command.at("agentKind"))]), call.json); return }
+    let session = need(started.text("sessionId"), UNEXPECTED)?
+    if !matches(.Uuid, session) { fail Failure { text: UNEXPECTED } }
+    relay_login(link, session)?
+    let request = command.clone()
+    request.put("action", quoted("auth-methods"))
+    request.remove("methodId")
+    let after = link.ask(request)?
+    if !after.has("provider") { fail Failure { text: UNEXPECTED } }
+    print_reply(object([("loginCompleted", .Bool(true)), ("provider", after.at("provider"))]), call.json)
+}
+
+pub fn administer(move call: AdminCall, profile: str) needs { Sys } fails { Failure } {
+    let g = call.given.clone()
+    let asks = interactive(call.json)
+    let guided = call.guided()
+    let replaces = call.group == "mcp" && call.action == "configure"
+    if guided && !asks { fail Failure { text: "Guided MCP creation requires a terminal without --json. Scripts use mcp add <server-id> --config-file JSON or --config-stdin." } }
+    if g.on("config-stdin") && terminal(0) { fail Failure { text: "--config-stdin reads a definition from a pipe. Use --config-file JSON in a terminal." } }
+    if replaces && !g.on("yes") && !asks { fail Failure { text: "MCP configure replaces the full saved definition. Pass --yes with its exact ID to confirm; omitted optional values take their defaults." } }
+    let id = call.id ?? ""
+    let defines = call.group == "mcp" && (replaces || call.action == "add")
+    let server: Option<Json> = if defines && !guided { .Some(mcp_definition(read_definition(g.text("config-file"), .McpServer)?, id)?) } else { .None }
+    if g.on("env-stdin") && terminal(0) { fail Failure { text: "--env-stdin reads JSON from a pipe. Use --prompt-env NAME for hidden terminal entry." } }
+    if g.has("prompt-env") && !asks { fail Failure { text: "--prompt-env requires an interactive terminal without --json. Use --env-file or --env-stdin for scripts." } }
+    let picks_provider = call.group == "auth" && call.action != "list" && id.is_empty()
+    if picks_provider && !asks { fail Failure { text: "Specify a provider ID. Run poracode providers list --json." } }
+    let configures = call.group == "providers" && call.action == "configure"
+    let picks_profile = configures && id.is_empty()
+    if picks_profile && !asks { fail Failure { text: "Specify a profile ID for scripts. Run providers list --json." } }
+    let asks_names = configures && asks && environment_sources(g) == 0 && !g.has("name") && !g.on("enable") && !g.on("disable") && !g.has("config-file")
+    let environment: Option<Json> = .None
+    if g.text("env-file") is .Some(path) && !path.is_empty() {
+        environment = .Some(need(fit(.Named(.Variable, [any_text()]), read_json_file(path)?), "Invalid environment JSON file. Use supported environment names and string values; nothing was saved.")?)
+    }
+    let config: Option<Json> = .None
+    if !defines && g.text("config-file") is .Some(path) && !path.is_empty() { config = .Some(read_json_file(path)?) }
+    // Everything that a script can get wrong is refused before the host is asked.
+    if !picks_provider && !picks_profile && !defines { confirm(call, admin_request(call, environment, config)?)? }
+    if g.on("env-stdin") { environment = .Some(read_environment(.None)?) }
+    let link = connect(profile)?
+    if picks_provider { call.id = .Some(choose_provider(call, link)?) }
+    let revision: Option<str> = .None
+    if call.group == "providers" && (call.action == "add" || configures) && (picks_profile || asks_names || g.has("prompt-env")) {
+        let found = collect_profile(call, link, config, asks_names)?
+        call.id = .Some(found.id)
+        revision = found.revision
+        if found.environment.is_some() { environment = found.environment }
+    }
+    let command = if guided { object([("action", quoted("mcp-add")), ("server", guided_server(link, call.id)?)]) }
+        else if replaces { replacement(call, link, need(server, UNEXPECTED)?)? }
+        else if defines { object([("action", quoted("mcp-add")), ("server", need(server, UNEXPECTED)?)]) }
+        else { admin_request(call, environment, config)? }
+    if revision is .Some(expected) { command.put("action", quoted("providers-configure-checked")); command.put("expectedProfileRevision", .Str(expected)) }
+    if command.is("action", "auth-login") && !command.has("methodId") && asks { command = choose_method(command, link)? }
+    let result = checked_reply(command, link.ask(command)?)?
+    match command.text("action") ?? "" {
+        "pairings-create" => show_pairing(call, link, result)?,
+        "auth-login" => finish_login(call, link, command, result)?,
+        _ => if call.json { print_reply(result, true) } else { say(reply_text(command, result)?) }
+    }
+}
+
+priv fn run_admin(args: Vec<str>, profile: str) -> i64 needs { Sys } fails { Failure } {
+    let action = if args.len() > 1 { args[1].clone() } else { "" }
+    match args[0] {
+        "tui" => return run_tui(args, profile)?,
+        "setup" => return run_setup(args, profile)?,
+        "configure" => run_configure(args, profile)?,
+        "init-tls" => run_init_tls(args, profile)?,
+        "run" => run_command_for(args, profile, false)?,
+        "-p" | "--print" => { let line = args.clone(); line[0] = "run"; run_command_for(line, profile, true)? },
+        "projects" => run_projects(args, profile)?,
+        _ => {
+            if args[0] == "providers" && action == "custom" { run_custom_agents(args, profile)? }
+            else if args[0] == "sessions" && action == "export" { run_export(args, profile)? }
+            else if is_catalog_command(args) { run_catalog(args, profile)? }
+            else if is_account_command(args) { run_accounts(args, profile)? }
+            else { administer(admin_call(args)?, profile)? }
+        }
+    }
+    0
+}
+
+pub fn print_completion(args: Vec<str>, json: bool) -> i64 needs { Os } {
+    say(completion_text(args.slice(1, args.len())) catch { Failure { text } => return report(text, json) })
+    0
+}
+
+// `poracode` alone at a terminal. An install without the terminal UI opens the web app.
+pub fn run_bare(path: Option<str>) -> i64 needs { Sys } {
+    run_for_profile(BaseDir { args: ["tui"], path: path.clone() }) catch {
+        Failure { text } => {
+            if !text.starts_with(NO_TUI) { return report(text, false) }
+            warn_text("$text\n")
+            settle_profile(BaseDir { args: ["serve"], path: path.clone() }) catch { Failure { text } => return report(text, false) }
+            run_serve(ServeOptions { open: true })
+        }
+    }
+}
+
+pub fn run_for_profile(given: BaseDir) -> i64 needs { Sys } fails { Failure } { run_admin(given.args, command_profile(given.path, true)?)? }

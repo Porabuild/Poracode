@@ -1,0 +1,106 @@
+namespace muse
+
+@derive(Copy, Eq)
+pub enum MuseDeltaStream { AssistantText, ReasoningText, CommandOutput }
+
+pub struct MuseContentDelta {
+    pub item_id: str,
+    pub field: str,
+    pub stream: MuseDeltaStream,
+    pub delta: str,
+    pub raw: std.json.Value
+}
+
+pub struct MuseServerRequest {
+    pub id: Option<std.json.Value>,
+    pub method: str,
+    pub params: std.json.Value,
+    pub raw: std.json.Value
+}
+
+pub enum MuseEvent {
+    TurnStarted { turn_id: str, raw: std.json.Value },
+    TurnCompleted(MuseTurnCompletion),
+    Item(MuseItem),
+    ToolCall(MuseToolCallUpdate),
+    ContentDelta(MuseContentDelta),
+    Request(MuseServerRequest),
+    Notification { method: str, params: std.json.Value }
+}
+
+priv fn belongs_to_session(params: std.json.Value, session_id: str) -> bool {
+    let .Some(sid) = params.get_view("sessionId") else { return true }
+    sid.is_null() || sid.as_str_view() == .Some(session_id)
+}
+
+priv fn delta_event(mut c: MuseClient, move params: std.json.Value) -> Option<MuseContentDelta> fails { MuseClientError } {
+    let item_id = nonempty(params, prefer(params, "itemId", "id"))?
+    let field = optional_text(params, "field") ?? "text"
+    let chunk = nonempty(params, "delta")?
+    let stream: MuseDeltaStream = .AssistantText
+    let summary = field.starts_with("summary.")
+    if field == "output" { stream = .CommandOutput }
+    else if summary || field == "reasoning" || field == "thought" || c.history.items.contains(item_id) || c.previous.items.contains(item_id) {
+        stream = .ReasoningText
+        if summary && record_summary(mut c, item_id, field)? {
+            chunk = "\n\n$chunk"
+        }
+    } else if field != "text" { return .None }
+    .Some(MuseContentDelta { item_id, field, stream, delta: chunk, raw: params })
+}
+
+priv fn parse_batch(mut c: MuseClient, move method: str, move params: std.json.Value)
+    -> Vec<MuseEvent> fails { MuseClientError } {
+    match method {
+        "turn/started" => {
+            let turn_id = required(params, "turnId")?
+            [.TurnStarted { turn_id, raw: params }]
+        },
+        "turn/completed" => [.TurnCompleted(parse_completion(move params, c.selected_model)?)],
+        "item/started" | "item/updated" | "item/completed" => {
+            let phase: MuseItemPhase = match method {
+                "item/started" => .Started, "item/updated" => .Updated, _ => .Completed
+            }
+            if params.get_view("item").is_none() {
+                fail .InvalidMessage("$method is missing the item object")
+            }
+            let (item, tool) = parse_item(streams.into_field(move params, "item") ?? .Null, phase)?
+            // Only reasoning changes how a later field named "text" is
+            // interpreted. A changed kind supersedes any previous one.
+            record_kind(mut c, item.item_id, item.kind)?
+            let events: Vec<MuseEvent> = [.Item(item)]
+            if move tool is .Some(call) { events.push(.ToolCall(call)) }
+            events
+        },
+        "item/delta" => {
+            if delta_event(mut c, move params)? is .Some(chunk) { return [.ContentDelta(chunk)] }
+            []
+        },
+        "approval/requested" | "approval/updated" | "userInput/requested" =>
+            [.Request(MuseServerRequest { id: .None, method, params: params.clone(), raw: params })],
+        _ => {
+            if method == "session/modelChanged" && nonempty(params, "modelId") is .Some(model) {
+                c.selected_model = .Some(model)
+            }
+            [.Notification { method, params }]
+        }
+    }
+}
+
+priv fn server_answer(raw: std.json.Value) -> std.json.Value {
+    let id = wire.field(raw, "id")
+    let method = wire.string(raw, "method")
+    if method == "approval/request" || method == "userInput/request" {
+        streams.success(id, streams.object([]))
+    } else {
+        streams.error_response(id, -32601, "Unknown method: $method")
+    }
+}
+
+priv fn server_event(move raw: std.json.Value) -> MuseEvent {
+    let id = wire.field(raw, "id")
+    let method = wire.string(raw, "method")
+    let params = if object_field(raw, "params") { wire.field(raw, "params") } else { streams.object([]) }
+    let request = MuseServerRequest { id: .Some(id), method, params, raw }
+    .Request(request)
+}

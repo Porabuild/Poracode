@@ -1,0 +1,157 @@
+namespace mcp_relay
+
+priv const PLACEHOLDER: str = "See the original input schema in the tool description."
+priv struct Visit { node: std.json.Value, limited: bool = false, replacement: bool = false }
+priv struct VisitState {
+    limit: u64,
+    omit_patterns: bool,
+    active: Set<str> = Set.new(),
+    resolved: Map<str, bool> = Map.new()
+}
+
+priv fn placeholder() -> Visit {
+    Visit { node: set(.Null, "description", string_value(PLACEHOLDER)), limited: true, replacement: true }
+}
+
+priv fn pointer(root: std.json.Value, key: str) -> Option<std.json.Value> {
+    if key == "#" { return .Some(root.clone()) }
+    if !key.starts_with("#/") || key.contains("%") { return .None }
+    let tail = key[2..key.len()].clone()
+    let parts = tail.split("/")
+    let target = root.clone()
+    for part in parts {
+        let name = std.text.replace(std.text.replace(part, "~1", "/"), "~0", "~")
+        if target.is_object() {
+            target = target.get(name) catch { NotFound { .. } => return .None }
+        } else if target.is_array() {
+            if name.is_empty() || (name.len() != 1 && name.starts_with("0")) { return .None }
+            for i in 0..name.len() { if !std.text.is_ascii_digit(name.byte(i)) { return .None } }
+            let at = std.num.parse_u64(name) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+            target = target.at(at) catch { NotFound { .. } => return .None }
+        } else { return .None }
+    }
+    .Some(target)
+}
+
+priv fn ref_limited(mut state: VisitState, root: std.json.Value, key: str, depth: u64) -> bool {
+    if state.active.contains(key) || state.active.len() > 512 { return true }
+    let label = "$depth:$key"
+    if state.resolved.get_cloned(label) is .Some(limited) { return limited }
+    let .Some(target) = pointer(root, key) else { return true }
+    let _ = state.active.insert(key.clone())
+    let limited = visit(mut state, root, target, depth).limited
+    let _ = state.active.remove(key)
+    state.resolved.insert(label, limited)
+    limited
+}
+
+priv fn container_schema(node: std.json.Value) -> bool {
+    let .Some(kind) = node.get_view("type") else {
+        return node.get_view("properties").is_some() || node.get_view("patternProperties").is_some()
+            || node.get_view("items").is_some()
+    }
+    if kind.is_array() {
+        for i in 0..kind.len() {
+            let .Some(v) = kind.at_view(i) else { continue }
+            let text = v.as_str() ?? ""
+            if text == "array" || text == "object" { return true }
+        }
+        return false
+    }
+    let name = kind.as_str() ?? ""
+    name == "object" || name == "array"
+}
+
+priv fn schema_map(name: str, patterns: bool) -> bool {
+    name == "properties" || name == "patternProperties" || name == "dependentSchemas"
+        || (patterns && (name == "\u{24}defs" || name == "definitions"))
+}
+
+priv fn schema_list(name: str) -> bool {
+    name == "allOf" || name == "anyOf" || name == "oneOf" || name == "prefixItems"
+}
+
+priv fn schema_child(name: str) -> bool {
+    name == "items" || name == "additionalItems" || name == "additionalProperties"
+        || name == "unevaluatedItems" || name == "unevaluatedProperties" || name == "contains"
+        || name == "propertyNames" || name == "not" || name == "if" || name == "then" || name == "else"
+}
+
+// Apply schema keywords only in schema positions. Examples, enum values,
+// defaults and extension payloads can contain arbitrary data named "pattern".
+priv fn visit(mut state: VisitState, root: std.json.Value, node: std.json.Value, depth: u64) -> Visit {
+    let .Object { keys, values } = node else { return Visit { node: node.clone() } }
+    let next = depth
+    if state.limit != 0 {
+        if wire.field(node, "\u{24}dynamicRef").is_str() || wire.field(node, "\u{24}recursiveRef").is_str() { return placeholder() }
+        if wire.field(node, "\u{24}ref").as_str() is .Some(key) && ref_limited(mut state, root, key, depth) { return placeholder() }
+        if container_schema(node) { next += 1 }
+        if next > state.limit { return placeholder() }
+    }
+    let builder = std.json.object()
+    let limited = false
+    for i in 0..keys.len() {
+        let name = keys[i].clone()
+        if state.omit_patterns && name == "pattern" && values[i].as_str() is .Some(pattern) && !valid_pattern(pattern) { continue }
+        if schema_map(name, state.omit_patterns) && values[i] is .Object { keys: names, values: children } {
+            let table = std.json.object()
+            for j in 0..names.len() {
+                let item = visit(mut state, root, children[j], next)
+                limited = limited || item.limited
+                table.push(names[j].clone(), item.node)
+            }
+            builder.push(name, std.json.ObjectBuilder.finish(move table))
+        } else if (schema_child(name) || schema_list(name)) && values[i].is_array() {
+            let items = std.buf.new<std.json.Value>()
+            for j in 0..values[i].len() {
+                let .Some(child) = values[i].at_view(j) else { continue }
+                let item = visit(mut state, root, child, next)
+                limited = limited || item.limited
+                items.push(item.node)
+            }
+            builder.push(name, .List { items })
+        } else if schema_child(name) {
+            let item = visit(mut state, root, values[i], next)
+            limited = limited || item.limited
+            builder.push(name, item.node)
+        } else { builder.push(name, values[i].clone()) }
+    }
+    Visit { node: std.json.ObjectBuilder.finish(move builder), limited }
+}
+
+priv fn normalized(tool: std.json.Value, depth: u64, omit_patterns: bool) -> std.json.Value {
+    if (depth == 0 && !omit_patterns) || tool.get_view("inputSchema").is_none() { return tool.clone() }
+    let root = wire.field(tool, "inputSchema")
+    let out = tool.clone()
+    let schema = root.clone()
+    if depth > 0 {
+        let state = VisitState { limit: depth, omit_patterns: false }
+        let result = visit(mut state, root, root, 0)
+        if result.limited {
+            if result.replacement { schema = set(result.node, "type", string_value("object")) }
+            else { schema = result.node.clone() }
+            let desc = wire.string(tool, "description")
+            if !desc.is_empty() { desc.push("\n\n") }
+            desc.push("Original input JSON schema (the tool server is responsible for validating arguments):\n")
+            desc.push(root.encode())
+            out = set(out, "description", string_value(desc))
+        }
+    }
+    if omit_patterns {
+        let state = VisitState { limit: 0, omit_patterns: true }
+        schema = visit(mut state, schema, schema, 0).node
+    }
+    set(out, "inputSchema", move schema)
+}
+
+priv fn normalize_list(msg: std.json.Value, cfg: Config) -> std.json.Value {
+    let result = wire.field(msg, "result")
+    let .Some(list) = result.get_view("tools") else { return msg.clone() }
+    if !list.is_array() { return msg.clone() }
+    let items = std.buf.new<std.json.Value>()
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(tool) { items.push(normalized(tool, cfg.depth, cfg.omit_patterns)) }
+    }
+    let value = set(result, "tools", .List { items })
+    set(msg, "result", move value)
+}

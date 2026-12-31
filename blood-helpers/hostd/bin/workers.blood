@@ -1,0 +1,324 @@
+namespace hostd_bin
+
+pub const MAX_IDLE_HTTP: u64 = 16
+pub const KEEP_ALIVE_IDLE_MS: u64 = 65000
+
+@derive(Copy)
+pub struct IdleHttpSlots {
+    pub active: u64 = 0
+    pub limit: u64 = MAX_IDLE_HTTP
+}
+
+pub fn IdleHttpSlots.try_acquire(mut slots: IdleHttpSlots) -> bool {
+    if slots.active >= slots.limit { return false }
+    slots.active += 1
+    true
+}
+
+pub fn IdleHttpSlots.release(mut slots: IdleHttpSlots) {
+    slots.active = slots.active.saturating_sub(1)
+}
+
+priv fn should_keep_alive_request(req_keep_alive: bool, count: u64, leftover_empty: bool, shutting_down: bool) -> bool {
+    req_keep_alive && (count + 1 < hostd_transport.MAX_REQUESTS_PER_CONN) && leftover_empty && !shutting_down
+}
+
+priv struct ForwardTcpHandoff {
+    fd: i64
+    forward_id: str
+}
+
+priv enum WorkerJob {
+    Http(hostd_transport.Conn),
+    Ipc(hostd_transport.Conn),
+    Forward(ForwardTcpHandoff),
+}
+
+priv fn wait_keepalive_readable(conn: hostd_transport.Conn, shutdown: std.sync.Shared<std.sync.Mutex<bool>>) -> bool
+    needs { hostd_transport.NetNative, hostd_core.SignalNative } {
+    let wake_fd = hostd_core.SignalNative.fd()
+    let waited: u64 = 0
+    while waited < KEEP_ALIVE_IDLE_MS {
+        if (shutdown.with_mutex { mut s => s }) { return false }
+        let wr = if conn.has_pending() { 1 } else { conn.wait_readable_wake(wake_fd, 100) }
+        if wr == 1 { return true }
+        if wr < 0 { return false }
+        waited += 100
+    }
+    false
+}
+
+priv fn handle_http_conn(
+    accepted: hostd_transport.Conn,
+    idle_slots: std.sync.Shared<std.sync.Mutex<IdleHttpSlots>>,
+    ctx: hostd_http_v3.ServerContext,
+    tls_ctx: i64
+) needs { hostd_transport.NetNative, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostd_device_workspace.DeviceNative } {
+    let ssl: i64 = 0
+    if tls_ctx != 0 {
+        ssl = hostd_transport.NetNative.tls_accept(tls_ctx, accepted.fd)
+        if ssl == 0 {
+            hostd_transport.NetNative.tcp_close(accepted.fd)
+            return
+        }
+    }
+    let conn = hostd_transport.Conn { fd: accepted.fd, ssl }
+    let is_loopback = conn.is_loopback()
+    let _ = hostd_transport.NetNative.tcp_set_read_timeout(accepted.fd, 15000)
+    let _ = hostd_transport.NetNative.tcp_set_write_timeout(accepted.fd, 15000)
+    let leftover = std.bytes.Bytes.new()
+    let scratch = Vec.filled<u8>(65536, 0)
+    let count: u64 = 0
+    let alive = true
+    let held_idle = false
+    while alive && count < hostd_transport.MAX_REQUESTS_PER_CONN {
+        if count > 0 && leftover.is_empty() {
+            let readable = wait_keepalive_readable(conn, ctx.shutdown)
+            if held_idle {
+                idle_slots.with_mutex { mut s => s.release() }
+                held_idle = false
+            }
+            if !readable {
+                conn.close()
+                alive = false
+                break
+            }
+        } else if held_idle {
+            idle_slots.with_mutex { mut s => s.release() }
+            held_idle = false
+        }
+        if hostd_transport.read_http_request_with_buf(conn, mut leftover, mut scratch) is .Some(req) {
+            if hostd_ws.is_upgrade_request(req) {
+                req.keep_alive = false
+                let tail = std.bytes.Bytes.into_vec(move leftover)
+                if hostd_http_v3.dispatch_http_with_loopback(ctx, conn, move req, tail, is_loopback) {
+                    conn.close()
+                }
+                alive = false
+                break
+            } else {
+                let shutting_down = ctx.shutdown.with_mutex { mut s => s }
+                if should_keep_alive_request(req.keep_alive, count, leftover.is_empty(), shutting_down) {
+                    held_idle = idle_slots.with_mutex { mut s => s.try_acquire() }
+                    if !held_idle { req.keep_alive = false }
+                } else {
+                    req.keep_alive = false
+                }
+                alive = hostd_http_v3.dispatch_http_with_loopback(ctx, conn, move req, [], is_loopback)
+                count += 1
+                if (!alive || count >= hostd_transport.MAX_REQUESTS_PER_CONN) && held_idle {
+                    idle_slots.with_mutex { mut s => s.release() }
+                    held_idle = false
+                }
+            }
+        } else {
+            conn.close()
+            alive = false
+        }
+    }
+    if held_idle { idle_slots.with_mutex { mut s => s.release() } }
+    if alive { conn.close() }
+}
+
+priv fn unified_worker(
+    ch: std.sync.Channel<WorkerJob>,
+    move idle_slots: std.sync.Shared<std.sync.Mutex<IdleHttpSlots>>,
+    move ctx: hostd_http_v3.ServerContext,
+    tls_ctx: i64,
+    ipc_tok: str
+) needs { hostd_transport.NetNative, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostd_device_workspace.DeviceNative } {
+    defer {
+        std.sync.Shared.release_mutex(move idle_slots)
+        hostd_http_v3.ServerContext.release(move ctx)
+    }
+    while true {
+        let job = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
+        match move job {
+            .Http(conn) => handle_http_conn(conn, idle_slots, ctx, tls_ctx),
+            .Ipc(conn) => hostd_desktop_ipc.serve_desktop_connection(conn, ipc_tok, ctx),
+            .Forward(item) => hostd_environment_proxy.serve_forward_tcp_client(item.fd, item.forward_id, ctx.forwards, ctx.shutdown),
+        }
+    }
+}
+
+priv fn check_shutdown_signals(
+    exit_on_stdin_eof: bool,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) -> bool needs { hostd_core.SignalNative } {
+    if (shutdown.with_mutex { mut s => s }) { return true }
+    if hostd_core.SignalNative.wait(0) == 1 {
+        shutdown.with_mutex { mut s => { s = true } }
+        return true
+    }
+    if exit_on_stdin_eof {
+        let state = hostd_core.SignalNative.stdin_poll_eof(0)
+        if state == 1 {
+            shutdown.with_mutex { mut s => { s = true } }
+            hostd_core.SignalNative.wake()
+            return true
+        }
+        if state == 2 { return true }
+    }
+    false
+}
+
+priv fn poll_and_enqueue_forwards(
+    job_ch: std.sync.Channel<WorkerJob>,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>
+) -> bool needs { hostd_transport.NetNative } {
+    let (accepted, has_active): (Vec<(str, i64)>, bool) = forwards.with_mutex { mut f => {
+        let got: Vec<(str, i64)> = []
+        let any_active = false
+        for e in f.forwards {
+            if e.listen_fd >= 0 {
+                any_active = true
+                let cfd = hostd_transport.NetNative.tcp_accept(e.listen_fd, 0)
+                if cfd >= 0 { got.push((e.id.clone(), cfd)) }
+            }
+        }
+        (got, any_active)
+    } }
+    for (fid, cfd) in accepted {
+        if job_ch.try_send(.Forward(ForwardTcpHandoff { fd: cfd, forward_id: fid.clone() })) is .Err(_) {
+            hostd_transport.NetNative.tcp_close(cfd)
+        }
+    }
+    has_active
+}
+
+priv fn drain_accept(
+    listen_fd: i64,
+    is_ipc: bool,
+    job_ch: std.sync.Channel<WorkerJob>
+) needs { hostd_transport.NetNative } {
+    for _ in 0..32 {
+        let cfd = hostd_transport.NetNative.tcp_accept(listen_fd, 0)
+        if cfd < 0 { break }
+        let job = if is_ipc { WorkerJob.Ipc(hostd_transport.Conn { fd: cfd }) } else { WorkerJob.Http(hostd_transport.Conn { fd: cfd }) }
+        if job_ch.try_send(move job) is .Err(_) {
+            hostd_transport.NetNative.tcp_close(cfd)
+        }
+    }
+}
+
+priv fn compute_worker_count(carrier_limit: u64, reserve: u64) -> u64 {
+    let avail = if carrier_limit > reserve { carrier_limit - reserve } else { 4 }
+    std.num.min(20u64, std.num.max(4u64, avail))
+}
+
+priv fn join_workers(move ws: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
+    while (try ws.pop()) is .Ok(t) {
+        std.tasks.Task.join_ok(move t)
+    }
+    if std.Vec.into_empty(move ws) is .Err(rem) {
+        join_workers(move rem)
+    }
+}
+
+priv struct WorkerLoopParams {
+    listen_fd: i64
+    ipc_fd: i64
+    tls_ctx: i64
+    bound_port: u16
+    ipc_token: str
+    desktop_ipc_mode: bool = false
+    desktop_fd3: bool
+    exit_on_stdin_eof: bool
+    local_tls_fp: Option<str>
+    relay_hop: str
+    relay_cfg: Option<hostd_relay_client.RelayClientConfig>
+    relay_link: Option<hostd_relay_client.RelayLink>
+}
+
+priv fn run_worker_scope(
+    params: WorkerLoopParams,
+    ctx: hostd_http_v3.ServerContext,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs {
+    std.sys.Host, std.tasks.Tasks,
+    hostdb.Engine, hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
+    hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
+    hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative
+} {
+    let job_ch: std.sync.Channel<WorkerJob> = std.sync.Channel.new(MAX_CONN_QUEUE)
+    // Fit workers strictly within PoolTasks carrier_limit so low-core Windows runners never starve accept/IPC.
+    let worker_count = compute_worker_count(std.tasks.Tasks.carrier_limit(), 4)
+    let idle_limit = std.num.min(MAX_IDLE_HTTP, if worker_count > 2 { worker_count - 2 } else { 1 })
+    let idle_slots = std.sync.Shared.new_mutex(IdleHttpSlots { active: 0, limit: idle_limit })
+    scope {
+        let tls_ctx = params.tls_ctx
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..worker_count {
+            workers.push(fork { unified_worker(job_ch, move idle_slots.share(), move ctx.share(), tls_ctx, params.ipc_token) })
+        }
+        let relay_task: Option<std.tasks.Task<(), std.tasks.NoError>> = if params.relay_cfg.is_some() && params.relay_link.is_some() {
+            .Some(fork {
+                let r_stop = shutdown.share()
+                let r_fwd = ctx.forwards.share()
+                defer std.sync.Shared.release_mutex(move r_stop)
+                defer std.sync.Shared.release_mutex(move r_fwd)
+                if params.relay_cfg is .Some(rcfg) && params.relay_link is .Some(link) {
+                    let target = hostd_relay_client.RelayLocalTarget { port: params.bound_port, tls_fingerprint: params.local_tls_fp.clone(), hop: params.relay_hop.clone() }
+                    let mlink = hostd_relay_client.RelayLink { conn: link.conn, registration: link.registration.clone(), reader: link.reader.clone() }
+                    hostd_relay_client.run_relay_loop(rcfg, mut mlink, target, r_fwd, r_stop)
+                }
+            })
+        } else { .None }
+        let bg_accept: Option<std.tasks.Task<(), std.tasks.NoError>> = if params.desktop_ipc_mode {
+            .Some(fork {
+                let bg_stop = shutdown.share()
+                let bg_fwd = ctx.forwards.share()
+                defer std.sync.Shared.release_mutex(move bg_stop)
+                defer std.sync.Shared.release_mutex(move bg_fwd)
+                let wake_fd = hostd_core.SignalNative.fd()
+                while !check_shutdown_signals(params.exit_on_stdin_eof, bg_stop) {
+                    let has_fwd = poll_and_enqueue_forwards(job_ch, bg_fwd)
+                    let mask = hostd_transport.NetNative.tcp_poll2_wake(params.listen_fd, -1, wake_fd, if has_fwd { 15 } else { 25 })
+                    if (mask & 1) != 0 { drain_accept(params.listen_fd, false, job_ch) }
+                }
+            })
+        } else if params.desktop_fd3 && !(std.os.target() is .Windows) {
+            .Some(fork {
+                let fd3_stop = shutdown.share()
+                let fd3_ctx = ctx.share()
+                defer std.sync.Shared.release_mutex(move fd3_stop)
+                defer hostd_http_v3.ServerContext.release(move fd3_ctx)
+                hostd_desktop_ipc.serve_desktop_connection(hostd_transport.Conn { fd: 3, is_pipe: true }, params.ipc_token, fd3_ctx)
+                fd3_stop.with_mutex { mut s => { s = true } }
+                hostd_core.SignalNative.wake()
+            })
+        } else { .None }
+
+        if params.desktop_ipc_mode {
+            let router = hostd_desktop_ipc.DesktopHostRouter.new(ctx.http_base_url, ctx.ws_base_url)
+            if params.desktop_fd3 {
+                if !(std.os.target() is .Windows) {
+                    hostd_desktop_ipc.serve_desktop_v19_connection(hostd_transport.Conn { fd: 3, is_pipe: true }, .None, ctx, mut router)
+                }
+            } else if params.ipc_fd >= 0 {
+                while !(shutdown.with_mutex { mut s => s }) && !router.disposed {
+                    let cfd = hostd_transport.NetNative.tcp_accept(params.ipc_fd, 50)
+                    if cfd < 0 { continue }
+                    hostd_desktop_ipc.serve_desktop_v19_connection(hostd_transport.Conn { fd: cfd }, .Some(params.ipc_token.clone()), ctx, mut router)
+                }
+            }
+        } else {
+            let poll_ipc = if !params.desktop_fd3 && params.ipc_fd >= 0 { params.ipc_fd } else { -1 }
+            let wake_fd = hostd_core.SignalNative.fd()
+            while !check_shutdown_signals(params.exit_on_stdin_eof, shutdown) {
+                let has_fwd = poll_and_enqueue_forwards(job_ch, ctx.forwards)
+                let mask = hostd_transport.NetNative.tcp_poll2_wake(params.listen_fd, poll_ipc, wake_fd, if has_fwd { 15 } else { 25 })
+                if (mask & 1) != 0 { drain_accept(params.listen_fd, false, job_ch) }
+                if poll_ipc >= 0 && (mask & 2) != 0 { drain_accept(poll_ipc, true, job_ch) }
+            }
+        }
+        shutdown.with_mutex { mut s => { s = true } }
+        hostd_core.SignalNative.wake()
+        job_ch.close()
+        match move bg_accept { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
+        match move relay_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
+        join_workers(move workers)
+    }
+    std.sync.Channel.release(move job_ch)
+    std.sync.Shared.release_mutex(move idle_slots)
+}

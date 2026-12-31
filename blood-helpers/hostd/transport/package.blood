@@ -1,0 +1,33 @@
+Package {
+    name: "hostd_transport"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+        Dep { name: "framing", caps: [] }
+        Dep { name: "hostd_core", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
+    ]
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
+    ffi: Ffi {
+        symbols: [
+            "pc_hd_tcp_listen", "pc_hd_tcp_port", "pc_hd_tcp_accept", "pc_hd_tcp_connect",
+            "pc_hd_tcp_connect_timeout", "pc_hd_tcp_connect_public_timeout",
+            "pc_hd_tcp_close", "pc_hd_tcp_shutdown", "pc_hd_tcp_set_timeout",
+            "pc_hd_tcp_set_read_timeout", "pc_hd_tcp_set_write_timeout",
+            "pc_hd_tcp_read", "pc_hd_tcp_write", "pc_hd_tcp_peer_is_loopback", "pc_hd_tcp_peer_ip", "pc_hd_tcp_probe_port",
+            "pc_hd_tcp_poll2", "pc_hd_tcp_poll2_wake",
+            "pc_hd_fd_read", "pc_hd_fd_write",
+            "pc_hd_tls_ctx_new", "pc_hd_tls_ctx_free", "pc_hd_tls_ctx_fingerprint",
+            "pc_hd_tls_accept", "pc_hd_tls_client_connect", "pc_hd_tls_read", "pc_hd_tls_write", "pc_hd_tls_pending", "pc_hd_tls_free",
+            "pc_hd_tls_probe", "pc_hd_tls_fingerprint_pem"
+        ]
+        common: Link {
+            c_sources: ["tcp.c", "tls_server.c"]
+            include_dirs: ["vendor/include"]
+            lib_dirs: ["vendor/lib"]
+        }
+        macos: Link { libs: ["ssl", "crypto", "pthread"] }
+        linux: Link { libs: ["ssl", "crypto", "pthread", "dl", "m"] }
+        windows: Link { libs: ["libssl", "libcrypto", "ws2_32", "crypt32", "advapi32", "bcrypt", "user32"] }
+    }
+    test_caps: [.Env, .Fs, .Clock, .Net]
+}

@@ -1,0 +1,104 @@
+namespace hostd_agent_profiles
+
+pub fn saved_instances(settings: hostdb.J) -> hostdb.J {
+    if settings.is_object() {
+        if settings.get("agentInstances") is .Some(m) && m.is_object() {
+            return m.to_owned()
+        }
+    }
+    hostdb.J.object()
+}
+
+priv fn retain_object_keys(mut obj: hostdb.J, drop_keys: Vec<str>) -> bool {
+    if !obj.is_object() { return false }
+    let changed = false
+    for k in obj.keys() {
+        if drop_keys.contains(k) {
+            obj.drop(k)
+            changed = true
+        }
+    }
+    changed
+}
+
+pub fn remove_instance_settings(
+    settings: hostdb.J,
+    instance_id: str,
+    owned_kinds: Vec<str>,
+    initial_visibility: Vec<str>
+) -> hostdb.J {
+    let instances = saved_instances(settings)
+    instances.drop(instance_id)
+    let survivor_vis: Vec<str> = []
+    for id in instances.keys() {
+        let inst = instances.copy_at(id)
+        let drv = inst.owned_at("driver") ?? ""
+        match lookup_profile_driver(drv) {
+            .Some(spec) => {
+                for vk in spec.visibility_keys(id) { survivor_vis.push(vk.clone()) }
+            },
+            .None => survivor_vis.push("$drv:$id"),
+        }
+    }
+    let vis_drop: Vec<str> = []
+    for k in initial_visibility {
+        if !survivor_vis.contains(k) { vis_drop.push(k.clone()) }
+    }
+    let out = if settings.is_object() { settings.clone() } else { hostdb.J.object() }
+    out.set("agentInstances", move instances)
+    if out.get("hiddenModels") is .Some(hm) && hm.is_object() {
+        let next_hm = hm.to_owned()
+        if retain_object_keys(mut next_hm, vis_drop) { out.set("hiddenModels", move next_hm) }
+    }
+    if out.get("machineSettings") is .Some(ms) && ms.is_object() {
+        let next_ms = ms.to_owned()
+        let ms_changed = false
+        for mk in next_ms.keys() {
+            let entry = next_ms.lift(mk)
+            if entry.is_object() && entry.get("hiddenModels") is .Some(mhm) && mhm.is_object() {
+                let nhm = mhm.to_owned()
+                if retain_object_keys(mut nhm, vis_drop) {
+                    entry.set("hiddenModels", move nhm)
+                    ms_changed = true
+                }
+            }
+            next_ms.set(mk, move entry)
+        }
+        if ms_changed { out.set("machineSettings", move next_ms) }
+    }
+    for field in ["disabledAgents", "providerOrder"] {
+        if out.get(field) is .Some(av) && av.is_array() {
+            let next_a = hostdb.J.array()
+            let arr_changed = false
+            for item in av.as_array() ?? [] {
+                let drop = match item.as_str() {
+                    .Some(s) => owned_kinds.contains(s.to_owned()),
+                    .None => false,
+                }
+                if drop { arr_changed = true } else { next_a.push(item.clone()) }
+            }
+            if arr_changed { out.set(field, move next_a) }
+        }
+    }
+    for field in ["favoriteModels", "recentModels"] {
+        if out.get(field) is .Some(av) && av.is_array() {
+            let next_a = hostdb.J.array()
+            let arr_changed = false
+            for item in av.as_array() ?? [] {
+                let drop = match item.str_at("agentKind") {
+                    .Some(s) => owned_kinds.contains(s.to_owned()),
+                    .None => false,
+                }
+                if drop { arr_changed = true } else { next_a.push(item.clone()) }
+            }
+            if arr_changed { out.set(field, move next_a) }
+        }
+    }
+    for field in ["providerConfigs", "providerModelPreferences", "agentSettings", "lastPresentationModeByAgent"] {
+        if out.get(field) is .Some(fv) && fv.is_object() {
+            let next_f = fv.to_owned()
+            if retain_object_keys(mut next_f, owned_kinds) { out.set(field, move next_f) }
+        }
+    }
+    out
+}

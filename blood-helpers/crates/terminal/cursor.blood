@@ -1,0 +1,142 @@
+namespace terminal
+
+// A PTY cursor addresses both the original byte stream and JS code units.
+// Keep the quantities distinct even when the stream happens to be ASCII.
+@derive(Copy, Eq)
+pub struct ByteOffset { pub value: u64 = 0 }
+
+@derive(Copy, Eq)
+pub struct Utf16Offset { pub value: u64 = 0 }
+
+@derive(Copy, Eq)
+pub struct TextCursor {
+    pub bytes: ByteOffset = ByteOffset {},
+    pub utf16: Utf16Offset = Utf16Offset {}
+}
+
+@budget(max_heap_allocs: 0)
+pub fn TextCursor.checked_advance(c: TextCursor, byte_len: u64, units: [u16]) -> Option<TextCursor> {
+    if std.u64.MAX - c.bytes.value < byte_len || std.u64.MAX - c.utf16.value < units.len() {
+        return .None
+    }
+    .Some(TextCursor {
+        bytes: ByteOffset { value: c.bytes.value + byte_len },
+        utf16: Utf16Offset { value: c.utf16.value + units.len() }
+    })
+}
+
+@budget(max_heap_allocs: 0)
+pub fn utf16_len(value: str) -> u64 {
+    let count: u64 = 0
+    for scalar in value.chars() { count += if scalar > 65535 { 2 } else { 1 } }
+    count
+}
+
+priv fn emit_scalar(mut out: Vec<u16>, scalar: u32) {
+    if scalar < 0x10000 { out.push(scalar.to_u16()); return }
+    let supplementary = scalar - 0x10000
+    out.push(0xd800 + (supplementary >> 10).to_u16())
+    out.push(0xdc00 + (supplementary & 1023).to_u16())
+}
+
+pub fn utf16_code_units(value: str) -> Vec<u16> {
+    let out = Vec.with_capacity<u16>(value.len())
+    for c in value.chars() { emit_scalar(mut out, c.to_u64().to_u32()) }
+    out
+}
+
+@derive(Copy)
+pub struct Utf8StreamDecoder {
+    priv position: TextCursor = TextCursor {},
+    priv pending: [u8; 4] = [0u8; 4],
+    priv used: u64 = 0
+}
+
+pub fn Utf8StreamDecoder.new() -> Utf8StreamDecoder { Utf8StreamDecoder {} }
+pub fn Utf8StreamDecoder.with_cursor(cursor: TextCursor) -> Utf8StreamDecoder {
+    Utf8StreamDecoder { position: cursor }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Utf8StreamDecoder.cursor(d: Utf8StreamDecoder) -> TextCursor { d.position }
+
+@budget(max_heap_allocs: 0)
+pub fn Utf8StreamDecoder.pending_bytes(d: Utf8StreamDecoder) -> [u8] from { d } {
+    d.pending[0..d.used]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn out_of_range(lead: u8, second: u8) -> bool {
+    match lead {
+        0xe0 => second < 0xa0,
+        0xed => second > 0x9f,
+        0xf0 => second < 0x90,
+        0xf4 => second > 0x8f,
+        _ => false
+    }
+}
+
+// Decode one non-ASCII sequence. A zero width asks the caller for more data.
+// An interruption replaces the whole prefix once. Complete overlong sequences
+// and surrogate encodings replace each byte separately, as in StringDecoder.
+priv fn sequence(bytes: [u8], mut out: Vec<u16>) -> u64 {
+    let lead = bytes[0]
+    if lead < 0xc2 || lead > 0xf4 { out.push(0xfffd); return 1 }
+    let width: u64 = if lead < 0xe0 { 2 } else if lead < 0xf0 { 3 } else { 4 }
+    let scalar = (lead & (0x7fu8 >> width.to_u8())).to_u32()
+    for i in 1..width {
+        if i >= bytes.len() { return 0 }
+        let b = bytes[i]
+        if (b & 0xc0) != 0x80 { out.push(0xfffd); return i }
+        scalar = (scalar << 6) | (b & 63).to_u32()
+    }
+    if out_of_range(lead, bytes[1]) {
+        for _ in 0..width { out.push(0xfffd) }
+    } else { emit_scalar(mut out, scalar) }
+    width
+}
+
+// Append into caller-owned storage. Retain at most three bytes across reads,
+// even when one read is very large. Only a boundary scalar needs a copy.
+pub fn Utf8StreamDecoder.push_into(mut d: Utf8StreamDecoder, chunk: [u8], mut out: Vec<u16>) {
+    d.position.bytes.value = d.position.bytes.value.saturating_add(chunk.len())
+    let before = out.len()
+    let at: u64 = 0
+    if d.used > 0 {
+        let n = std.num.min(4 - d.used, chunk.len())
+        for i in 0..n { d.pending[d.used+i] = chunk[i] }
+        let count = sequence(d.pending[0..d.used+n], mut out)
+        if count == 0 { d.used += n; return }
+        at = count - d.used
+        d.used = 0
+    }
+    while at < chunk.len() {
+        if chunk[at] < 128 {
+            out.push(chunk[at].to_u16())
+            at += 1
+            continue
+        }
+        let count = sequence(chunk[at..chunk.len()], mut out)
+        if count == 0 {
+            d.used = chunk.len() - at
+            for i in 0..d.used { d.pending[i] = chunk[at+i] }
+            break
+        }
+        at += count
+    }
+    d.position.utf16.value = d.position.utf16.value.saturating_add(out.len() - before)
+}
+
+pub fn Utf8StreamDecoder.push(mut d: Utf8StreamDecoder, chunk: [u8]) -> Vec<u16> {
+    let out = Vec.with_capacity<u16>(chunk.len() + d.used)
+    d.push_into(chunk, mut out)
+    out
+}
+
+pub fn Utf8StreamDecoder.finish(mut d: Utf8StreamDecoder) -> Vec<u16> {
+    if d.used == 0 { return [] }
+    let count = if d.used > 1 && out_of_range(d.pending[0], d.pending[1]) { d.used } else { 1 }
+    d.used = 0
+    d.position.utf16.value = d.position.utf16.value.saturating_add(count)
+    Vec.filled<u16>(count, 0xfffd)
+}

@@ -1,0 +1,87 @@
+namespace hostd_app_controls
+
+priv const DEVICES_PLUGIN_ID: str = "devices"
+priv const DEVICE_UNAVAILABLE: str = "Device workspace is unavailable for this caller."
+priv const DEVICE_PLUGIN_DISABLED: str = "The Devices plugin is disabled for this thread. Enable it in Plugins (or in this project's Plugins settings) to use device tools."
+
+priv fn devices_allowed(env: AppControlsEnv, thread_id: str) -> Result<(), str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let p = hostdb.J.object()
+    p.set_text("id", thread_id)
+    let thread = read_db_op(env, "read_thread", p)?
+    if thread.is_null() {
+        return .Err("The owning thread is unavailable.")
+    }
+    let project: Option<hostdb.J> = if thread.str_at("projectId") is .Some(pid) {
+        let po = hostdb.J.object()
+        po.set_text("id", pid.to_owned())
+        let pv = read_db_op(env, "read_project", po)?
+        if pv.is_null() { .None } else { .Some(pv) }
+    } else { .None }
+    let overrides = merged_plugin_overrides(project, .Some(thread))
+    let enabled: Option<bool> = if overrides.has(DEVICES_PLUGIN_ID) {
+        overrides.bool_at(DEVICES_PLUGIN_ID)
+    } else {
+        let installed = read_settings_field(env, "installedPlugins")?
+        if installed.is_object() && installed.get(DEVICES_PLUGIN_ID) is .Some(entry) && entry.is_object() {
+            entry.bool_at("enabled")
+        } else { .None }
+    }
+    if enabled != .Some(true) {
+        return .Err(DEVICE_PLUGIN_DISABLED)
+    }
+    .Ok(())
+}
+
+priv fn parse_device_reply(reply: hostd_device_workspace.DeviceHttpReply) -> Result<hostdb.J, str> {
+    let parsed = hostdb.parse_json(std.text.from_utf8_lossy(reply.body)) catch {
+        hostdb.Unreadable { .. } => return .Err("Device workspace returned invalid JSON."),
+    }
+    if reply.status >= 400 {
+        if parsed.get("error") is .Some(err) && err.is_object() {
+            if err.str_at("message") is .Some(msg) { return .Err(msg.to_owned()) }
+        }
+        return .Err("Device workspace request failed (${reply.status}).")
+    }
+    .Ok(parsed)
+}
+
+pub fn dispatch_device_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
+    if name != "list_devices" && name != "open_device" && name != "screenshot_device"
+        && name != "inspect_device" && name != "control_device" {
+        return .None
+    }
+    let _ = args
+    if !identity.verified {
+        return .Some(.Err(DEVICE_UNAVAILABLE))
+    }
+    let .Some(tid) = identity.thread_id else {
+        return .Some(.Err(DEVICE_UNAVAILABLE))
+    }
+    if devices_allowed(env, tid) is .Err(e) {
+        return .Some(.Err(e))
+    }
+    let now_ms = hostd_core.now_unix_ms()
+    if name == "list_devices" {
+        let plan = env.devices.with_mutex { mut ws => hostd_device_workspace.prepare_inventory(mut ws, now_ms) }
+        let discovered: Option<hostd_device_workspace.DiscoveryResult> = if plan is .Some(p) {
+            let (pp, ib, dc) = env.devices.with_mutex { mut ws => (ws.probe_permits.share(), ws.ios_boots.share(), ws.duo_cache.share()) }
+            let out = hostd_device_workspace.discover_host_devices_full(p, pp, ib, dc, now_ms)
+            std.sync.Shared.release_mutex(move pp)
+            std.sync.Shared.release_mutex(move ib)
+            std.sync.Shared.release_mutex(move dc)
+            .Some(out)
+        } else {
+            .None
+        }
+        let finished = env.devices.with_mutex { mut ws => hostd_device_workspace.finish_inventory(mut ws, discovered, true, now_ms) }
+        return .Some(parse_device_reply(finished))
+    }
+    .Some(.Err("Device workspace agent operations require device session binding."))
+}

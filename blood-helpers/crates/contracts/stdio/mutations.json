@@ -1,0 +1,284 @@
+[
+  {
+    "path": "supervisor/providers/pi/commands.blood",
+    "before": "builder.push(\"id\", .Str { value: id.clone() })",
+    "after": "builder.push(\"id\", .Str { value: \"invalid-$id\" })",
+    "tests": [
+      "registers_request_and_preserves_full_matched_response",
+      "overwrites_spoofed_ids_and_rejects_duplicate_handles_and_bad_bounds"
+    ]
+  },
+  {
+    "path": "supervisor/providers/pi/rpc.blood",
+    "before": "let .Some(value) = raw.get_view(\"id\") else { return .Some(raw) }",
+    "after": "let .Some(value) = raw.get_view(\"id\") else { return .None }",
+    "tests": ["preserves_idless_responses_and_events_as_events"]
+  },
+  {
+    "path": "supervisor/providers/pi/rpc.blood",
+    "before": "\"Pi RPC request timed out.\"",
+    "after": "\"Timeout.\"",
+    "tests": ["timeout_drops_late_response_without_affecting_other_requests"]
+  },
+  {
+    "path": "supervisor/providers/pi/rpc.blood",
+    "before": "let _ = r.release(slot)",
+    "after": "let _ = r.deadlines.due_of(slot)",
+    "tests": ["cancel_suppresses_pending_replies_and_drop_releases_state"]
+  },
+  {
+    "path": "supervisor/providers/pi/events.blood",
+    "before": "\"message_update\" => {\n            let _ = assistant_kind(raw)?",
+    "after": "\"message_updated\" => {\n            let _ = assistant_kind(raw)?",
+    "tests": [
+      "transport_validation_accepts_pi_responses_and_events",
+      "classifies_typed_events_and_preserves_unknown_provider_events"
+    ]
+  },
+  {
+    "path": "supervisor/providers/pi/events.blood",
+    "before": "kind == \"response\"",
+    "after": "kind == \"reply\"",
+    "tests": ["accepts_idless_response_and_rejects_malformed_messages_before_classification"]
+  },
+  {
+    "path": "supervisor/providers/pi/events.blood",
+    "before": "if end.will_retry { return .None }",
+    "after": "if !end.will_retry { return .None }",
+    "tests": ["final_error_only_reports_the_last_failed_assistant_response"]
+  },
+  {
+    "path": "supervisor/providers/pi/events.blood",
+    "before": "\"toolCallId\", \"toolCallId\")?.to_owned()",
+    "after": "\"toolCallId\", \"tool\")?.to_owned()",
+    "tests": ["tool_events_require_call_ids_and_names"]
+  },
+  {
+    "path": "supervisor/providers/pi/events.blood",
+    "before": "fail .InvalidMessage(\"Pi RPC message is missing a string type\")",
+    "after": "return \"unknown\"",
+    "tests": ["invalid_envelopes_are_protocol_errors"]
+  },
+  {
+    "path": "supervisor/providers/pi/events.blood",
+    "before": "\"message_update\" => {\n            let assistant_message_event",
+    "after": "\"message_updated\" => {\n            let assistant_message_event",
+    "tests": ["prompt_streams_text_thinking_tools_and_agent_end"]
+  },
+  {
+    "path": "supervisor/providers/pi/run.blood",
+    "before": "disposition == \"started\"",
+    "after": "disposition == \"running\"",
+    "tests": ["disposition_waits_for_retries_and_queued_work_before_stats"]
+  },
+  {
+    "path": "supervisor/providers/pi/run.blood",
+    "before": "if end.will_retry { .None } else { .Some(now) }",
+    "after": "if end.will_retry { .None } else { .Some(now + 1) }",
+    "tests": ["an_unannounced_run_may_end_once_nothing_follows_its_last_end"]
+  },
+  {
+    "path": "supervisor/providers/pi/client.blood",
+    "before": "wire.string(raw, \"method\") != \"setStatus\"",
+    "after": "wire.string(raw, \"method\") == \"setStatus\"",
+    "tests": ["extension_dialog_can_precede_a_handled_response_without_an_agent_run"]
+  },
+  {
+    "path": "supervisor/providers/pi/client.blood",
+    "before": "message: error_text(raw, \"unknown Pi error\")",
+    "after": "message: error_text(.Null, \"unknown Pi error\")",
+    "tests": [
+      "prompt_reports_a_rejected_prompt",
+      "a_command_pi_does_not_know_is_rejected_although_the_reply_has_no_id"
+    ]
+  },
+  {
+    "path": "supervisor/providers/pi/commands.blood",
+    "before": "streams.object([(\"type\", .Str(\"abort\"))])",
+    "after": "streams.object([(\"type\", .Str(\"cancel\"))])",
+    "tests": [
+      "abort_writes_the_abort_command_without_an_id",
+      "abort_rejects_nothing_on_an_empty_stream"
+    ]
+  },
+  {
+    "path": "supervisor/providers/pi/events.blood",
+    "before": "let event_type = kind.to_owned()",
+    "after": "let event_type = \"unknown\"",
+    "tests": ["next_event_returns_events_until_the_stream_closes"]
+  },
+  {
+    "path": "supervisor/providers/pi/client.blood",
+    "before": "if has_id { fail .InvalidMessage(\"unexpected Pi command response with no pending request\") }",
+    "after": "if !has_id { fail .InvalidMessage(\"unexpected Pi command response with no pending request\") }",
+    "tests": ["pi_client.next_event_rejects_an_uncorrelated_response"]
+  },
+  {
+    "path": "supervisor/providers/pi/commands.blood",
+    "before": "wire.trim(message).is_empty()",
+    "after": "message.is_empty()",
+    "tests": ["prompt_rejects_an_empty_message_without_writing"]
+  },
+  {
+    "path": "supervisor/providers/pi/client.blood",
+    "before": "fail .MalformedJson { line: source, message }",
+    "after": "fail .MalformedJson { line: \"$source\\n\", message }",
+    "tests": ["pi_client.malformed_json_lines_are_reported_with_the_offending_line"]
+  },
+  {
+    "path": "supervisor/providers/pi/client.blood",
+    "before": "if c.idle() { return .Closed }",
+    "after": "if !c.idle() { return .Closed }",
+    "tests": ["a_closed_stream_is_reported_before_agent_end"]
+  },
+  {
+    "path": "supervisor/providers/pi/commands.blood",
+    "before": "c.request(\"get_session_stats\", .Null)?",
+    "after": "c.request(\"get_stats\", .Null)?",
+    "tests": ["session_stats_switch_session_and_abort_request_correlate_replies"]
+  },
+  {
+    "path": "supervisor/providers/devin/frames.blood",
+    "before": "streams.error_response(request.id, -32601",
+    "after": "streams.error_response(request.id, -32603",
+    "tests": [
+      "a_served_agent_request_is_answered_with_its_result",
+      "send_prompt_answers_permission_requests_with_method_not_found"
+    ]
+  },
+  {
+    "path": "supervisor/providers/devin/requests.blood",
+    "before": "(\"terminal\", .Bool(false))",
+    "after": "(\"terminal\", .Bool(true))",
+    "tests": ["initialize_sends_the_handshake_and_parses_the_agent"]
+  },
+  {
+    "path": "supervisor/providers/devin/responses.blood",
+    "before": "protocol_version != DEVIN_PROTOCOL_VERSION",
+    "after": "protocol_version > DEVIN_PROTOCOL_VERSION",
+    "tests": ["initialize_rejects_other_protocol_versions"]
+  },
+  {
+    "path": "supervisor/providers/devin/requests.blood",
+    "before": "(\"mcpServers\", .List { items })",
+    "after": "(\"servers\", .List { items })",
+    "tests": ["mcp_servers_are_forwarded_on_new_load_and_resume"]
+  },
+  {
+    "path": "supervisor/providers/devin/requests.blood",
+    "before": "fields.push((\"_meta\", value.clone()))",
+    "after": "fields.push((\"metadata\", value.clone()))",
+    "tests": ["start_session_sends_cwd_servers_and_meta"]
+  },
+  {
+    "path": "supervisor/providers/devin/requests.blood",
+    "before": "wire.trim(request.cwd).is_empty()",
+    "after": "request.cwd.is_empty()",
+    "tests": ["start_session_validates_the_cwd_and_response"]
+  },
+  {
+    "path": "supervisor/providers/devin/updates.blood",
+    "before": "\"agent_message_chunk\" => content_texts",
+    "after": "\"assistant_chunk\" => content_texts",
+    "tests": ["send_prompt_streams_text_thoughts_tools_and_stop_reason"]
+  },
+  {
+    "path": "supervisor/providers/devin/client.blood",
+    "before": "streams.into_field(move raw, \"result\") ?? .Null",
+    "after": "streams.into_field(move raw, \"data\") ?? .Null",
+    "tests": ["concurrent_prompt_replies_resolve_in_either_order"]
+  },
+  {
+    "path": "supervisor/providers/devin/client.blood",
+    "before": "if deliver(mut c, id, move raw) {",
+    "after": "if deliver(mut c, id, move raw) && p.call != .Config {",
+    "tests": ["late_steer_after_stop_does_not_break_next_config_selection"]
+  },
+  {
+    "path": "supervisor/providers/devin/responses.blood",
+    "before": "\"refusal\" => .Refused",
+    "after": "\"refusal\" => .Cancelled",
+    "tests": ["send_prompt_maps_cancelled_and_refused_stop_reasons"]
+  },
+  {
+    "path": "supervisor/providers/devin/client.blood",
+    "before": "if p.call == .Prompt { on_event",
+    "after": "if p.call == .ExternalPrompt { on_event",
+    "tests": ["send_prompt_reports_rpc_errors_as_events_and_errors"]
+  },
+  {
+    "path": "supervisor/providers/devin/updates.blood",
+    "before": "_ => on_event(.SessionUpdate { kind, raw: update })",
+    "after": "_ => on_event(.Notification { method: kind, params: update })",
+    "tests": ["send_prompt_reports_unknown_session_updates_and_notifications"]
+  },
+  {
+    "path": "supervisor/providers/devin/requests.blood",
+    "before": "wire.trim(id).is_empty()",
+    "after": "id.is_empty()",
+    "tests": [
+      "send_prompt_validates_inputs_without_writing",
+      "cancel_writes_the_session_cancel_notification"
+    ]
+  },
+  {
+    "path": "supervisor/providers/devin/errors.blood",
+    "before": "return .MalformedJson { line: error.line, message: error.message }",
+    "after": "return .MalformedJson { line: error.message, message: error.line }",
+    "tests": ["malformed_and_closed_streams_are_reported"]
+  },
+  {
+    "path": "supervisor/providers/devin/responses.blood",
+    "before": "\"\" => fail .InvalidMessage(\"Devin session/prompt response is missing stopReason\")",
+    "after": "\"\" => .Completed",
+    "tests": ["unexpected_response_ids_and_missing_stop_reasons_are_protocol_errors"]
+  },
+  {
+    "path": "supervisor/providers/devin/updates.blood",
+    "before": "joined.push(\"\\n\")",
+    "after": "joined.push(\" \")",
+    "tests": ["tool_content_blocks_join_and_text_blocks_are_ignored_without_text"]
+  },
+  {
+    "path": "supervisor/providers/devin/client.blood",
+    "before": "let prompt = p.call == .Prompt",
+    "after": "let prompt = p.call == .ExternalPrompt",
+    "tests": ["a_steer_answered_during_the_turn_reaches_its_sender"]
+  },
+  {
+    "path": "supervisor/providers/pi/events.blood",
+    "before": "\"error\" => .Error,",
+    "after": "\"error\" => .Other,",
+    "tests": ["prompt_maps_assistant_error_events"]
+  },
+  {
+    "path": "supervisor/providers/pi/events.blood",
+    "before": "_ => .Other\n    }\n}\n\npriv fn event_type",
+    "after": "_ => .Error\n    }\n}\n\npriv fn event_type",
+    "tests": ["prompt_keeps_unknown_events_and_assistant_variants"]
+  },
+  {
+    "path": "supervisor/providers/devin/updates.blood",
+    "before": "if belongs(params, session) { session_update",
+    "after": "if params.is_object() || belongs(params, session) { session_update",
+    "tests": ["send_prompt_ignores_updates_for_other_sessions"]
+  },
+  {
+    "path": "supervisor/providers/devin/buffer.blood",
+    "before": "\"current_mode_update\" => .Some(.CurrentMode)",
+    "after": "\"current_mode_update\" => .None",
+    "tests": ["updates_sent_while_a_request_waits_are_kept"]
+  },
+  {
+    "path": "supervisor/providers/devin/responses.blood",
+    "before": "supports_resume = !value.is_null()",
+    "after": "supports_resume = value.is_null()",
+    "tests": ["initialize_capabilities_and_session_load_resume_close_work"]
+  },
+  {
+    "path": "supervisor/providers/devin/client.blood",
+    "before": "if p.call == .Prompt { on_event",
+    "after": "if p.call is .Prompt | .ExternalPrompt { on_event",
+    "tests": ["a_steer_reply_is_read_after_the_turn"]
+  }
+]

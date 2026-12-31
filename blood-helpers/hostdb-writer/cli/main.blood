@@ -1,0 +1,26 @@
+namespace hostdb
+
+// The program around the library. Everything it does is in `hostdb.*`, which
+// the host links directly.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Sqlite, Os, Zlib, oscrypto.Native, hostdb.imports.Gunzip, oscrypto.Digests } {
+        let args: Vec<str> = []
+        for raw in std.os.args_bytes() {
+            // Rust ends here with the code of a panic. A replacement character
+            // in a path would open another file.
+            args.push(raw.to_str() catch { std.Malformed { .. } => {
+                let _ = tell("error: an argument is not valid UTF-8")
+                return 101
+            } })
+        }
+        hostdb.cli.run(args)
+    }
+}
+
+// schedule_search_text() for sqlite.c.
+@export("pc_sq_search_text")
+pub fn search_text_callback(text: [u8], mut out: [u8]) -> i64 {
+    let found = search_text(std.text.from_utf8_lossy(text))
+    if found.len() <= out.len() { for i in 0..found.len() { out[i] = found.byte(i) } }
+    found.len().to_i64()
+}

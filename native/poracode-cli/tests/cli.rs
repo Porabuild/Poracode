@@ -36,7 +36,11 @@ fn status_command(command: &mut Command) -> std::io::Result<ExitStatus> {
     child.wait()
 }
 
-const HELPER_ENV: [&str; 19] = [
+const HELPER_ENV: [&str; 23] = [
+    "PORACODE_PINNED_SERVICE_V2",
+    "PORACODE_HELPER_BACKEND",
+    "PORACODE_HELPER_RESOURCES",
+    "PORACODE_HELPER_FALLBACK",
     "PORACODE_BASE_DIR",
     "PORACODE_HOSTD_BIN",
     "PORACODE_EXECD_BIN",
@@ -753,6 +757,60 @@ fn serve_delegates_to_hostd_and_forwards_the_exit_code() {
             "5",
         ]
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn scheduled_service_does_not_add_unpinned_startup_probes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let resources = dir.path().join("resources");
+    let hostd = staged_helper(&resources, "hostd", "poracode-hostd");
+    let execd = staged_helper(&resources, "execd", "execd-v1");
+    let relay = staged_helper(&resources, "wsl-helpers/mcp-relay", "poracode-mcp-relay");
+    let unpinned = staged_helper(&resources, "credstore", "poracode-credstore");
+    write_executable(&hostd, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+    let output = output_command(
+        cli()
+            .arg("serve")
+            .env("PORACODE_BASE_DIR", dir.path().join("profile"))
+            .env("PORACODE_HOSTD_BIN", &hostd)
+            .env("PORACODE_EXECD_BIN", &execd)
+            .env("PORACODE_MCP_RELAY_BIN", &relay)
+            .env("PORACODE_PINNED_SERVICE_V2", "1")
+            .env("PORACODE_CREDSTORE_BIN", &unpinned)
+            .env("PORACODE_HELPER_BACKEND", "blood"),
+    )
+    .expect("run service");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let args = stdout(&output);
+    assert!(args.contains(execd.to_str().expect("execd")));
+    assert!(args.contains(relay.to_str().expect("relay")));
+    assert!(!args.contains("--credstore"));
+    assert!(!args.contains(unpinned.to_str().expect("credstore")));
+}
+
+#[cfg(unix)]
+#[test]
+fn forced_rust_and_failed_blood_pin_the_packaged_relay() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let resources = dir.path().join("resources");
+    let hostd = staged_helper(&resources, "hostd", "poracode-hostd");
+    let rust = staged_helper(&resources, "relay", "poracode-relay");
+    let stale = staged_helper(&resources.join("blood-helpers"), "relay", "poracode-relay");
+    write_executable(&stale, "#!/bin/sh\nexit 19\n");
+    write_executable(&rust, "#!/bin/sh\ntest \"$PORACODE_RELAY_BIN\" = \"$0\"\n");
+    for backend in ["rust", "blood"] {
+        let output = output_command(
+            cli()
+                .arg("relay")
+                .env("PORACODE_BASE_DIR", dir.path().join("profile"))
+                .env("PORACODE_HOSTD_BIN", &hostd)
+                .env("PORACODE_RELAY_BIN", &stale)
+                .env("PORACODE_HELPER_BACKEND", backend),
+        )
+        .expect("run relay");
+        assert!(output.status.success(), "{backend}: {}", stderr(&output));
+    }
 }
 
 #[cfg(unix)]

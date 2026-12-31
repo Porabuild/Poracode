@@ -153,4 +153,20 @@
     <string name="settings_profile_prompts_count">%1$s prompts</string>
     <string name="settings_open_github_pull_requests_in_poracode">Ouvrir les pull requests GitHub dans Poracode</string>
     <string name="settings_open_github_pull_requests_in_poracode_description">Les liens du chat s’ouvrent dans la vue de révision lorsque le dépôt se trouve dans votre espace de travail.</string>
+    <string name="settings_experimental_invalid">Un utilitaire Blood n’a pas passé la vérification.</string>
+    <string name="settings_experimental_missing">Un utilitaire Blood est manquant.</string>
+    <string name="settings_experimental_timeout">Un utilitaire Blood a mis trop de temps à répondre.</string>
+    <string name="settings_experimental_active_blood">Actif : Blood</string>
+    <string name="settings_experimental_active_rust">Actif : Rust</string>
+    <string name="settings_experimental_override">Une variable d’environnement détermine le moteur.</string>
+    <string name="settings_experimental_backend">Moteur Blood</string>
+    <string name="settings_experimental_frontend">Interface Blood</string>
+    <string name="settings_experimental_unsupported">Blood n’est pas disponible sur ce système.</string>
+    <string name="settings_experimental_title">Expérimental</string>
+    <string name="settings_experimental_fallback">Retour à Rust</string>
+    <string name="settings_experimental_remote_restart">Redémarrez l’hôte pour appliquer ce changement.</string>
+    <string name="settings_experimental_runtimes">Environnements d’exécution</string>
+    <string name="settings_experimental_credentials">Le coffre d’identifiants de Blood est indisponible.</string>
+    <string name="settings_experimental_initialization">L’hôte n’a pas pu démarrer avec Blood.</string>
+    <string name="settings_experimental_unavailable">Indisponible dans cette version</string>
 </resources>

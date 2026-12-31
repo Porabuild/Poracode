@@ -1,0 +1,127 @@
+namespace hostdb.writes
+
+// What the supervisor must know about threads, in commit order. TEMP triggers
+// take part in the transaction that changes a row, also when it rolls back.
+// No journal, session or transcript is exposed.
+priv const ACTIVITY_COLUMNS: str = r#"t.id,t.project_id,t.agent_kind,t.status,t.attention,t.updated_at,
+t.created_at,t.archived,t.done,t.can_resume_with_config,t.error_message,
+t.active_turn_started_at,t.last_turn_started_at,t.last_turn_ended_at,t.interrupted_turn,
+t.worktree_path,t.worktree_branch,t.pr_number,t.sort_order,t.rowid,t.workspace_id,
+CASE WHEN json_valid(t.config) THEN CASE WHEN json_type(t.config,'$.pluginOverrides')='object'
+THEN json_extract(t.config,'$.pluginOverrides') END END"#
+
+priv fn activity_entry(r: hostdb.Rows) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let v = hostdb.record([
+        ("id", .Str(r.text(0)?)), ("projectId", .Str(r.text(1)?)), ("agentKind", .Str(r.text(2)?)), ("status", .Str(r.text(3)?)), ("attention", .Str(r.text(4)?)),
+        ("updatedAt", .Str(r.text(5)?)), ("createdAt", .Str(r.text(6)?)), ("archived", .Bool(r.int(7)? == 1)), ("done", .Bool(r.int(8)? == 1)),
+        ("canResumeWithConfig", .Bool(r.int(9)? == 1)), ("order", .real(r.real(18)?)), ("sequence", .Int(r.int(19)?))
+    ])
+    let names = ["errorMessage", "activeTurnStartedAt", "lastTurnStartedAt", "lastTurnEndedAt", "interruptedTurn", "worktreePath", "worktreeBranch"]
+    for i in 0..names.len() {
+        let text = r.text_opt(10 + i)? ?? ""
+        let shown = match names[i] { "errorMessage" => v.is_text("status", "error"), "interruptedTurn" => text == "error" || text == "restart", _ => true }
+        if shown && !text.is_empty() { v.set_text(names[i], text) }
+    }
+    if r.int_opt(17)? is .Some(n) { v.set("prNumber", .Int(n)) }
+    v.set_some("workspaceId", filled(r.text_opt(20)?))
+    // Device access is checked again on every call, so the switches of the
+    // plugins are the one part of the config that is needed.
+    if r.text_opt(21)? is .Some(raw) {
+        let parsed = hostdb.read_json(raw)
+        if move parsed is .Some(switches) { v.set("config", hostdb.record([("pluginOverrides", switches)])) }
+    }
+    v
+}
+
+// Also covers deleted threads. An id without gap and notice ends an episode.
+priv fn changed_evidence(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found: Vec<hostdb.J> = []
+    {
+        let r = conn.cached(r#"SELECT c.id,g.reason,g.refused_events,g.refused_bytes,g.epoch,g.created_at,g.episode_id,
+             n.acknowledged_token,n.source,n.reason,n.refused_events,n.refused_bytes,
+             n.acknowledged_count,n.first_acknowledged_at,n.last_acknowledged_at
+             FROM temp.evidence_changes c
+             LEFT JOIN thread_runtime_gaps g ON g.thread_id=c.id
+             LEFT JOIN thread_runtime_gap_notices n ON n.thread_id=c.id"#, [])?
+        defer r.end()
+        while r.next()? {
+            let v = hostdb.record([("id", .Str(r.text(0)?))])
+            if r.text_opt(1)? is .Some(reason) {
+                v.set("gap", hostdb.record([("reason", .string(reason)), ("refused_events", .Int(r.int(2)?)), ("refused_bytes", .Int(r.int(3)?)),
+                                            ("epoch", .Int(r.int(4)?)), ("created_at", .Int(r.int(5)?)), ("episode_id", .maybe(r.text_opt(6)?))]))
+            }
+            if r.text_opt(7)? is .Some(token) {
+                v.set("notice", hostdb.record([("acknowledged_token", .string(token)), ("source", .Str(r.text(8)?)), ("reason", .Str(r.text(9)?)),
+                                               ("refused_events", .Int(r.int(10)?)), ("refused_bytes", .Int(r.int(11)?)), ("acknowledged_count", .Int(r.int(12)?)),
+                                               ("first_acknowledged_at", .Int(r.int(13)?)), ("last_acknowledged_at", .Int(r.int(14)?))]))
+            }
+            found.push(v)
+        }
+    }
+    let _ = conn.run("DELETE FROM temp.evidence_changes", [])?
+    .Arr(found)
+}
+
+pub fn subscribe_activity(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.batch(r#"CREATE TEMP TABLE activity_changes(id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE evidence_changes(id TEXT PRIMARY KEY) WITHOUT ROWID;
+         INSERT INTO evidence_changes SELECT thread_id FROM thread_runtime_gaps
+           UNION SELECT thread_id FROM thread_runtime_gap_notices;
+         CREATE TEMP TABLE project_changes(changed INTEGER PRIMARY KEY);
+         CREATE TEMP TRIGGER activity_add AFTER INSERT ON main.threads BEGIN
+           INSERT INTO activity_changes VALUES(new.id) ON CONFLICT DO NOTHING; END;
+         CREATE TEMP TRIGGER activity_edit AFTER UPDATE ON main.threads BEGIN
+           INSERT INTO activity_changes VALUES(old.id),(new.id) ON CONFLICT DO NOTHING; END;
+         CREATE TEMP TRIGGER activity_delete AFTER DELETE ON main.threads BEGIN
+           INSERT INTO activity_changes VALUES(old.id) ON CONFLICT DO NOTHING; END;
+         CREATE TEMP TRIGGER project_add AFTER INSERT ON main.projects BEGIN
+           INSERT INTO project_changes VALUES(1) ON CONFLICT DO NOTHING; END;
+         CREATE TEMP TRIGGER project_edit AFTER UPDATE ON main.projects BEGIN
+           INSERT INTO project_changes VALUES(1) ON CONFLICT DO NOTHING; END;
+         CREATE TEMP TRIGGER project_delete AFTER DELETE ON main.projects BEGIN
+           INSERT INTO project_changes VALUES(1) ON CONFLICT DO NOTHING; END;"#)?
+    for table in ["thread_runtime_gaps", "thread_runtime_gap_notices"] {
+        for event in ["INSERT", "UPDATE", "DELETE"] {
+            let row = if event == "DELETE" { "old" } else { "new" }
+            conn.batch("CREATE TEMP TRIGGER ${table}_$event AFTER $event ON main.$table BEGIN
+               INSERT INTO evidence_changes VALUES($row.thread_id) ON CONFLICT DO NOTHING; END;")?
+        }
+    }
+    let threads: Vec<hostdb.J> = []
+    {
+        let rows = conn.query("SELECT $ACTIVITY_COLUMNS FROM threads t", [])?
+        defer rows.end()
+        while rows.next()? { threads.push(activity_entry(rows)?) }
+    }
+    let evidence = changed_evidence(conn)?
+    hostdb.record([("version", .Int(2)), ("evidence", evidence), ("threads", .Arr(threads)), ("projects", hostdb.reads.all_projects(conn)?)])
+}
+
+priv fn pending_changes(conn: hostdb.Db) -> (bool, bool, bool) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT EXISTS(SELECT 1 FROM temp.activity_changes), EXISTS(SELECT 1 FROM temp.project_changes),
+            EXISTS(SELECT 1 FROM temp.evidence_changes)"#, [])?
+    defer rows.end()
+    rows.expect()?
+    (rows.flag(0)?, rows.flag(1)?, rows.flag(2)?)
+}
+// What changed since the last call, or none.
+pub fn activity_changes(conn: hostdb.Db) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let (threads, projects, evidence) = pending_changes(conn)?
+    if !threads && !projects && !evidence { return .None }
+    let patch = hostdb.J.object()
+    if evidence { patch.set("evidence", changed_evidence(conn)?) }
+    if threads {
+        let upserts: Vec<hostdb.J> = []
+        let removed: Vec<hostdb.J> = []
+        {
+            let rows = conn.cached("SELECT $ACTIVITY_COLUMNS,c.id FROM temp.activity_changes c LEFT JOIN threads t ON c.id=t.id", [])?
+            defer rows.end()
+            while rows.next()? { if rows.is_null(0) { removed.push(.Str(rows.text(22)?)) } else { upserts.push(activity_entry(rows)?) } }
+        }
+        patch.set("threads", .Arr(upserts))
+        patch.set("removed", .Arr(removed))
+    }
+    if projects { patch.set("projects", hostdb.reads.all_projects(conn)?) }
+    conn.batch("DELETE FROM temp.activity_changes;DELETE FROM temp.project_changes;")?
+    .Some(patch)
+}

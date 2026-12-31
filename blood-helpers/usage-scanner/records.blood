@@ -1,0 +1,214 @@
+namespace usage_scanner
+
+@derive(Copy, Eq)
+pub struct Tokens {
+    input: u64 = 0,
+    output: u64 = 0,
+    read: u64 = 0,
+    write: u64 = 0
+}
+
+pub fn Tokens.add(mut t: Tokens, incoming: Tokens) {
+    t.input = t.input.saturating_add(incoming.input)
+    t.output = t.output.saturating_add(incoming.output)
+    t.read = t.read.saturating_add(incoming.read)
+    t.write = t.write.saturating_add(incoming.write)
+}
+
+pub fn Tokens.subtract(mut t: Tokens, incoming: Tokens) {
+    t.input = t.input.saturating_sub(incoming.input)
+    t.output = t.output.saturating_sub(incoming.output)
+    t.read = t.read.saturating_sub(incoming.read)
+    t.write = t.write.saturating_sub(incoming.write)
+}
+
+priv struct Contribution {
+    model: str,
+    tokens: Tokens
+}
+
+priv struct Record {
+    value: Contribution,
+    key: str,
+    time: Option<i64>
+}
+
+priv struct Path {
+    segments: Vec<str>
+}
+
+priv fn Path.new(text: str) -> Path {
+    Path { segments: if text.is_empty() { [] } else { text.split(".") } }
+}
+
+priv fn Path.read<T>(path: Path, root: std.json.DocNode, f: std.json.DocNode -> T from {}) -> Option<T> from {} fails { BadLine } {
+    read_at(root, path.segments, 0, f)?
+}
+
+priv fn read_at<T>(node: std.json.DocNode, parts: Vec<str>, i: u64, f: std.json.DocNode -> T from {}) -> Option<T> from {} fails { BadLine } {
+    if node.is_number() && node.raw_bytes().len() >= 5 && node.as_f64().is_none() { fail BadLine {} }
+    if i == parts.len() { return .Some(f(node)) }
+    if i >= 127 { return .None }
+    let .Some(child) = node.get(parts[i]) else { return .None }
+    read_at(child, parts, i + 1, f)?
+}
+
+pub struct Projection {
+    model: Path,
+    time: Option<Path>,
+    tokens: Vec<Path>,
+    keys: Vec<Path>,
+    usage: Option<Path>,
+    filter_path: Option<Path>,
+    filter_value: std.json.Value,
+    needle: str
+}
+
+priv fn safe_needle(key: str) -> bool {
+    if key.is_empty() { return false }
+    for ch in key.chars() {
+        if !((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 95) { return false }
+    }
+    true
+}
+
+pub fn Projection.new(f: Fields) -> Projection {
+    let usage: Option<Path> = .None
+    let time: Option<Path> = .None
+    let needle = ""
+    if f.time is .Some(field) { time = .Some(Path.new(field)) }
+    if f.usage is .Some(field) {
+        let path = Path.new(field)
+        let n = path.segments.len()
+        if n > 0 && safe_needle(path.segments[n - 1]) {
+            needle = std.json.encode(path.segments[n - 1])
+        }
+        usage = .Some(path)
+    }
+    let filter_path: Option<Path> = .None
+    let filter_value = std.json.Value.Null
+    if f.filter is .Some(filter) {
+        filter_path = .Some(Path.new(filter.field))
+        filter_value = filter.value.clone()
+    }
+    let tokens: Vec<Path> = []
+    for field in f.token_paths { tokens.push(Path.new(field)) }
+    let keys: Vec<Path> = []
+    for key in f.dedup { keys.push(Path.new(key)) }
+    Projection { model: Path.new(f.model), time, tokens, keys, usage, filter_path, filter_value, needle }
+}
+
+priv fn matches_value(actual: std.json.DocNode, wanted: std.json.Value) -> bool {
+    if actual.is_object() && wanted.is_object() {
+        if actual.len() != wanted.len() { return false }
+        let it = actual.fields()
+        while it.next(actual) is .Some(entry) {
+            let .Some(item) = wanted.get_view(entry.key_str()) else { return false }
+            if !matches_value(entry.value, item) { return false }
+        }
+        return true
+    }
+    if actual.is_array() && wanted.is_array() {
+        if actual.len() != wanted.len() { return false }
+        for i in 0..actual.len() {
+            let .Some(left) = actual.at(i) else { return false }
+            let .Some(right) = wanted.at_view(i) else { return false }
+            if !matches_value(left, right) { return false }
+        }
+        return true
+    }
+    if actual.is_str() && wanted.is_str() { return actual.as_str() == wanted.as_str() }
+    actual.encode() == wanted.encode()
+}
+
+priv fn token(value: std.json.DocNode) -> u64 {
+    let .Some(n) = value.as_f64() else { return 0 }
+    if n <= 0.0 { return 0 }
+    if n >= std.u64.MAX.to_f64() { return std.u64.MAX }
+    n.trunc().to_u64()
+}
+
+priv fn dedup(root: std.json.DocNode, keys: Vec<Path>) -> str fails { BadLine } {
+    let out = ""
+    let any = false
+    for i in 0..keys.len() {
+        if i > 0 { out.push(":") }
+        let .Some(item) = (keys[i].read(root) { node => node.to_value() })? else { continue }
+        let start = out.len()
+        if item.as_str() is .Some(text) { out.push(text) }
+        else if item.is_number() || item.is_bool() { out.push(item.encode()) }
+        if out.len() > start { any = true }
+    }
+    if any { out } else { "" }
+}
+
+priv fn Projection.record(projection: Projection, root: std.json.DocNode) -> Option<Record> fails { BadLine } {
+    if !root.is_object() { return .None }
+    if projection.filter_path is .Some(path) && !((path.read(root) { node => matches_value(node, projection.filter_value) })? ?? false) {
+        return .None
+    }
+    if projection.usage is .Some(path) && !((path.read(root) { node => node.is_object() })? ?? false) { return .None }
+    let found = false
+    let counts = [0u64; 4]
+    for i in 0..4 {
+        if projection.tokens[i].read(root, token)? is .Some(v) {
+            found = true
+            counts[i] = v
+        }
+    }
+    if projection.usage.is_none() && !found { return .None }
+    let tokens = Tokens { input: counts[0], output: counts[1], read: counts[2], write: counts[3] }
+    let model = (projection.model.read(root) { node => node.as_str() ?? "unknown" })? ?? "unknown"
+    let time: Option<i64> = .None
+    if projection.time is .Some(path) {
+        time = (path.read(root) { v => if v.as_str() is .Some(raw) { timestamp(raw) } else { v.as_i64() } })? ?? .None
+    }
+    .Some(Record { value: Contribution { model, tokens }, key: dedup(root, projection.keys)?, time })
+}
+
+// Serde validates strings and object keys on the projected paths. An ignored
+// subtree may contain a lone surrogate. Only exceptional lines need this walk.
+priv fn valid_escapes(node: std.json.DocNode, p: Projection, mut keys: Vec<str>) -> bool {
+    if p.filter_path is .Some(path) && path.segments == keys {
+        return (try wire.document(node.raw_bytes(), .LastWins)).is_ok()
+    }
+    let raw = node.raw_bytes()
+    if node.is_str() { return std.json.scan_string_span(raw, 0, .Reject).is_some() }
+    if !node.is_object() { return true }
+    if keys.len() >= 127 { return false }
+    let fields = node.fields()
+    let pos: u64 = 1
+    while fields.next(node) is .Some(item) {
+        let quote = std.bytes.find_byte(raw, pos, raw.len(), 34)
+        let .Some(span) = std.json.scan_string_span(raw, quote, .Reject) else { return false }
+        let colon = std.bytes.find_byte(raw, span.end, raw.len(), 58)
+        pos = wire.token_at(raw, colon + 1) + item.value.raw_bytes().len()
+        keys.push(item.key_str())
+        if keep_path(p, keys) && !valid_escapes(item.value, p, mut keys) { return false }
+        let _ = keys.pop() ?? ""
+    }
+    true
+}
+
+priv fn parse_projected(mut doc: std.json.Doc, bytes: [u8], projection: Projection) -> Option<Record> {
+    doc.parse_bytes_into_with(bytes, .{ max_depth: 1024, surrogates: .Reject }) catch {
+        std.json.Bad { .. } => {
+            if std.bytes.find(bytes, 0, bytes.len(), "\\u") == bytes.len() { return .None }
+            doc.parse_bytes_into_with(bytes, .{ max_depth: 1024 }) catch { std.json.Bad { .. } => return .None }
+            let keys: Vec<str> = []
+            if !valid_escapes(doc.root(), projection, mut keys) { return .None }
+        }
+    }
+    projection.record(doc.root()) catch { BadLine { .. } => .None }
+}
+
+priv fn parse_line(mut doc: std.json.Doc, bytes: [u8], projection: Projection) -> Option<Record> {
+    if !projection.needle.is_empty() &&
+        std.bytes.find(bytes, 0, bytes.len(), projection.needle) == bytes.len() &&
+        std.bytes.find(bytes, 0, bytes.len(), "\\u") == bytes.len() { return .None }
+    if !bytes.is_empty() && (bytes[0] != 123 || bytes[bytes.len()-1] != 125) {
+        let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .None }
+        return parse_projected(mut doc, wire.trim(text), projection)
+    }
+    parse_projected(mut doc, bytes, projection)
+}

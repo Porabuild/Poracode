@@ -1,0 +1,111 @@
+namespace hostd_remote_http_bridge
+
+pub const POOL_MAX_IDLE_PER_KEY: u64 = 4
+pub const POOL_MAX_IDLE_TOTAL: u64 = 32
+pub const POOL_IDLE_TTL_MS: u64 = 60000
+
+pub struct PoolKey {
+    pub scheme: str
+    pub host: str
+    pub port: u16
+    pub cert_fingerprint: Option<str>
+}
+
+pub fn PoolKey.eq(a: PoolKey, b: PoolKey) -> bool {
+    a.scheme == b.scheme
+        && a.host == b.host
+        && a.port == b.port
+        && a.cert_fingerprint == b.cert_fingerprint
+}
+
+pub struct IdleConn {
+    pub key: PoolKey
+    pub conn: hostd_transport.Conn
+    pub last_used_ms: u64
+}
+
+pub struct HttpPool {
+    pub idle: Vec<IdleConn> = []
+}
+
+pub fn HttpPool.new() -> HttpPool {
+    HttpPool {}
+}
+
+priv fn HttpPool.prune_expired(mut p: HttpPool, now_ms: u64) needs { hostd_transport.NetNative } {
+    let kept: Vec<IdleConn> = []
+    for entry in p.idle {
+        if now_ms < entry.last_used_ms + POOL_IDLE_TTL_MS {
+            kept.push(entry.clone())
+        } else {
+            entry.conn.close()
+        }
+    }
+    p.idle = kept
+}
+
+// Pop LIFO without pre-probing readability so peers that wait for request bytes
+// before closing still observe the reused write (stale keep-alive retry path).
+pub fn HttpPool.take_idle(mut p: HttpPool, key: PoolKey, now_ms: u64) -> Option<hostd_transport.Conn>
+    needs { hostd_transport.NetNative } {
+    p.prune_expired(now_ms)
+    let i = p.idle.len()
+    while i > 0 {
+        i -= 1
+        if p.idle[i].key.eq(key) {
+            if (try p.idle.remove(i)) is .Ok(entry) {
+                return .Some(entry.conn)
+            }
+            break
+        }
+    }
+    .None
+}
+
+pub fn HttpPool.store_idle(mut p: HttpPool, key: PoolKey, conn: hostd_transport.Conn, now_ms: u64)
+    needs { hostd_transport.NetNative } {
+    p.prune_expired(now_ms)
+    let key_count: u64 = 0
+    for entry in p.idle {
+        if entry.key.eq(key) { key_count += 1 }
+    }
+    while key_count >= POOL_MAX_IDLE_PER_KEY {
+        let evicted = for i in 0..p.idle.len() {
+            if p.idle[i].key.eq(key) {
+                if (try p.idle.remove(i)) is .Ok(old) { old.conn.close() }
+                key_count -= 1
+                break true
+            }
+        } else { false }
+        if !evicted { break }
+    }
+    if p.idle.len() >= POOL_MAX_IDLE_TOTAL {
+        let drop_n = p.idle.len() + 1 - POOL_MAX_IDLE_TOTAL
+        let kept: Vec<IdleConn> = []
+        for i in 0..p.idle.len() {
+            if i < drop_n { p.idle[i].conn.close() }
+            else { kept.push(p.idle[i].clone()) }
+        }
+        p.idle = kept
+    }
+    p.idle.push(IdleConn { key: key.clone(), conn, last_used_ms: now_ms })
+}
+
+pub fn HttpPool.evict_key(mut p: HttpPool, key: PoolKey) needs { hostd_transport.NetNative } {
+    let kept: Vec<IdleConn> = []
+    for entry in p.idle {
+        if entry.key.eq(key) {
+            entry.conn.close()
+        } else {
+            kept.push(entry.clone())
+        }
+    }
+    p.idle = kept
+}
+
+pub fn HttpPool.clear_all(mut p: HttpPool) needs { hostd_transport.NetNative } {
+    for entry in p.idle {
+        entry.conn.close()
+    }
+    p.idle = []
+}

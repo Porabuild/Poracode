@@ -1090,8 +1090,10 @@ fn write_database_import(
 
     write_completed_turns(&tx, &thread_id, &request.turns).map_err(op_error)?;
     let (fork_path, fork_bytes) = fork.finish()?;
-    write_fork_context(&tx, &thread_id, &fork_path, fork_bytes).map_err(op_error)?;
+    let written = write_fork_context(&tx, &thread_id, &fork_path, fork_bytes).map_err(op_error);
+    // The scratch file holds the whole conversation, so it never outlives us.
     let _ = std::fs::remove_file(&fork_path);
+    written?;
     tx.commit().map_err(sql_failed).map_err(op_error)?;
     Ok(ImportSummary {
         item_count: stream.item_count,
@@ -1356,6 +1358,37 @@ mod tests {
                 { "startedAt": "2026-01-01T00:00:00Z", "endedAt": "2026-01-01T00:00:01Z", "anchorItemId": "a1" },
             ],
         })
+    }
+
+    #[test]
+    fn a_refused_fork_context_leaves_no_scratch_file() {
+        let dir = TempDir::new().unwrap();
+        let package = write_package(dir.path(), &[item("a1")], "a1");
+        let database = dir.path().join("state.sqlite");
+        migrated_database(&database);
+        Connection::open(&database)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER deny BEFORE INSERT ON thread_fork_contexts
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        let thread_file = dir.path().join("thread.json");
+        std::fs::write(&thread_file, thread_request("moved").to_string()).unwrap();
+        let mode = ImportMode::Database {
+            database: &database,
+            thread_file: &thread_file,
+        };
+        let error = import_transfer(&package, mode, &mut Vec::new())
+            .err()
+            .unwrap();
+        assert!(error.message.contains("refused"), "{}", error.message);
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains("fork-context"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     fn migrated_database(path: &Path) {

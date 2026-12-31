@@ -1,0 +1,201 @@
+name: Build Blood helpers
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      release:
+        type: boolean
+        default: false
+      # Every package needs the CLI. Only Nightly also takes the other helpers.
+      cli_only:
+        type: boolean
+        default: false
+      # For a package that is not released. A release always uploads.
+      upload:
+        type: boolean
+        default: false
+      # The fast server qualification covers one machine of each system.
+      without_linux_arm64:
+        type: boolean
+        default: false
+    secrets:
+      MAC_CSC_LINK:
+        required: false
+      MAC_CSC_KEY_PASSWORD:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  helpers:
+    name: Blood 0.0.25 (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(inputs.without_linux_arm64 && '[
+            {"os": "ubuntu-24.04", "target": "linux-x64", "rust": "x86_64-unknown-linux-musl"},
+            {"os": "macos-15", "target": "darwin-universal", "rust": "x86_64-apple-darwin"},
+            {"os": "windows-latest", "target": "win32-x64", "rust": "x86_64-pc-windows-msvc"}
+          ]' || '[
+            {"os": "ubuntu-24.04", "target": "linux-x64", "rust": "x86_64-unknown-linux-musl"},
+            {"os": "ubuntu-24.04-arm", "target": "linux-arm64", "rust": "aarch64-unknown-linux-musl"},
+            {"os": "macos-15", "target": "darwin-universal", "rust": "x86_64-apple-darwin"},
+            {"os": "windows-latest", "target": "win32-x64", "rust": "x86_64-pc-windows-msvc"}
+          ]') }}
+    runs-on: ${{ matrix.os }}
+    # Windows qualifies computer use, the CLI and the storage writer one after the other, about 55 minutes.
+    timeout-minutes: 80
+    env:
+      PORACODE_INCLUDE_BLOOD_HELPERS: "1"
+      BUN_INSTALL_GLOBAL_STORE: "0"
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+        with:
+          registry-cache: none
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+          targets: ${{ matrix.rust }}
+          components: ${{ runner.os == 'Windows' && !inputs.release && 'clippy' || '' }}
+      - name: Install Linux build inputs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake musl-tools clang-18 lld-18 libssl-dev libcurl4-openssl-dev
+          sudo apt-get install -y pkg-config xvfb libx11-dev libxtst-dev libxcomposite-dev libxfixes-dev \
+            libxi-dev libxrandr-dev libxkbcommon-dev libglib2.0-dev libjson-c-dev \
+            libjpeg-dev libpng-dev
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      # UPSTREAM(blood/gui-subsystem): only the subsystem change needs EDITBIN.
+      - name: Enable the MSVC static CRT, EDITBIN and DUMPBIN
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - name: Check Rosetta
+        if: runner.os == 'macOS'
+        run: arch -x86_64 /usr/bin/true || sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Restore Blood compiler archive and static C dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            tmp/blood-toolchain/*.tar.gz
+            tmp/blood-toolchain/*.zip
+            tmp/blood-deps
+          key: blood-0.0.25-${{ inputs.cli_only && 'cli' || 'static' }}-1.101.0-ssl3.5.10-brotli1.1.0-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/git-helper/Cargo.toml', 'scripts/build-blood-helpers.py', 'blood-helpers/scripts/*deps.py', 'blood-helpers/scripts/linux_release.py', 'blood-helpers/scripts/macos_release.py', 'blood-helpers/scripts/windows_release.py', 'blood-helpers/hostd/scripts/workspace.py', 'blood-helpers/hostd/scripts/codegen.py') }}
+      - name: Install packaging dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      # The ordinary PR Rust checks run on Linux. Use the existing Windows
+      # builder to exercise the resolver tests and the pinned service contract.
+      - name: Lint the Windows helper resolver and service launcher
+        if: runner.os == 'Windows' && !inputs.release && !inputs.cli_only
+        shell: pwsh
+        working-directory: native
+        run: cargo clippy --locked --all-targets --all-features -p poracode-hello -p poracode-service-launcher -- -D warnings
+      - name: Check Windows service helper isolation
+        if: runner.os == 'Windows' && !inputs.release && !inputs.cli_only
+        shell: pwsh
+        run: node --test scripts/prepare-service-launcher.test.mjs
+      - name: Build and verify only the CLI
+        if: inputs.cli_only
+        run: |
+          python scripts/build-blood-helpers.py --install --cli
+          mkdir -p resources/blood-helpers
+          node scripts/prepare-blood-helpers.mjs --cli-to resources/blood-helpers
+      - name: Build and verify both handshakes and native image formats
+        if: ${{ !inputs.cli_only }}
+        run: |
+          python scripts/build-blood-helpers.py --install
+          args=(--verify --receipt "tmp/computer-use-results/computer-use-${{ matrix.target }}.json")
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            args+=(--benchmarks tmp/computer-use-results/benchmarks.json)
+          fi
+          python blood-helpers/computer-use-helper/stage.py --installed "${args[@]}"
+          node scripts/prepare-blood-helpers.mjs --from-bin
+          node --test scripts/prepare-blood-helpers.test.mjs
+      # Qualify the exact unsigned input on every runner before it can reach
+      # signing. The recorded proof also ties all targets to the same sources.
+      - name: Verify the recorded computer-use ledger and negative controls
+        if: ${{ !inputs.cli_only }}
+        run: |
+          python blood-helpers/parity/check_parity.py --recorded --platform darwin computer-use
+          python blood-helpers/computer-use-helper/tests/test_evidence.py
+      - name: Compare the CLI with its Rust reference
+        if: ${{ !inputs.release && !inputs.cli_only }}
+        timeout-minutes: 20
+        run: python scripts/build-blood-helpers.py --verify-cli
+      - name: Compare the storage writer with its Rust reference
+        if: ${{ !inputs.release && !inputs.cli_only }}
+        # 9 to 11 minutes, but over 22 on Windows, where most of it is waiting for the disk.
+        timeout-minutes: 35
+        run: python scripts/build-blood-helpers.py --verify-hostdb
+      - name: Compare Blood hostd with its Rust reference
+        if: ${{ !inputs.release && !inputs.cli_only }}
+        timeout-minutes: 20
+        run: python scripts/build-blood-helpers.py --verify-hostd
+      - name: Sign and notarize the universal binaries and both executor slices
+        if: inputs.release && runner.os == 'macOS'
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          node scripts/sign-mac-execd.mjs --blood-only
+          node scripts/mac-notarization-dependency.mjs resources/blood-helpers arm64 x64
+          ditto -c -k --keepParent resources/blood-helpers tmp/blood.zip
+          xcrun notarytool submit tmp/blood.zip --wait --output-format json \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" > tmp/notary.json
+          node -e "require('node:assert/strict').equal(require('./tmp/notary.json').status,'Accepted')"
+      - name: Save computer-use qualification evidence
+        if: ${{ !inputs.cli_only }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: computer-use-${{ matrix.target }}
+          path: tmp/computer-use-results/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify the staged bundle with the host resolver
+        if: ${{ !inputs.cli_only }}
+        run: python scripts/build-blood-helpers.py --verify-staged
+        id: staged_bundle
+      - name: Link the Blood supervisor drivers and check native OS behavior
+        if: ${{ !inputs.release && steps.staged_bundle.outcome == 'success' }}
+        run: |
+          python -B blood-helpers/crates/verification/test_verifier.py
+          python -B blood-helpers/scripts/verify_supervisor_crates.py --smoke --resources resources
+      - name: Freeze the verified resource tree
+        run: |
+          node scripts/prepare-blood-helpers.mjs --check
+          COPYFILE_DISABLE=1 tar -cf tmp/${{ matrix.target }}.tar -C resources/blood-helpers .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.release || inputs.upload
+        with:
+          name: blood-helpers-${{ matrix.target }}
+          path: tmp/${{ matrix.target }}.tar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1

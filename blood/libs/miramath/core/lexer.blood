@@ -1,0 +1,120 @@
+namespace miramath
+
+priv fn peek(p: Parser) -> u8 {
+    if p.pos < p.src.len() { p.src[p.pos] } else { 0 }
+}
+
+priv fn consume(mut p: Parser, c: u8) -> bool {
+    if p.pos < p.src.len() && p.src[p.pos] == c {
+        p.pos += 1
+        return true
+    }
+    false
+}
+
+priv fn required(mut p: Parser, c: u8) fails { Error } {
+    if !consume(mut p, c) { fail .Syntax }
+}
+
+priv fn letter(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn whitespace(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+priv fn skip(mut p: Parser) {
+    while p.pos < p.src.len() {
+        if whitespace(peek(p)) {
+            p.pos += 1
+        } else if consume(mut p, '%') {
+            while p.pos < p.src.len() && peek(p) != '\n' && peek(p) != '\r' { p.pos += 1 }
+        } else { break }
+    }
+}
+
+priv fn scalar(mut p: Parser) -> u32 fails { Error } {
+    if p.pos >= p.src.len() || peek(p) == 0 { fail .Syntax }
+    if peek(p) < 128 {
+        let c = peek(p)
+        p.pos += 1
+        return c.to_u32()
+    }
+    let ch = std.bytes.decode_utf8_at(p.src, p.pos) catch { std.Malformed { .. } => fail .Syntax }
+    p.pos += ch.len
+    ch.c
+}
+
+// A command or environment name fits a Blood small string. Input storage
+// remains borrowed. An unterminated or enormous control word is a parse error.
+priv fn short_text(s: [u8]) -> str fails { Error } {
+    if s.len() > 23 { fail .Limit }
+    std.text.from_utf8_slice(s) catch { std.Malformed { .. } => fail .Syntax }
+}
+
+priv fn word(mut p: Parser) -> str fails { Error } {
+    let start = p.pos
+    if letter(peek(p)) {
+        while letter(peek(p)) { p.pos += 1 }
+    } else {
+        let _ = scalar(mut p)?
+    }
+    short_text(p.src[start..p.pos])?
+}
+
+priv fn control(p: Parser, name: str) -> bool {
+    let end = p.pos + name.len() + 1
+    peek(p) == '\\' && end <= p.src.len() &&
+        std.bytes.eq(p.src[p.pos + 1..end], name) &&
+        (end == p.src.len() || !letter(p.src[end]))
+}
+
+priv fn braced_name(mut p: Parser) -> str fails { Error } {
+    skip(mut p)
+    required(mut p, '{')?
+    let start = p.pos
+    while p.pos < p.src.len() && peek(p) != '}' { p.pos += 1 }
+    let end = p.pos
+    required(mut p, '}')?
+    short_text(p.src[start..end])?
+}
+
+priv fn digit(c: u8) -> u32 fails { Error } {
+    if c >= '0' && c <= '9' { return (c - '0').to_u32() }
+    if c >= 'a' && c <= 'f' { return (c - 'a').to_u32() + 10 }
+    if c >= 'A' && c <= 'F' { return (c - 'A').to_u32() + 10 }
+    fail .Syntax
+}
+
+// Keep CSS and URL parsing out of the rendering path. Only literal RGB
+// values travel across the ABI, in big-endian RRGGBBAA notation.
+priv fn ink(name: str) -> u32 fails { Error } {
+    if name.starts_with("#") && (name.len() == 4 || name.len() == 7) {
+        let rgb = 0u32
+        for i in 1..name.len() {
+            let nibble = digit(name.byte(i))?
+            if name.len() == 4 { rgb = (rgb << 8) | (nibble * 17) }
+            else { rgb = (rgb << 4) | nibble }
+        }
+        return (rgb << 8) | 255
+    }
+    match name {
+        "red" => 0xff0000ff
+        "green" => 0x008000ff
+        "blue" => 0x0000ffff
+        "yellow" => 0xffff00ff
+        "black" => 0x000000ff
+        "white" => 0xffffffff
+        "purple" => 0x800080ff
+        "orange" => 0xffa500ff
+        "gray" | "grey" => 0x808080ff
+        "teal" => 0x008080ff
+        "cyan" => 0x00ffffff
+        "magenta" => 0xff00ffff
+        "brown" => 0xa52a2aff
+        "pink" => 0xffc0cbff
+        "navy" => 0x000080ff
+        _ => fail .Syntax
+    }
+}

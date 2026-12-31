@@ -1,0 +1,136 @@
+namespace wslexec
+
+// wsl.exe binds its session to the launcher, so the launcher owns nothing. It
+// finds or wakes the detached daemon and copies bytes until either side ends.
+priv const SPAWN_MS: u64 = 8000
+priv const SOCKET_LIMIT: u64 = 107
+
+priv struct Unavailable { reason: str }
+
+priv fn file_error(error: std.sys.IoError) -> str needs { Kernel } {
+    match error.kind {
+        .NotFound => os_error(-2), .Denied => os_error(-13), .NotPermitted => os_error(-1), .Exists => os_error(-17), .NotDir => os_error(-20), .IsDir => os_error(-21),
+        .Other { code } => os_error((0 - code).to_i64()),
+        _ => "$error"
+    }
+}
+
+priv fn private_directory() -> str needs { Kernel, std.sys.Env, std.sys.Fs } fails { Unavailable } {
+    let .Some(home) = std.sys.Env.var("HOME") else {
+        fail Unavailable { reason: "HOME is not set; the wslexec daemon socket lives under the distro user's home" }
+    }
+    // Windows drives cannot hold a Unix socket.
+    if home.starts_with("/mnt/") { fail Unavailable { reason: "wslexec continuity requires a distro-local HOME, not /mnt" } }
+    let dir = wire.path(wire.path(home, ".poracode"), "wslexec")
+    std.sys.Fs.make_dir_all(dir) catch { error => fail Unavailable { reason: file_error(error) } }
+    let result = with_path(dir) { path => Kernel.private(path) }
+    if result < 0 { fail Unavailable { reason: os_error(result) } }
+    dir
+}
+
+priv fn with_path(text: str, run: std.ffi.CStr -> i64) -> i64 {
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => return -22 }
+        run(path)
+    }
+}
+
+priv fn socket_path() -> str needs { Kernel, std.sys.Env, std.sys.Fs } fails { Unavailable } {
+    let path = wire.path(private_directory()?, "daemon.sock")
+    if path.len() > SOCKET_LIMIT { fail Unavailable { reason: "daemon socket path is too long for sun_path: $path" } }
+    path
+}
+
+priv fn pid_path() -> str needs { Kernel, std.sys.Env, std.sys.Fs } fails { Unavailable } { wire.path(private_directory()?, "daemon.pid") }
+
+// A dead daemon leaves its files behind. A missing one is already clear.
+priv fn clear_stale(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return }
+}
+
+// The lock covers the decision only: probe again, spawn, and wait until the
+// socket accepts. It is released before any byte is copied.
+priv fn connect_or_start(path: str, pid_file: str) -> i64 needs { Kernel, std.sys.Clock, std.sys.Fs } fails { Unavailable } {
+    let ready = Kernel.local_connect(path)
+    if ready >= 0 { return ready }
+    let lock = with_path(pid_file) { file => Kernel.lock(file) }
+    if lock < 0 { fail Unavailable { reason: "cannot lock the daemon pidfile: ${os_error(lock)}" } }
+    defer Kernel.close(lock)
+    ready = Kernel.local_connect(path)
+    if ready >= 0 { return ready }
+    clear_stale(path)
+    let detached = Kernel.detach()
+    if detached < 0 { fail Unavailable { reason: "cannot spawn the daemon: ${os_error(detached)}" } }
+    let deadline = wire.milliseconds() + SPAWN_MS
+    loop {
+        ready = Kernel.local_connect(path)
+        if ready >= 0 { return ready }
+        if wire.milliseconds() >= deadline { fail Unavailable { reason: "wslexec daemon did not listen on $path in time" } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn fill(mut out: Outbox, fd: i64, mut chunk: Vec<u8>) -> i64 needs { Kernel } {
+    let n = Kernel.read(fd, mut chunk.slice_mut(0, chunk.len()))
+    if n > 0 { out.data.push_bytes(chunk[0..n.to_u64()]) }
+    n
+}
+
+priv fn copy_streams(socket: i64) -> u8 needs { Kernel, std.sys.Stdio } {
+    let output = standard_output()
+    let requests = Outbox { fd: socket }
+    let chunk = Vec.filled<u8>(65536, 0)
+    let input_open = true
+    let finished = false
+    let failure: i64 = 0
+    loop {
+        if finished && (waiting(output.out) == 0 || output.out.dead) { break }
+        if output.out.dead { return 0 }
+        let items = [
+            Watch { fd: if input_open && waiting(requests) == 0 { 0 } else { -1 }, wanted: 1 },
+            Watch { fd: if !finished && waiting(output.out) == 0 { socket } else { -1 }, wanted: 1 },
+            Watch { fd: if waiting(requests) > 0 { socket } else { -1 }, wanted: 2 },
+            Watch { fd: if waiting(output.out) > 0 { output.out.fd } else { -1 }, wanted: 2 }
+        ]
+        let _ = Kernel.poll(mut items, -1)
+        if items[0].ready != 0 && fill(mut requests, 0, mut chunk) <= 0 {
+            input_open = false
+            Kernel.finish_writing(socket)
+        }
+        if items[1].ready != 0 {
+            let n = fill(mut output.out, socket, mut chunk)
+            if n == 0 { finished = true } else if n < 0 && n != EAGAIN { finished = true; failure = n }
+        }
+        if waiting(requests) > 0 { drain(mut requests, 65536) }
+        if requests.dead { requests.dead = false; input_open = false }
+        if waiting(output.out) > 0 { drain(mut output.out, output.step) }
+    }
+    if failure == 0 { return 0 }
+    log("launcher bridge failed: ${os_error(failure)}")
+    1
+}
+
+priv fn launch_front() -> u8 needs { Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let path = socket_path() catch { Unavailable { reason } => { log("cannot resolve the daemon socket: $reason"); return 1 } }
+    let pid_file = pid_path() catch { Unavailable { reason } => { log("cannot resolve the daemon pidfile: $reason"); return 1 } }
+    let socket = connect_or_start(path, pid_file) catch { Unavailable { reason } => { log(reason); return 1 } }
+    copy_streams(socket)
+}
+
+priv fn serve_detached() -> u8 needs { Kernel, childio.Input, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let session = Kernel.session(1)
+    if session < 0 { log("cannot prepare detached custody session: ${os_error(session)}"); return 1 }
+    let path = socket_path() catch { Unavailable { reason } => { log("cannot bind the daemon socket: $reason"); return 1 } }
+    let listener = Kernel.local_listen(path)
+    if listener < 0 { log("cannot bind the daemon socket: ${os_error(listener)}"); return 1 }
+    let pid_file = pid_path() catch { Unavailable { reason } => { log(reason); return 1 } }
+    std.sys.Fs.write(pid_file, std.bytes.of_str("${Kernel.pid()}\n")) catch { std.sys.IoError { .. } => log("cannot record the daemon pid") }
+    defer clear_stale(path)
+    defer clear_stale(pid_file)
+    let .Some(instance) = uuid() else { log("cannot mint the executor instance id: entropy unavailable"); return 1 }
+    let .Some(d) = new_daemon() else { return 1 }
+    let lease = std.num.parse_u64(std.sys.Env.var("PORACODE_WSLEXEC_LEASE_MS") ?? "") ?? 0
+    d.detached = true
+    d.links = Links { listener, instance, lease_ms: if lease >= 100 { lease } else { 30000 } }
+    serve(mut d)
+}

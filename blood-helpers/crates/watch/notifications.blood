@@ -1,0 +1,50 @@
+namespace watch
+
+priv fn win_change(action: u32, directory: Option<bool>, path: str) -> Change needs { std.sys.Fs } {
+    match action {
+        1 => match directory {
+            .Some(true) => .AddedFolder,
+            .Some(false) => .AddedFile,
+            .None => {
+                let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .Added }
+                match info.kind { .Dir => .AddedFolder, .File => .AddedFile, _ => .Added }
+            }
+        },
+        2 => match directory { .Some(true) => .RemovedFolder, .Some(false) => .RemovedFile, .None => .Removed },
+        3 => .Modified,
+        4 => .RenamedFrom,
+        5 => .RenamedTo,
+        _ => .Rescan
+    }
+}
+
+// FILE_NOTIFY_INFORMATION and FILE_NOTIFY_EXTENDED_INFORMATION. Names are
+// counted UTF-16LE, and NextEntryOffset is relative to the current record.
+priv fn decode_notification(mut batch: Notifications) -> Event needs { std.sys.Fs } {
+    let data = batch.bytes.view_of()
+    let at = batch.cursor
+    batch.cursor = data.len()
+    let header: u64 = if batch.extended { 84 } else { 12 }
+    if at + header > data.len() { return Event { kind: .Rescan } }
+    let next = std.bytes.load_u32_le(data, at).to_u64()
+    let action = std.bytes.load_u32_le(data, at + 4)
+    let length = std.bytes.load_u32_le(data, at + header - 4).to_u64()
+    let end = at + header + length
+    if length == 0 || length % 2 != 0 || end > data.len() { return Event { kind: .Rescan } }
+    if next > 0 && (next % 4 != 0 || at + next < end || at + next + header > data.len()) {
+        return Event { kind: .Rescan }
+    }
+    let units: Vec<u16> = Vec.with_capacity<u16>(length / 2)
+    for i in 0..length / 2 {
+        let unit = std.bytes.load_u16_le(data, at + header + i * 2)
+        if unit == 0 { return Event { kind: .Rescan } }
+        units.push(unit)
+    }
+    let name = std.utf16.utf16_to_utf8_strict(units) catch { std.Malformed { .. } => return Event { kind: .Rescan } }
+    let relative = std.text.replace(name, "\\", "/")
+    let path = if batch.root.ends_with("/") { "${batch.root}$relative" } else { "${batch.root}/$relative" }
+    let dir: Option<bool> = if batch.extended { .Some(std.bytes.load_u32_le(data, at + 56) & 16 != 0) } else { .None }
+    let kind = win_change(action, dir, path)
+    if next != 0 && kind != .Rescan { batch.cursor = at + next }
+    Event { kind, paths: [path] }
+}

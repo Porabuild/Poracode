@@ -130,10 +130,12 @@ impl HookPlugins {
         let helpers = self.helpers.as_deref()?;
         let plugin = helpers.parent()?.join("agent-plugins").join(kind);
         let packaged = Packaged {
-            binary: helpers
-                .join("hook")
-                .join(super::mcp::mcp_relay_target_triple())
-                .join(binary_name()),
+            binary: crate::helper_backend::selected_path("hook").unwrap_or_else(|| {
+                helpers
+                    .join("hook")
+                    .join(super::mcp::mcp_relay_target_triple())
+                    .join(binary_name())
+            }),
             spec: plugin.join("hook-spec.json"),
             manifest: plugin.join("plugin.json"),
         };
@@ -344,16 +346,13 @@ impl HookPlugins {
                 let _edit = EDITS.lock().unwrap_or_else(|p| p.into_inner());
                 match user_file::repair(&path, file, kind) {
                     Ok(true) => {
-                        eprintln!(
-                            "[hostd] removed status hooks with a missing forwarder from {}",
-                            path.display()
-                        );
+                        eprintln!("[hostd] removed stale status hooks from {}", path.display());
                         repaired.push(path);
                     }
                     Ok(false) => {}
                     // The error can quote the file, so it is not logged.
                     Err(_) => eprintln!(
-                        "[hostd] {} was not checked for dead status hooks.",
+                        "[hostd] {} was not checked for stale status hooks.",
                         path.display()
                     ),
                 }

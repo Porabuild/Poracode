@@ -1259,6 +1259,18 @@ msgstr "5 dosya · her biri 10 MB"
 msgid "7d"
 msgstr "7g"
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "A Blood helper failed verification."
+msgstr "Bir Blood yardımcı programı doğrulanamadı."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "A Blood helper is missing."
+msgstr "Bir Blood yardımcı programı eksik."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "A Blood helper took too long to respond."
+msgstr "Bir Blood yardımcı programı zamanında yanıt vermedi."
+
 #: src/renderer/actions/experimentDecisionActions.ts
 #: src/renderer/actions/experimentWorktreeActions.ts
 msgid "A candidate is no longer on its experiment branch."
@@ -1540,6 +1552,18 @@ msgstr "Bugün etkin"
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Active yesterday"
 msgstr "Dün aktifti"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Active: Blood"
+msgstr "Etkin: Blood"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Active: Electron"
+msgstr "Etkin: Electron"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Active: Rust"
+msgstr "Etkin: Rust"
 
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
@@ -2354,6 +2378,14 @@ msgstr "Bir ajan bu PR'ı düzeltiyor."
 msgid "An environment variable on this machine keeps telemetry off."
 msgstr "Bu makinedeki bir ortam değişkeni telemetriyi kapalı tutar."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "An environment variable selects the backend."
+msgstr "Kullanılan arka ucu bir ortam değişkeni belirliyor."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "An environment variable selects the frontend."
+msgstr "Kullanılan ön yüzü bir ortam değişkeni belirliyor."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "An expected worktree owner requires a branch"
 msgstr "Beklenen çalışma ağacı sahibi bir şube gerektirir"
@@ -3129,6 +3161,20 @@ msgstr "Tarayıcı ayarlarında engellendi. Arka plan uyarıları için bu sitey
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "blocked:"
 msgstr "engellendi:"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Blood Backend"
+msgstr "Blood arka ucu"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Blood Frontend"
+msgstr "Blood ön yüzü"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Blood is unavailable on this system."
+msgstr "Blood bu sistemde kullanılamıyor."
 
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
@@ -5742,6 +5788,14 @@ msgstr "Dosya okunamadı."
 msgid "Could not read the thread context for side chat. Try again."
 msgstr "Yan sohbet için konuşma bağlamı okunamadı. Tekrar deneyin."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Could not restart Poracode."
+msgstr "Poracode yeniden başlatılamadı."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Could not save the runtime preference."
+msgstr "Çalışma zamanı tercihi kaydedilemedi."
+
 #. placeholder {0}: account.serverName
 #. placeholder {0}: server.name
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
@@ -6818,6 +6872,10 @@ msgstr "Tasarımcı"
 msgid "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."
 msgstr "Arayüzü tasarım sistemi ve platform yönergelerine göre tasarlar ve uygular, uygulamada ekran görüntüleriyle doğrular ve değişiklikleri kanıtlarla bildirir."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Desktop app only"
+msgstr "Yalnızca masaüstü uygulaması"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Desktop endpoint"
 msgstr "Masaüstü uç noktası"
@@ -7148,10 +7206,12 @@ msgstr "Sil"
 msgid "Discard {0}"
 msgstr "{0} öğesini sil"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/LabelPicker.tsx
 msgid "Discard changes"
 msgstr "Değişiklikleri at"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/views/AutomationsView/AutomationsView.tsx
 msgid "Discard changes?"
 msgstr "Değişiklikler atılsın mı?"
@@ -8352,6 +8412,12 @@ msgstr "Deney hakeminin kazananı 1 ile {candidateCount} arasında olmalıdır"
 msgid "Experiment prompt must not be blank"
 msgstr "Deney istemi boş olmamalıdır"
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
+msgid "Experimental"
+msgstr "Deneysel"
+
 #: src/renderer/state/managedRootCatalog/rootExperimentAuthority.ts
 msgid "Experiments are unavailable on this host. The change was not saved."
 msgstr "Bu ana makinede deneyler kullanılamıyor. Değişiklik kaydedilmedi."
@@ -8514,6 +8580,14 @@ msgstr "Başarısız"
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Fallback project"
 msgstr "Yedek proje"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Fallback to Electron"
+msgstr "Electron’a geri dönüldü"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Fallback to Rust"
+msgstr "Rust’a geri dönüldü"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/modelFamilyDisplay.ts
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
@@ -17535,6 +17609,14 @@ msgstr "{0} katman yeniden yığıldı."
 msgid "Restart Poracode"
 msgstr "Poracode'u yeniden başlat"
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Restart the host to apply this change."
+msgstr "Bu değişikliği uygulamak için ana makineyi yeniden başlatın."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Restart to apply"
+msgstr "Uygulamak için yeniden başlat"
+
 #: src/renderer/components/composer/DraftRecoveryNotice.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 msgid "Restore"
@@ -18231,6 +18313,10 @@ msgstr "Çalışma zamanı seçenekleri"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Runtime target"
 msgstr "Çalışma zamanı hedefi"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Runtimes"
+msgstr "Çalışma ortamları"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Same login as Devin"
@@ -21158,6 +21244,34 @@ msgstr "Otomasyonun devam edebilmesi için bir yanıt gerekiyor."
 msgid "The automation needs approval before it can continue."
 msgstr "Otomasyonun devam edebilmesi için onay gerekiyor."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood credential store is unavailable."
+msgstr "Blood kimlik bilgisi deposu kullanılamıyor."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend binary is missing."
+msgstr "Blood ön yüz ikili dosyası eksik."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend exited unexpectedly."
+msgstr "Blood ön yüzü beklenmedik şekilde kapandı."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed its startup handshake."
+msgstr "Blood ön yüzü başlangıç el sıkışmasında başarısız oldu."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed verification."
+msgstr "Blood ön yüzü doğrulanamadı."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend is unavailable on this system."
+msgstr "Blood ön yüzü bu sistemde kullanılamıyor."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend took too long to start."
+msgstr "Blood ön yüzünün başlaması çok uzun sürdü."
+
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The branch name was taken there, so the work continues on {branch}."
 msgstr "Dal adı orada zaten kullanılıyordu, bu yüzden çalışma {branch} üzerinde devam ediyor."
@@ -21370,6 +21484,10 @@ msgstr "Geçmiş bildirimi sunucudan okunamadı."
 #: src/renderer/actions/clientDraftSubmission.ts
 msgid "The host accepted this message, but local recovery cleanup failed. Check the thread before retrying."
 msgstr "Ana makine bu mesajı kabul etti, ancak yerel kurtarma kopyası temizlenemedi. Yeniden denemeden önce konuşmayı kontrol edin."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The host could not start with Blood."
+msgstr "Ana makine Blood ile başlatılamadı."
 
 #: src/renderer/components/providers/settings/AgentSettingsHostContext.tsx
 msgid "The host did not return the agent profile."
@@ -21906,6 +22024,7 @@ msgstr "Bu derleme Kilitli Bilgisayar Kullanımı yükleyicisini içermiyor."
 msgid "This candidate's response is too large to compare. Split the experiment or shorten the transcript."
 msgstr "Bu adayın yanıtı karşılaştırmak için çok büyük. Deneyi bölün veya konuşma dökümünü kısaltın."
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "Bu işlem geri alınamaz."
@@ -23293,6 +23412,10 @@ msgstr "Kullanılamayan konuşma"
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Unavailable in development builds"
 msgstr "Geliştirme derlemelerinde kullanılamaz"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Unavailable in this build"
+msgstr "Bu derlemede kullanılamıyor"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -24978,13 +25101,13 @@ msgstr "z.ai"
 msgid "Zoom"
 msgstr "Yakınlaştırma"
 
-#: src/renderer/components/composer/ImageLightboxView.tsx
+#: src/renderer/components/composer/ImageLightboxChrome.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Zoom in"
 msgstr "Yakınlaştır"
 
-#: src/renderer/components/composer/ImageLightboxView.tsx
+#: src/renderer/components/composer/ImageLightboxChrome.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Zoom out"

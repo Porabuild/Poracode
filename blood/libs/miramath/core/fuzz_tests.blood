@@ -1,0 +1,12 @@
+namespace miramath
+
+test "formula tape bounded under arbitrary control bytes" (_seed: u64, mut tape: std.Tape) {
+    let tokens = ["1", "x", r"\", "}", "{", "(", "^", "_", "α", r"\frac", r"\sqrt", r"\left", r"\begin", "%", "\n"]
+    let f = Formula.new()
+    let source = ""
+    for _i in 0..tape.pick(36) {
+        source.push(tokens[tape.pick(tokens.len())])
+    }
+    assert f.layout(source, tape.pick(2) == 1)
+    check_geometry(f)
+}

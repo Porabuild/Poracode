@@ -1,0 +1,104 @@
+namespace opencode
+
+pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock }
+
+// One socket, one readiness queue and one bounded read buffer. Only the
+// request worker waits here. A host service loop may instead drive the
+// ResponseHead/ResponseBody/SseReader state machines directly.
+priv linear struct Socket {
+    fd: std.os.Fd,
+    poll: std.sys.Poller,
+    timeout_ns: u64,
+    deadline: Option<u64> = .None,
+    ready: Vec<std.sys.PollEvent> = [],
+    input: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192),
+    at: u64 = 0,
+    eof: bool = false
+}
+
+priv fn close_socket(move socket: Socket) needs { std.sys.Poll, std.sys.Net } {
+    let Socket { fd, poll, .. } = move socket
+    // A closing poller cannot be retried. Always release the socket too.
+    std.sys.Poll.close(mut poll) catch {
+        std.sys.IoError { .. } => { std.sys.Net.close_quiet(move fd); return }
+    }
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn io_error(error: std.sys.IoError) -> OpenCodeClientError {
+    .Io { kind: error.kind, message: error.kind.message() }
+}
+
+priv fn timeout_error(command: bool) -> OpenCodeClientError {
+    .Io { kind: .TimedOut, message: if command { "OpenCode command deadline exceeded" } else { "operation timed out" } }
+}
+
+priv fn wait_ready(mut socket: Socket, deadline: u64) needs { std.sys.Poll, std.sys.Clock } fails { OpenCodeClientError } {
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail timeout_error(socket.deadline.is_some()) }
+        let count = std.sys.Poll.wait(mut socket.poll, mut socket.ready, .Some(deadline - now)) catch {
+            e => fail io_error(e)
+        }
+        if count > 0 { return }
+        if !socket.poll.was_interrupted() { fail timeout_error(socket.deadline.is_some()) }
+    }
+}
+
+priv fn send_all(mut socket: Socket, bytes: [u8]) needs { Network } fails { OpenCodeClientError } {
+    let at: u64 = 0
+    let deadline = std.sys.Clock.now().saturating_add(socket.timeout_ns)
+    while at < bytes.len() {
+        let n = std.sys.Net.send_vectored2(socket.fd, bytes[at..bytes.len()], "") catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { wait_ready(mut socket, deadline)?; continue },
+            error => fail io_error(error)
+        }
+        if n == 0 { fail .Io { kind: .BrokenPipe, message: "failed to write whole buffer" } }
+        at += n
+        deadline = std.sys.Clock.now().saturating_add(socket.timeout_ns)
+    }
+}
+
+priv fn open_socket(address: std.sys.SocketAddr, timeout_ms: u64, head: [u8], request: Request)
+    -> Socket needs { Network } fails { OpenCodeClientError } {
+    if timeout_ms == 0 { fail .Io { kind: .Invalid, message: "cannot set a 0 duration timeout" } }
+    let timeout = std.os.Timespec { sec: (timeout_ms / 1000).to_i64(), nsec: ((timeout_ms % 1000) * 1000000).to_i64() }
+    let fd = std.sys.Net.connect(address, .Some(timeout)) catch { e => fail io_error(e) }
+    let poll = std.sys.Poll.open() catch { e => {
+        std.sys.Net.close_quiet(move fd)
+        fail io_error(e)
+    } }
+    let socket = Socket { fd, poll, timeout_ns: timeout_ms.saturating_mul(1000000) }
+    errdefer close_socket(move socket)
+    std.sys.Net.set_nonblocking(socket.fd, true) catch { e => fail io_error(e) }
+    let token = std.sys.Token { raw: 1 }
+    std.sys.Poll.register_fd(mut socket.poll, socket.fd.borrow(), token, std.sys.Interest.of(.Writable)) catch {
+        e => fail io_error(e)
+    }
+    send_all(mut socket, head)?
+    if request.body is .Some(body) { send_all(mut socket, body)? }
+    std.sys.Poll.modify_fd(mut socket.poll, socket.fd.borrow(), token, std.sys.Interest.of(.Readable)) catch {
+        e => fail io_error(e)
+    }
+    // A long-running slash command gets a single absolute read deadline.
+    // Other requests and event streams get per-read inactivity timeouts.
+    if request.command { socket.deadline = .Some(std.sys.Clock.now().saturating_add(socket.timeout_ns)) }
+    socket
+}
+
+priv fn refill(mut socket: Socket) needs { Network } fails { OpenCodeClientError } {
+    if socket.eof || socket.at < socket.input.len() { return }
+    socket.at = 0
+    socket.input.clear()
+    let now = std.sys.Clock.now()
+    let deadline = socket.deadline ?? now.saturating_add(socket.timeout_ns)
+    if now >= deadline { fail timeout_error(socket.deadline.is_some()) }
+    loop {
+        let n = std.sys.Net.recv_upto(socket.fd, mut socket.input, BLOCK) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { wait_ready(mut socket, deadline)?; continue },
+            error => fail io_error(error)
+        }
+        socket.eof = n == 0
+        return
+    }
+}

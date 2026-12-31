@@ -1,0 +1,26 @@
+Package {
+    name: "execd"
+    entry: "execd.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "childio", caps: [], allow_ffi: true }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio, .Fs, .Process, .Clock, .Scheduler]
+    ffi: Ffi {
+        symbols: [
+            "pc_ex_identity", "pc_ex_room", "pc_ex_alive", "pc_ex_service_time",
+            "pc_ipc_listen", "pc_ipc_accept", "pc_ipc_close", "pc_ipc_stop", "pc_ipc_read", "pc_ipc_write", "pc_ipc_wait",
+            "pc_ex_stop", "pc_ex_empty", "pc_ex_reconcile", "pc_ex_init", "pc_ex_close_bootstrap", "pc_ex_spawn", "pc_ex_start", "pc_ex_pid", "pc_ex_ticks",
+            "pc_ex_read", "pc_ex_write", "pc_ex_resize", "pc_ex_signal", "pc_ex_exited", "pc_ex_reap",
+            "pc_ex_wait", "pc_ex_close",
+            "pc_db_open", "pc_db_close", "pc_db_batch", "pc_db_busy", "pc_db_changed", "pc_db_prepare",
+            "pc_db_end", "pc_db_bind_int", "pc_db_bind_text", "pc_db_step", "pc_db_count", "pc_db_type",
+            "pc_db_int", "pc_db_size", "pc_db_read"
+        ]
+        common: Link { c_sources: ["database.c","identity.c"], include_dirs: ["vendor/include"], lib_dirs: ["vendor/lib"], libs: ["sqlite3"] }
+        macos: Link { c_sources: ["child_posix.c","socket_posix.c","custody_posix.c"] }
+        linux: Link { c_sources: ["child_posix.c","socket_posix.c","custody_posix.c"], libs: ["util", "m", "dl"] }
+        windows: Link { c_sources: ["argv_windows.c","child_windows.c","jobs_windows.c","socket_windows.c"], libs: ["wtsapi32","advapi32"] }
+    }
+}

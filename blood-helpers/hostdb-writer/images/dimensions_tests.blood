@@ -1,0 +1,79 @@
+namespace hostdb.images
+
+// A TIFF block whose only entry is the orientation.
+priv fn turned_block(turn: u8) -> Vec<u8> {
+    let block: Vec<u8> = [77, 77, 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0]
+    block.push(turn)
+    block.push(0)
+    block.push(0)
+    block
+}
+priv fn push_text(mut out: Vec<u8>, text: str) { for c in hostdb.raw(text) { out.push(c) } }
+priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    push_text(mut out, kind)
+    for c in data { out.push(c) }
+    out.push_u32_be(0)
+}
+
+test "a JPEG height comes from the frame header" {
+    let jpeg: Vec<u8> = [0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 200, 1, 44, 3, 1, 34, 0, 2, 17, 1, 3, 17, 1, 0xff, 0xda]
+    assert stored_size(jpeg, "image/jpeg", false) == .Some(Size { width: 300, height: 200 })
+}
+
+test "a PNG turns by its eXIf chunk" {
+    let png: Vec<u8> = [0x89, 80, 78, 71, 13, 10, 26, 10]
+    png_chunk(mut png, "IHDR", [0, 0, 2, 128, 0, 0, 1, 224, 8, 6, 0, 0, 0])
+    png_chunk(mut png, "eXIf", turned_block(6))
+    png_chunk(mut png, "IDAT", [0, 0, 0, 0])
+    assert stored_size(png, "image/png", false) == .Some(Size { width: 480, height: 640 })
+}
+
+test "a WebP whose EXIF chunk is cut asks for more" {
+    let webp: Vec<u8> = []
+    push_text(mut webp, "RIFF\u{0}\u{0}\u{0}\u{0}WEBPVP8X\n\u{0}\u{0}\u{0}\u{8}\u{0}\u{0}\u{0}c\u{0}\u{0}1\u{0}\u{0}EXIF")
+    let block = turned_block(6)
+    webp.push_u32_le(block.len().to_u32())
+    for c in block { webp.push(c) }
+    // The orientation is already there, but a cut chunk must not decide.
+    let cut = probe(webp.view_of()[0..webp.len() - 1], "image/webp", true)
+    assert cut.more && cut.size == .Some(Size { width: 100, height: 50 })
+    let whole = probe(webp, "image/webp", true)
+    assert !whole.more && whole.size == .Some(Size { width: 50, height: 100 })
+}
+
+test "text around a multi-byte character is not an image" {
+    for text in ["Привет, мир!", "日本語のテキスト", "данн:image/png", "      Привет 👋", "👋👋👋👋👋👋👋👋", "👋 data:image/png;base64,AAAA",
+                 "data:text/plain,hello", "data:image/png;base64,", ""] { assert classify(text) is .None }
+    // The probe reads a limited run of characters and may end inside one.
+    let body = "A".repeat(1367)
+    let value = "data:image/png;base64,${body}μ"
+    assert dimensions(value, Class { kind: .DataUrl, mime: "image/png" }) is .None
+}
+
+test "an image is known by its first characters" {
+    for c in [("data:image/png;base64,iVBORw0KGgo=", Kind.DataUrl, "image/png"), ("  DATA:IMAGE/WEBP;base64,UklGRg==", Kind.DataUrl, "image/webp"),
+              ("<svg xmlns='http://www.w3.org/2000/svg'></svg>", Kind.RawSvg, "image/svg+xml"), ("R0lGODlh", Kind.Base64, "image/gif")] {
+        let .Some(found) = classify(c.0) else { fail hostdb.failed("not an image: ${c.0}") }
+        assert found.kind == c.1 && found.mime == c.2
+    }
+}
+
+test "random bytes behind an image header have a possible size or none" (seed: u64) {
+    let starts: [Vec<u8>; 4] = [[0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52], [0xff, 0xd8, 0xff, 0xc0, 0, 17, 8],
+                               [0x47, 0x49, 0x46, 0x38, 0x39, 0x61], [0x52, 0x49, 0x46, 0x46, 1, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58]]
+    let kinds = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+    let state = seed * 7919 + 13
+    for turn in 0..200 {
+        let k = turn % 4
+        let bytes = starts[k].clone()
+        for _ in 0..turn {
+            state = (state * 1103515245 + 12345) % 2147483648
+            bytes.push(if state / 65536 % 3 == 0 { 0 } else { (state / 65536 % 256).to_u8() })
+        }
+        let value = "data:${kinds[k]};base64,${encode64(bytes)}"
+        assert classify(value) is .Some(found) && found.mime == kinds[k]
+        if dimensions(value, Class { kind: .DataUrl, mime: kinds[k].clone() }) is .Some(size) { assert size.width > 0 && size.height > 0 }
+        assert decode64(std.bytes.of_str(encode64(bytes))) == .Some(bytes)
+    }
+}

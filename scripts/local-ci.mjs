@@ -34,6 +34,7 @@ export function plan(paths, hosted = [], platform = process.platform) {
     tui: scope.tui,
     test_perf: scope.testPerf,
     rust_quality: scope.rustQuality,
+    blood_helpers: scope.bloodHelpers,
     rust_helper: scope.rustHelper,
     mcp_relay: scope.mcpRelay,
     git_helper: scope.gitHelper,
@@ -73,10 +74,18 @@ export function plan(paths, hosted = [], platform = process.platform) {
           throw new Error(`Review PR scope for ${id}`);
         continue;
       }
-      if (id === "server_install_qualification") {
+      // Like the server recipe, this reusable workflow needs native hosted
+      // runners for each target, including Linux arm64 and Windows MSVC.
+      if (id === "blood_helpers") {
+        if (flags.blood_helpers) hosted.push(id);
+        continue;
+      }
+      if (id === "server_cli" || id === "server_install_qualification") {
         if (flags.server_install) hosted.push(id);
         continue;
       }
+      // Only a manual run asks for the desktop packages.
+      if (id === "desktop_packages") continue;
       const matrix = job.strategy?.matrix;
       const systems = matrix?.os
         ? matrices[id].map(

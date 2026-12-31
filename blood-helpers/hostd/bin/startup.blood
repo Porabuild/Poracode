@@ -1,0 +1,162 @@
+namespace hostd_bin
+
+pub fn resolve_tls_context(opts: hostd_core.ServeOptions) -> Result<i64, str>
+    needs { std.sys.Env, hostd_transport.NetNative } {
+    let cert_opt: Option<str> = match opts.tls_cert {
+        .Some(c) => .Some(c.clone()),
+        .None => match non_empty_env("PORACODE_REMOTE_TLS_CERT") {
+            .Some(c) => .Some(c),
+            .None => non_empty_env("PORACODE_TLS_CERT_PATH"),
+        },
+    }
+    let key_opt: Option<str> = match opts.tls_key {
+        .Some(k) => .Some(k.clone()),
+        .None => match non_empty_env("PORACODE_REMOTE_TLS_KEY") {
+            .Some(k) => .Some(k),
+            .None => non_empty_env("PORACODE_TLS_KEY_PATH"),
+        },
+    }
+    if cert_opt.is_some() != key_opt.is_some() {
+        return .Err("TLS certificate and key must be supplied together")
+    }
+    let (.Some(cert), .Some(key)) = (cert_opt, key_opt) else {
+        return .Ok(0)
+    }
+    let tls_ctx = hostd_transport.NetNative.tls_ctx_new(std.bytes.of_str(cert), std.bytes.of_str(key))
+    if tls_ctx == 0 {
+        return .Err("failed to load TLS certificate or key")
+    }
+    if hostd_transport.tls_ctx_fingerprint(tls_ctx).is_none() {
+        hostd_transport.NetNative.tls_ctx_free(tls_ctx)
+        return .Err("failed to compute TLS certificate fingerprint")
+    }
+    .Ok(tls_ctx)
+}
+
+priv fn parse_ipv4_octets(host: str) -> Option<(u64, u64, u64, u64)> {
+    let parts: Vec<u64> = []
+    let start: u64 = 0
+    for i in 0..=host.len() {
+        if i == host.len() || host.byte(i) == 46 {
+            let seg = host[start..i]
+            if seg.is_empty() || seg.len() > 3 { return .None }
+            for j in 0..seg.len() {
+                let b = seg.byte(j)
+                if b < 48 || b > 57 { return .None }
+            }
+            let val_opt: Option<u64> = try std.num.parse_u64(seg)
+            let val = val_opt?
+            if val > 255 { return .None }
+            parts.push(val)
+            start = i + 1
+        }
+    }
+    if parts.len() != 4 { return .None }
+    .Some((parts[0], parts[1], parts[2], parts[3]))
+}
+
+pub fn is_plaintext_exempt_host(raw_host: str) -> bool {
+    let trimmed = raw_host.trim()
+    let host = if trimmed.starts_with("[") && trimmed.ends_with("]") && trimmed.len() >= 2 {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    }
+    if std.text.eq_ignore_ascii_case(host, "localhost") { return true }
+    if host == "::1" || host == "0:0:0:0:0:0:0:1" { return true }
+    if parse_ipv4_octets(host) is .Some((a, b, _, _)) {
+        if a == 127 { return true }
+        if a == 100 && b >= 64 && b <= 127 { return true }
+    }
+    false
+}
+
+pub fn check_plaintext_lan_guard(host: str, tls_enabled: bool, allow_env: Option<str>) -> Result<(), str> {
+    if tls_enabled || is_plaintext_exempt_host(host) { return .Ok(()) }
+    if allow_env == .Some("1") { return .Ok(()) }
+    .Err("Refusing plaintext LAN access without PORACODE_ALLOW_PLAINTEXT_LAN=1")
+}
+
+pub fn resolve_hook_ingress_config(
+    opts: hostd_core.ServeOptions,
+    env_secret: Option<str>
+) -> Result<(bool, Option<str>, Option<str>), str> needs { oscrypto.Native } {
+    let configured: Option<str> = if opts.hook_secret is .Some(hs) && !hs.trim().is_empty() {
+        .Some(hs.trim())
+    } else {
+        env_secret
+    }
+    let enabled = opts.hook_ingress || configured.is_some()
+    if !enabled { return .Ok((false, .None, .None)) }
+    if configured is .Some(sec) {
+        return .Ok((true, .Some(sec), .None))
+    }
+    let .Some(gen_hs) = hostd_transport.random_hex_token_opt() else {
+        return .Err("failed to generate hook secret")
+    }
+    .Ok((true, .Some(gen_hs.clone()), .Some(gen_hs)))
+}
+
+pub fn resolve_ipc_token_config(
+    opts: hostd_core.ServeOptions,
+    env_tok: Option<str>
+) -> Result<(str, Option<str>), str> needs { oscrypto.Native } {
+    let needs_tcp_ipc = opts.framed_ipc || (opts.desktop_ipc && !opts.desktop_fd3)
+    if !needs_tcp_ipc && !opts.desktop_fd3 {
+        return .Ok(("", .None))
+    }
+    if opts.desktop_ipc && opts.desktop_fd3 {
+        return .Ok(("", .None))
+    }
+    if opts.framed_ipc_token is .Some(caller_tok) && !caller_tok.trim().is_empty() {
+        return .Ok((caller_tok.trim(), .None))
+    }
+    if env_tok is .Some(et) && !et.trim().is_empty() {
+        return .Ok((et.trim(), .None))
+    }
+    if needs_tcp_ipc {
+        let .Some(gen_tok) = hostd_transport.random_hex_token_opt() else {
+            return .Err("failed to generate IPC token")
+        }
+        return .Ok((gen_tok.clone(), .Some(gen_tok)))
+    }
+    .Err("--desktop-fd3 requires --framed-ipc-token or PORACODE_HOSTD_FRAMED_IPC_TOKEN")
+}
+
+pub fn parse_helper_fallback_reason(raw: Option<str>) -> Option<hello.Reason> {
+    match raw {
+        .Some("initialization") => .Some(.Initialization),
+        .Some("credentials") => .Some(.Credentials),
+        .Some("invalid") => .Some(.Invalid),
+        .Some("timeout") => .Some(.Timeout),
+        .Some("missing") => .Some(.Missing),
+        .Some("unavailable") => .Some(.Unavailable),
+        _ => .None,
+    }
+}
+
+pub fn resolve_experimental_runtime_json(settings_raw: str, is_desktop: bool) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.ProcSys, oscrypto.Native, provider_child.Native, hello.Platform } {
+    let launch = hello.capture()
+    let saved_blood = match (try hostdb.parse_json(settings_raw)) {
+        .Ok(doc) => doc.str_at("bloodHelpersBackend") == .Some("blood"),
+        .Err(_) => false,
+    }
+    let desktop_override: Option<bool> = if is_desktop {
+        match launch.input("PORACODE_DESKTOP_HELPER_BACKEND") {
+            .Some("blood") => .Some(true),
+            .Some("rust") => .Some(false),
+            _ => .None,
+        }
+    } else { .None }
+    let requested = match launch.backend_override() {
+        .Some(v) => v,
+        .None => match desktop_override {
+            .Some(v) => v,
+            .None => saved_blood,
+        },
+    }
+    let forced = parse_helper_fallback_reason(launch.input("PORACODE_HELPER_FALLBACK"))
+    let plan = hello.resolve(launch.resources(.None), requested, forced)
+    plan.status(launch).encode()
+}

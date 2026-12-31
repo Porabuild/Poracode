@@ -1,0 +1,61 @@
+namespace usage_scanner
+
+priv struct Request {
+    roots: Vec<str>,
+    since_ms: i64,
+    now_ms: i64,
+    previous: Option<str>,
+    cache: Option<str>,
+    spec: Fields
+}
+
+priv struct Filter {
+    field: str,
+    value: std.json.Value
+}
+
+pub struct Fields {
+    time: Option<str>,
+    dedup: Vec<str>,
+    model: str,
+    token_paths: Vec<str>,
+    usage: Option<str>,
+    filter: Option<Filter>
+}
+
+priv struct FileInfo {
+    path: str,
+    mtime_ms: f64,
+    size: u64
+}
+
+priv fn counters() -> Vec<str> { ["input", "output", "cacheRead", "cacheWrite"] }
+
+// The inventory hashes the serde representation including defaults, nulls
+// and declaration order, independently of the order in the incoming request.
+pub fn Fields.write(f: Fields, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field("timestampField", f.time)
+    w.field("dedupKeyFields", f.dedup)
+    w.field_str("modelField", f.model)
+    w.key("tokenFields")
+    w.begin_object()
+    let names = counters()
+    for i in 0..4 { w.field_str(names[i], f.token_paths[i]) }
+    w.end_object()
+    w.field("usageField", f.usage)
+    w.key("recordType")
+    if f.filter is .Some(filter) {
+        w.begin_object()
+        w.field_str("field", filter.field)
+        w.field("value", filter.value)
+        w.end_object()
+    } else { w.null() }
+    w.end_object()
+}
+
+pub fn Fields.encode(f: Fields) -> str {
+    let w = std.json.Writer.new()
+    f.write(mut w)
+    std.json.Writer.finish(move w)
+}

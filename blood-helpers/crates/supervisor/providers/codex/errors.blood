@@ -1,0 +1,76 @@
+namespace codex
+
+pub struct RpcError {
+    pub code: i64,
+    pub message: str,
+    pub data: Option<std.json.Value> = .None
+}
+
+pub enum ClientError {
+    Io(str),
+    MalformedJson { line: str, message: str },
+    Invalid(str),
+    Rpc(RpcError),
+    Closed,
+    TimedOut(str)
+}
+
+priv fn rpc_error(error: std.json.Value) -> RpcError {
+    // serde_json represents the token -0 as a float, never an integer code.
+    let code: i64 = if error.get_view("code") is .Some(v) && v.is_number() && v.encode() != "-0" {
+        v.as_i64() ?? -32603
+    } else { -32603 }
+    let message = (streams.str_field(error, "message") ?? "unknown JSON-RPC error").to_owned()
+    RpcError { code, message, data: (try error.get("data")).ok() }
+}
+
+pub fn RpcError.method_not_found(method: str) -> RpcError {
+    RpcError { code: -32601, message: "method not found: $method" }
+}
+
+pub fn ClientError.is_unsupported_request(error: ClientError) -> bool {
+    let .Rpc(e) = error else { return false }
+    e.code == -32601 || (e.code == -32602 && unknown_field(e.message))
+}
+
+priv fn unknown_field(message: str) -> bool {
+    let lower = std.text.ascii_lower_str(message)
+    lower.contains("unknown field") || lower.contains("unknown parameter")
+}
+
+priv fn legacy_exclude(error: ClientError) -> bool {
+    let .Rpc(e) = error else { return false }
+    e.code == -32602 && unknown_field(e.message) && std.text.ascii_lower_str(e.message).contains("excludeturns")
+}
+
+pub fn ClientError.describe(error: ClientError) -> str {
+    match error {
+        .Io(detail) => "Codex app-server transport error: $detail",
+        .MalformedJson { message, .. } => "malformed JSON-RPC line: $message",
+        .Invalid(detail) => "invalid Codex app-server message: $detail",
+        .Rpc(e) => "app-server JSON-RPC error ${e.code}: ${e.message}",
+        .Closed => "app-server closed the Codex stream",
+        .TimedOut(method) => "Timed out waiting for Codex app-server response to $method."
+    }
+}
+
+pub fn server_error_text(error: str) -> view str from { error } {
+    let prefix = "app-server JSON-RPC error "
+    if !error.starts_with(prefix) { return error }
+    let at = error.find_from(": ", prefix.len()) catch { NotFound { .. } => return error }
+    error[at + 2..error.len()]
+}
+
+priv fn non_empty(value: str, label: str) fails { ClientError } {
+    if wire.trim(value).is_empty() { fail .Invalid("$label must not be empty") }
+}
+
+// Diagnostics interpolate a serde_json Value. Opaque IDs can be containers,
+// and their nested numbers use the same normalized spelling as scalar IDs.
+priv fn format_id(id: std.json.Value) -> str {
+    let raw = id.encode()
+    if id.is_number() { return wire.number_text(raw) }
+    if !id.is_array() && !id.is_object() { return raw }
+    let doc = wire.document(raw, .LastWins) catch { std.json.Bad { .. } => return raw }
+    wire.encoded_sorted(doc.root())
+}

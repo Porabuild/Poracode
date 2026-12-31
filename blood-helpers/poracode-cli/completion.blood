@@ -1,0 +1,105 @@
+namespace poracode_cli
+
+// `completion`: scripts for the shells, and the answers to their questions.
+// A printed script can be older than this program, so its questions carry a
+// version, and an unknown one is refused.
+priv const QUERY_VERSION: str = "1"
+
+priv struct Completions { mode: str, items: Vec<str> }
+
+priv fn options_of(catalog: Json, path: str) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for item in catalog.at("globalOptions").members() { if path != "completion" || item.key != "--base-dir" { out.push(Member { key: item.key.clone(), value: item.value.clone() }) } }
+    for item in catalog.at("commands").at(path).at("options").members() { out.push(Member { key: item.key.clone(), value: item.value.clone() }) }
+    out
+}
+
+priv fn option_of(options: Vec<Member>, name: str) -> Option<Json> { for item in options { if item.key == name { return .Some(item.value.clone()) } }; .None }
+
+// Whether a command reads `--name=value`.
+priv fn takes_inline(path: str, name: str) -> bool {
+    if name == "--base-dir" { return false }
+    if path == "configure" || path == "setup" { return true }
+    for group in ["providers", "projects", "auth", "clients", "pairings", "plugins", "mcp", "sessions"] { if path.starts_with("$group ") { return true } }
+    false
+}
+
+priv fn nothing() -> Completions { Completions { mode: "none", items: [] } }
+
+priv fn for_value(option: Json, prefix: str, before: str) -> Completions {
+    if option.is("kind", "file") { return Completions { mode: "files", items: if before.is_empty() { [] } else { [before.clone()] } } }
+    Completions { mode: "candidates", items: names_in(option, "values").filter(|name| name.starts_with(prefix)).map(|name| "$before$name") }
+}
+
+priv fn before_mark(word: str) -> str { word[0..std.bytes.find_byte(word, 0, word.len(), 61)].clone() }
+
+priv fn plain_words(words_given: Vec<str>, current: str) -> bool {
+    let size = current.len() + words_given.len()
+    let good = true
+    for word in words_given { size += word.len(); for c in std.bytes.of_str(word) { if c < 32 || c == 127 { good = false } } }
+    for c in std.bytes.of_str(current) { if c < 32 || c == 127 { good = false } }
+    good && words_given.len() <= 512 && size <= 65536
+}
+
+priv fn complete(catalog: Json, words_given: Vec<str>, current: str) -> Completions {
+    if !plain_words(words_given, current) { return nothing() }
+    let path = ""
+    let wanted: Option<Json> = .None
+    let positional = false
+    let used: Vec<str> = []
+    let commands = catalog.at("commands")
+    for word in words_given {
+        if wanted.is_some() {
+            // Bash can split --option=value into three words.
+            if word != "=" { wanted = .None }
+            continue
+        }
+        let options = options_of(catalog, path)
+        let below = names_in(commands.at(path), "subcommands")
+        if word.starts_with("-") {
+            let name = before_mark(word)
+            let inline = name.len() < word.len()
+            let .Some(option) = option_of(options, name) else { return nothing() }
+            let bare = option.is("kind", "flag")
+            if inline && (bare || !takes_inline(path, name)) { return nothing() }
+            used.push(name.clone())
+            if ["--help", "-h", "--version", "-v"].to_vec().contains(name) || (path == "completion" && name == "--json") { return nothing() }
+            // An option of the default command selects it.
+            if path.is_empty() && option_of(options_of(catalog, "serve"), name).is_some() && name != "--base-dir" { path = "serve" }
+            if !bare && !inline { wanted = .Some(option) }
+        } else if !positional && below.contains(word) {
+            path = if path.is_empty() { word.clone() } else { "$path $word" }
+            if commands.at(path).is_true("terminal") { return nothing() }
+        } else {
+            if !below.is_empty() || path.is_empty() { return nothing() }
+            positional = true
+        }
+    }
+    if wanted is .Some(option) { return for_value(option, current, "") }
+    let options = options_of(catalog, path)
+    let name = before_mark(current)
+    if current.starts_with("--") && name.len() < current.len() {
+        let .Some(option) = option_of(options, name) else { return nothing() }
+        if option.is("kind", "flag") || !takes_inline(path, name) { return nothing() }
+        return for_value(option, current[name.len() + 1..current.len()].clone(), "$name=")
+    }
+    let items: Vec<str> = if positional { [] } else { names_in(commands.at(path), "subcommands") }
+    for option in options { if !used.contains(option.key) || option.value.is_true("repeatable") { items.push(option.key.clone()) } }
+    Completions { mode: "candidates", items: items.filter(|item| item.starts_with(current)) }
+}
+
+pub fn completion_text(args: Vec<str>) -> str fails { Failure } {
+    let first = if args.is_empty() { "" } else { args[0].clone() }
+    if args.len() == 1 && (first == "--help" || first == "-h") { return COMPLETION_HELP }
+    if args.len() == 1 && first == "--json" { return "$COMPLETION_CATALOG\n" }
+    if first == "--query" {
+        if args.len() < 2 || args[1] != QUERY_VERSION { fail Failure { text: "Unsupported completion query version. Regenerate the completion script using this CLI." } }
+        if args.len() < 4 || !args[2].starts_with("--current=") || args[3] != "--" { fail Failure { text: "Completion query requires --query 1 --current=PREFIX -- COMPLETED_WORDS." } }
+        let answer = complete(parse(COMPLETION_CATALOG)?, args.slice(4, args.len()), args[2][10..args[2].len()].clone())
+        let out = "poracode-completion-v$QUERY_VERSION\n${answer.mode}\n"
+        for item in answer.items { out.push("$item\n") }
+        return out
+    }
+    if args.len() == 1 && completion_script(first) is .Some(script) { return script }
+    fail Failure { text: "Usage: poracode completion bash|zsh|fish|powershell, or completion --json. Run completion --help." }
+}

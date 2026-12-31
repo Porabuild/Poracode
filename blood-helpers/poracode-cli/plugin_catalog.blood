@@ -1,0 +1,167 @@
+namespace poracode_cli
+
+// `plugins catalogs`, and the packages that come from them.
+priv struct CatalogCall { command: Json, write_action: str, digest: str, json: bool, yes: bool, changes: bool }
+
+pub fn is_catalog_command(args: Vec<str>) -> bool {
+    if args.len() < 2 || args[0] != "plugins" { return false }
+    match args[1] { "catalogs" | "inspect" | "install" | "update" | "remove" | "enable" | "disable" => true, _ => false }
+}
+
+priv fn catalog_call(args: Vec<str>) -> CatalogCall needs { Os } fails { Failure } {
+    let catalogs = args[1] == "catalogs"
+    let operation = if !catalogs { args[1].clone() } else if args.len() > 2 { args[2].clone() } else { "" }
+    if catalogs && operation != "list" && operation != "add" && operation != "inspect" && operation != "refresh" && operation != "remove" { fail Failure { text: "Run plugins catalogs --help or plugins --help for supported operations." } }
+    let review = !catalogs && (operation == "install" || operation == "update")
+    let changes = if catalogs { operation == "add" || operation == "remove" } else { operation != "inspect" }
+    let flags: Vec<Flag> = [switch("json")]
+    if changes { flags.push(switch("yes")) }
+    if catalogs && operation == "add" { for name in ["path", "url", "ref"] { flags.push(takes_text(name)) } }
+    if review { flags.push(takes_text("review-digest")) }
+    let given = node_args(args.slice(if catalogs { 3 } else { 2 }, args.len()), flags)?
+    let count = given.plain.len()
+    let first = if count > 0 { given.plain[0].clone() } else { "" }
+    let command: Vec<(str, Json)> = []
+    if catalogs && operation == "add" {
+        let path = given.text("path") ?? ""
+        let url = given.text("url") ?? ""
+        if count > 0 || path.is_empty() == url.is_empty() || (given.has("ref") && url.is_empty()) { fail Failure { text: "Usage: plugins catalogs add --path PATH | --url HTTPS_REPOSITORY [--ref REF] [--yes] [--json]." } }
+        let source: Vec<(str, Json)> = [("type", quoted("local"))]
+        if url.is_empty() { source.push(("path", .Str(resolved_path(path)?))) } else {
+            source = [("type", quoted("git")), ("url", .Str(repository_url(url)?))]
+            if given.text("ref") is .Some(name) {
+                if name.is_empty() { fail Failure { text: "Use a branch, tag or commit for --ref." } }
+                source.push(("ref", .Str(name)))
+            }
+        }
+        command = [("action", quoted("catalogs-add")), ("source", object(source))]
+    } else if catalogs {
+        if count != (if operation == "list" { 0 } else { 1 }) || (count == 1 && !matches(.Uuid, first)) { fail Failure { text: "Use plugins catalogs list, or inspect|refresh|remove <catalog-uuid>." } }
+        command = [("action", quoted("catalogs-$operation"))]
+        if count == 1 { command.push(("catalogId", .Str(first))) }
+    } else if operation == "enable" || operation == "disable" || operation == "remove" {
+        if count != 1 || !matches(.Plugin, first) { fail Failure { text: "Use plugins enable|disable|remove <exact-plugin-name>." } }
+        command = [("action", .Str(if operation == "remove" { "package-remove" } else { "plugin-enabled" })), ("pluginName", .Str(first))]
+        if operation != "remove" { command.push(("enabled", .Bool(operation == "enable"))) }
+    } else {
+        if count != 2 || !matches(.Uuid, first) || !matches(.Plugin, given.plain[1]) { fail Failure { text: "Use plugins inspect|install|update <catalog-uuid> <entry-name>." } }
+        command = [("action", quoted("package-inspect")), ("catalogId", .Str(first)), ("entryName", quoted(given.plain[1]))]
+    }
+    let digest = given.text("review-digest") ?? ""
+    if given.has("review-digest") && !matches(.Digest, digest) { fail Failure { text: "--review-digest requires the exact 64-character digest printed by plugins inspect." } }
+    CatalogCall { command: object(command), write_action: if review { "package-$operation" } else { "" }, digest, json: given.on("json"), yes: given.on("yes"), changes }
+}
+
+priv fn source_shape() -> Shape {
+    .Either("type", [("git", .Fields([part("type", any_text()), part("url", some_text()), optional("ref", some_text())])), ("local", .Fields([part("type", any_text()), part("path", some_text())]))])
+}
+
+priv fn command_shape() -> Shape {
+    let kinds: Vec<(str, Shape)> = [("catalogs-list", .Fields([part("action", any_text())])), ("catalogs-add", .Fields([part("action", any_text()), part("source", source_shape())]))]
+    for name in ["catalogs-inspect", "catalogs-refresh", "catalogs-remove"] { kinds.push((name.clone(), .Fields([part("action", any_text()), part("catalogId", .Matches(.Uuid))]))) }
+    for name in ["package-inspect", "package-install", "package-update"] {
+        let parts: Vec<Part> = [part("action", any_text()), part("catalogId", .Matches(.Uuid)), part("entryName", .Matches(.Plugin))]
+        if name != "package-inspect" { parts.push(part("reviewDigest", .Matches(.Digest))) }
+        kinds.push((name.clone(), .Fields(parts)))
+    }
+    kinds.push(("package-remove", .Fields([part("action", any_text()), part("pluginName", .Matches(.Plugin))])))
+    kinds.push(("plugin-enabled", .Fields([part("action", any_text()), part("pluginName", .Matches(.Plugin)), part("enabled", .Flag)])))
+    .Either("action", kinds)
+}
+
+priv fn catalog_shape() -> Shape {
+    let item = Shape.Fields([part("name", .Matches(.Plugin)), part("description", any_text()), part("version", maybe_of(any_text())), part("unavailable", list_of(any_text()))])
+    let catalog = Shape.Fields([part("id", .Matches(.Uuid)), part("name", any_text()), part("source", source_shape()), part("revision", any_text()), part("refreshedAt", .Amount), part("entryCount", .Count(0, 9007199254740991)), optional("entries", list_of(item))])
+    let installed = Shape.Fields([part("pluginName", .Matches(.Plugin)), part("catalogId", .Matches(.Uuid)), part("catalogName", any_text()), part("entryName", .Matches(.Plugin)), part("revision", any_text()), part("digest", .Matches(.Digest)), part("installedAt", .Amount), part("enabled", maybe_of(.Flag))])
+    let server = Shape.Fields([part("name", any_text()), part("transport", .OneOf(["stdio", "sse", "streamable-http"])), part("environmentNames", list_of(any_text())), part("headerNames", list_of(any_text()))])
+    let inspection = Shape.Fields([part("catalogId", .Matches(.Uuid)), part("entryName", .Matches(.Plugin)), part("digest", .Matches(.Digest)), part("revision", any_text()), part("name", .Matches(.Plugin)), part("version", maybe_of(any_text())), part("hostSupported", .Flag), part("defaultEnabled", .Flag),
+        part("skills", list_of(any_text())), part("mcpServers", list_of(server)), part("diagnostics", list_of(.Fields([part("severity", .OneOf(["error", "warning"])), part("code", any_text())])))])
+    .Fields([part("formatVersion", .Number(1)), part("scope", exactly("global")), part("command", command_shape()), part("catalogs", list_of(catalog)), part("installations", list_of(installed)), optional("inspection", inspection),
+        optional("pluginState", .Fields([part("pluginName", .Matches(.Plugin)), part("enabled", .Flag)]))])
+}
+
+priv fn safe_text(row: Json, key: str) -> str { terminal_text(row.text(key) ?? "") }
+
+priv fn inspection_text(item: Json) -> str {
+    let out = "${safe_text(item, "name")} ${terminal_text(item.text("version") ?? "unversioned")}\nCatalog: ${item.text("catalogId") ?? ""}\nRevision: ${safe_text(item, "revision")}\nReview digest: ${item.text("digest") ?? ""}\nHost OS supported: ${yes_no(item.is_true("hostSupported"))}; default enabled after installation: ${yes_no(item.is_true("defaultEnabled"))}.\nSkills: ${comma_list(names_in(item, "skills"), "none")}.\n"
+    for server in item.at("mcpServers").items() {
+        out.push("MCP ${safe_text(server, "name")}: ${server.text("transport") ?? ""}; environment names: ${comma_list(names_in(server, "environmentNames"), "none")}; header names: ${comma_list(names_in(server, "headerNames"), "none")}.\n")
+    }
+    for problem in item.at("diagnostics").items() { out.push("${problem.text("severity") ?? ""}: ${safe_text(problem, "code")}\n") }
+    out.push("Package content may run commands and expose MCP tools when enabled. Review the package files before trusting it. Credential values, command arguments and diagnostic details are omitted.\n")
+    out
+}
+
+priv fn catalog_text(result: Json) -> str {
+    let out = ""
+    if result.has("pluginState") {
+        let state = result.at("pluginState")
+        out.push("${safe_text(state, "pluginName")}: ${if state.is_true("enabled") { "enabled" } else { "disabled" }}. Applies to future launches; existing sessions are retained.\n")
+    }
+    if result.has("inspection") { out.push(inspection_text(result.at("inspection"))) }
+    if result.has("pluginState") || result.has("inspection") { return out }
+    out.push("Global plugin catalogs:\n")
+    for c in result.at("catalogs").items() {
+        let source = c.at("source")
+        out.push("${c.text("id") ?? ""}  ${safe_text(c, "name")}  ${c.count("entryCount") ?? 0} entries  revision ${safe_text(c, "revision")}\n  ${terminal_text(source.text(if source.is("type", "git") { "url" } else { "path" }) ?? "")}\n")
+        for item in c.at("entries").items() {
+            let missing = names_in(item, "unavailable")
+            out.push("  ${safe_text(item, "name")} ${safe_text(item, "version")} ${if missing.is_empty() { "" } else { "[unavailable: ${comma_list(missing, "")}]" }} ${safe_text(item, "description")}\n")
+        }
+    }
+    if result.at("catalogs").items().is_empty() { out.push("None.\n") }
+    out.push("Catalog-managed user packages:\n")
+    for item in result.at("installations").items() {
+        let state = if item.at("enabled").as_bool() is .Some(on) { if on { "enabled" } else { "disabled" } } else { "activation not configured" }
+        out.push("${safe_text(item, "pluginName")}  $state  ${item.text("digest") ?? ""}  catalog ${item.text("catalogId") ?? ""}\n")
+    }
+    if result.at("installations").items().is_empty() { out.push("None.\n") }
+    out
+}
+
+priv fn call_catalog(link: Link, command: Json) -> Json needs { Sys } fails { Failure } {
+    let result = expect(catalog_shape(), link.ask(command)?)?
+    if result.at("command").compact() != command.compact() { fail Failure { text: "The owner returned a different catalog operation; no metadata was printed." } }
+    let item = result.at("inspection")
+    if command.has("entryName") {
+        if !result.has("inspection") { fail Failure { text: "Package inspection was not returned; no package was confirmed." } }
+        if !item.at("catalogId").same(command.at("catalogId")) || !item.at("entryName").same(command.at("entryName")) || !item.at("name").same(command.at("entryName")) { fail Failure { text: "The owner returned a different package; no package was selected." } }
+    }
+    let state = result.at("pluginState")
+    if command.is("action", "plugin-enabled") && (!state.at("pluginName").same(command.at("pluginName")) || !state.at("enabled").same(command.at("enabled"))) { fail Failure { text: "The owner did not confirm the requested plugin enable policy. Inspect plugins list before retrying." } }
+    result
+}
+
+// The reviewed contents are the ones that get installed, or nothing is.
+priv fn reviewed(call: CatalogCall, link: Link) -> Json needs { Sys } fails { Failure } {
+    let result = call_catalog(link, call.command)?
+    let digest = result.at("inspection").text("digest") ?? ""
+    if !call.digest.is_empty() && call.digest != digest { fail Failure { text: "Package contents changed after review. Inspect again; nothing was installed." } }
+    let name = call.command.text("entryName") ?? ""
+    if !call.yes {
+        warn_text(catalog_text(result))
+        confirm_exact("Type ${terminal_text(name)} to ${if call.write_action == "package-install" { "install" } else { "update" }} this reviewed package: ", name, "Package change cancelled; nothing was installed.")?
+    }
+    object([("action", quoted(call.write_action)), ("catalogId", call.command.at("catalogId")), ("entryName", .Str(name)), ("reviewDigest", .Str(digest))])
+}
+
+priv fn confirm_change(command: Json) needs { Os } fails { Failure } {
+    let source = command.at("source")
+    let (name, effect) = match command.text("action") ?? "" {
+        "catalogs-add" => (source.text("url") ?? source.text("path") ?? "", "register this catalog source"),
+        "catalogs-remove" => (command.text("catalogId") ?? "", "remove this catalog registration, keeping installed packages and accounts"),
+        "package-remove" => (command.text("pluginName") ?? "", "remove the current catalog-owned files and its local service-account credentials"),
+        _ => (command.text("pluginName") ?? "", "change plugin enablement for future launches")
+    }
+    confirm_exact("Type ${terminal_text(name)} to $effect: ", name, "Plugin catalog change cancelled; nothing was changed.")?
+}
+
+pub fn run_catalog(args: Vec<str>, profile: str) needs { Sys } fails { Failure } {
+    let call = catalog_call(args)?
+    if call.changes && !call.yes && !interactive(call.json) { fail Failure { text: "This change requires --yes in scripts or --json. Inspect the exact target first." } }
+    if !call.write_action.is_empty() && call.yes && call.digest.is_empty() { fail Failure { text: "Install/update with --yes requires --review-digest from plugins inspect; nothing was changed." } }
+    let link = connect(profile)?
+    let command = if !call.write_action.is_empty() { reviewed(call, link)? } else { if call.changes && !call.yes { confirm_change(call.command)? }; call.command.clone() }
+    let result = call_catalog(link, command)?
+    if call.json { print_reply(result, true) } else { say(catalog_text(result)) }
+}

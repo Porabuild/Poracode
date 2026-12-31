@@ -1,0 +1,102 @@
+namespace computer_use
+
+@repr(C)
+@derive(Copy)
+priv struct Attributes {
+    bounds: Rect = Rect {}, flags: u32 = 0, actions: u32 = 0,
+    parent: u32 = std.u32.MAX, depth: u32 = 0
+}
+
+priv fn node_field(handle: u64, index: u32, mut buffer: Vec<u8>) -> str needs { Desktop } {
+    let n = Desktop.node_field(handle,index,mut buffer.slice_mut(0,buffer.len()))
+    if n > buffer.len() {
+        buffer = Vec.filled<u8>(n,0)
+        let _ = Desktop.node_field(handle,index,mut buffer.slice_mut(0,n))
+    }
+    std.text.from_utf8_lossy(buffer[0..n])
+}
+
+priv fn node_role(role_name: str, flags: u32) -> str {
+    let role = canonical_role(role_name)
+    if flags & 128 != 0 && role == "text" { "edit" } else { role }
+}
+
+priv fn read_node(tree: u64, index: u32, live: bool, token: u64, mut buffer: Vec<u8>) -> Option<Node> needs { Desktop } {
+    let a = Attributes {}
+    let h = Desktop.node(tree,index,if live { 1 } else { 0 },token,mut a)
+    if h == 0 { return .None }
+    defer Desktop.free_node(h)
+    let role = node_role(node_field(h,0,mut buffer),a.flags)
+    .Some(Node { role, name: node_field(h,1,mut buffer), value: node_field(h,2,mut buffer),
+        automation: node_field(h,3,mut buffer), bounds: a.bounds, depth: a.depth,
+        enabled: a.flags & 1 == 0, focused: a.flags & 2 != 0, offscreen: a.flags & 4 != 0,
+        actions: action_list(a.actions), slot: index, parent: a.parent, flags: a.flags })
+}
+
+// Breadth first discovery gives each branch a chance within the node budget.
+// Link siblings once and move the nodes into preorder without copying a path
+// per node or sorting. Only that order determines the public element index.
+priv fn preorder(move nodes: Vec<Node>, slots: u64) -> Vec<Node> {
+    let n = nodes.len()
+    let positions = Vec.filled<u64>(slots,n)
+    let first = Vec.filled<u64>(n+1,n)
+    let next = Vec.filled<u64>(n,n)
+    for i in 0..n { positions[nodes[i].slot.to_u64()] = i }
+    let at = n
+    while at > 0 {
+        at -= 1
+        let slot = nodes[at].parent.to_u64()
+        let p = if slot < slots { positions[slot] } else { n }
+        next[at] = first[p]
+        first[p] = at
+    }
+    let out: Vec<Node> = []
+    let pending: Vec<u64> = [first[n]]
+    while !pending.is_empty() {
+        let i = pending[pending.len()-1]
+        pending.truncate(pending.len()-1)
+        if i >= n { continue }
+        if next[i] < n { pending.push(next[i]) }
+        if first[i] < n { pending.push(first[i]) }
+        let node = std.Vec.replace(mut nodes,i,Node { role: "" }) catch { std.NotFound { .. } => break }
+        out.push(move node)
+    }
+    out
+}
+
+priv fn source_for(w: Window) -> str {
+    match w.source { "cg" => "ax", "win32" => "uia", _ => "atspi" }
+}
+
+priv fn walk(b: Backend, w: Window, limit: u64, token: u64) -> Snapshot needs { Desktop, Tokens } fails { Failure } {
+    check_cancel(token)?
+    let max = std.num.clamp(limit,1,MAX_NODES)
+    let tree = Desktop.tree(w.info,w.title,max.to_u32(),0,Point { x: 0, y: 0 },token)
+    check_open(tree,token)?
+    errdefer Desktop.release_tree(tree)
+    let id = snapshot_id(b.counter.fetch_add(1,.AcqRel))
+    let snapshot = Snapshot { id, source: source_for(w), window: w.info, handles: tree }
+    let nodes: Vec<Node> = []
+    let buffer = Vec.filled<u8>(256,0)
+    let i: u32 = 0
+    while i < Desktop.count(tree) && i.to_u64() < max {
+        check_cancel(token)?
+        if read_node(tree,i,false,token,mut buffer) is .Some(node) {
+            let bytes = 384 + node.name.len() + node.value.len() + node.role.len() + node.automation.len()
+            if snapshot.bytes + bytes > 33554432 || node.depth > MAX_DEPTH { snapshot.truncated = true; break }
+            snapshot.bytes += bytes
+            nodes.push(move node)
+        }
+        i += 1
+    }
+    check_cancel(token)?
+    snapshot.truncated = snapshot.truncated || Desktop.cut(tree) != 0
+    snapshot.nodes = preorder(move nodes,Desktop.count(tree).to_u64())
+    snapshot
+}
+
+priv fn check_open(tree: u64, token: u64) needs { Tokens } fails { Failure } {
+    if tree != 0 { return }
+    check_cancel(token)?
+    fail stale_window()
+}

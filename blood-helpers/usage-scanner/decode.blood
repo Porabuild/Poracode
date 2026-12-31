@@ -1,0 +1,193 @@
+namespace usage_scanner
+
+// The wire accepts serde's map and positional struct encodings. Validate
+// members in encounter order, before checking for missing fields at the
+// closing delimiter. Unknown fields never reach the scan or its signature.
+priv fn fields_of(kind: str) -> Vec<str> {
+    match kind {
+        "ScanRequest" => ["roots", "sinceMs", "nowMs", "previousSignature", "cachePath", "fieldSpec"],
+        "FieldSpec" => ["timestampField", "dedupKeyFields", "modelField", "tokenFields", "usageField", "recordType"],
+        "TokenFieldPaths" => counters(),
+        "RecordTypeFilter" => ["field", "value"],
+        _ => []
+    }
+}
+
+priv fn optional(field: str) -> bool {
+    match field {
+        "previousSignature" | "cachePath" | "timestampField" | "usageField" | "recordType" => true,
+        _ => false
+    }
+}
+
+priv fn kind_of(key: str) -> str {
+    match key {
+        "roots" | "dedupKeyFields" => "a sequence",
+        "sinceMs" | "nowMs" => "i64",
+        "fieldSpec" => "FieldSpec",
+        "tokenFields" => "TokenFieldPaths",
+        "recordType" => "RecordTypeFilter",
+        "value" => "any",
+        _ => "a string"
+    }
+}
+
+priv fn invalid_type(mut reader: std.json.Pull, bytes: [u8], expected: str) fails { std.json.Bad, wire.Problem } {
+    let start = wire.token_at(bytes, reader.offset())
+    let kind = reader.peek_kind()?
+    if (kind is .Null) || (kind is .Bool) {
+        let literal = if kind is .Null { "null" } else if start < bytes.len() && bytes[start] == 116 { "true" } else { "false" }
+        if start + literal.len() <= bytes.len() && std.bytes.find(bytes, start, start + literal.len(), literal) == start {
+            let shown = if kind is .Null { "null" } else { "boolean ${wire.quoted(literal)}" }
+            fail wire.problem("invalid type: $shown, expected $expected", start + literal.len())
+        }
+    }
+    let desc = match kind {
+        .Object => "map",
+        .Array => "sequence",
+        .Null => { reader.read_null()?; "null" },
+        .Bool => "boolean ${wire.quoted(std.json.encode(reader.read_bool()?))}",
+        .Str => "string ${std.json.encode(reader.read_str()?)}",
+        .Number => {
+            let raw = reader.read_raw()?
+            wire.number_description(raw, start + raw.len())?
+        }
+    }
+    let offset = if (kind is .Object) || (kind is .Array) { start } else { reader.offset() }
+    fail wire.Problem { message: "invalid type: $desc, expected $expected", offset }
+}
+
+// Keep field-order validation in the pull reader. The same decoder reads a
+// cache's fieldSpec without serializing every root path a second time.
+priv struct Draft {
+    req: Request = Request {
+        roots: [], since_ms: 0, now_ms: 0, previous: .None, cache: .None,
+        spec: Fields { time: .None, dedup: [], model: "", token_paths: ["", "", "", ""], usage: .None, filter: .None }
+    },
+    filter: Filter = Filter { field: "", value: .Null }
+}
+
+priv fn assign(mut draft: Draft, name: str, move value: str) {
+    match name {
+        "previousSignature" => { draft.req.previous = .Some(value) },
+        "cachePath" => { draft.req.cache = .Some(value) },
+        "timestampField" => { draft.req.spec.time = .Some(value) },
+        "usageField" => { draft.req.spec.usage = .Some(value) },
+        "modelField" => { draft.req.spec.model = move value },
+        "field" => { draft.filter.field = move value },
+        _ => {
+            let names = counters()
+            for i in 0..names.len() {
+                if names[i] == name { draft.req.spec.token_paths[i] = value.clone(); break }
+            }
+        }
+    }
+}
+
+priv fn read_member(mut reader: std.json.Pull, bytes: [u8], mut draft: Draft, name: str)
+    fails { std.json.Bad, wire.Problem } {
+    let shape = kind_of(name)
+    let kind = reader.peek_kind()?
+    if optional(name) && kind is .Null {
+        reader.read_null()?
+        return
+    }
+    match shape {
+        "any" => { draft.filter.value = reader.decode<std.json.Value>()? },
+        "a string" => {
+            if !(kind is .Str) { invalid_type(mut reader, bytes, shape)? }
+            assign(mut draft, name, reader.read_str()?)
+        },
+        "i64" => {
+            let start = wire.token_at(bytes, reader.offset())
+            if !(kind is .Number) { invalid_type(mut reader, bytes, shape)? }
+            let number = reader.read_raw()?
+            let text = std.text.from_utf8_slice(number) ?? ""
+            if text == "-0" || text.contains(".") || text.contains("e") || text.contains("E") {
+                if !(std.num.parse_f64(text) ?? std.f64.INFINITY).is_finite() {
+                    fail wire.problem("number out of range", wire.range_end(number, start + number.len()))
+                }
+                let shown = if text == "-0" { "-0.0" } else { text }
+                fail wire.Problem { message: "invalid type: floating point ${wire.quoted(shown)}, expected i64", offset: start + number.len() }
+            }
+            let n = std.num.parse_i64(text) catch {
+                std.Malformed { .. } | std.Overflow { .. } => fail wire.Problem {
+                    message: "invalid value: integer ${wire.quoted(text)}, expected i64", offset: start + number.len()
+                }
+            }
+            if name == "sinceMs" { draft.req.since_ms = n } else { draft.req.now_ms = n }
+        },
+        "a sequence" => {
+            if !(kind is .Array) { invalid_type(mut reader, bytes, shape)? }
+            reader.enter_array()?
+            let values: Vec<str> = []
+            while reader.next_elem_kind()? is .Some(item) {
+                if !(item is .Str) { invalid_type(mut reader, bytes, "a string")? }
+                values.push(reader.read_str()?)
+            }
+            if name == "roots" { draft.req.roots = move values } else { draft.req.spec.dedup = move values }
+        },
+        _ => read_shape(mut reader, bytes, mut draft, shape)?
+    }
+}
+
+priv fn read_shape(mut reader: std.json.Pull, bytes: [u8], mut draft: Draft, name: str)
+    fails { std.json.Bad, wire.Problem } {
+    let shape = fields_of(name)
+    let seen: Set<str> = Set.new()
+    let kind = reader.peek_kind()?
+    if !(kind is .Object) && !(kind is .Array) {
+        let expected = "struct $name"
+        invalid_type(mut reader, bytes, expected)?
+    }
+    let array = kind is .Array
+    let count: u64 = 0
+    if array {
+        reader.enter_array()?
+        while reader.next_elem_kind()?.is_some() {
+            if count == shape.len() { fail wire.Problem { message: "trailing characters", offset: reader.offset() + 1 } }
+            let _ = seen.insert(shape[count].clone())
+            read_member(mut reader, bytes, mut draft, shape[count])?
+            count += 1
+        }
+    } else {
+        reader.enter_object()?
+        let scratch = std.bytes.Bytes.new()
+        loop {
+            let .Some(raw) = reader.next_field_key_bytes(mut scratch)? else { break }
+            let key = std.text.from_utf8_slice(raw) ?? ""
+            if !shape.contains(key) { reader.skip_value()?; continue }
+            if !seen.insert(key.clone()) {
+                let pos = wire.previous_token(bytes, reader.offset())
+                let end = if pos > 0 && bytes[pos - 1] == 58 { wire.previous_token(bytes, pos - 1) } else { pos }
+                fail wire.Problem { message: "duplicate field ${wire.quoted(key)}", offset: end }
+            }
+            read_member(mut reader, bytes, mut draft, key)?
+        }
+    }
+    for i in 0..shape.len() {
+        let key = shape[i]
+        if seen.contains(key) || optional(key) || key == "dedupKeyFields" { continue }
+        let reason = if array { "invalid length $i, expected struct $name with ${shape.len()} elements" }
+            else { "missing field ${wire.quoted(key)}" }
+        fail wire.Problem { message: reason, offset: reader.offset() }
+    }
+    if name == "RecordTypeFilter" { draft.req.spec.filter = .Some(draft.filter.clone()) }
+}
+
+priv fn decode_shape(bytes: [u8], name: str) -> Request fails { wire.Problem } {
+    let reader = std.json.Pull.with_surrogates(bytes, .Reject)
+    let draft = Draft {}
+    read_shape(mut reader, bytes, mut draft, name) catch {
+        std.json.Bad { at, expected, found, .. } => fail wire.syntax(bytes, std.json.Bad { at, expected, found }),
+        _ => ?
+    }
+    if !reader.at_end() {
+        fail wire.Problem { message: "trailing characters", offset: wire.token_at(bytes, reader.offset()) + 1 }
+    }
+    draft.req
+}
+
+priv fn decode_request(bytes: [u8]) -> Request fails { wire.Problem } {
+    decode_shape(bytes, "ScanRequest")?
+}

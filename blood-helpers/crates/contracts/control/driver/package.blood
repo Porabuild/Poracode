@@ -1,0 +1,13 @@
+Package {
+    name: "control_driver"
+    entry: "control_driver.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "probe", caps: [.Stdio] }
+        Dep { name: "custody", caps: [] }
+        Dep { name: "hook_contract", caps: [] }
+        Dep { name: "supervisor", caps: [] }
+        Dep { name: "provider_registry", caps: [] }
+    ]
+    caps: [.Stdio]
+}

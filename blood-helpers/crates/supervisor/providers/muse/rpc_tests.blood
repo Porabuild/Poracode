@@ -1,0 +1,165 @@
+namespace muse
+
+priv fn initial() -> std.json.Value {
+    streams.object([("msp", text("request")), ("requestId", text("init")), ("method", text("initialize")), ("params", streams.object([]))])
+}
+
+priv fn initialized() -> std.json.Value {
+    streams.object([("msp", text("notification")), ("method", text("initialized"))])
+}
+
+priv fn ready() -> MuseRpcRegistry fails { ProtocolError, std.json.Bad } {
+    let r = MuseRpcRegistry.new()
+    let _ = r.outbound(initial(), 0)?
+    let _ = r.translate("response", wire.parse(r#"{"id":1,"result":{"schema":{"version":1}}}"#)?, 0)?
+    let _ = r.outbound(initialized(), 0)?
+    r
+}
+
+test "transport_validation_accepts_msp_frames_and_rejects_malformed_envelopes" {
+    validate_transport_message(wire.parse(r#"{"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"s","turnId":"t"}}"#)?)?
+    assert (try validate_transport_message(wire.parse(r#"{"jsonrpc":"2.0","method":false}"#)?)).is_err()
+    assert (try validate_transport_message(wire.parse(r#"{"jsonrpc":"2.0","method":"q","id":true}"#)?)).is_err()
+}
+
+test "transport_classifier_distinguishes_response_notification_request_and_unknown" {
+    assert classify_transport_message(wire.parse(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#)?)? == "response"
+    assert classify_transport_message(wire.parse(r#"{"jsonrpc":"2.0","method":"tick"}"#)?)? == "notification"
+    assert classify_transport_message(wire.parse(r#"{"jsonrpc":"2.0","method":"approval/request","id":"r"}"#)?)? == "request"
+    assert classify_transport_message(wire.parse(r#"{"jsonrpc":"1.0","method":"ignored"}"#)?)? == "unknown"
+    assert (try classify_transport_message(wire.parse(r#"{"jsonrpc":"2.0","method":false}"#)?)).is_err()
+}
+
+test "correlates_out_of_order_responses_to_opaque_ids" {
+    let r = MuseRpcRegistry.new()
+    let first = r.outbound(initial(), 0)? ?? .Null
+    assert uint(first, "id") == .Some(1)
+    let reply = wire.parse(r#"{"jsonrpc":"2.0","id":1,"result":{"schema":{"version":1},"extra":true}}"#)?
+    let init = r.translate("response", move reply, 0)? ?? .Null
+    assert wire.string(init, "id") == "init"
+    assert wire.field(wire.field(init,"result"), "extra").as_bool() == .Some(true)
+    assert r.outbound(initialized(), 0)?.is_some()
+    for key in ["a", "b"] {
+        let request = streams.object([("msp",text("request")),("requestId",text(key)),("method",text(key)),("params",streams.object([]))])
+        assert r.outbound(request, 0)?.is_some()
+        assert (try r.outbound(request, 0)).is_err()
+    }
+    for id in [3u64, 2u64] {
+        let frame = streams.object([("id",std.json.Value.from_u64(id)),("result",streams.object([]))])
+        let response = r.translate("response", frame.clone(), 1)? ?? .Null
+        assert wire.string(response, "id") == (if id == 3 { "b" } else { "a" })
+        assert r.translate("response", move frame, 1)?.is_none()
+    }
+    assert r.next_deadline().is_none()
+}
+
+test "expires_and_cancels_without_leaking_late_responses" {
+    let r = ready()?
+    let slow = wire.parse(r#"{"msp":"request","requestId":"slow","method":"slow","timeoutMs":1}"#)?
+    let cancel = wire.parse(r#"{"msp":"request","requestId":"cancel","method":"cancel"}"#)?
+    assert r.outbound(slow, 0)?.is_some()
+    assert r.outbound(cancel, 0)?.is_some()
+    assert r.next_deadline() == .Some(1)
+    assert r.timeouts(0).is_empty()
+    let replies = r.timeouts(2)
+    assert replies.len() == 1 && wire.string(replies[0], "id") == "slow"
+    assert wire.string(wire.field(wire.field(replies[0], "error"), "data"), "kind") == "ETIMEDOUT"
+    assert r.translate("response", wire.parse(r#"{"id":2,"result":{}}"#)?, 3)?.is_none()
+    assert r.next_deadline() == .Some(30000)
+    assert r.outbound(wire.parse(r#"{"msp":"cancel","requestId":"cancel"}"#)?, 3)?.is_none()
+    assert r.translate("response", wire.parse(r#"{"id":3,"result":{}}"#)?, 4)?.is_none()
+    assert r.next_deadline().is_none()
+}
+
+test "server_requests_preserve_numeric_and_string_ids_and_answer_once" {
+    let r = MuseRpcRegistry.new()
+    for id in [text("approval-7"), text("7"), std.json.Value.from_u64(7)] {
+        let inbound = streams.object([("jsonrpc", text("2.0")), ("id", id.clone()), ("method", text("approval/request")),
+            ("params", wire.parse(r#"{"x":1,"unknown":true}"#)?)])
+        assert r.translate("request", inbound.clone(), 0)? == .Some(inbound.clone())
+        assert r.translate("request", move inbound, 1)?.is_none()
+    }
+    for id in [text("approval-7"), text("7"), std.json.Value.from_u64(7)] {
+        let invalid = streams.object([("msp",text("respond")),("id",id.clone()),("result",.Null),("error",.Null)])
+        assert (try r.outbound(invalid, 2)).is_err()
+        let cmd = streams.object([("msp",text("respond")),("id",id.clone()),("result",wire.parse(r#"{"approved":true}"#)?)])
+        let answer = r.outbound(cmd, 3)? ?? .Null
+        assert wire.field(answer, "id") == id
+        assert (try r.outbound(cmd, 4)).is_err()
+    }
+}
+
+test "rejects_bad_handshake_order_and_schema" {
+    let r = MuseRpcRegistry.new()
+    assert (try r.outbound(initialized(), 0)).is_err()
+    assert r.outbound(initial(), 0)?.is_some()
+    let raw = wire.parse(r#"{"id":1,"result":{"schema":{"version":2}}}"#)?
+    let answer = r.translate("response", move raw, 1)? ?? .Null
+    assert wire.string(wire.field(wire.field(answer, "error"), "data"), "kind") == "EPROTO"
+    assert (try r.outbound(initialized(), 2)).is_err()
+}
+
+test "a pending request settles exactly once at its millisecond deadline" (seed: u64) {
+    let r = ready()?
+    let delay = 1 + seed % MAX_TIMEOUT_MS
+    let cmd = streams.object([("msp",text("request")),("requestId",text("opaque")),("method",text("session/read")),
+        ("timeoutMs",std.json.Value.from_u64(delay))])
+    assert r.outbound(cmd, 9)?.is_some()
+    assert r.timeouts(8 + delay).is_empty()
+    let raw = wire.parse(r#"{"id":2,"result":{}}"#)?
+    let reply = r.translate("response", move raw, 9 + delay)? ?? .Null
+    assert object_field(reply,"error")
+    assert r.timeouts(9 + delay).is_empty()
+    assert r.next_deadline().is_none()
+}
+
+test "late initialize stays fenced until the owner explicitly retries" {
+    let r = MuseRpcRegistry.new()
+    let init = wire.parse(r#"{"msp":"request","requestId":"init","method":"initialize","timeoutMs":1}"#)?
+    let response = wire.parse(r#"{"id":1,"result":{"schema":{"version":1}}}"#)?
+    assert r.outbound(init,0)?.is_some()
+    assert !r.reset_after_timeout()
+    let late = r.translate("response",response.clone(),1)? ?? .Null
+    assert wire.string(wire.field(wire.field(late, "error"), "data"), "kind") == "ETIMEDOUT"
+    assert (try r.outbound(init,1)).is_err()
+    assert r.next_deadline().is_none() && r.reset_after_timeout() && !r.reset_after_timeout()
+    assert uint(r.outbound(init,1)? ?? .Null,"id") == .Some(2)
+    assert r.translate("response",move response,1)?.is_none()
+    assert r.timeouts(2).len() == 1
+    assert uint(r.outbound(init,2)? ?? .Null,"id") == .Some(3)
+}
+
+test "registry enforces both independent capacity budgets and recycles expired slots" {
+    let r = ready()?
+    for i in 0..MAX_PENDING {
+        let request = streams.object([("msp",text("request")), ("requestId",.Str("$i")), ("method",text("read")),
+            ("timeoutMs",std.json.Value.from_u64(1 + i % 2))])
+        assert r.outbound(request,0)?.is_some()
+        let server = streams.object([("id",std.json.Value.from_u64(i))])
+        assert r.translate("request",move server,0)?.is_some()
+    }
+    assert r.len() == 4096 && r.next_deadline() == .Some(1)
+    let extra = wire.parse(r#"{"msp":"request","requestId":"other","method":"read"}"#)?
+    assert (try r.outbound(extra,0)).is_err()
+    let extra_server = wire.parse(r#"{"id":4096}"#)?
+    assert (try r.translate("request",move extra_server,0)).is_err()
+    assert r.translate("request",wire.parse(r#"{"id":0}"#)?,0)?.is_none()
+    assert r.timeouts(1).len() == 2048 && r.next_deadline() == .Some(2)
+    assert uint(r.outbound(extra,1)? ?? .Null,"id") == .Some(4098)
+    assert r.slot_ids.len() == MAX_PENDING
+    assert r.timeouts(2).len() == 2048 && r.next_deadline() == .Some(30001)
+    assert r.timeouts(30001).len() == 1 && r.next_deadline().is_none()
+    assert r.len() == 0 && r.free.len() == MAX_PENDING
+}
+
+test "opaque request id and method bounds count UTF-8 bytes" {
+    let r = ready()?
+    let limit = std.text.repeat("é",64)
+    let max_method = std.text.repeat("🌙",64)
+    let long_id = streams.object([("msp",text("request")), ("requestId",.Str("${limit}a")), ("method",text("read"))])
+    let long_method = streams.object([("msp",text("request")), ("requestId",text("x")), ("method",.Str("${max_method}a"))])
+    let request = streams.object([("msp",text("request")), ("requestId",text(limit)), ("method",text(max_method))])
+    assert (try r.outbound(long_id,0)).is_err() && (try r.outbound(long_method,0)).is_err()
+    assert r.len() == 0 && r.next_deadline().is_none()
+    assert r.outbound(request,0)?.is_some() && r.len() == 1
+}

@@ -1,0 +1,261 @@
+namespace poracode_cli
+
+// A QR code of bytes with error correction level M, for a terminal.
+priv const BLOCKS: [u64; 40] = [1,1,1,2,2,4,4,4,5,5,5,8,9,9,10,10,11,13,14,16,17,17,18,20,21,23,25,26,28,29,31,33,35,37,38,40,43,45,47,49]
+priv const CORRECTION: [u64; 40] = [10,16,26,36,48,64,72,88,110,130,150,176,198,216,240,280,308,338,364,416,442,476,504,560,588,644,700,728,784,812,868,924,980,1036,1064,1120,1204,1260,1316,1372]
+priv const CODEWORDS: [u64; 40] = [26,44,70,100,134,172,196,242,292,346,404,466,532,581,655,733,815,901,991,1085,1156,1258,1364,1474,1588,1706,1828,1921,2051,2185,2323,2465,2611,2761,2876,3034,3196,3362,3532,3706]
+
+pub struct Grid { pub size: u64, pub dark: Vec<bool>, fixed: Vec<bool> }
+
+priv fn Grid.at(g: Grid, row: u64, col: u64) -> bool { g.dark[row * g.size + col] }
+priv fn Grid.set(mut g: Grid, row: u64, col: u64, dark: bool) { g.dark[row * g.size + col] = dark; g.fixed[row * g.size + col] = true }
+
+// Products in the field of 256 elements that QR codes use.
+priv fn times(a: u32, b: u32) -> u32 {
+    let out: u32 = 0
+    let left = a
+    for bit in 0u32..8 {
+        if (b >> bit) & 1 == 1 { out = out ^ left }
+        left = left << 1
+        if left & 256 != 0 { left = left ^ 0x11d }
+    }
+    out
+}
+
+priv fn divisor(degree: u64) -> Vec<u32> {
+    let out = Vec.filled<u32>(degree, 0)
+    out[degree - 1] = 1
+    let root: u32 = 1
+    for _ in 0..degree {
+        for i in 0..degree {
+            out[i] = times(out[i], root)
+            if i + 1 < degree { out[i] = out[i] ^ out[i + 1] }
+        }
+        root = times(root, 2)
+    }
+    out
+}
+
+priv fn remainder(data: [u32], by: Vec<u32>) -> Vec<u32> {
+    let out = Vec.filled<u32>(by.len(), 0)
+    for value in data {
+        let factor = value ^ out[0]
+        for i in 0..by.len() { out[i] = (if i + 1 < by.len() { out[i + 1] } else { 0 }) ^ times(by[i], factor) }
+    }
+    out
+}
+
+priv fn put_bits(mut bits: Vec<bool>, value: u64, count: u64) { for i in 0..count { bits.push((value >> (count - 1 - i).to_u8()) & 1 == 1) } }
+
+// The bytes with their padding and correction, in the order of the symbol.
+priv fn symbol_words(text: [u8], version: u64) -> Vec<u32> {
+    let total = CODEWORDS[version - 1]
+    let blocks = BLOCKS[version - 1]
+    let room = total - CORRECTION[version - 1]
+    let bits: Vec<bool> = []
+    put_bits(mut bits, 4, 4)
+    put_bits(mut bits, text.len(), if version < 10 { 8 } else { 16 })
+    for c in text { put_bits(mut bits, c.to_u64(), 8) }
+    for _ in 0..std.num.min(4, room * 8 - bits.len()) { bits.push(false) }
+    while bits.len() % 8 != 0 { bits.push(false) }
+    let words: Vec<u32> = []
+    for i in 0..bits.len() / 8 {
+        let word: u32 = 0
+        for j in 0..8 { word = word * 2 + (if bits[i * 8 + j] { 1 } else { 0 }) }
+        words.push(word)
+    }
+    let odd = true
+    while words.len() < room { words.push(if odd { 0xec } else { 0x11 }); odd = !odd }
+    let checks = CORRECTION[version - 1] / blocks
+    let by = divisor(checks)
+    let short_blocks = blocks - total % blocks
+    let short_size = total / blocks - checks
+    let parts_of: Vec<Vec<u32>> = []
+    let codes: Vec<Vec<u32>> = []
+    let at: u64 = 0
+    for i in 0..blocks {
+        let size = if i < short_blocks { short_size } else { short_size + 1 }
+        codes.push(remainder(words[at..at + size], by))
+        parts_of.push(words.slice(at, at + size))
+        at += size
+    }
+    let out: Vec<u32> = []
+    for i in 0..short_size + 1 { for block in parts_of { if i < block.len() { out.push(block[i]) } } }
+    for i in 0..checks { for code in codes { out.push(code[i]) } }
+    out
+}
+
+priv fn finder(mut g: Grid, row: u64, col: u64) {
+    for r in 0..9 {
+        for c in 0..9 {
+            if row + r < 1 || col + c < 1 || row + r - 1 >= g.size || col + c - 1 >= g.size { continue }
+            let edge = r == 0 || r == 8 || c == 0 || c == 8
+            let ring = (r == 2 || r == 6) && c >= 2 && c <= 6
+            let side = (c == 2 || c == 6) && r >= 2 && r <= 6
+            g.set(row + r - 1, col + c - 1, !edge && !ring && !side)
+        }
+    }
+}
+
+priv fn alignment(version: u64, size: u64) -> Vec<u64> {
+    if version == 1 { return [] }
+    let count = version / 7 + 2
+    let step = if version == 32 { 26 } else { ((size - 13 + 2 * count - 3) / (2 * count - 2)) * 2 }
+    let out: Vec<u64> = [6]
+    for i in 1..count { out.push(size - 7 - (count - 1 - i) * step) }
+    out
+}
+
+// Bits with a check of this many bits after them.
+priv fn guarded(data: u32, by: u32, checks: u32) -> u32 {
+    let rest = data
+    for _ in 0..checks { rest = (rest << 1) ^ ((rest >> (checks - 1)) * by) }
+    (data << checks) | rest
+}
+
+priv fn put_format(mut g: Grid, mask: u32) {
+    // Level M is 0 in the first two bits.
+    let bits = guarded(mask, 0x537, 10) ^ 0x5412
+    let last = g.size - 1
+    for i in 0..15 {
+        let dark = (bits >> i.to_u32()) & 1 == 1
+        if i < 6 { g.set(i, 8, dark) } else if i < 8 { g.set(i + 1, 8, dark) } else { g.set(g.size - 15 + i, 8, dark) }
+        if i < 8 { g.set(8, last - i, dark) } else if i == 8 { g.set(8, 7, dark) } else { g.set(8, 14 - i, dark) }
+    }
+    g.set(g.size - 8, 8, true)
+}
+
+priv fn masked(mask: u32, i: u64, j: u64) -> bool {
+    match mask {
+        0 => (i + j) % 2 == 0,
+        1 => i % 2 == 0,
+        2 => j % 3 == 0,
+        3 => (i + j) % 3 == 0,
+        4 => (i / 2 + j / 3) % 2 == 0,
+        5 => (i * j) % 2 + (i * j) % 3 == 0,
+        6 => ((i * j) % 2 + (i * j) % 3) % 2 == 0,
+        _ => ((i * j) % 3 + (i + j) % 2) % 2 == 0
+    }
+}
+
+priv fn put_mask(mut g: Grid, mask: u32) {
+    for row in 0..g.size { for col in 0..g.size { let at = row * g.size + col; if !g.fixed[at] && masked(mask, row, col) { g.dark[at] = !g.dark[at] } } }
+}
+
+// How hard a reader would find the pattern. Lower is better.
+priv fn penalty(g: Grid) -> u64 {
+    let points: u64 = 0
+    let dark: u64 = 0
+    for row in 0..g.size {
+        for down in [false, true] {
+            let run: u64 = 0
+            let before = false
+            let window: u64 = 0
+            for col in 0..g.size {
+                let now = if down { g.at(col, row) } else { g.at(row, col) }
+                if !down && now { dark += 1 }
+                if col > 0 && now == before { run += 1 } else { if run >= 5 { points += run - 2 }; run = 1; before = now }
+                window = ((window << 1) & 0x7ff) | (if now { 1 } else { 0 })
+                if col >= 10 && (window == 0x5d0 || window == 0x05d) { points += 40 }
+            }
+            if run >= 5 { points += run - 2 }
+        }
+    }
+    for row in 0..g.size - 1 {
+        for col in 0..g.size - 1 { let first = g.at(row, col); if g.at(row, col + 1) == first && g.at(row + 1, col) == first && g.at(row + 1, col + 1) == first { points += 3 } }
+    }
+    // Every five percent away from an even mix.
+    let all = g.size * g.size
+    let fives = (dark * 20 + all - 1) / all
+    points + (if fives > 10 { fives - 10 } else { 10 - fives }) * 10
+}
+
+priv fn put_words(mut g: Grid, words: Vec<u32>) {
+    let at: u64 = 0
+    let up = true
+    let col = g.size - 1
+    loop {
+        if col == 6 { col = 5 }
+        for step in 0..g.size {
+            let row = if up { g.size - 1 - step } else { step }
+            for c in [col, col - 1] {
+                let place = row * g.size + c
+                if g.fixed[place] { continue }
+                if at / 8 < words.len() { g.dark[place] = (words[at / 8] >> (7 - (at % 8).to_u32())) & 1 == 1 }
+                at += 1
+            }
+        }
+        up = !up
+        if col < 3 { break }
+        col -= 2
+    }
+}
+
+pub fn qr_grid(text: [u8]) -> Option<Grid> {
+    let version: u64 = 1
+    loop {
+        if version > 40 { return .None }
+        let head: u64 = if version < 10 { 12 } else { 20 }
+        if head + text.len() * 8 <= (CODEWORDS[version - 1] - CORRECTION[version - 1]) * 8 { break }
+        version += 1
+    }
+    let size = version * 4 + 17
+    let g = Grid { size, dark: Vec.filled<bool>(size * size, false), fixed: Vec.filled<bool>(size * size, false) }
+    for i in 8..size - 8 { g.set(6, i, i % 2 == 0); g.set(i, 6, i % 2 == 0) }
+    let centers = alignment(version, size)
+    for a in 0..centers.len() {
+        for b in 0..centers.len() {
+            let last = centers.len() - 1
+            if (a == 0 && b == 0) || (a == 0 && b == last) || (a == last && b == 0) { continue }
+            for r in 0..5 { for c in 0..5 { g.set(centers[a] + r - 2, centers[b] + c - 2, r == 0 || r == 4 || c == 0 || c == 4 || (r == 2 && c == 2)) } }
+        }
+    }
+    finder(mut g, 0, 0)
+    finder(mut g, 0, size - 7)
+    finder(mut g, size - 7, 0)
+    put_format(mut g, 0)
+    if version >= 7 {
+        let bits = guarded(version.to_u32(), 0x1f25, 12)
+        for i in 0..18 {
+            let dark = (bits >> i.to_u32()) & 1 == 1
+            g.set(i / 3, size - 11 + i % 3, dark)
+            g.set(size - 11 + i % 3, i / 3, dark)
+        }
+    }
+    put_words(mut g, symbol_words(text, version))
+    let best: u32 = 0
+    let least: u64 = NO_LIMIT
+    for mask in 0u32..8 {
+        put_format(mut g, mask)
+        put_mask(mut g, mask)
+        let points = penalty(g)
+        put_mask(mut g, mask)
+        if points < least { least = points; best = mask }
+    }
+    put_format(mut g, best)
+    put_mask(mut g, best)
+    .Some(g)
+}
+
+// Two rows of the code share a line, with a light border around it.
+pub fn qr_text(url: str) -> Option<str> {
+    let g = qr_grid(url)?
+    let setup = "\u{1b}[47m\u{1b}[30m"
+    let reset = "\u{1b}[0m"
+    let out = setup.clone()
+    let row: u64 = 0
+    while row < g.size + 2 {
+        for col in 0..g.size + 2 {
+            let inside = col > 0 && col <= g.size
+            let upper = inside && row > 0 && row <= g.size && g.at(row - 1, col - 1)
+            let lower = inside && row < g.size && g.at(row, col - 1)
+            // The last line has nothing under the border.
+            let open = row > g.size
+            out.push(if open { "$reset\u{1b}[37m▀$setup" } else if upper && lower { "█" } else if upper { "▀" } else if lower { "▄" } else { " " })
+        }
+        out.push("$reset\n$setup")
+        row += 2
+    }
+    out.push(reset)
+    .Some(out)
+}

@@ -1,0 +1,15 @@
+namespace provider_transport
+
+// UPSTREAM(blood/tape-needs-vm): the verifier stages tapes only for the VM run.
+test "host start deadlines have only one legal mode" (seed: u64, mut tape: std.Tape) {
+    let n = tape.pick(86400002)
+    let mode: Mode = if tape.pick(2) == 1 { .OneShot } else { .Structured }
+    let graceful = tape.pick(2) == 1
+    let command = streams.object([("gracefulStdinEof", .Bool(graceful)), ("timeoutMs", std.json.Value.from_u64(n))])
+    let parsed = try StartOptions.parse(command, mode)
+    assert parsed.is_ok() == (mode == .OneShot && n > 0 && n <= 86400000)
+    if parsed is .Ok(opts) {
+        assert opts.graceful_stdin_eof == graceful
+        assert relay_after_eof(mode, opts.timeout_ms, seed % 2 == 0) == (seed % 2 == 0)
+    }
+}

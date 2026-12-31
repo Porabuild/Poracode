@@ -1,0 +1,202 @@
+namespace hostd_computer_use
+
+pub const COMPUTER_USE_CORE_SKILL: str = "computer-use"
+
+pub const COMPUTER_USE_MCP_INSTRUCTIONS: str = "Control desktop applications and windows through structured accessibility and background input. Start with api or list_windows, pass the full { app, id } window object from list_windows or get_window, prefer background mode and element actions over raw coordinates, and use enable/disable to manage the session."
+
+@derive(Copy, Eq)
+pub struct ToolAnnotations {
+    pub read_only: bool
+    pub destructive: bool
+    pub idempotent: bool
+    pub open_world: bool
+}
+
+pub fn ToolAnnotations.to_json(a: ToolAnnotations) -> hostdb.J {
+    let out = hostdb.J.object()
+    out.set("readOnlyHint", .Bool(a.read_only))
+    out.set("destructiveHint", .Bool(a.destructive))
+    out.set("idempotentHint", .Bool(a.idempotent))
+    out.set("openWorldHint", .Bool(a.open_world))
+    out
+}
+
+pub struct ToolSpec {
+    pub name: str
+    pub description: str
+    pub input_schema: hostdb.J
+    pub annotations: ToolAnnotations
+}
+
+pub fn normalize_tool_name(raw: str) -> str {
+    let trimmed = raw.trim()
+    match trimmed {
+        "apps" => "list_apps",
+        "windows" => "list_windows",
+        "screenshot" => "get_window_state",
+        "key" => "press_key",
+        "type" => "type_text",
+        _ => trimmed,
+    }
+}
+
+priv fn ro_ann() -> ToolAnnotations {
+    ToolAnnotations { read_only: true, destructive: false, idempotent: true, open_world: false }
+}
+
+priv fn session_ann() -> ToolAnnotations {
+    ToolAnnotations { read_only: false, destructive: false, idempotent: true, open_world: false }
+}
+
+priv fn act_ann() -> ToolAnnotations {
+    ToolAnnotations { read_only: false, destructive: true, idempotent: false, open_world: true }
+}
+
+priv fn parse_schema(raw: str) -> hostdb.J {
+    hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
+}
+
+priv fn window_schema_raw() -> str {
+    "{\"type\":\"object\",\"required\":[\"app\",\"id\"],\"properties\":{\"app\":{\"type\":\"string\",\"minLength\":1},\"id\":{\"type\":\"number\"},\"title\":{\"type\":\"string\"},\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"width\":{\"type\":\"number\"},\"height\":{\"type\":\"number\"}},\"additionalProperties\":false}"
+}
+
+priv fn mode_schema_raw() -> str { "{\"type\":\"string\",\"enum\":[\"background\",\"foreground\"],\"default\":\"background\"}" }
+priv fn verify_schema_raw() -> str { "{\"type\":\"string\",\"enum\":[\"fast\",\"none\",\"effect\"],\"default\":\"fast\"}" }
+priv fn observe_schema_raw() -> str { "{\"type\":\"string\",\"enum\":[\"none\",\"text\",\"screenshot\",\"both\"],\"default\":\"none\"}" }
+
+priv fn elem_actions_raw() -> str {
+    "[\"invoke\",\"toggle\",\"select\",\"expand\",\"collapse\",\"scroll\",\"context_menu\",\"click\"]"
+}
+
+priv fn perform_schema_raw() -> str {
+    let w = window_schema_raw()
+    let obs = observe_schema_raw()
+    let ea = elem_actions_raw()
+    "{\"type\":\"object\",\"required\":[\"window\",\"steps\"],\"properties\":{\"window\":$w,\"observe\":$obs,\"steps\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":32,\"items\":{\"oneOf\":[{\"type\":\"object\",\"required\":[\"action\",\"element_id\",\"element_action\"],\"properties\":{\"action\":{\"const\":\"invoke_element\"},\"element_id\":{\"type\":\"string\",\"minLength\":1},\"element_action\":{\"type\":\"string\",\"enum\":$ea}},\"additionalProperties\":false},{\"type\":\"object\",\"required\":[\"action\",\"element_id\",\"value\"],\"properties\":{\"action\":{\"const\":\"set_element_value\"},\"element_id\":{\"type\":\"string\",\"minLength\":1},\"value\":{\"type\":\"string\"}},\"additionalProperties\":false},{\"type\":\"object\",\"required\":[\"action\",\"key\"],\"properties\":{\"action\":{\"const\":\"press_key\"},\"key\":{\"type\":\"string\",\"minLength\":1}},\"additionalProperties\":false},{\"type\":\"object\",\"required\":[\"action\",\"text\"],\"properties\":{\"action\":{\"const\":\"type_text\"},\"text\":{\"type\":\"string\"}},\"additionalProperties\":false}]}}},\"additionalProperties\":false}"
+}
+
+pub fn build_tool_catalog() -> Vec<ToolSpec> {
+    let w = window_schema_raw()
+    let m = mode_schema_raw()
+    let v = verify_schema_raw()
+    let obs = observe_schema_raw()
+    let ea = elem_actions_raw()
+    let empty_obj = "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"
+    [
+        ToolSpec {
+            name: "api",
+            description: "Inspect Computer Use backend status, capabilities, and platform guidance.",
+            input_schema: parse_schema(empty_obj),
+            annotations: ro_ann(),
+        },
+        ToolSpec {
+            name: "list_apps",
+            description: "List running or installed desktop applications, optionally filtered by query.",
+            input_schema: parse_schema("{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"additionalProperties\":false}"),
+            annotations: ro_ann(),
+        },
+        ToolSpec {
+            name: "list_windows",
+            description: "List visible desktop windows with their app, id, title, and bounds.",
+            input_schema: parse_schema(empty_obj),
+            annotations: ro_ann(),
+        },
+        ToolSpec {
+            name: "get_window",
+            description: "Resolve a desktop window by app name and window id.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"app\",\"id\"],\"properties\":{\"app\":{\"type\":\"string\",\"minLength\":1},\"id\":{\"type\":\"number\"},\"title\":{\"type\":\"string\"}},\"additionalProperties\":false}"),
+            annotations: ro_ann(),
+        },
+        ToolSpec {
+            name: "get_window_state",
+            description: "Capture a window screenshot and/or accessibility text snapshot.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"window\"],\"properties\":{\"window\":$w,\"include_screenshot\":{\"type\":\"boolean\",\"default\":true},\"include_text\":{\"type\":\"boolean\",\"default\":false},\"max_dimension\":{\"type\":\"number\",\"minimum\":0},\"tree_max_nodes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":20000},\"format\":{\"type\":\"string\",\"enum\":[\"png\",\"jpeg\"]}},\"additionalProperties\":false}"),
+            annotations: ro_ann(),
+        },
+        ToolSpec {
+            name: "find_elements",
+            description: "Find UI elements in a window by role, name, text, or automation_id.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"window\"],\"properties\":{\"window\":$w,\"role\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"automation_id\":{\"type\":\"string\"},\"max_results\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200,\"default\":50},\"snapshot_id\":{\"type\":\"string\"}},\"additionalProperties\":false}"),
+            annotations: ro_ann(),
+        },
+        ToolSpec {
+            name: "enable",
+            description: "Start or re-enable Computer Use control for the current thread session.",
+            input_schema: parse_schema(empty_obj),
+            annotations: session_ann(),
+        },
+        ToolSpec {
+            name: "disable",
+            description: "End Computer Use control for the current thread session and stop vision.",
+            input_schema: parse_schema(empty_obj),
+            annotations: session_ann(),
+        },
+        ToolSpec {
+            name: "launch_app",
+            description: "Launch a desktop application by name or bundle identifier.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"app\"],\"properties\":{\"app\":{\"type\":\"string\",\"minLength\":1},\"mode\":$m,\"observe\":$obs},\"additionalProperties\":false}"),
+            annotations: act_ann(),
+        },
+        ToolSpec {
+            name: "invoke_element",
+            description: "Invoke an accessibility action on a specific UI element.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"window\",\"element_id\",\"action\"],\"properties\":{\"window\":$w,\"element_id\":{\"type\":\"string\",\"minLength\":1},\"action\":{\"type\":\"string\",\"enum\":$ea},\"observe\":$obs},\"additionalProperties\":false}"),
+            annotations: act_ann(),
+        },
+        ToolSpec {
+            name: "set_element_value",
+            description: "Set the text value of an editable UI element.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"window\",\"element_id\",\"value\"],\"properties\":{\"window\":$w,\"element_id\":{\"type\":\"string\",\"minLength\":1},\"value\":{\"type\":\"string\"},\"observe\":$obs},\"additionalProperties\":false}"),
+            annotations: act_ann(),
+        },
+        ToolSpec {
+            name: "activate_window",
+            description: "Bring a desktop window to the foreground.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"window\"],\"properties\":{\"window\":$w,\"observe\":$obs},\"additionalProperties\":false}"),
+            annotations: act_ann(),
+        },
+        ToolSpec {
+            name: "perform",
+            description: "Execute a sequence of 1 to 32 background desktop actions in one call.",
+            input_schema: parse_schema(perform_schema_raw()),
+            annotations: act_ann(),
+        },
+        ToolSpec {
+            name: "click",
+            description: "Click a coordinate inside a desktop window.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"window\",\"x\",\"y\"],\"properties\":{\"window\":$w,\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"click_count\":{\"type\":\"integer\",\"enum\":[1,2]},\"mouse_button\":{\"type\":\"string\",\"enum\":[\"left\",\"right\",\"middle\",\"l\",\"r\",\"m\"]},\"mode\":$m,\"observe\":$obs,\"verify\":$v},\"additionalProperties\":false}"),
+            annotations: act_ann(),
+        },
+        ToolSpec {
+            name: "press_key",
+            description: "Send a keyboard key or shortcut to a desktop window.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"window\",\"key\"],\"properties\":{\"window\":$w,\"key\":{\"type\":\"string\",\"minLength\":1},\"mode\":$m,\"observe\":$obs,\"verify\":$v},\"additionalProperties\":false}"),
+            annotations: act_ann(),
+        },
+        ToolSpec {
+            name: "type_text",
+            description: "Type text into a desktop window.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"window\",\"text\"],\"properties\":{\"window\":$w,\"text\":{\"type\":\"string\"},\"mode\":$m,\"observe\":$obs,\"verify\":$v},\"additionalProperties\":false}"),
+            annotations: act_ann(),
+        },
+        ToolSpec {
+            name: "scroll",
+            description: "Scroll at a coordinate inside a desktop window.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"window\",\"x\",\"y\",\"scrollX\",\"scrollY\"],\"properties\":{\"window\":$w,\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"scrollX\":{\"type\":\"number\"},\"scrollY\":{\"type\":\"number\"},\"mode\":$m,\"observe\":$obs,\"verify\":$v},\"additionalProperties\":false}"),
+            annotations: act_ann(),
+        },
+        ToolSpec {
+            name: "drag",
+            description: "Drag from one window coordinate to another.",
+            input_schema: parse_schema("{\"type\":\"object\",\"required\":[\"window\",\"from_x\",\"from_y\",\"to_x\",\"to_y\"],\"properties\":{\"window\":$w,\"from_x\":{\"type\":\"number\"},\"from_y\":{\"type\":\"number\"},\"to_x\":{\"type\":\"number\"},\"to_y\":{\"type\":\"number\"},\"steps\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"mode\":$m,\"observe\":$obs,\"verify\":$v},\"additionalProperties\":false}"),
+            annotations: act_ann(),
+        },
+    ]
+}
+
+pub fn find_tool_spec(canonical_name: str) -> Option<ToolSpec> {
+    for spec in build_tool_catalog() {
+        if spec.name == canonical_name { return .Some(spec.clone()) }
+    }
+    .None
+}

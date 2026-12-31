@@ -1,0 +1,194 @@
+namespace execd
+
+priv const LEASE: u64 = 30000
+priv const STREAM_LIMIT: u64 = 4194304
+priv const ROOT_LIMIT: u64 = 67108864
+priv const REPLAY_CHUNK: u64 = 49152
+
+priv struct Retained {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    offset: u64 = 0,
+    start: u64 = 0,
+    end: u64 = 0,
+    disconnected: u64 = 0,
+    high: u64 = 0
+}
+
+priv struct Replay { exec: Execution, position: u64, end: u64 }
+priv struct Archive { exec: Execution, stream: Retained }
+priv struct Running {
+    exec: Execution,
+    handle: i64,
+    mode: Mode,
+    cols: u16,
+    rows: u16,
+    until: u64,
+    streams: Set<str> = Set.new(),
+    rules: Rules = Rules {},
+    terminal: Terminal = Terminal {},
+    stream: Retained = Retained {},
+    tail: std.bytes.Bytes = std.bytes.Bytes.new(),
+    input: std.VecDeque<Chunk> = std.VecDeque.new<Chunk>(),
+    outstanding: u64 = 0,
+    next_input: u64 = 1,
+    orphan: bool = false,
+    discard: bool = false,
+    lost: bool = false,
+    unstarted: bool = false,
+    drain_until: u64 = 0,
+    paused: bool = false,
+    closing: u64 = 0,
+    forced: u64 = 0,
+    killed: u64 = 0,
+    failed: bool = false,
+    eof: bool = false,
+    exited: bool = false,
+    status: i64 = -1,
+    checks: u64 = 0,
+    checked: u64 = 0
+}
+
+priv struct Streams {
+    active: Map<str, Running> = Map.new(),
+    unresolved: Set<str> = Set.new(),
+    archives: Map<str, Archive> = Map.new(),
+    replays: std.VecDeque<Replay> = std.VecDeque.new<Replay>(),
+    total: u64 = 0,
+    scratch: Vec<u8> = Vec.filled<u8>(CHUNK, 0)
+}
+
+priv fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
+
+priv fn same_launch(a: Execution, b: Execution) -> bool {
+    a.seq == b.seq && lower(a.operation) == lower(b.operation) && lower(a.generation) == lower(b.generation)
+}
+
+priv fn same_execution(a: Execution, b: Execution) -> bool { same_launch(a, b) && lower(a.lease) == lower(b.lease) }
+priv fn same_live(a: Execution, b: Execution) -> bool { same_execution(a, b) && lower(a.stream) == lower(b.stream) }
+
+priv fn append_at(mut stream: Retained, at: u64, bytes: [u8]) -> u64 fails { Invalid } {
+    if at > stream.end || bytes.len() > SAFE - at { fail .Rejected }
+    let skip = stream.end - at
+    if skip >= bytes.len() { return 0 }
+    stream.bytes.push_bytes(bytes[skip..bytes.len()])
+    let n = bytes.len() - skip
+    stream.end += n
+    n
+}
+
+// Acknowledgements release only a committed prefix. Reclaim large buffers
+// after catch-up without moving the entire suffix on every small writeback.
+priv fn acknowledge(mut stream: Retained, through: u64) -> u64 {
+    if through <= stream.start || (std.os.target() is .Windows && through <= stream.high) { return 0 }
+    stream.high = through
+    let drain = std.num.min(stream.end, through) - stream.start
+    stream.offset += drain
+    stream.start += drain
+    let left = stream.end - stream.start
+    if left == 0 {
+        stream.bytes = std.bytes.Bytes.new()
+        stream.offset = 0
+    } else if stream.offset >= left && stream.offset >= CHUNK {
+        let rest = std.bytes.Bytes.with_capacity(left)
+        rest.push_bytes(stream.bytes.view_of()[stream.offset..stream.bytes.len()])
+        stream.bytes = rest
+        stream.offset = 0
+    }
+    drain
+}
+
+priv fn orphan(mut streams: Streams) {
+    streams.replays.clear()
+    let active = streams.active.values_view_mut()
+    for child in mut active {
+        child.paused = false
+        child.orphan = true
+        child.stream.disconnected = child.stream.end
+        if std.os.target() is .Windows {
+            child.input.clear()
+            child.outstanding = 0
+        }
+    }
+}
+
+priv fn tail_push(mut buffer: std.bytes.Bytes, data: [u8]) {
+    let count = std.num.min(data.len(), 4096)
+    let keep = std.num.min(buffer.len(), 4096 - count)
+    if keep != 0 && keep < buffer.len() { buffer.copy_within(0, buffer.len() - keep, keep) }
+    buffer.truncate_zeroize(keep)
+    buffer.push_bytes(data[data.len() - count..data.len()])
+}
+
+priv fn read_tail(mut running: Running, mut scratch: Vec<u8>) -> bool needs { Platform } {
+    if running.mode != .Tail { return false }
+    let active = false
+    for _ in 0..16 {
+        let n = Platform.read(running.handle, 1, mut scratch.slice_mut(0, CHUNK))
+        if n <= 0 { break }
+        tail_push(mut running.tail, scratch[0..n.to_u64()])
+        active = true
+    }
+    active
+}
+
+priv fn replay(mut x: Streams, exec: Execution, position: u64, end: u64) {
+    if position < end { x.replays.push_back(Replay { exec: exec.clone(), position, end }) }
+}
+
+priv fn replay_slice(r: Retained, pos: u64, count: u64) -> [u8] from { r } {
+    let buf = r.bytes.view_of()
+    if pos < r.start || pos >= r.end { return buf[0..0] }
+    let from = pos - r.start + r.offset
+    buf[from..from + std.num.min(r.end - pos, count)]
+}
+
+priv fn send_replay(cfg: Provision, mut link: Link, binary: bool, stream: Retained, mut item: Replay) {
+    let data = replay_slice(stream, item.position, std.num.min(REPLAY_CHUNK, item.end - item.position))
+    if data.is_empty() { item.position = item.end; return }
+    let frame = output(cfg, binary, item.exec, item.position, data) catch { Invalid.Rejected => {
+        link.failed = true
+        return
+    } }
+    item.position += data.len()
+    enqueue(mut link, move frame)
+}
+
+priv fn pump_replays(cfg: Provision, mut link: Link, binary: bool, mut streams: Streams) {
+    for _ in 0..16 {
+        if output_blocked(link.queued.len(), std.os.target() is .Windows) || link.failed || link.handle == 0 { return }
+        let .Some(item) = streams.replays.pop_front() else { return }
+        let key = lower(item.exec.generation)
+        if streams.active.get_view(key) is .Some(live) { send_replay(cfg, mut link, binary, live.stream, mut item) }
+        else if streams.archives.get_view(key) is .Some(saved) { send_replay(cfg, mut link, binary, saved.stream, mut item) }
+        else { continue }
+        if item.position < item.end { streams.replays.push_front(move item) }
+    }
+}
+
+priv fn acknowledge_output(s: Store, mut streams: Streams, c: Command) needs { Sqlite } fails { StoreError } {
+    let key = lower(c.execution.generation)
+    if streams.active.index_of_opt(key) is .Some(i) {
+        let active = streams.active.values_view_mut()
+        if same_launch(active[i].exec, c.execution) && (!s.recovery || (!active[i].orphan && same_live(active[i].exec, c.execution))) {
+            streams.total -= acknowledge(mut active[i].stream, c.cursor)
+        }
+        return
+    }
+    let .Some(i) = streams.archives.index_of_opt(key) else { return }
+    let saved = streams.archives.values_view_mut()
+    if !same_launch(saved[i].exec, c.execution) || (s.recovery && !same_execution(saved[i].exec, c.execution)) { return }
+    let end = saved[i].stream.end
+    if s.recovery && c.cursor > saved[i].stream.start { final_range(s, key, std.num.min(c.cursor, end), end)? }
+    streams.total -= acknowledge(mut saved[i].stream, c.cursor)
+    if saved[i].stream.start >= end { let _ = streams.archives.remove(key) }
+}
+
+priv fn collect_final(s: Store, mut streams: Streams, c: Command) {
+    let key = lower(c.execution.generation)
+    let .Some(saved) = streams.archives.get_view(key) else { return }
+    if !same_launch(saved.exec, c.execution) || (s.recovery && !same_execution(saved.exec, c.execution)) { return }
+    let position = std.num.max(c.cursor, saved.stream.start)
+    let end = saved.stream.end
+    let exec = saved.exec.clone()
+    replay(mut streams, exec, position, end)
+}

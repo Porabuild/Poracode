@@ -1,0 +1,63 @@
+namespace miramath.ui
+
+// Blood UI lowers one cubic to at most 16 quadratic strokes. The
+// conservative budget also works on probe frames, where paint is elided.
+priv fn batch_end(commands: [miramath.Command], first: u64, budget: u64) -> u64 {
+    let used = 0u64
+    let i = std.num.min(commands.len(), first)
+    while i < commands.len() {
+        let kind = commands[i].kind
+        if kind == miramath.LINE { used += 1 }
+        else if kind == miramath.CUBIC { used += 16 }
+        if used > budget { break }
+        i += 1
+    }
+    i
+}
+
+/// Replay a contiguous slice on a fresh canvas. Return the next command
+/// index so custom canvas callers can continue without dropping strokes.
+pub fn path_batch(mut ctx: ui.canvas.Ctx, formula: miramath.Formula, theme: Theme, first: u64) -> u64 {
+    let commands = formula.commands()
+    let end = batch_end(commands, first, ui.canvas.CTX_STROKES.saturating_sub(ctx.len()))
+    if first < end { draw_slice(mut ctx, commands[first..end], theme) }
+    end
+}
+
+priv fn draw_slice(mut ctx: ui.canvas.Ctx, commands: [miramath.Command], theme: Theme) {
+    let em = theme.em
+    if !valid_em(em) { return }
+    for cmd in commands {
+        if cmd.kind != miramath.LINE && cmd.kind != miramath.CUBIC { continue }
+        let a = ui.canvas.Pt { x: cmd.x * em, y: cmd.y * em }
+        let b = ui.canvas.Pt { x: cmd.w * em, y: cmd.h * em }
+        let pen = ui.canvas.StrokeStyle { width: cmd.em * em, ink: color(theme, cmd.rgba) }
+        if cmd.kind == miramath.LINE { ctx.line(a, b, pen) }
+        else {
+            let c = ui.canvas.Pt { x: cmd.u * em, y: cmd.v * em }
+            let d = ui.canvas.Pt { x: cmd.s * em, y: cmd.t * em }
+            ctx.cubic_bezier(a, c, d, b, pen)
+        }
+    }
+}
+
+/// Single-canvas convenience for small formulas. Use path_batch or
+/// equation for arbitrary formulas that may need multiple canvases.
+pub fn paths(mut ctx: ui.canvas.Ctx, formula: miramath.Formula, theme: Theme) {
+    draw_slice(mut ctx, formula.commands(), theme)
+}
+
+priv fn draw_paths<Msg>(mut v: ui.View<Msg>, f: miramath.Formula, size: ui.Size, theme: Theme) {
+    let commands = f.commands()
+    let i = 0u64
+    while i < commands.len() {
+        let first = i
+        let end = batch_end(commands, first, ui.canvas.CTX_STROKES)
+        i = end
+        let layer = v.open_stack_at("path", first, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) })
+        v.canvas_static("paths", size) { mut ctx =>
+            draw_slice(mut ctx, commands[first..end], theme)
+        }
+        v.end(move layer)
+    }
+}

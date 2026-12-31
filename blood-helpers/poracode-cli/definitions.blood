@@ -1,0 +1,114 @@
+namespace poracode_cli
+
+// Definitions that come from a file, a pipe or hidden questions. They can
+// hold credentials, so no refusal repeats their contents.
+@derive(Copy, Eq)
+pub enum Definition { Environment, McpServer, Agent }
+
+priv fn Definition.title(kind: Definition) -> str { match kind { .Environment => "environment", .McpServer => "MCP definition", .Agent => "ACP definition" } }
+
+// From the pipe of the standard input when no path is given.
+pub fn read_definition(path: Option<str>, kind: Definition) -> Json needs { Os } fails { Failure } {
+    let place = if path.is_some() { "file" } else { "stdin" }
+    let lost = "Could not read ${kind.title()} JSON from $place. Keep input within $REQUEST_LIMIT bytes and close the ${if path.is_some() { "file" } else { "pipe" }}; nothing was saved."
+    let file = Os.input()
+    if path is .Some(name) { file = open(name, .Read, 0) catch { Fault { .. } => fail Failure { text: lost } } }
+    let read: Option<std.bytes.Bytes> = try read_up_to(file, REQUEST_LIMIT + 1)
+    if path.is_some() { close(file) }
+    let bytes = need(read, lost)?
+    if bytes.len() > REQUEST_LIMIT { fail Failure { text: lost } }
+    let invalid = if kind == .Environment { "Stdin must contain one JSON object of environment names to string values; nothing was saved." } else { "${kind.title()} input must contain one valid UTF-8 JSON object; nothing was saved." }
+    let text = bytes.to_str() catch { std.Malformed { .. } => fail Failure { text: invalid } }
+    parse(text) catch { Failure { .. } => fail Failure { text: invalid } }
+}
+
+pub fn read_environment(path: Option<str>) -> Json needs { Os } fails { Failure } {
+    need(fit(environment_shape(), read_definition(path, .Environment)?), "Invalid environment JSON on stdin. Use supported environment names and string values up to 16384 characters; nothing was saved.")?
+}
+
+// A JSON file named on the command line of a saved profile.
+pub fn read_json_file(path: str) -> Json needs { Os } fails { Failure } {
+    let bytes: Option<std.bytes.Bytes> = try read_file(path)
+    let data = need(bytes, "Could not read JSON file: $path.")?
+    let value: Option<Json> = try parse(data)
+    need(value, "Could not read JSON file: $path.")?
+}
+
+pub fn valid_server_name(name: str) -> bool {
+    if name.is_empty() || !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    for c in std.bytes.of_str(name) { if !std.text.is_ascii_alnum(c) && c != 95 && c != 46 && c != 45 { return false } }
+    match std.text.ascii_lower_str(name) { "browser" | "crossagents" | "chrome" | "computer_use" | "poracode" => false, _ => true }
+}
+
+pub fn valid_server_url(text: str) -> bool {
+    let .Some(url) = parse_url(script_trim(text)) else { return false }
+    (url.scheme == "http" || url.scheme == "https") && !url.credentials && !url.fragment
+}
+
+// Members that may be missing take the value that the settings store gives them.
+priv fn with_default(value: Json, key: str, fallback: Json) -> Json { if value.has(key) { value.at(key) } else { fallback.clone() } }
+
+priv fn values_shape() -> Shape { .Texts }
+
+priv fn transport_of(raw: Json) -> Option<Json> {
+    let kind = raw.text("type")?
+    let given = raw.clone()
+    let shape: Shape = match kind {
+        "stdio" => {
+            given.put("args", with_default(raw, "args", .List([])))
+            given.put("env", with_default(raw, "env", object([])))
+            Shape.Fields([part("type", exactly("stdio")), part("command", some_text()), part("args", list_of(any_text())), part("env", values_shape()), optional("cwd", some_text())])
+        },
+        "http" | "sse" => {
+            if !valid_server_url(raw.text("url")?) { return .None }
+            given.put("headers", with_default(raw, "headers", object([])))
+            Shape.Fields([part("type", exactly(kind)), part("url", any_text()), part("headers", values_shape())])
+        },
+        _ => return .None
+    }
+    fit(shape, given)
+}
+
+pub fn mcp_definition(value: Json, id: str) -> Json fails { Failure } {
+    let invalid = "MCP definition must be one complete supported server object with an id matching the command. Check mcp add --help; nothing was saved."
+    if !value.is_object() || !value.is("id", id) || !valid_server_name(value.text("name") ?? "") { fail Failure { text: invalid } }
+    let given = value.clone()
+    given.put("description", with_default(value, "description", .Str("")))
+    given.put("enabled", with_default(value, "enabled", .Bool(true)))
+    given.put("timeoutMs", with_default(value, "timeoutMs", number(30000)))
+    given.put("transport", need(transport_of(value.at("transport")), invalid)?)
+    let shape = Shape.Fields([part("id", some_text()), part("name", some_text()), part("description", any_text()), part("enabled", .Flag), part("timeoutMs", .Count(1, 9007199254740991)), optional("disabledTools", list_of(some_text())), part("transport", .Any)])
+    let server = need(fit(shape, given), invalid)?
+    if server.at("transport").compact().contains("«redacted»") { fail Failure { text: "Full MCP definitions require explicit values, not redaction markers. No stored credentials were copied." } }
+    server
+}
+
+priv fn no_nul(value: Json) -> bool { !(value.as_str() ?? "").contains("\0") }
+
+// A command that speaks ACP, which the user already installed.
+pub fn agent_definition(value: Json) -> Json fails { Failure } {
+    let given = value.clone()
+    if value.is_object() {
+        given.put("cwd", with_default(value, "cwd", .Str("project")))
+        given.put("authMode", with_default(value, "authMode", .Str("none")))
+    }
+    let limits = Shape.Fields([optional("models", few_of(.Text(1, 256), 200)), optional("modes", few_of(.Text(1, 128), 50))])
+    let shape = Shape.Fields([part("binary", .Text(1, 4096)), optional("args", few_of(.Text(0, 4096), 128)), part("cwd", .OneOf(["project", "fixed"])), optional("fixedCwd", .Text(1, 4096)),
+        part("authMode", .OneOf(["none", "envVar"])), optional("authEnvVar", .Matches(.Variable)), optional("capabilities", limits)])
+    let invalid = "Invalid ACP definition. Use binary, args, cwd project|fixed with fixedCwd, authMode none|envVar with authEnvVar, and capabilities.models/modes. Run providers custom --help; nothing was saved."
+    let found = need(fit(shape, given), invalid)?
+    let whole = (found.is("cwd", "project") || found.has("fixedCwd")) && (found.is("authMode", "none") || found.has("authEnvVar")) && !found.is("authEnvVar", "__proto__")
+    let clean = no_nul(found.at("binary")) && no_nul(found.at("fixedCwd"))
+    for item in found.at("args").items() { clean = clean && no_nul(item) }
+    if !whole || !clean { fail Failure { text: invalid } }
+    found
+}
+
+pub fn agent_environment(value: Json) -> Json fails { Failure } {
+    let members = value.members()
+    if members.len() > 200 { fail Failure { text: "Use at most 200 environment values; nothing was saved." } }
+    for item in members {
+        if (item.value.as_str() ?? "").starts_with("lc-safe:v1:") { fail Failure { text: "Enter plaintext environment values; stored ciphertext cannot be imported." } }
+    }
+    value.clone()
+}

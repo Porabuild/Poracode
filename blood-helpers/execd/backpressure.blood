@@ -1,0 +1,122 @@
+namespace execd
+
+// The Windows protocol distinguishes normal completion (a slow reader may
+// resume later) from a forced close or failed launch. Retain the deadline
+// through delivery of the actual completion frame to the named pipe.
+@derive(Copy)
+priv struct Completion { serial: u64, deadline: u64 }
+priv struct Deferred {
+    request: Command,
+    actions: Vec<Command> = [],
+    bytes: u64 = 0,
+    canceled: bool = false
+}
+
+priv struct Pressure {
+    waiting: Vec<Deferred> = [],
+    held: Option<Command> = .None,
+    completions: Map<str, Completion> = Map.new()
+}
+
+priv fn track_completion(mut d: Daemon, id: Execution, deadline: u64) {
+    if std.os.target() is .Windows && d.current.handle != 0 && d.ending == 0 {
+        d.pressure.completions.insert(lower(id.generation), Completion { serial: d.current.sent, deadline })
+    }
+}
+
+priv fn force_completion(mut d: Daemon, id: Execution, now: u64) {
+    let .Some(i) = d.pressure.completions.index_of_opt(lower(id.generation)) else { return }
+    let entries = d.pressure.completions.values_view_mut()
+    if entries[i].deadline == 0 { entries[i].deadline = now + 7000 }
+}
+
+priv fn expired_completion(mut d: Daemon, now: u64) -> bool {
+    if d.pressure.completions.is_empty() { return false }
+    let keys = d.pressure.completions.keys()
+    for key in keys {
+        let .Some(completion) = d.pressure.completions.get_view(key) else { continue }
+        if completion.serial <= d.current.written { let _ = d.pressure.completions.remove(key) }
+        else if completion.deadline != 0 && now >= completion.deadline { return true }
+    }
+    false
+}
+
+priv fn dependency(a: Execution, b: Execution) -> bool {
+    a.seq == b.seq || lower(a.operation) == lower(b.operation) || lower(a.generation) == lower(b.generation)
+        || lower(a.lease) == lower(b.lease)
+}
+
+// Resolve earlier sequence numbers first, then persist an explicit refusal
+// for a deferred launch canceled before it could acquire a job.
+priv fn drain_starts(mut d: Daemon, limit: u64, now: u64) needs { Sqlite, Kernel, Platform, std.sys.Stdio } fails { StoreError } {
+    let count = std.num.min(limit, d.pressure.waiting.len())
+    for i in 0..count {
+        let entry = d.pressure.waiting[i].clone()
+        launch(mut d, entry.request, now, entry.canceled)?
+        if !entry.canceled {
+            for c in entry.actions { action(mut d, c, now)? }
+        }
+    }
+    d.pressure.waiting.drop_front(count)
+}
+
+// Windows reserves the upper eight entries for control responses. Live
+// output and replay must stop at the same lower watermark as admission.
+priv const WINDOWS_DATA_LIMIT: u64 = 8
+priv const WINDOWS_CONTROL_LIMIT: u64 = 16
+
+priv fn output_blocked(queued: u64, windows: bool) -> bool {
+    if windows { queued >= WINDOWS_DATA_LIMIT } else { queued >= 16 }
+}
+
+@derive(Copy, Eq)
+priv enum Dispatch { Blocked, Held, Admit, Incoming }
+
+// A held renewal or recovery step was already received before the writer
+// drained. Serve it first, checking pressure again after each admission.
+priv fn dispatch(held: bool, waiting: bool, queued: u64) -> Dispatch {
+    if held { return if queued >= WINDOWS_CONTROL_LIMIT { .Blocked } else { .Held } }
+    if waiting && queued < WINDOWS_DATA_LIMIT { .Admit } else { .Incoming }
+}
+
+priv fn recovery_control(d: Daemon, c: Command) -> bool {
+    !d.opened || c.kind == "inventory" || c.kind == "inventory-next" || c.kind == "inventory-commit" || c.kind == "open"
+}
+
+priv fn defer_request(mut d: Daemon, c: Command, now: u64) -> bool
+    needs { Sqlite, Kernel, Platform, std.sys.Stdio } fails { StoreError } {
+    if !(std.os.target() is .Windows) { return false }
+    // Match the Windows dispatcher's separate watermarks. An unrelated
+    // running child must still be renewable while admissions are deferred.
+    if d.current.queued.len() >= WINDOWS_CONTROL_LIMIT && (c.kind == "open" || c.kind == "inventory" ||
+        c.kind == "inventory-next" || c.kind == "inventory-commit" || c.kind == "readopt" || c.kind == "renew") {
+        d.pressure.held = .Some(c.clone())
+        return true
+    }
+    if !d.opened { return false }
+    if c.kind == "start" && d.current.queued.len() >= WINDOWS_DATA_LIMIT {
+        if d.pressure.waiting.len() >= 8 { drain_starts(mut d, 1, now)? }
+        d.pressure.waiting.push(Deferred { request: c.clone() })
+        return true
+    }
+    if c.kind != "input" && c.kind != "pause" && c.kind != "resume" && c.kind != "clear"
+        && c.kind != "resize" && c.kind != "close" { return false }
+    for i in 0..d.pressure.waiting.len() {
+        let wanted = d.pressure.waiting[i].request.execution.clone()
+        if !dependency(wanted, c.execution) { continue }
+        if c.kind == "close" && wanted == c.execution {
+            d.pressure.waiting[i].canceled = true
+            d.pressure.waiting[i].actions.clear()
+            drain_starts(mut d, i+1, now)?
+            return true
+        }
+        if d.pressure.waiting[i].actions.len() >= 4096 || c.bytes.len() + d.pressure.waiting[i].bytes > STREAM_LIMIT {
+            drain_starts(mut d, i+1, now)?
+            return false
+        }
+        d.pressure.waiting[i].bytes += c.bytes.len()
+        d.pressure.waiting[i].actions.push(c.clone())
+        return true
+    }
+    false
+}

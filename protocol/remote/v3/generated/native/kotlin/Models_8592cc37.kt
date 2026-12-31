@@ -352,6 +352,12 @@ data class RouteschedulesU2DCommandResponse_ddebe4cd3b(
 typealias RoutesettingsU2DReadResponseU2DSettingsU2DAgentSettings_deb61378c1 = Map<String, ProcedurerefreshAgentStatusesResultU2DWindowsU2DItemU2DCapabilitiesU2DAgentSettingsDefaults_cff1242509>
 
 @Serializable
+enum class RoutesettingsU2DReadResponseU2DSettingsU2DBloodHelpersBackend_23db96c617 {
+    @SerialName("rust") RUST,
+    @SerialName("blood") BLOOD,
+}
+
+@Serializable
 data class RoutesettingsU2DReadResponseU2DSettingsU2DCrewsU2DItemU2DLead_669f5b9664(
     @SerialName("agentKind") val agentKind: String,
     @SerialName("contextSize") val contextSize: RemoteField<String> = RemoteField.Missing,
@@ -427,22 +433,17 @@ typealias RoutesettingsU2DReadResponseU2DSettingsU2DDisabledBuiltInMcpServers_65
 typealias RoutesettingsU2DReadResponseU2DSettingsU2DEnabledMcpServers_2d677fb041 = Map<String, Boolean>
 
 @Serializable
-enum class RoutesettingsU2DReadResponseU2DSettingsU2DFollowUpBehavior_6fcb1a55c0 {
-    @SerialName("steer") STEER,
-    @SerialName("queue") QUEUE,
+enum class RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntimeU2DActiveFrontend_cb6f60033c {
+    @SerialName("electron") ELECTRON,
+    @SerialName("blood") BLOOD,
 }
 
 @Serializable
-data class RoutesettingsU2DReadResponseU2DSettingsU2DHostResourceAdmission_055b174643(
-    @SerialName("maxActiveAgentSessions") val maxActiveAgentSessions: Long,
-    @SerialName("maxActiveGenerationHelpers") val maxActiveGenerationHelpers: Long,
-    @SerialName("maxActiveTerminalShells") val maxActiveTerminalShells: Long,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("maxActiveAgentSessions", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("maxActiveGenerationHelpers", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("maxActiveTerminalShells", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
-        ), listOf())
-    }
+enum class RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntimeU2DFallbackReason_0c5bb71eac {
+    @SerialName("missing") MISSING,
+    @SerialName("invalid") INVALID,
+    @SerialName("timeout") TIMEOUT,
+    @SerialName("unavailable") UNAVAILABLE,
+    @SerialName("credentials") CREDENTIALS,
+    @SerialName("initialization") INITIALIZATION,
 }

@@ -1,0 +1,95 @@
+namespace mcp_relay
+
+test "MCP numbers use JavaScript equality and original lexemes" (seed: u64) {
+    let n = seed % 10000000
+    let text = "{\"method\":\"ping\",\"id\":$n.0}"
+    assert raw_id(text) == "$n.0"
+    assert message_key(json(text)) == id_key(std.json.Value.from_u64(n))
+    assert message_key(json(text)) != id_key(string_value("$n"))
+    assert id_key(json("-0")) == id_key(json("0"))
+    assert id_key(json("9007199254740993")) == id_key(json("9007199254740992"))
+    assert raw_id(r#"{"id":"\u0061"}"#) == r#""\u0061""#
+}
+
+test "framed stdin accepts mixed Content-Length and newline chunks" (seed: u64) {
+    let d = Decoder { auto: true }
+    let body = rpc(1, "π", "{}").encode()
+    let packed = framed(body, true)
+    let cut = seed % packed.len()
+    d.bytes.push_bytes(segment(packed, 0, cut))
+    assert next_frame(mut d)?.is_none()
+    d.bytes.push_bytes(segment(packed, cut, packed.len()))
+    d.bytes.push_str("\r\n$body\r\n")
+    let .Some(first) = next_frame(mut d)? else { assert false; return }
+    assert first.sized && wire.string(first.value, "method") == "π"
+    let .Some(second) = next_frame(mut d)? else { assert false; return }
+    assert !second.sized && message_key(second.value) == message_key(first.value)
+    assert next_frame(mut d)?.is_none() && d.bytes.is_empty()
+    assert (try content_size("Content-Length: -1")).is_err()
+    assert (try content_size("Content-Length: 10485761")).is_err()
+    assert content_size("Content-Length: 1\r\nCONTENT-LENGTH: 14")? == 14
+}
+
+test "opaque SSE chunks preserve multiline data across arbitrary cuts" (seed: u64) {
+    let msg = "event: message\r\ndata: {\"id\":1,\r\ndata: \"value\":\"文\"}\r\n\r\n"
+    let boundary = seed % msg.len()
+    let stream = EventStream {}
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(segment(msg, 0, boundary))
+    assert take_event(mut stream, mut bytes, false)?.is_none()
+    bytes.push_bytes(segment(msg, boundary, msg.len()))
+    let .Some(event) = take_event(mut stream, mut bytes, false)? else { assert false; return }
+    assert event.kind == "message" && wire.string(json(event.data), "value") == "文"
+    assert take_event(mut stream, mut bytes, true)?.is_none()
+}
+
+test "SSE message endpoints cannot redirect credentials to a different origin" {
+    let base = "https://Example.test:8443/path/events"
+    assert (resolve_endpoint(base, "actions") ?? "") == "https://Example.test:8443/path/actions"
+    assert (resolve_endpoint(base, "/post") ?? "") == "https://Example.test:8443/post"
+    assert resolve_endpoint(base, "https://example.test:8443/post").is_some()
+    for path in ["http://example.test:8443/", "//attacker.test/", "https://u@Example.test:8443/",
+        "//example.test:8443@evil.test/", "//example.test:8443\\@evil.test", ""] {
+        assert resolve_endpoint(base, path).is_none()
+    }
+    assert !transport.valid_value("token\r\nX-Second: value")
+    assert !wire.header_token("x header")
+}
+
+test "UTF-16 line cap counts replacement characters and astral values incrementally" {
+    let units = LineUnits {}
+    let raw = "a😀Ѡ"
+    for i in 0..raw.len() { account(mut units, segment(raw, i, i+1)) }
+    assert units.units == 4
+    let bad: Vec<u8> = [0x80, 0x80, 0xed, 0xa0, 0xc2, 0x20]
+    account(mut units, bad)
+    assert units.units == 10
+}
+
+test "schema patterns follow Unicode ECMAScript grammar" {
+    for s in [r#"^[a-z]+$"#, r#"^\p{L}+"#, r#"^\p{Script=Latin}+"#, r#"^[a-zA-Z\-0-9]+$"#,
+        r#"^(?<word>\w+)\s+\k<word>$"#, r#"^(?:(?<x>a)|(?<x>b))\k<x>$"#, r#"(?i:abc)"#,
+        r#"[\u{1F600}-\u{1F64F}]"#, r#"[\b-\n]"#, r#"(?<π>x)\k<π>"#, r#"(?i-m:a{1,2})"#] {
+        assert valid_pattern(s)
+    }
+    for s in ["[", "]", "{", "}", r#"\a"#, r#"\-"#, r#"\01"#, r#"(a)\2"#, r#"\k<missing>"#,
+        r#"(?<a>x)(?<a>y)"#, "(?=a)*", "[z-a]", r#"[\d-z]"#, r#"\p{Basic_Emoji}"#,
+        "(?ii:a)", "(?i-:a)", "a{2,1}", r#"\u{110000}"#, r#"\p{gc=Basic_Emoji}"#] {
+        assert !valid_pattern(s)
+    }
+}
+
+test "depth includes containers and local pointers but pattern removal skips data" {
+    let tool = json(r##"{"name":"a","inputSchema":{"type":"object","properties":{"a":{"$ref":"#/$defs/d"},"b":{"$ref":"#"},"c":{"pattern":"["}},"$defs":{"d":{"type":"object"}},"examples":[{"pattern":"["}]}}"##)
+    let result = normalized(tool, 1, true)
+    let schema = wire.field(result, "inputSchema")
+    let properties = wire.field(schema, "properties")
+    assert wire.string(wire.field(properties, "a"), "description") == PLACEHOLDER
+    assert wire.string(wire.field(properties, "b"), "description") == PLACEHOLDER
+    assert wire.field(properties, "c").get_view("pattern").is_none()
+    assert wire.field(schema, "examples").encode() == r#"[{"pattern":"["}]"#
+    assert wire.string(result, "description").ends_with(wire.field(tool, "inputSchema").encode())
+    assert !visible(json(r#"{"_meta":{"ui":{"visibility":["app"]}}}"#))
+    assert !visible(json(r#"{"_meta":{"ui":{"visibility":["model",false]}}}"#))
+    assert visible(json(r#"{"_meta":{"ui":{"visibility":["app","model"]}}}"#))
+}

@@ -1,0 +1,184 @@
+namespace strumdown
+
+// The cursor contains offsets only. A copy can be advanced speculatively,
+// so short foreign output buffers never commit half a patch.
+@repr(C)
+@derive(Copy)
+pub struct Cursor {
+    pub received: u32 = 0
+    pub valid: u32 = 0
+    pub stable: u32 = 0
+    priv line: u32 = 0
+    priv fence: u32 = 0
+    priv run: u32 = 0
+    priv hold: u32 = 0
+    priv snapshot: u32 = 0
+    priv stable_nodes: u32 = 0
+    priv stable_text: u32 = 0
+    priv ready_nodes: u32 = 0
+    priv ready_text: u32 = 0
+    pub replace: u32 = 0
+    pub replace_text: u32 = 0
+    pub scanned: u32 = 0
+    pub sealed: u32 = 0
+}
+
+priv const REFERENCE: u32 = 1
+priv const CONTAINER: u32 = 2
+priv const BLANK: u32 = 4
+priv const RAW: u32 = 8
+priv const DOLLARS: u32 = 16
+priv const BRACKETS: u32 = 32
+
+priv fn valid_cursor(c: Cursor, length: u64) -> bool {
+    c.sealed == 0 && c.received.to_u64() <= length && c.valid <= c.received &&
+        c.received - c.valid <= 3 && c.stable <= c.line && c.line <= c.valid &&
+        c.stable <= c.snapshot && c.snapshot <= c.valid &&
+        c.stable_nodes <= c.ready_nodes && c.ready_nodes.to_u64() <= MAX_NODES &&
+        c.stable_text <= c.ready_text && c.ready_text.to_u64() <= MAX_TEXT &&
+        (c.fence == 0 || c.fence == 96 || c.fence == 126) &&
+        c.run.to_u64() <= MAX_INPUT && (c.hold <= PROSE || c.hold == LIVE_FENCE ||
+            c.hold == LIVE_TABLE || (c.hold >= DEFERRED && c.hold < DEFERRED + PROSE &&
+            (c.hold & REFERENCE) != 0))
+}
+
+priv fn indentation(line: [u8]) -> u64 {
+    let i = 0u64
+    while i < line.len() && i < 4 {
+        if line[i] == '\t' { return 4 }
+        if line[i] != ' ' { break }
+        i += 1
+    }
+    i
+}
+
+priv fn list_start(line: [u8]) -> bool {
+    if line.len() == 0 { return false }
+    if line[0] == '*' || line[0] == '+' || line[0] == '-' {
+        return line.len() == 1 || white(line[1])
+    }
+    let i = 0u64
+    while i < line.len() && number(line[i]) && i < 9 { i += 1 }
+    i > 0 && i < line.len() && (line[i] == '.' || line[i] == ')') &&
+        (i + 1 == line.len() || white(line[i + 1]))
+}
+
+// A definition may affect a previous block, or a later use. From the
+// first ambiguous label hold the suffix for the document-scoped resolver.
+priv fn reference(line: [u8]) -> bool {
+    let i = 0u64
+    if list_start(line) {
+        while i < line.len() && !white(line[i]) { i += 1 }
+        while i < line.len() && white(line[i]) { i += 1 }
+        if i + 2 < line.len() && line[i] == '[' && line[i+2] == ']' &&
+            (line[i+1] == 'x' || line[i+1] == 'X' || line[i+1] == ' ') &&
+            (i + 3 == line.len() || white(line[i+3])) { i += 3 }
+    }
+    while i < line.len() {
+        let start = std.bytes.find_byte(line, i, line.len(), '[')
+        if start == line.len() { return false }
+        let end = std.bytes.find_byte(line, start + 1, line.len(), ']')
+        if end == line.len() ||
+            std.bytes.find_byte3(line, start + 1, end, '[', '\\', 96) != end { return true }
+        if end + 1 < line.len() && line[end + 1] == '(' {
+            // Only a complete, unambiguous inline destination rules out
+            // a later shortcut reference. Defer titles and nested URLs.
+            let k = end + 2
+            while k < line.len() && line[k] != ')' {
+                if white(line[k]) || line[k] == '(' || line[k] == '\\' || line[k] == '<' { return true }
+                k += 1
+            }
+            if k == line.len() { return true }
+            i = k + 1
+        } else { return true }
+    }
+    false
+}
+
+priv fn scan_line(mut c: Cursor, line: [u8], end: u64) {
+    let s = trim(line)
+    let indent = indentation(line)
+    let fenced = s.len() > 0 && (s[0] == 96 || s[0] == 126) && indent <= 3
+    let ticks = 0u64
+    if fenced {
+        while ticks < s.len() && s[ticks] == s[0] { ticks += 1 }
+    }
+    if c.fence != 0 {
+        if ticks >= 3 && ticks == s.len() && ticks >= c.run.to_u64() && s[0].to_u32() == c.fence {
+            c.fence = 0
+            c.run = 0
+            if c.hold == LIVE_FENCE { c.hold = 0 }
+            if c.hold == 0 { c.stable = end.to_u32() }
+        }
+        return
+    }
+    let delim = delimiter_line(line)
+    if (c.hold & (BRACKETS | DOLLARS)) != 0 {
+        if (delim == 1 && (c.hold & DOLLARS) != 0) || (delim == 3 && (c.hold & BRACKETS) != 0) {
+            c.hold &= 15
+        }
+        return
+    }
+    if delim == 1 || delim == 2 {
+        c.hold |= if delim == 1 { DOLLARS } else { BRACKETS }
+        return
+    }
+    if s.len() == 0 {
+        if c.hold == 0 { c.stable = end.to_u32() }
+        else { c.hold |= BLANK }
+        return
+    }
+    let container = list_start(s) || indent >= 4
+    if (c.hold & BLANK) != 0 {
+        if !container && indent == 0 && (c.hold & (REFERENCE | RAW)) == 0 {
+            c.stable = c.line
+            c.hold = 0
+        } else { c.hold &= 11 }
+    }
+    if ticks >= 3 && (s[0] != 96 || std.bytes.find_byte(s, ticks, s.len(), 96) == s.len()) {
+        c.fence = s[0].to_u32()
+        c.run = ticks.to_u32()
+        if c.hold == 0 && c.stable == c.line && indent == 0 && line.len() <= INFO_LIMIT &&
+            std.bytes.find_byte2(line, 0, line.len(), 0, '\r') == line.len() {
+            c.hold = LIVE_FENCE
+        }
+        return
+    }
+    if container { c.hold |= CONTAINER }
+    if reference(s) { c.hold |= REFERENCE }
+    if s[0] == '<' && !angle_link(s) { c.hold |= RAW }
+}
+
+priv fn angle_link(line: [u8]) -> bool {
+    let stop = std.bytes.find_byte(line, 1, line.len(), '>')
+    stop < line.len() && md.is_angle_autolink(line[1..stop])
+}
+
+// Only complete lines are classified. Each input byte is scanned at most
+// once for line boundaries, even when an entire message is one code line.
+priv fn scan(mut c: Cursor, src: [u8], valid: u64) -> u64 {
+    let split = 0u64
+    if (c.hold & DEFERRED) != 0 { c.hold -= DEFERRED }
+    if c.hold == PROSE || c.hold == LIVE_TABLE { c.hold = 0 }
+    let i = c.valid.to_u64()
+    // Delay a terminal CR until CRLF can be distinguished from bare CR.
+    if i > c.line.to_u64() && src[i-1] == '\r' { i -= 1 }
+    let fresh = i
+    while i < valid {
+        let end = std.bytes.find_byte2(src, i, valid, '\n', '\r')
+        if end == valid || (src[end] == '\r' && end + 1 == valid) { break }
+        let next = end + 1
+        if next < valid && src[end] == '\r' && src[next] == '\n' { next += 1 }
+        let line = src[c.line.to_u64()..end]
+        scan_line(mut c, line, next)
+        if c.fence == 0 && c.hold == (REFERENCE | BLANK) { split = next }
+        c.line = next.to_u32()
+        i = next
+    }
+    if c.hold == LIVE_FENCE && std.bytes.find_byte2(src, fresh, valid, 0, '\r') < valid {
+        c.hold = 0
+    }
+    c.valid = valid.to_u32()
+    c.received = src.len().to_u32()
+    split
+}

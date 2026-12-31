@@ -1,0 +1,58 @@
+namespace json_fields
+
+test "page splits preserve the exact selection and trailing input errors" (seed: u64) {
+    let source = r#"{"garbage":{"nested":["\ud800",1e999,null,false]},"a":{"\u0062":"💡","z":true},"hidden":2,"all":{"list":[-3e+8,{},[],"x\"y"]},"list":[1,2],"a":{"b":4}}"#
+    let wanted = JsonFields.new(["a.b", "list"]).with_subtree("all")
+    let bytes: [u8] = source
+    let r = wanted.stream()
+    let width = 1 + seed % 27
+    let offset: u64 = 0
+    while offset < bytes.len() {
+        let end = std.num.min(bytes.len(), offset + width)
+        r.feed(bytes[offset..end])?
+        offset = end
+    }
+    assert ProjectionReader.finish(move r)? == wanted.parse_str(source)?
+}
+
+test "skipped string bytes are not retained across pages" {
+    let field = JsonFields.new(["id"])
+    let r = field.stream()
+    r.feed("{\"ignored\":\"")?
+    let page = std.text.repeat("abcdefgh", 8192)
+    for i in 0..64 {
+        r.feed(page)?
+        assert r.retained_bytes() == 1
+    }
+    r.feed("\",\"id\":42}")?
+    assert r.retained_bytes() == 9
+    assert ProjectionReader.finish(move r)? == wire.parse(r#"{"id":42}"#)?
+}
+
+test "stream syntax remains strict inside unknown fields" {
+    let field = JsonFields.new(["keep"])
+    for value in ["", "falsee", "01", "10e+", "[1,]", "{}", "[0]", "-0.5e9", "null", r#""\q""#,
+            r#""\uax""#, r#"{"x":1,"x":"\ud800"}"#, r#"{"z":true,"x":}"#, r#"{"x":[1,2"#, "[}"] {
+        let text = "{\"ignore\":$value,\"keep\":\"done\"}"
+        let reader = field.stream()
+        let parsed = try {
+            reader.feed(text)?
+            ProjectionReader.finish(move reader)?
+        }
+        let expected = try field.parse_str(text)
+        assert parsed.is_ok() == expected.is_ok()
+        if parsed is .Ok(actual) { assert expected == .Ok(actual.clone()) }
+    }
+}
+
+test "a projected array is always null while a retained subtree stays intact" {
+    let root = JsonFields.new([])
+    let all = JsonFields.new([]).with_subtree("")
+    let tail = r#" [true,false,{"any":[0,1]}] "#
+    let selected = root.stream()
+    selected.feed(tail)?
+    assert ProjectionReader.finish(move selected)?.is_null()
+    let retained = all.stream()
+    retained.feed(tail)?
+    assert ProjectionReader.finish(move retained)? == all.parse_str(tail)?
+}

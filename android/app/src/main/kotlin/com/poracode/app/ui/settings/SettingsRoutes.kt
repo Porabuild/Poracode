@@ -27,6 +27,7 @@ internal enum class SettingsRoute {
     Workspace,
     Threads,
     Search,
+    Experimental,
     Plugins,
     Environments,
     GlobalMcp,
@@ -45,6 +46,7 @@ internal fun SettingsPane.route(): SettingsRoute = when (this) {
     SettingsPane.Workspace -> SettingsRoute.Workspace
     SettingsPane.Threads -> SettingsRoute.Threads
     SettingsPane.Search -> SettingsRoute.Search
+    SettingsPane.Experimental -> SettingsRoute.Experimental
     SettingsPane.Environments -> SettingsRoute.Environments
 }
 
@@ -60,6 +62,7 @@ internal fun SettingsRoute.pane(): SettingsPane? = when (this) {
     SettingsRoute.Workspace -> SettingsPane.Workspace
     SettingsRoute.Threads -> SettingsPane.Threads
     SettingsRoute.Search -> SettingsPane.Search
+    SettingsRoute.Experimental -> SettingsPane.Experimental
     SettingsRoute.Environments -> SettingsPane.Environments
     else -> null
 }
@@ -108,6 +111,7 @@ internal fun SettingsRoute.isDesktopRoute(): Boolean = when (this) {
     SettingsRoute.Workspace,
     SettingsRoute.Threads,
     SettingsRoute.Search,
+    SettingsRoute.Experimental,
     SettingsRoute.Plugins,
     SettingsRoute.Environments,
     SettingsRoute.GlobalMcp,
@@ -141,6 +145,7 @@ internal fun settingsRouteTitle(route: SettingsRoute): String = stringResource(
         SettingsRoute.Workspace -> R.string.settings_worktrees_title
         SettingsRoute.Threads -> R.string.settings_threads_title
         SettingsRoute.Search -> R.string.settings_search_exclusions_title
+        SettingsRoute.Experimental -> R.string.settings_experimental_title
         SettingsRoute.Plugins -> R.string.settings_plugins_title
         SettingsRoute.Environments -> R.string.environments_settings_title
         SettingsRoute.GlobalMcp -> R.string.settings_global_mcp_title

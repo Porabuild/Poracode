@@ -1,0 +1,128 @@
+namespace hello
+
+test "protocol_compatibility_is_exact" {
+    let identity = Hello { helper_version: "1.0.0", protocol_version: 2 }
+    assert identity.supports_protocol(2)
+    assert !identity.supports_protocol(1)
+    assert !identity.supports_protocol(3)
+}
+
+test "protocol versions are not ranges" (seed: u64) {
+    let version = (seed % 4294967296).to_u32()
+    let identity = Hello { helper_version: "", protocol_version: version }
+    assert identity.supports_protocol(version)
+    assert !identity.supports_protocol(version ^ 1)
+}
+
+test "probe_from_runtime_reports_missing_executable" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let paths = [dir.join("missing-helper")?, dir.join("another-missing-helper")?]
+        provide { std.tasks.PoolTasks } {
+            let results = std.tasks.par_map(paths) { path =>
+                (try probe(path, 1024)) is .Err(.Io(.NotFound))
+            }
+            assert results == [true, true]
+        }
+    }
+}
+
+priv fn write_script(path: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let os = std.path.OsPath.from_str(path)
+    let fd = std.sys.Fs.open_mode_os(os, .CreateNew, 0o700)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "#!/bin/sh\n$body\n")?
+}
+
+@target(os: "linux", os: "macos")
+test "hello_drains_output_and_rejects_oversized_output" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let large = dir.join("large")?
+        write_script(large, "head -c 131072 /dev/zero")?
+        assert (try probe(large, 65536)) is .Err(.InvalidData)
+        let valid = dir.join("with spaces")?
+        write_script(valid, "printf 'hello\\n'")?
+        let output = probe(valid, 6)?
+        assert output.status is .Code(0)
+        assert std.text.from_utf8_lossy(output.stdout) == "hello\n"
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "hello_timeout_includes_stdout_held_by_a_descendant" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("child")?
+        write_script(path, "sleep 1 & exit 0")?
+        let before = std.sys.Clock.now()
+        assert (try run_probe(path, "--hello", 65536, before + 100000000, .None)) is .Err(.TimedOut)
+        assert std.sys.Clock.now() - before < 1000000000
+    }
+}
+
+@target(os: "windows")
+test "windows_probe_is_hidden_and_bounds_output_and_exit" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("helper.exe")?
+        let mode = dir.join("helper.mode")?
+        let src = dir.join("helper.rs")?
+        let code = r#"
+use std::io::Write;
+#[link(name = "kernel32")]
+extern "system" { fn GetConsoleWindow() -> isize; }
+#[link(name = "user32")]
+extern "system" { fn IsWindowVisible(h: isize) -> i32; }
+fn main() {
+    if unsafe { IsWindowVisible(GetConsoleWindow()) } != 0 { std::process::exit(1); }
+    let file = std::env::current_exe().unwrap().with_extension("mode");
+    match std::fs::read_to_string(file).unwrap().as_str() {
+        "overflow" => { let _ = std::io::stdout().write_all(&[0; 131072]); }
+        "nonzero" => { println!("ready"); std::process::exit(256); }
+        "stall" => std::thread::sleep(std::time::Duration::from_secs(30)),
+        _ => println!("ready"),
+    }
+}"#
+        std.sys.Fs.write(src, std.bytes.of_str(code))?
+        let compile = std.sys.command("rustc")
+        compile.args = ["--edition=2021", src, "-o", path.clone()]
+        assert std.sys.Process.run_status(compile)?.status is .Code { code: 0 }
+        std.sys.Fs.write(mode, b"ok")?
+        let valid = probe(path, 1024)?
+        assert valid.status is .Code(0) && valid.stdout.to_str()? == "ready\n"
+        std.sys.Fs.write(mode, b"nonzero")?
+        let failed = probe(path, 1024)?
+        assert failed.status is .Code(256) && failed.stdout.to_str()? == "ready\n"
+        std.sys.Fs.write(mode, b"overflow")?
+        assert (try probe(path, 1024)) is .Err(.InvalidData)
+        std.sys.Fs.write(mode, b"stall")?
+        assert (try run_probe(path, "--hello", 1024, std.sys.Clock.now() + 200000000, .None)) is .Err(.TimedOut)
+    }
+}
+
+test "startup probes receive only allowlisted environment variables" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PORACODE_HELPER_BACKEND", "blood")
+        std.sys.Env.Test.set("HOME", "private")
+        std.sys.Env.Test.set("TEMP", "scratch")
+        std.sys.Env.Test.set("LANG", "C")
+        assert isolated_environment() == ["TEMP=scratch", "LANG=C"]
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "closing stdout does not count as an exit" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("child")?
+        write_script(path, "exec 1>&-; exec sleep 1")?
+        let deadline = std.sys.Clock.now() + 100000000
+        assert (try run_probe(path, "--hello", 65536, deadline, .None)) is .Err(.TimedOut)
+    }
+}

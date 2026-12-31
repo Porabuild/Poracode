@@ -75,7 +75,7 @@ void test("stable publication requires exact-candidate published N-1 proof befor
   assert.equal(gate["continue-on-error"], undefined);
   assert.equal(gate.if, undefined);
   assert.match(gate.run, /set -euo pipefail/u);
-  assert.match(gate.run, /server-artifact-linux-x64\.json/u);
+  assert.match(gate.run, /standalone-linux-x64\.json/u);
   assert.match(gate.run, /server-n1-qualification\.mjs/u);
   for (const flag of [
     "--candidate-tarball",
@@ -804,7 +804,7 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
   assert.match(assemble.run, /--target/u);
   assert.match(assemble.run, /assemble-server-tarball/u);
   assert.match(assemble.run, /prepare-server-native/u);
-  assert.match(assemble.run, /prepare-cli\.mjs --host-only --require/u);
+  assert.doesNotMatch(assemble.run, /prepare-cli/u);
   assert.match(assemble.run, /prepare-relay\.mjs --host-only --require/u);
   assert.doesNotMatch(assemble.run, /bun run prepare:execd/u);
   assert.match(
@@ -865,30 +865,16 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
   assert.match(launcher.run, /poracode-cli-qualification\.mjs/u);
   assert.match(launcher.run, /--runtime-tarball/u);
 
-  const provisioning = steps.find((step) => step.name === "Verify CLI provisioning on Windows");
-  assert.match(provisioning.run, /set -euo pipefail/u);
-  const commands = provisioning.run.split("\n").filter((line) => line.includes("vitest run"));
-  assert.equal(commands.length, 2);
-  assert.match(
-    commands[0],
-    /vitest run --retry=0 src\/server\/cliInstallMigration\.windows\.test\.ts$/u,
+  const standalone = steps.find(
+    (step) => step.name === "Qualify the zero-Node standalone archive without host Node on PATH",
   );
-  assert.match(commands[1], /cliServiceInstall\.test\.ts/u);
-  assert.doesNotMatch(commands[1], /cliInstallMigration/u);
-
-  // The real-artifact upgrade gate must run in required mode: a missing or
-  // non-D4-capable tarball has to fail the leg, never skip to green.
-  const upgrade = steps.find(
-    (step) => step.name === "Upgrade a running install from the real tarball (vitest)",
-  );
-  assert.equal(
-    upgrade.env?.PORACODE_REQUIRE_SERVER_IT,
-    "1",
-    "the upgrade integration test must run with PORACODE_REQUIRE_SERVER_IT=1",
-  );
-  // Concurrent upgrade tests starved the Windows runner: npm installs took
-  // 8-9 min each and icacls and daemon-stop timeouts fired. Keep them serial.
-  assert.match(upgrade.run, /^bun run vitest run .*serverUpgrade\.integration\.test\.ts$/u);
+  for (const script of [
+    "server-install-qualification",
+    "service-qualification",
+    "cli-host-qualification",
+    "installer-qualification",
+  ])
+    assert.match(standalone.run, new RegExp(`node scripts/${script}\\.mjs`, "u"));
 
   // The tarball-content gate follows the overlay manifests for BOTH modules
   // (the host sqlite binding intentionally has a different path from cross

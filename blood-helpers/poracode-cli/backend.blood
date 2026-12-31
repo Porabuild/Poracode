@@ -1,0 +1,258 @@
+namespace poracode_cli
+
+// The choice between the Rust and the Blood helpers of an installation, made
+// for the whole set at once. Only known names under the installed resources
+// are ever started, and a manifest describes the bytes of a program but
+// never where to find it.
+@derive(Copy, Eq)
+priv enum Probe { Hello, Version }
+
+pub struct Spec {
+    pub slot: str,
+    pub folder: str,
+    pub version: str,
+    pub protocol: u64,
+    probe: Probe = .Hello,
+    platforms: str = "darwin linux win32"
+}
+
+priv fn all_specs() -> Vec<Spec> {
+    [Spec { slot: "credstore", folder: "credstore", version: "0.1.0", protocol: 1 },
+        Spec { slot: "usage-scanner", folder: "wsl-helpers/usage-scanner", version: "0.1.0", protocol: 2 },
+        Spec { slot: "relay", folder: "relay", version: "0.1.0", protocol: 3 },
+        Spec { slot: "git-helper", folder: "wsl-helpers/git-helper", version: "0.8.7", protocol: 6 },
+        Spec { slot: "mcp-relay", folder: "wsl-helpers/mcp-relay", version: "0.4.0", protocol: 1 },
+        Spec { slot: "execd", folder: "execd", version: "0.5.0", protocol: 5 },
+        Spec { slot: "hook", folder: "wsl-helpers/hook", version: "0.1.0", protocol: 1 },
+        Spec { slot: "chrome-native-host", folder: "chrome-native-host", version: "0.1.0", protocol: 1 },
+        Spec { slot: "wslfs", folder: "wsl-helpers/wslfs", version: "0.1.0", protocol: 2, platforms: "linux" },
+        Spec { slot: "wslexec", folder: "wsl-helpers/wslexec", version: "0.1.0", protocol: 1, platforms: "linux" },
+        Spec { slot: "service-launcher", folder: "service-launcher", version: "1.0.0", protocol: 1, probe: .Version, platforms: "win32" },
+        Spec { slot: "pty-job-owner", folder: "pty-job-owner", version: "1.0.0", protocol: 1, probe: .Version, platforms: "win32" }]
+}
+
+// The variables that pin one helper, with the slot of each.
+pub fn overrides() -> Vec<(str, str)> {
+    [("PORACODE_CREDSTORE_BIN", "credstore"), ("PORACODE_USAGE_SCANNER_BIN", "usage-scanner"), ("PORACODE_RELAY_BIN", "relay"),
+        ("PORACODE_GIT_HELPER_BIN", "git-helper"), ("PORACODE_MCP_RELAY_BIN", "mcp-relay"), ("PORACODE_EXECD_PATH", "execd"), ("PORACODE_EXECD_BIN", "execd")]
+}
+
+// One file of the set. `foreign` names the target of a Linux program that a
+// Windows host only hands to WSL and cannot run itself.
+pub struct Image { spec: Spec, foreign: str = "" }
+
+pub fn Image.target(i: Image) -> str {
+    if !i.foreign.is_empty() { return i.foreign.clone() }
+    if macos() && i.spec.slot != "execd" { "darwin-universal" } else { "${wire.platform()}-${wire.arch()}" }
+}
+
+priv fn Image.file(i: Image) -> str {
+    let stem = match i.spec.slot { "execd" => "execd-v1", "service-launcher" => "service-launcher-v1", slot => "poracode-$slot" }
+    if i.foreign.is_empty() { binary_name(stem) } else { stem }
+}
+
+pub fn Image.path(i: Image, root: str) -> str { join_all(root, [i.spec.folder.clone(), i.target(), i.file()]) }
+pub fn Spec.manifest(s: Spec, root: str) -> str { join(join(root, s.folder), "manifest.json") }
+// These manifests name a file for each target instead of a helper.
+priv fn Spec.pinned(s: Spec) -> bool { s.slot == "execd" || s.probe == .Version }
+priv fn Spec.protocol_key(s: Spec) -> str { if s.slot == "mcp-relay" { "relayConfigVersion" } else { "protocolVersion" } }
+
+priv fn bounded_json(path: str, limit: u64) -> Option<Json> needs { Os } {
+    let found = entry(path) catch { Fault { .. } => return .None }
+    if found.kind != .File || found.size == 0 || found.size > limit { return .None }
+    let bytes = read_file(path) catch { Fault { .. } => return .None }
+    if bytes.len() != found.size { return .None }
+    try parse(bytes)
+}
+
+// Every part of the path must be a real folder inside the package.
+pub fn Image.complete(i: Image, root: str) -> bool needs { Os } {
+    for path in [i.spec.manifest(root), i.path(root)] {
+        let found = entry(path) catch { Fault { .. } => return false }
+        if found.kind != .File || found.size == 0 { return false }
+        let folder = parent(path)
+        while folder is .Some(here) && within(here, root) {
+            let above = entry(here) catch { Fault { .. } => return false }
+            if above.kind != .Folder { return false }
+            folder = parent(here)
+        }
+    }
+    true
+}
+
+pub fn Image.valid_bytes(i: Image, root: str) -> bool needs { Os, oscrypto.Native } {
+    let spec = i.spec
+    let .Some(manifest) = bounded_json(spec.manifest(root), 65536) else { return false }
+    if !manifest.is("helperVersion", spec.version) || !manifest.counts(spec.protocol_key(), spec.protocol) { return false }
+    let target = i.target()
+    let record: Json = .Null
+    if spec.pinned() {
+        record = manifest.at("targets").at(target)
+        if !manifest.counts("formatVersion", 1) || !record.is("relativePath", "$target/${i.file()}") { return false }
+    } else {
+        if !manifest.is("helper", "poracode-${spec.slot}") || !manifest.lists("targets", target) { return false }
+        record = manifest.at("artifacts").at(target)
+    }
+    let size = record.count("bytes") ?? 0
+    if size == 0 || size > (if spec.pinned() { 8388608u64 } else { 67108864 }) { return false }
+    let file = open(i.path(root), .Read, 0) catch { Fault { .. } => return false }
+    defer close(file)
+    let facts = file_facts(file) catch { Fault { .. } => return false }
+    // A damaged package is refused by its size, before anything is read.
+    facts.size == size && record.is("sha256", hash_open(file) ?? "")
+}
+
+pub fn Spec.valid_hello(s: Spec, hello: Json, inventory: bool) -> bool {
+    if !hello.is("helper", "poracode-${s.slot}") || !hello.is("helperVersion", s.version) || !hello.is("platform", wire.platform()) ||
+        !hello.is("arch", wire.arch()) || !hello.counts(s.protocol_key(), if inventory { 6 } else { s.protocol }) { return false }
+    if hello.has("capabilities") {
+        let .List(items) = hello.at("capabilities") else { return false }
+        for item in items { if item.as_str().is_none() { return false } }
+    }
+    match s.slot {
+        "credstore" => match wire.platform() {
+            "darwin" => hello.is("backend", "macos-keychain") && hello.lists("capabilities", "macos-keychain-write-v1"),
+            "linux" => hello.is("backend", "linux-secret-service"),
+            _ => hello.is("backend", "windows-dpapi")
+        },
+        "mcp-relay" => !hello.has("protocolVersion") && hello.is_true("probe") && hello.is_true("httpRelay") && hello.is_true("scopedLaunch"),
+        "execd" => {
+            let wanted = ["executor-inventory-v2", "epoch-barrier-v1", "pipe-custody-v1", "mutual-hmac-v1", "lease-renewal-v1", "execution-readoption-v1",
+                "stream-writeback-v1", "pipe-stderr-merge-v1", "pipe-stderr-tail-v1"].to_vec()
+            let own = if windows() { ["windows-conpty-v2", "named-job-custody-v1", "named-pipe-custody-v1"] }
+                else { ["posix-pty-v1", "process-group-custody-v1", "unix-socket-custody-v1"] }
+            for name in own { wanted.push(name.clone()) }
+            if inventory { wanted.push("executor-inventory-pages-v1") }
+            for name in wanted { if !hello.lists("capabilities", name) { return false } }
+            true
+        },
+        _ => true
+    }
+}
+
+pub struct Selection {
+    pub resources: Option<str>,
+    pub requested: bool,
+    pub available: bool = false,
+    pub failure: Option<str> = .None
+}
+
+pub fn Selection.active(s: Selection) -> bool { s.requested && s.failure.is_none() }
+
+// The program of a slot in the tree that is in use.
+pub fn Selection.path(s: Selection, slot: str) -> Option<str> {
+    let resources = s.resources.clone()?
+    for spec in all_specs() {
+        if spec.slot != slot || !spec.platforms.contains(wire.platform()) { continue }
+        return .Some(Image { spec: spec.clone() }.path(if s.active() { join(resources, "blood-helpers") } else { resources }))
+    }
+    .None
+}
+
+priv fn installed(root: str) -> Vec<Image> needs { Os } {
+    let images: Vec<Image> = []
+    for spec in all_specs() { if spec.platforms.contains(wire.platform()) { images.push(Image { spec: spec.clone() }) } }
+    if !windows() { return images }
+    // Linux programs for WSL belong to the set only when the package has them.
+    for spec in all_specs() {
+        if spec.slot != "hook" && spec.slot != "wslfs" && spec.slot != "wslexec" { continue }
+        let manifest = bounded_json(spec.manifest(root), 65536) ?? .Null
+        for target in ["linux-x64", "linux-arm64"] {
+            let image = Image { spec: spec.clone(), foreign: target.clone() }
+            if manifest.lists("targets", target) || (try entry(image.path(root))).is_ok() { images.push(image) }
+        }
+    }
+    images
+}
+
+pub fn select(resources: Option<str>, requested: bool) -> Selection needs { Sys } {
+    let s = Selection { resources: .None, requested }
+    if resources is .Some(path) && absolute(path) { s.resources = .Some(path.clone()) }
+    let .Some(tree) = s.resources.clone() else { if requested { s.failure = .Some("unavailable") }; return s }
+    if Os.supported() != 1 { if requested { s.failure = .Some("unavailable") }; return s }
+    let root = join(tree, "blood-helpers")
+    let images = installed(root)
+    for image in images { if !image.complete(root) { if requested { s.failure = .Some("missing") }; return s } }
+    s.available = true
+    if requested { s.failure = verify(images, root) }
+    s
+}
+
+@derive(Copy)
+priv struct Question { image: u64, inventory: bool }
+
+// A startup probe gets neither host tokens nor the settings of the user.
+priv fn probe_program(path: str, flag: str) -> Program needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for name in ["SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG"] { if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") } }
+    Program { path: path.clone(), args: [flag.clone()], env, clear: true, input: .Null, output: .Pipe, errors: .Null, creation: DETACHED }
+}
+
+// All programs answer together within three seconds, the executor twice. The
+// first problem in the order of the set is the one that counts.
+priv fn verify(images: Vec<Image>, root: str) -> Option<str> needs { Sys } {
+    let deadline = wire.milliseconds() + 3000
+    let reasons: Vec<str> = []
+    let runs: Vec<Running> = []
+    let asked: Vec<Question> = []
+    // A program starts as soon as its own digest is right, and answers while the next one is read.
+    for i in 0..images.len() {
+        let image = images[i].clone()
+        reasons.push(if image.valid_bytes(root) { "" } else { "invalid" })
+        if !reasons[i].is_empty() || !image.foreign.is_empty() { continue }
+        let flags: Vec<str> = if image.spec.probe == .Version { ["--version"] } else if image.spec.slot == "execd" { ["--hello", "--hello-v6"] } else { ["--hello"] }
+        for flag in flags {
+            match try start(probe_program(image.path(root), flag)) {
+                .Ok(child) => { runs.push(follow(child, 65536)); asked.push(Question { image: i, inventory: flag == "--hello-v6" }) },
+                .Err(_) => { reasons[i] = "invalid" }
+            }
+        }
+    }
+    drive(mut runs, .Some(deadline))
+    let at: u64 = 0
+    for run in move runs {
+        let question = asked[at]
+        at += 1
+        if !reasons[question.image].is_empty() { continue }
+        let spec = images[question.image].spec.clone()
+        reasons[question.image] = match move run.result() {
+            .Err(.Late) => "timeout",
+            .Err(_) => "invalid",
+            .Ok(output) => {
+                let good = output.exit.ok() && if spec.probe == .Version { output.text() == "poracode-${spec.slot} ${spec.version}\n" }
+                    else { spec.valid_hello(parse(output.out) ?? .Null, question.inventory) }
+                if good { "" } else { "invalid" }
+            }
+        }
+    }
+    for reason in reasons { if !reason.is_empty() { return .Some(reason.clone()) } }
+    .None
+}
+
+pub fn saved_blood(root: str) -> bool needs { Os } {
+    let .Some(settings) = bounded_json(join(root, "settings.json"), 16777216) else { return false }
+    settings.is("bloodHelpersBackend", "blood")
+}
+
+// A scheduled service starts a fixed list of images and never probes others.
+pub fn pinned_service() -> bool needs { std.sys.Env } { std.sys.Env.var("PORACODE_PINNED_SERVICE_V2") == Option.Some("1") }
+
+pub fn backend_override() -> Option<bool> needs { std.sys.Env } {
+    if pinned_service() { return .Some(false) }
+    match std.sys.Env.var("PORACODE_HELPER_BACKEND") ?? "" { "blood" => .Some(true), "rust" => .Some(false), _ => .None }
+}
+
+// The resources of the installed host, never those of an arbitrary folder.
+pub fn resources_of(hostd: str) -> Option<str> {
+    if !absolute(hostd) { return .None }
+    let folder = above(hostd, 2)?
+    let resources = parent(folder)?
+    if !named(folder, "hostd") { return .None }
+    if named(resources, "resources") || (macos() && named(resources, "Resources") && named(parent(resources) ?? "", "Contents")) { .Some(resources) } else { .None }
+}
+
+pub fn helper_resources(hostd: Option<str>) -> Option<str> needs { std.sys.Env } {
+    if hostd is .Some(path) && resources_of(path) is .Some(found) { return .Some(found) }
+    let given = std.sys.Env.var("PORACODE_HELPER_RESOURCES")?
+    if absolute(given) { .Some(given) } else { .None }
+}

@@ -1,0 +1,223 @@
+namespace hostd_media
+
+test "attachments store validates MIME, id, round-trip, and corruption" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-att-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let raw = std.bytes.of_str("hello attachment")
+    let body = hostdb.J.object()
+    body.set_text("mimeType", "text/plain")
+    body.set_text("dataBase64", hostdb.images.encode64(raw))
+    body.set_text("filename", "note.txt")
+    let rec = attachment_put_json(tmp.path(), body)?
+    assert is_attachment_id(rec.id)
+    assert rec.size_bytes == raw.len()
+    let got = attachment_get(tmp.path(), rec.id)?
+    assert got.bytes == raw
+    assert attachment_put(tmp.path(), "text/html", std.bytes.of_str("<x>"), .None) is .Err(.UnsupportedMimeType)
+    assert attachment_get(tmp.path(), "../evil") is .Err(.InvalidRequest)
+    // Corrupt stored body -> Storage error.
+    let body_path = std.path.join(attachments_root(tmp.path()), rec.id)
+    std.sys.Fs.write(body_path, std.bytes.of_str("corrupted-bytes!"))?
+    assert attachment_get(tmp.path(), rec.id) is .Err(.Storage)
+    }
+}
+
+test "chunked upload supports out-of-order chunks, duplicates, collision suffix, and cancel" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-upl-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let mgr = UploadManager.new()
+    let c1 = mgr.create(UploadCreateReq { base_dir: tmp.path(), scope: "s1", thread_id: "thread-abc", name: "report.txt", size: 10, chunk_opt: .Some(4), parallel_opt: .Some(2) }, 1000, 60000)
+    assert c1.status == 200
+    let c1j = hostdb.parse_json(c1.json)?
+    let uid = c1j.text_at("uploadId")
+    // Bad offset alignment -> 409.
+    assert mgr.append("s1", uid, 1, std.bytes.of_str("abcd"), 1001, 60000).status == 409
+    // Out-of-order chunk 2 (offset 8, size 2), chunk 0 (offset 0, size 4), duplicate chunk 0, final chunk 1.
+    assert mgr.append("s1", uid, 8, std.bytes.of_str("89"), 1002, 60000).status == 200
+    assert mgr.append("s1", uid, 0, std.bytes.of_str("0123"), 1003, 60000).status == 200
+    let dup = mgr.append("s1", uid, 0, std.bytes.of_str("0123"), 1004, 60000)
+    assert dup.status == 200
+    assert hostdb.parse_json(dup.json)?.unsigned_at("received") == .Some(6)
+    let fin = mgr.append("s1", uid, 4, std.bytes.of_str("4567"), 1005, 60000)
+    assert fin.status == 200
+    let saved_path = hostdb.parse_json(fin.json)?.text_at("path")
+    assert std.sys.Fs.read_text(saved_path)? == "0123456789"
+    // Second save with same name gets "report (2).txt".
+    let .Ok(p2) = save_attachment(attachments_root(tmp.path()), "thread-abc", "report.txt", std.bytes.of_str("second")) else { assert false; return }
+    assert p2.ends_with("report (2).txt")
+    // Cancel removes staging part.
+    let c2 = mgr.create(UploadCreateReq { base_dir: tmp.path(), scope: "s1", thread_id: "thread-abc", name: "drop.txt", size: 4, chunk_opt: .Some(4) }, 1010, 60000)
+    let uid2 = hostdb.parse_json(c2.json)?.text_at("uploadId")
+    assert mgr.cancel("s1", uid2).status == 200
+    assert mgr.cancel("s1", uid2).status == 404
+    }
+}
+
+test "static web rewrites head, gzips, serves ranges, blocks unfinalized SW and reserved routes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, hostd_core.FsNative, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-web-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "assets"))?
+    let html = "<!doctype html><html><head><script src=\"./assets/app.js\"></script></head><body>hi</body></html>"
+    std.sys.Fs.write(std.path.join(tmp.path(), "index.html"), std.bytes.of_str(html))?
+    let big_js = std.bytes.Bytes.new()
+    for _ in 0..80 { big_js.push_str("console.log('poracode-static-gzip-check');\n") }
+    std.sys.Fs.write(std.path.join(tmp.path(), "assets/app.js"), std.bytes.Bytes.into_vec(move big_js))?
+    std.sys.Fs.write(std.path.join(tmp.path(), "service-worker.js"), std.bytes.of_str("const v='__PORACODE_BUILD_VERSION__';"))?
+    let .Ok(web) = StaticWeb.open(tmp.path()) else { assert false; return }
+    match web.serve("GET", "/", "", .None, .None, .Some("text/html")) {
+        .Found { status, body, .. } => {
+            let txt = std.text.from_utf8_lossy(body)
+            assert status == 200
+            assert txt.contains("src=\"/assets/app.js\"")
+            assert txt.contains("poracode-build-asset-base")
+        },
+        _ => assert false
+    }
+    match web.serve("GET", "/assets/app.js", "", .None, .Some("gzip"), .None) {
+        .Found { status, headers, body, .. } => {
+            assert status == 200
+            assert body.len() < 1500
+            let has_gz = false
+            for (k, v) in headers { if k == "content-encoding" && v == "gzip" { has_gz = true } }
+            assert has_gz
+        },
+        _ => assert false
+    }
+    assert web.serve("GET", "/service-worker.js", "", .None, .None, .None) is .NotFound
+    assert web.serve("GET", "/api/missing", "", .None, .None, .Some("text/html")) is .NotFound
+    assert web.serve("GET", "/thread/123", "", .None, .None, .Some("text/html")) is .Found { .. }
+    assert web.serve("GET", "/thread/123", "", .None, .None, .Some("application/json")) is .NotFound
+    match web.serve("GET", "/app", "foo=1", .None, .None, .None) {
+        .Redirect { status, location } => assert status == 308 && location == "/?foo=1",
+        _ => assert false
+    }
+    }
+}
+
+test "image store handles single-use tickets, previews, PCV1 variants, and listener LAN policy" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-img-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let tickets = ImageTicketStore.new()
+    let .Some((tok, _)) = tickets.issue("/tmp/a.png", "s1", 1000) else { assert false; return }
+    assert tickets.consume(tok, "/tmp/a.png", ["s1"], 1001) == .Some("s1")
+    assert tickets.consume(tok, "/tmp/a.png", ["s1"], 1002).is_none()
+
+    let store = ImagePreviewVariantStore.new()
+    let pv_dir = std.path.join(std.path.join(tmp.path(), "cache"), "image-previews-v1")
+    let wp = hostdb.J.object()
+    wp.set_text("dir", pv_dir)
+    wp.set_text("key", "k1")
+    wp.set_text("preview", "data:image/png;base64,AAAA")
+    assert store.dispatch(tmp.path(), "host.imagePreview.write", wp).is_ok()
+    let lp = hostdb.J.object()
+    lp.set_text("dir", pv_dir)
+    let .Ok(listed) = store.dispatch(tmp.path(), "host.imagePreview.list", lp) else { assert false; return }
+    assert listed.array_at("entries").is_some()
+
+    let var_dir = std.path.join(std.path.join(tmp.path(), "cache"), "image-card-variants-v1")
+    let env_ok = std.bytes.of_str("PCV1\timage/pngBYTES")
+    let bg = hostdb.J.object()
+    bg.set_text("dir", var_dir); bg.set_text("key", "v1"); bg.set("totalBytes", .Int(env_ok.len().to_i64()))
+    let .Ok(begun) = store.dispatch(tmp.path(), "host.imageVariant.writeBegin", bg) else { assert false; return }
+    let wid = begun.text_at("writeId")
+    let ch = hostdb.J.object()
+    ch.set_text("dir", var_dir); ch.set_text("writeId", wid); ch.set("offset", .Int(0)); ch.set_text("dataBase64", hostdb.images.encode64(env_ok))
+    assert store.dispatch(tmp.path(), "host.imageVariant.writeChunk", ch).is_ok()
+    let cm = hostdb.J.object()
+    cm.set_text("dir", var_dir); cm.set_text("writeId", wid)
+    assert store.dispatch(tmp.path(), "host.imageVariant.writeCommit", cm).is_ok()
+
+    let lm = ListenerManager.new()
+    defer lm.close_all()
+    let lan = hostdb.J.object()
+    lan.set_text("id", "l1"); lan.set("applicationProtocol", .Int(1)); lan.set_text("host", "0.0.0.0"); lan.set("port", .Int(0))
+    assert lm.dispatch("host.listener.bind", lan).is_err()
+    let lb = hostdb.J.object()
+    lb.set_text("id", "l2"); lb.set("applicationProtocol", .Int(1)); lb.set_text("host", "127.0.0.1"); lb.set("port", .Int(0))
+    assert lm.dispatch("host.listener.bind", lb).is_ok()
+    // Non-object tls and requested tls fail closed.
+    let bad_tls = hostdb.J.object()
+    bad_tls.set_text("id", "l3"); bad_tls.set("applicationProtocol", .Int(1)); bad_tls.set_text("host", "127.0.0.1"); bad_tls.set("port", .Int(0)); bad_tls.set_text("tls", "nope")
+    assert lm.dispatch("host.listener.bind", bad_tls).is_err()
+    let obj_tls = hostdb.J.object()
+    obj_tls.set_text("id", "l4"); obj_tls.set("applicationProtocol", .Int(1)); obj_tls.set_text("host", "127.0.0.1"); obj_tls.set("port", .Int(0)); obj_tls.set("tls", hostdb.J.object())
+    assert lm.dispatch("host.listener.bind", obj_tls).is_err()
+    // Orphan .variant-write-<32hex>.tmp is swept on list; wrong-dir commit fails without dropping write.
+    let orphan = std.path.join(var_dir, ".variant-write-0123456789abcdef0123456789abcdef.tmp")
+    std.sys.Fs.write(orphan, std.bytes.of_str("stale"))?
+    let lv = hostdb.J.object(); lv.set_text("dir", var_dir)
+    assert store.dispatch(tmp.path(), "host.imageVariant.list", lv).is_ok()
+    assert !(std.sys.Fs.exists(orphan)?)
+    assert valid_image_mime(std.bytes.of_str("image/png"))
+    assert !valid_image_mime(std.bytes.of_str("image/png;x=y"))
+    assert !valid_image_mime(std.bytes.of_str("image/"))
+    }
+}
+
+test "static web reserves /v1 and /forward, accepts case-insensitive Bytes=, streams ranged 206 >64 KiB" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, hostd_core.FsNative, hostdb.Zlib } {
+    assert is_reserved_static_path("/v1/agent-event")
+    assert is_reserved_static_path("/forward/abc")
+    let tmp = std.r#test.TempDir.with_prefix("hostd-range-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "assets"))?
+    let big = Vec.filled<u8>(100000, 65)
+    std.sys.Fs.write(std.path.join(tmp.path(), "assets/big.bin"), big)?
+    let .Ok(web) = StaticWeb.open(tmp.path()) else { assert false; return }
+    match web.serve("GET", "/assets/big.bin", "", .Some("Bytes=0-9"), .None, .None) {
+        .Found { status, body, .. } => assert status == 206 && body.len() == 10,
+        _ => assert false
+    }
+    match web.serve("GET", "/assets/big.bin", "", .Some("bytes=200000-200005"), .None, .None) {
+        .Found { status, headers, .. } => {
+            assert status == 416
+            for (k, _) in headers { assert k != "content-length" }
+        },
+        _ => assert false
+    }
+    match web.serve("HEAD", "/assets/big.bin", "", .Some("bytes=200000-200005"), .None, .None) {
+        .Found { status, headers, .. } => {
+            assert status == 416
+            for (k, _) in headers { assert k != "content-length" }
+        },
+        _ => assert false
+    }
+    let big_path = std.path.join(tmp.path(), "assets/big.bin")
+    let .Ok(.Some(st)) = hostd_core.lstat_info(big_path) else { assert false; return }
+    let entry = AuthorizedMedia {
+        canonical_path: hostd_core.canonicalize_path(big_path) ?? big_path,
+        content_type: "application/octet-stream", attachment: true, name: "big.bin",
+        expires_ms: 9999999999999, version: st,
+    }
+    match prepare_authorized_media(entry, true, .Some("bytes=10-79999"), .Stream) {
+        .StreamFd { status, fd, offset, total, .. } => {
+            let _ = hostd_core.FsNative.close(fd)
+            assert status == 206 && offset == 10 && total == 79990
+        },
+        _ => assert false
+    }
+    }
+}
+
+test "upload manager sweeps idle sessions across scopes and dispose_all cleans up" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-uall-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let mgr = UploadManager.new()
+    let r1 = mgr.create(UploadCreateReq { base_dir: tmp.path(), scope: "s1", thread_id: "t1", name: "a.txt", size: 4, chunk_opt: .Some(4) }, 1000, 500)
+    assert r1.status == 200
+    let r1_id = hostdb.parse_json(r1.json)?.owned_at("uploadId") ?? ""
+    assert !r1_id.is_empty()
+    // Cross-scope sweep at t=2000 expires s1 without leaking s1's upload id into s2's expiredUploadIds.
+    let r2 = mgr.create(UploadCreateReq { base_dir: tmp.path(), scope: "s2", thread_id: "t2", name: "b.txt", size: 4, chunk_opt: .Some(4) }, 2000, 500)
+    assert r2.status == 200
+    assert r2.json.contains("\"expiredUploadIds\":[]") && !r2.json.contains(r1_id)
+    assert mgr.sessions.len() == 1
+    mgr.dispose_all()
+    assert mgr.sessions.is_empty()
+    }
+}

@@ -1,0 +1,154 @@
+namespace hostd_transport
+
+pub struct HttpResponse {
+    pub status: u64
+    pub content_type: str
+    pub body: Vec<u8>
+    pub extra_headers: Vec<(str, str)> = []
+    pub keep_alive: bool = false
+    pub cache_control: Option<str> = .None
+    pub content_length_override: Option<u64> = .None
+    pub omit_content_length: bool = false
+}
+
+pub fn reason_phrase(status: u64) -> str {
+    match status {
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        302 => "Found",
+        304 => "Not Modified",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        410 => "Gone",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        422 => "Unprocessable Entity",
+        426 => "Upgrade Required",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "OK"
+    }
+}
+
+pub fn json_response(status: u64, json: str, keep_alive: bool) -> HttpResponse {
+    HttpResponse {
+        status,
+        content_type: "application/json; charset=utf-8",
+        body: std.bytes.of_str(json),
+        keep_alive,
+    }
+}
+
+pub fn json_response_with_headers(
+    status: u64,
+    json: str,
+    extra_headers: Vec<(str, str)>,
+    keep_alive: bool
+) -> HttpResponse {
+    HttpResponse {
+        status,
+        content_type: "application/json; charset=utf-8",
+        body: std.bytes.of_str(json),
+        extra_headers: extra_headers.clone(),
+        keep_alive,
+    }
+}
+
+pub fn error_response(status: u64, code: str, message: str, keep_alive: bool) -> HttpResponse {
+    let body = "{\"error\":{\"code\":${hostd_core.json_escape(code)},\"message\":${hostd_core.json_escape(message)}}}"
+    json_response(status, body, keep_alive)
+}
+
+pub fn binary_response(
+    status: u64,
+    content_type: str,
+    move body: Vec<u8>,
+    cache_control: Option<str>,
+    extra_headers: Vec<(str, str)>,
+    keep_alive: bool
+) -> HttpResponse {
+    HttpResponse {
+        status,
+        content_type: content_type.clone(),
+        body,
+        extra_headers: extra_headers.clone(),
+        keep_alive,
+        cache_control: cache_control.clone(),
+    }
+}
+
+pub fn redirect_response(status: u64, location: str, keep_alive: bool) -> HttpResponse {
+    let safe_loc = if is_valid_header_value(location) { location.clone() } else { "/" }
+    HttpResponse {
+        status,
+        content_type: "text/plain; charset=utf-8",
+        body: [],
+        extra_headers: [("location", safe_loc)],
+        keep_alive,
+        cache_control: .Some(""),
+        omit_content_length: false,
+    }
+}
+
+pub fn write_response(conn: Conn, resp: HttpResponse) -> bool needs { NetNative } {
+    let inline_body = resp.body.len() <= 16384
+    let out = std.bytes.Bytes.with_capacity(256 + (if inline_body { resp.body.len() } else { 0 }))
+    out.push_str("HTTP/1.1 ")
+    out.push_u64(resp.status)
+    out.push_byte(32)
+    out.push_str(reason_phrase(resp.status))
+    out.push_str("\r\ncontent-type: ")
+    out.push_str(if is_valid_header_value(resp.content_type) { resp.content_type } else { "application/octet-stream" })
+    if !resp.omit_content_length {
+        let cl = resp.content_length_override ?? resp.body.len()
+        if resp.status != 304 || resp.content_length_override.is_some() {
+            out.push_str("\r\ncontent-length: ")
+            out.push_u64(cl)
+        }
+    }
+    let has_cc = for (k, _) in resp.extra_headers {
+        if std.text.eq_ignore_ascii_case(k, "cache-control") { break true }
+    } else {
+        false
+    }
+    if !has_cc {
+        match resp.cache_control {
+            .None => out.push_str("\r\ncache-control: no-store"),
+            .Some(cc) => {
+                if !cc.is_empty() && is_valid_header_value(cc) {
+                    out.push_str("\r\ncache-control: ")
+                    out.push_str(cc)
+                }
+            }
+        }
+    }
+    out.push_str("\r\n")
+    for (k, v) in resp.extra_headers {
+        if std.text.eq_ignore_ascii_case(k, "content-length") { continue }
+        if !wire.header_token(k) || !is_valid_header_value(v) { continue }
+        out.push_str(k)
+        out.push_str(": ")
+        out.push_str(v)
+        out.push_str("\r\n")
+    }
+    out.push_str(if resp.keep_alive { "connection: keep-alive\r\n\r\n" } else { "connection: close\r\n\r\n" })
+    if inline_body {
+        if !resp.body.is_empty() { out.push_bytes(resp.body) }
+        return conn.write_all(out)
+    }
+    if !conn.write_all(out) { return false }
+    conn.write_all(resp.body)
+}

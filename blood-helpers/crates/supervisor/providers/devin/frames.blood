@@ -1,0 +1,64 @@
+namespace devin
+
+@derive(Copy, Eq)
+pub enum FrameKind { Response, Notification, ServerRequest, Unknown }
+
+// A new envelope kind is ignored, but an invalid method or request id means
+// we cannot safely construct an answer and must stop this operation.
+pub fn classify_frame(raw: std.json.Value) -> FrameKind fails { DevinClientError } {
+    if !raw.is_object() { fail .InvalidMessage("Devin message must be an object") }
+    if wire.string(raw, "jsonrpc") != "2.0" { return .Unknown }
+    if raw.get_view("method") is .Some(method) {
+        if !method.is_str() { fail .InvalidMessage("Devin method must be a string") }
+        let .Some(id) = raw.get_view("id") else { return .Notification }
+        if id.is_null() { return .Notification }
+        if id.is_number() || id.is_str() { return .ServerRequest }
+        fail .InvalidMessage("Devin request id must be a number or string")
+    }
+    let .Some(id) = raw.get_view("id") else { return .Unknown }
+    if !id.is_number() && !id.is_str() { return .Unknown }
+    if raw.get_view("result").is_some() || raw.get_view("error").is_some() { .Response } else { .Unknown }
+}
+
+priv fn belongs(params: std.json.Value, session: str) -> bool {
+    let .Some(value) = params.get_view("sessionId") else { return true }
+    if value.is_null() { return true }
+    value.as_str_view() is .Some(id) && id == session
+}
+
+priv fn matches_id(id: std.json.Value, expected: str) -> bool {
+    if id.as_str_view() is .Some(s) { return s == expected }
+    if id.as_u64() is .Some(n) { return "$n" == expected }
+    false
+}
+
+pub struct AgentRequest {
+    pub id: std.json.Value,
+    pub method: str,
+    pub raw: std.json.Value,
+    priv report: bool
+}
+
+pub enum Answer { Unknown, Result(std.json.Value), Error(DevinRequestError) }
+
+// A non-object params value is treated as an empty object, without
+// touching the raw frame passed back through the event callback.
+pub fn AgentRequest.params(request: AgentRequest) -> std.json.Value {
+    if request.raw.get_view("params") is .Some(value) && value.is_object() { return value.to_owned() }
+    streams.object([])
+}
+
+// No filesystem, terminal or permission access is granted by default.
+pub fn AgentRequest.answer(request: AgentRequest, move decision: Answer) -> std.json.Value {
+    match move decision {
+        .Unknown => streams.error_response(request.id, -32601, "Unknown method: ${request.method}"),
+        .Result(value) => streams.success(request.id, move value),
+        .Error(e) => streams.error_response(request.id, e.code, e.message)
+    }
+}
+
+// Report the agent request only after the owner has successfully written
+// the reply. A failed write must never make this event observable.
+pub fn AgentRequest.answered(move request: AgentRequest, on_event: DevinEvent -> ()) {
+    if request.report { on_event(.ServerRequest(request)) }
+}

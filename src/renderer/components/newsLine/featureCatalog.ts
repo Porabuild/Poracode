@@ -265,6 +265,8 @@ export const NOT_PROMOTED: Readonly<Partial<Record<CoverageKey, string>>> = {
   "settings:archived": "Housekeeping, not a feature",
   "settings:changelog": "Changelog highlights cover release notes",
   "settings:about": "Not a feature",
+  "settings:experimental":
+    "Opt-in runtime selection is limited to builds with experimental support",
   "settings:dev": "Development builds only",
   "sidebar:githubActions": "Niche and hidden by default",
   "mcp:app-controls": "Always on; agents use it without setup",

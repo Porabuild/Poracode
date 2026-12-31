@@ -45,6 +45,7 @@ jobs:
       tui: ${{ steps.scope.outputs.tui }}
       test_perf: ${{ steps.scope.outputs.test_perf }}
       test_projects: ${{ steps.scope.outputs.test_projects }}
+      blood_helpers: ${{ steps.scope.outputs.blood_helpers }}
       rust_helper: ${{ steps.scope.outputs.rust_helper }}
       mcp_relay: ${{ steps.scope.outputs.mcp_relay }}
       git_helper: ${{ steps.scope.outputs.git_helper }}
@@ -185,7 +186,7 @@ jobs:
         run: node --test scripts/resolve-release-version.test.mjs
 
       - name: Desktop packaging regression tests
-        run: node --test scripts/build-desktop-artifact.test.mjs scripts/mac-notarization-dependency.test.mjs
+        run: node --test scripts/build-desktop-artifact.test.mjs scripts/mac-notarization-dependency.test.mjs scripts/prepare-blood-helpers.test.mjs
 
       - name: Native resource checks
         run: |
@@ -919,6 +920,14 @@ jobs:
     if: ${{ needs.changes.outputs.browser_layout == 'true' }}
     uses: ./.github/workflows/browser-layout.yml
 
+  blood_helpers:
+    name: Verify Blood packaging
+    needs: changes
+    if: ${{ needs.changes.outputs.blood_helpers == 'true' }}
+    uses: ./.github/workflows/_blood-helpers.yml
+    with:
+      ref: ${{ github.sha }}
+
   ci_gate:
     name: Test
     if: ${{ always() }}
@@ -929,6 +938,7 @@ jobs:
         typecheck,
         lint,
         fmt,
+        blood_helpers,
         rust_helper,
         mcp_relay,
         git_helper,
@@ -953,6 +963,7 @@ jobs:
           TUI_REQUIRED: ${{ needs.changes.outputs.tui }}
           WEBSITE_REQUIRED: ${{ needs.changes.outputs.website }}
           TEST_PERF_REQUIRED: ${{ needs.changes.outputs.test_perf }}
+          BLOOD_HELPERS_REQUIRED: ${{ needs.changes.outputs.blood_helpers }}
           RUST_HELPER_REQUIRED: ${{ needs.changes.outputs.rust_helper }}
           MCP_RELAY_REQUIRED: ${{ needs.changes.outputs.mcp_relay }}
           GIT_HELPER_REQUIRED: ${{ needs.changes.outputs.git_helper }}
@@ -966,6 +977,7 @@ jobs:
             "TUI_REQUIRED",
             "WEBSITE_REQUIRED",
             "TEST_PERF_REQUIRED",
+            "BLOOD_HELPERS_REQUIRED",
             "RUST_HELPER_REQUIRED",
             "MCP_RELAY_REQUIRED",
             "GIT_HELPER_REQUIRED",
@@ -982,6 +994,7 @@ jobs:
           }
           if (process.env.BROWSER_LAYOUT_REQUIRED === "true") required.add("browser_layout");
           if (process.env.TEST_PERF_REQUIRED === "true") required.add("test_perf");
+          if (process.env.BLOOD_HELPERS_REQUIRED === "true") required.add("blood_helpers");
           if (process.env.RUST_HELPER_REQUIRED === "true") required.add("rust_helper");
           if (process.env.MCP_RELAY_REQUIRED === "true") required.add("mcp_relay");
           if (process.env.GIT_HELPER_REQUIRED === "true") required.add("git_helper");

@@ -1,0 +1,130 @@
+namespace codex
+
+priv const MAX_NOTIFICATIONS: u64 = 16384
+
+pub fn Client.pending_notifications(c: Client) -> u64 { c.pending.len() }
+pub fn Client.pending_bytes(c: Client) -> u64 { c.pending.used() }
+
+// The host owns the unread window. A partial message must not trigger a
+// blocking idle read, even when it follows a complete acknowledgment.
+@budget(max_heap_allocs: 0)
+pub fn Client.has_buffered_input(c: Client, unread: [u8]) -> bool {
+    if !c.can_read() { return false }
+    (!c.busy() && !c.pending.is_empty()) || std.bytes.find_byte(unread, 0, unread.len(), 10) < unread.len()
+}
+
+priv fn unary(c: Client) -> bool {
+    if c.active is .Some(call) { return !(call.intent is .Follow(_)) }
+    false
+}
+
+priv fn route_notice<H: Handler>(mut c: Client, method: str, move params: std.json.Value,
+    now: u64, mut handler: H) -> Step fails { ClientError } {
+    // Only unary calls retain notifications. Charge the method and compact
+    // params once, before parsing can discard unknown vendor fields.
+    let queued = unary(c)
+    let bytes = if queued { method.len().saturating_add(streams.json_size(params)) } else { 0u64 }
+    if queued && !c.pending.can_fit(bytes) { return full_backlog(mut c)? }
+    let notice = parse_notification(method, move params) catch { error => return c.failed(move error, now)? }
+    if queued {
+        if !c.pending.push_back(move notice, bytes) { return full_backlog(mut c)? }
+        return Step {}
+    }
+    let .Some(call) = std.mem.replace(mut c.active, .None) else {
+        handler.notify(move notice)
+        return Step {}
+    }
+    let .Follow(follow) = std.mem.replace(mut call.intent, .Return) else {
+        fail .Invalid("expected a pending turn")
+    }
+    observe(mut follow, move notice, mut handler)
+    continue_turn(mut c, move call, move follow, .None)
+}
+
+// Accept already decoded messages from a framed transport. For a raw
+// app-server pipe use pump() to decode one complete line at a time.
+pub fn Client.receive<H: Handler>(mut c: Client, move value: std.json.Value, time: Time, mut handler: H)
+    -> Step fails { ClientError } {
+    let message = classify(move value) catch {
+        error => {
+            if unary(c) && c.active is .Some(call) {
+                let detail = "${call.method} failed: ${error.describe()}"
+                return c.failed(.Invalid(detail), time.now_ms)?
+            }
+            return c.failed(move error, time.now_ms)?
+        }
+    }
+    match move message {
+        .Trace => Step {},
+        .Request { id, method, params } => handle_request(mut handler, id, method, move params, unary(c), time.unix_seconds),
+        .Notification { method, params } => route_notice(mut c, method, move params, time.now_ms, mut handler)?,
+        .Response { id, outcome } => route_reply(mut c, id, move outcome, time.now_ms, mut handler)?
+    }
+}
+
+priv fn line_error(move error: streams.LineError) -> ClientError {
+    match error.kind {
+        .Closed => .Closed,
+        .Malformed => .MalformedJson { line: error.line, message: error.message },
+        .InvalidUtf8 | .Oversized => .Io(error.message)
+    }
+}
+
+pub fn Client.pump<H: Handler>(mut c: Client, chunk: [u8], mut at: u64, eof: bool, time: Time, mut handler: H)
+    -> Step fails { ClientError } {
+    if !c.can_read() { return Step {} }
+    if !c.busy() && c.pending.pop_front() is .Some(n) {
+        handler.notify(move n)
+        return Step {}
+    }
+    let found = c.lines.read(chunk, mut at, eof) catch {
+        error => return c.failed(line_error(move error), time.now_ms)?
+    }
+    let .Some(line) = found else {
+        if eof && c.busy() { return c.failed(.Closed, time.now_ms)? }
+        return Step { closed: eof }
+    }
+    let decoded = streams.decode_line(line, .Any) catch {
+        error => return c.failed(line_error(move error), time.now_ms)?
+    }
+    let .Some(value) = move decoded else { return Step {} }
+    c.receive(move value, time, mut handler)?
+}
+
+// A pull reader can have no notification but still owe the server a reply.
+// Return that complete frame before looking for the next event.
+pub enum NotificationRead {
+    NeedInput,
+    Closed,
+    Write(std.bytes.Bytes),
+    Event(Notification)
+}
+
+priv struct PullHandler { notice: Option<Notification> = .None }
+
+impl Handler for PullHandler {
+    fn notify(mut h: PullHandler, move n: Notification) { h.notice = .Some(n) }
+    fn started(mut h: PullHandler, turn_id: str) {}
+    fn can_retarget(mut h: PullHandler, previous: str, replacement: str) -> bool { false }
+    fn answer(mut h: PullHandler, id: std.json.Value, method: str, move params: std.json.Value)
+        -> Option<Result<std.json.Value, RpcError>> {
+        .Some(.Err(RpcError.method_not_found(method)))
+    }
+}
+
+pub fn Client.next_notification(mut c: Client, chunk: [u8], mut at: u64, eof: bool, time: Time)
+    -> NotificationRead fails { ClientError } {
+    if c.busy() { fail .Invalid("a Codex request is already in flight") }
+    loop {
+        let h = PullHandler {}
+        let step = c.pump(chunk, mut at, eof, time, mut h) catch {
+            ClientError.Invalid(detail) if detail.starts_with("unexpected JSON-RPC response id ") =>
+                fail .Invalid("$detail with no pending request"),
+            _ => ?
+        }
+        if move h.notice is .Some(n) { return .Event(n) }
+        if move step.write is .Some(bytes) { return .Write(bytes) }
+        if step.closed { return .Closed }
+        if at == chunk.len() && !eof { return .NeedInput }
+    }
+}

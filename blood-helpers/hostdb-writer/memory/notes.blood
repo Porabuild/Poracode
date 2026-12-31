@@ -1,0 +1,66 @@
+namespace hostdb.memory
+
+// What a model, a rule or a user turn proposes to remember.
+pub struct Note {
+    pub scope: str
+    pub project: Option<str>
+    pub repo: Option<str>
+    pub category: str
+    pub statement: str
+    pub quote: Option<str>
+    pub polarity: str
+    pub explicit: bool
+}
+priv const NOTE_NAMES: [str; 8] = ["scope", "projectId", "repoKey", "category", "statement", "quote", "polarity", "explicit"]
+pub fn read_note(v: hostdb.J) -> Note fails { hostdb.Fault } {
+    if v is .Arr(_) { return read_note(by_position(v, NOTE_NAMES, NOTE_NAMES.len())?)? }
+    Note {
+        scope: text(v, "scope")?, project: text_opt(v, "projectId")?, repo: text_opt(v, "repoKey")?, category: text(v, "category")?,
+        statement: text(v, "statement")?, quote: text_opt(v, "quote")?, polarity: text(v, "polarity")?, explicit: flag(v, "explicit")?
+    }
+}
+pub fn read_notes(v: hostdb.J, key: str) -> Vec<Note> fails { hostdb.Fault } { [read_note(item)? for item in items(v, key)?] }
+
+pub fn Note.normalize(mut n: Note) {
+    if n.category == "project" { n.scope = "project" }
+    if n.scope == "global" { n.project = .None; n.repo = .None }
+}
+pub fn Note.is_valid(n: Note, inventory: Inventory) -> bool {
+    let body = hostdb.own(hostdb.trim(n.statement))
+    if body.is_empty() || is_low_signal(body) || inventory.finds(body) { return false }
+    if n.scope == "global" { return true }
+    if n.scope != "project" { return false }
+    if n.project is .Some(id) { if !id.is_empty() && !hostdb.is_home(id) { return true } }
+    if n.repo is .Some(key) { !hostdb.trim(key).is_empty() } else { false }
+}
+pub fn Note.matches(n: Note, e: Entry) -> bool { e.applies(n.project, n.repo) && !e.archived }
+
+pub fn is_compatible(a: str, b: str) -> bool { a == b || (a != "negative" && b != "negative") }
+
+// The note turns an existing rule around. Weak notes are no rules.
+pub fn Note.conflicts(n: Note, said: Phrase, e: Entry, known: Phrase) -> bool {
+    if !n.matches(e) || is_compatible(e.polarity, n.polarity) || (!e.locked && e.confidence < 0.75) { return false }
+    if said.key == known.key { return true }
+    let subject = topic(known.key)
+    (!subject.is_empty() && subject == topic(said.key)) || is_same_topic(known, said)
+}
+
+// The entry that this note becomes. It keeps the identity and the use of the
+// entry that it replaces.
+pub fn Note.entry(n: Note, id: str, old: Option<Entry>, confidence: f64, now: str, source: str) -> Entry {
+    let entry = Entry {
+        id: id.clone(), scope: n.scope.clone(), project: n.project.clone(), repo: n.repo.clone(), category: n.category.clone(), summary: n.statement.clone(),
+        body: text_or(n.quote, n.statement), confidence, polarity: n.polarity.clone(), quote: n.quote.clone(), locked: false, pinned: false, archived: false,
+        uses: 0, used_at: .None, created: now.clone(), updated: now.clone(), source: source.clone()
+    }
+    if old is .Some(e) {
+        entry.id = e.id.clone()
+        if entry.repo is .None { entry.repo = e.repo.clone() }
+        entry.confidence = std.num.max(e.confidence, confidence)
+        entry.pinned = e.pinned
+        entry.uses = e.uses
+        entry.used_at = e.used_at.clone()
+        entry.created = e.created.clone()
+    }
+    entry
+}

@@ -3,6 +3,7 @@
 
 const {
   existsSync,
+  lstatSync,
   statSync,
   chmodSync,
   readFileSync,
@@ -11,6 +12,8 @@ const {
   writeFileSync,
   rmSync,
 } = require("node:fs");
+const blood = require("./blood-helpers.cjs");
+const bloodFrontend = require("./blood-frontend.cjs");
 const childProcess = require("node:child_process");
 const { join } = require("node:path");
 
@@ -174,6 +177,28 @@ function assertComputerUseHelper(resourcesDir, electronPlatformName, archName) {
   console.log(`[afterPack] verified computer-use helper for ${target.directory}`);
 }
 
+// electron-builder only warns about a missing extra resource. A package without
+// the program, or with one for another machine, would ship a broken command.
+function checkDesktopCli(resourcesDir, electronPlatformName, archName) {
+  const manifestPath = join(resourcesDir, "desktop-cli", "manifest.json");
+  if (!existsSync(manifestPath)) return;
+  const { program } = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const windows = electronPlatformName === "win32";
+  const target = windows
+    ? "win32-x64"
+    : electronPlatformName === "linux"
+      ? `linux-${archName}`
+      : "darwin-universal";
+  const expected = `cli/${target}/poracode-cli${windows ? ".exe" : ""}`;
+  if (program !== expected)
+    throw new Error(`[afterPack] FATAL: desktop command starts ${program}, not ${expected}`);
+  const path = join(resourcesDir, ...expected.split("/"));
+  const info = statSync(path, { throwIfNoEntry: false });
+  if (!info?.isFile() || info.size === 0)
+    throw new Error(`[afterPack] FATAL: desktop CLI program missing or empty: ${path}`);
+  if (!windows) ensureExecutable(path);
+}
+
 // Electron looks up this Windows Error Reporting DLL by the executable's basename.
 function stageWindowsCrashHelper(appOutDir, productFilename) {
   const source = join(appOutDir, "electron_wer.dll");
@@ -202,6 +227,7 @@ module.exports = async function afterPack(context) {
   if (!archName) {
     throw new Error(`[afterPack] FATAL: unknown electron-builder Arch enum value ${context.arch}`);
   }
+  checkDesktopCli(resourcesDir, context.electronPlatformName, archName);
   const removedHelpers = pruneForeignComputerUseHelpers(
     resourcesDir,
     context.electronPlatformName,
@@ -217,6 +243,52 @@ module.exports = async function afterPack(context) {
   );
   for (const path of removedExecd) {
     console.log(`[afterPack] pruned foreign execd target ${path}`);
+  }
+  const bloodDir = join(resourcesDir, "blood-helpers");
+  if (context.electronPlatformName === "win32" && archName === "arm64") {
+    // The Windows job builds both apps from one stage. Only x64 has a Blood toolchain.
+    rmSync(bloodDir, { recursive: true, force: true });
+  } else if (blood.includeBlood()) {
+    const platform =
+      context.electronPlatformName === "mas" ? "darwin" : context.electronPlatformName;
+    pruneForeignDarwinExecd(bloodDir, platform, archName);
+    const paths = blood.verifyBlood(
+      bloodDir,
+      platform,
+      archName === "universal" ? ["arm64", "x64"] : [archName],
+    );
+    if (platform !== "win32") for (const path of paths) ensureExecutable(path);
+  } else if (existsSync(bloodDir)) {
+    throw new Error("Unexpected Blood helpers in a Rust-only package");
+  }
+  const bloodFrontendDir = join(resourcesDir, "blood-frontend");
+  if (lstatSync(bloodFrontendDir, { throwIfNoEntry: false })) {
+    const platform =
+      context.electronPlatformName === "mas" ? "darwin" : context.electronPlatformName;
+    if (!bloodFrontend.hasTargetFor(bloodFrontendDir, platform, archName)) {
+      // Optional side-by-side bundle: drop cleanly when this package's
+      // platform/arch target is not present in the staged manifest.
+      rmSync(bloodFrontendDir, { recursive: true, force: true });
+      console.log(
+        `[afterPack] dropped optional Blood frontend without ${platform}-${archName} target`,
+      );
+    } else {
+      const removedFrontend = bloodFrontend.pruneForeignBloodFrontend(
+        bloodFrontendDir,
+        platform,
+        archName,
+      );
+      for (const path of removedFrontend) {
+        console.log(`[afterPack] pruned foreign Blood frontend target ${path}`);
+      }
+      const frontendPaths = bloodFrontend.verifyBloodFrontend(
+        bloodFrontendDir,
+        platform,
+        archName === "universal" ? ["arm64", "x64"] : [archName],
+      );
+      if (platform !== "win32") for (const path of frontendPaths) ensureExecutable(path);
+      console.log(`[afterPack] verified Blood frontend for ${platform}-${archName}`);
+    }
   }
   // Throws if a required native binary is missing or mis-packed, so a broken
   // app can never be packaged or published.

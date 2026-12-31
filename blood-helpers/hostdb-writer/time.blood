@@ -1,0 +1,140 @@
+namespace hostdb
+
+// The time of day. `wire.milliseconds` counts from the start of the machine.
+pub fn now_ms() -> i64 needs { std.sys.Clock } { floor_div(std.sys.Clock.wall().ns, 1000000) }
+pub fn now_iso() -> str needs { std.sys.Clock } { format_iso(now_ms()) }
+
+pub fn floor_div(a: i64, b: i64) -> i64 { let q = a / b; if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q } }
+// By the remainder: a product with the quotient does not fit near the limits.
+pub fn floor_mod(a: i64, b: i64) -> i64 { let r = a % b
+    if r != 0 && (r < 0) != (b < 0) { r + b } else { r } }
+
+// {n:0width$}: the sign counts towards the width.
+pub fn padded(n: i64, width: u64) -> str {
+    let digits = if n < 0 { "${0 - n}" } else { "$n" }
+    let sign = if n < 0 { "-" } else { "" }
+    let used = digits.len() + sign.len()
+    if used >= width { "$sign$digits" } else { "$sign${std.text.repeat("0", width - used)}$digits" }
+}
+
+pub fn format_iso(ms: i64) -> str {
+    let seconds = floor_div(ms, 1000)
+    let days = floor_div(seconds, 86400)
+    let rest = floor_mod(seconds, 86400)
+    let (year, month, day) = civil_from_days(days)
+    let date = "${padded(year, 4)}-${padded(month, 2)}-${padded(day, 2)}"
+    "${date}T${padded(rest / 3600, 2)}:${padded(rest % 3600 / 60, 2)}:${padded(rest % 60, 2)}.${padded(floor_mod(ms, 1000), 3)}Z"
+}
+
+// Howard Hinnant's calendar algorithms.
+pub fn civil_from_days(since_epoch: i64) -> (i64, i64, i64) {
+    let z = since_epoch + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if month <= 2 { 1 } else { 0 }), month, doy - (153 * mp + 2) / 5 + 1)
+}
+
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+// str::parse::<i64>: one sign, then digits only.
+pub fn parse_int(s: str) -> Option<i64> {
+    let at: u64 = if s.starts_with("-") || s.starts_with("+") { 1 } else { 0 }
+    if at == s.len() { return .None }
+    for i in at..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return .None } }
+    let digits = s[at..s.len()]
+    if s.starts_with("-") { try std.num.parse_i64("-$digits") } else { try std.num.parse_i64(digits) }
+}
+// str::parse::<f64>
+pub fn parse_real(s: str) -> Option<f64> {
+    let at: u64 = if s.starts_with("-") || s.starts_with("+") { 1 } else { 0 }
+    let word = std.text.ascii_lower_str(s[at..s.len()].clone())
+    let sign = if s.starts_with("-") { -1.0 } else { 1.0 }
+    if word == "inf" || word == "infinity" { return .Some(sign * 1e308 * 10.0) }
+    if word == "nan" { return .Some((1e308 * 10.0) - (1e308 * 10.0)) }
+    let i: u64 = 0
+    let digits: u64 = 0
+    while i < word.len() && word.byte(i) >= 48 && word.byte(i) <= 57 { i += 1; digits += 1 }
+    let whole = i
+    let part = ""
+    if i < word.len() && word.byte(i) == 46 {
+        i += 1
+        let from = i
+        while i < word.len() && word.byte(i) >= 48 && word.byte(i) <= 57 { i += 1; digits += 1 }
+        part = word[from..i].clone()
+    }
+    if digits == 0 { return .None }
+    let power = ""
+    if i < word.len() {
+        if word.byte(i) != 101 { return .None }
+        let .Some(n) = parse_int(word[i + 1..word.len()]) else { return .None }
+        power = "e$n"
+    }
+    let head = if whole == 0 { "0" } else { word[0..whole].clone() }
+    let tail = if part.is_empty() { "" } else { ".$part" }
+    let value: Option<f64> = try std.num.parse_f64("$head$tail$power")
+    if value is .Some(n) { .Some(sign * n) } else { .None }
+}
+
+// A caller can send any number of hours. They wrap, as in a release build of Rust.
+@overflow(wrap)
+priv fn clock_seconds(hour: i64, minute: i64, second: i64) -> i64 { hour * 3600 + minute * 60 + second }
+
+// Date.parse for the ISO forms that the app writes. The rest is refused.
+pub fn parse_date_ms(raw: str) -> Option<f64> {
+    let text = trim(raw)
+    if text.len() < 10 || !text.is_char_boundary(4) || !text.is_char_boundary(5) || !text.is_char_boundary(7)
+        || !text.is_char_boundary(8) || !text.is_char_boundary(10) { return .None }
+    if text.byte(4) != 45 || text.byte(7) != 45 { return .None }
+    let year = parse_int(text[0..4])?
+    let month = parse_int(text[5..7])?
+    let day = parse_int(text[8..10])?
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    let ms = days_from_civil(year, month, day).to_f64() * 86400000.0
+    if text.len() == 10 { return .Some(ms) }
+    if text.byte(10) != 84 && text.byte(10) != 32 { return .None }
+    let (clock, zone) = split_offset(text[11..text.len()])
+    let parts = clock.split(":")
+    if parts.len() < 2 { return .None }
+    let hour = parse_int(parts[0])?
+    let minute = parse_int(parts[1])?
+    let second: i64 = 0
+    let millis: i64 = 0
+    if parts.len() > 2 {
+        if split_once(parts[2], ".") is .Some(pair) {
+            let digits = pair.1.clone()
+            while digits.len() < 3 { digits.push("0") }
+            millis = if digits.is_char_boundary(3) { parse_int(digits[0..3]) ?? 0 } else { 0 }
+            second = parse_int(pair.0) ?? 0
+        } else { second = parse_int(parts[2]) ?? 0 }
+    }
+    ms += clock_seconds(hour, minute, second).to_f64() * 1000.0 + millis.to_f64()
+    if !zone.is_empty() && zone != "Z" && zone != "z" {
+        let at: u64 = 0
+        while at < zone.len() && (zone.byte(at) == 43 || zone.byte(at) == 45) { at += 1 }
+        let digits = zone[at..zone.len()]
+        let (hours, minutes) = split_once(digits, ":") ?? (digits.clone(), "0")
+        let shift = (parse_real(hours) ?? 0.0) * 3600.0 + (parse_real(minutes) ?? 0.0) * 60.0
+        ms -= (if zone.starts_with("-") { -1.0 } else { 1.0 }) * shift * 1000.0
+    }
+    .Some(ms)
+}
+
+priv fn split_offset(time: str) -> (str, str) {
+    let at = std.bytes.find_byte(time, 0, time.len(), 90)
+    if at == time.len() { at = std.bytes.find_byte(time, 0, time.len(), 122) }
+    if at < time.len() { return (time[0..at].clone(), time[at..at + 1].clone()) }
+    let from = std.bytes.find_byte(time, 0, time.len(), 58)
+    at = if from == time.len() { 0 } else { from + 1 }
+    while at < time.len() && time.byte(at) != 43 && time.byte(at) != 45 { at += 1 }
+    (time[0..at].clone(), time[at..time.len()].clone())
+}

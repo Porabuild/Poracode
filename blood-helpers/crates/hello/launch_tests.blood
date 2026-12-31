@@ -1,0 +1,47 @@
+namespace hello
+
+test "only_a_packaged_owner_identifies_an_implicit_resources_root" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join("resources")?
+        assert resources_dir(wire.path(root, "hostd/linux-x64/poracode-hostd")) == .Some(root.clone())
+        assert resources_dir(wire.path(root, "other/linux-x64/poracode-hostd")).is_none()
+        assert resources_dir("resources/hostd/linux-x64/poracode-hostd").is_none()
+        assert blood_path(wire.path(root, "blood-helpers/execd/darwin-arm64/execd-v1"))
+        assert !blood_path(wire.path(root, "execd/darwin-arm64/execd-v1"))
+        assert !blood_path("old-blood-helpers/execd")
+        if std.os.target() is .MacOs {
+            assert resources_dir("/a.app/Contents/Resources/hostd/x/owner") == .Some("/a.app/Contents/Resources")
+            assert resources_dir("/a.app/Resources/hostd/x/owner").is_none()
+        }
+    }
+}
+
+test "host controls are private snapshots and an installed owner wins" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PORACODE_HELPER_BACKEND", "blood")
+        std.sys.Env.Test.set("PORACODE_HELPER_RESOURCES", "relative")
+        let launch = capture()
+        assert launch.resources(.None).is_none()
+        assert launch.backend_override() == .Some(true)
+        assert host_only("poracode_helper_resources")
+        assert host_only("PORACODE_ExEcD_bin")
+        assert !host_only("PORACODE_CHANNEL")
+        std.sys.Env.Test.set("PORACODE_PINNED_SERVICE_V2", "1")
+        assert capture().backend_override() == .Some(false)
+        assert !launch.pinned_service()
+        if !(std.os.target() is .Windows) {
+            std.sys.Env.Test.set("PORACODE_HELPER_RESOURCES", "/other")
+            assert capture().resources(.Some("/pkg/resources/hostd/x/owner")) == .Some("/pkg/resources")
+        }
+    }
+}
+
+test "raw paths cannot select a replacement-character sibling" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, provider_child.Native, std.sys.ProcSys } {
+        let illegal: Vec<u8> = [47, 255]
+        assert (try probe_os(std.path.OsPath.from_bytes(illegal), 1024)) is .Err(.Io(.Invalid))
+        assert (try probe("one\0two", 1)) is .Err(.Io(.Invalid))
+    }
+}

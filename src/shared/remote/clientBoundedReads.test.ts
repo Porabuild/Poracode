@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   REMOTE_BOUNDED_READ_DEFAULT_MAX_DECODE_BYTES,
   REMOTE_BOUNDED_READ_DEFAULT_MAX_WIRE_BYTES,
@@ -8,6 +8,16 @@ import {
   type RemoteBoundedReadFirst,
   type RemoteBoundedReadsProof,
 } from "./client";
+import {
+  normalizeInboundHistoryResumeBody,
+  normalizeInboundProjectCommandBody,
+  parseBoundedProjectListPage,
+  parseBoundedShellSnapshot,
+  parseBoundedThreadHistoryPage,
+  parseBoundedThreadListPage,
+  parseLegacyShellSnapshot,
+  parseLegacyThreadListPage,
+} from "./clientBoundedReads";
 import {
   encodeCatalogInventoryCursor,
   encodeCatalogProjectPaintCursor,
@@ -1351,5 +1361,258 @@ describe("RemoteDesktopClient bounded reads", () => {
       requestPhase: "presend",
     });
     expect(fixture.requests).toHaveLength(0);
+  });
+
+  it("normalizes legacy config.mode without touching approvalPolicy across bounded and legacy reads", () => {
+    const legacyAntigravity = {
+      ...THREADS[0]!.row,
+      id: "th-legacy-agy",
+      agentKind: "antigravity",
+      config: { model: "gemini-3.5-pro", mode: "auto", approvalPolicy: "auto" },
+    };
+    const normalThread = {
+      ...THREADS[1]!.row,
+      id: "th-normal",
+      config: { model: "sonnet", mode: "plan", approvalPolicy: "default" },
+    };
+    const legacyProject = {
+      ...PROJECTS[0]!.row,
+      lastDraftConfig: {
+        agentKind: "antigravity",
+        model: "gemini-3.5-pro",
+        mode: "auto",
+        approvalPolicy: "auto",
+      },
+    };
+
+    const pageResult = parseBoundedThreadListPage(
+      {
+        reads: CAPABILITY,
+        threads: [legacyAntigravity, normalThread],
+        runtimeSummariesByThread: {},
+        nextCursor: null,
+      },
+      { mode: "page", order: "manual", cursorProvided: false, strict: true },
+    );
+    expect(pageResult.negotiation).toBe("bounded");
+    expect(pageResult.page.threads.map((t) => t.id)).toEqual(["th-legacy-agy", "th-normal"]);
+    expect(pageResult.page.threads[0]?.config).toEqual({
+      model: "gemini-3.5-pro",
+      approvalPolicy: "auto",
+    });
+    expect(pageResult.page.threads[1]?.config).toEqual({
+      model: "sonnet",
+      mode: "plan",
+      approvalPolicy: "default",
+    });
+
+    const shellResult = parseBoundedShellSnapshot({
+      reads: CAPABILITY,
+      snapshotSeq: 1,
+      projects: [legacyProject],
+      threads: [legacyAntigravity, normalThread],
+      threadsNextCursor: null,
+      projectsNextCursor: null,
+      runtimeSummariesByThread: {},
+      updatedAt: UPDATED_AT,
+    });
+    expect(shellResult.negotiation).toBe("bounded");
+    expect(shellResult.page.threads.map((t) => t.id)).toEqual(["th-legacy-agy", "th-normal"]);
+    expect(shellResult.page.threads[0]?.config).toEqual({
+      model: "gemini-3.5-pro",
+      approvalPolicy: "auto",
+    });
+    expect(shellResult.page.projects[0]?.lastDraftConfig).toEqual({
+      agentKind: "antigravity",
+      model: "gemini-3.5-pro",
+      approvalPolicy: "auto",
+    });
+
+    const projectPage = parseBoundedProjectListPage(
+      {
+        reads: CAPABILITY,
+        projects: [legacyProject],
+        projectsNextCursor: null,
+      },
+      { mode: "page", cursorProvided: false },
+    );
+    expect(projectPage.projects[0]?.lastDraftConfig).toEqual({
+      agentKind: "antigravity",
+      model: "gemini-3.5-pro",
+      approvalPolicy: "auto",
+    });
+
+    const historyResult = parseBoundedThreadHistoryPage({
+      ...boundedHistoryBody(),
+      reads: CAPABILITY,
+      thread: legacyAntigravity,
+    });
+    expect(historyResult.negotiation).toBe("bounded");
+    expect(historyResult.page.thread.config).toEqual({
+      model: "gemini-3.5-pro",
+      approvalPolicy: "auto",
+    });
+
+    const legacyShell = parseLegacyShellSnapshot({
+      snapshotSeq: 1,
+      projects: [legacyProject],
+      threads: [legacyAntigravity, normalThread],
+      runtimeSummariesByThread: {},
+      updatedAt: UPDATED_AT,
+    });
+    expect(legacyShell.threads.map((t) => t.id)).toEqual(["th-legacy-agy", "th-normal"]);
+    expect(legacyShell.threads[0]?.config).toEqual({
+      model: "gemini-3.5-pro",
+      approvalPolicy: "auto",
+    });
+
+    const legacyPage = parseLegacyThreadListPage({
+      threads: [legacyAntigravity, normalThread],
+      runtimeSummariesByThread: {},
+      nextCursor: null,
+    });
+    expect(legacyPage.threads.map((t) => t.id)).toEqual(["th-legacy-agy", "th-normal"]);
+    expect(legacyPage.threads[0]?.config).toEqual({
+      model: "gemini-3.5-pro",
+      approvalPolicy: "auto",
+    });
+  });
+
+  it("isolates one genuinely incompatible row instead of dropping the whole bounded page", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const incompatibleThread = {
+        ...THREADS[0]!.row,
+        id: "th-broken",
+        config: { model: "" },
+      };
+      const secondIncompatible = {
+        ...THREADS[0]!.row,
+        id: "th-broken-2",
+        config: { model: "" },
+      };
+      const nextCursor = encodeThreadCursor(THREADS[1]!, "manual");
+      const pageResult = parseBoundedThreadListPage(
+        {
+          reads: CAPABILITY,
+          threads: [incompatibleThread, secondIncompatible, THREADS[1]!.row],
+          runtimeSummariesByThread: {},
+          nextCursor,
+        },
+        { mode: "page", order: "manual", cursorProvided: false, strict: true },
+      );
+      expect(pageResult.negotiation).toBe("bounded");
+      expect(pageResult.page.threads.map((t) => t.id)).toEqual([THREADS[1]!.id]);
+      expect(pageResult.page.nextCursor).toBe(nextCursor);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      const shellResult = parseBoundedShellSnapshot({
+        reads: CAPABILITY,
+        snapshotSeq: 1,
+        projects: [PROJECTS[0]!.row],
+        threads: [incompatibleThread, THREADS[1]!.row],
+        threadsNextCursor: nextCursor,
+        projectsNextCursor: null,
+        runtimeSummariesByThread: {},
+        updatedAt: UPDATED_AT,
+      });
+      expect(shellResult.negotiation).toBe("bounded");
+      expect(shellResult.page.threads.map((t) => t.id)).toEqual([THREADS[1]!.id]);
+      expect(shellResult.page.threadsNextCursor).toBe(nextCursor);
+
+      const projectPage = parseBoundedProjectListPage(
+        {
+          reads: CAPABILITY,
+          projects: [{ id: "pr-broken", name: "" }, PROJECTS[0]!.row],
+          projectsNextCursor: null,
+        },
+        { mode: "page", cursorProvided: false },
+      );
+      expect(projectPage.projects.map((p) => p.id)).toEqual([PROJECTS[0]!.id]);
+
+      // Protocol violations still throw without emitting row-skip warnings.
+      warnSpy.mockClear();
+      expect(() =>
+        parseBoundedThreadListPage(
+          {
+            reads: CAPABILITY,
+            threads: [incompatibleThread],
+            runtimeSummariesByThread: {},
+            nextCursor: null,
+          },
+          { mode: "inventory", order: "manual", cursorProvided: false, strict: true },
+        ),
+      ).toThrow(/inventoryFrontier/);
+      expect(() =>
+        parseBoundedThreadListPage(
+          {
+            reads: CAPABILITY,
+            threads: [incompatibleThread],
+            inventoryIds: ["th-001"],
+            inventoryFrontier: "th-001",
+            runtimeSummariesByThread: {},
+            nextCursor: null,
+          },
+          {
+            mode: "inventory",
+            inventoryIds: true,
+            order: "manual",
+            cursorProvided: false,
+            strict: true,
+          },
+        ),
+      ).toThrow(/Invalid inventory id page/);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      // History resume & project command normalizers strip legacy mode without changing approvalPolicy.
+      const legacyThread = {
+        ...THREADS[0]!.row,
+        config: { model: "gemini-3.5-pro", mode: "auto", approvalPolicy: "auto" },
+      };
+      const legacyProject = {
+        ...PROJECTS[0]!.row,
+        lastDraftConfig: {
+          agentKind: "antigravity",
+          model: "gemini-3.5-pro",
+          mode: "auto",
+          approvalPolicy: "auto",
+        },
+      };
+      const resumedEvents = normalizeInboundHistoryResumeBody({
+        kind: "events",
+        thread: legacyThread,
+      }) as { thread: { config: Record<string, unknown> } };
+      expect(resumedEvents.thread.config).toEqual({
+        model: "gemini-3.5-pro",
+        approvalPolicy: "auto",
+      });
+      const resumedSnapshot = normalizeInboundHistoryResumeBody({
+        kind: "snapshot",
+        snapshot: { thread: legacyThread },
+      }) as { snapshot: { thread: { config: Record<string, unknown> } } };
+      expect(resumedSnapshot.snapshot.thread.config).toEqual({
+        model: "gemini-3.5-pro",
+        approvalPolicy: "auto",
+      });
+      const projectCmd = normalizeInboundProjectCommandBody({
+        project: legacyProject,
+        projects: [legacyProject],
+      }) as {
+        project: { lastDraftConfig: Record<string, unknown> };
+        projects: Array<{ lastDraftConfig: Record<string, unknown> }>;
+      };
+      expect(projectCmd.project.lastDraftConfig).toEqual({
+        agentKind: "antigravity",
+        model: "gemini-3.5-pro",
+        approvalPolicy: "auto",
+      });
+      expect(projectCmd.projects[0]?.lastDraftConfig).toEqual({
+        agentKind: "antigravity",
+        model: "gemini-3.5-pro",
+        approvalPolicy: "auto",
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

@@ -1,0 +1,38 @@
+namespace hostd_core
+
+pub fn helper_plan_json(resources: Option<str>) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.ProcSys, std.sys.Env, provider_child.Native, oscrypto.Native, hello.Platform } {
+    let launch = hello.capture()
+    let resolved_root = if resources.is_some() { resources } else { launch.resources(.None) }
+    let plan = hello.resolve(resolved_root, true, .None)
+    let status = plan.status(launch)
+    let status_text = status.encode()
+    let paths_map = plan.paths()
+    let paths_out = std.bytes.Bytes.with_capacity(256)
+    paths_out.push_byte(123)
+    let first = true
+    for (k, v) in paths_map.entries() {
+        if !first { paths_out.push_byte(44) }
+        first = false
+        paths_out.push_str(json_escape(k))
+        paths_out.push_byte(58)
+        paths_out.push_str(json_escape(v))
+    }
+    paths_out.push_byte(125)
+    let paths_text = std.bytes.Bytes.into_str_lossy(move paths_out)
+    "{\"status\":$status_text,\"paths\":$paths_text}"
+}
+
+pub fn log_stderr(message: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str("poracode-hostd: $message\n"))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn log_level_rank(level: str) -> u8 {
+    match std.text.ascii_lower_str(level.trim()) {
+        "debug" => 0,
+        "info" => 1,
+        "warn" => 2,
+        "error" => 3,
+        _ => 1
+    }
+}

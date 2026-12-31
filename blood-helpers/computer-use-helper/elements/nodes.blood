@@ -1,0 +1,88 @@
+namespace computer_use
+
+priv const MAX_TREE_BYTES: u64 = 40960
+priv const MAX_DEPTH: u32 = 128
+priv const MAX_NODES: u64 = 20000
+
+// Native readers normalize the role once at ingress. Snapshot consumers
+// compare that spelling directly, even on repeated searches and renderings.
+priv struct Node {
+    role: str, slot: u32 = 0, parent: u32 = std.u32.MAX, flags: u32 = 0,
+    name: str = "", value: str = "", automation: str = "",
+    bounds: Rect = Rect {}, depth: u32 = 0,
+    enabled: bool = true, focused: bool = false, offscreen: bool = false,
+    actions: Vec<str> = []
+}
+
+priv struct Snapshot {
+    id: str, window: WindowInfo, source: str = "", nodes: Vec<Node> = [],
+    truncated: bool = false, handles: u64 = 0, bytes: u64 = 0
+}
+
+priv fn canonical_role(role: str) -> str {
+    let lower = ascii_lower(trimmed(role))
+    let start: u64 = if lower.starts_with("ax") { 2 } else { 0 }
+    let name = ""
+    for i in start..lower.len() {
+        let c = lower.byte(i)
+        if c < 128 && (letter(c) || c >= 48 && c <= 57) { name.push_byte(c) }
+    }
+    match name {
+        "textfield" | "textbox" | "textarea" | "entry" | "searchfield" | "searchbox" => "edit",
+        "statictext" | "label" => "text",
+        "pushbutton" => "button",
+        "checkbutton" => "checkbox",
+        "popupbutton" => "combobox",
+        "frame" => "window",
+        "scrollarea" | "scrollpane" | "panel" => "pane",
+        "pagetab" | "tabitem" => "tab",
+        "pagetablist" | "tabgroup" => "tablist",
+        "outline" => "tree", "outlinerow" => "treeitem",
+        "tablecell" => "cell", "tablerow" => "row",
+        "columnheader" => "headeritem", "progressindicator" => "progressbar",
+        "incrementor" | "spinbutton" => "spinner",
+        "splitter" => "separator", "hyperlink" => "link",
+        "" => "unknown",
+        _ => name
+    }
+}
+
+priv fn snapshot_id(n: u64) -> str {
+    let alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let value = n
+    let out = ""
+    loop {
+        let digit = value % 36
+        out = "${alphabet[digit..digit+1]}$out"
+        value /= 36
+        if value == 0 { break }
+    }
+    "s$out"
+}
+
+priv fn parse_id(text: str) -> Option<(str,u64)> {
+    let id = trimmed(text)
+    let split = std.bytes.find_byte(id,0,id.len(),58)
+    if split < 2 || split == id.len() || !id.starts_with("s") { return .None }
+    let value: Option<u64> = try std.num.parse_u64(id[split+1..id.len()])
+    let index = value?
+    .Some((id[0..split].clone(),index))
+}
+
+priv fn press_candidate(nodes: Vec<Node>, frame: Rect, x: f64, y: f64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let limit = area(frame) / 4
+    for j in 0..nodes.len() {
+        let n = nodes[j]
+        let box_rect = n.bounds
+        if !n.enabled || n.offscreen || box_rect.width <= 1 || box_rect.height <= 1 ||
+            area(box_rect) > limit || !n.actions.contains("invoke") { continue }
+        if !inside(box_rect, x - box_rect.x.to_f64(), y - box_rect.y.to_f64()) { continue }
+        if best is .Some(k) {
+            if n.depth < nodes[k].depth { continue }
+            if n.depth == nodes[k].depth && area(box_rect) > area(nodes[k].bounds) { continue }
+        }
+        best = .Some(j)
+    }
+    best
+}

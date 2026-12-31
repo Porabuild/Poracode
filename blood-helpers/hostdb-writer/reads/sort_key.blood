@@ -1,0 +1,39 @@
+namespace hostdb.reads
+
+// The manual order of a catalog row as SQLite stores it. The column accepts
+// fractions, and the reorder operations keep them, so a page has to read them
+// and continue after them exactly.
+@derive(Copy)
+pub enum SortKey { Whole(i64), Part(f64) }
+
+priv fn sort_key(rows: hostdb.Rows, i: u64) -> SortKey needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if rows.cell(i) is .Real(n) { .Part(n) } else { .Whole(rows.int(i)?) }
+}
+pub fn SortKey.bound(k: SortKey) -> hostdb.Arg { match k { .Whole(n) => .Int(n), .Part(n) => .Real(n) } }
+pub fn SortKey.value(k: SortKey) -> hostdb.J { match k { .Whole(n) => .Int(n), .Part(n) => .real(n) } }
+
+priv fn exact_text(n: f64) -> str {
+    if std.f64.is_finite(n) { wire.float_display(n) } else if n > 0.0 { "inf" } else { "-inf" }
+}
+// Released clients refuse a cursor whose `s` is not a safe integer. Any other
+// key travels as exact text in `k`, and `s` is only near it. A JSON number would
+// not do: serde_json reads long fractions one unit off.
+pub fn SortKey.cursor(k: SortKey, id: str) -> hostdb.J {
+    let near = match k { .Whole(n) => n, .Part(n) => n.to_i64() }
+    let safe = std.num.clamp(near, 0 - hostdb.MAX_SAFE, hostdb.MAX_SAFE)
+    let v = hostdb.record([("s", .Int(safe)), ("i", .string(id))])
+    match k {
+        .Whole(n) => { if n != safe { v.set("k", .Str("$n")) } },
+        .Part(n) => { v.set("k", .Str(exact_text(n))) }
+    }
+    v
+}
+priv fn cursor_key(v: hostdb.J) -> Option<SortKey> {
+    let safe = v.int_at("s")?
+    if safe < 0 - hostdb.MAX_SAFE || safe > hostdb.MAX_SAFE { return .None }
+    if !v.has("k") { return .Some(.Whole(safe)) }
+    let exact = v.str_at("k")?
+    if hostdb.parse_int(exact) is .Some(n) { return .Some(.Whole(n)) }
+    let n = hostdb.parse_real(exact)?
+    if std.f64.is_nan(n) { .None } else { .Some(.Part(n)) }
+}

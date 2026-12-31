@@ -1,0 +1,91 @@
+namespace poracode_cli
+
+pub fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for arg in args { if arg == flag || arg.starts_with("$flag=") { return true } }
+    false
+}
+
+pub fn saved_serve_options(options: ServeOptions, root: str) -> ServeOptions needs { Os, std.sys.Env } fails { Failure } {
+    let path = options.config ?? default_config_path(root)
+    let config = load_config(path)?
+    if config.is_some() { warn("config file: $path") }
+    provide { SystemTailnet } { resolve_serve_options(options, root, config ?? object([]))? }
+}
+
+// The own address in the tailnet, if this machine has one.
+pub service Tailnet { fn address() -> Option<str> }
+pub layer SystemTailnet: Tailnet needs { Os } { fn address() -> Option<str> { tailnet_ipv4() } }
+
+pub fn resolve_serve_options(options: ServeOptions, root: str, config: Json) -> ServeOptions needs { Os, std.sys.Env, Tailnet } fails { Failure } {
+    let remote = remote_of(read_settings(join(root, "settings.json"))?)
+    let env_host = setting("PORACODE_REMOTE_ACCESS_HOST")
+    apply_config(mut remote, config, env_host.is_some(), environment_bind_mode(setting("PORACODE_REMOTE_BIND_MODE")))
+    let o = options.clone()
+    let mode = remote.text("bindMode") ?? "loopback"
+    if !is_bind_mode(mode) { fail Failure { text: "saved bind mode is invalid" } }
+    let tls = resolve_saved_tls(mut o, remote)?
+    let acknowledged = setting("PORACODE_ALLOW_PLAINTEXT_LAN") == Option.Some("1")
+    if mode == "lan" && !tls && !acknowledged { fail Failure { text: "saved LAN binding requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1" } }
+    let host = if o.host.is_some() { o.host.clone() } else if env_host.is_some() { env_host } else { remote.text("host") }
+    let detected: Option<str> = if mode == "tailnet" && host.is_none() { Tailnet.address() } else { .None }
+    if mode == "tailnet" && host.is_none() && detected.is_none() { warn("no Tailscale address found, listening on loopback only") }
+    let selected = (host ?? detected ?? (if mode == "lan" { "0.0.0.0" } else { "127.0.0.1" })).clone()
+    let loopback = std.text.eq_ignore_ascii_case(selected, "localhost") || loopback_address(selected)
+    let tailnet = tailnet_address(selected)
+    if mode == "tailnet" && !loopback && !tailnet { fail Failure { text: "saved tailnet binding requires a tailnet or loopback address" } }
+    if !loopback && !tailnet && !tls && !acknowledged { fail Failure { text: "saved network binding requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1" } }
+    if o.host.is_none() && (host.is_some() || remote.has("bindMode")) { o.host = .Some(selected) }
+    if o.port.is_none() && setting("PORACODE_REMOTE_ACCESS_PORT") is .Some(text) && unsigned(text, 65535) is .Some(port) { o.port = .Some(port.to_u16()) }
+    if o.port.is_none() && remote.has("port") {
+        let port = remote.count("port") ?? 65536
+        if port > 65535 { fail Failure { text: "saved port is invalid" } }
+        o.port = .Some(port.to_u16())
+    }
+    let given = options.passthrough.clone()
+    let explicit = has_flag(given, "--relay-url") || has_flag(given, "--relay-addr") || setting("PORACODE_REMOTE_RELAY_URL").is_some() || setting("PORACODE_HOSTD_RELAY_ADDR").is_some()
+    // The private host of one task is not for other devices.
+    if !explicit && setting("PORACODE_PRIVATE_HOST").is_none() && remote.has("relayUrl") {
+        let url = need(remote.text("relayUrl"), "saved relay URL is invalid")?
+        if !valid_relay_url(url) { fail Failure { text: "saved relay URL must be a secure URL without credentials, query, or fragment" } }
+        o.passthrough.push("--relay-url")
+        o.passthrough.push(url)
+    }
+    let proxies: Option<str> = if options.trusted_proxies.is_some() { options.trusted_proxies.clone() }
+        else if setting("PORACODE_REMOTE_TRUSTED_PROXIES").is_none() { config_proxies(config) } else { .None }
+    if proxies is .Some(list) { o.passthrough.push("--trusted-proxies"); o.passthrough.push(list.clone()) }
+    let level: Option<str> = if setting("PORACODE_LOG_LEVEL").is_none() { config_text(config, "logLevel") } else { .None }
+    let extra: Vec<(str, Option<str>)> = [
+        ("--shutdown-drain-ms", shown(drain_deadline_ms(setting("PORACODE_SHUTDOWN_DRAIN_DEADLINE_MS"), config))), ("--log-level", level),
+        ("--log-max-bytes", shown(config.count("logMaxBytes"))), ("--log-max-files", shown(config.count("logMaxFiles")))]
+    for (flag, value) in extra { if value is .Some(text) && !has_flag(given, flag) { o.passthrough.push(flag.clone()); o.passthrough.push(text.clone()) } }
+    o
+}
+
+priv fn shown(value: Option<u64>) -> Option<str> { if value is .Some(n) { .Some("$n") } else { .None } }
+
+// Whether the server will use TLS. A certificate counts only with its key.
+priv fn resolve_saved_tls(mut o: ServeOptions, remote: Json) -> bool needs { std.sys.Env } fails { Failure } {
+    let pair = "TLS certificate and key must be configured together"
+    let cert_flag = has_flag(o.passthrough, "--tls-cert")
+    let key_flag = has_flag(o.passthrough, "--tls-key")
+    if cert_flag != key_flag { fail Failure { text: pair } }
+    if cert_flag { return true }
+    let cert = setting("PORACODE_REMOTE_TLS_CERT")
+    let key = setting("PORACODE_REMOTE_TLS_KEY")
+    if cert.is_none() && key.is_none() {
+        for name in ["tlsCert", "tlsKey"] {
+            let value = remote.at(name)
+            if !value.is_null() && !filled(value) { fail Failure { text: "saved TLS certificate and key paths must be nonempty strings" } }
+        }
+        cert = remote.text("tlsCert")
+        key = remote.text("tlsKey")
+    }
+    match (cert, key) {
+        (.Some(c), .Some(k)) => {
+            for word in ["--tls-cert", c.clone(), "--tls-key", k.clone()] { o.passthrough.push(word.clone()) }
+            true
+        },
+        (.None, .None) => false,
+        _ => fail Failure { text: pair }
+    }
+}

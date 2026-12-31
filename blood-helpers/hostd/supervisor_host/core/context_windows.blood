@@ -1,0 +1,147 @@
+namespace supervisor_host_core
+
+// Mirrors native_supervisor/context_windows.rs.
+pub const CONTEXT_WINDOWS_SETTING_KEY: str = "contextWindows"
+
+priv fn strip_commas(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b != 44 { out.push_byte(b) }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn parse_decimal_f64(number: str) -> Option<f64> {
+    if number.is_empty() || number.starts_with(".") || number.ends_with(".") {
+        return .None
+    }
+    let dots: u64 = 0
+    for i in 0..number.len() {
+        let b = number.byte(i)
+        if b == 46 {
+            dots += 1
+            if dots > 1 { return .None }
+        } else if b < 48 || b > 57 {
+            return .None
+        }
+    }
+    let int_part: f64 = 0.0
+    let frac_part: f64 = 0.0
+    let frac_scale: f64 = 1.0
+    let seen_dot = false
+    for i in 0..number.len() {
+        let b = number.byte(i)
+        if b == 46 {
+            seen_dot = true
+        } else {
+            let d = (b - 48).to_u64().to_f64()
+            if !seen_dot {
+                int_part = int_part * 10.0 + d
+            } else {
+                frac_scale = frac_scale * 10.0
+                frac_part = frac_part + d / frac_scale
+            }
+        }
+    }
+    .Some(int_part + frac_part)
+}
+
+// Parse a token count with optional k/K or m/M suffix, bounded to [1k, 10m].
+pub fn parse_context_tokens(raw: str) -> Option<u32> {
+    let cleaned = strip_commas(trim_ascii_str(raw))
+    if cleaned.is_empty() { return .None }
+    let last = cleaned.byte(cleaned.len() - 1)
+    let (num_str, scale): (str, f64) = if last == 107 || last == 75 {
+        (trim_ascii_str(cleaned[0..cleaned.len() - 1].clone()), 1000.0)
+    } else if last == 109 || last == 77 {
+        (trim_ascii_str(cleaned[0..cleaned.len() - 1].clone()), 1000000.0)
+    } else {
+        (cleaned, 1.0)
+    }
+    let base = parse_decimal_f64(num_str)?
+    let scaled = base * scale
+    let rounded = (scaled + 0.5).floor()
+    if rounded < 1000.0 || rounded > 10000000.0 { return .None }
+    .Some(rounded.to_u64().to_u32())
+}
+
+priv fn format_two_decimals_trimmed(hundredths: u32) -> str {
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    if frac == 0 { return "${whole}m" }
+    if frac % 10 == 0 { return "${whole}.${frac / 10}m" }
+    if frac < 10 { return "${whole}.0${frac}m" }
+    "${whole}.${frac}m"
+}
+
+pub fn context_window_id_for(tokens: u32) -> str {
+    if tokens >= 1000000 && tokens % 10000 == 0 {
+        format_two_decimals_trimmed(tokens / 10000)
+    } else if tokens % 1000 == 0 {
+        "${tokens / 1000}k"
+    } else {
+        "$tokens"
+    }
+}
+
+pub fn context_window_label_for(id: str) -> str {
+    if id.ends_with("m") && id.len() > 1 {
+        "${id[0..id.len() - 1]}M"
+    } else {
+        id.clone()
+    }
+}
+
+priv fn insert_sorted_unique(mut out: Vec<(u32, str)>, tokens: u32, id: str) {
+    for i in 0..out.len() {
+        if out[i].0 == tokens { return }
+        if out[i].0 > tokens {
+            out.push((tokens, id.clone()))
+            let j = out.len() - 1
+            while j > i {
+                let tmp = out[j - 1].clone()
+                out[j - 1] = out[j].clone()
+                out[j] = tmp
+                j -= 1
+            }
+            return
+        }
+    }
+    out.push((tokens, id.clone()))
+}
+
+pub fn saved_context_windows_filtered(
+    agent_settings: hostdb.J,
+    max_tokens: u32
+) -> Option<Vec<(u32, str)>> {
+    let .Some(stored) = agent_settings.str_at(CONTEXT_WINDOWS_SETTING_KEY) else {
+        return .None
+    }
+    let parsed = hostdb.parse_json(stored.to_owned()) catch {
+        hostdb.Unreadable { .. } => return .None
+    }
+    let .Some(arr) = parsed.as_array() else { return .None }
+    let out: Vec<(u32, str)> = []
+    for entry in arr {
+        let tok_opt: Option<u32> = if entry.as_str() is .Some(s) {
+            parse_context_tokens(s.to_owned())
+        } else if entry.as_int() is .Some(n) && n >= 0 {
+            parse_context_tokens("$n")
+        } else if entry.as_unsigned() is .Some(u) {
+            parse_context_tokens("$u")
+        } else if entry.as_real() is .Some(f) && f >= 0.0 {
+            parse_context_tokens("$f")
+        } else {
+            .None
+        }
+        if tok_opt is .Some(tok) && tok <= max_tokens {
+            insert_sorted_unique(mut out, tok, context_window_id_for(tok))
+        }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+pub fn saved_context_windows(agent_settings: hostdb.J) -> Option<Vec<(u32, str)>> {
+    saved_context_windows_filtered(agent_settings, 10000000)
+}

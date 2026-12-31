@@ -1,0 +1,13 @@
+Package {
+    name: "acp_process"
+    deps: [
+        Dep { name: "provider_child", caps: [], allow_ffi: true }
+        Dep { name: "acp", caps: [] }
+        Dep { name: "streams", caps: [] }
+        Dep { name: "supervisor", caps: [] }
+        Dep { name: "wire", caps: [] }
+    ]
+    caps: []
+    ffi: Ffi {}
+    test_caps: [.Process, .Fs, .Env, .Clock]
+}

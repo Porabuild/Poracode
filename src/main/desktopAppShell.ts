@@ -23,6 +23,11 @@ import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
 import { shouldStartMinimized, syncWindowsStartupRegistration } from "./startupSettings";
 import { shouldPreventScreenLock, shouldPreventSystemSleep } from "./sleepPolicy";
 import { safeStorageHealth } from "./safeStorageHealth";
+import { resolveDesktopHelpers, type DesktopHelperBackend } from "./backend/desktopHelperBackend";
+import {
+  resolveDesktopBloodFrontend,
+  type DesktopBloodFrontend,
+} from "./backend/desktopBloodFrontend";
 import { transformNativeCredentialKey } from "./backend/nativeCredentialCodec";
 import { desktopApp, isDev, requirePoracodePaths } from "./desktopAppState";
 import type { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
@@ -31,6 +36,7 @@ import {
   type NativeSecretCodec,
 } from "@/shared/hostOwnership/ownedSecretKey";
 import {
+  bundledCredStoreBinary,
   credStoreStatus,
   tryResolveCredStoreBinary,
   type CredStoreCallOptions,
@@ -204,6 +210,8 @@ export interface DesktopNativeShellBootstrap {
   readonly showMainWindowOnReady: boolean;
   readonly jobObjectReady: Promise<void>;
   readonly secretStorageKey: string;
+  readonly helperBackend: DesktopHelperBackend;
+  readonly bloodFrontend: DesktopBloodFrontend;
   readonly dirs: DesktopResourceDirs;
 }
 
@@ -378,27 +386,27 @@ async function resolveLegacyDesktopSecretKey(lease: HostOwnerLease): Promise<str
   });
 }
 
-/**
- * Mock-agent launches (the smoke runtime) run the built bundle from a
- * staged app root whose `resources/credstore` sits two levels above this
- * bundle directory — a layout the shared resolver's source-relative
- * candidates do not reach, and `process.resourcesPath` only covers
- * packaged apps. Probe that staged helper as a last resort, gated to mock
- * mode so non-mock binary resolution is unchanged (packaged apps resolve
- * through `process.resourcesPath`; dev launches keep the legacy fallback).
- */
-function stagedCredStoreBinaryNearBundle(): string | undefined {
-  const platformDir =
-    process.platform === "darwin" ? "darwin-universal" : `${process.platform}-${process.arch}`;
-  const fileName = process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore";
-  const candidate = join(__dirname, "..", "..", "resources", "credstore", platformDir, fileName);
-  return existsSync(candidate) ? candidate : undefined;
-}
-
-async function resolveDesktopSecretStorageKey(lease: HostOwnerLease): Promise<string> {
+async function resolveDesktopSecretStorageKey(
+  lease: HostOwnerLease,
+  backend: DesktopHelperBackend,
+): Promise<string> {
+  if (backend.credstore) {
+    const blood = desktopCredStoreOptions(lease, backend.credstore);
+    const available = await credStoreStatus({ ...blood, rootDir: lease.paths.dataRoot }).then(
+      (s) => s.available,
+      () => false,
+    );
+    // Only switch before the first stateful operation. An existing migration
+    // journal or vault error must never cause a second key to be minted.
+    if (available) return resolveSecretKeyWithCredStore(lease, blood);
+    backend.fallback("credentials");
+  }
+  // A stale PORACODE_CREDSTORE_BIN cannot undo a forced or fallback Rust
+  // selection. Ordinary launches keep the existing developer override.
+  const bundled = bundledCredStoreBinary(backend.resources);
   const binaryPath =
-    tryResolveCredStoreBinary() ??
-    (process.env.PORACODE_MOCK_AGENTS === "1" ? stagedCredStoreBinaryNearBundle() : undefined);
+    tryResolveCredStoreBinary(backend.pinsHelperPaths() ? { binaryPath: bundled } : {}) ??
+    (process.env.PORACODE_MOCK_AGENTS === "1" && existsSync(bundled) ? bundled : undefined);
   if (binaryPath) {
     const credStore = desktopCredStoreOptions(lease, binaryPath);
     let available = false;
@@ -446,9 +454,15 @@ export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBoo
     process.argv,
     process.platform,
   );
+  let helperBackend: DesktopHelperBackend | undefined;
   let jobObjectReady: Promise<void> = Promise.resolve();
   if (process.platform === "win32") {
-    const manager = createWindowsJobObjectOwner(bundledOrResourcesDir("pty-job-owner"));
+    const manager = createWindowsJobObjectOwner(
+      bundledOrResourcesDir("pty-job-owner"),
+      process.arch,
+      // Asked per assignment, so a later fallback also returns to Rust here.
+      () => helperBackend?.jobOwnerRoot,
+    );
     desktopApp.windowsJobObjectManager = manager;
     jobObjectReady = manager.start().catch((error) => {
       console.error(
@@ -468,7 +482,19 @@ export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBoo
       "The desktop host owner lease is required before secret-storage initialization.",
     );
   }
-  const secretStorageKey = await resolveDesktopSecretStorageKey(lease);
+  const dirs = resolveDesktopResourceDirs();
+  const resourcesRoot = bundledOrResourcesDir("");
+  const [resolvedHelpers, bloodFrontend] = await Promise.all([
+    resolveDesktopHelpers(dirs.backendHostPath, resourcesRoot, initialSettings.bloodHelpersBackend),
+    resolveDesktopBloodFrontend({
+      resourcesDir: resourcesRoot,
+      savedBloodFrontend: initialSettings.bloodFrontend,
+    }),
+  ]);
+  helperBackend = resolvedHelpers;
+  desktopApp.bloodFrontend = bloodFrontend;
+  lease.assertActive();
+  const secretStorageKey = await resolveDesktopSecretStorageKey(lease, helperBackend);
   // Configure the same key in main so it can seal captured secrets (e.g. usage
   // login cookies); the supervisor configures it from the env var it receives.
   configureSecretStorageKey(secretStorageKey);
@@ -479,6 +505,8 @@ export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBoo
     showMainWindowOnReady,
     jobObjectReady,
     secretStorageKey,
-    dirs: resolveDesktopResourceDirs(),
+    dirs,
+    helperBackend,
+    bloodFrontend,
   };
 }

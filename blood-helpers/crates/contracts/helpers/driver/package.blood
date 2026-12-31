@@ -1,0 +1,14 @@
+Package {
+    name: "helpers_driver"
+    entry: "helpers_driver.main"
+    deps: [
+        Dep { name: "provider_child", caps: [], allow_ffi: true }
+        Dep { name: "wire", caps: [] }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+        Dep { name: "transport", caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "hello", caps: [.Env, .Clock, .Process, .Fs], allow_ffi: true }
+        Dep { name: "forge_http", caps: [.Env, .Fs, .Stdio, .Net], allow_ffi: true }
+    ]
+    caps: [.Env, .Clock, .Process, .Fs, .Net, .Stdio]
+    ffi: Ffi {}
+}

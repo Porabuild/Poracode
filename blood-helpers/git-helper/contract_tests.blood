@@ -1,0 +1,78 @@
+namespace git_helper
+
+test "worktree paths reject traversal, alternate streams and NUL" {
+    let expected: Vec<str> = ["safe", "child"]
+    assert components("/safe\\./child//")? == expected
+    assert (try components("a/../outside")).is_err()
+    for s in ["a/b", "a\\b", "x:y", "\0", ".", "..", ""] { assert !valid_part(s) }
+    assert valid_part("résumé.md")
+    if std.os.target() is .Windows {
+        for p in ["LPT3.txt", "nul", "PRN", "COM¹", "x.", "x "] { assert !valid_part(p) }
+    }
+}
+
+test "a refusal by policy differs from a missing permission" {
+    if std.os.target() is .Windows {
+        assert dir_failure(-1, false).reason == "Incorrect function. (os error 1)"
+        return
+    }
+    assert os_error(.Denied) == "Permission denied (os error 13)" && os_error(.NotPermitted) == "Operation not permitted (os error 1)"
+    assert dir_failure(-1, false).reason == os_error(.NotPermitted) && dir_failure(-13, true).reason == os_error(.Denied)
+}
+
+test "binary scan threshold and tail match line counting" {
+    assert !binary("")
+    assert !binary("\u{1}\u{2}\u{3}abcdefg")
+    assert binary("\u{1}\u{2}\u{3}\u{4}abcdef")
+    assert binary("abc\0def")
+    let bytes = Vec.filled<u8>(8001, 120)
+    bytes[8000] = 0
+    assert !binary(bytes)
+}
+
+test "git wire limits and malformed id extraction" (seed: u64) {
+    let n = seed % 1000000
+    let input = "{\"id\": $n,\"kind\":\"exec\",\"args\":["
+    assert id_prefix(input) == n
+    assert (try parse_exec(input)).is_err()
+    assert id_prefix(r#"{"id":18446744073709551616}"#) == 0
+    let valid = "{\"id\":$n,\"kind\":\"ping\",\"protocolVersion\":5}"
+    let r = parse_request(valid, .Serve)?
+    assert r.id == n && r.version == 5 && r.full
+    assert r.timeout == 10000 && r.concurrency == 8 && r.limit == 50 && r.ignore
+}
+
+test "tree ranking uses literal, fuzzy and reordered terms" {
+    let r = parse_request(r#"{"protocolVersion":6,"id":1,"kind":"searchTree","query":"cmdplt"}"#, .Serve)?
+    let q = make_query(r, true)
+    assert score(indexed("src/cmdplt.ts", false, true), q) > score(indexed("src/CommandPalette.tsx", false, true), q)
+    assert match_text("commandpalette", "cp", 2) > 0
+    assert match_text("commandpalette", "zz", 2) == 0
+    assert match_text("commandpalette", "command", 7) == 200
+}
+
+test "double-star and wildcard classes match whole segments" {
+    assert path_glob("**/a[0-9].?s", "foo/.bar/a2.ts")
+    assert path_glob("foo/**/bar", "foo/bar")
+    assert !path_glob("foo/*/bar", "foo/a/b/bar")
+    assert path_glob("src/[!13]/*.ts", "src/2/file.ts")
+    assert !path_glob("src/[!13]/*.ts", "src/1/file.ts")
+    assert inherited("feature", "origin/main", "origin/main")
+    assert !inherited("main", "origin/main", "origin/main")
+    assert !inherited("feature", "origin/main", "upstream/main")
+}
+
+test "watcher filters keep real changes and bound sustained debounce" {
+    for junk in [".next/cache", "target/debug/x", "a/node_modules/x", "a/target/x-y/release/x", ".poracode/worktrees/checkout/y"] {
+        assert wire.ignored_tree(junk)
+    }
+    for item in ["index.lock", "worktrees/topic/index.lock", "poracode-heavy-gate/slot-0/status", "logs/HEAD", "objects/ab/123"] {
+        assert wire.git_noise(item)
+    }
+    assert !wire.git_noise("HEAD")
+    assert !wire.git_noise("worktrees/x/HEAD")
+    assert !wire.ignored_tree("src/dist/file")
+    let deadline = Pending {}
+    for i in 0..15 { schedule(mut deadline, 2000 + i * 75) }
+    assert deadline.deadline == 3000
+}

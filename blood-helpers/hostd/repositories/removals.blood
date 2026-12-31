@@ -1,0 +1,140 @@
+namespace hostd_repositories
+
+priv fn inc_count(mut counts: Vec<(str, u64)>, key: str) {
+    for i in 0..counts.len() {
+        if counts[i].0 == key {
+            counts[i] = (key.clone(), counts[i].1 + 1)
+            return
+        }
+    }
+    counts.push((key.clone(), 1))
+}
+
+priv fn dec_count(mut counts: Vec<(str, u64)>, key: str) {
+    for i in 0..counts.len() {
+        if counts[i].0 == key {
+            if counts[i].1 <= 1 {
+                let kept: Vec<(str, u64)> = []
+                for j in 0..counts.len() {
+                    if j != i { kept.push(counts[j].clone()) }
+                }
+                counts = kept
+            } else {
+                counts[i] = (key.clone(), counts[i].1 - 1)
+            }
+            return
+        }
+    }
+}
+
+priv fn has_count(counts: Vec<(str, u64)>, key: str) -> bool {
+    for (k, n) in counts {
+        if k == key && n > 0 { return true }
+    }
+    false
+}
+
+pub struct RemovalsState {
+    pub projects: Vec<(str, u64)> = []
+    pub threads: Vec<(str, u64)> = []
+    pub preparing: Vec<(str, u64)> = []
+    pub hidden: Vec<(str, u64)> = []
+}
+
+pub fn RemovalsState.new() -> RemovalsState { RemovalsState {} }
+
+pub fn RemovalsState.try_remove_threads(mut st: RemovalsState, ids: Vec<str>) -> bool {
+    for id in ids {
+        if has_count(st.threads, id) { return false }
+    }
+    for id in ids { inc_count(mut st.threads, id) }
+    true
+}
+
+pub fn RemovalsState.release_threads(mut st: RemovalsState, ids: Vec<str>) {
+    for id in ids { dec_count(mut st.threads, id) }
+}
+
+pub fn RemovalsState.hide_threads(mut st: RemovalsState, ids: Vec<str>) {
+    for id in ids { inc_count(mut st.hidden, id) }
+}
+
+pub fn RemovalsState.release_hidden(mut st: RemovalsState, ids: Vec<str>) {
+    for id in ids { dec_count(mut st.hidden, id) }
+}
+
+pub fn RemovalsState.is_removing_thread(st: RemovalsState, id: str) -> bool {
+    has_count(st.threads, id) || has_count(st.hidden, id)
+}
+
+pub fn RemovalsState.pending_threads(st: RemovalsState) -> Vec<str> {
+    let out: Vec<str> = []
+    for (k, n) in st.threads {
+        if n > 0 && !out.contains(k) { out.push(k.clone()) }
+    }
+    for (k, n) in st.hidden {
+        if n > 0 && !out.contains(k) { out.push(k.clone()) }
+    }
+    out
+}
+
+pub fn RemovalsState.try_prepare_in_project(mut st: RemovalsState, project_id: str) -> bool {
+    if has_count(st.projects, project_id) { return false }
+    inc_count(mut st.preparing, project_id)
+    true
+}
+
+pub fn RemovalsState.release_prepare_in_project(mut st: RemovalsState, project_id: str) {
+    dec_count(mut st.preparing, project_id)
+}
+
+pub fn RemovalsState.begin_remove_project(mut st: RemovalsState, project_id: str) {
+    inc_count(mut st.projects, project_id)
+}
+
+pub fn RemovalsState.release_remove_project(mut st: RemovalsState, project_id: str) {
+    dec_count(mut st.projects, project_id)
+}
+
+pub fn RemovalsState.project_preparing(st: RemovalsState, project_id: str) -> bool {
+    has_count(st.preparing, project_id)
+}
+
+pub fn RemovalsState.refused_start(st: RemovalsState, thread_id: str, project_id: str) -> Option<DomainError> {
+    if has_count(st.threads, thread_id) {
+        return .Some(domain_err(409, "thread_removal_in_progress", "This thread is being removed."))
+    }
+    if has_count(st.projects, project_id) {
+        return .Some(domain_err(409, "project_removing", "This project is being removed."))
+    }
+    .None
+}
+
+pub fn RemovalsState.overlay_thread(st: RemovalsState, thread: hostdb.J) -> hostdb.J {
+    if !thread.is_object() { return thread.clone() }
+    let tid = thread.str_at("id") ?? ""
+    if tid.is_empty() || !st.is_removing_thread(tid.to_owned()) { return thread.clone() }
+    if thread.bool_at("archived") == .Some(true) { return thread.clone() }
+    let out = thread.clone()
+    out.set("archived", .Bool(true))
+    if out.has("updatedAt") { out.set("archivedAt", out.copy_at("updatedAt")) }
+    out
+}
+
+pub fn RemovalsState.overlay_threads_array(st: RemovalsState, threads: hostdb.J) -> hostdb.J {
+    if st.threads.is_empty() && st.hidden.is_empty() { return threads.clone() }
+    let .Some(items) = threads.as_array() else { return threads.clone() }
+    let out = hostdb.J.array()
+    for item in items { out.push(st.overlay_thread(item)) }
+    out
+}
+
+pub fn acquire_project_removal(
+    removals: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
+    project_id: str
+) needs { std.sys.Clock } {
+    removals.with_mutex { mut r => r.begin_remove_project(project_id) }
+    while (removals.with_mutex { mut r => r.project_preparing(project_id) }) {
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}

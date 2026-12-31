@@ -1,0 +1,147 @@
+namespace hostd_db
+
+pub const SETTINGS_FILE_NAME: str = "settings.json"
+pub const MAX_SETTINGS_BYTES: u64 = 16777216
+pub const SETTINGS_DOCUMENT_VERSION: i64 = 6
+pub const SETTINGS_DOCUMENT_VERSION_KEY: str = "$$poracodeSettingsVersion"
+
+pub enum SettingsWriteErr {
+    Conflict(i64)
+    PrivacyForbidden
+    Io(str)
+    Invalid(str)
+}
+
+pub struct SettingsAuthority {
+    pub path: str
+    pub version: i64 = 0
+    pub initialized: bool = false
+    pub doc_json: str = "{}"
+}
+
+pub fn SettingsAuthority.new(base_dir: str) -> SettingsAuthority {
+    SettingsAuthority { path: std.path.join(base_dir, SETTINGS_FILE_NAME) }
+}
+
+priv fn parse_object_or_empty(raw: str) -> Result<hostdb.J, str> {
+    let parsed = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { message } => return .Err("Settings JSON is corrupted: $message"),
+    }
+    if !parsed.is_object() { return .Err("Settings JSON must be an object.") }
+    .Ok(parsed)
+}
+
+pub fn SettingsAuthority.ensure_loaded(mut sa: SettingsAuthority, mut db: EmbeddedDb) -> Result<(), str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if sa.initialized { return .Ok(()) }
+    if hostd_core.read_regular_bounded(sa.path, MAX_SETTINGS_BYTES) is .Some(raw_bytes) {
+        let text = std.text.from_utf8_slice(raw_bytes) catch {
+            std.Malformed { .. } => return .Err("settings.json is not valid UTF-8."),
+        }
+        let doc = parse_object_or_empty(text)?
+        let db_ver = match try db.read_settings_json() {
+            .Ok((_, v)) => v,
+            .Err(_) => 0,
+        }
+        let file_ver = doc.int_at(SETTINGS_DOCUMENT_VERSION_KEY) ?? 0
+        sa.doc_json = doc.serde()
+        sa.version = std.num.max(db_ver, if file_ver > 0 { 1i64 } else { 0i64 })
+        sa.initialized = true
+        return .Ok(())
+    }
+    // One-time migration from SQLite app_state["shared-settings"] when settings.json is absent.
+    let (legacy_raw, legacy_ver) = match try db.read_settings_json() {
+        .Ok(pair) => pair,
+        .Err(e) => return .Err(e.message.clone()),
+    }
+    let doc = match parse_object_or_empty(legacy_raw) {
+        .Ok(v) => v,
+        .Err(_) => hostdb.J.object(),
+    }
+    if !doc.has(SETTINGS_DOCUMENT_VERSION_KEY) && !doc.keys().is_empty() {
+        doc.set(SETTINGS_DOCUMENT_VERSION_KEY, .Int(SETTINGS_DOCUMENT_VERSION))
+    }
+    let raw_out = doc.serde()
+    if !doc.keys().is_empty() {
+        hostd_core.replace_private_file(sa.path, "$raw_out\n") catch {
+            std.sys.IoError { .. } => return .Err("Failed migrating settings.json."),
+        }
+    }
+    sa.doc_json = raw_out
+    sa.version = legacy_ver
+    sa.initialized = true
+    .Ok(())
+}
+
+pub fn SettingsAuthority.read(mut sa: SettingsAuthority, mut db: EmbeddedDb) -> Result<(str, i64), str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    sa.ensure_loaded(mut db)?
+    .Ok((sa.doc_json.clone(), sa.version))
+}
+
+pub fn SettingsAuthority.write_full(
+    mut sa: SettingsAuthority,
+    mut db: EmbeddedDb,
+    next_doc: hostdb.J,
+    expected_version: Option<i64>,
+    allow_privacy_write: bool
+) -> Result<(str, i64), SettingsWriteErr>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if sa.ensure_loaded(mut db) is .Err(msg) { return .Err(.Io(msg)) }
+    if !next_doc.is_object() { return .Err(.Invalid("Settings document must be an object.")) }
+    if expected_version is .Some(exp) && exp != sa.version {
+        return .Err(.Conflict(sa.version))
+    }
+    let prev = match parse_object_or_empty(sa.doc_json) {
+        .Ok(v) => v,
+        .Err(msg) => return .Err(.Io(msg)),
+    }
+    if !allow_privacy_write {
+        let prev_priv = prev.copy_at("privacy").serde()
+        let next_priv = next_doc.copy_at("privacy").serde()
+        if prev_priv != next_priv {
+            return .Err(.PrivacyForbidden)
+        }
+    }
+    let stamped = next_doc.clone()
+    stamped.drop("experimentalRuntime")
+    let prev_disk_ver = prev.int_at(SETTINGS_DOCUMENT_VERSION_KEY) ?? 0
+    if !stamped.has(SETTINGS_DOCUMENT_VERSION_KEY) {
+        stamped.set(SETTINGS_DOCUMENT_VERSION_KEY, .Int(std.num.max(prev_disk_ver, SETTINGS_DOCUMENT_VERSION)))
+    }
+    let next_raw = stamped.serde()
+    if next_raw.len() > MAX_SETTINGS_BYTES {
+        return .Err(.Invalid("Settings document exceeds 16 MiB limit."))
+    }
+    hostd_core.replace_private_file(sa.path, "$next_raw\n") catch {
+        std.sys.IoError { .. } => return .Err(.Io("Failed writing settings.json.")),
+    }
+    let next_ver = sa.version + 1
+    // Keep SQLite mirror in sync for legacy readers/backups during transition.
+    db.write_settings_json_atomic(next_raw, next_ver) catch {
+        DbError { message } => return .Err(.Io("Failed syncing settings mirror: $message")),
+    }
+    sa.doc_json = next_raw.clone()
+    sa.version = next_ver
+    .Ok((next_raw, next_ver))
+}
+
+pub fn SettingsAuthority.patch_object(
+    mut sa: SettingsAuthority,
+    mut db: EmbeddedDb,
+    patch: hostdb.J,
+    allow_privacy_write: bool
+) -> Result<(str, i64), SettingsWriteErr>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if sa.ensure_loaded(mut db) is .Err(msg) { return .Err(.Io(msg)) }
+    if !patch.is_object() { return .Err(.Invalid("Settings patch must be an object.")) }
+    let merged = match parse_object_or_empty(sa.doc_json) {
+        .Ok(v) => v,
+        .Err(msg) => return .Err(.Io(msg)),
+    }
+    for k in patch.keys() {
+        let v = patch.copy_at(k)
+        if v.is_null() { merged.drop(k) } else { merged.set(k, move v) }
+    }
+    sa.write_full(mut db, merged, .None, allow_privacy_write)
+}

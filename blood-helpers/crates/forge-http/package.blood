@@ -1,0 +1,19 @@
+Package {
+    name: "forge_http"
+    entry: "forge_http.main"
+    deps: [
+        Dep { name: "brotli", source: .Blood, caps: [] }
+        Dep { name: "wire", caps: [] }
+        Dep { name: "transport", caps: [.Env, .Fs], allow_ffi: true }
+    ]
+    caps: [.Env, .Fs, .Stdio, .Net]
+    ffi: Ffi {
+        symbols: [
+            "pc_forge_fetch", "pc_forge_status", "pc_forge_size", "pc_forge_copy", "pc_forge_release",
+            "pc_forge_brotli", "pc_forge_native_decoding"
+        ]
+        common: Link { c_sources: ["exchange.c"] }
+        macos: Link { c_sources: ["brotli.c"], libs: ["compression"] }
+        windows: Link { include_dirs: ["vendor/include"] }
+    }
+}

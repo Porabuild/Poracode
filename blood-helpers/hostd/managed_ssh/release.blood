@@ -1,0 +1,110 @@
+namespace hostd_managed_ssh
+
+pub const DEFAULT_RELEASE_BASE_URL: str = "https://github.com/Porabuild/Poracode/releases/download"
+pub const RELEASE_BASE_URL_ENV: str = "PORACODE_RELEASE_BASE_URL"
+pub const MAX_CHECKSUMS_BYTES: u64 = 262144
+pub const MAX_PACKAGE_BYTES: u64 = 1073741824
+
+pub struct Release {
+    pub version: str
+    pub base_url: str
+}
+
+pub fn valid_release_version(version: str) -> bool {
+    if version.is_empty() || version.len() > 64 { return false }
+    let core = version.clone()
+    let pre: Option<str> = .None
+    if (try version.find("-")) is .Ok(dash) {
+        core = version[0..dash].clone()
+        pre = .Some(version[dash + 1..version.len()].clone())
+    }
+    let parts = core.split(".")
+    if parts.len() != 3 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < 48 || b > 57 { return false }
+        }
+    }
+    if pre is .Some(p) {
+        if p.is_empty() { return false }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+                b == 46 || b == 45
+            if !ok { return false }
+        }
+    }
+    true
+}
+
+pub fn Release.with_base_url(version: str, base_url: str) -> Result<Release, str> {
+    if !valid_release_version(version) {
+        return .Err("Invalid Poracode release version.")
+    }
+    if !base_url.starts_with("https://") {
+        return .Err("$RELEASE_BASE_URL_ENV must be an https address.")
+    }
+    let clean = base_url.clone()
+    while clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
+    .Ok(Release { version: version.clone(), base_url: clean })
+}
+
+pub fn Release.new(version: str) -> Result<Release, str> needs { std.sys.Env } {
+    let base = match std.sys.Env.var(RELEASE_BASE_URL_ENV) {
+        .Some(v) => {
+            let t = v.trim()
+            if t.is_empty() { DEFAULT_RELEASE_BASE_URL } else { t }
+        },
+        .None => DEFAULT_RELEASE_BASE_URL
+    }
+    Release.with_base_url(version, base)
+}
+
+pub fn Release.runtime_hash(r: Release) -> str needs { oscrypto.Native } {
+    let payload = std.bytes.Bytes.new()
+    payload.push_str("poracode-ssh-release-v1")
+    payload.push_byte(0)
+    payload.push_str(r.version)
+    let digest = oscrypto.sha256(payload) ?? []
+    std.enc.hex_str(digest)
+}
+
+pub fn Release.package_name(r: Release, target: str) -> str {
+    "poracode-${r.version}-$target.tar.gz"
+}
+
+pub fn Release.url(r: Release, file: str) -> str {
+    "${r.base_url}/v${r.version}/$file"
+}
+
+pub fn package_target(raw: str) -> Result<str, str> {
+    match raw.trim() {
+        "linux-x64" | "linux-arm64" | "darwin-x64" | "darwin-arm64" => .Ok(raw.trim()),
+        "unsupported-system" => .Err("Poracode can run over SSH on Linux and macOS only."),
+        "unsupported-processor" => .Err("Poracode has no package for the processor in this SSH machine."),
+        "unsupported-musl" => .Err("Poracode needs a glibc-based Linux. This SSH machine uses musl, as Alpine does."),
+        "unsupported-tar" => .Err("Install tar on the SSH machine, then connect again."),
+        _ => .Err("The SSH machine did not report which Poracode package it needs.")
+    }
+}
+
+pub fn parse_sha256sums(contents: str, file_name: str) -> Option<str> {
+    for raw in contents.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let sp: Option<u64> = .None
+        for i in 0..line.len() {
+            if line.byte(i) == 32 || line.byte(i) == 9 { sp = .Some(i); break }
+        }
+        let .Some(si) = sp else { continue }
+        let digest = std.text.ascii_lower_str(line[0..si].clone())
+        let rest = line[si..line.len()].trim()
+        if rest.starts_with("*") { rest = rest[1..rest.len()].clone() }
+        if rest == file_name && valid_lower_hex_sha256(digest) {
+            return .Some(digest)
+        }
+    }
+    .None
+}

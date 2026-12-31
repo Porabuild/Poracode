@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import blood from "../build/blood-helpers.cjs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,6 +77,15 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
       `resources/hostdb-writer/${helperTarget}/poracode-hostdb-writer${helperExtension}`,
     );
 
+    if (blood.includeBlood()) {
+      const [platform, arch] = target.replace(/^linuxmusl-/u, "linux-").split("-");
+      // A Windows server also installs the programs for its WSL distributions.
+      for (const { dir, files } of blood.layout(platform, [arch], platform === "win32")) {
+        required.add(`resources/blood-helpers/${dir}/manifest.json`);
+        for (const { target: folder, filename } of files)
+          required.add(`resources/blood-helpers/${dir}/${folder}/${filename}`);
+      }
+    }
     if (!advertised.has(target)) throw new Error(`native overlay does not advertise ${target}`);
   }
   return [...required].sort();

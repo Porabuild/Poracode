@@ -1,0 +1,8 @@
+namespace repro
+
+fn copied(s: str) -> str { if s.len() > 2 { s.clone() } else { "short" } }
+fn first(text: str) -> str {
+    let line = "$text."
+    copied(line[0..1])
+}
+pub fn main() { let _ = first("a") }

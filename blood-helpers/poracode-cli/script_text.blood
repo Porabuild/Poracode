@@ -1,0 +1,196 @@
+namespace poracode_cli
+
+// Text as the JavaScript side of Poracode treats it.
+pub fn script_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+pub fn script_trim(text: str) -> str {
+    let first: Option<u64> = .None
+    let end: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char_bounded(text, at, text.len())
+        if !script_space(c.c) { if first.is_none() { first = .Some(at) }; end = at + c.len }
+        at += c.len
+    }
+    if first is .Some(from) { text[from..end].clone() } else { "" }
+}
+
+// Control characters of a name or an error never reach the terminal.
+pub fn terminal_text(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char_bounded(text, at, text.len())
+        if c.c < 32 || (c.c >= 127 && c.c < 160) || c.c == 0x2028 || c.c == 0x2029 {
+            let code = hex_code(c.c)
+            out.push("\\u")
+            out.push("0000"[0..4 - code.len()])
+            out.push(code)
+        } else { out.push(text[at..at + c.len]) }
+        at += c.len
+    }
+    out
+}
+
+priv fn after_word(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() {
+        let c = std.text.decode_char_bounded(text, at, text.len())
+        if script_space(c.c) { break }
+        at += c.len
+    }
+    at
+}
+
+pub fn hex_code(code: u32) -> str {
+    let digits = ""
+    let started = false
+    for shift in [20u32, 16, 12, 8, 4, 0] {
+        let digit = (code >> shift) & 15
+        started = started || digit > 0
+        if started { digits.push("0123456789abcdef"[digit.to_u64()..digit.to_u64() + 1].clone()) }
+    }
+    digits
+}
+
+// A mark is ASCII in small letters.
+priv fn starts_folded(text: str, at: u64, mark: str) -> bool {
+    if at + mark.len() > text.len() { return false }
+    for i in 0..mark.len() { if small(text.byte(at + i)) != mark.byte(i) { return false } }
+    true
+}
+priv fn small(c: u8) -> u8 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+// One pass: after `mark`, separators accepted by `gap`, then the secret.
+priv fn hide(text: str, mark: str, gap: fn(str, u64) -> u64, secret: fn(str, u64) -> u64, shown: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        if starts_folded(text, at, mark) {
+            let from = gap(text, at + mark.len())
+            if from > at + mark.len() || mark == "poracode://" {
+                let end = secret(text, from)
+                if end > from { out.push(text[at..from]); out.push(shown); at = end; continue }
+            }
+        }
+        let c = std.text.decode_char_bounded(text, at, text.len())
+        out.push(text[at..at + c.len])
+        at += c.len
+    }
+    out
+}
+
+priv fn no_gap(_text: str, at: u64) -> u64 { at }
+
+priv fn spaces(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() {
+        let c = std.text.decode_char_bounded(text, at, text.len())
+        if !script_space(c.c) { break }
+        at += c.len
+    }
+    at
+}
+
+priv fn marks(text: str, from: u64, most: u64) -> u64 {
+    let at = from
+    let count: u64 = 0
+    while at < text.len() && count < most {
+        let c = std.text.decode_char_bounded(text, at, text.len())
+        if !script_space(c.c) && c.c != 34 && c.c != 61 && c.c != 58 && !(most == 6 && c.c == 39) { break }
+        at += c.len
+        count += 1
+    }
+    at
+}
+priv fn header_gap(text: str, from: u64) -> u64 { marks(text, from, 6) }
+priv fn key_gap(text: str, from: u64) -> u64 { marks(text, from, NO_LIMIT) }
+
+priv fn token_run(text: str, from: u64, code: bool) -> u64 {
+    let at = from
+    while at < text.len() {
+        let c = text.byte(at)
+        let good = std.text.is_ascii_alpha(c) || (c >= 48 && c <= 57) || c == 95 || c == 45 || (if code { c == 43 || c == 47 || c == 61 } else { c == 46 })
+        if !good { break }
+        at += 1
+    }
+    at
+}
+priv fn header_secret(text: str, from: u64) -> u64 {
+    // A scheme word such as "Bearer" is left for its own pass.
+    if starts_folded(text, from, "bearer") && spaces(text, from + 6) > from + 6 { return from }
+    let end = token_run(text, from, false)
+    if end - from < 16 { from } else { end }
+}
+
+// Whether a pass of `redacted` can find something. Most lines have neither a
+// word that comes before a secret nor a long run of its characters.
+priv fn may_hide(text: str) -> bool {
+    let run: u64 = 0
+    for at in 0..text.len() {
+        let c = small(text.byte(at))
+        let part = (c >= 97 && c <= 122) || (c >= 47 && c <= 57) || c == 95 || c == 45 || c == 43 || c == 61
+        run = if part { run + 1 } else { 0 }
+        if run >= 43 { return true }
+        if c == 97 && starts_folded(text, at, "authorization") { return true }
+        if c == 98 && starts_folded(text, at, "bearer") { return true }
+        if c == 112 && (starts_folded(text, at, "poracode://") || starts_folded(text, at, "poracode_secret_storage_key")) { return true }
+    }
+    false
+}
+
+// Credentials never appear in a message, whoever wrote it.
+pub fn redacted(source: str) -> str {
+    if !may_hide(source) { return source.clone() }
+    let text = hide(source, "poracode://", no_gap, after_word, "[redacted]")
+    text = hide(text, "authorization", header_gap, header_secret, "[redacted]")
+    text = hide(text, "bearer", spaces, after_word, "[redacted]")
+    text = hide(text, "poracode_secret_storage_key", key_gap, after_word, "[redacted]")
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let end = token_run(text, at, true)
+        if end - at >= 43 { out.push("[redacted]"); at = end; continue }
+        if end == at { end = at + std.text.decode_char_bounded(text, at, text.len()).len }
+        out.push(text[at..end])
+        at = end
+    }
+    out
+}
+
+// Rows under their headers. A long cell is shown whole, but it does not widen its column.
+pub fn table(headers: [str], rows: Vec<Vec<str>>) -> str {
+    if rows.is_empty() { return "None.\n" }
+    let widths: Vec<u64> = []
+    let cells: Vec<Vec<str>> = [headers.to_vec()]
+    for row in rows { cells.push(row.map(|cell| terminal_text(cell))) }
+    for i in 0..headers.len() {
+        let width: u64 = 0
+        for row in cells { width = std.num.max(width, units(row[i])) }
+        widths.push(std.num.min(width, 48))
+    }
+    let out = ""
+    for row in cells {
+        let line = ""
+        for i in 0..row.len() {
+            if i > 0 { line.push("  ") }
+            line.push(row[i])
+            for _ in units(row[i])..std.num.max(widths[i], units(row[i])) { line.push(" ") }
+        }
+        let end = script_trim("|$line")
+        out.push(end[1..end.len()])
+        out.push("\n")
+    }
+    out
+}
+
+pub fn comma_list(items: Vec<str>, empty: str) -> str {
+    if items.is_empty() { return empty.clone() }
+    let out = ""
+    for i in 0..items.len() { if i > 0 { out.push(", ") }; out.push(terminal_text(items[i])) }
+    out
+}
+
+pub fn yes_no(flag: bool) -> str { if flag { "yes" } else { "no" } }

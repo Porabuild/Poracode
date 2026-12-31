@@ -1,0 +1,311 @@
+namespace hostd_managed_ssh
+
+pub const MAX_SSH_REQUEST_BYTES: u64 = 1048576
+
+priv fn default_ssh_cmd() -> str {
+    if std.os.target() is .Windows { "ssh.exe" } else { "ssh" }
+}
+
+priv fn default_scp_cmd() -> str {
+    if std.os.target() is .Windows { "scp.exe" } else { "scp" }
+}
+
+priv fn default_keyscan_cmd() -> str {
+    if std.os.target() is .Windows { "ssh-keyscan.exe" } else { "ssh-keyscan" }
+}
+
+priv fn default_keygen_cmd() -> str {
+    if std.os.target() is .Windows { "ssh-keygen.exe" } else { "ssh-keygen" }
+}
+
+pub fn valid_ssh_exec_cmd_for_os(cmd: str, is_windows: bool) -> bool {
+    if cmd.is_empty() { return false }
+    for i in 0..cmd.len() {
+        let b = cmd.byte(i)
+        if b == 0 || b == 10 || b == 13 { return false }
+    }
+    if is_windows {
+        let end = cmd.len()
+        while end > 0 && (cmd.byte(end - 1) == 46 || cmd.byte(end - 1) == 32) { end -= 1 }
+        let lower = std.text.ascii_lower_str(cmd[0..end].clone())
+        if lower.ends_with(".bat") || lower.ends_with(".cmd") { return false }
+    }
+    true
+}
+
+pub fn valid_ssh_exec_cmd(cmd: str) -> bool {
+    valid_ssh_exec_cmd_for_os(cmd, std.os.target() is .Windows)
+}
+
+priv fn handle_exec_script(params: hostdb.J, timeout_ms: u64, cancel_on_eof: bool) -> Result<hostdb.J, str> needs { ProcNative } {
+    let .Some(script) = params.owned_at("script") else { return .Err("Missing script.") }
+    if script.len() > MAX_SSH_REQUEST_BYTES { return .Err("SSH script exceeded its input limit.") }
+    let .Some(raw_args) = params.array_at("args") else { return .Err("Missing SSH script arguments.") }
+    if raw_args.len() > 256 { return .Err("Too many SSH script arguments.") }
+    let target = params.owned_at("target") ?? return .Err("Missing target.")
+    let args = ssh_base_args(params, false)?
+    args.push("--")
+    args.push(target)
+    args.push("sh"); args.push("-s"); args.push("--")
+    let arg_bytes: u64 = 0
+    for v in raw_args {
+        let .Some(s) = v.as_str() else { return .Err("Invalid SSH script argument.") }
+        arg_bytes += s.len()
+        if s.len() > 4096 || arg_bytes > MAX_SSH_REQUEST_BYTES {
+            return .Err("SSH script arguments exceeded their input limit.")
+        }
+        args.push(posix_quote_remote_argument(s.to_owned())?)
+    }
+    let cmd = params.owned_at("sshCommand") ?? default_ssh_cmd()
+    if cmd.is_empty() { cmd = default_ssh_cmd() }
+    if !valid_ssh_exec_cmd(cmd) { return .Err("Invalid SSH command.") }
+    let to_ms = std.num.clamp(params.unsigned_at("timeoutMs") ?? timeout_ms, 1u64, 3600000u64)
+    let stdout = run_command(cmd, args, RunCommandOpts { stdin_opt: .Some(script), timeout_ms: to_ms, keep_tail: true, cancel_on_eof, max_output: MAX_PROC_OUTPUT })?
+    let out = hostdb.J.object()
+    out.set_text("stdout", stdout)
+    .Ok(out)
+}
+
+priv fn handle_archive_upload(params: hostdb.J, cancel_on_eof: bool) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative, ProcNative } {
+    let hash = params.owned_at("hash") ?? return .Err("Missing hash.")
+    if !valid_lower_hex_sha256(hash) { return .Err("Invalid SSH runtime hash.") }
+    let archive_path = params.owned_at("archivePath") ?? return .Err("Missing archivePath.")
+    let remote_path = params.owned_at("remotePath") ?? return .Err("Missing remotePath.")
+    if !valid_upload_archive_path(remote_path, hash) { return .Err("Invalid SSH runtime upload path.") }
+    let archive_sha = params.owned_at("archiveSha256") ?? return .Err("Missing archiveSha256.")
+    let target = params.owned_at("target") ?? return .Err("Missing target.")
+    let parent = std.path.parent_in(std.path.host_flavor(), archive_path) ?? "."
+    let _ = verify_cached_identity(CachedIdentityCheck { archive_path: archive_path.clone(), cache_dir: parent.clone(), hash, expected_sha256: archive_sha.clone() })?
+    let staged = verified_upload_copy(archive_path, archive_sha, parent)?
+    defer { let _ = try { std.sys.Fs.remove(staged)?; true } catch { std.sys.IoError { .. } => false } }
+    let cmd = params.owned_at("scpCommand") ?? default_scp_cmd()
+    if cmd.is_empty() { cmd = default_scp_cmd() }
+    if !valid_ssh_exec_cmd(cmd) { return .Err("Invalid SCP command.") }
+    let args = ssh_base_args(params, true)?
+    args.push("--")
+    args.push(staged.clone())
+    args.push("$target:$remote_path")
+    let to_ms = std.num.clamp(params.unsigned_at("timeoutMs") ?? 600000u64, 1u64, 3600000u64)
+    let _ = run_command(cmd, args, RunCommandOpts { timeout_ms: to_ms, cancel_on_eof, max_output: PROBE_PROC_OUTPUT })?
+    let out = hostdb.J.object(); out.set("uploaded", .Bool(true))
+    .Ok(out)
+}
+
+priv fn handle_runtime_install(params: hostdb.J, cancel_on_eof: bool) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative, ProcNative } {
+    let hash = params.owned_at("hash") ?? return .Err("Missing hash.")
+    if !valid_lower_hex_sha256(hash) { return .Err("Invalid SSH runtime hash.") }
+    let upload_id = params.owned_at("uploadId") ?? return .Err("Missing uploadId.")
+    if upload_id.is_empty() || upload_id.len() > 64 { return .Err("Invalid SSH runtime upload id.") }
+    for i in 0..upload_id.len() {
+        let b = upload_id.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102) || b == 45) {
+            return .Err("Invalid SSH runtime upload id.")
+        }
+    }
+    let archive_path = params.owned_at("archivePath") ?? return .Err("Missing archivePath.")
+    let cache_dir = params.owned_at("cacheDir") ?? return .Err("Missing cacheDir.")
+    let probe_script = params.owned_at("probeScript") ?? return .Err("Missing probeScript.")
+    let prepare_script = params.owned_at("prepareScript") ?? return .Err("Missing prepareScript.")
+    let install_script = params.owned_at("installScript") ?? return .Err("Missing installScript.")
+    if probe_script.len() > 262144 || prepare_script.len() > 262144 || install_script.len() > 524288 {
+        return .Err("SSH runtime install script exceeds its byte limit.")
+    }
+    let target = params.owned_at("target") ?? return .Err("Missing target.")
+    let ssh_cmd = params.owned_at("sshCommand") ?? default_ssh_cmd()
+    if ssh_cmd.is_empty() { ssh_cmd = default_ssh_cmd() }
+    let scp_cmd = params.owned_at("scpCommand") ?? default_scp_cmd()
+    if scp_cmd.is_empty() { scp_cmd = default_scp_cmd() }
+    if !valid_ssh_exec_cmd(ssh_cmd) || !valid_ssh_exec_cmd(scp_cmd) {
+        return .Err("Invalid SSH or SCP command.")
+    }
+    let cmd_to = std.num.clamp(params.unsigned_at("commandTimeoutMs") ?? 60000u64, 1u64, 60000u64)
+    let inst_to = std.num.clamp(params.unsigned_at("installTimeoutMs") ?? 600000u64, 1u64, 3600000u64)
+    let lock_wait = std.num.clamp(params.unsigned_at("lockWaitMs") ?? 540000u64, 1u64, 3600000u64)
+    let archive_sha = params.owned_at("archiveSha256") ?? return .Err("Missing archiveSha256.")
+
+    let p_args = ssh_base_args(params, false)?
+    p_args.push("--"); p_args.push(target.clone()); p_args.push("sh"); p_args.push("-s"); p_args.push("--"); p_args.push(hash.clone())
+    let probe_out = run_command(ssh_cmd, p_args, RunCommandOpts { stdin_opt: .Some(probe_script), timeout_ms: cmd_to, cancel_on_eof, max_output: PROBE_PROC_OUTPUT })?
+    let lines = probe_out.trim().split("\n")
+    if !lines.is_empty() && lines[lines.len() - 1].trim() == "ready" {
+        let out = hostdb.J.object(); out.set("installed", .Bool(false))
+        return .Ok(out)
+    }
+    let _ = verify_cached_identity(CachedIdentityCheck { archive_path: archive_path.clone(), cache_dir: cache_dir.clone(), hash: hash.clone(), expected_sha256: archive_sha.clone() })?
+    let staged = verified_upload_copy(archive_path, archive_sha, cache_dir)?
+    defer { let _ = try { std.sys.Fs.remove(staged)?; true } catch { std.sys.IoError { .. } => false } }
+    let prep_args = ssh_base_args(params, false)?
+    prep_args.push("--"); prep_args.push(target.clone()); prep_args.push("sh"); prep_args.push("-s"); prep_args.push("--")
+    let _ = run_command(ssh_cmd, prep_args, RunCommandOpts { stdin_opt: .Some(prepare_script), timeout_ms: cmd_to, cancel_on_eof, max_output: PROBE_PROC_OUTPUT })?
+    let archive_name = "$hash-$upload_id.tar.gz"
+    let scp_args = ssh_base_args(params, true)?
+    scp_args.push("--"); scp_args.push(staged.clone()); scp_args.push("$target:.poracode/ssh/uploads/$archive_name")
+    let _ = run_command(scp_cmd, scp_args, RunCommandOpts { timeout_ms: inst_to, cancel_on_eof, max_output: PROBE_PROC_OUTPUT })?
+    let inst_args = ssh_base_args(params, false)?
+    inst_args.push("--"); inst_args.push(target); inst_args.push("sh"); inst_args.push("-s"); inst_args.push("--")
+    inst_args.push(hash); inst_args.push(archive_name); inst_args.push(std.text.show(lock_wait))
+    let _ = run_command(ssh_cmd, inst_args, RunCommandOpts { stdin_opt: .Some(install_script), timeout_ms: inst_to, cancel_on_eof, max_output: PROBE_PROC_OUTPUT })?
+    let out = hostdb.J.object(); out.set("installed", .Bool(true))
+    .Ok(out)
+}
+
+priv fn handle_write_known_hosts(params: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, hostd_core.SignalNative } {
+    let path = params.owned_at("path") ?? return .Err("Missing path.")
+    let .Some(lines) = params.array_at("lines") else { return .Err("Missing lines.") }
+    let body = std.bytes.Bytes.new()
+    body.push_str("# Poracode environment host keys (accepted).\n# Regenerated by an explicit manage re-trust; edits are not preserved.\n")
+    for item in lines {
+        let .Some(raw_line) = item.as_str() else { return .Err("Invalid known-hosts line.") }
+        let line = raw_line.to_owned()
+        if line.contains("\n") || line.contains("\r") || line.len() > 32768 {
+            return .Err("Invalid known-hosts line.")
+        }
+        let parsed = parse_keys(line)?
+        if parsed.len() != 1 { return .Err("Invalid known-hosts line.") }
+        body.push_str(line)
+        body.push_byte(10)
+    }
+    let parent = std.path.parent_in(std.path.host_flavor(), path) ?? return .Err("Known-hosts path has no parent.")
+    std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => return .Err("Failed to create known-hosts directory.") }
+    if (hostd_core.lstat_info(path) is .Ok(.Some(st)) && st.kind == hostd_core.FS_KIND_SYMLINK) {
+        return .Err("Known-hosts path cannot be a symlink.")
+    }
+    hostd_core.replace_private_file(path, body) catch {
+        std.sys.IoError { .. } => return .Err("Failed to write known-hosts file.")
+    }
+    let out = hostdb.J.object(); out.set("written", .Bool(true))
+    .Ok(out)
+}
+
+pub fn dispatch_ssh_op(op: str, params: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Env, std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative, hostdb.Zlib, ProcNative } {
+    let home_key = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    dispatch_ssh_op_with_home(op, params, false, std.sys.Env.var(home_key))
+}
+
+pub fn dispatch_ssh_op_with_cancel(op: str, params: hostdb.J, cancel_on_eof: bool) -> Result<hostdb.J, str>
+    needs { std.sys.Env, std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative, hostdb.Zlib, ProcNative } {
+    let home_key = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    dispatch_ssh_op_with_home(op, params, cancel_on_eof, std.sys.Env.var(home_key))
+}
+
+pub fn dispatch_ssh_op_with_home(op: str, params: hostdb.J, cancel_on_eof: bool, home_dir: Option<str>) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative, hostdb.Zlib, ProcNative } {
+    let timeout_ms = std.num.clamp(params.unsigned_at("timeoutMs") ?? 15000u64, 1u64, 60000u64)
+    match op {
+        "host.ssh.bundle.build" => build_bundle(params),
+        "host.ssh.archive.read" => read_archive(params),
+        "host.ssh.archive.upload" => handle_archive_upload(params, cancel_on_eof),
+        "host.ssh.runtime.install" => handle_runtime_install(params, cancel_on_eof),
+        "host.ssh.execScript" => handle_exec_script(params, timeout_ms, cancel_on_eof),
+        "host.ssh.resolveTarget" => {
+            let target = params.owned_at("target") ?? return .Err("Missing target.")
+            if !valid_ssh_target(target) { return .Err("Invalid SSH target.") }
+            let cmd = params.owned_at("sshCommand") ?? default_ssh_cmd()
+            if cmd.is_empty() { cmd = default_ssh_cmd() }
+            if !valid_ssh_exec_cmd(cmd) { return .Err("Invalid SSH command.") }
+            let args: Vec<str> = ["-G"]
+            if params.owned_at("sshConfigFile") is .Some(f) {
+                if !valid_ssh_path_arg(f, false) { return .Err("Invalid SSH config file.") }
+                args.push("-F"); args.push(f)
+            }
+            if params.unsigned_at("port") is .Some(p) {
+                if p >= 1 && p <= 65535 { args.push("-p"); args.push(std.text.show(p)) }
+            }
+            args.push("--")
+            args.push(target)
+            let output = run_command(cmd, args, RunCommandOpts { timeout_ms, cancel_on_eof, max_output: PROBE_PROC_OUTPUT })?
+            match parse_target_config(output) {
+                .Some(res) => .Ok(res),
+                .None => .Err("The SSH target could not be resolved to a host and port.")
+            }
+        },
+        "host.ssh.probe" => {
+            let host = params.owned_at("host") ?? return .Err("Missing host.")
+            if !valid_ssh_host_arg(host) { return .Err("Invalid SSH host.") }
+            let cmd = params.owned_at("keyscanCommand") ?? default_keyscan_cmd()
+            if cmd.is_empty() { cmd = default_keyscan_cmd() }
+            if !valid_ssh_exec_cmd(cmd) { return .Err("Invalid SSH keyscan command.") }
+            let port = params.unsigned_at("port") ?? 0
+            if port < 1 || port > 65535 { return .Err("Invalid SSH port.") }
+            let secs = std.num.clamp((timeout_ms + 999) / 1000, 1u64, 60u64)
+            let args: Vec<str> = ["-T", std.text.show(secs), "-p", std.text.show(port), "--", host]
+            let output = run_command(cmd, args, RunCommandOpts { timeout_ms, cancel_on_eof, max_output: PROBE_PROC_OUTPUT })?
+            let keys = parse_keys(output)?
+            if keys.len() == 0 { return .Err("The SSH host did not offer a usable host key.") }
+            let first_key = if keys.at(0) is .Some(fk) { fk.to_owned() } else { hostdb.J.Null }
+            let out = hostdb.J.object()
+            out.set("preferred", move first_key)
+            out.set("observations", move keys)
+            .Ok(out)
+        },
+        "host.ssh.readSystemTrust" => {
+            let cmd = params.owned_at("keygenCommand") ?? default_keygen_cmd()
+            if cmd.is_empty() { cmd = default_keygen_cmd() }
+            if !valid_ssh_exec_cmd(cmd) { return .Err("Invalid SSH keygen command.") }
+            let lookup = params.owned_at("lookupName") ?? return .Err("Missing lookupName.")
+            if !valid_ssh_host_arg(lookup) { return .Err("Invalid SSH lookup name.") }
+            let obs = hostdb.J.array()
+            if home_dir is .Some(home) {
+                let kh = std.path.join(std.path.join(home, ".ssh"), "known_hosts")
+                let args: Vec<str> = ["-F", lookup.clone(), "-f", kh]
+                if run_command(cmd, args, RunCommandOpts { timeout_ms, cancel_on_eof, max_output: PROBE_PROC_OUTPUT }) is .Ok(output) {
+                    if parse_keys(output) is .Ok(parsed) {
+                        for i in 0..parsed.len() {
+                            if parsed.at(i) is .Some(k) {
+                                let fp = k.owned_at("fingerprint") ?? ""
+                                let kt = k.owned_at("keyType") ?? ""
+                                let dup = for j in 0..obs.len() {
+                                    if obs.at(j) is .Some(ex) && ex.owned_at("fingerprint") == .Some(fp.clone()) && ex.owned_at("keyType") == .Some(kt.clone()) {
+                                        break true
+                                    }
+                                } else { false }
+                                if !dup { obs.push(k.to_owned()) }
+                            }
+                        }
+                    }
+                }
+            }
+            let out = hostdb.J.object()
+            out.set_text("lookupName", lookup)
+            out.set("observations", move obs)
+            .Ok(out)
+        },
+        "host.ssh.writeKnownHosts" => handle_write_known_hosts(params),
+        _ => .Err("Unknown native SSH trust operation.")
+    }
+}
+
+pub fn serve_transport(cancel_on_eof: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, ProcNative } {
+    let _ = hostd_core.SignalNative.init()
+    let reader = hostd_transport.FdLineReader.new()
+    loop {
+        let .Some((line, overflow)) = reader.read_line(0, MAX_SSH_REQUEST_BYTES) else { return 0 }
+        let reply = if overflow {
+            "{\"ok\":false,\"error\":\"SSH transport request exceeded its limit.\"}"
+        } else {
+            match (try std.text.from_utf8_slice(line)) {
+                .Err(_) => "{\"ok\":false,\"error\":\"Invalid SSH transport request.\"}",
+                .Ok(text) => {
+                    let parsed = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => hostdb.J.Null }
+                    if !parsed.is_object() {
+                        "{\"ok\":false,\"error\":\"Invalid SSH transport request.\"}"
+                    } else {
+                        let op = parsed.owned_at("op") ?? ""
+                        let params = parsed.copy_at("params")
+                        match dispatch_ssh_op_with_cancel(op, params, cancel_on_eof) {
+                            .Ok(val) => "{\"ok\":true,\"result\":${val.serde()}}",
+                            .Err(msg) => "{\"ok\":false,\"error\":${hostd_core.json_escape(msg)}}"
+                        }
+                    }
+                }
+            }
+        }
+        let _ = try { std.sys.Stdio.write_out_no_sigpipe("$reply\n")?; true } catch { std.sys.IoError { .. } => return 1 }
+        if cancel_on_eof { return 0 }
+    }
+}

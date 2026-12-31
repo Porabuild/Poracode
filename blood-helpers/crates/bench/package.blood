@@ -1,0 +1,18 @@
+Package {
+    name: "bench"
+    entry: "bench.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "router", caps: [], allow_ffi: true }
+        Dep { name: "provider_transport", caps: [], allow_ffi: true }
+        Dep { name: "wire", caps: [] }
+        Dep { name: "framing", caps: [] }
+        Dep { name: "terminal", caps: [], allow_ffi: true }
+        Dep { name: "supervisor", caps: [] }
+        Dep { name: "provider_registry", caps: [] }
+        Dep { name: "workflow", caps: [] }
+        Dep { name: "streams", caps: [] }
+        Dep { name: "acp", caps: [] }
+    ]
+    caps: [.Env, .Stdio]
+}

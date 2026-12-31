@@ -1,0 +1,171 @@
+namespace codex
+
+test "a_request_left_unanswered_times_out_and_its_late_reply_is_dropped" {
+    let c = Client.new()
+    let h = Recorder {}
+    c.bound_requests = true
+    let _ = c.thread_unsubscribe("t1", 10)?
+    assert c.next_deadline() == .Some(30010)
+    let _ = c.tick(30009)?
+    assert c.busy()
+    let timeout = try c.tick(30010)
+    assert timeout is .Err(e) && e.describe() == "Timed out waiting for Codex app-server response to thread/unsubscribe."
+    assert c.next_deadline().is_none()
+    let _ = c.thread_unsubscribe("t1", 30020)?
+    assert feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?.done.is_none() && c.busy()
+    assert feed(mut c, r#"{"id":2,"result":{}}"#, mut h)?.done is .Some(.Acknowledged)
+}
+
+test "a_resume_is_given_longer_and_a_started_turn_has_no_limit" {
+    let c = Client.new()
+    let h = Recorder {}
+    c.bound_requests = true
+    let _ = c.thread_resume(ThreadResume { thread_id: "t1" }, 7)?
+    assert c.next_deadline() == .Some(120007)
+    let _ = feed(mut c, r#"{"id":1,"result":{"thread":{"id":"t1"}}}"#, mut h)?
+    let _ = run_turn(mut c, mut h)?
+    assert c.next_deadline() == .Some(30000)
+    let _ = turn_ok(mut c, 2, "u1", mut h)?
+    assert c.next_deadline().is_none() && c.busy()
+    assert done_turn(completed(mut c, "thread-1", "u1", "completed", mut h)?, "u1", "completed")
+    let _ = run_turn(mut c, mut h)?
+    let late = try c.tick(30000)
+    assert late is .Err(.TimedOut(method)) && method == "turn/start"
+}
+
+test "the owner deadline is preserved across a request" {
+    let c = Client.new()
+    let h = Recorder {}
+    c.bound_requests = true
+    c.outer_deadline = .Some(15000)
+    let _ = c.read_config("/work", 100)?
+    assert c.next_deadline() == .Some(15000)
+    let _ = feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?
+    assert c.next_deadline() == .Some(15000) && !c.busy()
+}
+
+test "initialize_sends_client_info_capabilities_and_the_initialized_notification" {
+    let c = Client.new()
+    let h = Recorder {}
+    let req = written(hello(mut c)?)?
+    assert wire.string(req, "jsonrpc") == "2.0" && wire.field(req, "id").as_u64() == .Some(1)
+    assert wire.string(req, "method") == "initialize"
+    let params = wire.field(req, "params")
+    let info = wire.field(params, "clientInfo")
+    let caps = wire.field(params, "capabilities")
+    assert wire.string(info, "name") == "poracode" && wire.string(info, "version") == "0.1.0"
+    assert info.get_view("title").is_none() && wire.field(caps, "experimentalApi") == .Bool(true)
+    assert wire.field(caps, "requestAttestation") == .Bool(false)
+    let reply = feed(mut c, initialize_reply(), mut h)?
+    let ready = written(reply)?
+    assert wire.string(ready, "method") == "initialized" && ready.len() == 2
+    assert ready.get_view("id").is_none() && ready.get_view("params").is_none()
+    assert reply.done is .Some(.Initialized(init)) && init.user_agent == "codex-app-server/0.1.0" &&
+        init.codex_home == "/home/test/.codex" && init.platform_family == "unix" && init.platform_os == "linux"
+}
+
+test "initialize_reports_a_json_rpc_error" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = hello(mut c)?
+    let raw = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params","data":{"field":"clientInfo"}}}"#
+    let reply = try feed(mut c, raw, mut h)
+    assert reply is .Err(.Rpc(e)) && e.code == -32602 && e.message == "Invalid params" &&
+        e.data is .Some(data) && wire.string(data, "field") == "clientInfo"
+    assert !c.busy()
+}
+
+test "thread_start_returns_the_thread_id_and_sends_the_thread_params" {
+    let c = Client.new()
+    let h = Recorder {}
+    let options = ThreadOptions {
+        model: .Some("gpt-5"), approval_policy: .Some("on-request"), approvals_reviewer: .Some("user"),
+        sandbox: .Some("workspace-write"), config: .Some(wire.parse(r#"{"model_reasoning_effort":"high"}"#)?),
+        base_instructions: .Some("Be brief.")
+    }
+    let req = written(c.thread_start(ThreadStart { cwd: "/work/project", options }, 0)?)?
+    let params = wire.field(req, "params")
+    assert wire.string(req, "method") == "thread/start"
+    assert wire.string(params, "cwd") == "/work/project" && wire.string(params, "model") == "gpt-5"
+    assert wire.string(params, "approvalPolicy") == "on-request" && wire.string(params, "approvalsReviewer") == "user"
+    assert wire.string(params, "sandbox") == "workspace-write" && wire.string(params, "baseInstructions") == "Be brief."
+    assert wire.string(wire.field(params, "config"), "model_reasoning_effort") == "high"
+    let _ = feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"thread-1"}}}"#, mut h)?
+    let reply = feed(mut c, r#"{"id":1,"result":{"thread":{"id":"thread-1"},"model":"gpt-5","modelProvider":"openai","cwd":"/work/project"}}"#, mut h)?
+    assert reply.done is .Some(.Thread(t)) && t.thread_id == "thread-1" && t.model == .Some("gpt-5") &&
+        t.model_provider == .Some("openai") && wire.string(t.raw, "cwd") == "/work/project"
+}
+
+test "thread_start_notifications_are_delivered_before_the_next_turn" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = c.thread_start(ThreadStart { cwd: "/work" }, 0)?
+    let _ = feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"thread-1"}}}"#, mut h)?
+    let _ = feed(mut c, r#"{"id":1,"result":{"thread":{"id":"thread-1"}}}"#, mut h)?
+    assert h.notices.is_empty() && c.pending_notifications() == 1
+    let _ = run_turn(mut c, mut h)?
+    assert h.notices.len() == 1 && h.notices[0] is .ThreadStarted { thread_id, .. } && thread_id == "thread-1"
+    let _ = turn_ok(mut c, 2, "u1", mut h)?
+    let _ = completed(mut c, "thread-1", "u1", "completed", mut h)?
+    assert h.notices.len() == 2 && h.notices[1] is .TurnCompleted { .. }
+}
+
+test "thread_start_rejects_an_empty_cwd_without_writing" {
+    let c = Client.new()
+    let refused = try c.thread_start(ThreadStart { cwd: " " }, 0)
+    assert refused is .Err(.Invalid(detail)) && detail.contains("cwd")
+    assert !c.busy() && c.next_id == 1
+}
+
+test "thread_start_rejects_a_response_without_a_thread_id" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = c.thread_start(ThreadStart { cwd: "/work" }, 0)?
+    let result = try feed(mut c, r#"{"id":1,"result":{"thread":{}}}"#, mut h)
+    assert result is .Err(.Invalid(detail)) && detail.contains("thread")
+}
+
+test "server_error_text_is_what_the_app_server_said" {
+    let error = ClientError.Rpc(RpcError { code: -32000, message: "busy: try later" })
+    assert server_error_text(error.describe()) == "busy: try later"
+    assert server_error_text("session closed") == "session closed"
+    assert !error.is_unsupported_request()
+    assert ClientError.Rpc(RpcError.method_not_found("test")).is_unsupported_request()
+}
+
+test "a_busy_server_is_asked_again_and_the_time_is_told" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = c.thread_start(ThreadStart { cwd: "/work" }, 0)?
+    let busy = r#"{"id":1,"error":{"code":-32001,"message":"Server overloaded"}}"#
+    let delayed = feed(mut c, busy, mut h)?
+    assert delayed.write.is_none() && c.next_deadline() == .Some(100)
+    assert c.tick(99)?.write.is_none() && !c.can_read()
+    let future = "{\"id\":2,\"result\":{}}\n"
+    let pos: u64 = 0
+    assert !c.has_buffered_input(future)
+    let _ = c.pump(future, mut pos, false, clock(), mut h)?
+    assert pos == 0
+    let retry = written(c.tick(100)?)?
+    assert wire.string(retry, "method") == "thread/start" && wire.field(retry, "id").as_u64() == .Some(2)
+    let time = written(feed(mut c, r#"{"id":"t","method":"currentTime/read","params":{}}"#, mut h)?)?
+    assert wire.field(wire.field(time, "result"), "currentTimeAt").as_u64() == .Some(clock().unix_seconds)
+    let _ = feed(mut c, r#"{"id":2,"result":{"thread":{"id":"t"}}}"#, mut h)?
+    let _ = run_turn(mut c, mut h)?
+    for id in 3..5 {
+        let _ = c.receive(streams.error_response(std.json.Value.from_u64(id), -32001, "busy"), clock(), mut h)?
+        assert c.next_deadline() == .Some((id - 2) * 100)
+        assert c.tick(200)?.write.is_some()
+    }
+    let final_reply = try feed(mut c, r#"{"id":5,"error":{"code":-32001,"message":"Server overloaded"}}"#, mut h)
+    assert final_reply is .Err(.Rpc(e)) && e.code == -32001 && !c.busy()
+}
+
+test "a turn announced by notification cannot be retried on overload" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = run_turn(mut c, mut h)?
+    let _ = feed(mut c, r#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"live"}}}"#, mut h)?
+    let refusal = try feed(mut c, r#"{"id":1,"error":{"code":-32001,"message":"busy"}}"#, mut h)
+    assert refusal is .Err(.Rpc(e)) && e.code == -32001 && !c.busy() && c.next_deadline().is_none()
+}

@@ -234,7 +234,7 @@ pub(super) fn read(conn: &Connection, params: &Value) -> OpResult<Value> {
     let Some(location) = meta.location() else {
         return Ok(Value::Null);
     };
-    let config = crate::reader::project_selection_binding(
+    let config = crate::reader::project_persisted_config(
         serde_json::from_str(&thread.config)
             .map_err(|_| failed("Invalid terminal thread configuration."))?,
     );

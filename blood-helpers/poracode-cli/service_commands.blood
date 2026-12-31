@@ -1,0 +1,51 @@
+namespace poracode_cli
+
+// `service install`, `start`, `stop` and `restart`. They work on the service
+// of the installation that this program belongs to, and never adopt a host
+// that somebody started another way.
+priv const NOT_INSTALLED: str = "No background service is installed for this installation. Run poracode service install."
+priv const NOT_OURS: str = "A host already runs for this profile outside the background service. Stop it first with poracode stop."
+
+// What the service manager was asked to do, as the user should read it.
+pub fn change_service(action: str, root: str) -> str needs { Sys, Background } fails { Failure } {
+    let prefix = Background.prefix()?
+    let lock = PrefixLock.acquire(prefix, "service-$action")?
+    defer lock.release()
+    let service = Background.prepare(root)?
+    let installed = present(join(service.root, SERVICE_RECORD))?
+    if !installed && action != "install" { fail Failure { text: NOT_INSTALLED } }
+    let owner = inspect(service.root)
+    let running = if owner.owner == .Live { owner.pid ?? 0 } else { 0 }
+    if running == 0 && owner.owner != .Stopped { fail Failure { text: "host ownership is uncertain; service was left unchanged" } }
+    if running != 0 {
+        if !installed { fail Failure { text: NOT_OURS } }
+        Background.qualify(service, running) catch { Failure { text } => fail Failure { text: "$NOT_OURS ($text)" } }
+    }
+    match action {
+        "stop" => { if running != 0 { Background.stop(service, running)? }; return "stopped" },
+        "restart" => { if running != 0 { Background.restart(service, running, lock)?; return "running" } },
+        _ => { if running != 0 { return "running" } }
+    }
+    // The settings are checked first, so that a refusal does not leave a service that cannot start.
+    let _ = saved_serve_options(ServeOptions {}, service.root)?
+    if action == "install" { Background.install(service, lock)? } else { Background.start(service, lock)? }
+    "running"
+}
+
+pub fn run_service_change(action: str, o: StatusOptions) -> i64 needs { Sys } { provide { OwnBackground } { service_changed(action, o) } }
+
+priv fn service_changed(action: str, o: StatusOptions) -> i64 needs { Sys, Background } {
+    let state = change_service_at(action, o) catch { Failure { text } => return if o.json { report(text, true) } else { warn(text); 1 } }
+    if o.json { say_line(object([("service", quoted(action)), ("state", quoted(state))]).compact()) }
+    else { say_line(if state == "stopped" { "The background service is stopped. It starts again at the next login, or with poracode service start." } else { "The background service is installed and running." }) }
+    0
+}
+
+priv fn change_service_at(action: str, o: StatusOptions) -> str needs { Sys, Background } fails { Failure } {
+    let root = (o.root ?? default_host_root()).clone()
+    if o.prefix is .Some(prefix) {
+        same_installation(prefix, Background.prefix()?)?
+        if action != "install" && o.root.is_none() { root = service_registered_root(Background.prefix()?)? }
+    }
+    change_service(action, root)?
+}

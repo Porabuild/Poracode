@@ -1,0 +1,185 @@
+namespace subagents
+
+// Keep the registration order per parent. A prune only visits siblings and
+// cannot evict an active run or a run belonging to another parent.
+priv struct Parent { ids: Vec<str> = [], active: u64 = 0 }
+priv struct State {
+    runs: Map<str, Entry> = Map.new(),
+    parents: Map<str, Parent> = Map.new(),
+    sequence: u64 = 0
+}
+
+pub linear struct Registry {
+    priv bounds: Limits,
+    priv state: std.sync.Mutex<State>
+}
+
+pub fn Registry.new(limits: Limits) -> Registry {
+    Registry { bounds: limits, state: std.sync.Mutex.new(State {}) }
+}
+
+pub fn Registry.close(move registry: Registry) {
+    let Registry { state, .. } = move registry
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+pub fn Registry.limits(registry: Registry) -> Limits { registry.bounds }
+
+pub struct Registration {
+    pub parent_thread_id: str,
+    pub run_id: str,
+    pub child_thread_id: str,
+    pub label: str = ""
+}
+
+pub fn Registry.register(registry: Registry, request: Registration) fails { Error } {
+    if wire.trim(request.run_id).is_empty() { fail .EmptyId("run id") }
+    if wire.trim(request.parent_thread_id).is_empty() { fail .EmptyId("parent thread id") }
+    if wire.trim(request.child_thread_id).is_empty() { fail .EmptyId("child thread id") }
+    let limit = registry.bounds.max_active_per_parent
+    registry.state.with { mut state => register_child(mut state, request, limit)? }
+}
+
+priv fn register_child(mut state: State, request: Registration, limit: u64) fails { Error } {
+    let id = request.run_id
+    let parent = request.parent_thread_id
+    if state.runs.contains(id) { fail .DuplicateRun(id.clone()) }
+    let active = active_count(state, parent)
+    if active >= limit { fail .TooManyActive { parent_thread_id: parent.clone(), active, max: limit } }
+    let at = state.parents.ensure_str(parent, Parent {})
+    state.parents.with_value_mut(at) { mut owner =>
+        owner.active += 1
+        owner.ids.push(id.clone())
+    }
+    state.sequence += 1
+    state.runs.insert(id.clone(), Entry {
+        parent: parent.clone(), child: request.child_thread_id.clone(), label: request.label.clone(), sequence: state.sequence
+    })
+}
+
+priv fn active_index(state: State, id: str) -> u64 fails { Error } {
+    let .Some(at) = state.runs.index_of_str_opt(id) else { fail .UnknownRun(id.clone()) }
+    if state.runs.values_view()[at].status.is_terminal() { fail .RunNotActive(id.clone()) }
+    at
+}
+
+pub fn Registry.append_transcript(registry: Registry, id: str, delta: str) fails { Error } {
+    let limit = registry.bounds.max_transcript_chars
+    registry.state.with { mut state =>
+        let at = active_index(state, id)?
+        state.runs.with_value_mut(at) { mut entry => append(mut entry.tail, delta, limit) }
+    }
+}
+
+pub fn Registry.replace_transcript(registry: Registry, id: str, from_end: u64, len: u64, replacement: str) fails { Error } {
+    let limit = registry.bounds.max_transcript_chars
+    registry.state.with { mut state =>
+        let at = active_index(state, id)?
+        state.runs.with_value_mut(at) { mut entry => replace_tail(mut entry.tail, from_end, len, replacement, limit) }
+    }
+}
+
+pub fn Registry.settle(registry: Registry, id: str, status: Status) fails { Error } {
+    if !status.is_terminal() { fail .InvalidStatus }
+    let limit = registry.bounds.max_retained_settled_per_parent
+    registry.state.with { mut state => settle_child(mut state, id, status, limit)? }
+}
+
+priv fn settle_child(mut state: State, id: str, status: Status, limit: u64) fails { Error } {
+    let .Some(at) = state.runs.index_of_str_opt(id) else { fail .UnknownRun(id.clone()) }
+    let current = state.runs.values_view()[at]
+    if current.status.is_terminal() { return }
+    let parent = current.parent.clone()
+    state.runs.with_value_mut(at) { mut entry => entry.status = status }
+    let .Some(pos) = state.parents.index_of_str_opt(parent) else { return }
+    state.parents.with_value_mut(pos) { mut owner => owner.active -= 1 }
+    let owner = state.parents.values_view()[pos]
+    if owner.ids.len() - owner.active <= limit { return }
+    // One transition can exceed the cap by at most one. Evict the first
+    // collected result, falling back to the oldest settled run.
+    let .Some(victim) = oldest_settled(state.runs, owner.ids) else { return }
+    let _ = state.runs.remove(owner.ids[victim])
+    state.parents.with_value_mut(pos) { mut group => let _ = group.ids.try_remove(victim) }
+    if state.parents.values_view()[pos].ids.is_empty() { let _ = state.parents.remove(parent) }
+}
+
+priv fn oldest_settled(runs: Map<str, Entry>, ids: Vec<str>) -> Option<u64> {
+    let oldest: Option<u64> = .None
+    for i in 0..ids.len() {
+        let .Some(run) = runs.get_view(ids[i]) else { continue }
+        if !run.status.is_terminal() { continue }
+        if run.collected { return .Some(i) }
+        if oldest.is_none() { oldest = .Some(i) }
+    }
+    oldest
+}
+
+pub fn Registry.mark_collected(registry: Registry, id: str) -> bool {
+    registry.state.with { mut state =>
+        state.runs.modify(id) { mut entry => entry.collected = true }
+    }
+}
+
+pub fn Registry.run(registry: Registry, id: str) -> Option<Run> {
+    registry.run_tail(id, std.u64.MAX)
+}
+
+pub fn Registry.run_tail(registry: Registry, id: str, max_utf16_units: u64) -> Option<Run> {
+    registry.state.with { mut state =>
+        match state.runs.get_view(id) {
+            .Some(entry) => .Some(snapshot(id.clone(), entry, max_utf16_units)),
+            .None => .None
+        }
+    }
+}
+
+pub fn Registry.runs_for_parent(registry: Registry, parent: str) -> Vec<Run> {
+    registry.state.with { mut state =>
+        let result: Vec<Run> = []
+        if state.parents.get_view(parent) is .Some(owner) {
+            for id in owner.ids {
+                if state.runs.get_view(id) is .Some(entry) { result.push(snapshot(id.clone(), entry, std.u64.MAX)) }
+            }
+        }
+        result
+    }
+}
+
+pub fn Registry.summaries_for_parent(registry: Registry, parent: str) -> Vec<Summary> {
+    registry.state.with { mut state =>
+        let result: Vec<Summary> = []
+        if state.parents.get_view(parent) is .Some(owner) {
+            for id in owner.ids {
+                if state.runs.get_view(id) is .Some(entry) {
+                    result.push(Summary { run_id: id.clone(), label: entry.label.clone(), status: entry.status })
+                }
+            }
+        }
+        result
+    }
+}
+
+priv fn active_count(state: State, parent: str) -> u64 {
+    if state.parents.get_view(parent) is .Some(owner) { owner.active } else { 0 }
+}
+
+pub fn Registry.active_count_for_parent(registry: Registry, parent: str) -> u64 {
+    registry.state.with { mut state => active_count(state, parent) }
+}
+
+pub fn Registry.settled_count_for_parent(registry: Registry, parent: str) -> u64 {
+    registry.state.with { mut state =>
+        if state.parents.get_view(parent) is .Some(owner) { owner.ids.len() - owner.active } else { 0 }
+    }
+}
+
+pub fn Registry.remove_parent(registry: Registry, parent: str) -> u64 {
+    registry.state.with { mut state =>
+        let .Some(owner) = state.parents.remove(parent) else { return 0u64 }
+        for id in owner.ids { let _ = state.runs.remove(id) }
+        owner.ids.len()
+    }
+}
+
+pub fn Registry.len(registry: Registry) -> u64 { registry.state.with { mut state => state.runs.len() } }
+pub fn Registry.is_empty(registry: Registry) -> bool { registry.len() == 0 }

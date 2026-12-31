@@ -1,0 +1,90 @@
+namespace hostd_app_controls
+
+// Mirrors PROTECTED_SETTINGS_KEYS in native/hostd/src/app_controls/settings.rs.
+pub fn is_protected_setting_raw(key: str) -> bool {
+    match key {
+        "agentInstances" | "computerUseLockedUse" | "computerUseLockedUseDimDisplay"
+        | "acpRegistryInstalledAgents" | "acpRegistryAutoInstallOptOuts"
+        | "agentHookSupport" | "crossagentSelectionUsage" | "crossagentRoutingOverrides"
+        | "mcpServers" | "installedPlugins" | "disabledBuiltInMcpServers"
+        | "disabledBuiltInMcpTools" | "privacy" | "bloodHelpersBackend"
+        | "bloodFrontend" | "remoteAccessEnabled" | "remoteAccessLanAllowed"
+        | "remoteAccessLanEnabled" => true,
+        _ => false,
+    }
+}
+
+pub fn normalize_setting_key(key: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(key.len())
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if b == 45 || b == 95 { continue }
+        out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn is_protected_setting_key(key: str) -> bool {
+    let norm = normalize_setting_key(key)
+    match norm {
+        "agentinstances" | "computeruselockeduse" | "computeruselockedusedimdisplay"
+        | "acpregistryinstalledagents" | "acpregistryautoinstalloptouts"
+        | "agenthooksupport" | "crossagentselectionusage" | "crossagentroutingoverrides"
+        | "mcpservers" | "installedplugins" | "disabledbuiltinmcpservers"
+        | "disabledbuiltinmcptools" | "privacy" | "bloodhelpersbackend"
+        | "bloodfrontend" | "remoteaccessenabled" | "remoteaccesslanallowed"
+        | "remoteaccesslanenabled" => true,
+        _ => false,
+    }
+}
+
+// Mirrors native/hostd/src/shared_settings_keys.json (152 keys).
+pub fn is_shared_settings_key(key: str) -> bool {
+    match key {
+        "acpRegistryAutoInstallOptOuts" | "acpRegistryInstalledAgents" | "agentHookSupport"
+        | "agentInstances" | "agentSelectionUsage" | "agentSettings" | "agentTerminalFontSize"
+        | "audio" | "autoArchiveDoneAfterDays" | "autoMarkDoneOnPrMerge" | "autoShowTerminalPanel"
+        | "bloodFrontend" | "bloodHelpersBackend" | "browser" | "chatWidth" | "cliPickerTarget"
+        | "closeToTray" | "codeFontFamily" | "codeWordWrap" | "collapseTerminalComposer"
+        | "colorfulProjectBadges" | "commitDefaultAction" | "commitGenEffort" | "commitGenFast"
+        | "commitGenModel" | "commitGenProvider" | "commitGenSelection" | "computerUseLockedUse"
+        | "computerUseLockedUseDimDisplay" | "conflictResolverEffort" | "conflictResolverFast"
+        | "conflictResolverModel" | "conflictResolverPresentationMode"
+        | "conflictResolverProvider" | "conflictResolverSelection" | "crews"
+        | "crossagentHiddenModels" | "crossagentPausedProviders" | "crossagentRoutingGuide"
+        | "crossagentRoutingOverrides" | "crossagentSelectionUsage" | "customThemes"
+        | "disableCliHookPlugin" | "disabledAgents" | "disabledBuiltInMcpServers"
+        | "disabledBuiltInMcpTools" | "dismissedHookInstallProposals" | "dismissedPromotions"
+        | "editorLspEnabled" | "enabledMcpServers" | "experimentJudgeEffort"
+        | "experimentJudgeFast" | "experimentJudgeModel" | "experimentJudgeProvider"
+        | "experimentJudgeSelection" | "favoriteModels" | "followUpBehavior" | "gitReviewMode"
+        | "gitTextLanguage" | "guiChatFontSize" | "hiddenModels" | "homeScopeEnabled"
+        | "hostResourceAdmission" | "installedPlugins" | "interfaceContrast"
+        | "lastPresentationModeByAgent" | "lastUsedProjectDirs" | "launchAtStartup" | "locale"
+        | "machineScopeModes" | "machineSettings" | "mcpServers" | "memory" | "newThreadMode"
+        | "newsLineActivity" | "newsLineEnabled" | "notificationFilter" | "notificationSound"
+        | "notificationStatuses" | "notificationsEnabled" | "notifyL2Cli"
+        | "prAutomationDefault" | "prCreateMode" | "prMergeMethod" | "preventScreenLockWhen"
+        | "preventSleepWhen" | "privacy" | "providerConfigs" | "providerModelPreferences"
+        | "providerOrder" | "recentModels" | "remoteAccessAdvertisedUrl"
+        | "remoteAccessEnabled" | "remoteAccessLanAllowed" | "remoteAccessLanEnabled"
+        | "remoteAccessTailscaleHttps" | "remotePushEnabled" | "remotePushRedactContent"
+        | "scrollSpeed" | "searchExclude" | "searchUseIgnoreFiles" | "showAllPermissionModes"
+        | "sidebarGlassTint" | "sidebarHiddenShortcuts" | "sidebarShortcutOrder"
+        | "sidebarTranslucency" | "staleThreadUnloadMinutes" | "startMinimized"
+        | "terminalFontFamily" | "terminalPanelFontSize" | "terminalPosition" | "themeMode"
+        | "themePreset" | "threadDocksOrder" | "threadDocksOrderCustomized"
+        | "threadDocksPlacement" | "threadRemoveAction" | "titleGenEffort" | "titleGenFast"
+        | "titleGenModel" | "titleGenProvider" | "titleGenSelection" | "uiDensity"
+        | "uiFontFamily" | "usage" | "usageDisplayMode" | "windowsInternalShellPath"
+        | "windowsShellArguments" | "windowsShellPath" | "workspaces" | "worktreeBasePath"
+        | "worktreeStorageMode" | "wslCommitGenEffort" | "wslCommitGenFast"
+        | "wslCommitGenModel" | "wslCommitGenProvider" | "wslCommitGenSelection"
+        | "wslConflictResolverEffort" | "wslConflictResolverFast"
+        | "wslConflictResolverModel" | "wslConflictResolverPresentationMode"
+        | "wslConflictResolverProvider" | "wslConflictResolverSelection" | "wslCrews"
+        | "wslTitleGenEffort" | "wslTitleGenFast" | "wslTitleGenModel" | "wslTitleGenProvider"
+        | "wslTitleGenSelection" | "wslWorktreeBasePath" => true,
+        _ => false,
+    }
+}

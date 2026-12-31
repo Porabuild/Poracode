@@ -81,8 +81,23 @@ jobs:
     with:
       ref: ${{ needs.prepare.outputs.source_ref }}
 
-  build:
+  # One verified set per OS/CPU is reused verbatim by desktop and standalone.
+  blood_helpers:
     needs: prepare
+    if: ${{ !inputs.dry_run && needs.prepare.outputs.skip != 'true' }}
+    uses: ./.github/workflows/_blood-helpers.yml
+    with:
+      ref: ${{ needs.prepare.outputs.source_ref }}
+      release: true
+    secrets:
+      MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+      MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+  build:
+    needs: [prepare, blood_helpers]
     if: ${{ !inputs.dry_run && needs.prepare.outputs.skip != 'true' }}
     uses: ./.github/workflows/_build.yml
     with:
@@ -101,12 +116,13 @@ jobs:
 
   # ── Step 2b: Build and qualify the standalone server artifact ────
   server_artifact:
-    needs: prepare
+    needs: [prepare, blood_helpers]
     if: ${{ !inputs.dry_run && needs.prepare.outputs.skip != 'true' }}
     uses: ./.github/workflows/_server-artifact.yml
     with:
       ref: ${{ needs.prepare.outputs.source_ref }}
       version: ${{ needs.prepare.outputs.version }}
+      channel: nightly
       artifact_name: poracode-server-artifact
       tui_manifest: true
 

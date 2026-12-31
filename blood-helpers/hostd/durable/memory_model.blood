@@ -1,0 +1,206 @@
+namespace hostd_durable
+
+pub const DREAM_PROMPT_BUDGET: u64 = 19800
+pub const DREAM_PROTECTED_BUDGET: u64 = 2500
+pub const SCHEDULED_DREAM_MAX_CALLS: u64 = 12
+pub const MANUAL_DREAM_MAX_CALLS: u64 = 24
+pub const SCHEDULED_DREAM_WALL_BUDGET_MS: u64 = 600000
+pub const MANUAL_DREAM_WALL_BUDGET_MS: u64 = 360000
+pub const BUCKET_ROUND_SLICE: u64 = 2
+pub const DREAM_RETRY_MS: u64 = 900000
+
+// Never log raw prompts, answers, or model errors — map strictly to safe kind tokens.
+pub fn safe_error_kind(raw: str) -> str {
+    let low = std.text.ascii_lower_str(raw)
+    if low.contains("timeout") || low.contains("timed out") { return "timeout" }
+    if low.contains("cancel") { return "cancelled" }
+    if low.contains("rate") || low.contains("429") { return "rate-limited" }
+    if low.contains("auth") || low.contains("401") || low.contains("403") { return "auth" }
+    if low.contains("json") || low.contains("parse") || low.contains("schema") { return "invalid-output" }
+    if low.contains("unavailable") { return "unavailable" }
+    "model-error"
+}
+
+pub struct DreamFlight {
+    pub running: bool = false
+    pub finished: u64 = 0
+    pub cancel_epoch: u64 = 0
+    pub last_result: Option<str> = .None
+}
+
+pub fn DreamFlight.new() -> DreamFlight {
+    DreamFlight {}
+}
+
+pub fn fit_dream_candidates(candidates: Vec<hostdb.J>, budget_utf16: u64) -> (Vec<hostdb.J>, Vec<str>) {
+    let kept: Vec<hostdb.J> = []
+    let shown_ids: Vec<str> = []
+    let used: u64 = 0
+    for c in candidates {
+        let encoded = c.serde()
+        let cost = hostd_core.utf16_len(encoded) + 2
+        if used + cost > budget_utf16 { break }
+        if c.str_at("id") is .Some(id) { shown_ids.push(id.to_owned()) }
+        used += cost
+        kept.push(c.clone())
+    }
+    (kept, shown_ids)
+}
+
+pub fn round_robin_bucket_slice(buckets: Vec<Vec<hostdb.J>>, round: u64) -> Vec<hostdb.J> {
+    let out: Vec<hostdb.J> = []
+    for bi in 0..buckets.len() {
+        let cap = if bi == 0 && round == 0 { std.num.max(BUCKET_ROUND_SLICE, 3u64) } else { BUCKET_ROUND_SLICE }
+        let start = round * BUCKET_ROUND_SLICE
+        let end = std.num.min(buckets[bi].len(), start + cap)
+        if bi == 0 && round > 0 {
+            start += 1
+            end = std.num.min(buckets[bi].len(), start + BUCKET_ROUND_SLICE)
+        }
+        for i in start..end {
+            out.push(buckets[bi][i].clone())
+        }
+    }
+    out
+}
+
+pub fn needs_cross_chunk_synthesis(chunks: u64, visited_count: u64) -> bool {
+    chunks >= 2 && visited_count > 25
+}
+
+pub fn run_memory_dream(
+    supervisor: SupervisorBridge,
+    mut db: hostd_db.EmbeddedDb,
+    mut flight: DreamFlight,
+    manual: bool,
+    now_ms: u64
+) -> Result<hostdb.J, str> needs { std.sys.Clock, oscrypto.Native, hostdb.Engine } {
+    if flight.running { return .Err("Memory dream already running.") }
+    flight.running = true
+    let start_epoch = flight.cancel_epoch
+    let start_wall_ms = hostd_core.now_unix_ms()
+    let max_calls = if manual { MANUAL_DREAM_MAX_CALLS } else { SCHEDULED_DREAM_MAX_CALLS }
+    let budget_ms = if manual { MANUAL_DREAM_WALL_BUDGET_MS } else { SCHEDULED_DREAM_WALL_BUDGET_MS }
+    let now_iso = format_iso_ms(now_ms)
+    let run_id = oscrypto.uuid() ?? "dream-$now_ms"
+
+    let pre = hostdb.J.object()
+    pre.set_text("runId", run_id)
+    pre.set_text("now", now_iso)
+    pre.set("recordLastDream", .Bool(false))
+    if db.exec_op_code("preclean_memory_dream", move pre) is .Err((_, msg)) {
+        flight.running = false
+        return .Err(safe_error_kind(msg))
+    }
+
+    let b_res = db.exec_op_code("read_memory_dream_buckets", hostdb.J.object())
+    let buckets_raw = match b_res {
+        .Ok(v) => v,
+        .Err((_, msg)) => {
+            flight.running = false
+            return .Err(safe_error_kind(msg))
+        },
+    }
+    let groups: Vec<Vec<hostdb.J>> = []
+    let bucket_list = buckets_raw.as_array() ?? (buckets_raw.array_at("buckets") ?? [])
+    for b in bucket_list {
+        let needs_sched = b.bool_at("needsScheduledDream") ?? false
+        if !manual && !needs_sched { continue }
+        let scope = b.owned_at("scope") ?? ""
+        if scope.is_empty() { continue }
+        let b_arg = hostdb.J.object()
+        b_arg.set_text("scope", scope)
+        if b.owned_at("projectId") is .Some(pid) && !pid.is_empty() {
+            b_arg.set_text("projectId", pid)
+        }
+        if b.owned_at("repoKey") is .Some(rk) && !rk.is_empty() {
+            b_arg.set_text("repoKey", rk)
+        }
+        let ctx_p = hostdb.J.object()
+        ctx_p.set("bucket", move b_arg)
+        ctx_p.set("nowMs", .Int(now_ms.to_i64()))
+        let ctx_doc = match db.exec_op_code("read_memory_dream_context", move ctx_p) {
+            .Ok(v) => v,
+            .Err((_, msg)) => {
+                flight.running = false
+                return .Err(safe_error_kind(msg))
+            },
+        }
+        let cand_vec: Vec<hostdb.J> = []
+        for c in ctx_doc.array_at("pending") ?? [] { cand_vec.push(c.clone()) }
+        if cand_vec.is_empty() {
+            for e in ctx_doc.array_at("existing") ?? [] { cand_vec.push(e.clone()) }
+        }
+        if !cand_vec.is_empty() { groups.push(cand_vec) }
+    }
+
+    let calls_used: u64 = 0
+    let chunks: u64 = 0
+    let visited: Vec<str> = []
+    let round: u64 = 0
+    while calls_used < max_calls {
+        if flight.cancel_epoch != start_epoch {
+            flight.running = false
+            return .Err("cancelled")
+        }
+        let cur_wall_ms = hostd_core.now_unix_ms()
+        let elapsed = if cur_wall_ms > start_wall_ms { cur_wall_ms - start_wall_ms } else { 0u64 }
+        if elapsed >= budget_ms { break }
+        let batch = round_robin_bucket_slice(groups, round)
+        if batch.is_empty() { break }
+        let (fitted, shown_ids) = fit_dream_candidates(batch, DREAM_PROMPT_BUDGET)
+        if fitted.is_empty() { break }
+        let arr = hostdb.J.array()
+        for f in fitted { arr.push(f.clone()) }
+        let req = hostdb.J.object()
+        req.set("candidates", move arr)
+        req.set("maxBudget", .Int(DREAM_PROMPT_BUDGET.to_i64()))
+        req.set("protectedBudget", .Int(DREAM_PROTECTED_BUDGET.to_i64()))
+        match supervisor.call(.GenerateMemoryText { payload: req }) {
+            .Ok(_) => {
+                for id in shown_ids { visited.push(id.clone()) }
+                chunks += 1
+            },
+            .ReplyError { message } => {
+                flight.running = false
+                return .Err(safe_error_kind(message))
+            },
+            .Unanswered { message } => {
+                flight.running = false
+                return .Err(safe_error_kind(message))
+            },
+            .Unavailable => {
+                flight.running = false
+                return .Err("unavailable")
+            },
+        }
+        calls_used += 1
+        round += 1
+    }
+
+    if needs_cross_chunk_synthesis(chunks, visited.len()) && calls_used < max_calls {
+        let syn = hostdb.J.object()
+        syn.set("synthesis", .Bool(true))
+        let _ = supervisor.call(.GenerateMemoryText { payload: syn })
+        calls_used += 1
+    }
+
+    let out = hostdb.J.object()
+    out.set("callsUsed", .Int(calls_used.to_i64()))
+    out.set("visitedCount", .Int(visited.len().to_i64()))
+    out.set("chunks", .Int(chunks.to_i64()))
+    out.set("manual", .Bool(manual))
+    if manual || chunks > 0 {
+        let meta = hostdb.J.object()
+        meta.set_text("key", "lastDreamAt")
+        meta.set_text("value", now_iso)
+        if db.exec_op_code("set_memory_meta", move meta) is .Err((_, msg)) {
+            flight.running = false
+            return .Err(safe_error_kind(msg))
+        }
+    }
+    flight.running = false
+    flight.finished += 1
+    flight.last_result = .Some(out.serde())
+    .Ok(out)
+}

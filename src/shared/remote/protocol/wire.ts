@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { experimentalRuntimeSchema } from "../../experimentalRuntime";
 import { agentVisionStreamFrameSchema, AGENT_VISION_STREAM_VERSION } from "../../agentVision";
 import { sensitiveAgentSettingKeys } from "../../agentSecrets";
 import { CATALOG_READS_CAPABILITY } from "../catalogReadContract";
@@ -155,6 +156,9 @@ export const remoteSettingsSchema = sharedSettingsSchema
     showAllPermissionModes: sharedSettingsSchema.shape.showAllPermissionModes.optional(),
     staleThreadUnloadMinutes: sharedSettingsSchema.shape.staleThreadUnloadMinutes.optional(),
     hostResourceAdmission: sharedSettingsSchema.shape.hostResourceAdmission.optional(),
+    bloodHelpersBackend: sharedSettingsSchema.shape.bloodHelpersBackend.removeDefault().optional(),
+    bloodFrontend: sharedSettingsSchema.shape.bloodFrontend.removeDefault().optional(),
+    experimentalRuntime: experimentalRuntimeSchema.optional(),
     windowsShellPath: sharedSettingsSchema.shape.windowsShellPath.optional(),
     windowsInternalShellPath: sharedSettingsSchema.shape.windowsInternalShellPath.optional(),
     windowsShellArguments: sharedSettingsSchema.shape.windowsShellArguments.optional(),
@@ -183,6 +187,7 @@ export const remoteSettingsPatchSchema = remoteSettingsSchema
     disabledBuiltInMcpServers: true,
     newsLineEnabled: true,
     newsLineActivity: true,
+    experimentalRuntime: true,
   })
   .partial()
   .extend({

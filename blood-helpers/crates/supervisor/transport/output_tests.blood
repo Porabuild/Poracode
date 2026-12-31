@@ -1,0 +1,47 @@
+namespace provider_transport
+
+test "a terminal failure cannot restart the host drain timer" {
+    let profile = Profile.one_shot()
+    let peer = Endpoint { input: HostInput.new(profile) }
+    let s = Session.new(move profile, .{}, 0)
+    s.exited(.Code(0), 0)
+    s.output.push_byte(1)
+    assert !drain_expired(mut peer, s, false, 500)
+    assert drain_deadline(peer, 3499) == 3500
+    assert drain_deadline(peer, 3500) == 3500
+    assert drain_expired(mut peer, s, false, 3500)
+    assert !drain_expired(mut peer, s, true, 3501)
+    assert drain_deadline(peer, 3502) == 6502
+}
+
+test "only stalled final output can expire the host drain" {
+    let profile = Profile.one_shot()
+    let peer = Endpoint { input: HostInput.new(profile) }
+    let s = Session.new(move profile, .{}, 0)
+    s.output.push_byte(1)
+    assert !drain_expired(mut peer, s, false, 1)
+    assert !drain_expired(mut peer, s, false, 1000000) && peer.drain_by.is_none()
+    s.exited(.Code(0), 1000000)
+    assert !drain_expired(mut peer, s, false, 1000000)
+    assert peer.drain_by == .Some(1003000)
+    assert !drain_expired(mut peer, s, true, 1002999) && peer.drain_by.is_none()
+    assert !drain_expired(mut peer, s, false, 1003000)
+    assert drain_expired(mut peer, s, false, 1006000)
+    s.clear_output()
+    assert !drain_expired(mut peer, s, false, 1006001)
+}
+
+test "a terminal can keep inherited pipes after publishing the leader status" {
+    let profile = Profile.terminal()
+    let peer = Endpoint { input: HostInput.new(profile) }
+    let s = Session.new(move profile, .{}, 0)
+    s.exited(.Code(0), 0)
+    publish_exit(mut s, 100)?
+    assert !s.output.is_empty() && !s.done()
+    assert !drain_expired(mut peer, s, false, 100) && peer.drain_by.is_none()
+    assert !drain_expired(mut peer, s, false, 60000) && peer.drain_by.is_none()
+    s.stderr_closed = true
+    s.stdout_closed = true
+    assert s.done() && !drain_expired(mut peer, s, false, 60000)
+    assert drain_expired(mut peer, s, false, 63000)
+}

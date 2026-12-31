@@ -1,0 +1,41 @@
+namespace streams
+
+@budget(max_heap_allocs: 0)
+pub fn str_field(value: std.json.Value, key: str) -> Option<view str> from { value } {
+    let .Some(field) = value.get_view(key) else { return .None }
+    field.as_str_view()
+}
+
+// Transform a single owned field while keeping unknown and unrelated fields.
+// Updating the last occurrence agrees with serde_json's duplicate key rules.
+pub fn edit_field(mut obj: std.json.Value, key: str, edit: (mut std.json.Value) -> bool) -> bool {
+    if !obj.is_object() { return false }
+    let old = std.mem.replace(mut obj, .Null)
+    let .Object { keys, values } = move old else { return false }
+    let changed = false
+    let i = keys.len()
+    while i > 0 {
+        i -= 1
+        if keys.view_of()[i] == key {
+            let vals = values.view_of_mut()
+            changed = edit(mut vals[i])
+            break
+        }
+    }
+    obj = .Object { keys, values }
+    changed
+}
+
+// The envelope can be discarded after extracting the final payload.
+pub fn into_field(move obj: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Object { keys, values } = move obj else { return .None }
+    let i = keys.len()
+    while i > 0 {
+        i -= 1
+        if keys.view_of()[i] == key {
+            values.swap(i, values.len() - 1)
+            return .Some(values.pop())
+        }
+    }
+    .None
+}

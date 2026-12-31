@@ -1,0 +1,113 @@
+namespace pi
+
+priv fn packet(id: str, ms: u64) -> std.json.Value fails { std.json.Bad } {
+    wire.parse("{\"pi\":\"request\",\"requestId\":${std.json.encode(id)},\"message\":{\"type\":\"prompt\"},\"timeoutMs\":$ms}")?
+}
+
+test "registers_request_and_preserves_full_matched_response" {
+    let r = PiRpcRegistry.new()
+    let cmd = wire.parse(r#"{"pi":"request","requestId":"pi-rpc-1","message":{"type":"prompt","payload":{"unknown":true}}}"#)?
+    assert wrapped(cmd)
+    let sent = r.outbound(cmd, 20)? ?? .Null
+    assert wire.string(sent, "id") == "pi-rpc-1"
+    assert wire.field(wire.field(sent, "payload"), "unknown").as_bool() == .Some(true)
+    assert r.next_deadline() == .Some(86400020)
+    let reply = wire.parse(r#"{"type":"response","id":"pi-rpc-1","success":true,"data":{"x":1},"future":7}"#)?
+    assert r.translate("response", reply.clone(), 20) == .Some(reply.clone())
+    assert r.translate("response", move reply, 20).is_none()
+    assert r.next_deadline().is_none()
+}
+
+test "preserves_idless_responses_and_events_as_events" {
+    let r = PiRpcRegistry.new()
+    let idless = wire.parse(r#"{"type":"response","success":true,"data":{"notification":true}}"#)?
+    assert r.translate("response", idless.clone(), 0) == .Some(idless)
+    let event = wire.parse(r#"{"type":"agent_end","unknown":{"kept":true},"id":"foreign"}"#)?
+    assert r.translate("agent_end", event.clone(), 0) == .Some(event)
+    let numeric = wire.parse(r#"{"type":"response","success":true,"id":1}"#)?
+    assert r.translate("response", numeric.clone(), 0) == .Some(numeric)
+}
+
+test "timeout_drops_late_response_without_affecting_other_requests" {
+    let r = PiRpcRegistry.new()
+    let _ = r.outbound(packet("slow", 1)?, 0)?
+    let _ = r.outbound(packet("fast", 1000)?, 0)?
+    let expired = r.timeouts(2)
+    assert expired.len() == 1
+    assert wire.string(expired[0], "id") == "slow"
+    assert wire.string(expired[0], "command") == "prompt"
+    assert wire.string(expired[0], "error") == "Pi RPC request timed out."
+    assert wire.field(expired[0], "success").as_bool() == .Some(false)
+    assert r.next_deadline() == .Some(1000)
+    assert r.translate("response", wire.parse(r#"{"type":"response","id":"slow","success":true}"#)?, 3).is_none()
+    assert r.translate("response", wire.parse(r#"{"type":"response","id":"fast","success":true}"#)?, 3).is_some()
+    assert r.timeouts(1000).is_empty()
+}
+
+test "overwrites_spoofed_ids_and_rejects_duplicate_handles_and_bad_bounds" {
+    let r = PiRpcRegistry.new()
+    let spoof = wire.parse(r#"{"pi":"request","requestId":"id","message":{"id":"wrong","type":"prompt"}}"#)?
+    let sent = r.outbound(spoof, 0)? ?? .Null
+    assert wire.string(sent, "id") == "id" && sent.len() == 2
+    assert (try r.outbound(spoof, 0)).is_err()
+    let long = packet(std.text.repeat("x", 129), 10)?
+    assert (try r.outbound(long, 0)).is_err()
+    let zero = packet("timeout", 0)?
+    assert (try r.outbound(zero, 0)).is_err()
+    let send = wire.parse(r#"{"pi":"send","message":{"type":"extension_ui_response","id":"ui-1"}}"#)?
+    assert wire.string(r.outbound(send, 0)? ?? .Null, "id") == "ui-1"
+    assert r.len() == 1
+}
+
+test "cancel_suppresses_pending_replies_and_drop_releases_state" {
+    let r = PiRpcRegistry.new()
+    let _ = r.outbound(packet("cancel", 10)?, 0)?
+    assert r.outbound(wire.parse(r#"{"pi":"cancel","requestId":"cancel"}"#)?, 0)?.is_none()
+    assert r.translate("response", wire.parse(r#"{"type":"response","id":"cancel","success":true}"#)?, 0).is_none()
+    assert r.len() == 0 && r.next_deadline().is_none()
+    let _ = r.outbound(packet("close", 10)?, 0)?
+    assert r.len() == 1 && r.slots.len() == 1
+}
+
+test "pi rejects malformed wrappers without reserving a deadline" {
+    let r = PiRpcRegistry.new()
+    for line in [
+        "null", "{}", r#"{"pi":"unknown"}"#, r#"{"pi":"send","extra":false}"#,
+        r#"{"pi":"send","message":[]}"#, r#"{"pi":"cancel","requestId":1}"#,
+        r#"{"pi":"cancel","requestId":"abc","timeoutMs":5}"#,
+        r#"{"pi":"request","requestId":"x","message":{"type":" "}}"#,
+        r#"{"pi":"request","requestId":"x","message":{"type":"good"},"timeoutMs":2.5}"#,
+        r#"{"pi":"request","requestId":"x","message":{"type":"good"},"timeoutMs":86400001}"#,
+        r#"{"pi":"request","requestId":"x","message":{"type":"good"},"unknown":null}"#
+    ] {
+        let cmd = wire.parse(line)?
+        assert (try r.outbound(cmd, 0)).is_err()
+        assert r.len() == 0 && r.next_deadline().is_none()
+    }
+}
+
+test "pi deadline races and recycled slots give exactly one outcome" (seed: u64) {
+    let r = PiRpcRegistry.new()
+    for i in 0..32 {
+        let ms = (seed % 101) + i + 1
+        let _ = r.outbound(packet("a", ms)?, i)?
+        let early = (i + seed % 2) % 2
+        let reply = wire.parse(r#"{"id":"a","success":true}"#)?
+        let answer = r.translate("response", move reply, i + ms - early) ?? .Null
+        assert wire.field(answer, "success").as_bool() == .Some(early == 1)
+        assert r.timeouts(std.u64.MAX).is_empty()
+    }
+    assert r.slots.len() == 1 && r.deadlines.len() == 0
+}
+
+test "pi capacity refusal releases only cancelled and expired requests" {
+    let r = PiRpcRegistry.new()
+    for i in 0..4096 { let _ = r.outbound(packet("$i", 4096 - i)?, 0)? }
+    let next = packet("another", 1000)?
+    assert (try r.outbound(next, 0)).is_err() && r.len() == 4096
+    assert r.timeouts(1).len() == 1
+    assert r.outbound(next, 1)?.is_some()
+    assert r.next_deadline() == .Some(2)
+    assert r.timeouts(4096).len() == 4096
+    assert r.len() == 0 && r.free.len() == 4096
+}

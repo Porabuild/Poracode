@@ -1,0 +1,14 @@
+Package {
+    name: "mcp_relay"
+    entry: "mcp_relay.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "childio", caps: [], allow_ffi: true }
+        Dep { name: "transport", caps: [.Env, .Fs], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio, .Fs, .Process, .Clock]
+    ffi: Ffi {
+        symbols: ["pc_signals_install", "pc_signal_number", "pc_forward_signal", "pc_cwd"]
+        common: Link { c_sources: ["signals.c"] }
+    }
+}

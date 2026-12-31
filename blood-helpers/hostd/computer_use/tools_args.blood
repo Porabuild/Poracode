@@ -1,0 +1,198 @@
+namespace hostd_computer_use
+
+pub const WINDOW_SHAPE_ERROR: str = " window is the whole window object from list_windows or get_window, not an id. It needs { app, id } from the window you already hold."
+
+priv fn json_values_equal(a: hostdb.J, b: hostdb.J) -> bool {
+    if a.as_real() is .Some(na) {
+        if b.as_real() is .Some(nb) { return na == nb }
+    }
+    a.serde() == b.serde()
+}
+
+priv fn tool_alias_pairs(canonical: str) -> Vec<(str, str)> {
+    match canonical {
+        "click" => [("button", "mouse_button"), ("mouseButton", "mouse_button"), ("count", "click_count"), ("clickCount", "click_count")],
+        "invoke_element" => [("elementId", "element_id"), ("element_action", "action")],
+        "set_element_value" => [("elementId", "element_id")],
+        "find_elements" => [("snapshotId", "snapshot_id"), ("maxResults", "max_results"), ("automationId", "automation_id")],
+        "get_window_state" => [("includeScreenshot", "include_screenshot"), ("includeText", "include_text"), ("maxDimension", "max_dimension"), ("treeMaxNodes", "tree_max_nodes")],
+        "scroll" => [("scroll_x", "scrollX"), ("scroll_y", "scrollY")],
+        "drag" => [("fromX", "from_x"), ("fromY", "from_y"), ("toX", "to_x"), ("toY", "to_y")],
+        _ => [],
+    }
+}
+
+pub fn rewrite_argument_aliases(canonical: str, args: hostdb.J) -> Result<hostdb.J, str> {
+    if !args.is_object() { return .Err("$canonical arguments must be a JSON object.") }
+    let out = hostdb.J.object()
+    for k in args.keys() {
+        if args.get(k) is .Some(v) { out.set(k, v.to_owned()) }
+    }
+    for (from_k, to_k) in tool_alias_pairs(canonical) {
+        let from_val_opt: Option<hostdb.J> = if out.get(from_k) is .Some(fv) { .Some(fv.to_owned()) } else { .None }
+        let .Some(fv) = from_val_opt else { continue }
+        if out.get(to_k) is .Some(existing) {
+            if !json_values_equal(existing.to_owned(), fv) {
+                return .Err("$canonical takes $to_k, not both $to_k and $from_k.")
+            }
+        } else {
+            out.set(to_k, fv)
+        }
+        // Rebuild without from_k
+        let next = hostdb.J.object()
+        for k in out.keys() {
+            if k != from_k {
+                if out.get(k) is .Some(v) { next.set(k, v.to_owned()) }
+            }
+        }
+        out = next
+    }
+    .Ok(out)
+}
+
+priv fn sort_strings(items: Vec<str>) -> Vec<str> {
+    let out = items.clone()
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    out
+}
+
+priv fn join_str(items: Vec<str>, sep: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i in 0..items.len() {
+        if i > 0 { buf.push_str(sep) }
+        buf.push_str(items[i])
+    }
+    std.bytes.Bytes.into_str_lossy(move buf)
+}
+
+pub fn reject_unknown_arguments(spec: ToolSpec, args: hostdb.J) -> Result<(), str> {
+    if !args.is_object() { return .Err("${spec.name} arguments must be a JSON object.") }
+    let accepted: Vec<str> = []
+    if spec.input_schema.get("properties") is .Some(pv) {
+        for pk in pv.keys() { accepted.push(pk.clone()) }
+    }
+    let unknown: Vec<str> = []
+    for k in args.keys() {
+        if k.starts_with("_") { continue }
+        if !accepted.contains(k) { unknown.push(k.clone()) }
+    }
+    if unknown.is_empty() { return .Ok(()) }
+    let sorted_u = sort_strings(unknown)
+    let sorted_a = sort_strings(accepted)
+    let msg = "${spec.name} does not take ${join_str(sorted_u, ", ")}. It accepts: ${join_str(sorted_a, ", ")}."
+    let takes_window = accepted.contains("window")
+    let all_window_fields = for u in sorted_u {
+        if !WINDOW_FIELD_NAMES.contains(u) { break false }
+    } else { true }
+    if takes_window && all_window_fields {
+        return .Err("$msg$WINDOW_SHAPE_ERROR")
+    }
+    .Err(msg)
+}
+
+pub fn read_window_arg(args: hostdb.J) -> Result<hostdb.J, str> {
+    let .Some(wv) = args.get("window") else {
+        return .Err("window is required.$WINDOW_SHAPE_ERROR")
+    }
+    if !wv.is_object() { return .Err("window must be an object.$WINDOW_SHAPE_ERROR") }
+    let w = wv.to_owned()
+    let .Some(app) = w.owned_at("app") else { return .Err("window.app must be a non-empty string.") }
+    if app.trim().is_empty() { return .Err("window.app must be a non-empty string.") }
+    let id_num: Option<f64> = if w.real_at("id") is .Some(n) {
+        if is_finite_f64(n) { .Some(n) } else { .None }
+    } else if w.owned_at("id") is .Some(s) {
+        let parsed = (try std.num.parse_f64(s.trim())).ok()
+        if parsed is .Some(n) && is_finite_f64(n) { .Some(n) } else { .None }
+    } else { .None }
+    let .Some(id_val) = id_num else { return .Err("window.id must be a finite number.") }
+    let norm = normalize_window_json(w)
+    norm.set("id", json_number_whole(id_val))
+    .Ok(norm)
+}
+
+pub fn read_mode_arg(args: hostdb.J) -> Result<str, str> {
+    let .Some(m) = args.owned_at("mode") else { return .Ok("background") }
+    if m == "background" || m == "foreground" { .Ok(m) } else { .Err("Invalid mode: $m") }
+}
+
+pub fn read_observe_arg(args: hostdb.J) -> Result<str, str> {
+    let .Some(o) = args.owned_at("observe") else { return .Ok("none") }
+    match o { "none" | "text" | "screenshot" | "both" => .Ok(o), _ => .Err("Invalid observe mode: $o") }
+}
+
+pub fn read_verify_arg(args: hostdb.J) -> Result<str, str> {
+    let .Some(v) = args.owned_at("verify") else { return .Ok("fast") }
+    match v { "fast" | "none" | "effect" => .Ok(v), _ => .Err("Invalid verify mode: $v") }
+}
+
+priv fn step_keys_exact(step: hostdb.J, expected: Vec<str>) -> bool {
+    if !step.is_object() || step.len() != expected.len() { return false }
+    for k in expected { if step.get(k).is_none() { return false } }
+    true
+}
+
+pub fn validate_perform_steps(args: hostdb.J) -> Result<Vec<hostdb.J>, str> {
+    let .Some(sv) = args.get("steps") else { return .Err("perform requires steps array.") }
+    let .Some(arr) = sv.as_array() else { return .Err("perform steps must be an array.") }
+    if arr.is_empty() || arr.len() > MAX_PERFORM_STEPS {
+        return .Err("perform requires between 1 and $MAX_PERFORM_STEPS steps.")
+    }
+    let out: Vec<hostdb.J> = []
+    for i in 0..arr.len() {
+        let step = arr[i].clone()
+        let .Some(act) = step.owned_at("action") else { return .Err("perform step $i requires action.") }
+        match act {
+            "invoke_element" => {
+                if !step_keys_exact(step, ["action", "element_id", "element_action"]) {
+                    return .Err("Invalid perform invoke_element step at index $i.")
+                }
+                let eid = step.owned_at("element_id") ?? ""
+                let ea = step.owned_at("element_action") ?? ""
+                if eid.is_empty() || !INVOCABLE_ELEMENT_ACTIONS.contains(ea) {
+                    return .Err("Invalid perform invoke_element step at index $i.")
+                }
+            },
+            "set_element_value" => {
+                if !step_keys_exact(step, ["action", "element_id", "value"]) {
+                    return .Err("Invalid perform set_element_value step at index $i.")
+                }
+                let eid = step.owned_at("element_id") ?? ""
+                if eid.is_empty() || step.str_at("value").is_none() {
+                    return .Err("Invalid perform set_element_value step at index $i.")
+                }
+            },
+            "press_key" => {
+                if !step_keys_exact(step, ["action", "key"]) {
+                    return .Err("Invalid perform press_key step at index $i.")
+                }
+                if (step.owned_at("key") ?? "").is_empty() {
+                    return .Err("Invalid perform press_key step at index $i.")
+                }
+            },
+            "type_text" => {
+                if !step_keys_exact(step, ["action", "text"]) {
+                    return .Err("Invalid perform type_text step at index $i.")
+                }
+                if step.str_at("text").is_none() {
+                    return .Err("Invalid perform type_text step at index $i.")
+                }
+            },
+            _ => return .Err("Unsupported perform step action at index $i: $act"),
+        }
+        out.push(move step)
+    }
+    .Ok(out)
+}
+
+pub fn collect_perform_step_actions(args: hostdb.J) -> Vec<str> {
+    let acts: Vec<str> = []
+    let .Some(sv) = args.get("steps") else { return acts }
+    let .Some(arr) = sv.as_array() else { return acts }
+    for step in arr {
+        if step.owned_at("action") is .Some(a) {
+            let norm = normalize_tool_name(a)
+            if !acts.contains(norm) { acts.push(norm) }
+        }
+    }
+    acts
+}

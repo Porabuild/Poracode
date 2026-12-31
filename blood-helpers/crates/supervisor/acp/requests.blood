@@ -1,0 +1,90 @@
+namespace acp
+
+pub fn Client.initialize(mut c: Client, info: ClientInfo, caps: ClientCapabilities) -> std.json.Value fails { ClientError } {
+    let params = initialization(info, caps, c.initialize_meta)
+    begin(mut c, .Initialize, "initialize", "", move params)?
+}
+
+priv fn open_session(mut c: Client, call: Call, method: str, id: str, cwd: str, servers: Vec<McpServer>)
+    -> std.json.Value fails { ClientError } {
+    if call != .New { require_session(id)? }
+    if cwd.is_empty() { fail .InvalidMessage("session cwd must not be empty") }
+    let fields: Vec<(str, std.json.Value)> = [("cwd", text(cwd)), ("mcpServers", mcp_servers(servers))]
+    if call != .New { fields.push(("sessionId", text(id))) }
+    begin(mut c, call, method, id, streams.object(move fields))?
+}
+
+pub fn Client.session_new(mut c: Client, cwd: str, servers: Vec<McpServer>) -> std.json.Value fails { ClientError } {
+    open_session(mut c, .New, "session/new", "", cwd, servers)?
+}
+
+pub fn Client.session_load(mut c: Client, id: str, cwd: str, servers: Vec<McpServer>) -> std.json.Value fails { ClientError } {
+    open_session(mut c, .Load, "session/load", id, cwd, servers)?
+}
+
+pub fn Client.session_resume(mut c: Client, id: str, cwd: str, servers: Vec<McpServer>) -> std.json.Value fails { ClientError } {
+    open_session(mut c, .Resume, "session/resume", id, cwd, servers)?
+}
+
+pub fn Client.session_close(mut c: Client, id: str) -> std.json.Value fails { ClientError } {
+    require_session(id)?
+    begin(mut c, .Close, "session/close", id, streams.object([("sessionId", text(id))]))?
+}
+
+pub fn Client.session_set_config_option(mut c: Client, id: str, key: str, value: str) -> std.json.Value fails { ClientError } {
+    require_session(id)?
+    let params = streams.object([("sessionId", text(id)), ("configId", text(key)), ("value", text(value))])
+    begin(mut c, .Config, "session/set_config_option", id, move params)?
+}
+
+pub fn Client.session_set_mode(mut c: Client, id: str, mode: str) -> std.json.Value fails { ClientError } {
+    require_session(id)?
+    begin(mut c, .Mode, "session/set_mode", id, streams.object([("sessionId", text(id)), ("modeId", text(mode))]))?
+}
+
+pub fn Client.session_set_model(mut c: Client, id: str, model: str) -> std.json.Value fails { ClientError } {
+    require_session(id)?
+    begin(mut c, .Model, "session/set_model", id, streams.object([("sessionId", text(id)), ("modelId", text(model))]))?
+}
+
+pub fn Client.session_prompt(mut c: Client, id: str, prompt: Vec<ContentBlock>) -> std.json.Value fails { ClientError } {
+    require_session(id)?
+    let items = std.buf.new<std.json.Value>()
+    items.reserve(prompt.len())
+    for block in prompt { items.push(block.to_value()) }
+    let params = streams.object([("sessionId", text(id)), ("prompt", .List { items })])
+    begin(mut c, .Prompt, "session/prompt", id, move params)?
+}
+
+// A steering reply may already have reached the OOB waiter during the
+// preceding prompt. Transfer a completed result exactly once, or take over
+// the still-pending id before the next read. None means keep polling.
+priv fn join_request(mut c: Client, request: str, call: Call) -> Option<std.json.Value> fails { ClientError } {
+    ensure_idle(c)?
+    if c.waiters.take(request) is .Some(delivered) {
+        match move delivered {
+            .Ok(result) => { shape(c, mut result); return .Some(result) },
+            .Err(reason) => fail .DeliveredError(reason)
+        }
+    }
+    if c.waiters.is_closed() { fail .Closed }
+    let _ = c.waiters.cancel(request)
+    c.pending = .Some(Pending { id: text(request), call, session: "", sent: true })
+    .None
+}
+
+pub fn Client.session_prompt_reply(mut c: Client, request: str) -> Option<PromptResponse> fails { ClientError } {
+    let .Some(result) = join_request(mut c, request, .Prompt)? else { return .None }
+    .Some(parse_prompt_response(result)?)
+}
+
+pub fn Client.extension_reply(mut c: Client, request: str) -> Option<std.json.Value> fails { ClientError } {
+    join_request(mut c, request, .Extension)?
+}
+
+// Cancellation is an uncorrelated notification. Never replace the pending
+// turn or allocate an id, even when the agent has not answered yet.
+pub fn session_cancel(id: str) -> std.json.Value fails { ClientError } {
+    require_session(id)?
+    streams.notification("session/cancel", streams.object([("sessionId", text(id))]))
+}

@@ -1,0 +1,457 @@
+namespace poracode_cli
+
+// The help of the commands for the running host, by command and action. The
+// texts are those of the server CLI, which scripts/verify_admin_cli.py checks.
+pub fn help_topic(topic: str) -> Option<str> {
+    let text = match topic {
+        "projects" => r#"  projects list [--limit 1..100] [--cursor CURSOR] [--json]
+  projects inspect PROJECT_ID [--json]
+  projects add DIRECTORY [--name NAME] [--json]
+    Register an existing directory on this host; relative paths resolve in the CLI's working directory. No directory, repository or provider is created.
+    Existing locations keep their ID and settings; an explicit --name updates their display name. WSL UNC paths retain their distribution.
+    Inventory is paged (default 50); reuse nextCursor with the same --base-dir. It includes disabled projects but omits configuration and credentials.
+    Requires the running owner and local-admin v14. JSON uses formatVersion 1, persisted-profile scope.
+"#,
+        "projects list" => r#"Usage: poracode projects list [--limit 1..100] [--cursor CURSOR] [--json]
+  List saved project metadata, including disabled entries. Default limit: 50. Reuse nextCursor in this profile; configuration and credentials are omitted. Requires local-admin v14.
+"#,
+        "projects inspect" => r#"Usage: poracode projects inspect PROJECT_ID [--json]
+  Inspect one exact saved project's metadata without launching a provider. Requires local-admin v14.
+"#,
+        "projects add" => r#"Usage: poracode projects add DIRECTORY [--name NAME] [--json]
+  Register an existing directory on this host. Relative paths resolve from the CLI cwd; no files or provider processes are created.
+  An existing location retains its ID/settings; explicit --name changes its display name. Requires local-admin v14.
+"#,
+        "sessions" => r#"  sessions export THREAD_ID [--output FILE|-]
+    Stream a consistent persisted transcript as versioned JSON (stdout by default). --output creates a complete new file; existing files are never replaced.
+    Requires local-admin v13. Includes structured items, turns, context, history notices and saved terminal tail; attachment files and provider credentials are excluded.
+    Transcript content may contain secrets supplied in conversations. Review before sharing. Partial stdout after an error is not a complete export.
+  sessions list [--limit 1..100] [--cursor CURSOR] [--project PROJECT_ID] [--json]
+  sessions inspect THREAD_ID [--json]
+  sessions stop THREAD_ID [--yes] [--json]
+    Persisted threads in this profile; list defaults to 50 and includes archived/done entries. Status is saved, not a live probe.
+    Requires local-admin v8; JSON bodies have formatVersion 1 and persisted-profile scope. No provider-native history discovery.
+    stop retires the owned PTY/structured runtime and confirms retirement; history remains. Scripts/JSON require --yes.
+  sessions rename THREAD_ID --title TITLE [--json]
+  sessions archive|done THREAD_ID [--yes] [--json]
+  sessions unarchive|reopen THREAD_ID [--json]
+    Metadata changes require local-admin v18. Archive/done confirm runtime retirement; scripts/JSON require --yes.
+    Unarchive only restores visibility; reopen only clears done. Neither launches/resumes a provider. History retention settings still apply.
+"#,
+        "sessions rename" => r#"Usage: poracode sessions rename THREAD_ID --title TITLE [--json]
+  Rename one exact saved session. TITLE is trimmed and must contain 1..500 characters. No runtime is started or stopped.
+  Requires local-admin v18; closed JSON formatVersion 1, persisted-profile scope.
+"#,
+        "sessions archive" => r#"Usage: poracode sessions archive THREAD_ID [--yes] [--json]
+  Hide the saved session after supervisor-confirmed runtime retirement. A terminal requires the exact ID; scripts and --json require --yes.
+  No transcript is deleted by this command; existing archive/history retention settings still apply. Requires local-admin v18.
+"#,
+        "sessions unarchive" => r#"Usage: poracode sessions unarchive THREAD_ID [--json]
+  Restore this session's visibility without changing done or starting/resuming a provider. Requires local-admin v18.
+"#,
+        "sessions done" => r#"Usage: poracode sessions done THREAD_ID [--yes] [--json]
+  Mark this session done and clear its star after supervisor-confirmed runtime retirement. A terminal requires the exact ID; scripts and --json require --yes.
+  Existing automatic archive/history retention settings still apply. Requires local-admin v18.
+"#,
+        "sessions reopen" => r#"Usage: poracode sessions reopen THREAD_ID [--json]
+  Clear done without changing archive visibility or starting/resuming a provider. A cleared star is not restored. Requires local-admin v18.
+"#,
+        "sessions export" => r#"Usage: poracode sessions export THREAD_ID [--output FILE|-]
+  Export one consistent committed snapshot as poracode-session JSON, formatVersion 1. Default output is stdout.
+  --output creates a complete new file in an existing directory after checksum verification; existing destinations are never overwritten. Ctrl+C cancels and joins the read-only worker.
+  No provider is launched. Includes all persisted structured items/streams, turns, context, history notice and saved terminal tail; excludes attachments and provider configuration/credentials.
+  Requires local-admin v13; one export per owner, a two-minute idle lease and ten-minute overall deadline. Transcript content can include sensitive conversation data.
+"#,
+        "sessions list" => r#"Usage: poracode sessions list [--limit 1..100] [--cursor CURSOR] [--project PROJECT_ID] [--json]
+  Read bounded pages from this profile's persisted thread catalog, including archived/done entries. Default limit: 50.
+  Reuse nextCursor with the same project filter. Saved status is not live runtime state. No provider process is started.
+  Requires local-admin v8; JSON formatVersion 1, persisted-profile scope. Configuration and credentials are omitted.
+"#,
+        "sessions inspect" => r#"Usage: poracode sessions inspect THREAD_ID [--json]
+  Read one exact persisted thread's metadata in this profile. Saved status is not a live probe; no provider is started.
+  Requires local-admin v8; JSON formatVersion 1, persisted-profile scope. Configuration, credentials and transcript are omitted.
+"#,
+        "sessions stop" => r#"Usage: poracode sessions stop THREAD_ID [--yes] [--json]
+  Retire this exact persisted thread's live PTY/structured runtime using supervisor-confirmed closure. History and profile remain.
+  A terminal requires typing the exact thread ID; scripts and --json require --yes. Unconfirmed retirement is an error.
+  This closes the runtime, rather than only interrupting a turn. Requires local-admin v8; JSON formatVersion 1, persisted-profile scope.
+"#,
+        "providers" => r#"  providers custom list|inspect|add|configure|remove (custom native ACP commands; see providers custom --help)
+  providers list [--refresh] [--wsl DISTRO] [--json] (saved observations by default; no discovery)
+  providers catalog [--wsl DISTRO] [--json]
+  providers drivers [--json] (supported profile definitions; local-admin v5)
+  providers install ID [--wsl DISTRO] [--json]
+  providers add ID --driver DRIVER [--name NAME] [--config-file JSON] [--env-file JSON | --env-stdin | --prompt-env NAME ...] [--json]
+  providers configure [ID] [--name NAME] [--enable|--disable] [--config-file JSON] [--env-file JSON | --env-stdin | --prompt-env NAME ...] [--json]
+    In a terminal, omitting ID offers saved profiles; omitting edits asks for environment names and hidden values.
+    Repeat --prompt-env NAME for hidden terminal entry. No values in argv or temporary files; all values are sealed.
+    Interactive configure requires local-admin v3; a changed profile refuses without saving or falling back.
+    Hidden add uses local-admin v5 creation checks before collecting values; the final add still validates a fresh snapshot.
+    --prompt-env requires a terminal without --json. --env-stdin reads a bounded JSON object from a pipe; --env-file reads a file.
+  providers remove ID [--yes] [--json] (saved profile only; preserves history)
+  providers unset-env ID NAME [NAME ...] [--json]
+"#,
+        "providers custom" => r#"Usage: poracode providers custom list [--json]
+providers custom inspect ID [--json]
+providers custom add ID --config-file JSON [--name NAME] [--prompt-env NAME ... | --env-stdin | --env-file JSON] [--json]
+providers custom configure ID [--config-file JSON] [--name NAME] [--enable|--disable] [environment flags] [--json]
+providers custom remove ID [--yes] [--json]
+  Config example: {"binary":"agent-acp","args":["--stdio"],"cwd":"project"}. Optional capabilities.models/modes, authMode none|envVar and authEnvVar; fixed cwd requires an absolute fixedCwd on the server.
+  Registers an existing command; no package install or task launch. Native only, with no WSL fallback. Registry installations and built-in profiles stay separate.
+  Successful writes reconcile the affected native status through the running owner. Discovery can probe that command. If reconciliation fails, saved configuration remains; diagnostics explain how to retry.
+  All environment values are sealed in the existing provider settings store. Keep credentials out of command arguments/config; use environment input. Empty environment values remove those entries.
+  --prompt-env requires a terminal without --json; hidden add validates the definition before collecting values. File/stdin JSON maps environment names to strings.
+  Inspect/list omit environment values and command arguments (argument count is shown). Configure/remove recheck the exact inspected revision; concurrent changes refuse.
+  Removal is configuration/environment only; persisted history remains. Terminal confirmation or --yes is required; scripts/JSON require --yes. Existing runtime processes are not stopped.
+  Requires local-admin v16; custom command/JSON format1. Old/future owners refuse. Authentication uses auth methods/login for the exact acp-generic:ID afterward.
+"#,
+        "providers list" => r#"Usage: poracode providers list [--refresh] [--wsl DISTRO] [--json]
+  Read saved provider observations without starting a supervisor or probing providers. Cached installation/auth/runtime status may be stale; missing observations do not mean uninstalled.
+  --refresh explicitly discovers current status for the selected environment. Saved profiles are current host-scoped configuration, independent of --wsl. No credential values are returned.
+  Requires local-admin v17; JSON formatVersion 1 labels environment, observation source/cache state and configurationScope. Older owners refuse; no discovery fallback.
+"#,
+        "providers catalog" => r#"Usage: poracode providers catalog [--wsl DISTRO] [--json]
+  List the shared installable agent registry. --wsl does not change this catalog; choose the installation target with providers install.
+  Registry installations are separate from saved provider profiles.
+"#,
+        "providers drivers" => r#"Usage: poracode providers drivers [--json]
+  List the running owner's supported saved-profile driver IDs and optional declared credential variable names.
+  Requires local-admin v5; JSON has formatVersion 1. This is configuration support, not installed-provider/runtime/auth status.
+  Driver config uses providers add --config-file; enter credential values through --prompt-env or a supported file/stdin environment input.
+"#,
+        "providers install" => r#"Usage: poracode providers install ID [--wsl DISTRO] [--json]
+  Install an exact ID from providers catalog in native or the selected WSL distribution. Does not create a saved profile or log in an account.
+"#,
+        "providers add" => r#"Usage: poracode providers add ID --driver DRIVER [--name NAME] [--config-file JSON] [--env-file JSON | --env-stdin | --prompt-env NAME ...] [--json]
+  Create a saved profile using a supported profile driver. Existing IDs refuse; this does not install a registry agent.
+  Use providers drivers for IDs. Hidden entry checks driver config, variable names, persistence and dependencies before values (local-admin v5).
+  This check is not a reservation; the final write rechecks the fresh snapshot. Legacy explicit scripts retain their original request.
+  All environment values use the existing sealed profile store; values are never accepted in argv.
+  --prompt-env requires a terminal without --json; repeat it for each unique NAME.
+  --env-stdin reads a JSON object of names to strings, limited to 65536 bytes; --env-file reads that object from a file.
+  Values are limited to 16384 characters. Saving them does not verify an upstream account login.
+"#,
+        "providers configure" => r#"Usage: poracode providers configure [ID] [--name NAME] [--enable|--disable] [--config-file JSON] [--env-file JSON | --env-stdin | --prompt-env NAME ...] [--json]
+  Update an existing saved profile. A terminal can choose its ID; without edit flags it asks for environment names and hidden values.
+  Scripts and --json require an explicit ID. --enable and --disable are mutually exclusive. The driver cannot be changed here.
+  Interactive configure requires local-admin v3. If the selected profile changes, nothing is saved; review it and restart the command.
+  All environment values use the existing sealed profile store; values are never accepted in argv.
+  --prompt-env requires a terminal without --json; repeat it for each unique NAME.
+  --env-stdin reads a JSON object of names to strings, limited to 65536 bytes; --env-file reads that object from a file.
+  Values are limited to 16384 characters. Saving them does not verify an upstream account login.
+"#,
+        "providers remove" => r#"Usage: poracode providers remove ID [--yes] [--json]
+  Remove saved configuration/environment and its existing preference references; history remains. This is not account logout.
+  A terminal asks you to type the exact ID. Scripts and --json require --yes. Use supported auth logout separately before removal.
+"#,
+        "providers unset-env" => r#"Usage: poracode providers unset-env ID NAME [NAME ...] [--json]
+  Remove named environment entries from this saved profile, preserving its other values and history. This is not upstream account logout.
+"#,
+        "auth" => r#"  auth list [--wsl DISTRO] [--json]
+  auth accounts PROVIDER [--wsl DISTRO] [--json]
+  auth methods|login [PROVIDER] [--method ID (login)] [--runtime ID] [--wsl DISTRO] [--json]
+  auth logout [PROVIDER] [--credential ID] [--runtime ID] [--wsl DISTRO] [--json]
+    Interactive login offers installed providers and supported methods. Scripts specify the provider/method.
+    accounts lists adapter-owned credentials for the exact native/WSL target; runtime variants refuse.
+    Provider accounts, saved profile environment and client grants are separate. No universal switch/rename.
+"#,
+        "auth list" => r#"Usage: poracode auth list [--wsl DISTRO] [--json]
+  Show the selected environment's installed-provider/auth summaries and saved profiles; use auth accounts for adapter-owned account inventory.
+"#,
+        "auth accounts" => r#"Usage: poracode auth accounts [PROVIDER] [--wsl DISTRO] [--json]
+  List public adapter-owned credential IDs for the exact provider/native-or-WSL identity. A terminal can choose the provider; scripts require its ID.
+  Runtime-specific inventories refuse. No credential values, universal account switch or rename are available.
+"#,
+        "auth methods" => r#"Usage: poracode auth methods [PROVIDER] [--runtime ID] [--wsl DISTRO] [--json]
+  Inspect advertised authentication methods, environment variable names, terminal-login and logout support without starting login.
+  A terminal can choose the provider; scripts and --json require its exact ID.
+  --wsl selects that exact distribution; omitting it selects native. --runtime selects an advertised runtime, without account fallback.
+"#,
+        "auth login" => r#"Usage: poracode auth login [PROVIDER] [--method ID] [--runtime ID] [--wsl DISTRO] [--json]
+  A terminal can choose an installed provider and its advertised method, respecting the preferred terminal flow.
+  Scripts specify the provider and method explicitly. --json formats the result; it does not make an interactive provider unattended.
+  Environment methods need compatible saved-profile or supported server environment setup, not a separate account store.
+  --wsl selects that exact distribution; omitting it selects native. --runtime selects an advertised runtime, without account fallback.
+"#,
+        "auth logout" => r#"Usage: poracode auth logout [PROVIDER] [--credential ID] [--runtime ID] [--wsl DISTRO] [--json]
+  Use the provider's supported logout, or remove an exact credential ID returned by auth accounts for the same target.
+  Runtime logout requires advertised support and cannot be combined with a credential ID. Saved profile values and client grants are separate.
+  A terminal can choose the provider; scripts and --json require its exact ID.
+  --wsl selects that exact distribution; omitting it selects native. --runtime selects an advertised runtime, without account fallback.
+"#,
+        "clients" => r#"  clients list|revoke|remove [SESSION_ID] [--json]
+    revoke/remove invalidate the selected client's access; they do not delete a saved remote route.
+"#,
+        "clients list" => r#"Usage: poracode clients list [--json]
+  Show current client session IDs, labels, connection state, expiry and scopes without credentials.
+"#,
+        "clients revoke" => r#"Usage: poracode clients revoke SESSION_ID [--json]
+  Invalidate this exact client session's access. Use clients list for IDs; saved remote routes and other sessions remain.
+"#,
+        "clients remove" => r#"Usage: poracode clients remove SESSION_ID [--json]
+  Alias of clients revoke: invalidate this session's access. This does not unlink a saved remote route.
+"#,
+        "pairings" => r#"  pairings list|revoke [PAIRING_ID] [--json]
+  pairings create [--preset viewer|operator | --scope SCOPE ...] [--label TEXT] [--ttl 10m] [--qr | --json]
+    Default: operator, 10m. TTL: 1s..24h; label: 1..120 characters. --qr writes to stderr.
+    Scopes: session:read, session:operate, terminal:read, terminal:operate, requests:resolve, projects:manage, ports:forward.
+"#,
+        "pairings list" => r#"Usage: poracode pairings list [--json]
+  Show unexpired pending pairing IDs, labels, expiry and scopes without pairing credentials. Connected clients appear in clients list.
+"#,
+        "pairings revoke" => r#"Usage: poracode pairings revoke PAIRING_ID [--json]
+  Invalidate a pending pairing credential by its exact inventory ID. Already connected clients require clients revoke instead.
+"#,
+        "pairings create" => r#"Usage: poracode pairings create [--preset viewer|operator | --scope SCOPE ...] [--label TEXT] [--ttl 10m] [--qr | --json]
+  Issue an independent grant without rotating the existing desktop QR. Default: operator, 10m. TTL: 1s..24h; label: 1..120 characters.
+  Choose one preset OR unique explicit scopes. Scopes: session:read, session:operate, terminal:read, terminal:operate, requests:resolve, projects:manage, ports:forward.
+  --qr writes a terminal QR to stderr; the link/grant is on stdout. --qr and --json are mutually exclusive. Treat the pairing link as a credential.
+"#,
+        "plugins" => r#"  plugins list|refresh [--json]
+    Discover/rescan global bundled/user packages through the existing supervisor registry. Requires local-admin v4.
+    Reports saved install/enable policy and declared OS support, not runtime capability or service-account authentication. --json has formatVersion 1.
+  plugins accounts list PLUGIN [--json]
+  plugins accounts login PLUGIN --server NAME --label TEXT [--account UUID] [--json]
+    Login requires local-admin v11. Open the printed authorization URL; keep the terminal open. --account reauthenticates that exact account.
+    Ctrl+C joins owner-side cancellation. For SSH, forward the server's callback loopback port; no tunnel or browser is opened automatically.
+    Login --json emits version-1 newline-delimited start/wait records, including the intentional authorization URL; failure uses the existing {ok:false,error} JSON record and a nonzero exit.
+  plugins accounts select|logout PLUGIN --server NAME --account UUID [--yes (logout)] [--json]
+    Requires local-admin v10; JSON formatVersion 1. Account IDs come from list; selection/logout preserves the exact plugin/server/account identity.
+    Logout clears that account's local OAuth credentials, preserving its metadata. A terminal asks for the account UUID; scripts/JSON require --yes.
+    Labels are user-assigned, not verified upstream identities. Provider logins and saved user MCP credentials are separate.
+  plugins catalogs list|inspect CATALOG_ID|refresh CATALOG_ID [--json]
+  plugins catalogs add --path PATH | --url HTTPS_REPOSITORY [--ref REF] [--yes] [--json]
+  plugins catalogs remove CATALOG_ID [--yes] [--json]
+    Requires local-admin v12; global scope, JSON formatVersion 1. Only public credential-free HTTPS Git sources or local host paths.
+    list shows source IDs/counts; inspect shows its entries. refresh fetches metadata only. Removing a source retains installed packages and accounts.
+  plugins inspect CATALOG_ID ENTRY [--json]
+  plugins install|update CATALOG_ID ENTRY [--review-digest SHA256 --yes] [--json]
+  plugins remove NAME [--yes] [--json]
+  plugins enable|disable NAME [--yes] [--json]
+    Requires local-admin v12; global scope, JSON formatVersion 1. Inspect package files before trusting their commands/tools.
+    A terminal prints review metadata/digest and confirms the exact entry name. Scripts/JSON require --yes and the digest from inspect for install/update.
+    Catalog packages default to disabled; existing saved enable/component choices are retained. Enablement affects future launches, not existing sessions.
+    Removal deletes only an unmodified catalog-owned user package and its local service-account credentials. Bundled/project/manual/edited packages refuse.
+    Other changes require --yes for scripts/JSON. Values in MCP env/headers, command arguments and diagnostic details are omitted from results.
+"#,
+        "plugins accounts" => r#"Usage: poracode   plugins accounts list PLUGIN [--json]
+  plugins accounts login PLUGIN --server NAME --label TEXT [--account UUID] [--json]
+    Login requires local-admin v11. Open the printed authorization URL; keep the terminal open. --account reauthenticates that exact account.
+    Ctrl+C joins owner-side cancellation. For SSH, forward the server's callback loopback port; no tunnel or browser is opened automatically.
+    Login --json emits version-1 newline-delimited start/wait records, including the intentional authorization URL; failure uses the existing {ok:false,error} JSON record and a nonzero exit.
+  plugins accounts select|logout PLUGIN --server NAME --account UUID [--yes (logout)] [--json]
+    Requires local-admin v10; JSON formatVersion 1. Account IDs come from list; selection/logout preserves the exact plugin/server/account identity.
+    Logout clears that account's local OAuth credentials, preserving its metadata. A terminal asks for the account UUID; scripts/JSON require --yes.
+    Labels are user-assigned, not verified upstream identities. Provider logins and saved user MCP credentials are separate.
+"#,
+        "plugins catalogs" => r#"Usage: poracode   plugins catalogs list|inspect CATALOG_ID|refresh CATALOG_ID [--json]
+  plugins catalogs add --path PATH | --url HTTPS_REPOSITORY [--ref REF] [--yes] [--json]
+  plugins catalogs remove CATALOG_ID [--yes] [--json]
+    Requires local-admin v12; global scope, JSON formatVersion 1. Only public credential-free HTTPS Git sources or local host paths.
+    list shows source IDs/counts; inspect shows its entries. refresh fetches metadata only. Removing a source retains installed packages and accounts.
+"#,
+        "plugins inspect" | "plugins install" | "plugins update" | "plugins remove" | "plugins enable" | "plugins disable" => r#"Usage: poracode   plugins inspect CATALOG_ID ENTRY [--json]
+  plugins install|update CATALOG_ID ENTRY [--review-digest SHA256 --yes] [--json]
+  plugins remove NAME [--yes] [--json]
+  plugins enable|disable NAME [--yes] [--json]
+    Requires local-admin v12; global scope, JSON formatVersion 1. Inspect package files before trusting their commands/tools.
+    A terminal prints review metadata/digest and confirms the exact entry name. Scripts/JSON require --yes and the digest from inspect for install/update.
+    Catalog packages default to disabled; existing saved enable/component choices are retained. Enablement affects future launches, not existing sessions.
+    Removal deletes only an unmodified catalog-owned user package and its local service-account credentials. Bundled/project/manual/edited packages refuse.
+    Other changes require --yes for scripts/JSON. Values in MCP env/headers, command arguments and diagnostic details are omitted from results.
+"#,
+        "plugins list" => r#"Usage: poracode plugins list [--json]
+  Discover global bundled/user packages and their saved install/enable policy using the supervisor registry.
+  Requires local-admin v4. OS compatibility is separate from runtime capability or service-account authentication.
+"#,
+        "plugins refresh" => r#"Usage: poracode plugins refresh [--json]
+  Rescan the existing global plugin roots and return public package summaries. Requires local-admin v4.
+  This refreshes discovery, not a catalog source or package installation. Project roots need explicit project context and are not scanned here.
+"#,
+        "mcp" => r#"  mcp list [--json]
+  mcp inspect SERVER_ID [--json]
+    Inspect saved user MCP configuration metadata by exact ID. Requires local-admin v4.
+    Commands, arguments, paths, URLs and environment/header values are omitted, including under --json (formatVersion 1). No connection probe.
+  mcp enable|disable SERVER_ID [--json]
+  mcp remove SERVER_ID [--yes] [--json]
+    Change saved user configuration by exact ID from mcp list. Removal asks for the exact ID; scripts/JSON require --yes.
+  Requires local-admin v6; JSON has formatVersion 1 and saved-user scope. Built-in/plugin servers and per-thread selection are separate.
+  Providers apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.
+  mcp add [SERVER_ID] (guided terminal setup)
+  mcp add SERVER_ID (--config-file JSON | --config-stdin) [--json]
+    Without an input file/pipe, choose a transport and enter hidden values, then type the exact ID to save.
+    Guided creation requires local-admin v9: the owner checks storage and uniqueness before transport input.
+  mcp configure SERVER_ID (--config-file JSON | --config-stdin) [--yes] [--json]
+    Configure fully replaces known fields: omitted optional values take canonical defaults. Type the exact ID in a terminal; scripts/JSON require --yes.
+  Requires local-admin v7; JSON acknowledgements have formatVersion 2 and saved-user scope.
+  Supply one full server object with an id matching SERVER_ID, a unique non-reserved name and a transport.
+  Example: {"id":"tools","name":"tools","transport":{"type":"stdio","command":"tool-server","args":[],"env":{}}}
+  Transports: stdio (command,args,env,cwd), http or sse (url,headers). Optional server fields: description,enabled,timeoutMs,disabledTools.
+  Input is bounded to 65536 bytes of UTF-8 JSON. Use a private file or --config-stdin from a pipe; values are never accepted in argv or printed.
+  Redaction markers are refused. This uses the existing MCP configuration store, separate from sealed provider profiles and MCP OAuth.
+  Saved changes apply on provider resolution; no connection probe, OAuth login, native-provider copy or running-session reload is performed.
+  mcp auth status SERVER_ID [--json]
+  mcp auth login SERVER_ID [--json]
+    Login requires local-admin v11 and the exact saved HTTP/SSE definition. Open the printed URL and keep the terminal open; Ctrl+C cancels and joins cleanup.
+    For SSH, forward the callback loopback port to the server before opening the URL on your own machine. No browser/tunnel opens automatically.
+    Login --json emits version-1 newline-delimited start/wait records; the authorization URL is intentional. Failure uses the existing {ok:false,error} JSON record and a nonzero exit.
+  mcp auth logout SERVER_ID [--yes] [--json]
+    Requires local-admin v10; JSON formatVersion 1. Exact saved user HTTP/SSE ID only; no network probe or credential values.
+    OAuth credentials are shared by exact URL within the user MCP store. Status lists the saved IDs sharing that slot.
+    Logout confirms the exact ID in a terminal; scripts/JSON require --yes. A changed definition or sharing set refuses before credential removal.
+    Configured Authorization headers take precedence and remain unchanged. Plugin/provider accounts, configuration and running sessions are retained.
+"#,
+        "mcp auth" => r#"Usage: poracode   mcp auth status SERVER_ID [--json]
+  mcp auth login SERVER_ID [--json]
+    Login requires local-admin v11 and the exact saved HTTP/SSE definition. Open the printed URL and keep the terminal open; Ctrl+C cancels and joins cleanup.
+    For SSH, forward the callback loopback port to the server before opening the URL on your own machine. No browser/tunnel opens automatically.
+    Login --json emits version-1 newline-delimited start/wait records; the authorization URL is intentional. Failure uses the existing {ok:false,error} JSON record and a nonzero exit.
+  mcp auth logout SERVER_ID [--yes] [--json]
+    Requires local-admin v10; JSON formatVersion 1. Exact saved user HTTP/SSE ID only; no network probe or credential values.
+    OAuth credentials are shared by exact URL within the user MCP store. Status lists the saved IDs sharing that slot.
+    Logout confirms the exact ID in a terminal; scripts/JSON require --yes. A changed definition or sharing set refuses before credential removal.
+    Configured Authorization headers take precedence and remain unchanged. Plugin/provider accounts, configuration and running sessions are retained.
+"#,
+        "mcp add" => r#"Usage: poracode mcp add [SERVER_ID]
+  Guided terminal setup asks for ID/name and stdio, http or sse transport. Transport fields use hidden input.
+  Requires local-admin v9 before transport input; the owner checks persistent storage and uniqueness without saving.
+  Type the exact ID to save. Configuration uses the existing MCP store, separate from provider profiles and OAuth.
+  mcp add SERVER_ID (--config-file JSON | --config-stdin) [--json]
+  Scripts/JSON require the explicit ID and file/stdin input; these retain local-admin v7. An existing ID or duplicate name refuses without replacement.
+  Requires local-admin v7; JSON acknowledgements have formatVersion 2 and saved-user scope.
+  Supply one full server object with an id matching SERVER_ID, a unique non-reserved name and a transport.
+  Example: {"id":"tools","name":"tools","transport":{"type":"stdio","command":"tool-server","args":[],"env":{}}}
+  Transports: stdio (command,args,env,cwd), http or sse (url,headers). Optional server fields: description,enabled,timeoutMs,disabledTools.
+  Input is bounded to 65536 bytes of UTF-8 JSON. Use a private file or --config-stdin from a pipe; values are never accepted in argv or printed.
+  Redaction markers are refused. This uses the existing MCP configuration store, separate from sealed provider profiles and MCP OAuth.
+  Saved changes apply on provider resolution; no connection probe, OAuth login, native-provider copy or running-session reload is performed.
+"#,
+        "mcp configure" => r#"Usage: poracode mcp configure SERVER_ID (--config-file JSON | --config-stdin) [--yes] [--json]
+  Fully replace known fields of this exact saved user definition. Omitted optional values take canonical defaults.
+  A terminal requires typing the exact ID; scripts and --json require --yes. No input-file reread occurs during confirmation.
+  Preparation and commit use the same owner generation. A changed target refuses; review its current definition and restart the command.
+  Requires local-admin v7; JSON acknowledgements have formatVersion 2 and saved-user scope.
+  Supply one full server object with an id matching SERVER_ID, a unique non-reserved name and a transport.
+  Example: {"id":"tools","name":"tools","transport":{"type":"stdio","command":"tool-server","args":[],"env":{}}}
+  Transports: stdio (command,args,env,cwd), http or sse (url,headers). Optional server fields: description,enabled,timeoutMs,disabledTools.
+  Input is bounded to 65536 bytes of UTF-8 JSON. Use a private file or --config-stdin from a pipe; values are never accepted in argv or printed.
+  Redaction markers are refused. This uses the existing MCP configuration store, separate from sealed provider profiles and MCP OAuth.
+  Saved changes apply on provider resolution; no connection probe, OAuth login, native-provider copy or running-session reload is performed.
+"#,
+        "mcp list" => r#"Usage: poracode mcp list [--json]
+  List saved user MCP IDs, names, configured enable state, transport and timeout. Requires local-admin v4.
+  Plugin/built-in servers are separate. Metadata does not imply connection health or account authentication.
+"#,
+        "mcp inspect" => r#"Usage: poracode mcp inspect SERVER_ID [--json]
+  Inspect one unique saved user MCP ID from mcp list, not its display name. Missing/duplicate IDs refuse.
+  Requires local-admin v4. Returns variable/header names and disabled-tool names; commands, arguments, paths, URLs and credential values are omitted.
+  This reads configuration metadata without connecting to a server or starting service authentication.
+"#,
+        "mcp enable" => r#"Usage: poracode mcp enable SERVER_ID [--json]
+  Set one saved user MCP server's configured enabled flag, preserving its other fields. Use its exact ID from mcp list.
+  Requires local-admin v6; JSON has formatVersion 1 and saved-user scope. Built-in/plugin servers and per-thread selection are separate.
+  Providers apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.
+"#,
+        "mcp disable" => r#"Usage: poracode mcp disable SERVER_ID [--json]
+  Clear one saved user MCP server's configured enabled flag, preserving its other fields. Use its exact ID from mcp list.
+  Requires local-admin v6; JSON has formatVersion 1 and saved-user scope. Built-in/plugin servers and per-thread selection are separate.
+  Providers apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.
+"#,
+        "mcp remove" => r#"Usage: poracode mcp remove SERVER_ID [--yes] [--json]
+  Delete only this saved user-server configuration by exact ID from mcp list. Missing/duplicate IDs refuse.
+  A terminal asks you to type the exact ID. Scripts and --json require --yes; other server records and selection preferences remain.
+  Requires local-admin v6; JSON has formatVersion 1 and saved-user scope. Built-in/plugin servers and per-thread selection are separate.
+  Providers apply saved configuration when they next resolve it. Running sessions, native-provider copies and OAuth credentials have separate lifecycles.
+"#,
+        "run" => r#"  run --options (--project PROJECT_ID | --directory PATH) --provider PROVIDER [--format text|json]
+    Inspect the exact structured runtime's model, effort, approval and sandbox choices before running.
+  run [--project PROJECT_ID | --directory PATH] [--provider PROVIDER] [--model MODEL] [flags] PROMPT
+    When provider or model is omitted, use a matching last TUI selection; if no saved model applies, use the first model from run --options.
+    --directory registers an existing native directory, including for --options (local-admin v20). Relative paths resolve from this CLI's cwd.
+    Existing project IDs/settings remain; a new registration can remain if the subsequent run refuses. Inspect projects list before retrying.
+    Do not combine --directory with --project, --session or --wsl. The same owner/generation handles registration and preparation.
+    [--effort EFFORT] [--approval-policy POLICY] [--sandbox MODE] [--format text|json]
+    Defaulted runs use saved approval/sandbox values only for the same TUI provider/model; otherwise specify advertised values explicitly.
+    Use --prompt-stdin instead of PROMPT for scripts (UTF-8, maximum 16,384 characters/64 KiB).
+    Add --file PATH repeatedly to a new or saved-session task (local-admin v21): at most 16 native regular files, 20 MiB combined.
+    File paths resolve from this CLI's cwd; symlinks, directories, WSL files and --options with files refuse. A prompt is still required.
+    The owner checks files during preparation and copies them at start; changed files refuse. Copies stay with retained history.
+    Existing provider/model attachment support applies; some formats use file references rather than inline content.
+    Supply a plain prompt; slash commands require an interactive client.
+    --repo NAME_OR_ID[@BASE_BRANCH] starts in a new thread folder with these repositories of a multi-repo project; repeat it for more.
+    The branch starts after the longest known name or id followed by @, so names, ids and branches may contain @. Without a branch the saved base branch is used.
+    ./FOLDER always means the id of a repository inside the project; . is the repository at the project folder, which is always included.
+    --repo requires local-admin v25; it cannot be combined with --session or --options.
+  run --session SESSION_ID [--prompt-stdin] [--format text|json] [PROMPT]
+    Continue an exact saved structured session using its provider/profile, worktree and configuration. Requires local-admin v19.
+    No project/provider/model/environment overrides or --options are accepted with --session. Reopen/unarchive explicitly first.
+    An already running session refuses; use sessions stop explicitly before retrying. No latest-session or account fallback is selected.
+    Explicit provider/model runs require a running owner; defaulted runs and -p start a background owner if none is running.
+    Runs require local-admin v15 and an installed structured provider runtime.
+    Add --standalone to own this profile for the task, then join host shutdown. An existing desktop/server owner refuses; none is stopped or upgraded.
+    Standalone uses the same saved projects/providers/credentials/history, without a paired listener, relay, environment reconnects or saved background jobs.
+    It ignores deployment listener/TLS/relay config, does not open a browser or register its native host, and keeps diagnostics on stderr.
+    Select explicit advertised approval/sandbox values when that runtime exposes them; no permission is automatically approved.
+    Permission/questions stop noninteractive runs with a nonzero exit. Terminal/WSL runs are not supported by this command.
+    Add --interactive with a quoted prompt to review pending task requests (local-admin v23). Terminal stdin and stderr are required.
+    Choose advertised option numbers (comma-separated for multi-select); empty input never approves. Ctrl+C cancels this run.
+    Choose j for an advanced, hidden JSON response (24 KiB maximum). Complex forms need the adapter's response shape; use a client for guided forms.
+    Requests/details appear on stderr; text/NDJSON stdout formats stay unchanged. --options and --prompt-stdin cannot be interactive.
+    Resolved/replaced requests close their prompt; stale answers refuse. Provider authentication remains a separate auth command.
+    text prints the final assistant output (maximum 1 MiB/4,096 items); task JSON uses format 2 with admin24 tool records, or legacy format 1 with older owners. Options JSON remains format 1.
+    Success requires a completed turn, settled provider background work, committed history and confirmed runtime retirement.
+    Ctrl+C, caller/pipe loss, the existing 10-minute local-control deadline or a 1 MiB unread-output overflow cancels this exact run.
+    History remains under sessions list/inspect/export. Up to four runs may be reserved; unused preparations/results expire after 2 minutes idle.
+"#,
+        "-p" => r#"  -p|--print PROMPT [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--format text|json]
+    Run one prompt through the controlled run engine. Defaults use the last TUI provider/model/effort; when no saved model applies, use the first advertised model.
+    Without a saved provider, start Poracode and run providers list, or specify --provider and --model.
+    Approval and sandbox use saved values only for the same TUI provider/model; otherwise the command lists advertised choices and requires explicit flags.
+    Add --directory PATH (defaults to the current directory) or --project PROJECT_ID, and repeat --file PATH for attachments.
+    Add --repo to work in several repositories of the project:
+    --repo NAME_OR_ID[@BASE_BRANCH] starts in a new thread folder with these repositories of a multi-repo project; repeat it for more.
+    The branch starts after the longest known name or id followed by @, so names, ids and branches may contain @. Without a branch the saved base branch is used.
+    ./FOLDER always means the id of a repository inside the project; . is the repository at the project folder, which is always included.
+    Starts a background server if no owner is running. Noninteractive permission/questions stop with a nonzero status; no permission is auto-approved.
+    --interactive requires terminal stdin/stderr and reviews pending requests there. Output and exit semantics match run.
+"#,
+        "configure" => r#"  configure [--config PATH] [--host H] [--port P] [--bind-mode loopback|tailnet|lan]
+    [--tls-cert PATH --tls-key PATH] [--relay-url URL] [--trusted-proxies ADDRESS,CIDR,...]
+    [--log-level debug|info|warn|error] [--log-max-bytes N] [--log-max-files N]
+    [--shutdown-drain-deadline-ms N] [--unset FIELD ...] [--json]
+  configure --show|--effective [--config PATH] [--json]
+    --show reads saved fields; --effective resolves the next start using this invocation's environment.
+    Both views hide relay URL credentials, query values and fragments; inspection output is not a configuration export.
+    Neither reads a running service's environment. Changes apply on the next explicit start.
+"#,
+        "tui" => r#"  tui [--continue|-c] [--session SESSION_ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY]
+    Open the terminal UI on the project for the current directory (or a worktree of one); any other folder opens Home and lists every project's threads.
+    Without --pair/--server it uses the local host and starts a background server if no owner is running.
+    --pair LINK pairs with another host (for example a Mac running Poracode) from its one-time pairing link and saves it; --name labels it.
+    --server NAME reopens a saved host. Switch hosts inside the TUI with the "Switch server" command.
+    --repo applies to every new thread of the launch project in this TUI, not to saved ones.
+    --repo NAME_OR_ID[@BASE_BRANCH] starts in a new thread folder with these repositories of a multi-repo project; repeat it for more.
+    The branch starts after the longest known name or id followed by @, so names, ids and branches may contain @. Without a branch the saved base branch is used.
+    ./FOLDER always means the id of a repository inside the project; . is the repository at the project folder, which is always included.
+    A checkout requires bun run tui:install; packaged builds use their staged binary or PORACODE_TUI_BIN.
+    The server remains running after the TUI exits; stop it with poracode stop and the same --base-dir.
+    Each launch pairs a Poracode TUI client. Use clients list/revoke to inspect or remove client entries.
+  tui --prefetch
+    Download and verify this install's terminal UI binary, then exit (the one-line installers run this).
+"#,
+        "init-tls" => r#"  init-tls [--json] [--cert PATH] [--key PATH]
+    Generate self-signed TLS material; default: <profile>/tls/server.crt and server.key (private key mode 0600).
+    Configure tlsCert/tlsKey or the corresponding environment variables explicitly. This does not start a listener.
+"#,
+        "completion" => r#"  completion bash|zsh|fish|powershell
+    Print a shell completion script; save and source it explicitly. Requires Bash 4+ or PowerShell 7; Zsh needs compinit.
+    No shell profile is edited. Commands, flags and static choices complete offline; IDs stay explicit.
+  completion --json
+    Print the public completion catalog (formatVersion 1), without loading the runtime or querying an owner.
+  completion --query 1 --current=PREFIX -- COMPLETED_WORDS
+    Shell integration protocol: version header, then candidates/files/none and static candidates or an inline option prefix.
+"#,
+        _ => return .None
+    }
+    .Some(text)
+}

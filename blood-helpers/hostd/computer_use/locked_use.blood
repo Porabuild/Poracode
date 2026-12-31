@@ -1,0 +1,428 @@
+namespace hostd_computer_use
+
+pub const LOCKED_USE_EXEMPT_TOOLS: Vec<str> = ["api", "disable"]
+
+pub fn is_valid_helper_thread_id(tid: str) -> bool {
+    if tid.is_empty() || tid.len() > MAX_HELPER_THREAD_ID_LEN { return false }
+    for i in 0..tid.len() {
+        let b = tid.byte(i)
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+            || b == 95 || b == 46 || b == 58 || b == 45
+        if !ok { return false }
+    }
+    true
+}
+
+pub struct LockedUseProbeData {
+    pub is_macos: bool = false
+    pub uid: Option<u32> = .None
+    pub bundle_exists: bool = false
+    pub state_text: Option<str> = .None
+    pub installer_stdout: Option<str> = .None
+}
+
+pub fn probe_locked_use_os(resources_dir: Option<str>) -> LockedUseProbeData
+    needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    if hostd_core.platform_name() != "darwin" { return LockedUseProbeData { is_macos: false } }
+    let bundle_exists = (try std.sys.Fs.stat(LOCKED_USE_BUNDLE_PATH)) is .Ok(_)
+    let state_text = (try std.sys.Fs.read_text(LOCKED_USE_STATE_PATH)).ok()
+    let uid = probe_current_uid()
+    let inst_out: Option<str> = if resources_dir is .Some(rd) {
+        let bin = std.path.join(rd, "locked-computer-use-installer")
+        if (try std.sys.Fs.stat(bin)) is .Ok(_) {
+            run_probe_bounded(bin, ["status"], LOCKED_USE_PROBE_TIMEOUT_MS, MAX_INSTALLER_STDOUT_BYTES)
+        } else { .None }
+    } else { .None }
+    LockedUseProbeData { is_macos: true, uid, bundle_exists, state_text, installer_stdout: inst_out }
+}
+
+pub fn run_probe_bounded(bin: str, args: Vec<str>, timeout_ms: u64, max_bytes: u64) -> Option<str>
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let cmd = std.sys.command(bin)
+    cmd.args = args.clone()
+    let child = provider_child.Child.spawn_probe(cmd) catch { std.sys.IoError { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    let deadline_ns = now_ns().saturating_add(timeout_ms * 1000000u64)
+    let ok = true
+    loop {
+        let cur = now_ns()
+        if cur >= deadline_ns { ok = false; break }
+        let wait_ns = std.num.min(deadline_ns - cur, 50000000u64)
+        let got_opt: Option<u64> = try {
+            .Some(child.read_stdout_within(mut out, wait_ns)?)
+        } catch {
+            err => {
+                if is_retryable_io(err.kind) { .None }
+                else { ok = false; break }
+            }
+        }
+        if got_opt is .Some(n) && n > 0 {
+            if out.len() > max_bytes { ok = false; break }
+            continue
+        }
+        let ex = child.status() catch { std.sys.IoError { .. } => .None }
+        if ex is .Some(.Code(0)) { break }
+        if ex.is_some() { ok = false; break }
+    }
+    provider_child.Child.abort(move child)
+    if !ok { return .None }
+    (try std.text.from_utf8(std.bytes.Bytes.into_vec(move out))).ok()
+}
+
+priv fn probe_current_uid() -> Option<u32>
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let s = run_probe_bounded("/usr/bin/id", ["-u"], 2000, 64)?
+    let parsed = (try std.num.parse_u64(s.trim())).ok()?
+    if parsed > 4294967295 { return .None }
+    .Some(parsed.to_u32())
+}
+
+@derive(Copy, Eq)
+pub struct LockedUseRuntimeState {
+    pub paused: bool = false
+    pub active: bool = false
+}
+
+pub fn evaluate_locked_use_status(probe: LockedUseProbeData, rt: LockedUseRuntimeState) -> LockedComputerUseStatus {
+    if !probe.is_macos { return LockedComputerUseStatus {} }
+    let .Some(uid) = probe.uid else { return LockedComputerUseStatus {} }
+    let state_valid = false
+    let state_plugin_ver = ""
+    let user_covered = false
+    if probe.state_text is .Some(st_raw) {
+        if (try hostdb.parse_json(st_raw)) is .Ok(doc) {
+            if doc.unsigned_at("schemaVersion") == .Some(1) {
+                if doc.owned_at("pluginVersion") is .Some(pv) {
+                    if !pv.is_empty() {
+                        state_plugin_ver = pv
+                        if doc.get("users") is .Some(uv) {
+                            if uv.as_array() is .Some(uarr) {
+                                state_valid = true
+                                for u in uarr {
+                                    if u.as_unsigned() == .Some(uid.to_u64()) { user_covered = true; break }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let inst_installed = false
+    let inst_signed = false
+    let inst_right = false
+    let inst_rule = false
+    let inst_ver = ""
+    let inst_bundled_ver = ""
+    if probe.installer_stdout is .Some(iraw) {
+        if (try hostdb.parse_json(iraw)) is .Ok(idoc) {
+            inst_installed = idoc.bool_at("installed") == .Some(true)
+            inst_signed = idoc.bool_at("signed") == .Some(true)
+            inst_right = idoc.bool_at("rightInstalled") == .Some(true)
+            inst_rule = idoc.bool_at("ruleInstalled") == .Some(true)
+            inst_ver = idoc.owned_at("pluginVersion") ?? ""
+            inst_bundled_ver = idoc.owned_at("bundledPluginVersion") ?? ""
+        }
+    }
+    let ver_match = !state_plugin_ver.is_empty() && inst_ver == state_plugin_ver && inst_bundled_ver == state_plugin_ver
+    let installed = probe.bundle_exists && inst_installed && state_valid && user_covered && ver_match
+    let needs_repair = !installed && (probe.bundle_exists || inst_right || inst_rule || probe.state_text.is_some())
+    LockedComputerUseStatus {
+        platform_supported: true,
+        installed,
+        needs_repair,
+        signed: inst_signed,
+        paused: rt.paused,
+        active: rt.active,
+    }
+}
+
+pub fn format_locked_use_note(outcome: str, stage: Option<str>) -> Option<str> {
+    let st = stage ?? "unknown"
+    match outcome {
+        "paused" => .Some("locked_use_paused: Locked Computer Use is paused because the user took over or locked the screen."),
+        "unavailable" => .Some("locked_use_unavailable:$st: Poracode cannot unlock the Mac automatically right now."),
+        "failed" => .Some("locked_use_failed:$st: Poracode could not unlock the Mac for this action."),
+        _ => .None,
+    }
+}
+
+pub struct LockedUseThreadRev {
+    pub thread_id: str
+    pub rev: u64
+}
+
+pub struct LockedUseNoteEntry {
+    pub thread_id: str
+    pub note: str
+}
+
+pub struct LockedUseState {
+    pub is_macos: bool = false
+    pub resources_dir: Option<str> = .None
+    pub audit_writer: Option<LockedUseAuditWriter> = .None
+    pub flags: LockedUseFlags = LockedUseFlags {}
+    pub running_turns: Vec<str> = []
+    pub enabled_threads: Vec<str> = []
+    pub active_thread: Option<str> = .None
+    pub last_activity_ms: u64 = 0
+    pub paused: bool = false
+    pub cached_status: Option<(u64, LockedComputerUseStatus)> = .None
+    pub cache_gen: u64 = 1
+    pub thread_revs: Vec<LockedUseThreadRev> = []
+    pub turn_notes: Vec<LockedUseNoteEntry> = []
+    pub probe_override: Option<LockedUseProbeData> = .None
+}
+
+pub fn LockedUseState.new(is_macos: bool, state_dir: str, resources_dir: Option<str>) -> LockedUseState {
+    let writer: Option<LockedUseAuditWriter> = if state_dir.is_empty() { .None } else { .Some(LockedUseAuditWriter.new(state_dir)) }
+    LockedUseState { is_macos, resources_dir: resources_dir.clone(), audit_writer: writer }
+}
+
+pub fn LockedUseState.invalidate_cache(mut st: LockedUseState) {
+    st.cache_gen += 1
+    st.cached_status = .None
+}
+
+pub fn LockedUseState.thread_rev(st: LockedUseState, tid: str) -> u64 {
+    for r in st.thread_revs { if r.thread_id == tid { return r.rev } }
+    0
+}
+
+pub fn LockedUseState.bump_thread_rev(mut st: LockedUseState, tid: str) {
+    for i in 0..st.thread_revs.len() {
+        if st.thread_revs[i].thread_id == tid {
+            st.thread_revs[i].rev += 1
+            return
+        }
+    }
+    st.thread_revs.push(LockedUseThreadRev { thread_id: tid.clone(), rev: 1 })
+}
+
+pub fn LockedUseState.set_turn_active(mut st: LockedUseState, tid: str, active: bool) {
+    st.bump_thread_rev(tid)
+    if active {
+        if !st.running_turns.contains(tid) { st.running_turns.push(tid.clone()) }
+    } else {
+        let kept: Vec<str> = []
+        for t in st.running_turns { if t != tid { kept.push(t.clone()) } }
+        st.running_turns = kept
+        st.clear_turn_note(tid)
+    }
+}
+
+pub fn LockedUseState.set_session_enabled(mut st: LockedUseState, tid: str, enabled: bool) {
+    st.bump_thread_rev(tid)
+    if enabled {
+        if !st.enabled_threads.contains(tid) { st.enabled_threads.push(tid.clone()) }
+    } else {
+        let kept: Vec<str> = []
+        for t in st.enabled_threads { if t != tid { kept.push(t.clone()) } }
+        st.enabled_threads = kept
+        st.clear_turn_note(tid)
+    }
+}
+
+pub fn LockedUseState.set_turn_note(mut st: LockedUseState, tid: str, note: str) {
+    for i in 0..st.turn_notes.len() {
+        if st.turn_notes[i].thread_id == tid { st.turn_notes[i].note = note.clone(); return }
+    }
+    st.turn_notes.push(LockedUseNoteEntry { thread_id: tid.clone(), note: note.clone() })
+}
+
+pub fn LockedUseState.clear_turn_note(mut st: LockedUseState, tid: str) {
+    let kept: Vec<LockedUseNoteEntry> = []
+    for n in st.turn_notes { if n.thread_id != tid { kept.push(n.clone()) } }
+    st.turn_notes = kept
+}
+
+pub fn LockedUseState.turn_note(st: LockedUseState, tid: str) -> Option<str> {
+    for n in st.turn_notes { if n.thread_id == tid { return .Some(n.note.clone()) } }
+    .None
+}
+
+pub fn LockedUseState.is_eligible(st: LockedUseState, tid: str) -> bool {
+    st.flags.enabled && st.is_macos && st.running_turns.contains(tid) && st.enabled_threads.contains(tid)
+}
+
+pub fn locked_use_status(
+    lu_shared: std.sync.Shared<std.sync.Mutex<LockedUseState>>,
+    force_refresh: bool,
+    now_ms: u64
+) -> LockedComputerUseStatus needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let (is_mac, gen_before, res_dir, paused, active, cached, override_probe) = lu_shared.with_mutex { mut s => {
+        if force_refresh { s.invalidate_cache() }
+        (s.is_macos, s.cache_gen, s.resources_dir.clone(), s.paused, s.active_thread.is_some(), s.cached_status, s.probe_override.clone())
+    } }
+    if !is_mac { return LockedComputerUseStatus {} }
+    if !force_refresh {
+        if cached is .Some((ts, st)) {
+            if now_ms.saturating_sub(ts) < LOCKED_USE_CACHE_MS {
+                return LockedComputerUseStatus {
+                    platform_supported: st.platform_supported, installed: st.installed,
+                    needs_repair: st.needs_repair, signed: st.signed, paused, active,
+                }
+            }
+        }
+    }
+    let probe = override_probe ?? probe_locked_use_os(res_dir)
+    let eval = evaluate_locked_use_status(probe, LockedUseRuntimeState { paused, active })
+    lu_shared.with_mutex { mut s => {
+        if s.cache_gen == gen_before {
+            s.cached_status = .Some((now_ms, eval))
+        }
+    } }
+    eval
+}
+
+priv fn write_audit(
+    lu_shared: std.sync.Shared<std.sync.Mutex<LockedUseState>>,
+    ev: LockedUseAuditEvent
+) needs { std.sys.Fs, hostd_core.FsNative } {
+    // Serialize audit appends to prevent overlapping writes at fst.size under concurrency.
+    lu_shared.with_mutex { mut s => {
+        if s.audit_writer is .Some(w) { let _ = w.append(ev) }
+    } }
+}
+
+pub fn locked_use_prepare(
+    lu_shared: std.sync.Shared<std.sync.Mutex<LockedUseState>>,
+    driver: DriverClient,
+    thread_id: str,
+    tool_name: str,
+    now_ms: u64
+) -> Option<str> needs { std.sys.Fs, hostd_core.FsNative, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    if LOCKED_USE_EXEMPT_TOOLS.contains(tool_name) { return .None }
+    let (eligible, dim, rev_before, existing_note) = lu_shared.with_mutex { mut s => {
+        (s.is_eligible(thread_id), s.flags.dim_display, s.thread_rev(thread_id), s.turn_note(thread_id))
+    } }
+    if !eligible { return .None }
+    if existing_note is .Some(n) { return .Some(n) }
+    if !is_valid_helper_thread_id(thread_id) {
+        write_audit(lu_shared, LockedUseAuditEvent {
+            at: hostd_core.now_iso(now_ms), thread_id: thread_id.clone(),
+            event: "begin", outcome: "unavailable", stage: .Some("invalid_thread_id"),
+        })
+        let note = format_locked_use_note("unavailable", .Some("invalid_thread_id"))
+        if note is .Some(n) { lu_shared.with_mutex { mut s => s.set_turn_note(thread_id, n) } }
+        return note
+    }
+    if !locked_use_status(lu_shared, false, now_ms).installed { return .None }
+    match driver.call("locked_use_status", hostdb.J.object(), true) {
+        .Ok(st_doc) => {
+            let locked = st_doc.bool_at("screenLocked") == .Some(true)
+            let active = st_doc.bool_at("active") == .Some(true)
+            if active {
+                lu_shared.with_mutex { mut s => {
+                    s.active_thread = .Some(thread_id.clone())
+                    s.last_activity_ms = now_ms
+                } }
+                return .None
+            }
+            if !locked { return .None }
+        },
+        .Err(_) => return .None,
+    }
+    let params = hostdb.J.object()
+    params.set_text("threadId", thread_id)
+    params.set("dimDisplay", .Bool(dim))
+    params.set_text("overlayTitle", LOCKED_USE_OVERLAY_TITLE)
+    params.set_text("overlaySubtitle", LOCKED_USE_OVERLAY_SUBTITLE)
+    let res = driver.call("locked_use_begin", params, true)
+    let (outcome, stage): (str, Option<str>) = match res {
+        .Ok(doc) => (doc.owned_at("outcome") ?? "failed", doc.owned_at("stage")),
+        .Err(_) => ("failed", .Some("driver_error")),
+    }
+    write_audit(lu_shared, LockedUseAuditEvent {
+        at: hostd_core.now_iso(now_ms), thread_id: thread_id.clone(),
+        event: "begin", outcome: outcome.clone(), stage: stage.clone(),
+    })
+    let rev_changed = lu_shared.with_mutex { mut s => s.thread_rev(thread_id) != rev_before }
+    if rev_changed && (outcome == "unlocked" || outcome == "already_active") {
+        let _ = locked_use_end(lu_shared, driver, thread_id, "cancelled", now_ms)
+        return .None
+    }
+    lu_shared.with_mutex { mut s => {
+        if outcome == "unlocked" || outcome == "already_active" {
+            s.active_thread = .Some(thread_id.clone())
+            s.last_activity_ms = now_ms
+            s.paused = false
+            s.clear_turn_note(thread_id)
+        } else if outcome == "paused" {
+            s.paused = true
+        }
+    } }
+    let note = format_locked_use_note(outcome, stage)
+    if note is .Some(n) { lu_shared.with_mutex { mut s => s.set_turn_note(thread_id, n) } }
+    note
+}
+
+pub fn locked_use_end(
+    lu_shared: std.sync.Shared<std.sync.Mutex<LockedUseState>>,
+    driver: DriverClient,
+    thread_id: str,
+    reason: str,
+    now_ms: u64
+) -> bool needs { std.sys.Fs, hostd_core.FsNative, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    lu_shared.with_mutex { mut s => {
+        s.bump_thread_rev(thread_id)
+        if s.active_thread == .Some(thread_id.clone()) { s.active_thread = .None }
+    } }
+    let params = hostdb.J.object()
+    params.set_text("threadId", thread_id)
+    params.set_text("reason", reason)
+    let (outcome, ok) = match driver.call("locked_use_end", params, true) {
+        .Ok(doc) => (doc.owned_at("outcome") ?? "inactive", true),
+        .Err(e) => if e.code == "internal" { ("relock_failed", false) } else { ("error", false) },
+    }
+    write_audit(lu_shared, LockedUseAuditEvent {
+        at: hostd_core.now_iso(now_ms), thread_id: thread_id.clone(),
+        event: "end", outcome, reason: .Some(reason.clone()),
+    })
+    ok
+}
+
+pub fn locked_use_revoke_threads(
+    lu_shared: std.sync.Shared<std.sync.Mutex<LockedUseState>>,
+    thread_ids: Vec<str>,
+    reason: str,
+    now_ms: u64
+) needs { std.sys.Fs, hostd_core.FsNative } {
+    let to_audit: Vec<str> = lu_shared.with_mutex { mut s => {
+        let out: Vec<str> = []
+        for tid in thread_ids {
+            s.bump_thread_rev(tid)
+            s.clear_turn_note(tid)
+            if s.active_thread == .Some(tid.clone()) {
+                s.active_thread = .None
+                out.push(tid.clone())
+            }
+        }
+        out
+    } }
+    for tid in to_audit {
+        write_audit(lu_shared, LockedUseAuditEvent {
+            at: hostd_core.now_iso(now_ms), thread_id: tid.clone(),
+            event: "end", outcome: "helper_stopped", reason: .Some(reason.clone()),
+        })
+    }
+}
+
+pub fn locked_use_idle_tick(
+    lu_shared: std.sync.Shared<std.sync.Mutex<LockedUseState>>,
+    driver: DriverClient,
+    now_ms: u64
+) -> bool needs { std.sys.Fs, hostd_core.FsNative, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let expired_tid: Option<str> = lu_shared.with_mutex { mut s => {
+        if s.active_thread is .Some(tid) {
+            if now_ms.saturating_sub(s.last_activity_ms) >= LOCKED_USE_IDLE_MS {
+                return Option.Some(tid.clone())
+            }
+        }
+        Option.None
+    } }
+    if expired_tid is .Some(tid) {
+        return locked_use_end(lu_shared, driver, tid, "idle", now_ms)
+    }
+    false
+}

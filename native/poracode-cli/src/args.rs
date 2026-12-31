@@ -273,6 +273,7 @@ Environment:
   PORACODE_BASE_DIR        Profile namespace owned as <dir>.host-v1.
   PORACODE_HOSTD_BIN       Explicit poracode-hostd binary.
   PORACODE_RELAY_BIN       Explicit poracode-relay binary.
+  PORACODE_HELPER_BACKEND  Override the saved helper backend (rust or blood).
   PORACODE_<HELPER>_BIN    Explicit binary for each helper doctor probes.
   PORACODE_NODE_PATH       Node.js executable for the server CLI commands.
 "

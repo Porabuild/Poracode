@@ -1,0 +1,148 @@
+namespace wslfs
+
+priv const PROTOCOL: u64 = 2
+priv const MAX_LINE: u64 = 16777216
+
+priv struct Request {
+    version: u64,
+    id: u64,
+    kind: str,
+    project_root: Option<str>,
+    path: Option<str>,
+    from: Option<str>,
+    to: Option<str>,
+    content: Option<str>,
+    expected: Option<f64>,
+    max_bytes: Option<u64>,
+    recursive: Option<bool>,
+    force: Option<bool>,
+    follow: Option<bool>,
+    children: Option<bool>,
+    max_entries: Option<u64>,
+    ignore: Vec<str>,
+    file_name: Option<str>,
+    newest: Option<bool>
+}
+
+priv fn optional(name: str, ty: str) -> wire.Rule { wire.Rule { name: name.clone(), ty: ty.clone(), optional: true } }
+
+priv fn fields() -> Vec<wire.Rule> {
+    [wire.Rule { name: "protocolVersion", ty: "u32", required: true }, wire.Rule { name: "id", ty: "u64", required: true },
+        wire.Rule { name: "kind", ty: "str", required: true }, optional("projectRoot", "str"), optional("path", "str"),
+        optional("from", "str"), optional("to", "str"), optional("contentBase64", "str"), optional("expectedMtimeMs", "f64"),
+        optional("maxBytes", "u64"), optional("recursive", "bool"), optional("force", "bool"), optional("follow", "bool"),
+        optional("includeChildCount", "bool"), wire.Rule { name: "maxEntries", ty: "usize", optional: true, positional: true },
+        wire.Rule { name: "ignore", ty: "strings" }, wire.Rule { name: "fileName", ty: "str", optional: true, positional: true },
+        wire.Rule { name: "newestFirst", ty: "bool", optional: true, positional: true }]
+}
+
+priv fn text(root: std.json.DocNode, rules: Vec<wire.Rule>, name: str) -> Option<str> { wire.typed_field(root, rules, name)?.as_str() }
+priv fn flag(root: std.json.DocNode, rules: Vec<wire.Rule>, name: str) -> Option<bool> { wire.typed_field(root, rules, name)?.as_bool() }
+priv fn count(root: std.json.DocNode, rules: Vec<wire.Rule>, name: str) -> Option<u64> { wire.unsigned(wire.typed_field(root, rules, name)?) }
+
+priv fn request(line: [u8], rules: Vec<wire.Rule>) -> Request fails { wire.Invalid } {
+    let doc = wire.typed(line, "FsRequest", rules)?
+    let root = doc.root()
+    let ignore: Vec<str> = []
+    if wire.typed_field(root, rules, "ignore") is .Some(names) {
+        let it = names.elems()
+        while it.next(names) is .Some(name) { ignore.push(name.as_str() ?? "") }
+    }
+    let expected: Option<f64> = .None
+    if wire.typed_field(root, rules, "expectedMtimeMs") is .Some(node) {
+        expected = .Some(wire.float_value(std.text.from_utf8_lossy(node.raw_bytes())))
+    }
+    Request {
+        version: count(root, rules, "protocolVersion") ?? 0, id: count(root, rules, "id") ?? 0, kind: text(root, rules, "kind") ?? "",
+        project_root: text(root, rules, "projectRoot"), path: text(root, rules, "path"), from: text(root, rules, "from"),
+        to: text(root, rules, "to"), content: text(root, rules, "contentBase64"), expected, max_bytes: count(root, rules, "maxBytes"),
+        recursive: flag(root, rules, "recursive"), force: flag(root, rules, "force"), follow: flag(root, rules, "follow"),
+        children: flag(root, rules, "includeChildCount"), max_entries: count(root, rules, "maxEntries"), ignore,
+        file_name: text(root, rules, "fileName"), newest: flag(root, rules, "newestFirst")
+    }
+}
+
+priv fn failure(id: u64, error: VerbError) -> str {
+    "{\"id\":$id,\"error\":${std.json.encode(error.message)},\"code\":\"${error.code}\",\"status\":${error.status}}"
+}
+
+priv fn respond(move req: Request, home: str) -> str needs { Handles } {
+    if req.version != PROTOCOL {
+        return failure(req.id, refused(400, "EPROTOCOL", "incompatible protocolVersion ${req.version} (expected $PROTOCOL)"))
+    }
+    let id = req.id
+    let result = handle(move req, home) catch { VerbError { status, code, message } => return failure(id, VerbError { status, code, message }) }
+    "{\"id\":$id,\"result\":$result}"
+}
+
+priv struct Service { queue: view std.sync.Channel<Request>, output: view std.sync.Mutex<u64>, home: str }
+
+// One reply per line, whichever worker finishes first. A closed stdout does
+// not cancel accepted changes.
+priv fn send(s: Service, line: str) needs { std.sys.Stdio } { s.output.with { mut sent => sent += wire.emit(line).to_u64() } }
+
+priv fn worker(s: Service) needs { Handles, std.sys.Stdio } {
+    loop {
+        let req = s.queue.recv() catch { std.sync.ChannelClosed { .. } => return }
+        send(s, respond(move req, s.home))
+    }
+}
+
+priv fn read_requests(s: Service) -> bool needs { childio.Input, std.sys.Stdio } {
+    let reader = childio.LineReader.new()
+    let rules = fields()
+    loop {
+        match reader.read(MAX_LINE, -1, .Reject) {
+            .Idle => continue,
+            .Eof | .Error => return true,
+            .Large(_) => {
+                std.sys.Stdio.eprintln("[poracode-wslfs] request line exceeded $MAX_LINE bytes; closing")
+                return false
+            },
+            .Line { bytes, .. } => {
+                let line = bytes.to_str() catch { std.Malformed { .. } => continue }
+                let trimmed = wire.trim(line)
+                if trimmed.is_empty() { continue }
+                let req = request(trimmed, rules) catch { wire.Invalid { reason } => {
+                    send(s, failure(0, refused(500, "EINTERNAL", "invalid request JSON: $reason")))
+                    continue
+                } }
+                if s.queue.send(move req).is_err() { return false }
+            }
+        }
+    }
+}
+
+// Three workers and a short queue bound the open directories of a large batch.
+priv fn serve() -> u8 needs { Handles, childio.Input, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let queue = std.sync.Channel.new<Request>(4)
+    let output = std.sync.Mutex.new(0u64)
+    let home = (try std.sys.Env.var_strict("HOME")).ok() ?? .None
+    let s = Service { queue, output, home: home ?? "/" }
+    let complete = scope {
+        let a = fork { worker(s) }
+        let b = fork { worker(s) }
+        let c = fork { worker(s) }
+        let ok = read_requests(s)
+        if !ok { Handles.abandon(1) }
+        s.queue.close()
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+        std.tasks.Task.join_ok(move c)
+        ok
+    }
+    std.sync.Channel.release(move queue)
+    let _ = std.sync.Mutex.into_inner(move output)
+    if complete { 0 } else { 1 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--hello" {
+        let _ = wire.emit("{\"arch\":\"${wire.arch()}\",\"helper\":\"poracode-wslfs\",\"helperVersion\":\"0.1.0\",\"platform\":\"${wire.platform()}\",\"protocolVersion\":$PROTOCOL}")
+        return 0
+    }
+    if args.len() == 1 && args[0] == "--serve-v2" { return provide { Handles, childio.Input, std.tasks.PoolTasks } { serve() } }
+    std.sys.Stdio.eprintln("usage: poracode-wslfs (--hello | --serve-v2)")
+    2
+}

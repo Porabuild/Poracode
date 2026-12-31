@@ -1,0 +1,44 @@
+namespace provider_child
+
+test "Windows bare-program resolver prefers admitted PATH, skips batch shims, and fails closed" {
+    let env: Vec<str> = [
+        "Path=\"C:\\first\";C:\\second;rel\\bin",
+        "PATHEXT=.CMD;.BAT;.EXE",
+    ]
+    let resolved = pick_windows_program("tool", "C:\\work", env) { p =>
+        p == "C:\\first\\tool.EXE" || p == "C:\\second\\tool.CMD"
+    }
+    assert resolved == .Some("C:\\first\\tool.EXE")
+
+    let skip_cmd = pick_windows_program("batchonly", "C:\\work", env) { p =>
+        p == "C:\\second\\batchonly.CMD" || p == "C:\\second\\batchonly.BAT"
+    }
+    assert skip_cmd.is_none()
+
+    let rel_path = pick_windows_program("reltool", "C:\\work", env) { p =>
+        p == "C:\\work\\rel\\bin\\reltool.EXE"
+    }
+    assert rel_path == .Some("C:\\work\\rel\\bin\\reltool.EXE")
+
+    let exact_ext = pick_windows_program("agent.exe", "C:\\work", env) { p =>
+        p == "C:\\second\\agent.exe"
+    }
+    assert exact_ext == .Some("C:\\second\\agent.exe")
+
+    let last_env: Vec<str> = ["PATH=C:\\old", "path=C:\\new"]
+    let last_wins = pick_windows_program("cli", "C:\\work", last_env) { p => p == "C:\\new\\cli.EXE" }
+    assert last_wins == .Some("C:\\new\\cli.EXE")
+
+    let missing = pick_windows_program("nope", "C:\\work", env) { _ => false }
+    assert missing.is_none()
+}
+
+test "Windows bare-program resolver preserves rooted and joins relative paths with cwd" {
+    let env: Vec<str> = ["PATH=C:\\bin"]
+    assert pick_windows_program("C:\\abs\\tool.exe", "C:\\work", env) { _ => false } == .Some("C:\\abs\\tool.exe")
+    assert pick_windows_program("sub\\tool.exe", "C:\\work", env) { _ => false } == .Some("C:\\work\\sub\\tool.exe")
+    assert pick_windows_program("\\\\server\\share\\tool.exe", "C:\\work", env) { _ => false } == .Some("\\\\server\\share\\tool.exe")
+    assert pick_windows_program("C:\\abs\\run.cmd", "C:\\work", env) { _ => false }.is_none()
+    assert pick_windows_program("C:\\abs\\run.cmd.", "C:\\work", env) { _ => false }.is_none()
+    assert pick_windows_program("C:\\abs\\run.bat ", "C:\\work", env) { _ => false }.is_none()
+}

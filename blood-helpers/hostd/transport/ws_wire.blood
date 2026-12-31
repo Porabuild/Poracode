@@ -1,0 +1,218 @@
+namespace hostd_transport
+
+pub const WS_OP_CONT: u8 = 0
+pub const WS_OP_TEXT: u8 = 1
+pub const WS_OP_BINARY: u8 = 2
+pub const WS_OP_CLOSE: u8 = 8
+pub const WS_OP_PING: u8 = 9
+pub const WS_OP_PONG: u8 = 10
+
+pub const WS_CLOSE_NORMAL: u16 = 1000
+pub const WS_CLOSE_GOING_AWAY: u16 = 1001
+pub const WS_CLOSE_PROTOCOL_ERROR: u16 = 1002
+pub const WS_CLOSE_INVALID_PAYLOAD: u16 = 1007
+pub const WS_CLOSE_POLICY_VIOLATION: u16 = 1008
+pub const WS_CLOSE_MESSAGE_TOO_BIG: u16 = 1009
+
+pub fn ws_build_close_payload(code: u16, reason: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(2 + reason.len())
+    out.push_u16_be(code)
+    let cap = std.num.min(reason.len(), 123u64)
+    let bound = reason.floor_char_boundary(cap)
+    out.push_str(reason[0..bound].clone())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn ws_parse_close_payload(payload: [u8]) -> (Option<u16>, str) {
+    if payload.len() < 2 { return (.None, "") }
+    let code = std.bytes.load_u16_be(payload, 0)
+    let reason = std.text.from_utf8_lossy(payload[2..payload.len()])
+    (.Some(code), reason)
+}
+
+pub fn ws_encode_frame(opcode: u8, payload: [u8], mask_opt: Option<[u8]>) -> Vec<u8> {
+    let n = payload.len()
+    let extra = if mask_opt.is_some() { 14u64 } else { 10u64 }
+    let out = std.bytes.Bytes.with_capacity(n + extra)
+    out.push_byte(128 | opcode)
+    let mask_bit: u8 = if mask_opt.is_some() { 128 } else { 0 }
+    if n < 126 {
+        out.push_byte(mask_bit | n.to_u8())
+    } else if n <= 65535 {
+        out.push_byte(mask_bit | 126)
+        out.push_u16_be(n.to_u16())
+    } else {
+        out.push_byte(mask_bit | 127)
+        out.push_u64_be(n)
+    }
+    if mask_opt is .Some(mask) {
+        for i in 0..4 { out.push_byte(mask[i]) }
+        for i in 0..n { out.push_byte(payload[i] ^ mask[i & 3]) }
+    } else {
+        out.push_bytes(payload)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub struct WsClientHandshakeOpts {
+    pub authority: str
+    pub path: str
+    pub extra_headers: Vec<(str, str)> = []
+    pub disallow_ext_and_proto: bool = false
+    pub max_head_bytes: u64 = 16384
+}
+
+pub struct WsHandshakeResult {
+    pub headers: Map<str, str>
+    pub leftover: Vec<u8>
+}
+
+pub enum WsDecodeFrame {
+    More
+    Error(u16)
+    Frame { fin: bool, opcode: u8, payload: Vec<u8>, consumed: u64 }
+}
+
+pub fn ws_decode_frame(input: [u8], expect_masked: bool, max_message: u64) -> WsDecodeFrame {
+    if input.len() < 2 { return .More }
+    let b0 = input[0]
+    let b1 = input[1]
+    let fin = (b0 & 128) != 0
+    if (b0 & 112) != 0 { return .Error(WS_CLOSE_PROTOCOL_ERROR) }
+    let opcode = b0 & 15
+    if (opcode > 2 && opcode < 8) || opcode > 10 { return .Error(WS_CLOSE_PROTOCOL_ERROR) }
+    let masked = (b1 & 128) != 0
+    if masked != expect_masked { return .Error(WS_CLOSE_PROTOCOL_ERROR) }
+    let len7 = (b1 & 127).to_u64()
+    let pos: u64 = 2
+    let length: u64 = len7
+    if len7 == 126 {
+        if input.len() < 4 { return .More }
+        length = std.bytes.load_u16_be(input, 2).to_u64()
+        pos = 4
+    } else if len7 == 127 {
+        if input.len() < 10 { return .More }
+        length = std.bytes.load_u64_be(input, 2)
+        if (length & 9223372036854775808) != 0 { return .Error(WS_CLOSE_PROTOCOL_ERROR) }
+        pos = 10
+    }
+    if opcode >= WS_OP_CLOSE && (!fin || length > 125) { return .Error(WS_CLOSE_PROTOCOL_ERROR) }
+    if opcode == WS_OP_CLOSE && length == 1 { return .Error(WS_CLOSE_PROTOCOL_ERROR) }
+    if length > max_message { return .Error(WS_CLOSE_MESSAGE_TOO_BIG) }
+    let mask_bytes: u64 = if expect_masked { 4 } else { 0 }
+    if input.len() - pos < mask_bytes + length { return .More }
+    let payload = Vec.filled<u8>(length, 0)
+    if expect_masked {
+        for i in 0..length {
+            payload[i] = input[pos + 4 + i] ^ input[pos + (i & 3)]
+        }
+    } else {
+        for i in 0..length {
+            payload[i] = input[pos + i]
+        }
+    }
+    .Frame { fin, opcode, payload, consumed: pos + mask_bytes + length }
+}
+
+pub fn validate_ws_upgrade_headers(head: [u8], key: str, disallow_ext_and_proto: bool) -> Result<Map<str, str>, str>
+    needs { oscrypto.Native } {
+    let text = std.text.from_utf8_slice(head) catch { std.Malformed { .. } => return .Err("malformed upgrade response") }
+    let lines = text.split("\r\n")
+    if lines.is_empty() || !(lines[0] == "HTTP/1.1 101" || lines[0].starts_with("HTTP/1.1 101 ")) {
+        return .Err("unexpected upgrade response")
+    }
+    for line in lines {
+        for j in 0..line.len() {
+            let b = line.byte(j)
+            if b == 0 || b == 10 || b == 13 { return .Err("malformed upgrade header") }
+        }
+    }
+    let headers: Map<str, str> = Map.new()
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { break }
+        let .Some(ci) = (try line.find(":")).ok() else {
+            return .Err("malformed upgrade header")
+        }
+        let raw_k = line[0..ci].clone()
+        let v = line[ci + 1..line.len()].trim()
+        if !wire.header_token(raw_k) || !is_valid_header_value(v) {
+            return .Err("malformed upgrade header")
+        }
+        let k = std.text.ascii_lower_str(raw_k)
+        if headers.lookup(k) is .Some(old) {
+            headers.insert(k, "$old, $v")
+        } else {
+            headers.insert(k, v)
+        }
+    }
+    let up = headers.lookup("upgrade") ?? ""
+    let cn = headers.lookup("connection") ?? ""
+    if !header_has_token(up, "websocket") || !header_has_token(cn, "upgrade") {
+        return .Err("upgrade headers missing")
+    }
+    if disallow_ext_and_proto {
+        if headers.lookup("sec-websocket-extensions").is_some()
+            || headers.lookup("sec-websocket-protocol").is_some() {
+            return .Err("disallowed websocket negotiation header")
+        }
+    }
+    let .Some(expected) = oscrypto.ws_accept(key) else {
+        return .Err("failed computing Sec-WebSocket-Accept")
+    }
+    if (headers.lookup("sec-websocket-accept") ?? "") != expected {
+        return .Err("invalid Sec-WebSocket-Accept")
+    }
+    .Ok(headers)
+}
+
+pub fn validate_ws_upgrade_response(head: [u8], key: str, disallow_ext_and_proto: bool) -> Result<(), str>
+    needs { oscrypto.Native } {
+    let _ = validate_ws_upgrade_headers(head, key, disallow_ext_and_proto)?
+    .Ok(())
+}
+
+pub fn ws_client_handshake(conn: Conn, opts: WsClientHandshakeOpts) -> Result<WsHandshakeResult, str>
+    needs { NetNative, oscrypto.Native } {
+    if opts.path.is_empty() { return .Err("invalid upgrade path") }
+    for i in 0..opts.path.len() {
+        let b = opts.path.byte(i)
+        if b <= 32 || b == 127 { return .Err("invalid upgrade path") }
+    }
+    if opts.authority.is_empty() || !is_valid_header_value(opts.authority) {
+        return .Err("invalid upgrade authority")
+    }
+    let .Some(nonce) = oscrypto.random(16) else { return .Err("random failed") }
+    let key = std.enc.base64_str(nonce, .Standard)
+    let req = std.bytes.Bytes.with_capacity(256)
+    req.push_str("GET ${opts.path} HTTP/1.1\r\nHost: ${opts.authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n")
+    for (k, v) in opts.extra_headers {
+        if wire.header_token(k) && is_valid_header_value(v) {
+            req.push_str("$k: $v\r\n")
+        }
+    }
+    req.push_str("\r\n")
+    if !conn.write_all(req) {
+        return .Err("failed sending upgrade request")
+    }
+    let buf = std.bytes.Bytes.with_capacity(512)
+    let scratch = Vec.filled<u8>(4096, 0)
+    let head_end: u64 = 0
+    loop {
+        if find_header_end(buf) is .Some(pos) { head_end = pos; break }
+        if buf.len() > opts.max_head_bytes {
+            return .Err("upgrade response head too large")
+        }
+        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
+        if n == 0 { return .Err("peer closed during the upgrade") }
+        if n == -2 { return .Err("timed out reading the upgrade response") }
+        if n < 0 { return .Err("failed reading upgrade response") }
+        buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    let headers = validate_ws_upgrade_headers(buf.view_range(0, head_end), key, opts.disallow_ext_and_proto)?
+    let rest = std.bytes.Bytes.new()
+    if buf.len() > head_end + 4 {
+        rest.push_bytes(buf.view_range(head_end + 4, buf.len()))
+    }
+    .Ok(WsHandshakeResult { headers, leftover: std.bytes.Bytes.into_vec(move rest) })
+}

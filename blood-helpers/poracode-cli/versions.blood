@@ -1,0 +1,88 @@
+namespace poracode_cli
+
+priv fn split_once(text: str, mark: str) -> Option<(str, str)> {
+    let at = text.find(mark) catch { NotFound { .. } => return .None }
+    .Some((text[0..at].clone(), text[at + mark.len()..text.len()].clone()))
+}
+
+// `1.2.3`, with an optional suffix for a pre-release.
+pub fn is_version(text: str) -> bool {
+    let core = text.clone()
+    if split_once(text, "-") is .Some((numbers, suffix)) {
+        if suffix.is_empty() { return false }
+        for i in 0..suffix.len() { let c = suffix.byte(i); if !std.text.is_ascii_alnum(c) && c != 46 && c != 45 { return false } }
+        core = numbers
+    }
+    let numbers = core.split(".")
+    if numbers.len() != 3 { return false }
+    for part in numbers { if !digits_only(part) { return false } }
+    true
+}
+
+pub fn is_nightly(version: str) -> bool { if is_version(version) && split_once(version, "-nightly.") is .Some((_, build)) { digits_only(build) } else { false } }
+
+pub fn explicit_version(text: str) -> str fails { Failure } {
+    let version = wire.trim(text).to_owned()
+    if version.starts_with("v") { version = version[1..version.len()].clone() }
+    if !is_version(version) { fail Failure { text: "Invalid version \"$text\"." } }
+    version
+}
+
+// Compared by length and then by digits, so that no number is too large.
+priv fn compare_part(a: str, b: str) -> Ordering {
+    match (digits_only(a), digits_only(b)) {
+        (true, false) => .Less,
+        (false, true) => .Greater,
+        (false, false) => std.text.cmp(a, b),
+        (true, true) => {
+            let left = without_zeros(a)
+            let right = without_zeros(b)
+            if left.len() == right.len() { std.text.cmp(left, right) } else { left.len().cmp(right.len()) }
+        }
+    }
+}
+
+priv fn without_zeros(text: str) -> str {
+    let at: u64 = 0
+    while at < text.len() && text.byte(at) == 48 { at += 1 }
+    text[at..text.len()].clone()
+}
+
+priv fn compare_parts(a: str, b: str) -> Ordering {
+    let left = a.split(".")
+    let right = b.split(".")
+    for i in 0..std.num.min(left.len(), right.len()) {
+        let order = compare_part(left[i], right[i])
+        if order != .Equal { return order }
+    }
+    left.len().cmp(right.len())
+}
+
+// The order of two valid versions by semantic versioning.
+pub fn compare_versions(a: str, b: str) -> Ordering {
+    let left = split_once(a, "-")
+    let right = split_once(b, "-")
+    let core = compare_parts(if left is .Some((core, _)) { core.clone() } else { a.clone() }, if right is .Some((core, _)) { core.clone() } else { b.clone() })
+    if core != .Equal { return core }
+    match (left, right) {
+        (.None, .None) => .Equal,
+        (.None, .Some(_)) => .Greater,
+        (.Some(_), .None) => .Less,
+        (.Some((_, x)), .Some((_, y))) => compare_parts(x, y)
+    }
+}
+
+// The digest that a line `<sha256>  [*]<name>` publishes.
+pub fn published_digest(sums: str, name: str) -> Option<str> {
+    for whole in sums.lines() {
+        let line = wire.trim(whole).to_owned()
+        let at: u64 = 0
+        while at < line.len() && !std.text.is_ascii_space(line.byte(at)) { at += 1 }
+        if at != 64 || at == line.len() { continue }
+        let digest = std.text.ascii_lower_str(line[0..64].clone())
+        let file = wire.trim(line[at..line.len()].clone()).to_owned()
+        if file.starts_with("*") { file = file[1..file.len()].clone() }
+        if file == name && std.enc.is_lower_hex(digest) { return .Some(digest) }
+    }
+    .None
+}

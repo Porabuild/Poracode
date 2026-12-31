@@ -353,6 +353,7 @@ impl ProviderEventSink for SessionProviderSink {
             };
             let mut next = config.clone();
             change(&mut next);
+            poracode_hostdb_writer::reader::strip_unrecognized_thread_mode(&mut next);
             if next == *config {
                 return false;
             }

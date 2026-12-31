@@ -1,0 +1,170 @@
+namespace acp
+
+priv fn accepts_handler(client: Client) -> bool {
+    if client.pending is .Some(p) { return !(p.call is .Initialize | .New | .Model | .Close) }
+    true
+}
+
+priv fn dispatch_update(mut c: Client, move update: SessionUpdate) -> Action {
+    if !accepts_handler(c) {
+        if update.kind is .Other(name) && name == "available_commands_update" {
+            c.commands = .Some(move update)
+        }
+        return .Ignored
+    }
+    if c.pending is .Some(p) && p.call is .Config | .Mode { return .Ignored }
+    .Update(update)
+}
+
+// For updates supplied by a handler, including on an otherwise idle read.
+pub fn Client.publish_update(mut c: Client, move params: std.json.Value) -> Action fails { ClientError } {
+    let update = into_session_update(move params) catch { error => { finish_call(mut c)?; fail error } }
+    dispatch_update(mut c, move update)
+}
+
+priv fn inbound_method(mut c: Client, move msg: std.json.Value, move name: str) -> Action fails { ClientError } {
+    if msg.get_view("id").is_some() {
+        let id = wire.field(msg, "id")
+        let params = streams.into_field(move msg, "params") ?? std.json.Value.Null
+        let method = client_method(name)
+        let request = ClientRequest { id, name, method, params }
+        if !accepts_handler(c) { return .Write(request.default_reply()) }
+        return .Request(request)
+    }
+    if name == "session/update" {
+        let .Some(params) = streams.into_field(move msg, "params") else {
+            fail .InvalidMessage("session/update notification is missing params")
+        }
+        let update = into_session_update(move params)?
+        shape(c, mut update.payload)
+        return dispatch_update(mut c, move update)
+    }
+    if !accepts_handler(c) { return .Ignored }
+    let params = streams.into_field(move msg, "params") ?? std.json.Value.Null
+    .ExtensionNotification { method: name, params }
+}
+
+priv fn outcome(move msg: std.json.Value) -> Result<std.json.Value, str> {
+    if msg.get_view("error") is .Some(value) {
+        let error = ClientError.Rpc(RpcError.parse(value))
+        return .Err(error.describe())
+    }
+    .Ok(streams.into_field(move msg, "result") ?? std.json.Value.Null)
+}
+
+priv fn inbound_response(mut c: Client, move msg: std.json.Value) -> Action fails { ClientError } {
+    let .Some(id) = optional(msg, "id") else { fail .InvalidMessage("JSON-RPC response is missing an id") }
+    if id.as_u64() is .Some(number) {
+        if c.cancelled.remove(number) { return .Ignored }
+        if c.extensions.remove(number) is .Some(method) {
+            c.extension_bytes -= method.len()
+            return .ExtensionResponse { method, outcome: outcome(move msg) }
+        }
+    }
+    if c.pending is .Some(p) && p.id == id {
+        if msg.get_view("error") is .Some(error) {
+            let rpc = RpcError.parse(error)
+            if c.dropped_check is .Some(check) && check(rpc) { c.session_dropped = true }
+            fail .Rpc(rpc)
+        }
+        let .Some(result) = streams.into_field(move msg, "result") else {
+            fail .InvalidMessage("JSON-RPC response carries neither result nor error")
+        }
+        shape(c, mut result)
+        let action = complete(p.call, p.session, move result)?
+        finish_call(mut c)?
+        return action
+    }
+    if !c.unanswered.is_empty() {
+        let key = id.encode()
+        if c.unanswered.remove(key) {
+            c.unanswered_bytes -= key.len()
+            if !c.waiting() { c.late_reply = true }
+            return .Ignored
+        }
+    }
+    if c.waiting() && c.compatibility.ignores(id) { return .Ignored }
+    if c.waiters.deliver(id, outcome(move msg)) { return .Ignored }
+    if c.pending is .Some(p) {
+        fail .InvalidMessage("unexpected JSON-RPC response id ${id.encode()}, expected ${p.id.encode()}")
+    }
+    .Ignored
+}
+
+priv fn inbound(mut c: Client, move msg: std.json.Value) -> Action fails { ClientError } {
+    if !msg.is_object() { fail .InvalidMessage("JSON-RPC message must be an object") }
+    if wire.string(msg, "jsonrpc") != "2.0" { fail .InvalidMessage("JSON-RPC message is missing jsonrpc 2.0") }
+    if msg.get_view("method") is .Some(raw) {
+        let .Some(name) = raw.as_str() else { fail .InvalidMessage("JSON-RPC method must be a string") }
+        return inbound_method(mut c, move msg, move name)?
+    }
+    inbound_response(mut c, move msg)?
+}
+
+pub fn Client.receive(mut c: Client, move msg: std.json.Value) -> Action fails { ClientError } {
+    if c.pending is .Some(p) && !p.sent { fail .InvalidMessage("request write not acknowledged") }
+    inbound(mut c, move msg) catch { error => { finish_call(mut c)?; fail error } }
+}
+
+// One line per call, even while idle. Prompt turns recover from invalid JSON
+// by replying with a parse error. Invalid UTF-8 is a transport failure.
+pub fn Client.receive_line(mut c: Client, bytes: [u8]) -> Action fails { ClientError } {
+    let line = streams.decode_line(bytes, .Object) catch {
+        error => {
+            if error.kind == .Malformed && c.awaiting_prompt() {
+                c.warning = .Some("[acp] ignored a malformed message: ${error.message}")
+                return .Write(error_response(.Null, -32700, "Parse error"))
+            }
+            finish_call(mut c)?
+            if error.kind == .Malformed { fail .MalformedJson { line: error.line, message: error.message } }
+            if error.kind == .Closed { fail .Closed }
+            fail .Io(error.message)
+        }
+    }
+    if move line is .Some(message) { return c.receive(move message)? }
+    .Ignored
+}
+
+// End a prompt when a handler observes its final out-of-band completion.
+// Keep its id so a future wire answer cannot terminate the following turn.
+pub fn Client.end_prompt_early(mut c: Client) -> Action fails { ClientError } {
+    if !c.awaiting_prompt() { fail .InvalidMessage("no active ACP prompt") }
+    if c.unanswered.len() >= MAX_PENDING_REQUESTS { fail .InvalidMessage("too many unanswered ACP prompts") }
+    if c.pending is .Some(p) {
+        let key = p.id.encode()
+        let bytes = key.len()
+        if bytes > streams.MAX_JSON_LINE_BYTES - c.unanswered_bytes {
+            fail .InvalidMessage("unanswered ACP ids exceed the buffer limit")
+        }
+        if c.unanswered.insert(move key) { c.unanswered_bytes += bytes }
+    }
+    finish_call(mut c)?
+    .Prompt(PromptResponse { stop_reason: "end_turn" })
+}
+
+// Extension ids come from the same monotonic sequence as normal requests
+// but have their own correlation table. They never claim an agent request.
+pub fn Client.extension_request(mut c: Client, move method: str, move params: std.json.Value)
+    -> std.json.Value fails { ClientError } {
+    if c.extensions.len() + c.cancelled.len() >= MAX_PENDING_REQUESTS {
+        fail .InvalidMessage("too many ACP extension requests")
+    }
+    if method.len() > streams.MAX_JSON_LINE_BYTES - c.extension_bytes {
+        fail .InvalidMessage("ACP extension names exceed the buffer limit")
+    }
+    let id = request_id(mut c)?
+    let message = streams.request(std.json.Value.from_u64(id), method, move params)
+    c.extension_bytes += method.len()
+    c.extensions.insert(id, move method)
+    message
+}
+
+pub fn Client.cancel_extension(mut c: Client, id: std.json.Value) -> bool {
+    let .Some(number) = id.as_u64() else { return false }
+    let .Some(method) = c.extensions.remove(number) else { return false }
+    c.extension_bytes -= method.len()
+    // Keep only the issued number until its answer or EOF. Releasing this
+    // slot now would let a late extension reply fail an unrelated prompt.
+    let _ = c.cancelled.insert(number)
+    true
+}

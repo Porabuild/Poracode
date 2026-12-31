@@ -1,0 +1,90 @@
+namespace control_driver
+
+priv fn text(value: str) -> std.json.Value { .Str(value.clone()) }
+priv fn number(value: u64) -> std.json.Value { std.json.Value.from_u64(value) }
+
+priv fn amount(input: std.json.Value, key: str, fallback: u64) -> u64 {
+    let .Some(v) = input.get_view(key) else { return fallback }
+    v.as_u64() ?? fallback
+}
+
+priv fn hook(body: str) -> std.json.Value {
+    let event = supervisor.HookCoordinator.accept(body) catch {
+        err => {
+            let issues: Vec<std.json.Value> = []
+            for issue in err.issues() { issues.push(text(issue)) }
+            return probe.array([number(err.http_status().to_u64()), text(err.error_code()), probe.array(move issues)])
+        }
+    }
+    let route = match event.routing_key() {
+        .Some(.Thread(id)) => probe.array([text("thread"), .Str(id.to_owned())]),
+        .Some(.Session(id)) => probe.array([text("session"), .Str(id.to_owned())]),
+        .None => std.json.Value.Null
+    }
+    let state = if event.transition is .Some(change) { change.to_json() } else { std.json.Value.Null }
+    probe.array([number(event.http_status().to_u64()), route, event.envelope.to_json(), state])
+}
+
+priv fn manifest(body: str) -> std.json.Value {
+    let m = supervisor.AcpProviderManifest.parse(body) catch { err => return text(err.message()) }
+    m.to_json()
+}
+
+priv fn dispatch(input: std.json.Value, ids: std.json.Value) -> std.json.Value {
+    let enabled = wire.field(input, "spike").as_bool() ?? false
+    let d = provider_registry.dispatcher(wire.string(input, "body"), enabled) catch { err => return text(err.message()) }
+    let rows: Vec<std.json.Value> = []
+    for i in 0..ids.len() {
+        let .Some(value) = ids.at_view(i) else { continue }
+        let plan = d.resolve(value.as_str() ?? "") catch { err => { rows.push(text(err.message())); continue } }
+        let instance = if plan.instance_id is .Some(id) { text(id) } else { std.json.Value.Null }
+        let entry = if plan.manifest is .Some(m) { m.to_json() } else { std.json.Value.Null }
+        rows.push(probe.array([text(plan.provider_id), instance, text(plan.class.as_str()), text(plan.lane.as_str()), entry]))
+    }
+    probe.array(move rows)
+}
+
+priv fn admission(steps: std.json.Value) -> std.json.Value {
+    let guard = supervisor.SupervisorAdmissionGuard.new(supervisor.CustodyGuard.new(.{ bytes: [7u8; 32] }, .{ value: 3 }))
+    let rows: Vec<std.json.Value> = []
+    for i in 0..steps.len() {
+        let .Some(step) = steps.at_view(i) else { continue }
+        let req = supervisor.SpawnRequest {
+            thread_id: wire.string(step, "thread"),
+            command: wire.string(step, "command"),
+            cwd: wire.string(step, "cwd")
+        }
+        let cols = amount(step, "cols", 80)
+        let height = amount(step, "rows", 24)
+        if cols <= 65535 { req.cols = cols.to_u16() }
+        if height <= 65535 { req.rows = height.to_u16() }
+        if step.get_view("args") is .Some(.List(items)) {
+            for j in 0..items.len() { req.args.push(items[j].as_str() ?? "") }
+        }
+        if step.get_view("env") is .Some(.Object { keys, values }) {
+            for j in 0..keys.len() { req.env.insert(keys[j].clone(), values[j].as_str() ?? "") }
+        }
+        let result = try guard.admit(move req)
+        let item = match result {
+            .Ok(spec) => probe.array([text(spec.execution_generation_hex()), text(spec.request().thread_id), spec.to_exec_json()]),
+            .Err(err) => text(err.message())
+        }
+        rows.push(probe.array([number(guard.issued()), item]))
+    }
+    probe.array(move rows)
+}
+
+priv fn run(input: std.json.Value) -> std.json.Value {
+    let steps = wire.field(input, "steps")
+    match wire.string(input, "op") {
+        "hook" => hook(wire.string(input, "body")),
+        "manifest" => manifest(wire.string(input, "body")),
+        "dispatch" => dispatch(input, steps),
+        "admit" => admission(steps),
+        "buffer" => buffer(input, steps),
+        "sessions" => sessions(steps),
+        _ => .Null
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } { probe.serve(run) }

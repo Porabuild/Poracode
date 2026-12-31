@@ -1,0 +1,157 @@
+namespace supervisor_host_providers
+
+// Mirrors native_supervisor/claude_mcp.rs: direct MCP descriptors, built-in
+// blocking timeouts, duplicate/restriction refusal, and private 0o600 staging.
+
+pub enum McpServerSpec {
+    Stdio { name: str, command: str, args: Vec<str>, env: Vec<(str, str)> }
+    Http { name: str, url: str, headers: Vec<(str, str)> }
+    Sse { name: str, url: str, headers: Vec<(str, str)> }
+}
+
+pub struct UserMcpServerSpec {
+    pub id: str
+    pub name: str
+    pub timeout_ms: u64
+    pub disabled_tools: Vec<str>
+    pub kind: str
+    pub command: str = ""
+    pub args: Vec<str> = []
+    pub env: Map<str, str> = Map.new()
+    pub cwd: Option<str> = .None
+    pub url: str = ""
+    pub headers: Map<str, str> = Map.new()
+}
+
+priv fn pairs_to_obj(pairs: Vec<(str, str)>) -> hostdb.J {
+    let obj = hostdb.J.object()
+    for (k, v) in pairs { obj.set_text(k, v) }
+    obj
+}
+
+priv fn map_to_obj(map: Map<str, str>) -> hostdb.J {
+    let obj = hostdb.J.object()
+    let keys = map.keys()
+    keys.sort()
+    for k in keys {
+        if map.get_view(k) is .Some(v) { obj.set_text(k, v.to_owned()) }
+    }
+    obj
+}
+
+pub fn claude_mcp_servers(
+    builtins: Vec<McpServerSpec>,
+    users: Vec<UserMcpServerSpec>
+) -> Result<hostdb.J, str> {
+    let servers = hostdb.J.object()
+    for spec in builtins {
+        let (name, entry) = match spec {
+            .Stdio { name, command, args, env } => {
+                let obj = hostdb.J.object()
+                obj.set_text("type", "stdio")
+                obj.set_text("command", command)
+                obj.set("args", hostdb.J.strings(args))
+                obj.set("env", pairs_to_obj(env))
+                (name.clone(), obj)
+            },
+            .Http { name, url, headers } => {
+                let obj = hostdb.J.object()
+                obj.set_text("type", "http")
+                obj.set_text("url", url)
+                obj.set("headers", pairs_to_obj(headers))
+                (name.clone(), obj)
+            },
+            .Sse { name, url, headers } => {
+                let obj = hostdb.J.object()
+                obj.set_text("type", "sse")
+                obj.set_text("url", url)
+                obj.set("headers", pairs_to_obj(headers))
+                (name.clone(), obj)
+            },
+        }
+        entry.set("timeout", .Int(builtin_mcp_timeout_ms(name).to_i64()))
+        if servers.has(name) {
+            return .Err("Duplicate Claude MCP server name.")
+        }
+        servers.set(name, move entry)
+    }
+    for user in users {
+        if !user.disabled_tools.is_empty() {
+            return .Err("Claude native MCP does not support tool restrictions for this server.")
+        }
+        let entry = hostdb.J.object()
+        match user.kind {
+            "stdio" => {
+                entry.set_text("type", "stdio")
+                entry.set_text("command", user.command)
+                entry.set("args", hostdb.J.strings(user.args))
+                entry.set("env", map_to_obj(user.env))
+                entry.set("timeout", .Int(user.timeout_ms.to_i64()))
+                if user.cwd is .Some(c) { entry.set_text("cwd", c) }
+            },
+            "http" | "sse" => {
+                entry.set_text("type", user.kind)
+                entry.set_text("url", user.url)
+                entry.set("headers", map_to_obj(user.headers))
+                entry.set("timeout", .Int(user.timeout_ms.to_i64()))
+            },
+            other => return .Err("Unsupported MCP transport kind: $other"),
+        }
+        if servers.has(user.name) {
+            return .Err("Duplicate Claude MCP server name.")
+        }
+        servers.set(user.name, move entry)
+    }
+    .Ok(servers)
+}
+
+pub fn stage_claude_mcp_config(
+    temp_dir: str,
+    builtins: Vec<McpServerSpec>,
+    users: Vec<UserMcpServerSpec>
+) -> Result<Option<str>, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    let servers = claude_mcp_servers(builtins, users)?
+    if servers.keys().is_empty() { return .Ok(.None) }
+    let root = hostdb.J.object()
+    root.set("mcpServers", move servers)
+    let contents = root.serde()
+    let .Some(id) = oscrypto.uuid() else {
+        return .Err("Failed to allocate private MCP config filename.")
+    }
+    let dir = "$temp_dir/poracode-claude-mcp-$id"
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) {
+        return .Err("Failed to create private MCP config directory.")
+    }
+    let _ = hostd_core.FsNative.chmod_private(std.bytes.of_str(dir), 1)
+    let file_path = "$dir/mcp.json"
+    let fd = hostd_core.FsNative.open_nofollow(
+        std.bytes.of_str(file_path),
+        hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL
+    )
+    if fd < 0 {
+        return .Err("Failed to create private MCP config file.")
+    }
+    let wrote = hostd_core.write_all_at(fd, 0, std.bytes.of_str(contents))
+    let _ = hostd_core.FsNative.close(fd)
+    if !wrote {
+        remove_staged_claude_mcp_config(file_path)
+        return .Err("Failed to write private MCP config file.")
+    }
+    let _ = hostd_core.FsNative.chmod_private(std.bytes.of_str(file_path), 0)
+    .Ok(.Some(file_path))
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    match (try std.sys.Fs.remove(path)) {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+}
+
+pub fn remove_staged_claude_mcp_config(file_path: str) needs { std.sys.Fs } {
+    remove_quiet(file_path)
+    if std.path.parent_view_in(wire.path_flavor(), file_path) is .Some(dir) {
+        remove_quiet(dir.to_owned())
+    }
+}

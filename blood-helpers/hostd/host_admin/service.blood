@@ -1,0 +1,190 @@
+namespace hostd_admin
+
+pub struct HostAdminService {
+    pub enabled: bool = true
+    pub base_dir: str
+    pub hmac_secret: Vec<u8>
+    pub endpoint: Option<str> = .None
+    pub secret_storage_key: Option<str> = .None
+    pub require_desktop_key: bool = false
+    pub auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>
+    pub db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
+    pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
+    pub settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>
+    pub exports: std.sync.Shared<std.sync.Mutex<ExportRegistry>>
+}
+
+pub fn HostAdminService.new(
+    base_dir: str,
+    endpoint: Option<str>,
+    secret_storage_key: Option<str>,
+    require_desktop_key: bool,
+    move auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    move db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    move bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    move settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>
+) -> Result<HostAdminService, str> needs { oscrypto.Native } {
+    let .Some(hmac_secret) = oscrypto.random(32) else {
+        std.sync.Shared.release_mutex(move auth)
+        std.sync.Shared.release_mutex(move db)
+        std.sync.Shared.release_mutex(move bus)
+        std.sync.Shared.release_mutex(move settings)
+        return .Err("Failed initializing host admin revision secret.")
+    }
+    .Ok(HostAdminService {
+        enabled: true,
+        base_dir: base_dir.clone(),
+        hmac_secret,
+        endpoint: endpoint.clone(),
+        secret_storage_key: secret_storage_key.clone(),
+        require_desktop_key,
+        auth,
+        db,
+        bus,
+        settings,
+        exports: std.sync.Shared.new_mutex(ExportRegistry.new()),
+    })
+}
+
+pub fn HostAdminService.share(svc: HostAdminService) -> HostAdminService {
+    HostAdminService {
+        enabled: svc.enabled,
+        base_dir: svc.base_dir.clone(),
+        hmac_secret: svc.hmac_secret.clone(),
+        endpoint: svc.endpoint.clone(),
+        secret_storage_key: svc.secret_storage_key.clone(),
+        require_desktop_key: svc.require_desktop_key,
+        auth: svc.auth.share(),
+        db: svc.db.share(),
+        bus: svc.bus.share(),
+        settings: svc.settings.share(),
+        exports: svc.exports.share(),
+    }
+}
+
+pub fn HostAdminService.release(move svc: HostAdminService) {
+    std.sync.Shared.release_mutex(move svc.auth)
+    std.sync.Shared.release_mutex(move svc.db)
+    std.sync.Shared.release_mutex(move svc.bus)
+    std.sync.Shared.release_mutex(move svc.settings)
+    std.sync.Shared.release_mutex(move svc.exports)
+}
+
+pub fn HostAdminService.execute_command(
+    svc: HostAdminService,
+    command: hostdb.J,
+    endpoint_override: Option<str>,
+    now_ms: u64
+) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    if !svc.enabled {
+        return .Err("Host administration is unavailable on this owner.")
+    }
+    let action = command.owned_at("action") ?? ""
+    let ep = if endpoint_override.is_some() { endpoint_override } else { svc.endpoint.clone() }
+    match action {
+        "clients-list" => handle_clients_list(svc.auth),
+        "clients-revoke" => handle_clients_revoke(svc.auth, command, now_ms),
+        "pairings-list" => handle_pairings_list(svc.auth, now_ms),
+        "pairings-create" => handle_pairings_create(svc.auth, ep, command, now_ms),
+        "pairings-revoke" => handle_pairings_revoke(svc.auth, command, now_ms),
+
+        "projects-list" => svc.db.with_mutex { mut d => handle_projects_list(mut d, command) },
+        "projects-inspect" => svc.db.with_mutex { mut d => handle_projects_inspect(mut d, command) },
+        "projects-add" => svc.db.with_mutex { mut d => svc.bus.with_mutex { mut b => handle_projects_add(mut d, mut b, command, now_ms) } },
+
+        "sessions-list" => svc.db.with_mutex { mut d => handle_sessions_list(mut d, command) },
+        "sessions-inspect" => svc.db.with_mutex { mut d => handle_sessions_inspect(mut d, command) },
+        "sessions-stop" => svc.db.with_mutex { mut d => handle_sessions_stop(mut d, command) },
+        "sessions-update" => svc.db.with_mutex { mut d => svc.bus.with_mutex { mut b => handle_sessions_update(mut d, mut b, command, now_ms) } },
+
+        "sessions-export-start" => svc.exports.with_mutex { mut reg => svc.db.with_mutex { mut d => handle_export_start(mut reg, mut d, command, now_ms) } },
+        "sessions-export-read" => svc.exports.with_mutex { mut reg => handle_export_read(mut reg, command, now_ms) },
+        "sessions-export-cancel" => svc.exports.with_mutex { mut reg => handle_export_cancel(mut reg, command, now_ms) },
+
+        "providers-inventory" => handle_providers_inventory(svc, command),
+        "providers-list" => .Err(supervisor_unavailable("refreshAgentStatuses")),
+        "providers-catalog" => .Err(supervisor_unavailable("listAcpRegistry")),
+        "providers-install" => handle_providers_install(command),
+        "providers-drivers" => handle_providers_drivers(),
+        "providers-check-add" => handle_providers_check_add(svc, command),
+        "providers-add" => handle_providers_add(svc, command),
+        "providers-prepare-configuration" => handle_providers_prepare_configuration(svc, command),
+        "providers-configure" => handle_providers_configure(svc, command, false),
+        "providers-configure-checked" => handle_providers_configure(svc, command, true),
+        "providers-remove" => handle_providers_remove(svc, command),
+        "providers-unset-environment" => handle_providers_unset_environment(svc, command),
+
+        "custom-providers" => handle_custom_providers(svc, command),
+
+        "mcp-list" => handle_mcp_list(svc),
+        "mcp-inspect" => handle_mcp_inspect(svc, command),
+        "mcp-check-add" => handle_mcp_check_add(svc, command),
+        "mcp-prepare-configuration" => handle_mcp_prepare_configuration(svc, command),
+        "mcp-add" => handle_mcp_add(svc, command),
+        "mcp-configure-checked" => handle_mcp_configure_checked(svc, command),
+        "mcp-set-enabled" => handle_mcp_set_enabled(svc, command),
+        "mcp-remove" => handle_mcp_remove(svc, command),
+
+        "plugins-list" | "plugins-refresh" | "catalogs-list" | "catalogs-add" |
+        "catalogs-inspect" | "catalogs-refresh" | "catalogs-remove" |
+        "package-inspect" | "package-install" | "package-update" |
+        "package-remove" | "plugin-enabled" => handle_plugins_stub(action, command),
+
+        "plugin-accounts-list" | "plugin-account-select" | "plugin-account-logout" |
+        "plugin-account-start" | "plugin-account-wait" | "mcp-auth-status" |
+        "mcp-auth-logout" | "mcp-auth-start" | "mcp-auth-wait" |
+        "integration-auth-cancel" => handle_integrations_stub(svc, action, command),
+
+        "auth-methods" | "auth-accounts" | "auth-login" | "auth-logout" |
+        "auth-read" | "auth-write" | "auth-close" => handle_auth_stub(action, command),
+
+        _ => if action.starts_with("run-") {
+            handle_runs_stub(action, command)
+        } else {
+            .Err("Unsupported admin action '$action'.")
+        }
+    }
+}
+
+pub fn HostAdminService.retire_thread_runtime(
+    svc: HostAdminService,
+    mut sup: supervisor_host_providers.ThreadSessionService,
+    thread_id: str,
+    now_ms: u64
+) -> Result<bool, str> needs { hostdb.Engine, std.sys.Clock } {
+    retire_thread_runtime(mut sup, svc.db, svc.bus, thread_id, now_ms)
+}
+
+pub fn HostAdminService.execute_command_live(
+    svc: HostAdminService,
+    mut sup: supervisor_host_providers.ThreadSessionService,
+    command: hostdb.J,
+    endpoint_override: Option<str>,
+    now_ms: u64
+) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    if !svc.enabled {
+        return .Err("Host administration is unavailable on this owner.")
+    }
+    let action = command.owned_at("action") ?? ""
+    match action {
+        "sessions-stop" => handle_sessions_stop_live(mut sup, svc.db, svc.bus, command, now_ms),
+        "sessions-update" => handle_sessions_update_live(mut sup, svc.db, svc.bus, command, now_ms),
+        _ => svc.execute_command(command, endpoint_override, now_ms),
+    }
+}
+
+pub fn HostAdminService.execute_validated(
+    svc: HostAdminService,
+    admin_version: u64,
+    command: hostdb.J,
+    endpoint_override: Option<str>,
+    now_ms: u64
+) -> hostdb.J
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    match svc.execute_command(command, endpoint_override, now_ms) {
+        .Ok(data) => admin_ok_result(admin_version, move data),
+        .Err(msg) => admin_error_result(admin_version, msg),
+    }
+}

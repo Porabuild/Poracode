@@ -1,0 +1,154 @@
+namespace paths
+
+test "rename_within_and_across_directories" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("src")?)?
+        std.sys.Fs.create_dir(tmp.join("dst")?)?
+        std.sys.Fs.write(tmp.join("src/file")?, b"content")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        if std.os.target() is .Windows {
+            assert (try root.rename("src/file", "src/renamed")) is .Err(.Refused(.UnsupportedPlatform))
+        } else {
+            root.rename("src/file", "src/renamed")?
+            assert !std.sys.Fs.exists(tmp.join("src/file")?)?
+            assert (try root.rename("src/renamed", "dst/moved")).is_ok()
+            assert std.sys.Fs.exists(tmp.join("dst/moved")?)?
+            assert std.sys.Fs.read_text(tmp.join("dst/moved")?)? == "content"
+        }
+    }
+}
+
+test "rename_replaces_existing_file" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.write(tmp.join("a")?, b"new")?
+        std.sys.Fs.write(tmp.join("b")?, b"old")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        if std.os.target() is .Windows {
+            assert (try root.rename("a", "b")) is .Err(.Refused(.UnsupportedPlatform))
+        } else {
+            assert (try root.rename("a", "b")).is_ok()
+            assert std.sys.Fs.read_text(tmp.join("b")?)? == "new"
+        }
+    }
+}
+
+test "rename_refuses_symlink_source" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("real")?)?
+        dir_link(tmp.join("real")?, tmp.join("link")?)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        assert (try root.rename("link", "moved")).is_err()
+        assert (try root.rename("real", "link")).is_err()
+        assert !std.sys.Fs.exists(tmp.join("moved")?)?
+        if !(std.os.target() is .Windows) { assert root.stat_no_follow("link")?.kind == .Symlink }
+    }
+}
+
+test "atomic move never replaces a file or dangling link" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.write(tmp.join("a")?, b"new")?
+        std.sys.Fs.write(tmp.join("b")?, b"old")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        assert (try root.move_no_replace("a", "b")).is_err()
+        assert std.sys.Fs.read_text(tmp.join("b")?)? == "old"
+        if !(std.os.target() is .Windows) {
+            std.os.symlink("missing", tmp.join("link")?)?
+            assert (try root.move_no_replace("a", "link")) is .Err(.Io(17))
+            root.move_no_replace("a", "c")?
+            assert std.sys.Fs.read_text(tmp.join("c")?)? == "new"
+        }
+    }
+}
+
+test "mutations_refuse_escaping_paths" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("root")?)?
+        std.sys.Fs.write(tmp.join("root/file")?, b"x")?
+        let root = ContainedRoot.open(tmp.join("root")?)?
+        defer ContainedRoot.close(move root)
+        assert file_error(try root.create_file_new("../evil")) == .Some(.Refused(.NotRelative))
+        assert (try root.create_dir("../evil", true)) is .Err(.Refused(.NotRelative))
+        assert (try root.remove_file("../file")) is .Err(.Refused(.NotRelative))
+        assert (try root.rename("file", "../evil")) is .Err(.Refused(.NotRelative))
+        assert (try root.rename("../file", "evil")) is .Err(.Refused(.NotRelative))
+        assert !std.sys.Fs.exists(tmp.join("evil")?)?
+    }
+}
+
+test "traversal_unaffected_by_mutation_support" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.create_dir(tmp.join("sub")?)?
+        std.sys.Fs.write(tmp.join("sub/file")?, b"x")?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let dir = root.open_dir("sub", .Reject)?
+        defer ContainedDir.close(move dir)
+        assert dir.entries()?.len() == 1
+        assert read_text(root.open_file("sub/file")?)? == "x"
+    }
+}
+
+test "contained_walk_follows_links_only_under_the_authorized_root" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.make_dir_all(tmp.join("root/sub")?)?
+        std.sys.Fs.write(tmp.join("root/inside")?, b"local")?
+        std.sys.Fs.write(tmp.join("secret")?, b"outside")?
+        let root = ContainedRoot.open(tmp.join("root")?)?
+        defer ContainedRoot.close(move root)
+        if std.os.target() is .Windows {
+            assert file_error(try root.open_file_follow_contained("inside")) == .Some(.Refused(.UnsupportedPlatform))
+        } else {
+            std.os.symlink("../inside", tmp.join("root/sub/relative")?)?
+            std.os.symlink(tmp.join("root/sub/relative")?, tmp.join("root/absolute")?)?
+            std.os.symlink(tmp.join("secret")?, tmp.join("root/escape")?)?
+            std.os.symlink("loop", tmp.join("root/loop")?)?
+            std.os.symlink("../root/inside", tmp.join("root/out-and-back")?)?
+            assert root.stat_no_follow("absolute")?.kind == .Symlink
+            assert file_error(try root.open_file("absolute")) == .Some(.Refused(.ReparsePoint))
+            assert read_text(root.open_file_follow_contained("absolute")?)? == "local"
+            for name in ["escape", "loop", "out-and-back"] {
+                assert file_error(try root.open_file_follow_contained(name)).is_some()
+            }
+        }
+    }
+}
+
+test "pinned handles survive a root replacement" {
+    provide { Native, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.make_dir_all(tmp.join("root/sub")?)?
+        std.sys.Fs.write(tmp.join("root/sub/file")?, b"original")?
+        let root = ContainedRoot.open(tmp.join("root")?)?
+        defer ContainedRoot.close(move root)
+        let dir = root.open_dir("sub", .Reject)?
+        defer ContainedDir.close(move dir)
+        if std.os.target() is .Windows {
+            assert (try std.sys.Fs.rename(tmp.join("root")?, tmp.join("old")?)).is_err()
+        } else {
+            std.sys.Fs.rename(tmp.join("root")?, tmp.join("old")?)?
+            std.sys.Fs.make_dir_all(tmp.join("root/sub")?)?
+            std.sys.Fs.write(tmp.join("root/sub/file")?, b"swapped")?
+        }
+        assert read_text(root.open_file("sub/file")?)? == "original"
+        assert read_text(dir.open_child_file("file")?)? == "original"
+    }
+}

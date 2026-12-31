@@ -72,6 +72,7 @@ interface InitializationWaiter {
 export interface BackendHostClientOptions {
   backendHostPath: string;
   initialize: BackendHostInitializePayload;
+  helperBackend?: import("./desktopHelperBackend").DesktopHelperBackend;
   resolveExtraEnv(): Record<string, string>;
   assignPid?(pid: number): Promise<void>;
   /** Inject a channel for isolated transport tests. */
@@ -246,6 +247,12 @@ export class BackendHostClient {
       for (const key of Object.keys(env)) {
         if (key.toUpperCase() === "PORACODE_HOSTD_FRAMED_IPC_TOKEN") delete env[key];
       }
+      if (this.options.helperBackend) {
+        if (this.options.initialize.supervisor.isDev) env.PORACODE_IS_DEV = "1";
+        if (this.options.initialize.desktop?.channel === "nightly")
+          env.PORACODE_CHANNEL = "nightly";
+        this.options.helperBackend.configure(args, env);
+      }
       child = launchFramedChild(this.options.backendHostPath, env, args);
     } catch (error) {
       this.handleSpawnFailure(
@@ -399,6 +406,7 @@ export class BackendHostClient {
       // The child is still alive, so the failure is a reply (or a request
       // timeout) carrying the actual reason — report it and stop the child.
       this.reportProcessError(error);
+      this.initializationSucceeded = false;
       this.dismissedChild = child;
       // Settle this attempt's in-flight requests now: the respawn can win the
       // race against the terminated child's exit, whose handler would
@@ -448,6 +456,7 @@ export class BackendHostClient {
   }
 
   private countInitializationFailureAndRecover(lastError: Error): void {
+    this.options.helperBackend?.fallback("initialization");
     this.initializationFailures += 1;
     if (this.initializationFailures >= MAX_INITIALIZATION_FAILURES) {
       this.giveUpInitialization(lastError);
@@ -526,6 +535,7 @@ export class BackendHostClient {
     this.transport?.close();
     this.transport = null;
     this.initializationSucceeded = false;
+    if (!this.disposed) this.options.helperBackend?.fallback("initialization");
     const error = new Error(`Backend host exited with code ${code ?? "unknown"}.`);
     this.rejectPendingRequests(error);
     this.options.onReset();
@@ -724,7 +734,20 @@ export class BackendHostClient {
     this.currentExtraEnv = this.options.resolveExtraEnv();
     this.resolveStartedGate();
     await this.waitUntilInitialized();
-    await this.ensureSupervisorStartForChild();
+    const child = this.child;
+    const blood = this.options.helperBackend?.blood;
+    try {
+      await this.ensureSupervisorStartForChild();
+    } catch (error) {
+      if (!blood || !child || this.disposed) throw error;
+      if (this.child === child)
+        this.handleInitializationFailure(
+          child,
+          error instanceof Error ? error : new Error("Supervisor startup failed."),
+        );
+      await this.waitUntilInitialized();
+      await this.ensureSupervisorStartForChild();
+    }
   }
 
   async restartSupervisor(): Promise<void> {

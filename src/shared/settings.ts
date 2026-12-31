@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { helperBackendSchema } from "./experimentalRuntime";
 import { DEFAULT_TELEMETRY_CONSENT } from "./telemetryConsent";
 import { defaultMemorySettings, memorySettingsSchema } from "./memory";
 import { settingsUnknownRecordSchema } from "./settingsNormalizationSchemas";
@@ -17,6 +18,7 @@ import {
   prAutomationModeSchema,
   prMergeMethodSchema,
   providerDraftConfigSchema,
+  stripUnrecognizedThreadConfigMode,
   terminalPositionSchema,
   themeModeSchema,
   threadPresentationModeSchema,
@@ -1081,6 +1083,9 @@ export const sharedSettingsSchema = z.object({
    * additive with no SETTINGS_DOCUMENT_VERSION bump.
    */
   usageDisplayMode: usageDisplayModeSchema,
+  // Additive fields: pre-switcher documents never grant an opt-in.
+  bloodHelpersBackend: helperBackendSchema.default("rust"),
+  bloodFrontend: z.boolean().default(false),
   /** Telemetry consent (product analytics + crash reports). Opt-in; see docs/TELEMETRY.md. */
   privacy: privacySettingsSchema.default(DEFAULT_TELEMETRY_CONSENT),
   /**
@@ -1291,6 +1296,8 @@ export const defaultSharedSettings: SharedSettings = {
     selectedRingGroups: {},
   },
   usageDisplayMode: "used",
+  bloodHelpersBackend: "rust",
+  bloodFrontend: false,
   privacy: { ...DEFAULT_TELEMETRY_CONSENT },
   hostResourceAdmission: { ...DEFAULT_HOST_RESOURCE_ADMISSION_SETTINGS },
   crossagentRoutingGuide: "",
@@ -1365,6 +1372,24 @@ function normalizeSavedCrews(value: unknown): SavedCrew[] {
   return crews;
 }
 
+/**
+ * Per-entry tolerant parse of `providerConfigs`: strip a legacy/unrecognized
+ * `mode` value (without touching `approvalPolicy`) and drop only genuinely
+ * invalid entries instead of resetting every provider's saved draft config.
+ */
+function normalizeProviderConfigs(value: unknown): SharedSettings["providerConfigs"] {
+  const parsed = settingsUnknownRecordSchema.safeParse(value);
+  if (!parsed.success) return {};
+  const result: SharedSettings["providerConfigs"] = {};
+  for (const [key, entry] of Object.entries(parsed.data)) {
+    const parsedEntry = providerDraftConfigSchema.safeParse(
+      stripUnrecognizedThreadConfigMode(entry),
+    );
+    if (parsedEntry.success) result[key] = parsedEntry.data;
+  }
+  return result;
+}
+
 function normalizeSharedSettingsStateImpl(value: unknown): {
   settings: SharedSettings;
   acpAliasMigrated: boolean;
@@ -1380,6 +1405,7 @@ function normalizeSharedSettingsStateImpl(value: unknown): {
   return migrateSharedSettingsValues(
     {
       ...normalized,
+      providerConfigs: normalizeProviderConfigs(parsed.data.providerConfigs),
       machineSettings: normalizeMachineSettings(parsed.data.machineSettings),
       crews: normalizeSavedCrews(parsed.data.crews),
       wslCrews: Object.fromEntries(

@@ -1,0 +1,194 @@
+namespace hostd_computer_use
+
+priv fn parse_ipv4_octets(host: str) -> Option<(u64, u64, u64, u64)> {
+    let parts = host.split(".")
+    if parts.len() != 4 { return .None }
+    let vals: Vec<u64> = []
+    for p in parts {
+        if p.is_empty() || p.len() > 3 { return .None }
+        if p.len() > 1 && p.byte(0) == 48 { return .None }
+        let n = (try std.num.parse_u64(p)).ok()?
+        if n > 255 { return .None }
+        vals.push(n)
+    }
+    .Some((vals[0], vals[1], vals[2], vals[3]))
+}
+
+priv fn is_ipv4_loopback(host: str) -> bool {
+    if parse_ipv4_octets(host) is .Some((a, _, _, _)) { a == 127 } else { false }
+}
+
+priv fn parse_hex_hextet(part: str) -> Option<u64> {
+    if part.is_empty() || part.len() > 4 { return .None }
+    let val: u64 = 0
+    for i in 0..part.len() {
+        let nib = std.enc.hex_nibble(part.byte(i))?
+        val = (val << 4) | nib.to_u64()
+    }
+    .Some(val)
+}
+
+priv fn parse_ipv6_groups(raw: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    if raw.is_empty() { return .Some(out) }
+    let parts = raw.split(":")
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if i + 1 == parts.len() && p.contains(".") {
+            let (a, b, c, d) = parse_ipv4_octets(p)?
+            out.push((a << 8) | b)
+            out.push((c << 8) | d)
+        } else {
+            out.push(parse_hex_hextet(p)?)
+        }
+    }
+    .Some(out)
+}
+
+// RFC 4291 IPv6 loopback check: ::1 (any compressed/expanded form) or ::ffff:127.0.0.0/104.
+pub fn is_valid_ipv6_loopback(host: str) -> bool {
+    let low = std.text.ascii_lower_str(host)
+    if low.is_empty() || !low.contains(":") { return false }
+    let full: Vec<u64> = []
+    if (try low.find("::")) is .Ok(pos) {
+        let left_s = low[0..pos].clone()
+        let right_s = low[pos + 2..low.len()].clone()
+        if right_s.contains("::") || left_s.ends_with(":") || right_s.starts_with(":") { return false }
+        let .Some(lg) = parse_ipv6_groups(left_s) else { return false }
+        let .Some(rg) = parse_ipv6_groups(right_s) else { return false }
+        if lg.len() + rg.len() >= 8 { return false }
+        let zeros = 8 - lg.len() - rg.len()
+        for g in lg { full.push(g) }
+        for _ in 0..zeros { full.push(0) }
+        for g in rg { full.push(g) }
+    } else {
+        let .Some(gs) = parse_ipv6_groups(low) else { return false }
+        if gs.len() != 8 { return false }
+        for g in gs { full.push(g) }
+    }
+    if full.len() != 8 { return false }
+    let first5_zero = full[0] == 0 && full[1] == 0 && full[2] == 0 && full[3] == 0 && full[4] == 0
+    if !first5_zero { return false }
+    // ::1
+    if full[5] == 0 && full[6] == 0 && full[7] == 1 { return true }
+    // ::ffff:127.0.0.0/104 (0x7f00..0x7fff in group 6)
+    full[5] == 65535 && (full[6] >> 8) == 127
+}
+
+priv fn is_localhost_name(host: str) -> bool {
+    let low = std.text.ascii_lower_str(host)
+    if low == "localhost" { return true }
+    if !low.ends_with(".localhost") || low.len() <= 10 { return false }
+    let prefix = low[0..low.len() - 10].clone()
+    for label in prefix.split(".") {
+        if label.is_empty() || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            let b = label.byte(i)
+            let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
+            if !ok { return false }
+        }
+    }
+    true
+}
+
+priv fn has_forbidden_authority_chars(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 47 || b == 64 || b == 63 || b == 35 || b <= 32 { return true }
+    }
+    false
+}
+
+pub fn parse_authority(raw: str) -> Option<(str, Option<u16>)> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || has_forbidden_authority_chars(trimmed) { return .None }
+    if trimmed.starts_with("[") {
+        let close = trimmed.find("]") catch { NotFound { .. } => return .None }
+        let host = trimmed[1..close].clone()
+        let rest = trimmed[close + 1..trimmed.len()].clone()
+        if rest.is_empty() { return .Some((host, .None)) }
+        if !rest.starts_with(":") { return .None }
+        let .Some(p) = (try std.num.parse_u64(rest[1..rest.len()].clone())).ok() else { return .None }
+        if p == 0 || p > 65535 { return .None }
+        return .Some((host, .Some(p.to_u16())))
+    }
+    if trimmed.contains(":") {
+        let pos = trimmed.find(":") catch { NotFound { .. } => return .None }
+        let rest = trimmed[pos + 1..trimmed.len()].clone()
+        if rest.contains(":") { return .None }
+        let .Some(p) = (try std.num.parse_u64(rest)).ok() else { return .None }
+        if p == 0 || p > 65535 { return .None }
+        return .Some((trimmed[0..pos].clone(), .Some(p.to_u16())))
+    }
+    .Some((trimmed, .None))
+}
+
+pub fn is_loopback_host(host: str) -> bool {
+    is_localhost_name(host) || is_ipv4_loopback(host) || is_valid_ipv6_loopback(host)
+}
+
+pub fn is_allowed_host_header(raw_host: str, bound_port: u16) -> bool {
+    let .Some((host, port_opt)) = parse_authority(raw_host) else { return false }
+    if !is_loopback_host(host) { return false }
+    if port_opt is .Some(p) { return p == bound_port }
+    true
+}
+
+pub fn is_allowed_origin_header(raw_origin: str) -> bool {
+    let trimmed = raw_origin.trim()
+    let rest = if trimmed.len() > 7 && std.text.eq_ignore_ascii_case(trimmed[0..7].clone(), "http://") {
+        trimmed[7..trimmed.len()].clone()
+    } else if trimmed.len() > 8 && std.text.eq_ignore_ascii_case(trimmed[0..8].clone(), "https://") {
+        trimmed[8..trimmed.len()].clone()
+    } else { return false }
+    let cleaned = if rest.ends_with("/") { rest[0..rest.len() - 1].clone() } else { rest }
+    let .Some((host, _)) = parse_authority(cleaned) else { return false }
+    is_loopback_host(host)
+}
+
+pub fn extract_mcp_token(req: hostd_transport.HttpRequest) -> Option<str> {
+    if req.header("authorization") is .Some(raw) {
+        let t = raw.trim()
+        if t.len() > 7 && std.text.eq_ignore_ascii_case(t[0..7].clone(), "Bearer ") {
+            let tok = t[7..t.len()].trim()
+            if !tok.is_empty() { return .Some(tok) }
+        }
+    }
+    if req.header("x-poracode-token") is .Some(raw) {
+        let tok = raw.trim()
+        if !tok.is_empty() { return .Some(tok) }
+    }
+    .None
+}
+
+pub fn parse_query_identity(raw_query: str) -> McpThreadIdentity {
+    let tid: Option<str> = .None
+    let pooled = false
+    let disabled: Vec<str> = []
+    if raw_query.is_empty() { return McpThreadIdentity {} }
+    for pair in raw_query.split("&") {
+        if pair.is_empty() { continue }
+        let eq = pair.find("=") catch { NotFound { .. } => pair.len() }
+        let k = pair[0..eq].clone()
+        let v = if eq < pair.len() {
+            hostd_transport.percent_decode(pair[eq + 1..pair.len()].clone()) ?? ""
+        } else { "" }
+        if (k == "thread" || k == "threadId") && !v.trim().is_empty() {
+            tid = .Some(v.trim())
+        } else if k == "pooled" && v == "1" {
+            pooled = true
+        } else if k == "disable" && !v.trim().is_empty() {
+            let n = normalize_tool_name(v.trim())
+            if !disabled.contains(n) { disabled.push(n) }
+        } else if k == "disabledTools" {
+            for item in v.split(",") {
+                let t = item.trim()
+                if !t.is_empty() {
+                    let n = normalize_tool_name(t)
+                    if !disabled.contains(n) { disabled.push(n) }
+                }
+            }
+        }
+    }
+    McpThreadIdentity { thread_id: tid, pooled, disabled_tools: disabled }
+}

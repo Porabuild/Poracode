@@ -1,0 +1,58 @@
+namespace credstore
+
+test "provider target is scoped without accessing Keychain" {
+    assert valid_target("Claude Code-credentials", "user.one")
+    assert valid_target("Claude Code-custom-oauth-credentials-2ae133ab", "a-b")
+    assert valid_target("Claude Code-local-oauth-credentials", "name_2")
+    assert !valid_target("Claude Code-credentials-other", "account")
+    assert !valid_target("Claude Code-credentials-2AE133AB", "account")
+    assert !valid_target("Claude Code-credentials", "")
+    assert !valid_target("Claude Code-credentials", "name/path")
+}
+
+test "windows record filename never uses legacy prefix" {
+    assert record_name("user", false) == "os-credential-user.dpapi"
+    assert record_name("user", true) == "vault-user.json"
+}
+
+test "identifier rejects separators and controls" (seed: u64) {
+    for s in ["", ".", "..", "a/b", "b\\a", "\0", "a\nb", "\u{80}", "\u{9f}"] {
+        assert !identifier(s)
+    }
+    let text = ""
+    for i in 0..(seed % 140) { text.push("π") }
+    assert identifier(text) == (text.len() > 0 && text.len() <= 256)
+}
+
+test "canonical key roundtrip and padding" (seed: u64) {
+    let bytes = Vec.filled<u8>(32, (seed % 256).to_u8())
+    let encoded = std.enc.base64_str(bytes, .Standard)
+    assert decode_key(encoded)? == bytes
+    assert (try decode_key(encoded[0..43])).is_err()
+    assert (try decode_key("$encoded=")).is_err()
+    assert (try decode_key(std.enc.base64_str(bytes[0..31], .Standard))).is_err()
+}
+
+test "secrets never enter an error response" (seed: u64) {
+    let value = "secret-$seed"
+    for err in [Error.Invalid, Error.Unavailable, Error.NotFound, Error.Collision] {
+        let response = error_json(err)
+        assert !response.contains(value)
+        let data = std.json.Value.parse(response)?
+        assert wire.field(data, "ok").as_bool() is .Some(false)
+        assert data.len() == 3
+    }
+}
+
+test "only an occupied final vault record is a collision" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/vault.42.tmp", b"stale")?
+        assert (try publish_file("/vault", "new", 42)) is .Err(.Unavailable)
+        assert !std.sys.Fs.exists("/vault")?
+        assert std.sys.Fs.read_text("/vault.42.tmp")? == "stale"
+        std.sys.Fs.write("/vault", b"other")?
+        assert (try publish_file("/vault", "new", 43)) is .Err(.Collision)
+        assert std.sys.Fs.read_text("/vault")? == "other"
+        assert !std.sys.Fs.exists("/vault.43.tmp")?
+    }
+}

@@ -1,0 +1,166 @@
+namespace miramath
+
+/// The parser accepts at most this many UTF-8 bytes per formula.
+pub const MAX_BYTES: u64 = 16_384
+priv const MAX_DEPTH: u32 = 48
+priv const MAX_ROWS: u64 = 256
+
+// Stable display-list opcodes. Coordinates are in em, y grows downward.
+pub const METRICS: u32 = 0
+pub const GLYPH: u32 = 1
+pub const RULE: u32 = 2
+pub const LINE: u32 = 3
+pub const CUBIC: u32 = 4
+
+// Math-list tags. Groups link to their leftmost child. Zero is null.
+pub const ROW: u32 = 5
+pub const FRACTION: u32 = 6
+pub const SCRIPTS: u32 = 7
+pub const RADICAL: u32 = 8
+pub const MATRIX: u32 = 9
+pub const ACCENT: u32 = 10
+pub const SPACE: u32 = 11
+pub const FENCED: u32 = 12
+pub const LIMITS: u32 = 13
+pub const TEXT: u32 = 14
+pub const STRETCH: u32 = 15
+pub const OPERATOR: u32 = 16
+
+// TeX math atom classes, in spacing-table order.
+priv const ORD: u32 = 0
+priv const OP: u32 = 1
+priv const BIN: u32 = 2
+priv const REL: u32 = 3
+priv const OPEN: u32 = 4
+priv const CLOSE: u32 = 5
+priv const PUNCT: u32 = 6
+priv const INNER: u32 = 7
+
+// Font ids match benchmarks/generate.mjs and the public ABI.
+pub const MAIN: u32 = 0
+pub const ITALIC: u32 = 1
+pub const AMS: u32 = 2
+pub const CAL: u32 = 3
+pub const BOLD: u32 = 4
+pub const TEXT_ITALIC: u32 = 5
+pub const FRAKTUR: u32 = 6
+pub const SANS: u32 = 7
+pub const MONO: u32 = 8
+pub const SIZE1: u32 = 9
+pub const SIZE2: u32 = 10
+pub const SIZE3: u32 = 11
+pub const SIZE4: u32 = 12
+pub const BOLD_ITALIC: u32 = 13
+pub const SCRIPT: u32 = 14
+pub const MAIN_BOLD_ITALIC: u32 = 15
+priv const AUTO: u32 = 16
+pub const ERROR_COLOR: u32 = 0xcc0000ff
+
+/// Positioned math-list node. Child x and y are relative to the parent
+/// baseline. Only the engine writes scratch. Read it until the next layout.
+@repr(C)
+@derive(Copy)
+pub struct Node {
+    pub first: u64 = 0
+    pub next: u64 = 0
+    pub kind: u32 = ROW
+    pub code: u32 = 0
+    pub face: u32 = MAIN
+    pub atom: u32 = ORD
+    pub rgba: u32 = 0
+    pub em: f32 = 1.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub width: f32 = 0.0
+    pub ascent: f32 = 0.0
+    pub descent: f32 = 0.0
+    pub italic: f32 = 0.0
+}
+
+/// Glyph baseline (x,y) and em. Rule uses (x,y,w,h). Paths use (x,y)
+/// through (u,v) and (s,t) to (w,h), with stroke thickness in em.
+@repr(C)
+@derive(Copy)
+pub struct Command {
+    pub kind: u32 = 0
+    pub code: u32 = 0
+    pub face: u32 = 0
+    pub rgba: u32 = 0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub u: f32 = 0.0
+    pub v: f32 = 0.0
+    pub s: f32 = 0.0
+    pub t: f32 = 0.0
+    pub em: f32 = 0.0
+}
+
+@derive(Copy)
+priv struct Style {
+    step: u32 = 1
+    cramped: bool = false
+    font: u32 = AUTO
+    color: u32 = 0
+    literal: bool = false
+}
+
+priv fn scale(s: Style) -> f32 {
+    if s.step < 2 { 1.0 } else if s.step == 2 { 0.7 } else { 0.5 }
+}
+
+priv fn smaller(s: Style, sub: bool) -> Style {
+    Style { step: if s.step < 2 { 2 } else { 3 }, cramped: sub || s.cramped, ..s }
+}
+
+priv fn fraction_style(s: Style, denom: bool) -> Style {
+    Style { step: std.num.min(3, s.step + 1), cramped: denom || s.cramped, ..s }
+}
+
+priv fn sigma(s: Style, large: f32, small: f32, tiny: f32) -> f32 {
+    if s.step < 2 { large } else if s.step == 2 { small * 0.7 } else { tiny * 0.5 }
+}
+
+@derive(Copy)
+priv enum Error { Syntax, Limit }
+
+@derive(Copy)
+priv struct Parser {
+    src: [u8]
+    budget: u64
+    pos: u64 = 0
+    used: u64 = 1
+    commands: u64 = 1
+    depth: u32 = 0
+    unsupported: bool = false
+}
+
+priv fn alloc(mut p: Parser, mut t: [Node], n: Node) -> u64 fails { Error } {
+    if p.used >= p.budget { fail .Limit }
+    let at = p.used
+    p.used += 1
+    // Count primitives while creating them. Container nodes can be
+    // reclassified (e.g. row to text) but never turn into primitives.
+    if n.kind == GLYPH || n.kind == RULE { p.commands += 1 }
+    else if n.kind == STRETCH {
+        p.commands += path_count(n)
+    }
+    t[at] = n
+    at
+}
+
+@derive(Copy)
+priv struct Chain { first: u64 = 0, last: u64 = 0 }
+
+priv fn link(mut seq: Chain, mut t: [Node], id: u64) {
+    if seq.first == 0 { seq.first = id }
+    else { t[seq.last].next = id }
+    seq.last = id
+}
+
+priv fn place(mut n: Node, child: Node) {
+    n.width = std.f32.max(n.width, child.x + child.width)
+    n.ascent = std.f32.max(n.ascent, child.ascent - child.y)
+    n.descent = std.f32.max(n.descent, child.descent + child.y)
+}

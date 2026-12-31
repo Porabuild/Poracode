@@ -1,0 +1,215 @@
+namespace hostdb.custody
+
+priv const NOT_DISPATCHED: str = "Re-adoption cannot be dispatched"
+
+// Record that a new controller wants an orphaned process, with a fresh lease.
+pub fn prepare_adoption(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = required_uuid(input, "operationId")?
+    let generation = required_uuid(input, "executionGenerationId")?
+    let executor = required_uuid(input, "executorInstanceId")?
+    let store = required_uuid(input, "executorStoreId")?
+    let lease = required_uuid(input, "leaseId")?
+    let scope = required(input, "scopeKey")?
+    let launch_digest = required(input, "launchDigest")?
+    let digest = required(input, "digest")?
+    let incarnation = int_in(input, "controllerIncarnation", 1, hostdb.MAX_SAFE, "Invalid controller incarnation")?
+    let authority = input.copy_at("authority")
+    let root = uuid_or(authority, "rootId", "Execution custody authority is invalid")?
+    let root_epoch = int_in(authority, "rootEpoch", 1, hostdb.MAX_SAFE, "Execution custody authority is invalid")?
+    if !is_scope(scope) || has_nul(scope) || !is_digest(launch_digest) || !is_digest(digest) { fail hostdb.failed("Invalid re-adoption request") }
+    require_open(db, authority, executor, .Some(incarnation))?
+
+    let existing = db.find_int(r#"SELECT kind='re-adopt' AND execution_generation_id=?2 AND scope_key=?3 AND request_digest=?4
+        AND lease_id IS ?5 AND controller_incarnation IS ?6 FROM execution_operations WHERE operation_id=?1"#,
+        [.Text(id), .Text(generation), .Text(scope), .Text(digest), .Text(lease), .Int(incarnation)])?
+    if existing is .Some(matches) {
+        if matches == 0 { fail hostdb.failed("Execution operation identity conflict") }
+        return hostdb.tagged("scopeKey", scope)
+    }
+    let valid = db.holds(r#"SELECT EXISTS(SELECT 1 FROM execution_claims c JOIN executor_instances e
+        ON c.executor_instance_id=e.executor_instance_id AND c.root_id=e.root_id
+        WHERE c.execution_generation_id=?1 AND c.root_id=?2 AND c.scope_key=?3 AND c.launch_digest=?4
+        AND c.state='reconciling' AND c.desired_state='run' AND c.executor_instance_id=?5
+        AND c.lease_id IS NOT NULL AND c.os_pid IS NOT NULL AND c.os_creation_time IS NOT NULL AND c.job_name IS NOT NULL
+        AND e.executor_store_id=?6 AND e.pid IS NOT NULL AND e.process_creation_time IS NOT NULL
+        AND e.pipe_endpoint IS NOT NULL AND e.control_key IS NOT NULL AND e.highest_minted_controller_incarnation=?7)"#,
+        [.Text(generation), .Text(root), .Text(scope), .Text(launch_digest), .Text(executor), .Text(store), .Int(incarnation)])?
+    if !valid { fail hostdb.failed("Re-adoption does not match the reconciling claim") }
+    refuse_quarantined(db, scope)?
+    if db.holds(r#"SELECT EXISTS(SELECT 1 FROM execution_claims WHERE lease_id=?1)
+        OR EXISTS(SELECT 1 FROM execution_operations WHERE lease_id=?1)"#, [.Text(lease)])? { fail hostdb.failed("Re-adoption lease is not fresh") }
+    if db.holds(r#"SELECT EXISTS(SELECT 1 FROM execution_operations WHERE execution_generation_id=?1
+        AND kind='re-adopt' AND state IN ('prepared','dispatching','acknowledged','ambiguous'))"#, [.Text(generation)])? { fail hostdb.failed("Re-adoption already requires reconciliation") }
+    let _ = db.run(r#"INSERT INTO execution_operations
+        (operation_id,execution_generation_id,scope_kind,scope_key,kind,request_digest,
+        root_epoch,lease_id,controller_incarnation,state,created_at,updated_at)
+        VALUES (?1,?2,'controlled-windows-terminal',?3,'re-adopt',?4,?5,?6,?7,'prepared',?8,?8)"#, [
+        .Text(id), .Text(generation), .Text(scope), .Text(digest), .Int(root_epoch), .Text(lease), .Int(incarnation), .Int(hostdb.now_ms())
+    ])?
+    hostdb.tagged("scopeKey", scope)
+}
+
+pub fn dispatch_adoption(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = required_uuid(input, "operationId")?
+    let current = uuid_or(input, "currentExecutorInstanceId", NOT_DISPATCHED)?
+    let authority = input.copy_at("authority")
+    let root = uuid_or(authority, "rootId", NOT_DISPATCHED)?
+    let root_epoch = int_in(authority, "rootEpoch", 1, hostdb.MAX_SAFE, NOT_DISPATCHED)?
+    let incarnation = input.int_at("currentExecutorOpenedIncarnation")
+    let found = db.find_text(r#"SELECT c.scope_key FROM execution_operations o JOIN execution_claims c
+        ON o.execution_generation_id=c.execution_generation_id AND o.scope_key=c.scope_key
+        JOIN executor_instances e ON c.executor_instance_id=e.executor_instance_id AND c.root_id=e.root_id
+        WHERE o.operation_id=?1 AND o.kind='re-adopt' AND o.state='prepared' AND o.root_epoch=?2
+        AND c.root_id=?3 AND c.state='reconciling' AND c.desired_state='run' AND c.executor_instance_id=?4
+        AND e.pipe_endpoint IS NOT NULL AND e.control_key IS NOT NULL
+        AND e.highest_minted_controller_incarnation=o.controller_incarnation AND o.controller_incarnation=?5"#,
+        [.Text(id), .Int(root_epoch), .Text(root), .Text(current), hostdb.int_or_null(incarnation)])?
+    let .Some(scope) = found else { fail hostdb.failed(NOT_DISPATCHED) }
+    if input.int_at("currentExecutorOpenedEpoch") != .Some(root_epoch) || (input.bool_at("currentExecutorInventoryRequired") ?? true)
+        || is_quarantined(db, scope, .None, true)? { fail hostdb.failed(NOT_DISPATCHED) }
+    require_open(db, authority, current, incarnation)?
+    let sequence = next_sequence(db)?
+    let _ = db.run(r#"UPDATE execution_operations SET operation_seq=?1,state='dispatching',updated_at=?2
+        WHERE operation_id=?3 AND state='prepared'"#,
+        [.Int(sequence), .Int(hostdb.now_ms()), .Text(id)])?
+    let result = hostdb.tagged("scopeKey", scope)
+    result.set("operationSeq", .Int(sequence))
+    result
+}
+pub fn next_sequence(db: hostdb.Db) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let current = db.int("SELECT highest_assigned FROM execution_sequence WHERE id=1", [])?
+    if current >= hostdb.MAX_SAFE { fail hostdb.failed("Execution operation sequence exhausted") }
+    let _ = db.run("UPDATE execution_sequence SET highest_assigned=?1 WHERE id=1", [.Int(current + 1)])?
+    current + 1
+}
+
+priv struct Adoption {
+    generation: str
+    scope: str
+    kind: str
+    operation: str
+    claim: str
+    desired: str
+    executor: Option<str>
+    pid: Option<i64>
+    ticks: Option<str>
+    job: Option<str>
+    lease: Option<str>
+    incarnation: Option<i64>
+    root_epoch: Option<i64>
+    sequence: Option<i64>
+}
+// The object that a request must carry, checked before its members are.
+priv fn part(input: hostdb.J, key: str) -> hostdb.J fails { hostdb.Fault } {
+    if input.object_at(key) is .None { fail hostdb.failed("Missing $key") }
+    input.copy_at(key)
+}
+priv fn adoption_of(db: hostdb.Db, input: hostdb.J, id: str) -> Adoption needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let root = required_uuid(part(input, "authority")?, "rootId")?
+    let rows = db.query(r#"SELECT o.execution_generation_id,o.scope_key,o.kind,o.state,c.state,c.desired_state,
+        c.executor_instance_id,c.os_pid,c.os_creation_time,c.job_name,o.lease_id,
+        o.controller_incarnation,o.root_epoch,o.operation_seq
+        FROM execution_operations o JOIN execution_claims c
+        ON c.execution_generation_id=o.execution_generation_id AND c.root_id=?2
+        WHERE o.operation_id=?1"#, [.Text(id), .Text(root)])?
+    defer rows.end()
+    if !rows.next()? { fail hostdb.failed("Unknown execution operation") }
+    Adoption {
+        generation: rows.text(0)?, scope: rows.text(1)?, kind: rows.text(2)?, operation: rows.text(3)?, claim: rows.text(4)?, desired: rows.text(5)?,
+        executor: rows.text_opt(6)?, pid: rows.int_opt(7)?, ticks: rows.text_opt(8)?, job: rows.text_opt(9)?, lease: rows.text_opt(10)?,
+        incarnation: rows.int_opt(11)?, root_epoch: rows.int_opt(12)?, sequence: rows.int_opt(13)?
+    }
+}
+
+pub fn finish_adoption(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = required_uuid(input, "operationId")?
+    if !input.is_text("action", "markReAdoptionAmbiguous") { return settle_adoption(db, input, id, input.is_text("action", "resolveAmbiguousReAdoption"))? }
+    let entry = adoption_of(db, input, id)?
+    if entry.kind != "re-adopt" { fail hostdb.failed("Expected re-adoption operation") }
+    if entry.operation == "ambiguous" { return hostdb.tagged("scopeKey", entry.scope) }
+    if !hostdb.listed(["dispatching", "acknowledged"], entry.operation) || entry.claim != "reconciling" { fail hostdb.failed("Re-adoption cannot become ambiguous") }
+    set_operation(db, id, "ambiguous")?
+    hostdb.tagged("scopeKey", entry.scope)
+}
+
+priv const MISMATCH: str = "Re-adoption outcome does not match the dispatched claim"
+
+// Recovery can cross an epoch. It records whether the lease moved, and does
+// not take an old receipt for a live session.
+priv fn settle_adoption(db: hostdb.Db, input: hostdb.J, id: str, recovering: bool) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let mismatch = if recovering { "Re-adoption reconciliation does not match the dispatched claim" } else { MISMATCH }
+    let evidence = part(input, "evidence")?
+    let executor = required_uuid(evidence, "executorInstanceId")?
+    let authority = part(input, "authority")?
+    let root = required_uuid(authority, "rootId")?
+    let bound_store = ""
+    let bound_incarnation: Option<i64> = .None
+    {
+        let rows = db.query(r#"SELECT executor_store_id,highest_minted_controller_incarnation FROM executor_instances
+            WHERE executor_instance_id=?1 AND root_id=?2 AND pipe_endpoint IS NOT NULL AND control_key IS NOT NULL"#, [.Text(executor), .Text(root)])?
+        defer rows.end()
+        if rows.next()? { bound_store = rows.text(0)?; bound_incarnation = .Some(rows.int(1)?) }
+    }
+    let entry = adoption_of(db, input, id)?
+    if entry.kind != "re-adopt" { fail hostdb.failed("Expected re-adoption operation") }
+    if !recovering && entry.operation == "completed" {
+        let done = hostdb.tagged("scopeKey", entry.scope)
+        done.set("running", .Bool(entry.claim == "running"))
+        return done
+    }
+    let instance = required_uuid(authority, "authorityInstanceId")?
+    let root_epoch = int_in(authority, "rootEpoch", 0, hostdb.MAX_SAFE, MISMATCH)?
+    let their_root = required_uuid(evidence, "rootId")?
+    let their_instance = required_uuid(evidence, "authorityInstanceId")?
+    let their_epoch = int_in(evidence, "rootEpoch", 0, hostdb.MAX_SAFE, MISMATCH)?
+    let store = required_uuid(evidence, "executorStoreId")?
+    let generation = required_uuid(evidence, "executionGenerationId")?
+    let lease = required_uuid(evidence, "leaseId")?
+    let incarnation = int_in(evidence, "controllerIncarnation", 1, hostdb.MAX_SAFE, MISMATCH)?
+    let pid = int_in(evidence, "pid", 1, MAX_PID, MISMATCH)?
+    let ticks = required(evidence, "creationTicks")?
+    let job = required(evidence, "jobName")?
+    let sequence = int_in(evidence, "operationSeq", 1, hostdb.MAX_SAFE, MISMATCH)?
+    let applied = true
+    if recovering {
+        let .Some(moved) = evidence.bool_at("rotationApplied") else { fail hostdb.failed(mismatch) }
+        applied = moved
+    }
+    let eligible = if recovering {
+        entry.operation == "ambiguous" && (entry.claim == "reconciling" || (entry.claim == "retiring" && entry.desired == "retire"))
+    } else {
+        hostdb.listed(["dispatching", "acknowledged", "ambiguous"], entry.operation) && entry.claim == "reconciling" && entry.desired == "run"
+            && evidence.is_true("wasOrphaned") && evidence.is_true("leaseUnexpiredAtCommit") && entry.incarnation == .Some(incarnation)
+            && entry.root_epoch == .Some(root_epoch)
+    }
+    if !eligible || is_quarantined(db, entry.scope, .None, true)? || !evidence.is_true("executorConfirmed") || their_root != root
+        || their_epoch != root_epoch || their_instance != instance || !hostdb.says(nullable_uuid(input, "currentExecutorInstanceId")?, executor)
+        || !hostdb.says(entry.executor, executor) || bound_store != store || bound_incarnation != .Some(incarnation)
+        || nullable_epoch(input, "currentExecutorOpenedEpoch")? != .Some(root_epoch)
+        || nullable_epoch(input, "currentExecutorOpenedIncarnation")? != .Some(incarnation) || needs_inventory(input)?
+        || entry.sequence != .Some(sequence) || !hostdb.says(entry.lease, lease) || entry.generation != generation || entry.pid != .Some(pid)
+        || !hostdb.says(entry.ticks, ticks) || !hostdb.says(entry.job, job) { fail hostdb.failed(mismatch) }
+    if applied {
+        let now = hostdb.now_ms()
+        let _ = db.run("UPDATE execution_claims SET lease_id=?1,updated_at=?2,state=CASE WHEN ?4 THEN state ELSE 'running' END WHERE execution_generation_id=?3",
+            [.Text(lease), .Int(now), .Text(generation), hostdb.flag(recovering)])?
+        let _ = db.run(r#"UPDATE executor_instances SET highest_admitted_operation_seq=MAX(highest_admitted_operation_seq,?1),
+            updated_at=?2 WHERE executor_instance_id=?3"#,
+            [.Int(sequence), .Int(now), .Text(executor)])?
+    }
+    set_operation(db, id, if applied { "completed" } else { "failed" })?
+    let result = hostdb.tagged("scopeKey", entry.scope)
+    result.set("running", .Bool(!recovering))
+    result
+}
+
+priv fn nullable_uuid(input: hostdb.J, key: str) -> Option<str> fails { hostdb.Fault } {
+    if is_blank(input, key) { .None } else { .Some(uuid_or(input, key, MISMATCH)?) }
+}
+priv fn nullable_epoch(input: hostdb.J, key: str) -> Option<i64> fails { hostdb.Fault } {
+    if is_blank(input, key) { .None } else { .Some(int_in(input, key, 0, hostdb.MAX_SAFE, MISMATCH)?) }
+}
+priv fn needs_inventory(input: hostdb.J) -> bool fails { hostdb.Fault } {
+    let .Some(needed) = input.bool_at("currentExecutorInventoryRequired") else { fail hostdb.failed(MISMATCH) }
+    needed
+}

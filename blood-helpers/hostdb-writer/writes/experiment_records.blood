@@ -1,0 +1,108 @@
+namespace hostdb.writes
+
+// The experiment records are one document in app_state. The launcher checks
+// their public schema. This side checks who owns which thread.
+priv const MAX_STATE_BYTES: u64 = 16777216
+
+// The records by id, or none when this version cannot read the document.
+priv fn experiment_records(raw: Option<str>) -> Option<hostdb.J> {
+    let .Some(text) = raw else { return .Some(hostdb.J.object()) }
+    let .Some(doc) = hostdb.read_json(text) else { return .None }
+    if doc.int_at("version") != .Some(1) { return .None }
+    let .Some(state) = doc.object_at("state") else { return .None }
+    let .Some(all) = state.object_at("experiments") else { return .None }
+    .Some(all.to_owned())
+}
+
+// The candidates of a complete record, or none.
+priv fn candidates(id: str, record: hostdb.J) -> Option<[hostdb.J]> from { record } {
+    let .Some(all) = record.array_at("candidates") else { return .None }
+    if !record.is_text("id", id) || record.str_at("projectId") is .None || all.len() < 2 || all.len() > 8 { return .None }
+    let seen: Set<str> = Set.new()
+    for c in all {
+        let thread = c.str_at("threadId") ?? ""
+        if thread.is_empty() || !seen.insert(thread.to_owned()) { return .None }
+        if c.str_at("agentKind") is .None || c.str_at("worktreeBranch") is .None || c.str_at("worktreeOwnerToken") is .None { return .None }
+    }
+    .Some(all)
+}
+
+// Threads that an experiment owns, from the document that the host checked. A
+// caller cannot leave one out of an archive or a purge.
+pub fn protected_threads(raw: Option<str>) -> Set<str> fails { hostdb.Fault } {
+    let .Some(records) = experiment_records(raw) else { fail hostdb.failed("Experiment ownership unavailable") }
+    let ids: Set<str> = Set.new()
+    for id in records.keys() {
+        let record = records.copy_at(id)
+        let .Some(all) = candidates(id, record) else { fail hostdb.failed("Experiment ownership unavailable") }
+        for c in all { let _ = ids.insert(c.text_at("threadId")) }
+    }
+    ids
+}
+
+priv fn checkout_project(conn: hostdb.Db, id: str) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT location_kind,location_path,location_distro,location_linux_path,location_unc_path FROM projects WHERE id=?", [.Text(id)])?
+    defer r.end()
+    if !r.next()? { return .None }
+    let location = hostdb.reads.project_location(r.text(0)?, r.text_opt(1)?, r.text_opt(2)?, r.text_opt(3)?, r.text_opt(4)?)
+    .Some(hostdb.record([("id", .string(id)), ("location", location)]))
+}
+priv fn checkout_thread(conn: hostdb.Db, id: str) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT project_id,worktree_path,worktree_branch FROM threads WHERE id=?", [.Text(id)])?
+    defer r.end()
+    if !r.next()? { return .None }
+    let v = hostdb.record([("id", .string(id)), ("projectId", .Str(r.text(0)?))])
+    hostdb.reads.set_filled(mut v, "worktreePath", r.text_opt(1)?)
+    hostdb.reads.set_filled(mut v, "worktreeBranch", r.text_opt(2)?)
+    .Some(v)
+}
+
+// The exact document and the checkouts that it refers to. Other threads and
+// settings never leave the database.
+pub fn experiment_authority(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let raw = experiment_state(conn)?
+    let result = hostdb.record([("revision", .Str(experiment_revision(raw))), ("projects", .array()), ("threads", .array())])
+    if params.owned_at("threadId") is .Some(id) {
+        let rows = conn.query("SELECT group_id FROM threads WHERE id=?", [.Text(id)])?
+        defer rows.end()
+        if rows.next()? { result.set_some("groupId", rows.text_opt(0)?) }
+    }
+    if params.is_true("checkouts") && raw is .Some(_) {
+        let .Some(records) = experiment_records(raw) else { fail hostdb.failed("Unavailable experiment records") }
+        let projects: Set<str> = Set.new()
+        let threads: Set<str> = Set.new()
+        for key in records.keys() {
+            let record = records.copy_at(key)
+            if record.owned_at("projectId") is .Some(id) { let _ = projects.insert(id.clone()) }
+            for c in record.array_at("candidates") ?? [] {
+                if !c.is_text("worktreeState", "removed") { if c.owned_at("threadId") is .Some(id) { let _ = threads.insert(id.clone()) } }
+            }
+        }
+        let places: Vec<hostdb.J> = []
+        let links: Vec<hostdb.J> = []
+        for id in projects.items_view() { if checkout_project(conn, id)? is .Some(v) { places.push(v.clone()) } }
+        for id in threads.items_view() { if checkout_thread(conn, id)? is .Some(v) { links.push(v.clone()) } }
+        result.set("projects", .Arr(places))
+        result.set("threads", .Arr(links))
+    }
+    result.set("raw", .maybe(raw))
+    conn.commit()?
+    result
+}
+
+pub fn experiment_snapshot(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let raw = experiment_state(conn)?
+    let some = params.has("ids")
+    if some && params.array_at("ids") is .None { fail hostdb.failed("Expected experiment ids") }
+    // Named records can always be read, so that a store which grew too large
+    // can shrink again.
+    if !some && (raw ?? "").len() > MAX_STATE_BYTES { return hostdb.tagged("status", "too_large") }
+    let .Some(records) = experiment_records(raw) else { return hostdb.tagged("status", "unavailable") }
+    let shown = hostdb.J.object()
+    let wanted: Set<str> = Set.new()
+    if some { for id in texts_in(params.copy_at("ids")) { let _ = wanted.insert(id.clone()) } }
+    for key in records.keys() { if !some || wanted.contains_str(key) { shown.set(key, records.copy_at(key)) } }
+    hostdb.record([("status", .string("ok")), ("revision", .Str(experiment_revision(raw))), ("records", shown)])
+}

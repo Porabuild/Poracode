@@ -1,0 +1,290 @@
+namespace supervisor_host_providers
+
+test "all_adapter_lanes_and_zero_idle_node" {
+    provide { std.sys.SystemProcess, provider_child.Native } {
+        let .Ok(disp) = build_dispatcher(true) else { assert(false); return }
+        let checks: Vec<(str, AdapterLaneKind)> = [
+            ("qwen", .AcpGeneric),
+            ("antigravity", .AntigravityAcp),
+            ("grok", .GrokAcp),
+            ("codex", .CodexJsonRpc),
+            ("claude", .ClaudeStreamJson),
+            ("devin", .DevinAcp),
+            ("muse", .MuseMsp),
+            ("opencode", .OpencodeHttpSse),
+            ("pi", .PiJsonl),
+            ("cursor", .NodeSidecar),
+        ]
+        for (provider, expected) in checks {
+            let .Ok(plan) = (try disp.resolve(provider)) else { assert(false); return }
+            let .Ok(lane) = select_lane_from_plan(plan.clone()) else { assert(false); return }
+            assert(lane == expected)
+            let spec = AdapterLaunchSpec { provider_id: provider.clone(), cwd: "/tmp" }
+            let .Ok(adapter) = open_adapter_for_plan(plan, spec) else { assert(false); return }
+            assert(adapter.lane_kind() == expected)
+            assert(adapter.lane_name() == expected.as_str())
+        }
+
+        // OpenCode must refuse non-loopback addresses before opening any session.
+        assert(parse_loopback_socket_addr("127.0.0.1:4096") is .Ok(_))
+        assert(parse_loopback_socket_addr("[::1]:4096") is .Ok(_))
+        assert(parse_loopback_socket_addr("192.168.1.1:4096") is .Err(_))
+        assert(parse_loopback_socket_addr("localhost:4096") is .Err(_))
+        assert(parse_loopback_socket_addr("127.0.0.1:0") is .Err(_))
+
+        let cfg = supervisor_host_core.SupervisorConfig.new("/tmp/sup-d3", "11111111-2222-4333-8444-555555555555", 1)
+        let .Ok(svc) = ThreadSessionService.new(cfg, false, "ep-d3") else { assert(false); return }
+        assert(!svc.has_live_sidecar_process())
+        assert(svc.active_count() == 0)
+        // Sidecar lane stays lazy with zero Node processes spawned.
+        let .Ok((cur_gen, cur_init)) = svc.open_session(LiveSessionRequest {
+            thread_id: "t-cur", worktree_path: "/tmp/wt", agent_kind: "cursor", command: "cursor-agent", now_ms: 10,
+        }) else {
+            ThreadSessionService.dispose(move svc); assert(false); return
+        }
+        assert(cur_init.is_none() && !svc.has_live_sidecar_process())
+        assert(svc.stop("t-cur", cur_gen) is .Ok(()))
+        ThreadSessionService.dispose(move svc)
+    }
+}
+
+test "wave3b_wire_roundtrips_and_acp_cancel_preserves_pending" {
+    provide { oscrypto.Native } {
+        let .Ok(disp) = build_dispatcher(true) else { assert(false); return }
+        let spec = AdapterLaunchSpec { provider_id: "p", cwd: "/tmp", remote_session_id: .Some("s-1") }
+
+        // ACP: initialize -> ack -> session/prompt -> session/cancel preserves awaiting_prompt!
+        let .Ok(acp_plan) = (try disp.resolve("qwen")) else { assert(false); return }
+        let .Ok(acp_a) = open_adapter_for_plan(acp_plan, spec) else { assert(false); return }
+        let .Ok(.Some(acp_init)) = acp_a.begin_initialize(spec, 100) else { assert(false); return }
+        assert(acp_init.contains("\"initialize\"") && acp_a.ack_outbound_write() is .Ok(()))
+        let .Ok(init_evs) = acp_a.feed_inbound_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}", 101) else { assert(false); return }
+        assert(init_evs.len() == 1 && init_evs[0].contains("initialized"))
+        let .Ok(p_frame) = acp_a.begin_prompt("hello", 102) else { assert(false); return }
+        assert(p_frame.contains("session/prompt") && acp_a.ack_outbound_write() is .Ok(()))
+        assert(acp_a.is_busy())
+        let .Ok(.Some(c_frame)) = acp_a.begin_interrupt() else { assert(false); return }
+        assert(c_frame.contains("session/cancel") && acp_a.is_busy())
+        let .Ok(done_evs) = acp_a.feed_inbound_line("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"stopReason\":\"cancelled\"}}", 103) else { assert(false); return }
+        assert(done_evs.len() == 1 && done_evs[0].contains("turn_completed") && !acp_a.is_busy())
+        assert(acp_a.framed_binding().is_some())
+
+        // Grok ACP compatibility + Antigravity ACP launch config
+        let .Ok(grok_plan) = (try disp.resolve("grok")) else { assert(false); return }
+        let .Ok(grok_a) = open_adapter_for_plan(grok_plan, spec) else { assert(false); return }
+        assert(grok_a.framed_binding().is_some() && !grok_a.supports_steering())
+        let .Ok(agy_plan) = (try disp.resolve("antigravity")) else { assert(false); return }
+        let .Ok(agy_a) = open_adapter_for_plan(agy_plan, spec) else { assert(false); return }
+        assert(!agy_a.supports_steering())
+
+        // Codex JSON-RPC
+        let .Ok(cx_plan) = (try disp.resolve("codex")) else { assert(false); return }
+        let .Ok(cx_a) = open_adapter_for_plan(cx_plan, spec) else { assert(false); return }
+        let .Ok(.Some(cx_init)) = cx_a.begin_initialize(spec, 100) else { assert(false); return }
+        assert(cx_init.contains("\"initialize\"") && cx_a.is_busy())
+        let .Ok(cx_evs) = cx_a.feed_inbound_line("{\"id\":1,\"result\":{\"userAgent\":\"cx\",\"codexHome\":\"/tmp\",\"platformFamily\":\"unix\",\"platformOs\":\"macos\"}}", 101) else { assert(false); return }
+        assert(cx_evs.len() == 1 && cx_evs[0].contains("initialized") && !cx_a.is_busy())
+        let .Ok(cx_prompt) = cx_a.begin_prompt("hi", 102) else { assert(false); return }
+        assert(cx_prompt.contains("turn/start"))
+
+        // Claude stream-json
+        let .Ok(cl_plan) = (try disp.resolve("claude")) else { assert(false); return }
+        let .Ok(cl_a) = open_adapter_for_plan(cl_plan, spec) else { assert(false); return }
+        let .Ok(cl_prompt) = cl_a.begin_prompt("hi", 100) else { assert(false); return }
+        assert(cl_prompt.contains("\"type\":\"user\""))
+        let .Ok(.Some(cl_int)) = cl_a.begin_interrupt() else { assert(false); return }
+        assert(cl_int.contains("interrupt"))
+        let .Ok(cl_evs) = cl_a.feed_inbound_line("{\"type\":\"system\",\"subtype\":\"init\"}", 101) else { assert(false); return }
+        assert(cl_evs.len() == 1 && cl_evs[0].contains("system"))
+
+        // Devin ACP
+        let .Ok(dv_plan) = (try disp.resolve("devin")) else { assert(false); return }
+        let .Ok(dv_a) = open_adapter_for_plan(dv_plan, spec) else { assert(false); return }
+        let .Ok(.Some(dv_init)) = dv_a.begin_initialize(spec, 100) else { assert(false); return }
+        assert(dv_init.contains("\"initialize\"") && dv_a.ack_outbound_write() is .Ok(()))
+        let .Ok(.Some(dv_cancel)) = dv_a.begin_interrupt() else { assert(false); return }
+        assert(dv_cancel.contains("session/cancel"))
+
+        // Muse MSP
+        let .Ok(mu_plan) = (try disp.resolve("muse")) else { assert(false); return }
+        let .Ok(mu_a) = open_adapter_for_plan(mu_plan, spec) else { assert(false); return }
+        let .Ok(.Some(mu_init)) = mu_a.begin_initialize(spec, 100) else { assert(false); return }
+        assert(mu_init.contains("\"initialize\"") && mu_a.is_busy())
+
+        // Pi JSONL
+        let .Ok(pi_plan) = (try disp.resolve("pi")) else { assert(false); return }
+        let .Ok(pi_a) = open_adapter_for_plan(pi_plan, spec) else { assert(false); return }
+        let .Ok(pi_prompt) = pi_a.begin_prompt("hi", 100) else { assert(false); return }
+        assert(pi_prompt.contains("\"type\":\"prompt\""))
+        let .Ok(.Some(pi_abort)) = pi_a.begin_interrupt() else { assert(false); return }
+        assert(pi_abort.contains("\"type\":\"abort\""))
+
+        // OpenCode SSE parsing
+        let .Ok(oc_plan) = (try disp.resolve("opencode")) else { assert(false); return }
+        let oc_spec = AdapterLaunchSpec { provider_id: "opencode", cwd: "/tmp", opencode_addr: .Some("127.0.0.1:4096") }
+        let .Ok(oc_a) = open_adapter_for_plan(oc_plan, oc_spec) else { assert(false); return }
+        assert(oc_a.begin_prompt("hi", 100) is .Err(_))
+        let .Ok(oc_evs) = oc_a.feed_inbound_line("event: message\ndata: hello", 101) else { assert(false); return }
+        assert(oc_evs.len() == 1 && oc_evs[0].contains("hello"))
+    }
+}
+
+test "thread_session_service_fencing_guard_and_honest_hook" {
+    provide { std.sys.SystemProcess, oscrypto.Native, provider_child.Native } {
+        // LaunchGuard refusal happens before any session is registered or opened.
+        let ref_cfg = supervisor_host_core.SupervisorConfig.new("/tmp/sup-ref", "11111111-2222-4333-8444-555555555555", 1)
+        ref_cfg.launch_guard = supervisor_host_core.LaunchGuard.refuse_all()
+        let .Ok(ref_svc) = ThreadSessionService.new(ref_cfg, false, "ep-ref") else { assert(false); return }
+        let ref_body = hostdb.J.object()
+        ref_body.set_text("agentKind", "qwen")
+        ref_body.set_text("worktreePath", "/tmp/wt")
+        let ref_res = dispatch_live_supervisor_command(mut ref_svc, "start", "t1", ref_body, 10)
+        assert(ref_res is .Err(supervisor_host_core.SupervisorCommandResult { status: 403, .. }))
+        let ref_unk = hostdb.J.object()
+        ref_unk.set_text("agentKind", "nonexistent-provider")
+        ref_unk.set_text("worktreePath", "/tmp/wt")
+        assert(dispatch_live_supervisor_command(mut ref_svc, "start", "t1", ref_unk, 10) is .Err(supervisor_host_core.SupervisorCommandResult { status: 403, .. }))
+        assert(ref_svc.active_count() == 0)
+        ThreadSessionService.dispose(move ref_svc)
+
+        let cfg = supervisor_host_core.SupervisorConfig.new("/tmp/sup-ok", "11111111-2222-4333-8444-555555555555", 1)
+        let .Ok(svc) = ThreadSessionService.new(cfg, false, "ep-ok") else { assert(false); return }
+
+        // OpenCode non-loopback rejected before registration.
+        assert(svc.open_session(LiveSessionRequest {
+            thread_id: "t-bad-oc", worktree_path: "/tmp/wt", agent_kind: "opencode",
+            command: "opencode", opencode_addr: .Some("10.0.0.5:4096"), now_ms: 10,
+        }) is .Err(_))
+        assert(svc.active_count() == 0)
+
+        // Honest start returns "admitted" + real generationHex only after admission.
+        let start_body = hostdb.J.object()
+        start_body.set_text("agentKind", "qwen")
+        start_body.set_text("worktreePath", "/tmp/wt-a")
+        let .Ok(started) = dispatch_live_supervisor_command(mut svc, "start", "t1", start_body, 10) else {
+            ThreadSessionService.dispose(move svc); assert(false); return
+        }
+        assert(started.str_at("status") == .Some("admitted"))
+        let .Some(gen_hex) = started.str_at("generationHex") else {
+            ThreadSessionService.dispose(move svc); assert(false); return
+        }
+        assert(gen_hex.len() == 32 && svc.active_count() == 1)
+
+        // Stale generation fence rejects stop/interrupt.
+        let bad_stop = hostdb.J.object()
+        bad_stop.set_text("generationHex", "00000000000000000000000000000000")
+        assert(dispatch_live_supervisor_command(mut svc, "interrupt", "t1", bad_stop, 11) is .Err(supervisor_host_core.SupervisorCommandResult { status: 409, code: "generation_mismatch", .. }))
+        assert(dispatch_live_supervisor_command(mut svc, "stop", "t1", bad_stop, 11) is .Err(supervisor_host_core.SupervisorCommandResult { status: 409, code: "generation_mismatch", .. }))
+        assert(dispatch_live_supervisor_command(mut svc, "prepare-worktree", "t1", hostdb.J.object(), 11) is .Err(supervisor_host_core.SupervisorCommandResult { status: 503, .. }))
+
+        // Bulk close by worktree and agent kind.
+        let .Ok(_) = svc.open_session(LiveSessionRequest {
+            thread_id: "t2", worktree_path: "/tmp/wt-a", agent_kind: "codex:work", command: "codex", now_ms: 12,
+        }) else { ThreadSessionService.dispose(move svc); assert(false); return }
+        let .Ok(_) = svc.open_session(LiveSessionRequest {
+            thread_id: "t3", worktree_path: "/tmp/wt-b", agent_kind: "codex:home", command: "codex", now_ms: 13,
+        }) else { ThreadSessionService.dispose(move svc); assert(false); return }
+        assert(svc.close_worktree_sessions("/tmp/wt-a") == 2)
+        assert(svc.active_count() == 1)
+        assert(svc.close_agent_sessions("codex") == 1)
+        assert(svc.active_count() == 0)
+
+        ThreadSessionService.dispose(move svc)
+    }
+}
+
+priv fn insert_test_thread(
+    mut db: hostd_db.EmbeddedDb,
+    thread_id: str,
+    status: str,
+    attention: str,
+    error_msg: Option<str>
+) -> bool needs { hostdb.Engine } {
+    let row = hostdb.J.object()
+    row.set_text("id", thread_id)
+    row.set_text("projectId", "p1")
+    row.set_text("title", "Test")
+    row.set_text("agentKind", "codex")
+    row.set("config", hostdb.J.object())
+    row.set_text("status", status)
+    row.set_text("attention", attention)
+    if error_msg is .Some(m) { row.set_text("errorMessage", m) }
+    row.set_text("createdAt", "2026-01-01T00:00:00.000Z")
+    row.set_text("updatedAt", "2026-01-01T00:00:00.000Z")
+    let p = hostdb.J.object()
+    p.set("thread", move row)
+    db.exec_op_code("upsert_thread", move p) is .Ok(_)
+}
+
+priv fn read_test_thread(mut db: hostd_db.EmbeddedDb, thread_id: str) -> hostdb.J needs { hostdb.Engine } {
+    let p = hostdb.J.object()
+    p.set_text("id", thread_id)
+    match db.exec_op_code("read_thread", move p) {
+        .Ok(v) => v,
+        .Err(_) => .Null,
+    }
+}
+
+test "retire_thread_runtime_settles_orphaned_launching_and_preserves_error" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, provider_child.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp_base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let db_dir = "$tmp_base/pc-retire-test-${std.sys.Clock.now()}"
+        let _ = try std.sys.Fs.make_dir_all(db_dir)
+        let db_path = "$db_dir/state.sqlite"
+        let .Ok(db) = (try hostd_db.EmbeddedDb.open(db_path)) else { assert(false); return }
+        let bus = hostd_transport.EventBusData.new()
+
+        let proj = hostdb.J.object()
+        proj.set_text("id", "p1")
+        proj.set_text("name", "Project")
+        let loc = hostdb.J.object()
+        loc.set_text("kind", "posix")
+        loc.set_text("path", "/tmp")
+        proj.set("location", move loc)
+        proj.set_text("createdAt", "2026-01-01T00:00:00.000Z")
+        let pp = hostdb.J.object()
+        pp.set("project", move proj)
+        assert(db.exec_op_code("upsert_project", move pp) is .Ok(_))
+
+        assert(insert_test_thread(mut db, "orphan-launch", "launching", "none", .None))
+        assert(insert_test_thread(mut db, "orphan-work", "working", "none", .None))
+        assert(insert_test_thread(mut db, "errored", "error", "error", .Some("sign in required")))
+        assert(insert_test_thread(mut db, "already-off", "inactive", "none", .None))
+        assert(insert_test_thread(mut db, "pending-launch", "launching", "none", .None))
+
+        let cfg = supervisor_host_core.SupervisorConfig.new(db_dir, "11111111-2222-4333-8444-555555555555", 1)
+        let .Ok(svc) = ThreadSessionService.new(cfg, false, "ep-retire") else { assert(false); return }
+
+        // Orphaned launching & working rows settle to inactive and publish thread-state.
+        let seq0 = bus.remote_current_seq()
+        assert(svc.close_thread(mut db, mut bus, "orphan-launch", 1735689600000) is .Ok(()))
+        assert(svc.retire_thread_runtime(mut db, mut bus, "orphan-work", 1735689600001) is .Ok(true))
+        assert(read_test_thread(mut db, "orphan-launch").str_at("status") == .Some("inactive"))
+        assert(read_test_thread(mut db, "orphan-work").str_at("status") == .Some("inactive"))
+        assert(bus.remote_current_seq() == seq0 + 2)
+
+        // Error, inactive, and nonexistent rows are preserved with zero events emitted.
+        let seq1 = bus.remote_current_seq()
+        assert(svc.close_thread(mut db, mut bus, "errored", 1735689600002) is .Ok(()))
+        assert(svc.close_thread(mut db, mut bus, "already-off", 1735689600003) is .Ok(()))
+        assert(svc.retire_thread_runtime(mut db, mut bus, "nonexistent-thread", 1735689600004) is .Ok(true))
+        let err_row = read_test_thread(mut db, "errored")
+        assert(err_row.str_at("status") == .Some("error"))
+        assert(err_row.str_at("errorMessage") == .Some("sign in required"))
+        assert(bus.remote_current_seq() == seq1)
+
+        // Active non-stopped pending start stays launching; close_thread stops & settles it.
+        assert(svc.begin_pending_start("pending-launch"))
+        assert(svc.retire_thread_runtime(mut db, mut bus, "pending-launch", 1735689600005) is .Ok(true))
+        assert(read_test_thread(mut db, "pending-launch").str_at("status") == .Some("launching"))
+        assert(svc.close_thread_confirmed(mut db, mut bus, "pending-launch", 1735689600006) is .Ok(false))
+        assert(read_test_thread(mut db, "pending-launch").str_at("status") == .Some("inactive"))
+        svc.finish_pending_start("pending-launch")
+        assert(svc.close_thread_confirmed(mut db, mut bus, "pending-launch", 1735689600007) is .Ok(true))
+
+        ThreadSessionService.dispose(move svc)
+        db.clean_shutdown()
+        let _ = try std.sys.Fs.remove(db_path)
+        let _ = try std.sys.Fs.remove(db_dir)
+    }
+}

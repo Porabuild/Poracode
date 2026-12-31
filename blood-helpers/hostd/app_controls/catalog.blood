@@ -1,0 +1,14 @@
+namespace hostd_app_controls
+
+pub fn build_tool_catalog() -> Vec<ToolSpec> {
+    let tools: Vec<ToolSpec> = []
+    for s in catalog_core_specs() { tools.push(s.clone_spec()) }
+    for s in catalog_thread_specs() { tools.push(s.clone_spec()) }
+    for s in catalog_thread_ext_specs() { tools.push(s.clone_spec()) }
+    for s in catalog_git_specs() { tools.push(s.clone_spec()) }
+    for s in catalog_files_projects_specs() { tools.push(s.clone_spec()) }
+    for s in catalog_ext_specs() { tools.push(s.clone_spec()) }
+    for s in catalog_desktop_device_specs() { tools.push(s.clone_spec()) }
+    for s in catalog_schedule_memory_review_specs() { tools.push(s.clone_spec()) }
+    tools
+}

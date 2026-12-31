@@ -1,0 +1,296 @@
+namespace hostd_desktop_ipc
+
+pub const DESKTOP_HOST_CONTROL_VERSION: u64 = 1
+pub const MAX_PROFILE_NAMESPACE_BYTES: u64 = 4096
+pub const DEFAULT_NATIVE_REQUEST_TIMEOUT_MS: u64 = 60000
+pub const LONG_NATIVE_REQUEST_TIMEOUT_MS: u64 = 1205000
+pub const MEDIUM_NATIVE_REQUEST_TIMEOUT_MS: u64 = 65000
+
+// All 18 host -> Electron main reverse RPC operations (BACKEND_NATIVE_REQUEST_OPERATIONS).
+pub const BACKEND_NATIVE_REQUEST_OPERATIONS: [str; 18] = [
+    "agent-vision",
+    "browser-command",
+    "browser-input",
+    "browser-refresh",
+    "browser-state",
+    "browser-watch-start",
+    "browser-watch-stop",
+    "check-for-update",
+    "cross-host-thread-read",
+    "dispatch-thread-command",
+    "experiment-workflow",
+    "install-update",
+    "local-ports",
+    "memory-sync",
+    "notify-user",
+    "open-thread",
+    "provider-login",
+    "thread-transfer",
+]
+
+pub fn is_native_request_operation(op: str) -> bool {
+    for candidate in BACKEND_NATIVE_REQUEST_OPERATIONS {
+        if candidate == op { return true }
+    }
+    false
+}
+
+pub fn native_request_timeout_ms(op: str) -> u64 {
+    match op {
+        "thread-transfer" | "experiment-workflow" => LONG_NATIVE_REQUEST_TIMEOUT_MS,
+        "memory-sync" | "cross-host-thread-read" => MEDIUM_NATIVE_REQUEST_TIMEOUT_MS,
+        _ => DEFAULT_NATIVE_REQUEST_TIMEOUT_MS,
+    }
+}
+
+@derive(Copy)
+pub enum ParseErrorKind {
+    Json
+    VersionMismatch
+    InvalidRequest
+}
+
+pub struct ParseError {
+    pub kind: ParseErrorKind
+    pub message: str
+    pub reply_id: Option<str> = .None
+}
+
+pub enum HostRequestOp {
+    Initialize { payload: hostdb.J }
+    StartSupervisor { extra_env: hostdb.J }
+    RestartSupervisor { extra_env: hostdb.J }
+    CallSupervisor { call_id: str, proc_type: str, payload: hostdb.J }
+    CallDatabase { name: str, payload: hostdb.J }
+    RevertCheckpoint { thread_id: str, checkpoint_item_id: str, operation_key: str }
+    CallService { name: str, payload: hostdb.J }
+    ResolveNativeRequest { request_id: str, ok: bool, data: hostdb.J, error: str }
+    BrowserEvent { payload: hostdb.J }
+    Dispose
+}
+
+pub struct HostRequest {
+    pub id: str
+    pub op: HostRequestOp
+}
+
+priv fn invalid_req(id: Option<str>, msg: str) -> ParseError {
+    ParseError { kind: .InvalidRequest, message: msg.clone(), reply_id: id.clone() }
+}
+
+pub fn parse_host_request(raw: str) -> Result<HostRequest, ParseError> {
+    let doc = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { .. } => {
+            return .Err(ParseError { kind: .Json, message: "invalid JSON", reply_id: .None })
+        }
+    }
+    if !doc.is_object() {
+        return .Err(ParseError { kind: .InvalidRequest, message: "request must be an object", reply_id: .None })
+    }
+    let reply_id = doc.owned_at("id")
+    match doc.unsigned_at("version") {
+        .Some(v) => {
+            if v != BACKEND_HOST_PROTOCOL_VERSION {
+                return .Err(ParseError {
+                    kind: .VersionMismatch,
+                    message: "unsupported backend host protocol version: $v (expected $BACKEND_HOST_PROTOCOL_VERSION)",
+                    reply_id,
+                })
+            }
+        },
+        .None => {
+            return .Err(ParseError {
+                kind: .VersionMismatch,
+                message: "missing backend host protocol version (expected $BACKEND_HOST_PROTOCOL_VERSION)",
+                reply_id,
+            })
+        }
+    }
+    let .Some(id) = reply_id else {
+        return .Err(invalid_req(.None, "request id must be a non-empty string"))
+    }
+    if id.is_empty() {
+        return .Err(invalid_req(.None, "request id must be a non-empty string"))
+    }
+    let .Some(operation) = doc.owned_at("operation") else {
+        return .Err(invalid_req(.Some(id), "request operation must be a string"))
+    }
+    let .Some(payload) = doc.get("payload") else {
+        return .Err(invalid_req(.Some(id), "request payload is required"))
+    }
+    if !payload.is_object() {
+        return .Err(invalid_req(.Some(id), "request payload must be an object"))
+    }
+    let op: HostRequestOp = match operation {
+        "initialize" => .Initialize { payload: payload.to_owned() },
+        "start-supervisor" => .StartSupervisor { extra_env: payload.copy_at("extraEnv") },
+        "restart-supervisor" => .RestartSupervisor { extra_env: payload.copy_at("extraEnv") },
+        "call-supervisor" => {
+            let call_id = payload.owned_at("id") ?? ""
+            let proc_type = payload.owned_at("type") ?? ""
+            if call_id.is_empty() || proc_type.is_empty() {
+                return .Err(invalid_req(.Some(id), "call-supervisor requires id and type"))
+            }
+            if payload.get("payload").is_none() {
+                return .Err(invalid_req(.Some(id), "call-supervisor requires payload"))
+            }
+            .CallSupervisor { call_id, proc_type, payload: payload.copy_at("payload") }
+        },
+        "call-database" => {
+            let name = payload.owned_at("name") ?? ""
+            if name.is_empty() || payload.get("payload").is_none() {
+                return .Err(invalid_req(.Some(id), "call-database requires name and payload"))
+            }
+            .CallDatabase { name, payload: payload.copy_at("payload") }
+        },
+        "revert-checkpoint" => {
+            if payload.owned_at("name") != .Some("revertCheckpoint") {
+                return .Err(invalid_req(.Some(id), "revert-checkpoint requires name=revertCheckpoint"))
+            }
+            let inner = payload.copy_at("payload")
+            let tid = inner.owned_at("threadId") ?? ""
+            let cid = inner.owned_at("checkpointItemId") ?? ""
+            let key = inner.owned_at("operationKey") ?? ""
+            if tid.is_empty() || cid.is_empty() || key.is_empty() {
+                return .Err(invalid_req(.Some(id), "revertCheckpoint requires threadId, checkpointItemId, and operationKey"))
+            }
+            .RevertCheckpoint { thread_id: tid, checkpoint_item_id: cid, operation_key: key }
+        },
+        "call-service" => {
+            let name = payload.owned_at("name") ?? ""
+            if name.is_empty() || payload.get("payload").is_none() {
+                return .Err(invalid_req(.Some(id), "call-service requires name and payload"))
+            }
+            .CallService { name, payload: payload.copy_at("payload") }
+        },
+        "resolve-native-request" => {
+            let req_id = payload.owned_at("requestId") ?? ""
+            if req_id.is_empty() {
+                return .Err(invalid_req(.Some(id), "resolve-native-request requires requestId"))
+            }
+            match payload.bool_at("ok") {
+                .Some(true) => .ResolveNativeRequest { request_id: req_id, ok: true, data: payload.copy_at("data"), error: "" },
+                .Some(false) => {
+                    let err_msg = payload.owned_at("error") ?? ""
+                    if err_msg.is_empty() {
+                        return .Err(invalid_req(.Some(id), "resolve-native-request error must be a string"))
+                    }
+                    .ResolveNativeRequest { request_id: req_id, ok: false, data: hostdb.J.Null, error: err_msg }
+                },
+                .None => return .Err(invalid_req(.Some(id), "resolve-native-request requires boolean ok")),
+            }
+        },
+        "browser-event" => {
+            let etype = payload.owned_at("type") ?? ""
+            if etype != "frame" && etype != "state" && etype != "status" {
+                return .Err(invalid_req(.Some(id), "unsupported browser-event type: $etype"))
+            }
+            .BrowserEvent { payload: payload.to_owned() }
+        },
+        "dispose" => .Dispose,
+        _ => return .Err(invalid_req(.Some(id), "unsupported backend host operation: $operation")),
+    }
+    .Ok(HostRequest { id, op })
+}
+
+// Outbound v19 messages: reply (ok/err flat string), native-thread-activity,
+// supervisor-reset, native-request, native-event, error.
+pub fn format_reply_ok(reply_to: str, data_json: str) -> str {
+    "{\"version\":$BACKEND_HOST_PROTOCOL_VERSION,\"kind\":\"reply\",\"replyTo\":${hostd_core.json_escape(reply_to)},\"ok\":true,\"data\":$data_json}"
+}
+
+pub fn format_reply_err(reply_to: str, error: str) -> str {
+    "{\"version\":$BACKEND_HOST_PROTOCOL_VERSION,\"kind\":\"reply\",\"replyTo\":${hostd_core.json_escape(reply_to)},\"ok\":false,\"error\":${hostd_core.json_escape(error)}}"
+}
+
+pub fn format_outbound_error(message: str) -> str {
+    "{\"version\":$BACKEND_HOST_PROTOCOL_VERSION,\"kind\":\"error\",\"message\":${hostd_core.json_escape(message)}}"
+}
+
+pub fn format_supervisor_reset() -> str {
+    "{\"version\":$BACKEND_HOST_PROTOCOL_VERSION,\"kind\":\"supervisor-reset\"}"
+}
+
+pub fn format_native_request(id: str, operation: str, payload_json: str) -> str {
+    "{\"version\":$BACKEND_HOST_PROTOCOL_VERSION,\"kind\":\"native-request\",\"id\":${hostd_core.json_escape(id)},\"request\":{\"operation\":${hostd_core.json_escape(operation)},\"payload\":$payload_json}}"
+}
+
+pub fn format_native_event(event_json: str) -> str {
+    "{\"version\":$BACKEND_HOST_PROTOCOL_VERSION,\"kind\":\"native-event\",\"event\":$event_json}"
+}
+
+pub fn format_thread_activity(changes: Vec<(str, bool)>) -> str {
+    let arr = hostdb.J.array()
+    for (tid, active) in changes {
+        let item = hostdb.J.object()
+        item.set_text("threadId", tid)
+        item.set("active", .Bool(active))
+        arr.push(move item)
+    }
+    "{\"version\":$BACKEND_HOST_PROTOCOL_VERSION,\"kind\":\"native-thread-activity\",\"changes\":${arr.serde()}}"
+}
+
+priv fn paths_match(a: str, b: str) -> bool needs { hostd_core.FsNative } {
+    if a == b { return true }
+    match (hostd_core.canonicalize_path(a), hostd_core.canonicalize_path(b)) {
+        (.Some(ca), .Some(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+pub fn verify_desktop_host_control_grant(
+    grant: hostdb.J,
+    base_dir: str,
+    data_fence_path: Option<str>,
+    expected_owner_pid: Option<u32>
+) -> Result<hostdb.J, str> needs { std.sys.Fs, hostd_core.FsNative } {
+    if grant.unsigned_at("version") != .Some(DESKTOP_HOST_CONTROL_VERSION) {
+        return .Err("Unsupported desktop host control version.")
+    }
+    let ns = grant.owned_at("profileNamespace") ?? ""
+    if ns.is_empty() || ns.len() > MAX_PROFILE_NAMESPACE_BYTES {
+        return .Err("Invalid desktop host control profileNamespace.")
+    }
+    let gen = grant.owned_at("ownerGeneration") ?? ""
+    if !hostd_core.valid_uuid_ir(gen) {
+        return .Err("Invalid desktop host control ownerGeneration.")
+    }
+    let .Some(fence) = data_fence_path else {
+        return .Err("Desktop host control requires dataFencePath.")
+    }
+    let expected_root = "$ns.host-v1"
+    let expected_fence = "$ns.host-data.sqlite"
+    if !paths_match(expected_root, base_dir) {
+        return .Err("Desktop host control baseDir does not match profileNamespace.")
+    }
+    if !paths_match(expected_fence, fence) {
+        return .Err("Desktop host control dataFencePath does not match profileNamespace.")
+    }
+    let owner_json_path = "$ns.host-owner.json"
+    let .Some(raw) = hostd_core.read_private_text(owner_json_path, 65536) else {
+        return .Err("Desktop host owner metadata is missing.")
+    }
+    let owner = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { .. } => return .Err("Desktop host owner metadata is invalid JSON.")
+    }
+    if owner.owned_at("generation") != .Some(gen.clone()) {
+        return .Err("Desktop host owner generation mismatch.")
+    }
+    if owner.owned_at("kind") != .Some("desktop") {
+        return .Err("Desktop host owner kind must be desktop.")
+    }
+    if owner.owned_at("phase") == .Some("stopped") {
+        return .Err("Desktop host owner is already stopped.")
+    }
+    if expected_owner_pid is .Some(want_pid) {
+        if owner.unsigned_at("pid") != .Some(want_pid.to_u64()) {
+            return .Err("Desktop host owner pid mismatch.")
+        }
+    }
+    let lc = hostdb.J.object()
+    lc.set("version", .Int(DESKTOP_HOST_CONTROL_VERSION.to_i64()))
+    lc.set_text("ownerGeneration", gen)
+    let out = hostdb.J.object()
+    out.set("localControl", move lc)
+    .Ok(out)
+}

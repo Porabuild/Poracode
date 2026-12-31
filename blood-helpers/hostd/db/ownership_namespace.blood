@@ -1,0 +1,122 @@
+namespace hostd_db
+
+priv fn rollback_and_close(db: hostdb.Db) needs { hostdb.Sqlite } {
+    let _ = try { db.batch("ROLLBACK")?; true } catch { hostdb.Fault { .. } => false }
+    db.close()
+}
+
+priv fn commit_and_close(db: hostdb.Db) needs { hostdb.Sqlite } {
+    let _ = try { db.batch("COMMIT")?; true } catch { hostdb.Fault { .. } => false }
+    db.close()
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn host_v1_namespace_file(root: str, suffix: str) -> Option<str> fails { OwnershipError } {
+    let flavor = std.path.host_flavor()
+    let parent = std.path.parent_in(flavor, root) ?? ""
+    let fname = std.path.file_name_in(flavor, root) ?? ""
+    if !fname.ends_with(HOST_V1_SUFFIX) || parent.is_empty() { return .None }
+    let stem = fname[0..fname.len() - HOST_V1_SUFFIX.len()].clone()
+    if stem.is_empty() || stem == "." || stem == ".." {
+        fail OwnershipError.Busy { message: "invalid profile namespace" }
+    }
+    .Some(std.path.join(parent, "$stem$suffix"))
+}
+
+priv fn lock_namespace_sibling(root: str, suffix: str) -> Option<hostdb.Db>
+    needs { std.sys.Fs, hostd_core.FsNative, hostdb.Sqlite } fails { OwnershipError } {
+    let .Some(path) = host_v1_namespace_file(root, suffix)? else { return .None }
+    match try std.sys.Fs.lstat(path) {
+        .Ok(meta) => {
+            if meta.kind is .Symlink || !(meta.kind is .File) {
+                fail OwnershipError.Busy { message: "invalid profile lock $path" }
+            }
+        },
+        .Err(e) => {
+            if !(e.kind is .NotFound) {
+                fail OwnershipError.Io { message: "failed to inspect profile lock $path" }
+            }
+        }
+    }
+    let flavor = std.path.host_flavor()
+    let parent_opt: Option<str> = match try std.path.parent_in(flavor, path) {
+        .Ok(p) => .Some(p),
+        .Err(std.NotFound { .. }) => .None,
+    }
+    if parent_opt is .Some(parent) && !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent) catch {
+            std.sys.IoError { .. } => fail OwnershipError.Io { message: "failed to create namespace lock directory $parent" }
+        }
+    }
+    // Create atomically with 0600 permissions only if absent; never open+close an existing SQLite file.
+    let created = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL)
+    if created >= 0 {
+        let _ = hostd_core.FsNative.close(created)
+    } else if created != -2 {
+        fail OwnershipError.Busy { message: "invalid profile lock $path" }
+    }
+    let db = hostdb.Db.open(normalize_lease_path(path), hostdb.READ_WRITE) catch {
+        f => {
+            if is_busy_fault(f) { fail OwnershipError.Busy { message: "namespace lease for $path is held by another owner" } }
+            fail OwnershipError.Sqlite { message: "namespace open failed: ${f.message}" }
+        }
+    }
+    db.batch("PRAGMA busy_timeout = 250; BEGIN EXCLUSIVE;") catch {
+        f => {
+            db.close()
+            if is_busy_fault(f) { fail OwnershipError.Busy { message: "namespace lease for $path is held by another owner" } }
+            fail OwnershipError.Sqlite { message: "namespace lock failed: ${f.message}" }
+        }
+    }
+    let rows = db.query("PRAGMA user_version", []) catch {
+        f => { rollback_and_close(db); fail OwnershipError.Sqlite { message: "namespace version failed: ${f.message}" } }
+    }
+    let ver: i64 = 0
+    if rows.next() catch { f => { rows.end(); rollback_and_close(db); fail OwnershipError.Sqlite { message: f.message.clone() } } } {
+        ver = rows.int(0) catch { f => { rows.end(); rollback_and_close(db); fail OwnershipError.Sqlite { message: f.message.clone() } } }
+    }
+    rows.end()
+    if ver != 0 && ver != 1 {
+        rollback_and_close(db)
+        fail OwnershipError.Busy { message: "unsupported namespace lease version" }
+    }
+    .Some(db)
+}
+
+priv fn publish_epoch(db: hostdb.Db, table: str, generation: str) -> Result<(), OwnershipError>
+    needs { hostdb.Sqlite } {
+    db.batch("PRAGMA locking_mode = EXCLUSIVE; CREATE TABLE IF NOT EXISTS $table (generation TEXT NOT NULL); PRAGMA user_version = 1; DELETE FROM $table;") catch {
+        f => return .Err(OwnershipError.Sqlite { message: f.message.clone() })
+    }
+    let _ = db.run("INSERT INTO $table(generation) VALUES (?)", [.Text(generation.clone())]) catch {
+        f => return .Err(OwnershipError.Sqlite { message: f.message.clone() })
+    }
+    db.batch("COMMIT") catch {
+        f => return .Err(OwnershipError.Sqlite { message: f.message.clone() })
+    }
+    .Ok(())
+}
+
+priv fn release_sibling_pair(sib_owner: Option<hostdb.Db>, sib_writer: Option<hostdb.Db>) needs { hostdb.Sqlite } {
+    if sib_writer is .Some(w) { commit_and_close(w) }
+    if sib_owner is .Some(o) { commit_and_close(o) }
+}
+
+priv fn rollback_sibling_pair(sib_owner: Option<hostdb.Db>, sib_writer: Option<hostdb.Db>) needs { hostdb.Sqlite } {
+    if sib_writer is .Some(w) { rollback_and_close(w) }
+    if sib_owner is .Some(o) { rollback_and_close(o) }
+}
+
+priv fn write_sibling_owner_record(root: str, generation: str, started_at: str, pid: u32) -> Option<str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } fails { OwnershipError } {
+    let .Some(record_path) = host_v1_namespace_file(root, OWNER_JSON_FILE)? else { return .None }
+    let ns = root[0..root.len() - HOST_V1_SUFFIX.len()].clone()
+    let body = "{\n  \"formatVersion\": $OWNER_JSON_FORMAT_VERSION,\n  \"profileNamespace\": ${hostd_core.json_escape(ns)},\n  \"dataRoot\": ${hostd_core.json_escape(root)},\n  \"generation\": ${hostd_core.json_escape(generation)},\n  \"pid\": $pid,\n  \"kind\": \"headless\",\n  \"phase\": \"ready\",\n  \"startedAt\": ${hostd_core.json_escape(started_at)},\n  \"managedHostProtocol\": 1\n}\n"
+    hostd_core.replace_private_text(record_path, body) catch {
+        std.sys.IoError { .. } => fail OwnershipError.Io { message: "failed to write sibling owner metadata" }
+    }
+    .Some(record_path)
+}

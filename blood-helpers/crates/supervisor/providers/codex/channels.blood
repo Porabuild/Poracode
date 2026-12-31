@@ -1,0 +1,188 @@
+namespace codex
+
+pub const MAX_PENDING_REQUESTS: u64 = 1024
+pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024 + 64 * 1024
+priv const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000
+
+// One owner arbitrates admission, expiry, cancellation and writer receipts.
+// Writer tokens prevent a cancelled write from being revived on the queue.
+// The provider echoes only the call ID, so the owner must allocate unique
+// IDs throughout one connection to distinguish delayed replies.
+priv struct Pending {
+    channel: str,
+    method: str,
+    deadline: u64,
+    token: u64
+}
+
+@derive(Copy)
+priv struct Reservation { length: u64, cancelled: bool = false }
+
+pub struct RpcRegistry {
+    priv pending: Map<str, Pending> = Map.with_capacity<str, Pending>(16),
+    priv writes: Map<u64, Reservation> = Map.with_capacity<u64, Reservation>(16),
+    priv next: u64 = 1,
+    priv reserved: u64 = 0,
+    priv earliest: Option<u64> = .None
+}
+
+pub struct Submission { pub reply: std.json.Value, pub write: Option<streams.Reservation> = .None }
+
+pub fn RpcRegistry.new() -> RpcRegistry { RpcRegistry {} }
+
+priv fn failure(call: str, message: str) -> std.json.Value {
+    streams.object([("kind", .Str("rpcFailure")), ("callId", .Str(call.clone())), ("message", .Str(message.clone()))])
+}
+
+priv fn refused(call: str, message: str) -> Submission {
+    Submission { reply: failure(call, message) }
+}
+
+priv fn reserve(mut reg: RpcRegistry, length: u64) -> Option<u64> {
+    if length > MAX_INPUT_BYTES - reg.reserved || reg.next == std.u64.MAX { return .None }
+    let token = reg.next
+    reg.next += 1
+    reg.reserved += length
+    reg.writes.insert(token, Reservation { length })
+    .Some(token)
+}
+
+// Called just before the first byte is written. Once a line has started
+// writing, finish it even if the request times out to preserve line framing.
+@budget(max_heap_allocs: 0)
+pub fn RpcRegistry.active(reg: RpcRegistry, token: u64) -> bool {
+    let .Some(entry) = reg.writes.get_view(token) else { return false }
+    !entry.cancelled
+}
+
+// Release on all writer exits, including cancellation before the first byte.
+// A timeout alone cannot release a buffer that is still in the writer queue.
+pub fn RpcRegistry.release(mut reg: RpcRegistry, token: u64) {
+    if reg.writes.remove(token) is .Some(entry) { reg.reserved -= entry.length }
+}
+
+pub fn RpcRegistry.queued_bytes(reg: RpcRegistry) -> u64 { reg.reserved }
+pub fn RpcRegistry.len(reg: RpcRegistry) -> u64 { reg.pending.len() }
+
+// The event-loop owner checks queue capacity atomically with submission.
+// Only return an acceptance after both the byte and slot budgets succeed.
+pub fn RpcRegistry.submit(mut reg: RpcRegistry, command: std.json.Value, now_ms: u64, queue_full: bool)
+    -> Submission fails { wire.Invalid } {
+    let .Some(call) = streams.str_field(command, "callId") else {
+        fail wire.Invalid { reason: "rpcCall callId must be a string" }
+    }
+    let .Some(channel) = streams.str_field(command, "channelId") else {
+        return refused(call, "Codex channel id is invalid")
+    }
+    if call.len() > 128 || channel.is_empty() || channel.len() > 256 {
+        return refused(call, "Codex request identity exceeds its limit")
+    }
+    let .Some(timeout) = wire.field(command, "timeoutMs").as_u64() else {
+        return refused(call, "Codex request timeout is invalid")
+    }
+    if timeout == 0 || timeout > MAX_TIMEOUT_MS {
+        return refused(call, "Codex request timeout exceeds its limit")
+    }
+    let .Some(data) = command.get_view("data") else { return refused(call, "Codex request data is missing") }
+    let .Some(id) = streams.str_field(data, "id") else { return refused(call, "Codex request id must be a string") }
+    let .Some(method) = streams.str_field(data, "method") else { return refused(call, "Codex request method must be a string") }
+    if id != call || method.is_empty() || method.len() > 1024 {
+        return refused(call, "Codex request identity is invalid")
+    }
+    if reg.pending.len() >= MAX_PENDING_REQUESTS || reg.pending.contains(call) {
+        return refused(call, "Codex pending request limit reached")
+    }
+    validate_transport_message(data) catch {
+        wire.Invalid { reason } => return refused(call, "invalid Codex JSON-RPC request: $reason")
+    }
+    let bytes = streams.encode_line(data)
+    if bytes.len() > MAX_INPUT_BYTES { return refused(call, "Codex request exceeds the input limit") }
+    let .Some(token) = reserve(mut reg, bytes.len()) else {
+        return refused(call, "Codex pending input byte limit reached")
+    }
+    if queue_full {
+        reg.release(token)
+        return refused(call, "Codex app-server stdin queue is full")
+    }
+    let pending = Pending { channel: channel.to_owned(), method: method.to_owned(), deadline: now_ms.saturating_add(timeout), token }
+    reg.earliest = .Some(std.num.min(reg.earliest ?? std.u64.MAX, pending.deadline))
+    reg.pending.insert(id.to_owned(), pending)
+    Submission {
+        reply: streams.object([("kind", .Str("rpcAccepted")), ("callId", .Str(call.to_owned()))]),
+        write: .Some(streams.Reservation { token, bytes })
+    }
+}
+
+priv fn cancel_write(mut reg: RpcRegistry, token: u64) {
+    if reg.writes.index_of_opt(token) is .Some(i) {
+        reg.writes.with_value_mut(i) { mut entry => entry.cancelled = true }
+    }
+}
+
+pub fn RpcRegistry.cancel(mut reg: RpcRegistry, command: std.json.Value) -> Vec<std.json.Value> fails { wire.Invalid } {
+    let .Some(channel) = streams.str_field(command, "channelId") else {
+        fail wire.Invalid { reason: "Codex channel id is invalid" }
+    }
+    let out: Vec<std.json.Value> = []
+    let i = reg.pending.len()
+    while i != 0 {
+        i -= 1
+        if reg.pending.values_view()[i].channel != channel { continue }
+        let call = reg.pending.keys_view()[i].clone()
+        if reg.pending.remove(call) is .Some(pending) {
+            cancel_write(mut reg, pending.token)
+            out.push(failure(call, "Request cancelled because the Poracode thread closed."))
+        }
+    }
+    if !out.is_empty() { refresh_deadline(mut reg) }
+    out.push(streams.object([("kind", .Str("rpcChannelCancelled")), ("channelId", .Str(channel.to_owned()))]))
+    out
+}
+
+@budget(max_heap_allocs: 0)
+pub fn RpcRegistry.next_deadline(reg: RpcRegistry) -> Option<u64> {
+    reg.earliest
+}
+
+// Most wakeups are unrelated to timers. Rescan the bounded map only when
+// a finished or cancelled request could have owned the next deadline.
+@budget(max_heap_allocs: 0)
+priv fn refresh_deadline(mut reg: RpcRegistry) {
+    if reg.pending.is_empty() { reg.earliest = .None; return }
+    let first = std.u64.MAX
+    for p in reg.pending.values_view() { first = std.num.min(first, p.deadline) }
+    reg.earliest = .Some(first)
+}
+
+pub fn RpcRegistry.timeouts(mut reg: RpcRegistry, now_ms: u64) -> Vec<std.json.Value> {
+    let .Some(first) = reg.earliest else { return [] }
+    if now_ms < first { return [] }
+    let out: Vec<std.json.Value> = []
+    let i = reg.pending.len()
+    while i != 0 {
+        i -= 1
+        if reg.pending.values_view()[i].deadline > now_ms { continue }
+        let call = reg.pending.keys_view()[i].clone()
+        if reg.pending.remove(call) is .Some(pending) {
+            cancel_write(mut reg, pending.token)
+            out.push(failure(call, ClientError.TimedOut(pending.method).describe()))
+        }
+    }
+    refresh_deadline(mut reg)
+    out
+}
+
+// Input was classified as a response by the relay. Keep the provider's raw
+// JSON exactly once, including floating point spelling and unknown fields.
+pub fn RpcRegistry.response(mut reg: RpcRegistry, value: std.json.Value, raw: [u8]) -> Option<std.bytes.Bytes> {
+    let .Some(id) = streams.str_field(value, "id") else { return .None }
+    let .Some(pending) = reg.pending.remove(id) else { return .None }
+    if reg.earliest == .Some(pending.deadline) { refresh_deadline(mut reg) }
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 42 + std.json.str_encoded_len(id))
+    out.push_str(r#"{"kind":"rpcResult","callId":"#)
+    std.json.push_str(mut out, id)
+    out.push_str(r#","raw":"#)
+    out.push_bytes(raw)
+    out.push_byte(125)
+    .Some(out)
+}

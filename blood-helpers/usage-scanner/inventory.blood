@@ -1,0 +1,53 @@
+namespace usage_scanner
+
+priv struct Inventory {
+    files: Vec<FileInfo>,
+    ignored: u64 = 0
+}
+
+priv fn components(path: str) -> Vec<str> {
+    if std.os.target() is .Windows { path.replace("\\", "/").split("/") } else { path.split("/") }
+}
+
+priv fn path_order(a: str, b: str) -> Ordering {
+    let left = components(a)
+    let right = components(b)
+    for i in 0..std.num.min(left.len(), right.len()) {
+        if left[i] != right[i] { return std.Ord.cmp(left[i], right[i]) }
+    }
+    std.Ord.cmp(left.len(), right.len())
+}
+
+priv fn inventory(req: Request) -> Inventory needs { std.sys.Fs } {
+    let pending = req.roots.clone()
+    let visited: Set<str> = Set.new()
+    let paths: Set<str> = Set.new()
+    while !pending.is_empty() {
+        let dir = pending.pop() catch { NotFound { .. } => break }
+        if !visited.insert(std.path.normalize_in(wire.path_flavor(), dir)) { continue }
+        let entries = std.sys.Fs.list(dir) ?? []
+        for e in entries {
+            let path = wire.path(dir, e.name)
+            if e.kind is .Dir { pending.push(path) }
+            else if e.kind is .File && e.name.len() > 6 && e.name.ends_with(".jsonl") {
+                let _ = paths.insert(path)
+            }
+        }
+    }
+    let ordered: Vec<str> = []
+    for path in paths.items_view() { ordered.push(path.clone()) }
+    ordered.sort_by { a, b => path_order(a, b) }
+    let result = Inventory { files: [] }
+    for path in ordered {
+        let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+        if !(stat.kind is .File) { continue }
+        let ns = std.num.max(stat.modified.ns, 0)
+        let mtime_ms = ((ns / 1000000000).to_f64() + (ns % 1000000000).to_f64() / 1000000000.0) * 1000.0
+        if mtime_ms < req.since_ms.to_f64() {
+            result.ignored += 1
+        } else {
+            result.files.push(FileInfo { path: path.clone(), mtime_ms, size: stat.len })
+        }
+    }
+    result
+}

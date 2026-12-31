@@ -1,0 +1,35 @@
+namespace pi
+
+pub enum PiClientError {
+    Io(str),
+    MalformedJson { line: str, message: str },
+    InvalidMessage(str),
+    Rejected { message: str, data: Option<std.json.Value> },
+    Closed
+}
+
+// The offending line is available for programmatic diagnostics only.
+pub fn PiClientError.describe(error: PiClientError) -> str {
+    match error {
+        .Io(reason) => "Pi RPC transport error: $reason",
+        .MalformedJson { message, .. } => "malformed Pi JSONL line: $message",
+        .InvalidMessage(reason) => "invalid Pi RPC message: $reason",
+        .Rejected { message, .. } => "Pi rejected the command: $message",
+        .Closed => "Pi closed the RPC stream"
+    }
+}
+
+priv fn error_text(raw: std.json.Value, fallback: str) -> str {
+    if raw.get_view("error") is .Some(error) && !error.is_null() {
+        if error.as_str_view() is .Some(s) {
+            if !s.is_empty() { return s.to_owned() }
+        } else {
+            // Structured rejections are rendered as serde_json text. Sorting
+            // and number formatting apply only on this exceptional path.
+            let encoded = error.encode()
+            let doc = wire.document(encoded, .LastWins) catch { std.json.Bad { .. } => return fallback.clone() }
+            return wire.encoded_sorted(doc.root())
+        }
+    }
+    fallback.clone()
+}

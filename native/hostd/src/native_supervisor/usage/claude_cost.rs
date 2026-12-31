@@ -36,8 +36,7 @@ fn scanner_binary() -> Option<PathBuf> {
     } else {
         "poracode-usage-scanner"
     };
-    if let Some(path) = std::env::var_os("PORACODE_USAGE_SCANNER_BIN") {
-        let path = PathBuf::from(path);
+    if let Some(path) = crate::helper_backend::selected_path("usage-scanner") {
         return (path.is_absolute() && path.is_file()).then_some(path);
     }
     let exe = std::env::current_exe().ok()?;

@@ -1,0 +1,132 @@
+namespace hostdb.history
+
+// A settled transcript as a compressed file, for another host. `pin` takes the
+// snapshot while the owner waits. `stage` then runs beside the owner on a
+// connection of its own, so that it never holds up the owner.
+pub struct Export { priv reader: hostdb.Db, priv thread: str, priv path: str }
+
+priv fn existing_dir(path: Option<view str>, missing: str) -> str needs { std.sys.Fs, hostdb.Os } fails { hostdb.Fault } {
+    let .Some(given) = path else { fail hostdb.failed(missing) }
+    let name = given.to_owned()
+    let found = std.sys.Fs.resolve(name) catch { e => fail hostdb.failed(hostdb.io_text(e)) }
+    let _ = std.sys.Fs.stat(found) catch { e => fail hostdb.failed(hostdb.io_text(e)) }
+    found
+}
+// The path without what does not name anything: "a/b/./" is "a/b".
+priv fn plain_end(path: str) -> view str from { path } {
+    let flavor = std.path.host_flavor()
+    let end = path.len()
+    while end > 1 && (std.path.is_sep_in(flavor, path.byte(end - 1)) || (path.byte(end - 1) == 46 && std.path.is_sep_in(flavor, path.byte(end - 2)))) { end -= 1 }
+    path[0..end]
+}
+// The only place for the file is <data>/cache/thread-transfers/<owner>/exports/<job>.
+priv fn staging_file(database: str, path: str) -> str needs { std.sys.Fs, hostdb.Os } fails { hostdb.Fault } {
+    let wanted = plain_end(path)
+    let base = existing_dir(std.path.parent_view_in(std.path.host_flavor(), database), "Missing database parent")?
+    let dir = existing_dir(std.path.parent_view_in(std.path.host_flavor(), wanted), "Missing staging directory")?
+    let flavor = std.path.host_flavor()
+    let root = std.path.join_in(flavor, std.path.join_in(flavor, base, "cache"), "thread-transfers")
+    if !std.path.is_under_in(flavor, dir, root) { fail hostdb.failed("Invalid transfer root") }
+    let steps: Vec<str> = []
+    let from = root.len()
+    for i in root.len()..dir.len() + 1 {
+        if i < dir.len() && !std.path.is_sep_in(flavor, dir.byte(i)) { continue }
+        if i > from { steps.push(dir[from..i].clone()) }
+        from = i + 1
+    }
+    if steps.len() != 3 || steps[1] != "exports" || std.path.file_name_view_in(flavor, wanted) != .Some("items.json.gz") { fail hostdb.failed("Invalid transfer staging path") }
+    std.path.join_in(flavor, dir, "items.json.gz")
+}
+
+pub fn Export.pin(database: str, params: hostdb.J) -> Export needs { hostdb.Engine } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let path = staging_file(database, hostdb.need_text(params, "itemsGzipPath")?)?
+    let reader = hostdb.Db.open(database, hostdb.READ_ONLY)?
+    errdefer reader.close()
+    reader.batch("PRAGMA query_only=ON; PRAGMA busy_timeout=250; PRAGMA cache_size=-2048; PRAGMA mmap_size=0; PRAGMA temp_store=FILE; BEGIN;")?
+    // BEGIN takes the snapshot at the first read.
+    let _ = reader.has_thread(thread)?
+    Export { reader, thread, path }
+}
+
+// Give up the snapshot of an export that nobody will stage.
+pub fn Export.discard(e: Export) needs { hostdb.Sqlite } { e.reader.close() }
+
+// Write the file and describe it, or return null for a thread without items.
+// No file stays behind then, nor after a failure. An existing one is kept.
+pub fn Export.stage(e: Export) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    defer e.reader.close()
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(e.path), .CreateNew, 384) catch { error => fail hostdb.failed(hostdb.io_text(error)) }
+    let result = try write_items(e.reader, e.thread, fd)
+    std.sys.Fs.close_quiet(move fd)
+    let keep = if result is .Ok(v) { !v.is_null() } else { false }
+    if !keep { let _: bool = try { std.sys.Fs.remove(e.path)?; true } catch { std.sys.IoError { .. } => false } }
+    match move result { .Ok(v) => v, .Err(fault) => fail fault }
+}
+
+// Compress what was collected. Only a full buffer is worth a write.
+const CHUNK: u64 = 64 * 1024
+priv fn compress(fd: std.os.Fd, gzip: hostdb.Gzip, mut data: std.bytes.Bytes, finish: bool) needs { hostdb.Zlib, hostdb.Os, std.sys.Fs } fails { hostdb.Fault } {
+    let out = Vec.filled<u8>(CHUNK, 0)
+    let at: u64 = 0
+    while true {
+        let flow = gzip.run(data.view_range(at, data.len()), mut out.slice_mut(0, CHUNK), finish) catch {
+            hostdb.GzipProblem.Header | hostdb.GzipProblem.Data | hostdb.GzipProblem.Checksum => fail hostdb.failed("deflate failed")
+        }
+        at += flow.used
+        std.sys.Fs.write_all(fd, out.view_range(0, flow.made)) catch { e => fail hostdb.failed(hostdb.io_text(e)) }
+        if flow.ended || (!finish && at == data.len() && flow.made < CHUNK) { break }
+    }
+    data.clear()
+}
+
+priv struct Kept { ids: Map<str, bool>, files: Map<str, bool>, last: Option<str> }
+priv fn write_items(reader: hostdb.Db, thread: str, fd: std.os.Fd) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let turns = completed_turns(reader, thread)?
+    let gzip = hostdb.Gzip.writer()?
+    defer gzip.close()
+    let data = std.bytes.Bytes.new()
+    data.push_byte(91)
+    let skipped: Map<str, bool> = Map.new()
+    let kept = Kept { ids: Map.new(), files: Map.new(), last: .None }
+    let rows = reader.query("SELECT $COLUMNS FROM thread_runtime_items WHERE thread_id=? ORDER BY position,item_id", [.Text(thread)])?
+    defer rows.end()
+    while rows.next()? {
+        let row = read_row(rows)?
+        let orphan = if row.parent is .Some(parent) { skipped.contains_str(parent) } else { false }
+        if row.kind == "goal" || row.kind == "pending_request" || orphan { skipped.insert(row.id.clone(), true); continue }
+        let item = only_item(materialize(reader, thread, [row.clone()], Parts {})?)
+        if is_running(item) { skipped.insert(row.id.clone(), true); continue }
+        if row.kind == "user_message" || row.kind == "assistant_message" { note_files(item, mut kept.files) }
+        if !item.has("parentItemId") { kept.last = .Some(row.id.clone()) }
+        if !kept.ids.is_empty() { data.push_byte(44) }
+        kept.ids.insert(row.id.clone(), true)
+        item.set_text("state", "completed")
+        hostdb.put_json(mut data, item, .Serde)
+        if data.len() >= CHUNK { compress(fd, gzip, mut data, false)? }
+    }
+    data.push_byte(93)
+    compress(fd, gzip, mut data, true)?
+    let .Some(last) = kept.last else { return .Null }
+    let anchored = hostdb.J.array()
+    for turn in turns.as_array() ?? [] {
+        if turn.str_at("anchorItemId") is .Some(id) { if !kept.ids.contains_str(id) { continue } }
+        anchored.push(turn.clone())
+    }
+    hostdb.record([("throughItemId", .string(last)), ("itemCount", .unsigned(kept.ids.len())), ("turns", anchored),
+                   ("attachmentCandidatePaths", .strings(kept.files.keys()))])
+}
+priv fn is_running(item: hostdb.J) -> bool { if item.get("payload") is .Some(payload) { payload.is_text("status", "running") } else { false } }
+
+// The files that a message refers to. A block that is not sound names none.
+priv fn note_files(item: hostdb.J, mut files: Map<str, bool>) {
+    let .Some(payload) = item.get("payload") else { return }
+    for block in payload.array_at("content") ?? [] {
+        let path = block.str_at("path") ?? ""
+        let image = block.is_text("kind", "image") && block.str_at("mimeType") is .Some(_) && block.str_at("dataUrl") is .Some(_)
+        if path.is_empty() || (!block.is_text("kind", "file") && !image) { continue }
+        let sound = !block.has("source") || block.is_text("source", "mention") || block.is_text("source", "attachment")
+        for field in ["mimeType", "name"] { if block.has(field) && block.str_at(field) is .None { sound = false } }
+        if sound { files.insert(path.to_owned(), true) }
+    }
+}

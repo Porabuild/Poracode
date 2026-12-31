@@ -1,0 +1,208 @@
+namespace computer_use
+
+priv struct App {
+    id: str, display: str, running: bool,
+    windows: Vec<Window> = []
+}
+
+priv struct Catalog { loaded: Option<u64> = .None, entries: Vec<App> = [] }
+
+priv fn group_apps(rows: Vec<Window>) -> Vec<App> {
+    let groups: Vec<App> = []
+    let positions: Map<str,u64> = Map.new()
+    for row in rows {
+        let index = positions.lookup(row.app) ?? groups.len()
+        if index == groups.len() {
+            positions.insert(row.app.clone(),index)
+            let display = if row.name.is_empty() { app_leaf(row.app) } else { row.name.clone() }
+            groups.push(App { id: row.app.clone(), display, running: true })
+        }
+        groups[index].windows.push(row.clone())
+    }
+    groups
+}
+
+priv fn app_contains(app: App, query: str) -> bool {
+    if wire.lowercase(app.display).contains(query) || wire.lowercase(id_leaf(app.id)).contains(query) { return true }
+    for w in app.windows {
+        if wire.lowercase(w.title).contains(query) || wire.lowercase(w.app).contains(query) { return true }
+    }
+    false
+}
+
+priv fn catalog_matches(entries: Vec<App>, query: str) -> Vec<App> {
+    let result: Vec<App> = []
+    for app in entries {
+        if app_contains(app, query) { result.push(app.clone()) }
+        if result.len() >= 50 { break }
+    }
+    result
+}
+
+priv fn catalog_fresh(c: Catalog, now: u64) -> bool {
+    if c.loaded is .Some(at) { now.saturating_sub(at) < 600000 } else { false }
+}
+
+priv fn search_catalog(c: Catalog, query: str, now: u64) -> Vec<App> {
+    if catalog_fresh(c,now) { catalog_matches(c.entries,query) } else { [] }
+}
+
+priv fn install_catalog(mut c: Catalog, started: u64, now: u64, move entries: Vec<App>, stopped: bool) {
+    // A cancelled OS scan can return no rows, skipping both per-row checks.
+    // Never let that partial result suppress a pending list_apps query.
+    if !stopped && (c.loaded ?? 0) <= started {
+        c.loaded = .Some(now)
+        c.entries = move entries
+    }
+}
+
+priv fn load_catalog(cache: std.sync.Mutex<Catalog>, token: u64) needs { Desktop, Tokens, std.sys.Clock } {
+    let start = wire.milliseconds()
+    let fresh = cache.with { mut c => catalog_fresh(c,start) }
+    if fresh { return }
+    // Never scan the filesystem under the lock. A later successful load wins.
+    let rows = enumerate(true,0,token) catch { Failure { .. } => return }
+    let entries: Vec<App> = []
+    let seen: Set<str> = Set.new()
+    let buffer: Vec<u8> = []
+    for row in rows {
+        if Tokens.stopped(token) != 0 { return }
+        if wire.platform() == "linux" && row.name.is_empty() {
+            if desktop_app(row.app,mut buffer) is .Some(entry) && seen.insert(row.app.clone()) {
+                entries.push(App { id: row.app.clone(), display: entry.name, running: false })
+            }
+        } else if row.source == "win32" && row.app.is_empty() {
+            if start_app(row.title) is .Some(app) && seen.insert(wire.lowercase(app.id)) { entries.push(move app) }
+        } else if seen.insert(row.app.clone()) {
+            entries.push(App { id: row.app.clone(), display: row.name.clone(), running: false })
+        }
+    }
+    entries.sort_by_key { a => wire.lowercase(a.display) }
+    let now = wire.milliseconds()
+    let stopped = Tokens.stopped(token) != 0
+    cache.with { mut c => install_catalog(mut c,start,now,move entries,stopped) }
+}
+
+priv const NO_APP: u64 = std.u64.MAX
+priv struct MergedApp { app: App, lower_id: str, lower_display: str }
+
+priv fn append_app_index(mut heads: Map<str,(u64,u64)>, mut nexts: Vec<u64>, move key: str, at: u64) {
+    nexts.push(NO_APP)
+    if heads.lookup(key) is .Some(pair) && pair.0 != NO_APP {
+        nexts[pair.1] = at
+        heads.insert(move key, (pair.0, at))
+    } else {
+        heads.insert(move key, (at, at))
+    }
+}
+
+priv fn first_live_app(entries: Vec<Option<MergedApp>>, mut heads: Map<str,(u64,u64)>, nexts: Vec<u64>, key: str) -> Option<u64> {
+    let (head, tail) = heads.lookup(key)?
+    let cur = head
+    while cur != NO_APP {
+        if entries[cur].is_some() {
+            if cur != head { heads.insert(key.clone(), (cur, tail)) }
+            return .Some(cur)
+        }
+        cur = nexts[cur]
+    }
+    if head != NO_APP { heads.insert(key.clone(), (NO_APP, tail)) }
+    .None
+}
+
+priv fn earliest_match(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (.Some(x), .Some(y)) => .Some(std.num.min(x, y)),
+        (.Some(x), .None) => .Some(x),
+        (.None, .Some(y)) => .Some(y),
+        (.None, .None) => .None
+    }
+}
+
+priv fn push_merged_app(
+    mut entries: Vec<Option<MergedApp>>,
+    mut head_id: Map<str,(u64,u64)>,
+    mut next_id: Vec<u64>,
+    mut head_display: Map<str,(u64,u64)>,
+    mut next_display: Vec<u64>,
+    move app: App,
+    move lower_id: str,
+    move lower_display: str
+) {
+    let at = entries.len()
+    append_app_index(mut head_id, mut next_id, lower_id.clone(), at)
+    append_app_index(mut head_display, mut next_display, lower_display.clone(), at)
+    entries.push(.Some(MergedApp { app: move app, lower_id, lower_display }))
+}
+
+priv fn merge_apps(move running: Vec<App>, move installed: Vec<App>) -> Vec<App> {
+    let total = running.len() + installed.len()
+    let entries: Vec<Option<MergedApp>> = []
+    entries.reserve(total)
+    let head_id: Map<str,(u64,u64)> = Map.new()
+    let next_id: Vec<u64> = []
+    let head_display: Map<str,(u64,u64)> = Map.new()
+    let next_display: Vec<u64> = []
+    next_id.reserve(total)
+    next_display.reserve(total)
+    for app in move running {
+        let id_key = wire.lowercase(app.id)
+        let display_key = wire.lowercase(app.display)
+        push_merged_app(mut entries, mut head_id, mut next_id, mut head_display, mut next_display, move app, move id_key, move display_key)
+    }
+    for app in move installed {
+        let id = wire.lowercase(app.id)
+        let display = wire.lowercase(app.display)
+        let by_id = first_live_app(entries, mut head_id, next_id, id)
+        let by_name = first_live_app(entries, mut head_display, next_display, display)
+        if earliest_match(by_id, by_name) is .Some(j) {
+            if std.mem.replace(mut entries[j], Option<MergedApp>.None) is .Some(active) {
+                app.running = true
+                app.windows = active.app.windows
+            }
+        }
+        push_merged_app(mut entries, mut head_id, mut next_id, mut head_display, mut next_display, move app, move id, move display)
+    }
+    let merged: Vec<MergedApp> = []
+    merged.reserve(entries.len())
+    for item in move entries {
+        if item is .Some(m) { merged.push(move m) }
+    }
+    merged.sort_by { a, b =>
+        if a.app.running != b.app.running { if a.app.running { .Less } else { .Greater } }
+        else { std.text.cmp(a.lower_display, b.lower_display) }
+    }
+    let seen: Set<str> = Set.new()
+    let result: Vec<App> = []
+    result.reserve(merged.len())
+    for m in move merged {
+        if seen.insert(m.lower_id) { result.push(move m.app) }
+    }
+    result
+}
+
+priv fn list_apps(b: Backend, query: str, token: u64) -> str needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    let running = group_apps(enumerate(false,0,token)?)
+    let q = wire.lowercase(trimmed(query))
+    if !q.is_empty() {
+        running.retain { app => app_contains(app,q) }
+        load_catalog(b.catalog, token)
+        check_cancel(token)?
+        let now = wire.milliseconds()
+        let installed = b.catalog.with { mut c => search_catalog(c,q,now) }
+        running = merge_apps(move running,move installed)
+    }
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for app in running {
+        w.begin_object()
+        w.field_str("id",app.id)
+        w.field_str("displayName",app.display)
+        w.field_bool("isRunning",app.running)
+        w.key("windows")
+        write_windows(mut w,app.windows)
+        w.end_object()
+    }
+    w.end_array()
+    std.json.Writer.finish(move w)
+}

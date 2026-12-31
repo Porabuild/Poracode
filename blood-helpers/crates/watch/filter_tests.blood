@@ -1,0 +1,80 @@
+namespace watch
+
+test "drops_only_what_every_containing_root_ignores" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/common.git/objects")?
+        std.sys.Fs.make_dir_all("/common.git/refs")?
+        std.sys.Fs.write("/common.git/HEAD", b"ref: refs/heads/main")?
+        let work = "/app/.poracode/worktrees/topic"
+        let filter = NoiseFilter.from_roots(["/app", work.clone(), "/common.git"])
+        for path in ["/app", "/app/src/main.rs", "/app/node_modules", "/app/.git", "/app/.git/index",
+            "/app/.poracode/worktrees", work.clone(), "$work/src/main.rs", "/common.git/refs/heads/target/debug/x",
+            "/outside/node_modules/pkg/index.js"] {
+            assert !filter.drops(Event { kind: .Modified, paths: [path.clone()] })
+        }
+        for path in ["/app/node_modules/pkg/index.js", "/app/.git/objects/ab/cd",
+            "/app/.poracode/worktrees/other/src/main.rs", "$work/node_modules/pkg/index.js",
+            "/common.git/objects/ab/cd", "/app/.git/worktrees/topic"] {
+            assert filter.drops(Event { kind: .Modified, paths: [path.clone()] })
+        }
+        let actions: Vec<Change> = [.AddedFolder, .RemovedFolder]
+        for kind in actions {
+            assert !filter.drops(Event { kind, paths: ["/app/.git/worktrees/topic"] })
+            assert !filter.drops(Event { kind, paths: ["/app/node_modules"] })
+            assert filter.drops(Event { kind, paths: ["/app/node_modules/pkg"] })
+            assert filter.drops(Event { kind, paths: ["/app/.git/objects/ab"] })
+        }
+        assert !filter.drops(Event { kind: .Modified, paths: ["/app/node_modules/a", "/app/a"] })
+        assert !filter.drops(Event { kind: .Modified })
+        assert !filter.drops(Event { kind: .Rescan, paths: ["/app/node_modules/a"] })
+    }
+}
+
+test "a_linked_checkout_counts_only_when_it_comes_or_goes" {
+    let dirs: Vec<Change> = [.AddedFolder, .RemovedFolder]
+    for kind in dirs {
+        let event = Event { kind }
+        assert !git_event_noise(event, "worktrees/topic")
+        assert git_event_noise(event, "worktrees/topic/logs/refs")
+        assert git_event_noise(event, "objects/ab")
+        assert !git_event_noise(event, "refs/heads/feature")
+    }
+    let files: Vec<Change> = [.Modified, .AddedFile]
+    for kind in files {
+        let event = Event { kind }
+        assert git_event_noise(event, "worktrees/topic")
+        assert git_event_noise(event, "index.lock")
+        assert !git_event_noise(event, "worktrees/topic/HEAD")
+    }
+}
+
+test "root_spelling_ignores_ascii_case_but_the_rules_do_not" {
+    let filter = NoiseFilter.new(true)
+    filter.add(r#"C:\Work\App"#, .Project)
+    filter.add(r#"c:\work\app\dist\Nested"#, .Project)
+    assert filter.ignores(r#"c:\WORK\app\node_modules\a"#, false)
+    assert filter.ignores(r#"C:\Work\App\dist\a"#, false)
+    assert !filter.ignores(r#"C:\Work\App\dist\nested\a"#, false)
+    assert !filter.ignores(r#"C:\Work\App\Node_Modules\a"#, false)
+}
+
+test "paths outside all roots and ancestors of roots never disappear" (seed: u64) {
+    let filter = NoiseFilter.new(false)
+    filter.add("/root", .Project)
+    filter.add("/root/node_modules/pkg-$seed/sub", .Project)
+    assert !filter.ignores("/root/node_modules/pkg-$seed", true)
+    assert !filter.ignores("/root/node_modules/pkg-$seed/sub/file", false)
+    assert filter.ignores("/root/node_modules/pkg-$seed-other", true)
+    assert !filter.ignores("/root-more/node_modules/a", false)
+}
+
+test "drive roots and trailing separators keep the same watch identity" {
+    let filter = NoiseFilter.new(true)
+    filter.add("C:/", .Project)
+    assert path_name("C:////", true) == "C:/"
+    assert path_name("C:/work///", true) == "C:/work"
+    assert path_name("////", false) == "/"
+    assert filter.ignores("c:/node_modules/file", false)
+    assert !filter.ignores("C:/src/file", false)
+    assert !filter.ignores("D:/node_modules/file", false)
+}

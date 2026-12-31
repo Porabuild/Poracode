@@ -1,0 +1,180 @@
+namespace poracode_cli
+
+// A plain copy of the host's files with their digests. It never opens the
+// database, so it is consistent only while no host runs.
+priv const ARTIFACTS: [str; 6] = ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm", ".host-fencing-epoch", "remote-access-auth.json", "shared-settings.json"]
+
+priv struct BackupFile { name: str, size: u64, sha256: str }
+pub struct Manifest { created_at: str, root_id: str, files: Vec<BackupFile> }
+
+pub fn Manifest.json(m: Manifest) -> Json {
+    let files: Vec<Json> = []
+    for file in m.files { files.push(object([("name", quoted(file.name)), ("sizeBytes", number(file.size)), ("sha256", quoted(file.sha256))])) }
+    object([("version", number(1)), ("createdAt", quoted(m.created_at)), ("hostRootId", quoted(m.root_id)), ("files", .List(files))])
+}
+
+pub fn create_backup(root: str, out: str, allow_live: bool) -> Manifest needs { Sys } fails { Failure } {
+    if !is_folder(root) { fail Failure { text: "host root $root does not exist or is not a directory" } }
+    if !allow_live {
+        let status = inspect(root)
+        if status.owner == .Live {
+            let pid = if status.pid is .Some(pid) { "$pid" } else { "unknown" }
+            fail Failure { text: "host root $root is owned by a live host process (pid $pid); a raw file copy is not a consistent snapshot while the owner is running. Stop the host and retry, or pass --allow-live to copy anyway" }
+        }
+    }
+    let names = present_artifacts(root)?
+    if names.is_empty() { fail Failure { text: "no host state artifacts found in $root; expected one of ${std.text.join(ARTIFACTS.to_vec(), ", ")}" } }
+    prepare_destination(root, out)?
+    let files: Vec<BackupFile> = []
+    for name in names { files.push(copy_artifact(root, out, name)?) }
+    let manifest = Manifest { created_at: now_iso8601(), root_id: host_root_id(root), files }
+    let path = join(out, "backup-manifest.json")
+    let file = create_private(path)?
+    defer close(file)
+    told_as(try write_all(file, "${manifest.json().pretty()}\n"), "could not write $path")?
+    restrict_file(path)?
+    manifest
+}
+
+priv fn present_artifacts(root: str) -> Vec<str> needs { Os } fails { Failure } {
+    let present: Vec<str> = []
+    for name in ARTIFACTS {
+        let path = join(root, name)
+        match try entry(path) {
+            .Ok(found) => match found.kind {
+                .Link => fail Failure { text: "host state artifact $path is a symbolic link; refusing to follow it" },
+                .File => present.push(name.clone()),
+                .Folder | .Other => fail Failure { text: "host state artifact $path is not a regular file" }
+            },
+            .Err(e) => { if !e.missing() { fail Failure { text: "could not inspect host state artifact $path: ${e.show()}" } } }
+        }
+    }
+    present
+}
+
+priv fn prepare_destination(root: str, out: str) needs { Os } fails { Failure } {
+    let physical = told_as(try canonical(root), "could not resolve host root $root")?
+    if within(resolved(out), physical) { fail Failure { text: "backup destination $out resolves inside the host root $root; choose a directory outside it" } }
+    match try target(out) {
+        .Ok(found) => {
+            if found.kind != .Folder { fail Failure { text: "backup destination $out is not a directory" } }
+            if !told_as(try list(out), "could not inspect backup destination $out")?.is_empty() { fail Failure { text: "backup destination $out already exists and is not empty" } }
+        },
+        .Err(e) => {
+            if !e.missing() { fail Failure { text: "could not inspect backup destination $out: ${e.show()}" } }
+            told_as(try make_folders(out, 0o777), "could not create backup destination $out")?
+        }
+    }
+    told_as(try set_mode(out, 0o700), "could not set owner-only permissions on backup destination $out")?
+}
+
+// The physical path, also of parts that do not exist yet.
+priv fn resolved(path: str) -> str needs { Os } {
+    let whole = against_current(path)
+    let prefix = whole.clone()
+    let missing: Vec<str> = []
+    loop {
+        if (try canonical(prefix)) is .Ok(found) {
+            let result = found.clone()
+            while (try missing.pop()) is .Ok(name) { result = join(result, name) }
+            return result
+        }
+        let .Some(name) = file_name(prefix) else { return whole }
+        let .Some(above) = parent(prefix) else { return whole }
+        missing.push(name)
+        prefix = above
+    }
+}
+
+priv fn create_private(path: str) -> i64 needs { Os } fails { Failure } { told_as(try open(path, .Create, 0o600), "could not write $path")? }
+priv fn restrict_file(path: str) needs { Os } fails { Failure } { told_as(try set_mode(path, 0o600), "could not set owner-only permissions on $path")? }
+
+priv fn copy_artifact(root: str, out: str, name: str) -> BackupFile needs { Os, oscrypto.Native } fails { Failure } {
+    let source = join(root, name)
+    let destination = join(out, name)
+    let input = told_as(try open(source, .Read, 0), "could not read $source")?
+    defer close(input)
+    let output = create_private(destination)?
+    defer close(output)
+    let chunk = Vec.filled<u8>(131072, 0)
+    let size: u64 = 0
+    loop {
+        let count = told_as(try read_some(input, mut chunk), "could not read $source")?
+        if count == 0 { break }
+        told_as(try write_all(output, chunk[0..count]), "could not write $destination")?
+        size += count
+    }
+    restrict_file(destination)?
+    // The digest is that of the bytes that arrived, whatever the source does.
+    BackupFile { name: name.clone(), size, sha256: told_as(try hash_file(destination), "could not read $destination")? }
+}
+
+pub fn now_iso8601() -> str needs { std.sys.Clock } { iso8601(wall_ns() / 1000000) }
+
+priv fn padded(n: i64, width: u64) -> str {
+    let text = "$n"
+    if text.len() >= width { text } else { "${std.text.repeat("0", width - text.len())}$text" }
+}
+
+// Milliseconds since 1970 as a UTC timestamp, by Howard Hinnant's algorithm.
+pub fn iso8601(ms: i64) -> str {
+    let seconds = ms / 1000
+    let day = seconds % 86400
+    let z = seconds / 86400 + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    "${padded(year, 4)}-${padded(month, 2)}-${padded(doy - (153 * mp + 2) / 5 + 1, 2)}T${padded(day / 3600, 2)}:${padded(day % 3600 / 60, 2)}:${padded(day % 60, 2)}.${padded(ms % 1000, 3)}Z"
+}
+
+// The whole profile, with the attachments and the key of its credentials. The
+// host makes and verifies it, as it does before an upgrade.
+priv fn complete_backup(root: str, out: str) -> Json needs { Sys } fails { Failure } {
+    if !is_folder(root) { fail Failure { text: "Nothing is stored at $root." } }
+    let owner = inspect(root)
+    if owner.owner == .Live { fail Failure { text: "The server of this profile still runs. Stop it with poracode stop, or poracode service stop, and retry." } }
+    let whole = against_current(out)
+    if exists(whole) { fail Failure { text: "$whole already exists. Name a new folder." } }
+    let folder = need(parent(whole), "Name a new folder.")?
+    if !exists(folder) { told_as(try make_folders(folder, 0o700), "could not create $folder")? }
+    let hostd = resolve_hostd()?
+    for args in [["--upgrade-backup", canonical_install_path(root)?, whole.clone()].to_vec(), ["--upgrade-verify-backup", whole.clone()].to_vec()] {
+        let output = told(try capture(background(hostd, args.clone())))?
+        if !output.exit.ok() {
+            let reason = wire.trim(output.error_text()).to_owned()
+            if reason.starts_with("poracode-hostd: ") { reason = reason[16..reason.len()].clone() }
+            fail Failure { text: "The backup failed: ${if reason.is_empty() { output.exit.show() } else { reason }}" }
+        }
+    }
+    need(json_file(join(whole, "poracode-backup.json")), "The backup has no receipt.")?
+}
+
+priv fn show_receipt(receipt: Json, out: str) -> str {
+    let key = match receipt.text("credentialMode") ?? "" {
+        "headless-file-unverified" => "The key of the saved credentials is inside. Keep this folder private.",
+        "os-native-unverified" | "os-sealed-unverified" => "The key of the saved credentials stays in the keychain of this system. Elsewhere you sign in again.",
+        _ => "It has no key for saved credentials."
+    }
+    "Backup: $out\nFiles: ${receipt.count("files") ?? 0}, ${receipt.count("fileBytes") ?? 0} bytes, and the database (schema ${receipt.count("databaseSchemaVersion") ?? 0})\n$key\nWorktrees are not part of it.\nTo go back to it, stop the server and put this folder in place of ${receipt.text("sourceDataRoot") ?? ""}.\n"
+}
+
+priv fn run_complete_backup(options: BackupOptions) -> i64 needs { Sys } {
+    let receipt = complete_backup(options.root ?? default_host_root(), options.out) catch { Failure { text } => return if options.json { report(text, true) } else { warn(text); 1 } }
+    if options.json { say_line(receipt.compact()) } else { say(show_receipt(receipt, against_current(options.out))) }
+    0
+}
+
+pub fn run_backup(options: BackupOptions) -> i64 needs { Sys } {
+    if options.whole { return run_complete_backup(options) }
+    warn("--out copies only the database and the settings. Use --to for a complete backup.")
+    let manifest = create_backup(options.root ?? default_host_root(), options.out, options.allow_live) catch { Failure { text } => { warn(text); return 1 } }
+    if options.json { say_line(manifest.json().pretty()); return 0 }
+    let text = "backup: ${options.out}\nversion: 1\ncreatedAt: ${manifest.created_at}\nhostRootId: ${manifest.root_id}\n"
+    for file in manifest.files { text.push("${file.name}: ${file.size} bytes sha256:${file.sha256}\n") }
+    say(text)
+    0
+}

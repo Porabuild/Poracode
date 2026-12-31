@@ -1,0 +1,45 @@
+namespace computer_use
+
+@derive(Copy)
+priv struct Baseline { local: u64, whole: u64 = 0 }
+
+// The region and the optional whole-window disambiguator are taken from the
+// same frame. A pixel changing elsewhere can never confirm an input event.
+priv fn sample(b: Backend, w: Window, p: Pointer, drag: bool, token: u64) -> Option<Baseline>
+    needs { Desktop, Tokens } {
+    let frame = capture_frame(b,w,token) catch { Failure { .. } => return .None }
+    defer Desktop.drop_frame(frame.handle)
+    let size = frame.size
+    let x = if drag { p.to_x } else { p.x }
+    let y = if drag { p.to_y } else { p.y }
+    let mac = w.source == "cg"
+    let rect = verify_region(if mac { w.info.frame.width } else { size.width },size.width,x,y)
+    let local = Desktop.hash(frame.handle,crop(size.width,size.height,rect))
+    let whole = if mac { Desktop.hash(frame.handle,size) } else { 0u64 }
+    .Some(Baseline { local, whole })
+}
+
+priv fn effect_verdict(before: Baseline, after: Option<Baseline>) -> str {
+    let .Some(a) = after else { return "unverified" }
+    if before.local != a.local { return "confirmed" }
+    if before.whole != a.whole { "unverified" } else { "unchanged" }
+}
+
+priv fn verify_pointer(b: Backend, w: Window, p: Pointer, drag: bool, token: u64,
+    baseline: Option<Baseline>, mut d: Delivery) needs { Desktop, Tokens, std.sys.Clock } {
+    let .Some(before) = baseline else { return }
+    if w.source == "x11" {
+        std.sys.Clock.sleep(std.time.millis(75))
+        d.verified = effect_verdict(before,sample(b,w,p,drag,token))
+        if d.verified == "unverified" { d.notes.push("effect_verification_unavailable") }
+        return
+    }
+    std.sys.Clock.sleep(std.time.millis(25))
+    if effect_verdict(before,sample(b,w,p,drag,token)) == "confirmed" {
+        d.verified = "confirmed"
+        return
+    }
+    if Tokens.stopped(token) != 0 { return }
+    std.sys.Clock.sleep(std.time.millis(125))
+    d.verified = effect_verdict(before,sample(b,w,p,drag,token))
+}

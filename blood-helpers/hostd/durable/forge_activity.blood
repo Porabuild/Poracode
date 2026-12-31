@@ -1,0 +1,137 @@
+namespace hostd_durable
+
+pub const FORGE_DEBOUNCE_MS: u64 = 750
+pub const FORGE_MAX_PENDING_ITEMS: u64 = 1000
+
+pub struct PendingForgeItem {
+    pub key: str
+    pub thread_id: str
+    pub payload: hostdb.J
+}
+
+pub struct ForgeBatch {
+    pub key: str
+    pub project_id: str
+    pub worktree_path: str
+    pub branch: Option<str> = .None
+    pub action: str
+    pub due_ms: u64
+}
+
+pub struct ForgeActivityState {
+    pub pending: Vec<PendingForgeItem> = []
+    pub batches: Vec<ForgeBatch> = []
+}
+
+pub fn ForgeActivityState.new() -> ForgeActivityState {
+    ForgeActivityState {}
+}
+
+priv fn merge_payload_keys(mut dst: hostdb.J, src: hostdb.J) {
+    for k in ["status", "exitCode", "command", "kind", "name", "args"] {
+        if src.get(k) is .Some(v) {
+            dst.set(k, v.to_owned())
+        }
+    }
+}
+
+pub fn ForgeActivityState.clear_thread(mut st: ForgeActivityState, thread_id: str) {
+    let kept: Vec<PendingForgeItem> = []
+    for item in st.pending {
+        if item.thread_id != thread_id { kept.push(item.clone()) }
+    }
+    st.pending = kept
+}
+
+pub fn ForgeActivityState.observe_item(
+    mut st: ForgeActivityState,
+    thread_id: str,
+    project_id: str,
+    worktree_path: str,
+    worktree_branch: Option<str>,
+    item_id: str,
+    phase: str,
+    payload: hostdb.J,
+    now_ms: u64
+) {
+    if project_id == hostd_db.HOME_PROJECT_ID || project_id.is_empty() { return }
+    let key = "$thread_id:$item_id"
+    let merged = hostdb.J.object()
+    let found_idx: Option<u64> = .None
+    for i in 0..st.pending.len() {
+        if st.pending[i].key == key { found_idx = .Some(i); break }
+    }
+    if found_idx is .Some(idx) {
+        merged = st.pending[idx].payload.clone()
+        merge_payload_keys(mut merged, payload)
+        st.pending[idx].payload = merged.clone()
+    } else {
+        merge_payload_keys(mut merged, payload)
+        if st.pending.len() >= FORGE_MAX_PENDING_ITEMS {
+            let trimmed: Vec<PendingForgeItem> = []
+            for j in 1..st.pending.len() { trimmed.push(st.pending[j].clone()) }
+            st.pending = trimmed
+        }
+        st.pending.push(PendingForgeItem { key: key.clone(), thread_id: thread_id.clone(), payload: merged.clone() })
+    }
+    if phase != "completed" { return }
+    let kept: Vec<PendingForgeItem> = []
+    for item in st.pending {
+        if item.key != key { kept.push(item.clone()) }
+    }
+    st.pending = kept
+
+    // Drop failed commands/tools.
+    if merged.str_at("status") == .Some("error") { return }
+    if merged.int_at("exitCode") is .Some(code) && code != 0 { return }
+
+    let kind = merged.str_at("kind") ?? ""
+    let activity: Option<ForgeActivity> = if kind == "command_execution" {
+        if merged.str_at("command") is .Some(cmd) { classify_command(cmd) } else { .None }
+    } else if kind == "tool_call" || kind == "mcp_tool_call" || kind == "dynamic_tool_call" {
+        let name = merged.str_at("name") ?? ""
+        classify_tool_call(name, merged.copy_at("args"))
+    } else {
+        .None
+    }
+    let .Some(act) = activity else { return }
+    let branch: Option<str> = if act.branch.is_some() { act.branch.clone() } else { worktree_branch.clone() }
+    let bkey = "$project_id\0$worktree_path"
+    for i in 0..st.batches.len() {
+        if st.batches[i].key == bkey {
+            // Do not extend debounce window; keep the first named branch.
+            if st.batches[i].branch.is_none() && branch.is_some() {
+                st.batches[i].branch = branch
+            }
+            return
+        }
+    }
+    st.batches.push(ForgeBatch {
+        key: bkey,
+        project_id: project_id.clone(),
+        worktree_path: worktree_path.clone(),
+        branch,
+        action: act.action,
+        due_ms: now_ms + FORGE_DEBOUNCE_MS,
+    })
+}
+
+pub fn ForgeActivityState.take_due_events(mut st: ForgeActivityState, now_ms: u64) -> Vec<hostdb.J> {
+    let out: Vec<hostdb.J> = []
+    let kept: Vec<ForgeBatch> = []
+    for b in st.batches {
+        if b.due_ms <= now_ms {
+            let ev = hostdb.J.object()
+            ev.set_text("type", "remote-forge-activity")
+            ev.set_text("projectId", b.project_id)
+            ev.set_text("worktreePath", b.worktree_path)
+            ev.set_text("action", b.action)
+            if b.branch is .Some(br) { ev.set_text("branch", br) }
+            out.push(ev)
+        } else {
+            kept.push(b.clone())
+        }
+    }
+    st.batches = kept
+    out
+}

@@ -1,0 +1,154 @@
+namespace mcp_relay
+
+priv const FRAME_LIMIT: u64 = 10485760
+priv const OVERSIZE: str = "MCP stdio message exceeded maximum buffer size"
+priv const LATEST: str = "2025-11-25"
+priv struct BadFrame { reason: str }
+priv struct Frame { sized: bool, value: std.json.Value }
+priv struct Decoder {
+    auto: bool,
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    start: u64 = 0,
+    scan: u64 = 0
+}
+
+priv fn supported(version: str) -> bool {
+    version == LATEST || version == "2025-06-18" || version == "2025-03-26"
+        || version == "2024-11-05" || version == "2024-10-07"
+}
+
+priv fn valid_rpc(value: std.json.Value) -> bool {
+    if wire.string(value, "jsonrpc") != "2.0" { return false }
+    let id = wire.field(value, "id")
+    let ordinary = id.is_number() || id.is_str()
+    if value.get_view("method") is .Some(method) {
+        return method.is_str() && (ordinary || value.get_view("id").is_none())
+    }
+    let result = value.get_view("result").is_some()
+    let err = wire.field(value, "error")
+    let valid_error = wire.field(err, "code").is_number() && wire.field(err, "message").is_str()
+    if !ordinary && (!id.is_null() || value.get_view("id").is_none() || !valid_error) { return false }
+    if result { value.get_view("error").is_none() } else { valid_error }
+}
+
+priv fn content_size(bytes: [u8]) -> u64 fails { BadFrame } {
+    let headers = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } =>
+        fail BadFrame { reason: "Invalid MCP Content-Length header encoding" } }
+    let length: Option<u64> = .None
+    for line in headers.split("\r\n") {
+        let pos = line.find(":") catch { NotFound { .. } => continue }
+        if std.text.ascii_lower_str(line[0..pos].trim()) != "content-length" { continue }
+        let raw = line[pos + 1..line.len()].clone()
+        let field = raw.trim()
+        let bad = BadFrame { reason: "Invalid MCP Content-Length header: $raw" }
+        if field.is_empty() { fail bad }
+        for i in 0..field.len() { if !std.text.is_ascii_digit(field.byte(i)) { fail bad } }
+        let n = std.num.parse_u64(field) catch { _ => fail bad }
+        if n > FRAME_LIMIT { fail BadFrame { reason: OVERSIZE } }
+        length = .Some(n)
+    }
+    let .Some(n) = length else { fail BadFrame { reason: "Missing MCP Content-Length header" } }
+    n
+}
+
+@budget(max_heap_allocs: 0)
+priv fn length_prefix(bytes: [u8]) -> bool {
+    let name = "content-length:"
+    for i in 0..std.num.min(bytes.len(), name.len()) {
+        let b = bytes[i]
+        if b >= 65 && b <= 90 { b += 32 }
+        if b != name.byte(i) { return false }
+    }
+    !bytes.is_empty()
+}
+
+priv fn decode_rpc(bytes: [u8], sized: bool) -> Frame fails { BadFrame } {
+    let kind = if sized { "frame" } else { "line" }
+    let value = wire.parse(bytes) catch { bad =>
+        fail BadFrame { reason: "Invalid JSON in MCP $kind: ${wire.describe(bytes, wire.syntax(bytes, bad))}" } }
+    if !valid_rpc(value) { fail BadFrame { reason: "Invalid JSON-RPC 2.0 message" } }
+    Frame { sized, value }
+}
+
+priv fn compact(mut data: std.bytes.Bytes, count: u64) -> bool {
+    let rest = data.len() - count
+    if count == 0 || count < rest { return false }
+    data.consume(count)
+    true
+}
+
+priv fn next_frame(mut d: Decoder) -> Option<Frame> fails { BadFrame } {
+    while d.start < d.bytes.len() {
+        let n = d.bytes.len()
+        if d.auto && length_prefix(d.bytes.view_of()[d.start..n]) {
+            let at = std.bytes.find(d.bytes, d.scan, n, "\r\n\r\n")
+            if at == n {
+                if n - d.start > FRAME_LIMIT { fail BadFrame { reason: "MCP stdio header exceeded maximum buffer size" } }
+                d.scan = std.num.max(d.start, n.saturating_sub(3))
+                break
+            }
+            let size = content_size(d.bytes.view_of()[d.start..at])?
+            let end = at + 4 + size
+            if end > n { break }
+            let frame = decode_rpc(d.bytes.view_of()[at + 4..end], true)?
+            d.start = end
+            d.scan = end
+            return .Some(frame)
+        }
+        let pos = std.bytes.find_byte(d.bytes, d.scan, n, 10)
+        if pos - d.start > FRAME_LIMIT { fail BadFrame { reason: OVERSIZE } }
+        if pos == n { d.scan = n; break }
+        let begin = d.start
+        d.start = pos + 1
+        d.scan = d.start
+        let text = std.text.from_utf8_slice(d.bytes.view_of()[begin..pos]) catch { std.Malformed { .. } =>
+            fail BadFrame { reason: "Invalid UTF-8 in MCP line" } }
+        let line = text.trim()
+        if !line.is_empty() { return .Some(decode_rpc(line, false)?) }
+    }
+    if compact(mut d.bytes, d.start) {
+        d.scan -= d.start
+        d.start = 0
+    }
+    .None
+}
+
+// Transport cuts are byte offsets, including inside UTF-8 code points.
+priv fn segment(bytes: [u8], start: u64, end: u64) -> [u8] from { bytes } { bytes[start..end] }
+
+priv fn framed(line: str, sized: bool) -> str {
+    if sized { "Content-Length: ${line.len()}\r\n\r\n$line" } else { "$line\n" }
+}
+
+priv fn send_frame(line: str, sized: bool) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out_no_sigpipe(framed(line, sized))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+// The HTTP relay bounds the incomplete line in JS UTF-16 units. An illegal
+// continuation consumes a replacement character, then starts a new code point.
+@derive(Copy)
+priv struct LineUnits { units: u64 = 0, need: u8 = 0, low: u8 = 128, high: u8 = 191, width: u64 = 1 }
+@budget(max_heap_allocs: 0)
+priv fn account(mut d: LineUnits, bytes: [u8]) {
+    for b in bytes {
+        if d.need != 0 {
+            if b >= d.low && b <= d.high {
+                d.need -= 1
+                d.low = 128
+                d.high = 191
+                if d.need == 0 { d.units += d.width }
+                continue
+            }
+            d.need = 0
+            d.units += 1
+        }
+        if b < 194 || b > 244 { d.units += 1; continue }
+        d.need = if b < 224 { 1 } else if b < 240 { 2 } else { 3 }
+        d.low = if b == 224 { 160 } else if b == 240 { 144 } else { 128 }
+        d.high = if b == 237 { 159 } else if b == 244 { 143 } else { 191 }
+        d.width = if b >= 240 { 2 } else { 1 }
+    }
+}

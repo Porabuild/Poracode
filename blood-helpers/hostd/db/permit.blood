@@ -1,0 +1,119 @@
+namespace hostd_db
+
+pub struct CustodyGuard {
+    pub host_root_id_hex: str
+}
+
+// Revocable permit tying a managed custody session to the active DataFence.
+pub struct EnvironmentWritePermit {
+    pub root: str
+    pub active: std.sync.Shared<std.sync.Mutex<bool>>
+}
+
+pub struct DataFence {
+    priv root: str
+    priv active: std.sync.Shared<std.sync.Mutex<bool>>
+    priv data_db: Option<hostdb.Db>
+    priv sibling_writer_db: Option<hostdb.Db>
+}
+
+pub fn OwnerLease.custody(lease: OwnerLease) -> CustodyGuard {
+    CustodyGuard { host_root_id_hex: lease.host_root_id_hex.clone() }
+}
+
+pub fn OwnerLease.acquire_data_fence(mut lease: OwnerLease) -> Option<DataFence> {
+    if lease.released { return .None }
+    let data_db = lease.data_db
+    let sib = lease.sibling_writer_db
+    if data_db.is_none() && sib.is_none() { return .None }
+    lease.data_db = .None
+    lease.sibling_writer_db = .None
+    .Some(DataFence {
+        root: lease.root.clone(),
+        active: std.sync.Shared.new_mutex<bool>(true),
+        data_db,
+        sibling_writer_db: sib,
+    })
+}
+
+pub fn DataFence.environment_write_permit(fence: DataFence) -> EnvironmentWritePermit {
+    EnvironmentWritePermit {
+        root: fence.root.clone(),
+        active: fence.active.share(),
+    }
+}
+
+pub fn DataFence.release(mut fence: DataFence) needs { hostdb.Sqlite } {
+    fence.active.with_mutex { mut live => { live = false } }
+    if fence.data_db is .Some(db) {
+        commit_and_close(db)
+        fence.data_db = .None
+    }
+    if fence.sibling_writer_db is .Some(w) {
+        commit_and_close(w)
+        fence.sibling_writer_db = .None
+    }
+}
+
+pub fn DataFence.close(move fence: DataFence) needs { hostdb.Sqlite } {
+    fence.release()
+    std.sync.Shared.release_mutex(move fence.active)
+}
+
+pub fn EnvironmentWritePermit.share(permit: EnvironmentWritePermit) -> EnvironmentWritePermit {
+    EnvironmentWritePermit {
+        root: permit.root.clone(),
+        active: permit.active.share(),
+    }
+}
+
+pub fn EnvironmentWritePermit.release(move permit: EnvironmentWritePermit) {
+    std.sync.Shared.release_mutex(move permit.active)
+}
+
+pub fn EnvironmentWritePermit.is_active_for(permit: EnvironmentWritePermit, root: str) -> bool {
+    if permit.root != root { return false }
+    permit.active.with_mutex { mut live => live }
+}
+
+pub fn EmbeddedDb.managed_custody_session(db: EmbeddedDb, path: str) -> hostdb.custody.ManagedSession
+    needs { hostdb.Engine, hostdb.custody.Files } fails { DbError } {
+    hostdb.custody.ManagedSession.open(db.conn_handle(), path) catch {
+        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
+    }
+}
+
+pub fn EmbeddedDb.reconcile_startup_threads(
+    mut db: EmbeddedDb,
+    blocked: Vec<str>,
+    managed: bool
+) -> Result<(), str> needs { hostdb.Engine } {
+    let only: hostdb.J = if managed {
+        .Null
+    } else {
+        let rows = db.conn_handle().query(
+            "SELECT id FROM threads WHERE status NOT IN ('inactive', 'error')",
+            []
+        ) catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+        defer rows.end()
+        let arr = hostdb.J.array()
+        let count: u64 = 0
+        while rows.next() catch { hostdb.Fault { message, .. } => return .Err(message.clone()) } {
+            let id = rows.text(0) catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+            arr.push(.Str(id))
+            count += 1
+        }
+        if count == 0 { return .Ok(()) }
+        move arr
+    }
+    let blocked_arr = hostdb.J.array()
+    for id in blocked { blocked_arr.push(.Str(id.clone())) }
+    let params = hostdb.J.object()
+    params.set("onlyThreadIds", move only)
+    params.set("pendingStopThreadIds", hostdb.J.array())
+    params.set("custodyBlockedThreadIds", move blocked_arr)
+    match db.exec_op_code("mark_live_threads_inactive", move params) {
+        .Ok(_) => .Ok(()),
+        .Err((_, msg)) => .Err(msg),
+    }
+}

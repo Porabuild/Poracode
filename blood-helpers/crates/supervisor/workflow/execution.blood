@@ -1,0 +1,140 @@
+namespace workflow
+
+@derive(Copy, Eq)
+pub enum Status { Pending, Running, Completed, Failed, Skipped }
+
+pub fn Status.as_str(status: Status) -> str {
+    match status {
+        .Pending => "pending", .Running => "running", .Completed => "completed",
+        .Failed => "failed", .Skipped => "skipped"
+    }
+}
+
+pub fn Status.is_terminal(status: Status) -> bool {
+    status is .Completed | .Failed | .Skipped
+}
+
+@derive(Eq)
+pub enum TransitionError {
+    UnknownStage(str),
+    StageNotPending { stage: str, status: Status },
+    StageNotRunning { stage: str, status: Status },
+    DependenciesIncomplete(str)
+}
+
+pub fn TransitionError.message(error: TransitionError) -> str {
+    match error {
+        .UnknownStage(stage) => "unknown workflow stage $stage",
+        .StageNotPending { stage, status } => "stage $stage is ${status.as_str()}, expected pending",
+        .StageNotRunning { stage, status } => "stage $stage is ${status.as_str()}, expected running",
+        .DependenciesIncomplete(stage) => "stage $stage cannot run until its dependencies complete"
+    }
+}
+
+pub struct Execution {
+    priv graph: Dag,
+    priv state: Vec<Status>,
+    priv done: StageSet = StageSet {},
+    priv running: u64 = 0,
+    priv remaining: u64
+}
+
+pub fn Execution.new(move dag: Dag) -> Execution {
+    let count = dag.stage_count()
+    Execution { graph: dag, state: Vec.filled<Status>(count, .Pending), remaining: count }
+}
+
+pub fn Execution.dag(run: Execution) -> view Dag from { run } { run.graph }
+pub fn Execution.is_finished(run: Execution) -> bool { run.remaining == 0 }
+
+pub fn Execution.status(run: Execution, id: str) -> Option<Status> {
+    let .Some(index) = run.graph.indices.lookup(id) else { return .None }
+    .Some(run.state[index])
+}
+
+pub fn Execution.statuses(run: Execution) -> Vec<(str, Status)> {
+    let result = Vec.with_capacity<(str, Status)>(run.state.len())
+    for i in 0..run.state.len() { result.push((run.graph.stages[i].id.clone(), run.state[i])) }
+    result
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ready(run: Execution, i: u64) -> bool {
+    run.state[i] == .Pending && covers(run.done, run.graph.ancestors[i])
+}
+
+// Borrow the ready stage specs for inspection in declaration order.
+pub fn Execution.ready_stages(run: Execution, max_parallel: u64) -> Vec<view Stage> from { run } {
+    let available = max_parallel.saturating_sub(run.running)
+    let result: Vec<view Stage> = []
+    for i in 0..run.state.len() {
+        if result.len() >= available { break }
+        if ready(run, i) && run.graph.stages.get_view(i) is .Some(stage) { result.push(move stage) }
+    }
+    result
+}
+
+// For repeated scheduling, reuse the caller's scratch vector. The resulting
+// indices remain valid across transitions, which still check readiness.
+pub fn Execution.ready_indices(run: Execution, max_parallel: u64, mut result: Vec<u64>) {
+    result.clear()
+    let available = max_parallel.saturating_sub(run.running)
+    for i in 0..run.state.len() {
+        if result.len() >= available { break }
+        if ready(run, i) { result.push(i) }
+    }
+}
+
+priv fn index_of(run: Execution, id: str) -> u64 fails { TransitionError } {
+    let .Some(i) = run.graph.indices.lookup(id) else { fail .UnknownStage(id.clone()) }
+    i
+}
+
+pub fn Execution.mark_running(mut run: Execution, id: str) fails { TransitionError } {
+    let i = index_of(run, id)?
+    run.start_at(i)?
+}
+
+pub fn Execution.start_at(mut run: Execution, i: u64) fails { TransitionError } {
+    if i >= run.state.len() { fail .UnknownStage("$i") }
+    if run.state[i] != .Pending {
+        fail .StageNotPending { stage: run.graph.stages[i].id.clone(), status: run.state[i] }
+    }
+    if !covers(run.done, run.graph.ancestors[i]) {
+        fail .DependenciesIncomplete(run.graph.stages[i].id.clone())
+    }
+    run.state[i] = .Running
+    run.running += 1
+}
+
+priv fn finish(mut run: Execution, i: u64, outcome: Status) fails { TransitionError } {
+    if i >= run.state.len() { fail .UnknownStage("$i") }
+    if run.state[i] != .Running {
+        fail .StageNotRunning { stage: run.graph.stages[i].id.clone(), status: run.state[i] }
+    }
+    run.state[i] = outcome
+    run.running -= 1
+    run.remaining -= 1
+}
+
+pub fn Execution.mark_completed(mut run: Execution, id: str) fails { TransitionError } {
+    let i = index_of(run, id)?
+    run.complete_at(i)?
+}
+
+pub fn Execution.complete_at(mut run: Execution, i: u64) fails { TransitionError } {
+    finish(mut run, i, .Completed)?
+    include(mut run.done, i)
+}
+
+pub fn Execution.mark_failed(mut run: Execution, id: str) fails { TransitionError } {
+    let failed = index_of(run, id)?
+    finish(mut run, failed, .Failed)?
+    // The dependency closure already covers every path, including diamonds.
+    for i in 0..run.state.len() {
+        if run.state[i] == .Pending && contains(run.graph.ancestors[i], failed) {
+            run.state[i] = .Skipped
+            run.remaining -= 1
+        }
+    }
+}

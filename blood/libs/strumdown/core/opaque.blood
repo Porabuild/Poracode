@@ -1,0 +1,62 @@
+namespace strumdown
+
+// Find an actual end tag, ignoring > inside quotes. The caller remembers
+// how far a failed search looked, so a run of unmatched < stays linear.
+priv fn tag_stop(data: [u8], start: u64) -> u64 {
+    let i = start + 1
+    let quote = 0u8
+    while i < data.len() {
+        let c = data[i]
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == '"' || c == 39 { quote = c }
+        else if c == '>' || c == '<' { return i }
+        i += 1
+    }
+    i
+}
+
+priv fn bare_url(data: [u8], i: u64) -> bool {
+    if i != 0 {
+        let c = data[i - 1]
+        if !white(c) && c != '*' && c != '_' && c != '~' && c != '(' { return false }
+    }
+    let n = data.len() - i
+    match data[i] {
+        'h' | 'H' => (n >= 7 && std.bytes.eq_ignore_ascii_case(data, i, i+7, "http://")) ||
+            (n >= 8 && std.bytes.eq_ignore_ascii_case(data, i, i+8, "https://"))
+        'f' | 'F' => n >= 6 && std.bytes.eq_ignore_ascii_case(data, i, i+6, "ftp://")
+        'w' | 'W' => n >= 4 && std.bytes.eq_ignore_ascii_case(data, i, i+4, "www.")
+        _ => false
+    }
+}
+
+priv fn control_end(data: [u8], amp: u64) -> u64 {
+    if amp + 2 >= data.len() || data[amp + 1] != '#' { return amp }
+    let stop = std.num.min(data.len(), amp + 10)
+    let end = std.bytes.find_byte(data, amp + 2, stop, ';')
+    if end == stop { return amp }
+    let .Some(value) = numeric_entity(data[amp + 1..end]) else { return amp }
+    if value < 32 && value != 9 && value != 10 && value != 13 { return end + 1 }
+    amp
+}
+
+// No literal or entity in the input may stand in for a math span. The
+// non-whitespace C0 range cannot be produced by named HTML references.
+priv fn marker(data: [u8]) -> u8 {
+    if std.bytes.find_byte2(data, 0, data.len(), 29, '&') == data.len() { return 29 }
+    let taken = [false; 32]
+    for i in 0..data.len() {
+        let c = data[i]
+        if c < 32 { taken[c.to_u64()] = true }
+        if c == '&' {
+            let end = control_end(data, i)
+            if end > i {
+                if numeric_entity(data[i+1..end-1]) is .Some(code) { taken[code.to_u64()] = true }
+            }
+        }
+    }
+    for i in 14u64..32 { if !taken[i] { return i.to_u8() } }
+    for i in 1u64..9 { if !taken[i] { return i.to_u8() } }
+    0
+}

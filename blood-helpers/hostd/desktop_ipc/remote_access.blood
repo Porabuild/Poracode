@@ -1,0 +1,201 @@
+namespace hostd_desktop_ipc
+
+pub const REMOTE_PORT_SCAN_START: u16 = 49152
+pub const REMOTE_PORT_SCAN_END: u16 = 49252
+
+pub struct DesktopRemoteAccessController {
+    pub enabled: bool = false
+    pub lan_enabled: bool = true
+    pub tailscale_https: bool = false
+    pub advertised_url: Option<str> = .None
+    pub advertised_host_env: Option<str> = .None
+    pub tailscale_serve_url: Option<str> = .None
+    pub local_http_base_url: str = "http://127.0.0.1:0"
+    pub lan_http_base_url: Option<str> = .None
+    pub ws_base_url: str = "ws://127.0.0.1:0/ws"
+    pub pairing_app_url: Option<str> = .None
+    pub pairing_token: Option<str> = .None
+    pub pairing_id: Option<str> = .None
+    pub pairing_expires_at: Option<str> = .None
+    pub tls_fingerprint: Option<str> = .None
+    pub status: str = "disabled"
+}
+
+pub fn DesktopRemoteAccessController.new(
+    local_http_base_url: str,
+    ws_base_url: str,
+    channel: str,
+    dev_server_url: Option<str>
+) -> DesktopRemoteAccessController {
+    let app_url: Option<str> = if dev_server_url.is_some() {
+        .None
+    } else if channel == "nightly" {
+        .Some("https://app-nightly.poracode.com")
+    } else {
+        .Some("https://poracode.com")
+    }
+    DesktopRemoteAccessController {
+        local_http_base_url: local_http_base_url.clone(),
+        ws_base_url: ws_base_url.clone(),
+        pairing_app_url: app_url,
+    }
+}
+
+// Hydrates settings honoring remoteAccessLanAllowed (default true) and
+// ignoring the retired remoteAccessLanEnabled key.
+pub fn DesktopRemoteAccessController.hydrate_settings(mut c: DesktopRemoteAccessController, settings: hostdb.J) {
+    c.enabled = settings.bool_at("remoteAccessEnabled") == .Some(true)
+    c.lan_enabled = match settings.bool_at("remoteAccessLanAllowed") {
+        .Some(v) => v,
+        .None => true,
+    }
+    c.tailscale_https = settings.bool_at("remoteAccessTailscaleHttps") == .Some(true)
+    if settings.owned_at("remoteAccessAdvertisedUrl") is .Some(raw) {
+        if normalize_advertised_url_input(raw) is .Ok(norm) {
+            c.advertised_url = norm
+        }
+    }
+}
+
+pub fn DesktopRemoteAccessController.set_pairing(mut c: DesktopRemoteAccessController, token: str, expires_ms: u64) {
+    c.pairing_token = .Some(token.clone())
+    c.pairing_id = .None
+    c.pairing_expires_at = .Some(hostd_core.now_iso(expires_ms))
+    c.status = "ready"
+}
+
+pub fn DesktopRemoteAccessController.set_pairing_with_id(
+    mut c: DesktopRemoteAccessController,
+    token: str,
+    pairing_id: str,
+    expires_iso: str
+) {
+    c.pairing_token = .Some(token.clone())
+    c.pairing_id = .Some(pairing_id.clone())
+    c.pairing_expires_at = .Some(expires_iso.clone())
+    c.status = "ready"
+}
+
+// Origin-only http:// or https:// URL; rejects non-root paths, queries, and fragments.
+pub fn normalize_advertised_url_input(raw: str) -> Result<Option<str>, str> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .Ok(.None) }
+    let scheme_end: u64 = if trimmed.starts_with("http://") { 7 }
+        else if trimmed.starts_with("https://") { 8 }
+        else { return .Err("Advertised URL must use http:// or https://.") }
+    let rest = trimmed[scheme_end..trimmed.len()].clone()
+    if rest.is_empty() { return .Err("Advertised URL must include a host.") }
+    if rest.contains("?") || rest.contains("#") || rest.contains("@") || rest.contains(" ") {
+        return .Err("Advertised URL must be an origin without path, query, or fragment.")
+    }
+    let clean = trimmed.clone()
+    if (try rest.find("/")) is .Ok(sl) {
+        if sl != rest.len() - 1 {
+            return .Err("Advertised URL must be an origin without a path.")
+        }
+        clean = trimmed[0..scheme_end + sl].clone()
+    }
+    if clean.len() <= scheme_end { return .Err("Advertised URL must include a host.") }
+    .Ok(.Some(clean))
+}
+
+pub fn DesktopRemoteAccessController.resolve_primary_http_base_url(c: DesktopRemoteAccessController) -> str {
+    if c.advertised_host_env is .Some(h) && !h.is_empty() { return h.clone() }
+    if c.tailscale_https {
+        if c.tailscale_serve_url is .Some(ts) && !ts.is_empty() { return ts.clone() }
+    }
+    if c.advertised_url is .Some(au) && !au.is_empty() { return au.clone() }
+    if c.lan_enabled {
+        if c.lan_http_base_url is .Some(lu) && !lu.is_empty() { return lu.clone() }
+    }
+    c.local_http_base_url.clone()
+}
+
+pub fn build_pairing_url(
+    http_base_url: str,
+    pairing_app_url: Option<str>,
+    token: str,
+    tls_fingerprint: Option<str>
+) -> str {
+    let frag = match tls_fingerprint {
+        .Some(fp) => "token=$token&fp=sha256:$fp",
+        .None => "token=$token",
+    }
+    match pairing_app_url {
+        .Some(app) => "$app/?host=$http_base_url#$frag",
+        .None => "$http_base_url/#$frag",
+    }
+}
+
+pub fn desktop_app_origins() -> Vec<str> {
+    ["https://app.poracode.com", "https://app-nightly.poracode.com"]
+}
+
+pub fn DesktopRemoteAccessController.pairing_json(c: DesktopRemoteAccessController, sessions_json: str) -> str {
+    let primary = c.resolve_primary_http_base_url()
+    let obj = hostdb.J.object()
+    obj.set_text("status", if c.enabled { c.status.clone() } else { "disabled" })
+    obj.set_text("httpBaseUrl", primary)
+    obj.set_text("localHttpBaseUrl", c.local_http_base_url)
+    obj.set_text("loopbackHttpBaseUrl", c.local_http_base_url)
+    obj.set_text("wsBaseUrl", c.ws_base_url)
+    if c.pairing_token is .Some(tok) {
+        obj.set_text("pairingUrl", build_pairing_url(primary, c.pairing_app_url, tok, c.tls_fingerprint))
+    } else {
+        obj.set("pairingUrl", .Null)
+    }
+    if c.pairing_expires_at is .Some(exp) { obj.set_text("pairingExpiresAt", exp) } else { obj.set("pairingExpiresAt", .Null) }
+    if c.lan_http_base_url is .Some(lu) { obj.set_text("lanHttpBaseUrl", lu) }
+    if c.tailscale_serve_url is .Some(tu) { obj.set_text("tailscaleHttpBaseUrl", tu) }
+    let sess = hostdb.parse_json(sessions_json) catch { hostdb.Unreadable { .. } => hostdb.J.array() }
+    obj.set("sessions", move sess)
+    obj.serde()
+}
+
+pub fn parse_tailscale_status_json(raw: str) -> str {
+    let doc = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { .. } => return "{\"daemon\":\"error\",\"serveActive\":false}"
+    }
+    let state = doc.owned_at("BackendState") ?? ""
+    let daemon = match state {
+        "Running" => "running",
+        "NeedsLogin" => "needs-login",
+        "Stopped" => "not-running",
+        _ => "error",
+    }
+    let out = hostdb.J.object()
+    out.set_text("daemon", daemon)
+    out.set("serveActive", .Bool(false))
+    if doc.get("Self") is .Some(self_obj) {
+        if self_obj.owned_at("DNSName") is .Some(dns) && !dns.is_empty() {
+            let trimmed = dns.clone()
+            if trimmed.ends_with(".") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
+            out.set_text("dnsName", trimmed)
+        }
+    }
+    out.serde()
+}
+
+// Binds an explicit port strictly (no fallback), or scans 49152..=49252 before OS port 0.
+pub fn bind_remote_access_port(host: str, explicit_port: Option<u16>) -> Result<(i64, u16), str>
+    needs { hostd_transport.NetNative } {
+    if explicit_port is .Some(p) {
+        let fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str(host), p)
+        if fd < 0 { return .Err("Failed to bind explicit remote access port $p.") }
+        let bound = hostd_transport.NetNative.tcp_port(fd)
+        return .Ok((fd, bound.to_u16()))
+    }
+    let p = REMOTE_PORT_SCAN_START
+    while p <= REMOTE_PORT_SCAN_END {
+        let fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str(host), p)
+        if fd >= 0 {
+            let bound = hostd_transport.NetNative.tcp_port(fd)
+            return .Ok((fd, bound.to_u16()))
+        }
+        p += 1
+    }
+    let fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str(host), 0)
+    if fd < 0 { return .Err("Failed to bind remote access listener.") }
+    let bound = hostd_transport.NetNative.tcp_port(fd)
+    .Ok((fd, bound.to_u16()))
+}

@@ -1,0 +1,26 @@
+namespace hook
+
+test "ingress replies never acknowledge without a terminated success line" (seed: u64, mut t: std.Tape) {
+    let pieces = ["HTTP/1.1", "HTTP/1.0", " ", "204", "426", "500", "\t", "\r\n", "x", "\u{2003}", "99999", "+"]
+    let line = ""
+    let count = t.pick(9)
+    for i in 0..count { line.push(pieces[t.pick(pieces.len())]) }
+    let error = status_error(line)
+    assert error.is_some() || (line.ends_with("\n") && line.contains("HTTP/1.") && (line.contains("204") || line.contains("426")))
+    assert status_error("$line$seed").is_some()
+}
+
+test "mapping validation and evaluation stay total" (seed: u64, mut t: std.Tape) {
+    let nodes = ["null", "1", "\"E\"", "[]", "{}", "true", "[\"E\"]", "{\"path\":\"a\",\"op\":\"exists\"}", "{\"any\":[{}]}"]
+    let keys = ["event", "events", "debug", "when", "intent"]
+    let rule = "{\"intent\":\"$seed\""
+    let count = t.pick(5)
+    for i in 0..count { rule.push(",\"${keys[t.pick(keys.len())]}\":${nodes[t.pick(nodes.len())]}") }
+    let raw = "{\"rules\":[$rule}]}"
+    let found: Option<str> = .None
+    if (try mapping(raw)) is .Ok(json) {
+        let doc = std.json.Doc.parse_bytes(json)?
+        found = intent(doc.root(), "E", .None, false)
+    }
+    assert found.is_none() || found == .Some("$seed") || found == .Some("E")
+}

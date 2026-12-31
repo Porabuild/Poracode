@@ -24,7 +24,12 @@ pub(super) fn sanitize_memory_summary(text: &str) -> String {
         return String::new();
     };
     let redacted = secret.replace_all(text, "[REDACTED]");
-    let without_tags = tag.replace_all(&redacted, "");
+    // Leave a space, so that the text around a tag cannot join into a new one.
+    // The space can still complete a secret, so redact once more after that.
+    let without_tags = match tag.replace_all(&redacted, " ") {
+        std::borrow::Cow::Owned(spaced) => secret.replace_all(&spaced, "[REDACTED]").into_owned(),
+        std::borrow::Cow::Borrowed(text) => text.to_owned(),
+    };
     without_tags
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -140,7 +145,13 @@ impl Transcript {
         let mut rendered = String::new();
         for (is_user, body) in self.0 {
             let redacted = secret.replace_all(&body, "[REDACTED]");
-            let clean = injection.replace_all(&redacted, "");
+            // The text around a removed block joins up and can form a secret.
+            let clean = match injection.replace_all(&redacted, "") {
+                std::borrow::Cow::Owned(joined) => {
+                    secret.replace_all(&joined, "[REDACTED]").into_owned()
+                }
+                std::borrow::Cow::Borrowed(text) => text.to_owned(),
+            };
             let trimmed = clean.trim();
             if trimmed.is_empty() {
                 continue;
@@ -245,4 +256,32 @@ fn protects_secrets_and_tags_before_trimming_and_keeps_display_text() {
     assert!(rendered.ends_with("summary end"));
     assert!(!rendered.contains("secret123"));
     assert!(rendered.encode_utf16().count() < 1_000);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Transcript, sanitize_memory_summary};
+
+    #[test]
+    fn removed_tags_never_join_into_tags_or_secrets() {
+        let nested = "a </poracode_</poracode_</poracode_memory>memory>memory> b";
+        assert!(!sanitize_memory_summary(nested).contains("poracode_memory>"));
+        let hidden = "k sk-abcde<poracode_memory>fghijklmnopqrstuv";
+        assert!(!sanitize_memory_summary(hidden).contains("sk-abcdefgh"));
+        assert_eq!(
+            sanitize_memory_summary("plain  note <PORACODE_MEMORY> end"),
+            "plain note end"
+        );
+        assert_eq!(
+            sanitize_memory_summary("use token<poracode_memory>: hunter2 here"),
+            "use [REDACTED] here"
+        );
+        let mut transcript = Transcript::default();
+        transcript.push(
+            "user_message",
+            Some("k sk-abcde<poracode_memory>x</poracode_memory>fghijklmnopqrstuv"),
+            None,
+        );
+        assert_eq!(transcript.finish(), "User: k [REDACTED]");
+    }
 }

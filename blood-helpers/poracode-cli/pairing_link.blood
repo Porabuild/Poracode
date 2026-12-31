@@ -1,0 +1,55 @@
+namespace poracode_cli
+
+// Links that pair a device: `https://host/#token=…`, or a hosted app with the
+// address of the server in its query.
+priv fn unescaped(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let raw = std.bytes.of_str(text)
+    let at: u64 = 0
+    while at < raw.len() {
+        if raw[at] == 37 && at + 2 < raw.len() {
+            let byte: Option<Vec<u8>> = try std.enc.hex_decode_vec(std.text.from_utf8_lossy(raw[at + 1..at + 3]))
+            if byte is .Some(found) { out.push_bytes(found); at += 3; continue }
+        }
+        out.push_byte(if raw[at] == 43 { 32 } else { raw[at] })
+        at += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+// The first value of a name in `a=1&b=2`.
+priv fn value_in(pairs: str, name: str) -> Option<str> {
+    for pair in pairs.split("&") {
+        let mark = std.bytes.find_byte(pair, 0, pair.len(), 61)
+        if unescaped(pair[0..mark].clone()) == name { return .Some(if mark < pair.len() { unescaped(pair[mark + 1..pair.len()].clone()) } else { "" }) }
+    }
+    .None
+}
+
+priv fn after_mark(text: str, mark: u8, end: u64) -> str { let at = std.bytes.find_byte(text, 0, end, mark); if at < end { text[at + 1..end].clone() } else { "" } }
+
+pub fn link_token(link: str) -> Option<str> {
+    let text = script_trim(link)
+    let _ = parse_url(text)?
+    let token = value_in(after_mark(text, 35, text.len()), "token")?
+    if script_trim(token).is_empty() { .None } else { .Some(token) }
+}
+
+priv fn endpoint_of(text: str, dev_port: bool) -> Option<str> {
+    let url = parse_url(text)?
+    let host = url.host.clone()?
+    // The page of a development server stands for the server beside it.
+    let port: Option<u16> = if dev_port && url.port == Option.Some(3100u16) { .Some(49152) } else { url.port }
+    let parts_of = normal_path(url.path).split("/").filter(|item| !item.is_empty())
+    if !parts_of.is_empty() && ["pair", "app", "desktop", "mobile.html", "index.html"].to_vec().contains(parts_of[parts_of.len() - 1]) { let _ = parts_of.pop() ?? "" }
+    let path = if parts_of.is_empty() { "" } else { "/${std.text.join(parts_of, "/")}" }
+    .Some("${url.scheme}://$host${if port is .Some(n) { ":$n" } else { "" }}$path")
+}
+
+// The address of the server that a link belongs to, always in the same form.
+pub fn link_endpoint(link: str) -> Option<str> {
+    let text = script_trim(link)
+    let end = std.bytes.find_byte(text, 0, text.len(), 35)
+    if value_in(after_mark(text, 63, end), "host") is .Some(host) && !host.is_empty() { return endpoint_of(host, false) }
+    endpoint_of(text, true)
+}

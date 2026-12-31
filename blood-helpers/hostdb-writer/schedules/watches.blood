@@ -1,0 +1,92 @@
+namespace hostdb.schedules
+
+// Compare the selection and the review scope that the caller saw. A watch that
+// is not there differs from an old one with both columns empty.
+priv fn save_reviewed_watch(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let watch = input.copy_at("watch")
+    let project = hostdb.need_text(watch, "projectId")?
+    let number = hostdb.need_int(watch, "prNumber", "Missing PR number")?
+    if !input.has("expected") { fail hostdb.failed("Missing PR watch review") }
+    conn.begin()?
+    defer conn.finish()
+    let actual: hostdb.J = .Null
+    {
+        let rows = conn.query("SELECT config, review_scope FROM pr_watches WHERE project_id=? AND pr_number=?", [.Text(project), .Int(number)])?
+        defer rows.end()
+        if rows.next()? {
+            let config = rows.text_opt(0)?
+            let scope = rows.text_opt(1)?
+            actual = hostdb.record([("config", .maybe(config)), ("reviewScope", .maybe(scope))])
+        }
+    }
+    if !actual.same(input.copy_at("expected")) { fail hostdb.failed("PR watch selection or review scope changed during save") }
+    let _ = save_watch(conn, input)?
+    conn.commit()?
+    .Null
+}
+
+priv fn save_watch(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let watch = hostdb.nested(params, "watch")?
+    hostdb.writes.guard_saved(conn, "SELECT config FROM pr_watches WHERE project_id=? AND pr_number=?",
+        [text_of(watch, "projectId"), hostdb.int_or_null(watch.int_at("prNumber"))])?
+    let config = watch.script_at("config")
+    let scope = watch.script_at("reviewScope")
+    let _ = conn.run(r#"INSERT INTO pr_watches (
+           project_id, pr_number, head_branch, worktree_path, watch_enabled, auto_merge, agent_kind, config, last_comment_cursor,
+           last_review_comment_cursor, last_review_cursor, last_check_key, active_thread_id, last_error, blocked_reason, review_scope)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, pr_number) DO UPDATE SET
+           head_branch = excluded.head_branch,
+           worktree_path = excluded.worktree_path,
+           watch_enabled = excluded.watch_enabled,
+           auto_merge = excluded.auto_merge,
+           agent_kind = excluded.agent_kind,
+           config = excluded.config,
+           last_comment_cursor = excluded.last_comment_cursor,
+           last_review_comment_cursor = excluded.last_review_comment_cursor,
+           last_review_cursor = excluded.last_review_cursor,
+           last_check_key = excluded.last_check_key,
+           active_thread_id = excluded.active_thread_id,
+           last_error = excluded.last_error,
+           blocked_reason = excluded.blocked_reason,
+           review_scope = COALESCE(excluded.review_scope, pr_watches.review_scope)"#,
+                     [text_of(watch, "projectId"), int_of(watch, "prNumber", 0), text_of(watch, "headBranch"), watch.text_arg("worktreePath"), hostdb.flag(watch.is_on("watchEnabled")),
+                      hostdb.flag(watch.is_on("autoMerge")), watch.text_arg("agentKind"), hostdb.text_or_null(config), watch.text_arg("lastCommentCursor"),
+                      watch.text_arg("lastReviewCommentCursor"), watch.text_arg("lastReviewCursor"), watch.text_arg("lastCheckKey"), watch.text_arg("activeThreadId"),
+                      watch.text_arg("lastError"), watch.text_arg("blockedReason"), hostdb.text_or_null(scope)])?
+    .Null
+}
+
+priv const BAD_NUMBER: str = "params.prNumber must be a number"
+priv fn delete_watch(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let project = hostdb.need_text(params, "projectId")?
+    let number = hostdb.need_int(params, "prNumber", BAD_NUMBER)?
+    let _ = conn.run("DELETE FROM pr_watches WHERE project_id = ? AND pr_number = ?", [.Text(project), .Int(number)])?
+    .Null
+}
+
+priv fn patch_watch(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let project = hostdb.need_text(params, "projectId")?
+    let number = hostdb.need_int(params, "prNumber", BAD_NUMBER)?
+    let patch = hostdb.nested(params, "patch")?
+    let change = Change.new()
+    for (field, column) in [("worktreePath", "worktree_path"), ("lastCheckKey", "last_check_key"), ("activeThreadId", "active_thread_id"), ("lastError", "last_error"),
+                            ("blockedReason", "blocked_reason")] {
+        if patch.has(field) { change.set(column, patch.copy_at(field)) }
+    }
+    if change.sets.is_empty() { return .Null }
+    let _ = change.run(conn, "pr_watches", "project_id = ? AND pr_number = ?", [.string(project), .Int(number)])?
+    .Null
+}
+
+// The same as `change_timer`, for a watch.
+priv fn change_watch(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let change = hostdb.reads.watch_change(input)?
+    let params = input.copy_at("params")
+    let _ = match change.op {
+        "upsert_pr_watch_reviewed" => save_reviewed_watch(conn, params)?,
+        "patch_pr_watch_runtime" => patch_watch(conn, params)?,
+        _ => delete_watch(conn, params)?
+    }
+    hostdb.reads.committed_watch(conn, change.project, change.number)?
+}

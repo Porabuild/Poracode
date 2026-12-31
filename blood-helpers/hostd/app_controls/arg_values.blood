@@ -1,0 +1,79 @@
+namespace hostd_app_controls
+
+pub fn opt_str(args: hostdb.J, key: str) -> Result<Option<str>, str> {
+    let .Some(v) = args.get(key) else { return .Ok(.None) }
+    if v.is_null() { return .Ok(.None) }
+    let .Some(s) = v.as_str() else {
+        return .Err("$key must be a non-empty string.")
+    }
+    let owned = s.to_owned()
+    if owned.is_empty() { return .Err("$key must be a non-empty string.") }
+    .Ok(.Some(owned))
+}
+
+pub fn req_str(args: hostdb.J, key: str) -> Result<str, str> {
+    match opt_str(args, key)? {
+        .Some(s) => .Ok(s),
+        .None => .Err("$key is required"),
+    }
+}
+
+pub fn page_bounds(args: hostdb.J, count: u64, default_limit: Option<u64>) -> (u64, u64) {
+    let raw_off = args.unsigned_at("offset") ?? 0
+    let start = if raw_off < count { raw_off } else { count }
+    let lim_opt: Option<u64> = if args.unsigned_at("limit") is .Some(l) {
+        .Some(l)
+    } else {
+        default_limit
+    }
+    let end = match lim_opt {
+        .Some(l) => {
+            let sum = start.saturating_add(l)
+            if sum < count { sum } else { count }
+        },
+        .None => count,
+    }
+    (start, end)
+}
+
+pub fn page_json(args: hostdb.J, key: str, rows: [hostdb.J], default_limit: Option<u64>) -> hostdb.J {
+    let (start, end) = page_bounds(args, rows.len(), default_limit)
+    let out = hostdb.J.object()
+    out.set("count", hostdb.J.unsigned(rows.len()))
+    let slice = hostdb.J.array()
+    for i in start..end {
+        slice.push(rows[i].clone())
+    }
+    out.set(key, move slice)
+    if end < rows.len() {
+        out.set("nextOffset", hostdb.J.unsigned(end))
+    }
+    out
+}
+
+pub fn only_args(args: hostdb.J, allowed: [str]) -> Result<(), str> {
+    if !args.is_object() { return .Ok(()) }
+    for k in args.keys() {
+        let ok = for a in allowed {
+            if a == k { break true }
+        } else { false }
+        if !ok { return .Err("Unknown argument: $k") }
+    }
+    .Ok(())
+}
+
+pub fn agent_env(value: hostdb.J, key: str) -> Result<hostdb.J, str> {
+    let kind = (value.str_at("kind") ?? "").to_owned()
+    let out = hostdb.J.object()
+    if kind == "native" {
+        out.set_text("kind", "native")
+        return .Ok(out)
+    }
+    if kind == "wsl" {
+        let distro = req_str(value, "distro")?
+        out.set_text("kind", "wsl")
+        out.set_text("distro", distro)
+        return .Ok(out)
+    }
+    .Err("$key.kind must be native or wsl.")
+}

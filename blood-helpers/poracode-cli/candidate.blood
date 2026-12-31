@@ -1,0 +1,155 @@
+namespace poracode_cli
+
+// The host of a staged release, pinned by its digest.
+pub struct Candidate { pub hostd: str, pub version: str, pub digest: str }
+
+// A registered service: its profile, its CLI and where its definition is.
+pub struct Service { pub root: str, pub executable: str, pub definitions: str }
+
+pub fn Service.same(a: Service, b: Service) -> bool { same_path(a.root, b.root) && same_path(a.executable, b.executable) && same_path(a.definitions, b.definitions) }
+
+priv fn printable(text: str) -> bool {
+    if text.is_empty() || text.len() > 128 { return false }
+    control_free(text)
+}
+
+pub fn Candidate.inspect(release: str, journal: Option<Json>) -> Candidate needs { Sys } fails { Failure } {
+    let hostd = release_hostd(release)?
+    let digest = file_digest(hostd)?
+    if journal is .Some(record) && !record.is("nativeHostSha256", digest) { fail Failure { text: "The staged host digest differs from the upgrade journal." } }
+    let output = hello_output(hostd)?
+    let hello = parse(output.out) catch { Failure { .. } => fail Failure { text: "The staged host returned an invalid handshake." } }
+    if !output.exit.ok() || !hello.is("helper", "poracode-hostd") || !hello.lists("capabilities", "upgrade-admission-v1") {
+        fail Failure { text: "The staged host does not support verified upgrade admission." }
+    }
+    let version = version_in(release) ?? hello.text("helperVersion") ?? ""
+    if !printable(version) { fail Failure { text: "The staged host version is invalid." } }
+    if journal is .Some(record) && !record.is("expectedVersion", version) { fail Failure { text: "The staged version differs from the upgrade journal." } }
+    Candidate { hostd, version, digest }
+}
+
+pub fn Candidate.build_args(c: Candidate, release: str) -> Vec<str> {
+    ["--build-root", release.clone(), "--build-layout-kind", "prefix", "--build-version", c.version.clone(), "--build-entrypoint-sha256", c.digest.clone()]
+}
+
+pub fn Candidate.ask(c: Candidate, move args: Vec<str>) -> Output needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } { told(try capture(background(c.hostd, args)))? }
+
+// The schema of the database, if this host must migrate it first.
+pub fn Candidate.required_backup(c: Candidate, root: str) -> Option<u64> needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let database = join(root, "state.sqlite")
+    if !present(database)? {
+        for suffix in ["-wal", "-shm", "-journal"] { if present("$database$suffix")? { fail Failure { text: "Missing profile database with leftover SQLite journals." } } }
+        return .None
+    }
+    let invalid = "The staged host cannot migrate this database. Check the schema and host version."
+    let output = c.ask(["--upgrade-plan", database])?
+    if !output.exit.ok() { fail Failure { text: invalid } }
+    let plan = parse(output.out) catch { Failure { .. } => fail Failure { text: invalid } }
+    let current = need(plan.count("schemaVersion"), invalid)?
+    if current > need(plan.count("latestSchemaVersion"), invalid)? { fail Failure { text: invalid } }
+    if need(plan.at("backupRequired").as_bool(), invalid)? { .Some(current) } else { .None }
+}
+
+pub fn Candidate.capture_backup(c: Candidate, root: str, prefix: str, id: str, schema: u64) -> str needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let folder = join(prefix, "backups")
+    if !present(folder)? { told(try make_folder(folder))? }
+    if !same_path(canonical_install_path(folder)?, folder) || !is_folder(folder) { fail Failure { text: "The backup directory is outside this installation." } }
+    let destination = join(folder, "$id-pre-migration")
+    let output = c.ask(["--upgrade-backup", root.clone(), destination.clone()])?
+    if !output.exit.ok() || !is_folder(destination) || !(parse(output.out) ?? .Null).counts("schemaVersion", schema) {
+        fail Failure { text: "The pre-migration backup failed or the database changed. Release switch refused." }
+    }
+    destination
+}
+
+pub fn Candidate.verify_backup(c: Candidate, root: str, prefix: str, journal: Json) needs { Sys } fails { Failure } {
+    let pending = c.required_backup(root)?
+    if pending.is_none() && journal.at("forwardOnlyMigration").as_bool() == Option.Some(false) && journal.at("backupPath").is_null() { return }
+    let invalid = "Cannot resume without the original verified pre-migration backup."
+    let path = join(join(prefix, "backups"), "${need(journal.text("releaseId"), invalid)?}-pre-migration")
+    if !journal.is("backupPath", path) || !is_folder(path) || !same_path(canonical_install_path(path)?, path) { fail Failure { text: invalid } }
+    let receipt = join(path, "poracode-backup.json")
+    let text = read_metadata(receipt, 65536) catch { Fault { .. } => fail Failure { text: invalid } }
+    let record = parse(text) catch { Failure { .. } => fail Failure { text: invalid } }
+    if !journal.is("nativeBackupReceiptSha256", file_digest(receipt)?) || !record.is("sourceDataRoot", root) { fail Failure { text: invalid } }
+    if pending is .Some(schema) {
+        let .Some(before) = record.count("databaseSchemaVersion") else { fail Failure { text: invalid } }
+        if before > schema { fail Failure { text: invalid } }
+    }
+    if !c.ask(["--upgrade-verify-backup", path])?.exit.ok() { fail Failure { text: invalid } }
+}
+
+// Ask the running owner for its status, or let a held one start its work.
+pub fn Candidate.control(c: Candidate, root: str, generation: str, admit: bool) -> Json needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let args: Vec<str> = [if admit { "--upgrade-admit" } else { "--upgrade-status" }, "--root", root.clone(), "--owner-generation", generation.clone()]
+    if admit { add(mut args, "--expected-version", .Some(c.version.clone())); add(mut args, "--expected-sha256", .Some(c.digest.clone())) }
+    let output = c.ask(args)?
+    if !output.exit.ok() { fail Failure { text: "The staged host rejected the authenticated upgrade request." } }
+    let status = parse(output.out) catch { Failure { .. } => fail Failure { text: "The staged host returned an invalid status." } }
+    if !status.is("mode", "headless") || !status.is("dataRoot", root) || (!admit && !status.is_true("usesDefaultDatabase")) {
+        fail Failure { text: "Cannot verify the default database for this headless host." }
+    }
+    status
+}
+
+priv fn Candidate.probe(c: Candidate, root: str, release: str, generation: str, admit: bool) -> Json needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let status = c.control(root, generation, admit)?
+    if !c.built(status.at("build"), release) { fail Failure { text: "The staged owner does not match the selected profile and build." } }
+    status
+}
+
+pub fn Candidate.built(c: Candidate, build: Json, release: str) -> bool {
+    build.is("root", release) && build.is("layoutKind", "prefix") && build.is("version", c.version) && build.is("entrypointSha256", c.digest)
+}
+
+// Prove that the new owner is the staged host of this release and that it
+// answers. A held host starts its work only here.
+pub fn Candidate.qualify(c: Candidate, lock: PrefixLock, prefix: str, journal: Json, service: Option<Service>, allow_admit: bool) needs { Sys } fails { Failure } {
+    let release = need(journal.text("releaseDir"), "Missing staged directory.")?
+    let root = if service is .Some(s) { s.root.clone() } else { canonical_install_path(default_host_root())? }
+    let pid = started_owner(root, c.hostd)?
+    if service is .Some(s) { service_qualify_running(s, pid)? }
+    let generation = owner_generation(root, pid)?
+    let status = c.probe(root, release, generation, false)?
+    if journal.has("nativeLaunchSha256") && !status.at("launchSha256").same(journal.at("nativeLaunchSha256")) { fail Failure { text: "The replacement host has a different launch configuration." } }
+    if status.is("admission", "held") {
+        if !allow_admit || !status.is("state", "starting") { fail Failure { text: "The candidate is held. Use upgrade --resume --confirm." } }
+        check_recovery_state(lock, prefix, .Some(release.clone()), journal)?
+        if file_digest(c.hostd)? != c.digest { fail Failure { text: "The staged host changed before admission." } }
+        status = c.probe(root, release, generation, true)?
+    }
+    if status.is("state", "starting") && status.is("admission", "open") { status = c.probe(root, release, generation, false)? }
+    if !status.is("admission", "open") || !status.is("state", "ready") || !valid_endpoint(status.text("endpoint") ?? "") { fail Failure { text: "The upgraded host did not become ready." } }
+    if owner_generation(root, pid)? != generation || !owner_runs(pid, c.hostd) { fail Failure { text: "The upgraded host owner changed." } }
+    if service is .Some(s) { service_qualify_running(s, pid)? }
+    check_recovery_state(lock, prefix, .Some(release.clone()), journal)?
+}
+
+// Start a host that outlives this program and holds none of its streams.
+pub fn Candidate.spawn(c: Candidate, release: str, move args: Vec<str>, staging: bool) -> u32 needs { Os, std.sys.Env } fails { Failure } {
+    args.push("--server-banner")
+    add(mut args, "--profile-namespace", setting("PORACODE_BASE_DIR"))
+    args.push(if staging { "--staging" } else { "--host-control" })
+    for arg in c.build_args(release) { args.push(arg.clone()) }
+    let renderer = join(release, "renderer")
+    if is_file(join(renderer, "index.html")) { add(mut args, "--web-root", .Some(renderer)) }
+    for (name, flag) in [("poracode-hostdb-writer", "--hostdb-writer"), ("poracode-execd", "--execd"), ("poracode-mcp-relay", "--mcp-relay")] {
+        if helper(name) is .Some(spec) { add(mut args, flag, resolve_helper(spec, [join(release, "resources")])) }
+    }
+    let program = Program { path: c.hostd.clone(), args, folder: release.clone(), input: .Null, output: .Null, errors: .Null, group: true, creation: NO_WINDOW | DETACHED }
+    told_as(try start(program), "could not spawn ${c.hostd}")?.pid
+}
+
+pub fn write_pid(prefix: str, pid: u32) needs { Os, std.sys.Clock } fails { Failure } { write_private_atomic(join(prefix, "poracode-server.pid"), "$pid\n")? }
+
+// The arguments with which this profile serves, and their digest in the words
+// of the staged host.
+pub fn Candidate.saved_launch(c: Candidate, root: str) -> (Vec<str>, str) needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let args = serve_arguments(saved_serve_options(ServeOptions {}, root)?, root)
+    let question: Vec<str> = ["--upgrade-config"]
+    for arg in args { question.push(arg.clone()) }
+    let output = c.ask(question)?
+    let digest = wire.trim(output.text()).to_owned()
+    if !output.exit.ok() || digest.len() != 64 { fail Failure { text: "Cannot verify the saved launch configuration." } }
+    (args, digest)
+}

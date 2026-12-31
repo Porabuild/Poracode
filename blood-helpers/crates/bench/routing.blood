@@ -1,0 +1,66 @@
+namespace bench
+
+priv fn drain(buffer: supervisor.RuntimeEventBuffer, mut out: Totals) fails { Invalid } {
+    for batch in buffer.drain_ready(1000, 1048576) {
+        out.sample(batch.thread_id)
+        for item in batch.events {
+            out.mix(item.seq)
+            out.mix(item.bytes)
+            let .Some(delta) = item.event.get_view("delta") else { fail Invalid { reason: "missing delta" } }
+            let .Some(content) = delta.as_str_view() else { fail Invalid { reason: "invalid delta" } }
+            out.sample(content)
+            out.items += 1
+        }
+        out.bytes += batch.estimated_bytes
+    }
+    if !buffer.is_empty() { fail Invalid { reason: "pending events" } }
+}
+
+priv fn resolve(dispatcher: supervisor.ProviderRuntimeDispatcher, target: str, mut out: Totals) fails { Invalid } {
+    let .Some(plan) = dispatcher.route(target) else { fail Invalid { reason: "missing target" } }
+    out.sample(plan.provider_id)
+    let .Some(instance) = plan.instance_id else { fail Invalid { reason: "missing instance" } }
+    out.sample(instance)
+    out.mix(match plan.class { .Class1Acp => 1, .Class2Native => 2, .Class3NodeSidecar => 3 })
+    out.mix(match plan.lane { .Acp => 1, .NodeSidecar => 3, .Adapter(_) => 2 })
+    if plan.manifest is .Some(manifest) { out.sample(manifest.display_name) }
+}
+
+// Each target identifies a logical thread. The fan-out workload explicitly
+// transfers one copy into each subscriber's independent, bounded buffer.
+priv fn route(input: [u8], passes: u64, mode: str) -> Totals fails { Invalid } {
+    let fixture = streams.decode_line(input, .Any) catch { error => fail Invalid { reason: error.message } }
+    let .Some(root) = fixture else { fail Invalid { reason: "missing fixture" } }
+    let dispatcher = provider_registry.dispatcher(wire.string(root, "manifests"), false) catch {
+        error => fail Invalid { reason: error.message() }
+    }
+    let .Some(names) = root.get_view("targets") else { fail Invalid { reason: "missing targets" } }
+    let .Some(events) = root.get_view("events") else { fail Invalid { reason: "missing events" } }
+    if names.len() != 64 || events.len() != 64 { fail Invalid { reason: "expected 64 threads" } }
+    let targets = Vec.with_capacity<str>(64)
+    for i in 0..64 {
+        let .Some(name) = names.at_view(i) else { fail Invalid { reason: "missing thread" } }
+        targets.push(name.as_str() ?? "")
+    }
+    let out = Totals {}
+    let subscriptions: u64 = match mode { "dispatch" => 0, "ring" => 1, _ => 4 }
+    let buffers = Vec.new_linear<supervisor.RuntimeEventBuffer>()
+    defer Vec.drain_with(move buffers) { move buffer => supervisor.RuntimeEventBuffer.close(move buffer) }
+    for _ in 0..subscriptions { buffers.push_linear(supervisor.RuntimeEventBuffer.new(.{})) }
+    let subscribed = buffers.view_linear()
+    for round in 0..passes {
+        for index in 0..1000 {
+            let slot = (round * 1000 + index) % 64
+            let name = targets[slot]
+            if mode != "ring" { resolve(dispatcher, name, mut out)? }
+            if mode == "dispatch" { out.items += 1 }
+            for i in 0..subscriptions {
+                let event = events.at(slot) catch { NotFound { .. } => fail Invalid { reason: "missing event" } }
+                subscribed[i].enqueue(name, mut event) catch { error => fail Invalid { reason: error.message() } }
+                if !event.is_null() { fail Invalid { reason: "event not consumed" } }
+            }
+        }
+        for i in 0..subscriptions { drain(subscribed[i], mut out)? }
+    }
+    out
+}

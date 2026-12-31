@@ -1,0 +1,51 @@
+namespace computer_use
+
+priv fn run(opts: Arguments) -> u8
+    needs { Desktop, Tokens, childio.Input, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    if opts.guard {
+        if wire.platform() != "darwin" {
+            std.sys.Stdio.eprintln("--locked-use-guard is only available on macOS")
+            return 2
+        }
+        if !valid_brightness(opts.brightness) {
+            std.sys.Stdio.eprintln("locked-use guard: invalid brightness snapshot")
+            return 3
+        }
+        return Desktop.guard_app(opts.title,opts.subtitle,opts.brightness).to_u8()
+    }
+    if opts.state is .Some(path) && Desktop.state(path) == 0 { return 1 }
+    defer Desktop.clear_state()
+    let persistent = opts.state.is_some()
+    let guard = initial_guard(persistent)
+    if opts.hello {
+        let info = probe(persistent)
+        info.paused = guard.paused
+        return wire.emit(hello(info,wire.platform(),wire.arch()))
+    }
+    let catalog = std.sync.Mutex.new(Catalog {})
+    let cache = std.sync.Mutex.new(Cache {})
+    let pages = std.sync.Mutex.new(PageLog {})
+    let locked = std.sync.Mutex.new(move guard)
+    // UPSTREAM(blood/mutex-block-expand): serialize guard operations without a fallible mutex callback.
+    let operation = std.sync.Semaphore.new(1)
+    let wake = std.sync.Channel.new<bool>(1)
+    let b = Backend { catalog, pages, cache, persistent, guard: locked, operation, wake,
+        epoch: std.sync.Atomic.new<u64>(0), counter: std.sync.Atomic.new<u64>(1),
+        sck_timeout: std.sync.Atomic.new<bool>(false), closing: std.sync.Atomic.new<bool>(false) }
+    let rc = serve(b)
+    std.sync.Channel.release(move wake)
+    let _ = std.sync.Mutex.into_inner(move locked)
+    let _ = std.sync.Mutex.into_inner(move pages)
+    dispose_cache(std.sync.Mutex.into_inner(move cache))
+    let _ = std.sync.Mutex.into_inner(move catalog)
+    rc
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let opts = arguments(std.os.args_bytes()) catch { wire.Invalid { reason } => {
+        std.sys.Stdio.eprintln(reason)
+        return 2
+    } }
+    if opts.version { return wire.emit(VERSION) }
+    provide { Desktop, Tokens, childio.Input, std.tasks.PoolTasks } { run(opts) }
+}

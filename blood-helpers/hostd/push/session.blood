@@ -1,0 +1,128 @@
+namespace hostd_push
+
+priv struct ThreadPushTrack {
+    thread_id: str
+    raw: str
+    status: str
+    last_active_ms: u64
+    title: str
+    project: str
+}
+
+pub struct PushDecision {
+    pub thread_id: str
+    pub status: str
+    pub title: str
+    pub project: str
+    pub send_alert: bool
+    pub send_live_activity: bool
+    pub la_event: str
+    pub debounced: bool
+    pub running_count: u64
+    pub top_threads: Vec<(str, str, str, u64)>
+}
+
+pub struct PushSession {
+    tracks: Vec<ThreadPushTrack> = []
+    la_active: bool = false
+}
+
+pub fn PushSession.new() -> PushSession { PushSession {} }
+
+pub fn PushSession.forget_statuses(mut s: PushSession) {
+    s.tracks = []
+    s.la_active = false
+}
+
+priv fn sort_active_top3(tracks: Vec<ThreadPushTrack>) -> (u64, Vec<(str, str, str, u64)>) {
+    let active: Vec<(str, str, str, u64)> = []
+    for t in tracks {
+        if is_active_raw(t.raw) {
+            active.push((t.thread_id.clone(), t.title.clone(), t.project.clone(), t.last_active_ms))
+        }
+    }
+    let count = active.len()
+    // Insertion sort by (last_active_ms DESC, thread_id ASC).
+    let i: u64 = 1
+    while i < active.len() {
+        let cur = active[i].clone()
+        let j = i
+        while j > 0 {
+            let prev = active[j - 1].clone()
+            let swap = prev.3 < cur.3 || (prev.3 == cur.3 && prev.0 > cur.0)
+            if !swap { break }
+            active[j] = prev
+            j -= 1
+        }
+        active[j] = cur
+        i += 1
+    }
+    let top: Vec<(str, str, str, u64)> = []
+    let limit = std.num.min(3u64, active.len())
+    for k in 0..limit { top.push(active[k].clone()) }
+    (count, top)
+}
+
+pub fn PushSession.on_thread_state(
+    mut s: PushSession,
+    info: PushThreadState,
+    force_close: bool,
+    now_ms: u64
+) -> Option<PushDecision> {
+    let status = attention_status(info.raw, info.attention)
+    let prev_idx: Option<u64> = .None
+    for i in 0..s.tracks.len() {
+        if s.tracks[i].thread_id == info.thread_id { prev_idx = .Some(i); break }
+    }
+    let changed = match prev_idx {
+        .None => true,
+        .Some(i) => {
+            let prev = s.tracks[i]
+            status != prev.status && (status != "finished" || info.raw != prev.raw)
+        }
+    }
+    let track = ThreadPushTrack {
+        thread_id: info.thread_id.clone(),
+        raw: info.raw.clone(),
+        status: status.clone(),
+        last_active_ms: if is_active_raw(info.raw) { now_ms } else { 0 },
+        title: info.title.clone(),
+        project: info.project.clone(),
+    }
+    match prev_idx {
+        .Some(i) => { s.tracks[i] = track },
+        .None => { s.tracks.push(track) },
+    }
+    if !changed { return .None }
+    let (count, top) = sort_active_top3(s.tracks)
+    let was_la = s.la_active
+    let now_la = count > 0
+    s.la_active = now_la
+    let started_or_ended = was_la != now_la
+    let la_event = if !was_la && now_la { "start" } else if was_la && !now_la { "end" } else { "update" }
+    let send_alert = !force_close && is_alert_status(status)
+    let urgent = status == "needs_approval" || status == "needs_reply" || status == "error"
+    let debounced = !started_or_ended && !urgent && status == "working"
+    .Some(PushDecision {
+        thread_id: info.thread_id.clone(), status, title: info.title.clone(), project: info.project.clone(),
+        send_alert, send_live_activity: started_or_ended || was_la, la_event,
+        debounced, running_count: count, top_threads: top,
+    })
+}
+
+pub fn format_user_notification_event(info: PushThreadState) -> Option<str> {
+    let cat = match info.status {
+        "finished" => "done",
+        "needs_approval" | "needs_reply" => "needsAttention",
+        "error" => "error",
+        _ => return .None,
+    }
+    let out = hostdb.J.object()
+    out.set_text("type", "remote-user-notification")
+    out.set_text("threadId", info.thread_id)
+    out.set_text("category", cat)
+    out.set_text("projectName", info.project)
+    out.set_text("threadTitle", info.title)
+    out.set_text("status", info.status)
+    .Some(out.serde())
+}

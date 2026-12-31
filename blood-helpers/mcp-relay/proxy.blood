@@ -1,0 +1,216 @@
+namespace mcp_relay
+
+@derive(Copy, Eq)
+priv enum Phase { Connecting, Initializing, Notifying, Ready, Unavailable }
+priv struct Proxy {
+    cfg: Config,
+    phase: Phase = .Connecting,
+    deadline: u64,
+    sequence: u64 = 2,
+    filter: Filter = Filter {},
+    schema: Schema = Schema {},
+    queue: Vec<Frame> = [],
+    sized: bool = false,
+    closing: bool = false,
+    eof: bool = false,
+    exit_code: u8 = 0
+}
+
+priv struct Schema {
+    methods: Map<str, str> = Map.new(),
+    notifications: Set<u64> = Set.new(),
+    pending: Map<str, u64> = Map.new(),
+    deferred: Vec<std.json.Value> = []
+}
+
+priv fn write_reply(mut x: Proxy, text: str) needs { std.sys.Stdio } {
+    if !x.closing && !send_frame(text, x.sized) { x.closing = true }
+}
+
+priv fn schema_send(mut x: Proxy, mut peer: Peer, value: std.json.Value, now: u64) needs { transport.Native } {
+    let token = x.sequence
+    x.sequence += 1
+    let method = wire.string(value, "method")
+    if method == "notifications/initialized" { let _ = x.schema.notifications.insert(token) }
+    if peer.kind == "sse" && !method.is_empty() && !message_key(value).is_empty() {
+        x.schema.pending.insert(message_key(value), now + x.cfg.timeout)
+    }
+    send_peer(mut peer, token, value, x.sized, x.cfg.timeout)
+}
+
+priv fn schema_downstream(mut x: Proxy, mut peer: Peer, msg: std.json.Value, now: u64) needs { transport.Native } {
+    let method = wire.string(msg, "method")
+    if method == "notifications/cancelled" {
+        let key = id_key(wire.field(wire.field(msg, "params"), "requestId"))
+        if !key.is_empty() {
+            let _ = x.schema.methods.remove(key)
+            let _ = x.schema.pending.remove(key)
+            if unsent_post(mut peer, 0, key) { return }
+            for i in 0..x.schema.deferred.len() {
+                if message_key(x.schema.deferred[i]) == key {
+                    let _ = x.schema.deferred.remove(i) ?? std.json.Value.Null
+                    return
+                }
+            }
+        }
+        schema_send(mut x, mut peer, msg, now)
+        return
+    }
+    if method == "initialize" || method == "tools/list" {
+        let key = message_key(msg)
+        if !key.is_empty() { x.schema.methods.insert(key, method.clone()) }
+    }
+    if msg.get_view("method").is_some() && method != "initialize" && method != "notifications/initialized"
+        && !x.schema.notifications.is_empty() {
+        x.schema.deferred.push(msg.clone())
+        return
+    }
+    schema_send(mut x, mut peer, msg, now)
+}
+
+priv fn schema_sent(mut x: Proxy, mut peer: Peer, token: u64, reason: str, now: u64) needs { transport.Native } {
+    if !reason.is_empty() { x.closing = true; return }
+    if !x.schema.notifications.remove(token) || !x.schema.notifications.is_empty() { return }
+    let queue = std.mem.replace(mut x.schema.deferred, [])
+    for msg in queue { schema_send(mut x, mut peer, msg, now) }
+}
+
+priv fn schema_upstream(mut x: Proxy, mut peer: Peer, value: std.json.Value) needs { std.sys.Stdio } {
+    if value.get_view("method").is_none() {
+        let key = message_key(value)
+        let _ = x.schema.pending.remove(key)
+        if x.schema.methods.remove(key) is .Some(method) {
+            if method == "initialize" && wire.field(value, "result").is_object() {
+                let version = wire.string(wire.field(value, "result"), "protocolVersion")
+                if !supported(version) { x.closing = true; return }
+                peer.session.version = version
+            } else if method == "tools/list" {
+                write_reply(mut x, normalize_list(value, x.cfg).encode())
+                return
+            }
+        }
+    }
+    write_reply(mut x, value.encode())
+}
+
+priv fn advance_peer(mut x: Proxy, mut peer: Peer, now: u64)
+    needs { std.sys.Stdio, std.sys.Process, transport.Native } {
+    let events = std.mem.replace(mut peer.events, std.VecDeque.new<Incoming>())
+    while events.pop_front() is .Some(event) {
+        if x.closing || x.phase == .Unavailable { break }
+        match event {
+            .Ready => {
+                if x.phase != .Connecting { continue }
+                if x.cfg.mode == .Schema { x.phase = .Ready }
+                else {
+                    x.phase = .Initializing
+                    send_peer(mut peer, 1, initialize(1, "poracode-mcp-filter"), false, x.cfg.timeout)
+                }
+            },
+            .Message { value, .. } => {
+                if x.cfg.mode == .Schema { schema_upstream(mut x, mut peer, value) }
+                else { filter_upstream(mut x, mut peer, value, now) }
+            },
+            .Done { token, reason } => {
+                if x.cfg.mode == .Schema { schema_sent(mut x, mut peer, token, reason, now) }
+                else { filter_sent(mut x, mut peer, token, reason) }
+            },
+            .Lost(reason) => {
+                if x.cfg.mode == .Schema { x.closing = true }
+                else if x.phase == .Ready {
+                    if x.cfg.isolate { isolate(mut x, mut peer) } else { x.closing = true }
+                } else if peer.kind == "stdio" {
+                    fail_start(mut x, mut peer, if x.cfg.isolate { "Connection closed" } else { "" })
+                } else { fail_start(mut x, mut peer, reason) }
+            }
+        }
+    }
+}
+
+priv fn check_timeouts(mut x: Proxy, mut peer: Peer, now: u64)
+    needs { std.sys.Stdio, std.sys.Process, transport.Native } {
+    if x.phase == .Unavailable { return }
+    if x.phase != .Ready && now >= x.deadline {
+        if x.cfg.mode == .Schema { x.closing = true; return }
+        let reason = if x.phase == .Connecting { "Timed out waiting for MCP SSE endpoint" }
+            else if peer.kind == "sse" { "MCP SSE request timed out" } else { "Request timed out" }
+        fail_start(mut x, mut peer, reason)
+    } else if x.cfg.mode == .Schema {
+        for key in x.schema.pending.keys_view() {
+            if (x.schema.pending.get(key) ?? 0) <= now { x.closing = true; break }
+        }
+    } else { expire_calls(mut x, mut peer, now) }
+}
+
+priv fn read_downstream(mut x: Proxy, mut input: Decoder, mut buf: Vec<u8>, wait: i32)
+    needs { std.sys.Stdio, childio.Input } {
+    if x.eof { return }
+    let n = childio.Input.read(wait, mut buf.slice_mut(0, 65536))
+    if n == -2 { return }
+    if n <= 0 { x.eof = true }
+    else {
+        input.bytes.push_bytes(buf[0..n.to_u64()])
+        loop {
+            let frame = next_frame(mut input) catch { BadFrame { .. } => { x.eof = true; x.closing = true; break } }
+            let .Some(item) = frame else { break }
+            x.queue.push(item)
+        }
+    }
+    if x.eof && x.cfg.mode == .Filter && x.phase != .Ready && x.phase != .Unavailable {
+        std.sys.Stdio.eprintln("MCP proxy disconnected during startup")
+        x.exit_code = 1
+        x.closing = true
+    }
+}
+
+priv fn idle(x: Proxy, peer: Peer) -> bool {
+    peer.writes.is_empty() && peer.posts.is_empty() && peer.events.is_empty()
+        && x.filter.calls.is_empty() && x.schema.pending.is_empty() && x.queue.is_empty()
+}
+
+priv fn proxy_loop(mut x: Proxy, mut peer: Peer)
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, Signals, childio.Input, transport.Native } {
+    let input = Decoder { auto: x.cfg.mode == .Schema }
+    let buf = Vec.filled<u8>(65536, 0)
+    while !x.closing && Signals.number() == 0 {
+        let now = wire.milliseconds()
+        peer.now = now
+        advance_peer(mut x, mut peer, now)
+        if x.closing { break }
+        check_timeouts(mut x, mut peer, now)
+        let quiet = idle(x, peer)
+        if x.eof && quiet { break }
+        let wait: i32 = if peer.ended || (quiet && peer.kind == "http" && x.phase == .Ready) { 20 } else { 0 }
+        read_downstream(mut x, mut input, mut buf, wait)
+        if x.closing { break }
+        if (x.phase == .Ready || x.phase == .Unavailable) && !x.queue.is_empty() {
+            let frames = std.mem.replace(mut x.queue, [])
+            for frame in frames {
+                if x.closing { break }
+                x.sized = frame.sized
+                if x.cfg.mode == .Schema { schema_downstream(mut x, mut peer, frame.value, now) }
+                else { filter_downstream(mut x, mut peer, frame.value, now) }
+            }
+        }
+        if x.eof && idle(x, peer) { break }
+        if !peer.ended {
+            let delay: u64 = if peer.kind == "stdio" { 4 } else if wait > 0 { 0 } else { 10 }
+            pump_peer(mut peer, delay, !x.eof)
+        }
+    }
+}
+
+priv fn run_proxy(cfg: Config, client: transport.Client) -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Signals, childio.Input, transport.Native } {
+    let peer = peer_open(cfg, client)
+    let proxy = Proxy { cfg: cfg.clone(), deadline: wire.milliseconds() + cfg.timeout }
+    if peer.ended && peer.kind == "stdio" {
+        let err = if std.os.target() is .Windows { "The system cannot find the file specified. (os error 2)" }
+            else { "No such file or directory (os error 2)" }
+        std.sys.Stdio.eprintln("Poracode could not start the MCP server: $err")
+        fail_start(mut proxy, mut peer, if cfg.isolate { "MCP upstream is unavailable" } else { "" })
+    }
+    proxy_loop(mut proxy, mut peer)
+    peer_close(move peer, true)
+    proxy.exit_code
+}

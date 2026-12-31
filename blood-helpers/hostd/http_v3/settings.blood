@@ -1,0 +1,209 @@
+namespace hostd_http_v3
+
+priv fn find_forbidden_setting_key(val: hostdb.J) -> Option<str> {
+    match val {
+        .Obj(_) => {
+            for k in val.keys() {
+                if hostd_core.is_forbidden_setting_key_name(k) { return .Some(k.clone()) }
+                if find_forbidden_setting_key(val.copy_at(k)) is .Some(found) { return .Some(found) }
+            }
+            .None
+        },
+        .Arr(items) => {
+            for item in items {
+                if find_forbidden_setting_key(item) is .Some(found) { return .Some(found) }
+            }
+            .None
+        },
+        _ => .None
+    }
+}
+
+priv fn strip_forbidden_setting_keys(mut val: hostdb.J) {
+    if val.is_object() {
+        for k in val.keys() {
+            if hostd_core.is_forbidden_setting_key_name(k) {
+                val.drop(k)
+            } else {
+                let child = val.lift(k)
+                strip_forbidden_setting_keys(mut child)
+                val.set(k, move child)
+            }
+        }
+    } else if val.is_array() {
+        for i in 0..val.len() {
+            let child = val.lift_item(i)
+            strip_forbidden_setting_keys(mut child)
+            val.put_item(i, mut child)
+        }
+    }
+}
+
+priv fn extract_forbidden_subtree(val: hostdb.J) -> Option<hostdb.J> {
+    if !val.is_object() { return .None }
+    let out = hostdb.J.object()
+    let found = false
+    for k in val.keys() {
+        if hostd_core.is_forbidden_setting_key_name(k) {
+            out.set(k, val.copy_at(k))
+            found = true
+        } else if val.get(k) is .Some(child) && child.is_object() {
+            if extract_forbidden_subtree(child) is .Some(sub) {
+                out.set(k, move sub)
+                found = true
+            }
+        }
+    }
+    if found { .Some(out) } else { .None }
+}
+
+priv fn preserve_forbidden_setting_keys(existing: hostdb.J, mut incoming: hostdb.J) {
+    if !existing.is_object() || !incoming.is_object() { return }
+    for k in existing.keys() {
+        if hostd_core.is_forbidden_setting_key_name(k) {
+            if !incoming.has(k) {
+                incoming.set(k, existing.copy_at(k))
+            }
+        } else if existing.get(k) is .Some(ex_child) && ex_child.is_object() {
+            if incoming.has(k) && incoming.copy_at(k).is_object() {
+                let inc_child = incoming.lift(k)
+                preserve_forbidden_setting_keys(ex_child, mut inc_child)
+                incoming.set(k, move inc_child)
+            } else if extract_forbidden_subtree(ex_child) is .Some(sub) {
+                incoming.set(k, move sub)
+            }
+        }
+    }
+}
+
+priv fn filter_settings_j(parsed: hostdb.J) -> hostdb.J {
+    if !parsed.is_object() { return hostdb.J.object() }
+    let view = hostdb.J.object()
+    for k in parsed.keys() {
+        if hostd_core.is_remote_readable_setting_key(k) {
+            let child = parsed.copy_at(k)
+            strip_forbidden_setting_keys(mut child)
+            view.set(k, move child)
+        }
+    }
+    view
+}
+
+pub fn filter_settings_view(raw_json: str) -> str {
+    let parsed = hostdb.parse_json(raw_json) catch { hostdb.Unreadable { .. } => return "{}" }
+    filter_settings_j(parsed).serde()
+}
+
+priv fn settings_view_with_runtime(raw_json: str, runtime_json_opt: Option<str>) -> str {
+    let parsed = hostdb.parse_json(raw_json) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
+    let view = filter_settings_j(parsed)
+    if runtime_json_opt is .Some(rt_raw) {
+        let rt_val = hostdb.parse_json(rt_raw) catch { hostdb.Unreadable { .. } => .Null }
+        if rt_val.is_object() {
+            view.set("experimentalRuntime", move rt_val)
+        }
+    }
+    view.serde()
+}
+
+priv fn parse_nonneg_version(obj: hostdb.J, key: str) -> Result<Option<i64>, ()> {
+    let .Some(node) = obj.get(key) else { return .Ok(.None) }
+    match node {
+        .Null => .Ok(.None),
+        .Int(v) => if v < 0 { .Err(()) } else { .Ok(.Some(v)) },
+        _ => .Err(())
+    }
+}
+
+priv fn handle_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if req.method == "GET" {
+        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+        let res = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }
+        return match res {
+            .Ok((raw, ver)) => {
+                let view = settings_view_with_runtime(raw, ctx.experimental_runtime_json)
+                hostd_transport.json_response(200, "{\"settings\":$view,\"version\":$ver,\"settingsVersion\":$ver}", req.keep_alive)
+            },
+            .Err(msg) => hostd_transport.error_response(500, "db_error", msg, req.keep_alive)
+        }
+    }
+    if req.method == "PUT" || req.method == "POST" {
+        if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+        if req.method == "POST" {
+            if require_protocol_version(req) is .Err(r) { return r }
+        }
+        let doc = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+        if !doc.is_object() {
+            return hostd_transport.error_response(400, "invalid_request", "Settings payload must be a JSON object.", req.keep_alive)
+        }
+        let expected: Option<i64> = match parse_nonneg_version(doc, "expectedVersion") {
+            .Ok(.Some(v)) => Option.Some(v),
+            .Ok(.None) => match parse_nonneg_version(doc, "version") {
+                .Ok(v) => v,
+                .Err(()) => return hostd_transport.error_response(400, "invalid_request", "version must be a non-negative integer.", req.keep_alive)
+            },
+            .Err(()) => return hostd_transport.error_response(400, "invalid_request", "expectedVersion must be a non-negative integer.", req.keep_alive)
+        }
+        let patch = if doc.get("settings") is .Some(s) {
+            if !s.is_object() {
+                return hostd_transport.error_response(400, "invalid_request", "settings must be a JSON object.", req.keep_alive)
+            }
+            s.to_owned()
+        } else if doc.get("patch") is .Some(p) {
+            if !p.is_object() {
+                return hostd_transport.error_response(400, "invalid_request", "patch must be a JSON object.", req.keep_alive)
+            }
+            p.to_owned()
+        } else {
+            let p = hostdb.J.object()
+            for k in doc.keys() {
+                if k != "expectedVersion" && k != "version" {
+                    p.set(k, doc.copy_at(k))
+                }
+            }
+            p
+        }
+        patch.drop("experimentalRuntime")
+        if find_forbidden_setting_key(patch) is .Some(bad_key) {
+            return hostd_transport.error_response(400, "forbidden_setting_key", "Setting key \"$bad_key\" cannot be changed remotely.", req.keep_alive)
+        }
+        let saved: Result<(str, i64), hostd_db.SettingsWriteErr> = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => {
+            match sa.read(mut db) {
+                .Err(msg) => .Err(.Io(msg)),
+                .Ok((existing_raw, _)) => {
+                    let merged = hostdb.parse_json(existing_raw) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
+                    if !merged.is_object() { merged = hostdb.J.object() }
+                    for k in patch.keys() {
+                        if hostd_core.is_remote_writable_setting_key(k) {
+                            let next_val = patch.copy_at(k)
+                            if merged.get(k) is .Some(prev_val) {
+                                if next_val.is_object() {
+                                    preserve_forbidden_setting_keys(prev_val, mut next_val)
+                                } else if extract_forbidden_subtree(prev_val) is .Some(sub) {
+                                    next_val = sub
+                                }
+                            }
+                            merged.set(k, move next_val)
+                        }
+                    }
+                    sa.write_full(mut db, merged, expected, false)
+                }
+            }
+        } } }
+        return match saved {
+            .Ok((next_raw, ver)) => {
+                let view = settings_view_with_runtime(next_raw, ctx.experimental_runtime_json)
+                ctx.bus.with_mutex { mut b => {
+                    let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"settings\":$view,\"version\":$ver}")
+                } }
+                hostd_transport.json_response(200, "{\"settings\":$view,\"sharedSettings\":$view,\"version\":$ver,\"settingsVersion\":$ver}", req.keep_alive)
+            },
+            .Err(.Conflict(cur)) => hostd_transport.error_response(409, "settings_conflict", "Settings version conflict; current version is $cur.", req.keep_alive),
+            .Err(.PrivacyForbidden) => hostd_transport.error_response(400, "forbidden_setting_key", "Setting key \"privacy\" cannot be changed remotely.", req.keep_alive),
+            .Err(.Invalid(msg)) => hostd_transport.error_response(400, "invalid_request", msg, req.keep_alive),
+            .Err(.Io(msg)) => hostd_transport.error_response(500, "db_error", msg, req.keep_alive),
+        }
+    }
+    hostd_transport.error_response(405, "method_not_allowed", "Method not allowed.", req.keep_alive)
+}

@@ -1,0 +1,37 @@
+namespace pi
+
+// UPSTREAM(blood/tape-needs-vm): stage tape tests only for the VM run.
+test "pi cancel and timeout races cannot revive an earlier reply" (seed: u64, mut tape: std.Tape) {
+    let r = PiRpcRegistry.new()
+    let id = "k${tape.utf8(28)}"
+    let command = streams.object([("type", .Str("prompt")), ("message", .Str(tape.utf8(80)))])
+    let delay = tape.pick(1000) + 1
+    let at = seed % 10000
+    let envelope = streams.object([
+        ("pi", .Str("request")), ("requestId", .Str(id.clone())), ("message", command),
+        ("timeoutMs", std.json.Value.from_u64(delay))
+    ])
+    assert r.outbound(envelope, at)?.is_some()
+    let cancel = tape.bool()
+    if cancel {
+        let abort = streams.object([("pi", .Str("cancel")), ("requestId", .Str(id.clone()))])
+        assert r.outbound(abort, at)?.is_none()
+    }
+    let raw = streams.object([("id", .Str(id)), ("success", .Bool(true)), ("type", .Str("response"))])
+    let now = at + tape.pick(2000)
+    let reply = r.translate("response", raw.clone(), now)
+    assert reply.is_none() == cancel
+    if reply is .Some(value) { assert wire.field(value, "success").as_bool() == .Some(now < at + delay) }
+    assert r.translate("response", move raw, now).is_none()
+    assert r.next_deadline().is_none() && r.timeouts(std.u64.MAX).is_empty()
+}
+
+test "pi message deltas preserve arbitrary escaped UTF-8" (seed: u64, mut tape: std.Tape) {
+    let data = "s$seed${tape.utf8(90)}"
+    let delta = if tape.bool() { "text_delta" } else { "thinking_delta" }
+    let item = streams.object([("type", .Str(delta.clone())), ("delta", .Str(data.clone()))])
+    let raw = streams.object([("type", .Str("message_update")), ("assistantMessageEvent", item)])
+    assert classify_transport_message(raw)? == "message_update"
+    let parsed = parse_event(wire.parse(raw.encode())?)?
+    assert parsed is .MessageUpdate(update) && update.delta() is .Some(text) && text == data
+}

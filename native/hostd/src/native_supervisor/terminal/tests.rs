@@ -630,33 +630,48 @@ fn only_a_failed_setup_script_leaves_its_shell_open() {
             .start_shell(&request, Some(ProjectScript::Setup(script)))
             .expect("setup shell");
     };
-    let running = |shell_id: &str| {
-        lock_unpoisoned(&service.state)
-            .sessions
-            .contains_key(shell_id)
-    };
-    let wait_until = |done: &dyn Fn() -> bool| {
+    let good = temp.path().join("good");
+    let wait_until = |phase: &str, done: &dyn Fn() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !done() {
-            assert!(Instant::now() < deadline, "timed out");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {phase} (good created={}, good tracked={}, bad tracked={})",
+                good.is_dir(),
+                service.tracks_shell("shell:good"),
+                service.tracks_shell("shell:bad"),
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     };
 
     start("shell:good", "mkdir good\n");
-    wait_until(&|| temp.path().join("good").is_dir() && !running("shell:good"));
+    wait_until("successful setup to finish", &|| {
+        good.is_dir() && !service.tracks_shell("shell:good")
+    });
+    assert!(service.execd().thread_scopes_clear("shell:good"));
 
     start("shell:bad", "git --no-such-flag\n");
-    let reported = || {
-        let state = lock_unpoisoned(&service.state);
-        state.sessions.get("shell:bad").is_some_and(|session| {
-            let output = lock_unpoisoned(session).scrollback.materialize();
-            output.contains("no-such-flag")
-        })
-    };
-    wait_until(&reported);
+    wait_until("the setup error", &|| {
+        let snapshot = service.read_terminal_snapshot("shell:bad");
+        snapshot["processState"] == "running"
+            && snapshot["data"]
+                .as_str()
+                .is_some_and(|s| s.contains("no-such-flag"))
+    });
     // Long enough for a shell that was going to exit to have done so.
     std::thread::sleep(Duration::from_secs(3));
-    assert!(running("shell:bad"));
-    service.close_shell("shell:bad").expect("closed");
+    assert_eq!(
+        service.read_terminal_snapshot("shell:bad")["processState"],
+        "running"
+    );
+    // A stale registry entry or echoed input cannot create the directory.
+    service
+        .write_terminal(&json!({"threadId":"shell:bad","data":"mkdir recovered\n"}))
+        .expect("write to failed setup shell");
+    wait_until("the interactive shell to run input", &|| {
+        temp.path().join("recovered").is_dir()
+    });
+    assert_eq!(service.close_shell("shell:bad").expect("close"), Some(true));
+    assert!(!service.tracks_shell("shell:bad"));
 }

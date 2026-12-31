@@ -1,0 +1,96 @@
+namespace bench
+
+@derive(Copy)
+pub struct Totals { items: u64 = 0, bytes: u64 = 0, checksum: u64 = 0 }
+
+pub struct Invalid { reason: str }
+
+// Consume the sequence of results. Sample a changing byte of each payload
+// so a second full pass over large payloads does not dominate decoding.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn Totals.mix(mut out: Totals, value: u64) {
+    out.checksum = out.checksum * 65599 + value
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Totals.sample(mut out: Totals, value: [u8]) {
+    out.mix(value.len())
+    if !value.is_empty() { out.mix(value[out.items % value.len()].to_u64()) }
+}
+
+priv fn workload(name: str, input: [u8], passes: u64) -> Totals fails { Invalid } {
+    match name {
+        "encode" => encode(input, passes) catch { error => fail Invalid { reason: error.message() } },
+        "decode" | "fragmented" => decode(input, passes, name == "fragmented") catch {
+            error => fail Invalid { reason: error.message() }
+        },
+        "ndjson" | "acp" => lines(input, passes, name == "acp")?,
+        "utf8" | "ansi" => chunks(input, passes, name == "ansi", false)?,
+        "ring" | "dispatch" | "fanout" => route(input, passes, name)?,
+        "dag" => schedule(input, passes)?,
+        _ => fail Invalid { reason: "unknown workload" }
+    }
+}
+
+// Keep this entry flat. Sharing the helpers of delivery() below slowed the
+// borrowed decode loop by 70% with the same decoder.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--hello" { return wire.emit("wave-3b") }
+    if args.len() != 2 { return 2 }
+    let passes = std.num.parse_u64(args[1]) ?? 0
+    if passes == 0 || passes > 8192 { return 2 }
+    let input = std.sys.Stdio.read_all_bytes(4194304) catch { std.sys.IoError { .. } => return 3 }
+    if input.is_empty() { return 3 }
+    let start = std.perf.now_ns()
+    let out = workload(args[0], input.view_of(), passes) catch {
+        Invalid { reason } => { std.sys.Stdio.eprintln(reason); return 4 }
+    }
+    let ns = std.perf.now_ns() - start
+    wire.emit("{\"ns\":$ns,\"items\":${out.items},\"bytes\":${out.bytes},\"checksum\":${out.checksum}}")
+}
+
+// The bench_delivery package links these modes into a separate image, so
+// they do not count towards the Rust/Blood startup comparison.
+pub fn delivery() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let task = match read_input() { .Exit(status) => return status, .Run(work) => work }
+    let start = std.perf.now_ns()
+    report(start, try variant(task.name, task.input.view_of(), task.passes))
+}
+
+priv fn variant(name: str, input: [u8], passes: u64) -> Totals fails { Invalid } {
+    match name {
+        "ansi_owned" => chunks(input, passes, true, false)?,
+        "ansi" => chunks(input, passes, true, true)?,
+        "fanout" => route(input, passes, name)?,
+        "shared_fanout" => shared_fanout(input, passes)?,
+        "relay_owned" => relay_lines(input, passes, false)?,
+        "relay" => relay_lines(input, passes, true)?,
+        _ => fail Invalid { reason: "unknown delivery workload" }
+    }
+}
+
+priv struct Work { name: str, passes: u64, input: std.bytes.Bytes }
+
+priv enum Action { Exit(u8), Run(Work) }
+
+priv fn read_input() -> Action needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--hello" { return .Exit(wire.emit("wave-3b")) }
+    if args.len() != 2 { return .Exit(2) }
+    let passes = std.num.parse_u64(args[1]) ?? 0
+    if passes == 0 || passes > 8192 { return .Exit(2) }
+    let input = std.sys.Stdio.read_all_bytes(4194304) catch { std.sys.IoError { .. } => return .Exit(3) }
+    if input.is_empty() { return .Exit(3) }
+    .Run(Work { name: args[0].clone(), passes, input })
+}
+
+priv fn report(start: u64, move result: Result<Totals, Invalid>) -> u8 needs { std.sys.Stdio } {
+    let out = match move result {
+        .Ok(value) => value,
+        .Err(Invalid { reason }) => { std.sys.Stdio.eprintln(reason); return 4 }
+    }
+    let ns = std.perf.now_ns() - start
+    wire.emit("{\"ns\":$ns,\"items\":${out.items},\"bytes\":${out.bytes},\"checksum\":${out.checksum}}")
+}

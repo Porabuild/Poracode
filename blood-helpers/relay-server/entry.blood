@@ -1,0 +1,5 @@
+namespace relay_server
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    provide { Sockets, oscrypto.Native } { run() }
+}

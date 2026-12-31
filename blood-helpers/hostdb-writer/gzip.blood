@@ -1,0 +1,63 @@
+namespace hostdb
+
+// Threads may use different streams at once.
+pub shareable extern service Zlib {
+    fn open(writes: u8) -> i64 = "pc_gz_open"
+    fn close(g: i64) = "pc_gz_close"
+    fn again(g: i64) -> i32 = "pc_gz_again"
+    fn run(g: i64, data: [u8], mut out: [u8], finish: u8, mut used: i64, mut ended: u8) -> i64 = "pc_gz_run"
+}
+
+// A stream of gzip data in either direction. Close it when done.
+@derive(Copy)
+pub struct Gzip { priv handle: i64 }
+@derive(Copy, Eq)
+pub enum GzipProblem { Header, Data, Checksum }
+// What one call did: bytes taken, bytes written, and the end of a member.
+@derive(Copy)
+pub struct Flow { pub used: u64, pub made: u64, pub ended: bool }
+
+pub fn Gzip.reader() -> Gzip needs { Zlib } fails { Fault } { opened(0)? }
+pub fn Gzip.deflate_reader() -> Gzip needs { Zlib } fails { Fault } { opened(2)? }
+pub fn Gzip.raw_deflate_reader() -> Gzip needs { Zlib } fails { Fault } { opened(3)? }
+pub fn Gzip.writer() -> Gzip needs { Zlib } fails { Fault } { opened(1)? }
+priv fn opened(writes: u8) -> Gzip needs { Zlib } fails { Fault } {
+    let handle = Zlib.open(writes)
+    if handle == 0 { fail failed("out of memory") }
+    Gzip { handle }
+}
+pub fn Gzip.close(g: Gzip) needs { Zlib } { Zlib.close(g.handle) }
+// Continue with the member behind the one that ended.
+pub fn Gzip.next_member(g: Gzip) needs { Zlib } { let _ = Zlib.again(g.handle) }
+pub fn Gzip.run(g: Gzip, data: [u8], mut out: [u8], finish: bool) -> Flow needs { Zlib } fails { GzipProblem } {
+    let used: i64 = 0
+    let ended: u8 = 0
+    let made = Zlib.run(g.handle, data, mut out, if finish { 1 } else { 0 }, mut used, mut ended)
+    if made == -1 { fail .Header }
+    if made == -2 { fail .Data }
+    if made < 0 { fail .Checksum }
+    Flow { used: used.to_u64(), made: made.to_u64(), ended: ended != 0 }
+}
+
+pub fn Gzip.compress(data: [u8]) -> Vec<u8> needs { Zlib } fails { Fault } {
+    let gz = Gzip.writer()?
+    defer gz.close()
+    let out = std.bytes.Bytes.with_capacity(data.len() / 2 + 64)
+    let scratch = Vec.filled<u8>(16384, 0)
+    let pos: u64 = 0
+    loop {
+        let avail = if pos < data.len() { data[pos..data.len()] } else { [] }
+        let finish = pos >= data.len()
+        let flow = gz.run(avail, mut scratch.items.slice_mut(0, 16384), finish) catch {
+            _ => fail failed("gzip compression failed")
+        }
+        pos += flow.used
+        if flow.made > 0 { out.push_bytes(scratch.view_of()[0..flow.made]) }
+        if flow.ended { break }
+        if flow.used == 0 && flow.made == 0 {
+            if finish { break }
+            fail failed("gzip encoder made no progress")
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

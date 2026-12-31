@@ -1,0 +1,231 @@
+namespace hostd_computer_use
+
+pub fn extract_locked_use_flags(settings: hostdb.J) -> LockedUseFlags {
+    let enabled = settings.bool_at("computerUseLockedUse") == .Some(true)
+    let dim = settings.bool_at("computerUseLockedUseDimDisplay") == .Some(true)
+    LockedUseFlags { enabled, dim_display: dim }
+}
+
+pub fn parse_pooled_identity_response(doc: hostdb.J) -> Result<McpThreadIdentity, str> {
+    if !doc.is_object() { return .Err("Pooled identity response must be a JSON object.") }
+    let tid_raw = doc.owned_at("threadId") ?? ""
+    if tid_raw.trim().is_empty() { return .Err("Pooled identity missing threadId.") }
+    let disabled: Vec<str> = []
+    if doc.get("disabledTools") is .Some(dv) {
+        if dv.as_array() is .Some(arr) {
+            for item in arr {
+                if item.as_str() is .Some(s) {
+                    let n = normalize_tool_name(s.to_owned().trim())
+                    if !n.is_empty() && !disabled.contains(n) { disabled.push(n) }
+                }
+            }
+        }
+    }
+    .Ok(McpThreadIdentity { thread_id: .Some(tid_raw.trim()), pooled: false, disabled_tools: disabled })
+}
+
+pub struct ComputerUseService {
+    pub env: ComputerUseEnvSnapshot
+    pub config: ComputerUseConfig
+    pub driver: DriverClient
+    pub dispatcher: std.sync.Shared<std.sync.Mutex<DispatcherState>>
+    pub mcp: std.sync.Shared<std.sync.Mutex<McpServerState>>
+    pub locked_use: std.sync.Shared<std.sync.Mutex<LockedUseState>>
+    pub settings_seq: std.sync.Shared<std.sync.Mutex<(bool, u64)>>
+}
+
+pub fn ComputerUseService.new(
+    env: ComputerUseEnvSnapshot,
+    config: ComputerUseConfig,
+    move driver: DriverClient
+) -> Option<ComputerUseService> needs { oscrypto.Native, provider_child.Native, std.sys.Process } {
+    let .Some(mcp_st) = McpServerState.new(0) else {
+        DriverClient.release(move driver)
+        return .None
+    }
+    let res_dir = resolve_locked_use_resources_dir(config)
+    let is_mac = hostd_core.platform_name() == "darwin"
+    .Some(ComputerUseService {
+        env: env.clone(),
+        config: config.clone(),
+        driver,
+        dispatcher: std.sync.Shared.new_mutex(DispatcherState.new()),
+        mcp: std.sync.Shared.new_mutex(mcp_st),
+        locked_use: std.sync.Shared.new_mutex(LockedUseState.new(is_mac, config.state_dir, res_dir)),
+        settings_seq: std.sync.Shared.new_mutex<(bool, u64)>((false, 0)),
+    })
+}
+
+pub fn ComputerUseService.new_live(
+    env: ComputerUseEnvSnapshot,
+    config: ComputerUseConfig
+) -> Option<ComputerUseService> needs { std.sys.Fs, oscrypto.Native, provider_child.Native, std.sys.Process } {
+    let cfg_opt: Option<HelperChildConfig> = if resolve_helper_binary(env, config.helper_root_dir) is .Some(bin) {
+        .Some(HelperChildConfig { binary_path: bin, state_dir: config.state_dir.clone() })
+    } else { .None }
+    let driver = DriverClient.new_live(cfg_opt, env)
+    ComputerUseService.new(env, config, move driver)
+}
+
+pub fn ComputerUseService.share(s: ComputerUseService) -> ComputerUseService {
+    ComputerUseService {
+        env: s.env.clone(),
+        config: s.config.clone(),
+        driver: s.driver.share(),
+        dispatcher: s.dispatcher.share(),
+        mcp: s.mcp.share(),
+        locked_use: s.locked_use.share(),
+        settings_seq: s.settings_seq.share(),
+    }
+}
+
+pub fn ComputerUseService.release(move s: ComputerUseService) needs { provider_child.Native, std.sys.Process } {
+    DriverClient.release(move s.driver)
+    std.sync.Shared.release_mutex(move s.dispatcher)
+    std.sync.Shared.release_mutex(move s.mcp)
+    std.sync.Shared.release_mutex(move s.locked_use)
+    std.sync.Shared.release_mutex(move s.settings_seq)
+}
+
+pub fn ComputerUseService.backend_available(s: ComputerUseService) -> bool needs { std.sys.Fs } {
+    resolve_helper_binary(s.env, s.config.helper_root_dir).is_some()
+}
+
+pub fn ComputerUseService.apply_settings(
+    s: ComputerUseService,
+    sequence: u64,
+    settings_json: hostdb.J,
+    disabled_servers: Vec<str>,
+    disabled_tools: Vec<str>
+) -> bool {
+    let accept = s.settings_seq.with_mutex { mut cur => {
+        if cur.0 && sequence <= cur.1 { return false }
+        cur = (true, sequence)
+        true
+    } }
+    if !accept { return false }
+    let flags = extract_locked_use_flags(settings_json)
+    s.locked_use.with_mutex { mut lu => { lu.flags = flags } }
+    let srv_disabled = disabled_servers.contains("computer-use") || disabled_servers.contains("computer_use")
+    let pol = SessionPolicy { sequence, disabled: srv_disabled, disabled_tools: disabled_tools.clone() }
+    s.mcp.with_mutex { mut m => m.set_policy(pol) }
+}
+
+pub fn ComputerUseService.read_vision(s: ComputerUseService, thread_id: str, preview: bool, now_ms: u64) -> Option<hostdb.J> {
+    s.dispatcher.with_mutex { mut d => d.vision.read(thread_id, preview, now_ms) }
+}
+
+pub fn ComputerUseService.stop_vision(s: ComputerUseService, thread_id: str, now_ms: u64) {
+    s.dispatcher.with_mutex { mut d => d.vision.stop(thread_id, now_ms) }
+}
+
+pub fn ComputerUseService.stop_all_vision(s: ComputerUseService, now_ms: u64) {
+    s.dispatcher.with_mutex { mut d => d.vision.stop_all(now_ms) }
+}
+
+// Desktop IPC RPC #1: interruptComputerUse ({ threadIds?: string[] }) -> null
+pub fn rpc_interrupt_computer_use(
+    s: ComputerUseService,
+    payload: hostdb.J,
+    now_ms: u64
+) -> Result<str, (str, str)> needs { std.sys.Fs, hostd_core.FsNative, provider_child.Native, std.sys.Process } {
+    if !payload.is_object() && !payload.is_null() {
+        return .Err(("invalid_payload", "payload must be an object"))
+    }
+    let tids: Vec<str> = []
+    if payload.get("threadIds") is .Some(tv) {
+        if !tv.is_null() {
+            let .Some(arr) = tv.as_array() else {
+                return .Err(("invalid_payload", "payload.threadIds must contain non-empty strings"))
+            }
+            for item in arr {
+                let .Some(sv) = item.as_str() else {
+                    return .Err(("invalid_payload", "payload.threadIds must contain non-empty strings"))
+                }
+                let t = sv.to_owned().trim()
+                if t.is_empty() {
+                    return .Err(("invalid_payload", "payload.threadIds must contain non-empty strings"))
+                }
+                if !tids.contains(t) { tids.push(t) }
+            }
+        }
+    }
+    s.dispatcher.with_mutex { mut d => d.interrupt_threads(tids, now_ms) }
+    s.driver.dispose()
+    if !tids.is_empty() {
+        locked_use_revoke_threads(s.locked_use, tids, "interrupted", now_ms)
+    }
+    .Ok("null")
+}
+
+// Desktop IPC RPC #2: getLockedComputerUseStatus ({}) -> LockedComputerUseStatus JSON
+pub fn rpc_get_locked_status(s: ComputerUseService, now_ms: u64) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    locked_use_status(s.locked_use, false, now_ms).to_json().serde()
+}
+
+// Desktop IPC RPC #3: refreshLockedComputerUseStatus ({}) -> LockedComputerUseStatus JSON
+pub fn rpc_refresh_locked_status(s: ComputerUseService, now_ms: u64) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    locked_use_status(s.locked_use, true, now_ms).to_json().serde()
+}
+
+// Desktop IPC RPC #4: prepareLockedComputerUseUninstall ({}) -> LockedComputerUseStatus JSON
+pub fn rpc_prepare_locked_uninstall(s: ComputerUseService, now_ms: u64) -> str
+    needs { std.sys.Fs, hostd_core.FsNative, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let active_opt = s.locked_use.with_mutex { mut lu => lu.active_thread.clone() }
+    if active_opt is .Some(tid) {
+        let _ = locked_use_end(s.locked_use, s.driver, tid, "uninstall", now_ms)
+    }
+    locked_use_status(s.locked_use, true, now_ms).to_json().serde()
+}
+
+// Loopback-only MCP HTTP server listener helper (127.0.0.1:0).
+@derive(Copy)
+pub struct McpHttpListener {
+    pub listen_fd: i64
+    pub port: u16
+}
+
+pub fn McpHttpListener.bind() -> Result<McpHttpListener, str> needs { hostd_transport.NetNative } {
+    let fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    if fd < 0 { return .Err("Failed to bind loopback MCP HTTP listener") }
+    let p = hostd_transport.NetNative.tcp_port(fd)
+    if p <= 0 || p > 65535 {
+        hostd_transport.NetNative.tcp_close(fd)
+        return .Err("Failed to inspect bound MCP HTTP port")
+    }
+    .Ok(McpHttpListener { listen_fd: fd, port: p.to_u16() })
+}
+
+pub fn McpHttpListener.close(l: McpHttpListener) needs { hostd_transport.NetNative } {
+    if l.listen_fd >= 0 { hostd_transport.NetNative.tcp_close(l.listen_fd) }
+}
+
+pub fn serve_one_mcp_connection(
+    listener: McpHttpListener,
+    svc: ComputerUseService,
+    accept_timeout_ms: i32,
+    now_ms: u64
+) -> bool needs { std.sys.Fs, hostd_core.FsNative, hostd_transport.NetNative, oscrypto.Native, provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let cfd = hostd_transport.NetNative.tcp_accept(listener.listen_fd, accept_timeout_ms)
+    if cfd < 0 { return false }
+    let _ = hostd_transport.NetNative.tcp_set_timeout(cfd, MCP_IO_TIMEOUT_MS.to_i32())
+    let conn = hostd_transport.Conn { fd: cfd }
+    let leftover = std.bytes.Bytes.new()
+    match hostd_transport.read_http_request(conn, mut leftover) {
+        .Some(req) => {
+            if req.body.len() > MAX_MCP_BODY_BYTES {
+                let _ = hostd_transport.write_response(conn, mcp_json_resp(413, "{\"error\":\"payload too large\"}", []))
+            } else {
+                let resp = handle_mcp_http_request(svc.mcp, svc.dispatcher, svc.driver, svc.locked_use, req, now_ms)
+                let _ = hostd_transport.write_response(conn, resp)
+            }
+        },
+        .None => {
+            let _ = hostd_transport.write_response(conn, mcp_json_resp(400, "{\"error\":\"bad request\"}", []))
+        }
+    }
+    conn.close()
+    true
+}

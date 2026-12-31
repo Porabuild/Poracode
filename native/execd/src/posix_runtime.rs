@@ -287,11 +287,50 @@ fn spawn_held(start: &Start) -> Result<(SpawnedStdio, UnixStream), ()> {
     Ok((spawned, writer))
 }
 
-fn fork_child(gate: Option<(RawFd, RawFd)>) -> libc::pid_t {
+// macOS has no accept4(SOCK_CLOEXEC). Do not fork between the listener
+// accepting a control socket and the standard library setting FD_CLOEXEC.
+#[cfg(target_os = "macos")]
+static CONTROL_ACCEPT: Mutex<()> = Mutex::new(());
+
+#[cfg(target_os = "macos")]
+fn inherited_fds() -> Result<Vec<RawFd>, ()> {
+    // A sparse inherited descriptor can exceed even the current soft limit.
+    // Finish directory I/O and allocation in the parent, immediately before fork.
+    let mut fds = Vec::new();
+    for entry in std::fs::read_dir("/dev/fd").map_err(|_| ())? {
+        let name = entry.map_err(|_| ())?.file_name();
+        let fd = name.to_str().ok_or(())?.parse::<RawFd>().map_err(|_| ())?;
+        if fd > libc::STDERR_FILENO {
+            fds.push(fd);
+        }
+    }
+    Ok(fds)
+}
+
+enum ChildStdio {
+    Pty(RawFd),
+    Pipe([RawFd; 3]),
+}
+
+fn fork_child(
+    child: &ChildCommand,
+    gate: Option<(RawFd, RawFd)>,
+    stdio: ChildStdio,
+) -> libc::pid_t {
+    #[cfg(target_os = "macos")]
+    let Ok(fds) = inherited_fds() else {
+        // Use the ordinary fork-failure cleanup in both callers.
+        return -1;
+    };
+    // Sockets accepted since the snapshot must be close-on-exec by fork.
+    // Only the parent returns and releases the guard.
+    #[cfg(target_os = "macos")]
+    let _accept = CONTROL_ACCEPT.lock().unwrap_or_else(|e| e.into_inner());
     let pid = unsafe { libc::fork() };
-    if pid == 0
-        && let Some((reader, writer)) = gate
-    {
+    if pid != 0 {
+        return pid;
+    }
+    if let Some((reader, writer)) = gate {
         // Only a committed launch may exec. Closing the parent socket,
         // including on daemon death, must leave no command running.
         let mut token = 0u8;
@@ -303,7 +342,38 @@ fn fork_child(gate: Option<(RawFd, RawFd)>) -> libc::pid_t {
             libc::close(reader);
         }
     }
-    pid
+    // SAFETY: the child owns its copy of the descriptors. Consume the gate
+    // and bind stdio before closing the originals. Never return or drop the
+    // parent's allocations in the forked child.
+    unsafe {
+        if libc::setsid() == -1 {
+            libc::_exit(127);
+        }
+        let [input, output, error] = match stdio {
+            ChildStdio::Pty(slave) => {
+                if libc::ioctl(slave, libc::TIOCSCTTY as _, 0) == -1 {
+                    libc::_exit(127);
+                }
+                [slave; 3]
+            }
+            ChildStdio::Pipe(fds) => fds,
+        };
+        if libc::dup2(input, 0) < 0 || libc::dup2(output, 1) < 0 || libc::dup2(error, 2) < 0 {
+            libc::_exit(127);
+        }
+        #[cfg(target_os = "macos")]
+        for &fd in &fds {
+            // The directory, gate and concurrently released fds may be gone.
+            while libc::close(fd) != 0 {
+                match *libc::__error() {
+                    libc::EBADF => break,
+                    libc::EINTR => continue,
+                    _ => libc::_exit(127),
+                }
+            }
+        }
+    }
+    exec_child(child)
 }
 
 /// Owned C strings and argv pointers shared by both spawn paths. The
@@ -369,8 +439,9 @@ fn exec_child(child: &ChildCommand) -> ! {
         }
         #[cfg(target_os = "linux")]
         let closed = libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) == 0;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let closed = false;
+        #[cfg(not(target_os = "macos"))]
         if !closed {
             let max_fd = libc::sysconf(libc::_SC_OPEN_MAX);
             let cap = if max_fd > 2 && max_fd < 65536 {
@@ -651,34 +722,13 @@ fn spawn_pty(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<SpawnedPty, 
     unsafe {
         libc::ioctl(slave, libc::TIOCSWINSZ, &ws);
     }
-    let pid = fork_child(gate);
+    let pid = fork_child(&child, gate, ChildStdio::Pty(slave));
     if pid < 0 {
         unsafe {
             libc::close(master);
             libc::close(slave);
         }
         return Err(());
-    }
-    if pid == 0 {
-        // Child: never returns on success.
-        unsafe {
-            if libc::setsid() == -1 {
-                libc::_exit(127);
-            }
-            if libc::ioctl(slave, libc::TIOCSCTTY as _, 0) == -1 {
-                libc::_exit(127);
-            }
-            if slave != 0 {
-                libc::dup2(slave, 0);
-            }
-            if slave != 1 {
-                libc::dup2(slave, 1);
-            }
-            if slave != 2 {
-                libc::dup2(slave, 2);
-            }
-        }
-        exec_child(&child);
     }
     unsafe {
         libc::close(slave);
@@ -735,7 +785,11 @@ fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<Spawn
             .as_ref()
             .map_or_else(|| stderr.as_raw_fd(), |(_, write)| write.as_raw_fd())
     };
-    let pid = fork_child(gate);
+    let pid = fork_child(
+        &child,
+        gate,
+        ChildStdio::Pipe([stdin_read, stdout_write, stderr_fd]),
+    );
     if pid < 0 {
         unsafe {
             for fd in [stdin_read, stdin_write, stdout_read, stdout_write] {
@@ -743,20 +797,6 @@ fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<Spawn
             }
         }
         return Err(());
-    }
-    if pid == 0 {
-        unsafe {
-            if libc::setsid() == -1 {
-                libc::_exit(127);
-            }
-            if libc::dup2(stdin_read, 0) < 0
-                || libc::dup2(stdout_write, 1) < 0
-                || libc::dup2(stderr_fd, 2) < 0
-            {
-                libc::_exit(127);
-            }
-        }
-        exec_child(&child);
     }
     unsafe {
         libc::close(stdin_read);
@@ -3512,6 +3552,25 @@ fn connection_thread(
     }
 }
 
+fn accept_control(listener: &UnixListener) -> std::io::Result<UnixStream> {
+    #[cfg(target_os = "macos")]
+    let _accept = {
+        // Wait without holding up launches. The actual accept is nonblocking
+        // in case the peer disconnects between readiness and taking the lock.
+        let mut wait = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: the listener and the single pollfd stay live for the call.
+        if unsafe { libc::poll(&mut wait, 1, -1) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        CONTROL_ACCEPT.lock().unwrap_or_else(|e| e.into_inner())
+    };
+    listener.accept().map(|(stream, _)| stream)
+}
+
 fn listener_thread(
     listener: UnixListener,
     provisioning: Arc<v3::Provisioning>,
@@ -3523,8 +3582,8 @@ fn listener_thread(
     let mut next_id: u64 = 1;
     let connections = Arc::new(());
     while !stopping.load(Ordering::Acquire) {
-        match listener.accept() {
-            Ok((stream, _)) => {
+        match accept_control(&listener) {
+            Ok(stream) => {
                 if stopping.load(Ordering::Acquire) {
                     break;
                 }
@@ -3553,11 +3612,13 @@ fn listener_thread(
                     );
                 });
             }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error)
                 if matches!(
                     error.kind(),
-                    std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
+                    std::io::ErrorKind::Interrupted
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::ConnectionReset
                 ) =>
             {
                 continue;
@@ -3646,6 +3707,11 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
         Ok(listener) => listener,
         Err(_) => return false,
     };
+    #[cfg(target_os = "macos")]
+    if listener.set_nonblocking(true).is_err() {
+        let _ = std::fs::remove_file(&endpoint);
+        return false;
+    }
     let _ = std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600));
     let (events_tx, events_rx) = event_queue();
     let stopping = Arc::new(AtomicBool::new(false));
@@ -3746,6 +3812,49 @@ mod tests {
             launch_refusal(true),
             json!({"code":"launch","detail":"terminal launch not admitted"})
         );
+    }
+
+    #[test]
+    fn cancelled_launch_gate_prevents_pty_and_pipe_exec() -> Result<(), &'static str> {
+        for mode in [StartMode::Pty, StartMode::Pipe] {
+            let start = Start {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "exit 42".into()],
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                env: Default::default(),
+                cols: 80,
+                rows: 24,
+                mode,
+            };
+            let (spawned, gate) = spawn_held(&start).unwrap();
+            // Only drop the parent's writer. EOF also requires the child to
+            // have closed its own copy before waiting for admission.
+            drop(gate);
+            let pid = spawned.pid() as i32;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut status = 0;
+            loop {
+                // SAFETY: this test is the only owner and reaper of this PID.
+                let result = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                if result == pid {
+                    break;
+                }
+                if result < 0 {
+                    assert_eq!(
+                        std::io::Error::last_os_error().raw_os_error(),
+                        Some(libc::EINTR)
+                    );
+                }
+                if Instant::now() >= deadline {
+                    kill_pid(spawned.pid(), libc::SIGKILL);
+                    let _ = reap_child(pid);
+                    return Err("child did not exit after losing the launch gate");
+                }
+                thread::sleep(POLL);
+            }
+            assert_eq!(decode_status(status), (127, None));
+        }
+        Ok(())
     }
 
     #[test]

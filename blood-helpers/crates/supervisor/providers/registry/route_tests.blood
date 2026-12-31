@@ -1,0 +1,36 @@
+namespace provider_registry
+
+@budget(max_heap_allocs: 0)
+priv fn route_batch(dispatch: supervisor.ProviderRuntimeDispatcher, ids: [str]) -> u64 {
+    let bytes = 0u64
+    for i in 0..100000 {
+        if dispatch.route(ids[i % ids.len()]) is .Some(route) {
+            bytes += route.provider_id.len()
+            if route.instance_id is .Some(name) { bytes += name.len() }
+        }
+    }
+    bytes
+}
+
+test "one hundred thousand routes borrow all lookup data" {
+    let dispatch = dispatcher(CLASS1, true)?
+    let ids = ["qwen", " codex:work ", "cursor", "unknown"]
+    let before = std.perf.heap_allocs()
+    let bytes = route_batch(dispatch, ids)
+    let after = std.perf.heap_allocs()
+    assert bytes == 25000 * (4 + 5 + 4 + 6) && after == before
+}
+
+test "the borrowed route and owned launch plan agree on class, lane and instance" {
+    let dispatch = dispatcher(CLASS1, true)?
+    for id in ["qwen", " qwen:east:1  ", "codex:project", "cursor", "claude:chat", "pi:home"] {
+        let .Some(route) = dispatch.route(id) else { assert false; return }
+        let plan = dispatch.resolve(id)?
+        assert route.provider_id == plan.provider_id && route.lane == plan.lane
+        assert route.manifest == plan.manifest && route.class == plan.class
+        if route.instance_id is .Some(name) {
+            assert plan.instance_id == .Some(name.to_owned())
+        } else { assert plan.instance_id.is_none() }
+    }
+    for id in ["none", ":x", "pi: y", "pi:", ""] { assert dispatch.route(id).is_none() }
+}

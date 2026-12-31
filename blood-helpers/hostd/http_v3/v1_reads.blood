@@ -1,0 +1,393 @@
+namespace hostd_http_v3
+
+pub fn finalize_conditional_response(
+    req: hostd_transport.HttpRequest,
+    move resp: hostd_transport.HttpResponse
+) -> hostd_transport.HttpResponse needs { oscrypto.Native } {
+    if resp.status != 200 || (req.method != "GET" && req.method != "HEAD") {
+        return resp
+    }
+    if !resp.content_type.starts_with("application/json") || resp.body.is_empty() {
+        return resp
+    }
+    let existing_etag: Option<str> = .None
+    for (k, v) in resp.extra_headers {
+        if std.text.eq_ignore_ascii_case(k, "etag") {
+            existing_etag = .Some(v.clone())
+            break
+        }
+    }
+    let etag = match existing_etag {
+        .Some(e) => e,
+        .None => {
+            let .Some(digest) = oscrypto.sha256(resp.body) else { return resp }
+            let computed = "\"${std.enc.hex_str(digest)}\""
+            resp.extra_headers.push(("ETag", computed.clone()))
+            computed
+        }
+    }
+    if !if_none_match_matches(req.header("if-none-match"), etag) { return resp }
+    hostd_transport.HttpResponse {
+        status: 304,
+        content_type: resp.content_type,
+        body: [],
+        extra_headers: resp.extra_headers,
+        keep_alive: resp.keep_alive,
+        cache_control: resp.cache_control,
+        content_length_override: .None,
+        omit_content_length: true,
+    }
+}
+
+priv fn utf16_len(s: str) -> u64 {
+    hostd_core.utf16_len(s)
+}
+
+pub fn handle_schedules_read(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_schedules", hostdb.J.object()) }
+    match res {
+        .Ok(val) => {
+            let out = hostdb.J.object()
+            out.set("schedules", val)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err((_, msg)) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+pub fn handle_pr_watches_read(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let is_v3_single = req.header(REMOTE_PROTOCOL_VERSION_HEADER).is_some()
+        || req.query_param("projectId").is_some()
+        || req.query_param("prNumber").is_some()
+    let target_pid = ""
+    let target_pr: i64 = 0
+    if is_v3_single {
+        let pid = (req.query_param("projectId") ?? "").trim()
+        let pr_opt = req_query_i64(req, "prNumber")
+        let pr_num = pr_opt ?? 0
+        if pid.is_empty() || pr_num <= 0 {
+            return hostd_transport.error_response(400, "invalid_pr_watch", "projectId and a positive prNumber are required.", req.keep_alive)
+        }
+        target_pid = pid
+        target_pr = pr_num
+    }
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_review_watches", hostdb.J.object()) }
+    match res {
+        .Ok(val) => {
+            if is_v3_single {
+                let found = find_pr_watch_in_array(val, target_pid, target_pr) ?? hostdb.J.Null
+                let out = hostdb.J.object()
+                out.set("watch", move found)
+                hostd_transport.json_response(200, out.serde(), req.keep_alive)
+            } else {
+                let list = hostdb.J.array()
+                if val.as_array() is .Some(items) {
+                    for item in items { list.push(normalize_pr_watch_row(item)) }
+                }
+                let out = hostdb.J.object()
+                out.set("prWatches", move list)
+                hostd_transport.json_response(200, out.serde(), req.keep_alive)
+            }
+        },
+        .Err((_, msg)) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+pub fn handle_conversation_search(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let version_opt: Option<str> = .None
+    let query_opt: Option<str> = .None
+    let project_id_opt: Option<str> = .None
+    let include_archived_opt: Option<str> = .None
+    let cursor_opt: Option<str> = .None
+    let limit_raw_opt: Option<str> = .None
+    let ver_seen = false
+    let q_seen = false
+    let pid_seen = false
+    let ia_seen = false
+    let lim_seen = false
+    if !req.query.is_empty() {
+        for pair in req.query.split("&") {
+            let eq = pair.find("=") catch { NotFound { .. } => pair.len() }
+            let k = pair[0..eq]
+            if k == "version" && !ver_seen {
+                ver_seen = true
+                version_opt = if eq < pair.len() { hostd_transport.percent_decode(pair[eq + 1..pair.len()]) } else { Option.Some("") }
+            } else if k == "query" && !q_seen {
+                q_seen = true
+                query_opt = if eq < pair.len() { hostd_transport.percent_decode(pair[eq + 1..pair.len()]) } else { Option.Some("") }
+            } else if k == "projectId" && !pid_seen {
+                pid_seen = true
+                project_id_opt = if eq < pair.len() { hostd_transport.percent_decode(pair[eq + 1..pair.len()]) } else { Option.Some("") }
+            } else if k == "includeArchived" && !ia_seen {
+                ia_seen = true
+                include_archived_opt = if eq < pair.len() { hostd_transport.percent_decode(pair[eq + 1..pair.len()]) } else { Option.Some("") }
+            } else if k == "limit" && !lim_seen {
+                lim_seen = true
+                limit_raw_opt = if eq < pair.len() { hostd_transport.percent_decode(pair[eq + 1..pair.len()]) } else { Option.Some("") }
+            }
+        }
+        cursor_opt = req.query_param("cursor")
+    }
+    let query_text = (query_opt ?? "").trim()
+    let q_len = utf16_len(query_text)
+    let bad = version_opt != .Some("1") || q_len < 1 || q_len > 500
+    if !bad && project_id_opt is .Some(pid) {
+        let p_len = utf16_len(pid)
+        if p_len < 1 || p_len > 200 { bad = true }
+    }
+    if !bad && include_archived_opt is .Some(ia) {
+        if ia != "true" && ia != "false" { bad = true }
+    }
+    if !bad && cursor_opt is .Some(cur) {
+        if utf16_len(cur) > 1024 { bad = true }
+    }
+    let lim_opt: Option<i64> = .None
+    if !bad && limit_raw_opt is .Some(raw_l) {
+        let parsed: Option<i64> = try std.num.parse_i64(raw_l.trim())
+        match parsed {
+            .Some(l) => {
+                if l < 1 || l > 50 { bad = true } else { lim_opt = .Some(l) }
+            },
+            .None => { bad = true },
+        }
+    }
+    if bad {
+        return hostd_transport.error_response(400, "invalid_search_query", "Invalid conversation search query.", req.keep_alive)
+    }
+    let query_obj = hostdb.J.object()
+    query_obj.set_text("query", query_text)
+    if project_id_opt is .Some(pid) { query_obj.set_text("projectId", pid) }
+    if include_archived_opt is .Some(ia) { query_obj.set_text("includeArchived", ia) }
+    if cursor_opt is .Some(cur) { query_obj.set_text("cursor", cur) }
+    if lim_opt is .Some(l) { query_obj.set("limit", .Int(l)) }
+    let params = hostdb.J.object()
+    params.set("query", move query_obj)
+    let res: Result<hostdb.J, (str, str)> = ctx.db.with_mutex { mut db => {
+        if db.exec_op_code("index_pending_conversations", hostdb.J.object()) is .Err(_) {
+            return .Err(("database_error", "Conversation search indexing failed."))
+        }
+        db.exec_op_code("read_conversation_search", move params)
+    } }
+    match res {
+        .Ok(val) => {
+            if val.is_object() && val.has("$$poracodeCursorError") {
+                return hostd_transport.error_response(400, "invalid_search_cursor", "Invalid conversation search cursor.", req.keep_alive)
+            }
+            hostd_transport.json_response(200, val.serde(), req.keep_alive)
+        },
+        .Err((_, msg)) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+pub fn handle_legacy_thread_items(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    thread_id: str,
+    now_ms: u64
+) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    if check_runtime_notice_gate(ctx, thread_id, false, req.keep_alive) is .Err(r) { return r }
+    if !thread_exists(ctx, thread_id) {
+        return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive)
+    }
+    let p = hostdb.J.object()
+    p.set_text("threadId", thread_id)
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_thread_runtime_items", move p) }
+    match res {
+        .Ok(items) => {
+            let out = hostdb.J.object()
+            out.set_text("threadId", thread_id)
+            out.set("items", items)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err((_, msg)) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+pub fn handle_legacy_history_item(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    thread_id: str,
+    item_id: str,
+    now_ms: u64
+) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    if check_runtime_notice_gate(ctx, thread_id, false, req.keep_alive) is .Err(r) { return r }
+    if !thread_exists(ctx, thread_id) {
+        return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive)
+    }
+    let p = hostdb.J.object()
+    p.set_text("threadId", thread_id)
+    p.set_text("itemId", item_id)
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_thread_runtime_item", move p) }
+    match res {
+        .Ok(item) => {
+            if item.is_null() {
+                return hostd_transport.error_response(404, "item_not_found", "History item not found.", req.keep_alive)
+            }
+            let out = hostdb.J.object()
+            out.set_text("threadId", thread_id)
+            out.set_text("itemId", item_id)
+            out.set("position", item.copy_at("position"))
+            out.set("item", item)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err((_, msg)) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+pub fn handle_legacy_history_turns(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    thread_id: str,
+    now_ms: u64
+) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    if check_runtime_notice_gate(ctx, thread_id, false, req.keep_alive) is .Err(r) { return r }
+    if !thread_exists(ctx, thread_id) {
+        return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive)
+    }
+    let limit = std.num.clamp(req_query_i64(req, "limit") ?? 50i64, 1i64, 500i64)
+    let before_raw: Option<str> = match req.query_param("beforeTurnId") {
+        .Some(v) => if v.trim().is_empty() { .None } else { .Some(v.trim()) },
+        .None => .None,
+    }
+    let page_res: Result<hostdb.J, str> = ctx.db.with_mutex { mut db => {
+        let conn = db.conn_handle()
+        let before_idx: Option<i64> = match before_raw {
+            .None => .None,
+            .Some(raw) => {
+                let parsed_opt: Option<i64> = try std.num.parse_i64(raw)
+                match parsed_opt {
+                    .Some(idx) => .Some(idx),
+                    .None => {
+                        let rows = conn.query(
+                            "SELECT idx FROM thread_completed_turns WHERE thread_id = ? AND anchor_item_id = ? ORDER BY idx ASC LIMIT 1",
+                            [.Text(thread_id.clone()), .Text(raw.clone())]
+                        ) catch { hostdb.Fault { message, .. } => return .Err(message) }
+                        defer rows.end()
+                        let resolved: i64 = if (rows.next() catch { hostdb.Fault { .. } => false }) {
+                            rows.int(0) catch { hostdb.Fault { .. } => 0 }
+                        } else { 0 }
+                        .Some(resolved)
+                    }
+                }
+            }
+        }
+        let fetch_limit = limit + 1
+        let rows = match before_idx {
+            .Some(bidx) => conn.query(
+                "SELECT idx, started_at, ended_at, anchor_item_id FROM thread_completed_turns WHERE thread_id = ? AND idx < ? ORDER BY idx DESC LIMIT ?",
+                [.Text(thread_id.clone()), .Int(bidx), .Int(fetch_limit)]
+            ) catch { hostdb.Fault { message, .. } => return .Err(message) },
+            .None => conn.query(
+                "SELECT idx, started_at, ended_at, anchor_item_id FROM thread_completed_turns WHERE thread_id = ? ORDER BY idx DESC LIMIT ?",
+                [.Text(thread_id.clone()), .Int(fetch_limit)]
+            ) catch { hostdb.Fault { message, .. } => return .Err(message) },
+        }
+        defer rows.end()
+        let rev: Vec<hostdb.J> = []
+        while (rows.next() catch { hostdb.Fault { message, .. } => return .Err(message) }) {
+            let idx = rows.int(0) catch { hostdb.Fault { message, .. } => return .Err(message) }
+            let started = rows.text(1) catch { hostdb.Fault { message, .. } => return .Err(message) }
+            let ended = rows.text(2) catch { hostdb.Fault { message, .. } => return .Err(message) }
+            let anchor = rows.text_opt(3) catch { hostdb.Fault { message, .. } => return .Err(message) }
+            let t = hostdb.J.object()
+            t.set("idx", .Int(idx))
+            t.set("turnId", .Int(idx))
+            t.set("id", .Int(idx))
+            t.set_text("threadId", thread_id)
+            t.set_text("startedAt", started)
+            t.set_text("endedAt", ended)
+            t.set("anchorItemId", hostdb.J.maybe(anchor))
+            rev.push(move t)
+        }
+        let has_more = rev.len().to_i64() > limit
+        let count = if has_more { limit.to_u64() } else { rev.len() }
+        let turns = hostdb.J.array()
+        let next_cursor: hostdb.J = .Null
+        let k = count
+        while k > 0 {
+            k -= 1
+            let item = rev[k].clone()
+            if turns.len() == 0 && has_more {
+                next_cursor = item.copy_at("idx")
+            }
+            turns.push(move item)
+        }
+        let out = hostdb.J.object()
+        out.set_text("threadId", thread_id)
+        out.set("turns", move turns)
+        out.set("hasMore", .Bool(has_more))
+        out.set("nextCursor", move next_cursor)
+        .Ok(out)
+    } }
+    match page_res {
+        .Ok(val) => hostd_transport.json_response(200, val.serde(), req.keep_alive),
+        .Err(msg) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+pub fn dispatch_legacy_reads(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    path: str,
+    now_ms: u64
+) -> Option<hostd_transport.HttpResponse> needs { hostdb.Engine, oscrypto.Native } {
+    if req.method != "GET" { return .None }
+    if path == "/api/schedules" { return .Some(handle_schedules_read(ctx, req, now_ms)) }
+    if path == "/api/pr-watches" { return .Some(handle_pr_watches_read(ctx, req, now_ms)) }
+    if path == "/api/search/conversations" { return .Some(handle_conversation_search(ctx, req, now_ms)) }
+    .None
+}
+
+priv fn handle_hook_event(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool) -> hostd_transport.HttpResponse
+    needs { oscrypto.Native } {
+    let .Some(secret) = ctx.hook_secret else {
+        return hostd_transport.error_response(404, "not_found", "Hook ingress disabled.", req.keep_alive)
+    }
+    if !is_loopback {
+        return hostd_transport.error_response(403, "forbidden", "Hook ingress is loopback-only.", req.keep_alive)
+    }
+    if req.method != "POST" {
+        return hostd_transport.json_response(405, "{\"error\":\"method_not_allowed\"}", req.keep_alive)
+    }
+    let .Some(presented) = req.bearer_token() else {
+        return hostd_transport.json_response(401, "{\"error\":\"unauthorized\"}", req.keep_alive)
+    }
+    if !hostd_transport.constant_eq(secret, presented) {
+        return hostd_transport.json_response(401, "{\"error\":\"unauthorized\"}", req.keep_alive)
+    }
+    let validated = hook_contract.validate_agent_event(req.body) catch {
+        rej => {
+            return match rej {
+                .PayloadTooLarge(_) => hostd_transport.json_response(413, "{\"error\":\"payload_too_large\"}", req.keep_alive),
+                .InvalidJson(_) => hostd_transport.json_response(400, "{\"error\":\"invalid_json\"}", req.keep_alive),
+                .UpgradeRequired { supported_protocol, min_protocol } => hostd_transport.json_response(426, "{\"error\":\"upgrade_required\",\"supportedProtocol\":$supported_protocol,\"minProtocol\":$min_protocol}", req.keep_alive),
+                .InvalidEnvelope { issues } => {
+                    let arr = std.bytes.Bytes.new()
+                    for i in 0..issues.len() {
+                        if i > 0 { arr.push_byte(44) }
+                        arr.push_str(hostd_core.json_escape(issues[i]))
+                    }
+                    let issues_json = std.bytes.Bytes.into_str_lossy(move arr)
+                    hostd_transport.json_response(400, "{\"error\":\"invalid_envelope\",\"issues\":[$issues_json]}", req.keep_alive)
+                }
+            }
+        }
+    }
+    let raw = std.text.from_utf8_lossy(req.body)
+    ctx.bus.with_mutex { mut b => {
+        let _ = b.publish("agent-event", "{\"type\":\"agent-event\",\"kind\":\"agent-event\",\"event\":$raw}")
+    } }
+    match validated.disposition {
+        .Accepted => hostd_transport.json_response(202, "{\"ok\":true}", req.keep_alive),
+        .AcceptedDowngraded(supported_protocol) => hostd_transport.json_response(200, "{\"ok\":true,\"downgraded\":true,\"supportedProtocol\":$supported_protocol}", req.keep_alive)
+    }
+}

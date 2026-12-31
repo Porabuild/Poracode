@@ -1,0 +1,108 @@
+namespace hello
+
+pub const HELLO_TIMEOUT_MS: u64 = 5000
+priv const HELLO_BYTES: u64 = 65536
+
+pub struct Hello { pub helper_version: str, pub protocol_version: u32 }
+
+@budget(max_heap_allocs: 0)
+pub fn Hello.supports_protocol(identity: Hello, version: u32) -> bool {
+    identity.protocol_version == version
+}
+
+pub struct Output { pub status: provider_child.Exit, pub stdout: std.bytes.Bytes }
+
+// Keep native I/O failures separate from a size refusal and a deadline.
+// The caller never needs a raw error string to decide how to fall back.
+@derive(Copy, Eq)
+pub enum ProbeError { Io(std.sys.IoKind), InvalidData, TimedOut }
+
+priv fn isolated_environment() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    env
+}
+
+priv fn start(path: str, flag: str, env: Option<Vec<str>>) -> provider_child.Child
+    needs { std.sys.Process, provider_child.Native } fails { ProbeError } {
+    if path.is_empty() || path.contains("\0") { fail .Io(.Invalid) }
+    let cmd = std.sys.command(path)
+    cmd.args = [flag.clone()]
+    cmd.env = env.clone()
+    // UPSTREAM(blood/windows-child-exit): preserve all status bits, including 256.
+    provider_child.Child.spawn_probe(cmd) catch { std.sys.IoError { kind, .. } => fail .Io(kind) }
+}
+
+// Drain bounded stdout before inspecting exit. A descendant can hold the
+// pipe open after the leader exits, or a child may close it before exiting.
+priv struct Exchange {
+    child: provider_child.Child,
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    eof: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Progress { Idle, Read, Done(provider_child.Exit) }
+
+priv fn advance(mut pending: Exchange, limit: u64, deadline: u64, blocking: bool) -> Progress
+    needs { std.sys.Clock, provider_child.Native, std.sys.ProcSys } fails { ProbeError } {
+    let remaining = deadline.saturating_sub(std.sys.Clock.now())
+    if remaining == 0 { fail .TimedOut }
+    if !pending.eof {
+        let delay = if blocking { remaining } else { 0u64 }
+        let count = pending.child.read_stdout_within(mut pending.bytes, delay) catch {
+            std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => return .Idle,
+            std.sys.IoError { kind, .. } => fail .Io(kind)
+        }
+        if pending.bytes.len() > limit { fail .InvalidData }
+        if count > 0 { return .Read }
+        pending.eof = true
+    }
+    let status = pending.child.status() catch { std.sys.IoError { kind, .. } => fail .Io(kind) }
+    if status is .Some(exit) { return .Done(exit) }
+    if blocking {
+        let left = deadline.saturating_sub(std.sys.Clock.now())
+        std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(left, 1000000).to_i64() })
+    }
+    .Idle
+}
+
+priv fn finish(move pending: Exchange, status: provider_child.Exit) -> Output needs { std.sys.Process, provider_child.Native } {
+    let Exchange { child, bytes, .. } = move pending
+    provider_child.Child.abort(move child)
+    Output { status, stdout: bytes }
+}
+
+priv fn abort(move pending: Exchange) needs { std.sys.Process, provider_child.Native } {
+    let Exchange { child, .. } = move pending
+    provider_child.Child.abort(move child)
+}
+
+priv fn run_probe(path: str, flag: str, max_bytes: u64, deadline: u64, env: Option<Vec<str>>) -> Output
+    needs { std.sys.Process, std.sys.Clock, provider_child.Native, std.sys.ProcSys } fails { ProbeError } {
+    if std.sys.Clock.now() >= deadline { fail .TimedOut }
+    let child = start(path, flag, env)?
+    let pending = Exchange { child: move child }
+    loop {
+        let state = advance(mut pending, max_bytes, deadline, true) catch {
+            err => {
+                abort(move pending)
+                fail err
+            }
+        }
+        if state is .Done(status) { return finish(move pending, status) }
+    }
+}
+
+pub fn probe(path: str, max_bytes: u64) -> Output
+    needs { std.sys.Process, std.sys.Clock, provider_child.Native, std.sys.ProcSys } fails { ProbeError } {
+    run_probe(path, "--hello", max_bytes, std.sys.Clock.now().saturating_add(HELLO_TIMEOUT_MS * 1000000), .None)?
+}
+
+pub fn probe_os(path: std.path.OsPath, max_bytes: u64) -> Output
+    needs { std.sys.Process, std.sys.Clock, provider_child.Native, std.sys.ProcSys } fails { ProbeError } {
+    let text = path.to_str() catch { std.Malformed { .. } => fail .Io(.Invalid) }
+    probe(text, max_bytes)?
+}

@@ -1,0 +1,41 @@
+namespace acp
+
+// Some agents send synthetic acknowledgements with a reserved string id.
+// A profile opts into discarding this one response without affecting requests.
+pub struct Compatibility { pub ignore_reply: Option<str> = .None }
+
+@budget(max_heap_allocs: 0)
+pub fn Compatibility.ignores(profile: Compatibility, id: std.json.Value) -> bool {
+    if profile.ignore_reply is .Some(key) && id.as_str_view() is .Some(text) { return text == key }
+    false
+}
+
+pub fn Compatibility.classify_transport_message(profile: Compatibility, message: std.json.Value) -> str {
+    if (try validate_transport_message(message)).is_err() { return "noise" }
+    let id = message.get_view("id")
+    if message.get_view("method").is_some() { return if id.is_some() { "request" } else { "notification" } }
+    if id is .Some(value) && profile.ignores(value) { return "noise" }
+    "response"
+}
+
+pub fn classify_transport_message(message: std.json.Value) -> str {
+    let profile = Compatibility {}
+    profile.classify_transport_message(message)
+}
+
+// The transport permits an omitted version for compatibility. The ACP
+// session client checks it strictly when consuming a response.
+pub fn validate_transport_message(message: std.json.Value) fails { Invalid } {
+    if !message.is_object() { fail Invalid { reason: "ACP message must be a JSON object" } }
+    if message.get_view("jsonrpc") is .Some(version) && version.as_str() != .Some("2.0") {
+        fail Invalid { reason: "ACP JSON-RPC version must be 2.0" }
+    }
+    if message.get_view("method") is .Some(method) {
+        if method.as_str_view() is .Some(name) && !name.is_empty() { return }
+        fail Invalid { reason: "ACP JSON-RPC method must be a non-empty string" }
+    }
+    if message.get_view("id").is_some() && message.get_view("result").is_some() != message.get_view("error").is_some() {
+        return
+    }
+    fail Invalid { reason: "ACP message is not a JSON-RPC request, notification, or response" }
+}

@@ -1,0 +1,217 @@
+namespace hostd_app_controls
+
+pub const MCP_PROTOCOL_VERSION: str = "2025-03-26"
+pub const REDACTED_VALUE: str = "\u{ab}redacted\u{bb}"
+pub const MAX_MCP_BODY_BYTES: u64 = 1048576
+pub const MAX_MCP_HEAD_BYTES: u64 = 32768
+pub const HOOK_PATH: str = "/v1/agent-event"
+pub const MAX_HOOK_BODY_BYTES: u64 = 65536
+pub const INLINE_HANDOFF_MAX_CHARS: u64 = 50000
+pub const WAIT_MAX_SECONDS: u64 = 300
+pub const PAGE_MAX: u64 = 200
+pub const DEFAULT_LIMIT: u64 = 30
+
+pub struct ToolSpec {
+    pub name: str
+    pub domain: str
+    pub description: str
+    pub read_only: bool
+    pub direct: bool
+    pub input_schema_json: str
+}
+
+priv fn spec(
+    name: str,
+    domain: str,
+    description: str,
+    read_only: bool,
+    direct: bool,
+    input_schema_json: str
+) -> ToolSpec {
+    ToolSpec {
+        name: name.clone(),
+        domain: domain.clone(),
+        description: description.clone(),
+        read_only,
+        direct,
+        input_schema_json: input_schema_json.clone(),
+    }
+}
+
+pub fn ToolSpec.clone_spec(s: ToolSpec) -> ToolSpec {
+    ToolSpec {
+        name: s.name.clone(),
+        domain: s.domain.clone(),
+        description: s.description.clone(),
+        read_only: s.read_only,
+        direct: s.direct,
+        input_schema_json: s.input_schema_json.clone(),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ScopeRole {
+    AppControls
+    Crossagents
+}
+
+pub struct McpThreadIdentity {
+    pub thread_id: Option<str> = .None
+    pub title: Option<str> = .None
+    pub disabled_tools: Vec<str> = []
+    pub verified: bool = false
+}
+
+pub fn McpThreadIdentity.empty() -> McpThreadIdentity {
+    McpThreadIdentity {}
+}
+
+pub fn McpThreadIdentity.clone_id(id: McpThreadIdentity) -> McpThreadIdentity {
+    let dt: Vec<str> = []
+    for t in id.disabled_tools { dt.push(t.clone()) }
+    McpThreadIdentity {
+        thread_id: id.thread_id.clone(),
+        title: id.title.clone(),
+        disabled_tools: dt,
+        verified: id.verified,
+    }
+}
+
+pub fn McpThreadIdentity.is_disabled(id: McpThreadIdentity, tool_name: str) -> bool {
+    for t in id.disabled_tools {
+        if t == tool_name { return true }
+    }
+    false
+}
+
+pub fn McpThreadIdentity.disable_tool(mut id: McpThreadIdentity, tool_name: str) {
+    if !id.is_disabled(tool_name) {
+        id.disabled_tools.push(tool_name.clone())
+    }
+}
+
+pub struct AppControlsScope {
+    pub key_hex: str
+    pub grant_id: str
+    pub role: ScopeRole
+    pub revoked: bool = false
+    pub identity: McpThreadIdentity
+}
+
+pub struct AppControlsScopes {
+    pub sequence: Option<u64> = .None
+    pub disabled_tools: Vec<str> = []
+    pub crossagent_disabled_tools: Vec<str> = []
+    pub crossagent_disabled: bool = false
+    pub scopes: Vec<AppControlsScope> = []
+}
+
+pub fn AppControlsScopes.new() -> AppControlsScopes {
+    AppControlsScopes {}
+}
+
+@derive(Copy, Eq)
+pub enum SupervisorHook {
+    Unavailable
+}
+
+@derive(Copy, Eq)
+pub enum DurableHook {
+    Unavailable
+}
+
+@derive(Copy, Eq)
+pub enum DesktopHook {
+    Unavailable
+}
+
+pub struct AppControlsHttpResponse {
+    pub status: u64
+    pub content_type: str
+    pub headers: Vec<(str, str)>
+    pub body: Vec<u8>
+}
+
+pub fn mcp_json_resp(status: u64, json_str: str, headers: [(str, str)]) -> AppControlsHttpResponse {
+    let hdrs: Vec<(str, str)> = []
+    for (k, v) in headers { hdrs.push((k.clone(), v.clone())) }
+    AppControlsHttpResponse {
+        status,
+        content_type: "application/json",
+        headers: hdrs,
+        body: std.bytes.of_str(json_str),
+    }
+}
+
+pub fn mcp_empty_resp(status: u64, headers: [(str, str)]) -> AppControlsHttpResponse {
+    let hdrs: Vec<(str, str)> = []
+    for (k, v) in headers { hdrs.push((k.clone(), v.clone())) }
+    AppControlsHttpResponse {
+        status,
+        content_type: "application/json",
+        headers: hdrs,
+        body: [],
+    }
+}
+
+pub fn AppControlsHttpResponse.to_transport(r: AppControlsHttpResponse, keep_alive: bool) -> hostd_transport.HttpResponse {
+    let extra: Vec<(str, str)> = [("cache-control", "no-store"), ("x-content-type-options", "nosniff")]
+    for (k, v) in r.headers { extra.push((k.clone(), v.clone())) }
+    hostd_transport.HttpResponse {
+        status: r.status,
+        content_type: r.content_type.clone(),
+        body: r.body.clone(),
+        keep_alive,
+        extra_headers: extra,
+    }
+}
+
+pub struct AppControlsState {
+    pub token: str
+    pub app_version: str
+    pub hook_secret: Option<str> = .None
+    pub hook_sink_attached: bool = false
+    pub stopped: bool = false
+    pub allow_privacy_write: bool = false
+    pub supervisor_hook: SupervisorHook = .Unavailable
+    pub durable_hook: DurableHook = .Unavailable
+    pub desktop_hook: DesktopHook = .Unavailable
+    pub scopes: AppControlsScopes
+    pub tools: Vec<ToolSpec>
+}
+
+pub fn AppControlsState.new(token: str, app_version: str) -> AppControlsState {
+    AppControlsState {
+        token: token.clone(),
+        app_version: app_version.clone(),
+        scopes: AppControlsScopes.new(),
+        tools: build_tool_catalog(),
+    }
+}
+
+pub fn AppControlsState.find_tool(state: AppControlsState, name: str) -> Option<ToolSpec> {
+    for s in state.tools {
+        if s.name == name { return .Some(s.clone_spec()) }
+    }
+    .None
+}
+
+pub fn AppControlsState.tool_index(state: AppControlsState, name: str) -> Option<u64> {
+    for i in 0..state.tools.len() {
+        if state.tools[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+pub struct AppControlsEnv {
+    pub db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
+    pub settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>
+    pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
+    pub devices: std.sync.Shared<std.sync.Mutex<hostd_device_workspace.WorkspaceState>>
+    pub root: str
+    pub app_version: str
+    pub secret_storage_key: Option<str> = .None
+    pub supervisor_hook: SupervisorHook = .Unavailable
+    pub durable_hook: DurableHook = .Unavailable
+    pub desktop_hook: DesktopHook = .Unavailable
+}

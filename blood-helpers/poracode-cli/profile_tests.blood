@@ -1,0 +1,201 @@
+namespace poracode_cli
+
+layer AliveFixture(pid: u32): Liveness { fn alive(asked: u32) -> bool { asked == pid } }
+layer AnswerFixture(move reply: str): Asker { fn ask(_question: str) -> str fails { Failure } { "$reply\n" } }
+layer SilentAsker: Asker { fn ask(_question: str) -> str fails { Failure } { fail Failure { text: "asked" } } }
+layer AddressFixture(move address: Option<str>): Tailnet { fn address() -> Option<str> { address.clone() } }
+layer CertifierFixture(works: bool): Certifier needs { Os } {
+    fn create(profile: str) fails { Failure } {
+        if !works { fail Failure { text: "unused" } }
+        told(try store(join(profile, "tls/server.crt"), "cert"))?
+        told(try store(join(profile, "tls/server.key"), "key"))?
+    }
+}
+
+test "owner records decide only with a live process" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live, AliveFixture(42) } {
+        let root = sandbox()?
+        defer discard(root)
+        store(join(root, ".host-fencing-epoch"), "4\n")?
+        assert inspect_with(root).owner == .Stopped && inspect_with(root).epoch == .Some(4)
+        store(join(root, OWNER_FILE), "{\"formatVersion\":1,\"ownerGeneration\":\"g\",\"fencingEpoch\":7,\"pid\":42,\"url\":\"http://x/\"}")?
+        let live = inspect_with(root)
+        assert live.owner == .Live && live.epoch == .Some(7) && live.url == .Some("http://x/") && live.error.is_none() && live.show().contains("owner: live\npid: 42\n")
+        assert owner_generation(root, 42)? == "g" && (try owner_generation(root, 43)).is_err()
+        store(join(root, OWNER_FILE), "{\"formatVersion\":1,\"pid\":99}")?
+        assert inspect_with(root).owner == .Stale && inspect_with(root).pid == .Some(99) && (try owner_generation(root, 99)).is_err()
+        for (body, reason) in [("not json", "not valid JSON"), ("{\"formatVersion\":2}", "unsupported"), ("{\"formatVersion\":1}", "no valid pid"), ("{}", "missing formatVersion"), (std.text.repeat("x", 65537), "bounded regular file")] {
+            store(join(root, OWNER_FILE), body)?
+            assert inspect_with(root).owner == .Stale && (inspect_with(root).error ?? "").contains(reason)
+        }
+        assert host_root_id(root).len() == 64 && hash("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert pid_is_alive(Os.own_pid().to_u32()) && !pid_is_alive(0)
+    }
+}
+
+test "backups are private copies with digests" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "root")
+        let out = join(base, "out")
+        store(join(root, "unrelated"), "x")?
+        assert refusal(try create_backup(root, out, false)).contains("no host state artifacts") && !exists(out)
+        store(join(root, "state.sqlite"), "db-bytes")?
+        store(join(root, "shared-settings.json"), "{}")?
+        assert refusal(try create_backup(root, join(root, "inside"), false)).contains("inside the host root")
+        let manifest = create_backup(root, out, false)?
+        assert manifest.files.len() == 2 && manifest.files[0].size == 8 && manifest.files[0].sha256 == hash("db-bytes") && load(join(out, "state.sqlite")) == "db-bytes"
+        assert parse(load(join(out, "backup-manifest.json")))?.same(manifest.json())
+        if !windows() { assert target(out)?.mode == 0o700 && target(join(out, "state.sqlite"))?.mode == 0o600 && target(join(out, "backup-manifest.json"))?.mode == 0o600 }
+        assert refusal(try create_backup(root, out, false)).contains("not empty")
+        store(join(root, OWNER_FILE), "{\"formatVersion\":1,\"pid\":${Os.own_pid()}}")?
+        assert refusal(try create_backup(root, join(base, "live"), false)).contains("--allow-live") && create_backup(root, join(base, "live"), true)?.files.len() == 2
+    }
+}
+
+test "logs end with whole lines and follow a rotation" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let root = sandbox()?
+        defer discard(root)
+        let path = join(root, "logs/server.log")
+        store(path, "one\r\ntwo\r\nthree")?
+        assert host_log_path(root) == path && tail_lines(path, 2)? == ["two", "three"].to_vec() && tail_lines(path, 0)?.is_empty()
+        let text = ""
+        for i in 0..500u64 { text.push("line-$i-${std.text.repeat("x", 64)}\n") }
+        store(path, text)?
+        assert tail_lines(path, 10)?.len() == 10 && tail_lines(path, 10)?[9].starts_with("line-499-")
+        store(path, "old\npart")?
+        let follow = Follow.at_end(path)
+        let idle = follow.poll()?
+        assert !idle.replaced && idle.lines.is_empty()
+        rename(path, "$path.1")?
+        assert !follow.poll()?.replaced
+        store(path, "fresh\n")?
+        let step = follow.poll()?
+        assert step.replaced && step.lines == ["fresh"].to_vec()
+        assert (try tail_lines(join(root, "missing"), 1)).is_err()
+    }
+}
+
+test "configuration files are strict and never quoted" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "profile.host-v1")
+        let path = default_config_path(root)
+        assert path == join(base, "profile.server.json") && load_config(path)?.is_none()
+        for (body, reason) in [("{\"relayUrl\": secret-token", "not valid JSON"), ("[]", "expected a JSON object"), ("{\"prot\": 1}", "unknown field \"prot\""), ("{\"port\": \"secret-token\"}", "port must be a port number"), ("{\"port\": 65536}", "port must be"),
+            ("{\"bindMode\": \"public\"}", "bindMode must be"), ("{\"trustedProxies\": []}", "trustedProxies must be"), ("{\"logMaxFiles\": 0}", "logMaxFiles must be"), ("{\"host\": null}", "host must be")] {
+            store(path, body)?
+            let error = refusal(try load_config(path))
+            assert error.contains(reason) && !error.contains("secret-token")
+        }
+        store(join(base, "profile/poracode-server.json"), "{}")?
+        assert same_path(default_config_path(root), join(base, "profile/poracode-server.json")) && profile_folder("/x/p.host-v1/") == "/x/p" && profile_folder("/x/p") == "/x/p"
+    }
+}
+
+test "settings decide how a server is exposed" {
+    provide { Os, oscrypto.Native, std.sys.Clock.Live, std.sys.Env.Fixed(environment([])), AddressFixture(.Some("100.64.9.9")) } {
+        let root = "/tmp/bh-serve-${uuid()}"
+        if windows() { return }
+        make_folder(root)?
+        defer discard(root)
+        let settings = join(root, "settings.json")
+        for (body, host) in [("{\"bindMode\":\"loopback\",\"host\":\"127.0.0.2\"}", "127.0.0.2"), ("{\"bindMode\":\"tailnet\"}", "100.64.9.9"), ("{\"bindMode\":\"tailnet\",\"host\":\"100.64.5.2\"}", "100.64.5.2"),
+            ("{\"bindMode\":\"lan\",\"tlsCert\":\"/c\",\"tlsKey\":\"/k\"}", "0.0.0.0")] {
+            store(settings, "{\"remoteAccess\":$body}")?
+            assert resolve_serve_options(ServeOptions {}, root, object([]))?.host == .Some(host.clone())
+        }
+        for body in ["{\"bindMode\":\"lan\"}", "{\"bindMode\":\"tailnet\",\"host\":\"0.0.0.0\"}", "{\"host\":\"0.0.0.0\"}", "{\"relayUrl\":\"ws://relay.example/host\"}", "{\"relayUrl\":\"wss://user:pass@relay.example/host\"}", "{\"tlsCert\":\"/c\"}"] {
+            store(settings, "{\"remoteAccess\":$body}")?
+            assert (try resolve_serve_options(ServeOptions {}, root, object([]))).is_err()
+        }
+        store(settings, "{\"remoteAccess\":{\"relayUrl\":\"wss://relay.example/host\",\"port\":49200}}")?
+        let config = parse("{\"trustedProxies\":[\"10.0.0.1\",\"10.1.0.0/16\"],\"shutdownDrainDeadlineMs\":20000,\"logLevel\":\"warn\",\"logMaxFiles\":3}")?
+        let o = resolve_serve_options(ServeOptions {}, root, config)?
+        assert o.port == .Some(49200) && std.text.join(o.passthrough, " ") == "--relay-url wss://relay.example/host --trusted-proxies 10.0.0.1,10.1.0.0/16 --shutdown-drain-ms 20000 --log-level warn --log-max-files 3"
+        assert std.text.join(serve_arguments_with(ServeOptions { open: true, framed_ipc: true }, "/r", .Some("h"), .Some(5)), " ") == "--serve --root /r --host h --port 5 --open --framed-ipc" && relay_arguments(RelayOptions {}).len() == 1
+    }
+}
+
+test "the environment and flags win over the configuration file" {
+    let vars = environment([("PORACODE_REMOTE_BIND_MODE", "loopback"), ("PORACODE_REMOTE_ACCESS_PORT", "49400"), ("PORACODE_REMOTE_TRUSTED_PROXIES", "10.9.9.9"), ("PORACODE_REMOTE_TLS_CERT", "/env/c"), ("PORACODE_REMOTE_TLS_KEY", "/env/k")])
+    provide { Os, oscrypto.Native, std.sys.Clock.Live, std.sys.Env.Fixed(vars), AddressFixture(.None) } {
+        let config = parse("{\"bindMode\":\"lan\",\"port\":49300,\"tlsCert\":\"/c.pem\",\"tlsKey\":\"/k.pem\",\"trustedProxies\":[\"10.0.0.1\"]}")?
+        let o = resolve_serve_options(ServeOptions {}, "/nonexistent", config)?
+        assert o.host == .Some("127.0.0.1") && o.port == .Some(49400) && std.text.join(o.passthrough, " ") == "--tls-cert /env/c --tls-key /env/k"
+        let flags = resolve_serve_options(ServeOptions { host: .Some("127.0.0.3"), port: .Some(1), trusted_proxies: .Some("10.2.2.2") }, "/nonexistent", config)?
+        assert flags.host == .Some("127.0.0.3") && flags.port == .Some(1) && flags.passthrough.contains("10.2.2.2")
+    }
+}
+
+test "the question about reachability keeps the saved choice" {
+    let online = Addresses { tailnet: .Some("100.64.1.2"), lan: .Some("192.168.1.9") }
+    let saved = parse("{\"bindMode\":\"lan\",\"relayUrl\":\"wss://u:secret@relay.example/x\"}")?
+    provide { AnswerFixture("") } {
+        assert prompt_bind_mode(object([]), online)? == "tailnet" && prompt_bind_mode(saved, online)? == "lan" && refusal(try prompt_bind_mode(object([]), Addresses {})) == "Choose 1, 2 or 3; nothing was changed."
+        assert choose_reachability(UpOptions {}, object([]), online, true)?.bind_mode == .Some("tailnet")
+    }
+    provide { AnswerFixture("3") } { assert prompt_bind_mode(saved, online)? == "loopback" }
+    provide { AnswerFixture("4") } { assert (try prompt_bind_mode(saved, online)).is_err() }
+    provide { SilentAsker } {
+        assert refusal(try choose_reachability(UpOptions {}, object([]), online, false)).contains("--tailnet") && choose_reachability(UpOptions { port: .Some(1) }, object([]), online, false)?.port == .Some(1)
+        assert choose_reachability(UpOptions { host: .Some("h") }, object([]), online, true)?.bind_mode.is_none()
+    }
+    assert describe_reach(saved, online) == "Devices on your local network reach this machine at 192.168.1.9 over HTTPS and through the relay at relay.example."
+    for (body, expected) in [("{}", false), ("{\"bindMode\":\"lan\"}", true), ("{\"bindMode\":\"tailnet\"}", false), ("{\"bindMode\":\"loopback\",\"relayUrl\":\"wss://r\"}", true), ("{\"bindMode\":\"lan\",\"host\":\"127.0.0.1\"}", false)] {
+        assert reachable(parse(body)?, Addresses {}) == expected
+    }
+}
+
+test "settings are saved where the next server reads them" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "profile.host-v1")
+        let chosen = UpOptions { bind_mode: .Some("loopback"), port: .Some(49200) }
+        let (flags, mode) = apply_up_settings(root, chosen)?
+        assert std.text.join(flags, " ") == "--bind-mode loopback --port 49200" && mode == "loopback"
+        assert load(join(root, "settings.json")) == "{\n  \"$$poracodeSettingsVersion\": 3,\n  \"remoteAccess\": {\n    \"bindMode\": \"loopback\",\n    \"port\": 49200\n  }\n}\n"
+        assert !up_settings_changed(root, chosen)? && up_settings_changed(root, UpOptions { port: .Some(49201) })?
+        let config = join(base, "profile.server.json")
+        store(config, "{\"bindMode\":\"loopback\",\"port\":49300}")?
+        let _ = apply_up_settings(root, UpOptions { bind_mode: .Some("tailnet") })?
+        assert parse(load(config))?.same(parse("{\"bindMode\":\"tailnet\",\"port\":49300}")?) && saved_remote(root)?.is("bindMode", "tailnet")
+        store(join(root, "settings.json"), "{\"$$poracodeSettingsVersion\":7}")?
+        assert refusal(try read_settings(join(root, "settings.json"))).contains("unsupported settings version")
+        assert list(root)? == ["settings.json"].to_vec()
+    }
+}
+
+test "a certificate is created once and never replaced by half" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        provide { CertifierFixture(true) } { assert ensure_profile_tls(base)?.created }
+        provide { CertifierFixture(false) } { assert !ensure_profile_tls(base)?.created }
+        remove_file(join(base, "tls/server.key"))?
+        provide { CertifierFixture(true) } { assert (try ensure_profile_tls(base)).is_err() }
+    }
+}
+
+test "programs are found beside the CLI and by their variable" {
+    provide { Os, oscrypto.Native, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let base = sandbox()?
+        defer discard(base)
+        let spec = HelperSpec { name: "poracode-execd", resource: "execd", env: "PORACODE_FIXTURE_EXECD" }
+        let own = target_ids()
+        let folder = join(join(base, "execd"), own[own.len() - 1])
+        assert resolve_helper(spec, [base.clone()]).is_none()
+        store(join(folder, binary_name("poracode-execd")), "x")?
+        assert resolve_helper(spec, [base.clone()]) == .Some(join(folder, binary_name("poracode-execd")))
+        store(join(folder, binary_name("execd-v1")), "x")?
+        assert resolve_helper(spec, [base.clone()]) == .Some(join(folder, binary_name("execd-v1"))) && resource_roots(.Some(base.clone())) == [base.clone()].to_vec()
+        provide { std.sys.Env.Fixed(environment([("PORACODE_FIXTURE_EXECD", "/own")])) } { assert resolve_helper(spec, []) == .Some("/own") }
+        store(join(base, "release/package.json"), "{\"version\":\" 2.0.0-nightly.1 \"}")?
+        assert release_above(join(base, "release/bin")) == .Some(join(base, "release")) && release_above(join(base, "release/debug")).is_none() && version_in(join(base, "release")) == .Some("2.0.0-nightly.1")
+        assert resources_of("/r/resources/hostd/linux-x64/poracode-hostd") == (if windows() { Option.None } else { .Some("/r/resources") }) && resources_of("resources/hostd/x/y").is_none() && resources_of("/r/other/hostd/x/y").is_none()
+    }
+}

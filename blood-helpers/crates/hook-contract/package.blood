@@ -1,0 +1,5 @@
+Package {
+    name: "hook_contract"
+    deps: [Dep { name: "wire", caps: [] }]
+    caps: []
+}

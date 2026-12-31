@@ -1,0 +1,34 @@
+namespace hostdb
+
+// Reading request parameters. The first problem is what the caller sees, so
+// every operation asks for its parameters in the order that Rust does.
+pub fn need_object(params: J) fails { Fault } { if !params.is_object() { fail failed("params must be an object") } }
+pub fn need_text(params: J, key: str) -> str fails { Fault } {
+    need_object(params)?
+    let .Some(s) = params.str_at(key) else { fail failed("params.$key must be a string") }
+    s.to_owned()
+}
+pub fn need(params: J, key: str) -> view J from { params } fails { Fault } {
+    need_object(params)?
+    let .Some(v) = params.get(key) else { fail failed("params.$key is required") }
+    v
+}
+// The object under `key`, or the parameters themselves when the caller sent
+// its members without a wrapper.
+pub fn nested(params: J, key: str) -> view J from { params } fails { Fault } {
+    if params.get(key) is .Some(v) {
+        if !v.is_object() { fail failed("params.$key must be an object") }
+        return v
+    }
+    need_object(params)?
+    params
+}
+// value[key].as_i64() and value[key].as_array() with their own message.
+pub fn need_int(v: J, key: str, problem: str) -> i64 fails { Fault } {
+    let .Some(n) = v.int_at(key) else { fail failed(problem) }
+    n
+}
+pub fn need_array(v: J, key: str, problem: str) -> [J] from { v } fails { Fault } {
+    let .Some(items) = v.array_at(key) else { fail failed(problem) }
+    items
+}

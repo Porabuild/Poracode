@@ -1,0 +1,62 @@
+namespace usage_scanner
+
+priv fn digits(s: str, start: u64, count: u64) -> Option<i64> {
+    if start + count > s.len() { return .None }
+    let n: i64 = 0
+    for i in start..start + count {
+        let c = s.byte(i)
+        if c < 48 || c > 57 { return .None }
+        n = n * 10 + (c - 48).to_i64()
+    }
+    .Some(n)
+}
+
+// The native reader accepts leap seconds, a comma for the fractional part,
+// and day 1..31 even when normalizing into the following month.
+priv fn civil_days(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let years = y - era * 400
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+    era * 146097 + years * 365 + years / 4 - years / 100 + doy - 719468
+}
+
+priv fn timestamp(raw: str) -> Option<i64> {
+    let s = wire.trim(raw)
+    if s.len() < 20 || s.byte(4) != 45 || s.byte(7) != 45 || s.byte(13) != 58 || s.byte(16) != 58 { return .None }
+    let sep = s.byte(10)
+    if sep != 84 && sep != 116 && sep != 32 { return .None }
+    let year = digits(s, 0, 4)?
+    let month = digits(s, 5, 2)?
+    let day = digits(s, 8, 2)?
+    let hour = digits(s, 11, 2)?
+    let minute = digits(s, 14, 2)?
+    let second = digits(s, 17, 2)?
+    if month == 0 || month > 12 || day == 0 || day > 31 || hour > 23 || minute > 59 || second > 60 { return .None }
+    let i: u64 = 19
+    let ms: i64 = 0
+    if s.byte(i) == 46 || s.byte(i) == 44 {
+        i += 1
+        let start = i
+        let factor: i64 = 100
+        while i < s.len() && s.byte(i) >= 48 && s.byte(i) <= 57 {
+            ms += factor * (s.byte(i) - 48).to_i64()
+            factor /= 10
+            i += 1
+        }
+        if i == start || i >= s.len() { return .None }
+    }
+    let zone = s.byte(i)
+    let offset: i64 = 0
+    if zone == 90 || zone == 122 {
+        if i + 1 != s.len() { return .None }
+    } else {
+        if (zone != 43 && zone != 45) || i + 6 != s.len() || s.byte(i + 3) != 58 { return .None }
+        let h = digits(s, i + 1, 2)?
+        let m = digits(s, i + 4, 2)?
+        if h > 23 || m > 59 { return .None }
+        offset = (h * 60 + m) * (if zone == 45 { -60 } else { 60 })
+    }
+    let seconds = civil_days(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset
+    .Some(seconds * 1000 + ms)
+}

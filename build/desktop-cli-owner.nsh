@@ -7,8 +7,8 @@ Var PoraCliRunningReason
 Var PoraCliExitWait
 Var PoraCliExitStarted
 
-; A bundled headless owner uses the desktop executable too. Never hand it to
-; electron-builder's default image/prefix kill path. Snapshot reads do not signal
+; A server that the bundled command started runs from this directory too. Never
+; hand it to electron-builder's default image/prefix kill path. Snapshot reads do not signal
 ; or terminate any process; unqualified matching candidates refuse replacement.
 Function ${PORACODE_CLI_PREFIX}PoraCliCheckRunning
   Push $0
@@ -61,10 +61,12 @@ Function ${PORACODE_CLI_PREFIX}PoraCliCheckRunning
     Pop $5
     ${If} $4 == 0
       ; Skip unrelated protected system processes. A matching filename in this
-      ; installation, including a legacy executable, needs a qualified path.
+      ; installation, including a legacy executable or the native command, needs
+      ; a qualified path.
       StrCmp $5 87 advance
       ${If} $3 == "${PRODUCT_FILENAME}.exe"
       ${OrIf} ${FileExists} "$PoraCliRunningPrefix\$3"
+      ${OrIf} ${FileExists} "$PoraCliRunningPrefix\resources\cli\win32-x64\$3"
         StrCpy $PoraCliRunningReason "A matching process could not be scoped to this installation without additional access."
         Goto close_entry
       ${EndIf}
@@ -76,6 +78,7 @@ Function ${PORACODE_CLI_PREFIX}PoraCliCheckRunning
     ${If} $7 == 0
       ${If} $3 == "${PRODUCT_FILENAME}.exe"
       ${OrIf} ${FileExists} "$PoraCliRunningPrefix\$3"
+      ${OrIf} ${FileExists} "$PoraCliRunningPrefix\resources\cli\win32-x64\$3"
         StrCpy $PoraCliRunningReason "A matching process could not be scoped to this installation without additional access."
         Goto close_entry
       ${EndIf}

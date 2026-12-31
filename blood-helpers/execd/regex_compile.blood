@@ -1,0 +1,259 @@
+namespace execd
+
+// Compile the regular language accepted by terminal rules to an epsilon NFA.
+// Matching needs only yes/no. Alternation and repetition never backtrack.
+@derive(Copy, Eq)
+priv enum RegexOp { Literal, Class, Dot, Start, End, Word, NotWord, Left, Right, LeftHalf, RightHalf, Split, Match }
+@derive(Copy)
+priv struct Code {
+    op: RegexOp,
+    flags: Flags = Flags {},
+    next: u64 = 0,
+    value: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum Shape { Atom, Concat, Either, Repeat }
+priv struct Expr {
+    kind: Shape,
+    parts: Vec<u64> = [],
+    code: Code = Code { op: .Match },
+    lo: u64 = 0,
+    hi: u64 = 0
+}
+
+priv struct Regex {
+    classes: Vec<CharSet> = [],
+    program: Vec<Code> = [],
+    word: CharSet = CharSet {},
+    begin: u64 = 0
+}
+
+priv fn node(mut p: ParseState, move expr: Expr) -> u64 {
+    let n = p.tree.len()
+    p.tree.push(move expr)
+    n
+}
+
+priv fn atom(mut p: ParseState, op: RegexOp, value: u64) -> u64 {
+    let code = Code { op, value, flags: p.flags }
+    node(mut p, Expr { kind: .Atom, code })
+}
+
+priv fn integer_count(mut p: ParseState) -> u64 fails { Invalid } {
+    let start = p.pos
+    let num: u64 = 0
+    while peek(p) >= 48 && peek(p) <= 57 {
+        let c = take(mut p)?
+        num = num * 10 + c.to_u64() - 48
+        if num > 4294967295 { fail .Rejected }
+    }
+    if start == p.pos { fail .Rejected }
+    num
+}
+
+priv fn counted(mut p: ParseState, target: u64) -> u64 fails { Invalid } {
+    let c = take(mut p)?
+    let lo: u64 = if c == 43 { 1 } else { 0 }
+    let hi: u64 = if c == 63 { 1 } else { std.u64.MAX }
+    if c == 123 {
+        skip_extended(mut p)
+        lo = integer_count(mut p)?
+        skip_extended(mut p)
+        if eat(mut p, 44) {
+            skip_extended(mut p)
+            if peek(p) != 125 { hi = integer_count(mut p)? }
+        } else { hi = lo }
+        skip_extended(mut p)
+        if !eat(mut p, 125) || lo > hi { fail .Rejected }
+    }
+    let _ = eat(mut p, 63)
+    node(mut p, Expr { kind: .Repeat, parts: [target], lo, hi })
+}
+
+priv fn group_prefix(mut p: ParseState) -> bool fails { Invalid } {
+    if !eat(mut p, 63) { return true }
+    if eat(mut p, 58) { return true }
+    if peek(p) == 60 || peek(p) == 80 {
+        let _ = eat(mut p, 80)
+        if !eat(mut p, 60) { fail .Rejected }
+        let name = inside(mut p, 62)?
+        let initial = true
+        for c in name.chars() {
+            if c != 95 {
+                let ch = std.text.from_scalar(c.to_u64().to_u32())
+                let letter = std.text.decode_char(ch, 0).c
+                if initial && !std.text.is_alphabetic(letter) { fail .Rejected }
+                if !std.text.is_alphanumeric(letter) && c != 46 && c != 91 && c != 93 { fail .Rejected }
+            }
+            initial = false
+        }
+        if !p.groups.insert(name) { fail .Rejected }
+        return true
+    }
+    let enabled = true
+    let seen: Set<u32> = Set.new()
+    let last_disable = false
+    loop {
+        let c = take(mut p)?
+        if c == 58 || c == 41 {
+            if last_disable || seen.is_empty() { fail .Rejected }
+            return c == 58
+        }
+        if !seen.insert(c) { fail .Rejected }
+        last_disable = c == 45
+        match c {
+            45 => { enabled = false }, 105 => { p.flags.insensitive = enabled },
+            117 => { p.flags.unicode = enabled }, 109 => { p.flags.multiline = enabled },
+            115 => { p.flags.dot_all = enabled }, 120 => { p.flags.extended = enabled },
+            82 => { p.flags.crlf = enabled }, 85 => {}, _ => fail .Rejected
+        }
+    }
+}
+
+priv fn word_check(mut p: ParseState, c: u32) -> RegexOp fails { Invalid } {
+    if p.flags.unicode { p.boundary = true }
+    if c == 60 { return .Left }
+    if c == 62 { return .Right }
+    if c == 66 { return .NotWord }
+    if peek(p) == 123 && in_chars(peek_next(p), "se") {
+        p.pos += 1
+        let name = inside(mut p, 125)?
+        return match name {
+            "start" => .Left, "end" => .Right, "start-half" => .LeftHalf, "end-half" => .RightHalf,
+            _ => fail .Rejected
+        }
+    }
+    .Word
+}
+
+priv fn regex_atom(mut p: ParseState, depth: u64) -> Option<u64> fails { Invalid } {
+    let c = take(mut p)?
+    if c == 40 {
+        let flags = p.flags
+        if !group_prefix(mut p)? { return .None }
+        let inner = expression(mut p, depth + 1)?
+        if !eat(mut p, 41) { fail .Rejected }
+        p.flags = flags
+        return .Some(inner)
+    }
+    if c == 91 {
+        let group = bracket_class(mut p, depth)?
+        let index = numbered_set(mut p, move group)?
+        return .Some(atom(mut p, .Class, index))
+    }
+    if c == 46 {
+        if !p.flags.unicode { fail .Rejected }
+        return .Some(atom(mut p, .Dot, 0))
+    }
+    if c == 94 || c == 36 { return .Some(atom(mut p, if c == 94 { .Start } else { .End }, 0)) }
+    if c == 92 {
+        let esc = take(mut p)?
+        if in_chars(esc, "dDsSwWpP") {
+            let index = escape_set(mut p, esc)?
+            return .Some(atom(mut p, .Class, index))
+        }
+        if esc == 65 || esc == 122 {
+            let absolute = if esc == 65 { RegexOp.Start } else { RegexOp.End }
+            return .Some(atom(mut p, absolute, 1))
+        }
+        if in_chars(esc, "bB<>") {
+            let op = word_check(mut p, esc)?
+            return .Some(atom(mut p, op, 0))
+        }
+        c = escaped(mut p, esc)?
+    }
+    if p.flags.insensitive { c = case_key(c, p.flags.unicode) }
+    .Some(atom(mut p, .Literal, c.to_u64()))
+}
+
+priv fn expression(mut p: ParseState, depth: u64) -> u64 fails { Invalid } {
+    if depth > 250 { fail .Rejected }
+    let alternatives: Vec<u64> = []
+    loop {
+        let terms: Vec<u64> = []
+        let repetitions: u64 = 0
+        loop {
+            skip_extended(mut p)
+            let ch = peek(p)
+            if ch == 41 || ch == 124 || ch == SCALAR_END { break }
+            if in_chars(ch, "+*?{") {
+                repetitions += 1
+                if terms.is_empty() || repetitions + depth > 250 { fail .Rejected }
+                let index = terms[terms.len()-1]
+                terms[terms.len()-1] = counted(mut p, index)?
+            } else {
+                repetitions = 0
+                if regex_atom(mut p, depth)? is .Some(index) { terms.push(index) }
+            }
+        }
+        if terms.len() == 1 { alternatives.push(terms[0]) }
+        else { alternatives.push(node(mut p, Expr { kind: .Concat, parts: terms })) }
+        if !eat(mut p, 124) { break }
+    }
+    if alternatives.len() == 1 { return alternatives[0] }
+    node(mut p, Expr { kind: .Either, parts: alternatives })
+}
+
+priv fn instruction(mut program: Vec<Code>, code: Code) -> u64 fails { Invalid } {
+    if program.len() >= 327680 { fail .Rejected }
+    let at = program.len()
+    program.push(code)
+    at
+}
+
+priv fn assemble(tree: Vec<Expr>, index: u64, next: u64, mut program: Vec<Code>, depth: u64) -> u64 fails { Invalid } {
+    if depth > 750 { fail .Rejected }
+    let e = tree[index]
+    let pos = next
+    match e.kind {
+        .Atom => {
+            let code = e.code
+            code.next = next
+            return instruction(mut program, code)?
+        },
+        .Concat => {
+            for i in 0..e.parts.len() {
+                pos = assemble(tree, e.parts[e.parts.len()-i-1], pos, mut program, depth+1)?
+            }
+        },
+        .Either => {
+            for i in 0..e.parts.len() {
+                let branch = assemble(tree, e.parts[i], next, mut program, depth+1)?
+                if i == 0 { pos = branch }
+                else { pos = instruction(mut program, Code { op: .Split, next: pos, value: branch })? }
+            }
+        },
+        .Repeat => {
+            if e.lo > 327680 || (e.hi != std.u64.MAX && e.hi > 327680) { fail .Rejected }
+            if e.hi == std.u64.MAX {
+                let start = instruction(mut program, Code { op: .Split, next })?
+                let repeated = assemble(tree, e.parts[0], start, mut program, depth+1)?
+                program[start].value = repeated
+                pos = start
+            } else {
+                for _ in e.lo..e.hi {
+                    let child = assemble(tree, e.parts[0], pos, mut program, depth+1)?
+                    pos = instruction(mut program, Code { op: .Split, next: pos, value: child })?
+                }
+            }
+            for _ in 0..e.lo {
+                let child = assemble(tree, e.parts[0], pos, mut program, depth+1)?
+                if child == pos { break }
+                pos = child
+            }
+        }
+    }
+    pos
+}
+
+priv fn compile_regex(text: str) -> Regex fails { Invalid } {
+    let p = ParseState {}
+    for c in text.chars() { p.text.push(c.to_u64().to_u32()) }
+    let root = expression(mut p, 0)?
+    if p.pos != p.text.len() { fail .Rejected }
+    let program: Vec<Code> = [Code { op: .Match }]
+    let begin = assemble(p.tree, root, 0, mut program, 0)?
+    let word = if p.boundary { unicode_class("perlword")? } else { CharSet {} }
+    Regex { classes: p.sets, program, begin, word }
+}

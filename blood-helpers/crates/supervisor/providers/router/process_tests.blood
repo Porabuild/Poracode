@@ -1,0 +1,86 @@
+namespace router
+
+priv fn admitted(directory: str, script: str, marker: str) -> supervisor.ExecdSpawnSpec
+    fails { supervisor.AdmissionError } {
+    let owner = supervisor.CustodyGuard.new(.{ bytes: [5u8; 32] }, .{ value: 1 })
+    let guard = supervisor.SupervisorAdmissionGuard.new(owner)
+    guard.admit(.{ thread_id: "fixture", command: "/bin/sh",
+        args: ["-c", script.clone(), "fixture", marker.clone()], cwd: directory.clone() })?
+}
+
+priv fn finish(mut r: provider_transport.Running<Protocol>, end: u64) -> std.bytes.Bytes
+    needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys, provider_child.Native } fails { std.sys.IoError, wire.Invalid } {
+    let result = std.bytes.Bytes.new()
+    while !r.done() && wire.milliseconds() < end {
+        let changed = r.poll(wire.milliseconds())?
+        result.push_bytes(r.output())
+        r.clear_output()
+        if !changed { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+    result
+}
+
+@target(os: "macos", os: "linux")
+test "opt_in_transport_eof_closes_stdin_before_killing_child" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let marker = tmp.join("stdin-ended")?
+        let spec = admitted(tmp.path(), r#"cat >/dev/null; printf ok > "$1""#, marker)?
+        let Binding { profile, protocol } = bind("one-shot")?
+        let started = wire.milliseconds()
+        let child = provider_transport.Running.open(spec, move profile, move protocol,
+            .{ graceful_stdin_eof: true }, started)?
+        defer provider_transport.Running.close(move child)
+        assert !child.host_closed(started)
+        let out = finish(mut child, started + 3000)?
+        assert child.done() && out.is_empty() && wire.milliseconds() - started <= 3000
+        assert std.sys.Fs.read_text(marker)? == "ok"
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "acp_parse_error_round_trips_before_normalized_stdio_messages" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let marker = tmp.join("parse-error.json")?
+        let script = r#"printf '{broken}\n'; IFS= read -r line; printf '%s\n' "$line" > "$1"
+            printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"fs/read_text_file","params":{"path":"/x","line":"bad"}}'"#
+        let spec = admitted(tmp.path(), script, marker)?
+        let Binding { profile, protocol } = bind("acp")?
+        let started = wire.milliseconds()
+        let child = provider_transport.Running.open(spec, move profile, move protocol, .{}, started)?
+        defer provider_transport.Running.close(move child)
+        let out = events(finish(mut child, started + 3000)?)?
+        assert child.done() && out.len() == 2
+        assert wire.string(out[0], "classification") == "request"
+        assert wire.field(wire.field(out[0], "raw"), "params") == wire.parse(r#"{"path":"/x"}"#)?
+        assert wire.string(out[1], "kind") == "exit" && wire.field(out[1], "code").as_u64() == .Some(0)
+        let answer = std.sys.Fs.read_text(marker)?
+        assert answer == "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}\n"
+    }
+}
+
+@target(os: "windows")
+test "Windows returns a wide exit code even for STILL_ACTIVE" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let shell = std.sys.Env.var_non_empty("COMSPEC") ?? "cmd.exe"
+        let owner = supervisor.CustodyGuard.new(.{ bytes: [3u8; 32] }, .{ value: 1 })
+        let guard = supervisor.SupervisorAdmissionGuard.new(owner)
+        let spec = guard.admit(.{ thread_id: "fixture", command: shell,
+            args: ["/d", "/c", "exit", "259"], cwd: tmp.path() })?
+        let Binding { profile, protocol } = bind("one-shot")?
+        let started = wire.milliseconds()
+        let child = provider_transport.Running.open(spec, move profile, move protocol, .{}, started)?
+        defer provider_transport.Running.close(move child)
+        let out = events(finish(mut child, started + 3000)?)?
+        assert child.done() && out.len() == 1
+        assert wire.string(out[0], "kind") == "exit"
+        assert wire.field(out[0], "code").as_i64() == .Some(259)
+        assert wire.field(out[0], "signal").is_null()
+    }
+}

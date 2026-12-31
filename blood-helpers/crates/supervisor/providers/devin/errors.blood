@@ -1,0 +1,52 @@
+namespace devin
+
+pub struct DevinRequestError {
+    pub code: i64,
+    pub message: str
+}
+
+pub struct DevinRpcError {
+    pub method: str,
+    pub code: i64,
+    pub message: str,
+    pub data: Option<std.json.Value>
+}
+
+pub enum DevinClientError {
+    Io(str),
+    MalformedJson { line: str, message: str },
+    InvalidMessage(str),
+    Rpc(DevinRpcError),
+    UnsupportedProtocolVersion { supported: u32, received: u32 },
+    Closed
+}
+
+// Never include the rejected wire line, server arguments or structured
+// failure data in the diagnostic that may reach a log.
+pub fn DevinClientError.describe(error: DevinClientError) -> str {
+    match error {
+        .Io(reason) => "Devin JSONL transport error: $reason",
+        .MalformedJson { message, .. } => "malformed Devin JSONL line: $message",
+        .InvalidMessage(reason) => "invalid Devin message: $reason",
+        .Rpc(e) => "Devin ${e.method} failed (${e.code}): ${e.message}",
+        .UnsupportedProtocolVersion { supported, received } =>
+            "Devin protocol version $received is incompatible with supported version $supported",
+        .Closed => "Devin closed the JSONL stream"
+    }
+}
+
+priv fn rpc_error(method: str, error: std.json.Value) -> DevinRpcError {
+    // serde_json represents the JSON spelling -0 as a float, not an i64.
+    let code = if error.get_view("code") is .Some(n) && n.as_i64() is .Some(i) &&
+        (i != 0 || n.encode() != "-0") { i } else { -32603i64 }
+    let message = if error.get_view("message") is .Some(value) && value.as_str() is .Some(s) {
+        s
+    } else { "Devin JSON-RPC error" }
+    DevinRpcError { method: method.clone(), code, message, data: (try error.get("data")).ok() }
+}
+
+priv fn line_error(move error: streams.LineError) -> DevinClientError {
+    if error.kind == .Malformed { return .MalformedJson { line: error.line, message: error.message } }
+    if error.kind == .Closed { return .Closed }
+    .Io(error.message)
+}

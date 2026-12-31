@@ -1,0 +1,153 @@
+namespace hostd_desktop_ipc
+
+test "desktop ipc v19 handshake role, 18 native ops, timeouts, and cancel" {
+    provide { oscrypto.Native } {
+        let dcfg = desktop_handshake_config(.Some("tok"), false)
+        assert dcfg.local_role == "supervisor"
+        assert verify_peer_hello_with_config("{\"kind\":\"hello\",\"protocolVersion\":1,\"role\":\"host\",\"token\":\"tok\"}", dcfg)
+        assert verify_peer_hello_with_config("{\"kind\":\"hello\",\"protocolVersion\":1,\"role\":\"main\",\"token\":\"tok\"}", dcfg)
+        assert !verify_peer_hello_with_config("{\"kind\":\"hello\",\"protocolVersion\":1,\"role\":\"supervisor\",\"token\":\"tok\"}", dcfg)
+
+        let pcfg = desktop_handshake_config(.None, true)
+        assert !pcfg.enforce_deadline
+        assert verify_peer_hello_with_config("{\"kind\":\"hello\",\"protocolVersion\":1,\"role\":\"main\"}", pcfg)
+
+        assert BACKEND_NATIVE_REQUEST_OPERATIONS.len() == 18
+        for op in BACKEND_NATIVE_REQUEST_OPERATIONS {
+            assert is_native_request_operation(op)
+        }
+        assert native_request_timeout_ms("thread-transfer") == 1205000
+        assert native_request_timeout_ms("experiment-workflow") == 1205000
+        assert native_request_timeout_ms("memory-sync") == 65000
+        assert native_request_timeout_ms("cross-host-thread-read") == 65000
+        assert native_request_timeout_ms("agent-vision") == 60000
+        assert native_request_timeout_ms("notify-user") == 60000
+
+        let mgr = NativeRequestManager.new()
+        assert mgr.begin_request("agent-vision", "{}", 100) is .Err(_)
+        mgr.set_attached(true)
+        match mgr.begin_request("agent-vision", "{\"threadId\":\"t1\"}", 100) {
+            .Ok((rid, frame)) => {
+                assert frame.contains("\"version\":19") && frame.contains("\"kind\":\"native-request\"")
+                assert mgr.resolve(rid, true, "{\"ok\":true}", "")
+                assert mgr.take_resolved(rid) is .Some(.Ok(_))
+            },
+            .Err(_) => assert false,
+        }
+        assert mgr.begin_request("thread-transfer", "{}", 100) is .Ok(_)
+        assert mgr.cancel_all("Backend host is disposing.") == 1
+        assert mgr.begin_request("agent-vision", "{}", 200) is .Err(_)
+    }
+}
+
+test "desktop ipc v19 envelope enforces version 19 and flat string error replies" {
+    let v18 = parse_host_request("{\"version\":18,\"id\":\"r1\",\"operation\":\"dispose\",\"payload\":{}}")
+    match v18 {
+        .Err(pe) => assert pe.kind is .VersionMismatch && pe.reply_id == .Some("r1"),
+        _ => assert false,
+    }
+    let bad_err = format_reply_err("r2", "boom")
+    assert bad_err == "{\"version\":19,\"kind\":\"reply\",\"replyTo\":\"r2\",\"ok\":false,\"error\":\"boom\"}"
+
+    let ok_req = parse_host_request("{\"version\":19,\"id\":\"r3\",\"operation\":\"call-service\",\"payload\":{\"name\":\"getLockedComputerUseStatus\",\"payload\":{}}}")
+    assert ok_req is .Ok(HostRequest { id: "r3", op: .CallService { name: "getLockedComputerUseStatus", .. } })
+
+    let bad_rev = parse_host_request("{\"version\":19,\"id\":\"r4\",\"operation\":\"revert-checkpoint\",\"payload\":{\"name\":\"other\",\"payload\":{}}}")
+    assert bad_rev is .Err(_)
+    let ok_rev = parse_host_request("{\"version\":19,\"id\":\"r5\",\"operation\":\"revert-checkpoint\",\"payload\":{\"name\":\"revertCheckpoint\",\"payload\":{\"threadId\":\"t\",\"checkpointItemId\":\"c\",\"operationKey\":\"k\"}}}")
+    assert ok_rev is .Ok(HostRequest { op: .RevertCheckpoint { .. }, .. })
+
+    assert BACKEND_DATABASE_PROCEDURE_NAMES.len() == 27
+    assert BACKEND_DATABASE_HOST_ONLY_PROCEDURE_NAMES.len() == 1
+    assert is_database_wire_procedure("dbGetTraySnapshot")
+    assert !is_direct_renderer_database_procedure("dbDeleteThread")
+    assert is_direct_renderer_database_procedure("dbGetProjects")
+    assert BACKEND_SETTINGS_PROCEDURE_NAMES.len() == 10
+    assert BACKEND_SERVICE_PROCEDURE_NAMES.len() == 50
+    for svc in BACKEND_SERVICE_PROCEDURE_NAMES {
+        assert is_service_procedure(svc)
+    }
+    assert THREAD_EXCLUSIVE_PROCEDURES.len() == 16
+    assert is_thread_exclusive_procedure("rollbackThreadConversation")
+    assert !is_thread_exclusive_procedure("readThread")
+}
+
+test "desktop ipc local control grant checks namespace, fence, kind, phase, and pid" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, hostd_core.FsNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-ipc-grant-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ns = std.path.join(tmp.path(), "profile")
+        let root = "$ns.host-v1"
+        let fence = "$ns.host-data.sqlite"
+        let owner_json = "$ns.host-owner.json"
+        let gen = "11111111-1111-4111-8111-111111111111"
+        std.sys.Fs.write(owner_json, std.bytes.of_str("{\"generation\":\"$gen\",\"kind\":\"desktop\",\"phase\":\"ready\",\"pid\":42}"))?
+
+        let grant = hostdb.parse_json("{\"version\":1,\"profileNamespace\":${hostd_core.json_escape(ns)},\"ownerGeneration\":\"$gen\"}")?
+        assert verify_desktop_host_control_grant(grant, root, .Some(fence.clone()), .Some(42)) is .Ok(_)
+        assert verify_desktop_host_control_grant(grant, root, .Some("/wrong/fence"), .Some(42)) is .Err(_)
+        assert verify_desktop_host_control_grant(grant, root, .Some(fence.clone()), .Some(99)) is .Err(_)
+
+        std.sys.Fs.write(owner_json, std.bytes.of_str("{\"generation\":\"$gen\",\"kind\":\"headless\",\"phase\":\"ready\",\"pid\":42}"))?
+        assert verify_desktop_host_control_grant(grant, root, .Some(fence.clone()), .None) is .Err(_)
+
+        std.sys.Fs.write(owner_json, std.bytes.of_str("{\"generation\":\"$gen\",\"kind\":\"desktop\",\"phase\":\"stopped\",\"pid\":42}"))?
+        assert verify_desktop_host_control_grant(grant, root, .Some(fence), .None) is .Err(_)
+    }
+}
+
+test "desktop ipc event bridge sticky plugin flag and 512 activity batch cap" {
+    let bridge = EventBridgeState.new()
+    let ev1 = hostdb.parse_json("{\"sequence\":10,\"pluginInventoryChanged\":true,\"settings\":{}}")?
+    let ev2 = hostdb.parse_json("{\"sequence\":12,\"settings\":{\"a\":1}}")?
+    assert bridge.map_bus_event("settings-changed", ev1, .Some(11)).is_none()
+    let delivered = bridge.map_bus_event("settings-changed", ev2, .Some(11))
+    assert delivered is .Some(j) && j.contains("\"pluginInventoryChanged\":true")
+    let ev3 = hostdb.parse_json("{\"sequence\":13,\"settings\":{\"a\":2}}")?
+    let next_ev = bridge.map_bus_event("settings-changed", ev3, .Some(11))
+    assert next_ev is .Some(j) && !j.contains("pluginInventoryChanged")
+
+    let proj = NativeThreadActivityProjection.new()
+    let i: u64 = 0
+    while i < 600 {
+        proj.record("t-$i", true, 1000)
+        i += 1
+    }
+    let b1 = proj.drain_batch(1050)
+    assert b1.len() == 512
+    assert proj.next_flush_ms == .Some(1050)
+    let b2 = proj.drain_batch(1050)
+    assert b2.len() == 88
+    assert proj.next_flush_ms.is_none()
+}
+
+test "desktop ipc remote access defaults, url rules, tailscale, and cu validation" {
+    let ra = DesktopRemoteAccessController.new("http://127.0.0.1:4100", "ws://127.0.0.1:4100/ws", "nightly", .None)
+    assert ra.lan_enabled
+    let legacy = hostdb.parse_json("{\"remoteAccessEnabled\":true,\"remoteAccessLanEnabled\":false}")?
+    ra.hydrate_settings(legacy)
+    assert ra.enabled && ra.lan_enabled
+    let explicit_off = hostdb.parse_json("{\"remoteAccessLanAllowed\":false}")?
+    ra.hydrate_settings(explicit_off)
+    assert !ra.lan_enabled
+
+    assert normalize_advertised_url_input("https://host.example:8443/") is .Ok(.Some("https://host.example:8443"))
+    assert normalize_advertised_url_input("") is .Ok(.None)
+    assert normalize_advertised_url_input("https://host.example/path") is .Err(_)
+    assert normalize_advertised_url_input("https://host.example?a=1") is .Err(_)
+    assert normalize_advertised_url_input("https://host.example#frag") is .Err(_)
+
+    assert build_pairing_url("http://127.0.0.1:4100", .None, "tok1", .None) == "http://127.0.0.1:4100/#token=tok1"
+    assert parse_tailscale_status_json("{\"BackendState\":\"Running\",\"Self\":{\"DNSName\":\"box.ts.net.\"}}").contains("\"dnsName\":\"box.ts.net\"")
+    assert parse_tailscale_status_json("{\"BackendState\":\"Stopped\"}").contains("\"daemon\":\"not-running\"")
+
+    let ok_cu = hostdb.parse_json("{\"threadIds\":[\"t-1\",\"t-2\"]}")?
+    assert validate_cu_thread_ids(ok_cu) is .Ok(_)
+    let bad_cu = hostdb.parse_json("{\"threadIds\":[\"t-1\",\"\"]}")?
+    assert validate_cu_thread_ids(bad_cu) is .Err(_)
+
+    assert checkpoint_files_intact(hostdb.parse_json("{\"a\":1}")?, hostdb.parse_json("{\"a\":1}")?)
+    assert !checkpoint_files_intact(hostdb.parse_json("{\"a\":1}")?, hostdb.parse_json("{\"a\":2}")?)
+    assert map_revert_provider_error(true) == "providerAmbiguous"
+    assert map_revert_provider_error(false) == "providerFailed"
+}

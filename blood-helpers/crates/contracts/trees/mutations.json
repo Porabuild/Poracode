@@ -1,0 +1,238 @@
+[
+  {
+    "path": "paths/components.blood",
+    "before": " || text.starts_with(\"./\")",
+    "after": " || text.starts_with(\"../\")",
+    "tests": ["accepts_only_nonempty_relative_paths_without_parent_components"]
+  },
+  {
+    "path": "paths/components.blood",
+    "before": "!name.contains(\":\") && !name.contains(\"\\0\")",
+    "after": "!name.contains(\"\\0\")",
+    "tests": ["lexical_validation_rejects_hostile_components"]
+  },
+  {
+    "path": "paths/components.blood",
+    "before": "!(windows && reserved(name))",
+    "after": "!(windows && name.is_empty() && reserved(name))",
+    "tests": ["rejects_lexically_hostile_paths"]
+  },
+  {
+    "path": "paths/components.blood",
+    "before": "if !valid_part(part, windows) { fail .Refused(.InvalidComponent) }",
+    "after": "if !valid_part(part, windows) { fail .Refused(.NotRelative) }",
+    "tests": ["a_nul_byte_never_names_the_root"]
+  },
+  {
+    "path": "paths/components.blood",
+    "before": "if !relative(path, windows) { fail .Refused(.NotRelative) }",
+    "after": "if !relative(path, windows) { fail .Refused(.InvalidComponent) }",
+    "tests": ["mutations_refuse_escaping_paths"]
+  },
+  {
+    "path": "paths/noise.blood",
+    "before": "wire.project_noise(name)",
+    "after": "name.ends_with(\"/\") || wire.project_noise(name)",
+    "tests": [
+      "an_ignored_folder_ignores_everything_below_it",
+      "project_noise_keeps_git_changes_that_matter"
+    ]
+  },
+  {
+    "path": "paths/noise.blood",
+    "before": "wire.git_noise(name)",
+    "after": "wire.project_noise(name)",
+    "tests": [
+      "build_gate_writes_are_quiet_but_similarly_named_refs_are_not",
+      "read_only_git_activity_is_quiet_in_both_git_directories",
+      "index_changes_are_observable_but_lock_files_are_noise"
+    ]
+  },
+  {
+    "path": "paths/handles.blood",
+    "before": "checked(Native.read(file.fd, mut buffer))?.to_u64()",
+    "after": "checked(Native.read(file.fd, mut buffer))?.to_u64().saturating_sub(1)",
+    "tests": [
+      "reads_nested_files_through_the_contained_walk",
+      "child_opens_chain_from_enumerated_dirs",
+      "case_and_separator_aliases_stay_contained",
+      "relative_symlinks_resolve_inside_the_root",
+      "traversal_unaffected_by_mutation_support"
+    ]
+  },
+  {
+    "path": "paths/handles.blood",
+    "before": "if mode is .Portable && !valid_part(name, std.os.target() is .Windows)",
+    "after": "if mode is .Portable && (kind[0] == 0 || !valid_part(name, std.os.target() is .Windows))",
+    "tests": [
+      "enumerates_entries_with_kinds",
+      "independent_enumerations_do_not_share_scan_state",
+      "follow_contained_resolves_contained_junctions"
+    ]
+  },
+  {
+    "path": "paths/handles.blood",
+    "before": "if policy == .FollowContained { follow(root.anchor, names, true)? }",
+    "after": "if policy == .Reject { follow(root.anchor, names, true)? }",
+    "tests": [
+      "reject_policy_refuses_junctions_at_every_position",
+      "follow_contained_refuses_escapes",
+      "rename_race_never_escapes_the_root"
+    ]
+  },
+  {
+    "path": "paths/resolve.blood",
+    "before": "if links > 63 { fail .Refused(.DepthLimit) }\n        } else if links > 40",
+    "after": "if links > 80 { fail .Refused(.DepthLimit) }\n        } else if links > 80",
+    "tests": ["link_loops_hit_the_depth_bound"]
+  },
+  {
+    "path": "paths/handles.blood",
+    "before": "Native.write(file.fd, data)",
+    "after": "Native.write(file.fd, data[0..data.len().saturating_sub(1)])",
+    "tests": ["create_file_new_creates_and_writes"]
+  },
+  {
+    "path": "paths/mutations.blood",
+    "before": "Native.open(p.fd, p.name, CREATE)",
+    "after": "Native.open(p.fd, p.name, WRITE)",
+    "tests": ["create_file_new_refuses_existing_file", "create_file_new_refuses_existing_symlink"]
+  },
+  {
+    "path": "paths/native.blood",
+    "before": "-10002 => fail .Refused(.ReparsePoint)",
+    "after": "-10002 => fail .Io(40)",
+    "tests": [
+      "create_file_new_rejects_symlinked_parent",
+      "open_file_write_rejects_symlink",
+      "remove_dir_all_refuses_symlink_target",
+      "contained_walk_follows_links_only_under_the_authorized_root"
+    ]
+  },
+  {
+    "path": "paths/handles.blood",
+    "before": "Native.truncate(file.fd, size)",
+    "after": "Native.truncate(file.fd, size.saturating_add(1))",
+    "tests": ["open_file_write_does_not_truncate_at_open"]
+  },
+  {
+    "path": "paths/mutations.blood",
+    "before": "if !recursive {",
+    "after": "if !recursive || parts.len() > 1 {",
+    "tests": ["create_dir_single_and_recursive"]
+  },
+  {
+    "path": "paths/mutations.blood",
+    "before": "Native.change(p.fd, p.name, 1)",
+    "after": "Native.change(p.fd, p.name, 2)",
+    "tests": ["remove_file_unlinks_symlink_not_target", "remove_file_refuses_directory"]
+  },
+  {
+    "path": "paths/mutations.blood",
+    "before": "let _ = checked(Native.change(p.fd, p.name, 2))?",
+    "after": "let _ = checked(Native.change(p.fd, p.name, 1))?",
+    "tests": ["remove_dir_requires_empty"]
+  },
+  {
+    "path": "paths/mutations.blood",
+    "before": "} else {\n                let _ = checked(Native.change(parent, entry.name, 1))?",
+    "after": "} else {\n                let _ = checked(Native.change(parent, entry.name, if entry.kind == .Symlink { 2 } else { 1 }))?",
+    "tests": [
+      "remove_dir_all_never_follows_escaping_symlinks",
+      "remove_dir_all_under_rename_storm_stays_contained"
+    ]
+  },
+  {
+    "path": "paths/mutations.blood",
+    "before": "Native.rename(src.fd, src.name, dst.fd, dst.name,",
+    "after": "Native.rename(src.fd, src.name, src.fd, dst.name,",
+    "tests": ["rename_within_and_across_directories"]
+  },
+  {
+    "path": "paths/mutations.blood",
+    "before": "rename_checked(root, from, to, false)?",
+    "after": "rename_checked(root, from, to, true)?",
+    "tests": ["rename_replaces_existing_file"]
+  },
+  {
+    "path": "paths/mutations.blood",
+    "before": "Native.stat_at(src.fd, src.name, mut info) == 0 && info.kind == 2",
+    "after": "Native.stat_at(src.fd, src.name, mut info) == 0 && info.kind == 3",
+    "tests": ["rename_refuses_symlink_source"]
+  },
+  {
+    "path": "watch/filter.blood",
+    "before": "if event.need_rescan() || event.paths.is_empty()",
+    "after": "if event.paths.is_empty()",
+    "tests": ["drops_only_what_every_containing_root_ignores"]
+  },
+  {
+    "path": "watch/filter.blood",
+    "before": "(!changes_folder(event.kind) || wire.git_noise(\"$name/\"))",
+    "after": "(!changes_folder(event.kind) || wire.git_noise(name))",
+    "tests": ["a_linked_checkout_counts_only_when_it_comes_or_goes"]
+  },
+  {
+    "path": "watch/filter.blood",
+    "before": "if windows { std.text.ascii_lower_str(name) }",
+    "after": "if !windows { std.text.ascii_lower_str(name) }",
+    "tests": ["root_spelling_ignores_ascii_case_but_the_rules_do_not"]
+  },
+  {
+    "path": "watch/folders.blood",
+    "before": "level.retain { path => !filter.ignores(path, true) }",
+    "after": "level.retain { path => !filter.ignores(path, false) }",
+    "tests": ["registers_only_folders_that_matter", "dropping_a_root_never_watches_what_it_ignored"]
+  },
+  {
+    "path": "watch/folders.blood",
+    "before": "if removed {",
+    "after": "if removed && event.kind == .RemovedFile {",
+    "tests": [
+      "follows_created_moved_replaced_and_removed_folders",
+      "follows_linked_checkouts_that_come_go_and_return"
+    ]
+  },
+  {
+    "path": "watch/folders.blood",
+    "before": "if is_registered(t, start)",
+    "after": "if t.registered.contains(start)",
+    "tests": ["covers_a_root_inside_an_ignored_folder_even_when_recreated"]
+  },
+  {
+    "path": "watch/folders.blood",
+    "before": "if wd < 0 { return }",
+    "after": "if wd < -1 { return }",
+    "tests": [
+      "one_folder_that_cannot_be_watched_does_not_cost_the_others",
+      "a_missing_root_is_an_error_and_leaves_nothing_behind"
+    ]
+  },
+  {
+    "path": "watch/folders.blood",
+    "before": "!is_registered(t, path) || filter.ignores(path, true)",
+    "after": "!is_registered(t, path) && filter.ignores(path, true)",
+    "tests": ["overlapping_roots_release_only_their_own_folders"]
+  },
+  {
+    "path": "paths/mutations.blood",
+    "before": "let child = Native.open(parent, name, ENTER)",
+    "after": "let child = Native.open(parent, name, DIRECTORY)",
+    "tests": ["create_dir_rejects_symlinked_intermediate"]
+  },
+  {
+    "path": "watch/linux.blood",
+    "before": "if mask & 0x100 != 0 { return .Some(if dir { .AddedFolder } else { .AddedFile }) }",
+    "after": "if mask & 0x100 != 0 { return .Some(.Rescan) }",
+    "tests": [
+      "covers_a_root_inside_an_ignored_folder_even_when_recreated",
+      "follows_linked_checkouts_that_come_go_and_return"
+    ]
+  },
+  {
+    "path": "paths/handles.blood",
+    "before": "if !native_component(entry.name)",
+    "after": "if entry.name.is_empty()",
+    "tests": ["native descent refuses fabricated relative paths and separators"]
+  }
+]

@@ -1,0 +1,24 @@
+namespace supervisor
+
+pub struct AgentEventAcceptance {
+    pub envelope: hook_contract.AgentEventEnvelope,
+    pub disposition: hook_contract.AgentEventDisposition,
+    pub transition: Option<hook_contract.AgentEventStateChange>
+}
+
+pub fn AgentEventAcceptance.http_status(event: AgentEventAcceptance) -> u16 {
+    event.disposition.http_status()
+}
+
+pub fn AgentEventAcceptance.routing_key(event: AgentEventAcceptance) -> Option<hook_contract.RoutingKey> from { event } {
+    event.envelope.routing_key()
+}
+
+@derive(Copy)
+pub struct HookCoordinator {}
+
+pub fn HookCoordinator.accept(body: [u8]) -> AgentEventAcceptance fails { hook_contract.HookEventRejection } {
+    let validated = hook_contract.validate_agent_event(body)?
+    let transition = hook_contract.intent_to_state(validated.envelope.intent)
+    AgentEventAcceptance { envelope: validated.envelope, disposition: validated.disposition, transition }
+}

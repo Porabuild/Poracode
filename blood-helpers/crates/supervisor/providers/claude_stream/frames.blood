@@ -1,0 +1,137 @@
+namespace claude_stream
+
+pub enum ClaudeStreamError {
+    Io(str),
+    MalformedJson { line: str, message: str },
+    InvalidMessage(str),
+    Closed
+}
+
+// Raw lines may contain headers, secrets and server configuration. Diagnostics
+// expose parser locations and local validation errors, never the original line.
+impl std.Show for ClaudeStreamError {
+    fn show(error: ClaudeStreamError, mut out: str) {
+        match error {
+            .Io(message) => out.push("Claude stream transport error: $message"),
+            .MalformedJson { message, .. } => out.push("malformed Claude stream-json line: $message"),
+            .InvalidMessage(message) => out.push("invalid Claude stream frame: $message"),
+            .Closed => out.push("Claude CLI closed the stream-json stream")
+        }
+    }
+}
+
+pub struct ClaudeUsage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_creation_input_tokens: Option<u64>,
+    pub cache_read_input_tokens: Option<u64>,
+    pub raw: std.json.Value
+}
+
+pub struct ClaudeSystem {
+    pub subtype: str,
+    pub session_id: Option<str>,
+    pub model: Option<str>,
+    pub tools: Vec<str>,
+    pub cwd: Option<str>,
+    pub raw: std.json.Value
+}
+
+pub struct ClaudeResult {
+    pub subtype: str,
+    pub is_error: bool,
+    pub result: Option<str>,
+    pub usage: Option<ClaudeUsage>,
+    pub total_cost_usd: Option<f64>,
+    pub duration_ms: Option<u64>,
+    pub duration_api_ms: Option<u64>,
+    pub num_turns: Option<u64>,
+    pub model_usage: Option<std.json.Value>,
+    pub errors: Vec<str>,
+    pub session_id: Option<str>,
+    pub raw: std.json.Value
+}
+
+pub fn ClaudeResult.is_success(result: ClaudeResult) -> bool { !result.is_error }
+
+pub enum ClaudeStreamFrame {
+    System(ClaudeSystem),
+    Assistant(ClaudeAssistant),
+    ControlRequest(ClaudeControlRequest),
+    ControlResponse(ClaudeControlResponse),
+    Result(ClaudeResult),
+    Other { frame_type: str, raw: std.json.Value }
+}
+
+priv fn text(value: std.json.Value, key: str) -> Option<str> {
+    let .Some(field) = value.get_view(key) else { return .None }
+    field.as_str()
+}
+
+priv fn required(value: std.json.Value, key: str) -> str fails { ClaudeStreamError } {
+    let .Some(s) = text(value, key) else { fail .InvalidMessage("frame is missing the string field $key") }
+    s
+}
+
+priv fn number(value: std.json.Value, key: str) -> Option<u64> {
+    let .Some(field) = value.get_view(key) else { return .None }
+    field.as_u64()
+}
+
+priv fn optional(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Some(field) = value.get_view(key) else { return .None }
+    .Some(field.to_owned())
+}
+
+priv fn strings(value: std.json.Value, key: str) -> Vec<str> {
+    let list: Vec<str> = []
+    if value.get_view(key) is .Some(field) && field is .List { items } {
+        for i in 0..items.len() {
+            if items[i].as_str() is .Some(s) { list.push(s) }
+        }
+    }
+    list
+}
+
+priv fn usage(value: std.json.Value) -> Option<ClaudeUsage> {
+    let .Some(raw) = value.get_view("usage") else { return .None }
+    if !raw.is_object() { return .None }
+    .Some(ClaudeUsage {
+        input_tokens: number(raw, "input_tokens"),
+        output_tokens: number(raw, "output_tokens"),
+        cache_creation_input_tokens: number(raw, "cache_creation_input_tokens"),
+        cache_read_input_tokens: number(raw, "cache_read_input_tokens"),
+        raw: raw.to_owned()
+    })
+}
+
+priv fn system_frame(move raw: std.json.Value) -> ClaudeSystem {
+    ClaudeSystem {
+        subtype: wire.string(raw, "subtype"), session_id: text(raw, "session_id"),
+        model: text(raw, "model"), tools: strings(raw, "tools"), cwd: text(raw, "cwd"), raw
+    }
+}
+
+priv fn result_frame(move raw: std.json.Value) -> ClaudeResult fails { ClaudeStreamError } {
+    ClaudeResult {
+        subtype: required(raw, "subtype")?,
+        is_error: wire.field(raw, "is_error").as_bool() ?? false,
+        result: text(raw, "result"), usage: usage(raw),
+        total_cost_usd: wire.field(raw, "total_cost_usd").as_f64(),
+        duration_ms: number(raw, "duration_ms"), duration_api_ms: number(raw, "duration_api_ms"),
+        num_turns: number(raw, "num_turns"), model_usage: optional(raw, "modelUsage"),
+        errors: strings(raw, "errors"), session_id: text(raw, "session_id"), raw
+    }
+}
+
+pub fn parse_frame(move raw: std.json.Value) -> ClaudeStreamFrame fails { ClaudeStreamError } {
+    let .Some(kind) = text(raw, "type") else { fail .InvalidMessage("stream-json frame is missing a string type") }
+    match kind {
+        "system" => .System(system_frame(move raw)),
+        "assistant" => .Assistant(assistant_frame(move raw)?),
+        "control_request" => .ControlRequest(control_request(move raw)?),
+        "control_response" => .ControlResponse(control_response(move raw)?),
+        "result" => .Result(result_frame(move raw)?),
+        _ => .Other { frame_type: kind, raw }
+    }
+}

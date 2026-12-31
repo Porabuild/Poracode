@@ -1,0 +1,372 @@
+namespace hostd_admin
+
+priv fn is_reserved_mcp_name(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name.trim())
+    lower == "browser" || lower == "crossagents" || lower == "chrome" || lower == "computer_use" || lower == "poracode"
+}
+
+priv fn valid_mcp_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 { return false }
+    let first = name.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || (first >= 48 && first <= 57)) { return false }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 46 || b == 45
+        if !ok { return false }
+    }
+    !is_reserved_mcp_name(name)
+}
+
+pub fn mcp_revision(secret: [u8], server: hostdb.J) -> Result<str, str>
+    needs { oscrypto.Native } {
+    hmac_revision(secret, "mcp-v1", server)
+}
+
+pub fn mcp_auth_revision(secret: [u8], server: hostdb.J) -> Result<str, str>
+    needs { oscrypto.Native } {
+    hmac_revision(secret, "mcp-auth-v1", server)
+}
+
+priv fn read_mcp_servers(settings: hostdb.J) -> Result<Vec<hostdb.J>, str> {
+    let out: Vec<hostdb.J> = []
+    if settings.get("mcpServers") is .Some(arr) {
+        let .Some(items) = arr.as_array() else { return .Err("Stored MCP server list is invalid.") }
+        for item in items { out.push(item.clone()) }
+    }
+    .Ok(out)
+}
+
+priv fn mcp_servers_to_j(servers: Vec<hostdb.J>) -> hostdb.J {
+    let arr = hostdb.J.array()
+    for s in servers { arr.push(s.clone()) }
+    arr
+}
+
+priv fn find_unique_mcp_idx(servers: Vec<hostdb.J>, server_id: str) -> Result<u64, str> {
+    let found: Option<u64> = .None
+    for i in 0..servers.len() {
+        if servers[i].owned_at("id") == .Some(server_id.clone()) {
+            if found.is_some() {
+                return .Err("More than one saved MCP server uses this ID. Repair duplicate IDs in the saved configuration; no server was selected.")
+            }
+            found = .Some(i)
+        }
+    }
+    match found {
+        .Some(i) => .Ok(i),
+        .None => .Err("Saved MCP server not found. Run mcp list; use its exact ID, not its name."),
+    }
+}
+
+priv fn assert_unique_mcp_name(servers: Vec<hostdb.J>, server_id: str, name: str) -> Result<(), str> {
+    let lower = std.text.ascii_lower_str(name.trim())
+    for other in servers {
+        if other.owned_at("id") == .Some(server_id.clone()) { continue }
+        if std.text.ascii_lower_str((other.owned_at("name") ?? "").trim()) == lower {
+            return .Err("A saved MCP server already uses this name. Choose a unique name; no other server was replaced.")
+        }
+    }
+    .Ok(())
+}
+
+priv fn summarize_mcp_server(server: hostdb.J) -> Result<hostdb.J, str> {
+    if !server.is_object() { return .Err("Corrupted MCP server entry.") }
+    let id = req_nonempty_str(server, "id", HOST_ADMIN_MAX_REQUEST_BYTES)?
+    let name = req_nonempty_str(server, "name", HOST_ADMIN_MAX_REQUEST_BYTES)?
+    let enabled = server.bool_at("enabled") != .Some(false)
+    let tr_type = if server.get("transport") is .Some(tr) && tr.is_object() {
+        tr.owned_at("type") ?? "stdio"
+    } else { "stdio" }
+    let timeout_ms = match server.unsigned_at("timeoutMs") {
+        .Some(t) => if t > 0 { t } else { 30000 },
+        .None => 30000,
+    }
+    let disabled_count: i64 = match server.array_at("disabledTools") {
+        .Some(arr) => arr.len().to_i64(),
+        .None => 0,
+    }
+    let out = hostdb.J.object()
+    out.set_text("id", id)
+    out.set_text("name", name)
+    out.set("enabled", .Bool(enabled))
+    out.set_text("transport", tr_type)
+    out.set("timeoutMs", .Int(timeout_ms.to_i64()))
+    out.set("disabledToolCount", .Int(disabled_count))
+    .Ok(out)
+}
+
+priv fn seal_mcp_kv(obj: hostdb.J, is_headers: bool, kr: hostd_agent_profiles.SecretKeyring) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    if !obj.is_object() { return .Err("Invalid MCP definition field.") }
+    let out = hostdb.J.object()
+    let seen_lower: Vec<str> = []
+    for k in obj.keys() {
+        if k.is_empty() || k == "__proto__" { return .Err("Unsupported MCP value name.") }
+        if is_headers {
+            if !is_valid_http_header_name(k) { return .Err("Invalid MCP server headers.") }
+            let lk = std.text.ascii_lower_str(k)
+            if seen_lower.contains(lk) { return .Err("Invalid MCP server headers.") }
+            seen_lower.push(lk)
+        }
+        let .Some(sv) = obj.str_at(k) else { return .Err("MCP value for '$k' must be a string.") }
+        let plain = sv.to_owned()
+        if is_headers && !is_valid_http_header_value(plain) { return .Err("Invalid MCP server headers.") }
+        if has_encrypted_secret_prefix(plain) {
+            return .Err("Enter plaintext MCP values; stored ciphertext cannot be imported.")
+        }
+        out.set_text(k, kr.seal(plain)?)
+    }
+    .Ok(out)
+}
+
+priv fn validate_submitted_mcp(server: hostdb.J, kr: hostd_agent_profiles.SecretKeyring) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    kr.assert_can_persist_secrets()?
+    if !server.is_object() { return .Err("Missing server definition.") }
+    for key in server.keys() {
+        match key {
+            "id" | "name" | "description" | "enabled" | "timeoutMs" | "disabledTools" | "transport" => {},
+            _ => return .Err("Unsupported MCP definition field '$key'."),
+        }
+    }
+    let id = req_nonempty_str(server, "id", HOST_ADMIN_MAX_REQUEST_BYTES)?
+    let name = req_nonempty_str(server, "name", HOST_ADMIN_MAX_REQUEST_BYTES)?
+    if !valid_mcp_name(name) { return .Err("Invalid MCP server name.") }
+    let desc = if server.has("description") {
+        let .Some(s) = server.str_at("description") else { return .Err("Invalid MCP definition field 'description'.") }
+        s.to_owned()
+    } else { "" }
+    let enabled = if server.has("enabled") {
+        let .Some(b) = server.bool_at("enabled") else { return .Err("Invalid MCP definition field 'enabled'.") }
+        b
+    } else { true }
+    let timeout_ms = if server.has("timeoutMs") {
+        let .Some(n) = server.unsigned_at("timeoutMs") else { return .Err("Invalid MCP definition field 'timeoutMs'.") }
+        if n == 0 { return .Err("Invalid MCP definition field 'timeoutMs'.") }
+        n
+    } else { 30000 }
+    let .Some(tr_v) = server.get("transport") else { return .Err("Missing MCP server transport.") }
+    if !tr_v.is_object() { return .Err("Missing MCP server transport.") }
+    if tr_v.to_owned().serde().contains(REDACTED_MARKER) {
+        return .Err("Full MCP definitions require explicit values, not redaction markers. No stored credentials were copied.")
+    }
+    let kind = req_nonempty_str(tr_v, "type", 32)?
+    let tr_out = hostdb.J.object()
+    if kind == "stdio" {
+        for tk in tr_v.keys() {
+            match tk { "type" | "command" | "args" | "env" | "cwd" => {}, _ => return .Err("Unsupported MCP definition field '$tk'.") }
+        }
+        let cmd = req_nonempty_str(tr_v, "command", HOST_ADMIN_MAX_REQUEST_BYTES)?
+        tr_out.set_text("type", "stdio")
+        tr_out.set_text("command", cmd)
+        let args_out = hostdb.J.array()
+        if tr_v.has("args") {
+            let .Some(arr) = tr_v.array_at("args") else { return .Err("Invalid MCP definition field 'args'.") }
+            for a in arr {
+                let .Some(s) = a.as_str() else { return .Err("Invalid MCP definition field 'args'.") }
+                args_out.push(.Str(s.to_owned()))
+            }
+        }
+        tr_out.set("args", move args_out)
+        let env_out = if tr_v.get("env") is .Some(ev) { seal_mcp_kv(ev, false, kr)? } else { hostdb.J.object() }
+        tr_out.set("env", move env_out)
+        if tr_v.has("cwd") { tr_out.set_text("cwd", req_nonempty_str(tr_v, "cwd", HOST_ADMIN_MAX_REQUEST_BYTES)?) }
+    } else if kind == "http" || kind == "sse" {
+        for tk in tr_v.keys() {
+            match tk { "type" | "url" | "headers" => {}, _ => return .Err("Unsupported MCP definition field '$tk'.") }
+        }
+        let url = req_nonempty_str(tr_v, "url", HOST_ADMIN_MAX_REQUEST_BYTES)?
+        if !valid_http_mcp_url(url) { return .Err("Invalid MCP server URL.") }
+        tr_out.set_text("type", kind)
+        tr_out.set_text("url", url)
+        let hdr_out = if tr_v.get("headers") is .Some(hv) { seal_mcp_kv(hv, true, kr)? } else { hostdb.J.object() }
+        tr_out.set("headers", move hdr_out)
+    } else {
+        return .Err("Unsupported MCP transport type '$kind'.")
+    }
+    let out = hostdb.J.object()
+    out.set_text("id", id)
+    out.set_text("name", name)
+    out.set_text("description", desc)
+    out.set("enabled", .Bool(enabled))
+    out.set("timeoutMs", .Int(timeout_ms.to_i64()))
+    if server.has("disabledTools") {
+        let .Some(arr) = server.array_at("disabledTools") else { return .Err("Invalid MCP definition field 'disabledTools'.") }
+        let dt_out: Vec<str> = []
+        for item in arr {
+            let .Some(s) = item.as_str() else { return .Err("Invalid MCP definition field 'disabledTools'.") }
+            if s.is_empty() { return .Err("Invalid MCP definition field 'disabledTools'.") }
+            dt_out.push(s.to_owned())
+        }
+        out.set("disabledTools", hostdb.J.strings(dt_out))
+    }
+    out.set("transport", move tr_out)
+    .Ok(out)
+}
+
+pub fn handle_mcp_list(svc: HostAdminService) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let out_arr = hostdb.J.array()
+    for s in read_mcp_servers(settings)? { out_arr.push(summarize_mcp_server(s)?) }
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_INVENTORY_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "saved-user")
+    out.set("servers", move out_arr)
+    .Ok(out)
+}
+
+pub fn handle_mcp_inspect(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let sid = req_nonempty_str(command, "serverId", 256)?
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let servers = read_mcp_servers(settings)?
+    let srv = servers[find_unique_mcp_idx(servers, sid)?].clone()
+    let obj = summarize_mcp_server(srv)?
+    let tr = srv.copy_at("transport")
+    let is_stdio = tr.str_at("type") == .Some("stdio")
+    let env_names: Vec<str> = if is_stdio && tr.get("env") is .Some(eo) && eo.is_object() { eo.keys() } else { [] }
+    let hdr_names: Vec<str> = if !is_stdio && tr.get("headers") is .Some(ho) && ho.is_object() { ho.keys() } else { [] }
+    let disabled: Vec<str> = []
+    if srv.array_at("disabledTools") is .Some(arr) {
+        for item in arr {
+            if item.as_str() is .Some(s) { disabled.push(s.to_owned()) }
+        }
+    }
+    obj.set("environmentNames", hostdb.J.strings(env_names))
+    obj.set("headerNames", hostdb.J.strings(hdr_names))
+    obj.set("disabledTools", hostdb.J.strings(disabled))
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_INVENTORY_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "saved-user")
+    out.set("server", move obj)
+    .Ok(out)
+}
+
+pub fn handle_mcp_check_add(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let sid = req_nonempty_str(command, "serverId", HOST_ADMIN_MAX_REQUEST_BYTES)?
+    let name = req_nonempty_str(command, "name", HOST_ADMIN_MAX_REQUEST_BYTES)?
+    if !valid_mcp_name(name) { return .Err("Invalid MCP server name.") }
+    load_keyring(svc)?.assert_can_persist_secrets()?
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let lower_name = std.text.ascii_lower_str(name)
+    for s in read_mcp_servers(settings)? {
+        if s.owned_at("id") == .Some(sid.clone()) || std.text.ascii_lower_str((s.owned_at("name") ?? "").trim()) == lower_name {
+            return .Err("A saved user MCP server already uses this ID or name. Use mcp configure for replacement; no values were collected or saved.")
+        }
+    }
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_INVENTORY_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "saved-user")
+    out.set("checked", .Bool(true))
+    out.set_text("serverId", sid)
+    out.set_text("name", name)
+    .Ok(out)
+}
+
+pub fn handle_mcp_prepare_configuration(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let sid = req_nonempty_str(command, "serverId", 256)?
+    load_keyring(svc)?.assert_can_persist_secrets()?
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let servers = read_mcp_servers(settings)?
+    let srv = servers[find_unique_mcp_idx(servers, sid)?].clone()
+    let summary = summarize_mcp_server(srv)?
+    summary.set_text("serverRevision", mcp_revision(svc.hmac_secret, srv)?)
+    .Ok(summary)
+}
+
+pub fn handle_mcp_add(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let .Some(sv) = command.get("server") else { return .Err("Missing server definition.") }
+    let kr = load_keyring(svc)?
+    let valid = validate_submitted_mcp(sv.to_owned(), kr)?
+    let sid = valid.owned_at("id") ?? ""
+    let sname = valid.owned_at("name") ?? ""
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let servers = read_mcp_servers(settings)?
+    for ex in servers {
+        if ex.owned_at("id") == .Some(sid.clone()) {
+            return .Err("A saved MCP server already uses this ID. Use mcp configure with its exact ID.")
+        }
+    }
+    assert_unique_mcp_name(servers, sid, sname)?
+    servers.push(valid)
+    let next_settings = settings.clone()
+    next_settings.set("mcpServers", mcp_servers_to_j(servers))
+    write_settings_doc(svc.settings, svc.db, svc.bus, next_settings)?
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_MCP_DEFINITION_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "saved-user")
+    out.set_text("change", "add")
+    out.set_text("serverId", sid)
+    .Ok(out)
+}
+
+pub fn handle_mcp_configure_checked(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let exp_rev = req_sha256_hex(command, "expectedServerRevision")?
+    let .Some(sv) = command.get("server") else { return .Err("Missing server definition.") }
+    let kr = load_keyring(svc)?
+    let valid = validate_submitted_mcp(sv.to_owned(), kr)?
+    let sid = valid.owned_at("id") ?? ""
+    let sname = valid.owned_at("name") ?? ""
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let servers = read_mcp_servers(settings)?
+    let idx = find_unique_mcp_idx(servers, sid)?
+    let cur_rev = mcp_revision(svc.hmac_secret, servers[idx])?
+    if !oscrypto.same(std.bytes.of_str(cur_rev), std.bytes.of_str(exp_rev)) {
+        return .Err("The selected MCP server changed. Nothing was saved; run mcp configure again and review its definition.")
+    }
+    assert_unique_mcp_name(servers, sid, sname)?
+    servers[idx] = valid
+    let next_settings = settings.clone()
+    next_settings.set("mcpServers", mcp_servers_to_j(servers))
+    write_settings_doc(svc.settings, svc.db, svc.bus, next_settings)?
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_MCP_DEFINITION_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "saved-user")
+    out.set_text("change", "configure")
+    out.set_text("serverId", sid)
+    .Ok(out)
+}
+
+pub fn handle_mcp_set_enabled(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let sid = req_nonempty_str(command, "serverId", 256)?
+    let .Some(enabled) = command.bool_at("enabled") else { return .Err("Missing enabled boolean.") }
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let servers = read_mcp_servers(settings)?
+    let idx = find_unique_mcp_idx(servers, sid)?
+    servers[idx].set("enabled", .Bool(enabled))
+    let next_settings = settings.clone()
+    next_settings.set("mcpServers", mcp_servers_to_j(servers))
+    write_settings_doc(svc.settings, svc.db, svc.bus, next_settings)?
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_MCP_CHANGE_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "saved-user")
+    out.set_text("serverId", sid)
+    out.set_text("change", "set-enabled")
+    out.set("enabled", .Bool(enabled))
+    .Ok(out)
+}
+
+pub fn handle_mcp_remove(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let sid = req_nonempty_str(command, "serverId", 256)?
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let servers = read_mcp_servers(settings)?
+    let idx = find_unique_mcp_idx(servers, sid)?
+    let kept: Vec<hostdb.J> = []
+    for i in 0..servers.len() { if i != idx { kept.push(servers[i].clone()) } }
+    let next_settings = settings.clone()
+    next_settings.set("mcpServers", mcp_servers_to_j(kept))
+    write_settings_doc(svc.settings, svc.db, svc.bus, next_settings)?
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_MCP_CHANGE_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "saved-user")
+    out.set_text("serverId", sid)
+    out.set_text("change", "remove")
+    .Ok(out)
+}

@@ -228,7 +228,10 @@ mod launcher {
                     command.env(key, value);
                 }
             }
+            // The v2 scheduled task pins exactly the Rust images above.
+            // A settings change cannot substitute an unpinned service binary.
             command
+                .env("PORACODE_PINNED_SERVICE_V2", "1")
                 .env("PORACODE_BASE_DIR", &profile)
                 .arg("serve")
                 .arg("--root")

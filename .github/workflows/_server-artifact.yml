@@ -27,6 +27,10 @@ on:
         required: false
         type: string
         default: ""
+      channel:
+        description: "Release channel for optional dual-helper resources"
+        type: string
+        default: stable
       require_targets:
         description: "Comma-separated Linux glibc shapes advertised by the Linux leg"
         required: false
@@ -63,6 +67,7 @@ permissions:
   actions: read
 
 env:
+  PORACODE_INCLUDE_BLOOD_HELPERS: ${{ inputs.channel == 'nightly' && '1' || '0' }}
   # Release runners are disposable single checkouts; keep native rebuilds on
   # this checkout instead of the shared global virtual store.
   BUN_INSTALL_GLOBAL_STORE: "0"
@@ -123,7 +128,6 @@ jobs:
             resources/credstore
             resources/hostdb-writer
             resources/hostd
-            resources/cli
             resources/relay
             resources/wsl-helpers/usage-scanner
             resources/wsl-helpers/hook
@@ -142,7 +146,6 @@ jobs:
             resources/credstore
             resources/hostdb-writer
             resources/hostd
-            resources/cli
             resources/relay
             resources/wsl-helpers/usage-scanner
             resources/wsl-helpers/hook
@@ -160,7 +163,6 @@ jobs:
           node scripts/prepare-credstore.mjs --arch arm64 --require
           node scripts/prepare-hostdb-writer.mjs --arch arm64 --require
           node scripts/prepare-hostd.mjs --arch arm64 --require
-          node scripts/prepare-cli.mjs --arch arm64 --require
           node scripts/prepare-relay.mjs --arch arm64 --require
           node scripts/prepare-usage-scanner.mjs --arch arm64 --require
           node scripts/prepare-hook.mjs --arch arm64 --require
@@ -176,7 +178,6 @@ jobs:
             resources/credstore
             resources/hostdb-writer
             resources/hostd
-            resources/cli
             resources/relay
             resources/wsl-helpers/usage-scanner
             resources/wsl-helpers/hook
@@ -316,7 +317,6 @@ jobs:
             resources/credstore
             resources/hostdb-writer
             resources/hostd
-            resources/cli
             resources/relay
             resources/chrome-native-host
             resources/computer-use-helper
@@ -336,7 +336,6 @@ jobs:
             resources/credstore
             resources/hostdb-writer
             resources/hostd
-            resources/cli
             resources/relay
             resources/chrome-native-host
             resources/computer-use-helper
@@ -363,7 +362,6 @@ jobs:
           chmod +x resources/credstore/linux-arm64/poracode-credstore
           chmod +x resources/hostdb-writer/linux-arm64/poracode-hostdb-writer
           chmod +x resources/hostd/linux-arm64/poracode-hostd
-          chmod +x resources/cli/linux-arm64/poracode-cli
           chmod +x resources/relay/linux-arm64/poracode-relay
           chmod +x resources/wsl-helpers/usage-scanner/linux-arm64/poracode-usage-scanner
           chmod +x resources/wsl-helpers/hook/linux-arm64/poracode-hook
@@ -371,6 +369,23 @@ jobs:
           chmod +x resources/wsl-helpers/git-helper/linux-arm64/poracode-git-helper
           chmod +x resources/chrome-native-host/linux-arm64/poracode-chrome-native-host
         shell: bash
+
+      - name: Download the CLI and the Blood helpers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: blood-helpers-${{ matrix.name == 'linux' && 'linux-*' || matrix.name == 'windows' && '{win32-x64,linux-x64,linux-arm64}' || 'darwin-universal' }}
+          merge-multiple: true
+          path: tmp/blood-archives
+      # The CLI is written in Blood on every channel. Nightly also takes the other helpers.
+      - name: Stage the CLI
+        shell: bash
+        run: node scripts/prepare-cli.mjs --from-archives tmp/blood-archives
+      - name: Stage Blood alongside Rust
+        if: inputs.channel == 'nightly'
+        shell: bash
+        env:
+          BLOOD_TARGETS: ${{ matrix.require_targets }}
+        run: node scripts/install-blood-helpers.mjs --server "$BLOOD_TARGETS"
 
       - name: Build and assemble the server artifact
         env:
@@ -415,7 +430,6 @@ jobs:
           bun run prepare:credstore
           bun run prepare:hostdb-writer
           bun run prepare:hostd
-          node scripts/prepare-cli.mjs --host-only --require
           node scripts/prepare-relay.mjs --host-only --require
           if [ "${RUNNER_OS}" = "Windows" ]; then
             bun run prepare:service-launcher
@@ -459,19 +473,11 @@ jobs:
           PORACODE_EXECD_TEST_EXECUTABLE: ${{ github.workspace }}/resources/execd/win32-x64/execd-v1.exe
         run: cargo test --manifest-path native/Cargo.toml --locked -p poracode-execd --test windows pty_bridge_reports_exit_when_the_shell_exits
 
-      - name: Verify CLI provisioning on Windows
-        if: ${{ runner.os == 'Windows' }}
-        # Report a first migration failure directly, before concurrent service installs.
-        run: |
-          set -euo pipefail
-          node scripts/setup-bun.mjs --run run vitest run --retry=0 src/server/cliInstallMigration.windows.test.ts
-          node scripts/setup-bun.mjs --run run vitest run src/server/cli.test.ts src/server/cliServiceInstall.test.ts src/server/cliServiceProfileAdmission.test.ts src/server/cliProfileNamespace.test.ts src/server/cliUp.test.ts src/server/cliInstallCommand.test.ts
-
       - name: Build the standalone container
         if: runner.os == 'Linux'
         run: |
           docker build -t poracode-server:qualification dist/poracode-server-stage
-          docker run --rm poracode-server:qualification node lib/server.cjs doctor --json
+          docker run --rm poracode-server:qualification bin/poracode doctor --json
 
       - name: Require every advertised prebuild and the web client in the tarball
         env:
@@ -494,16 +500,6 @@ jobs:
             "${VERIFY_ARGS[@]}"
           test -f dist/server-artifact.json
         shell: bash
-
-      - name: Upgrade a running install from the real tarball (vitest)
-        # Required mode: the real-artifact upgrade gate must fail when the
-        # freshly assembled tarball is missing or not D4-capable, never skip to
-        # green (src/server/serverUpgrade.integration.test.ts). Its tests run
-        # one after another: running them concurrently on the 4-core Windows
-        # runner tripled each npm install and timed out icacls and daemon stops.
-        env:
-          PORACODE_REQUIRE_SERVER_IT: "1"
-        run: bun run vitest run --configLoader runner src/server/serverUpgrade.integration.test.ts
 
       - name: Verify systemd unit
         if: runner.os == 'Linux'
@@ -587,6 +583,15 @@ jobs:
           PREFIX="$RUNNER_TEMP/poracode-standalone-prefix"
           node scripts/install-server-prefix.mjs --tarball "$ARCHIVE" --prefix "$PREFIX"
           node scripts/server-install-qualification.mjs --tarball "$ARCHIVE" --prefix "$PREFIX" --standalone
+          # The real systemd, launchd or Task Scheduler of this runner.
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo loginctl enable-linger "$USER"
+            XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            export XDG_RUNTIME_DIR
+            timeout 30 sh -c 'until systemctl --user show-environment >/dev/null 2>&1; do sleep 1; done'
+          fi
+          node scripts/service-qualification.mjs --prefix "$PREFIX" --disposable --archive "$ARCHIVE"
+          node scripts/cli-host-qualification.mjs --prefix "$PREFIX"
           node scripts/poracode-cli-qualification.mjs --runtime-tarball "$ARCHIVE"
           # The real one-liner (curl | sh, or irm | iex on Windows) from a local
           # HTTP release, then up --no-service, update and uninstall.

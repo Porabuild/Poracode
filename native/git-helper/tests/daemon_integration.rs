@@ -99,6 +99,26 @@ fn hello_handshake_reports_protocol_v5() {
     assert_eq!(parsed["helperVersion"], env!("CARGO_PKG_VERSION"));
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_binary_uses_gui_subsystem_to_avoid_conhost() {
+    let bytes = fs::read(bin_path()).expect("read compiled git-helper binary");
+    assert!(bytes.len() > 0x40 && &bytes[0..2] == b"MZ");
+    let pe_offset = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[pe_offset..pe_offset + 4], b"PE\0\0");
+    // Optional header starts at pe_offset + 24; Subsystem is at +68 for both PE32 and PE32+.
+    let subsystem_offset = pe_offset + 24 + 68;
+    let subsystem = u16::from_le_bytes(
+        bytes[subsystem_offset..subsystem_offset + 2]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(
+        subsystem, 2,
+        "expected IMAGE_SUBSYSTEM_WINDOWS_GUI (2), got {subsystem}"
+    );
+}
+
 #[test]
 fn unknown_flag_and_protocol_mismatch_fail_closed() {
     let bad_flag = Command::new(bin_path())
@@ -491,6 +511,42 @@ fn walk_lists_symlinks_as_files_without_traversing_targets() {
         paths,
         ["linked-directory", "linked-file.txt", "linked-missing.txt"]
     );
+}
+
+/// Git on Windows skips folders beyond `MAX_PATH` without an error unless long
+/// paths are on. A worktree's own prefix takes deep repositories that far.
+#[cfg(windows)]
+#[test]
+fn search_finds_untracked_files_beyond_max_path() {
+    let temp = TempDir::new("deep-search");
+    git(&temp.path, &["init", "-q"]);
+    let segment = format!("folder-{}", "x".repeat(40));
+    let deep = (0..6).fold(temp.path.clone(), |path, _| path.join(&segment));
+    fs::create_dir_all(&deep).expect("create a deep folder");
+    fs::write(deep.join("needle.txt"), "found").expect("write a deep file");
+
+    for kind in ["searchFiles", "searchTree"] {
+        let mut child = Command::new(bin_path())
+            .arg("--serve-v3")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn daemon");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let request = serde_json::json!({
+            "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
+            "id": 1,
+            "kind": kind,
+            "rootPath": temp.path,
+            "query": "needle",
+            "limit": 10,
+        });
+        writeln!(stdin, "{request}").expect("write search request");
+        drop(stdin);
+        let output = child.wait_with_output().expect("wait daemon");
+        let reply = String::from_utf8_lossy(&output.stdout);
+        assert!(reply.contains("needle.txt"), "{kind}: {reply}");
+    }
 }
 
 #[test]

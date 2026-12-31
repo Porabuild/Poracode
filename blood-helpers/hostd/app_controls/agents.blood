@@ -1,0 +1,43 @@
+namespace hostd_app_controls
+
+priv fn list_installed_agents(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let refresh = args.bool_at("refresh") == .Some(true)
+    let has_pres = args.has("presentationMode")
+    let has_var = args.has("runtimeVariant")
+    let composer = args.bool_at("includeComposerOptions") == .Some(true) || has_pres || has_var
+    let _saved_modes = if composer { read_settings_field(env, "lastPresentationModeByAgent")? } else { hostdb.J.Null }
+    let project: Option<hostdb.J> = match opt_str(args, "projectId")? {
+        .Some(pid) => .Some(require_project(env, pid)?),
+        .None => .None,
+    }
+    let wsl_distros: Vec<str> = []
+    if project is .Some(pv) {
+        let loc = pv.copy_at("location")
+        if loc.str_at("kind") == .Some("wsl") {
+            if loc.str_at("distro") is .Some(d) { wsl_distros.push(d.to_owned()) }
+        }
+    }
+    let payload = hostdb.J.object()
+    payload.set("wslDistros", hostdb.J.strings(wsl_distros))
+    let method = if refresh { "refreshAgentStatuses" } else { "getAgentStatuses" }
+    call_supervisor(env, method, payload)
+}
+
+pub fn dispatch_agent_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    _identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    match name {
+        "list_installed_agents" => .Some(list_installed_agents(env, args)),
+        "manage_provider_installation" | "manage_provider_auth"
+        | "manage_model_providers" | "manage_provider_credentials"
+        | "manage_provider_plugins" | "manage_provider_profiles" => {
+            .Some(call_supervisor(env, name, args))
+        },
+        _ => .None,
+    }
+}

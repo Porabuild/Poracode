@@ -272,10 +272,17 @@ impl Workflows {
                         return true;
                     }
                 }
-                Err(message) => {
+                // The parent stopped while the run was starting. That is why it was refused.
+                Err(_) if running && revoked.load(Ordering::Acquire) => {
+                    drop(state);
+                    self.stop(id);
+                    return true;
+                }
+                Err(message) if running => {
                     task.status = Status::Failed;
                     task.error = Some(message);
                 }
+                Err(_) => return true,
             }
         }
         let mut state = self.lock();

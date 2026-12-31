@@ -53,7 +53,6 @@ describe.skipIf(process.platform === "win32")("native shell PATH discovery", () 
         resourcesDir: root,
         executablePath: join(root, "app"),
         appVersion: "2.0.0",
-        electronVersion: "44.4.4",
         channel: "nightly",
         appDataDir: root,
         homeDirectory: root,

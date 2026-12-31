@@ -1324,7 +1324,7 @@ fn remote_settings(raw: &Value) -> Value {
     }
     let mut reply = json!({ "settings": settings });
     super::request_schema::fill_settings_reply(&mut reply);
-    reply["settings"].take()
+    crate::helper_backend::with_status(reply["settings"].take())
 }
 
 fn handle_settings_read(ctx: &V3DispatchContext<'_>) -> V3Response {

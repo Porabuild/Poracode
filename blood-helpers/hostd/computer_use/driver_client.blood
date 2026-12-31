@@ -1,0 +1,166 @@
+namespace hostd_computer_use
+
+pub struct MockCall {
+    pub action: str
+    pub params: hostdb.J
+}
+
+pub struct MockResponse {
+    pub action: str
+    pub result: Result<hostdb.J, DriverError>
+}
+
+pub struct MockDriver {
+    pub status: ComputerUseDriverStatus = ComputerUseDriverStatus { available: true, backend: "mock" }
+    pub responses: Vec<MockResponse> = []
+    pub calls: Vec<MockCall> = []
+    pub default_ok: bool = true
+}
+
+pub fn MockDriver.new() -> MockDriver { MockDriver {} }
+
+pub fn MockDriver.push_ok(mut m: MockDriver, action: str, payload: hostdb.J) {
+    m.responses.push(MockResponse { action: action.clone(), result: .Ok(payload.clone()) })
+}
+
+pub fn MockDriver.push_err(mut m: MockDriver, action: str, err: DriverError) {
+    m.responses.push(MockResponse { action: action.clone(), result: .Err(err.clone()) })
+}
+
+pub fn MockDriver.call(mut m: MockDriver, action: str, params: hostdb.J) -> Result<hostdb.J, DriverError> {
+    m.calls.push(MockCall { action: action.clone(), params: params.clone() })
+    let found_idx: Option<u64> = .None
+    for i in 0..m.responses.len() {
+        if m.responses[i].action == action || m.responses[i].action == "*" {
+            found_idx = .Some(i)
+            break
+        }
+    }
+    if found_idx is .Some(idx) {
+        let res = m.responses[idx].result.clone()
+        let rest: Vec<MockResponse> = []
+        for i in 0..m.responses.len() {
+            if i != idx { rest.push(m.responses[i].clone()) }
+        }
+        m.responses = rest
+        return res
+    }
+    if action == "describe_status" { return .Ok(m.status.to_json()) }
+    if m.default_ok {
+        let out = hostdb.J.object()
+        out.set("ok", .Bool(true))
+        return .Ok(out)
+    }
+    .Err(driver_unavailable("unavailable", "No mock response for $action"))
+}
+
+pub struct DriverSlot {
+    pub use_mock: bool = false
+    pub mock: MockDriver = MockDriver.new()
+    pub helper_cfg: Option<HelperChildConfig> = .None
+    pub env: ComputerUseEnvSnapshot = ComputerUseEnvSnapshot {}
+    pub degradation: CompositeDegradation = CompositeDegradation {}
+}
+
+pub struct DriverClient {
+    pub slot: std.sync.Shared<std.sync.Mutex<DriverSlot>>
+    pub proc: std.sync.Shared<std.sync.Mutex<Option<HelperProcess>>>
+}
+
+pub fn DriverClient.new_live(cfg: Option<HelperChildConfig>, env: ComputerUseEnvSnapshot) -> DriverClient {
+    DriverClient {
+        slot: std.sync.Shared.new_mutex(DriverSlot { use_mock: false, helper_cfg: cfg.clone(), env: env.clone() }),
+        proc: std.sync.Shared.new_mutex<Option<HelperProcess>>(.None),
+    }
+}
+
+pub fn DriverClient.new_mock(mock: MockDriver) -> DriverClient {
+    DriverClient {
+        slot: std.sync.Shared.new_mutex(DriverSlot { use_mock: true, mock: mock.clone() }),
+        proc: std.sync.Shared.new_mutex<Option<HelperProcess>>(.None),
+    }
+}
+
+pub fn DriverClient.share(d: DriverClient) -> DriverClient {
+    DriverClient { slot: d.slot.share(), proc: d.proc.share() }
+}
+
+pub fn DriverClient.dispose(d: DriverClient) needs { provider_child.Native, std.sys.Process } {
+    d.proc.with_mutex { mut opt => {
+        let cur = std.mem.replace(mut opt, .None)
+        match move cur {
+            .Some(p) => HelperProcess.close(move p),
+            .None => (),
+        }
+    } }
+}
+
+pub fn DriverClient.release(move d: DriverClient) needs { provider_child.Native, std.sys.Process } {
+    std.sync.Shared.release_mutex(move d.slot)
+    std.sync.Shared.release_mutex_with(move d.proc) { move opt => {
+        match move opt {
+            .Some(p) => HelperProcess.close(move p),
+            .None => (),
+        }
+    } }
+}
+
+pub fn DriverClient.call(d: DriverClient, action: str, params: hostdb.J, is_locked: bool) -> Result<hostdb.J, DriverError>
+    needs { provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let (is_mock, cfg_opt, env_snap, degraded) = d.slot.with_mutex { mut s => {
+        (s.use_mock, s.helper_cfg.clone(), s.env.clone(), s.degradation.degraded)
+    } }
+    if is_mock {
+        let res = d.slot.with_mutex { mut s => s.mock.call(action, params) }
+        if res is .Err(e) { d.slot.with_mutex { mut s => s.degradation.record_error(e) } }
+        return res
+    }
+    if degraded && action != "describe_status" && !action.starts_with("locked_use_") {
+        return .Ok(refusal_result("capability_unavailable", "Computer Use helper is unavailable."))
+    }
+    let .Some(cfg) = cfg_opt else {
+        return .Err(driver_unavailable("helper_missing", "Computer Use helper binary is not installed."))
+    }
+    let timeout_ms = if is_locked { cfg.locked_timeout_ms } else { cfg.standard_timeout_ms }
+    let res = d.proc.with_mutex { mut opt => {
+        let cur = std.mem.replace(mut opt, .None)
+        let proc_res: Result<HelperProcess, DriverError> = match move cur {
+            .Some(p) => .Ok(move p),
+            .None => HelperProcess.spawn(cfg.clone(), env_snap.clone()),
+        }
+        let p = match move proc_res {
+            .Ok(h) => move h,
+            .Err(e) => return Result.Err(e),
+        }
+        if p.ensure_hello(timeout_ms) is .Err(e) {
+            HelperProcess.close(move p)
+            return Result.Err(e)
+        }
+        let call_res: Result<hostdb.J, DriverError> = if action == "describe_status" {
+            match p.hello_status {
+                .Some(st) => .Ok(st.to_json()),
+                .None => .Err(driver_unavailable("unavailable", "Helper status unavailable")),
+            }
+        } else {
+            p.request(action, params, timeout_ms)
+        }
+        match call_res {
+            .Ok(v) => {
+                let prev = std.mem.replace(mut opt, .Some(move p))
+                match move prev { .Some(old) => HelperProcess.close(move old), .None => () }
+                Result.Ok(v)
+            },
+            .Err(e) => {
+                if e.kind == .Unavailable {
+                    HelperProcess.close(move p)
+                } else {
+                    let prev = std.mem.replace(mut opt, .Some(move p))
+                    match move prev { .Some(old) => HelperProcess.close(move old), .None => () }
+                }
+                Result.Err(e)
+            }
+        }
+    } }
+    if res is .Err(e) { d.slot.with_mutex { mut s => s.degradation.record_error(e) } }
+    res
+}

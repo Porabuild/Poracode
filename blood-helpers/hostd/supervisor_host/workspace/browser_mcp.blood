@@ -1,0 +1,108 @@
+namespace supervisor_host_workspace
+
+// Mirrors native_supervisor/browser_mcp.rs: strict loopback URL check, header
+// injection defense, UTF-16 title clipping, and X-Poracode-Session-Grant: 1
+// verification over a persistent grant connection.
+pub const BROWSER_MCP_MAX_BODY_BYTES: u64 = 65536
+pub const BROWSER_MCP_MAX_TITLE_UNITS: u64 = 80
+pub const BROWSER_MCP_MAX_HEAD_BYTES: u64 = 16384
+
+pub fn parse_loopback_browser_port(base_url: str) -> Result<u16, str> {
+    let invalid = "Invalid browser MCP configuration."
+    let prefix = "http://127.0.0.1:"
+    if !base_url.starts_with(prefix) { return .Err(invalid) }
+    let port_str = base_url[prefix.len()..base_url.len()].clone()
+    if port_str.is_empty() || port_str.len() > 5 { return .Err(invalid) }
+    for i in 0..port_str.len() {
+        let b = port_str.byte(i)
+        if b < 48 || b > 57 { return .Err(invalid) }
+    }
+    let port = (try std.num.parse_u64(port_str)).ok() ?? 0
+    if port == 0 || port > 65535 { return .Err(invalid) }
+    .Ok(port.to_u16())
+}
+
+priv fn is_ascii_graphic_str(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 33 || b > 126 { return false }
+    }
+    true
+}
+
+priv fn clip_utf16_units(text: str, max_units: u64) -> str {
+    let units: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        let (char_len, u): (u64, u64) = if b < 128 { (1, 1) }
+            else if (b & 224) == 192 { (2, 1) }
+            else if (b & 240) == 224 { (3, 1) }
+            else { (4, 2) }
+        if units + u > max_units { break }
+        units += u
+        i += char_len
+    }
+    text[0..i].clone()
+}
+
+pub struct BrowserGrantRequest {
+    pub name: str
+    pub base_url: str
+    pub host_token: str
+    pub thread_id: str
+    pub title: Option<str> = .None
+    pub disabled_tools: Vec<str> = []
+    pub grant_token_hex: str
+}
+
+pub fn build_browser_grant_request(req_in: BrowserGrantRequest) -> Result<(u16, str), str> {
+    let invalid = "Invalid browser MCP configuration."
+    if req_in.name != "browser" && req_in.name != "chrome" { return .Err(invalid) }
+    if req_in.host_token.len() > 4096 || !is_ascii_graphic_str(req_in.host_token) { return .Err(invalid) }
+    if req_in.thread_id.is_empty() { return .Err(invalid) }
+    if req_in.grant_token_hex.len() != 64 || !std.enc.is_lower_hex(req_in.grant_token_hex) { return .Err(invalid) }
+    let port = parse_loopback_browser_port(req_in.base_url)?
+    let payload = hostdb.J.object()
+    payload.set_text("token", req_in.grant_token_hex)
+    payload.set_text("threadId", req_in.thread_id)
+    payload.set("disabledTools", hostdb.J.strings(req_in.disabled_tools))
+    if req_in.title is .Some(raw_title) {
+        let trimmed = supervisor_host_core.trim_ascii_str(raw_title)
+        if !trimmed.is_empty() {
+            payload.set_text("title", clip_utf16_units(trimmed, BROWSER_MCP_MAX_TITLE_UNITS))
+        }
+    }
+    let body = payload.serde()
+    if body.len() > BROWSER_MCP_MAX_BODY_BYTES { return .Err(invalid) }
+    let req = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAuthorization: Bearer ${req_in.host_token}\r\nX-Poracode-Session-Scope: 1\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: keep-alive\r\n\r\n$body"
+    .Ok((port, req))
+}
+
+pub fn verify_browser_grant_response(raw_head: str) -> Result<(), str> {
+    let failure = "Cannot establish browser MCP grant."
+    let lines = raw_head.split("\r\n")
+    if lines.is_empty() { return .Err(failure) }
+    let status_parts = lines[0].split(" ")
+    if status_parts.len() < 2 || status_parts[1] != "200" {
+        return .Err(failure)
+    }
+    let grant_headers: u64 = 0
+    let valid_val = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { break }
+        let .Some(colon) = (try line.find(":")).ok() else { continue }
+        let key = line[0..colon].clone()
+        let val = supervisor_host_core.trim_ascii_str(line[colon + 1..line.len()].clone())
+        if std.text.eq_ignore_ascii_case(key, "x-poracode-session-grant") {
+            grant_headers += 1
+            valid_val = val == "1"
+        }
+    }
+    if grant_headers != 1 || !valid_val {
+        return .Err(failure)
+    }
+    .Ok(())
+}

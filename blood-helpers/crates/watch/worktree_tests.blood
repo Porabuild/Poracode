@@ -1,0 +1,76 @@
+namespace watch
+
+// Off Linux, drive the same IN_CREATE decoder with a complete padded record.
+// Only a native subscription can prove that the replacement has been watched.
+priv fn file_record(folder: str, file: str) {
+    let folders = Folders { fd: -1 }
+    folders.names.insert(3, [folder.clone()])
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes([3u8, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0])
+    bytes.push_str(file)
+    while bytes.len() < 32 { bytes.push_byte(0) }
+    let index = 0u64
+    let event = linux_record(mut folders, bytes, mut index)
+    assert event is .Some(e) && e.kind == .AddedFile && e.paths == ["$folder/$file"]
+    assert index == 32
+}
+
+priv fn sees_file(mut owner: TreeWatcher, path: str)
+    needs { std.sys.Fs, std.sys.Clock, Registration, Inotify } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, b"x")?
+    assert follow_until(mut owner, path)?
+}
+
+priv fn live_ignored_root() needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Inotify, Registration }
+    fails { std.sys.IoError, std.Malformed } {
+    let tmp = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close(move tmp)?
+    let root = tmp.path()
+    let parent = "$root/.poracode/worktrees"
+    let topic = "$parent/topic"
+    std.sys.Fs.make_dir_all("$topic/src")?
+    std.sys.Fs.make_dir_all("$topic/node_modules/pkg")?
+    std.sys.Fs.make_dir_all("$parent/other/src")?
+    let w = TreeWatcher.start()?
+    defer TreeWatcher.close(move w)
+    w.set_roots([root.clone()])?
+    w.watch(root)?
+    let initial: Vec<str> = [root.clone(), "$root/.poracode"]
+    let covered: Vec<str> = [root.clone(), "$root/.poracode", parent.clone(), topic.clone(), "$topic/src"]
+    assert w.watched() == initial && count_inotify(w)? == initial.len()
+    w.set_roots([root.clone(), topic.clone()])?
+    assert w.watched() == covered && count_inotify(w)? == covered.len()
+    sees_file(mut w, "$topic/src/a.rs")?
+    std.sys.Fs.remove_tree(topic)?
+    std.sys.Fs.make_dir_all("$topic/src")?
+    sees_file(mut w, "$root/marker")?
+    assert w.watched() == covered && count_inotify(w)? == covered.len()
+    sees_file(mut w, "$topic/src/b.rs")?
+    w.set_roots([root.clone()])?
+    assert w.watched() == initial && count_inotify(w)? == initial.len()
+}
+
+priv fn live_linked_checkout() needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Inotify, Registration }
+    fails { std.sys.IoError, std.Malformed } {
+    let tmp = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close(move tmp)?
+    let root = tmp.path()
+    let parent = "$root/.git/worktrees"
+    let topic = "$parent/topic"
+    std.sys.Fs.make_dir_all(parent)?
+    std.sys.Fs.make_dir_all("$root/src")?
+    let w = TreeWatcher.start()?
+    defer TreeWatcher.close(move w)
+    w.set_roots([root.clone()])?
+    w.watch(root)?
+    let initial: Vec<str> = [root.clone(), "$root/.git", parent.clone(), "$root/src"]
+    for i in 0..2 {
+        std.sys.Fs.create_dir(topic)?
+        assert follow_until(mut w, topic)?
+        assert w.watched().contains(topic) && count_inotify(w)? == initial.len() + 1
+        sees_file(mut w, "$topic/HEAD")?
+        std.sys.Fs.remove_tree(topic)?
+        sees_file(mut w, "$root/marker-$i")?
+        assert w.watched() == initial && count_inotify(w)? == initial.len()
+    }
+}

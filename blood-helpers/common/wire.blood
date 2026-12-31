@@ -1,0 +1,131 @@
+namespace wire
+
+pub fn platform() -> str {
+    match std.os.target() {
+        .MacOs => "darwin",
+        .Windows => "win32",
+        .Linux => "linux",
+        .Wasm => "wasm"
+    }
+}
+
+pub fn arch() -> str {
+    match std.os.host_cpu() {
+        .Aarch64 => "arm64",
+        .X86_64 => "x64"
+    }
+}
+
+pub fn string(obj: std.json.Value, key: str) -> str {
+    let .Some(v) = obj.get_view(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+pub fn field(obj: std.json.Value, key: str) -> std.json.Value {
+    obj.get(key) ?? .Null
+}
+
+pub fn emit(line: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out_no_sigpipe("$line\n")?
+        0
+    } catch { std.sys.IoError { .. } => 1 }
+}
+
+// serde_json rejects non-finite numbers and lone UTF-16 surrogates, including
+// values in unknown fields. Blood's default Value.parse accepts both.
+@derive(Copy)
+pub enum Members { LastWins, Unique }
+
+priv fn valid_json(node: std.json.DocNode, members: Members) -> bool {
+    if node.is_number() { return node.as_f64().is_some() }
+    if node.is_object() {
+        let it = node.fields()
+        let names: Set<str> = Set.new()
+        while it.next(node) is .Some(entry) {
+            if members is .Unique && !names.insert(entry.key_str()) { return false }
+            if !valid_json(entry.value, members) { return false }
+        }
+    } else if node.is_array() {
+        let it = node.elems()
+        while it.next(node) is .Some(child) {
+            if !valid_json(child, members) { return false }
+        }
+    }
+    true
+}
+
+pub fn document(bytes: [u8], members: Members) -> std.json.Doc from { bytes } fails { std.json.Bad } {
+    let doc = std.json.Doc.parse_bytes_with(bytes, .{ max_depth: 127, surrogates: .Reject })?
+    if !valid_json(doc.root(), members) {
+        fail std.json.Bad { at: 0, expected: "finite number or valid field", found: .Number }
+    }
+    doc
+}
+
+pub fn parse(bytes: [u8]) -> std.json.Value fails { std.json.Bad } {
+    let doc = document(bytes, .LastWins)?
+    doc.to_value()
+}
+
+// Match Rust str::trim at text boundaries without scanning a long JSON body.
+pub fn trim(text: str) -> view str from { text } {
+    let first: u64 = 0
+    let end = text.len()
+    while first < end {
+        let scalar = std.text.decode_char_bounded(text, first, end)
+        if !std.text.is_whitespace(scalar.c) { break }
+        first += scalar.len
+    }
+    while first < end {
+        let at = std.text.floor_char_boundary(text, end - 1)
+        if !std.text.is_whitespace(std.text.decode_char_bounded(text, at, end).c) { break }
+        end = at
+    }
+    text[first..end]
+}
+
+pub fn milliseconds() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000
+}
+
+pub fn path_flavor() -> std.path.PathFlavor {
+    if std.os.target() is .Windows { .Windows } else { .Posix }
+}
+
+pub fn path(base: str, child: str) -> str {
+    std.path.join_in(path_flavor(), base, child)
+}
+
+// A character of an HTTP token.
+pub fn token_byte(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || match c { 33 | 35 | 36 | 37 | 38 | 39 | 42 | 43 | 45 | 46 | 94 | 95 | 96 | 124 | 126 => true, _ => false }
+}
+
+pub fn header_token(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() { if !token_byte(name.byte(i)) { return false } }
+    true
+}
+
+// Split like Rust's split_whitespace, which knows Unicode spaces.
+pub fn words(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        if std.text.is_whitespace(d.c) {
+            if at > start { found.push(text[start..at].clone()) }
+            start = at + d.len
+        }
+        at += d.len
+    }
+    if text.len() > start { found.push(text[start..text.len()].clone()) }
+    found
+}
+
+// The handshake of a helper without further fields.
+pub fn hello(helper: str, version: str, protocol: u64) -> str {
+    "{\"helper\":\"$helper\",\"helperVersion\":\"$version\",\"protocolVersion\":$protocol,\"platform\":\"${platform()}\",\"arch\":\"${arch()}\"}"
+}

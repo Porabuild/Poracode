@@ -1,0 +1,105 @@
+namespace tool_filter
+
+test "empty_policy_allows_every_tool" {
+    let policy = McpToolFilterPolicy {}
+    assert policy.is_allowed("github__search")
+    assert policy.is_allowed("")
+    assert policy.is_allowed("anything")
+}
+
+test "allowlist_defaults_to_deny_when_present" {
+    let policy = McpToolFilterPolicy.new(["github__search", "github__read_file"], [])
+    assert policy.is_allowed("github__search")
+    assert policy.is_allowed("github__read_file")
+    assert !policy.is_allowed("github__delete_file")
+    assert !policy.is_allowed("linear__search")
+}
+
+test "allowlist_matching_is_exact_and_case_sensitive" {
+    let policy = McpToolFilterPolicy { allow: ["github__search"] }
+    assert policy.is_allowed("github__search")
+    assert !policy.is_allowed("github__search_2")
+    assert !policy.is_allowed("github__search ")
+    assert !policy.is_allowed("GitHub__search")
+}
+
+test "denylist_blocks_matching_tools_and_allows_the_rest" {
+    let policy = McpToolFilterPolicy { deny: ["github__delete_repository", "terminal__*"] }
+    assert !policy.is_allowed("github__delete_repository")
+    assert !policy.is_allowed("terminal__run")
+    assert policy.is_allowed("github__search")
+    assert policy.is_allowed("github__delete_repository_2")
+}
+
+test "deny_takes_precedence_over_allow" {
+    let broad = McpToolFilterPolicy.new(["github__*"], ["*_delete"])
+    assert broad.is_allowed("github__search")
+    assert broad.is_allowed("github__delete_file")
+    assert !broad.is_allowed("github__file_delete")
+    assert !broad.is_allowed("github__delete")
+    let explicit = McpToolFilterPolicy.new(["github__delete_file"], ["github__*"])
+    assert !explicit.is_allowed("github__delete_file")
+}
+
+test "prefix_wildcard_matches_only_the_whole_prefix" {
+    let policy = McpToolFilterPolicy { allow: ["github__*"] }
+    assert policy.is_allowed("github__search")
+    assert policy.is_allowed("github__")
+    assert !policy.is_allowed("github")
+    assert !policy.is_allowed("github_search")
+    assert !policy.is_allowed("my_github__search")
+}
+
+test "suffix_wildcard_matches_only_the_whole_suffix" {
+    let policy = McpToolFilterPolicy { deny: ["*_delete"] }
+    assert !policy.is_allowed("file_delete")
+    assert !policy.is_allowed("_delete")
+    assert policy.is_allowed("delete")
+    assert policy.is_allowed("delete_file")
+    assert policy.is_allowed("file_delete_2")
+}
+
+test "wildcard_can_appear_in_the_middle_or_multiple_times" {
+    assert glob_matches("mcp__*__read", "mcp__github__read")
+    assert glob_matches("mcp__*__read", "mcp__a__b__read")
+    assert !glob_matches("mcp__*__read", "mcp__github__write")
+    assert glob_matches("*__*_delete", "github__file_delete")
+    assert glob_matches("**", "anything")
+    assert glob_matches("a*b*c", "aXbYc")
+    assert !glob_matches("a*b*c", "aXbY")
+}
+
+test "star_matches_an_empty_run" {
+    assert glob_matches("github__*", "github__")
+    assert glob_matches("*_delete", "_delete")
+    assert glob_matches("*", "")
+    assert glob_matches("", "")
+    assert !glob_matches("", "tool")
+}
+
+test "deny_everything_with_star" {
+    let policy = McpToolFilterPolicy { deny: ["*"] }
+    assert !policy.is_allowed("github__search")
+    assert !policy.is_allowed("")
+}
+
+test "wildcard_pattern_without_star_is_an_exact_match" {
+    assert glob_matches("github__search", "github__search")
+    assert !glob_matches("github__search", "github__search_x")
+    assert !glob_matches("github__search", "github__")
+}
+
+test "wildcard_is_unicode_safe" {
+    let policy = McpToolFilterPolicy { allow: ["工具__*"] }
+    assert policy.is_allowed("工具__搜索")
+    assert !policy.is_allowed("工具")
+    assert glob_matches("🙂*工具", "🙂工😄工具")
+}
+
+test "deny still wins after wildcard backtracking" (seed: u64) {
+    let suffix = std.text.repeat("🗺一_", seed % 120)
+    let name = "start${suffix}end"
+    let policy = McpToolFilterPolicy.new(["start*"], ["*end"])
+    assert !policy.is_allowed(name)
+    assert policy.is_allowed("${name}x")
+}

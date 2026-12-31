@@ -1,0 +1,54 @@
+namespace credstore
+
+@derive(Copy, Eq)
+pub enum Error {
+    Collision,
+    NotFound,
+    Unavailable,
+    Invalid
+}
+
+pub fn error_json(e: Error) -> str {
+    match e {
+        .Collision => r#"{"ok":false,"code":"collision","message":"A different credential record already exists."}"#,
+        .NotFound => r#"{"ok":false,"code":"not_found","message":"No credential record exists."}"#,
+        .Unavailable => r#"{"ok":false,"code":"unavailable","message":"The OS credential store is unavailable."}"#,
+        .Invalid => r#"{"ok":false,"code":"invalid","message":"The credential operation input is invalid."}"#
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn identifier(value: str) -> bool {
+    if value.is_empty() || value.len() > 256 || value == "." || value == ".." { return false }
+    for ch in value.chars() {
+        if ch < 32 || (ch >= 127 && ch < 160) || ch == 47 || ch == 92 { return false }
+    }
+    true
+}
+
+pub fn decode_key(encoded: str) -> Vec<u8> fails { Error } {
+    if encoded.len() != 44 { fail .Invalid }
+    let bytes = std.enc.base64_decode_vec(encoded, .Standard) catch { std.Malformed { .. } => fail .Invalid }
+    if bytes.len() != 32 || std.enc.base64_str(bytes, .Standard) != encoded { fail .Invalid }
+    bytes
+}
+
+// The Keychain writer is deliberately much narrower than a general password API.
+pub fn valid_target(service: str, account: str) -> bool {
+    if account.is_empty() { return false }
+    for ch in account.chars() {
+        if !((ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) ||
+            (ch >= 97 && ch <= 122) || ch == 46 || ch == 95 || ch == 45) { return false }
+    }
+    for prefix in ["Claude Code-credentials", "Claude Code-custom-oauth-credentials", "Claude Code-local-oauth-credentials"] {
+        if service == prefix { return true }
+        if service.starts_with(prefix) && service.len() == prefix.len() + 9 && service.byte(prefix.len()) == 45 {
+            return std.enc.is_lower_hex(service[prefix.len() + 1..service.len()])
+        }
+    }
+    false
+}
+
+pub fn record_name(record: str, vault: bool) -> str {
+    if vault { "vault-${record}.json" } else { "os-credential-${record}.dpapi" }
+}

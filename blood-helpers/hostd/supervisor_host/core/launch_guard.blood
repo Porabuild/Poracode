@@ -1,0 +1,58 @@
+namespace supervisor_host_core
+
+// Mirrors native_supervisor/launch_guard.rs: prevents mock-QA sessions from
+// spawning real agent processes. Never matches binary or provider names.
+pub const MOCK_AGENTS_ENV: str = "PORACODE_MOCK_AGENTS"
+
+@derive(Copy, Eq)
+pub struct LaunchGuard {
+    priv refuse: bool = false
+}
+
+pub fn LaunchGuard.allow() -> LaunchGuard {
+    LaunchGuard { refuse: false }
+}
+
+pub fn LaunchGuard.refuse_all() -> LaunchGuard {
+    LaunchGuard { refuse: true }
+}
+
+pub fn LaunchGuard.is_dev_session(poracode_is_dev: Option<str>, vite_dev_server_url: Option<str>) -> bool {
+    if poracode_is_dev == .Some("1") { return true }
+    if vite_dev_server_url is .Some(url) && !url.is_empty() { return true }
+    false
+}
+
+pub fn LaunchGuard.from_values(
+    mock_agents: Option<str>,
+    poracode_is_dev: Option<str>,
+    vite_dev_server_url: Option<str>
+) -> LaunchGuard {
+    let requested = match mock_agents {
+        .Some(raw) => {
+            let low = std.text.ascii_lower_str(trim_ascii_str(raw))
+            low == "1" || low == "true"
+        },
+        .None => false,
+    }
+    LaunchGuard {
+        refuse: requested && LaunchGuard.is_dev_session(poracode_is_dev, vite_dev_server_url),
+    }
+}
+
+pub fn LaunchGuard.from_env() -> LaunchGuard needs { std.sys.Env } {
+    LaunchGuard.from_values(
+        std.sys.Env.var(MOCK_AGENTS_ENV),
+        std.sys.Env.var("PORACODE_IS_DEV"),
+        std.sys.Env.var("VITE_DEV_SERVER_URL")
+    )
+}
+
+pub fn LaunchGuard.refuses(guard: LaunchGuard) -> bool {
+    guard.refuse
+}
+
+pub fn LaunchGuard.check(guard: LaunchGuard, what: str) -> Result<(), str> {
+    if !guard.refuse { return .Ok(()) }
+    .Err("Agent launch refused: this is a mock QA session ($MOCK_AGENTS_ENV=1), so Poracode will not start provider sessions or run model turns. Refused at the $what boundary. Launch without the mock smoke profile (or use --mode real) to run agents.")
+}

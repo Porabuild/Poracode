@@ -113,9 +113,10 @@ const HOST_ONLY_ENV: &[&str] = &[
 ];
 
 pub fn host_only_env(name: &str) -> bool {
-    HOST_ONLY_ENV
-        .iter()
-        .any(|key| name.eq_ignore_ascii_case(key))
+    poracode_hello::launch::host_only(name)
+        || HOST_ONLY_ENV
+            .iter()
+            .any(|key| name.eq_ignore_ascii_case(key))
 }
 
 fn remove_host_only_env(

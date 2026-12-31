@@ -1,0 +1,105 @@
+namespace router
+
+priv fn events(bytes: [u8]) -> Vec<std.json.Value> fails { wire.Invalid } {
+    let h = provider_transport.HostInput.new(provider_transport.Profile.one_shot())
+    h.push(bytes)
+    let out: Vec<std.json.Value> = []
+    while h.next()? is .Some(value) { out.push(value) }
+    out
+}
+
+priv fn emit(mut session: provider_transport.Session, mut protocol: Protocol, text: str)
+    fails { wire.Invalid } {
+    session.line(mut protocol, "$text\n", 0)?
+}
+
+test "acp_jsonl_transport_normalizes_requests_and_preserves_event_order" {
+    let Binding { profile, protocol } = bind("acp")?
+    let s = provider_transport.Session.new(move profile, .{}, 0)
+    emit(mut s, mut protocol, "noise")?
+    emit(mut s, mut protocol, "{broken}")?
+    assert s.queued() == 1
+    emit(mut s, mut protocol, r#"{"jsonrpc":"2.0","id":"skills-reload","result":{}}"#)?
+    emit(mut s, mut protocol, r#"{"jsonrpc":"2.0","id":1,"result":{},"error":{}}"#)?
+    emit(mut s, mut protocol, r#"{"jsonrpc":"2.0","id":2,"method":"fs/read_text_file","params":{"path":"/x","line":"bad"}}"#)?
+    emit(mut s, mut protocol, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s"}}"#)?
+    let out = events(s.output())?
+    assert out.len() == 2
+    assert wire.string(out[0], "classification") == "request"
+    let request = wire.field(out[0], "raw")
+    assert wire.field(request, "params") == wire.parse(r#"{"path":"/x"}"#)?
+    assert wire.string(out[1], "classification") == "notification"
+    assert wire.string(wire.field(out[1], "raw"), "method") == "session/update"
+}
+
+test "acp_stdout_drops_responses_with_uncorrelatable_or_oversized_ids" {
+    let Binding { profile, protocol } = bind("acp")?
+    let s = provider_transport.Session.new(move profile, .{}, 0)
+    let request = wire.parse(r#"{"kind":"writeJson","writeId":1,"data":{"id":"ok-1","method":"ping"}}"#)?
+    let _ = s.command(mut protocol, move request, 0)?
+    let huge = std.text.repeat("r", 257)
+    emit(mut s, mut protocol, "{\"jsonrpc\":\"2.0\",\"id\":\"$huge\",\"result\":{}}")?
+    emit(mut s, mut protocol, r#"{"jsonrpc":"2.0","id":{"nested":true},"result":{}}"#)?
+    emit(mut s, mut protocol, r#"{"jsonrpc":"2.0","id":2,"result":{}}"#)?
+    emit(mut s, mut protocol, r#"{"jsonrpc":"2.0","id":"ok-1","result":{"ok":true}}"#)?
+    emit(mut s, mut protocol, r#"{"jsonrpc":"2.0","id":"ok-1","result":{"duplicate":true}}"#)?
+    let out = events(s.output())?
+    assert out.len() == 1
+    assert wire.string(wire.field(out[0], "raw"), "id") == "ok-1"
+    assert wire.field(wire.field(out[0], "raw"), "result") == wire.parse(r#"{"ok":true}"#)?
+}
+
+test "timeouts escalate while explicit termination allows the last raw bytes" {
+    let Binding { profile, protocol } = bind("one-shot")?
+    let s = provider_transport.Session.new(move profile, .{ timeout_ms: .Some(50), graceful_stdin_eof: true }, 100)
+    let _ = s.command(mut protocol, wire.parse(r#"{"kind":"stdinEnd"}"#)?, 125)?
+    assert s.host_closed(140) == .None
+    assert s.tick(mut protocol, 149)? == .None
+    assert s.tick(mut protocol, 150)? == .Terminate
+    let out = events(s.output())?
+    assert out.len() == 1 && wire.string(out[0], "code") == "ETIMEDOUT"
+    s.clear_output()
+    assert s.tick(mut protocol, 2149)? == .None
+    assert s.tick(mut protocol, 2150)? == .Kill
+    s.exited(.Signal(9), 2151)
+    let pos: u64 = 0
+    s.stdout(mut protocol, "a", mut pos, true, 2152)?
+    s.stderr("", true)?
+    assert s.tick(mut protocol, 2152)? == .None
+    assert s.done()
+    let replies = events(s.output())?
+    assert replies.len() == 2 && wire.string(replies[0], "data") == "YQ=="
+    assert wire.string(replies[1], "signal") == "SIGKILL"
+}
+
+test "duplicate outbound ids produce a local response and one acknowledgement" {
+    let Binding { profile, protocol } = bind("acp")?
+    let s = provider_transport.Session.new(move profile, .{}, 0)
+    for i in 1..=2 {
+        let command = wire.parse("{\"kind\":\"writeJson\",\"writeId\":$i,\"data\":{\"id\":4,\"method\":\"go\"}}")?
+        let _ = s.command(mut protocol, move command, 0)?
+        if i == 1 { s.acknowledge(i)?; s.clear_output() }
+    }
+    let out = events(s.output())?
+    assert out.len() == 2 && wire.string(out[0], "classification") == "response"
+    assert wire.string(out[1], "kind") == "written"
+    s.clear_output()
+    emit(mut s, mut protocol, r#"{"id":4,"result":"late"}"#)?
+    assert s.output().is_empty()
+}
+
+test "out of order or overlapping writes never advance the sequence" {
+    let Binding { profile, protocol } = bind("one-shot")?
+    let s = provider_transport.Session.new(move profile, .{}, 0)
+    let _ = s.command(mut protocol, wire.parse(r#"{"kind":"write","writeId":1,"data":"first"}"#)?, 0)?
+    let second = wire.parse(r#"{"kind":"write","writeId":2,"data":"next"}"#)?
+    assert (try s.command(mut protocol, second.clone(), 0)).is_err()
+    assert (try s.acknowledge(2)).is_err()
+    s.acknowledge(1)?
+    let _ = s.command(mut protocol, move second, 0)?
+    s.acknowledge(2)?
+    let out = events(s.output())?
+    assert out.len() == 2
+    assert wire.field(out[0], "writeId").as_u64() == .Some(1)
+    assert wire.field(out[1], "writeId").as_u64() == .Some(2)
+}

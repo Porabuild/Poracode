@@ -1,0 +1,459 @@
+namespace poraintl
+
+@derive(Copy)
+priv struct ArgsSource { use_ffi: bool, args: [Arg], ffi_args: [FfiArg], arg_pool: [u8] }
+
+@derive(Copy)
+priv struct ArgLookup {
+    found: bool = false
+    kind: u32 = ARG_STRING
+    str_val: [u8] = b""
+    int_val: i64 = 0
+    float_val: f64 = 0.0
+}
+
+@derive(Copy)
+priv struct PluralNum { valid: bool = false, is_int: bool = true, int_val: i64 = 0, float_val: f64 = 0.0, frac_digits: u8 = 0 }
+
+@derive(Copy)
+priv struct PluralCtx { active: bool = false, num: PluralNum = PluralNum {} }
+
+priv struct FormatState {
+    text_len: u64 = 0
+    run_count: u64 = 0
+    write: bool = false
+    rich: bool = false
+    failed: bool = false
+    tag_depth: u32 = 0
+    tag_run_idx: [u32; 32] = [0; 32]
+    tag_name_start: [u64; 32] = [0; 32]
+    tag_name_end: [u64; 32] = [0; 32]
+    tag_close_limit: [u64; 32] = [0; 32]
+    last_text_run: u32 = NO_TAG_ID
+}
+
+priv fn validate_args_source(src: ArgsSource) -> bool {
+    if !src.use_ffi { return src.args.len() <= MAX_ARGS }
+    if src.ffi_args.len() > MAX_ARGS { return false }
+    let i = 0u64
+    while i < src.ffi_args.len() {
+        let a = src.ffi_args[i]
+        if a.kind > ARG_FLOAT { return false }
+        let n_end = a.name_off.to_u64() + a.name_len.to_u64()
+        if n_end > src.arg_pool.len() { return false }
+        if a.kind == ARG_STRING {
+            let s_end = a.str_off.to_u64() + a.str_len.to_u64()
+            if s_end > src.arg_pool.len() { return false }
+            if !std.bytes.is_valid_utf8(src.arg_pool[a.str_off.to_u64()..s_end]) { return false }
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn find_arg(src: ArgsSource, name: [u8]) -> ArgLookup {
+    if src.use_ffi {
+        let i = 0u64
+        while i < src.ffi_args.len() {
+            let a = src.ffi_args[i]
+            let n0 = a.name_off.to_u64()
+            let n1 = n0 + a.name_len.to_u64()
+            if std.bytes.eq(src.arg_pool[n0..n1], name) {
+                let s0 = a.str_off.to_u64()
+                let sv: [u8] = if a.kind == ARG_STRING { src.arg_pool[s0..s0 + a.str_len.to_u64()] } else { b"" }
+                return ArgLookup { found: true, kind: a.kind, str_val: sv, int_val: a.int_val, float_val: a.float_val }
+            }
+            i += 1
+        }
+        return ArgLookup {}
+    }
+    let i = 0u64
+    while i < src.args.len() {
+        let a = src.args[i]
+        if std.bytes.eq(a.name, name) {
+            return match a.value {
+                .Str(s) => ArgLookup { found: true, kind: ARG_STRING, str_val: s },
+                .Int(v) => ArgLookup { found: true, kind: ARG_INT, int_val: v },
+                .Float(f) => ArgLookup { found: true, kind: ARG_FLOAT, float_val: f },
+            }
+        }
+        i += 1
+    }
+    ArgLookup {}
+}
+
+priv fn parse_str_number(s: [u8]) -> PluralNum {
+    let sp = trim_span(s, 0, s.len())
+    let t = s[sp.start..sp.end]
+    if t.len() == 0 { return PluralNum {} }
+    let .Some(iv) = parse_i64_digits(t) else {
+        let dot = std.bytes.find_byte(t, 0, t.len(), '.')
+        if dot == t.len() { return PluralNum {} }
+        let neg = t[0] == '-'
+        let start = if neg { 1u64 } else { 0u64 }
+        if dot == start || dot + 1 >= t.len() || t[start] == '-' { return PluralNum {} }
+        let .Some(ip) = parse_i64_digits(t[start..dot]) else { return PluralNum {} }
+        let fp = 0.0f64
+        let scale = 1.0f64
+        let fdigits = 0u8
+        let k = dot + 1
+        while k < t.len() {
+            let b = t[k]
+            if b < '0' || b > '9' { return PluralNum {} }
+            if fdigits < 15 {
+                scale *= 10.0
+                fp = fp * 10.0 + (b - '0').to_f64()
+                fdigits += 1
+            }
+            k += 1
+        }
+        let val = ip.to_f64() + fp / scale
+        return PluralNum { valid: true, is_int: false, float_val: if neg { -val } else { val }, frac_digits: fdigits }
+    }
+    PluralNum { valid: true, is_int: true, int_val: iv, float_val: iv.to_f64(), frac_digits: 0 }
+}
+
+priv fn arg_to_plural_num(arg: ArgLookup) -> PluralNum {
+    if !arg.found { return PluralNum {} }
+    if arg.kind == ARG_INT {
+        return PluralNum { valid: true, is_int: true, int_val: arg.int_val, float_val: arg.int_val.to_f64(), frac_digits: 0 }
+    }
+    if arg.kind == ARG_FLOAT {
+        if !arg.float_val.is_finite() { return PluralNum {} }
+        let .Some(parts) = split_f64(arg.float_val, 0, 10) else { return PluralNum {} }
+        if parts.frac_len == 0 && parts.int_part <= 9_223_372_036_854_775_807u64 {
+            let iv = if parts.neg { 0i64 - parts.int_part.to_i64() } else { parts.int_part.to_i64() }
+            return PluralNum { valid: true, is_int: true, int_val: iv, float_val: arg.float_val, frac_digits: 0 }
+        }
+        return PluralNum { valid: true, is_int: false, float_val: arg.float_val, frac_digits: parts.frac_len }
+    }
+    parse_str_number(arg.str_val)
+}
+
+priv fn current_parent(st: FormatState) -> u32 {
+    if st.tag_depth == 0 { NO_TAG_ID } else { st.tag_run_idx[(st.tag_depth - 1).to_u64()] }
+}
+
+priv fn make_run(st: FormatState, kind: u32, tag_id: u32, tag_off: u32, tag_len: u32, start: u32, end: u32) -> RichRun {
+    RichRun { kind, tag_id, tag_off, tag_len, start, end, depth: st.tag_depth, parent: current_parent(st) }
+}
+
+priv fn push_run(mut st: FormatState, mut runs_out: [RichRun], run: RichRun) -> u32 {
+    if st.failed || st.run_count >= MAX_RICH_RUNS { st.failed = true; return NO_TAG_ID }
+    let idx = st.run_count.to_u32()
+    if st.write && st.run_count < runs_out.len() { runs_out[st.run_count] = run }
+    st.run_count += 1
+    idx
+}
+
+priv fn record_text_span(mut st: FormatState, mut runs_out: [RichRun], old_len: u64, new_len: u64) {
+    if new_len > MAX_MESSAGE_BYTES { st.failed = true; return }
+    st.text_len = new_len
+    if !st.rich || new_len == old_len { return }
+    if st.last_text_run != NO_TAG_ID {
+        if st.write && st.last_text_run.to_u64() < runs_out.len() {
+            runs_out[st.last_text_run.to_u64()].end = new_len.to_u32()
+        }
+        return
+    }
+    let run = make_run(st, RUN_TEXT, NO_TAG_ID, 0, 0, old_len.to_u32(), new_len.to_u32())
+    st.last_text_run = push_run(mut st, mut runs_out, run)
+}
+
+priv fn emit_byte(mut st: FormatState, mut text_out: [u8], mut runs_out: [RichRun], b: u8) {
+    if st.failed { return }
+    let old = st.text_len
+    let next = put_byte(mut text_out, old, b, st.write)
+    record_text_span(mut st, mut runs_out, old, next)
+}
+
+priv fn emit_slice(mut st: FormatState, mut text_out: [u8], mut runs_out: [RichRun], data: [u8]) {
+    if st.failed || data.len() == 0 { return }
+    let old = st.text_len
+    let next = put_slice(mut text_out, old, data, st.write)
+    record_text_span(mut st, mut runs_out, old, next)
+}
+
+priv fn emit_quoted(mut st: FormatState, src: [u8], start: u64, qend: u64, mut text_out: [u8], mut runs_out: [RichRun]) {
+    let i = start
+    while i < qend {
+        if src[i] == '\'' && i + 1 < qend && src[i + 1] == '\'' {
+            emit_byte(mut st, mut text_out, mut runs_out, '\'')
+            i += 2
+        } else { emit_byte(mut st, mut text_out, mut runs_out, src[i]); i += 1 }
+    }
+}
+
+priv fn category_bytes(cat: PluralCategory) -> [u8] {
+    match cat {
+        .Zero => b"zero", .One => b"one", .Two => b"two",
+        .Few => b"few", .Many => b"many", .Other => b"other",
+    }
+}
+
+priv fn emit_plural_pound(mut st: FormatState, locale: [u8], pctx: PluralCtx, mut text_out: [u8], mut runs_out: [RichRun]) {
+    if !pctx.num.valid { emit_slice(mut st, mut text_out, mut runs_out, b"NaN"); return }
+    let style = NumberStyle { kind: NUM_DECIMAL, min_frac: 0, max_frac: 3, use_grouping: true }
+    let old = st.text_len
+    let res = if pctx.num.is_int { format_int_at(locale, pctx.num.int_val, style, mut text_out, old, st.write) }
+        else { format_number_at(locale, pctx.num.float_val, style, mut text_out, old, st.write) }
+    let .Some(next) = res else { st.failed = true; return }
+    record_text_span(mut st, mut runs_out, old, next)
+}
+
+priv fn emit_simple_arg(mut st: FormatState, arg: ArgLookup, mut text_out: [u8], mut runs_out: [RichRun]) {
+    if !arg.found { return }
+    if arg.kind == ARG_STRING { emit_slice(mut st, mut text_out, mut runs_out, arg.str_val); return }
+    let old = st.text_len
+    if arg.kind == ARG_INT { record_text_span(mut st, mut runs_out, old, write_raw_i64(arg.int_val, mut text_out, old, st.write)); return }
+    let .Some(next) = write_raw_f64(arg.float_val, mut text_out, old, st.write) else { st.failed = true; return }
+    record_text_span(mut st, mut runs_out, old, next)
+}
+
+priv fn emit_number_arg(mut st: FormatState, locale: [u8], arg: ArgLookup, style: NumberStyle, mut text_out: [u8], mut runs_out: [RichRun]) {
+    let num = arg_to_plural_num(arg)
+    if !num.valid { emit_slice(mut st, mut text_out, mut runs_out, b"NaN"); return }
+    let old = st.text_len
+    let res = if num.is_int { format_int_at(locale, num.int_val, style, mut text_out, old, st.write) }
+        else { format_number_at(locale, num.float_val, style, mut text_out, old, st.write) }
+    let .Some(next) = res else { st.failed = true; return }
+    record_text_span(mut st, mut runs_out, old, next)
+}
+
+priv fn format_plural_arg(
+    mut st: FormatState, locale: [u8], src: [u8], hdr: ArgHeader,
+    args: ArgsSource, depth: u32, mut text_out: [u8], mut runs_out: [RichRun],
+) {
+    let .Some(off) = parse_plural_offset(src, hdr.body_start, hdr.body_end) else { st.failed = true; return }
+    let raw = arg_to_plural_num(find_arg(args, src[hdr.name.start..hdr.name.end]))
+    let adj = if raw.valid {
+        if raw.is_int {
+            if off.offset > 0 && raw.int_val < std.i64.MIN + off.offset { st.failed = true; return }
+            let av = raw.int_val - off.offset
+            PluralNum { valid: true, is_int: true, int_val: av, float_val: av.to_f64(), frac_digits: 0 }
+        } else {
+            PluralNum { valid: true, is_int: false, float_val: raw.float_val - off.offset.to_f64(), frac_digits: raw.frac_digits }
+        }
+    } else { PluralNum {} }
+    let target_cat: [u8] = if !adj.valid { b"other" }
+        else if hdr.kind == ICU_SELECTORDINAL {
+            category_bytes(if adj.is_int {
+                plural_ordinal_int(locale, adj.int_val)
+            } else {
+                plural_category(locale, .Ordinal, adj.float_val, adj.frac_digits)
+            })
+        } else if adj.is_int { category_bytes(plural_cardinal_int(locale, adj.int_val)) }
+        else { category_bytes(plural_cardinal(locale, adj.float_val, adj.frac_digits)) }
+    let exact_found = false
+    let exact_span = Span {}
+    let cat_found = false
+    let cat_span = Span {}
+    let other_found = false
+    let other_span = Span {}
+    let pos = off.next
+    while true {
+        let next_pos = skip_ws(src, pos, hdr.body_end)
+        if next_pos >= hdr.body_end { break }
+        let .Some(br) = next_branch(src, next_pos, hdr.body_end, true) else { st.failed = true; return }
+        let sel = src[br.selector.start..br.selector.end]
+        if raw.valid && sel.len() > 0 && sel[0] == '=' {
+            let .Some(ev) = parse_exact_selector(sel) else { st.failed = true; return }
+            let matched = if raw.is_int { raw.int_val == ev } else { raw.float_val == ev.to_f64() }
+            if matched && !exact_found { exact_found = true; exact_span = br.body }
+        } else if std.bytes.eq(sel, target_cat) && !cat_found {
+            cat_found = true
+            cat_span = br.body
+        }
+        if std.bytes.eq(sel, b"other") && !other_found { other_found = true; other_span = br.body }
+        pos = br.next
+    }
+    let chosen = if exact_found { exact_span } else if cat_found { cat_span }
+        else if other_found { other_span } else { st.failed = true; return }
+    format_range(mut st, locale, src, chosen.start, chosen.end, args, PluralCtx { active: true, num: adj }, depth + 1, mut text_out, mut runs_out)
+}
+
+priv fn format_select_arg(
+    mut st: FormatState, locale: [u8], src: [u8], hdr: ArgHeader,
+    args: ArgsSource, depth: u32, mut text_out: [u8], mut runs_out: [RichRun],
+) {
+    let arg = find_arg(args, src[hdr.name.start..hdr.name.end])
+    let num_buf: [u8; 32] = [0; 32]
+    let arg_bytes: [u8] = if !arg.found { b"" }
+        else if arg.kind == ARG_STRING { arg.str_val }
+        else if arg.kind == ARG_INT { num_buf[0..write_raw_i64(arg.int_val, mut num_buf, 0, true)] }
+        else {
+            let .Some(nl) = write_raw_f64(arg.float_val, mut num_buf, 0, true) else { st.failed = true; return }
+            num_buf[0..nl]
+        }
+    let match_found = false
+    let match_span = Span {}
+    let other_found = false
+    let other_span = Span {}
+    let pos = hdr.body_start
+    while true {
+        let next_pos = skip_ws(src, pos, hdr.body_end)
+        if next_pos >= hdr.body_end { break }
+        let .Some(br) = next_branch(src, next_pos, hdr.body_end, false) else { st.failed = true; return }
+        let sel = src[br.selector.start..br.selector.end]
+        if arg.found && std.bytes.eq(sel, arg_bytes) && !match_found { match_found = true; match_span = br.body }
+        if std.bytes.eq(sel, b"other") && !other_found { other_found = true; other_span = br.body }
+        pos = br.next
+    }
+    let chosen = if match_found { match_span } else if other_found { other_span } else { st.failed = true; return }
+    format_range(mut st, locale, src, chosen.start, chosen.end, args, PluralCtx {}, depth + 1, mut text_out, mut runs_out)
+}
+
+priv fn handle_rich_tag(mut st: FormatState, src: [u8], pos: u64, end: u64, in_plural: bool, mut runs_out: [RichRun]) -> Option<u64> {
+    let .Some(tok) = try_parse_tag(src, pos, end) else { return .None }
+    let tname = src[tok.name_start..tok.name_end]
+    let tlen = (tok.name_end - tok.name_start).to_u32()
+    if tok.kind == TAG_SELF_CLOSING {
+        st.last_text_run = NO_TAG_ID
+        let p = st.text_len.to_u32()
+        let _ = push_run(mut st, mut runs_out, make_run(st, RUN_SELF_CLOSING, tok.tag_id, tok.name_start.to_u32(), tlen, p, p))
+        return .Some(tok.next)
+    }
+    if tok.kind == TAG_OPEN {
+        if st.tag_depth >= 32 { return .None }
+        let limit = if st.tag_depth > 0 { std.num.min(end, st.tag_close_limit[(st.tag_depth - 1).to_u64()]) } else { end }
+        let .Some(close_pos) = find_matching_close_tag(src, tok.next, limit, tname, in_plural) else { return .None }
+        st.last_text_run = NO_TAG_ID
+        let p = st.text_len.to_u32()
+        let idx = push_run(mut st, mut runs_out, make_run(st, RUN_TAG_SPAN, tok.tag_id, tok.name_start.to_u32(), tlen, p, p))
+        let d = st.tag_depth.to_u64()
+        st.tag_run_idx[d] = idx
+        st.tag_name_start[d] = tok.name_start
+        st.tag_name_end[d] = tok.name_end
+        st.tag_close_limit[d] = close_pos
+        st.tag_depth += 1
+        return .Some(tok.next)
+    }
+    if st.tag_depth > 0 {
+        let top = (st.tag_depth - 1).to_u64()
+        if pos == st.tag_close_limit[top] &&
+            std.bytes.eq(src[st.tag_name_start[top]..st.tag_name_end[top]], tname) {
+            st.tag_depth -= 1
+            let ridx = st.tag_run_idx[top].to_u64()
+            if st.write && ridx < runs_out.len() { runs_out[ridx].end = st.text_len.to_u32() }
+            st.last_text_run = NO_TAG_ID
+            return .Some(tok.next)
+        }
+    }
+    .None
+}
+
+priv fn format_range(
+    mut st: FormatState, locale: [u8], src: [u8], start: u64, end: u64,
+    args: ArgsSource, pctx: PluralCtx, depth: u32, mut text_out: [u8], mut runs_out: [RichRun],
+) {
+    if st.failed || depth > MAX_ICU_DEPTH { st.failed = true; return }
+    let i = start
+    while i < end && !st.failed {
+        let b = src[i]
+        if b == '\'' {
+            if i + 1 < end && src[i + 1] == '\'' {
+                emit_byte(mut st, mut text_out, mut runs_out, '\'')
+                i += 2
+                continue
+            }
+            let .Some(qend) = scan_quoted_end(src, i, end, pctx.active) else {
+                emit_byte(mut st, mut text_out, mut runs_out, '\'')
+                i += 1
+                continue
+            }
+            emit_quoted(mut st, src, i + 1, qend, mut text_out, mut runs_out)
+            i = qend + 1
+            continue
+        }
+        if b == '#' && pctx.active { emit_plural_pound(mut st, locale, pctx, mut text_out, mut runs_out); i += 1; continue }
+        if st.rich && b == '<' {
+            let .Some(next) = handle_rich_tag(mut st, src, i, end, pctx.active, mut runs_out) else {
+                emit_byte(mut st, mut text_out, mut runs_out, b)
+                i += 1
+                continue
+            }
+            i = next
+            continue
+        }
+        if b == '{' {
+            let .Some(close) = find_matching_brace(src, i, end, pctx.active, false) else { st.failed = true; return }
+            let .Some(hdr) = parse_arg_header(src, i + 1, close) else { st.failed = true; return }
+            if hdr.kind == ICU_SIMPLE {
+                emit_simple_arg(mut st, find_arg(args, src[hdr.name.start..hdr.name.end]), mut text_out, mut runs_out)
+            } else if hdr.kind == ICU_NUMBER {
+                let tok = trim_span(src, hdr.body_start, hdr.body_end)
+                let .Some(ns) = parse_number_style_token(src[tok.start..tok.end]) else { st.failed = true; return }
+                emit_number_arg(mut st, locale, find_arg(args, src[hdr.name.start..hdr.name.end]), ns, mut text_out, mut runs_out)
+            } else if hdr.kind == ICU_SELECT {
+                format_select_arg(mut st, locale, src, hdr, args, depth, mut text_out, mut runs_out)
+            } else {
+                format_plural_arg(mut st, locale, src, hdr, args, depth, mut text_out, mut runs_out)
+            }
+            i = close + 1
+            continue
+        }
+        emit_byte(mut st, mut text_out, mut runs_out, b)
+        i += 1
+    }
+}
+
+priv fn close_open_tags(mut st: FormatState, mut runs_out: [RichRun]) {
+    while st.tag_depth > 0 {
+        st.tag_depth -= 1
+        let ridx = st.tag_run_idx[st.tag_depth.to_u64()].to_u64()
+        if st.write && ridx < runs_out.len() { runs_out[ridx].end = st.text_len.to_u32() }
+    }
+}
+
+priv fn format_core(locale: [u8], pattern: [u8], args: ArgsSource, rich: bool, mut text_out: [u8], mut runs_out: [RichRun]) -> Option<RichResult> {
+    if !validate_icu(pattern) || !validate_args_source(args) { return .None }
+    let st = FormatState { write: false, rich }
+    format_range(mut st, locale, pattern, 0, pattern.len(), args, PluralCtx {}, 0, mut text_out, mut runs_out)
+    close_open_tags(mut st, mut runs_out)
+    if st.failed { return .None }
+    if text_out.len() >= st.text_len && (!rich || runs_out.len() >= st.run_count) {
+        let st2 = FormatState { write: true, rich }
+        format_range(mut st2, locale, pattern, 0, pattern.len(), args, PluralCtx {}, 0, mut text_out, mut runs_out)
+        close_open_tags(mut st2, mut runs_out)
+        if st2.failed { return .None }
+    }
+    .Some(RichResult { text_len: st.text_len, run_count: st.run_count })
+}
+
+pub fn format_icu_into(locale: [u8], pattern: [u8], args: [Arg], mut out: [u8]) -> Option<u64> {
+    let ef: [FfiArg; 0] = []; let er: [RichRun; 0] = []
+    let .Some(r) = format_core(locale, pattern, ArgsSource { use_ffi: false, args, ffi_args: ef, arg_pool: b"" }, false, mut out, mut er) else { return .None }
+    .Some(r.text_len)
+}
+
+pub fn format_icu_ffi_into(locale: [u8], pattern: [u8], args: [FfiArg], arg_pool: [u8], mut out: [u8]) -> Option<u64> {
+    let ea: [Arg; 0] = []; let er: [RichRun; 0] = []
+    let .Some(r) = format_core(locale, pattern, ArgsSource { use_ffi: true, args: ea, ffi_args: args, arg_pool }, false, mut out, mut er) else { return .None }
+    .Some(r.text_len)
+}
+
+pub fn format_icu_rich_into(locale: [u8], pattern: [u8], args: [Arg], mut text_out: [u8], mut runs_out: [RichRun]) -> Option<RichResult> {
+    let ef: [FfiArg; 0] = []
+    format_core(locale, pattern, ArgsSource { use_ffi: false, args, ffi_args: ef, arg_pool: b"" }, true, mut text_out, mut runs_out)
+}
+
+pub fn format_icu_rich_ffi_into(locale: [u8], pattern: [u8], args: [FfiArg], arg_pool: [u8], mut text_out: [u8], mut runs_out: [RichRun]) -> Option<RichResult> {
+    let ea: [Arg; 0] = []
+    format_core(locale, pattern, ArgsSource { use_ffi: true, args: ea, ffi_args: args, arg_pool }, true, mut text_out, mut runs_out)
+}
+
+pub fn format_icu(locale: str, pattern: str, args: [Arg]) -> Option<str> {
+    let ef: [FfiArg; 0] = []; let er: [RichRun; 0] = []
+    let src = ArgsSource { use_ffi: false, args, ffi_args: ef, arg_pool: b"" }
+    if !validate_icu(pattern) || !validate_args_source(src) { return .None }
+    let probe: [u8; 0] = []
+    let st = FormatState { write: false, rich: false }
+    format_range(mut st, locale, pattern, 0, pattern.len(), src, PluralCtx {}, 0, mut probe, mut er)
+    if st.failed { return .None }
+    let buf = Vec.filled(st.text_len, 0u8)
+    let st2 = FormatState { write: true, rich: false }
+    format_range(mut st2, locale, pattern, 0, pattern.len(), src, PluralCtx {}, 0, mut buf, mut er)
+    if st2.failed || st2.text_len != st.text_len { return .None }
+    let text = std.text.from_utf8_slice(buf[0..st.text_len]) catch { std.Malformed { .. } => return .None }
+    .Some(text)
+}

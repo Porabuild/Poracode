@@ -1,0 +1,378 @@
+namespace hostd_device_workspace
+
+priv fn lease_alive_for_preview(leases: Vec<DeviceLease>, p: PreviewSession) -> bool {
+    for l in leases {
+        if l.id == p.session_id && l.thread_id == p.thread_id && l.principal == p.principal { return true }
+    }
+    false
+}
+
+priv fn cancel_removed_previews(mut st: WorkspaceState, removed_ids: Vec<str>) {
+    if removed_ids.is_empty() { return }
+    let old = std.mem.replace(mut st.preview_cancels, [])
+    std.Vec.drain_with(move old) { move entry => {
+        if removed_ids.contains(entry.preview_id) {
+            entry.flag.with_mutex { mut f => { f = true } }
+            std.sync.Shared.release_mutex(move entry.flag)
+        } else {
+            st.preview_cancels.push(move entry)
+        }
+    } }
+}
+
+priv fn acquire_lane_ref(mut st: WorkspaceState, device_id: str) -> std.sync.Shared<std.sync.Mutex<bool>> {
+    for i in 0..st.lanes.len() {
+        if st.lanes[i].device_id == device_id {
+            st.lanes[i].refcount += 1
+            return st.lanes[i].lock.share()
+        }
+    }
+    let lock = std.sync.Shared.new_mutex<bool>(false)
+    let ret = lock.share()
+    st.lanes.push(LaneEntry { device_id: device_id.clone(), refcount: 1, lock })
+    ret
+}
+
+priv fn release_lane_ref(mut st: WorkspaceState, device_id: str) {
+    let old = std.mem.replace(mut st.lanes, [])
+    std.Vec.drain_with(move old) { move entry => {
+        if entry.device_id == device_id && entry.refcount > 0 {
+            let next = entry.refcount - 1
+            if next == 0 {
+                std.sync.Shared.release_mutex(move entry.lock)
+            } else {
+                st.lanes.push(LaneEntry { device_id: entry.device_id, refcount: next, lock: entry.lock })
+            }
+        } else {
+            st.lanes.push(move entry)
+        }
+    } }
+}
+
+priv fn poll_starting_avds(mut st: WorkspaceState) needs { DeviceNative } {
+    if st.android_starting.is_empty() { return }
+    let kept: Vec<StartingAvd> = []
+    for avd in st.android_starting {
+        if avd.proc_handle <= 0 {
+            kept.push(avd.clone())
+            continue
+        }
+        let rc = DeviceNative.poll_exit(avd.proc_handle)
+        if rc < 0 {
+            kept.push(avd.clone())
+            continue
+        }
+        if rc != 0 {
+            let msg = "${avd.name}: emulator exited during startup."
+            let updated = for i in 0..st.android_start_failures.len() {
+                if st.android_start_failures[i].name == avd.name {
+                    st.android_start_failures[i].message = msg.clone()
+                    break true
+                }
+            } else { false }
+            if !updated { st.android_start_failures.push(AvdFailure { name: avd.name.clone(), message: msg }) }
+        }
+        if st.inventory is .Some(inv) {
+            let target_id = "android:${avd.name}"
+            let next_inv: Vec<hostdb.J> = []
+            for entry in inv {
+                let item = entry.clone()
+                if item.str_at("id") == .Some(target_id) && item.str_at("state") == .Some("starting") {
+                    item.set_text("state", "stopped")
+                }
+                next_inv.push(move item)
+            }
+            st.inventory = .Some(next_inv)
+        }
+    }
+    st.android_starting = kept
+}
+
+pub fn WorkspaceState.shutdown(mut st: WorkspaceState) needs { DeviceNative } {
+    let old_p = std.mem.replace(mut st.preview_cancels, [])
+    std.Vec.drain_with(move old_p) { move entry => {
+        entry.flag.with_mutex { mut f => { f = true } }
+        std.sync.Shared.release_mutex(move entry.flag)
+    } }
+    let old_l = std.mem.replace(mut st.leases, [])
+    std.Vec.drain_with(move old_l) { move l => {
+        cancel_flag_trip(l.cancel)
+        if l.ios_target is .Some(ih) {
+            ih.state.with_mutex { mut ist => {
+                ist.closed = true
+                if ist.handle != 0 { DeviceNative.idb_stop(ist.handle); ist.handle = 0 }
+                if !ist.tmp_dir.is_empty() { cleanup_private_tmpdir(ist.tmp_dir, "device.sock"); ist.tmp_dir = "" }
+            } }
+        }
+        DeviceLease.release(move l)
+    } }
+    let old_lanes = std.mem.replace(mut st.lanes, [])
+    std.Vec.drain_with(move old_lanes) { move entry => {
+        std.sync.Shared.release_mutex(move entry.lock)
+    } }
+}
+
+pub fn WorkspaceState.close(move st: WorkspaceState) needs { DeviceNative } {
+    let WorkspaceState {
+        leases, preview_cancels, lanes, ios_boots, duo_cache, duo_lock,
+        frame_permits, probe_permits, bind_permits, ..
+    } = move st
+    std.Vec.drain_with(move preview_cancels) { move entry => {
+        entry.flag.with_mutex { mut f => { f = true } }
+        std.sync.Shared.release_mutex(move entry.flag)
+    } }
+    std.Vec.drain_with(move leases) { move l => {
+        cancel_flag_trip(l.cancel)
+        DeviceLease.release(move l)
+    } }
+    std.Vec.drain_with(move lanes) { move entry => {
+        std.sync.Shared.release_mutex(move entry.lock)
+    } }
+    std.sync.Shared.release_mutex(move ios_boots)
+    std.sync.Shared.release_mutex(move duo_cache)
+    std.sync.Shared.release_mutex(move duo_lock)
+    std.sync.Shared.release_mutex(move frame_permits)
+    std.sync.Shared.release_mutex(move probe_permits)
+    std.sync.Shared.release_mutex(move bind_permits)
+}
+
+pub fn WorkspaceState.preview_cancel_flag(mut st: WorkspaceState, preview_id: str) -> std.sync.Shared<std.sync.Mutex<bool>> {
+    let exists = for p in st.previews {
+        if p.id == preview_id { break true }
+    } else { false }
+    if !exists { return std.sync.Shared.new_mutex<bool>(true) }
+    for entry in st.preview_cancels {
+        if entry.preview_id == preview_id { return entry.flag.share() }
+    }
+    let flag = std.sync.Shared.new_mutex<bool>(false)
+    let ret = flag.share()
+    st.preview_cancels.push(PreviewCancelEntry { preview_id: preview_id.clone(), flag })
+    ret
+}
+
+priv fn prune_orphaned_tickets(mut st: WorkspaceState) {
+    let kept_t: Vec<PreviewTicketBinding> = []
+    for t in st.tickets {
+        let has_prev = for p in st.previews {
+            if p.id == t.preview_id { break true }
+        } else { false }
+        if has_prev { kept_t.push(t.clone()) }
+    }
+    st.tickets = kept_t
+}
+
+pub fn WorkspaceState.ensure_init(mut s: WorkspaceState, now_ms: u64) needs { oscrypto.Native, DeviceNative } {
+    if s.generation.is_empty() { s.generation = oscrypto.uuid() ?? "gen-$now_ms" }
+    poll_starting_avds(mut s)
+    let old_l = std.mem.replace(mut s.leases, [])
+    let dropped_devs: Vec<str> = []
+    std.Vec.drain_with(move old_l) { move l => {
+        if l.expires_at_ms > now_ms {
+            s.leases.push(move l)
+        } else {
+            let dev_id = l.session.copy_at("device").owned_at("id") ?? ""
+            dropped_devs.push(dev_id)
+            cancel_flag_trip(l.cancel)
+            DeviceLease.release(move l)
+        }
+    } }
+    for did in dropped_devs { release_lane_ref(mut s, did) }
+    let kept_p: Vec<PreviewSession> = []
+    let expired_pids: Vec<str> = []
+    for p in s.previews {
+        if p.expires_at_ms > now_ms && lease_alive_for_preview(s.leases, p) { kept_p.push(p.clone()) }
+        else { expired_pids.push(p.id.clone()) }
+    }
+    s.previews = kept_p
+    cancel_removed_previews(mut s, expired_pids)
+    let kept_t: Vec<PreviewTicketBinding> = []
+    for t in s.tickets {
+        let has_prev = for p in s.previews { if p.id == t.preview_id { break true } } else { false }
+        if t.expires_at_ms > now_ms && has_prev { kept_t.push(t.clone()) }
+    }
+    s.tickets = kept_t
+}
+
+pub fn WorkspaceState.checked_lease(
+    mut s: WorkspaceState,
+    thread_id: str,
+    session_id: str,
+    principal: str,
+    opts: LeaseCheckOpts,
+    now_ms: u64
+) -> Result<u64, DeviceHttpReply> needs { oscrypto.Native, DeviceNative } {
+    s.ensure_init(now_ms)
+    let found: Option<u64> = .None
+    for i in 0..s.leases.len() {
+        if s.leases[i].id == session_id { found = .Some(i); break }
+    }
+    let .Some(idx) = found else {
+        return .Err(err_reply(410, "device_session_expired", "Device session has expired or is not attached."))
+    }
+    if s.leases[idx].thread_id != thread_id || principal.is_empty() || s.leases[idx].principal != principal {
+        return .Err(err_reply(410, "device_session_expired", "Device session does not belong to this caller."))
+    }
+    if opts.require_control && s.leases[idx].session.str_at("access") != .Some("control") {
+        return .Err(err_reply(403, "device_control_forbidden", "Device session was attached read-only."))
+    }
+    if opts.renew {
+        let next_exp = now_ms + DEVICE_LEASE_TTL_MS
+        s.leases[idx].expires_at_ms = next_exp
+        s.leases[idx].session.set("expiresAt", .Int(next_exp.to_i64()))
+    }
+    .Ok(idx)
+}
+
+pub fn WorkspaceState.register_mock_devices(mut s: WorkspaceState, devices: Vec<hostdb.J>, now_ms: u64) needs { oscrypto.Native, DeviceNative } {
+    s.ensure_init(now_ms)
+    s.injected_devices = devices.clone()
+}
+
+priv fn build_mock_platforms() -> Vec<hostdb.J> {
+    let a = hostdb.J.object(); a.set_text("platform", "android"); a.set_text("status", "ready")
+    let i = hostdb.J.object(); i.set_text("platform", "ios"); i.set_text("status", "ready")
+    [a, i]
+}
+
+pub fn prepare_inventory(mut st: WorkspaceState, now_ms: u64) -> Option<DiscoveryPlan> needs { oscrypto.Native, DeviceNative } {
+    st.ensure_init(now_ms)
+    if !st.injected_devices.is_empty() { return .None }
+    let starting: Vec<str> = []
+    for avd in st.android_starting { starting.push(avd.name.clone()) }
+    let failures: Vec<str> = []
+    for f in st.android_start_failures { failures.push(f.message.clone()) }
+    .Some(DiscoveryPlan { env: st.tool_env.clone(), starting, failures, avd_cache: st.avd_cache.clone() })
+}
+
+pub fn finish_inventory(
+    mut st: WorkspaceState,
+    discovered: Option<DiscoveryResult>,
+    has_current_proto: bool,
+    now_ms: u64
+) -> DeviceHttpReply needs { oscrypto.Native, DeviceNative } {
+    st.ensure_init(now_ms)
+    let devices: Vec<hostdb.J> = []
+    let platforms: Vec<hostdb.J> = []
+    if !st.injected_devices.is_empty() {
+        devices = st.injected_devices.clone()
+        platforms = build_mock_platforms()
+    } else if discovered is .Some(res) {
+        devices = res.devices.clone()
+        platforms = res.platforms.clone()
+        st.avd_cache = res.avd_cache.clone()
+        for d in devices {
+            if d.str_at("platform") == .Some("android") && d.str_at("state") == .Some("running") {
+                if d.str_at("name") is .Some(nm) {
+                    let ks: Vec<StartingAvd> = []
+                    for avd in st.android_starting { if avd.name != nm { ks.push(avd.clone()) } }
+                    st.android_starting = ks
+                    let kf: Vec<AvdFailure> = []
+                    for f in st.android_start_failures { if f.name != nm { kf.push(f.clone()) } }
+                    st.android_start_failures = kf
+                }
+            }
+        }
+    } else {
+        platforms = build_mock_platforms()
+    }
+    st.inventory = .Some(devices.clone())
+    let out_devs = hostdb.J.array()
+    for d in devices { out_devs.push(strip_fold_for_peer(has_current_proto, public_device(d))) }
+    let out_plats = hostdb.J.array()
+    for p in platforms { out_plats.push(p.clone()) }
+    let resp = hostdb.J.object()
+    resp.set("version", .Int(DEVICE_WORKSPACE_VERSION.to_i64()))
+    resp.set_text("generation", st.generation)
+    resp.set("platforms", move out_plats)
+    resp.set("devices", move out_devs)
+    json_reply(200, resp.serde())
+}
+
+pub fn handle_adopt_session(mut st: WorkspaceState, req: DeviceRouteReq, now_ms: u64) -> DeviceHttpReply needs { oscrypto.Native, DeviceNative } {
+    st.ensure_init(now_ms)
+    let found: Option<hostdb.J> = .None
+    for i in 0..st.leases.len() {
+        if st.leases[i].thread_id == req.thread_id && st.leases[i].agent_owned && st.leases[i].principal == "agent:${req.thread_id}" {
+            if st.leases[i].session.str_at("access") == .Some("control") && !req.caller.can_operate {
+                return err_reply(403, "insufficient_scope", "Device control requires operate access.")
+            }
+            let next_exp = now_ms + DEVICE_LEASE_TTL_MS
+            st.leases[i].principal = req.caller.principal.clone()
+            st.leases[i].expires_at_ms = next_exp
+            st.leases[i].session.set("expiresAt", .Int(next_exp.to_i64()))
+            found = .Some(public_session(st.leases[i].session))
+            break
+        }
+    }
+    let out = hostdb.J.object()
+    match found { .Some(s) => out.set("session", move s), .None => out.set("session", .Null) }
+    json_reply(200, out.serde())
+}
+
+pub fn revoke_device_leases(mut st: WorkspaceState, device_id: str, now_ms: u64) needs { oscrypto.Native, DeviceNative } {
+    let old_l = std.mem.replace(mut st.leases, [])
+    let removed_sids: Vec<str> = []
+    let removed_devs: Vec<str> = []
+    std.Vec.drain_with(move old_l) { move l => {
+        if l.session.copy_at("device").str_at("id") == .Some(device_id) {
+            removed_sids.push(l.id.clone())
+            removed_devs.push(device_id.clone())
+            cancel_flag_trip(l.cancel)
+            DeviceLease.release(move l)
+        } else {
+            st.leases.push(move l)
+        }
+    } }
+    for did in removed_devs { release_lane_ref(mut st, did) }
+    let kept_p: Vec<PreviewSession> = []
+    let removed_pids: Vec<str> = []
+    for p in st.previews {
+        if removed_sids.contains(p.session_id) { removed_pids.push(p.id.clone()) }
+        else { kept_p.push(p.clone()) }
+    }
+    st.previews = kept_p
+    cancel_removed_previews(mut st, removed_pids)
+    prune_orphaned_tickets(mut st)
+    st.ensure_init(now_ms)
+}
+
+pub fn handle_detach_unlocked(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { oscrypto.Native, DeviceNative, std.sys.Clock } {
+    let lanes_to_drain: Vec<std.sync.Shared<std.sync.Mutex<bool>>> = st_shared.with_mutex { mut st => {
+        st.ensure_init(now_ms)
+        let old_l = std.mem.replace(mut st.leases, [])
+        let found_lanes: Vec<std.sync.Shared<std.sync.Mutex<bool>>> = []
+        let found_dev: Option<str> = .None
+        std.Vec.drain_with(move old_l) { move l => {
+            if l.id == req.session_id && l.thread_id == req.thread_id && l.principal == req.caller.principal {
+                found_lanes.push(l.lane.share())
+                found_dev = l.session.copy_at("device").owned_at("id")
+                cancel_flag_trip(l.cancel)
+                DeviceLease.release(move l)
+            } else {
+                st.leases.push(move l)
+            }
+        } }
+        if found_dev is .Some(did) { release_lane_ref(mut st, did) }
+        let kept_p: Vec<PreviewSession> = []
+        let removed_pids: Vec<str> = []
+        for p in st.previews {
+            if p.thread_id == req.thread_id && p.session_id == req.session_id && p.principal == req.caller.principal {
+                removed_pids.push(p.id.clone())
+            } else { kept_p.push(p.clone()) }
+        }
+        st.previews = kept_p
+        cancel_removed_previews(mut st, removed_pids)
+        prune_orphaned_tickets(mut st)
+        found_lanes
+    } }
+    std.Vec.drain_with(move lanes_to_drain) { move lane => {
+        acquire_bool_lock(lane)
+        release_bool_lock(lane)
+        std.sync.Shared.release_mutex(move lane)
+    } }
+    json_reply(200, "{\"ok\":true}")
+}

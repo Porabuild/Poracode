@@ -1,0 +1,316 @@
+namespace hostd_managed_ssh
+
+pub struct ActiveEnvOp {
+    pub request_id: str
+    pub generation: u64
+    pub connection_id: Option<str>
+    pub cancelled: bool = false
+}
+
+pub struct TunnelEntry {
+    pub connection_id: str
+    pub config_key: str
+    pub local_port: u16
+    pub remote_port: u16
+    pub runtime_hash: str
+    pub handle: i64
+}
+
+pub struct EnvWorkerState {
+    pub active_ops: Vec<ActiveEnvOp> = []
+    pub tunnels: Vec<TunnelEntry> = []
+    pub closing: bool = false
+}
+
+pub fn EnvWorkerState.new() -> EnvWorkerState { EnvWorkerState {} }
+
+pub fn EnvWorkerState.admit_op(mut st: EnvWorkerState, req_id: str, generation: u64, conn_id: Option<str>) -> Result<(), str> {
+    if st.closing { return .Err("The SSH utility is shutting down.") }
+    for op in st.active_ops {
+        if op.request_id == req_id {
+            return .Err("Duplicate SSH utility request id.")
+        }
+    }
+    st.active_ops.push(ActiveEnvOp { request_id: req_id.clone(), generation, connection_id: conn_id.clone(), cancelled: false })
+    .Ok(())
+}
+
+// Generation-fenced cancellation: only cancels an in-flight op when both
+// request_id and generation match.
+pub fn EnvWorkerState.cancel_op(mut st: EnvWorkerState, req_id: str, generation: u64) -> bool {
+    let matched = false
+    for i in 0..st.active_ops.len() {
+        if st.active_ops[i].request_id == req_id && st.active_ops[i].generation == generation {
+            st.active_ops[i].cancelled = true
+            matched = true
+        }
+    }
+    matched
+}
+
+pub fn EnvWorkerState.is_op_cancelled(st: EnvWorkerState, req_id: str, generation: u64) -> bool {
+    if st.closing { return true }
+    for op in st.active_ops {
+        if op.request_id == req_id && op.generation == generation { return op.cancelled }
+    }
+    false
+}
+
+pub fn EnvWorkerState.finish_op(mut st: EnvWorkerState, req_id: str, generation: u64) {
+    let kept: Vec<ActiveEnvOp> = []
+    for op in st.active_ops {
+        if !(op.request_id == req_id && op.generation == generation) {
+            kept.push(op.clone())
+        }
+    }
+    st.active_ops = kept
+}
+
+pub fn EnvWorkerState.take_tunnel(mut st: EnvWorkerState, conn_id: str) -> Option<i64> {
+    let kept: Vec<TunnelEntry> = []
+    let taken: Option<i64> = .None
+    for t in st.tunnels {
+        if t.connection_id == conn_id {
+            taken = .Some(t.handle)
+        } else {
+            kept.push(t.clone())
+        }
+    }
+    st.tunnels = kept
+    taken
+}
+
+pub fn EnvWorkerState.drain_tunnels(mut st: EnvWorkerState) -> Vec<i64> {
+    let handles: Vec<i64> = []
+    for t in st.tunnels {
+        if t.handle != 0 && t.handle != -1 { handles.push(t.handle) }
+    }
+    st.tunnels = []
+    st.closing = true
+    handles
+}
+
+pub fn stop_tunnel_handles(handles: Vec<i64>) needs { TunnelNative } {
+    for h in handles {
+        if h != 0 && h != -1 {
+            TunnelNative.kill(h)
+            TunnelNative.close(h)
+        }
+    }
+}
+
+pub fn prepare_runtime_with_config(cfg: EnvironmentConfig) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    if cfg.release_version is .Some(rv) {
+        let rel = Release.with_base_url(rv, DEFAULT_RELEASE_BASE_URL)?
+        let out = hostdb.J.object()
+        out.set_text("hash", rel.runtime_hash())
+        out.set_text("version", rel.version)
+        out.set_text("source", "release")
+        return .Ok(out)
+    }
+    if cfg.preassembled_archive_dir is .Some(arch_dir) {
+        let source_hash = read_preassembled_source_hash(cfg.main_bundle_dir)
+        let params = hostdb.J.object()
+        params.set_text("archiveDir", arch_dir)
+        params.set_text("sourceHash", source_hash)
+        params.set_text("version", hostd_core.HELPER_VERSION)
+        let res = read_archive(params)?
+        if res.get("bundle") is .Some(b) && b.is_object() {
+            let out = b.to_owned()
+            out.set_text("source", "preassembled")
+            return .Ok(out)
+        }
+        let stale = res.owned_at("staleReason") ?? "Preassembled SSH runtime archive is unavailable."
+        return .Err(stale)
+    }
+    .Err("Bundle preparation requires runtime assets.")
+}
+
+priv fn make_ssh_params(cfg: EnvironmentConfig, conn: SshConnectionConfig, known_hosts: Option<str>) -> hostdb.J {
+    let params = hostdb.J.object()
+    params.set_text("target", conn.target)
+    params.set_text("sshCommand", cfg.ssh_command.clone() ?? default_ssh_cmd())
+    params.set_text("scpCommand", cfg.scp_command.clone() ?? default_scp_cmd())
+    if conn.port is .Some(p) { params.set("port", .Int(p.to_i64())) }
+    if conn.identity_file is .Some(idf) { params.set_text("identityFile", idf) }
+    if conn.host_key_fingerprint is .Some(fp) { params.set_text("hostKeyFingerprint", fp) }
+    if cfg.ssh_config_file is .Some(sf) { params.set_text("sshConfigFile", sf) }
+    if known_hosts is .Some(kh_path) {
+        let kh = hostdb.J.object()
+        kh.set("strict", .Bool(true))
+        kh.set_text("userKnownHostsFile", kh_path)
+        params.set("knownHosts", move kh)
+    }
+    params
+}
+
+priv fn tunnel_config_key(conn: SshConnectionConfig, known_hosts: Option<str>) -> str {
+    let obj = hostdb.J.object()
+    obj.set_text("target", conn.target)
+    if conn.port is .Some(p) { obj.set("port", .Int(p.to_i64())) } else { obj.set("port", .Null) }
+    if conn.identity_file is .Some(idf) { obj.set_text("identityFile", idf) } else { obj.set("identityFile", .Null) }
+    if conn.authentication is .Some(a) { obj.set_text("authentication", a) } else { obj.set("authentication", .Null) }
+    if conn.host_key_fingerprint is .Some(fp) { obj.set_text("hostKeyFingerprint", fp) } else { obj.set("hostKeyFingerprint", .Null) }
+    if known_hosts is .Some(kh) { obj.set_text("knownHostsFile", kh) } else { obj.set("knownHostsFile", .Null) }
+    obj.serde()
+}
+
+pub fn execute_connect_with_config(
+    cfg: EnvironmentConfig,
+    payload_j: hostdb.J,
+    move state: std.sync.Shared<std.sync.Mutex<EnvWorkerState>>,
+    req_id: str,
+    generation: u64,
+    home_dir: Option<str>
+) -> Result<hostdb.J, EnvError>
+    needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, ProcNative, TunnelNative } {
+    defer std.sync.Shared.release_mutex(move state)
+    let payload = parse_connect_payload(payload_j)?
+    let conn = payload.connection
+    if conn.identity_file is .Some(idf) {
+        match hostd_core.stat_info(idf) {
+            .Ok(.Some(st)) => {
+                if !st.is_file() {
+                    return .Err(.Plain { name: "Error", message: "The configured SSH identity file does not exist." })
+                }
+            },
+            _ => return .Err(.Plain { name: "Error", message: "The configured SSH identity file does not exist." }),
+        }
+    }
+    if (state.with_mutex { mut st => st.is_op_cancelled(req_id, generation) }) {
+        return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })
+    }
+    let kh_path: Option<str> = if conn.host_key_fingerprint is .Some(fp) {
+        let base_params = make_ssh_params(cfg, conn, .None)
+        let resolved = match dispatch_ssh_op_with_home("host.ssh.resolveTarget", base_params, false, home_dir) {
+            .Ok(r) => r,
+            .Err(m) => return .Err(.Plain { name: "Error", message: m }),
+        }
+        let host = resolved.owned_at("host") ?? ""
+        let port = resolved.unsigned_at("port") ?? 22
+        let lookup = resolved.owned_at("lookupName") ?? host
+        let probe_params = hostdb.J.object()
+        probe_params.set_text("host", host)
+        probe_params.set("port", .Int(port.to_i64()))
+        let probe_res: Result<hostdb.J, EnvError> = match dispatch_ssh_op_with_home("host.ssh.probe", probe_params, false, home_dir) {
+            .Ok(r) => .Ok(r.copy_at("observations")),
+            .Err(m) => .Err(.Plain { name: "Error", message: m }),
+        }
+        let trust_params = hostdb.J.object()
+        trust_params.set_text("lookupName", lookup)
+        let cached: Option<hostdb.J> = match dispatch_ssh_op_with_home("host.ssh.readSystemTrust", trust_params, false, home_dir) {
+            .Ok(r) => .Some(r.copy_at("observations")),
+            .Err(_) => .None,
+        }
+        let matched = select_host_key_with_fallback(fp, probe_res, cached)?
+        let kh_dir = std.path.join(cfg.cache_dir, "known-hosts")
+        let kh_file = std.path.join(kh_dir, "${conn.id}.known_hosts")
+        let line = "${matched.owned_at("hostField") ?? host} ${matched.owned_at("keyType") ?? ""} ${matched.owned_at("keyBlob") ?? ""}"
+        let w_params = hostdb.J.object()
+        w_params.set_text("path", kh_file)
+        let lines = hostdb.J.array(); lines.push(.Str(line))
+        w_params.set("lines", move lines)
+        match dispatch_ssh_op_with_home("host.ssh.writeKnownHosts", w_params, false, home_dir) {
+            .Ok(_) => .Some(kh_file),
+            .Err(m) => return .Err(.Plain { name: "Error", message: m }),
+        }
+    } else { .None }
+    let cfg_key = tunnel_config_key(conn, kh_path)
+    // Reuse existing healthy tunnel when config matches and not upgrading.
+    if !payload.upgrade {
+        let reuse_port: Option<(u16, u16, str)> = state.with_mutex { mut st => {
+            let found: Option<(u16, u16, str)> = .None
+            for t in st.tunnels {
+                if t.connection_id == conn.id && t.config_key == cfg_key {
+                    found = .Some((t.local_port, t.remote_port, t.runtime_hash.clone()))
+                    break
+                }
+            }
+            found
+        } }
+        if reuse_port is .Some((lp, rp, rh)) {
+            let (code, _) = run_ssh_probe(lp)
+            if code == 0 {
+                let out = hostdb.J.object()
+                out.set_text("connectionId", conn.id)
+                out.set_text("endpoint", "http://127.0.0.1:$lp")
+                out.set("localPort", .Int(lp.to_i64()))
+                out.set("remotePort", .Int(rp.to_i64()))
+                out.set_text("runtimeHash", rh)
+                return .Ok(out)
+            }
+        }
+    }
+    let rt = match prepare_runtime_with_config(cfg) {
+        .Ok(r) => r,
+        .Err(m) => return .Err(.Plain { name: "Error", message: m }),
+    }
+    let rt_hash = rt.owned_at("hash") ?? ""
+    let launch_script = cfg.launch_script.clone() ?? ""
+    if launch_script.is_empty() {
+        return .Err(.Plain { name: "Error", message: "SSH tunnel connect requires live remote runtime assets." })
+    }
+    let ssh_params = make_ssh_params(cfg, conn, kh_path)
+    let launch_params = ssh_params.clone()
+    launch_params.set_text("script", launch_script)
+    let l_args = hostdb.J.array()
+    l_args.push(.Str(if payload.upgrade { "upgrade" } else { "connect" }))
+    l_args.push(.Str(conn.id.clone()))
+    l_args.push(.Str(rt_hash.clone()))
+    l_args.push(.Str("120000"))
+    if payload.upgrade { l_args.push(.Str("30000")) }
+    launch_params.set("args", move l_args)
+    if (state.with_mutex { mut st => st.is_op_cancelled(req_id, generation) }) {
+        return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })
+    }
+    let launch_out = match dispatch_ssh_op_with_home("host.ssh.execScript", launch_params, false, home_dir) {
+        .Ok(r) => r.owned_at("stdout") ?? "",
+        .Err(m) => return .Err(.Plain { name: "Error", message: m }),
+    }
+    let outcome = parse_remote_launch_outcome(launch_out)?
+    let local_port = reserve_loopback_port()?
+    let handle = open_ssh_tunnel(cfg.ssh_command.clone() ?? default_ssh_cmd(), ssh_params, conn.target, local_port, outcome.remote_port, state.share(), req_id, generation)?
+    let stale_handle: Option<i64> = state.with_mutex { mut st => {
+        if st.is_op_cancelled(req_id, generation) {
+            Option.Some(handle)
+        } else {
+            let old = st.take_tunnel(conn.id)
+            st.tunnels.push(TunnelEntry {
+                connection_id: conn.id.clone(),
+                config_key: cfg_key,
+                local_port,
+                remote_port: outcome.remote_port,
+                runtime_hash: outcome.owner_runtime_hash.clone(),
+                handle,
+            })
+            old
+        }
+    } }
+    if stale_handle is .Some(sh) {
+        if sh != 0 && sh != -1 { TunnelNative.kill(sh); TunnelNative.close(sh) }
+        if (state.with_mutex { mut st => st.is_op_cancelled(req_id, generation) }) {
+            return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })
+        }
+    }
+    let res = hostdb.J.object()
+    res.set_text("connectionId", conn.id)
+    res.set_text("endpoint", "http://127.0.0.1:$local_port")
+    res.set("localPort", .Int(local_port.to_i64()))
+    res.set("remotePort", .Int(outcome.remote_port.to_i64()))
+    res.set_text("runtimeHash", outcome.owner_runtime_hash)
+    if payload.issue_pairing_credential {
+        let pair_script = cfg.pair_script.clone() ?? ""
+        if !pair_script.is_empty() {
+            let pp = make_ssh_params(cfg, conn, kh_path)
+            pp.set_text("script", pair_script)
+            let pa = hostdb.J.array(); pa.push(.Str(conn.id.clone())); pa.push(.Str(outcome.owner_runtime_hash))
+            pp.set("args", move pa)
+            if dispatch_ssh_op_with_home("host.ssh.execScript", pp, false, home_dir) is .Ok(pr) {
+                let tok = parse_pairing_credential(pr.owned_at("stdout") ?? "")?
+                res.set_text("pairingToken", tok)
+            }
+        }
+    }
+    .Ok(res)
+}

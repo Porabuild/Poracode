@@ -1,0 +1,50 @@
+namespace acp
+
+@derive(Eq)
+pub struct RpcError {
+    pub code: i64,
+    pub message: str,
+    pub data: Option<std.json.Value> = .None
+}
+
+pub fn RpcError.method_not_found(method: str) -> RpcError {
+    RpcError { code: -32601, message: "method not found: $method" }
+}
+
+pub fn RpcError.parse(value: std.json.Value) -> RpcError {
+    let code = wire.field(value, "code").as_i64() ?? -32603
+    let message = wire.field(value, "message").as_str() ?? "unknown JSON-RPC error"
+    RpcError { code, message, data: optional(value, "data") }
+}
+
+@derive(Eq)
+pub enum ClientError {
+    Io(str),
+    MalformedJson { line: str, message: str },
+    InvalidMessage(str),
+    Rpc(RpcError),
+    DeliveredError(str),
+    UnsupportedProtocolVersion { supported: u64, received: u64 },
+    EmptySessionId,
+    Closed
+}
+
+// Don't log the original line or arbitrary JSON-RPC error data. A caller
+// that needs either can inspect the typed error in its own security context.
+pub fn ClientError.describe(error: ClientError) -> str {
+    match error {
+        .Io(reason) => "ACP transport error: $reason",
+        .MalformedJson { message, .. } => "malformed JSON-RPC line: $message",
+        .DeliveredError(reason) => reason.clone(),
+        .InvalidMessage(reason) => "invalid ACP message: $reason",
+        .Rpc(rpc) => "agent JSON-RPC error ${rpc.code}: ${rpc.message}",
+        .UnsupportedProtocolVersion { supported, received } =>
+            "agent protocol version $received is not supported (this client supports $supported)",
+        .EmptySessionId => "session id must not be empty",
+        .Closed => "agent closed the ACP stream"
+    }
+}
+
+priv fn require_session(id: str) fails { ClientError } {
+    if id.is_empty() { fail .EmptySessionId }
+}

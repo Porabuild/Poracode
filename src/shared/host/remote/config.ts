@@ -99,25 +99,6 @@ export function classifyBindHostExposure(host: string): RemoteAccessBindMode {
 }
 
 /**
- * Comma-separated socket addresses or CIDRs whose `X-Forwarded-For` the
- * rate limiter may honor (V6 A.6). The other way past this gate is the
- * in-process relay hop secret, not a client-set header. A loopback peer
- * without either is keyed on its socket address.
- */
-export const REMOTE_TRUSTED_PROXIES_ENV = "PORACODE_REMOTE_TRUSTED_PROXIES";
-
-export function remoteTrustedProxyAddresses(
-  env: NodeJS.ProcessEnv = process.env,
-): readonly string[] {
-  const raw = readTrimmedEnv(REMOTE_TRUSTED_PROXIES_ENV, env);
-  if (!raw) return [];
-  return raw
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
-}
-
-/**
  * The refusal message for a plaintext LAN bind, or `null` when the bind may
  * start (host is not a LAN exposure, the acknowledgement is set, or TLS
  * material is configured). Wildcard hosts and explicit LAN IPs share this

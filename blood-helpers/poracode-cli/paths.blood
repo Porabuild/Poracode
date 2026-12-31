@@ -1,0 +1,192 @@
+namespace poracode_cli
+
+// Paths compare and split as in the Rust standard library: by components,
+// without regard to repeated separators and single dots. The flavor is an
+// argument, so that the rules of Windows can be tested on every system.
+pub struct Parts { pub prefix: str, pub rooted: bool, pub names: Vec<str> }
+
+priv fn separator(win: bool, c: u8) -> bool { c == 47 || (win && c == 92) }
+
+priv fn name_end(path: str, from: u64, win: bool) -> u64 {
+    let at = from
+    while at < path.len() && !separator(win, path.byte(at)) { at += 1 }
+    at
+}
+
+// The length of a drive, share or device at the start.
+priv fn prefix_len(path: str, win: bool) -> u64 {
+    if !win { return 0 }
+    if path.starts_with("\\\\?\\UNC\\") { return name_end(path, std.num.min(name_end(path, 8, true) + 1, path.len()), true) }
+    if path.starts_with("\\\\?\\") || path.starts_with("\\\\.\\") { return name_end(path, 4, true) }
+    if path.len() > 2 && separator(true, path.byte(0)) && separator(true, path.byte(1)) && !separator(true, path.byte(2)) {
+        let server = name_end(path, 2, true)
+        if server + 1 < path.len() && !separator(true, path.byte(server + 1)) { return name_end(path, server + 1, true) }
+        return 0
+    }
+    if path.len() >= 2 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == 58 { 2 } else { 0 }
+}
+
+pub fn parts_in(path: str, win: bool) -> Parts {
+    let at = prefix_len(path, win)
+    let prefix = path[0..at].clone()
+    if win { prefix = std.text.ascii_upper_str(prefix.replace("/", "\\")) }
+    let rooted = at < path.len() && separator(win, path.byte(at))
+    let names: Vec<str> = []
+    let first = true
+    while at < path.len() {
+        if separator(win, path.byte(at)) { at += 1; first = false; continue }
+        let end = name_end(path, at, win)
+        let name = path[at..end].clone()
+        // A single dot counts only at the start of a relative path.
+        if name != "." || (first && !rooted && prefix.is_empty()) { names.push(name) }
+        first = false
+        at = end
+    }
+    Parts { prefix, rooted: rooted || prefix.starts_with("\\\\"), names }
+}
+
+pub fn same_path_in(a: str, b: str, win: bool) -> bool {
+    let left = parts_in(a, win)
+    let right = parts_in(b, win)
+    left.prefix == right.prefix && left.rooted == right.rooted && left.names == right.names
+}
+
+pub fn within_in(path: str, base: str, win: bool) -> bool {
+    let inner = parts_in(path, win)
+    let outer = parts_in(base, win)
+    if inner.prefix != outer.prefix || inner.rooted != outer.rooted || inner.names.len() < outer.names.len() { return false }
+    for i in 0..outer.names.len() { if inner.names[i] != outer.names[i] { return false } }
+    true
+}
+
+pub fn absolute_in(path: str, win: bool) -> bool {
+    let start = prefix_len(path, win)
+    if !win { return path.starts_with("/") }
+    path.starts_with("\\\\?\\") || (start > 0 && (path.byte(1) != 58 || (start < path.len() && separator(true, path.byte(start)))))
+}
+
+// The end of the text without closing separators and single dots.
+priv fn trimmed_end(path: str, floor: u64, win: bool) -> u64 {
+    let end = path.len()
+    loop {
+        if end > floor && separator(win, path.byte(end - 1)) { end -= 1; continue }
+        if end > floor + 1 && path.byte(end - 1) == 46 && separator(win, path.byte(end - 2)) { end -= 1; continue }
+        return end
+    }
+}
+
+priv fn last_name(path: str, win: bool) -> Option<(u64, u64)> {
+    let start = prefix_len(path, win)
+    let floor = if start < path.len() && separator(win, path.byte(start)) { start + 1 } else { start }
+    let end = trimmed_end(path, floor, win)
+    if end <= floor { return .None }
+    let at = end
+    while at > floor && !separator(win, path.byte(at - 1)) { at -= 1 }
+    // "/." names the root itself.
+    if path[at..end] == "." && floor > start { return .None }
+    .Some((at, end))
+}
+
+pub fn parent_in(path: str, win: bool) -> Option<str> {
+    let (at, _) = last_name(path, win)?
+    let start = prefix_len(path, win)
+    let floor = if start < path.len() && separator(win, path.byte(start)) { start + 1 } else { start }
+    let above = path[0..at].clone()
+    .Some(above[0..trimmed_end(above, floor, win)].clone())
+}
+
+pub fn file_name_in(path: str, win: bool) -> Option<str> {
+    let (at, end) = last_name(path, win)?
+    let name = path[at..end].clone()
+    if name == ".." || name == "." { .None } else { .Some(name) }
+}
+
+pub fn join_in(base: str, child: str, win: bool) -> str {
+    if absolute_in(child, win) || prefix_len(child, win) > 0 { return child.clone() }
+    if !child.is_empty() && separator(win, child.byte(0)) {
+        // Rooted without a drive: it stays on the drive of the base.
+        return if win { "${base[0..prefix_len(base, true)]}$child" } else { child.clone() }
+    }
+    if base.is_empty() || separator(win, base.byte(base.len() - 1)) || (win && base.len() == 2 && prefix_len(base, true) == 2) { return "$base$child" }
+    if win { "$base\\$child" } else { "$base/$child" }
+}
+
+pub fn parts(path: str) -> Parts { parts_in(path, windows()) }
+pub fn same_path(a: str, b: str) -> bool { same_path_in(a, b, windows()) }
+pub fn within(path: str, base: str) -> bool { within_in(path, base, windows()) }
+pub fn absolute(path: str) -> bool { absolute_in(path, windows()) }
+pub fn parent(path: str) -> Option<str> { parent_in(path, windows()) }
+pub fn file_name(path: str) -> Option<str> { file_name_in(path, windows()) }
+pub fn join(base: str, child: str) -> str { join_in(base, child, windows()) }
+
+pub fn join_all(base: str, children: [str]) -> str {
+    let path = base.clone()
+    for child in children { path = join(path, child) }
+    path
+}
+
+pub fn named(path: str, name: str) -> bool { if file_name(path) is .Some(found) { found == name } else { false } }
+
+// The path above by this many levels.
+pub fn above(path: str, levels: u64) -> Option<str> {
+    let found = path.clone()
+    for _ in 0..levels { found = parent(found)? }
+    .Some(found)
+}
+
+pub fn beside(path: str, name: str) -> str { join(parent(path) ?? "", name) }
+
+// The extension without its dot. A name that only starts with a dot has none.
+pub fn extension(path: str) -> Option<str> {
+    let name = file_name(path)?
+    let at = name.rfind(".") catch { NotFound { .. } => return .None }
+    if at == 0 { .None } else { .Some(name[at + 1..name.len()].clone()) }
+}
+
+pub fn against_current(path: str) -> str needs { Os } {
+    if absolute(path) { return path.clone() }
+    let base = current_folder() catch { Fault { .. } => return path.clone() }
+    join(base, path)
+}
+
+// An absolute path with the same meaning, without looking at the disk.
+pub fn absolute_path(path: str) -> str needs { Os } fails { Fault } {
+    if path.is_empty() { fail Fault { code: 0, note: "cannot make an empty path absolute" } }
+    let found = parts(path)
+    let win = windows()
+    let out = if absolute(path) { path[0..prefix_len(path, win)].clone() } else { current_folder()? }
+    if absolute(path) { out.push(if win { "\\" } else if path.starts_with("//") && !path.starts_with("///") { "//" } else { "/" }) }
+    for name in found.names {
+        if name == "." { continue }
+        // Only Windows folds a step up into the text.
+        if win && name == ".." { out = parent(out) ?? out; continue }
+        out = join(out, name)
+    }
+    if path.ends_with("/") || (win && path.ends_with("\\")) { join(out, "") } else { out }
+}
+
+pub fn canonical_plain(path: str) -> str needs { Os } fails { Fault } { plain_path(canonical(path)?) }
+
+// The physical form of a path whose last parts may not exist yet.
+pub fn canonical_install_path(path: str) -> str needs { Os } fails { Failure } {
+    let existing = against_current(path)
+    let tail: Vec<str> = []
+    loop {
+        let found = try canonical(existing)
+        match move found {
+            .Ok(whole) => {
+                let resolved = plain_path(whole)
+                while !tail.is_empty() {
+                    let part = tail.pop() ?? ""
+                    if part == ".." { resolved = parent(resolved) ?? resolved } else if part != "." { resolved = join(resolved, part) }
+                }
+                return resolved
+            },
+            .Err(e) => {
+                if !e.missing() { fail Failure { text: "Cannot resolve $existing: ${e.show()}" } }
+                tail.push(need(file_name(existing), "Cannot resolve uninstall path.")?)
+                existing = need(parent(existing), "Cannot resolve uninstall path.")?
+            }
+        }
+    }
+}

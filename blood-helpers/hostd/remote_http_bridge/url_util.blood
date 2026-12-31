@@ -1,0 +1,179 @@
+namespace hostd_remote_http_bridge
+
+pub struct ParsedUrl {
+    pub scheme: str
+    pub host: str
+    pub port: u16
+    pub has_explicit_port: bool
+    pub path: str
+    pub query: Option<str> = .None
+}
+
+pub fn parse_http_url(raw: str) -> Result<ParsedUrl, str> {
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 || b == 127 { return .Err("Invalid request URL.") }
+    }
+    let .Some(sep) = (try raw.find("://")).ok() else {
+        return .Err("Invalid request URL.")
+    }
+    let scheme = std.text.ascii_lower_str(raw[0..sep].clone())
+    if scheme != "http" && scheme != "https" {
+        return .Err("Unsupported URL scheme.")
+    }
+    let rest = raw[sep + 3..raw.len()].clone()
+    if (try rest.find("#")) is .Ok(hi) {
+        rest = rest[0..hi].clone()
+    }
+    let slash = (try rest.find("/")).ok() ?? rest.len()
+    let qpos = (try rest.find("?")).ok() ?? rest.len()
+    let auth_end = std.num.min(slash, qpos)
+    let authority = rest[0..auth_end].clone()
+    if (try authority.find("@")) is .Ok(ai) {
+        authority = authority[ai + 1..authority.len()].clone()
+    }
+    let tail = if auth_end < rest.len() { rest[auth_end..rest.len()].clone() } else { "/" }
+    let path = tail.clone()
+    let query: Option<str> = .None
+    if (try tail.find("?")) is .Ok(qi) {
+        path = tail[0..qi].clone()
+        query = .Some(tail[qi + 1..tail.len()].clone())
+    }
+    if path.is_empty() { path = "/" }
+    let default_port: u16 = if scheme == "https" { 443 } else { 80 }
+    let host = ""
+    let port = default_port
+    let has_explicit_port = false
+    if authority.starts_with("[") {
+        let .Some(rb) = (try authority.find("]")).ok() else { return .Err("Invalid request URL.") }
+        host = std.text.ascii_lower_str(authority[0..rb + 1].clone())
+        let after = authority[rb + 1..authority.len()].clone()
+        if after.starts_with(":") {
+            let .Some(p) = (try std.num.parse_u64(after[1..after.len()].clone())).ok() else {
+                return .Err("Invalid request URL.")
+            }
+            if p == 0 || p > 65535 { return .Err("URL is missing a valid port.") }
+            port = p.to_u16()
+            has_explicit_port = true
+        } else if !after.is_empty() {
+            return .Err("Invalid request URL.")
+        }
+    } else if (try authority.find(":")) is .Ok(ci) {
+        host = std.text.ascii_lower_str(authority[0..ci].clone())
+        let .Some(p) = (try std.num.parse_u64(authority[ci + 1..authority.len()].clone())).ok() else {
+            return .Err("Invalid request URL.")
+        }
+        if p == 0 || p > 65535 { return .Err("URL is missing a valid port.") }
+        port = p.to_u16()
+        has_explicit_port = true
+    } else {
+        host = std.text.ascii_lower_str(authority)
+    }
+    if host.is_empty() { return .Err("URL is missing a host.") }
+    .Ok(ParsedUrl { scheme, host, port, has_explicit_port, path, query })
+}
+
+pub fn validate_http_url(u: ParsedUrl, require_https: bool) -> Result<(), str> {
+    if require_https {
+        if u.scheme != "https" { return .Err("A certificate pin requires HTTPS.") }
+    } else if u.scheme != "http" && u.scheme != "https" {
+        return .Err("Unsupported URL scheme.")
+    }
+    if u.host.is_empty() { return .Err("URL is missing a host.") }
+    .Ok(())
+}
+
+pub fn same_origin(left: ParsedUrl, right: ParsedUrl) -> bool {
+    left.scheme == right.scheme && left.host == right.host && left.port == right.port
+}
+
+pub fn origin_form_uri(u: ParsedUrl) -> str {
+    let p = if u.path.is_empty() { "/" } else { u.path.clone() }
+    if u.query is .Some(q) { "$p?$q" } else { p }
+}
+
+pub fn host_header_value(u: ParsedUrl) -> str {
+    if u.has_explicit_port { "${u.host}:${u.port}" } else { u.host.clone() }
+}
+
+priv fn has_uri_scheme(loc: str) -> bool {
+    if loc.is_empty() { return false }
+    let first = loc.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) { return false }
+    for i in 1..loc.len() {
+        let b = loc.byte(i)
+        if b == 58 { return true }
+        let ok = hostd_core.is_ascii_alnum(b) || b == 43 || b == 45 || b == 46
+        if !ok { return false }
+    }
+    false
+}
+
+pub fn resolve_redirect_url(base: ParsedUrl, location: str) -> Result<ParsedUrl, str> {
+    let loc = location.trim()
+    if loc.is_empty() { return .Err("Invalid redirect URL.") }
+    if has_uri_scheme(loc) {
+        return parse_http_url(loc)
+    }
+    if loc.starts_with("//") {
+        return parse_http_url("${base.scheme}:$loc")
+    }
+    let auth = host_header_value(base)
+    if loc.starts_with("/") {
+        return parse_http_url("${base.scheme}://$auth$loc")
+    }
+    if loc.starts_with("?") {
+        let p = if base.path.is_empty() { "/" } else { base.path.clone() }
+        return parse_http_url("${base.scheme}://$auth$p$loc")
+    }
+    let dir = base.path.clone()
+    let last_slash: Option<u64> = .None
+    for i in 0..dir.len() {
+        if dir.byte(i) == 47 { last_slash = .Some(i) }
+    }
+    let prefix = if last_slash is .Some(s) { dir[0..s + 1].clone() } else { "/" }
+    parse_http_url("${base.scheme}://$auth$prefix$loc")
+}
+
+pub fn is_response_head_within_bounds(status_text: str, headers: Vec<(str, str)>) -> bool {
+    if hostd_core.utf16_len(status_text) > MAX_RESPONSE_STATUS_TEXT_LENGTH { return false }
+    if headers.len() > MAX_RESPONSE_HEADER_COUNT { return false }
+    let total: u64 = 0
+    for (k, v) in headers {
+        let nl = hostd_core.utf16_len(k)
+        let vl = hostd_core.utf16_len(v)
+        if nl > MAX_RESPONSE_HEADER_NAME_LENGTH || vl > MAX_RESPONSE_HEADER_VALUE_LENGTH {
+            return false
+        }
+        total += nl + vl
+        if total > MAX_RESPONSE_HEADER_TOTAL_BYTES { return false }
+    }
+    true
+}
+
+pub fn parse_hex_u64(raw: str) -> Option<u64> {
+    hostd_core.parse_hex_u64_bounded(raw, u64.MAX)
+}
+
+pub fn strip_cross_origin_headers(headers: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (k, v) in headers {
+        let l = std.text.ascii_lower_str(k)
+        if l == "authorization" || l == "cookie" || l == "origin" || l == "host" { continue }
+        out.push((k.clone(), v.clone()))
+    }
+    out
+}
+
+pub fn strip_body_headers(headers: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (k, v) in headers {
+        let l = std.text.ascii_lower_str(k)
+        if l == "content-length" || l == "content-type" || l == "content-encoding" ||
+           l == "content-language" || l == "content-location" {
+            continue
+        }
+        out.push((k.clone(), v.clone()))
+    }
+    out
+}

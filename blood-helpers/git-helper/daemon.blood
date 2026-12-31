@@ -1,0 +1,135 @@
+namespace git_helper
+
+priv const REQUEST_LIMIT: u64 = 2097152
+
+priv struct Service {
+    queue: view std.sync.Channel<Request>,
+    replies: view std.sync.Channel<str>,
+    active: std.sync.Atomic<u64>,
+    latest: std.sync.Atomic<u64>,
+    files: view std.sync.Mutex<Map<str, FileCount>>,
+    indexes: view std.sync.Mutex<Slots>,
+    tree_gate: std.sync.Semaphore,
+    file_gate: std.sync.Semaphore,
+    opts: Options
+}
+
+priv fn handle(service: Service, req: Request) -> str
+    needs { Git, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Failure } {
+    if req.kind == "ping" { return finish(reply_start(req.id, true)) }
+    if req.kind == "statusBatch" { return batch(req, service.opts, service.files) }
+    if req.kind == "listTree" || req.kind == "browseHostDirectory" {
+        let .Some(path) = req.root else { fail Failure { reason: "${req.kind} requires rootPath" } }
+        return list_directory(req, path, req.kind == "browseHostDirectory")?
+    }
+    if req.kind == "invalidateSearch" {
+        invalidate(service, req.root)
+        return finish(reply_start(req.id, true))
+    }
+    if req.kind == "searchTree" || req.kind == "searchFiles" {
+        let .Some(path) = req.root else { fail Failure { reason: "${req.kind} requires rootPath" } }
+        return search(service, req, path)
+    }
+    if req.kind == "checkpoint" {
+        let .Some(path) = req.root else { fail Failure { reason: "checkpoint requires rootPath" } }
+        return checkpoint(req, path, service.opts)?
+    }
+    failure(req.id, "Unknown request kind: ${req.kind}")
+}
+
+priv fn complete(s: Service, move reply: str) needs { std.sys.Clock } {
+    let _ = s.replies.send(move reply)
+    s.latest.store(wire.milliseconds(), .Release)
+    let _ = s.active.fetch_sub(1, .AcqRel)
+}
+
+priv fn worker(s: Service) needs { Git, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    loop {
+        let req = s.queue.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let result = handle(s, req) catch { Failure { reason } => failure(req.id, reason) }
+        complete(s, move result)
+    }
+}
+
+priv fn write_replies(s: Service) needs { std.sys.Stdio } {
+    loop {
+        let reply = s.replies.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let _ = wire.emit(reply)
+    }
+}
+
+priv fn clock_delay(s: Service, idle: u64) -> i32 needs { std.sys.Clock } {
+    if idle == 0 { return if s.active.load(.Acquire) > 0 || (s.indexes.with { mut c => !c.entries.is_empty() }) { 15000 } else { -1 } }
+    let elapsed = if s.active.load(.Acquire) > 0 { 0u64 }
+        else { wire.milliseconds().saturating_sub(s.latest.load(.Acquire)) }
+    std.num.min(15000, idle.saturating_sub(elapsed)).to_i32()
+}
+
+priv fn too_long() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[poracode-git-helper] request line exceeded $REQUEST_LIMIT bytes; closing")
+    1
+}
+
+priv fn read_requests(s: Service, idle: u64) -> u8 needs { childio.Input, std.sys.Clock, std.sys.Stdio } {
+    let reader = childio.LineReader.new()
+    loop {
+        let event = reader.read(REQUEST_LIMIT, clock_delay(s, idle), .Drain)
+        match event {
+            .Eof | .Error => return 0,
+            .Idle => { sweep(s); if clock_delay(s, idle) == 0 { return 0 } },
+            .Large(_) => return too_long(),
+            .Line { bytes, .. } => {
+                let line = bytes.to_str() catch { std.Malformed { .. } => continue }
+                let trimmed = wire.trim(line)
+                if trimmed.is_empty() { continue }
+                s.latest.store(wire.milliseconds(), .Release)
+                let req = parse_request(trimmed, .Serve) catch { wire.Invalid { reason } => {
+                    let _ = s.replies.send(failure(0, "Invalid request JSON: $reason"))
+                    continue
+                } }
+                if req.version != PROTOCOL {
+                    let _ = s.replies.send(failure(req.id, "Incompatible protocolVersion ${req.version} (expected $PROTOCOL)"))
+                    return 2
+                }
+                let _ = s.active.fetch_add(1, .AcqRel)
+                if s.queue.send(move req).is_err() { return 1 }
+            }
+        }
+    }
+}
+
+priv fn daemon() -> u8 needs { Git, childio.Input, std.sys.Fs, std.sys.Env, std.sys.Stdio,
+    std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let idle = std.num.parse_u64(wire.trim(std.sys.Env.var("PORACODE_GIT_HELPER_IDLE_EXIT_MS") ?? "")) ?? 0
+    let queue = std.sync.Channel.new<Request>(64)
+    let replies = std.sync.Channel.new<str>(4)
+    let files = std.sync.Mutex.new(Map.new<str, FileCount>())
+    let indexes = std.sync.Mutex.new(Slots {})
+    let s = Service {
+        indexes, tree_gate: std.sync.Semaphore.new(1), file_gate: std.sync.Semaphore.new(1),
+        queue, replies, files, opts: options(),
+        active: std.sync.Atomic.new<u64>(0),
+        latest: std.sync.Atomic.new(wire.milliseconds())
+    }
+    let status = scope {
+        let writer = fork { write_replies(s) }
+        let a = fork { worker(s) }
+        let b = fork { worker(s) }
+        let c = fork { worker(s) }
+        let d = fork { worker(s) }
+        let rc = read_requests(s, idle)
+        s.queue.close()
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+        std.tasks.Task.join_ok(move c)
+        std.tasks.Task.join_ok(move d)
+        s.replies.close()
+        std.tasks.Task.join_ok(move writer)
+        rc
+    }
+    std.sync.Channel.release(move queue)
+    std.sync.Channel.release(move replies)
+    let _ = std.sync.Mutex.into_inner(move files)
+    let _ = std.sync.Mutex.into_inner(move indexes)
+    status
+}

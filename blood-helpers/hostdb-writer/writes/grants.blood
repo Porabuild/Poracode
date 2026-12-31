@@ -1,0 +1,49 @@
+namespace hostdb.writes
+
+// Rights of a thread to read a thread of another host. A pending delivery
+// never grants access.
+pub fn discard_pending_grants(conn: hostdb.Db, thread: Option<str>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run("DELETE FROM thread_cross_host_read_grants WHERE state='pending' AND (?1 IS NULL OR receiving_thread_id=?1)", [hostdb.text_or_null(thread)])?
+}
+
+priv fn grant_references(conn: hostdb.Db, thread: str, params: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let grant = hostdb.need_text(params, "grantId")?
+    let item = hostdb.need_text(params, "sourceItemId")?
+    let created = hostdb.need_text(params, "createdAt")?
+    let references = hostdb.need_array(params, "references", "Invalid cross-host references")?
+    conn.begin()?
+    defer conn.finish()
+    for source in references {
+        let reference = hostdb.need_text(source, "reference")?
+        let host = hostdb.need_text(source, "sourceHostId")?
+        let origin = hostdb.need_text(source, "sourceThreadId")?
+        let _ = conn.run_cached(r#"INSERT INTO thread_cross_host_read_grants
+            (receiving_thread_id,foreign_thread_ref,source_host_id,source_thread_id,source_item_id,grant_id,state,created_at)
+            SELECT ?1,?2,?3,?4,?5,?6,'pending',?7 WHERE NOT EXISTS(SELECT 1 FROM threads WHERE id=?2)
+            ON CONFLICT(receiving_thread_id,foreign_thread_ref,grant_id) DO NOTHING"#,
+                                [.Text(thread), .Text(reference), .Text(host), .Text(origin), .Text(item), .Text(grant), .Text(created)])?
+    }
+    conn.commit()?
+}
+
+pub fn cross_host_grants(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let action = hostdb.need_text(params, "action")?
+    if action == "reset" { discard_pending_grants(conn, .None)?; return .Null }
+    let thread = hostdb.need_text(params, "receivingThreadId")?
+    match action {
+        "read" => {
+            let reference = hostdb.need_text(params, "reference")?
+            return .Str(conn.text(r#"SELECT CASE MAX(state='active') WHEN 1 THEN 'active' WHEN 0 THEN 'pending' ELSE 'missing' END
+                FROM thread_cross_host_read_grants WHERE receiving_thread_id=? AND foreign_thread_ref=?"#, [.Text(thread), .Text(reference)])?)
+        },
+        "retire" => discard_pending_grants(conn, .Some(thread))?,
+        "grant" => grant_references(conn, thread, params)?,
+        "activate" | "revoke" => {
+            let what = if action == "activate" { "UPDATE thread_cross_host_read_grants SET state='active'" } else { "DELETE FROM thread_cross_host_read_grants" }
+            let grant = hostdb.need_text(params, "grantId")?
+            let _ = conn.run("$what WHERE receiving_thread_id=? AND grant_id=? AND state='pending'", [.Text(thread), .Text(grant)])?
+        },
+        _ => fail hostdb.failed("Unknown cross-host grant action")
+    }
+    .Null
+}

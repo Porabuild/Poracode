@@ -44,6 +44,20 @@ export interface SettingsSearchEntry {
 
 export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   {
+    section: "experimental",
+    anchor: "experimental.backend",
+    title: msg`Blood Backend`,
+    keywords: "rust native helpers runtime",
+    conditional: true,
+  },
+  {
+    section: "experimental",
+    anchor: "experimental.frontend",
+    title: msg`Blood Frontend`,
+    keywords: "interface runtime",
+    conditional: true,
+  },
+  {
     section: "remoteAccess",
     anchor: "remoteAccess.enabled",
     title: msg`Remote Access`,

@@ -1,0 +1,37 @@
+namespace hostd_http_v3
+
+pub fn handle_host_describe(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    now_ms: u64
+) -> hostd_transport.HttpResponse needs { oscrypto.Native, std.sys.Fs } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let out = hostdb.J.object()
+    out.set("capabilities", hostd_computer_use.host_capabilities_json(ctx.computer_use_env))
+    hostd_transport.json_response(200, out.serde(), req.keep_alive)
+}
+
+pub fn handle_agent_vision(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    thread_id: str,
+    now_ms: u64
+) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    if !thread_exists(ctx, thread_id) {
+        return hostd_transport.error_response(404, "not_found", "Thread not found.", req.keep_alive)
+    }
+    let preview = req.query_param("preview") != .Some("0")
+    let streaming = req.query_param("streaming") == .Some("1")
+    let vision_opt: Option<hostdb.J> = if ctx.computer_use_vision is .Some(v_shared) {
+        v_shared.with_mutex { mut v => {
+            let _ = v.can_capture(thread_id, streaming, now_ms)
+            v.read(thread_id, preview, now_ms)
+        } }
+    } else { .None }
+    let body = match vision_opt {
+        .Some(doc) => doc.serde(),
+        .None => "null",
+    }
+    hostd_transport.json_response(200, body, req.keep_alive)
+}

@@ -1,3 +1,4 @@
+import { useExperimentalRuntime } from "./experimentalRuntime";
 import { msg } from "@lingui/core/macro";
 import { isRemoteSession, readBridge } from "../bridge";
 import { hasAnyClientBridge, isStandaloneAttachRuntime } from "../clientRuntime";
@@ -233,6 +234,8 @@ export function selectSharedSettings(state: SharedSettings): SharedSettingsInput
     audio: state.audio,
     usage: state.usage,
     usageDisplayMode: state.usageDisplayMode,
+    bloodHelpersBackend: state.bloodHelpersBackend,
+    bloodFrontend: state.bloodFrontend,
     privacy: state.privacy,
     hostResourceAdmission: state.hostResourceAdmission,
     crossagentRoutingGuide: state.crossagentRoutingGuide,
@@ -522,6 +525,8 @@ export function startSharedSettingsHydration(): void {
     initialReadSettled = (async () => {
       try {
         const settings = await readBridge().getSharedSettings();
+        if (!isRemoteSession())
+          useExperimentalRuntime.setState({ local: settings.experimentalRuntime });
         // A whole owner push that landed mid-read granted complete authority:
         // its values — and any local edit accepted since — are newer than this
         // snapshot by construction, and the push already hydrated the store.

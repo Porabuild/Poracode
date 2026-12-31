@@ -1,0 +1,267 @@
+namespace git_helper
+
+pub extern service Monitor {
+    fn open(root: std.ffi.CStr) -> i64 = "pc_watch_open"
+    fn close(handle: i64) = "pc_watch_close"
+    fn add(handle: i64, root: std.ffi.CStr) -> i32 = "pc_watch_add"
+    fn read(handle: i64, mut event: [u8]) -> i64 = "pc_watch_read"
+    fn wait(handles: [i64], timeout: i32) -> i32 = "pc_watch_wait"
+}
+
+@derive(Copy)
+priv struct Pending { start: u64 = 0, deadline: u64 = 0 }
+
+priv struct Watch {
+    id: u64,
+    root: str,
+    metadata: Vec<str>,
+    git: Pending = Pending {},
+    work: Pending = Pending {},
+    paths: Set<str> = Set.new(),
+    unknown: bool = false,
+    fingerprint: Option<u64> = .None
+}
+
+priv struct Watches {
+    subscriptions: Vec<Watch> = [],
+    roots: Map<str, i64> = Map.new()
+}
+
+priv fn schedule(mut when: Pending, now: u64) {
+    if when.deadline == 0 { when.start = now }
+    let delay: u64 = if std.os.target() is .MacOs { 180 } else { 300 }
+    when.deadline = std.num.min(now + delay, when.start + 1000)
+}
+
+priv fn watch_reply(id: u64, kind: str, scope: str, error: str, ignored: bool) needs { std.sys.Stdio } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("protocolVersion", PROTOCOL)
+    w.field_u64("id", id)
+    w.field_str("kind", kind)
+    if !scope.is_empty() { w.field_str("scope", scope) }
+    if !error.is_empty() { w.field_str("error", error) }
+    if ignored { w.field_bool("gitChanged", false) }
+    let _ = wire.emit(finish(move w))
+}
+
+priv fn add_dir(handle: i64, path: str) -> i32 needs { Monitor } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return 0 }
+        Monitor.add(handle, c)
+    }
+}
+
+priv fn follow_linux(handle: i64, root: str, base: str) -> bool needs { Monitor, std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return true }
+    let stack: Vec<str> = [base.clone()]
+    while !stack.is_empty() {
+        let path = stack.pop() ?? ""
+        if path != root {
+            let .Some(rel) = relative_to(root, path) else { continue }
+            if rel.starts_with(".git/") {
+                if wire.git_noise("${rel[5..rel.len()]}/") { continue }
+            } else if rel != ".git" && wire.ignored_tree("$rel/") { continue }
+            let rc = add_dir(handle, path)
+            if rc < 0 { return false }
+            if rc == 0 { continue }
+        }
+        let entries = std.sys.Fs.list(path) ?? []
+        for e in entries {
+            if e.kind is .Dir { stack.push(wire.path(path, e.name)) }
+        }
+    }
+    true
+}
+
+priv fn add_watch(path: str) -> i64 needs { Monitor, std.sys.Fs } {
+    let handle = provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return -1 }
+        Monitor.open(name)
+    }
+    if handle > 0 && !follow_linux(handle, path, path) {
+        Monitor.close(handle)
+        return -1
+    }
+    handle
+}
+
+priv fn reconcile(mut state: Watches) -> bool needs { Monitor, std.sys.Fs } {
+    let needed: Set<str> = Set.new()
+    for sub in state.subscriptions {
+        let _ = needed.insert(sub.root.clone())
+        for dir in sub.metadata {
+            if relative_to(sub.root, dir).is_none() { let _ = needed.insert(dir.clone()) }
+        }
+    }
+    let success = for root in needed.items_view() {
+        if state.roots.contains(root) { continue }
+        let h = add_watch(root)
+        if h <= 0 { break false }
+        state.roots.insert_str_view(root, h)
+    } else { true }
+    let old = state.roots.keys()
+    for root in old {
+        if !needed.contains(root) && state.roots.remove(root) is .Some(handle) { Monitor.close(handle) }
+    }
+    success
+}
+
+priv fn release_monitors(state: Watches) needs { Monitor } {
+    for h in state.roots.values_view() { Monitor.close(h) }
+}
+
+priv fn command(mut state: Watches, req: Request)
+    needs { Git, std.sys.Stdio, std.sys.Fs, Monitor } fails { Failure } {
+    if req.version != PROTOCOL || req.id == 0 || req.id > 9007199254740991 {
+        fail Failure { reason: "Incompatible protocolVersion or invalid watch id" }
+    }
+    if req.kind != "watch" && req.kind != "unwatch" { fail Failure { reason: "Unknown watch command" } }
+    state.subscriptions.retain { sub => sub.id != req.id }
+    let _ = reconcile(mut state)
+    if req.kind == "unwatch" {
+        watch_reply(req.id, "unwatched", "", "", false)
+        return
+    }
+    let .Some(path) = req.root else { fail Failure { reason: "watch requires rootPath" } }
+    if path.contains("\0") || !std.path.OsPath.from_str(path).is_absolute() {
+        fail Failure { reason: "rootPath must be absolute" }
+    }
+    let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind, .. } => { watch_reply(req.id, "error", "", os_error(kind), false); return }
+    }
+    if !(meta.kind is .Dir) { watch_reply(req.id, "error", "", "rootPath must be a directory", false); return }
+    let .Some(root) = canonical(path) else { watch_reply(req.id, "error", "", os_error(.NotFound), false); return }
+    let metadata = git_dirs(root)
+    state.subscriptions.push(Watch { id: req.id, root, metadata })
+    if !reconcile(mut state) {
+        state.subscriptions.retain { sub => sub.id != req.id }
+        let _ = reconcile(mut state)
+        watch_reply(req.id, "error", "", "Filesystem watcher failed", false)
+    } else { watch_reply(req.id, "ready", "", "", false) }
+}
+
+priv fn mark_event(mut watch: Watch, path: str, now: u64, invalid: bool) -> bool needs { Git, std.sys.Fs } {
+    let refresh = false
+    if relative_to(watch.root, path) is .Some(name) {
+        if name == ".git" {
+            refresh = true
+            if (try std.sys.Fs.stat(path)) is .Ok(meta) && meta.kind is .File { schedule(mut watch.git, now) }
+        } else if name.starts_with(".git/") {
+            let rel = name[5..name.len()].clone()
+            if watch.metadata.is_empty() || rel == "commondir" { refresh = true }
+            if !wire.git_noise(rel) { schedule(mut watch.git, now) }
+        } else if !wire.ignored_tree(name) {
+            schedule(mut watch.work, now)
+            if invalid || watch.paths.len() >= 256 { watch.unknown = true }
+            else { let _ = watch.paths.insert(name.clone()) }
+        }
+    }
+    for i in 0..watch.metadata.len() {
+        let dir = watch.metadata[i]
+        if relative_to(watch.root, dir).is_some() { continue }
+        let .Some(name) = relative_to(dir, path) else { continue }
+        if (i > 0 && name.starts_with("worktrees/")) || wire.git_noise(name) { continue }
+        if name == "commondir" { refresh = true }
+        schedule(mut watch.git, now)
+    }
+    if refresh {
+        let dirs = git_dirs(watch.root)
+        if dirs != watch.metadata {
+            watch.metadata = dirs
+            schedule(mut watch.git, now)
+            return true
+        }
+    }
+    false
+}
+
+priv fn events(mut state: Watches, now: u64, mut buffer: [u8]) -> bool needs { Git, Monitor, std.sys.Fs } {
+    let refresh = false
+    for root in state.roots.keys_view() {
+        let .Some(handle) = state.roots.lookup(root) else { continue }
+        for i in 0..4096 {
+            let n = Monitor.read(handle, mut buffer)
+            if n == 0 { break }
+            if n == -1 { return false }
+            if n < 0 {
+                for sub in mut state.subscriptions {
+                    schedule(mut sub.git, now)
+                    schedule(mut sub.work, now)
+                    sub.unknown = true
+                    sub.metadata = git_dirs(sub.root)
+                }
+                refresh = true
+                if !follow_linux(handle, root, root) { return false }
+                continue
+            }
+            let raw = buffer[0..n.to_u64()]
+            let invalid = (try std.bytes.validate_utf8(raw)).is_err()
+            let text = slash(std.text.from_utf8_lossy(raw))
+            let path = if std.os.target() is .Windows { "$root/$text" } else { text }
+            if std.os.target() is .Linux && (try std.sys.Fs.stat(path)) is .Ok(meta) && meta.kind is .Dir {
+                if !follow_linux(handle, root, path) { return false }
+            }
+            for sub in mut state.subscriptions {
+                if mark_event(mut sub, path, now, invalid) { refresh = true }
+            }
+        }
+    }
+    !refresh || reconcile(mut state)
+}
+
+priv fn due(mut state: Watches, now: u64) -> i32 needs { Git, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let next = std.u64.MAX
+    for sub in mut state.subscriptions {
+        if sub.git.deadline != 0 && sub.git.deadline <= now {
+            sub.git = Pending {}
+            watch_reply(sub.id, "changed", "git", "", false)
+        }
+        if sub.work.deadline != 0 && sub.work.deadline <= now {
+            sub.work = Pending {}
+            let fingerprint = sub.fingerprint
+            let ignore = !sub.unknown && ignored_only(sub.root, sub.paths, mut fingerprint)
+            sub.fingerprint = fingerprint
+            sub.paths.clear()
+            sub.unknown = false
+            watch_reply(sub.id, "changed", "worktree", "", ignore)
+        }
+        if sub.work.deadline != 0 { next = std.num.min(next, sub.work.deadline) }
+        if sub.git.deadline != 0 { next = std.num.min(next, sub.git.deadline) }
+    }
+    if next == std.u64.MAX { -1 } else { next.saturating_sub(now).to_i32() }
+}
+
+priv fn watch_service() needs { Git, Monitor, childio.Input, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+    fails { Failure } {
+    let watches = Watches {}
+    defer release_monitors(watches)
+    let reader = childio.LineReader.new()
+    let buffer = Vec.filled<u8>(65536, 0)
+    watch_reply(0, "ready", "", "", false)
+    loop {
+        let event = reader.read(65536, if watches.subscriptions.is_empty() { -1 } else { 0 }, .Reject)
+        match event {
+            .Eof | .Error => return,
+            .Large(bytes) => {
+                // Rust's read_line validates its limited UTF-8 input first.
+                std.bytes.validate_utf8(bytes) catch { std.Malformed { .. } => return }
+                fail Failure { reason: "Watch command exceeded limit" }
+            },
+            .Line { bytes, terminated } => {
+                let text = bytes.to_str() catch { std.Malformed { .. } => return }
+                let line = if terminated { "$text\n" } else { text }
+                let request = parse_request(line, .Watch) catch { wire.Invalid { reason } => fail Failure { reason } }
+                command(mut watches, request)?
+                continue
+            },
+            .Idle => {}
+        }
+        let now = wire.milliseconds()
+        if !events(mut watches, now, mut buffer.slice_mut(0, 65536)) {
+            fail Failure { reason: "Filesystem watcher failed while its event queue was full" }
+        }
+        let delay = due(mut watches, now)
+        if Monitor.wait(watches.roots.values_view(), delay) < 0 { fail Failure { reason: "Filesystem watcher failed" } }
+    }
+}

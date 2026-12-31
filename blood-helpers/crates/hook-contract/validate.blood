@@ -1,0 +1,111 @@
+namespace hook_contract
+
+priv fn invalid() -> HookEventRejection {
+    .InvalidEnvelope(["invalid agent-event envelope"])
+}
+
+priv fn required_text(obj: std.json.DocNode, key: str) -> str fails { HookEventRejection } {
+    let .Some(raw) = obj.get(key) else { fail invalid() }
+    let .Some(text) = raw.as_str() else { fail invalid() }
+    text
+}
+
+priv fn optional_text(obj: std.json.DocNode, key: str) -> Option<str> fails { HookEventRejection } {
+    let .Some(raw) = obj.get(key) else { return .None }
+    let .Some(text) = raw.as_str() else { fail invalid() }
+    .Some(text)
+}
+
+// Match serde_json's integer and floating representations. The version
+// preflight also applies to fractional numeric values below the minimum.
+priv fn numeric(raw: std.json.DocNode) -> Option<f64> {
+    if !raw.is_number() { return .None }
+    if raw.as_i64() is .Some(n) { return .Some(n.to_f64()) }
+    .Some(wire.float_value(std.text.from_utf8_lossy(raw.raw_bytes())))
+}
+
+priv fn integral(obj: std.json.DocNode, key: str) -> i64 fails { HookEventRejection } {
+    let .Some(raw) = obj.get(key) else { fail invalid() }
+    let .Some(value) = numeric(raw) else { fail invalid() }
+    if value < 0.0 || value > MAX_SAFE_INTEGER.to_f64() || value.trunc() != value { fail invalid() }
+    value.to_i64()
+}
+
+priv fn validate_fields(event: AgentEventEnvelope) fails { HookEventRejection } {
+    let issues: Vec<str> = []
+    if event.agent_kind.is_empty() { issues.push("agentKind must not be empty") }
+    if event.plugin_version.is_empty() { issues.push("pluginVersion must not be empty") }
+    if event.thread_id is .Some(id) && id.is_empty() { issues.push("threadId must not be empty") }
+    if event.session_id is .Some(id) && id.is_empty() { issues.push("sessionId must not be empty") }
+    if event.thread_id.is_none() && event.session_id.is_none() {
+        issues.push("agent-event requires threadId or sessionId for routing")
+    }
+    if !issues.is_empty() {
+        if issues.len() > MAX_REPORTED_ISSUES { issues.truncate(MAX_REPORTED_ISSUES) }
+        fail .InvalidEnvelope(issues)
+    }
+}
+
+priv fn parse_intent(obj: std.json.DocNode) -> AgentEventIntent fails { HookEventRejection } {
+    let .Some(node) = obj.get("intent") else { fail invalid() }
+    if node.as_str() is .Some(s) && AgentEventIntent.parse(s) is .Some(intent) { return intent }
+    // serde also accepts the externally tagged representation of a unit variant.
+    if node.is_object() {
+        let it = node.fields()
+        let .Some(first) = it.next(node) else { fail invalid() }
+        let name = first.key_str()
+        let unit = first.value.is_null()
+        // The intermediate serde_json::Value collapses repeated keys before
+        // checking that a tagged enum contains exactly one distinct member.
+        while it.next(node) is .Some(entry) {
+            if !entry.key_eq(name) { fail invalid() }
+            unit = entry.value.is_null()
+        }
+        if unit && AgentEventIntent.parse(name) is .Some(intent) { return intent }
+    }
+    fail invalid()
+}
+
+pub fn validate_agent_event_for_protocol(body: [u8], supported_protocol: i64)
+    -> ValidatedAgentEvent fails { HookEventRejection } {
+    if body.len() > MAX_BODY_BYTES { fail .PayloadTooLarge(MAX_BODY_BYTES) }
+    let doc = wire.document(body, .LastWins) catch {
+        bad => fail .InvalidJson(wire.describe(body, wire.syntax(body, bad)))
+    }
+    let obj = doc.root()
+    if !obj.is_object() { fail .InvalidEnvelope(["agent-event must be a JSON object"]) }
+    for field in ["threadId", "sessionId", "extra"] {
+        if obj.get(field) is .Some(value) && value.is_null() {
+            fail .InvalidEnvelope(["$field must not be null"])
+        }
+    }
+    if obj.get("protocolVersion") is .Some(raw) && numeric(raw) is .Some(v) && v < MIN_PROTOCOL_VERSION.to_f64() {
+        fail .UpgradeRequired { supported_protocol, min_protocol: MIN_PROTOCOL_VERSION }
+    }
+    let version = integral(obj, "protocolVersion")?
+    let extra: Option<std.json.Value> = .None
+    if obj.get("extra") is .Some(value) {
+        if !value.is_object() { fail invalid() }
+        // Collapse duplicate nested keys once, retaining the final value.
+        extra = .Some(wire.parse(wire.encoded(value)) catch { _ => fail invalid() })
+    }
+    let event = AgentEventEnvelope {
+        protocol_version: version,
+        agent_kind: required_text(obj, "agentKind")?,
+        plugin_version: required_text(obj, "pluginVersion")?,
+        session_id: optional_text(obj, "sessionId")?,
+        thread_id: optional_text(obj, "threadId")?,
+        ts: integral(obj, "ts")?.to_u64(),
+        intent: parse_intent(obj)?,
+        extra
+    }
+    validate_fields(event)?
+    let disposition: AgentEventDisposition = if version > supported_protocol {
+        .AcceptedDowngraded(supported_protocol)
+    } else { .Accepted }
+    ValidatedAgentEvent { envelope: event, disposition }
+}
+
+pub fn validate_agent_event(body: [u8]) -> ValidatedAgentEvent fails { HookEventRejection } {
+    validate_agent_event_for_protocol(body, PROTOCOL_VERSION)?
+}

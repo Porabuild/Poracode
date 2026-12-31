@@ -1,0 +1,154 @@
+namespace workflow_driver
+
+priv fn advance(mut run: workflow.Execution, step: std.json.Value) fails { workflow.TransitionError } {
+    let id = name(step, 1)
+    match name(step, 0) {
+        "run" => run.mark_running(id)?,
+        "complete" => run.mark_completed(id)?,
+        "fail" => run.mark_failed(id)?,
+        _ => {}
+    }
+}
+
+priv fn graph(mut out: std.json.Writer, input: std.json.Value) {
+    let items = wire.field(input, "stages")
+    let stages: Vec<workflow.Stage> = []
+    for i in 0..items.len() {
+        let .Some(item) = items.at_view(i) else { continue }
+        let stage = workflow.Stage.parse(item.encode()) catch { wire.Invalid { .. } => { failure(mut out, "invalid stage"); return } }
+        stages.push(move stage)
+    }
+    if input.get_view("retries").is_some() {
+        workflow.validate_workflow_definition(move stages, strings(input, "retries")) catch {
+            workflow.InvalidDefinition { message } => { out.str(message); return }
+        }
+        out.null()
+        return
+    }
+    let dag = workflow.Dag.new(move stages) catch { error => { failure(mut out, error.message()); return } }
+    let run = workflow.Execution.new(move dag)
+    let steps = wire.field(input, "steps")
+    out.begin_array()
+    for i in 0..steps.len() {
+        let .Some(step) = steps.at_view(i) else { continue }
+        let result = try advance(mut run, step)
+        out.begin_object()
+        if result is .Err(err) { out.field_str("error", err.message()) } else { out.field_null("error") }
+        out.field_array("ready") { mut list =>
+            for stage in run.ready_stages(count(step, 2)) { list.str(stage.id) }
+        }
+        out.field_array("states") { mut list =>
+            for status in run.statuses() {
+                list.begin_array()
+                list.str(status.0)
+                list.str(status.1.as_str())
+                list.end_array()
+            }
+        }
+        out.field_bool("done", run.is_finished())
+        out.end_object()
+    }
+    out.end_array()
+}
+
+priv fn transition(mut life: sidecar.Lifecycle, action: str, now: u64) fails { sidecar.LifecycleError } {
+    match action {
+        "start" => life.begin_start()?,
+        "ready" => life.mark_ready(now)?,
+        "begin" => life.begin_session()?,
+        "end" => life.end_session(now)?,
+        "drain" => life.begin_drain()?,
+        "stop" => life.mark_stopped()?,
+        _ => {}
+    }
+}
+
+priv fn lifecycle(mut out: std.json.Writer, input: std.json.Value) {
+    let idle = wire.field(input, "idle").as_u64() ?? 60000
+    let limit = wire.field(input, "limit").as_u64() ?? 256
+    let life = sidecar.Lifecycle.new(sidecar.Policy.new(idle, limit))
+    let steps = wire.field(input, "steps")
+    out.begin_array()
+    for i in 0..steps.len() {
+        let .Some(step) = steps.at_view(i) else { continue }
+        let now = count(step, 1)
+        let result = try transition(mut life, name(step, 0), now)
+        out.begin_object()
+        if result is .Err(err) { out.field_str("error", err.message()) } else { out.field_null("error") }
+        out.field_str("state", life.state().as_str())
+        out.field_u64("active", life.active_sessions())
+        out.field("remaining", life.idle_remaining_ms(now))
+        out.field_bool("reap", life.should_reap_idle(now))
+        out.end_object()
+    }
+    out.end_array()
+}
+
+priv fn snapshot(mut out: std.json.Writer, run: subagents.Run) {
+    out.begin_object()
+    out.field_str("id", run.run_id)
+    out.field_str("parent", run.parent_thread_id)
+    out.field_str("child", run.child_thread_id)
+    out.field_str("label", run.label)
+    out.field_str("status", run.status.as_str())
+    out.field_str("tail", run.transcript_tail)
+    out.field_bool("truncated", run.transcript_truncated)
+    out.field_u64("sequence", run.sequence)
+    out.field_bool("collected", run.collected)
+    out.end_object()
+}
+
+priv fn update(registry: subagents.Registry, step: std.json.Value, id: str) fails { subagents.Error } {
+    match name(step, 0) {
+        "register" => registry.register(.{
+            parent_thread_id: name(step, 2), run_id: id.clone(), child_thread_id: name(step, 3), label: name(step, 4)
+        })?,
+        "append" => registry.append_transcript(id, name(step, 2))?,
+        "replace" => registry.replace_transcript(id, count(step, 2), count(step, 3), name(step, 4))?,
+        "settle" => {
+            let status = match name(step, 2) {
+                "completed" => subagents.Status.Completed, "failed" => subagents.Status.Failed,
+                "cancelled" => subagents.Status.Cancelled, _ => subagents.Status.Running
+            }
+            registry.settle(id, status)?
+        },
+        _ => {}
+    }
+}
+
+priv fn children(mut out: std.json.Writer, input: std.json.Value) {
+    let limits = wire.field(input, "limits")
+    let registry = subagents.Registry.new(.{
+        max_active_per_parent: count(limits, 0),
+        max_retained_settled_per_parent: count(limits, 1),
+        max_transcript_chars: count(limits, 2)
+    })
+    defer subagents.Registry.close(move registry)
+    let steps = wire.field(input, "steps")
+    out.begin_array()
+    for i in 0..steps.len() {
+        let .Some(step) = steps.at_view(i) else { continue }
+        let id = name(step, 1)
+        match name(step, 0) {
+            "register" | "append" | "replace" | "settle" => {
+                if (try update(registry, step, id)) is .Err(error) { out.str(error.message()) } else { out.null() }
+            },
+            "tail" => {
+                if registry.run_tail(id, count(step, 2)) is .Some(run) { snapshot(mut out, run) } else { out.null() }
+            },
+            "collect" => out.bool(registry.mark_collected(id)),
+            "close" => out.u64(registry.remove_parent(id)),
+            _ => {
+                out.begin_object()
+                out.field_array("runs") { mut list =>
+                    for run in registry.runs_for_parent(id) { snapshot(mut list, run) }
+                }
+                out.field_u64("active", registry.active_count_for_parent(id))
+                out.field_u64("settled", registry.settled_count_for_parent(id))
+                out.field_u64("total", registry.len())
+                out.end_object()
+            }
+        }
+    }
+    out.end_array()
+}

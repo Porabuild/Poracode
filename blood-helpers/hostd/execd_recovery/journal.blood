@@ -1,0 +1,154 @@
+namespace hostd_execd_recovery
+
+// Mutex-guarded custody journal bound to the active DataFence permit.
+pub struct Journal {
+    priv session: std.sync.Shared<std.sync.Mutex<hostdb.custody.ManagedSession>>
+    pub root: str
+    priv permit: hostd_db.EnvironmentWritePermit
+    pub path: str
+    pub binding_path: str
+    pub migration: str
+    pub authority: hostdb.J
+}
+
+pub fn Journal.new(
+    move session: hostdb.custody.ManagedSession,
+    root: str,
+    move permit: hostd_db.EnvironmentWritePermit,
+    path: str,
+    binding_path: str,
+    migration: str,
+    move authority: hostdb.J
+) -> Journal {
+    Journal {
+        session: std.sync.Shared.new_mutex(move session),
+        root: root.clone(),
+        permit,
+        path: path.clone(),
+        binding_path: binding_path.clone(),
+        migration: migration.clone(),
+        authority,
+    }
+}
+
+pub fn Journal.share(j: Journal) -> Journal {
+    Journal {
+        session: j.session.share(),
+        root: j.root.clone(),
+        permit: j.permit.share(),
+        path: j.path.clone(),
+        binding_path: j.binding_path.clone(),
+        migration: j.migration.clone(),
+        authority: j.authority.clone(),
+    }
+}
+
+pub fn Journal.release(move j: Journal) needs { hostdb.Sqlite } {
+    std.sync.Shared.release_mutex_with(move j.session) { move s => hostdb.custody.ManagedSession.close(s) }
+    hostd_db.EnvironmentWritePermit.release(move j.permit)
+}
+
+pub fn Journal.migration_id(j: Journal) -> str {
+    j.migration.clone()
+}
+
+pub fn Journal.bind_store(j: Journal, store_id: str) -> Result<(), str>
+    needs { std.sys.Fs, hostdb.Sqlite } {
+    if j.permit.root != j.root { return .Err(CONFLICT) }
+    j.permit.active.with_mutex { mut live => {
+        if !live { return .Err(CONFLICT) }
+        if !hostd_core.valid_uuid_rfc9562(store_id) { return .Err(CONFLICT) }
+        let .Some(root_id) = j.authority.str_at("rootId") else { return .Err(CONFLICT) }
+        let .Some(epoch) = j.authority.int_at("rootEpoch") else { return .Err(CONFLICT) }
+        bind_binding_store(j.binding_path, j.migration, root_id.to_owned(), epoch, store_id)
+    } }
+}
+
+priv fn authority_matches(input: hostdb.J, expected: hostdb.J) -> bool {
+    let incoming = input.copy_at("authority")
+    if !incoming.is_object() { return false }
+    if incoming.str_at("rootId") != expected.str_at("rootId") { return false }
+    if incoming.int_at("rootEpoch") != expected.int_at("rootEpoch") { return false }
+    incoming.str_at("authorityInstanceId") == expected.str_at("authorityInstanceId")
+}
+
+priv fn Journal.execute(j: Journal, key: str, action: str, move input: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine, hostdb.custody.Files } {
+    if j.permit.root != j.root { return .Err(CONFLICT) }
+    j.permit.active.with_mutex { mut live => {
+        if !live { return .Err(CONFLICT) }
+        match regular_file(j.path) { .Ok(true) => (), _ => return .Err(CONFLICT) }
+        match regular_file(j.binding_path) { .Ok(true) => (), _ => return .Err(CONFLICT) }
+        if !authority_matches(input, j.authority) { return .Err(CONFLICT) }
+        let req = input.clone()
+        req.set("authority", j.authority.clone())
+        req.set_text("path", j.path)
+        req.set_text(key, action)
+        j.session.with_mutex { mut sess => {
+            if key == "action" {
+                let res = sess.commit(req) catch {
+                    hostdb.Fault { message, .. } => return .Err(message.clone())
+                }
+                .Ok(res)
+            } else if key == "query" {
+                let res = sess.read(req) catch {
+                    hostdb.Fault { message, .. } => return .Err(message.clone())
+                }
+                .Ok(res)
+            } else {
+                .Err(CONFLICT)
+            }
+        } }
+    } }
+}
+
+pub fn Journal.commit(j: Journal, action: str, move payload: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine, hostdb.custody.Files } {
+    j.execute("action", action, move payload)
+}
+
+pub fn Journal.read(j: Journal, action: str, move payload: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine, hostdb.custody.Files } {
+    j.execute("query", action, move payload)
+}
+
+// Projects retired custody scopes to threads and publishes thread-state deltas.
+pub fn project_retired_threads(
+    db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    ids: Vec<str>
+) -> Result<(), str> needs { hostdb.Engine } {
+    let scopes = hostdb.J.array()
+    for id in ids { scopes.push(.Str(id.clone())) }
+    let params = hostdb.J.object()
+    params.set_text("projection", "custody")
+    params.set("scopes", move scopes)
+    params.set("blocked", hostdb.J.array())
+    params.set("pending", hostdb.J.object())
+    let delta = db_shared.with_mutex { mut d => {
+        match d.exec_op_code("mark_live_threads_inactive", move params) {
+            .Ok(res) => Result<hostdb.J, str>.Ok(res),
+            .Err((_, msg)) => Result<hostdb.J, str>.Err(msg),
+        }
+    } }?
+    let updates = delta.array_at("updates") ?? []
+    bus_shared.with_mutex { mut b => {
+        for upd in updates {
+            let ev = hostdb.J.object()
+            ev.set_text("type", "thread-state")
+            ev.set("threadId", upd.copy_at("id"))
+            ev.set("agentKind", upd.copy_at("agentKind"))
+            ev.set("status", upd.copy_at("status"))
+            ev.set("attention", upd.copy_at("attention"))
+            ev.set("canResumeWithConfig", upd.copy_at("canResumeWithConfig"))
+            ev.set_text("errorMessage", "")
+            if upd.get("interruptedTurn") is .Some(turn) {
+                ev.set("interruptedTurn", turn.to_owned())
+            } else {
+                ev.set("interruptedTurn", .Null)
+            }
+            let _ = b.publish("thread-state", ev.serde())
+        }
+    } }
+    .Ok(())
+}

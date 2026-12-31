@@ -1,0 +1,46 @@
+namespace poracode_cli
+
+// Arbitrary text on the command line, in records and in URLs ends in an
+// answer or a refusal, never in a trap.
+priv fn drawn(mut t: std.Tape, alphabet: str, most: u64) -> str {
+    let text = ""
+    for _ in 0..t.pick(most) { let i = t.pick(alphabet.len()); text.push(alphabet[i..i + 1].clone()) }
+    text
+}
+
+test "fuzz URLs" (seed: u64, mut t: std.Tape) {
+    let text = "${["wss://", "https:", "http:\\\\", ""][t.pick(4)]}${drawn(mut t, "ab.0x19:[]@/\\?#% -|", 40)}"
+    if parse_url(text) is .Some(url) && url.host is .Some(host) { assert !host.is_empty() }
+    assert !valid_relay_url(text) || secure_url(text)
+}
+
+test "fuzz paths" (seed: u64, mut t: std.Tape) {
+    for win in [false, true] {
+        let path = drawn(mut t, "a.b/\\C:?", 24)
+        let child = drawn(mut t, "a.b/\\C:?", 12)
+        assert same_path_in(path, path, win) && within_in(path, path, win)
+        if parent_in(path, win) is .Some(above) { assert within_in(path, above, win) || above.is_empty() }
+        let _ = file_name_in(join_in(path, child, win), win)
+    }
+}
+
+test "fuzz records" (seed: u64, mut t: std.Tape) {
+    let text = drawn(mut t, "{}[]\":,0123456789.eE-+truefalsn\\u ", 60)
+    // What was read once prints and reads as the same value.
+    let value = parse(text) ?? .Null
+    assert (parse(value.compact()) ?? .Bool(false)).same(value) && (parse(value.pretty()) ?? .Bool(false)).same(value)
+}
+
+test "fuzz arguments" (seed: u64, mut t: std.Tape) {
+    let words = ["up", "serve", "logs", "upgrade", "--port", "--port=1", "--", "--lines", "9", "--from=x", "--resume", "--confirm", "--lan", "--root", "", "=", "--x=y"]
+    let line: Vec<str> = []
+    for _ in 0..t.pick(7) { line.push(words[t.pick(words.len())].clone()) }
+    let refusal = match try parse_args(line, t.pick(2) == 0) { .Ok(_) => "accepted", .Err(e) => e.text }
+    assert !refusal.is_empty()
+}
+
+test "fuzz archive listings" (seed: u64, mut t: std.Tape) {
+    let names = drawn(mut t, "a./\\\n C:", 40)
+    let accepted = (try validate_listing(names, "-rw- a\n")).is_ok()
+    assert !accepted || (!names.contains("\\") && !names.contains("../"))
+}

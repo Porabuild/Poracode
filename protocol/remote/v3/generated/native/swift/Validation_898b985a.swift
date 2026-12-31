@@ -49,6 +49,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_030b737c4bdc6ca9 = RemoteSchema(type: "string", literals: [.string("missing"), .string("invalid"), .string("timeout"), .string("unavailable"), .string("handshake"), .string("crashed")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_031c66420206d0f9 = RemoteSchema(type: "object", required: Set(["prs"]), properties: ["prs": RemoteSchemas.schema_8bc2611b35e1c84f], additionalAllowed: true, unknownPolicy: .strip)
 }
 

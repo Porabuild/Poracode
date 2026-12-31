@@ -1,0 +1,162 @@
+namespace hostd_http_v3
+
+priv fn is_hop_by_hop_hdr(low: str) -> bool {
+    match low {
+        "connection" | "keep-alive" | "proxy-authenticate" | "proxy-authorization" |
+        "te" | "trailer" | "transfer-encoding" | "upgrade" => true,
+        _ => false
+    }
+}
+
+priv fn collect_conn_tokens(headers: Vec<(str, str)>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for (k, v) in headers {
+        if std.text.eq_ignore_ascii_case(k, "connection") {
+            for tok in v.split(",") {
+                let t = std.text.ascii_lower_str(tok.trim())
+                if !t.is_empty() { let _ = out.insert(t) }
+            }
+        }
+    }
+    out
+}
+
+priv fn proxy_forward_http(target_port: u16, req: hostd_transport.HttpRequest) -> hostd_transport.HttpResponse
+    needs { hostd_transport.NetNative } {
+    if req.method == "CONNECT" {
+        return hostd_transport.error_response(405, "method_not_allowed", "CONNECT is not supported on forwarded ports.", false)
+    }
+    let .Some(conn) = hostd_environment_proxy.connect_loopback_target(target_port, 5000) else {
+        return hostd_transport.error_response(502, "forward_upstream_unreachable", "Forwarded server is unreachable.", false)
+    }
+    defer conn.close()
+    let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 15000)
+    let req_conn_tokens = collect_conn_tokens(req.headers.entries())
+    let out = std.bytes.Bytes.with_capacity(512 + req.body.len())
+    out.push_str("${req.method} ${req.target} HTTP/1.1\r\nHost: localhost:$target_port\r\nConnection: close\r\n")
+    for (k, v) in req.headers.entries() {
+        let low = std.text.ascii_lower_str(k)
+        if low == "host" || low == "content-length" || low == "x-forwarded-for"
+            || low.starts_with("x-poracode-") || is_hop_by_hop_hdr(low) || req_conn_tokens.contains(low) {
+            continue
+        }
+        if low == "cookie" {
+            if hostd_environment_proxy.strip_reserved_forward_cookies(v) is .Some(clean) {
+                if hostd_transport.is_valid_header_value(clean) {
+                    out.push_str("cookie: $clean\r\n")
+                }
+            }
+            continue
+        }
+        if wire.header_token(k) && hostd_transport.is_valid_header_value(v) {
+            out.push_str("$k: $v\r\n")
+        }
+    }
+    if !req.body.is_empty() {
+        out.push_str("content-length: ${req.body.len()}\r\n")
+    }
+    out.push_str("\r\n")
+    if !conn.write_all(out) || (!req.body.is_empty() && !conn.write_all(req.body)) {
+        return hostd_transport.error_response(502, "forward_upstream_error", "Failed writing to forwarded server.", false)
+    }
+    let raw = match hostd_transport.read_http_response(conn, hostd_transport.HttpResponseReadOpts {
+        max_head_bytes: 65536,
+        max_body_bytes: 16777216,
+        is_head: req.method == "HEAD",
+    }) {
+        .Ok(v) => v,
+        .Err(_) => return hostd_transport.error_response(502, "forward_upstream_error", "Failed reading response from forwarded server.", false),
+    }
+    let resp_conn_tokens = collect_conn_tokens(raw.headers)
+    let ctype = "application/octet-stream"
+    let headers: Vec<(str, str)> = [("referrer-policy", "no-referrer")]
+    for (k, v) in raw.headers {
+        if k == "content-type" { ctype = v.clone(); continue }
+        if k == "referrer-policy" || k == "x-forwarded-for" || k.starts_with("x-poracode-")
+            || is_hop_by_hop_hdr(k) || resp_conn_tokens.contains(k) {
+            continue
+        }
+        if k == "set-cookie" {
+            let cname = if (try v.find("=")) is .Ok(eq) { v[0..eq].clone() } else { v.clone() }
+            if hostd_environment_proxy.is_reserved_forward_cookie_name(cname) { continue }
+        }
+        if wire.header_token(k) && hostd_transport.is_valid_header_value(v) {
+            headers.push((k.clone(), v.clone()))
+        }
+    }
+    hostd_transport.binary_response(raw.status, ctype, raw.body, .Some("no-store"), headers, false)
+}
+
+pub fn check_forward_dispatch(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    is_loopback: bool,
+    now_ms: u64
+) -> Option<hostd_transport.HttpResponse> needs { oscrypto.Native, hostd_transport.NetNative } {
+    let has_hop_hdr = req.header("x-poracode-relay-request").is_some()
+    let relayed = is_relay_hop(ctx, req, is_loopback)
+    if has_hop_hdr && !relayed {
+        return .Some(hostd_transport.error_response(403, "forward_dispatch_rejected", "Invalid relay dispatch marker.", false))
+    }
+    let fwd_hdr_count: u64 = 0
+    for (k, _) in req.headers.entries() {
+        if std.text.ascii_lower_str(k).starts_with("x-poracode-forward-") { fwd_hdr_count += 1 }
+    }
+    if fwd_hdr_count == 0 { return .None }
+    let stream_hdr = req.header("x-poracode-forward-stream")
+    if stream_hdr is .Some(sv) {
+        if sv != "1" {
+            return .Some(hostd_transport.error_response(403, "forward_dispatch_rejected", "Invalid forward stream marker.", false))
+        }
+    }
+    let want_count: u64 = if stream_hdr.is_some() { 3 } else { 2 }
+    if !relayed || fwd_hdr_count != want_count {
+        return .Some(hostd_transport.error_response(403, "forward_dispatch_rejected", "Forward headers require a verified relay hop.", false))
+    }
+    let .Some(id) = req.header("x-poracode-forward-id") else {
+        return .Some(hostd_transport.error_response(403, "forward_dispatch_rejected", "Missing forward identifier.", false))
+    }
+    let .Some(origin) = req.header("x-poracode-forward-origin") else {
+        return .Some(hostd_transport.error_response(403, "forward_dispatch_rejected", "Missing forward origin.", false))
+    }
+    let target_port_opt: Option<u16> = ctx.forwards.with_mutex { mut f => {
+        if f.forward_origin(true, id) != .Some(origin.clone()) { return .None }
+        for entry in f.forwards {
+            if entry.id == id { return .Some(entry.target_port) }
+        }
+        .None
+    } }
+    let .Some(target_port) = target_port_opt else {
+        return .Some(hostd_transport.error_response(403, "forward_dispatch_rejected", "Unknown forward origin.", false))
+    }
+    if req.header("upgrade").is_some() {
+        return .Some(hostd_transport.error_response(400, "forward_upgrade_unsupported", "HTTP upgrade is not supported on this forward route.", false))
+    }
+    if req.method == "OPTIONS" {
+        return .Some(hostd_transport.HttpResponse { status: 204, content_type: "text/plain; charset=utf-8", body: [], extra_headers: [("referrer-policy", "no-referrer")], keep_alive: false })
+    }
+    if req.method == "GET" && req.path == "/.poracode-forward/exchange" {
+        let fx = match req.unique_query_param("fx") {
+            .Ok(.Some(v)) => if v.is_empty() {
+                return .Some(hostd_transport.error_response(403, "forward_exchange_invalid", "Forward exchange code expired or invalid.", false))
+            } else { v },
+            _ => return .Some(hostd_transport.error_response(403, "forward_exchange_invalid", "Forward exchange code expired or invalid.", false))
+        }
+        let sid_opt = ctx.forwards.with_mutex { mut f => f.auth.complete_exchange(id, fx, origin, now_ms) }
+        let .Some(sid) = sid_opt else {
+            return .Some(hostd_transport.error_response(403, "forward_exchange_invalid", "Forward exchange code expired or invalid.", false))
+        }
+        let cookie = "${hostd_environment_proxy.FORWARD_COOKIE_NAME}=$sid; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200"
+        return .Some(hostd_transport.HttpResponse {
+            status: 302, content_type: "text/plain; charset=utf-8", body: [],
+            extra_headers: [("location", "/"), ("set-cookie", cookie), ("referrer-policy", "no-referrer")],
+            keep_alive: false, cache_control: .Some("no-store"),
+        })
+    }
+    let cookie_hdr = req.header("cookie") ?? ""
+    let authed = ctx.forwards.with_mutex { mut f => f.auth.authenticate_cookie(id, cookie_hdr, origin, now_ms) }
+    if !authed {
+        return .Some(hostd_transport.error_response(403, "forward_session_required", "Forward session cookie required.", false))
+    }
+    .Some(proxy_forward_http(target_port, req))
+}

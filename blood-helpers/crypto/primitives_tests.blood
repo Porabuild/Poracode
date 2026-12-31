@@ -1,0 +1,41 @@
+namespace oscrypto
+
+test "RFC 6455 websocket accept and SHA-256" {
+    provide { Native } {
+        assert ws_accept("dGhlIHNhbXBsZSBub25jZQ==") == .Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+        let hash = sha256("abc") ?? []
+        assert std.enc.hex_str(hash) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert sha256_file(-1).is_none()
+    }
+}
+
+test "RFC 4231 HMAC case one and fail closed on missing key" {
+    provide { Native } {
+        let key = Vec.filled<u8>(20, 11)
+        let digest = hmac(key, "Hi There") ?? []
+        assert std.enc.hex_str(digest) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        assert hmac("", "Hi There").is_none()
+        assert same(digest, digest)
+        assert !same(digest, key)
+        assert !same("abcd", "xbcd")
+        assert !same("abcd", "abcx")
+        assert random(32) != random(32)
+    }
+}
+
+test "a digest of parts is the digest of the whole" {
+    provide { Native, Digests } {
+        let whole = Vec.filled<u8>(100000, 7)
+        for size in [1u64, 63, 64, 65, 99999] {
+            let state = Digests.open()
+            assert state != 0
+            assert Digests.add(state, whole.view_range(0, size)) == 1 && Digests.add(state, whole.view_range(size, 100000)) == 1
+            let sum = Vec.filled<u8>(32, 0)
+            assert Digests.end(state, mut sum.slice_mut(0, 32)) == 1
+            assert sha256(whole) == .Some(sum)
+        }
+        let unused = Digests.open()
+        let none = Vec.filled<u8>(1, 0)
+        assert Digests.end(unused, mut none.slice_mut(0, 0)) == 0
+    }
+}

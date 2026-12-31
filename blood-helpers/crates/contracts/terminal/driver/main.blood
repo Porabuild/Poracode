@@ -1,0 +1,145 @@
+namespace terminal_driver
+
+priv fn step(mut out: std.json.Writer, units: Vec<u16>, d: terminal.Utf8StreamDecoder) {
+    out.begin_object()
+    out.field("units", units)
+    out.field_u64("bytes", d.cursor().bytes.value)
+    out.field_u64("utf16", d.cursor().utf16.value)
+    out.key("pending")
+    out.begin_array()
+    for b in d.pending_bytes() { out.u64(b.to_u64()) }
+    out.end_array()
+    out.end_object()
+}
+
+priv fn decode(mut out: std.json.Writer, input: std.json.Value, chunks: std.json.Value) {
+    let d = terminal.Utf8StreamDecoder.with_cursor(terminal.TextCursor {
+        bytes: terminal.ByteOffset { value: wire.field(input, "bytes").as_u64() ?? 0 },
+        utf16: terminal.Utf16Offset { value: wire.field(input, "utf16").as_u64() ?? 0 }
+    })
+    for i in 0..chunks.len() {
+        let .Some(chunk) = chunks.at_view(i) else { continue }
+        let bytes: Vec<u8> = []
+        for j in 0..chunk.len() {
+            if chunk.at_view(j) is .Some(item) { bytes.push((item.as_u64() ?? 0).to_u8()) }
+        }
+        let units = d.push(bytes)
+        step(mut out, units, d)
+    }
+    let tail = d.finish()
+    step(mut out, tail, d)
+}
+
+priv fn advance(mut out: std.json.Writer, input: std.json.Value, chunks: std.json.Value) {
+    let c = terminal.TextCursor {
+        bytes: terminal.ByteOffset { value: wire.field(input, "bytes").as_u64() ?? 0 },
+        utf16: terminal.Utf16Offset { value: wire.field(input, "utf16").as_u64() ?? 0 }
+    }
+    for i in 0..chunks.len() {
+        let .Some(chunk) = chunks.at_view(i) else { continue }
+        let .Some(data) = chunk.get_view("units") else { continue }
+        let units: Vec<u16> = []
+        for j in 0..data.len() {
+            if data.at_view(j) is .Some(item) { units.push((item.as_u64() ?? 0).to_u16()) }
+        }
+        let delta = wire.field(chunk, "delta").as_u64() ?? 0
+        let .Some(next) = c.checked_advance(delta, units) else { out.null(); continue }
+        c = next
+        out.begin_array()
+        out.u64(c.bytes.value)
+        out.u64(c.utf16.value)
+        out.end_array()
+    }
+}
+
+priv fn shell(mut out: std.json.Writer, event: terminal.OscShellEvent) {
+    match event {
+        .PromptStart => out.str("A"),
+        .PromptEnd => out.str("B"),
+        .CommandPreExec => out.str("C"),
+        .CommandFinished(code) => { out.str("D"); out.value(code) },
+        .CommandLine { command, nonce } => { out.str("E"); out.str(command); out.value(nonce) },
+        .Property { key, value } => { out.str("P"); out.str(key); out.str(value) }
+    }
+}
+
+priv fn osc(mut out: std.json.Writer, event: terminal.OscEvent) {
+    out.begin_array()
+    match event {
+        .Title { code, text } => { out.str("title"); out.u64(code.to_u64()); out.str(text) },
+        .Cwd(path) => { out.str("cwd"); out.str(path) },
+        .Notification { code, title, body, payload } => {
+            out.str("notification"); out.u64(code.to_u64()); out.str(title); out.str(body); out.value(payload)
+        },
+        .Shell { code, event: marker } => {
+            out.str("shell"); out.u64(code.to_u64()); shell(mut out, marker)
+        },
+        .ProgramStatus { code, state, kind, app } => {
+            out.str("program"); out.u64(code.to_u64()); out.str(state.as_str()); out.value(kind); out.value(app)
+        }
+    }
+    out.end_array()
+}
+
+priv fn strip(mut out: std.json.Writer, input: std.json.Value, chunks: std.json.Value) {
+    let s = terminal.AnsiStripper.with_layout_preservation(wire.field(input, "layout").as_bool() ?? false)
+    let result = terminal.AnsiChunk {}
+    for i in 0..chunks.len() {
+        let .Some(chunk) = chunks.at_view(i) else { continue }
+        s.push_reusing(chunk.as_str_view() ?? "", mut result)
+        out.begin_object()
+        out.field_str("text", result.text)
+        out.key("events")
+        out.begin_array()
+        for event in result.events { osc(mut out, event) }
+        out.end_array()
+        out.end_object()
+    }
+}
+
+// Both tables receive the supplied rule and the same output stream. The
+// response is eligible only after a status transition, like a PTY controller.
+priv fn rules(mut out: std.json.Writer, input: std.json.Value, chunks: std.json.Value) {
+    let pattern = wire.string(input, "pattern")
+    let kind: terminal.PatternKind = if wire.string(input, "kind") == "regex" { .Regex } else { .Substring }
+    let status = terminal.StatusRuleSpec {
+        id: "read", kind, pattern: pattern.clone(), status: .NeedsReply, attention: .NeedsReply
+    }
+    let table = terminal.StatusRuleTable.try_new([status]) catch {
+        terminal.RuleError { rule_id, pattern, .. } => { out.str(rule_id); out.str(pattern); return }
+    }
+    let response = terminal.AutoResponseRuleSpec {
+        id: "reply", kind, pattern, response: "yes", condition: .CurrentStatus(.NeedsReply)
+    }
+    let replies = terminal.AutoResponseTable.try_new([response]) catch {
+        terminal.RuleError { rule_id, pattern, .. } => { out.str(rule_id); out.str(pattern); return }
+    }
+    let m = terminal.StatusMatcher.new(move table)
+    for i in 0..chunks.len() {
+        let .Some(chunk) = chunks.at_view(i) else { continue }
+        let text = chunk.as_str() ?? ""
+        out.begin_array()
+        if m.evaluate(text) is .Some(hit) { out.str(hit.line) } else { out.null() }
+        out.str(m.status().as_str())
+        out.str(m.attention().as_str())
+        if replies.first_match(text, m.status()) is .Some(reply) { out.str(reply.response) } else { out.null() }
+        out.end_array()
+    }
+}
+
+priv fn run(input: std.json.Value) -> std.json.Value {
+    let .Some(chunks) = input.get_view("chunks") else { return .Null }
+    let out = std.json.Writer.new()
+    out.begin_array()
+    match wire.string(input, "op") {
+        "decode" => decode(mut out, input, chunks),
+        "advance" => advance(mut out, input, chunks),
+        "strip" => strip(mut out, input, chunks),
+        "rules" => rules(mut out, input, chunks),
+        _ => return .Null
+    }
+    out.end_array()
+    wire.parse(out.view_of()) ?? .Null
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } { probe.serve(run) }

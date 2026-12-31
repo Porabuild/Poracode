@@ -1,0 +1,276 @@
+namespace poracode_cli
+
+// The command line of the commands that administer the running host.
+pub struct AdminCall { pub group: str, pub action: str, pub id: Option<str>, pub names: Vec<str>, pub given: Given, pub json: bool }
+
+priv const PROVIDERS_USAGE: str = "Usage: poracode providers list|drivers|catalog|install|add|configure|remove|unset-env. Run poracode --help."
+priv const SESSIONS_USAGE: str = "Usage: poracode sessions list|inspect|stop|rename|archive|unarchive|done|reopen [thread-id]. Run sessions --help."
+priv const MCP_USAGE: str = "Usage: poracode mcp list|inspect|enable|disable|remove|add|configure [server-id] [flags]. Run poracode mcp --help."
+priv const PLUGINS_USAGE: str = "Usage: poracode plugins list|refresh [--json]."
+
+priv fn edits() -> Vec<Flag> { [takes_text("config-file"), takes_text("env-file"), takes_texts("prompt-env"), switch("env-stdin")] }
+
+priv fn known_flags(group: str, action: str) -> Vec<Flag> fails { Failure } {
+    let flags: Vec<Flag> = [switch("json")]
+    match group {
+        "providers" => match action {
+            "drivers" | "unset-env" => {},
+            "list" => { flags.push(takes_text("wsl")); flags.push(switch("refresh")) },
+            "catalog" | "install" => flags.push(takes_text("wsl")),
+            "add" => { flags.push(takes_text("driver")); flags.push(takes_text("name")); flags.append_move(move edits()) },
+            "configure" => { flags.push(takes_text("name")); flags.push(switch("enable")); flags.push(switch("disable")); flags.append_move(move edits()) },
+            "remove" => flags.push(switch("yes")),
+            _ => fail Failure { text: PROVIDERS_USAGE }
+        },
+        "auth" => match action {
+            "list" => flags.push(takes_text("wsl")),
+            "accounts" | "methods" | "login" | "logout" => {
+                flags.push(takes_text("wsl"))
+                flags.push(takes_text("runtime"))
+                if action == "login" { flags.push(takes_text("method")) }
+                if action == "logout" { flags.push(takes_text("credential")) }
+            },
+            _ => fail Failure { text: "Usage: poracode auth list|accounts|methods|login|logout [provider]." }
+        },
+        "sessions" => match action {
+            "list" => for name in ["limit", "cursor", "project"] { flags.push(takes_text(name)) },
+            "stop" | "archive" | "done" => flags.push(switch("yes")),
+            "rename" => flags.push(takes_text("title")),
+            "inspect" | "unarchive" | "reopen" => {},
+            _ => fail Failure { text: SESSIONS_USAGE }
+        },
+        "plugins" => if action != "list" && action != "refresh" { fail Failure { text: PLUGINS_USAGE } },
+        "mcp" => match action {
+            "list" | "inspect" | "enable" | "disable" => {},
+            "remove" => flags.push(switch("yes")),
+            "add" | "configure" => {
+                if action == "configure" { flags.push(switch("yes")) }
+                flags.push(takes_text("config-file"))
+                flags.push(switch("config-stdin"))
+            },
+            _ => fail Failure { text: MCP_USAGE }
+        },
+        _ => {
+            if group == "pairings" && action == "create" {
+                for name in ["preset", "label", "ttl"] { flags.push(takes_text(name)) }
+                flags.push(takes_texts("scope"))
+                flags.push(switch("qr"))
+            } else if action != "list" && action != "revoke" && !(group == "clients" && action == "remove") {
+                fail Failure { text: "Usage: poracode clients list|revoke|remove, or pairings list|revoke." }
+            }
+        }
+    }
+    flags
+}
+
+pub fn checked_names(names: Vec<str>) -> Vec<str> fails { Failure } {
+    let seen: Vec<str> = []
+    for name in names {
+        if !matches(.Variable, name) || seen.contains(name) || names.len() > 200 { fail Failure { text: "Use --prompt-env NAME once per unique environment name (letters, digits and underscores)." } }
+        seen.push(name.clone())
+    }
+    if seen.is_empty() { fail Failure { text: "Use --prompt-env NAME once per unique environment name (letters, digits and underscores)." } }
+    if seen.contains("__proto__") { fail Failure { text: "__proto__ is not a supported profile environment name; nothing was saved." } }
+    seen
+}
+
+pub fn environment_sources(given: Given) -> u64 {
+    let count: u64 = 0
+    if given.has("env-file") { count += 1 }
+    if given.on("env-stdin") { count += 1 }
+    if given.has("prompt-env") { count += 1 }
+    count
+}
+
+pub fn AdminCall.guided(call: AdminCall) -> bool { call.group == "mcp" && call.action == "add" && !call.given.has("config-file") && !call.given.on("config-stdin") }
+
+pub fn admin_call(args: Vec<str>) -> AdminCall fails { Failure } {
+    let group = args[0].clone()
+    let action = if args.len() > 1 { args[1].clone() } else { "" }
+    let given = node_args(args.slice(std.num.min(2, args.len()), args.len()), known_flags(group, action)?)?
+    let unset = group == "providers" && action == "unset-env"
+    if given.plain.len() > (if unset { 201 } else { 1 }) { fail Failure { text: "Unexpected arguments. Run poracode --help." } }
+    let names = given.plain.slice(std.num.min(1, given.plain.len()), given.plain.len())
+    let id: Option<str> = if given.plain.is_empty() { .None } else { .Some(given.plain[0].clone()) }
+    let call = AdminCall { group, action, id, names, json: given.on("json"), given }
+    let missing = (call.id ?? "").is_empty()
+    if call.group == "mcp" && (call.action == "add" || call.action == "configure") && !call.guided() {
+        if missing { fail Failure { text: "MCP definition changes require an exact server ID. Run poracode mcp --help." } }
+        let path = call.given.text("config-file")
+        if path.is_some() == call.given.on("config-stdin") || script_trim(path ?? "-").is_empty() {
+            fail Failure { text: "Choose exactly one --config-file JSON or --config-stdin for a complete MCP definition." }
+        }
+    }
+    if !missing {
+        if call.group == "providers" && call.action == "drivers" { fail Failure { text: "Driver discovery takes no ID or environment target. Run providers drivers --help." } }
+        if call.group == "plugins" || (call.group == "mcp" && call.action == "list") { fail Failure { text: "Integration inventory takes no ID. Use mcp inspect <server-id> for one saved server." } }
+        if call.action == "list" || call.action == "catalog" { fail Failure { text: "This command takes no provider argument." } }
+        if call.group == "pairings" && call.action == "create" { fail Failure { text: "Pairing creation takes flags, not an ID." } }
+    }
+    if call.given.on("qr") && call.json { fail Failure { text: "Choose --qr for terminal output or --json for scripts." } }
+    if call.given.on("enable") && call.given.on("disable") { fail Failure { text: "Choose --enable or --disable." } }
+    if environment_sources(call.given) > 1 { fail Failure { text: "Choose --env-file, --env-stdin or --prompt-env; values are never accepted on the command line." } }
+    if call.given.has("prompt-env") { let _ = checked_names(call.given.all("prompt-env"))? }
+    call
+}
+
+pub fn pairing_ttl(text: str) -> u64 fails { Failure } {
+    let refusal = "Use a pairing TTL from 1s to 24h, such as 10m."
+    let digits: u64 = 0
+    while digits < text.len() && text.byte(digits) >= 48 && text.byte(digits) <= 57 { digits += 1 }
+    let unit: u64 = match text[digits..text.len()] { "ms" => 1, "s" => 1000, "m" => 60000, "h" => 3600000, _ => fail Failure { text: refusal } }
+    if digits == 0 { fail Failure { text: refusal } }
+    // A number this large is refused with the other limits.
+    let count = unsigned(text[0..digits].clone(), 86400000) ?? 86400001
+    count * unit
+}
+
+priv fn put_text(mut members: Vec<(str, Json)>, key: str, value: Option<str>) {
+    if value is .Some(text) && !text.is_empty() { members.push((key.clone(), quoted(text))) }
+}
+
+pub fn sealed(environment: Json) -> Json {
+    let entries: Vec<(str, Json)> = []
+    for item in environment.members() { entries.push((item.key.clone(), object([("value", item.value.clone()), ("sensitive", .Bool(true))]))) }
+    object(entries)
+}
+
+priv fn page_limit(text: str) -> Json { if unsigned(script_trim(text), 100) is .Some(n) { number(n) } else { .Null } }
+
+// The request that a command line asks for, before its values are checked.
+priv fn wanted(call: AdminCall, environment: Option<Json>, config: Option<Json>) -> Json fails { Failure } {
+    let id = call.id ?? ""
+    let g = call.given
+    let out: Vec<(str, Json)> = []
+    let target: Vec<(str, Json)> = []
+    put_text(mut target, "wslDistro", g.text("wsl"))
+    let action = "${call.group}-${call.action}"
+    match action {
+        "sessions-rename" | "sessions-archive" | "sessions-unarchive" | "sessions-done" | "sessions-reopen" => {
+            let change: Vec<(str, Json)> = [("kind", quoted(call.action))]
+            if call.action == "rename" { change.push(("title", maybe(g.text("title")))) }
+            return object([("action", quoted("sessions-update")), ("threadId", quoted(id)), ("change", object(change))])
+        },
+        "sessions-list" => {
+            out = [("limit", page_limit(g.text("limit") ?? "50"))]
+            if g.text("cursor") is .Some(cursor) { out.push(("cursor", .Str(cursor))) }
+            if g.text("project") is .Some(project) { out.push(("projectId", .Str(project))) }
+        },
+        "sessions-inspect" | "sessions-stop" => out = [("threadId", quoted(id))],
+        "providers-list" => { action = "providers-inventory"; out = [("refresh", .Bool(g.on("refresh")))]; out.append_cloned(target) },
+        "auth-list" => { action = "providers-list"; out = target },
+        "providers-install" => { out = [("agentId", quoted(id))]; out.append_cloned(target) },
+        "providers-add" => {
+            let profile: Vec<(str, Json)> = [("driver", maybe(g.text("driver"))), ("id", quoted(id)), ("displayName", quoted(g.text("name") ?? id))]
+            if environment is .Some(values) { profile.push(("environment", sealed(values))) }
+            if config is .Some(value) { profile.push(("config", value.clone())) }
+            out = [("profile", object(profile))]
+        },
+        "providers-configure" => {
+            out = [("instanceId", quoted(id))]
+            put_text(mut out, "displayName", g.text("name"))
+            if g.on("enable") || g.on("disable") { out.push(("enabled", .Bool(g.on("enable")))) }
+            if environment is .Some(values) { out.push(("environment", values.clone())) }
+            if config is .Some(value) { out.push(("config", value.clone())) }
+        },
+        "providers-remove" => out = [("instanceId", quoted(id))],
+        "providers-unset-env" => {
+            action = "providers-unset-environment"
+            out = [("instanceId", quoted(id)), ("names", .List(call.names.map(|name| quoted(name))))]
+        },
+        "auth-accounts" | "auth-methods" | "auth-login" | "auth-logout" => {
+            out = [("agentKind", quoted(id))]
+            out.append_cloned(target)
+            put_text(mut out, "runtime", g.text("runtime"))
+            put_text(mut out, "methodId", g.text("method"))
+            put_text(mut out, "credentialId", g.text("credential"))
+        },
+        "mcp-inspect" | "mcp-remove" => out = [("serverId", quoted(id))],
+        "mcp-enable" | "mcp-disable" => { action = "mcp-set-enabled"; out = [("serverId", quoted(id)), ("enabled", .Bool(call.action == "enable"))] },
+        "clients-revoke" | "clients-remove" => { action = "clients-revoke"; out = [("sessionId", quoted(id))] },
+        "pairings-revoke" => out = [("pairingId", quoted(id))],
+        "pairings-create" => {
+            put_text(mut out, "preset", g.text("preset"))
+            if g.has("scope") { out.push(("scopes", .List(g.all("scope").map(|name| quoted(name))))) }
+            if g.text("label") is .Some(label) { out.push(("label", .Str(label))) }
+            out.push(("ttlMs", number(pairing_ttl(g.text("ttl") ?? "10m")?)))
+        },
+        _ => {}
+    }
+    let members: Vec<(str, Json)> = [("action", .Str(action))]
+    members.append_cloned(out)
+    object(members)
+}
+
+pub fn environment_shape() -> Shape { .Named(.Variable, [.Text(0, 16384)]) }
+priv fn at_most(most: u64) -> Shape { .Text(1, most) }
+
+priv fn request_shape(action: str) -> Shape {
+    let parts: Vec<Part> = [part("action", exactly(action))]
+    let distro = optional("wslDistro", at_most(200))
+    match action {
+        "sessions-list" => { parts.push(part("limit", .Count(1, 100))); parts.push(optional("cursor", at_most(256))); parts.push(optional("projectId", at_most(200))) },
+        "sessions-inspect" | "sessions-stop" => parts.push(part("threadId", at_most(200))),
+        "sessions-update" => {
+            let kinds: Vec<(str, Shape)> = [("rename", .Fields([part("kind", exactly("rename")), part("title", .Trimmed(1, 500))]))]
+            for kind in ["archive", "unarchive", "done", "reopen"] { kinds.push((kind.clone(), .Fields([part("kind", exactly(kind))]))) }
+            parts.push(part("threadId", at_most(200)))
+            parts.push(part("change", .Either("kind", kinds)))
+        },
+        "providers-inventory" => { parts.push(part("refresh", .Flag)); parts.push(distro) },
+        "providers-list" => parts.push(distro),
+        "providers-install" => { parts.push(part("agentId", some_text())); parts.push(distro) },
+        "providers-add" => parts.push(part("profile", .Fields([part("driver", at_most(64)), part("id", .Matches(.Profile)), part("displayName", at_most(120)),
+            optional("environment", .Named(.Variable, [.Fields([part("value", any_text()), part("sensitive", .Flag)])])), optional("config", .Any)]))),
+        "providers-configure" => { parts.push(part("instanceId", .Matches(.Profile))); parts.push(optional("displayName", .Trimmed(1, 120))); parts.push(optional("enabled", .Flag));
+            parts.push(optional("environment", environment_shape())); parts.push(optional("config", .Any)) },
+        "providers-remove" => parts.push(part("instanceId", .Matches(.Profile))),
+        "providers-unset-environment" => { parts.push(part("instanceId", .Matches(.Profile))); parts.push(part("names", few_of(.Matches(.Variable), 200))) },
+        "auth-accounts" | "auth-methods" | "auth-login" | "auth-logout" => {
+            parts.push(part("agentKind", at_most(128)))
+            parts.push(distro)
+            parts.push(optional("runtime", at_most(128)))
+            if action == "auth-login" { parts.push(optional("methodId", some_text())) }
+            if action == "auth-logout" { parts.push(optional("credentialId", some_text())) }
+        },
+        "mcp-inspect" | "mcp-remove" => parts.push(part("serverId", some_text())),
+        "mcp-set-enabled" => { parts.push(part("serverId", some_text())); parts.push(part("enabled", .Flag)) },
+        "clients-revoke" => parts.push(part("sessionId", at_most(200))),
+        "pairings-revoke" => parts.push(part("pairingId", at_most(200))),
+        "pairings-create" => {
+            parts.push(optional("preset", .OneOf(["viewer", "operator"])))
+            parts.push(optional("scopes", few_of(.OneOf(["session:read", "session:operate", "terminal:read", "terminal:operate", "requests:resolve", "projects:manage", "ports:forward"]), 7)))
+            parts.push(optional("label", .Trimmed(1, 120)))
+            parts.push(part("ttlMs", .Count(1000, 86400000)))
+        },
+        _ => {}
+    }
+    .Fields(parts)
+}
+
+priv fn repeats(items: Vec<Json>) -> bool {
+    for i in 0..items.len() { for j in 0..i { if items[i].same(items[j]) { return true } } }
+    false
+}
+
+priv fn refusal_of(call: AdminCall) -> str {
+    match call.group {
+        "sessions" => "Use sessions list [--limit 1..100] [--cursor CURSOR] [--project ID], or sessions inspect|stop|rename|archive|unarchive|done|reopen <exact-thread-id>. Rename requires --title with 1..500 characters. Run sessions --help.",
+        "mcp" => "Use mcp list, or mcp inspect|enable|disable|remove|add|configure <exact-server-id> with its required flags. Run poracode mcp --help.",
+        "plugins" => PLUGINS_USAGE,
+        "pairings" => if call.action == "create" { "Invalid pairing options. Choose one preset or explicit known scopes, a 1–120 character label, and a TTL from 1s to 24h (default 10m). Run poracode pairings --help." } else { MISSING },
+        "providers" => if call.action == "unset-env" { "Usage: poracode providers unset-env <profile-id> NAME [NAME ...]. Environment names use letters, digits and underscores." } else { MISSING },
+        "auth" => if call.action == "accounts" { "Usage: poracode auth accounts <provider> [--wsl DISTRO] [--json]. Runtime-specific account listing is unsupported." } else { MISSING },
+        _ => MISSING
+    }
+}
+priv const MISSING: str = "Missing or invalid command arguments. Run poracode --help; provider profiles need --driver and a valid ID."
+
+pub fn admin_request(call: AdminCall, environment: Option<Json>, config: Option<Json>) -> Json fails { Failure } {
+    let raw = wanted(call, environment, config)?
+    let command = need(fit(request_shape(raw.text("action") ?? ""), raw), refusal_of(call))?
+    let scopes = command.at("scopes").items()
+    let empty = (command.has("scopes") && scopes.is_empty()) || (command.has("names") && command.at("names").items().is_empty())
+    if empty || repeats(scopes) || (command.has("scopes") && command.has("preset")) { fail Failure { text: refusal_of(call) } }
+    command
+}

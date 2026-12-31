@@ -1,0 +1,78 @@
+namespace antigravity
+
+test "validate_agy_version_accepts_the_minimum_and_newer_releases" {
+    for version in ["1.5.4", "1.5.14", "1.6.0", "2.0.0", "18446744073709551615.0.0"] {
+        validate_agy_version(version)?
+        assert AgyVersion.parse(version)?.display() == version
+    }
+}
+
+test "validate_agy_version_rejects_older_and_malformed_strings" {
+    for version in ["1.5.3", "0.9.9", "1.4.99"] {
+        assert (try validate_agy_version(version)) is .Err(.TooOld { .. })
+    }
+    for version in ["", "1.5", "1.5.4.1", "v1.5.4", "1.5.4-beta", "1.05.4", "1.x.4", "1.5.+4",
+        "1.5.18446744073709551616", "١.5.4", "1..4", "1.5.", "1.5.4\n"] {
+        assert (try validate_agy_version(version)) is .Err(.Invalid(_))
+    }
+}
+
+test "arbitrary unsigned version components round trip without leading zeros" (seed: u64) {
+    let v = AgyVersion { major: seed, minor: std.u64.MAX - seed, patch: seed % 100 }
+    assert AgyVersion.parse(v.display())? == v
+}
+
+test "launch_config_uses_the_chat_data_root_and_disables_auto_update" {
+    let config = LaunchConfig { binary: "/opt/agy", cwd: .Some("/work/project") }
+    let command = config.qualified("1.5.4")?
+    assert command.binary == "/opt/agy" && command.cwd == .Some("/work/project")
+    assert command.args == ["acp", "--app-data-dir", "antigravity-acp"]
+    assert command.env.lookup("AGY_CLI_DISABLE_AUTO_UPDATE") == .Some("true")
+    assert (try config.qualified("1.5.3")).is_err()
+}
+
+test "initialize_start_session_and_prompt_use_the_shared_acp_wire_shape" {
+    let config = LaunchConfig {}
+    let c = config.command().client()
+    let init = c.initialize(.{ name: "poracode", version: "0.1.0" }, .{})?
+    assert wire.string(init, "method") == "initialize"
+    assert wire.string(wire.field(wire.field(init, "params"), "clientInfo"), "name") == "poracode"
+    let _ = c.sent()?
+    let answer = c.receive_line(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.4"}}}"#)?
+    assert answer is .Initialized(i) && i.agent_info is .Some(agent) && agent.name == "Antigravity ACP Server"
+    let req = c.session_new("/work/project", [])?
+    assert wire.string(req, "method") == "session/new" && wire.string(wire.field(req, "params"), "cwd") == "/work/project"
+    let _ = c.sent()?
+    let .Opened(o) = c.receive_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"antigravity-session"}}"#)? else { assert false; return }
+    assert o.session_id == "antigravity-session"
+    let prompt = c.send_prompt(o.session_id, "Hello")?
+    assert wire.string(prompt, "method") == "session/prompt"
+    assert wire.field(wire.field(prompt, "params"), "prompt") == wire.parse(r#"[{"type":"text","text":"Hello"}]"#)?
+    let _ = c.sent()?
+    let update = c.receive_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"antigravity-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello"}}}}"#)?
+    assert update is .Update(u) && u.session_id == o.session_id && u.kind == .AgentMessageChunk(.Text("Hello"))
+    let end = c.receive_line(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)?
+    assert end is .Prompt(p) && p.stop_reason == "end_turn"
+    let cancel = acp.session_cancel(o.session_id)?
+    assert wire.string(cancel, "method") == "session/cancel"
+    assert wire.string(wire.field(cancel, "params"), "sessionId") == o.session_id
+}
+
+test "antigravity_client.load_resume_and_close_session_delegate_to_acp" {
+    let config = LaunchConfig {}
+    let c = config.command().client()
+    let load = c.session_load("agy-1", "/work/project", [])?
+    assert wire.string(load, "method") == "session/load"
+    let _ = c.sent()?
+    let loaded = c.receive_line(r#"{"jsonrpc":"2.0","id":1,"result":{"modes":{"currentModeId":"default"}}}"#)?
+    assert loaded is .Opened(a) && a.session_id == "agy-1"
+    let resume = c.session_resume("agy-1", "/work/project", [])?
+    assert wire.string(resume, "method") == "session/resume"
+    let _ = c.sent()?
+    let resumed = c.receive_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}"#)?
+    assert resumed is .Opened(b) && b.session_id == "agy-1"
+    let close = c.session_close("agy-1")?
+    assert wire.string(close, "method") == "session/close"
+    let _ = c.sent()?
+    assert c.receive_line(r#"{"jsonrpc":"2.0","id":3,"result":{}}"#)? is .Result(.Null)
+}

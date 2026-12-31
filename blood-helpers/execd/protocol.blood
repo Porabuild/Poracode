@@ -1,0 +1,201 @@
+namespace execd
+
+@derive(Eq)
+priv struct Execution {
+    operation: str = "",
+    seq: u64 = 0,
+    generation: str = "",
+    lease: str = "",
+    stream: str = ""
+}
+
+priv struct Adoption {
+    instance: str,
+    store: str,
+    pid: u32,
+    ticks: str,
+    incarnation: u64,
+    lease: str,
+    stream: str
+}
+
+priv struct Command {
+    kind: str,
+    auth: Authority = Authority {},
+    execution: Execution = Execution {},
+    scope: str = "",
+    start: Option<Start> = .None,
+    rules: Rules = Rules {},
+    adopt: Option<Adoption> = .None,
+    cursor: u64 = 0,
+    cols: u16 = 0,
+    rows: u16 = 0,
+    bytes: Vec<u8> = [],
+    snapshot: str = "",
+    receipt: str = "",
+    ordinal: u64 = 0
+}
+
+priv fn identity(mut f: Fields) -> Execution fails { Invalid } {
+    let operation = f.uuid("operationId")?
+    let seq = f.positive("operationSeq")?
+    let generation = f.uuid("executionGenerationId")?
+    let lease = f.uuid("leaseId")?
+    let stream = f.uuid("streamGenerationId")?
+    Execution { operation, seq, generation, lease, stream }
+}
+
+priv fn parse_start(mut f: Fields) -> Start fails { Invalid } {
+    let command = f.text("command")?
+    let cwd = f.text("cwd")?
+    if !valid_text(command, 32767, true) || !valid_text(cwd, 32767, true) { fail .Rejected }
+    let start = Start { command, cwd }
+    let args = f.take("args")?
+    if !args.is_array() || args.len() > 4096 { fail .Rejected }
+    for i in 0..args.len() {
+        let .Some(v) = args.at_view(i) else { fail .Rejected }
+        let .Some(argument) = v.as_str() else { fail .Rejected }
+        if !valid_text(argument, 32767, false) { fail .Rejected }
+        start.args.push(argument)
+    }
+    let .Object { keys, values } = f.take("env")? else { fail .Rejected }
+    for i in 0..keys.len() {
+        let .Some(value) = values[i].as_str() else { fail .Rejected }
+        let key = keys[i].clone()
+        if !valid_text(key, 32767, true) || key.contains("=") || !valid_text(value, 32767, false) { fail .Rejected }
+        start.env.insert(key, value)
+    }
+    start.cols = f.size("cols")?
+    start.rows = f.size("rows")?
+    if f.data.contains("mode") {
+        start.mode = match f.text("mode")? {
+            "pty" => .Pty, "pipe" => .Pipe, "pipe-merged" => .Merged,
+            "pipe-tail" => .Tail, _ => fail .Rejected
+        }
+    }
+    start
+}
+
+priv fn parse_adoption(mut f: Fields, exec: Execution) -> Adoption fails { Invalid } {
+    let instance = f.uuid("executorInstanceId")?
+    let store = f.uuid("executorStoreId")?
+    let pid = f.positive("pid")?
+    if pid > 4294967295 { fail .Rejected }
+    let ticks = f.text("creationTicks")?
+    if ticks.is_empty() || ticks.len() > 20 || ticks.starts_with("0") { fail .Rejected }
+    for i in 0..ticks.len() { if !std.text.is_ascii_digit(ticks.byte(i)) { fail .Rejected } }
+    let incarnation = f.positive("incarnation")?
+    let lease = f.uuid("newLeaseId")?
+    if std.text.ascii_lower_str(exec.lease) == std.text.ascii_lower_str(lease) { fail .Rejected }
+    let stream = f.uuid("preservedStreamGenerationId")?
+    Adoption { instance, store, pid: pid.to_u32(), ticks, incarnation, lease, stream }
+}
+
+priv fn request(raw: [u8], cfg: Provision) -> Command fails { Invalid } {
+    let f = decode(raw)?
+    if f.number("v")? != cfg.version || f.text("rootId")? != cfg.root { fail .Rejected }
+    let kind = f.text("type")?
+    let c = Command { kind: kind.clone() }
+    let v6 = cfg.version == INVENTORY_VERSION
+    match kind {
+        "open" | "inventory" | "shutdown" | "inventory-next" | "inventory-commit" => {
+            c.auth = authority(mut f)?
+            if kind == "inventory-next" || kind == "inventory-commit" || (kind == "open" && v6) {
+                if !v6 { fail .Rejected }
+                c.snapshot = f.canonical("snapshotId")?
+                if kind == "inventory-next" {
+                    c.ordinal = f.number("ordinal")?
+                    c.cursor = f.number("afterSeq")?
+                } else { c.receipt = f.canonical("receiptId")? }
+            }
+        },
+        "start" => {
+            c.auth = authority(mut f)?
+            c.execution = identity(mut f)?
+            c.scope = f.text("scopeKey")?
+            if c.execution.operation != c.execution.generation || !valid_text(c.scope, 200, true) { fail .Rejected }
+            c.start = .Some(parse_start(mut f)?)
+            c.rules = parse_rules(mut f)?
+        },
+        "readopt" => {
+            c.auth = authority(mut f)?
+            c.execution = identity(mut f)?
+            c.adopt = .Some(parse_adoption(mut f, c.execution)?)
+            c.cursor = f.number("committedHighWaterByte")?
+        },
+        "renew" | "pause" | "resume" | "clear" | "close" => { c.execution = identity(mut f)? },
+        "stderr-take" => {
+            c.execution = identity(mut f)?
+            c.cursor = f.positive("takeId")?
+        },
+        "output-ack" | "collect-final" => {
+            c.execution = identity(mut f)?
+            c.cursor = f.number("committedHighWaterByte")?
+        },
+        "input" => {
+            c.execution = identity(mut f)?
+            c.cursor = f.positive("inputSeq")?
+            let data = f.text("data")?
+            if data.len() > 87384 { fail .Rejected }
+            c.bytes = std.enc.base64_decode_vec(data, .Standard) catch { _ => fail .Rejected }
+            if c.bytes.len() > 65536 { fail .Rejected }
+        },
+        "resize" => {
+            c.execution = identity(mut f)?
+            c.cols = f.size("cols")?
+            c.rows = f.size("rows")?
+        },
+        _ => fail .Rejected
+    }
+    f.finish()?
+    c
+}
+
+priv fn execution_fields(id: Execution) -> str {
+    "\"operationId\":\"${id.operation}\",\"operationSeq\":${id.seq},\"executionGenerationId\":\"${id.generation}\",\"leaseId\":\"${id.lease}\",\"streamGenerationId\":\"${id.stream}\""
+}
+
+priv fn authority_fields(auth: Authority) -> str {
+    "\"rootEpoch\":${auth.epoch},\"authorityInstanceId\":\"${auth.instance}\""
+}
+
+priv fn envelope(cfg: Provision, kind: str, data: str) -> str {
+    let comma = if data.is_empty() { "" } else { "," }
+    "{$data$comma\"v\":${cfg.version},\"rootId\":\"${cfg.root}\",\"type\":\"$kind\"}"
+}
+
+// Authentication and all inbound commands are NDJSON even on a connection
+// negotiated for binary output. The length excludes the kind and length fields.
+priv fn control(line: str, binary: bool) -> std.bytes.Bytes fails { Invalid } {
+    let result = std.bytes.Bytes.with_capacity(line.len() + 5)
+    if line.len() > MAX_FRAME || (!binary && line.len() == MAX_FRAME) { fail .Rejected }
+    if binary {
+        result.push_u32_be(line.len().to_u32())
+        result.push_byte(1)
+    }
+    result.push_str(line)
+    if !binary { result.push_byte(10) }
+    result
+}
+
+priv fn output(cfg: Provision, binary: bool, exec: Execution, start: u64, data: [u8]) -> std.bytes.Bytes fails { Invalid } {
+    if data.len() > MAX_FRAME - 56 || start > std.u64.MAX - data.len() { fail .Rejected }
+    let end = start + data.len()
+    if !binary {
+        let fields = execution_fields(exec)
+        let text = std.enc.base64_str(data, .Standard)
+        let frag = "$fields,\"fromByte\":$start,\"toByte\":$end,\"data\":\"$text\""
+        return control(envelope(cfg, "output", frag), false)?
+    }
+    let length = 20 + exec.generation.len() + data.len()
+    if length > MAX_FRAME || exec.generation.is_empty() { fail .Rejected }
+    let frame = std.bytes.Bytes.with_capacity(length + 5)
+    frame.push_u32_be(length.to_u32())
+    frame.push_byte(2)
+    frame.push_u32_be(exec.generation.len().to_u32())
+    frame.push_str(exec.generation)
+    frame.push_u64_be(start)
+    frame.push_u64_be(end)
+    frame.push_bytes(data)
+    frame
+}

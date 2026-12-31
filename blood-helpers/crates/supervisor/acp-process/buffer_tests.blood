@@ -1,0 +1,79 @@
+namespace acp_process
+
+test "saved commands are ready only between requests" {
+    provide { provider_child.Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let p = launch(tmp)?
+        defer Process.kill(move p)
+        let _ = p.client.session_new("/work", [])?
+        let _ = p.client.sent()?
+        let commands = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"init"}]}}}"#
+        assert p.client.receive_line(commands)? is .Ignored
+        assert p.client.receive_line(r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#)? is .Opened(_)
+        assert p.client.has_buffered_input() && p.has_buffered_input()
+
+        let _ = p.client.session_set_model("s", "model")?
+        let _ = p.client.sent()?
+        assert p.client.pump_buffered().is_none()
+        assert !p.client.has_buffered_input() && !p.has_buffered_input()
+        assert p.poll(0)? is .Idle
+
+        // A real reply, unlike the saved commands, is actionable mid-request.
+        p.input.push_str("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n")
+        assert p.has_buffered_input()
+        assert p.poll(0)? is .Input(.Result(.Null))
+        assert p.client.has_buffered_input() && p.has_buffered_input()
+        let .Input(.Update(u)) = p.poll(0)? else { assert false; return }
+        assert wire.field(u.payload, "availableCommands") == wire.parse(r#"[{"name":"init"}]"#)?
+        assert !p.client.has_buffered_input() && !p.has_buffered_input()
+    }
+}
+
+test "duplex reads bound the consumed prefix and preserve the unread tail" {
+    provide { provider_child.Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let p = launch(tmp)?
+        defer Process.kill(move p)
+        // The real peer is idle. Supply deterministic chunks with a partial
+        // final frame, then call the same fill used when a write would block.
+        let prefix = "{\"jsonrpc\":\"2.0\",\"method\":\"progress\",\"params\":"
+        p.input.push_str(prefix)
+        for i in 0..4 { p.input.push_str("$i}\n$prefix") }
+        for i in 0..128 {
+            let .Input(.ExtensionNotification { method, params }) = p.poll(0)? else { assert false; return }
+            assert method == "progress" && params.as_u64() == .Some(i)
+            let consumed = p.at
+            let unread = p.input.len() - consumed
+            fill(mut p, 0)?
+            assert p.input.len() - p.at == unread
+            assert p.input.len() <= 2 * unread
+            if consumed < unread { assert p.at == consumed }
+            p.input.push_str("${i + 4}}\n$prefix")
+        }
+        p.input.push_str("132}\n")
+        for i in 128..133 {
+            let .Input(.ExtensionNotification { params, .. }) = p.poll(0)? else { assert false; return }
+            assert params.as_u64() == .Some(i)
+        }
+        assert !p.has_buffered_input()
+    }
+}
+
+test "queued writes suppress read readiness until the write completes" {
+    provide { provider_child.Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let p = launch(tmp)?
+        defer Process.kill(move p)
+        p.input.push_str("welcome\n")
+        assert p.has_buffered_input()
+        p.enqueue(acp.session_cancel("s")?, false)?
+        assert !p.has_buffered_input()
+        assert step(mut p)? is .Flushed
+        assert p.has_buffered_input()
+        assert p.poll(0)? is .Input(.Ignored)
+        assert !p.has_buffered_input()
+    }
+}

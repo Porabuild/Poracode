@@ -103,14 +103,9 @@ impl From<std::io::Error> for HelperError {
 
 /// The helper name a configuration slot must report, when the slot is a
 /// known Poracode helper.
-pub fn expected_helper_name(slot: &str) -> Option<&'static str> {
-    match slot {
-        "execd" => Some("poracode-execd"),
-        "hostdb-writer" => Some("poracode-hostdb-writer"),
-        "mcp-relay" => Some("poracode-mcp-relay"),
-        "credstore" => Some("poracode-credstore"),
-        _ => None,
-    }
+pub fn expected_helper_name(slot: &str) -> Option<String> {
+    (slot == "hostdb-writer" || poracode_hello::backend::known_slot(slot))
+        .then(|| format!("poracode-{slot}"))
 }
 
 fn run_hello(path: &Path) -> Result<Output, HelperError> {
@@ -154,6 +149,10 @@ pub fn probe_hello(slot: &str, path: &Path) -> Result<HelperInfo, HelperError> {
             path.display()
         ))
     })?;
+    parse_hello(slot, path, &parsed)
+}
+
+fn parse_hello(slot: &str, path: &Path, parsed: &Value) -> Result<HelperInfo, HelperError> {
     if !parsed.is_object() {
         return Err(HelperError::InvalidHello(format!(
             "{} --hello must return a JSON object",
@@ -198,7 +197,7 @@ pub fn probe_hello(slot: &str, path: &Path) -> Result<HelperInfo, HelperError> {
             )
         })?),
     };
-    let platform = optional_string(&parsed, "platform")?;
+    let platform = optional_string(parsed, "platform")?;
     if let Some(platform) = &platform
         && !matches!(platform.as_str(), "darwin" | "win32" | "linux")
     {
@@ -206,7 +205,7 @@ pub fn probe_hello(slot: &str, path: &Path) -> Result<HelperInfo, HelperError> {
             "helper --hello reports unsupported platform {platform}"
         )));
     }
-    let arch = optional_string(&parsed, "arch")?;
+    let arch = optional_string(parsed, "arch")?;
     if let Some(arch) = &arch
         && !matches!(arch.as_str(), "x64" | "arm64")
     {
@@ -267,6 +266,24 @@ impl HelperSupervisor {
         let info = probe_hello(slot, path)?;
         self.infos.insert(slot.to_owned(), info.clone());
         Ok(info)
+    }
+
+    /// Keep the exact startup probe results for /metrics. Do not start a
+    /// second unbounded round of helper discovery after preflight.
+    pub fn record_selection(
+        &mut self,
+        plan: &poracode_hello::backend::Selection,
+    ) -> Result<(), HelperError> {
+        // A program for WSL has no path on this host and no slot of its own.
+        for (slot, frame) in plan.verified() {
+            if let Some(path) = plan.path(slot)
+                && (plan.active() || !self.infos.contains_key(slot))
+            {
+                self.infos
+                    .insert(slot.clone(), parse_hello(slot, &path, frame)?);
+            }
+        }
+        Ok(())
     }
 
     /// Spawn a supervised helper child with its I/O detached.

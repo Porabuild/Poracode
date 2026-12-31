@@ -1,0 +1,124 @@
+namespace poracode_cli
+
+// `providers custom`: commands on the host that speak ACP.
+priv fn agent_shape() -> Shape {
+    let program = Shape.Fields([part("binary", some_text()), part("argumentCount", .Count(0, 9007199254740991)), part("cwd", .OneOf(["project", "fixed"])), optional("fixedCwd", any_text())])
+    .Fields([part("id", .Matches(.Profile)), part("kind", some_text()), part("displayName", some_text()), part("enabled", .Flag), part("revision", .Matches(.Digest)), part("command", program),
+        part("environmentNames", list_of(any_text())), part("authMode", .OneOf(["none", "envVar"])), optional("authEnvVar", any_text()), part("models", list_of(any_text()))])
+}
+
+priv fn agent_reply(action: str) -> Shape {
+    let parts: Vec<Part> = [part("version", .Number(1)), part("scope", exactly("custom-native-acp")), part("action", exactly(action))]
+    match action {
+        "list" => parts.push(part("agents", list_of(agent_shape()))),
+        "check-add" => { parts.push(part("id", .Matches(.Profile))); parts.push(part("checked", .True)) },
+        "remove" => { parts.push(part("id", .Matches(.Profile))); parts.push(part("removed", .True)) },
+        _ => parts.push(part("agent", agent_shape()))
+    }
+    .Fields(parts)
+}
+
+priv fn send(link: Link, action: str, id: str, more: Vec<(str, Json)>) -> Json needs { Sys } fails { Failure } {
+    let members: Vec<(str, Json)> = [("version", number(1)), ("action", quoted(action))]
+    if !id.is_empty() { members.push(("id", quoted(id))) }
+    members.append_cloned(more)
+    let reply = link.ask(object([("action", quoted("custom-providers")), ("command", object(members))]))?
+    let other = "The owner returned a different custom provider target; no result was printed."
+    if !reply.is("action", action) { fail Failure { text: if reply.has("action") { other } else { UNEXPECTED } } }
+    let found = expect(agent_reply(action), reply)?
+    let agent = found.at("agent")
+    let target_id = if found.has("agent") { agent.text("id") } else { found.text("id") }
+    if (!id.is_empty() && target_id != Option.Some(id.clone())) || (found.has("agent") && !agent.is("kind", "acp-generic:${agent.text("id") ?? ""}")) { fail Failure { text: other } }
+    found
+}
+
+priv fn agent_text(result: Json) -> str {
+    match result.text("action") ?? "" {
+        "check-add" => return "Registration definition checked.\n",
+        "remove" => return "Removed configuration for ${terminal_text(result.text("id") ?? "")}; persisted history remains.\n",
+        _ => {}
+    }
+    let agents = result.at("agents").items()
+    if result.has("agent") { agents.push(result.at("agent")) }
+    if agents.is_empty() { return "No custom native ACP registrations. Run providers custom add ID --config-file JSON.\n" }
+    let out = ""
+    for a in agents {
+        let program = a.at("command")
+        out.push("${terminal_text(a.text("displayName") ?? "")} (${terminal_text(a.text("kind") ?? "")})${if a.is_true("enabled") { "" } else { " [disabled]" }}\n")
+        out.push("  Native command: ${terminal_text(program.text("binary") ?? "")}; arguments: ${program.count("argumentCount") ?? 0}; cwd: ${terminal_text(program.text("fixedCwd") ?? program.text("cwd") ?? "")}\n")
+        out.push("  Environment names: ${comma_list(names_in(a, "environmentNames"), "none")}\n  Models: ${comma_list(names_in(a, "models"), "discover with run --options")}\n")
+    }
+    out
+}
+
+pub struct AgentCall { pub action: str, pub id: str, pub given: Given, pub names: Vec<str>, pub json: bool }
+
+pub fn agent_call(args: Vec<str>) -> AgentCall fails { Failure } {
+    let usage = "Use providers custom list, or inspect|add|configure|remove ID. Run providers custom --help."
+    let action = if args.len() > 2 { args[2].clone() } else { "" }
+    let flags: Vec<Flag> = [switch("json")]
+    match action {
+        "list" | "inspect" => {},
+        "remove" => flags.push(switch("yes")),
+        "add" | "configure" => {
+            for name in ["name", "config-file", "env-file"] { flags.push(takes_text(name)) }
+            flags.push(switch("env-stdin"))
+            flags.push(takes_texts("prompt-env"))
+            if action == "configure" { flags.push(switch("enable")); flags.push(switch("disable")) }
+        },
+        _ => fail Failure { text: usage }
+    }
+    let given = node_args(args.slice(3, args.len()), flags)?
+    if given.plain.len() != (if action == "list" { 0 } else { 1 }) { fail Failure { text: usage } }
+    let id = if given.plain.is_empty() { "" } else { given.plain[0].clone() }
+    if action != "list" && (!matches(.Profile, id) || id.len() > 116) { fail Failure { text: "Use an agent ID of up to 116 letters, digits, dots, colons, underscores or hyphens. Run providers custom --help." } }
+    if action == "add" && (given.text("config-file") ?? "").is_empty() { fail Failure { text: "Custom ACP registration requires --config-file JSON. Run providers custom --help." } }
+    if given.on("enable") && given.on("disable") { fail Failure { text: "Choose --enable or --disable." } }
+    if environment_sources(given) > 1 { fail Failure { text: "Choose --env-file, --env-stdin or --prompt-env." } }
+    let names: Vec<str> = if given.has("prompt-env") { checked_names(given.all("prompt-env"))? } else { [] }
+    if action == "configure" && environment_sources(given) == 0 && !given.has("name") && !given.has("config-file") && !given.on("enable") && !given.on("disable") {
+        fail Failure { text: "Specify the configuration change explicitly. Run providers custom --help." }
+    }
+    if given.text("name") is .Some(name) && (name.is_empty() || units(name) > 120) { fail Failure { text: "Use a name of 1..120 characters. Run providers custom --help." } }
+    AgentCall { action, id, json: given.on("json"), names, given }
+}
+
+pub fn run_custom_agents(args: Vec<str>, profile: str) needs { Sys } fails { Failure } {
+    let call = agent_call(args)?
+    let g = call.given
+    let id = call.id
+    let asks = terminal(0) && terminal(2) && !call.json
+    if !call.names.is_empty() && !asks { fail Failure { text: "--prompt-env requires an interactive terminal without --json. Use --env-stdin for automation." } }
+    if call.action == "remove" && !g.on("yes") {
+        if !asks { fail Failure { text: "Custom registration removal requires --yes in scripts/JSON mode." } }
+        confirm_exact("Type ${terminal_text(id)} to remove only this registration and its configuration: ", id, "Removal cancelled; nothing was changed.")?
+    }
+    let definition: Option<Json> = if g.text("config-file") is .Some(path) { .Some(agent_definition(read_definition(.Some(path), .Agent)?)?) } else { .None }
+    let link = connect(profile)?
+    let more: Vec<(str, Json)> = []
+    if call.action == "add" {
+        more.push(("displayName", quoted(g.text("name") ?? id.clone())))
+        more.push(("definition", definition.clone() ?? .Null))
+        let check = more.clone()
+        check.push(("environmentNames", .List(call.names.map(|name| quoted(name)))))
+        let _ = send(link, "check-add", id, check)?
+    }
+    if call.action == "configure" || call.action == "remove" {
+        // The change applies only to the registration that was inspected here.
+        more.push(("expectedRevision", send(link, "inspect", id, [])?.at("agent").at("revision")))
+    }
+    if call.action == "configure" {
+        if g.text("name") is .Some(name) { more.push(("displayName", .Str(name))) }
+        if definition is .Some(value) { more.push(("definition", value.clone())) }
+        if g.on("enable") || g.on("disable") { more.push(("enabled", .Bool(g.on("enable")))) }
+    }
+    if g.text("env-file") is .Some(path) { more.push(("environment", agent_environment(read_environment(.Some(path))?)?)) }
+    else if g.on("env-stdin") { more.push(("environment", agent_environment(read_environment(.None)?)?)) }
+    else if !call.names.is_empty() {
+        let values: Vec<(str, Json)> = []
+        for name in call.names { values.push((name.clone(), .Str(ask_hidden("$name (hidden; empty removes): ")?))) }
+        more.push(("environment", agent_environment(object(values))?))
+    }
+    let result = send(link, call.action, id, more)?
+    if call.json { print_reply(result, true) } else { say(agent_text(result)) }
+}

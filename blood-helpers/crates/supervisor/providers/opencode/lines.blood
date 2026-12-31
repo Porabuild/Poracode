@@ -1,0 +1,33 @@
+namespace opencode
+
+// HTTP heads and chunk trailers count line terminators against their budgets.
+// The shared line buffer borrows complete lines and joins only split reads.
+priv struct Lines {
+    input: streams.LineBuffer = streams.LineBuffer.new(MAX_HEADER_BYTES),
+    count: u64 = 0
+}
+
+priv fn read_bytes(mut lines: Lines, bytes: [u8], mut at: u64, eof: bool, limit: u64)
+    -> Option<[u8]> from { lines, bytes } fails { OpenCodeClientError } {
+    lines.input.limit = limit
+    let next = lines.input.read(bytes, mut at, eof) catch {
+        streams.LineError { .. } => fail invalid_data("response line exceeds the size limit")
+    }
+    let .Some(raw) = next else { return .None }
+    lines.count = raw.len()
+    let end = raw.len()
+    while end > 0 && (raw[end - 1] == 10 || raw[end - 1] == 13) { end -= 1 }
+    .Some(raw[0..end])
+}
+
+priv fn line_text(data: [u8]) -> str fails { OpenCodeClientError } {
+    std.text.from_utf8_slice(data) catch {
+        std.Malformed { at } => fail invalid_data("invalid utf-8 sequence at index $at")
+    }
+}
+
+priv fn read_line(mut lines: Lines, bytes: [u8], mut at: u64, eof: bool, limit: u64)
+    -> Option<str> fails { OpenCodeClientError } {
+    let .Some(data) = read_bytes(mut lines, bytes, mut at, eof, limit)? else { return .None }
+    .Some(line_text(data)?)
+}

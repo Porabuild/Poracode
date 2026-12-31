@@ -133,18 +133,18 @@ pub(crate) fn prepare_worktree(
         .find(|p| normalize(p) == key)
         .or_else(|| {
             // Git reports physical paths even when the checkout was created through
-            // a symlinked parent such as /var on macOS. Keep the client's PTY key.
-            if !cfg!(unix)
-                || location["kind"] != "posix"
-                || !std::path::Path::new(path).is_absolute()
-            {
+            // a symlinked parent such as /var on macOS, or a junction / 8.3 short
+            // name on Windows. Keep the client's PTY key.
+            let is_local = (cfg!(unix) && location["kind"] == "posix")
+                || (cfg!(windows) && location["kind"] == "windows");
+            if !is_local || !std::path::Path::new(path).is_absolute() {
                 return None;
             }
             let resolved = std::fs::canonicalize(path).ok()?;
             paths
                 .iter()
                 .copied()
-                .find(|p| std::path::Path::new(p) == resolved)
+                .find(|p| std::fs::canonicalize(p).is_ok_and(|candidate| candidate == resolved))
         });
     let Some(registered) = registered else {
         return Err(V3Response::error(

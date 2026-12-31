@@ -1,0 +1,153 @@
+namespace hostd_admin
+
+pub struct ExportEntry {
+    pub export_id: str
+    pub thread_id: str
+    pub bytes: Vec<u8>
+    pub sha256: str
+    pub created_ms: u64
+    pub last_read_ms: u64
+    pub offset: u64 = 0
+}
+
+pub struct ExportRegistry {
+    pub active: Option<ExportEntry> = .None
+    pub retired: Vec<(str, str)> = []
+}
+
+pub fn ExportRegistry.new() -> ExportRegistry { ExportRegistry {} }
+
+priv fn ExportRegistry.retire(mut reg: ExportRegistry, export_id: str, thread_id: str) {
+    let kept: Vec<(str, str)> = []
+    for (eid, tid) in reg.retired {
+        if !(eid == export_id && tid == thread_id) { kept.push((eid.clone(), tid.clone())) }
+    }
+    if kept.len() >= MAX_RETIRED_EXPORTS {
+        let trimmed: Vec<(str, str)> = []
+        for i in 1..kept.len() { trimmed.push(kept[i].clone()) }
+        kept = trimmed
+    }
+    kept.push((export_id.clone(), thread_id.clone()))
+    reg.retired = kept
+    reg.active = .None
+}
+
+priv fn ExportRegistry.sweep(mut reg: ExportRegistry, now_ms: u64) {
+    let expire: Option<(str, str)> = match reg.active {
+        .Some(e) => if now_ms.saturating_sub(e.last_read_ms) >= SESSION_EXPORT_IDLE_TTL_MS
+            || now_ms.saturating_sub(e.created_ms) >= SESSION_EXPORT_MAX_AGE_MS {
+            .Some((e.export_id.clone(), e.thread_id.clone()))
+        } else { .None },
+        .None => .None,
+    }
+    if expire is .Some((eid, tid)) { reg.retire(eid, tid) }
+}
+
+priv fn ExportRegistry.was_retired(reg: ExportRegistry, export_id: str, thread_id: str) -> bool {
+    for (eid, tid) in reg.retired {
+        if eid == export_id && tid == thread_id { return true }
+    }
+    false
+}
+
+pub fn handle_export_start(
+    mut reg: ExportRegistry,
+    mut db: hostd_db.EmbeddedDb,
+    command: hostdb.J,
+    now_ms: u64
+) -> Result<hostdb.J, str> needs { hostdb.Engine, oscrypto.Native, oscrypto.Digests, std.sys.Stdio, std.sys.Clock } {
+    reg.sweep(now_ms)
+    if reg.active.is_some() { return .Err("Another session export is already in progress.") }
+    let tid = req_nonempty_str(command, "threadId", 200)?
+    let p = hostdb.J.object(); p.set_text("id", tid)
+    let raw = match db.exec_op_code("read_thread", move p) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    if raw.is_null() { return .Err("Persisted session not found in this profile. Run sessions list.") }
+    let (gap, notice) = match try db.read_runtime_gap_and_notice(tid) {
+        .Ok(pair) => pair,
+        .Err(_) => return .Err("Failed checking runtime history status."),
+    }
+    if gap.is_some() { return .Err("Thread has an unacknowledged runtime history gap.") }
+    let notice_arg: Option<str> = match notice {
+        .Some(n) => .Some(n.serde()),
+        .None => .None,
+    }
+    let (data, sha256) = match hostdb.exports.export_session_to_bytes(db.path, tid, notice_arg, SESSION_EXPORT_BUFFER_LIMIT) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    let eid = oscrypto.uuid() ?? return .Err("Failed generating export id.")
+    reg.active = .Some(ExportEntry {
+        export_id: eid.clone(), thread_id: tid.clone(), bytes: data, sha256,
+        created_ms: now_ms, last_read_ms: now_ms, offset: 0,
+    })
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(SESSION_EXPORT_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "persisted-thread")
+    out.set_text("threadId", tid)
+    out.set_text("exportId", eid)
+    out.set_text("format", "poracode-session-json")
+    out.set("chunkBytes", .Int(SESSION_EXPORT_CHUNK_BYTES.to_i64()))
+    out.set_text("expiresAt", hostd_core.now_iso(now_ms + SESSION_EXPORT_MAX_AGE_MS))
+    .Ok(out)
+}
+
+pub fn handle_export_read(mut reg: ExportRegistry, command: hostdb.J, now_ms: u64) -> Result<hostdb.J, str> {
+    reg.sweep(now_ms)
+    let tid = req_nonempty_str(command, "threadId", 200)?
+    let eid = validate_uuid(req_nonempty_str(command, "exportId", 64)?, "exportId")?
+    let .Some(req_off) = command.unsigned_at("offset") else { return .Err("Invalid offset.") }
+    let .Some(entry) = reg.active else { return .Err(EXPORT_UNKNOWN_ERR) }
+    if entry.export_id != eid || entry.thread_id != tid { return .Err(EXPORT_UNKNOWN_ERR) }
+    if req_off != entry.offset { return .Err("Export offset mismatch.") }
+    let total = entry.bytes.len()
+    let next_off = std.num.min(req_off + SESSION_EXPORT_CHUNK_BYTES, total)
+    let chunk_b64 = std.enc.base64_str(entry.bytes.view_of()[req_off..next_off], .Standard)
+    let finished = next_off >= total
+    let sha = entry.sha256.clone()
+    if finished {
+        reg.retire(eid, tid)
+    } else if move std.mem.replace(mut reg.active, .None) is .Some(e) {
+        let updated = ExportEntry {
+            export_id: e.export_id,
+            thread_id: e.thread_id,
+            bytes: e.bytes,
+            sha256: e.sha256,
+            created_ms: e.created_ms,
+            last_read_ms: now_ms,
+            offset: next_off,
+        }
+        reg.active = .Some(updated)
+    }
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(SESSION_EXPORT_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "persisted-thread")
+    out.set_text("threadId", tid)
+    out.set_text("exportId", eid)
+    out.set("offset", .Int(req_off.to_i64()))
+    out.set("nextOffset", .Int(next_off.to_i64()))
+    out.set_text("data", chunk_b64)
+    out.set("finished", .Bool(finished))
+    if finished { out.set_text("sha256", sha) }
+    .Ok(out)
+}
+
+pub fn handle_export_cancel(mut reg: ExportRegistry, command: hostdb.J, now_ms: u64) -> Result<hostdb.J, str> {
+    reg.sweep(now_ms)
+    let tid = req_nonempty_str(command, "threadId", 200)?
+    let eid = validate_uuid(req_nonempty_str(command, "exportId", 64)?, "exportId")?
+    if reg.active is .Some(e) && e.export_id == eid && e.thread_id == tid {
+        reg.retire(eid, tid)
+    } else if !reg.was_retired(eid, tid) {
+        return .Err(EXPORT_UNKNOWN_ERR)
+    }
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(SESSION_EXPORT_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "persisted-thread")
+    out.set_text("threadId", tid)
+    out.set_text("exportId", eid)
+    out.set("closed", .Bool(true))
+    .Ok(out)
+}

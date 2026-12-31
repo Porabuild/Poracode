@@ -1,0 +1,185 @@
+namespace codex
+
+test "retained notifications account for method and parameter bytes through drain and overload" {
+    let c = Client.new()
+    let h = Recorder {}
+    // Two bytes for the method and five for each quoted three-byte scalar.
+    c.pending = streams.Backlog.with_limits<Notification>(10, 14)
+    let _ = c.read_config("/", 0)?
+    for text in ["雪", "月"] {
+        let _ = c.receive(streams.notification("α", .Str(text.clone())), clock(), mut h)?
+    }
+    assert c.pending_bytes() == 14 && c.pending_notifications() == 2
+    let overflow = try c.receive(streams.notification("α", .Str("a")), clock(), mut h)
+    assert overflow is .Err(.Invalid(detail)) && detail.contains("notification buffer")
+    assert !c.busy() && c.pending_bytes() == 14
+    let at: u64 = 0
+    assert c.next_notification("", mut at, true, clock())? is .Event(.Other { params, .. }) && params == .Str("雪")
+    assert c.pending_bytes() == 7
+    let _ = run_turn(mut c, mut h)?
+    assert h.notices.len() == 1 && h.notices[0] is .Other { params, .. } && params == .Str("月")
+    assert c.pending_bytes() == 0
+    // The failed unary operation can still reply while a new turn is live.
+    let _ = feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?
+    let _ = c.receive(streams.notification("α", .Str(std.text.repeat("x", 100))), clock(), mut h)?
+    assert c.busy() && h.notices.len() == 2 && c.pending_bytes() == 0
+}
+
+test "distinct cursors on empty pages cannot extend a request indefinitely" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = c.recent_turn_ids("t", 1, 0)?
+    for id in 1..=1024 {
+        let page = streams.object([("data", .List(std.buf.new<std.json.Value>())), ("nextCursor", .Str("after-$id"))])
+        let next = c.receive(streams.success(std.json.Value.from_u64(id), move page), clock(), mut h)?
+        assert next.write.is_some() && c.busy()
+    }
+    let failure = try feed(mut c, r#"{"id":1025,"result":{"data":[],"nextCursor":"new"}}"#, mut h)
+    assert failure is .Err(.Invalid(detail)) && detail.contains("cursor limit")
+    assert !c.busy() && c.recent_turn_ids("t", 1, 0)?.write.is_some()
+}
+
+test "cursor and turn ID bytes share a bounded history budget" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = next_page(mut c, Pages { thread_id: "t", count: 2, remaining: 5 }, .Null, 0)?
+    let _ = feed(mut c, r#"{"id":1,"result":{"data":[{"id":"a"}],"nextCursor":"雪"}}"#, mut h)?
+    let failure = try feed(mut c, r#"{"id":2,"result":{"data":[],"nextCursor":"月"}}"#, mut h)
+    assert failure is .Err(.Invalid(detail)) && detail.contains("cursor limit")
+    assert !c.busy()
+    let _ = next_page(mut c, Pages { thread_id: "t", count: 2, remaining: 5 }, .Null, 0)?
+    let _ = feed(mut c, r#"{"id":3,"result":{"data":[{"id":"a"}],"nextCursor":"雪"}}"#, mut h)?
+    let result = feed(mut c, r#"{"id":4,"result":{"data":[{"id":"b"}]}}"#, mut h)?
+    assert result.done is .Some(.Recent(ids)) && ids == ["a", "b"]
+    let _ = next_page(mut c, Pages { thread_id: "t", count: 2, remaining: 3 }, .Null, 0)?
+    let _ = feed(mut c, r#"{"id":5,"result":{"data":[],"nextCursor":"雪"}}"#, mut h)?
+    let refusal = try feed(mut c, r#"{"id":6,"result":{"data":[{"id":"b"}]}}"#, mut h)
+    assert refusal is .Err(.Invalid(detail)) && detail.contains("retention limit")
+    assert !c.busy()
+}
+
+test "abandoned IDs stop admission until late replies free capacity" {
+    let c = Client.new()
+    let h = Recorder {}
+    c.bound_requests = true
+    for i in 0..1024 {
+        let _ = c.thread_unsubscribe("t", 0)?
+        assert (try c.tick(30000)) is .Err(.TimedOut(_))
+    }
+    assert c.abandoned.len() == 1024 && c.next_id == 1025
+    assert c.pending.push_back(.TurnStarted { thread_id: "t", turn_id: "pending" }, 42)
+    let refusal = try run_turn(mut c, mut h)
+    assert refusal is .Err(.Invalid(detail)) && detail.contains("abandoned request limit")
+    assert c.pending_bytes() == 42 && c.next_id == 1025 && !c.busy()
+    assert (try c.thread_unsubscribe("next", 0)).is_err()
+    let late = r#"{"id":1,"result":{}}"#
+    let at: u64 = 0
+    // The pending notification is older than the unread reply.
+    let _ = c.pump(late, mut at, true, clock(), mut h)?
+    assert at == 0 && h.notices.len() == 1 && c.pending_bytes() == 0
+    let _ = c.pump(late, mut at, true, clock(), mut h)?
+    assert at == late.len() && c.abandoned.len() == 1023
+    let request = written(c.thread_unsubscribe("next", 0)?)?
+    assert request.get("id")?.as_u64() == .Some(1025)
+    let _ = feed(mut c, r#"{"id":2,"result":{}}"#, mut h)?
+    assert c.busy() && c.abandoned.len() == 1022
+    assert feed(mut c, r#"{"id":1025,"result":{}}"#, mut h)?.done is .Some(.Acknowledged)
+}
+
+test "the owner deadline wins over a later, equal or delayed overload retry" {
+    for (busy_at, tick_at) in [(14999u64, 15000u64), (14900, 15000), (14800, 15099), (14999, 15099)] {
+        let c = Client.new()
+        let h = Recorder {}
+        c.bound_requests = true
+        c.outer_deadline = .Some(15000)
+        let _ = hello(mut c)?
+        let time = Time { now_ms: busy_at, unix_seconds: 0 }
+        let busy = streams.error_response(std.json.Value.from_u64(1), -32001, "Server overloaded")
+        let _ = c.receive(move busy, time, mut h)?
+        assert c.next_deadline() == .Some(std.num.min(15000, busy_at + 100))
+        let failure = try c.tick(tick_at)
+        assert failure is .Err(.TimedOut(method)) && method == "initialize"
+        assert !c.busy() && c.next_id == 2 && c.abandoned.is_empty()
+        assert (try c.read_config("/", tick_at)) is .Err(.TimedOut(_))
+        assert c.next_id == 2
+    }
+}
+
+test "owner expiry cannot restore a previous subscription beyond the deadline" {
+    let c = Client.new()
+    let h = Recorder {}
+    let current = ThreadResume { thread_id: "target" }
+    c.outer_deadline = .Some(10)
+    let _ = c.reload_context_window(current, current, 0)?
+    let _ = feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?
+    let _ = feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"target"}}}"#, mut h)?
+    let _ = feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"other"}}}"#, mut h)?
+    assert (try c.tick(10)) is .Err(.TimedOut(method)) && method == "thread/resume"
+    assert c.next_id == 3 && !c.busy() && c.abandoned.contains(2)
+    assert c.pending_notifications() == 1
+    let at: u64 = 0
+    assert c.next_notification("", mut at, true, clock())? is .Event(n) && n.thread_id() == .Some("other")
+    assert c.pending_bytes() == 0
+}
+
+test "a resume reply at the owner deadline retires only that replay" {
+    let c = Client.new()
+    let h = Recorder {}
+    let current = ThreadResume { thread_id: "target" }
+    c.outer_deadline = .Some(10)
+    let _ = c.reload_context_window(current, current, 0)?
+    let _ = feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?
+    let _ = feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"target"}}}"#, mut h)?
+    let _ = feed(mut c, r#"{"method":"custom","params":{"thread":{"id":"other"}}}"#, mut h)?
+    let response = wire.parse(r#"{"id":2,"result":{"thread":{"id":"target"}}}"#)?
+    let result = try c.receive(move response, .{ now_ms: 10, unix_seconds: 0 }, mut h)
+    assert result is .Err(.TimedOut(method)) && method == "thread/resume"
+    assert !c.busy() && c.next_id == 3 && !c.abandoned.contains(2)
+    assert c.pending_notifications() == 1
+    let at = 0u64
+    assert c.next_notification("", mut at, true, clock())? is .Event(n) && n.thread_id() == .Some("other")
+    assert c.pending_bytes() == 0
+}
+
+test "a failed read at owner expiry cannot leave a tentative subscription replay" {
+    let c = Client.new()
+    let h = Recorder {}
+    let current = ThreadResume { thread_id: "target" }
+    c.outer_deadline = .Some(10)
+    let _ = c.reload_context_window(current, current, 0)?
+    let _ = feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?
+    let _ = feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"target"}}}"#, mut h)?
+    assert (try c.failed(.Closed, 10)) is .Err(.TimedOut(_))
+    assert !c.busy() && c.next_id == 3
+    assert c.pending_notifications() == 0 && c.pending_bytes() == 0
+}
+
+test "a rejected replay barrier releases notifications when no id remains" {
+    let c = Client.new()
+    let h = Recorder {}
+    let current = ThreadResume { thread_id: "target" }
+    c.next_id = std.u64.MAX - 2
+    let _ = c.reload_context_window(current, current, 0)?
+    let _ = feed(mut c, r#"{"id":18446744073709551613,"result":{}}"#, mut h)?
+    let _ = feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"target"}}}"#, mut h)?
+    let reply = r#"{"id":18446744073709551614,"result":{"thread":{"id":"target"}}}"#
+    assert (try feed(mut c, reply, mut h)) is .Err(.Invalid("JSON-RPC request id overflow"))
+    assert !c.busy() && c.pending_notifications() == 0 && c.pending_bytes() == 0
+}
+
+test "a full backlog during a reload fails without more writes or leaked replay" {
+    let c = Client.new()
+    let h = Recorder {}
+    let current = ThreadResume { thread_id: "target" }
+    c.pending = streams.Backlog.with_limits<Notification>(1, 200)
+    let _ = c.reload_context_window(current, current, 0)?
+    let _ = feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?
+    let replay = r#"{"method":"thread/started","params":{"thread":{"id":"target"}}}"#
+    let _ = feed(mut c, replay, mut h)?
+    let overflow = try feed(mut c, replay, mut h)
+    assert overflow is .Err(.Invalid(detail)) && detail.contains("notification buffer")
+    assert !c.busy() && c.next_id == 3 && c.abandoned.contains(2)
+    assert c.pending_notifications() == 0 && c.pending_bytes() == 0
+    let _ = feed(mut c, r#"{"id":2,"result":{}}"#, mut h)?
+    assert !c.abandoned.contains(2)
+}

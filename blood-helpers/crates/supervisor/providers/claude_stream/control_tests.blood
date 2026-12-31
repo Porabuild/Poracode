@@ -1,0 +1,143 @@
+namespace claude_stream
+
+test "sends_each_frame_in_one_write" {
+    let client = ClaudeStreamClient.new()
+    let bytes = client.interrupt().bytes
+    assert bytes.len() > 0 && std.bytes.find_byte(bytes, 0, bytes.len(), 10) == bytes.len() - 1
+    assert wire.parse(bytes)?.is_object()
+}
+
+test "interrupt_sends_correlated_control_requests_and_parses_responses" {
+    let client = ClaudeStreamClient.new()
+    let first = client.interrupt()
+    let second = client.interrupt()
+    assert first.request_id == "req-1" && second.request_id == "req-2"
+    assert same_write(first.bytes.to_str()?, r#"{"type":"control_request","request_id":"req-1","request":{"subtype":"interrupt"}}"#)?
+    assert wire.string(wire.parse(second.bytes)?, "request_id") == "req-2"
+    let at: u64 = 0
+    let response = client.next_frame(r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-1","response":{}}}"#, mut at, true)?
+    assert response is .Some(.ControlResponse(_))
+    if response is .Some(.ControlResponse(reply)) {
+        assert reply.is_success() && reply.request_id == .Some("req-1")
+    }
+}
+
+test "mcp_updates_correlate_responses_and_answer_permissions" {
+    let handler = DenyTools {}
+    let client = ClaudeStreamClient.new()
+    let servers = wire.parse(r#"{"browser":{"type":"http","url":"http://127.0.0.1/mcp"}}"#)?
+    let set = client.set_mcp_servers(servers, 0, 5000)?
+    let trace = scripted(mut client, move set, [
+        r#"{"type":"system","subtype":"init"}"#,
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"other","response":{}}}"#,
+        r#"{"type":"control_request","request_id":"permission","request":{"subtype":"can_use_tool","tool_name":"Write","input":{}}}"#,
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-1","response":{"added":["browser"],"removed":[],"errors":{"chrome":"secret"}}}}"#
+    ], mut handler)?
+    assert trace.applied.is_some() && trace.events.len() == 3 && trace.writes.len() == 2
+    if trace.applied is .Some(result) {
+        assert result.added.len() == 1 && result.added[0] == "browser" && result.removed.is_empty()
+        assert result.failed.len() == 1 && result.failed[0] == "chrome"
+    }
+    assert same_write(trace.writes[0], r#"{"type":"control_request","request_id":"req-1","request":{"subtype":"mcp_set_servers","servers":{"browser":{"type":"http","url":"http://127.0.0.1/mcp"}}}}"#)?
+    let reply = wire.field(wire.parse(trace.writes[1])?, "response")
+    assert wire.string(reply, "request_id") == "permission" && wire.string(wire.field(reply, "response"), "behavior") == "deny"
+    let reconnect = client.reconnect_mcp_server("chrome", 1, 5000)?
+    let connected = scripted(mut client, move reconnect, [
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-2","response":{}}}"#
+    ], mut handler)?
+    assert connected.reconnected && connected.events.is_empty()
+    assert same_write(connected.writes[0], r#"{"type":"control_request","request_id":"req-2","request":{"subtype":"mcp_reconnect","serverName":"chrome"}}"#)?
+}
+
+test "mcp_updates_reject_expired_malformed_and_failed_responses" {
+    let handler = DenyTools {}
+    let client = ClaudeStreamClient.new()
+    let empty = wire.parse("{}")?
+    let array = wire.parse("[]")?
+    assert (try client.set_mcp_servers(empty, 100, 100)).is_err()
+    assert (try client.set_mcp_servers(array, 0, 100)).is_err()
+    let set = client.set_mcp_servers(empty, 0, 100)?
+    assert wire.string(wire.parse(set.bytes)?, "request_id") == "req-1"
+    let rejected = try scripted(mut client, move set, [
+        r#"{"type":"control_response","response":{"subtype":"error","request_id":"req-1","error":"secret"}}"#
+    ], mut handler)
+    assert rejected is .Err(.InvalidMessage(_))
+    if rejected is .Err(error) { assert !std.text.show(error).contains("secret") }
+    let next = client.set_mcp_servers(empty, 0, 100)?
+    let broken = try scripted(mut client, move next, [
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-2","response":{"added":[]}}}"#
+    ], mut handler)
+    assert broken is .Err(.InvalidMessage(_))
+}
+
+test "control_response_without_subtype_is_rejected" {
+    let raw = wire.parse(r#"{"type":"control_response","response":{"request_id":"req-1","response":{}}}"#)?
+    let failed = try parse_frame(move raw)
+    assert failed is .Err(.InvalidMessage(_))
+    if failed is .Err(.InvalidMessage(message)) { assert message.contains("subtype") }
+}
+
+test "protocol_args_enable_stdio_permission_prompting" {
+    assert protocol_args().contains("--permission-prompt-tool=stdio")
+    assert std.text.join(protocol_args(), " ") == "-p --input-format stream-json --output-format stream-json --verbose --permission-prompt-tool=stdio"
+}
+
+test "control_errors_do_not_debug_sensitive_payloads" {
+    let raw = wire.parse(r#"{"type":"control_response","response":{"subtype":"error","request_id":"req-1","error":"secret","response":{"token":"secret"}}}"#)?
+    let frame = parse_frame(move raw)?
+    assert frame is .ControlResponse(_)
+    if frame is .ControlResponse(reply) {
+        assert reply.error == .Some("secret") && !std.text.show(reply).contains("secret")
+        assert std.text.show(reply).contains("error")
+    }
+    let client = ClaudeStreamClient.new()
+    let at: u64 = 0
+    let failure = try client.next_frame("{\"token\":\"secret\"\n", mut at, true)
+    assert failure is .Err(.MalformedJson { .. })
+    if failure is .Err(error) { assert !std.text.show(error).contains("secret") }
+}
+
+test "unsupported_control_requests_are_answered_without_echoing_subtype" {
+    let handler = DenyTools {}
+    let client = ClaudeStreamClient.new()
+    let start = client.reconnect_mcp_server("browser", 0, 5000)?
+    let trace = scripted(mut client, move start, [
+        r#"{"type":"control_request","request_id":"incoming","request":{"subtype":"secret"}}"#,
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-1","response":{}}}"#
+    ], mut handler)?
+    assert trace.writes.len() == 2 && !trace.writes[1].contains("secret")
+    assert same_write(trace.writes[1], r#"{"type":"control_response","response":{"request_id":"incoming","subtype":"error","error":"Unsupported control request subtype"}}"#)?
+}
+
+test "malformed_lines_and_early_close_are_typed_errors" {
+    let client = ClaudeStreamClient.new()
+    let at: u64 = 0
+    let failure = try client.next_frame("{\"type\":\"assistant\"\n", mut at, true)
+    assert failure is .Err(.MalformedJson { .. })
+    if failure is .Err(.MalformedJson { line, .. }) { assert line == "{\"type\":\"assistant\"" }
+    at = 0
+    assert (try client.next_frame("", mut at, true)) is .Err(.Closed)
+}
+
+test "expired and rejected controls release correlation state and cannot publish late results" {
+    let client = ClaudeStreamClient.new()
+    let handler = DenyTools {}
+    let pending = client.reconnect_mcp_server("browser", 5, 6)?
+    let value = wire.parse(r#"{"type":"control_response","response":{"request_id":"req-1","subtype":"success"}}"#)?
+    let frame = parse_frame(move value)?
+    assert (try pending.exchange.accept(move frame, 6, mut handler)).is_err()
+    assert pending.exchange.is_finished() && (try pending.exchange.check_deadline(1)).is_err()
+}
+
+test "MCP failures expose unique names in reference order" {
+    let client = ClaudeStreamClient.new()
+    let handler = DenyTools {}
+    let set = client.set_mcp_servers(wire.parse("{}")?, 0, 100)?
+    let trace = scripted(mut client, move set, [
+        r#"{"type":"control_response","response":{"request_id":"req-1","subtype":"success","response":{"added":[],"removed":[],"errors":{"z":"one","a":"two","z":"three"}}}}"#
+    ], mut handler)?
+    assert trace.applied.is_some()
+    if trace.applied is .Some(result) {
+        assert result.failed.len() == 2 && result.failed[0] == "a" && result.failed[1] == "z"
+    }
+}

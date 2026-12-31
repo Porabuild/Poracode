@@ -1,0 +1,161 @@
+namespace supervisor
+
+pub struct SupervisorSessionRegistration {
+    pub thread_id: str,
+    pub provider_id: str,
+    pub instance_id: Option<str> = .None,
+    pub runtime_lane: RuntimeLane,
+    pub generation: custody.ExecutionGeneration,
+    pub started_at_ms: u64
+}
+
+// The registry owns live state. Clients receive a detached snapshot of one
+// generation, so even a concurrent removal cannot change a returned session.
+@derive(Eq)
+pub struct SupervisorSession {
+    pub thread_id: str,
+    pub provider_id: str,
+    pub instance_id: Option<str>,
+    pub runtime_lane: RuntimeLane,
+    pub generation: custody.ExecutionGeneration,
+    pub status: hook_contract.ThreadStatus,
+    pub attention: hook_contract.ThreadAttention,
+    pub started_at_ms: u64,
+    pub updated_at_ms: u64
+}
+
+@derive(Eq)
+pub enum SessionRegistryError {
+    EmptyId(str),
+    PaddedId(str),
+    DuplicateThread(str),
+    UnknownThread(str),
+    GenerationMismatch { expected: custody.ExecutionGeneration, actual: custody.ExecutionGeneration }
+}
+
+priv fn debug_generation(generation: custody.ExecutionGeneration) -> str {
+    let output = "ExecutionGeneration(["
+    for i in 0..16 {
+        if i > 0 { output.push(", ") }
+        output.push_u64(generation.bytes[i].to_u64())
+    }
+    output.push("])")
+    output
+}
+
+pub fn SessionRegistryError.message(error: SessionRegistryError) -> str {
+    match error {
+        .EmptyId(field) => "$field must not be empty",
+        .PaddedId(field) => "$field must not have leading or trailing whitespace",
+        .DuplicateThread(id) => "thread $id already has a live session",
+        .UnknownThread(id) => "unknown session thread $id",
+        .GenerationMismatch { expected, actual } =>
+            "session generation mismatch: expected ${debug_generation(expected)}, actual ${debug_generation(actual)}"
+    }
+}
+
+pub linear struct SupervisorSessionRegistry {
+    priv sessions: std.sync.Mutex<Map<str, SupervisorSession>>
+}
+
+pub fn SupervisorSessionRegistry.new() -> SupervisorSessionRegistry {
+    SupervisorSessionRegistry { sessions: std.sync.Mutex.new(Map.new<str, SupervisorSession>()) }
+}
+
+pub fn SupervisorSessionRegistry.close(move registry: SupervisorSessionRegistry) {
+    let SupervisorSessionRegistry { sessions } = move registry
+    let _ = std.sync.Mutex.into_inner(move sessions)
+}
+
+priv fn validate_identifier(field: str, id: str) fails { SessionRegistryError } {
+    let trimmed = wire.trim(id)
+    if trimmed.is_empty() { fail .EmptyId(field.clone()) }
+    if trimmed != id { fail .PaddedId(field.clone()) }
+}
+
+pub fn SupervisorSessionRegistry.register(registry: SupervisorSessionRegistry, move entry: SupervisorSessionRegistration)
+    -> SupervisorSession fails { SessionRegistryError } {
+    validate_identifier("thread id", entry.thread_id)?
+    validate_identifier("provider id", entry.provider_id)?
+    if entry.instance_id is .Some(id) { validate_identifier("instance id", id)? }
+    let snapshot = SupervisorSession {
+        thread_id: entry.thread_id,
+        provider_id: entry.provider_id,
+        instance_id: entry.instance_id,
+        runtime_lane: entry.runtime_lane,
+        generation: entry.generation,
+        status: .Launching,
+        attention: .None,
+        started_at_ms: entry.started_at_ms,
+        updated_at_ms: entry.started_at_ms
+    }
+    let admitted = registry.sessions.with { mut sessions =>
+        if sessions.contains(snapshot.thread_id) { false }
+        else {
+            sessions.insert(snapshot.thread_id.clone(), snapshot.clone())
+            true
+        }
+    }
+    if !admitted { fail .DuplicateThread(snapshot.thread_id) }
+    snapshot
+}
+
+// Check the fence inside the same critical section as the mutation. Unlike
+// an external get followed by an update, this cannot race a replacement.
+priv fn find_live(sessions: Map<str, SupervisorSession>, thread: str, expected: custody.ExecutionGeneration)
+    -> u64 fails { SessionRegistryError } {
+    let .Some(index) = sessions.index_of_str_opt(thread) else { fail .UnknownThread(thread.clone()) }
+    let actual = sessions.values_view()[index].generation
+    if actual != expected { fail .GenerationMismatch { expected, actual } }
+    index
+}
+
+priv fn transition_session(mut sessions: Map<str, SupervisorSession>, thread: str, expected: custody.ExecutionGeneration,
+    status: hook_contract.ThreadStatus, attention: hook_contract.ThreadAttention, now_ms: u64)
+    -> SupervisorSession fails { SessionRegistryError } {
+    let index = find_live(sessions, thread, expected)?
+    let rows = sessions.values_view_mut()
+    rows[index].status = status
+    rows[index].attention = attention
+    rows[index].updated_at_ms = std.num.max(rows[index].updated_at_ms, now_ms)
+    rows[index].clone()
+}
+
+pub fn SupervisorSessionRegistry.update_state(registry: SupervisorSessionRegistry, thread: str,
+    expected: custody.ExecutionGeneration, status: hook_contract.ThreadStatus,
+    attention: hook_contract.ThreadAttention, now_ms: u64)
+    -> SupervisorSession fails { SessionRegistryError } {
+    let result = registry.sessions.with { mut sessions =>
+        try transition_session(mut sessions, thread, expected, status, attention, now_ms)
+    }
+    result?
+}
+
+priv fn remove_session(mut sessions: Map<str, SupervisorSession>, thread: str, expected: custody.ExecutionGeneration)
+    -> SupervisorSession fails { SessionRegistryError } {
+    let _ = find_live(sessions, thread, expected)?
+    let .Some(snapshot) = sessions.remove(thread) else { fail .UnknownThread(thread.clone()) }
+    snapshot
+}
+
+pub fn SupervisorSessionRegistry.remove(registry: SupervisorSessionRegistry, thread: str, expected: custody.ExecutionGeneration)
+    -> SupervisorSession fails { SessionRegistryError } {
+    let result = registry.sessions.with { mut sessions => try remove_session(mut sessions, thread, expected) }
+    result?
+}
+
+pub fn SupervisorSessionRegistry.get(registry: SupervisorSessionRegistry, thread: str) -> Option<SupervisorSession> {
+    registry.sessions.with { mut sessions => sessions.lookup(thread) }
+}
+
+pub fn SupervisorSessionRegistry.list(registry: SupervisorSessionRegistry) -> Vec<SupervisorSession> {
+    let snapshot = registry.sessions.with { mut sessions => sessions.values() }
+    snapshot.sort_by { a, b => std.text.cmp(a.thread_id, b.thread_id) }
+    snapshot
+}
+
+pub fn SupervisorSessionRegistry.len(registry: SupervisorSessionRegistry) -> u64 {
+    registry.sessions.with { mut sessions => sessions.len() }
+}
+
+pub fn SupervisorSessionRegistry.is_empty(registry: SupervisorSessionRegistry) -> bool { registry.len() == 0 }

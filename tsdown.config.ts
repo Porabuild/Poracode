@@ -118,10 +118,10 @@ export default defineConfig(
       // Rust hostd owner and RemoteAccessServer. See docs/REMOTE_ARCHITECTURE.md.
       // Both hosts use the managed Rust reader shipped with their runtime.
       entry: {
-        server: "src/server/cli.ts",
+        server: "src/server/server.ts",
       },
       clean: false,
-      plugins: [runtimeDeclaration("src/server/cli.ts", "server")],
+      plugins: [runtimeDeclaration("src/server/server.ts", "server")],
       ...loggedShared,
     },
     {

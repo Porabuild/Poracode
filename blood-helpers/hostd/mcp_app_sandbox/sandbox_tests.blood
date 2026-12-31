@@ -1,0 +1,45 @@
+namespace hostd_mcp_app_sandbox
+
+test "sandbox builds strict default CSP and preserves trailing space" {
+    let resp = handle_sandbox_request("", false)
+    assert resp.status == 200
+    assert resp.content_type == "text/html; charset=utf-8"
+    let html = std.text.from_utf8_lossy(resp.body)
+    assert html.contains("ui/notifications/sandbox-proxy-ready")
+    assert html.contains("262144")
+    let csp = ""
+    let has_pp = false
+    let has_rp = false
+    for (k, v) in resp.extra_headers {
+        if k == "content-security-policy" { csp = v.clone() }
+        if k == "permissions-policy" && v == PERMISSIONS_POLICY { has_pp = true }
+        if k == "referrer-policy" && v == "no-referrer" { has_rp = true }
+    }
+    assert has_pp && has_rp
+    assert csp == "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' ; style-src 'unsafe-inline' ; img-src data: blob: ; font-src data: ; media-src data: blob: ; connect-src 'none'; frame-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'"
+    assert !csp.contains("allow-same-origin")
+    assert !csp.contains("'self'")
+}
+
+test "sandbox filters CSP origins, allows wss only on connectDomains, and drops >32" {
+    let ok = "{\"resourceDomains\":[\"https://*.cdn.example.com\",\"wss://bad.example\"],\"connectDomains\":[\"wss://ws.example:8443\",\"https://user:pass@evil.com\",\"https://ok.example/path\",\"https://ok.example; evil\"],\"frameDomains\":[\"https://frame.example/\"],\"baseUriDomains\":[\"https://base.example\"]}"
+    let csp = build_mcp_app_csp(.Some(ok))
+    assert csp.contains("script-src 'unsafe-inline' https://*.cdn.example.com;")
+    assert !csp.contains("wss://bad.example")
+    assert csp.contains("connect-src wss://ws.example:8443;")
+    assert !csp.contains("evil")
+    assert !csp.contains("/path")
+    assert csp.contains("frame-src https://frame.example/;")
+    assert csp.contains("base-uri https://base.example;")
+
+    let arr = hostdb.J.array()
+    for i in 0..33 { arr.push(.Str("https://a$i.example")) }
+    let big = hostdb.J.object()
+    big.set("resourceDomains", move arr)
+    assert build_mcp_app_csp(.Some(big.serde())).contains("script-src 'unsafe-inline' ;")
+
+    let oversized = std.bytes.Bytes.with_capacity(8200)
+    for _ in 0..8200 { oversized.push_byte(97) }
+    assert build_mcp_app_csp(.Some(std.bytes.Bytes.into_str_lossy(move oversized))).contains("connect-src 'none';")
+    assert build_mcp_app_csp(.Some("not-json")).contains("connect-src 'none';")
+}

@@ -1,0 +1,54 @@
+namespace supervisor_host_workspace
+
+// Mirrors native_supervisor/git_workspace.rs core constants and helpers,
+// reusing Wave 3B watch noise filters.
+pub const MAX_GIT_STDOUT_BYTES: u64 = 52428800
+pub const MAX_EDITABLE_FILE_SIZE: u64 = 1000000
+pub const MAX_HOST_DIRECTORY_ENTRIES: u64 = 5000
+pub const GIT_HELPER_PROTOCOL_VERSION: u32 = 6
+pub const GIT_HELPER_MAX_LINE_BYTES: u64 = 2097152
+pub const CHECKPOINT_REF_ROOT: str = "refs/poracode/checkpoints"
+pub const LEGACY_CHECKPOINT_REF_ROOT: str = "refs/lightcode/checkpoints"
+pub const REWIND_REF_ROOT: str = "refs/poracode/rewind"
+pub const KEPT_REF_ROOT: str = "refs/poracode/kept"
+pub const TRANSFER_REF_ROOT: str = "refs/poracode/transfers"
+pub const EMPTY_TREE_OID: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+pub const FILE_SAVE_CONFLICT_MESSAGE: str = "The file changed on disk. Reload it before saving."
+pub const BINARY_SCAN_BYTES: u64 = 8000
+
+pub fn is_binary_bytes(data: [u8]) -> bool {
+    let lim = std.num.min(BINARY_SCAN_BYTES, data.len())
+    for i in 0..lim {
+        if data[i] == 0 { return true }
+    }
+    false
+}
+
+pub fn strip_utf8_bom(data: [u8]) -> [u8] from { data } {
+    if data.len() >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 {
+        return data[3..data.len()]
+    }
+    data
+}
+
+pub fn validate_git_ref_name(name: str) -> Result<(), str> {
+    if name.is_empty() || name.len() > 255 {
+        return .Err("Invalid git ref name.")
+    }
+    if name.starts_with("-") || name.starts_with("/") || name.ends_with("/")
+        || name.ends_with(".lock") || name.contains("..") || name.contains("@{")
+        || name.contains("//") || name.contains("\0") {
+        return .Err("Invalid git ref name.")
+    }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b <= 32 || b == 127 || b == 126 || b == 94 || b == 58 || b == 63 || b == 42 || b == 91 || b == 92 {
+            return .Err("Invalid git ref name.")
+        }
+    }
+    .Ok(())
+}
+
+pub fn is_git_watch_noise(event: watch.Event, relative_path: str) -> bool {
+    watch.git_event_noise(event, relative_path)
+}

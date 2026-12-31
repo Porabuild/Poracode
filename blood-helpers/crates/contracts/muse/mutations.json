@@ -1,0 +1,266 @@
+[
+  {
+    "path": "supervisor/providers/muse/envelope.blood",
+    "before": "!method.is_str()",
+    "after": "method.is_null()",
+    "tests": [
+      "transport_validation_accepts_msp_frames_and_rejects_malformed_envelopes",
+      "transport_classifier_distinguishes_response_notification_request_and_unknown",
+      "next_event_reports_malformed_and_invalid_frames"
+    ]
+  },
+  {
+    "path": "supervisor/providers/muse/rpc.blood",
+    "before": "id = text(request_id)",
+    "after": "id = text(\"other-$request_id\")",
+    "tests": ["correlates_out_of_order_responses_to_opaque_ids"]
+  },
+  {
+    "path": "supervisor/providers/muse/rpc.blood",
+    "before": "r.deadlines.pop_due(now_ms)",
+    "after": "r.deadlines.pop_due(now_ms.saturating_sub(2))",
+    "tests": ["expires_and_cancels_without_leaking_late_responses"]
+  },
+  {
+    "path": "supervisor/providers/muse/rpc.blood",
+    "before": "let _ = r.server_requests.remove(key)",
+    "after": "let _ = r.server_requests.contains(key)",
+    "tests": ["server_requests_preserve_numeric_and_string_ids_and_answer_once"]
+  },
+  {
+    "path": "supervisor/providers/muse/rpc.blood",
+    "before": "if version != 1",
+    "after": "if version == 0",
+    "tests": ["rejects_bad_handshake_order_and_schema"]
+  },
+  {
+    "path": "supervisor/providers/muse/session.blood",
+    "before": "history_value(result, \"goal\")",
+    "after": "history_value(result, \"objective\")",
+    "tests": ["resume_session_goal_is_read_from_snapshot"]
+  },
+  {
+    "path": "supervisor/providers/muse/replies.blood",
+    "before": "key.starts_with(\"poracode-goal-\")",
+    "after": "key.starts_with(\"poracode-goal-v2-\")",
+    "tests": [
+      "goal_ack_during_turn_is_retained_for_completion_fencing",
+      "idle_pump_delivers_goal_ack_and_later_notifications"
+    ]
+  },
+  {
+    "path": "supervisor/providers/muse/replies.blood",
+    "before": "(\"method\", text(\"initialized\"))",
+    "after": "(\"method\", text(\"ready\"))",
+    "tests": ["initialize_sends_the_handshake_and_parses_the_schema"]
+  },
+  {
+    "path": "supervisor/providers/muse/commands.blood",
+    "before": "\"requestedCapabilities\"",
+    "after": "\"offeredCapabilities\"",
+    "tests": ["initialize_requests_capabilities_and_rejects_schema_drift"]
+  },
+  {
+    "path": "supervisor/providers/muse/models.blood",
+    "before": "model.strip_suffix(\"-contributor\")",
+    "after": "model.strip_suffix(\"-contrib\")",
+    "tests": [
+      "mode_selects_the_environment_value_and_outbound_model_id",
+      "start_session_normalizes_the_model_and_sends_the_start_params",
+      "resume_session_sends_snapshot_and_downgrades_contributor_model_in_standard_mode",
+      "new_session_routes_through_the_model_catalog"
+    ]
+  },
+  {
+    "path": "supervisor/providers/muse/commands.blood",
+    "before": "\"mcpServers\"",
+    "after": "\"servers\"",
+    "tests": ["session_start_and_resume_send_negotiated_mcp_config"]
+  },
+  {
+    "path": "supervisor/providers/muse/session.blood",
+    "before": "if wire.field(row, \"available\").as_bool() == .Some(false)",
+    "after": "if wire.field(row, \"available\").as_bool() == .Some(true)",
+    "tests": ["read_only_needs_an_available_native_profile"]
+  },
+  {
+    "path": "supervisor/providers/muse/commands.blood",
+    "before": "\"session/setApprovalMode\"",
+    "after": "\"session/setMode\"",
+    "tests": ["approval_mode_changes_on_a_live_session"]
+  },
+  {
+    "path": "supervisor/providers/muse/replies.blood",
+    "before": "append_string(mut selection, \"profileId\"",
+    "after": "append_string(mut selection, \"profile\"",
+    "tests": ["set_model_uses_catalog_provider_and_profile"]
+  },
+  {
+    "path": "supervisor/providers/muse/client.blood",
+    "before": "let _ = c.abandoned.insert(call.id)",
+    "after": "let _ = c.abandoned.insert(call.id + 1)",
+    "tests": ["provider_lookup_timeout_preserves_partial_and_late_reply"]
+  },
+  {
+    "path": "supervisor/providers/muse/models.blood",
+    "before": ".Contributor => model.clone()",
+    "after": ".Contributor => muse_standard_base_model_id(model)",
+    "tests": ["start_session_in_contributor_mode_keeps_the_alias"]
+  },
+  {
+    "path": "supervisor/providers/muse/commands.blood",
+    "before": "wire.trim(request.workspace_root).is_empty()",
+    "after": "request.workspace_root.is_empty()",
+    "tests": ["start_session_rejects_empty_inputs_and_a_missing_session_id"]
+  },
+  {
+    "path": "supervisor/providers/muse/commands.blood",
+    "before": "\"displayText\"",
+    "after": "\"visibleText\"",
+    "tests": ["send_prompt_streams_items_deltas_tools_and_completion"]
+  },
+  {
+    "path": "supervisor/providers/muse/models.blood",
+    "before": "retryable != .Some(false)",
+    "after": "retryable != .Some(true)",
+    "tests": [
+      "send_prompt_classifies_the_model_access_rejection",
+      "classify_model_access_failure_matches_only_the_exact_sentence"
+    ]
+  },
+  {
+    "path": "supervisor/providers/muse/completion.blood",
+    "before": "optional_text(err, \"kind\")",
+    "after": "optional_text(err, \"type\")",
+    "tests": ["send_prompt_keeps_other_failures_unclassified"]
+  },
+  {
+    "path": "supervisor/providers/muse/completion.blood",
+    "before": "\"cancelled\" => .Cancelled",
+    "after": "\"cancelled\" => .Completed",
+    "tests": [
+      "send_prompt_maps_cancelled_and_unknown_terminals",
+      "cancel_writes_turn_interrupt_and_buffers_the_cancelled_terminal"
+    ]
+  },
+  {
+    "path": "supervisor/providers/muse/turn.blood",
+    "before": "early.turn_id == id",
+    "after": "early.turn_id != id",
+    "tests": ["send_prompt_handles_a_completion_that_arrives_before_the_ack"]
+  },
+  {
+    "path": "supervisor/providers/muse/events.blood",
+    "before": "sid.is_null() || sid.as_str_view() == .Some(session_id)",
+    "after": "sid.is_null() || sid.as_str_view() != .Some(session_id)",
+    "tests": ["send_prompt_ignores_notifications_for_other_sessions"]
+  },
+  {
+    "path": "supervisor/providers/muse/turn.blood",
+    "before": "rpc_error(\"turn/start\", err)",
+    "after": "rpc_error(\"turn/interrupt\", err)",
+    "tests": ["send_prompt_reports_turn_start_rpc_errors"]
+  },
+  {
+    "path": "supervisor/providers/muse/events.blood",
+    "before": "method == \"approval/request\"",
+    "after": "method == \"approval/requested\"",
+    "tests": [
+      "send_prompt_answers_approval_server_requests",
+      "request_answers_a_server_request_once_across_later_drains"
+    ]
+  },
+  {
+    "path": "supervisor/providers/muse/commands.blood",
+    "before": "wire.trim(prompt).is_empty()",
+    "after": "prompt.is_empty()",
+    "tests": ["send_prompt_rejects_empty_prompts_and_sessions_without_writing"]
+  },
+  {
+    "path": "supervisor/providers/muse/events.blood",
+    "before": "[.Notification { method, params }]",
+    "after": "[.Notification { method: \"unknown-$method\", params }]",
+    "tests": ["next_event_reads_notifications_and_skips_unknown_frames"]
+  },
+  {
+    "path": "supervisor/providers/muse/replies.blood",
+    "before": "unexpected Muse response id",
+    "after": "unmatched Muse response id",
+    "tests": ["next_event_rejects_an_uncorrelated_response"]
+  },
+  {
+    "path": "supervisor/providers/muse/events.blood",
+    "before": "chunk = \"\\n\\n$chunk\"",
+    "after": "chunk = \"\\n$chunk\"",
+    "tests": ["reasoning_deltas_add_part_boundaries_and_output_maps_to_command_output"]
+  },
+  {
+    "path": "supervisor/providers/muse/client.blood",
+    "before": "events.len() == 2",
+    "after": "events.len() > 2",
+    "tests": ["next_event_yields_both_item_and_tool_call_events"]
+  },
+  {
+    "path": "supervisor/providers/muse/turn.blood",
+    "before": "\"status\") != \"accepted\"",
+    "after": "\"status\") != \"started\"",
+    "tests": ["steer_can_arrive_inline_or_start_a_follow_up_before_the_next_prompt"]
+  },
+  {
+    "path": "supervisor/providers/muse/turn.blood",
+    "before": "key != t.command",
+    "after": "key == t.command",
+    "tests": ["resumed_predecessor_cannot_claim_a_queued_prompt"]
+  },
+  {
+    "path": "supervisor/providers/muse/turn.blood",
+    "before": "\"disposition\") == \"started\"",
+    "after": "\"disposition\") == \"queued\"",
+    "tests": ["send_prompt_surfaces_a_queued_turn_when_it_starts"]
+  },
+  {
+    "path": "supervisor/providers/muse/commands.blood",
+    "before": "(bytes[0] & 15) | 112",
+    "after": "(bytes[0] & 15) | 64",
+    "tests": ["mint_command_id_is_uuidv7_shaped_and_unique"]
+  },
+  {
+    "path": "supervisor/providers/muse/turn.blood",
+    "before": "t.echoed.len() >= MAX_PENDING",
+    "after": "t.echoed.len() > MAX_PENDING",
+    "tests": [
+      "one item cannot accumulate unlimited command echoes within a turn",
+      "accepted steer ids share the turn limit with echoes"
+    ]
+  },
+  {
+    "path": "supervisor/providers/muse/turn.blood",
+    "before": "id.len() > t.command_limit - t.command_bytes",
+    "after": "id.len() > t.command_limit",
+    "tests": ["a repeated or reordered command consumes one slot across both sets"]
+  },
+  {
+    "path": "supervisor/providers/muse/turn.blood",
+    "before": "t.command_bytes -= id.len()",
+    "after": "t.command_bytes -= 0",
+    "tests": ["following a steer releases exactly its byte charge"]
+  },
+  {
+    "path": "supervisor/providers/muse/client.blood",
+    "before": "id.len() > c.sent_limit - c.sent_bytes",
+    "after": "id.len() > c.sent_limit",
+    "tests": ["oversized pinned ids cannot evict recent commands or reserve a request"]
+  },
+  {
+    "path": "supervisor/providers/muse/replies.blood",
+    "before": "let _ = c.waiters.deliver(id, .Err(error.describe()))",
+    "after": "let _ = c.waiters.cancel(key)",
+    "tests": ["a rejected goal turn also settles the registered recipient"]
+  },
+  {
+    "path": "supervisor/providers/muse/item.blood",
+    "before": "streams.parse_json(raw)",
+    "after": "wire.parse(raw)",
+    "tests": ["embedded arguments and labels use the same JSON policy as the outer message"]
+  }
+]

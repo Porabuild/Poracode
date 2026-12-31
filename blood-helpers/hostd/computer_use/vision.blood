@@ -1,0 +1,239 @@
+namespace hostd_computer_use
+
+pub const VISION_VERSION: u64 = 1
+pub const VISION_STREAM_VERSION: u64 = 1
+pub const AGENT_VISION_FRAME_INTERVAL_MS: u64 = 67
+pub const AGENT_VISION_PREVIEW_INTERVAL_MS: u64 = 1000
+pub const MAX_VISION_ENTRIES: u64 = 32
+pub const VISION_IDLE_EXPIRY_MS: u64 = 300000
+pub const VISION_RECENT_IDLE_CAPTURE_MS: u64 = 30000
+pub const VISION_MAX_IMAGE_BYTES: u64 = 3145728
+pub const VISION_CAPTURE_MAX_DIMENSION: u64 = 960
+
+pub fn is_valid_vision_image_url(url: str) -> bool {
+    if url.len() > VISION_MAX_IMAGE_BYTES { return false }
+    let prefix_len: u64 = if url.starts_with("data:image/png;base64,") {
+        22
+    } else if url.starts_with("data:image/jpeg;base64,") {
+        23
+    } else { return false }
+    if url.len() <= prefix_len { return false }
+    for i in prefix_len..url.len() {
+        let b = url.byte(i)
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 43 || b == 47 || b == 61
+        if !ok { return false }
+    }
+    true
+}
+
+pub struct VisionEntry {
+    pub thread_id: str
+    pub entry_id: u64
+    pub state_rev: u64
+    pub tool_name: str
+    pub status: str
+    pub updated_at: u64
+    pub target: Option<str> = .None
+    pub image: Option<str> = .None
+    pub captured_at: Option<u64> = .None
+    pub last_capture_ms: u64 = 0
+}
+
+pub struct ComputerUseVisionStore {
+    pub entries: Vec<VisionEntry> = []
+    pub next_entry_id: u64 = 1
+}
+
+pub fn ComputerUseVisionStore.new() -> ComputerUseVisionStore {
+    ComputerUseVisionStore {}
+}
+
+priv fn find_entry_idx(entries: Vec<VisionEntry>, thread_id: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn evict_lru_if_full(mut store: ComputerUseVisionStore) {
+    if store.entries.len() < MAX_VISION_ENTRIES { return }
+    let oldest_idx: u64 = 0
+    let oldest_ts = store.entries[0].updated_at
+    for i in 1..store.entries.len() {
+        if store.entries[i].updated_at < oldest_ts {
+            oldest_ts = store.entries[i].updated_at
+            oldest_idx = i
+        }
+    }
+    let kept: Vec<VisionEntry> = []
+    for i in 0..store.entries.len() {
+        if i != oldest_idx { kept.push(store.entries[i].clone()) }
+    }
+    store.entries = kept
+}
+
+pub fn ComputerUseVisionStore.begin(
+    mut store: ComputerUseVisionStore,
+    thread_id: str,
+    tool_name: str,
+    target: Option<str>,
+    now_ms: u64
+) -> u64 {
+    let prev_img: Option<str> = .None
+    let prev_cap: Option<u64> = .None
+    if find_entry_idx(store.entries, thread_id) is .Some(idx) {
+        let prev = store.entries[idx].clone()
+        if now_ms.saturating_sub(prev.updated_at) <= VISION_IDLE_EXPIRY_MS {
+            prev_img = prev.image
+            prev_cap = prev.captured_at
+        }
+        let eid = store.next_entry_id
+        store.next_entry_id += 1
+        store.entries[idx] = VisionEntry {
+            thread_id: thread_id.clone(),
+            entry_id: eid,
+            state_rev: 1,
+            tool_name: tool_name.clone(),
+            status: "running",
+            updated_at: now_ms,
+            target: target.clone(),
+            image: prev_img,
+            captured_at: prev_cap,
+            last_capture_ms: prev.last_capture_ms,
+        }
+        return eid
+    }
+    evict_lru_if_full(mut store)
+    let eid = store.next_entry_id
+    store.next_entry_id += 1
+    store.entries.push(VisionEntry {
+        thread_id: thread_id.clone(),
+        entry_id: eid,
+        state_rev: 1,
+        tool_name: tool_name.clone(),
+        status: "running",
+        updated_at: now_ms,
+        target: target.clone(),
+    })
+    eid
+}
+
+pub fn ComputerUseVisionStore.finish(
+    mut store: ComputerUseVisionStore,
+    thread_id: str,
+    entry_id: u64,
+    failed: bool,
+    target: Option<str>,
+    now_ms: u64
+) {
+    let .Some(idx) = find_entry_idx(store.entries, thread_id) else { return }
+    if store.entries[idx].entry_id != entry_id { return }
+    store.entries[idx].status = if failed { "error" } else { "idle" }
+    store.entries[idx].state_rev += 1
+    store.entries[idx].updated_at = now_ms
+    if target is .Some(t) { store.entries[idx].target = .Some(t.clone()) }
+}
+
+pub fn ComputerUseVisionStore.record_frame(
+    mut store: ComputerUseVisionStore,
+    thread_id: str,
+    expected_entry_id: u64,
+    expected_rev: u64,
+    image_url: str,
+    target: Option<str>,
+    now_ms: u64
+) {
+    if !is_valid_vision_image_url(image_url) { return }
+    let .Some(idx) = find_entry_idx(store.entries, thread_id) else { return }
+    if store.entries[idx].entry_id != expected_entry_id || store.entries[idx].state_rev != expected_rev {
+        return
+    }
+    store.entries[idx].last_capture_ms = now_ms
+    let same_img = store.entries[idx].image == .Some(image_url.clone())
+    let same_tgt = target.is_none() || store.entries[idx].target == target
+    if same_img && same_tgt {
+        // Unchanged-frame suppression: do not bump capturedAt.
+        return
+    }
+    store.entries[idx].image = .Some(image_url.clone())
+    if target is .Some(t) { store.entries[idx].target = .Some(t.clone()) }
+    store.entries[idx].captured_at = .Some(now_ms)
+}
+
+pub fn ComputerUseVisionStore.stop(mut store: ComputerUseVisionStore, thread_id: str, now_ms: u64) {
+    let .Some(idx) = find_entry_idx(store.entries, thread_id) else { return }
+    let eid = store.next_entry_id
+    store.next_entry_id += 1
+    store.entries[idx].entry_id = eid
+    store.entries[idx].state_rev = 0
+    if store.entries[idx].status == "running" {
+        store.entries[idx].updated_at = now_ms
+    }
+    store.entries[idx].status = "idle"
+}
+
+pub fn ComputerUseVisionStore.stop_all(mut store: ComputerUseVisionStore, now_ms: u64) {
+    for i in 0..store.entries.len() {
+        let eid = store.next_entry_id
+        store.next_entry_id += 1
+        store.entries[i].entry_id = eid
+        store.entries[i].state_rev = 0
+        if store.entries[i].status == "running" {
+            store.entries[i].updated_at = now_ms
+        }
+        store.entries[i].status = "idle"
+    }
+}
+
+pub fn ComputerUseVisionStore.can_capture(store: ComputerUseVisionStore, thread_id: str, streaming: bool, now_ms: u64) -> bool {
+    let .Some(idx) = find_entry_idx(store.entries, thread_id) else { return false }
+    let e = store.entries[idx]
+    let recent = e.status == "running" || now_ms.saturating_sub(e.updated_at) < VISION_RECENT_IDLE_CAPTURE_MS
+    if !recent { return false }
+    let interval = if streaming { AGENT_VISION_FRAME_INTERVAL_MS } else { AGENT_VISION_PREVIEW_INTERVAL_MS }
+    now_ms.saturating_sub(e.last_capture_ms) >= interval
+}
+
+pub fn ComputerUseVisionStore.read(
+    mut store: ComputerUseVisionStore,
+    thread_id: str,
+    preview: bool,
+    now_ms: u64
+) -> Option<hostdb.J> {
+    let .Some(idx) = find_entry_idx(store.entries, thread_id) else { return .None }
+    let e = store.entries[idx].clone()
+    if e.status != "running" && now_ms.saturating_sub(e.updated_at) > VISION_IDLE_EXPIRY_MS {
+        let kept: Vec<VisionEntry> = []
+        for i in 0..store.entries.len() {
+            if i != idx { kept.push(store.entries[i].clone()) }
+        }
+        store.entries = kept
+        return .None
+    }
+    let out = hostdb.J.object()
+    out.set("version", .Int(VISION_VERSION.to_i64()))
+    out.set("streamVersion", .Int(VISION_STREAM_VERSION.to_i64()))
+    out.set_text("source", "computer")
+    out.set_text("toolName", e.tool_name)
+    out.set_text("status", e.status)
+    out.set("updatedAt", .Int(e.updated_at.to_i64()))
+    if e.target is .Some(t) { out.set_text("target", t) }
+    if preview {
+        if e.image is .Some(img) { out.set_text("image", img) }
+    }
+    if e.captured_at is .Some(ca) { out.set("capturedAt", .Int(ca.to_i64())) }
+    .Some(out)
+}
+
+pub fn merge_newest_vision(computer_vision: Option<hostdb.J>, desktop_vision: Option<hostdb.J>) -> Option<hostdb.J> {
+    match (computer_vision, desktop_vision) {
+        (.None, .None) => .None,
+        (.Some(c), .None) => .Some(c.clone()),
+        (.None, .Some(d)) => .Some(d.clone()),
+        (.Some(c), .Some(d)) => {
+            let ct = c.unsigned_at("updatedAt") ?? 0
+            let dt = d.unsigned_at("updatedAt") ?? 0
+            if ct >= dt { .Some(c.clone()) } else { .Some(d.clone()) }
+        }
+    }
+}

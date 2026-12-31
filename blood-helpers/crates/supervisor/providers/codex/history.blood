@@ -1,0 +1,151 @@
+namespace codex
+
+// A fresh cursor on every empty page must not keep an operation alive.
+// Retained cursor and turn ID strings share a single frame-sized budget.
+priv const MAX_HISTORY_CURSORS: u64 = 1024
+priv const TURNS_PER_PAGE: u64 = 100
+priv const MAX_HISTORY_IDS: u64 = (MAX_HISTORY_CURSORS + 1) * TURNS_PER_PAGE
+
+priv struct Pages {
+    thread_id: str,
+    count: u64,
+    ids: Vec<str> = [],
+    seen: Set<str> = Set.new<str>(),
+    remaining: u64 = streams.MAX_JSON_LINE_BYTES
+}
+
+priv fn retain_id(mut pages: Pages, turn: std.json.Value, context: str) fails { ClientError } {
+    let id = required_view(turn, "id", context)?
+    if pages.ids.len() >= MAX_HISTORY_IDS || id.len() > pages.remaining {
+        fail .Invalid("Codex turn history exceeded its retention limit")
+    }
+    pages.remaining -= id.len()
+    pages.ids.push(id.to_owned())
+}
+
+pub fn Client.recent_turn_ids(mut c: Client, thread_id: str, count: u64, now: u64) -> Step fails { ClientError } {
+    non_empty(thread_id, "thread id")?
+    if count == 0 { return finish(.Recent([])) }
+    next_page(mut c, Pages { thread_id: thread_id.clone(), count }, .Null, now)?
+}
+
+priv fn next_page(mut c: Client, move pages: Pages, move cursor: std.json.Value, now: u64) -> Step fails { ClientError } {
+    let limit = std.num.min(TURNS_PER_PAGE, pages.count - pages.ids.len())
+    let params = streams.object([("threadId", .Str(pages.thread_id.clone())), ("cursor", cursor),
+        ("limit", std.json.Value.from_u64(limit)), ("sortDirection", .Str("desc")), ("itemsView", .Str("notLoaded"))])
+    issue(mut c, Call { method: "thread/turns/list", params, intent: .Recent(pages) }, now)?
+}
+
+priv fn thread_read(thread_id: str, include: bool) -> std.json.Value {
+    streams.object([("threadId", .Str(thread_id.clone())), ("includeTurns", .Bool(include))])
+}
+
+priv fn process_page(mut c: Client, move pages: Pages, method: str, move reply: Result<std.json.Value, ClientError>,
+    now: u64) -> Step fails { ClientError } {
+    if method == "thread/read" {
+        let read = reply?
+        if read.get_view("thread") is .Some(thread) && thread.get_view("turns") is .Some(turns) && turns.is_array() {
+            let at = turns.len()
+            while at > 0 && pages.ids.len() < pages.count {
+                at -= 1
+                if turns.at_view(at) is .Some(turn) { retain_id(mut pages, turn, "thread/read turn")? }
+            }
+        }
+        return finish(.Recent(pages.ids))
+    }
+    // A missing method on the first page denotes a legacy server. Falling
+    // back after a partial result would duplicate the newest IDs.
+    if reply is .Err(.Rpc(error)) && error.code == -32601 && pages.seen.is_empty() {
+        let params = thread_read(pages.thread_id, true)
+        return issue(mut c, Call { method: "thread/read", params, intent: .Recent(pages) }, now)?
+    }
+    let page = reply?
+    if page.get_view("data") is .Some(turns) && turns.is_array() {
+        for i in 0..turns.len() {
+            if turns.at_view(i) is .Some(turn) { retain_id(mut pages, turn, "thread/turns/list turn")? }
+        }
+    } else { fail .Invalid("thread/turns/list omitted the turn page") }
+    let cursor = streams.into_field(move page, "nextCursor") ?? .Null
+    if !cursor.is_null() {
+        let .Some(next) = cursor.as_str_view() else { fail .Invalid("thread/turns/list returned an invalid cursor") }
+        if pages.seen.contains(next) { fail .Invalid("thread/turns/list returned an invalid cursor") }
+        if pages.ids.len() < pages.count {
+            if pages.seen.len() >= MAX_HISTORY_CURSORS || next.len() > pages.remaining {
+                fail .Invalid("thread/turns/list exceeded the cursor limit")
+            }
+            pages.remaining -= next.len()
+            let _ = pages.seen.insert_str_view(next)
+            return next_page(mut c, move pages, move cursor, now)?
+        }
+    }
+    finish(.Recent(pages.ids))
+}
+
+@derive(Copy, Eq)
+priv enum ReloadPhase { Unsubscribe, Apply, Restore, Barrier }
+
+priv struct Reload {
+    current: ThreadResume,
+    previous: ThreadResume,
+    queued: u64,
+    phase: ReloadPhase = .Unsubscribe,
+    result: Result<bool, ClientError> = .Ok(false)
+}
+
+pub fn Client.reload_context_window(mut c: Client, current: ThreadResume, previous: ThreadResume, now: u64)
+    -> Step fails { ClientError } {
+    non_empty(current.thread_id, "thread id")?
+    if current.thread_id != previous.thread_id { fail .Invalid("context reload requires the same thread id") }
+    let reload = Reload { current: current.clone(), previous: previous.clone(), queued: c.pending.len() }
+    issue(mut c, Call { method: "thread/unsubscribe", params: thread_ref(current.thread_id), intent: .Reload(reload) }, now)?
+}
+
+// The read response is a barrier for the resume replay. Keep the queue
+// prefix that predates unsubscribe and any other thread's notifications.
+priv fn discard_replay(mut c: Client, queued: u64, thread: str) fails { ClientError } {
+    let total = c.pending.len()
+    for i in 0..total {
+        let bytes = c.pending.front_bytes()
+        let .Some(n) = c.pending.pop_front() else { break }
+        if i < queued || (thread_id_view(n) is .Some(id) && id != thread) {
+            if !c.pending.push_back(move n, bytes) { fail .Invalid("Codex replay accounting failed") }
+        }
+    }
+}
+
+priv fn reload_resume(mut c: Client, move reload: Reload, now: u64) -> Step fails { ClientError } {
+    let params = if reload.phase == .Apply { try reload.current.params(.None) } else { try reload.previous.params(.None) }
+    match move params {
+        .Ok(value) => issue(mut c, Call { method: "thread/resume", params: value, intent: .Reload(reload) }, now)?,
+        .Err(error) => process_reload(mut c, move reload, .Err(error), now)?
+    }
+}
+
+priv fn process_reload(mut c: Client, move reload: Reload, move reply: Result<std.json.Value, ClientError>,
+    now: u64) -> Step fails { ClientError } {
+    match reload.phase {
+        .Unsubscribe => {
+            if reply.is_err() { return finish(.Reloaded(false)) }
+            reload.phase = .Apply
+            reload_resume(mut c, move reload, now)?
+        },
+        .Apply | .Restore => {
+            let result = try { opened(reply?, .Some(reload.current.thread_id.clone()))? }
+            if result.is_err() && reload.phase == .Apply {
+                reload.phase = .Restore
+                return reload_resume(mut c, move reload, now)?
+            }
+            reload.result = match move result {
+                .Ok(_) => .Ok(reload.phase == .Apply),
+                .Err(error) => .Err(error)
+            }
+            reload.phase = .Barrier
+            let params = thread_read(reload.current.thread_id, false)
+            issue(mut c, Call { method: "thread/read", params, intent: .Reload(reload) }, now)?
+        },
+        .Barrier => {
+            discard_replay(mut c, reload.queued, reload.current.thread_id)?
+            finish(.Reloaded(reload.result?))
+        }
+    }
+}

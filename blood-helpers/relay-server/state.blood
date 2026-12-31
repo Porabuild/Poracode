@@ -1,0 +1,209 @@
+namespace relay_server
+
+@derive(Copy, Eq)
+priv enum Mode { Head, Body, Register, Host, Visitor, Pending, Stream, Ending, Flush, Dead }
+
+priv struct Peer {
+    fd: i64,
+    client: str = "",
+    mode: Mode = .Head,
+    input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    output: std.bytes.Bytes = std.bytes.Bytes.new(),
+    sent: u64 = 0,
+    split: u64 = 0,
+    forced: u64 = 0,
+    owner_fd: i64 = -1,
+    route: Route = Route { server: "", target: "" },
+    id: str = "",
+    deadline: u64 = 0,
+    request_ms: u64 = 0,
+    stream_parts: std.VecDeque<u64> = std.VecDeque.new<u64>(),
+    ping: u64 = 0,
+    last_pong: u64 = 0,
+    blocked: u64 = 0,
+    header: Option<Request> = .None,
+    chunk: Chunked = Chunked {},
+    fragments: Fragments = Fragments {},
+    charges: Map<str, u64> = Map.new()
+}
+
+priv struct Binding { secret: str, touched: u64 }
+
+priv struct Hub {
+    base: str,
+    zone: Option<Policy>,
+    now: u64,
+    swept: u64,
+    request_ms: u64,
+    binding_ms: u64,
+    salt: Vec<u8>,
+    peers: Map<i64, Peer> = Map.new(),
+    hosts: std.SecureMap<str, i64>,
+    owners: Map<str, str> = Map.new(),
+    bindings: std.SecureMap<str, Binding>,
+    pending: Map<str, i64> = Map.new(),
+    channels: Map<str, i64> = Map.new()
+}
+
+priv fn take_peer(mut hub: Hub, fd: i64) -> Peer {
+    hub.peers.take_or(fd, Peer { fd: -1 })
+}
+
+priv fn put_peer(mut hub: Hub, move p: Peer) {
+    if p.fd >= 0 {
+        let handle = p.fd
+        hub.peers.insert(handle, move p)
+    }
+}
+
+priv fn queued(p: Peer) -> u64 { p.output.len() - p.sent }
+
+priv fn close_ws(mut p: Peer, code: u16, text: str) {
+    if p.mode == .Dead || p.mode == .Flush { return }
+    close_frame(mut p.output, code, text)
+    p.mode = .Flush
+}
+
+priv fn reply(mut p: Peer, status: u64, text: str) {
+    p.output.push_str(simple_response(status, text))
+    p.split = p.output.len() - text.len()
+    p.mode = .Flush
+}
+
+priv fn queue(mut p: Peer, opcode: u8, data: [u8], forced: bool) -> bool {
+    if p.mode == .Dead || p.mode == .Flush || p.fd < 0 { return false }
+    let overhead: u64 = if data.len() < 126 { 2 } else if data.len() <= 65535 { 4 } else { 10 }
+    let limit = if forced { FRAME_LIMIT + 65536 } else { FRAME_LIMIT }
+    if data.len() > FRAME_LIMIT || queued(p) + data.len() + overhead > limit { return false }
+    if forced {
+        if p.forced + data.len() + overhead > 65536 { return false }
+        p.forced += data.len() + overhead
+    }
+    append_frame(mut p.output, opcode, data)
+    true
+}
+
+priv fn abort_http(mut p: Peer, text: str) {
+    if p.mode == .Pending { reply(mut p, 502, safe_error(text)) }
+    else { p.mode = .Dead }
+}
+
+priv fn drop_traffic(mut hub: Hub, owner_fd: i64, reason: str) {
+    let ids = hub.peers.keys()
+    for fd in ids {
+        let .Some(link) = hub.peers.get_view(fd) else { continue }
+        if link.owner_fd != owner_fd { continue }
+        let peer = take_peer(mut hub, fd)
+        if peer.mode == .Visitor {
+            let _ = hub.channels.remove(peer.id)
+            close_ws(mut peer, 1012, reason)
+        } else if peer.mode == .Pending || peer.mode == .Stream || peer.mode == .Ending {
+            let _ = hub.pending.remove(peer.id)
+            abort_http(mut peer, reason)
+        } else if peer.mode == .Body { reply(mut peer, 502, "server offline") }
+        peer.owner_fd = -1
+        put_peer(mut hub, move peer)
+    }
+}
+
+priv fn remove_host(mut hub: Hub, active: Peer, reason: str) {
+    let server = active.route.server
+    if hub.hosts.get_cloned_str(server) != .Some(active.fd) { return }
+    let _ = hub.hosts.remove(server)
+    if !active.id.is_empty() { let _ = hub.owners.remove(active.id) }
+    if hub.bindings.index_of_str_opt(server) is .Some(i) {
+        let now = hub.now
+        hub.bindings.with_value_mut(i) { mut binding => binding.touched = now }
+    }
+    drop_traffic(mut hub, active.fd, reason)
+}
+
+priv fn claim(mut hub: Hub, registration: Registration) -> bool needs { oscrypto.Native } {
+    let now = hub.now
+    if hub.binding_ms != 0 && now.saturating_sub(hub.swept) >= 60000 {
+        hub.swept = now
+        let servers = hub.bindings.keys()
+        for id in servers {
+            if !hub.hosts.contains_str(id) && hub.bindings.get_view_str(id) is .Some(binding) &&
+                now.saturating_sub(binding.touched) >= hub.binding_ms {
+                let _ = hub.bindings.remove(id)
+            }
+        }
+    }
+    if hub.bindings.get_view_str(registration.server) is .Some(old) &&
+        !oscrypto.same(old.secret, registration.secret) &&
+        (hub.hosts.contains_str(registration.server) || hub.binding_ms == 0 || now.saturating_sub(old.touched) < hub.binding_ms) {
+        return false
+    }
+    hub.bindings.insert(registration.server.clone(), Binding { secret: registration.secret.clone(), touched: now })
+    true
+}
+
+priv fn register(mut hub: Hub, mut p: Peer, r: Registration) needs { oscrypto.Native } {
+    let forward_id = ""
+    if hub.zone.is_some() && r.origin_key is .Some(key) {
+        let .Some(identity) = owner(key, r.server) else { close_ws(mut p, 1008, "invalid origin secret"); return }
+        if hub.owners.lookup(identity) is .Some(other) && other != r.server {
+            close_ws(mut p, 1008, "forward origin already registered")
+            return
+        }
+        forward_id = identity.clone()
+    }
+    if !claim(mut hub, r) { close_ws(mut p, 1008, "serverId already registered"); return }
+    let ack = registered(r.server, hub.base, forward_id, hub.zone)
+    if !queue(mut p, 1, ack, true) { close_ws(mut p, 1013, "relay link congestion"); return }
+    if hub.hosts.get_cloned_str(r.server) is .Some(fd) {
+        let old = take_peer(mut hub, fd)
+        remove_host(mut hub, old, "Host reconnected.")
+        close_ws(mut old, 1001, "Host reconnected.")
+        put_peer(mut hub, move old)
+    }
+    p.mode = .Host
+    p.route.server = r.server.clone()
+    p.id = forward_id
+    p.last_pong = hub.now
+    hub.hosts.insert(r.server.clone(), p.fd)
+    if !p.id.is_empty() { hub.owners.insert(p.id.clone(), r.server.clone()) }
+}
+
+priv fn route_for(hub: Hub, request: Request) -> Option<Route> {
+    let host = request.headers.lookup("host") ?? ""
+    if !forward_host(host, hub.zone) { return visitor_path(request.target) }
+    let zone = hub.zone?
+    let label = resolve_forward(host, zone)?
+    let server = hub.owners.lookup(label.owner)?
+    if !hub.hosts.contains_str(server) { return .None }
+    .Some(Route { server, target: request.target.clone(), forward: .Some(forward_context(label, zone)) })
+}
+
+priv fn peer_count(hub: Hub, client: str, channels: bool) -> u64 {
+    let count: u64 = 0
+    for p in hub.peers.values_view() {
+        let selected = if channels { p.mode == .Visitor }
+            else { p.mode == .Pending || p.mode == .Stream || p.mode == .Ending }
+        if selected && p.client == client { count += 1 }
+    }
+    count
+}
+
+// The descriptor may have been reused after a reconnect. Always check the
+// server binding as well as the request or channel before changing state.
+priv fn notify_close(mut hub: Hub, p: Peer, oversize: bool) {
+    let socket = p.mode == .Visitor
+    let fd = if socket { hub.channels.remove(p.id) } else { hub.pending.remove(p.id) }
+    if fd != .Some(p.fd) || hub.hosts.get_cloned_str(p.route.server) != .Some(p.owner_fd) { return }
+    let host = take_peer(mut hub, p.owner_fd)
+    if !queue(mut host, 1, cancel_frame(p.id, socket, oversize), true) {
+        remove_host(mut hub, host, "Host disconnected.")
+        host.mode = .Dead
+    }
+    let _ = host.charges.remove(p.id)
+    put_peer(mut hub, move host)
+}
+
+priv fn retire(mut hub: Hub, mut p: Peer) {
+    if p.mode == .Host { remove_host(mut hub, p, "Host disconnected.") }
+    else if p.mode == .Visitor || p.mode == .Pending || p.mode == .Stream { notify_close(mut hub, p, false) }
+    else if p.mode == .Ending { let _ = hub.pending.remove(p.id) }
+    p.owner_fd = -1
+}

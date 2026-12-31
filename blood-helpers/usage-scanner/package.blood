@@ -1,0 +1,6 @@
+Package {
+    name: "usage_scanner"
+    entry: "usage_scanner.main"
+    deps: [Dep { name: "wire", caps: [] }]
+    caps: [.Stdio, .Env, .Fs, .Process, .Random, .Scheduler]
+}

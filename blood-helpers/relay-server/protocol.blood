@@ -1,0 +1,85 @@
+namespace relay_server
+
+priv struct Registration { server: str, secret: str, origin_key: Option<Vec<u8>> }
+
+priv fn registration(obj: std.json.DocNode) -> Option<Registration> {
+    if obj.get("t")?.as_str()? != "register" || obj.get("protocolVersion")?.as_u64()? != 3 { return .None }
+    let server = obj.get("serverId")?.as_str()?
+    let secret = obj.get("secret")?.as_str()?
+    if server.is_empty() || secret.is_empty() { return .None }
+    if obj.get("label") is .Some(label) && !label.is_str() { return .None }
+    let origin_key: Option<Vec<u8>> = .None
+    if obj.get("originSecret") is .Some(text) { origin_key = .Some(origin_secret(text.as_str()?)?) }
+    .Some(Registration { server, secret, origin_key })
+}
+
+priv fn registered(server: str, base: str, owner_id: str, zone: Option<Policy>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("t", "registered")
+    w.field_str("serverId", server)
+    w.field_str("publicUrl", "$base/s/${percent_encode(server)}/")
+    w.field_bool("httpStreaming", true)
+    if !owner_id.is_empty() && zone is .Some(policy) {
+        w.key("forwardOrigin")
+        w.begin_object()
+        w.field_str("baseUrl", policy.base)
+        w.field_str("ownerId", owner_id)
+        w.end_object()
+    }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn request_frame(id: str, client: str, route: Route, req: Request, body: [u8], socket: bool) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("t", if socket { "ws-open" } else { "req" })
+    w.field_str("id", id)
+    if !socket { w.field_str("method", req.method) }
+    w.field_str("path", route.target)
+    let cookie = strip_cookie(req.headers.lookup("cookie") ?? "")
+    if !socket {
+        w.key("headers")
+        w.begin_object()
+        let names = req.headers.keys()
+        names.sort()
+        for name in names {
+            if name == "cookie" {
+                if cookie is .Some(value) { w.field_str("cookie", value) }
+            } else { w.field_str(name, req.headers.lookup(name) ?? "") }
+        }
+        w.end_object()
+    }
+    w.field_str("clientId", client)
+    if route.forward is .Some(ctx) {
+        w.key("forward")
+        w.begin_object()
+        w.field_str("forwardId", ctx.id)
+        w.field_str("origin", ctx.origin)
+        w.end_object()
+    }
+    if socket && cookie is .Some(text) { w.field_str("cookie", text) }
+    if !body.is_empty() { w.field_str("body", std.enc.base64_str(body, .Standard)) }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn cancel_frame(id: str, socket: bool, oversize: bool) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("t", if socket { "ws-close" } else { "req-cancel" })
+    w.field_str("id", id)
+    if oversize { w.field_str("reason", OVERSIZE) }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn safe_error(text: str) -> str {
+    match text {
+        "Host disconnected." | "server offline" | "Relay request timed out." |
+        "Visitor disconnected." | "request too large for the relay link" |
+        "response too large for the relay link" => text.clone(),
+        _ => "relay error"
+    }
+}

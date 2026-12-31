@@ -1,0 +1,39 @@
+namespace strumdown
+
+// Normalize short and long rows to the delimiter's column count. The
+// markup reader owns escaped pipes, entities and reference definitions.
+priv fn cell(mut b: Builder, content: [u8], align: md.Align, flags: u32, mut sc: md.Inlines) {
+    let value: u32 = match align { .None => 0, .Left => 1, .Right => 2, .Center => 3 }
+    open(mut b, Node { kind: CELL, flags, value })
+    inlines(mut b, content, mut sc, true)
+    close(mut b)
+}
+
+priv fn table(mut b: Builder, text: [u8], cols: [md.TableColumn], body: u64, mut sc: md.Inlines) {
+    if cols.len() > 1024 { b.failed = true; return }
+    open(mut b, Node { kind: TABLE, value: cols.len().to_u32() })
+    open(mut b, Node { kind: ROW, flags: HEADER })
+    for col in cols { cell(mut b, col.cell.slice(text), col.align, HEADER, mut sc) }
+    close(mut b)
+    let spans: Vec<md.Span> = []
+    let i = body
+    while i < text.len() && !b.failed {
+        let end = std.bytes.find_byte(text, i, text.len(), '\n')
+        let line = text[i..end]
+        body_row(mut b, line, cols, mut spans, mut sc)
+        i = end + 1
+    }
+    close(mut b)
+}
+
+priv fn body_row(mut b: Builder, line: [u8], cols: [md.TableColumn],
+    mut spans: Vec<md.Span>, mut sc: md.Inlines) {
+    spans.clear()
+    md.split_table_row(line, mut spans)
+    open(mut b, Node { kind: ROW })
+    for j in 0..cols.len() {
+        let content = if j < spans.len() { spans[j].slice(line) } else { b"" }
+        cell(mut b, content, cols[j].align, 0, mut sc)
+    }
+    close(mut b)
+}

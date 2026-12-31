@@ -1,0 +1,117 @@
+namespace hostdb.reads
+
+priv const RUN: str = r#"SELECT r.id,r.schedule_id,r.thread_id,r.scheduled_for,r.trigger,
+    r.attempt,r.iteration,r.started_at,r.completed_at,r.status,r.summary,r.error,
+    r.result,r.automation_snapshot,r.unread,r.archived_at FROM scheduled_task_runs r"#
+
+priv struct RunRow {
+    id: str, schedule: str, thread: str, due: Option<str>, trigger: Option<str>, attempt: Option<i64>, iteration: Option<i64>, started: str,
+    completed: Option<str>, status: str, summary: Option<str>, error: Option<str>, result: Option<str>, automation: Option<str>,
+    unread: i64, archived: Option<str>
+}
+priv fn run_row(r: hostdb.Rows) -> RunRow needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    RunRow {
+        id: r.text(0)?, schedule: r.text(1)?, thread: r.text(2)?, due: r.text_opt(3)?, trigger: r.text_opt(4)?, attempt: r.int_opt(5)?,
+        iteration: r.int_opt(6)?, started: r.text(7)?, completed: r.text_opt(8)?, status: r.text(9)?, summary: r.text_opt(10)?,
+        error: r.text_opt(11)?, result: r.text_opt(12)?, automation: r.text_opt(13)?, unread: r.int(14)?, archived: r.text_opt(15)?
+    }
+}
+
+// The result of a run in this status, as scheduleRunResultSchema expects it.
+// Unread and archived are only the first values.
+pub fn run_result(status: str, summary: Option<str>, files: [hostdb.J], stop: Option<str>, completed: Option<str>) -> hostdb.J {
+    let quiet = status == "cancelled" || status == "skipped"
+    let outcome = if status == "succeeded" { if files.is_empty() { "unknown" } else { "changed-files" } } else if quiet { "no-findings" } else { "needs-attention" }
+    let severity = if status == "succeeded" || quiet { "info" } else if status == "interrupted" || status == "waiting-for-approval" { "warning" } else { "error" }
+    let changed = hostdb.J.array()
+    for f in files { if f.is_str() && changed.len() < 100 { changed.push(f.clone()) } }
+    let short: Option<str> = if summary is .Some(s) { .Some(hostdb.js_slice(s, 0, 2000)) } else { .None }
+    let reason: Option<str> = if stop is .Some(s) { .Some(hostdb.js_slice(s, 0, 1000)) } else { .None }
+    let archived: Option<str> = if quiet { completed.clone() } else { .None }
+    hostdb.record([("outcome", .Str(outcome)), ("summary", .maybe(short)), ("severity", .Str(severity)), ("unread", .Bool(!quiet)), ("archivedAt", .maybe(archived)),
+                   ("changedFiles", changed), ("stopReason", .maybe(reason))])
+}
+
+priv fn shown_result(row: RunRow, raw: str) -> hostdb.J fails { hostdb.Fault } {
+    let v = column_json(raw, "scheduled_task_runs.result")?
+    if !v.is_object() { fail hostdb.failed("scheduled_task_runs.result must be an object") }
+    // Older hosts stored only the read state, from the moment a run started.
+    if !v.has("outcome") {
+        if row.status == "running" { return .Null }
+        let stop = v.owned_at("stopReason")
+        v = run_result(row.status, row.summary, v.array_at("changedFiles") ?? [], stop, row.completed)
+    }
+    v.set("unread", .Bool(row.unread == 1))
+    v.set("archivedAt", .maybe(row.archived))
+    v
+}
+priv fn run_value(row: RunRow) -> hostdb.J fails { hostdb.Fault } {
+    let result = if filled(row.result) is .Some(raw) { shown_result(row, raw)? } else { hostdb.J.Null }
+    let automation = if filled(row.automation) is .Some(raw) { column_json(raw, "scheduled_task_runs.automation_snapshot")? } else { default_automation() }
+    if !automation.is_object() { fail hostdb.failed("scheduled_task_runs.automation_snapshot must be an object") }
+    let due = row.due ?? ""
+    hostdb.record([("id", .string(row.id)), ("scheduleId", .string(row.schedule)), ("threadId", .string(row.thread)),
+                   ("scheduledFor", .string(if due.is_empty() { row.started } else { due })), ("trigger", .string(row.trigger ?? "scheduled")),
+                   ("attempt", .Int(row.attempt ?? 1)), ("iteration", .Int(row.iteration ?? 1)), ("startedAt", .string(row.started)),
+                   ("completedAt", .maybe(row.completed)), ("status", .string(row.status)), ("summary", .maybe(row.summary)), ("error", .maybe(row.error)),
+                   ("result", result), ("automationSnapshot", automation)])
+}
+priv fn read_runs(conn: hostdb.Db, sql: str, args: [hostdb.Arg]) -> Vec<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(sql, args)?
+    defer rows.end()
+    let found: Vec<hostdb.J> = []
+    while rows.next()? { found.push(run_value(run_row(rows)?)?) }
+    found
+}
+
+pub fn schedule_runs(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "scheduleId")?
+    let limit = count_param(params, "limit", 20)?
+    .Arr(read_runs(conn, "$RUN WHERE r.schedule_id=? ORDER BY r.started_at DESC,r.rowid DESC LIMIT ?", [.Text(id), .Int(limit)])?)
+}
+pub fn schedule_run_by_id(conn: hostdb.Db, id: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = read_runs(conn, "$RUN WHERE r.id=?", [.Text(id)])?
+    if found.is_empty() { .Null } else { found[0].clone() }
+}
+
+// Finished runs, and those that wait for the user. A snapshot adds the number of
+// unread runs and all schedules of the same moment.
+pub fn schedule_inbox(conn: hostdb.Db, input: hostdb.J, snapshot: bool) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let clause = match hostdb.need_text(input, "filter")? {
+        "unread" => "r.unread=1 AND r.archived_at IS NULL",
+        "all" => "r.archived_at IS NULL",
+        "archived" => "r.archived_at IS NOT NULL",
+        _ => fail hostdb.failed("Invalid inbox filter")
+    }
+    let limit = count_param(input, "limit", 50)?
+    if limit < 1 || limit > 100 { fail hostdb.failed("Invalid inbox page size") }
+    let term = input.str_at("search") ?? ""
+    let sql = "$RUN${if term.is_empty() { "" } else { " LEFT JOIN scheduled_tasks t ON t.id=r.schedule_id" }}"
+    sql.push(" WHERE (r.result IS NOT NULL OR r.status IN ('running','waiting-for-approval')) AND $clause")
+    let texts: Vec<str> = []
+    if input.has("cursor") {
+        let cursor = hostdb.need_text(input, "cursor")?
+        let (at, id) = hostdb.split_once(cursor, "|") ?? ("", "")
+        if at.is_empty() || id.is_empty() { fail hostdb.failed("Invalid inbox cursor") }
+        sql.push(" AND (r.started_at,r.id)<(?,?)")
+        texts.push(at)
+        texts.push(id)
+    }
+    if !term.is_empty() {
+        texts.push(hostdb.search_text(term))
+        let n = texts.len()
+        sql.push(" AND (instr(schedule_search_text(t.name),?$n)>0 OR instr(schedule_search_text(r.summary),?$n)>0 OR instr(schedule_search_text(r.error),?$n)>0 OR instr(schedule_search_text(r.result),?$n)>0)")
+    }
+    sql.push(" ORDER BY r.started_at DESC,r.id DESC LIMIT ?")
+    let args = text_args(texts)
+    args.push(.Int(limit))
+    conn.begin_deferred()?
+    defer conn.finish()
+    let runs = hostdb.J.Arr(read_runs(conn, sql, args)?)
+    let result = if snapshot {
+        let unread = conn.int("SELECT COUNT(*) FROM scheduled_task_runs WHERE unread=1 AND archived_at IS NULL", [])?
+        hostdb.record([("runs", runs), ("unreadCount", .Int(unread)), ("schedules", schedules(conn)?)])
+    } else { runs }
+    conn.commit()?
+    result
+}

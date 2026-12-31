@@ -1,0 +1,38 @@
+namespace hostd_admin
+
+pub fn handle_auth_stub(action: str, command: hostdb.J) -> Result<hostdb.J, str> {
+    match action {
+        "auth-methods" => {
+            let _ = req_nonempty_str(command, "agentKind", 200)?
+            .Err(supervisor_unavailable("refreshAgentStatuses"))
+        },
+        "auth-accounts" => {
+            let _ = req_nonempty_str(command, "agentKind", 200)?
+            .Err(supervisor_unavailable("manageAgentCredentials"))
+        },
+        "auth-login" => {
+            let _ = req_nonempty_str(command, "agentKind", 200)?
+            .Err(supervisor_unavailable("controlAcpAuthentication"))
+        },
+        "auth-logout" => {
+            let _ = req_nonempty_str(command, "agentKind", 200)?
+            .Err(supervisor_unavailable("logoutAcpAgent"))
+        },
+        "auth-read" => {
+            let _ = req_nonempty_str(command, "sessionId", 200)?
+            if command.get("cursor").is_none() { return .Err("Missing cursor.") }
+            .Err(supervisor_unavailable("readTerminalSnapshot"))
+        },
+        "auth-write" => {
+            let _ = req_nonempty_str(command, "sessionId", 200)?
+            let .Some(dv) = command.str_at("data") else { return .Err("Missing terminal input data.") }
+            if dv.len() > 16384 { return .Err("Terminal input exceeds 16384 bytes.") }
+            .Err(supervisor_unavailable("writeTerminal"))
+        },
+        "auth-close" => {
+            let _ = req_nonempty_str(command, "sessionId", 200)?
+            .Err(supervisor_unavailable("closeThreadConfirmed"))
+        },
+        _ => .Err("Unsupported auth action '$action'."),
+    }
+}

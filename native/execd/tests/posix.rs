@@ -465,6 +465,84 @@ fn pty_bridge_reaps_term_ignoring_shell_on_close_and_owner_loss() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn pty_bridge_closes_sparse_inherited_descriptors() {
+    // Set up only the bridge process, leaving the parallel test runner's
+    // descriptor table and limits alone. Always exercise a lowered soft limit,
+    // even on Macs whose hard limit precludes descriptors above 65,535.
+    let setup = r#"
+        if [ "$(/usr/sbin/sysctl -n kern.maxfilesperproc)" -ge 65538 ] && ulimit -Sn 65538 2>/dev/null; then
+            exec 65536</dev/null 65537</dev/null
+            test -e /dev/fd/65536
+            test -e /dev/fd/65537
+        else
+            echo 'Cannot raise descriptor limit to 65538 on this Mac' >&2
+        fi
+        exec 32</dev/null 192</dev/null
+        ulimit -Sn 128
+        test -e /dev/fd/192
+        exec "$1" --pty
+    "#;
+    let bridge = Command::new("/bin/sh")
+        .args(["-ec", setup, "sh", env!("CARGO_BIN_EXE_poracode-execd")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn bridge with synthetic descriptors");
+    let mut bridge = std::mem::DropGuard::new(bridge, |mut bridge| {
+        let _ = bridge.kill();
+        let _ = bridge.wait();
+    });
+    let mut input = bridge.stdin.take().expect("bridge stdin");
+    let frames = line_reader(bridge.stdout.take().expect("bridge stdout"));
+    let probe = r#"
+        test -t 0 && test -t 1 && test -t 2 || exit 1
+        read -r line
+        printf 'got:%s\n' "$line"
+        for fd in 32 192 65536 65537; do
+            if test -e "/dev/fd/$fd"; then echo "inherited $fd"; fi
+        done
+    "#;
+    writeln!(
+        input,
+        "{}",
+        json!({"command":"/bin/sh", "args":["-ec", probe]})
+    )
+    .expect("start probe");
+    assert_eq!(next_frame(&frames)["type"], "started");
+    writeln!(
+        input,
+        "{}",
+        json!({"type":"input", "data":STANDARD.encode(b"ping\n")})
+    )
+    .expect("write to PTY");
+    let mut output = Vec::new();
+    let exit = loop {
+        let frame = next_frame(&frames);
+        if frame["type"] == "exit" {
+            break frame;
+        }
+        assert_eq!(frame["type"], "data");
+        assert!(output.len() < 4096, "unexpectedly long probe output");
+        output.extend(
+            STANDARD
+                .decode(frame["data"].as_str().expect("data"))
+                .expect("decode"),
+        );
+    };
+    assert!(
+        std::mem::DropGuard::dismiss(bridge)
+            .wait()
+            .expect("wait for bridge")
+            .success()
+    );
+    let output = String::from_utf8_lossy(&output);
+    assert_eq!(exit["exitCode"], 0, "{output}");
+    assert!(output.contains("got:ping"), "{output}");
+    assert!(!output.contains("inherited"), "{output}");
+}
+
 #[test]
 fn pty_bridge_spawns_streams_resizes_kills_and_reports_exit() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))

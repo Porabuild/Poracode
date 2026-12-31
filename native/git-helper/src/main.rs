@@ -10,6 +10,8 @@
 //! `PORACODE_GIT_HELPER_IDLE_EXIT_MS` optionally retires an idle `--serve-v3`
 //! daemon (the client respawns it on demand); unset keeps it resident.
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use poracode_git_helper::allocator::{
     configure_process_allocator, configure_process_libgit2, trim_memory,
 };

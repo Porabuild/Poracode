@@ -1,0 +1,27 @@
+namespace service_launcher
+
+test "only complete paths are absolute" {
+    for path in ["C:\\", "c:/x", "\\\\server\\share", "//server/share/x", "\\\\?\\C:\\x", "\\\\.\\pipe\\x", "\\\\?\\UNC\\a\\b"] { assert absolute(path).is_some() }
+    for path in ["", "x", "C:", "C:x", "\\x", "/x", "\\\\", "\\\\server", "\\\\server\\", "\\\\\\server\\share", "CC:\\x", "C:\\a\nb", "C:\\\u{7f}", "C:\\\u{85}"] { assert absolute(path).is_none() }
+}
+
+test "arguments survive the quoting of the C runtime" {
+    for (arg, line) in [("a", "a"), ("", "\"\""), ("a b", "\"a b\""), ("a\tb\\", "\"a\tb\\\\\""), ("a\\\\b", "a\\\\b"), ("a\"b", "a\\\"b"), ("a\\\"b c\\", "\"a\\\\\\\"b c\\\\\"")] { assert quoted(arg) == line }
+}
+
+test "the upgrade journal keeps ordinary paths" {
+    assert ordinary("\\\\?\\C:\\a") == "C:\\a" && ordinary("\\\\?\\UNC\\server\\share") == "\\\\server\\share" && ordinary("C:\\a") == "C:\\a"
+    assert folder_of("\\\\?\\C:\\a\\b") == "\\\\?\\C:\\a" && below("C:\\", "a") == "C:\\a" && below("C:\\a", "b") == "C:\\a\\b"
+}
+
+test "hashes and nonces have one exact form" {
+    assert hex_digits("0aF9", 4) && !hex_digits("0aF", 4) && !hex_digits("0aFg", 4) && !hex_digits("0aF99", 4)
+}
+
+test "refusals reach no file" (seed: u64) {
+    provide { Windows, oscrypto.Native } {
+        let nonce = "0123456789abcdef0123456789abcdef0123456789abcdef"
+        for count in 0..12 { if count != 6 && count != 10 { assert launch(Vec.filled<str>(count, "C:\\$seed")).is_none() } }
+        assert launch(["--run-v2", nonce, "C:\\n", "C:\\p", "C:\\d", ""]).is_none() && launch(["--run-v1", "x$seed", "C:\\n", "C:\\p", "C:\\d", ""]).is_none()
+    }
+}

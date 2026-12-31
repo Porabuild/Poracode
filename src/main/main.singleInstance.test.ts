@@ -25,6 +25,11 @@ const mocks = vi.hoisted(() => ({
     poracodePaths: { settingsPath: "/profiles/poracode/shared-settings.json" },
     standaloneAttachShellState: null,
     deferredStandaloneProbe: null,
+    bloodFrontend: null as {
+      focus: () => boolean;
+      dispose: () => Promise<void>;
+      isActive: boolean;
+    } | null,
     isQuitting: false,
   },
   reportSingleInstanceRefusal: vi.fn<(userDataDir: string) => string>(),
@@ -35,16 +40,47 @@ const mocks = vi.hoisted(() => ({
     win.focus?.();
   }),
   startDesktopApp: vi.fn<() => Promise<void>>(),
+  registerSchemesAsPrivileged: vi.fn<(schemes: Electron.CustomScheme[]) => void>(),
 }));
 
-vi.mock("electron", () => ({ app: mocks.app, dialog: mocks.dialog }));
+vi.mock("electron", () => ({
+  app: mocks.app,
+  dialog: mocks.dialog,
+  protocol: { registerSchemesAsPrivileged: mocks.registerSchemesAsPrivileged },
+}));
 vi.mock("@/shared/diagnostics/nodePerformanceDiagnostics", () => ({
   startNodePerformanceDiagnostics: () => null,
 }));
 vi.mock("@/shared/host/poracodeData", () => ({}));
-vi.mock("./attachments/localFiles", () => ({ registerLocalFileProtocolScheme: () => undefined }));
+vi.mock("./attachments/localFiles", () => ({
+  LOCAL_FILE_PRIVILEGED_SCHEMES: [
+    {
+      scheme: "poracode-local",
+      privileges: {
+        standard: true,
+        secure: true,
+        corsEnabled: true,
+        supportFetchAPI: true,
+        stream: true,
+      },
+    },
+    {
+      scheme: "lightcode-local",
+      privileges: {
+        standard: true,
+        secure: true,
+        corsEnabled: true,
+        supportFetchAPI: true,
+        stream: true,
+      },
+    },
+  ],
+}));
 vi.mock("./browser/picker/pickerProtocol", () => ({
-  registerPickerProtocolScheme: () => undefined,
+  PICKER_PRIVILEGED_SCHEME: {
+    scheme: "poracode-picker",
+    privileges: { standard: false, secure: true, supportFetchAPI: true },
+  },
 }));
 vi.mock("./window/showAndFocusWindow", () => ({
   showAndFocusWindow: mocks.showAndFocusWindow,
@@ -88,6 +124,7 @@ beforeEach(() => {
   vi.spyOn(process, "on").mockReturnValue(process);
   mocks.app.requestSingleInstanceLock.mockReturnValue(false);
   mocks.desktopApp.isQuitting = false;
+  mocks.desktopApp.bloodFrontend = null;
   mocks.window.isMinimized.mockReturnValue(false);
   mocks.window.isVisible.mockReturnValue(false);
   mocks.ensureMainWindow.mockReturnValue(mocks.window);
@@ -149,6 +186,27 @@ describe("desktop single-instance launch", () => {
     expect(mocks.window.focus).not.toHaveBeenCalled();
   });
 
+  it("focuses an active Blood Frontend on second-instance instead of opening Electron", async () => {
+    mocks.app.requestSingleInstanceLock.mockReturnValue(true);
+    const focus = vi.fn<() => boolean>(() => true);
+    mocks.desktopApp.bloodFrontend = {
+      focus,
+      dispose: async () => undefined,
+      isActive: true,
+    };
+    await import("./main");
+
+    const onSecondInstance = mocks.app.on.mock.calls.find(([event]) => event === "second-instance");
+    expect(onSecondInstance).toBeDefined();
+    onSecondInstance![1]({}, ["poracode"]);
+
+    await vi.waitFor(() => {
+      expect(focus).toHaveBeenCalledOnce();
+    });
+    expect(mocks.ensureMainWindow).not.toHaveBeenCalled();
+    expect(mocks.window.focus).not.toHaveBeenCalled();
+  });
+
   it("defers second-instance window creation until startDesktopApp completes", async () => {
     mocks.app.requestSingleInstanceLock.mockReturnValue(true);
     let resolveStartup!: () => void;
@@ -192,4 +250,24 @@ describe("desktop single-instance launch", () => {
       expect(mocks.dialog.showErrorBox).not.toHaveBeenCalled();
     },
   );
+
+  it("registers all privileged custom schemes in one registerSchemesAsPrivileged call", async () => {
+    mocks.app.requestSingleInstanceLock.mockReturnValue(true);
+    await import("./main");
+
+    expect(mocks.registerSchemesAsPrivileged).toHaveBeenCalledOnce();
+    const [schemes] = mocks.registerSchemesAsPrivileged.mock.calls[0]!;
+    expect(schemes.map((entry) => entry.scheme)).toEqual([
+      "poracode-local",
+      "lightcode-local",
+      "poracode-picker",
+    ]);
+    expect(schemes[0]?.privileges).toMatchObject({
+      standard: true,
+      secure: true,
+      corsEnabled: true,
+      supportFetchAPI: true,
+      stream: true,
+    });
+  });
 });

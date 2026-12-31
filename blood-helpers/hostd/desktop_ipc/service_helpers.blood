@@ -1,0 +1,182 @@
+namespace hostd_desktop_ipc
+
+priv fn is_privacy_setting_key(key: str) -> bool {
+    let norm = std.bytes.Bytes.with_capacity(key.len())
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if b == 45 || b == 95 { continue }
+        norm.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    std.bytes.Bytes.into_str_lossy(move norm) == "privacy"
+}
+
+priv fn parse_expected_rev(payload: hostdb.J) -> Option<i64> {
+    if payload.int_at("expectedRevision") is .Some(v) { return .Some(v) }
+    if payload.owned_at("expectedRevision") is .Some(s) {
+        return (try std.num.parse_i64(s.trim())).ok()
+    }
+    .None
+}
+
+pub fn handle_set_agent_secret_setting(
+    ctx: hostd_http_v3.ServerContext,
+    payload: hostdb.J
+) -> Result<str, str>
+    needs { std.sys.Fs, oscrypto.Native, hostdb.Engine, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative } {
+    let key = (payload.owned_at("key") ?? (payload.owned_at("field") ?? "")).trim()
+    if key.is_empty() { return .Err("setAgentSecretSetting requires key.") }
+    if is_privacy_setting_key(key) { return .Err("Privacy settings cannot be modified here.") }
+    let raw_value: str = match payload.get("value") {
+        .Some(.Null) | .None => "",
+        .Some(.Str(s)) => s.trim(),
+        .Some(_) => return .Err("setAgentSecretSetting value must be a string or null."),
+    }
+    let agent_kind_opt: Option<str> = match payload.get("agentKind") {
+        .None | .Some(.Null) => .None,
+        .Some(.Str(s)) => {
+            let trimmed = s.trim()
+            if trimmed.is_empty() { .None } else { .Some(trimmed) }
+        },
+        .Some(_) => return .Err("agentKind must be a string."),
+    }
+    if agent_kind_opt is .Some(ak) {
+        if !(key == "sdkApiKey" || hostd_core.is_forbidden_setting_key_name(key)) {
+            return .Err("Unsupported sensitive agent setting: $ak.$key")
+        }
+    }
+    let stored: Option<str> = if raw_value.is_empty() {
+        .None
+    } else {
+        let kr = hostd_agent_profiles.SecretKeyring.load_with_policy(
+            ctx.root, ctx.secret_storage_key, ctx.host_mode == "desktop"
+        )?
+        .Some(kr.seal(raw_value)?)
+    }
+    let exp_rev = parse_expected_rev(payload)
+    let cur_raw = ctx.settings.with_mutex { mut sa => {
+        ctx.db.with_mutex { mut db => sa.read(mut db) }
+    } }?
+    let (settings_text, cur_ver) = cur_raw
+    let doc = hostdb.parse_json(settings_text) catch {
+        hostdb.Unreadable { .. } => hostdb.J.object()
+    }
+    let next_doc = if doc.is_object() { doc } else { hostdb.J.object() }
+    if agent_kind_opt is .Some(ak) {
+        let agents = if next_doc.has("agentSettings") && next_doc.copy_at("agentSettings").is_object() {
+            next_doc.lift("agentSettings")
+        } else {
+            hostdb.J.object()
+        }
+        let entry = if agents.has(ak) && agents.copy_at(ak).is_object() {
+            agents.lift(ak)
+        } else {
+            hostdb.J.object()
+        }
+        if stored is .Some(sv) { entry.set_text(key, sv) } else { entry.drop(key) }
+        agents.set(ak, move entry)
+        next_doc.set("agentSettings", move agents)
+    } else {
+        if stored is .Some(sv) { next_doc.set_text(key, sv) } else { next_doc.drop(key) }
+    }
+    let write_exp: Option<i64> = match exp_rev { .Some(v) => .Some(v), .None => .Some(cur_ver) }
+    let wres = ctx.settings.with_mutex { mut sa => {
+        ctx.db.with_mutex { mut db => sa.write_full(mut db, next_doc, write_exp, true) }
+    } }
+    match wres {
+        .Ok((saved, next_ver)) => {
+            let filtered = hostd_http_v3.filter_settings_view(saved)
+            let _ = ctx.bus.with_mutex { mut b => b.publish("settings-changed", "{\"sequence\":$next_ver,\"settings\":$filtered}") }
+            match stored {
+                .Some(sv) => .Ok("{\"storedValue\":${hostd_core.json_escape(sv)}}"),
+                .None => .Ok("{\"storedValue\":null}"),
+            }
+        },
+        .Err(e) => .Err(settings_write_err_msg(e)),
+    }
+}
+
+priv fn parse_stored_json_field(row: hostdb.J, snake: str, camel: str) -> hostdb.J {
+    let raw = if row.has(snake) { row.copy_at(snake) } else { row.copy_at(camel) }
+    match raw {
+        .Str(s) => hostdb.parse_json(s) catch { hostdb.Unreadable { .. } => .Null },
+        other => other,
+    }
+}
+
+priv fn normalize_pr_watch_row(row: hostdb.J) -> hostdb.J {
+    let out = hostdb.J.object()
+    for (snake, camel) in [
+        ("project_id", "projectId"),
+        ("pr_number", "prNumber"),
+        ("head_branch", "headBranch"),
+        ("last_comment_cursor", "lastCommentCursor"),
+        ("last_review_comment_cursor", "lastReviewCommentCursor"),
+        ("last_review_cursor", "lastReviewCursor"),
+        ("last_check_key", "lastCheckKey"),
+        ("active_thread_id", "activeThreadId"),
+        ("last_error", "lastError"),
+        ("blocked_reason", "blockedReason"),
+    ] {
+        let val = if row.has(snake) { row.copy_at(snake) } else { row.copy_at(camel) }
+        out.set(camel, move val)
+    }
+    for (snake, camel) in [("watch_enabled", "watchEnabled"), ("auto_merge", "autoMerge")] {
+        let on = if row.has(snake) { row.is_on(snake) } else { row.is_on(camel) }
+        out.set(camel, .Bool(on))
+    }
+    for (snake, camel) in [("worktree_path", "worktreePath"), ("agent_kind", "agentKind")] {
+        let val = if row.has(snake) { row.copy_at(snake) } else { row.copy_at(camel) }
+        if val.is_str() { out.set(camel, move val) }
+    }
+    let cfg = parse_stored_json_field(row, "config", "config")
+    if cfg.is_object() { out.set("config", move cfg) }
+    let scope = parse_stored_json_field(row, "review_scope", "reviewScope")
+    if scope.is_object() && scope.int_at("version") == .Some(1) {
+        out.set("reviewScope", move scope)
+    }
+    out
+}
+
+pub fn handle_get_pr_watch(
+    ctx: hostd_http_v3.ServerContext,
+    payload: hostdb.J
+) -> Result<str, str> needs { hostdb.Engine } {
+    let pid = payload.owned_at("projectId") ?? ""
+    let pr_num = payload.unsigned_at("prNumber") ?? 0
+    if pid.is_empty() || pr_num == 0 {
+        return .Err("projectId and positive prNumber are required.")
+    }
+    let list = match (ctx.db.with_mutex { mut db => db.exec_op_code("read_review_watches", hostdb.J.object()) }) {
+        .Ok(val) => val,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    if list.is_array() {
+        for i in 0..list.len() {
+            if list.at(i) is .Some(row) {
+                let row_pid = row.owned_at("project_id") ?? (row.owned_at("projectId") ?? "")
+                let row_num = row.unsigned_at("pr_number") ?? (row.unsigned_at("prNumber") ?? 0)
+                if row_pid == pid && row_num == pr_num {
+                    return .Ok(normalize_pr_watch_row(row).serde())
+                }
+            }
+        }
+    }
+    .Ok("null")
+}
+
+pub fn handle_ssh_connect(
+    ctx: hostd_http_v3.ServerContext,
+    payload: hostdb.J
+) -> Result<str, str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+    let prep = ctx.managed_ssh.with_mutex { mut ssh => ssh.prepare_connect(payload.clone()) }
+    match move prep {
+        .Ok((cfg, ssh_state, req_id)) => {
+            match hostd_managed_ssh.run_prepared_connect(cfg, payload, move ssh_state, req_id) {
+                .Ok(val) => .Ok(val.serde()),
+                .Err(err) => .Err(err.to_wire_json()),
+            }
+        },
+        .Err(err) => .Err(err.to_wire_json()),
+    }
+}

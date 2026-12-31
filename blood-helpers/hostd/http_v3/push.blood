@@ -1,0 +1,108 @@
+namespace hostd_http_v3
+
+pub fn handle_push_config(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    match hostd_push.VapidKeys.load_or_create(ctx.root) {
+        .Ok(v) => hostd_transport.json_response(200, "{\"publicKey\":${hostd_core.json_escape(v.public_key_b64u)}}", req.keep_alive),
+        .Err(msg) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+pub fn handle_push_register(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if require_protocol_version(req) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    if !body.is_object() {
+        return hostd_transport.error_response(400, "invalid_request", "Push registration must be an object.", req.keep_alive)
+    }
+    if body.get("routing") is .Some(r) && !r.is_null() {
+        if r.is_object() {
+            if r.owned_at("desktopId") is .Some(rd) && rd != ctx.desktop_id {
+                return hostd_transport.error_response(409, "push_routing_desktop_mismatch", "Push routing desktopId does not match this host.", req.keep_alive)
+            }
+        }
+    }
+    match hostd_push.push_register(ctx.root, body, hostd_core.now_iso(now_ms)) {
+        .Ok(routed) => {
+            let reply = if routed {
+                let ver = if body.get("routing") is .Some(rt) { rt.copy_at("version").serde() } else { "1" }
+                "{\"ok\":true,\"routing\":{\"version\":$ver}}"
+            } else {
+                "{\"ok\":true}"
+            }
+            hostd_transport.json_response(200, reply, req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(400, "invalid_push_registration", msg, req.keep_alive),
+    }
+}
+
+pub fn handle_push_unregister(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if require_protocol_version(req) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    if !body.is_object() {
+        return hostd_transport.error_response(400, "invalid_request", "Push unregister body must be an object.", req.keep_alive)
+    }
+    let dev_id = body.owned_at("deviceId") ?? "default"
+    if body.get("routing") is .Some(r) && !r.is_null() {
+        if r.is_object() {
+            if r.owned_at("desktopId") is .Some(rd) && rd != ctx.desktop_id {
+                return hostd_transport.error_response(409, "push_routing_desktop_mismatch", "Push routing desktopId does not match this host.", req.keep_alive)
+            }
+        }
+    }
+    let routing_opt: Option<hostdb.J> = if body.get("routing") is .Some(rv) { .Some(rv.to_owned()) } else { .None }
+    match hostd_push.push_unregister(ctx.root, dev_id, routing_opt) {
+        .Ok(()) => hostd_transport.json_response(200, "{\"ok\":true}", req.keep_alive),
+        .Err(msg) => hostd_transport.error_response(400, "invalid_push_unregister", msg, req.keep_alive),
+    }
+}
+
+pub fn handle_agent_profiles_read(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, hostdb.Zlib, std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let raw_opt = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }
+    let raw = match raw_opt { .Ok((s, _)) => s, .Err(_) => "{}" }
+    let parsed = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { .. } => return hostd_transport.error_response(500, "database_error", "Stored settings are corrupted.", req.keep_alive)
+    }
+    let profiles = hostd_agent_profiles.redacted_profiles(parsed)
+    hostd_transport.json_response(200, "{\"profiles\":${profiles.serde()}}", req.keep_alive)
+}
+
+pub fn handle_agent_profiles_command(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, std.sys.Clock, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if require_protocol_version(req) is .Err(r) { return r }
+    let cmd = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let kr = match hostd_agent_profiles.SecretKeyring.load(ctx.root, ctx.secret_storage_key) {
+        .Ok(k) => k,
+        .Err(msg) => return hostd_transport.error_response(500, "settings_io_error", msg, req.keep_alive),
+    }
+    let cur_res = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }
+    let (existing_raw, cur_ver) = match cur_res {
+        .Ok(v) => v,
+        .Err(_) => return hostd_transport.error_response(500, "database_error", "Failed reading settings.", req.keep_alive),
+    }
+    let (next_raw, reply_json) = match hostd_agent_profiles.apply_profile_command_json(existing_raw, cmd, false, kr) {
+        .Ok(v) => v,
+        .Err(e) => return hostd_transport.error_response(e.status, e.code, e.message, req.keep_alive),
+    }
+    let next_doc = hostdb.parse_json(next_raw) catch {
+        hostdb.Unreadable { .. } => return hostd_transport.error_response(500, "database_error", "Failed serializing settings.", req.keep_alive),
+    }
+    let saved = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.write_full(mut db, next_doc, .Some(cur_ver), false) } }
+    match saved {
+        .Ok(_) => {
+            ctx.bus.with_mutex { mut b => { let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\"}") } }
+            hostd_transport.json_response(200, reply_json, req.keep_alive)
+        },
+        .Err(.Conflict(_)) => hostd_transport.error_response(409, "settings_conflict", "Settings changed concurrently.", req.keep_alive),
+        .Err(.PrivacyForbidden) => hostd_transport.error_response(400, "forbidden_setting_key", "Privacy settings cannot be modified remotely.", req.keep_alive),
+        .Err(.Invalid(msg)) => hostd_transport.error_response(400, "invalid_request", msg, req.keep_alive),
+        .Err(.Io(msg)) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}

@@ -10,6 +10,8 @@ fn direct_execution_does_not_inherit_the_host_storage_key() {
         ("PORACODE_SECRET_STORAGE_KEY".into(), "fixture".into()),
         ("PORACODE_COMPUTER_USE_MCP_TOKEN".into(), "fixture".into()),
         ("PORACODE_BROWSER_MCP_TOKEN".into(), "fixture".into()),
+        ("PORACODE_HELPER_BACKEND".into(), "blood".into()),
+        ("PORACODE_EXECD_PATH".into(), "fixture".into()),
         ("SYNTHETIC_KEEP".into(), "ok".into()),
     ]));
     #[cfg(windows)]
@@ -18,7 +20,7 @@ fn direct_execution_does_not_inherit_the_host_storage_key() {
         vec![
             "/d",
             "/c",
-            "if defined PORACODE_SECRET_STORAGE_KEY (exit /b 9) else if defined PORACODE_COMPUTER_USE_MCP_TOKEN (exit /b 7) else if defined PORACODE_BROWSER_MCP_TOKEN (exit /b 6) else if defined PORACODE_CHROME_MCP_TOKEN (exit /b 5) else if defined SYNTHETIC_KEEP (exit /b 0) else (exit /b 8)",
+            "if defined PORACODE_SECRET_STORAGE_KEY (exit /b 9) else if defined PORACODE_COMPUTER_USE_MCP_TOKEN (exit /b 7) else if defined PORACODE_BROWSER_MCP_TOKEN (exit /b 6) else if defined PORACODE_CHROME_MCP_TOKEN (exit /b 5) else if defined PORACODE_HELPER_BACKEND (exit /b 4) else if defined PORACODE_EXECD_PATH (exit /b 3) else if defined SYNTHETIC_KEEP (exit /b 0) else (exit /b 8)",
         ],
     );
     #[cfg(unix)]
@@ -26,7 +28,7 @@ fn direct_execution_does_not_inherit_the_host_storage_key() {
         "/bin/sh",
         vec![
             "-c",
-            r#"test -z "$PORACODE_SECRET_STORAGE_KEY" && test -z "$poracode_secret_storage_key" && test -z "$PORACODE_COMPUTER_USE_MCP_TOKEN" && test -z "$PORACODE_BROWSER_MCP_TOKEN" && test -z "$PORACODE_CHROME_MCP_TOKEN" && test "$SYNTHETIC_KEEP" = ok"#,
+            r#"test -z "$PORACODE_SECRET_STORAGE_KEY" && test -z "$poracode_secret_storage_key" && test -z "$PORACODE_COMPUTER_USE_MCP_TOKEN" && test -z "$PORACODE_BROWSER_MCP_TOKEN" && test -z "$PORACODE_CHROME_MCP_TOKEN" && test -z "$PORACODE_HELPER_BACKEND" && test -z "$PORACODE_EXECD_PATH" && test "$SYNTHETIC_KEEP" = ok"#,
         ],
     );
     let mut params = ExecdStartParams::new(
@@ -56,6 +58,30 @@ fn direct_execution_does_not_inherit_the_host_storage_key() {
     );
     handle.close().expect("close");
     client.clean_shutdown().expect("shutdown");
+}
+
+#[cfg(unix)]
+#[test]
+fn oversized_executor_ready_is_reaped_before_fallback() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let binary = dir.path().join("broken-execd");
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\necho $$ > \"$2/child.pid\"\nread -r request\nexec head -c 70000 /dev/zero\n",
+    )?;
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
+    let cfg = ExecdClientConfig::new(dir.path());
+    let result = spawn_and_connect_execd(&cfg, &binary);
+    assert!(matches!(result,Err(error) if error.contains("Oversized executor ready frame")));
+    let pid: i32 = std::fs::read_to_string(dir.path().join("child.pid"))?
+        .trim()
+        .parse()
+        .expect("child pid");
+    // SAFETY: signal zero checks existence and sends no signal.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    Ok(())
 }
 
 #[test]

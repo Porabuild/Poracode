@@ -1,0 +1,297 @@
+namespace hostd_http_v3
+
+priv fn mk_test_req(move method: str, move target: str, move path: str, move query: str, move headers: Map<str, str>, move body: Vec<u8>) -> hostd_transport.HttpRequest {
+    hostd_transport.HttpRequest {
+        method, target, path, query, version: "HTTP/1.1", headers, body, keep_alive: true,
+    }
+}
+
+priv fn mk_test_ctx(tmp_path: str, db_path: str) -> Result<ServerContext, hostd_db.DbError>
+    needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let opened = hostd_db.EmbeddedDb.open(db_path) catch { e => return .Err(e) }
+    .Ok(ServerContext {
+        root: tmp_path.clone(),
+        owner_generation: "gen-extra",
+        started_ms: 1000,
+        schema_version: hostd_db.latest_schema_version(),
+        tls_enabled: false,
+        host_mode: "helper",
+        app_version: "0.2.0",
+        http_base_url: "http://127.0.0.1:0",
+        ws_base_url: "ws://127.0.0.1:0/ws",
+        hook_secret: .Some("hk-test"),
+        helpers_json: "{}",
+        desktop_id: "desk-extra",
+        label: "Poracode hostd",
+        relay_hop: .Some("rh-secret"),
+        requests_total: std.sync.Shared.new_mutex<u64>(0),
+        ws_active: std.sync.Shared.new_mutex<u64>(0),
+        shutdown: std.sync.Shared.new_mutex<bool>(false),
+        oauth_rate: std.sync.Shared.new_mutex([]),
+        auth: std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(tmp_path)),
+        bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
+        db: std.sync.Shared.new_mutex(opened),
+        settings: std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(tmp_path)),
+        uploads: std.sync.Shared.new_mutex(hostd_media.UploadManager.new()),
+        file_media: std.sync.Shared.new_mutex(hostd_media.FileMediaManager.new()),
+        image_tickets: std.sync.Shared.new_mutex(hostd_media.ImageTicketStore.new()),
+        image_store: std.sync.Shared.new_mutex(hostd_media.ImagePreviewVariantStore.new()),
+        local_images: std.sync.Shared.new_mutex(hostd_media.LocalImageStore.new()),
+        listeners: std.sync.Shared.new_mutex(hostd_media.ListenerManager.new()),
+        devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.new()),
+        forwards: std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(0)),
+        env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
+        cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
+        managed_ssh: std.sync.Shared.new_mutex(hostd_managed_ssh.ManagedSshService.new()),
+        removals: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
+        unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
+    })
+}
+
+priv fn resp_hdr(resp: hostd_transport.HttpResponse, name: str) -> Option<str> {
+    for (k, v) in resp.extra_headers {
+        if std.text.eq_ignore_ascii_case(k, name) { return .Some(v.clone()) }
+    }
+    .None
+}
+
+test "oauth rate limit, atomic scope narrowing, and JSON scopes array" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-v3-oauth-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+    defer {
+        ctx.db.with_mutex { mut d => d.clean_shutdown() }
+        ServerContext.release(move ctx)
+    }
+    let jh: Map<str, str> = Map.new()
+    jh.insert("content-type", "application/json")
+    let .Some(pair) = ctx.auth.with_mutex { mut a => a.mint_pairing(["session:read", "session:operate"], .Some("p"), 1000, .None) } else { assert false; return }
+
+    // Invalid scope request MUST return 403 WITHOUT consuming the pairing token.
+    let bad_sc = route_request(ctx, mk_test_req("POST", "/oauth/token", "/oauth/token", "", jh.clone(), std.bytes.of_str("{\"grantType\":\"pairing-token\",\"credential\":${hostd_core.json_escape(pair)},\"scopes\":[\"projects:manage\"]}")), true, 1001)
+    assert bad_sc.status == 403
+
+    // Valid narrowed JSON scopes array succeeds and persists across reload.
+    let ok_sc = route_request(ctx, mk_test_req("POST", "/oauth/token", "/oauth/token", "", jh.clone(), std.bytes.of_str("{\"grantType\":\"pairing-token\",\"credential\":${hostd_core.json_escape(pair)},\"scopes\":[\"session:read\"]}")), true, 1002)
+    assert ok_sc.status == 200
+    let ok_doc = hostdb.parse_json(std.text.from_utf8_lossy(ok_sc.body))?
+    let acc = ok_doc.owned_at("accessToken") ?? ""
+    assert ok_doc.serde().contains("[\"session:read\"]")
+    let reloaded = hostd_transport.AuthStoreData.new(tmp.path())
+    let .Some((_, reloaded_scopes)) = reloaded.verify_access(acc, 1003) else { assert false }
+    assert reloaded_scopes.len() == 1 && reloaded_scopes[0] == "session:read"
+
+    // Empty scopes array fails 400.
+    let emp_sc = route_request(ctx, mk_test_req("POST", "/oauth/token", "/oauth/token", "", jh.clone(), std.bytes.of_str("{\"grantType\":\"pairing-token\",\"credential\":\"x\",\"scopes\":[]}")), true, 1004)
+    assert emp_sc.status == 400 && std.text.from_utf8_lossy(emp_sc.body).contains("invalid_scope")
+
+    // Rate limiter allows 20 attempts per client key and rejects the 21st with 429
+    // without blocking another remote IP or direct loopback (nor relayed loopback blocking direct).
+    let i: u64 = 3
+    while i < 20 {
+        let r = route_request_with_peer(ctx, mk_test_req("POST", "/oauth/token", "/oauth/token", "", jh.clone(), std.bytes.of_str("{\"grantType\":\"bad\"}")), true, "127.0.0.1", 1010 + i)
+        assert r.status == 400
+        i += 1
+    }
+    let lim = route_request_with_peer(ctx, mk_test_req("POST", "/oauth/token", "/oauth/token", "", jh.clone(), std.bytes.of_str("{\"grantType\":\"bad\"}")), true, "127.0.0.1", 1050)
+    assert lim.status == 429 && std.text.from_utf8_lossy(lim.body).contains("rate_limited")
+    let rh_hdr = jh.clone()
+    rh_hdr.insert("x-poracode-relay-request", "rh-secret")
+    rh_hdr.insert("x-forwarded-for", "198.51.100.7")
+    assert route_request_with_peer(ctx, mk_test_req("POST", "/oauth/token", "/oauth/token", "", rh_hdr, std.bytes.of_str("{\"grantType\":\"bad\"}")), true, "127.0.0.1", 1051).status == 400
+    assert route_request_with_peer(ctx, mk_test_req("POST", "/oauth/token", "/oauth/token", "", jh.clone(), std.bytes.of_str("{\"grantType\":\"bad\"}")), false, "203.0.113.10", 1052).status == 400
+    }
+}
+
+test "env parent auth, relay-hop gates, trailing slashes, settings, gap notice, notes, summaries" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-v3-gates-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+    defer {
+        ctx.db.with_mutex { mut d => d.clean_shutdown() }
+        ServerContext.release(move ctx)
+    }
+    let tok = ctx.auth.with_mutex { mut a => {
+        let .Some(p) = a.mint_pairing(hostd_transport.operator_scopes(), .Some("op"), 1000, .None) else { return Result.Err(hostd_transport.auth_err(500, "mint_failed", "mint failed")) }
+        try a.exchange_pairing(p, 1001)
+    } }?
+    let vtok = ctx.auth.with_mutex { mut a => {
+        let .Some(p) = a.mint_pairing(hostd_transport.viewer_scopes(), .Some("vw"), 1000, .None) else { return Result.Err(hostd_transport.auth_err(500, "mint_failed", "mint failed")) }
+        try a.exchange_pairing(p, 1001)
+    } }?
+    let hdrs: Map<str, str> = Map.new()
+    hdrs.insert("authorization", "Bearer ${tok.access_token}")
+
+    // Parent auth missing/echoed/missing-scope carry x-poracode-environment-auth-authority: parent.
+    let miss_pa = route_request(ctx, mk_test_req("GET", "/api/environments/e1/proxy/healthz", "/api/environments/e1/proxy/healthz", "", hdrs.clone(), []), true, 1002)
+    assert miss_pa.status == 401 && resp_hdr(miss_pa, "x-poracode-environment-auth-authority") == .Some("parent")
+    let echo_h = hdrs.clone()
+    echo_h.insert("x-poracode-environment-authorization", "Bearer ${tok.access_token}")
+    let echo_pa = route_request(ctx, mk_test_req("GET", "/api/environments/e1/proxy/healthz", "/api/environments/e1/proxy/healthz", "", echo_h, []), true, 1002)
+    assert echo_pa.status == 401 && resp_hdr(echo_pa, "x-poracode-environment-auth-authority") == .Some("parent")
+    let low_h: Map<str, str> = Map.new()
+    low_h.insert("x-poracode-environment-authorization", "Bearer ${vtok.access_token}")
+    let low_pa = route_request(ctx, mk_test_req("GET", "/api/environments/e1/proxy/healthz", "/api/environments/e1/proxy/healthz", "", low_h, []), true, 1002)
+    assert low_pa.status == 403 && resp_hdr(low_pa, "x-poracode-environment-auth-authority") == .Some("parent")
+
+    // Non-proxy or non-auth x-poracode-environment-* header rejected 403 environment_header_rejected.
+    let bad_env_h = hdrs.clone()
+    bad_env_h.insert("x-poracode-environment-foo", "1")
+    let beh_r = route_request(ctx, mk_test_req("GET", "/healthz", "/healthz", "", bad_env_h.clone(), []), true, 1002)
+    assert beh_r.status == 403 && std.text.from_utf8_lossy(beh_r.body).contains("environment_header_rejected")
+    let beh_p = route_request(ctx, mk_test_req("GET", "/api/environments/e1/proxy/healthz", "/api/environments/e1/proxy/healthz", "", bad_env_h, []), true, 1002)
+    assert beh_p.status == 403 && std.text.from_utf8_lossy(beh_p.body).contains("environment_header_rejected")
+    let trav_hdr = hdrs.clone()
+    trav_hdr.insert("x-poracode-environment-authorization", "Bearer ${tok.access_token}")
+    assert route_request(ctx, mk_test_req("GET", "/api/environments/e1/proxy/%2e%2e/etc/passwd", "/api/environments/e1/proxy/%2e%2e/etc/passwd", "", trav_hdr, []), true, 1002).status == 403
+    let trav_r = route_request(ctx, mk_test_req("GET", "/api/environments/e1/proxy/%2e%2e/etc/passwd", "/api/environments/e1/proxy/%2e%2e/etc/passwd", "", hdrs.clone(), []), true, 1002)
+    assert trav_r.status == 400 && std.text.from_utf8_lossy(trav_r.body).contains("invalid_environment_proxy_path")
+    assert normalize_non_proxy_path("/api/files/media/", false) == "/api/files/media"
+
+    // /v1/agent-event 405 & relay-hop 403; /metrics relay-hop 403.
+    assert route_request(ctx, mk_test_req("GET", "/v1/agent-event", "/v1/agent-event", "", Map.new(), []), true, 1002).status == 405
+    let rh: Map<str, str> = Map.new()
+    rh.insert("x-poracode-relay-request", "rh-secret")
+    assert route_request(ctx, mk_test_req("POST", "/v1/agent-event", "/v1/agent-event", "", rh.clone(), std.bytes.of_str("{}")), true, 1002).status == 403
+    assert route_request(ctx, mk_test_req("GET", "/metrics", "/metrics", "", rh, []), true, 1002).status == 403
+
+    // Trailing slash normalization (single slash normalized, double slash stays 404).
+    assert route_request(ctx, mk_test_req("GET", "/healthz/", "/healthz/", "", Map.new(), []), true, 1002).status == 200
+    assert route_request(ctx, mk_test_req("GET", "/api/environments/", "/api/environments/", "", hdrs.clone(), []), true, 1002).status == 200
+    assert route_request(ctx, mk_test_req("GET", "//healthz", "//healthz", "", Map.new(), []), true, 1002).status == 404
+
+    // Settings preserves nested forbidden fields when agent object is omitted or nulled.
+    assert ctx.db.with_mutex { mut db => {
+        try db.save_settings_json("{\"agentSettings\":{\"sample\":{\"sdkApiKey\":\"keep-me\",\"model\":\"m1\"}}}", .None)
+    } } is .Ok(.Ok(_))
+    let omit_resp = route_request(ctx, mk_test_req("PUT", "/api/settings", "/api/settings", "", hdrs.clone(), std.bytes.of_str("{\"settings\":{\"agentSettings\":{}}}")), true, 1003)
+    assert omit_resp.status == 200
+    let null_resp = route_request(ctx, mk_test_req("PUT", "/api/settings", "/api/settings", "", hdrs.clone(), std.bytes.of_str("{\"settings\":{\"agentSettings\":{\"sample\":null}}}")), true, 1004)
+    assert null_resp.status == 200
+    let raw_kept = ctx.db.with_mutex { mut db => { (try db.read_settings_json()).ok() } }
+    assert raw_kept is .Some((rs, _)) && rs.contains("\"sdkApiKey\":\"keep-me\"")
+
+    // Seed project, thread, and unacknowledged runtime history gap.
+    assert ctx.db.with_mutex { mut db => {
+        try db.conn.batch("INSERT INTO projects(id,name,location_kind,location_path,created_at) VALUES('p1','P','posix','/p','2026-01-01'); INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,created_at,updated_at) VALUES('t1','p1','T','generic','{}','inactive','none',0,'2026-01-01','2026-01-01'); INSERT INTO thread_runtime_gaps(thread_id,reason,refused_events,refused_bytes,epoch,created_at,episode_id) VALUES('t1','age',2,100,1,10,'6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70');")
+    } } is .Ok(())
+
+    // Unacknowledged gap blocks history read with 503.
+    assert route_request(ctx, mk_test_req("GET", "/api/threads/t1/history/prompts", "/api/threads/t1/history/prompts", "", hdrs.clone(), []), true, 1005).status == 503
+    let gap_resp = route_request(ctx, mk_test_req("GET", "/api/threads/t1/runtime/gap?notices=v1", "/api/threads/t1/runtime/gap", "notices=v1", hdrs.clone(), []), true, 1005)
+    assert gap_resp.status == 200
+    let gap_tok = hostdb.parse_json(std.text.from_utf8_lossy(gap_resp.body))?.copy_at("gap").str_at("token") ?? ""
+    assert gap_tok == "gap2:e6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70"
+    let wh = hdrs.clone()
+    wh.insert("x-poracode-protocol-version", "17")
+    let ack_missing = route_request(ctx, mk_test_req("POST", "/api/threads/t1/runtime/gap/acknowledge?notices=v1", "/api/threads/t1/runtime/gap/acknowledge", "notices=v1", wh.clone(), std.bytes.of_str("{\"episodeToken\":\"$gap_tok\"}")), true, 1006)
+    assert ack_missing.status == 400 && std.text.from_utf8_lossy(ack_missing.body).contains("command_id_required")
+    let ack_h = wh.clone()
+    ack_h.insert("x-poracode-command-id", "cmd-gap-ack-1")
+    let ack_resp = route_request(ctx, mk_test_req("POST", "/api/threads/t1/runtime/gap/acknowledge?notices=v1", "/api/threads/t1/runtime/gap/acknowledge", "notices=v1", ack_h, std.bytes.of_str("{\"episodeToken\":\"$gap_tok\"}")), true, 1006)
+    assert ack_resp.status == 200 && std.text.from_utf8_lossy(ack_resp.body).contains("\"outcome\":\"applied\"")
+    // Acknowledged gap returns 409 without notices=v1 and 200 WITH runtimeNotice when declared.
+    assert route_request(ctx, mk_test_req("GET", "/api/threads/t1/history/prompts", "/api/threads/t1/history/prompts", "", hdrs.clone(), []), true, 1007).status == 409
+    let pr_ok = route_request(ctx, mk_test_req("GET", "/api/threads/t1/history/prompts?notices=v1", "/api/threads/t1/history/prompts", "notices=v1", hdrs.clone(), []), true, 1007)
+    assert pr_ok.status == 200 && std.text.from_utf8_lossy(pr_ok.body).contains("\"runtimeNotice\"")
+
+    // Project notes returns guardedWrites: 1 and POST publishes project-notes-updated.
+    let note_post = route_request(ctx, mk_test_req("POST", "/api/projects/p1/notes", "/api/projects/p1/notes", "", wh, std.bytes.of_str("{\"doc\":\"hello\",\"todos\":[]}")), true, 1008)
+    assert note_post.status == 200
+    let note_get = route_request(ctx, mk_test_req("GET", "/api/projects/p1/notes", "/api/projects/p1/notes", "", hdrs.clone(), []), true, 1008)
+    assert note_get.status == 200 && std.text.from_utf8_lossy(note_get.body).contains("\"guardedWrites\":1")
+    let saw_notes_ev = ctx.bus.with_mutex { mut b => {
+        match b.entries.back() {
+            .Some(ev) => ev.event_type == "project-notes-updated",
+            .None => false
+        }
+    } }
+    assert saw_notes_ev
+
+    // Thread list includes runtimeSummariesByThread.
+    let tl = route_request(ctx, mk_test_req("GET", "/api/threads", "/api/threads", "", hdrs.clone(), []), true, 1009)
+    assert tl.status == 200 && std.text.from_utf8_lossy(tl.body).contains("\"runtimeSummariesByThread\"")
+
+    // Catch-all /api/* auth gate returns 401 unauthenticated, 403 for viewer PUT, and 404 authenticated.
+    assert route_request(ctx, mk_test_req("GET", "/api/unknown", "/api/unknown", "", Map.new(), []), true, 1010).status == 401
+    assert route_request(ctx, mk_test_req("GET", "/api/auth/websocket-ticket", "/api/auth/websocket-ticket", "", Map.new(), []), true, 1010).status == 401
+    let vh: Map<str, str> = Map.new()
+    vh.insert("authorization", "Bearer ${vtok.access_token}")
+    assert route_request(ctx, mk_test_req("PUT", "/api/unknown", "/api/unknown", "", vh, []), true, 1010).status == 403
+    assert route_request(ctx, mk_test_req("GET", "/api/unknown", "/api/unknown", "", hdrs.clone(), []), true, 1010).status == 404
+
+    // /mcp-apps/sandbox/v1 matches exact raw path only (trailing slash returns 404).
+    let sb_ok = route_request(ctx, mk_test_req("GET", "/mcp-apps/sandbox/v1", "/mcp-apps/sandbox/v1", "", Map.new(), []), true, 1011)
+    assert sb_ok.status == 200 && (resp_hdr(sb_ok, "content-security-policy") ?? "").contains("script-src 'unsafe-inline' ;")
+    assert route_request(ctx, mk_test_req("GET", "/mcp-apps/sandbox/v1/", "/mcp-apps/sandbox/v1/", "", Map.new(), []), true, 1011).status == 404
+
+    // GET /api/host/describe and GET /api/threads/{tid}/agent-vision
+    let desc_resp = route_request(ctx, mk_test_req("GET", "/api/host/describe", "/api/host/describe", "", hdrs.clone(), []), true, 1012)
+    assert desc_resp.status == 200 && std.text.from_utf8_lossy(desc_resp.body).contains("\"computerUse\":false")
+    let av_miss = route_request(ctx, mk_test_req("GET", "/api/threads/missing-tid/agent-vision", "/api/threads/missing-tid/agent-vision", "", hdrs.clone(), []), true, 1012)
+    assert av_miss.status == 404
+    let av_null = route_request(ctx, mk_test_req("GET", "/api/threads/t1/agent-vision", "/api/threads/t1/agent-vision", "", hdrs, []), true, 1012)
+    assert av_null.status == 200 && std.text.from_utf8_lossy(av_null.body) == "null"
+    }
+}
+
+priv fn dispatch_over_loopback(
+    ctx: ServerContext,
+    move req: hostd_transport.HttpRequest
+) -> Option<str> needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+    let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    if lfd < 0 { return .None }
+    defer { hostd_transport.NetNative.tcp_close(lfd) }
+    let port = hostd_transport.NetNative.tcp_port(lfd)
+    if port <= 0 { return .None }
+    let cfd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port.to_u16())
+    if cfd < 0 { return .None }
+    defer { hostd_transport.NetNative.tcp_close(cfd) }
+    let sfd = hostd_transport.NetNative.tcp_accept(lfd, 2000)
+    if sfd < 0 { return .None }
+    let sconn = hostd_transport.Conn { fd: sfd }
+    let _ = dispatch_http(ctx, sconn, move req, [])
+    let _ = hostd_transport.NetNative.tcp_set_read_timeout(cfd, 2000)
+    let out = std.bytes.Bytes.new()
+    let buf = Vec.filled<u8>(4096, 0)
+    for _ in 0..8 {
+        let n = hostd_transport.NetNative.tcp_read(cfd, mut buf.items.slice_mut(0, 4096))
+        if n <= 0 { break }
+        out.push_bytes(buf.view_of()[0..n.to_u64()])
+    }
+    .Some(std.bytes.Bytes.into_str_lossy(move out))
+}
+
+test "GET /api/files/media fast-path enforces CORS origin and emits CORS headers" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-v3-media-cors-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+    defer {
+        ctx.db.with_mutex { mut d => d.clean_shutdown() }
+        ServerContext.release(move ctx)
+    }
+    let bad_h: Map<str, str> = Map.new()
+    bad_h.insert("origin", "https://evil.example")
+    let denied_raw = dispatch_over_loopback(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/files/media?ticket=t", path: "/api/files/media",
+        query: "ticket=t", version: "HTTP/1.1", headers: bad_h, body: [], keep_alive: false,
+    }) ?? ""
+    assert denied_raw.starts_with("HTTP/1.1 403 ")
+    assert denied_raw.contains("origin_not_allowed")
+    assert denied_raw.contains("Vary: Origin")
+    assert !denied_raw.contains("Access-Control-Allow-Origin:")
+
+    let ok_h: Map<str, str> = Map.new()
+    ok_h.insert("origin", "http://127.0.0.1:5173")
+    let ok_raw = dispatch_over_loopback(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/files/media?ticket=missing", path: "/api/files/media",
+        query: "ticket=missing", version: "HTTP/1.1", headers: ok_h, body: [], keep_alive: false,
+    }) ?? ""
+    assert ok_raw.starts_with("HTTP/1.1 401 ") || ok_raw.starts_with("HTTP/1.1 404 ")
+    assert ok_raw.contains("Access-Control-Allow-Origin: http://127.0.0.1:5173")
+    assert ok_raw.contains("Vary: Origin")
+    }
+}

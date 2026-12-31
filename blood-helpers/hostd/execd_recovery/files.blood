@@ -1,0 +1,152 @@
+namespace hostd_execd_recovery
+
+// SQLITE_OPEN_NOFOLLOW (0x01000000) | SQLITE_OPEN_NOMUTEX (0x8000) | RO (1) or RW (2).
+pub const OPEN_NOFOLLOW_RO: i32 = 0x01008001
+pub const OPEN_NOFOLLOW_RW: i32 = 0x01008002
+
+pub fn regular_file(path: str) -> Result<bool, str> needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(meta) => {
+            if meta.kind is .File { .Ok(true) } else { .Err(CONFLICT) }
+        },
+        .Err(e) => {
+            if e.kind is .NotFound { .Ok(false) } else { .Err(CONFLICT) }
+        }
+    }
+}
+
+pub fn dir_or_missing(path: str) -> Result<(), str> needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(meta) => {
+            if meta.kind is .Dir { .Ok(()) } else { .Err(CONFLICT) }
+        },
+        .Err(e) => {
+            if e.kind is .NotFound { .Ok(()) } else { .Err(CONFLICT) }
+        }
+    }
+}
+
+@derive(Copy)
+pub enum SqliteMode {
+    ReadOnly
+    ReadOnlyNoWait
+    ReadWrite
+}
+
+pub fn connect_nofollow(path: str, mode: SqliteMode) -> Result<hostdb.Db, str>
+    needs { std.sys.Fs, hostdb.Sqlite } {
+    let target = hostd_db.normalize_lease_path(path)
+    match regular_file(target) {
+        .Ok(true) => (),
+        _ => return .Err(CONFLICT),
+    }
+    let flags = match mode {
+        .ReadWrite => OPEN_NOFOLLOW_RW,
+        .ReadOnly | .ReadOnlyNoWait => OPEN_NOFOLLOW_RO,
+    }
+    let conn = hostdb.Db.open(target, flags) catch {
+        hostdb.Fault { message, .. } => return .Err(message.clone())
+    }
+    if mode is .ReadOnlyNoWait {
+        conn.busy_timeout(0) catch {
+            _ => { conn.close(); return .Err(CONFLICT) }
+        }
+    }
+    .Ok(conn)
+}
+
+pub fn is_sqlite_busy(code: str, msg: str) -> bool {
+    code == "SQLITE_BUSY" || code == "SQLITE_LOCKED"
+        || msg.contains("database is locked") || msg.contains("database is busy")
+}
+
+pub struct NewBinding {
+    pub binding_path: str
+    pub host_hex: str
+    pub writer_path: str
+    pub migration: str
+    pub owner: str
+    pub legacy: Option<LegacyWitness>
+}
+
+pub fn create_binding_db(spec: NewBinding) -> Result<(), str>
+    needs { std.sys.Fs, hostd_core.FsNative, hostdb.Sqlite } {
+    let fd = hostd_core.FsNative.open_nofollow(
+        std.bytes.of_str(spec.binding_path),
+        hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL
+    )
+    if fd < 0 { return .Err("failed to create binding database") }
+    let _ = hostd_core.FsNative.close(fd)
+    let conn = connect_nofollow(spec.binding_path, .ReadWrite)?
+    defer conn.close()
+    conn.begin() catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+    defer conn.finish()
+    conn.batch("CREATE TABLE binding(id INTEGER PRIMARY KEY CHECK(id=1),host TEXT NOT NULL,writer_path TEXT NOT NULL,migration TEXT NOT NULL,owner TEXT NOT NULL,writer_root TEXT,epoch INTEGER NOT NULL,store_id TEXT)") catch {
+        hostdb.Fault { message, .. } => return .Err(message.clone())
+    }
+    let wroot: Option<str> = if spec.legacy is .Some(lw) { .Some(lw.root_id.clone()) } else { .None }
+    let epoch: i64 = if spec.legacy is .Some(lw) { lw.root_epoch } else { 0 }
+    let store: Option<str> = if spec.legacy is .Some(lw) { lw.store_id.clone() } else { .None }
+    let _ = conn.run(
+        "INSERT INTO binding VALUES(1,?1,?2,?3,?4,?5,?6,?7)",
+        [
+            .Text(spec.host_hex.clone()),
+            .Text(spec.writer_path.clone()),
+            .Text(spec.migration.clone()),
+            .Text(spec.owner.clone()),
+            hostdb.text_or_null(wroot),
+            .Int(epoch),
+            hostdb.text_or_null(store),
+        ]
+    ) catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+    conn.commit() catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+    .Ok(())
+}
+
+pub fn read_binding(binding_path: str, host_hex: str, writer_path: str) -> Result<BindingRow, str>
+    needs { std.sys.Fs, hostdb.Sqlite } {
+    let conn = connect_nofollow(binding_path, .ReadOnly)?
+    defer conn.close()
+    let rows = conn.query(
+        "SELECT migration,owner,writer_root,epoch,store_id FROM binding WHERE id=1 AND host=?1 AND writer_path=?2",
+        [.Text(host_hex.clone()), .Text(writer_path.clone())]
+    ) catch { _ => return .Err(CONFLICT) }
+    defer rows.end()
+    if !(rows.next() catch { _ => return .Err(CONFLICT) }) { return .Err(CONFLICT) }
+    let migration = rows.text(0) catch { _ => return .Err(CONFLICT) }
+    let owner = rows.text(1) catch { _ => return .Err(CONFLICT) }
+    let writer_root = rows.text_opt(2) catch { _ => return .Err(CONFLICT) }
+    let epoch = rows.int(3) catch { _ => return .Err(CONFLICT) }
+    let store_id = rows.text_opt(4) catch { _ => return .Err(CONFLICT) }
+    if !hostd_core.valid_uuid_rfc9562(migration) { return .Err(CONFLICT) }
+    .Ok(BindingRow { migration, owner, writer_root, epoch, store_id })
+}
+
+pub fn update_binding_authority(binding_path: str, migration: str, root_id: str, next_epoch: i64) -> Result<(), str>
+    needs { std.sys.Fs, hostdb.Sqlite } {
+    let conn = connect_nofollow(binding_path, .ReadWrite)?
+    defer conn.close()
+    let changed = conn.run(
+        "UPDATE binding SET writer_root=?1,epoch=?2 WHERE id=1 AND migration=?3 AND (writer_root IS NULL OR writer_root=?1) AND epoch<?2",
+        [.Text(root_id.clone()), .Int(next_epoch), .Text(migration.clone())]
+    ) catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+    if changed != 1 { return .Err(CONFLICT) }
+    .Ok(())
+}
+
+pub fn bind_binding_store(
+    binding_path: str,
+    migration: str,
+    root_id: str,
+    root_epoch: i64,
+    store_id: str
+) -> Result<(), str> needs { std.sys.Fs, hostdb.Sqlite } {
+    let conn = connect_nofollow(binding_path, .ReadWrite)?
+    defer conn.close()
+    let changed = conn.run(
+        "UPDATE binding SET store_id=?1 WHERE id=1 AND migration=?2 AND writer_root=?3 AND epoch=?4 AND (store_id IS NULL OR store_id=?1)",
+        [.Text(store_id.clone()), .Text(migration.clone()), .Text(root_id.clone()), .Int(root_epoch)]
+    ) catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+    if changed != 1 { return .Err(CONFLICT) }
+    .Ok(())
+}

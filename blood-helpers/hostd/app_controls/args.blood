@@ -1,0 +1,229 @@
+namespace hostd_app_controls
+
+pub fn check_args_json(schema_json: str, args: hostdb.J) -> Result<(), str> {
+    let schema = hostdb.parse_json(schema_json) catch {
+        hostdb.Unreadable { message } => return .Err("Invalid schema: $message"),
+    }
+    check_schema(schema, args, "arguments")
+}
+
+pub fn check_schema(schema: hostdb.J, value: hostdb.J, at: str) -> Result<(), str> {
+    if schema.array_at("oneOf") is .Some(variants) {
+        let owned: Vec<hostdb.J> = []
+        for i in 0..variants.len() { owned.push(variants[i].clone()) }
+        return check_one_of(owned, value, at)
+    }
+    if schema.get("type") is .Some(t) {
+        check_type(t.to_owned(), value, at)?
+    }
+    if schema.get("const") is .Some(expected) {
+        if value.serde() != expected.serde() {
+            return .Err("$at must be ${expected.serde()}.")
+        }
+    }
+    if schema.array_at("enum") is .Some(allowed) {
+        let vs = value.serde()
+        let found = false
+        let labels: Vec<str> = []
+        for i in 0..allowed.len() {
+            let ls = allowed[i].serde()
+            if ls == vs { found = true }
+            labels.push(ls)
+        }
+        if !found {
+            return .Err("$at must be one of ${std.text.join(labels, ", ")}.")
+        }
+    }
+    if value.as_str() is .Some(sv) {
+        let text = sv.to_owned()
+        check_length(schema, utf8_char_count(text), at, "Length")?
+        return check_pattern(schema, text, at)
+    }
+    if value.is_number() {
+        return check_range(schema, value, at)
+    }
+    if value.is_array() {
+        check_length(schema, value.len(), at, "Items")?
+        if schema.get("items") is .Some(item_schema) {
+            let isch = item_schema.to_owned()
+            for i in 0..value.len() {
+                if value.at(i) is .Some(el) {
+                    check_schema(isch, el.to_owned(), "$at[$i]")?
+                }
+            }
+        }
+        return .Ok(())
+    }
+    if value.is_object() {
+        if schema.array_at("required") is .Some(reqs) {
+            for i in 0..reqs.len() {
+                if reqs[i].as_str() is .Some(rk) {
+                    let key = rk.to_owned()
+                    if !value.has(key) {
+                        return .Err("$at.$key is required.")
+                    }
+                }
+            }
+        }
+        let props = schema.get("properties")
+        let add_prop = schema.get("additionalProperties")
+        for k in value.keys() {
+            let v = value.copy_at(k)
+            if props is .Some(pm) && pm.is_object() && pm.has(k) {
+                check_schema(pm.copy_at(k), v, "$at.$k")?
+            } else if add_prop is .Some(ap) {
+                if ap.as_bool() == .Some(false) {
+                    return .Err("$at.$k is not a recognized argument.")
+                }
+                if ap.is_object() {
+                    check_schema(ap.to_owned(), v, "$at.$k")?
+                }
+            }
+        }
+    }
+    .Ok(())
+}
+
+priv fn check_one_of(variants: [hostdb.J], value: hostdb.J, at: str) -> Result<(), str> {
+    let val_action: Option<str> = if value.is_object() && value.str_at("action") is .Some(a) {
+        .Some(a.to_owned())
+    } else { .None }
+    let val_kind: Option<str> = if value.is_object() && value.str_at("kind") is .Some(k) {
+        .Some(k.to_owned())
+    } else { .None }
+    let disc = if val_action.is_some() { "action" } else { "kind" }
+    let chosen_val = if val_action.is_some() { val_action } else { val_kind }
+    if chosen_val is .Some(cv) {
+        for v in variants {
+            if v.get("properties") is .Some(pm) && pm.is_object() {
+                if pm.get(disc) is .Some(dp) && dp.is_object() {
+                    if dp.str_at("const") is .Some(cs) && cs.to_owned() == cv {
+                        return check_schema(v, value, at)
+                    }
+                }
+            }
+        }
+    }
+    for v in variants {
+        if check_schema(v, value, at) is .Ok(()) { return .Ok(()) }
+    }
+    let actions: Vec<str> = []
+    for v in variants {
+        if v.get("properties") is .Some(pm) && pm.is_object() {
+            if pm.get("action") is .Some(dp) && dp.is_object() {
+                if dp.str_at("const") is .Some(cs) {
+                    actions.push(cs.to_owned())
+                }
+            }
+        }
+    }
+    if actions.is_empty() {
+        return .Err("$at does not match any accepted form.")
+    }
+    .Err("$at.action must be one of ${std.text.join(actions, ", ")}.")
+}
+
+priv fn type_matches(name: str, value: hostdb.J) -> bool {
+    match name {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_str(),
+        "boolean" => value.is_bool(),
+        "integer" => (value is .Int(_)) || (value is .Big(_)),
+        "number" => value.is_number(),
+        "null" => value.is_null(),
+        _ => true,
+    }
+}
+
+priv fn check_type(expected: hostdb.J, value: hostdb.J, at: str) -> Result<(), str> {
+    if expected.as_str() is .Some(sv) {
+        if type_matches(sv.to_owned(), value) { return .Ok(()) }
+        return .Err("$at must be of type ${expected.serde()}.")
+    }
+    if expected.as_array() is .Some(arr) {
+        for i in 0..arr.len() {
+            if arr[i].as_str() is .Some(sv) {
+                if type_matches(sv.to_owned(), value) { return .Ok(()) }
+            }
+        }
+        return .Err("$at must be of type ${expected.serde()}.")
+    }
+    .Ok(())
+}
+
+priv fn utf8_char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 128 || b >= 192 { n += 1 }
+    }
+    n
+}
+
+priv fn check_length(schema: hostdb.J, length: u64, at: str, what: str) -> Result<(), str> {
+    if schema.unsigned_at("min$what") is .Some(min) && length < min {
+        return .Err("$at is too short.")
+    }
+    if schema.unsigned_at("max$what") is .Some(max) && length > max {
+        return .Err("$at is too long.")
+    }
+    .Ok(())
+}
+
+priv fn number_as_f64(value: hostdb.J) -> Option<f64> {
+    if value is .Int(i) { return .Some(i.to_f64()) }
+    if value is .Big(u) { return .Some(u.to_f64()) }
+    if value is .Real(r) { return .Some(r) }
+    .None
+}
+
+priv fn check_range(schema: hostdb.J, value: hostdb.J, at: str) -> Result<(), str> {
+    let .Some(num) = number_as_f64(value) else { return .Ok(()) }
+    if schema.get("minimum") is .Some(mn) {
+        if number_as_f64(mn.to_owned()) is .Some(min_f) && num < min_f {
+            return .Err("$at must be at least ${mn.serde()}.")
+        }
+    }
+    if schema.get("maximum") is .Some(mx) {
+        if number_as_f64(mx.to_owned()) is .Some(max_f) && num > max_f {
+            return .Err("$at must be at most ${mx.serde()}.")
+        }
+    }
+    .Ok(())
+}
+
+priv fn is_hex_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+priv fn all_hex(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        if !is_hex_byte(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn check_pattern(schema: hostdb.J, text: str, at: str) -> Result<(), str> {
+    let .Some(ps) = schema.str_at("pattern") else { return .Ok(()) }
+    let pat = ps.to_owned()
+    let ok = match pat {
+        "^[0-9a-f]+$$" => {
+            if text.is_empty() { false } else {
+                let good = for i in 0..text.len() {
+                    let b = text.byte(i)
+                    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { break false }
+                } else { true }
+                good
+            }
+        },
+        "^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$$" => (text.len() == 40 || text.len() == 64) && all_hex(text),
+        "^[0-9a-fA-F]{7,64}$$" => text.len() >= 7 && text.len() <= 64 && all_hex(text),
+        "^[Hh][Tt][Tt][Pp][Ss]://" => text.len() >= 8 && std.text.eq_ignore_ascii_case(text[0..8].clone(), "https://"),
+        "^[^#\\r\\n]+$$" => !text.is_empty() && !text.contains("#") && !text.contains("\r") && !text.contains("\n"),
+        "^[^\\r\\n]+$$" => !text.is_empty() && !text.contains("\r") && !text.contains("\n"),
+        _ => false,
+    }
+    if ok { .Ok(()) } else { .Err("$at has an invalid format.") }
+}

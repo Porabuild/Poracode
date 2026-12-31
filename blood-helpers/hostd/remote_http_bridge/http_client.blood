@@ -1,0 +1,385 @@
+namespace hostd_remote_http_bridge
+
+priv const READ_SCRATCH_BYTES: u64 = 262144
+priv const DECODE_OUT_BYTES: u64 = 65536
+
+priv fn stream_response_body(
+    conn: hostd_transport.Conn,
+    mut buf: std.bytes.Bytes,
+    mut pos: u64,
+    chunked: bool,
+    content_len: Option<u64>,
+    enc: u8,
+    item: WorkItem,
+    signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    worker_id: u64,
+    credit_wake: std.sync.Channel<bool>,
+    out_ch: std.sync.Channel<EngineMsg>
+) -> Result<bool, BridgeErr> needs { std.sys.Clock, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
+    let dec_opt: Option<BodyDecoder> = if enc == 1 {
+        let .Ok(g) = (try hostdb.Gzip.reader()) else {
+            return .Err(BridgeErr { code: "network", message: "Failed to initialize gzip decoder." })
+        }
+        .Some(.Gzip(g))
+    } else if enc == 2 {
+        let .Ok(g) = (try hostdb.Gzip.deflate_reader()) else {
+            return .Err(BridgeErr { code: "network", message: "Failed to initialize deflate decoder." })
+        }
+        .Some(.Gzip(g))
+    } else if enc == 3 {
+        let .Some(b) = BrotliStream.open() else {
+            return .Err(BridgeErr { code: "network", message: "Failed to initialize brotli decoder." })
+        }
+        .Some(.Brotli(b))
+    } else { .None }
+    defer {
+        if dec_opt is .Some(d) { d.close() }
+    }
+    let scratch = Vec.filled<u8>(READ_SCRATCH_BYTES, 0)
+    let out_buf = Vec.filled<u8>(if enc == 0 { 0 } else { DECODE_OUT_BYTES }, 0)
+    let read_total: u64 = 0
+    let wire_bytes: u64 = 0
+    let rid = item.descriptor.request_id.clone()
+    let gen = item.descriptor.generation
+    let reusable = false
+
+    if chunked {
+        loop {
+            if signal_is_cancelled(signals, rid, gen) { return .Ok(false) }
+            while std.bytes.find(buf, pos, buf.len(), "\r\n") >= buf.len() {
+                if buf.len() - pos > 1024 { return .Err(BridgeErr { code: "network", message: "Invalid chunk header." }) }
+                let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, READ_SCRATCH_BYTES), signals, item)?
+                if n <= 0 { return .Err(BridgeErr { code: "network", message: "Truncated chunked response." }) }
+                buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+            }
+            let end = std.bytes.find(buf, pos, buf.len(), "\r\n")
+            let sline = std.text.from_utf8_lossy(buf.view_range(pos, end))
+            let semi = sline.find(";") ?? sline.len()
+            let .Some(sz) = parse_hex_u64(sline[0..semi].trim()) else {
+                return .Err(BridgeErr { code: "network", message: "Invalid chunk size." })
+            }
+            pos = end + 2
+            if sz == 0 {
+                // Consume optional trailer lines through terminating empty CRLF.
+                loop {
+                    while std.bytes.find(buf, pos, buf.len(), "\r\n") >= buf.len() {
+                        if buf.len() - pos > 8192 { return .Err(BridgeErr { code: "network", message: "Invalid chunk trailer." }) }
+                        let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, READ_SCRATCH_BYTES), signals, item)?
+                        if n <= 0 { return .Err(BridgeErr { code: "network", message: "Truncated chunk trailer." }) }
+                        buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+                    }
+                    let tend = std.bytes.find(buf, pos, buf.len(), "\r\n")
+                    let tlen = tend - pos
+                    pos = tend + 2
+                    if tlen == 0 { break }
+                }
+                reusable = pos == buf.len()
+                break
+            }
+            let left = sz
+            while left > 0 {
+                if signal_is_cancelled(signals, rid, gen) { return .Ok(false) }
+                if pos >= buf.len() {
+                    buf.clear(); pos = 0
+                    let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, READ_SCRATCH_BYTES), signals, item)?
+                    if n <= 0 { return .Err(BridgeErr { code: "network", message: "Truncated chunk body." }) }
+                    buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+                }
+                let take = std.num.min(left, buf.len() - pos)
+                wire_bytes += take
+                emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
+                pos += take
+                left -= take
+            }
+            while buf.len() - pos < 2 {
+                let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, READ_SCRATCH_BYTES), signals, item)?
+                if n <= 0 { return .Err(BridgeErr { code: "network", message: "Truncated chunk trailer." }) }
+                buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+            }
+            if buf.byte(pos) != 13 || buf.byte(pos + 1) != 10 {
+                return .Err(BridgeErr { code: "network", message: "Invalid chunk terminator." })
+            }
+            pos += 2
+        }
+    } else {
+        let initial_avail = if buf.len() > pos { buf.len() - pos } else { 0 }
+        let extra_trailing = false
+        if initial_avail > 0 {
+            let take = if content_len is .Some(cl) {
+                if initial_avail > cl { extra_trailing = true }
+                std.num.min(initial_avail, cl)
+            } else { initial_avail }
+            wire_bytes += take
+            emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
+            read_total += take
+        }
+        loop {
+            if signal_is_cancelled(signals, rid, gen) { return .Ok(false) }
+            if content_len is .Some(cl) {
+                if read_total >= cl { reusable = !extra_trailing; break }
+            }
+            let want = if content_len is .Some(cl) { std.num.min(READ_SCRATCH_BYTES, cl - read_total) } else { READ_SCRATCH_BYTES }
+            let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, want), signals, item)?
+            if n == 0 {
+                if content_len is .Some(cl) && read_total < cl {
+                    return .Err(BridgeErr { code: "network", message: "Truncated response body." })
+                }
+                break
+            }
+            if n < 0 {
+                if signal_is_cancelled(signals, rid, gen) { return .Ok(false) }
+                if remaining_timeout_ms(item.deadline_ms).is_none() { return .Err(timeout_err(item.timeout_ms)) }
+                return .Err(BridgeErr { code: "network", message: "Failed reading response body." })
+            }
+            let filled = n.to_u64()
+            // Coalesce immediately available kernel-buffered bytes without blocking SSE streams.
+            while enc == 0 && filled < want && (conn.has_pending() || conn.wait_readable(0) == 1) {
+                let m = conn.read(mut scratch.items.slice_mut(filled, want))
+                if m <= 0 { break }
+                filled += m.to_u64()
+            }
+            wire_bytes += filled
+            emit_wire_chunk(dec_opt, scratch.view_of()[0..filled], mut out_buf, item, signals, worker_id, credit_wake, out_ch)?
+            read_total += filled
+        }
+    }
+    if wire_bytes > 0 && !signal_is_cancelled(signals, rid, gen) {
+        if dec_opt is .Some(d) {
+            decode_push(d, [], true, item.max_response_body_bytes, mut out_buf, signals, worker_id, credit_wake, item.descriptor, out_ch)?
+        }
+    }
+    .Ok(reusable && !signal_is_cancelled(signals, rid, gen))
+}
+
+priv fn dial_client_with_deadline(
+    cur_url: ParsedUrl,
+    pinned_fp: Option<str>,
+    item: WorkItem
+) -> Result<hostd_transport.Conn, BridgeErr> needs { std.sys.Clock, hostd_transport.NetNative } {
+    let .Some(rem) = remaining_timeout_ms(item.deadline_ms) else {
+        return .Err(timeout_err(item.timeout_ms))
+    }
+    let tmo = std.num.min(CONNECT_TIMEOUT_MS.to_u64(), rem).to_i32()
+    match hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+        host: cur_url.host.clone(), port: cur_url.port, tls: cur_url.scheme == "https",
+        verify_ca: pinned_fp.is_none(), expected_fp: pinned_fp.clone(),
+        timeout_ms: if tmo > 0 { tmo } else { 1 },
+    }) {
+        .Ok(c) => .Ok(c),
+        .Err(reason) => {
+            if reason == "certificate_fingerprint_mismatch" {
+                return .Err(BridgeErr { code: "certificate_fingerprint_mismatch", message: "Remote host TLS certificate fingerprint mismatch." })
+            }
+            if remaining_timeout_ms(item.deadline_ms).is_none() { return .Err(timeout_err(item.timeout_ms)) }
+            .Err(BridgeErr { code: "network", message: "Connection failed: $reason" })
+        }
+    }
+}
+
+priv fn send_with_stale_retry(
+    cur_url: ParsedUrl,
+    method: str,
+    headers: Vec<(str, str)>,
+    body: Option<Vec<u8>>,
+    pinned_fp: Option<str>,
+    pool_key: PoolKey,
+    item: WorkItem,
+    signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    pool: std.sync.Shared<std.sync.Mutex<HttpPool>>
+) -> Result<(hostd_transport.Conn, std.bytes.Bytes, RawResponseHead), BridgeErr>
+    needs { std.sys.Clock, hostd_transport.NetNative } {
+    let rid = item.descriptor.request_id.clone()
+    let gen = item.descriptor.generation
+    let can_retry_stale = body.is_none() && (method == "GET" || method == "HEAD" || method == "OPTIONS")
+    let req_bytes = build_http_request_bytes(cur_url, method, headers, body)
+    let allow_pool = true
+
+    loop {
+        if signal_is_cancelled(signals, rid, gen) {
+            return .Err(BridgeErr { code: "cancelled", message: "Remote request cancelled." })
+        }
+        let reused = false
+        let conn: hostd_transport.Conn = if allow_pool {
+            let cached = pool.with_mutex { mut p => p.take_idle(pool_key, hostd_core.now_unix_ms()) }
+            if cached is .Some(c) {
+                reused = true
+                c
+            } else {
+                dial_client_with_deadline(cur_url, pinned_fp, item)?
+            }
+        } else {
+            dial_client_with_deadline(cur_url, pinned_fp, item)?
+        }
+        signal_set_fd(signals, rid, gen, conn.fd)
+        if signal_is_cancelled(signals, rid, gen) {
+            signal_set_fd(signals, rid, gen, -1); conn.close()
+            return .Err(BridgeErr { code: "cancelled", message: "Remote request cancelled." })
+        }
+        if !conn.write_all(req_bytes) {
+            signal_set_fd(signals, rid, gen, -1); conn.close()
+            if reused {
+                pool.with_mutex { mut p => p.evict_key(pool_key) }
+                if can_retry_stale && !signal_is_cancelled(signals, rid, gen) {
+                    allow_pool = false
+                    continue
+                }
+            }
+            if signal_is_cancelled(signals, rid, gen) {
+                return .Err(BridgeErr { code: "cancelled", message: "Remote request cancelled." })
+            }
+            if remaining_timeout_ms(item.deadline_ms).is_none() { return .Err(timeout_err(item.timeout_ms)) }
+            return .Err(BridgeErr { code: "network", message: "Failed sending request." })
+        }
+        let buf = std.bytes.Bytes.new()
+        match read_raw_response_head(conn, mut buf, signals, item) {
+            .Ok(head) => return .Ok((conn, buf, head)),
+            .Err(e) => {
+                signal_set_fd(signals, rid, gen, -1); conn.close()
+                if reused && e.code == "network" {
+                    pool.with_mutex { mut p => p.evict_key(pool_key) }
+                    if can_retry_stale && !signal_is_cancelled(signals, rid, gen) {
+                        allow_pool = false
+                        continue
+                    }
+                }
+                return .Err(e)
+            }
+        }
+    }
+}
+
+pub fn execute_http_request(
+    item: WorkItem,
+    signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    pool: std.sync.Shared<std.sync.Mutex<HttpPool>>,
+    worker_id: u64,
+    credit_wake: std.sync.Channel<bool>,
+    out_ch: std.sync.Channel<EngineMsg>
+) -> Result<(), BridgeErr> needs { std.sys.Clock, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
+    let rid = item.descriptor.request_id.clone()
+    let gen = item.descriptor.generation
+    let .Ok(cur_url) = parse_http_url(item.descriptor.url) else {
+        return .Err(BridgeErr { code: "network", message: "Invalid request URL." })
+    }
+    if validate_http_url(cur_url, item.descriptor.cert_fingerprint.is_some()) is .Err(msg) {
+        return .Err(BridgeErr { code: "network", message: msg })
+    }
+    let method = item.descriptor.method.clone()
+    let headers = item.descriptor.headers.clone()
+    let body = item.body.clone()
+    let pinned_fp = item.descriptor.cert_fingerprint.clone()
+    let redirects: u64 = 0
+
+    loop {
+        if signal_is_cancelled(signals, rid, gen) { return .Ok(()) }
+        let pool_key = PoolKey {
+            scheme: cur_url.scheme.clone(), host: cur_url.host.clone(),
+            port: cur_url.port, cert_fingerprint: pinned_fp.clone(),
+        }
+        let (conn, buf, head) = match send_with_stale_retry(cur_url, method, headers, body, pinned_fp, pool_key, item, signals, pool) {
+            .Ok(res) => res,
+            .Err(e) => {
+                if e.code == "cancelled" { return .Ok(()) }
+                return .Err(e)
+            }
+        }
+        let location: Option<str> = .None
+        let content_encoding = ""
+        let content_len: Option<u64> = .None
+        let seen_te = false
+        let chunked = false
+        let framing_err: Option<str> = .None
+        for (k, v) in head.headers {
+            if k == "location" { location = .Some(v.clone()) }
+            else if k == "content-encoding" { content_encoding = std.text.ascii_lower_str(v.trim()) }
+            else if k == "content-length" {
+                let .Some(parsed) = (try std.num.parse_u64(v.trim())).ok() else {
+                    framing_err = .Some("Invalid HTTP response Content-Length.")
+                    break
+                }
+                if content_len is .Some(prev) && prev != parsed {
+                    framing_err = .Some("Conflicting HTTP response Content-Length.")
+                    break
+                }
+                content_len = .Some(parsed)
+            } else if k == "transfer-encoding" {
+                if seen_te || std.text.ascii_lower_str(v.trim()) != "chunked" {
+                    framing_err = .Some("Unsupported HTTP response Transfer-Encoding.")
+                    break
+                }
+                seen_te = true
+                chunked = true
+            }
+        }
+        if framing_err.is_none() && chunked && content_len.is_some() {
+            framing_err = .Some("Conflicting Transfer-Encoding and Content-Length.")
+        }
+        if framing_err is .Some(msg) {
+            signal_set_fd(signals, rid, gen, -1); conn.close()
+            return .Err(BridgeErr { code: "network", message: msg })
+        }
+        let is_redir = head.status == 301 || head.status == 302 || head.status == 303 || head.status == 307 || head.status == 308
+        if pinned_fp.is_none() && is_redir && location is .Some(loc) {
+            signal_set_fd(signals, rid, gen, -1); conn.close()
+            if redirects >= MAX_REDIRECTS { return .Err(BridgeErr { code: "network", message: "Too many redirects." }) }
+            let .Ok(next_url) = resolve_redirect_url(cur_url, loc) else {
+                return .Err(BridgeErr { code: "network", message: "Invalid redirect URL." })
+            }
+            if validate_http_url(next_url, false) is .Err(msg) { return .Err(BridgeErr { code: "network", message: msg }) }
+            if !same_origin(cur_url, next_url) { headers = strip_cross_origin_headers(headers) }
+            if ((head.status == 301 || head.status == 302) && method == "POST") || (head.status == 303 && method != "GET" && method != "HEAD") {
+                method = "GET"; body = .None; headers = strip_body_headers(headers)
+            }
+            cur_url = next_url; redirects += 1; continue
+        }
+        let null_body = method == "HEAD" || head.status < 200 || head.status == 204 || head.status == 205 || head.status == 304
+        let enc: u8 = if null_body { 0 }
+            else if content_encoding == "gzip" || content_encoding == "x-gzip" { 1 }
+            else if content_encoding == "deflate" { 2 }
+            else if content_encoding == "br" { 3 } else { 0 }
+        if !null_body && enc == 0 {
+            if content_len is .Some(cl) && cl > item.max_response_body_bytes {
+                signal_set_fd(signals, rid, gen, -1); conn.close()
+                return .Err(BridgeErr { code: "too-large", message: "response body too large" })
+            }
+        }
+        let emit_hdrs: Vec<(str, str)> = []
+        for (k, v) in head.headers {
+            if enc != 0 && (k == "content-encoding" || k == "content-length") { continue }
+            emit_hdrs.push((k.clone(), v.clone()))
+        }
+        if !is_response_head_within_bounds(head.status_text, emit_hdrs) {
+            signal_set_fd(signals, rid, gen, -1); conn.close()
+            return .Err(BridgeErr { code: "too-large", message: "response metadata too large" })
+        }
+        let _ = out_ch.send(.OutLine(fmt_head(rid, gen, head.status, head.status_text, emit_hdrs)))
+        let body_pos = head.body_pos
+        if !null_body {
+            signal_set_phase(signals, rid, gen, 2)
+            let body_res = stream_response_body(conn, mut buf, mut body_pos, chunked, content_len, enc, item, signals, worker_id, credit_wake, out_ch)
+            signal_set_fd(signals, rid, gen, -1)
+            match body_res {
+                .Ok(clean) => {
+                    if clean && head.http_1_1 && !head.conn_close && !signal_is_cancelled(signals, rid, gen) {
+                        pool.with_mutex { mut p => p.store_idle(pool_key, conn, hostd_core.now_unix_ms()) }
+                    } else {
+                        conn.close()
+                    }
+                    return .Ok(())
+                },
+                .Err(e) => {
+                    conn.close()
+                    if e.code == "cancelled" { return .Ok(()) }
+                    return .Err(e)
+                }
+            }
+        }
+        signal_set_fd(signals, rid, gen, -1)
+        if body_pos == buf.len() && head.http_1_1 && !head.conn_close && !signal_is_cancelled(signals, rid, gen) {
+            pool.with_mutex { mut p => p.store_idle(pool_key, conn, hostd_core.now_unix_ms()) }
+        } else {
+            conn.close()
+        }
+        return .Ok(())
+    }
+}

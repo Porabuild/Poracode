@@ -1,0 +1,77 @@
+namespace acp
+
+// Match the diagnostics of the typed ACP wire records. Keep formatting
+// off the success path, including any number or string conversion.
+priv fn unexpected(value: std.json.Value) -> str {
+    match value {
+        .Null => "null",
+        .Bool { .. } => "boolean ${wire.quoted(value.encode())}",
+        .Str { value: s } => "string ${wire.debug_text(s)}",
+        .List { .. } => "sequence",
+        .Object { .. } => "map",
+        .Number { value: n } => {
+            if n.text != "-0" && (value.as_u64().is_some() || value.as_i64().is_some()) {
+                return "integer ${wire.quoted(n.text)}"
+            }
+            "floating point ${wire.quoted(wire.number_text(n.text))}"
+        }
+    }
+}
+
+priv fn mismatch(context: str, actual: std.json.Value, expected: str) -> ClientError {
+    .InvalidMessage("$context: invalid type: ${unexpected(actual)}, expected $expected")
+}
+
+priv fn missing(context: str, key: str) -> ClientError {
+    .InvalidMessage("$context: missing field ${wire.quoted(key)}")
+}
+
+priv fn unsigned_field(v: std.json.Value, expected: str, context: str) -> u64 fails { ClientError } {
+    if v.as_u64() is .Some(n) && (expected == "u64" || n <= 4294967295) { return n }
+    if v.as_u64().is_some() || (v.as_i64().is_some() && v.encode() != "-0") {
+        fail .InvalidMessage("$context: invalid value: ${unexpected(v)}, expected $expected")
+    }
+    fail mismatch(context, v, expected)
+}
+
+// A derived record also accepts a positional array. Optional fields need
+// no placeholder when only required fields precede the end of the array.
+priv fn record(value: std.json.Value, name: str, required: u64, count: u64, context: str) fails { ClientError } {
+    if value.is_object() { return }
+    if !value.is_array() { fail mismatch(context, value, "struct $name") }
+    if value.len() < required {
+        let noun = if count == 1 { "element" } else { "elements" }
+        fail .InvalidMessage("$context: invalid length ${value.len()}, expected struct $name with $count $noun")
+    }
+}
+
+// Excess positional fields are reported only after the supplied fields
+// have been decoded. An earlier type error wins over the length error.
+priv fn end_record(value: std.json.Value, count: u64, context: str) fails { ClientError } {
+    if value.is_array() && value.len() > count {
+        fail .InvalidMessage("$context: invalid length ${value.len()}, expected fewer elements in array")
+    }
+}
+
+priv fn member(value: std.json.Value, key: str, index: u64) -> Option<view std.json.Value> from { value } {
+    if value.is_array() { return value.at_view(index) }
+    value.get_view(key)
+}
+
+priv fn member_value(value: std.json.Value, key: str, index: u64) -> std.json.Value {
+    if member(value, key, index) is .Some(v) { return v.to_owned() }
+    .Null
+}
+
+priv fn member_text(value: std.json.Value, key: str, index: u64, context: str) -> str fails { ClientError } {
+    let .Some(v) = member(value, key, index) else { fail missing(context, key) }
+    let .Some(s) = v.as_str() else { fail mismatch(context, v, "a string") }
+    s
+}
+
+priv fn optional_member_text(value: std.json.Value, key: str, index: u64, context: str) -> Option<str> fails { ClientError } {
+    let .Some(v) = member(value, key, index) else { return .None }
+    if v.is_null() { return .None }
+    let .Some(s) = v.as_str() else { fail mismatch(context, v, "a string") }
+    .Some(s)
+}

@@ -1,0 +1,204 @@
+namespace muse
+
+priv fn notify(mut c: MuseClient, method: str, params: str) -> Step fails { MuseClientError, std.json.Bad } {
+    feed(mut c, streams.notification(method, wire.parse(params)?))?
+}
+
+priv fn drain(mut c: MuseClient) -> Step fails { MuseClientError } {
+    let at: u64 = 0
+    c.next_event("", mut at, true)?
+}
+
+priv fn idle(mut c: MuseClient, session: str, raw: str) -> Step fails { MuseClientError } {
+    let at: u64 = 0
+    c.pump_event_batch(session, raw, mut at, true)?
+}
+
+priv fn ack(mut c: MuseClient, id: u64, turn: str, disposition: str) -> Step fails { MuseClientError } {
+    let result = streams.object([("turnId", text(turn)), ("disposition", text(disposition)),
+        ("commandId", text("command-1")), ("status", text("accepted")), ("startedNewTurn", .Bool(disposition == "started"))])
+    feed(mut c, streams.success(std.json.Value.from_u64(id), move result))?
+}
+
+priv fn done(mut c: MuseClient, turn: str, terminal: str) -> Step fails { MuseClientError } {
+    let params = streams.object([("turnId", text(turn)), ("terminal", text(terminal))])
+    feed(mut c, streams.notification("turn/completed", move params))?
+}
+
+test "next_event_reads_notifications_and_skips_unknown_frames" {
+    let c = MuseClient.new(.Standard)
+    assert feed(mut c, wire.parse(r#"{"method":"not-jsonrpc","params":{}}"#)?)?.events.is_empty()
+    let event = notify(mut c, "session/goalChanged", r#"{"sessionId":"session-1","goal":{"objective":"Ship"}}"#)?
+    assert event.events.len() == 1
+    assert event.events[0] is .Notification { method: "session/goalChanged", params } && wire.string(wire.field(params, "goal"), "objective") == "Ship"
+    assert notify(mut c, "item/delta", r#"{"sessionId":"session-1","itemId":"item-1","field":"unsupported","delta":"ignored"}"#)?.events.is_empty()
+    let future = notify(mut c,"future/method",r#"{"sessionId":"session-1"}"#)?
+    assert future.events[0] is .Notification { method: "future/method", .. }
+    let later = notify(mut c, "item/started", r#"{"item":{"itemId":"item-1","kind":"agentMessage","text":"Hi"}}"#)?
+    assert later.events[0] is .Item(item) && item.text == .Some("Hi")
+    assert drain(mut c)?.closed
+}
+
+test "next_event_reports_malformed_and_invalid_frames" {
+    let c = MuseClient.new(.Standard)
+    let at: u64 = 0
+    let bad = try c.next_event("not json\n", mut at, true)
+    assert bad is .Err(.MalformedJson { line: "not json", .. })
+    at = 0
+    let method = try c.next_event("{\"jsonrpc\":\"2.0\",\"method\":5}\n", mut at, true)
+    assert method is .Err(.InvalidMessage(s)) && s.contains("method")
+    at = 0
+    let scalar = try c.next_event("\"frame\"\n", mut at, true)
+    assert scalar is .Err(.InvalidMessage(s)) && s.contains("object")
+}
+
+test "next_event_rejects_an_uncorrelated_response" {
+    let c = MuseClient.new(.Standard)
+    let unexpected = streams.success(std.json.Value.from_u64(9), streams.object([]))
+    assert (try feed(mut c, unexpected)) is .Err(.InvalidMessage(s)) && s.contains("unexpected Muse response id 9")
+}
+
+test "next_event_yields_both_item_and_tool_call_events" {
+    let c = MuseClient.new(.Standard)
+    let first = notify(mut c, "item/started", r#"{"item":{"itemId":"item-2","kind":"toolCall","status":"inProgress","tool":"bash","revision":1}}"#)?
+    assert first.events.len() == 1 && first.events[0] is .Item(item) && item.item_id == "item-2"
+    assert c.has_buffered_input()
+    let second = drain(mut c)?
+    assert second.events.len() == 1 && second.events[0] is .ToolCall(tool) && tool.item_id == "item-2"
+    assert drain(mut c)?.closed
+}
+
+test "goal_ack_during_turn_is_retained_for_completion_fencing" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        assert c.waiters.register("poracode-goal-1")
+        let _ = c.send_prompt("s","hello")?
+        let _ = ack(mut c,1,"old","started")?
+        let _ = feed(mut c,wire.parse(r#"{"jsonrpc":"2.0","id":"poracode-goal-1","result":{"turnId":"new"}}"#)?)?
+        let completed = done(mut c,"old","completed")?
+        assert completed.events[0] is .TurnCompleted(t) && t.turn_id == "old"
+        assert c.waiters.take("poracode-goal-1") is .Some(.Ok(result)) && wire.string(result,"turnId") == "new"
+        assert c.has_buffered_input()
+        assert idle(mut c,"s","")?.goal == .Some(wire.parse(r#"{"turnId":"new"}"#)?)
+        assert !c.has_buffered_input()
+    }
+}
+
+test "idle_pump_delivers_goal_ack_and_later_notifications" {
+    let c = MuseClient.new(.Standard)
+    assert c.waiters.register("poracode-goal-1")
+    let goal = idle(mut c,"s",r#"{"jsonrpc":"2.0","id":"poracode-goal-1","result":{"turnId":"turn-1"}}"#)?
+    assert goal.goal == .Some(wire.parse(r#"{"turnId":"turn-1"}"#)?)
+    assert c.waiters.take("poracode-goal-1") is .Some(.Ok(result)) && wire.string(result,"turnId") == "turn-1"
+    let other = idle(mut c,"s",r#"{"jsonrpc":"2.0","method":"session/goalChanged","params":{"sessionId":"other","goal":null}}"#)?
+    assert other.goal.is_none() && other.events.is_empty()
+    let ours = idle(mut c,"s",r#"{"jsonrpc":"2.0","method":"session/goalChanged","params":{"sessionId":"s","goal":{"status":"paused"}}}"#)?
+    assert ours.goal.is_none() && ours.events.len() == 1
+    assert ours.events[0] is .Notification { method: "session/goalChanged", .. }
+}
+
+test "cancel_writes_turn_interrupt_and_buffers_the_cancelled_terminal" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let first = c.cancel("session-1", .Some("turn-1"))?
+        assert wire.string(first,"method") == "turn/interrupt"
+        let params = parameters(first)
+        assert wire.string(params,"sessionId") == "session-1" && wire.string(params,"turnId") == "turn-1"
+        assert wire.field(params,"retract").as_bool() == .Some(false) && wire.field(params,"commandId").is_str()
+        assert done(mut c,"turn-1","cancelled")?.events.is_empty()
+        let _ = reply(mut c,1,r#"{"turnId":"turn-1","status":"accepted"}"#)?
+        let second = c.cancel("session-1", .None)?
+        assert parameters(second).get_view("turnId").is_none()
+        let _ = reply(mut c,2,r#"{"status":"accepted"}"#)?
+        let after = drain(mut c)?
+        assert after.events[0] is .TurnCompleted(t) && t.status == .Cancelled
+        assert drain(mut c)?.closed
+    }
+}
+
+test "request_answers_a_server_request_once_across_later_drains" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let _ = c.session_command("turn/interrupt",wire.parse(r#"{"sessionId":"session-1"}"#)?)?
+        let answer = feed(mut c,wire.parse(r#"{"jsonrpc":"2.0","id":7,"method":"approval/request","params":{"approvalId":"approval-1"}}"#)?)?
+        assert answer.outbound == .Some(wire.parse(r#"{"jsonrpc":"2.0","id":7,"result":{}}"#)?)
+        assert answer.events.is_empty()
+        let response = reply(mut c,1,r#"{"status":"accepted"}"#)?
+        assert response.reply is .Some(.Result(result)) && wire.string(result,"status") == "accepted"
+        let step = drain(mut c)?
+        assert step.outbound.is_none() && step.events.len() == 1
+        assert step.events[0] is .Request(req) && req.id == .Some(std.json.Value.from_u64(7)) && req.method == "approval/request"
+        let _ = c.send_prompt("session-1", "Ping")?
+        assert ack(mut c,2,"turn-1","started")?.outbound.is_none()
+        let completion = done(mut c,"turn-1","completed")?
+        assert completion.outbound.is_none() && completion.events[0] is .TurnCompleted(t) && t.status == .Completed
+    }
+}
+
+test "oob errors carry structured child failures and previous approval decisions" {
+    let c = MuseClient.new(.Standard)
+    assert c.waiters.register("poracode-child-read-1")
+    assert c.waiters.register("poracode-request-1")
+    let _ = feed(mut c,wire.parse(r#"{"jsonrpc":"2.0","id":"poracode-child-read-1","error":{"data":{"kind":"sessionNotFound"}}}"#)?)?
+    assert c.waiters.take("poracode-child-read-1") is .Some(.Err("sessionNotFound"))
+    let _ = feed(mut c,wire.parse(r#"{"jsonrpc":"2.0","id":"poracode-request-1","error":{"data":{"kind":"approvalAlreadyResolved","resolution":{"decision":"deny"}}}}"#)?)?
+    assert c.waiters.take("poracode-request-1") is .Some(.Err("approvalAlreadyResolved:deny"))
+}
+
+test "fragmented notifications keep exact UTF-8 byte boundaries" (seed: u64) {
+    let c = MuseClient.new(.Standard)
+    let frame = streams.notification("item/delta",wire.parse(r#"{"itemId":"id","delta":"🌙💜"}"#)?)
+    let bytes = streams.encode_line(frame)
+    let split = seed % bytes.len()
+    let at: u64 = 0
+    assert c.next_event(bytes.view_range(0,split),mut at,false)?.events.is_empty()
+    assert at == split
+    let step = c.next_event(bytes,mut at,false)?
+    assert step.events.len() == 1 && step.events[0] is .ContentDelta(chunk) && chunk.delta == "🌙💜"
+    assert at == bytes.len()
+}
+
+test "client rejects excess deferred work and retains only recent command handles" {
+    let c = MuseClient.new(.Standard)
+    for i in 0..300 { c.record_sent_command("$i") }
+    assert c.sent_commands().len() == 256 && c.sent_commands().front() == .Some("44")
+    let _ = c.session_command("session/read", streams.object([]))?
+    for i in 0..16384 { defer_notification(mut c, streams.notification("tick",.Null))? }
+    let full = try feed(mut c,streams.notification("last",.Null))
+    assert full is .Err(.InvalidMessage("Muse deferred notification buffer exceeded limit"))
+    assert !c.busy() && c.deferred.len() == 16384
+}
+
+test "requested effort and display text remain distinct from the model input" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let c = MuseClient.new(.Standard)
+        let request = c.send_prompt_with_effort("s","full prompt","short",.Some("high"))?
+        let params = parameters(request)
+        assert wire.string(params,"reasoningEffort") == "high" && wire.string(params,"displayText") == "short"
+        assert wire.field(params,"input") == wire.parse(r#"[{"type":"text","text":"full prompt"}]"#)?
+        assert (try c.session_command("session/compact", .Null)).is_err()
+        assert (try drain(mut c)) is .Err(.Closed) && !c.busy()
+    }
+}
+
+test "deferred notifications cannot wake a pending command in a busy loop" {
+    let c = MuseClient.new(.Standard)
+    let _ = c.session_command("session/read", streams.object([]))?
+    assert notify(mut c, "tick", "{}")?.events.is_empty()
+    assert c.busy() && !c.has_buffered_input()
+    let _ = reply(mut c, 1, "{}")?
+    assert !c.busy() && c.has_buffered_input()
+    assert drain(mut c)?.events[0] is .Notification { method: "tick", .. }
+    assert !c.has_buffered_input()
+}
+
+test "a reused item id loses the previous reasoning classification" {
+    let c = MuseClient.new(.Standard)
+    let _ = notify(mut c, "item/started", r#"{"item":{"itemId":"x","kind":"reasoning"}}"#)?
+    assert notify(mut c, "item/delta", r#"{"itemId":"x","delta":"thought"}"#)?.events[0] is .ContentDelta(chunk)
+        && chunk.stream == .ReasoningText
+    let _ = notify(mut c, "item/completed", r#"{"item":{"itemId":"x","kind":"agentMessage"}}"#)?
+    assert notify(mut c, "item/delta", r#"{"itemId":"x","delta":"answer"}"#)?.events[0] is .ContentDelta(chunk)
+        && chunk.stream == .AssistantText
+    assert c.history.items.is_empty() && c.previous.items.is_empty()
+}

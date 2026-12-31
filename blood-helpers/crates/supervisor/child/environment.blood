@@ -1,0 +1,31 @@
+namespace provider_child
+
+priv fn env_key(key: str, windows: bool) -> str {
+    if windows { std.text.upper(key) } else { key.clone() }
+}
+
+// Rust applies the admitted BTreeMap in name order. On Windows this makes
+// the last spelling of a case-insensitive key authoritative, independent of
+// JSON member order. The owner selects the base and any terminal override.
+priv fn merge_environment(env: Map<str, str>, base: Vec<(str, str)>, term: Option<str>, windows: bool) -> Vec<str> {
+    let entries: Map<str, str> = Map.new()
+    for (key, value) in base {
+        if !key.is_empty() && !key.contains("=") { entries.insert(env_key(key, windows), "$key=$value") }
+    }
+    let names = env.keys()
+    names.sort()
+    for key in names {
+        if env.get_view(key) is .Some(value) { entries.insert(env_key(key, windows), "$key=$value") }
+    }
+    if term is .Some(value) { entries.insert(env_key("TERM", windows), "TERM=$value") }
+    let result = Vec.with_capacity<str>(entries.len())
+    for item in move entries.into_entries() {
+        let (_, value) = move item
+        result.push(value)
+    }
+    result
+}
+
+pub fn environment(env: Map<str, str>, base: Vec<(str, str)>, term: Option<str>) -> Vec<str> {
+    merge_environment(env, base, term, std.os.target() is .Windows)
+}

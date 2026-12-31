@@ -1,0 +1,157 @@
+namespace usage_scanner
+
+// A record that crosses the in-memory line limit is reread from the same
+// open descriptor. Keep the requested fields, with a bounded cursor over the
+// rest. A malformed record is skipped, a short read aborts cache publication.
+priv struct Source {
+    cursor: u64,
+    limit: u64,
+    chunk: std.bytes.Bytes,
+    index: u64 = 0,
+    selected: std.bytes.Bytes
+}
+
+@derive(Copy)
+priv struct BadLine {}
+
+priv fn Source.peek(mut s: Source, fd: std.os.Fd) -> u8 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if s.index == s.chunk.len() {
+        if s.cursor == s.limit { return 0 }
+        s.chunk.clear()
+        let n = std.sys.Fs.read_at(fd, s.cursor, std.num.min(65536, s.limit - s.cursor), mut s.chunk)?
+        if n == 0 { fail std.sys.IoError { path: "", kind: .UnexpectedEof } }
+        s.index = 0
+        s.cursor += n
+    }
+    s.chunk.view_of()[s.index]
+}
+
+priv fn Source.next(mut s: Source, fd: std.os.Fd) -> u8 needs { std.sys.Fs } fails { std.sys.IoError, BadLine } {
+    let c = s.peek(fd)?
+    if c == 0 { fail BadLine {} }
+    s.index += 1
+    c
+}
+
+priv fn Source.skip_space(mut s: Source, fd: std.os.Fd) -> u8 needs { std.sys.Fs } fails { std.sys.IoError } {
+    loop {
+        let c = s.peek(fd)?
+        if c != 9 && c != 10 && c != 13 && c != 32 { break c }
+        s.index += 1
+    }
+}
+
+priv fn Source.string(mut s: Source, fd: std.os.Fd, retain: bool)
+    needs { std.sys.Fs } fails { std.sys.IoError, BadLine } {
+    if s.next(fd)? != 34 { fail BadLine {} }
+    if retain { s.selected.push_byte(34) }
+    loop {
+        let c = s.next(fd)?
+        if c < 32 { fail BadLine {} }
+        if retain { s.selected.push_byte(c) }
+        if c == 34 { break }
+        if c == 92 {
+            let code = s.next(fd)?
+            if retain { s.selected.push_byte(code) }
+            if code == 117 {
+                for j in 0..4 {
+                    let hex = s.next(fd)?
+                    if std.enc.hex_nibble(hex).is_none() { fail BadLine {} }
+                    if retain { s.selected.push_byte(hex) }
+                }
+            } else if code != 34 && code != 47 && code != 92 && code != 98 && code != 102 &&
+                code != 110 && code != 114 && code != 116 { fail BadLine {} }
+        }
+    }
+}
+
+priv fn Source.scalar(mut s: Source, fd: std.os.Fd, keep: bool)
+    needs { std.sys.Fs } fails { std.sys.IoError, BadLine } {
+    let start = s.selected.len()
+    loop {
+        let c = s.peek(fd)?
+        if c == 0 || c <= 32 || c == 44 || c == 93 || c == 125 { break }
+        s.selected.push_byte(c)
+        s.index += 1
+        if !keep && s.selected.len() - start > 65536 { fail BadLine {} }
+    }
+    let raw = s.selected.view_range(start, s.selected.len())
+    let cursor = std.json.Cursor.new(raw)
+    cursor.skip_value() catch { std.json.Bad { .. } => fail BadLine {} }
+    if !cursor.at_end() { fail BadLine {} }
+    if !keep { s.selected.truncate(start) }
+}
+
+priv fn at_path(p: Path, keys: Vec<str>) -> bool {
+    if p.segments.len() < keys.len() { return false }
+    for i in 0..keys.len() {
+        if keys[i] != p.segments[i] { return false }
+    }
+    true
+}
+
+priv fn keep_path(p: Projection, keys: Vec<str>) -> bool {
+    if at_path(p.model, keys) { return true }
+    if p.time is .Some(path) && at_path(path, keys) { return true }
+    if p.usage is .Some(path) && at_path(path, keys) { return true }
+    if p.filter_path is .Some(path) && at_path(path, keys) { return true }
+    for path in p.keys { if at_path(path, keys) { return true } }
+    for path in p.tokens { if at_path(path, keys) { return true } }
+    false
+}
+
+priv fn Source.project(mut s: Source, fd: std.os.Fd, p: Projection, mut keys: Vec<str>,
+    keep: bool, all_fields: bool, depth: u64) needs { std.sys.Fs } fails { std.sys.IoError, BadLine } {
+    if depth > 512 { fail BadLine {} }
+    let first = s.skip_space(fd)?
+    if first == 34 { s.string(fd, keep)?; return }
+    if first != 123 && first != 91 { s.scalar(fd, keep)?; return }
+    let object = first == 123
+    let close: u8 = if object { 125 } else { 93 }
+    s.index += 1
+    if keep { s.selected.push_byte(first) }
+    let emitted = false
+    if s.skip_space(fd)? != close {
+        loop {
+            let mark = s.selected.len()
+            if emitted { s.selected.push_byte(44) }
+            let include = keep
+            let subtree = all_fields
+            if object {
+                let key_at = s.selected.len()
+                s.string(fd, keep)?
+                if keep {
+                    let key = std.json.decode_bytes<str>(s.selected.view_range(key_at, s.selected.len())) catch {
+                        std.json.Bad { .. } => fail BadLine {}
+                    }
+                    keys.push(key)
+                    include = all_fields || keep_path(p, keys)
+                    if p.filter_path is .Some(path) && path.segments == keys { subtree = true }
+                }
+                if s.skip_space(fd)? != 58 { fail BadLine {} }
+                s.index += 1
+                if include { s.selected.push_byte(58) }
+            }
+            if !include { s.selected.truncate(mark) }
+            s.project(fd, p, mut keys, include, subtree, depth + 1)?
+            if object && keep { let _ = keys.pop() ?? "" }
+            if include { emitted = true }
+            let delimiter = s.skip_space(fd)?
+            if delimiter == close { break }
+            if delimiter != 44 { fail BadLine {} }
+            s.index += 1
+            let _ = s.skip_space(fd)?
+        }
+    }
+    s.index += 1
+    if keep { s.selected.push_byte(close) }
+}
+
+priv fn read_large(fd: std.os.Fd, start: u64, end: u64, projection: Projection, mut doc: std.json.Doc)
+    -> Option<Record> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let input = Source { cursor: start, limit: end, chunk: std.bytes.Bytes.with_capacity(65536), selected: std.bytes.Bytes.new() }
+    let keys: Vec<str> = []
+    input.project(fd, projection, mut keys, true, false, 0) catch { BadLine { .. } => return .None, _ => ? }
+    if input.skip_space(fd)? != 0 || input.cursor != end || input.index != input.chunk.len() { return .None }
+    parse_line(mut doc, input.selected.view_of(), projection)
+}
