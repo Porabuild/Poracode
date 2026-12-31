@@ -155,10 +155,6 @@ def musl_openssl(prefix, work):
     return kernel, env
 
 
-def musl_cli(prefix, work):
-    musl_openssl(prefix, work)
-
-
 def musl(prefix, work):
     include = prefix / "include"
     lib = prefix / "lib"
@@ -204,9 +200,11 @@ def verify_cli():
     triple, env = {
         "darwin": ("aarch64-apple-darwin", {"MACOSX_DEPLOYMENT_TARGET": "15.0"}),
         # The released program of Linux uses musl, whose error texts differ from the ones of glibc.
-        "linux": (CPU + "-unknown-linux-musl", {f"CC_{CPU}_unknown_linux_musl": "musl-gcc", "BLOOD_MUSL_PREFIX": str(CACHE / "musl"), "BLOOD_MUSL_CC": "clang"}),
+        "linux": (CPU + "-unknown-linux-musl", {f"CC_{CPU}_unknown_linux_musl": "musl-gcc", "BLOOD_MUSL_CC": "clang"}),
         "win32": ("x86_64-pc-windows-msvc", {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+crt-static"}),
     }[sys.platform]
+    if sys.platform == "linux":
+        env["BLOOD_MUSL_PREFIX"] = str(linux_prefix(cli_only=True))
     # The MCP relay turns on `preserve_order` of serde_json, as the host does for the released CLI.
     # A target folder of its own holds exactly one copy of each library.
     target = TARGET.with_name("blood-cli")
@@ -343,7 +341,7 @@ def verify_hostd():
 
 def linux_prefix(cli_only=False):
     if cli_only and not (CACHE / "musl").exists():
-        return ensure_cached(CACHE / "musl-cli", musl_cli)
+        return ensure_cached(CACHE / "musl-cli", musl_openssl)
     return ensure_cached(CACHE / "musl", musl)
 
 

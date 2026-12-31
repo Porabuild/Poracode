@@ -75,12 +75,13 @@ def main():
     args = parser.parse_args()
     # UPSTREAM(blood/workspace-symlinks): a load refuses links in the workspace.
     require(not any(p.is_symlink() for p in ROOT.rglob("*")), "symlink in Blood workspace")
-    selected = args.helpers or list(supported())
+    available = supported()
+    selected = args.helpers or list(available)
     for helper in selected:
-        if helper not in supported():
+        if helper not in available:
             parser.error(f"unknown helper {helper} for this system")
     # Stage host C dependencies only for targets built in ROOT (or when verifying the workspace).
-    host_targets = set(supported()) if args.verify else (
+    host_targets = set(available) if args.verify else (
         {"execd"} & set(selected) if args.linux_musl_prefix else set(selected)
     )
     if "git-helper" in host_targets and (ROOT / 'git-helper/package.blood').is_file():
@@ -103,12 +104,13 @@ def main():
             blood(env, "test", "--guard", *testable())
             blood(env, "test", "--guard", "--seeds", str(args.seeds), *testable())
             fuzz(env, args.fuzz)
-        if args.linux_musl_prefix:
+        portable_targets = [h for h in selected if h != "execd"]
+        if args.linux_musl_prefix and portable_targets:
             import linux_release
             portable = scratch / "musl"
             copy_workspace(portable)
             static_env = compiler_env(scratch / "musl-stores")
-            triple = linux_release.prepare(portable, args.linux_musl_prefix, static_env, helpers=selected)
+            triple = linux_release.prepare(portable, args.linux_musl_prefix, static_env, helpers=portable_targets)
         for helper in selected:
             target = executable(BIN, helper)
             if args.linux_musl_prefix and helper != "execd":

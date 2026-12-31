@@ -10,14 +10,15 @@ from pathlib import Path
 
 from curl_deps import VERSION
 from git_deps import prepare as prepare_git
-from lab import SYSTEM, require
+from lab import HELPERS, SYSTEM, require
 from sqlite_deps import prepare as prepare_sqlite
 
 
-OPENSSL_HELPERS = frozenset({"poracode-cli", "relay-server", "mcp-relay", "execd", "hostdb-writer"})
+# Portable Linux (musl) C dependencies per helper. execd links glibc in ROOT.
+OPENSSL_HELPERS = frozenset({"poracode-cli", "relay-server", "mcp-relay", "hostdb-writer"})
 CURL_HELPERS = frozenset({"mcp-relay"})
 GIT_HELPERS = frozenset({"git-helper"})
-SQLITE_HELPERS = frozenset({"execd", "hostdb-writer"})
+SQLITE_HELPERS = frozenset({"hostdb-writer"})
 
 
 def machine():
@@ -34,6 +35,8 @@ def prepare(root, prefix, env, helpers=None):
         needs_openssl = needs_curl = needs_git = needs_sqlite = True
     else:
         selected = set(helpers)
+        unknown = sorted(selected - set(HELPERS))
+        require(not unknown, f"unknown helper(s): {', '.join(unknown)}")
         needs_curl = bool(selected & CURL_HELPERS)
         needs_openssl = needs_curl or bool(selected & OPENSSL_HELPERS)
         needs_git = bool(selected & GIT_HELPERS)

@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { useExperimentalRuntime } from "@/renderer/state/experimentalRuntime";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { pendingHelperRestart, type ExperimentalRuntime } from "@/shared/experimentalRuntime";
+import {
+  pendingFrontendRestart,
+  pendingHelperRestart,
+  type ExperimentalRuntime,
+  type FrontendFallbackReason,
+} from "@/shared/experimentalRuntime";
 import { ExperimentalSettings } from "./ExperimentalSettings";
 import { MobileSettingsIndex } from "./MobileSettingsIndex";
 import { isSettingsSectionVisible } from "./settingsNavigation";
@@ -174,5 +179,190 @@ describe("Experimental settings", () => {
     expect(pendingHelperRestart("blood", { ...running, environmentOverride: true })).toBe(false);
     expect(pendingHelperRestart("rust", { ...running, activeBackend: "blood" })).toBe(true);
     expect(pendingHelperRestart("blood", { ...running, fallbackReason: "timeout" })).toBe(false);
+    useExperimentalRuntime.setState({
+      local: {
+        ...running,
+        available: false,
+        frontendAvailable: false,
+        frontendFallbackReason: "crashed",
+      },
+      remoteAvailable: false,
+    });
+    expect(isSettingsSectionVisible("experimental", false)).toBe(true);
+  });
+
+  it("toggles Blood Frontend locally and relaunches only via Restart to apply", async () => {
+    const withFrontend: ExperimentalRuntime = {
+      ...running,
+      frontendAvailable: true,
+      activeFrontend: "electron",
+      requestedFrontend: "electron",
+    };
+    mock.read.mockResolvedValue({ experimentalRuntime: withFrontend });
+    useExperimentalRuntime.setState({ local: withFrontend, remoteAvailable: false });
+    render(<ExperimentalSettings />);
+
+    expect(screen.getByText("Active: Electron")).toBeInTheDocument();
+    const frontend = screen.getByRole("switch", { name: "Blood Frontend" });
+    expect(frontend).toBeEnabled();
+    expect(frontend).not.toBeChecked();
+
+    fireEvent.click(frontend);
+    const button = await screen.findByRole("button", { name: "Restart to apply" });
+    expect(mock.mutate).toHaveBeenCalledWith({
+      version: 1,
+      authorityId: "owner",
+      edits: [
+        {
+          operation: "set",
+          expectedRevision: "missing",
+          subject: { kind: "field", field: "bloodFrontend" },
+          value: true,
+        },
+      ],
+    });
+    expect(mock.restart).not.toHaveBeenCalled();
+
+    fireEvent.click(button);
+    await waitFor(() => expect(mock.restart).toHaveBeenCalledOnce());
+  });
+
+  it("shows Active: Blood and prompts restart when disabling Blood Frontend locally", async () => {
+    const activeBlood: ExperimentalRuntime = {
+      ...running,
+      frontendAvailable: true,
+      activeFrontend: "blood",
+      requestedFrontend: "blood",
+    };
+    mock.read.mockResolvedValue({ experimentalRuntime: activeBlood });
+    useSharedSettings.setState({ bloodHelpersBackend: "rust", bloodFrontend: true });
+    useExperimentalRuntime.setState({ local: activeBlood, remoteAvailable: false });
+    render(<ExperimentalSettings />);
+
+    expect(screen.getByText("Active: Blood")).toBeInTheDocument();
+    const frontend = screen.getByRole("switch", { name: "Blood Frontend" });
+    expect(frontend).toBeEnabled();
+    expect(frontend).toBeChecked();
+    expect(screen.queryByRole("button", { name: "Restart to apply" })).toBeNull();
+
+    fireEvent.click(frontend);
+    expect(await screen.findByRole("button", { name: "Restart to apply" })).toBeInTheDocument();
+    expect(mock.mutate).toHaveBeenCalledWith({
+      version: 1,
+      authorityId: "owner",
+      edits: [
+        {
+          operation: "set",
+          expectedRevision: "missing",
+          subject: { kind: "field", field: "bloodFrontend" },
+          value: false,
+        },
+      ],
+    });
+  });
+
+  it.each<[FrontendFallbackReason, string]>([
+    ["missing", "The Blood frontend binary is missing."],
+    ["invalid", "The Blood frontend failed verification."],
+    ["timeout", "The Blood frontend took too long to start."],
+    ["unavailable", "The Blood frontend is unavailable on this system."],
+    ["handshake", "The Blood frontend failed its startup handshake."],
+    ["crashed", "The Blood frontend exited unexpectedly."],
+  ])(
+    "shows fallback alert for %s, keeps opt-out enabled, and avoids a restart loop",
+    async (reason, message) => {
+      const fallenBack: ExperimentalRuntime = {
+        ...running,
+        frontendAvailable: false,
+        activeFrontend: "electron",
+        requestedFrontend: "blood",
+        frontendFallbackReason: reason,
+      };
+      mock.read.mockResolvedValue({ experimentalRuntime: fallenBack });
+      useSharedSettings.setState({ bloodHelpersBackend: "rust", bloodFrontend: true });
+      useExperimentalRuntime.setState({ local: fallenBack, remoteAvailable: false });
+      render(<ExperimentalSettings />);
+
+      expect(screen.getByText("Fallback to Electron")).toBeInTheDocument();
+      expect(screen.getByText(message)).toBeInTheDocument();
+      const frontend = screen.getByRole("switch", { name: "Blood Frontend" });
+      expect(frontend).toBeEnabled();
+      expect(frontend).toBeChecked();
+      expect(pendingFrontendRestart(true, fallenBack)).toBe(false);
+      expect(screen.queryByRole("button", { name: "Restart to apply" })).toBeNull();
+
+      fireEvent.click(frontend);
+      await waitFor(() =>
+        expect(mock.mutate).toHaveBeenCalledWith({
+          version: 1,
+          authorityId: "owner",
+          edits: [
+            {
+              operation: "set",
+              expectedRevision: "missing",
+              subject: { kind: "field", field: "bloodFrontend" },
+              value: false,
+            },
+          ],
+        }),
+      );
+      await waitFor(() => expect(frontend).not.toBeChecked());
+      expect(screen.queryByRole("button", { name: "Restart to apply" })).toBeNull();
+    },
+  );
+
+  it("disables Blood Frontend and shows info alert when frontendEnvironmentOverride is set", () => {
+    const overridden: ExperimentalRuntime = {
+      ...running,
+      frontendAvailable: true,
+      activeFrontend: "blood",
+      requestedFrontend: "electron",
+      frontendEnvironmentOverride: true,
+    };
+    mock.read.mockResolvedValue({ experimentalRuntime: overridden });
+    useSharedSettings.setState({ bloodHelpersBackend: "rust", bloodFrontend: false });
+    useExperimentalRuntime.setState({ local: overridden, remoteAvailable: false });
+    render(<ExperimentalSettings />);
+
+    expect(screen.getByText("An environment variable selects the frontend.")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Blood Frontend" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Restart to apply" })).toBeNull();
+  });
+
+  it("keeps Blood Frontend disabled on paired remote hosts and remote web sessions without mutating them", () => {
+    const withFrontend: ExperimentalRuntime = {
+      ...running,
+      frontendAvailable: true,
+      activeFrontend: "electron",
+      requestedFrontend: "electron",
+      frontendFallbackReason: "crashed",
+      frontendEnvironmentOverride: true,
+    };
+    mock.settings = {
+      bloodHelpersBackend: "rust",
+      bloodFrontend: true,
+      experimentalRuntime: withFrontend,
+    };
+
+    const { unmount } = render(<ExperimentalSettings connectionKey="paired-host" />);
+    expect(screen.getByText("Desktop app only")).toBeInTheDocument();
+    const pairedSwitch = screen.getByRole("switch", { name: "Blood Frontend" });
+    expect(pairedSwitch).toBeDisabled();
+    expect(screen.queryByText("Restart the host to apply this change.")).toBeNull();
+    expect(screen.queryByText("The Blood frontend exited unexpectedly.")).toBeNull();
+    expect(screen.queryByText("An environment variable selects the frontend.")).toBeNull();
+    fireEvent.click(pairedSwitch);
+    expect(mock.paired).not.toHaveBeenCalled();
+    expect(mock.mutate).not.toHaveBeenCalled();
+    unmount();
+
+    mock.remote = true;
+    render(<ExperimentalSettings />);
+    expect(screen.getByText("Desktop app only")).toBeInTheDocument();
+    const webSwitch = screen.getByRole("switch", { name: "Blood Frontend" });
+    expect(webSwitch).toBeDisabled();
+    fireEvent.click(webSwitch);
+    expect(mock.paired).not.toHaveBeenCalled();
+    expect(mock.mutate).not.toHaveBeenCalled();
   });
 });

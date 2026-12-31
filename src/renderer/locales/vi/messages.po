@@ -1558,6 +1558,10 @@ msgid "Active: Blood"
 msgstr "Đang dùng: Blood"
 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Active: Electron"
+msgstr "Đang dùng: Electron"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "Active: Rust"
 msgstr "Đang dùng: Rust"
 
@@ -2377,6 +2381,10 @@ msgstr "Một biến môi trường trên máy này giữ telemetry ở trạng 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "An environment variable selects the backend."
 msgstr "Biến môi trường quyết định hệ thống xử lý được dùng."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "An environment variable selects the frontend."
+msgstr "Biến môi trường quyết định giao diện được dùng."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "An expected worktree owner requires a branch"
@@ -6864,6 +6872,10 @@ msgstr "Nhà thiết kế"
 msgid "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."
 msgstr "Thiết kế và xây dựng giao diện theo hệ thống thiết kế và hướng dẫn nền tảng, xác minh bằng ảnh chụp trong ứng dụng đang chạy và báo cáo thay đổi kèm bằng chứng."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Desktop app only"
+msgstr "Chỉ ứng dụng máy tính"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Desktop endpoint"
 msgstr "Điểm cuối máy tính"
@@ -8568,6 +8580,10 @@ msgstr "Không đạt"
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Fallback project"
 msgstr "Dự án dự phòng"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Fallback to Electron"
+msgstr "Đã chuyển về Electron"
 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "Fallback to Rust"
@@ -21231,6 +21247,30 @@ msgstr "Tự động hóa cần được phê duyệt trước khi có thể ti�
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "The Blood credential store is unavailable."
 msgstr "Kho thông tin xác thực của Blood không khả dụng."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend binary is missing."
+msgstr "Thiếu tệp nhị phân của giao diện Blood."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend exited unexpectedly."
+msgstr "Giao diện Blood đã thoát đột ngột."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed its startup handshake."
+msgstr "Giao diện Blood không thể hoàn tất bắt tay khởi động."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed verification."
+msgstr "Giao diện Blood không vượt qua bước xác minh."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend is unavailable on this system."
+msgstr "Giao diện Blood không khả dụng trên hệ thống này."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend took too long to start."
+msgstr "Giao diện Blood khởi động quá lâu."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The branch name was taken there, so the work continues on {branch}."
