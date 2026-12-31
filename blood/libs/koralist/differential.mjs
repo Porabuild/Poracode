@@ -58,9 +58,11 @@ for (const n of [0, 1, 2, 20, 800, 10000, 100000]) {
         compare(m, ref, top, height, overscan, n);
       }
     }
-  } finally {
-    m.close();
+  } catch (err) {
+    m.close(true);
+    throw err;
   }
+  m.close();
 }
 
 // Rebuild the reference after structural changes so its measurement cache
@@ -104,9 +106,11 @@ try {
     if (next !== undefined) assert.equal(next, top, `anchor drift at step ${step}`);
     compare(m, ref, top, view, 3, h.length);
   }
-} finally {
-  m.close();
+} catch (err) {
+  m.close(true);
+  throw err;
 }
+m.close();
 console.log(`TanStack: ${ranges} ranges, ${jumps} jumps, 1200 state transitions`);
 
 // Exercise the reference's live measurement cache as well as rebuilds.
@@ -133,9 +137,11 @@ for (const pinned of [false, true]) {
       const ref = b.calculateRange();
       assert.deepEqual(w.slice(0, 2), [ref.startIndex, ref.endIndex + 1]);
     }
-  } finally {
-    a.close();
+  } catch (err) {
+    a.close(true);
+    throw err;
   }
+  a.close();
 }
 console.log("640 live TanStack resizeItem adjustments");
 
@@ -152,9 +158,11 @@ try {
     const boundary = decimal.jump(i, 0, 0, 0.025);
     assert.deepEqual(decimal.frame(boundary, 0.025).slice(0, 2), [i, i + 1]);
   }
-} finally {
-  decimal.close();
+} catch (err) {
+  decimal.close(true);
+  throw err;
 }
+decimal.close();
 
 const sticky = model(new Array(10).fill(20));
 try {
@@ -167,9 +175,11 @@ try {
     2,
   );
   assert.deepEqual(Array.from(sticky.view(sticky.out, 2)), [2, 20]);
-} finally {
-  sticky.close();
+} catch (err) {
+  sticky.close(true);
+  throw err;
 }
+sticky.close();
 console.log("Decimal bounds and sticky keyboard targets passed");
 
 const timeline = Array.from({ length: 300 }, (_, i) => 16 + (i % 41) * 0.25);
@@ -201,7 +211,9 @@ try {
     compare(history, reference(timeline, 320, 3), next, 320, 3, timeline.length);
     scroll = next - 60;
   }
-} finally {
-  history.close();
+} catch (err) {
+  history.close(true);
+  throw err;
 }
+history.close();
 console.log(`Including 24 history pages, ${ranges} TanStack ranges and ${jumps} jumps matched`);

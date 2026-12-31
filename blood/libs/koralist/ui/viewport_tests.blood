@@ -71,3 +71,14 @@ test "a real pointer press routes PageDown to the viewport" {
     scene.input_with(mut list, .Key { key: .PageDown }, draw_list, dispatch_list)
     assert list.scroll_top() == 20.0
 }
+
+test "scene routes notched and page wheel events to the viewport" {
+    let .Some(list) = koralist.List.new(Vec.filled(64, 20.0f64), 100.0) else { assert false; return }
+    let scene = ui.Scene.open<Action>(128, 320.0, 100.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(list, mut shell, ui.TestText {}, draw_list)
+    scene.input_with(mut list, .Wheel { x: 100.0, y: 30.0, dy: 45.0, notch: true, page: false }, draw_list, dispatch_list)
+    assert list.scroll_top() == 45.0
+    scene.input_with(mut list, .Wheel { x: 100.0, y: 30.0, dy: 80.0, notch: true, page: true }, draw_list, dispatch_list)
+    assert list.scroll_top() == 125.0
+}

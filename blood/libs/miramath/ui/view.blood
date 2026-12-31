@@ -24,13 +24,17 @@ priv fn font_face(theme: Theme, face: u32) -> u8 {
     ui.FACE_REGULAR
 }
 
+priv fn valid_em(em: f32) -> bool {
+    em.is_finite() && em > 0.0 && em <= 4096.0
+}
+
 /// Place one formula. The group owns the accessible source string and
 /// hit region. All primitive coordinates share the same top-left origin.
 pub fn equation<Msg>(mut v: ui.View<Msg>, key: str, formula: miramath.Formula,
     label: str, theme: Theme = Theme {}) {
     let m = formula.metrics()
     let em = theme.em
-    if !em.is_finite() || em <= 0.0 || em > 4096.0 || m.w <= 0.0 { return }
+    if !valid_em(em) || m.w <= 0.0 { return }
     let size = ui.Size { w: m.w * em, h: (m.h + m.u) * em }
     let stack = v.open_stack(key, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) })
     let ink_paths = false

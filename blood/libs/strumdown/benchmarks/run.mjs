@@ -103,6 +103,8 @@ try {
   assert.equal(steady.last, results[0].split(" ")[4]);
   assert.ok(steady.median_ns < reference.get("marked").median_ns);
   console.log(JSON.stringify({ name: "wasm-full-warm", ...steady }));
-} finally {
-  m.close();
+} catch (err) {
+  m.close(true);
+  throw err;
 }
+m.close();

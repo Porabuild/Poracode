@@ -51,6 +51,8 @@ try {
       wasm: { individual: stats(w[0]), bulk: stats(w[1]) },
     }),
   );
-} finally {
-  m.close();
+} catch (err) {
+  m.close(true);
+  throw err;
 }
+m.close();

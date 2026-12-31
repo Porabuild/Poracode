@@ -61,6 +61,8 @@ try {
   assert.equal(code.text, "x".repeat(256));
   assert.equal(code.aux, "js");
   compare(Buffer.concat([expected, m.snapshot(result)]));
-} finally {
-  m.close();
+} catch (err) {
+  m.close(true);
+  throw err;
 }
+m.close();

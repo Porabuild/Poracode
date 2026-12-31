@@ -1,6 +1,6 @@
 # Strumdown
 
-Streaming Markdown for Blood 0.0.25, C and WebAssembly. Apache-2.0. The
+Streaming Markdown for Blood 0.0.28, C and WebAssembly. Apache-2.0. The
 portable core has no capabilities. Blood's pure `md` and `html` packages (pinned by
 `package.lock`) supply CommonMark and GFM tokenization, reference links
 and the URL safety policy. Strumdown adds a flat typed document, chat math,
@@ -123,7 +123,9 @@ native calling thread with `strumdown_rt_thread_enter` and leave it with
 `strumdown_rt_thread_leave`. Read `strumdown_rt_last_trap_code` immediately
 on refusal. Invoke Wasm constructors once and allocate aligned spans using
 `blood_alloc(n, 16)`. Refresh typed arrays after memory growth. Call
-`blood_free` with the original allocation size.
+`blood_free` with the original allocation size; after any Wasm trap,
+discard and recreate the instance instead of calling `blood_free` or
+re-entering exports.
 
 `strumdown_parse(source, length, mode, nodes, count, pool, bytes)` takes mode
 0 for chat, 1 for GFM and 2 for CommonMark. A zero result rejects invalid
