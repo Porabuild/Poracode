@@ -1,22 +1,37 @@
 namespace poraintl
 
+/// Stable binary ABI version exported by poraintl.
 pub const ABI_VERSION: u32 = 1
+/// Four-byte magic header (`PINT`) identifying compiled binary catalogs.
 pub const CATALOG_MAGIC: u32 = 0x50494E54
+/// Format version of compiled binary catalogs.
 pub const CATALOG_VERSION: u32 = 1
 
+/// Maximum accepted byte size of a single `.po` input file.
 pub const MAX_PO_BYTES: u64 = 16_777_216
+/// Maximum accepted byte length of a single ICU message pattern or formatted output.
 pub const MAX_MESSAGE_BYTES: u64 = 65_536
+/// Maximum permitted nesting depth for ICU plural/select/tag blocks.
 pub const MAX_ICU_DEPTH: u32 = 16
+/// Maximum number of format arguments accepted in a single ICU call.
 pub const MAX_ARGS: u64 = 64
+/// Maximum number of rich inline runs emitted by a single formatted message.
 pub const MAX_RICH_RUNS: u64 = 256
 
+/// Numeric tag for the CLDR `zero` plural category.
 pub const PLURAL_ZERO: u8 = 0
+/// Numeric tag for the CLDR `one` plural category.
 pub const PLURAL_ONE: u8 = 1
+/// Numeric tag for the CLDR `two` plural category.
 pub const PLURAL_TWO: u8 = 2
+/// Numeric tag for the CLDR `few` plural category.
 pub const PLURAL_FEW: u8 = 3
+/// Numeric tag for the CLDR `many` plural category.
 pub const PLURAL_MANY: u8 = 4
+/// Numeric tag for the CLDR `other` plural category.
 pub const PLURAL_OTHER: u8 = 5
 
+/// CLDR plural category classification.
 @derive(Copy, Eq)
 pub enum PluralCategory {
     Zero
@@ -27,6 +42,7 @@ pub enum PluralCategory {
     Other
 }
 
+/// Encode a PluralCategory into its ABI byte tag.
 pub fn PluralCategory.to_u8(c: PluralCategory) -> u8 {
     match c {
         .Zero => PLURAL_ZERO
@@ -38,6 +54,7 @@ pub fn PluralCategory.to_u8(c: PluralCategory) -> u8 {
     }
 }
 
+/// Decode an ABI byte tag into a PluralCategory, defaulting to Other.
 pub fn PluralCategory.from_u8(v: u8) -> PluralCategory {
     match v {
         0 => .Zero
@@ -49,16 +66,21 @@ pub fn PluralCategory.from_u8(v: u8) -> PluralCategory {
     }
 }
 
+/// CLDR plural rule selector (cardinal vs ordinal).
 @derive(Copy, Eq)
 pub enum PluralType {
     Cardinal
     Ordinal
 }
 
+/// FFI argument kind tag for UTF-8 string slices.
 pub const ARG_STRING: u32 = 0
+/// FFI argument kind tag for signed 64-bit integers.
 pub const ARG_INT: u32 = 1
+/// FFI argument kind tag for 64-bit floating-point values.
 pub const ARG_FLOAT: u32 = 2
 
+/// Flat C/Wasm-compatible ICU format argument descriptor referencing a shared byte pool.
 @repr(C)
 @derive(Copy, Eq)
 pub struct FfiArg {
@@ -72,22 +94,29 @@ pub struct FfiArg {
     pub float_val: f64 = 0.0
 }
 
+/// Typed native Blood value passed for an ICU format placeholder.
 pub enum ArgValue {
     Str { value: str }
     Int { value: i64 }
     Float { value: f64 }
 }
 
+/// Named native Blood ICU format argument.
 pub struct Arg {
     pub name: str
     pub value: ArgValue
 }
 
+/// RichRun kind tag for plain text spans.
 pub const RUN_TEXT: u32 = 0
+/// RichRun kind tag for text enclosed in a numbered inline tag.
 pub const RUN_TAG_SPAN: u32 = 1
+/// RichRun kind tag for a self-closing inline tag element.
 pub const RUN_SELF_CLOSING: u32 = 2
+/// Sentinel tag id indicating an untagged text span.
 pub const NO_TAG_ID: u32 = 0xFFFFFFFF
 
+/// Byte range and inline tag metadata for one formatted rich text segment.
 @repr(C)
 @derive(Copy, Eq)
 pub struct RichRun {
@@ -101,17 +130,23 @@ pub struct RichRun {
     pub parent: u32 = NO_TAG_ID
 }
 
+/// Output byte length and run count produced by rich ICU formatting.
 @derive(Copy, Eq)
 pub struct RichResult {
     pub text_len: u64 = 0
     pub run_count: u64 = 0
 }
 
+/// NumberStyle kind tag for standard decimal formatting.
 pub const NUM_DECIMAL: u32 = 0
+/// NumberStyle kind tag for rounded integer formatting.
 pub const NUM_INTEGER: u32 = 1
+/// NumberStyle kind tag for percentage formatting.
 pub const NUM_PERCENT: u32 = 2
+/// NumberStyle kind tag for short compact notation (e.g. 1.2K).
 pub const NUM_COMPACT_SHORT: u32 = 3
 
+/// Formatting options controlling locale-aware numeric output.
 @derive(Copy, Eq)
 pub struct NumberStyle {
     pub kind: u32 = NUM_DECIMAL
@@ -120,17 +155,28 @@ pub struct NumberStyle {
     pub use_grouping: bool = true
 }
 
+/// Locale script tag indicating no explicit script subtag.
 pub const SCRIPT_NONE: u8 = 0
+/// Locale script tag for Latin (`Latn`).
 pub const SCRIPT_LATN: u8 = 1
+/// Locale script tag for Simplified Han (`Hans`).
 pub const SCRIPT_HANS: u8 = 2
+/// Locale script tag for Traditional Han (`Hant`).
 pub const SCRIPT_HANT: u8 = 3
+/// Locale script tag for Cyrillic (`Cyrl`).
 pub const SCRIPT_CYRL: u8 = 4
+/// Locale script tag for Arabic (`Arab`).
 pub const SCRIPT_ARAB: u8 = 5
+/// Locale script tag for Japanese (`Jpan`).
 pub const SCRIPT_JPAN: u8 = 6
+/// Locale script tag for Korean (`Kore`).
 pub const SCRIPT_KORE: u8 = 7
+/// Locale script tag for Hebrew (`Hebr`).
 pub const SCRIPT_HEBR: u8 = 8
+/// Locale script tag for Greek (`Grek`).
 pub const SCRIPT_GREK: u8 = 9
 
+/// Locale typography, directionality, and numeric punctuation profile.
 @derive(Copy, Eq)
 pub struct LocaleProfile {
     pub lang_id: u16 = 0
@@ -148,6 +194,7 @@ pub struct LocaleProfile {
     pub percent_prefix: bool = false
 }
 
+/// Return the idx-th UTF-8 byte of the locale's thousands grouping separator.
 pub fn LocaleProfile.group_sep_byte(p: LocaleProfile, idx: u64) -> u8 {
     match idx {
         0 => p.group_sep0

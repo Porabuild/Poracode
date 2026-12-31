@@ -102,10 +102,10 @@ priv fn zero_alloc_icu_hot(mut out: [u8], mut runs: [RichRun]) -> u64 {
     let total = 0u64
     let pat = "<0>{name}</0> has {count, plural, =0 {no files} one {# file} other {# files}} <1/>"
     let args = [
-        Arg { name: "name", value: .Str("Poracode") },
+        Arg { name: "name", value: .Str("Poraintl") },
         Arg { name: "count", value: .Int(1234) },
     ]
-    let pool = b"namePoracodecount"
+    let pool = b"namePoraintlcount"
     let ffi = [
         FfiArg { name_off: 0, name_len: 4, kind: ARG_STRING, flags: 0, str_off: 4, str_len: 8, int_val: 0, float_val: 0.0 },
         FfiArg { name_off: 12, name_len: 5, kind: ARG_INT, flags: 0, str_off: 0, str_len: 0, int_val: 1234, float_val: 0.0 },

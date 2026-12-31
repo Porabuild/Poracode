@@ -90,9 +90,13 @@ pub struct Stream {
     priv state: Cursor = Cursor {}
 }
 
+/// Create a fresh incremental Markdown parser stream.
 pub fn Stream.new() -> Stream { Stream {} }
+/// Return the current incremental commit cursor.
 pub fn Stream.cursor(s: Stream) -> Cursor { s.state }
+/// Borrow the current parsed Document view.
 pub fn Stream.document(s: Stream) -> view Document { s.doc }
+/// Return the valid UTF-8 prefix of all bytes pushed so far.
 pub fn Stream.source(s: Stream) -> [u8] { s.input[0..s.state.valid.to_u64()] }
 
 /// Return false on invalid bytes, over-budget input, or append after EOF.
@@ -124,8 +128,10 @@ pub fn Stream.push(mut s: Stream, chunk: [u8], finish: bool = false) -> bool {
     true
 }
 
+/// Flush and finalize any pending streaming blocks at end of input.
 pub fn Stream.finish(mut s: Stream) -> bool { s.push(b"", true) }
 
+/// Reset the stream and reuse its internal buffers for a new document.
 pub fn Stream.clear(mut s: Stream) {
     s.input.clear()
     s.doc.nodes.clear()

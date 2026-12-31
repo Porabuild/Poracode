@@ -381,6 +381,7 @@ priv fn format_int_at(
     .Some(write_grouped_parts(prof, parts, style.use_grouping, 0, prefix, suffix, mut out, pos, write))
 }
 
+/// Format a floating-point number for a locale into a caller-provided byte buffer.
 pub fn format_number_into(locale: [u8], value: f64, style: NumberStyle, mut out: [u8]) -> Option<u64> {
     let scratch: [u8; 96] = [0; 96]
     let .Some(needed) = format_number_at(locale, value, style, mut scratch, 0, true) else { return .None }
@@ -392,6 +393,7 @@ pub fn format_number_into(locale: [u8], value: f64, style: NumberStyle, mut out:
     .Some(needed)
 }
 
+/// Format a signed 64-bit integer for a locale into a caller-provided byte buffer.
 pub fn format_int_into(locale: [u8], value: i64, style: NumberStyle, mut out: [u8]) -> Option<u64> {
     let scratch: [u8; 96] = [0; 96]
     let .Some(needed) = format_int_at(locale, value, style, mut scratch, 0, true) else { return .None }

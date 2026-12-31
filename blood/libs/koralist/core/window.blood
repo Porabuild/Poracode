@@ -1,5 +1,6 @@
 namespace koralist
 
+/// Index, vertical offset, and height of a single row.
 @derive(Copy)
 pub struct Row {
     pub index: u64
@@ -10,6 +11,7 @@ pub struct Row {
     priv before: u64
 }
 
+/// Active sticky header row and its clamped paint offset.
 @derive(Copy)
 pub struct Sticky {
     pub row: Row
@@ -70,6 +72,7 @@ priv fn visible(t: [Slot], scroll: f64, viewport: f64, overscan: u64) -> Window 
     }
 }
 
+/// Alignment policy used when jumping a row into view.
 @derive(Copy, Eq)
 pub enum Align { Start, Center, End, Auto }
 

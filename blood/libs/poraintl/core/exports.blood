@@ -1,14 +1,18 @@
 namespace poraintl
 
+/// Return the stable poraintl C/Wasm ABI version.
 @export("poraintl_abi_version")
 pub fn abi_version() -> u32 { ABI_VERSION }
 
+/// Return the process heap allocation counter for FFI budget checks.
 @export("poraintl_allocs")
 pub fn allocations() -> u64 { std.perf.heap_allocs() }
 
+/// Return the byte size of one FfiArg descriptor.
 @export("poraintl_arg_bytes")
 pub fn arg_bytes() -> u32 { std.mem.size_of<FfiArg>().to_u32() }
 
+/// Return the byte size of one RichRun descriptor.
 @export("poraintl_run_bytes")
 pub fn run_bytes() -> u32 { std.mem.size_of<RichRun>().to_u32() }
 

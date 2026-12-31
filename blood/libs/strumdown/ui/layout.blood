@@ -57,6 +57,7 @@ priv struct Line {
     quote: bool
 }
 
+/// Pre-measured Markdown visual layout ready for zero-allocation ui.View mounting.
 pub struct Layout {
     pub width: f32
     pub height: f32 = 0.0
@@ -64,6 +65,7 @@ pub struct Layout {
     priv lines: Vec<Line> = []
 }
 
+/// Return the number of laid-out visual lines.
 pub fn Layout.line_count(l: Layout) -> u64 { l.lines.len() }
 
 priv struct Flow {

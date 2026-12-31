@@ -129,6 +129,7 @@ pub fn canonicalize_locale_into(raw: [u8], mut out: [u8]) -> Option<u64> {
     .Some(len)
 }
 
+/// Canonicalize a raw BCP-47 locale tag into standard casing and separators.
 pub fn canonicalize_locale(raw: str) -> Option<str> {
     let bytes = std.bytes.of_str(raw)
     if bytes.len() == 0 || bytes.len() > MAX_LOCALE_LEN { return .None }
@@ -154,6 +155,7 @@ priv fn join_subtags(parts: [str], count: u64) -> str {
     out
 }
 
+/// Build the ordered BCP-47 fallback chain ending in the given default locale.
 pub fn fallback_chain_with_default(raw: str, default_loc: str) -> Vec<str> {
     let chain = Vec.new<str>()
     if canonicalize_locale(raw) is .Some(canon) {
@@ -196,6 +198,7 @@ pub fn fallback_chain_with_default(raw: str, default_loc: str) -> Vec<str> {
     chain
 }
 
+/// Build the ordered BCP-47 fallback chain ending in English (`en`).
 pub fn fallback_chain(raw: str) -> Vec<str> {
     fallback_chain_with_default(raw, "en")
 }

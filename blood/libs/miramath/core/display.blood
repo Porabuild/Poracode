@@ -76,6 +76,7 @@ pub struct Formula {
     priv length: u64 = 0
 }
 
+/// Create an empty reusable TeX math layout buffer.
 pub fn Formula.new() -> Formula { Formula {} }
 
 // Grow at high-water marks instead of reallocating two exact-sized
@@ -84,6 +85,7 @@ priv fn growth(current: u64, required: u64, maximum: u64) -> u64 {
     std.num.min(maximum, std.num.max(required, std.num.max(current * 2, 16)))
 }
 
+/// Parse and lay out a TeX math expression in inline or display mode.
 pub fn Formula.layout(mut f: Formula, source: str, display: bool = false) -> bool {
     if source.len() > MAX_BYTES { return false }
     let needed = capacity(source.len().to_u32()).to_u64()
@@ -100,16 +102,19 @@ pub fn Formula.layout(mut f: Formula, source: str, display: bool = false) -> boo
     true
 }
 
+/// Return the leading metrics command describing box width, ascent, and descent.
 pub fn Formula.metrics(f: Formula) -> Command {
     if f.length == 0 { return Command {} }
     f.output[0]
 }
 
+/// Borrow the laid-out display-list commands for the current formula.
 pub fn Formula.commands(f: Formula) -> [Command] {
     if f.length == 0 { return f.output[0..0] }
     f.output[1..f.length]
 }
 
+/// Borrow the parsed math AST nodes for the current formula.
 pub fn Formula.nodes(f: Formula) -> [Node] {
     f.nodes[0..f.metrics().rgba.to_u64()]
 }

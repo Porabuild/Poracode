@@ -46,6 +46,7 @@ pub struct PreparedMessage {
     pub theme: Theme
 }
 
+/// Return the number of pre-styled text spans in a prepared message.
 pub fn PreparedMessage.span_count(m: PreparedMessage) -> u64 { m.spans.len() }
 
 /// Reusable scratch buffers for zero-allocation repeated formatting into `StyledSpan`s.
@@ -57,6 +58,7 @@ pub struct RichBuffer {
     pub spans: Vec<StyledSpan>
 }
 
+/// Allocate a reusable scratch buffer for zero-allocation rich message formatting.
 pub fn RichBuffer.new(text_cap: u64 = 1024, run_cap: u64 = 64) -> RichBuffer {
     let t_cap = std.num.max(text_cap, 64)
     let r_cap = std.num.max(run_cap, 8)

@@ -208,11 +208,13 @@ pub fn validate_catalog(blob: [u8]) -> bool {
     true
 }
 
+/// Return the number of entries stored in a compiled catalog blob.
 pub fn catalog_count(blob: [u8]) -> u32 {
     if !valid_header(blob) { return 0 }
     read_u32_le(blob, 12)
 }
 
+/// Return the canonical locale header bytes stored in a compiled catalog blob.
 pub fn catalog_locale(blob: [u8]) -> Option<[u8]> {
     if !valid_header(blob) { return .None }
     let off = read_u32_le(blob, 16).to_u64()
@@ -267,39 +269,49 @@ pub fn resolve_message(primary: [u8], fallback: [u8], ctx: [u8], id: [u8]) -> [u
     id
 }
 
+/// Owned compiled message catalog backed by an immutable binary table.
 pub struct Catalog {
     priv blob: Vec<u8>
 }
 
+/// Compile a gettext `.po` byte slice directly into a binary Catalog.
 pub fn Catalog.from_po(po_bytes: [u8]) -> Option<Catalog> {
     let .Some(blob) = compile_po(po_bytes) else { return .None }
     .Some(Catalog { blob: move blob })
 }
 
+/// Wrap and validate an already-compiled binary catalog buffer.
 pub fn Catalog.from_bytes(move blob: Vec<u8>) -> Option<Catalog> {
     if !validate_catalog(blob.view_of()) { return .None }
     .Some(Catalog { blob: move blob })
 }
 
+/// Borrow the underlying compiled binary catalog bytes.
 pub fn Catalog.as_bytes(c: Catalog) -> [u8] { c.blob.view_of() }
+/// Return the number of compiled messages in the catalog.
 pub fn Catalog.count(c: Catalog) -> u32 { catalog_count(c.blob.view_of()) }
+/// Return the catalog's header locale bytes, if present.
 pub fn Catalog.locale(c: Catalog) -> Option<[u8]> { catalog_locale(c.blob.view_of()) }
 
+/// Look up a translated message by context and message id.
 pub fn Catalog.lookup(c: Catalog, ctx: [u8], id: [u8]) -> Option<[u8]> {
     catalog_lookup(c.blob.view_of(), ctx, id)
 }
 
+/// Multi-locale collection of compiled catalogs with BCP-47 fallback lookup.
 pub struct CatalogBundle {
     priv locales: Vec<str> = []
     priv catalogs: Vec<Catalog> = []
     priv default_locale: str = "en"
 }
 
+/// Create an empty CatalogBundle with the specified fallback default locale.
 pub fn CatalogBundle.new(default_locale: str = "en") -> CatalogBundle {
     let def = canonicalize_locale(default_locale) ?? default_locale.clone()
     CatalogBundle { default_locale: def }
 }
 
+/// Insert or replace a compiled Catalog under the canonicalized locale tag.
 pub fn CatalogBundle.add(mut b: CatalogBundle, locale: str, move cat: Catalog) {
     let key = canonicalize_locale(locale) ?? locale.clone()
     for i in 0u64..b.locales.len() {
@@ -312,12 +324,14 @@ pub fn CatalogBundle.add(mut b: CatalogBundle, locale: str, move cat: Catalog) {
     b.catalogs.push(move cat)
 }
 
+/// Compile and add a gettext `.po` catalog under the specified locale tag.
 pub fn CatalogBundle.add_po(mut b: CatalogBundle, locale: str, po_bytes: [u8]) -> bool {
     let .Some(cat) = Catalog.from_po(po_bytes) else { return false }
     b.add(locale, move cat)
     true
 }
 
+/// Look up a message along the locale's BCP-47 fallback chain.
 pub fn CatalogBundle.lookup(b: CatalogBundle, locale: str, ctx: [u8], id: [u8]) -> Option<[u8]> {
     let chain = fallback_chain_with_default(locale, b.default_locale)
     for ci in 0u64..chain.len() {
@@ -331,6 +345,7 @@ pub fn CatalogBundle.lookup(b: CatalogBundle, locale: str, ctx: [u8], id: [u8]) 
     .None
 }
 
+/// Resolve a translated message along the fallback chain, returning id when absent.
 pub fn CatalogBundle.resolve(b: CatalogBundle, locale: str, ctx: [u8], id: [u8]) -> [u8] {
     if b.lookup(locale, ctx, id) is .Some(val) { return val }
     id

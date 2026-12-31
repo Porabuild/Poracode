@@ -43,13 +43,16 @@ pub struct LiveLayout {
     priv saved: Checkpoint = Checkpoint {}
 }
 
+/// Create an incremental streaming Markdown layout session at the given viewport width.
 pub fn LiveLayout.new(start: u64, width: f32, theme: Theme) -> Option<LiveLayout> {
     if !valid_layout(width, theme) { return .None }
     let flow = Flow { layout: Layout { width } }
     .Some(LiveLayout { start, flow: move flow, theme: theme.clone() })
 }
 
+/// Borrow the current incremental Layout view.
 pub fn LiveLayout.layout(l: LiveLayout) -> view Layout { l.flow.layout }
+/// Consume the streaming session and return the finalized Layout.
 pub fn LiveLayout.finish(move l: LiveLayout) -> Layout { move l.flow.layout }
 
 priv fn paragraph(mut l: LiveLayout, bytes: [u8], i: u64, ctx: Context,

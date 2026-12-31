@@ -62,9 +62,17 @@ class LibraryBoundaryTest(unittest.TestCase):
         self.mutate("core/answer.blood", "42", "ui.Id.root().bits", "non-portable reference")
         self.mutate("core/answer_tests.blood", "42", 'std.sys.Fs.size("sample")', "OS or foreign service")
 
-    def test_widget_requires_its_own_core_and_both_ui_packages(self):
-        for dep in ("poradiff", "ui", "poraui"):
-            self.mutate("ui/package.blood", f'"{dep}"', '"other"', "missing core, UI or PoraUI")
+    def test_widget_requires_its_own_core_and_ui_packages(self):
+        for dep in ("poradiff", "ui"):
+            self.mutate("ui/package.blood", f'"{dep}"', '"other"', "missing core or UI")
+        # PoraUI is optional for pure Blood ui widget packages.
+        path = self.folder / "ui/package.blood"
+        before = path.read_text()
+        path.write_text(before.replace(', Dep { name: "poraui" }', ""))
+        try:
+            self.assertEqual(libraries.audit(self.root), [])
+        finally:
+            path.write_text(before)
 
     def test_public_docs_identity_and_real_assertions_are_required(self):
         self.mutate("README.md", "# Library", " ", "missing standalone documentation")

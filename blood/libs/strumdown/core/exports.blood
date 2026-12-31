@@ -1,14 +1,18 @@
 namespace strumdown
 
+/// Return the stable strumdown C/Wasm ABI version.
 @export("strumdown_abi_version")
 pub fn abi_version() -> u32 { 1 }
 
+/// Return the process heap allocation counter for FFI budget checks.
 @export("strumdown_allocs")
 pub fn allocations() -> u64 { std.perf.heap_allocs() }
 
+/// Return the byte size of one parsed AST Node record.
 @export("strumdown_node_bytes")
 pub fn node_bytes() -> u32 { std.mem.size_of<Node>().to_u32() }
 
+/// Return the byte size of one streaming Cursor record.
 @export("strumdown_stream_bytes")
 pub fn stream_bytes() -> u32 { std.mem.size_of<Cursor>().to_u32() }
 

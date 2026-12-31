@@ -2,6 +2,7 @@ namespace strumdown
 
 // The cursor contains offsets only. A copy can be advanced speculatively,
 // so short foreign output buffers never commit half a patch.
+/// Incremental byte and block commit offsets for streaming Markdown parsing.
 @repr(C)
 @derive(Copy)
 pub struct Cursor {

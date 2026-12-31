@@ -66,6 +66,7 @@ pub struct List {
     priv velocity: f64 = 0.0
 }
 
+/// Build a virtualized list from initial row heights and viewport height.
 pub fn List.new(heights: [f64], viewport: f64) -> Option<List> {
     if !valid_input(heights) || !valid_view(viewport) { return .None }
     let slots = Vec.filled(heights.len() + 2, Slot {})
@@ -73,20 +74,28 @@ pub fn List.new(heights: [f64], viewport: f64) -> Option<List> {
     .Some(List { slots: move slots, viewport })
 }
 
+/// Return the total number of rows in the list.
 pub fn List.len(l: List) -> u64 { l.slots[root(l.slots)].count.to_u64() }
+/// Return the summed pixel height of all rows.
 pub fn List.total(l: List) -> f64 { l.slots[root(l.slots)].sum }
+/// Return the current vertical scroll offset in logical pixels.
 pub fn List.scroll_top(l: List) -> f64 { l.top }
+/// Return the current viewport height in logical pixels.
 pub fn List.height(l: List) -> f64 { l.viewport }
+/// Report whether the viewport is pinned to the bottom edge.
 pub fn List.pinned(l: List) -> bool { l.pinned }
 
+/// Return the geometry of the row at index, if in range.
 pub fn List.row(l: List, index: u64) -> Option<Row> {
     seek(l.slots, .Index(index))
 }
 
+/// Compute the visible row window expanded by the given overscan count.
 pub fn List.window(l: List, overscan: u64 = 0) -> Window {
     visible(l.slots, l.top, l.viewport, overscan)
 }
 
+/// Apply an insert, remove, or height update edit at index.
 pub fn List.edit(mut l: List, index: u64, change: Edit) -> bool {
     if !allowed(l.slots, index, change) { return false }
     if change is .Insert(_) && l.slots[1].right == 0 {

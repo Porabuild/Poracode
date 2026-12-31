@@ -1,11 +1,14 @@
 namespace koralist
 
+/// Return the stable koralist C/Wasm ABI version.
 @export("koralist_abi_version")
 pub fn abi_version() -> u32 { 1 }
 
+/// Return the process heap allocation counter for FFI budget checks.
 @export("koralist_allocs")
 pub fn allocations() -> u64 { std.perf.heap_allocs() }
 
+/// Return the byte size of one Fenwick tree Slot record.
 @export("koralist_slot_bytes")
 pub fn slot_bytes() -> u32 { std.mem.size_of<Slot>().to_u32() }
 
@@ -67,6 +70,7 @@ pub fn change(mut t: [Slot], op: u32, index: u32, value: f64,
     apply_edit(mut t, i, edit, top, view, pin == 1)
 }
 
+/// Compute the target scroll offset for jumping to an indexed row under the requested alignment mode.
 @export("koralist_jump")
 pub fn jump_to(t: [Slot], index: u32, mode: u32, top: f64, view: f64) -> f64 {
     if !valid_arena(t) || !top.is_finite() || !valid_view(view) { return -1.0 }

@@ -1,41 +1,76 @@
 namespace strumdown
 
+/// Maximum accepted Markdown input length in bytes.
 pub const MAX_INPUT: u64 = 1_048_576
+/// Maximum number of AST nodes allowed in a single Document.
 pub const MAX_NODES: u64 = 262_144
+/// Maximum combined text pool size in bytes for a single Document.
 pub const MAX_TEXT: u64 = 8_388_608
+/// Maximum container nesting depth permitted during parsing.
 pub const MAX_DEPTH: u64 = 96
 
+/// AST node kind for a Markdown paragraph block.
 pub const PARAGRAPH: u32 = 1
+/// AST node kind for an ATX or setext heading block.
 pub const HEADING: u32 = 2
+/// AST node kind for a block quote container.
 pub const QUOTE: u32 = 3
+/// AST node kind for an ordered or unordered list container.
 pub const LIST: u32 = 4
+/// AST node kind for a single list item.
 pub const ITEM: u32 = 5
+/// AST node kind for a fenced or indented code block.
 pub const CODE_BLOCK: u32 = 6
+/// AST node kind for a thematic break (horizontal rule).
 pub const THEMATIC: u32 = 7
+/// AST node kind for a GFM table container.
 pub const TABLE: u32 = 8
+/// AST node kind for a GFM table row.
 pub const ROW: u32 = 9
+/// AST node kind for a GFM table cell.
 pub const CELL: u32 = 10
+/// AST node kind for literal inline text.
 pub const TEXT: u32 = 11
+/// AST node kind for emphasized (italic) inline content.
 pub const EMPHASIS: u32 = 12
+/// AST node kind for strongly emphasized (bold) inline content.
 pub const STRONG: u32 = 13
+/// AST node kind for GFM strikethrough inline content.
 pub const STRIKE: u32 = 14
+/// AST node kind for an inline code span.
 pub const CODE: u32 = 15
+/// AST node kind for an inline hyperlink.
 pub const LINK: u32 = 16
+/// AST node kind for an inline image.
 pub const IMAGE: u32 = 17
+/// AST node kind for a soft or hard line break.
 pub const BREAK: u32 = 18
+/// AST node kind for an inline math expression.
 pub const MATH: u32 = 19
+/// AST node kind for a display math block.
 pub const DISPLAY_MATH: u32 = 20
+/// AST node kind for raw inline or block HTML.
 pub const HTML: u32 = 21
+/// AST node kind for an unfinished streaming tail fragment.
 pub const TAIL: u32 = 22
 
+/// Node flag indicating an ordered list.
 pub const ORDERED: u32 = 1
+/// Node flag indicating a tight list without blank lines between items.
 pub const TIGHT: u32 = 2
+/// Node flag indicating a GFM task list item.
 pub const TASK: u32 = 4
+/// Node flag indicating a checked GFM task list item.
 pub const CHECKED: u32 = 8
+/// Node flag indicating a GFM table header row or cell.
 pub const HEADER: u32 = 16
+/// Node flag marking a validated safe link/image destination.
 pub const SAFE: u32 = 32
+/// Node flag indicating an autolink.
 pub const AUTO: u32 = 64
+/// Node flag indicating a hard line break.
 pub const HARD: u32 = 128
+/// Node flag marking an unclosed streaming construct.
 pub const PENDING: u32 = 256
 
 /// Preorder, with an exclusive subtree end. All ranges count UTF-8 bytes.
@@ -56,14 +91,18 @@ pub struct Node {
     pub value: u32 = 0
 }
 
+/// Arena-backed parsed Markdown AST and normalized text pool.
 pub struct Document {
     priv nodes: Vec<Node> = []
     priv pool: Vec<u8> = []
 }
 
+/// Borrow the slice of parsed AST nodes in the document.
 pub fn Document.nodes(d: Document) -> [Node] { d.nodes.view_of() }
+/// Borrow the normalized UTF-8 text pool backing all nodes.
 pub fn Document.pool(d: Document) -> [u8] { d.pool.view_of() }
 
+/// Return the primary UTF-8 text slice owned by node n.
 pub fn Document.text(d: Document, n: Node) -> [u8] {
     let pos = n.text.to_u64()
     let end = pos + n.length.to_u64()
@@ -71,6 +110,7 @@ pub fn Document.text(d: Document, n: Node) -> [u8] {
     d.pool[pos..end]
 }
 
+/// Return the auxiliary UTF-8 slice (such as link URL or code info string) for node n.
 pub fn Document.aux(d: Document, n: Node) -> [u8] {
     let pos = n.aux.to_u64()
     let end = pos + n.size.to_u64()

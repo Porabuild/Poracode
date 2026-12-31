@@ -187,6 +187,7 @@ pub enum Glyph {
     Syringe
     Telescope
     Tent
+    TestTubes
     Thermometer
     Tornado
     TowerControl
@@ -211,9 +212,9 @@ pub enum Glyph {
     Wine
 }
 
-pub const GLYPH_COUNT:u64=205
+pub const GLYPH_COUNT:u64=206
 pub const PROJECT_GLYPH_COUNT:u64=313
-pub const IMPORTED_ICON_COUNT:u64=513
+pub const IMPORTED_ICON_COUNT:u64=514
 
 @derive(Copy, Eq)
 pub enum Lucide { Builtin {icon:poraui.theme.IconName}, Extra {icon:Glyph} }
@@ -480,6 +481,7 @@ pub fn Lucide.parse(name:str) -> Option<Lucide> {
         "Target"=>.Some(.Builtin(.Target))
         "Terminal"=>.Some(.Builtin(.Terminal))
         "TestTubeDiagonal"=>.Some(.Builtin(.TestTubeDiagonal))
+        "TestTubes"=>.Some(.Extra(.TestTubes))
         "TextWrap" | "WrapText"=>.Some(.Builtin(.WrapText))
         "ThumbsDown"=>.Some(.Builtin(.ThumbsDown))
         "ThumbsUp"=>.Some(.Builtin(.ThumbsUp))
@@ -1049,28 +1051,29 @@ pub fn Glyph.at(index:u64) -> Option<Glyph> {
         180=>.Some(.Syringe)
         181=>.Some(.Telescope)
         182=>.Some(.Tent)
-        183=>.Some(.Thermometer)
-        184=>.Some(.Tornado)
-        185=>.Some(.TowerControl)
-        186=>.Some(.ToyBrick)
-        187=>.Some(.Tractor)
-        188=>.Some(.TrainFront)
-        189=>.Some(.Trash)
-        190=>.Some(.TreePine)
-        191=>.Some(.Triangle)
-        192=>.Some(.Trophy)
-        193=>.Some(.Tv)
-        194=>.Some(.Umbrella)
-        195=>.Some(.Unlink)
-        196=>.Some(.Usb)
-        197=>.Some(.Utensils)
-        198=>.Some(.VolumeX)
-        199=>.Some(.WalletCards)
-        200=>.Some(.Wand)
-        201=>.Some(.Watch)
-        202=>.Some(.Waves)
-        203=>.Some(.Wind)
-        204=>.Some(.Wine)
+        183=>.Some(.TestTubes)
+        184=>.Some(.Thermometer)
+        185=>.Some(.Tornado)
+        186=>.Some(.TowerControl)
+        187=>.Some(.ToyBrick)
+        188=>.Some(.Tractor)
+        189=>.Some(.TrainFront)
+        190=>.Some(.Trash)
+        191=>.Some(.TreePine)
+        192=>.Some(.Triangle)
+        193=>.Some(.Trophy)
+        194=>.Some(.Tv)
+        195=>.Some(.Umbrella)
+        196=>.Some(.Unlink)
+        197=>.Some(.Usb)
+        198=>.Some(.Utensils)
+        199=>.Some(.VolumeX)
+        200=>.Some(.WalletCards)
+        201=>.Some(.Wand)
+        202=>.Some(.Watch)
+        203=>.Some(.Waves)
+        204=>.Some(.Wind)
+        205=>.Some(.Wine)
         _=>.None
     }
 }
@@ -1261,6 +1264,7 @@ fn Glyph.with_path(symbol:Glyph,emit:(str)->()) {
         .Syringe=>emit(r#"L\0<0d0D0LZ0F0`0@0L^0J0IJ^VCIJ^VGJ`VDJ`VBV^VLBV^VAJ]JCAJ]J?J[J?JXJAJVVLAJVVV0B0LJ0N0R0V0LB0^0<0d0LT0@0`0L0"#)
         .Telescope=>emit(r#"LL8Po?aSXC?aSX>aSf=bS>=SR>L=SR><OMkC<OMk<>Lf<dK`=gKIL=gKIXhBQLS8OP[bMYLX0b0QcUUCXnChXLA_Y_?T[h?2L[h?2^4>OC^4>O_8>>`>>h`O?lL`O?lcQL4CcQL4cbM8c8N>b4NOLb4NO_hO2C_hO2]_OT[TNA[2L8L[2L8XnChLDDIAFSR;LH0b0N=UUOP0R0<0"#)
         .Tent=>emit(r#"L?0b0T0>0La0b0L0>0LW0b0P0V0LP0V0I0b0L<0b0d0b0"#)
+        .TestTubes=>emit(r#"LJ0<0J0_0CJ0_0J0`EINaVHRbRCHRbRGVcNFEd0E0d0CE0d0C[d0BJcNANbRCANbR@RaV@0`E@0_0L@0_0@0<0L`0<0`0_0C`0_0`0`E_NaV^RbRC^RbR]VcN\Ed0[0d0C[0d0Y[d0XJcNWNbRCWNbRVRaVV0`EV0_0LV0_0V0<0L>0<0L0<0LT0<0b0<0LJ0X0@0X0L`0X0V0X0"#)
         .Thermometer=>emit(r#"LT0@0T0U5CT0U5W9ViX[ZUW_^5CW_^5VcaUSXd1P0d1CP0d1LHd1I=aUHA^5CHA^5GEZUHgViL0U5LL0U5L0@0CL0@0L0=cMc<0P0<0CP0<0R=<0T0=cT0@0"#)
         .Tornado=>emit(r#"Lb0@0>0@0L\0H0D0H0L^0P0J0P0LX0X0L0X0LN0`0J0`0"#)
         .TowerControl=>emit(r#"L\JPS`0D0L`0D0@0D0L@0D0CVPSCCVPSCfQIDWQoEPR0LEPR0ZPR0CZPR0[IR0\;QJ\KPSL\KPS\JPSLH0R0H0d0LX0d0X0R0LJ0D0L0R0LV0D0T0R0LP0D0P0<0LR0<0N0<0"#)

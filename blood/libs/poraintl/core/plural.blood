@@ -327,11 +327,13 @@ priv fn abs_i64(n: i64) -> u64 {
     }
 }
 
+/// Evaluate the CLDR cardinal plural category for an integer value.
 pub fn plural_cardinal_int(locale: [u8], n: i64) -> PluralCategory {
     let tag = parse_lang_tag(locale)
     eval_cardinal(tag, Operands { i: abs_i64(n) })
 }
 
+/// Evaluate the CLDR cardinal plural category for a floating-point value with explicit fraction digits.
 pub fn plural_cardinal(locale: [u8], n: f64, frac_digits: u8) -> PluralCategory {
     if !n.is_finite() { return .Other }
     let tag = parse_lang_tag(locale)
@@ -339,11 +341,13 @@ pub fn plural_cardinal(locale: [u8], n: f64, frac_digits: u8) -> PluralCategory 
     eval_cardinal(tag, op)
 }
 
+/// Evaluate the CLDR ordinal plural category for an integer value.
 pub fn plural_ordinal_int(locale: [u8], n: i64) -> PluralCategory {
     let tag = parse_lang_tag(locale)
     eval_ordinal(tag.lang, abs_i64(n))
 }
 
+/// Evaluate either cardinal or ordinal CLDR plural category for a numeric value.
 pub fn plural_category(locale: [u8], kind: PluralType, n: f64, frac_digits: u8) -> PluralCategory {
     if !n.is_finite() { return .Other }
     match kind {

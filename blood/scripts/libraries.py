@@ -81,8 +81,8 @@ def audit(root: Path) -> list[str]:
                     findings.append(f"presentation dependency in {expected}")
                 if re.search(r"\b(?:c_sources|frameworks|libs|c_flags)\s*:", spec):
                     findings.append(f"foreign import in {expected}")
-            elif not {name, "ui", "poraui"}.issubset(dependencies):
-                findings.append(f"missing core, UI or PoraUI dependency in {expected}")
+            elif not {name, "ui"}.issubset(dependencies):
+                findings.append(f"missing core or UI dependency in {expected}")
             tests = implementations = 0
             for source in sorted(directory.rglob("*.blood")):
                 if source == manifest or source.is_symlink():
