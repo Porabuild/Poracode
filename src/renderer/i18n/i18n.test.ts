@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { bootstrapAppLocaleFromCache, i18n } from "./i18n";
+import { bootstrapAppLocaleFromCache, dynamicActivate, i18n } from "./i18n";
 
 const CACHE_KEY = "poracode-shared-settings";
 
@@ -8,16 +8,25 @@ describe("bootstrapAppLocaleFromCache", () => {
     localStorage.clear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     localStorage.clear();
     // Restore the source locale so sibling tests render in English.
-    i18n.activate("en");
+    await dynamicActivate("en");
   });
 
   it("activates the explicit cached locale before mount", async () => {
     localStorage.setItem(CACHE_KEY, JSON.stringify({ locale: "es" }));
     await bootstrapAppLocaleFromCache();
     expect(i18n.locale).toBe("es");
+    expect(document.documentElement.lang).toBe("es");
+  });
+
+  it("keeps the document language on the newest locale even when an import finishes late", async () => {
+    await Promise.all([dynamicActivate("ja"), dynamicActivate("en")]);
+    expect(document.documentElement.lang).toBe("en");
+    expect(i18n.locale).toBe("en");
+    await dynamicActivate("zh-CN");
+    expect(document.documentElement.lang).toBe("zh-CN");
   });
 
   it("falls back to the source locale when no cache exists", async () => {
@@ -36,4 +45,21 @@ describe("bootstrapAppLocaleFromCache", () => {
     await expect(bootstrapAppLocaleFromCache()).resolves.toBeUndefined();
     expect(i18n.locale).toBe("en");
   });
+});
+
+it("loads every Blood-only message in every locale", async () => {
+  const { SUPPORTED_LOCALES } = await import("@/shared/locale");
+  const { bloodMessages } = await import("./i18n");
+  try {
+    expect(bloodMessages).toHaveLength(48);
+    for (const locale of SUPPORTED_LOCALES) {
+      await dynamicActivate(locale);
+      expect(document.documentElement.lang).toBe(locale);
+      for (const descriptor of bloodMessages) {
+        expect(i18n.messages[descriptor.id], `${locale}: ${descriptor.id}`).toBeDefined();
+      }
+    }
+  } finally {
+    await dynamicActivate("en");
+  }
 });

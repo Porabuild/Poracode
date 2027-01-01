@@ -280,6 +280,8 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     h.redraw()
     let remove = "surface/delete-automation/place/panel"
     assert h.find(remove).is_some()
+    assert h.find("$remove/title/leading/icon").is_some()
+    assert h.find("$remove/title/close/action").is_none()
     assert h.click("$remove/actions/cancel/action")
     h.redraw()
     let _ = h.settle(90)

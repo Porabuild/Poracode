@@ -1090,6 +1090,9 @@ describe("McpServersManager", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Delete memory" }));
+    expect(sourceLoad).not.toHaveBeenCalled();
+    const alert = screen.getByRole("alertdialog", { name: "Delete memory" });
+    fireEvent.click(within(alert).getByRole("button", { name: "Delete" }));
     await act(async () => {});
 
     expect(sourceSave).toHaveBeenCalledExactlyOnceWith([teammate], [server, teammate]);
@@ -1202,6 +1205,9 @@ describe("McpServersManager", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Delete memory" }));
+    expect(sourceLoad).not.toHaveBeenCalled();
+    const alert = screen.getByRole("alertdialog", { name: "Delete memory" });
+    fireEvent.click(within(alert).getByRole("button", { name: "Delete" }));
     await act(async () => {});
 
     expect(sourceSave).not.toHaveBeenCalled();
@@ -1600,4 +1606,20 @@ describe("McpServersManager", () => {
       projectLocation,
     });
   });
+});
+
+it("never writes when MCP deletion is cancelled or the displayed server changes", async () => {
+  const onUserChange = vi.fn<(servers: McpServer[]) => void>();
+  const view = render(managerElement({ userServers: [server], onUserChange }));
+  const ask = () => fireEvent.click(screen.getByRole("button", { name: "Delete memory" }));
+  ask();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  ask();
+  view.rerender(
+    managerElement({ userServers: [{ ...server, name: "replacement" }], onUserChange }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  await act(async () => {});
+  expect(onUserChange).not.toHaveBeenCalled();
 });

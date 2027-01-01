@@ -32,23 +32,33 @@ pub fn presentation_tab(id:ui.Id) -> bool {
     id==presentation_tab_id(true) || id==presentation_tab_id(false)
 }
 
-priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
+// Include the icon, gap and both insets in the tab's intrinsic width.
+priv fn mode_width(s:Model,mut v:ui.View<Msg>,name:view str,minimum:f32) -> f32 {
+    let font=ui.Font {size_pt:11.0,face:ui.FACE_SEMIBOLD,explicit_face:true}
+    std.f32.max(minimum,std.f32.ceil(advance(s,mut v,name,font))+30.0)
+}
+
+priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool, available:f32=0.0) {
     let t = page_theme(s)
     let chat=s.connection.draft_chat(s.composer.current.selection)
     let revision=s.connection.model_revision
+    let chat_width=mode_width(s,mut v,s.catalog.text("Chat"),if small {58.0} else {67.5})
+    let cli_width=mode_width(s,mut v,s.catalog.text("CLI"),if small {58.0} else {67.5})
+    let reserved=if !small {chat_width+cli_width+8.0} else if chat {chat_width+4.0} else {cli_width+4.0}
+    let project_room=std.f32.max(28.0,(if available>0.0 {available} else {v.width()})-reserved)
     v.row("target", ui.Box { h: .Fixed(if small {44.0} else {26.0}), align: .Center, gap: 1.0, pad:ui.Insets {right:2.0} }) { mut v =>
         let button = ActionStyle { size: 11.0, height: 24.0, glyph: 12.0, face: ui.FACE_SEMIBOLD, gap:4.0, inset:6.0 }
         if s.project_index() is .Some(i) {
             let item = s.connection.workspace.projects[i]
             let width = std.f32.clamp(advance(s,mut v,item.name,ui.Font {size_pt:11.0,face:ui.FACE_SEMIBOLD,explicit_face:true})+44.0,72.0,if small {134.0} else {186.0})
             action(mut v, "project", s.catalog.text("Switch project"), item.name, t, ActionStyle {
-                project_context:!small,icon: .Some(.FolderOpen), trailing: .Some(.ChevronDown), width, height:if small {44.0} else {24.0}, muted_icon:true, active: s.composer.menu == .Project, ..button
+                project_context:!small,icon: .Some(.FolderOpen), trailing: .Some(.ChevronDown), width:std.f32.min(width,project_room), height:if small {44.0} else {24.0}, muted_icon:true, active: s.composer.menu == .Project, ..button
             }, .Show(.Project))
         } else {
             action(mut v, "add", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t,
-                ActionStyle { icon: .Some(.FolderPlus), width: 134.0, ..button }, .AddProject)
+                ActionStyle { icon: .Some(.FolderPlus), width:std.f32.min(134.0,project_room), ..button }, .AddProject)
         }
-        if s.surface != .Desktop && !s.connection.label.is_empty() && v.width() > 338.0 {
+        if s.surface != .Desktop && !s.connection.label.is_empty() && v.width() > 338.0 && project_room>202.0 {
             draw_icon(mut v, "host", .Server, 12.0, t.muted, "")
             // Keep the host on one baseline. Long labels yield space to
             // the mode switch, including translated names on narrow cards.
@@ -69,7 +79,7 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             }
             action(mut v,"surface",title,name,pill,ActionStyle {
                 icon:.Some(if chat {.MessageSquare} else {.Terminal}),center:true,
-                width:58.0,gap:metrics.composer_mode_gap,radius:metrics.composer_mode_radius,active:true,disabled:target.is_none(),..button
+                width:if chat {chat_width} else {cli_width},gap:metrics.composer_mode_gap,radius:metrics.composer_mode_radius,active:true,disabled:target.is_none(),..button
             },.ChatMode {chat:!chat,revision})
             return
         }
@@ -88,7 +98,7 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             } else {t}
             action(mut v,key,s.catalog.text("Thread mode"),name,tab_theme,ActionStyle {
                 icon: .Some(if gui { .MessageSquare } else { .Terminal })
-                width: 67.5, center: true, muted: gui != chat, disabled: !supported, toggle:.Some(gui==chat), tab:true, ..button
+                width:if gui {chat_width} else {cli_width}, center: true, muted: gui != chat, disabled: !supported, toggle:.Some(gui==chat), tab:true, ..button
             },.ChatMode {chat:gui,revision})
         }
     }
@@ -144,7 +154,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
     v.col("compose", ui.Box { w: .Fixed(width), gap: if small && draft {4.0} else if small {14.0} else {6.0} }) { mut v =>
         let show_context=!draft && !small && s.context_visible()
         if show_context && s.context_window.expanded {context_dock(s,mut v,t,width)}
-        if draft { project_choice(s, mut v, small) }
+        if draft { project_choice(s, mut v, small,width) }
         attachment_rows(s,mut v,width,t)
         if s.composer.current.invalid || s.composer.current.blocked {
             poraui.field_error(mut v, "error", s.catalog.text("Could not open this thread. Try again."), t)

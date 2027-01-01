@@ -204,6 +204,11 @@ msgstr "{0, plural, one {个计划} other {个计划}}"
 msgid "{0, plural, one {target} other {targets}}"
 msgstr "{0, plural, one {目标} other {目标}}"
 
+#. placeholder {0}: members.size
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "{0, plural, one {This permanently deletes # thread.} other {This permanently deletes # threads.}}"
+msgstr "{0, plural, one {将永久删除 # 个对话。} other {将永久删除 # 个对话。}}"
+
 #. placeholder {0}: props.checkpointGuard.sharedThreadCount
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "{0, plural, other {# other chats use this same tree. File restore could overwrite their changes.}}"
@@ -568,6 +573,10 @@ msgstr "{0}个月前"
 msgid "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again."
 msgstr "{agent} 报告身份验证成功，但 Poracode 无法验证。请直接配置 {agent}，然后重试。"
 
+#: src/renderer/i18n/i18n.ts
+msgid "{agent}: {status}. Hover for status details."
+msgstr "{agent}：{status}。悬停查看状态详情。"
+
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {最多 # 个代理} other {最多 # 个代理}}"
@@ -675,6 +684,14 @@ msgstr "本周子代理运行 {count, plural, one {# 次} other {# 次}} (+{delt
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "本周工作流运行 {count, plural, one {# 次} other {# 次}}"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{count} changed files"
+msgstr "{count} 个文件已更改"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{count} devices"
+msgstr "{count} 台设备"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -793,6 +810,10 @@ msgstr "{label}用法 — 打开用法面板"
 msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
 msgstr "{label}。无法从 {0} 获取；领先和落后的数量可能已过期。"
 
+#: src/renderer/i18n/i18n.ts
+msgid "{max} limit"
+msgstr "上限 {max}"
+
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "{maxLabel}上下文"
@@ -820,6 +841,10 @@ msgstr "{missingAuthLabel}需要身份验证。"
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "{models} models"
 msgstr "{models} 个模型"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{months}mo ago"
+msgstr "{months} 个月前"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1010,6 +1035,10 @@ msgstr "{updateLabel}更新为 v{resolvedLatest}。"
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used} tokens"
 msgstr "{used} 令牌"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{used} used"
+msgstr "已使用 {used}"
 
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used}/{budget} tokens"
@@ -1762,6 +1791,10 @@ msgstr "添加文件、拖放到此处或粘贴图片"
 msgid "Add folder"
 msgstr "添加文件夹"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Add local line note"
+msgstr "添加本地行笔记"
+
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 msgid "Add marketplace"
 msgstr "添加市场"
@@ -1778,6 +1811,10 @@ msgstr "添加模型"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Add model…"
 msgstr "添加模型…"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Add note"
+msgstr "添加笔记"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Add one manually or import from another agent."
@@ -4120,6 +4157,10 @@ msgstr "选择文件…"
 msgid "Choose import destination"
 msgstr "选择导入目标"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Choose option"
+msgstr "选择选项"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Choose or enter a model ID"
 msgstr "选择或输入模型 ID"
@@ -4401,6 +4442,7 @@ msgstr "克隆…"
 
 #: src/renderer/components/common/BottomSheet.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/common/Modal.tsx
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
@@ -5510,6 +5552,14 @@ msgstr "Cookie"
 msgid "Copied"
 msgstr "已复制"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Copied link"
+msgstr "已复制链接"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Copied number"
+msgstr "已复制编号"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copied raw TCP address + connect ticket (LAN only) — send the ticket as the first line."
 msgstr "已复制原始 TCP 地址 + 连接票据（仅限局域网）— 请将票据作为第一行发送。"
@@ -5751,6 +5801,10 @@ msgstr "无法关联拉取请求。"
 msgid "Could not load pull requests for {0}."
 msgstr "无法加载 {0} 的拉取请求。"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Could not load pull requests for {project}."
+msgstr "无法加载 {project} 的拉取请求。"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests."
 msgstr "无法加载拉取请求。"
@@ -5884,6 +5938,10 @@ msgstr "无法安装 {0}。"
 msgid "Couldn't list repositories."
 msgstr "无法列出存储库。"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Couldn't load branches."
+msgstr "无法加载分支。"
+
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 msgid "Couldn’t load earlier messages"
 msgstr "无法加载更早的消息"
@@ -5943,6 +6001,10 @@ msgstr "无法读取分支。"
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Couldn't save memory."
 msgstr "无法保存记忆。"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Couldn't save project notes."
+msgstr "无法保存项目笔记。"
 
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Couldn't save the shortcut."
@@ -6500,6 +6562,10 @@ msgstr "调试团队"
 msgid "Decline"
 msgstr "拒绝"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Decrease"
+msgstr "减少"
+
 #: src/renderer/components/providers/settings/ClaudeProfileSettingsModel.ts
 msgid "DeepSeek"
 msgstr "DeepSeek"
@@ -6614,6 +6680,7 @@ msgstr "将工作委派给其他 AI 智能体。"
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/repositories/RemoveThreadsDialog.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
@@ -7085,10 +7152,18 @@ msgstr "用语音输入提示，无需打字"
 msgid "Dictation preview"
 msgstr "听写预览"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Diff"
+msgstr "差异"
+
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Diff options"
 msgstr "差异选项"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Diff stats unavailable — retrying"
+msgstr "无法获取差异统计，正在重试"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Differs on {names}"
@@ -8000,6 +8075,10 @@ msgstr "请输入有效的项目绝对路径。"
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "请输入有效的 HTTP 或 HTTPS URL。"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Enter a valid name."
+msgstr "请输入有效名称。"
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Enter a valid project name."
 msgstr "请输入有效的项目名称。"
@@ -8120,6 +8199,10 @@ msgstr "错误"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "预计结束 {endTimeText}（剩余约 {remainingText}）"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Estimate completion"
+msgstr "估算完成时间"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Estimate cost from local logs at public API rates."
@@ -8136,6 +8219,14 @@ msgstr "按标价估算。部分用量没有已知价格。"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "估算采用已保存的按日期记录的每百万 Token 美元 API 标价，不含订阅、折扣、工具费用和税费。"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Estimating…"
+msgstr "正在估算…"
+
+#: src/renderer/i18n/i18n.ts
+msgid "ETA"
+msgstr "预计完成时间"
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9053,6 +9144,14 @@ msgstr "文件夹名称"
 msgid "Folder not found"
 msgstr "未找到文件夹"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Folder path"
+msgstr "文件夹路径"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Folder path on the project's machine"
+msgstr "项目所在计算机上的文件夹路径"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
@@ -9330,6 +9429,10 @@ msgstr "Gemini 会将 GEMINI_CLI_HOME 设为下方目录来运行此配置文件
 msgid "General"
 msgstr "一般"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Generate"
+msgstr "生成"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Generate commit message"
 msgstr "生成提交消息"
@@ -9454,6 +9557,10 @@ msgstr "GitHub 星标"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "已达到 GitHub 的请求频率限制。请稍后重试。"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
+msgstr "Gitignored 文件从主项目复制到每个新工作树中。 Gitignore 风格的模式，每行一个（例如 .env.*）。"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
@@ -10410,6 +10517,10 @@ msgstr "HTML 代码块不完整。仅显示源码。"
 msgid "Incomplete visual block. Showing source only."
 msgstr "可视化代码块尚未完成。仅显示源代码。"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Increase"
+msgstr "增加"
+
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Indexing saved messages…"
 msgstr "正在为已保存的消息建立索引…"
@@ -10626,6 +10737,10 @@ msgstr "在 {environment} 中安装 Grok Build SDK"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Install managed skills into {0}."
 msgstr "将托管技能安装到{0}。"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Install managed skills into {targetLabel}."
+msgstr "将托管技能安装到 {targetLabel}。"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
@@ -10870,6 +10985,10 @@ msgstr "作业"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "JSON"
 msgstr "JSON"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Judge with AI"
+msgstr "用 AI 评判"
 
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Judging…"
@@ -11871,6 +11990,10 @@ msgstr "当所有任务标签均匹配时，手动路由会覆盖已学习的路
 msgid "Mark {0} done"
 msgstr "将 {0} 标记为完成"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Mark {0} viewed"
+msgstr "将 {0} 标为已查看"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Mark All Done"
@@ -12334,6 +12457,10 @@ msgstr "已将实验优胜者合并到 {sourceBranch}。"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Merging is blocked"
 msgstr "合并被阻止"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Merging winner…"
+msgstr "正在合并胜者…"
 
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
 msgid "Message actions"
@@ -13764,6 +13891,10 @@ msgstr "暂无结果。"
 msgid "No retries"
 msgstr "不重试"
 
+#: src/renderer/i18n/i18n.ts
+msgid "No review guide yet."
+msgstr "暂无评审指南。"
+
 #: src/renderer/views/PullRequestsOverlay/summary/RailReviewers.tsx
 msgid "No reviewers requested"
 msgstr "未请求任何审查者"
@@ -13828,6 +13959,10 @@ msgstr "未检测到语音。"
 msgid "No staged changes"
 msgstr "没有暂存的更改"
 
+#: src/renderer/i18n/i18n.ts
+msgid "No state changes"
+msgstr "状态无变化"
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "No status reported by this machine yet."
 msgstr "此设备尚未报告状态。"
@@ -13879,6 +14014,10 @@ msgstr "没有报告窗口"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "No workflow runs found."
 msgstr "未找到工作流运行记录。"
+
+#: src/renderer/i18n/i18n.ts
+msgid "No workspace metadata."
+msgstr "没有工作区元数据。"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
@@ -15445,6 +15584,10 @@ msgstr "插件"
 msgid "Plugin folder"
 msgstr "插件文件夹"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Plugin name"
+msgstr "插件名称"
+
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 msgid "Plugin review"
 msgstr "插件审查"
@@ -15702,6 +15845,10 @@ msgstr "PR 检查项"
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "PR 数据不可用；缓存的结果可能已过期。"
+
+#: src/renderer/i18n/i18n.ts
+msgid "PR number or URL"
+msgstr "PR 编号或网址"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "PR options"
@@ -16810,6 +16957,10 @@ msgstr "正在刷新{0}身份验证状态。"
 msgid "Refreshing {env} {0} authentication status."
 msgstr "正在刷新{env}{0}身份验证状态。"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Refreshing…"
+msgstr "正在刷新…"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 msgid "Registry"
 msgstr "注册表"
@@ -16962,6 +17113,7 @@ msgstr "从面板中删除{label}"
 msgid "Remove {name}"
 msgstr "移除 {name}"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 msgid "Remove {name}?"
 msgstr "移除 {name}？"
@@ -17968,6 +18120,10 @@ msgstr "审查指南"
 msgid "Review guide instructions"
 msgstr "审查指南指令"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Review guides require a scoped forge connection."
+msgstr "评审指南需要具备相应权限的代码托管服务连接。"
+
 #: src/renderer/views/AutomationsView/hooks/useAutomationPresets.ts
 msgid "Review my recent work and summarize today's priorities and next steps."
 msgstr "查看我最近的工作，并总结今天的优先事项和后续步骤。"
@@ -18010,6 +18166,10 @@ msgstr "需要审查"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Review submitted"
 msgstr "已提交评审"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Review thread"
+msgstr "评审讨论串"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -18272,9 +18432,17 @@ msgstr "正在运行"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "在删除工作树之前运行（例如，<0>rm -rf node_modules</0>）。"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
+msgstr "在删除工作树之前运行（例如，rm -rf node_modules）。"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "创建新工作树后在终端中运行（例如，<0>pnpm install</0>）。"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
+msgstr "创建新工作树后在终端中运行（例如，pnpm install）。"
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Runs in the project folder without asking for approval."
@@ -19032,6 +19200,10 @@ msgstr "发送"
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 msgid "Send a message..."
 msgstr "发送消息..."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Send error reports to Sentry."
+msgstr "向 Sentry 发送错误报告。"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -20390,6 +20562,10 @@ msgstr "状态更新来自 CLI 挂钩插件。"
 msgid "Status:"
 msgstr "状态："
 
+#: src/renderer/i18n/i18n.ts
+msgid "Status: {status}"
+msgstr "状态：{status}"
+
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "stdio (local command)"
 msgstr "stdio（本地命令）"
@@ -20831,6 +21007,10 @@ msgstr "同步选项"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Sync right panel to active thread"
 msgstr "将右侧面板与活动线程同步"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Sync viewed files"
+msgstr "同步已查看的文件"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Synced"
@@ -22015,6 +22195,10 @@ msgstr "此分支已在仓库中检出"
 msgid "This branch is behind {0}."
 msgstr "此分支落后于 {0}。"
 
+#: src/renderer/i18n/i18n.ts
+msgid "This branch is behind {baseBranch}."
+msgstr "此分支落后于 {baseBranch}。"
+
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
 msgstr "此版本未包含锁屏时的计算机操作安装程序。"
@@ -22024,6 +22208,7 @@ msgid "This candidate's response is too large to compare. Split the experiment o
 msgstr "该候选项的响应过大，无法进行比较。请拆分实验或缩短对话记录。"
 
 #: src/renderer/components/composer/ImageLightboxView.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "此操作无法撤销。"
@@ -23563,6 +23748,10 @@ msgstr "取消固定"
 msgid "Unpin workflow"
 msgstr "取消固定工作流"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Unplaced review notes"
+msgstr "未定位的评审笔记"
+
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Unpriced"
 msgstr "无价格"
@@ -24042,6 +24231,10 @@ msgstr "使用检测到的会话？"
 msgid "Use Devin's main account"
 msgstr "使用 Devin 的主账户"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Use global"
+msgstr "使用全局设置"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"
 msgstr "使用全局设置（关闭）"
@@ -24270,6 +24463,10 @@ msgstr "查看渲染结果"
 #: src/renderer/views/AutomationsView/results/ResultsList.tsx
 msgid "View result for {name}"
 msgstr "查看“{name}”的结果"
+
+#: src/renderer/i18n/i18n.ts
+msgid "View results"
+msgstr "查看结果"
 
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
@@ -24708,6 +24905,10 @@ msgstr "已工作 {elapsed}"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Workflow"
 msgstr "工作流程"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Workflow actions"
+msgstr "工作流操作"
 
 #: src/renderer/views/GitHubActionsView/useGitHubActionsViewModel.ts
 msgid "Workflow cancellation requested."

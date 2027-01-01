@@ -47,19 +47,12 @@ fn Model.open_chat(mut s: Model, at: u64) {
 pub fn Model.open_search_palette(mut s: Model, origin: str) {
     s.navigation.palette.open(origin)
     s.navigation.menu = .Search
-    let scope = s.navigation_search_scope(.View)
-    s.navigation.file_search.set_input(state.FileSearchInput {
-        enabled: true
-        query: s.navigation.query.clone()
-        scope: state.FileSearchScope {
-            project_id: scope.project_id
-            worktree_path: scope.worktree_path
-            worktree_branch: scope.worktree_branch
-        }
-    })
-    s.navigation.conversation_search.set_input(state.ConversationSearchInput {
-        query: s.navigation.query.clone(), enabled: true
-    })
+    s.search_ui.owner=.Some(state.CatalogAuthority.capture(s.connection))
+    s.search_ui.origin=s.keys.focus
+    s.search_ui.context=input_context(s,s.keys.focus,s.keys.input)
+    s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
+    s.navigation.conversation_search.sync_hosts([state.ConversationHostRegistration {}])
+    s.search_ui.rows=palette_results(s)
 }
 
 @derive(Copy, Eq)
@@ -70,7 +63,7 @@ pub fn Model.navigation_search_scope(s: Model, focus: SearchScopeFocus) -> state
     let wt_path = ""
     let wt_branch = ""
     for row in s.connection.workspace.threads {
-        if row.id == s.connection.timeline.thread {
+        if row.id == s.connection.timeline.thread && row.project==view_project && s.page==.Conversation {
             wt_path = row.worktree.clone()
             wt_branch = row.worktree_branch.clone()
             break
@@ -82,13 +75,17 @@ pub fn Model.navigation_search_scope(s: Model, focus: SearchScopeFocus) -> state
         thread_worktree_path: wt_path
         thread_worktree_branch: wt_branch
         editor_visible
-        editor_project_id: if editor_visible { view_project.clone() } else { "" }
+        editor_project_id: if editor_visible {s.git.repo.project.clone()} else {""}
+        editor_worktree_path: if editor_visible {s.git.repo.worktree.clone()} else {""}
         focused_tree: focus == .FileTree
-        files_project_id: view_project
+        files_project_id: if focus==.FileTree {s.git.repo.project.clone()} else {view_project}
+        files_worktree_path: if focus==.FileTree {s.git.repo.worktree.clone()} else {""}
     })
 }
 
 pub fn Model.close_navigation(mut s: Model) {
+    s.release_search_reads()
+    s.search_ui=SearchPaletteUi {revision:s.search_ui.revision+1}
     s.navigation.palette.close()
     s.navigation.file_search.reset()
     s.navigation.conversation_search.reset()
@@ -185,31 +182,9 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
         }
         return
     }
+    if menu==.Search {search_palette(s,mut v,t);return}
     modal(s, mut v, "navigate", s.catalog.text(label), t, poraui.Panel { header_icon: .Some(icon) }, Msg.Dismiss) { mut v =>
-        if menu == .Search {
-            app_input(s,mut v, "query", s.catalog.text("Search"), s.navigation.query, t,
-                poraui.Input { clearable: true }) { move text => .FindThread(move text) }
-            v.scroll("results", ui.Box { h: .Fixed(size), gap: 2.0 }) { mut v =>
-                if s.navigation.project_settings && s.project_index().is_some() && s.selected_project!="__lightcode_home__" {
-                    let label=s.catalog.text("Open Project Settings")
-                    action(mut v,"project-settings",label,label,t,ActionStyle {
-                        icon:.Some(.Settings2),height:if compact(s.surface,v.width()) {44.0} else {32.0}
-                    },.ProjectOptions(.Open))
-                }
-                thread_rows(s,mut v,false)
-                let msg_banner = state.conversation_search_results_banner(state.SearchResultsBannerInput {
-                    hit_count: s.navigation.conversation_search.visible_count()
-                    messages_failed: s.navigation.conversation_search.any_failed()
-                    messages_have_more: s.navigation.conversation_search.has_more()
-                })
-                if !msg_banner.truncation_notice.is_empty() {
-                    v.text("search-truncation", msg_banner.truncation_notice, v.style(ui.Style {
-                        font: ui.Font { size_pt: 12.0 }, color: .Some(poraui.ink(t.muted))
-                    }))
-                }
-            }
-        }
-        else if menu == .Overflow {
+        if menu == .Overflow {
             v.scroll("links",ui.Box {max_h:size}) {mut v=>
                 sidebar_actions(s,mut v,.Sidebar,s.navigation.skip,std.u64.MAX)
             }

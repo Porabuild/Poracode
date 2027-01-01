@@ -9,6 +9,8 @@ pub fn change_actions(s: Model, mut v: ui.View<Msg>) {
             if dialog == .RevertFile && s.git.subject is .Some(slot) && s.git.file(slot) is .Some(file) {
                 poraui.text(mut v, "path", file.path, t, poraui.Text { width: .Fill })
             }
+            poraui.text(mut v,"warning",s.catalog.text("This cannot be undone."),t,
+                poraui.Text {size:14.0,line_height:20.0,width:.Fill,muted:true})
             v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
                 dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost }, .Dismiss)
                 dialog_button(s,mut v, "revert", s.catalog.text("Revert"), t, poraui.Button { variant: .Danger }, .Git(.ConfirmRevert))

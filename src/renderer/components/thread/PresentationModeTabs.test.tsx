@@ -26,6 +26,7 @@ describe("PresentationModeTabs", () => {
   it("renders the wide two-tab switcher in the regular layout", () => {
     renderTabs({});
 
+    expect(screen.getByRole("tablist")).toHaveClass("w-max", "whitespace-nowrap", "shrink-0");
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Chat", "CLI"]);
     expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
     expect(screen.queryByRole("button", { name: "CLI" })).toBeNull();

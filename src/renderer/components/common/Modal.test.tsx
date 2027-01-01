@@ -7,6 +7,7 @@ import {
   resetMobileBackHandlersForTest,
   useMobileBackHandler,
 } from "./mobileSheetStack";
+import { dynamicActivate } from "@/renderer/i18n/i18n";
 import { Modal } from "./Modal";
 import { AlertModal, ConfirmDialog } from "./ConfirmDialog";
 
@@ -15,6 +16,18 @@ afterEach(() => {
 });
 
 describe("Modal base component", () => {
+  it("translates the default close button and preserves an explicit accessible name", async () => {
+    await dynamicActivate("de");
+    try {
+      const view = renderWithI18n(<Modal isOpen title="Dialog" onClose={() => {}} />);
+      expect(screen.getByRole("button", { name: "Schließen" })).toBeInTheDocument();
+      view.rerender(<Modal isOpen title="Dialog" closeButtonLabel="Custom" onClose={() => {}} />);
+      expect(screen.getByRole("button", { name: "Custom" })).toBeInTheDocument();
+      view.unmount();
+    } finally {
+      await dynamicActivate("en");
+    }
+  });
   it("renders declarative title, description, body, close trigger, and canonical footer buttons", () => {
     const onClose = vi.fn<() => void>();
     const onConfirm = vi.fn<() => void>();

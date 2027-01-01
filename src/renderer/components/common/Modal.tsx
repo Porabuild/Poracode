@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import type { ComponentProps, ReactNode } from "react";
 import { Modal as HeroModal } from "@heroui/react";
 import {
@@ -161,6 +162,7 @@ function ModalRoot({
   dialogProps,
   children,
 }: ModalProps) {
+  const { t } = useLingui();
   const effectiveDismissable = isDismissable && !isDismissLocked;
   const effectiveKeyboardDisabled = isKeyboardDismissDisabled || isDismissLocked;
   const effectiveCloseDisabled = closeButtonDisabled || isDismissLocked;
@@ -194,7 +196,7 @@ function ModalRoot({
           {showCloseButton ? (
             <HeroModal.CloseTrigger
               {...(effectiveCloseDisabled ? { isDisabled: true } : {})}
-              {...(closeButtonLabel ? { "aria-label": closeButtonLabel } : {})}
+              aria-label={closeButtonLabel ?? t`Close`}
             />
           ) : null}
           {declarative ? (
@@ -240,7 +242,8 @@ function ModalHeading(props: ComponentProps<typeof HeroModal.Heading>) {
 }
 
 function ModalCloseTrigger(props: ComponentProps<typeof HeroModal.CloseTrigger>) {
-  return <HeroModal.CloseTrigger {...props} />;
+  const { t } = useLingui();
+  return <HeroModal.CloseTrigger {...props} aria-label={props["aria-label"] ?? t`Close`} />;
 }
 
 export const Modal = Object.assign(ModalRoot, {

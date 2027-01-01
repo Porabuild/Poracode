@@ -204,6 +204,11 @@ msgstr "{0, plural, one {kế hoạch} other {kế hoạch}}"
 msgid "{0, plural, one {target} other {targets}}"
 msgstr "{0, plural, one {mục tiêu} other {mục tiêu}}"
 
+#. placeholder {0}: members.size
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "{0, plural, one {This permanently deletes # thread.} other {This permanently deletes # threads.}}"
+msgstr "{0, plural, one {Thao tác này sẽ xóa vĩnh viễn # cuộc trò chuyện.} other {Thao tác này sẽ xóa vĩnh viễn # cuộc trò chuyện.}}"
+
 #. placeholder {0}: props.checkpointGuard.sharedThreadCount
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "{0, plural, other {# other chats use this same tree. File restore could overwrite their changes.}}"
@@ -568,6 +573,10 @@ msgstr "{0} tháng trước"
 msgid "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again."
 msgstr "{agent} báo cáo xác thực thành công nhưng Poracode không thể xác minh. Hãy cấu hình trực tiếp {agent} rồi thử lại."
 
+#: src/renderer/i18n/i18n.ts
+msgid "{agent}: {status}. Hover for status details."
+msgstr "{agent}: {status}. Di chuột để xem chi tiết trạng thái."
+
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {tối đa # tác tử} other {tối đa # tác tử}}"
@@ -675,6 +684,14 @@ msgstr "{count, plural, one {# lượt chạy subagent} other {# lượt chạy 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "{count, plural, one {# lượt chạy workflow} other {# lượt chạy workflow}} tuần này"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{count} changed files"
+msgstr "{count} tệp đã thay đổi"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{count} devices"
+msgstr "{count} thiết bị"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -793,6 +810,10 @@ msgstr "Mức sử dụng {label} — mở bảng sử dụng"
 msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
 msgstr "{label}. Không thể fetch từ {0}; số lượng commit đi trước và tụt sau có thể đã cũ."
 
+#: src/renderer/i18n/i18n.ts
+msgid "{max} limit"
+msgstr "Giới hạn {max}"
+
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "{maxLabel} ngữ cảnh"
@@ -820,6 +841,10 @@ msgstr "{missingAuthLabel} cần xác thực."
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "{models} models"
 msgstr "{models} mô hình"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{months}mo ago"
+msgstr "{months} tháng trước"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1010,6 +1035,10 @@ msgstr "{updateLabel} đã cập nhật lên v{resolvedLatest}."
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used} tokens"
 msgstr "{used} mã thông báo"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{used} used"
+msgstr "Đã dùng {used}"
 
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used}/{budget} tokens"
@@ -1762,6 +1791,10 @@ msgstr "Thêm tệp, thả vào đây hoặc dán hình ảnh"
 msgid "Add folder"
 msgstr "Thêm thư mục"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Add local line note"
+msgstr "Thêm ghi chú cục bộ cho dòng"
+
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 msgid "Add marketplace"
 msgstr "Thêm chợ plugin"
@@ -1778,6 +1811,10 @@ msgstr "Thêm mô hình"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Add model…"
 msgstr "Thêm mô hình…"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Add note"
+msgstr "Thêm ghi chú"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Add one manually or import from another agent."
@@ -4120,6 +4157,10 @@ msgstr "Chọn tệp…"
 msgid "Choose import destination"
 msgstr "Chọn đích nhập"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Choose option"
+msgstr "Chọn tùy chọn"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Choose or enter a model ID"
 msgstr "Chọn hoặc nhập ID mô hình"
@@ -4401,6 +4442,7 @@ msgstr "Nhân bản…"
 
 #: src/renderer/components/common/BottomSheet.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/common/Modal.tsx
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
@@ -5510,6 +5552,14 @@ msgstr "Cookie"
 msgid "Copied"
 msgstr "Đã sao chép"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Copied link"
+msgstr "Đã sao chép liên kết"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Copied number"
+msgstr "Đã sao chép số"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copied raw TCP address + connect ticket (LAN only) — send the ticket as the first line."
 msgstr "Đã sao chép địa chỉ TCP thô + vé kết nối (chỉ LAN) — gửi vé ở dòng đầu tiên."
@@ -5751,6 +5801,10 @@ msgstr "Không thể liên kết pull request."
 msgid "Could not load pull requests for {0}."
 msgstr "Không thể tải pull request cho {0}."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Could not load pull requests for {project}."
+msgstr "Không thể tải các yêu cầu kéo của {project}."
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests."
 msgstr "Không thể tải pull request."
@@ -5884,6 +5938,10 @@ msgstr "Không thể cài đặt {0}."
 msgid "Couldn't list repositories."
 msgstr "Không thể liệt kê các kho lưu trữ."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Couldn't load branches."
+msgstr "Không thể tải các nhánh."
+
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 msgid "Couldn’t load earlier messages"
 msgstr "Không thể tải các tin nhắn trước đó"
@@ -5943,6 +6001,10 @@ msgstr "Không đọc được các nhánh."
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Couldn't save memory."
 msgstr "Không lưu được ký ức."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Couldn't save project notes."
+msgstr "Không thể lưu ghi chú dự án."
 
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Couldn't save the shortcut."
@@ -6500,6 +6562,10 @@ msgstr "Nhóm gỡ lỗi"
 msgid "Decline"
 msgstr "Từ chối"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Decrease"
+msgstr "Giảm"
+
 #: src/renderer/components/providers/settings/ClaudeProfileSettingsModel.ts
 msgid "DeepSeek"
 msgstr "DeepSeek"
@@ -6614,6 +6680,7 @@ msgstr "Giao việc cho các tác nhân AI khác."
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/repositories/RemoveThreadsDialog.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
@@ -7085,10 +7152,18 @@ msgstr "Đọc prompt thay vì gõ"
 msgid "Dictation preview"
 msgstr "Xem trước đọc chính tả"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Diff"
+msgstr "Khác biệt"
+
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Diff options"
 msgstr "Tùy chọn diff"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Diff stats unavailable — retrying"
+msgstr "Không có thống kê khác biệt, đang thử lại"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Differs on {names}"
@@ -8000,6 +8075,10 @@ msgstr "Nhập đường dẫn tuyệt đối hợp lệ cho dự án."
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "Nhập URL HTTP hoặc HTTPS hợp lệ."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Enter a valid name."
+msgstr "Nhập tên hợp lệ."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Enter a valid project name."
 msgstr "Nhập tên dự án hợp lệ."
@@ -8120,6 +8199,10 @@ msgstr "Lỗi"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "Dự kiến xong {endTimeText} (còn ~{remainingText})"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Estimate completion"
+msgstr "Ước tính thời gian hoàn thành"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Estimate cost from local logs at public API rates."
@@ -8136,6 +8219,14 @@ msgstr "Ước tính theo giá niêm yết. Một phần mức sử dụng chưa
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "Ước tính áp dụng bảng giá API theo USD có ngày lưu cho mỗi triệu token và không bao gồm gói đăng ký, chiết khấu, công cụ và thuế."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Estimating…"
+msgstr "Đang ước tính…"
+
+#: src/renderer/i18n/i18n.ts
+msgid "ETA"
+msgstr "Dự kiến hoàn thành"
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9053,6 +9144,14 @@ msgstr "Tên thư mục"
 msgid "Folder not found"
 msgstr "Không tìm thấy thư mục"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Folder path"
+msgstr "Đường dẫn thư mục"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Folder path on the project's machine"
+msgstr "Đường dẫn thư mục trên máy của dự án"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
@@ -9330,6 +9429,10 @@ msgstr "Gemini chạy hồ sơ này với GEMINI_CLI_HOME trỏ tới thư mục
 msgid "General"
 msgstr "chung"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Generate"
+msgstr "Tạo"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Generate commit message"
 msgstr "Tạo thông điệp commit"
@@ -9454,6 +9557,10 @@ msgstr "Sao GitHub"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "Đã đạt giới hạn yêu cầu của GitHub. Hãy thử lại sau."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
+msgstr "Các tệp được Gitignored để sao chép từ dự án chính vào từng cây làm việc mới. Các mẫu kiểu Gitignore, mỗi mẫu một dòng (ví dụ: .env.*)."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
@@ -10410,6 +10517,10 @@ msgstr "Khối HTML chưa hoàn chỉnh. Chỉ hiển thị mã nguồn."
 msgid "Incomplete visual block. Showing source only."
 msgstr "Khối trực quan chưa hoàn chỉnh. Chỉ hiển thị mã nguồn."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Increase"
+msgstr "Tăng"
+
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Indexing saved messages…"
 msgstr "Đang lập chỉ mục tin nhắn đã lưu…"
@@ -10626,6 +10737,10 @@ msgstr "Cài đặt Grok Build SDK trong {environment}"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Install managed skills into {0}."
 msgstr "Cài đặt các skill được quản lý vào {0}."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Install managed skills into {targetLabel}."
+msgstr "Cài đặt kỹ năng được quản lý vào {targetLabel}."
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
@@ -10870,6 +10985,10 @@ msgstr "Công việc"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "JSON"
 msgstr "JSON"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Judge with AI"
+msgstr "Đánh giá bằng AI"
 
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Judging…"
@@ -11871,6 +11990,10 @@ msgstr "Tuyến thủ công ghi đè định tuyến đã học khi tất cả t
 msgid "Mark {0} done"
 msgstr "Đánh dấu {0} là xong"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Mark {0} viewed"
+msgstr "Đánh dấu đã xem {0}"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Mark All Done"
@@ -12335,6 +12458,10 @@ msgstr "Đã hợp nhất ứng viên thắng của thử nghiệm vào {sourceB
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Merging is blocked"
 msgstr "Việc hợp nhất bị chặn"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Merging winner…"
+msgstr "Đang hợp nhất phương án thắng…"
 
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
 msgid "Message actions"
@@ -13765,6 +13892,10 @@ msgstr "Chưa có kết quả."
 msgid "No retries"
 msgstr "Không thử lại"
 
+#: src/renderer/i18n/i18n.ts
+msgid "No review guide yet."
+msgstr "Chưa có hướng dẫn đánh giá."
+
 #: src/renderer/views/PullRequestsOverlay/summary/RailReviewers.tsx
 msgid "No reviewers requested"
 msgstr "Chưa yêu cầu người đánh giá nào"
@@ -13829,6 +13960,10 @@ msgstr "Không phát hiện thấy giọng nói nào."
 msgid "No staged changes"
 msgstr "Không có thay đổi nào được đưa vào staging"
 
+#: src/renderer/i18n/i18n.ts
+msgid "No state changes"
+msgstr "Không thay đổi trạng thái"
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "No status reported by this machine yet."
 msgstr "Máy này chưa báo cáo trạng thái."
@@ -13880,6 +14015,10 @@ msgstr "Không có cửa sổ nào được báo cáo"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "No workflow runs found."
 msgstr "Không tìm thấy lần chạy quy trình nào."
+
+#: src/renderer/i18n/i18n.ts
+msgid "No workspace metadata."
+msgstr "Không có siêu dữ liệu không gian làm việc."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
@@ -15446,6 +15585,10 @@ msgstr "Plugin"
 msgid "Plugin folder"
 msgstr "Thư mục plugin"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Plugin name"
+msgstr "Tên tiện ích"
+
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 msgid "Plugin review"
 msgstr "Xem xét plugin"
@@ -15703,6 +15846,10 @@ msgstr "Kiểm tra PR"
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "Không có dữ liệu PR; kết quả trong bộ nhớ đệm có thể đã cũ."
+
+#: src/renderer/i18n/i18n.ts
+msgid "PR number or URL"
+msgstr "Số hoặc URL của PR"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "PR options"
@@ -16811,6 +16958,10 @@ msgstr "Đang làm mới trạng thái xác thực {0}."
 msgid "Refreshing {env} {0} authentication status."
 msgstr "Đang làm mới trạng thái xác thực {env} {0}."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Refreshing…"
+msgstr "Đang làm mới…"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 msgid "Registry"
 msgstr "Sổ đăng ký"
@@ -16963,6 +17114,7 @@ msgstr "Xóa {label} khỏi bảng điều khiển"
 msgid "Remove {name}"
 msgstr "Gỡ {name}"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 msgid "Remove {name}?"
 msgstr "Xóa {name}?"
@@ -17969,6 +18121,10 @@ msgstr "Hướng dẫn đánh giá"
 msgid "Review guide instructions"
 msgstr "Chỉ dẫn cho hướng dẫn đánh giá"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Review guides require a scoped forge connection."
+msgstr "Hướng dẫn đánh giá cần kết nối đến dịch vụ lưu trữ mã có quyền phù hợp."
+
 #: src/renderer/views/AutomationsView/hooks/useAutomationPresets.ts
 msgid "Review my recent work and summarize today's priorities and next steps."
 msgstr "Xem lại công việc gần đây của tôi và tóm tắt các ưu tiên cùng bước tiếp theo của hôm nay."
@@ -18011,6 +18167,10 @@ msgstr "Cần đánh giá"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Review submitted"
 msgstr "Đã gửi bài đánh giá"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Review thread"
+msgstr "Luồng đánh giá"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -18273,9 +18433,17 @@ msgstr "Đang chạy"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "Chạy trước khi cây làm việc bị xóa (ví dụ: <0>rm -rf node_modules</0>)."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
+msgstr "Chạy trước khi cây làm việc bị xóa (ví dụ: rm -rf node_modules)."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "Chạy trong terminal sau khi cây làm việc mới được tạo (ví dụ: <0>pnpm install</0>)."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
+msgstr "Chạy trong terminal sau khi cây làm việc mới được tạo (ví dụ: pnpm install)."
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Runs in the project folder without asking for approval."
@@ -19033,6 +19201,10 @@ msgstr "Gửi"
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 msgid "Send a message..."
 msgstr "Gửi tin nhắn..."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Send error reports to Sentry."
+msgstr "Gửi báo cáo lỗi đến Sentry."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -20391,6 +20563,10 @@ msgstr "Cập nhật trạng thái đến từ plugin hook CLI."
 msgid "Status:"
 msgstr "Tình trạng:"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Status: {status}"
+msgstr "Trạng thái: {status}"
+
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "stdio (local command)"
 msgstr "stdio (lệnh cục bộ)"
@@ -20832,6 +21008,10 @@ msgstr "Tùy chọn đồng bộ hóa"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Sync right panel to active thread"
 msgstr "Đồng bộ bảng phải với luồng đang hoạt động"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Sync viewed files"
+msgstr "Đồng bộ tệp đã xem"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Synced"
@@ -22016,6 +22196,10 @@ msgstr "Nhánh này đã được checkout trong kho lưu trữ"
 msgid "This branch is behind {0}."
 msgstr "Nhánh này nằm sau {0}."
 
+#: src/renderer/i18n/i18n.ts
+msgid "This branch is behind {baseBranch}."
+msgstr "Nhánh này đang chậm hơn {baseBranch}."
+
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
 msgstr "Bản dựng này không bao gồm trình cài đặt Sử dụng máy tính khi đã khóa."
@@ -22025,6 +22209,7 @@ msgid "This candidate's response is too large to compare. Split the experiment o
 msgstr "Phản hồi của ứng viên này quá lớn để so sánh. Hãy tách thử nghiệm hoặc rút ngắn bản ghi hội thoại."
 
 #: src/renderer/components/composer/ImageLightboxView.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "Không thể hoàn tác thao tác này."
@@ -23564,6 +23749,10 @@ msgstr "Bỏ ghim"
 msgid "Unpin workflow"
 msgstr "Bỏ ghim quy trình làm việc"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Unplaced review notes"
+msgstr "Ghi chú đánh giá chưa gắn vị trí"
+
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Unpriced"
 msgstr "Chưa có giá"
@@ -24043,6 +24232,10 @@ msgstr "Sử dụng phiên được phát hiện?"
 msgid "Use Devin's main account"
 msgstr "Dùng tài khoản chính của Devin"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Use global"
+msgstr "Dùng thiết lập chung"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"
 msgstr "Dùng cài đặt toàn cục (tắt)"
@@ -24271,6 +24464,10 @@ msgstr "Xem bản kết xuất"
 #: src/renderer/views/AutomationsView/results/ResultsList.tsx
 msgid "View result for {name}"
 msgstr "Xem kết quả của {name}"
+
+#: src/renderer/i18n/i18n.ts
+msgid "View results"
+msgstr "Xem kết quả"
 
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
@@ -24709,6 +24906,10 @@ msgstr "Đã làm việc trong {elapsed}"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Workflow"
 msgstr "Quy trình làm việc"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Workflow actions"
+msgstr "Thao tác quy trình"
 
 #: src/renderer/views/GitHubActionsView/useGitHubActionsViewModel.ts
 msgid "Workflow cancellation requested."

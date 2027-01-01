@@ -41,7 +41,7 @@ export function PresentationModeTabs(props: PresentationModeTabsProps) {
           onPress={() => onChange(next)}
         >
           <Icon className={PROJECT_CONTROL_ICON_CLASS} aria-hidden />
-          <span>{label}</span>
+          <span className="whitespace-nowrap">{label}</span>
         </Button>
       </div>
     );
@@ -69,7 +69,7 @@ export function PresentationModeTabs(props: PresentationModeTabsProps) {
         active={presentationMode}
         onChange={onChange}
         ariaLabel={t`Thread mode`}
-        className="w-[140px]"
+        className="w-max min-w-[140px] shrink-0 whitespace-nowrap"
         equalWidth
         delayActiveText
         shape="rounded"

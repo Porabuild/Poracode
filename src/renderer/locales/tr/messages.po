@@ -204,6 +204,11 @@ msgstr "{0, plural, one {plan} other {plan}}"
 msgid "{0, plural, one {target} other {targets}}"
 msgstr "{0, plural, one {hedef} other {hedef}}"
 
+#. placeholder {0}: members.size
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "{0, plural, one {This permanently deletes # thread.} other {This permanently deletes # threads.}}"
+msgstr "{0, plural, one {# sohbet kalıcı olarak silinir.} other {# sohbet kalıcı olarak silinir.}}"
+
 #. placeholder {0}: props.checkpointGuard.sharedThreadCount
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "{0, plural, other {# other chats use this same tree. File restore could overwrite their changes.}}"
@@ -568,6 +573,10 @@ msgstr "{0} ay önce"
 msgid "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again."
 msgstr "{agent}, kimlik doğrulamanın başarılı olduğunu bildirdi ancak Poracode bunu doğrulayamadı. {agent} aracısını doğrudan yapılandırıp yeniden deneyin."
 
+#: src/renderer/i18n/i18n.ts
+msgid "{agent}: {status}. Hover for status details."
+msgstr "{agent}: {status}. Durum ayrıntıları için üzerine gelin."
+
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {en fazla # aracı} other {en fazla # aracı}}"
@@ -675,6 +684,14 @@ msgstr "Bu hafta {count, plural, one {# alt ajan çalıştırması} other {# alt
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "Bu hafta {count, plural, one {# workflow çalıştırması} other {# workflow çalıştırması}}"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{count} changed files"
+msgstr "Değişen dosya sayısı: {count}"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{count} devices"
+msgstr "{count} cihaz"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -793,6 +810,10 @@ msgstr "{label} kullanımı — kullanım panelini aç"
 msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
 msgstr "{label}. {0} uzak deposundan getirilemedi; ileride ve geride sayıları güncel olmayabilir."
 
+#: src/renderer/i18n/i18n.ts
+msgid "{max} limit"
+msgstr "Sınır: {max}"
+
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "{maxLabel} bağlam"
@@ -820,6 +841,10 @@ msgstr "{missingAuthLabel} kimlik doğrulaması gerektiriyor."
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "{models} models"
 msgstr "{models} model"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{months}mo ago"
+msgstr "{months} ay önce"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1010,6 +1035,10 @@ msgstr "{updateLabel} v{resolvedLatest} sürümüne güncellendi."
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used} tokens"
 msgstr "{used} jeton"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{used} used"
+msgstr "{used} kullanıldı"
 
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used}/{budget} tokens"
@@ -1762,6 +1791,10 @@ msgstr "Dosya ekleyin, buraya bırakın veya bir görsel yapıştırın"
 msgid "Add folder"
 msgstr "Klasör ekle"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Add local line note"
+msgstr "Satıra yerel not ekle"
+
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 msgid "Add marketplace"
 msgstr "Pazar yeri ekle"
@@ -1778,6 +1811,10 @@ msgstr "Model ekle"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Add model…"
 msgstr "Model ekle…"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Add note"
+msgstr "Not ekle"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Add one manually or import from another agent."
@@ -4120,6 +4157,10 @@ msgstr "Dosya seç…"
 msgid "Choose import destination"
 msgstr "İçe aktarma hedefini seç"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Choose option"
+msgstr "Seçenek belirle"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Choose or enter a model ID"
 msgstr "Bir model kimliği seçin veya girin"
@@ -4401,6 +4442,7 @@ msgstr "Klonlanıyor…"
 
 #: src/renderer/components/common/BottomSheet.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/common/Modal.tsx
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
@@ -5510,6 +5552,14 @@ msgstr "Çerezler"
 msgid "Copied"
 msgstr "Kopyalandı"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Copied link"
+msgstr "Bağlantı kopyalandı"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Copied number"
+msgstr "Numara kopyalandı"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copied raw TCP address + connect ticket (LAN only) — send the ticket as the first line."
 msgstr "Ham TCP adresi + bağlantı bileti kopyalandı (yalnızca LAN) — bileti ilk satır olarak gönderin."
@@ -5751,6 +5801,10 @@ msgstr "Pull request bağlanamadı."
 msgid "Could not load pull requests for {0}."
 msgstr "{0} için çekme istekleri yüklenemedi."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Could not load pull requests for {project}."
+msgstr "{project} için çekme istekleri yüklenemedi."
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests."
 msgstr "Pull request'ler yüklenemedi."
@@ -5884,6 +5938,10 @@ msgstr "{0} yüklenemedi."
 msgid "Couldn't list repositories."
 msgstr "Depolar listelenemedi."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Couldn't load branches."
+msgstr "Dallar yüklenemedi."
+
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 msgid "Couldn’t load earlier messages"
 msgstr "Önceki mesajlar yüklenemedi"
@@ -5943,6 +6001,10 @@ msgstr "Şubeler okunamadı."
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Couldn't save memory."
 msgstr "Anı kaydedilemedi."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Couldn't save project notes."
+msgstr "Proje notları kaydedilemedi."
 
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Couldn't save the shortcut."
@@ -6500,6 +6562,10 @@ msgstr "Hata ayıklama ekibi"
 msgid "Decline"
 msgstr "Reddet"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Decrease"
+msgstr "Azalt"
+
 #: src/renderer/components/providers/settings/ClaudeProfileSettingsModel.ts
 msgid "DeepSeek"
 msgstr "DeepSeek"
@@ -6614,6 +6680,7 @@ msgstr "İşi diğer yapay zeka aracılarına devredin."
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/repositories/RemoveThreadsDialog.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
@@ -7085,10 +7152,18 @@ msgstr "İstemleri yazmak yerine dikte edin"
 msgid "Dictation preview"
 msgstr "Dikte önizlemesi"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Diff"
+msgstr "Fark"
+
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Diff options"
 msgstr "Fark seçenekleri"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Diff stats unavailable — retrying"
+msgstr "Fark istatistikleri kullanılamıyor, yeniden deneniyor"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Differs on {names}"
@@ -8000,6 +8075,10 @@ msgstr "Geçerli bir mutlak proje yolu girin."
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "Geçerli bir HTTP veya HTTPS URL'si girin."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Enter a valid name."
+msgstr "Geçerli bir ad girin."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Enter a valid project name."
 msgstr "Geçerli bir proje adı girin."
@@ -8120,6 +8199,10 @@ msgstr "Hatalar"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "Tahm. bitiş {endTimeText} (~{remainingText} kaldı)"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Estimate completion"
+msgstr "Bitiş zamanını tahmin et"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Estimate cost from local logs at public API rates."
@@ -8136,6 +8219,14 @@ msgstr "Liste fiyatlarına göre tahmin. Kullanımın bir kısmının fiyatı bi
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "Tahminler, milyon token başına kaydedilmiş tarihli USD API liste fiyatlarını uygular; abonelikler, indirimler, araçlar ve vergiler hariçtir."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Estimating…"
+msgstr "Tahmin ediliyor…"
+
+#: src/renderer/i18n/i18n.ts
+msgid "ETA"
+msgstr "Tahmini bitiş"
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9053,6 +9144,14 @@ msgstr "Klasör adı"
 msgid "Folder not found"
 msgstr "Klasör bulunamadı"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Folder path"
+msgstr "Klasör yolu"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Folder path on the project's machine"
+msgstr "Projenin makinesindeki klasör yolu"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
@@ -9330,6 +9429,10 @@ msgstr "Gemini bu profili GEMINI_CLI_HOME aşağıdaki dizine ayarlanmış olara
 msgid "General"
 msgstr "Genel"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Generate"
+msgstr "Oluştur"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Generate commit message"
 msgstr "Commit mesajı oluştur"
@@ -9454,6 +9557,10 @@ msgstr "GitHub yıldızları"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "GitHub istek sınırına ulaşıldı. Daha sonra tekrar deneyin."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
+msgstr "Ana projeden her yeni çalışma ağacına kopyalanacak Git yok sayılan dosyalar. Gitignore tarzı desenler, her satıra bir tane (ör. .env.*)."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
@@ -10410,6 +10517,10 @@ msgstr "HTML bloğu tamamlanmamış. Yalnızca kaynak kod gösteriliyor."
 msgid "Incomplete visual block. Showing source only."
 msgstr "Görsel bloğu tamamlanmamış. Yalnızca kaynak gösteriliyor."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Increase"
+msgstr "Artır"
+
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Indexing saved messages…"
 msgstr "Kaydedilmiş mesajlar dizine ekleniyor…"
@@ -10626,6 +10737,10 @@ msgstr "Grok Build SDK'yı {environment} ortamına yükle"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Install managed skills into {0}."
 msgstr "Yönetilen becerileri {0} konumuna yükle."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Install managed skills into {targetLabel}."
+msgstr "Yönetilen becerileri {targetLabel} hedefine yükle."
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
@@ -10870,6 +10985,10 @@ msgstr "İşler"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "JSON"
 msgstr "JSON"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Judge with AI"
+msgstr "Yapay zekâ ile değerlendir"
 
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Judging…"
@@ -11871,6 +11990,10 @@ msgstr "Tüm görev etiketleri eşleştiğinde manuel rotalar öğrenilmiş yön
 msgid "Mark {0} done"
 msgstr "{0} öğesini tamamlandı olarak işaretle"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Mark {0} viewed"
+msgstr "{0} dosyasını görüntülendi olarak işaretle"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Mark All Done"
@@ -12335,6 +12458,10 @@ msgstr "Deney kazananı {sourceBranch} şubesiyle birleştirildi."
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Merging is blocked"
 msgstr "Birleştirme engellendi"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Merging winner…"
+msgstr "Kazanan birleştiriliyor…"
 
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
 msgid "Message actions"
@@ -13765,6 +13892,10 @@ msgstr "Henüz sonuç yok."
 msgid "No retries"
 msgstr "Yeniden deneme yok"
 
+#: src/renderer/i18n/i18n.ts
+msgid "No review guide yet."
+msgstr "Henüz inceleme kılavuzu yok."
+
 #: src/renderer/views/PullRequestsOverlay/summary/RailReviewers.tsx
 msgid "No reviewers requested"
 msgstr "İnceleyen istenmedi"
@@ -13829,6 +13960,10 @@ msgstr "Konuşma algılanmadı."
 msgid "No staged changes"
 msgstr "Aşamalı değişiklik yok"
 
+#: src/renderer/i18n/i18n.ts
+msgid "No state changes"
+msgstr "Durum değişikliği yok"
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "No status reported by this machine yet."
 msgstr "Bu makine henüz durum bildirmedi."
@@ -13880,6 +14015,10 @@ msgstr "Hiçbir pencere bildirilmedi"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "No workflow runs found."
 msgstr "İş akışı çalıştırması bulunamadı."
+
+#: src/renderer/i18n/i18n.ts
+msgid "No workspace metadata."
+msgstr "Çalışma alanı meta verisi yok."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
@@ -15446,6 +15585,10 @@ msgstr "Eklenti"
 msgid "Plugin folder"
 msgstr "Eklenti klasörü"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Plugin name"
+msgstr "Eklenti adı"
+
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 msgid "Plugin review"
 msgstr "Eklenti incelemesi"
@@ -15703,6 +15846,10 @@ msgstr "PR kontrolleri"
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "PR verileri kullanılamıyor; önbellekteki sonuçlar güncel olmayabilir."
+
+#: src/renderer/i18n/i18n.ts
+msgid "PR number or URL"
+msgstr "PR numarası veya URL’si"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "PR options"
@@ -16811,6 +16958,10 @@ msgstr "{0} kimlik doğrulama durumu yenileniyor."
 msgid "Refreshing {env} {0} authentication status."
 msgstr "{env} {0} kimlik doğrulama durumu yenileniyor."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Refreshing…"
+msgstr "Yenileniyor…"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 msgid "Registry"
 msgstr "Kayıt"
@@ -16963,6 +17114,7 @@ msgstr "{label} öğesini panelden kaldırın"
 msgid "Remove {name}"
 msgstr "{name} öğesini kaldır"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 msgid "Remove {name}?"
 msgstr "{name} kaldırılsın mı?"
@@ -17969,6 +18121,10 @@ msgstr "İnceleme rehberi"
 msgid "Review guide instructions"
 msgstr "İnceleme rehberi talimatları"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Review guides require a scoped forge connection."
+msgstr "İnceleme kılavuzları için uygun izinlere sahip bir depo hizmeti bağlantısı gerekir."
+
 #: src/renderer/views/AutomationsView/hooks/useAutomationPresets.ts
 msgid "Review my recent work and summarize today's priorities and next steps."
 msgstr "Son çalışmalarımı incele ve bugünün öncelikleriyle sonraki adımları özetle."
@@ -18011,6 +18167,10 @@ msgstr "İnceleme gerekli"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Review submitted"
 msgstr "İnceleme gönderildi"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Review thread"
+msgstr "İnceleme dizisi"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -18273,9 +18433,17 @@ msgstr "Şimdi çalışıyor"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "Bir çalışma ağacı kaldırılmadan önce çalışır (ör. <0>rm -rf node_modules</0>)."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
+msgstr "Bir çalışma ağacı kaldırılmadan önce çalışır (ör. rm -rf node_modules)."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "Yeni bir çalışma ağacı oluşturulduktan sonra terminalde çalışır (örneğin, <0>pnpm install</0>)."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
+msgstr "Yeni bir çalışma ağacı oluşturulduktan sonra terminalde çalışır (örneğin, pnpm install)."
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Runs in the project folder without asking for approval."
@@ -19033,6 +19201,10 @@ msgstr "Gönder"
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 msgid "Send a message..."
 msgstr "Mesaj gönder..."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Send error reports to Sentry."
+msgstr "Hata raporlarını Sentry’ye gönder."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -20391,6 +20563,10 @@ msgstr "Durum güncellemeleri CLI hook eklentisinden gelir."
 msgid "Status:"
 msgstr "Durum:"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Status: {status}"
+msgstr "Durum: {status}"
+
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "stdio (local command)"
 msgstr "stdio (yerel komut)"
@@ -20832,6 +21008,10 @@ msgstr "Senkronizasyon seçenekleri"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Sync right panel to active thread"
 msgstr "Sağ paneli etkin konuyla senkronize et"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Sync viewed files"
+msgstr "Görüntülenen dosyaları eşitle"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Synced"
@@ -22016,6 +22196,10 @@ msgstr "Bu dal zaten depoda checkout edilmiş"
 msgid "This branch is behind {0}."
 msgstr "Bu dal {0} dalının gerisinde."
 
+#: src/renderer/i18n/i18n.ts
+msgid "This branch is behind {baseBranch}."
+msgstr "Bu dal {baseBranch} dalının gerisinde."
+
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
 msgstr "Bu derleme Kilitli Bilgisayar Kullanımı yükleyicisini içermiyor."
@@ -22025,6 +22209,7 @@ msgid "This candidate's response is too large to compare. Split the experiment o
 msgstr "Bu adayın yanıtı karşılaştırmak için çok büyük. Deneyi bölün veya konuşma dökümünü kısaltın."
 
 #: src/renderer/components/composer/ImageLightboxView.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "Bu işlem geri alınamaz."
@@ -23564,6 +23749,10 @@ msgstr "Sabitlemeyi kaldır"
 msgid "Unpin workflow"
 msgstr "İş akışının sabitlemesini kaldır"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Unplaced review notes"
+msgstr "Yerleştirilmemiş inceleme notları"
+
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Unpriced"
 msgstr "Fiyatsız"
@@ -24043,6 +24232,10 @@ msgstr "Algılanan oturum kullanılsın mı?"
 msgid "Use Devin's main account"
 msgstr "Devin’in ana hesabını kullan"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Use global"
+msgstr "Genel ayarı kullan"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"
 msgstr "Genel ayarı kullan (kapalı)"
@@ -24271,6 +24464,10 @@ msgstr "İşlenmiş görünümü görüntüle"
 #: src/renderer/views/AutomationsView/results/ResultsList.tsx
 msgid "View result for {name}"
 msgstr "{name} sonucunu görüntüle"
+
+#: src/renderer/i18n/i18n.ts
+msgid "View results"
+msgstr "Sonuçları görüntüle"
 
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
@@ -24709,6 +24906,10 @@ msgstr "{elapsed} boyunca çalıştı"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Workflow"
 msgstr "İş akışı"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Workflow actions"
+msgstr "İş akışı eylemleri"
 
 #: src/renderer/views/GitHubActionsView/useGitHubActionsViewModel.ts
 msgid "Workflow cancellation requested."

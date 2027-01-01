@@ -1,3 +1,4 @@
+import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { useRef, useState, type ReactNode } from "react";
@@ -130,6 +131,14 @@ function listSink(source: McpServerSource): McpServersSink {
   return { ...source, saveServers: source.saveServers };
 }
 
+async function removeConfirmedServer(source: McpServerSource, confirmed: McpServer) {
+  const sink = listSink(source);
+  const servers = await readCurrentServers(sink);
+  const match = servers.find((server) => server.id === confirmed.id);
+  if (!match || serverDefinition(match) !== serverDefinition(confirmed)) return;
+  await removeServerRow({ servers, saveServers: sink.saveServers }, confirmed.id);
+}
+
 function serverDefinition(server: McpServer): string {
   return JSON.stringify(server, (_key, value: unknown) =>
     value && typeof value === "object" && !Array.isArray(value)
@@ -170,6 +179,25 @@ export function McpServersManager(props: {
   const [builtInSettingsId, setBuiltInSettingsId] = useState<BuiltInMcpServerId>();
   const [toolList, setToolList] = useState<McpToolList>();
   const remote = props.remoteActions;
+  const [deleting, setDeleting] = useState<{
+    scope: McpServerScope;
+    projectId: string | undefined;
+    server: McpServer;
+    remote: boolean;
+  }>();
+  const serverName = deleting?.server.name;
+  const confirmDelete = () => {
+    if (!deleting) return;
+    setDeleting(undefined);
+    const source = props.sources[deleting.scope];
+    if (!source || source.projectId !== deleting.projectId || !!remote !== deleting.remote) return;
+    const current = source.servers.find((row) => row.id === deleting.server.id);
+    if (!current || serverDefinition(current) !== serverDefinition(deleting.server)) return;
+    const request = remote
+      ? remote.remove(source.projectId, current.id)
+      : removeConfirmedServer(source, current);
+    void request.catch(reportMutationError);
+  };
   const userOauth = useMcpServerOauth(undefined, !remote);
   // Each scope signs in on its own host: user servers on this one, workspace
   // servers on their project's host (the hook resolves which host a location names).
@@ -706,6 +734,16 @@ export function McpServersManager(props: {
         </Tooltip>
       </div>
 
+      {deleting ? (
+        <ConfirmDialog
+          isOpen
+          title={t`Delete ${serverName}`}
+          body={t`This cannot be undone.`}
+          confirmLabel={t`Delete`}
+          onClose={() => setDeleting(undefined)}
+          onConfirm={confirmDelete}
+        />
+      ) : null}
       {visibleServers.length > 0 ? (
         <section className="space-y-2">
           <SectionHeading title={t`Configured MCP servers`} count={visibleServers.length} />
@@ -796,12 +834,9 @@ export function McpServersManager(props: {
                       selectedDestinationId: destinationId,
                     })
                   }
-                  onDelete={() => {
-                    const request = remote
-                      ? remote.remove(source.projectId, server.id)
-                      : removeServerRow(listSink(source), server.id);
-                    void request.catch(reportMutationError);
-                  }}
+                  onDelete={() =>
+                    setDeleting({ scope, projectId: source.projectId, server, remote: !!remote })
+                  }
                 />
               );
             })}

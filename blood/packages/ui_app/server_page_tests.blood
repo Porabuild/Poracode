@@ -225,6 +225,17 @@ test "MCP servers compact editor and row controls drive exact host commands" {
     assert h.speak("$row/controls/toggle/action").contains("Enable remote-memory")
     assert h.click("$row/controls/delete/action")
     h.redraw()
+    assert h.model.connection.take().is_none()
+    assert h.model.server_removal.is_some()
+    h.input(.Key {key:.Escape,mods:ui.Mods {}})
+    h.redraw()
+    assert h.model.server_removal.is_none() && h.model.connection.take().is_none()
+    let _=h.settle(120)
+    assert h.click("$row/controls/delete/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert h.click("surface/delete-server/place/panel/actions/delete/action")
+    h.redraw()
     let .Some(remove_read)=h.model.connection.take() else {assert false;return}
     assert remove_read.operation=="mcp-settings-read"
     assert h.model.connection.accept(remove_read,200,"{\"servers\":[$disabled]}","")

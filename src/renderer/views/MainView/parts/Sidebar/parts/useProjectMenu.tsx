@@ -13,7 +13,13 @@ import {
   Workflow,
 } from "lucide-react";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
-import { useLingui } from "@lingui/react/macro";
+import { create } from "zustand";
+import { projectIdentityKey } from "@/shared/projectIdentity";
+import { isHomeProjectId } from "@/shared/homeScope";
+import { isRemoteProjectUnreachable } from "@/renderer/state/remoteServers/reachability";
+import { currentRemoteServerGeneration } from "@/renderer/state/remoteServers/eventSocketRegistry";
+import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
+import { Plural, useLingui } from "@lingui/react/macro";
 import type { Project } from "@/shared/contracts";
 import type { ContextMenuEntry, ContextMenuItem } from "@/renderer/components/common/ContextMenu";
 import { setProjectDisabled, deleteProject } from "@/renderer/actions/projectActions";
@@ -45,7 +51,10 @@ import { useProjectEnvironmentMenuItems } from "./useProjectEnvironmentMenuItems
 export function useProjectMenu(
   project: Project,
   options: { isUnreachable: boolean },
-): { items: ContextMenuEntry[]; onAction: (key: string) => void } {
+): {
+  items: ContextMenuEntry[];
+  onAction: (key: string, position?: { x: number; y: number }, trigger?: HTMLElement) => void;
+} {
   const { t } = useLingui();
   const { isUnreachable } = options;
   const workspaceMenuItem = useWorkspaceMenuItems(project.workspaceId);
@@ -171,14 +180,24 @@ export function useProjectMenu(
     },
   ];
 
-  const onAction = (key: string) => {
+  const onAction = (key: string, _position?: { x: number; y: number }, trigger?: HTMLElement) => {
     if (environmentMenu.onAction(key)) return;
     if (key === "project-settings") openProjectSettings(project.id);
     if (key === "open-terminal") showTerminalPanel(project.id);
     if (key === "stop-syncing" && project.remoteServerId && project.remoteId) {
       setRemoteProjectSynced(project.remoteServerId, project.remoteId, false);
     }
-    if (key === "remove-project") deleteProject(project.id);
+    if (key === "remove-project" && !isUnreachable) {
+      // The flat filter closes its nested menu before dispatch. Its
+      // persistent trigger is the return target once the row is gone.
+      const origin =
+        trigger ??
+        document.querySelector<HTMLElement>("[data-poracode-project-filter-trigger]") ??
+        undefined;
+      const request = removalSnapshot(project, origin);
+      if (request) useRemoval.setState({ request });
+      return;
+    }
     if (key === "toggle-disabled") setProjectDisabled(project.id, !isDisabled);
     if (key === "git-review") openGitReview(project.id);
     if (key === "github-actions") {
@@ -198,4 +217,72 @@ export function useProjectMenu(
   };
 
   return { items, onAction };
+}
+
+// The filter menu unmounts on selection. Keep the question in AppOverlays
+// and bind consent to the displayed host, project and complete membership.
+function removalSnapshot(project: Project, trigger?: HTMLElement) {
+  const { projects, threads } = useAppStore.getState();
+  const current = projects.find((row) => row.id === project.id);
+  if (
+    !current ||
+    isHomeProjectId(current.id) ||
+    isRemoteProjectUnreachable(current) ||
+    current.createdAt !== project.createdAt ||
+    current.name !== project.name ||
+    current.remoteId !== project.remoteId ||
+    projectIdentityKey(current) !== projectIdentityKey(project)
+  )
+    return null;
+  const members = new Set(
+    threads.filter((row) => row.projectId === project.id).map((row) => row.id),
+  );
+  const generation = current.remoteServerId
+    ? currentRemoteServerGeneration(current.remoteServerId)
+    : null;
+  return { project, members, generation, trigger };
+}
+
+const useRemoval = create<{ request: ReturnType<typeof removalSnapshot> }>(() => ({
+  request: null,
+}));
+
+export function ProjectRemovalDialog() {
+  const { t } = useLingui();
+  const request = useRemoval((state) => state.request);
+  if (!request) return null;
+  const { project, members, trigger } = request;
+  const { name } = project;
+  const close = () => {
+    useRemoval.setState({ request: null });
+    if (trigger) requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
+  };
+  return (
+    <ConfirmDialog
+      isOpen
+      title={t`Remove ${name}?`}
+      body={
+        <Plural
+          value={members.size}
+          one="This permanently deletes # thread."
+          other="This permanently deletes # threads."
+        />
+      }
+      confirmLabel={t`Remove Project`}
+      onClose={close}
+      onConfirm={() => {
+        if (useRemoval.getState().request !== request) return;
+        const latest = removalSnapshot(project);
+        close();
+        if (
+          latest &&
+          latest.generation === request.generation &&
+          latest.members.size === members.size &&
+          [...members].every((id) => latest.members.has(id))
+        ) {
+          deleteProject(project.id);
+        }
+      }}
+    />
+  );
 }

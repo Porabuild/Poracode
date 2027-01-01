@@ -204,6 +204,11 @@ msgstr "{0, plural, one {план} few {плана} many {планов} other {�
 msgid "{0, plural, one {target} other {targets}}"
 msgstr "{0, plural, one {цель} few {цели} many {целей} other {цели}}"
 
+#. placeholder {0}: members.size
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "{0, plural, one {This permanently deletes # thread.} other {This permanently deletes # threads.}}"
+msgstr "{0, plural, one {Будет безвозвратно удалён # чат.} few {Будут безвозвратно удалены # чата.} many {Будет безвозвратно удалено # чатов.} other {Будет безвозвратно удалено # чатов.}}"
+
 #. placeholder {0}: props.checkpointGuard.sharedThreadCount
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "{0, plural, other {# other chats use this same tree. File restore could overwrite their changes.}}"
@@ -568,6 +573,10 @@ msgstr "{0} мес. назад"
 msgid "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again."
 msgstr "{agent} сообщил об успешной аутентификации, но Poracode не удалось её проверить. Настройте {agent} напрямую и повторите попытку."
 
+#: src/renderer/i18n/i18n.ts
+msgid "{agent}: {status}. Hover for status details."
+msgstr "{agent}: {status}. Наведите указатель для просмотра сведений о статусе."
+
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {до # агента} other {до # агентов}}"
@@ -675,6 +684,14 @@ msgstr "{count, plural, one {# запуск субагента} few {# запу�
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "{count, plural, one {# запуск workflow} few {# запуска workflow} many {# запусков workflow} other {# запуска workflow}} за неделю"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{count} changed files"
+msgstr "Изменено файлов: {count}"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{count} devices"
+msgstr "Устройства: {count}"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -793,6 +810,10 @@ msgstr "Использование {label} — открыть панель ис�
 msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
 msgstr "{label}. Не удалось выполнить fetch из {0}; счётчики опережения и отставания могут быть устаревшими."
 
+#: src/renderer/i18n/i18n.ts
+msgid "{max} limit"
+msgstr "Лимит: {max}"
+
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "Контекст {maxLabel}"
@@ -820,6 +841,10 @@ msgstr "{missingAuthLabel} требует аутентификации."
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "{models} models"
 msgstr "Моделей: {models}"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{months}mo ago"
+msgstr "{months} мес. назад"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1010,6 +1035,10 @@ msgstr "{updateLabel} обновлён до v{resolvedLatest}."
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used} tokens"
 msgstr "{used} токенов"
+
+#: src/renderer/i18n/i18n.ts
+msgid "{used} used"
+msgstr "Использовано: {used}"
 
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used}/{budget} tokens"
@@ -1762,6 +1791,10 @@ msgstr "Добавьте файлы, перетащите сюда или вст
 msgid "Add folder"
 msgstr "Добавить папку"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Add local line note"
+msgstr "Добавить локальную заметку к строке"
+
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 msgid "Add marketplace"
 msgstr "Добавить маркетплейс"
@@ -1778,6 +1811,10 @@ msgstr "Добавить модель"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Add model…"
 msgstr "Добавить модель…"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Add note"
+msgstr "Добавить заметку"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Add one manually or import from another agent."
@@ -4120,6 +4157,10 @@ msgstr "Выбрать файл…"
 msgid "Choose import destination"
 msgstr "Выберите область импорта"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Choose option"
+msgstr "Выберите вариант"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Choose or enter a model ID"
 msgstr "Выберите или введите идентификатор модели"
@@ -4401,6 +4442,7 @@ msgstr "Клонирование…"
 
 #: src/renderer/components/common/BottomSheet.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/common/Modal.tsx
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
@@ -5510,6 +5552,14 @@ msgstr "Cookie"
 msgid "Copied"
 msgstr "Скопировано"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Copied link"
+msgstr "Ссылка скопирована"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Copied number"
+msgstr "Номер скопирован"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copied raw TCP address + connect ticket (LAN only) — send the ticket as the first line."
 msgstr "Скопирован прямой TCP-адрес + тикет подключения (только локальная сеть) — отправьте тикет первой строкой."
@@ -5751,6 +5801,10 @@ msgstr "Не удалось привязать pull request."
 msgid "Could not load pull requests for {0}."
 msgstr "Не удалось загрузить pull request для {0}."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Could not load pull requests for {project}."
+msgstr "Не удалось загрузить пул-реквесты для {project}."
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests."
 msgstr "Не удалось загрузить pull request."
@@ -5884,6 +5938,10 @@ msgstr "Не удалось установить {0}."
 msgid "Couldn't list repositories."
 msgstr "Не удалось получить список репозиториев."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Couldn't load branches."
+msgstr "Не удалось загрузить ветки."
+
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 msgid "Couldn’t load earlier messages"
 msgstr "Не удалось загрузить более ранние сообщения"
@@ -5943,6 +6001,10 @@ msgstr "Не удалось прочитать ветки."
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Couldn't save memory."
 msgstr "Не удалось сохранить воспоминание."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Couldn't save project notes."
+msgstr "Не удалось сохранить заметки проекта."
 
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Couldn't save the shortcut."
@@ -6500,6 +6562,10 @@ msgstr "Команда отладки"
 msgid "Decline"
 msgstr "Отклонить"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Decrease"
+msgstr "Уменьшить"
+
 #: src/renderer/components/providers/settings/ClaudeProfileSettingsModel.ts
 msgid "DeepSeek"
 msgstr "DeepSeek"
@@ -6614,6 +6680,7 @@ msgstr "Делегируйте работу другим ИИ-агентам."
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/repositories/RemoveThreadsDialog.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
@@ -7085,10 +7152,18 @@ msgstr "Диктуйте запросы вместо того, чтобы печ
 msgid "Dictation preview"
 msgstr "Предпросмотр диктовки"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Diff"
+msgstr "Различия"
+
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Diff options"
 msgstr "Параметры diff"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Diff stats unavailable — retrying"
+msgstr "Статистика изменений недоступна, повторная попытка"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Differs on {names}"
@@ -8000,6 +8075,10 @@ msgstr "Введите допустимый абсолютный путь к п�
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "Введите допустимый URL-адрес с протоколом HTTP или HTTPS."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Enter a valid name."
+msgstr "Введите допустимое имя."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Enter a valid project name."
 msgstr "Введите допустимое имя проекта."
@@ -8120,6 +8199,10 @@ msgstr "Ошибки"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "Ожид. завершение {endTimeText} (осталось ~{remainingText})"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Estimate completion"
+msgstr "Оценить время завершения"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Estimate cost from local logs at public API rates."
@@ -8136,6 +8219,14 @@ msgstr "Оценка по прейскурантным ценам. Для час
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "Оценки используют сохранённые датированные прайс-листы API в USD за миллион токенов и не включают подписки, скидки, инструменты и налоги."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Estimating…"
+msgstr "Расчёт…"
+
+#: src/renderer/i18n/i18n.ts
+msgid "ETA"
+msgstr "Ожидаемое завершение"
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9053,6 +9144,14 @@ msgstr "Имя папки"
 msgid "Folder not found"
 msgstr "Папка не найдена"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Folder path"
+msgstr "Путь к папке"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Folder path on the project's machine"
+msgstr "Путь к папке на компьютере проекта"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
@@ -9330,6 +9429,10 @@ msgstr "Gemini запускает этот профиль с GEMINI_CLI_HOME, у
 msgid "General"
 msgstr "Общие"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Generate"
+msgstr "Создать"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Generate commit message"
 msgstr "Сгенерировать сообщение коммита"
@@ -9454,6 +9557,10 @@ msgstr "Звёзды GitHub"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "Достигнут лимит запросов GitHub. Повторите попытку позже."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
+msgstr "Игнорируемые Git файлы для копирования из основного проекта в каждый новый worktree. Шаблоны в стиле gitignore, по одному на строку (напр., .env.*)."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
@@ -10410,6 +10517,10 @@ msgstr "Блок HTML не завершён. Показан только исх�
 msgid "Incomplete visual block. Showing source only."
 msgstr "Блок визуализации не завершён. Показан только исходный код."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Increase"
+msgstr "Увеличить"
+
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Indexing saved messages…"
 msgstr "Индексация сохранённых сообщений…"
@@ -10626,6 +10737,10 @@ msgstr "Установить Grok Build SDK в {environment}"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Install managed skills into {0}."
 msgstr "Установить управляемые навыки в {0}."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Install managed skills into {targetLabel}."
+msgstr "Установить управляемые навыки в {targetLabel}."
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
@@ -10870,6 +10985,10 @@ msgstr "Задания"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "JSON"
 msgstr "JSON"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Judge with AI"
+msgstr "Оценить с помощью ИИ"
 
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Judging…"
@@ -11871,6 +11990,10 @@ msgstr "Ручные маршруты переопределяют изучен�
 msgid "Mark {0} done"
 msgstr "Отметить {0} выполненным"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Mark {0} viewed"
+msgstr "Отметить {0} как просмотренный"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Mark All Done"
@@ -12335,6 +12458,10 @@ msgstr "Изменения победителя эксперимента сли�
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Merging is blocked"
 msgstr "Слияние заблокировано"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Merging winner…"
+msgstr "Слияние победителя…"
 
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
 msgid "Message actions"
@@ -13765,6 +13892,10 @@ msgstr "Результатов пока нет."
 msgid "No retries"
 msgstr "Без повторных попыток"
 
+#: src/renderer/i18n/i18n.ts
+msgid "No review guide yet."
+msgstr "Руководства по ревью пока нет."
+
 #: src/renderer/views/PullRequestsOverlay/summary/RailReviewers.tsx
 msgid "No reviewers requested"
 msgstr "Ревьюеры не запрошены"
@@ -13829,6 +13960,10 @@ msgstr "Речь не обнаружена."
 msgid "No staged changes"
 msgstr "Нет подготовленных изменений"
 
+#: src/renderer/i18n/i18n.ts
+msgid "No state changes"
+msgstr "Нет изменений состояния"
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "No status reported by this machine yet."
 msgstr "Этот компьютер ещё не сообщил статус."
@@ -13880,6 +14015,10 @@ msgstr "Окна не сообщены"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "No workflow runs found."
 msgstr "Запуски рабочих процессов не найдены."
+
+#: src/renderer/i18n/i18n.ts
+msgid "No workspace metadata."
+msgstr "Нет метаданных рабочего пространства."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
@@ -15446,6 +15585,10 @@ msgstr "Плагин"
 msgid "Plugin folder"
 msgstr "Папка плагинов"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Plugin name"
+msgstr "Название плагина"
+
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 msgid "Plugin review"
 msgstr "Проверка плагина"
@@ -15703,6 +15846,10 @@ msgstr "Проверки PR"
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "Данные PR недоступны; результаты в кеше могут быть устаревшими."
+
+#: src/renderer/i18n/i18n.ts
+msgid "PR number or URL"
+msgstr "Номер или URL PR"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "PR options"
@@ -16811,6 +16958,10 @@ msgstr "Обновление статуса аутентификации {0}."
 msgid "Refreshing {env} {0} authentication status."
 msgstr "Обновление статуса аутентификации {env} {0}."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Refreshing…"
+msgstr "Обновление…"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 msgid "Registry"
 msgstr "Реестр"
@@ -16963,6 +17114,7 @@ msgstr "Удалить {label} с панели"
 msgid "Remove {name}"
 msgstr "Убрать {name}"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 msgid "Remove {name}?"
 msgstr "Убрать {name}?"
@@ -17969,6 +18121,10 @@ msgstr "Руководство по ревью"
 msgid "Review guide instructions"
 msgstr "Инструкции для руководства по ревью"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Review guides require a scoped forge connection."
+msgstr "Для руководств по ревью требуется подключение к сервису репозиториев с нужными разрешениями."
+
 #: src/renderer/views/AutomationsView/hooks/useAutomationPresets.ts
 msgid "Review my recent work and summarize today's priorities and next steps."
 msgstr "Просмотри мою недавнюю работу и обобщи сегодняшние приоритеты и следующие шаги."
@@ -18011,6 +18167,10 @@ msgstr "Требуется ревью"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Review submitted"
 msgstr "Отзыв отправлен"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Review thread"
+msgstr "Обсуждение ревью"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -18273,9 +18433,17 @@ msgstr "Выполняется сейчас"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "Выполняется перед удалением worktree (например, <0>rm -rf node_modules</0>)."
 
+#: src/renderer/i18n/i18n.ts
+msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
+msgstr "Выполняется перед удалением worktree (например, rm -rf node_modules)."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "Выполняется в терминале после создания нового worktree (например, <0>pnpm install</0>)."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
+msgstr "Выполняется в терминале после создания нового worktree (например, pnpm install)."
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Runs in the project folder without asking for approval."
@@ -19033,6 +19201,10 @@ msgstr "Отправить"
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 msgid "Send a message..."
 msgstr "Отправить сообщение..."
+
+#: src/renderer/i18n/i18n.ts
+msgid "Send error reports to Sentry."
+msgstr "Отправлять отчёты об ошибках в Sentry."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -20391,6 +20563,10 @@ msgstr "Обновления статуса поступают от плагин
 msgid "Status:"
 msgstr "Статус:"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Status: {status}"
+msgstr "Статус: {status}"
+
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "stdio (local command)"
 msgstr "stdio (локальная команда)"
@@ -20832,6 +21008,10 @@ msgstr "Параметры синхронизации"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Sync right panel to active thread"
 msgstr "Синхронизировать правую панель с активным тредом"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Sync viewed files"
+msgstr "Синхронизировать просмотренные файлы"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Synced"
@@ -22016,6 +22196,10 @@ msgstr "Эта ветка уже открыта в репозитории"
 msgid "This branch is behind {0}."
 msgstr "Эта ветка отстаёт от {0}."
 
+#: src/renderer/i18n/i18n.ts
+msgid "This branch is behind {baseBranch}."
+msgstr "Эта ветка отстаёт от {baseBranch}."
+
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
 msgstr "Эта сборка не содержит установщик управления заблокированным компьютером."
@@ -22025,6 +22209,7 @@ msgid "This candidate's response is too large to compare. Split the experiment o
 msgstr "Ответ этого кандидата слишком велик для сравнения. Разделите эксперимент или сократите переписку."
 
 #: src/renderer/components/composer/ImageLightboxView.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "Это действие нельзя отменить."
@@ -23564,6 +23749,10 @@ msgstr "Открепить"
 msgid "Unpin workflow"
 msgstr "Открепить рабочий процесс"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Unplaced review notes"
+msgstr "Непривязанные заметки ревью"
+
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Unpriced"
 msgstr "Без цены"
@@ -24043,6 +24232,10 @@ msgstr "Использовать обнаруженную сессию?"
 msgid "Use Devin's main account"
 msgstr "Использовать основной аккаунт Devin"
 
+#: src/renderer/i18n/i18n.ts
+msgid "Use global"
+msgstr "Использовать общие настройки"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"
 msgstr "Как глобально (выкл.)"
@@ -24271,6 +24464,10 @@ msgstr "Показать результат"
 #: src/renderer/views/AutomationsView/results/ResultsList.tsx
 msgid "View result for {name}"
 msgstr "Открыть результат: {name}"
+
+#: src/renderer/i18n/i18n.ts
+msgid "View results"
+msgstr "Посмотреть результаты"
 
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
@@ -24709,6 +24906,10 @@ msgstr "Работал {elapsed}"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Workflow"
 msgstr "Рабочий процесс"
+
+#: src/renderer/i18n/i18n.ts
+msgid "Workflow actions"
+msgstr "Действия рабочего процесса"
 
 #: src/renderer/views/GitHubActionsView/useGitHubActionsViewModel.ts
 msgid "Workflow cancellation requested."

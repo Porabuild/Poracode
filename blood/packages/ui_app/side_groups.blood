@@ -8,6 +8,7 @@ pub struct GroupRemoval {
     pub title: str = ""
     /// Some of a group's conversations have a worktree of their own.
     pub worktrees: bool = false
+    location: str = ""
     pub anchor: ui.Rect = ui.Rect.zero()
     pub loss: state.WorktreeLoss = state.WorktreeLoss.new()
     origin: ui.Id = ui.Id.none()
@@ -192,7 +193,7 @@ fn Model.side_menu_choice(mut s: Model, target: MenuTarget, choice: str, anchor:
                 "toggle-disabled" => for row in s.connection.workspace.projects {
                     if row.id == id { let off = project_off(row); let _ = s.projects.set_disabled(mut s.connection, id, !off); break }
                 }
-                "remove-project" => { let _ = s.projects.remove_project(mut s.connection, id) }
+                "remove-project" => s.ask_project_removal(id,anchor,origin)
                 _ => if choice.starts_with("workspace:") { let _ = s.workspaces.assign_project(mut s.connection, id, choice[10..choice.len()].clone()) }
             }
         }
@@ -257,6 +258,40 @@ fn Model.request_group_removal(mut s: Model, target: MenuTarget, members: Vec<st
     if target is .Worktree { project, path } { s.group_removal.loss.begin(mut s.connection, project, path) }
 }
 
+priv fn Model.project_members(s:Model,id:str) -> Vec<str> {
+    let ids:Vec<str>=[]
+    for row in s.connection.workspace.threads {
+        if row.project==id {ids.push(row.id.clone())}
+    }
+    move ids
+}
+
+fn Model.ask_project_removal(mut s:Model,id:str,anchor:ui.Rect,origin:ui.Id) {
+    if state.sidebar_rows_is_home_id(id) || s.connection.phase!=.Live || s.connection.awaiting_baseline() ||
+       !s.connection.permits("project-command") || s.projects.is_busy() || s.group_removal.asking() {return}
+    for project in s.connection.workspace.projects {
+        if project.id==id {
+            s.group_removal=GroupRemoval {
+                target:.Project {id:id.clone()}, title:project.name.clone(), location:project.location.clone()
+                members:s.project_members(id), anchor, origin, owner:.Some(state.CatalogAuthority.capture(s.connection))
+            }
+            return
+        }
+    }
+}
+
+fn Model.project_removal_current(s:Model,id:str) -> bool {
+    let r=s.group_removal
+    if !(r.owner is .Some(owner) && owner.matches(s.connection)) || s.connection.phase!=.Live ||
+        s.connection.awaiting_baseline() || !s.connection.permits("project-command") || s.projects.is_busy() {return false}
+    if !(s.connection.workspace.projects.any {p=>p.id==id && p.name==r.title && p.location==r.location}) {return false}
+    let current=s.project_members(id)
+    if current.len()!=r.members.len() {return false}
+    let members=Set.new<str>()
+    for member in current {let _=members.insert(member.clone())}
+    r.members.all {member=>members.contains(member)}
+}
+
 fn Model.close_group_removal(mut s: Model) {
     s.group_removal.loss.cancel(mut s.connection)
     s.group_removal = GroupRemoval {}
@@ -265,6 +300,10 @@ fn Model.close_group_removal(mut s: Model) {
 /// The question goes away with what it is about.
 fn Model.reconcile_group_removal(mut s: Model) {
     if !s.group_removal.asking() { return }
+    if s.group_removal.target is .Project {id} {
+        if !s.project_removal_current(id) {s.close_group_removal()}
+        return
+    }
     let owned = s.group_removal.owner is .Some(owner) && owner.matches(s.connection)
     let left = s.group_removal.members.any { id => s.thread_row(id).is_some() }
     if !owned || !left { s.close_group_removal(); return }
@@ -277,11 +316,17 @@ fn Model.group_removal_event(mut s: Model, event: GroupRemovalEvent, mut cmds: u
         .Close => {
             let origin = s.group_removal.origin
             s.close_group_removal()
-            if !origin.is_none() { cmds.focus(origin.child("open")) }
+            if !origin.is_none() { cmds.focus(menu_return(origin)) }
         }
         .Confirm => {
             if s.group_removal.loss.busy() { return }
             let target = s.group_removal.target.clone()
+            if target is .Project {id} {
+                let allowed=s.project_removal_current(id)
+                s.close_group_removal()
+                if allowed {let _=s.projects.remove_project(mut s.connection,id)}
+                return
+            }
             let members = s.group_removal.members.clone()
             let consent = s.group_removal.loss.consent()
             s.close_group_removal()
@@ -310,6 +355,11 @@ fn Model.group_removal_event(mut s: Model, event: GroupRemovalEvent, mut cmds: u
 
 priv fn removal_question(s: Model) -> (str, str, str) {
     let removal = s.group_removal
+    if removal.target is .Project {..} {
+        let title=s.catalog.text("Remove {name}?").to_owned().replace("{name}",removal.title)
+        let body=state.plural_text(s.catalog,"{0, plural, one {This permanently deletes # thread.} other {This permanently deletes # threads.}}",removal.members.len())
+        return (move title,move body,s.catalog.text("Remove Project").to_owned())
+    }
     if !(removal.target is .Worktree { .. }) {
         let body = if removal.worktrees { "All threads and their worktrees will be permanently deleted." }
             else { "All threads in this group will be permanently deleted." }
@@ -331,6 +381,10 @@ pub fn group_removal_dialog(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     let removal = s.group_removal
     let (title, body, confirm) = removal_question(s)
+    if removal.target is .Project {..} {
+        danger_confirmation(s,mut v,"delete-group",title,body,confirm,.GroupRemoval(.Close),.GroupRemoval(.Confirm))
+        return
+    }
     modal(s, mut v, "delete-group", title, t, poraui.Panel { width: 420.0 }, .GroupRemoval(.Close)) { mut v =>
         poraui.text(mut v, "message", body, t, poraui.Text { size: 14.0, line_height: 20.0, muted: true, width: .Fill })
         removal_details(s, mut v, t, removal.loss)
@@ -499,4 +553,16 @@ pub fn pr_flow_thread_menu_choice(mut s: Model, thread_id: str, choice: str) {
     let item_id = parts[3]
     let method = if item_id == "merge" && parts.len() >= 5 { parts[4].clone() } else { "" }
     let _ = pr_flow_execute_row_action(mut s, thread_id, link, item_id, method)
+}
+
+fn danger_confirmation(s:Model,mut v:ui.View<Msg>,key:str,title:str,body:str,confirm:str,close:Msg,submit:Msg) {
+    let t=page_theme(s)
+    let panel=poraui.Panel {width:440.0,header_icon:.Some(.CircleAlert),close_button:false,dismiss_outside:true}
+    modal_tone(s,mut v,key,title,t,panel,.Danger,close.clone()) {mut v=>
+        poraui.text(mut v,"message",body,t,poraui.Text {size:14.0,line_height:20.0,muted:true,width:.Fill})
+        v.row("actions",ui.Box {justify:.End,gap:8.0}) {mut v=>
+            dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Ghost},close.clone())
+            dialog_button(s,mut v,"delete",confirm,t,poraui.Button {variant:.Danger},submit.clone())
+        }
+    }
 }
