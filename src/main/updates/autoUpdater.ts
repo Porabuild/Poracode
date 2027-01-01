@@ -374,7 +374,14 @@ export function createAutoUpdaterController(
     if (watchdog) clearTimeout(watchdog);
     watchdog = null;
     installing = null;
+    updateReady = false;
+    downloadedVersion = null;
+    updateAvailable = false;
+    availableVersion = null;
     checkInFlight = false;
+    // electron-updater 6 skips the checksum on same-process cache hits.
+    // Drop its protected helper so retries verify the on-disk SHA-512.
+    autoUpdater["downloadedUpdateHelper"] = null;
     if (initialized) schedulePeriodic();
     const { kind } = classifyUpdateFailure(error, "install", channel);
     onInstallFailure();

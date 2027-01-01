@@ -128,6 +128,7 @@ test "updater enforces Darwin release floors and rejects malformed minimum versi
     assert asset.minimum_system=="22.0.0"
     assert supported_system(asset.minimum_system,"22.0.0") && supported_system(asset.minimum_system,"23.0.0")
     assert !supported_system(asset.minimum_system,"21.9.9")
+    assert !supported_system("22.0","23.0.0")
     assert read_manifest(yaml.replace("22.0.0","22.0"),"darwin","arm64").is_none()
     if std.os.target() is .MacOs {
         provide {UpdateFiles} {

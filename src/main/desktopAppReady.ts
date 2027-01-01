@@ -162,16 +162,18 @@ export async function launchManagedBloodFrontend(
         if (phase === "downloaded") updater.installUpdate();
         return;
       }
-      if (action === "download" && phase !== "update-available") return;
-      void (action === "check" ? updater.checkForUpdate() : updater.startUpdateDownload()).catch(
-        (error) => {
-          desktopApp.bloodFrontend?.sendUpdateStatus({
-            type: "error",
-            messageKey: "update.operationFailed",
-          });
-          captureMainException(error, { "poracode.feature_area": "updates" });
-        },
-      );
+      if (action === "download") {
+        // The controller already classified the failure and published its status.
+        if (phase === "update-available") void updater.startUpdateDownload().catch(() => {});
+        return;
+      }
+      void updater.checkForUpdate().catch((error) => {
+        desktopApp.bloodFrontend?.sendUpdateStatus({
+          type: "error",
+          messageKey: "update.operationFailed",
+        });
+        captureMainException(error, { "poracode.feature_area": "updates" });
+      });
     },
     pairingUrl,
     ...(deps.preference ? { preference: deps.preference } : {}),

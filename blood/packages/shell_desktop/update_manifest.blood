@@ -175,5 +175,5 @@ priv fn os_version(value:str)->bool {
 }
 
 priv fn supported_system(minimum:str,current:str)->bool {
-    os_version(current) && !newer_release(minimum,current,false)
+    os_version(minimum) && os_version(current) && !newer_release(minimum,current,false)
 }

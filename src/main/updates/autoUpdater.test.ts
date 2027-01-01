@@ -4,6 +4,7 @@ import type { UpdateStatus } from "@/shared/ipc";
 const autoUpdaterMock = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => void>();
   return {
+    downloadedUpdateHelper: null as { file: string } | null,
     autoDownload: false,
     autoInstallOnAppQuit: true,
     disableDifferentialDownload: false,
@@ -142,6 +143,7 @@ describe("createAutoUpdaterController", () => {
         rollback,
       );
       c.initialize();
+      autoUpdaterMock.downloadedUpdateHelper = { file: "cached-installer" };
       autoUpdaterMock.emit("update-downloaded", { version: "2.3.4" });
       if (mode === "restart")
         autoUpdaterMock.quitAndInstall.mockImplementationOnce(() => {
@@ -151,14 +153,30 @@ describe("createAutoUpdaterController", () => {
       if (mode === "event") autoUpdaterMock.emit("error", failure);
       await vi.advanceTimersByTimeAsync(30001);
       expect(rollback).toHaveBeenCalledOnce();
+      expect(autoUpdaterMock.downloadedUpdateHelper).toBeNull();
       expect(report).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ name: "UpdateDiagnosticError", operation: "install" }),
         expect.objectContaining({ "event.origin": "updater.install.unexpected" }),
       );
       expect(JSON.stringify(report.mock.calls)).not.toContain("private-path");
       expect(c.getStatus()).toEqual({ type: "error", messageKey: "update.operationFailed" });
+      autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
+        autoUpdaterMock.emit("update-not-available");
+      });
       await c.checkForUpdate();
       expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledOnce();
+      expect(c.getStatus()).toEqual({ type: "update-not-available" });
+
+      autoUpdaterMock.checkForUpdates.mockResolvedValueOnce(null);
+      await vi.advanceTimersByTimeAsync(PERIODIC_CHECK_INTERVAL_MS);
+      expect(c.getStatus()).toEqual({ type: "error", messageKey: "update.operationFailed" });
+
+      autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
+        autoUpdaterMock.emit("update-available", { version: "2.3.4" });
+      });
+      await c.checkForUpdate();
+      expect(autoUpdaterMock.downloadUpdate).toHaveBeenCalledOnce();
+      expect(c.getStatus()?.type).toBe("downloading");
     },
   );
 

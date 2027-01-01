@@ -7,6 +7,8 @@ import type {
   LaunchBloodFrontendResult,
 } from "./backend/desktopBloodFrontend";
 
+vi.mock("./diagnostics/sentry", () => ({ captureMainException: vi.fn<() => void>() }));
+
 vi.mock("electron", () => ({
   app: {
     isPackaged: false,
@@ -111,6 +113,18 @@ describe("launchManagedBloodFrontend", () => {
     const sendUpdateStatus = vi.fn<(status: unknown) => void>();
     try {
       desktopApp.bloodFrontend = { sendUpdateStatus } as unknown as typeof previous;
+      const { captureMainException } = await import("./diagnostics/sentry");
+      updater.getStatus.mockReturnValue({ type: "update-available", version: "2.1.0" });
+      const classified = { type: "error", messageKey: "update.serviceUnavailable" };
+      updater.startUpdateDownload.mockImplementationOnce(async () => {
+        sendUpdateStatus(classified);
+        throw new Error("private download failure");
+      });
+      options.onUpdateAction!("download");
+      await Promise.resolve();
+      expect(sendUpdateStatus).toHaveBeenCalledExactlyOnceWith(classified);
+      expect(captureMainException).not.toHaveBeenCalled();
+
       updater.checkForUpdate.mockRejectedValueOnce(new Error("load failed"));
       options.onUpdateAction!("check");
       await vi.waitFor(() =>
