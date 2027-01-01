@@ -111,3 +111,40 @@ test "sidecar retirement settles only the active turn and its open assistant onc
         }
     }
 }
+
+test "MSP finishes the current turn while a goal waits for the idle pump" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let adapter = LiveProviderAdapter { lane: .MuseMsp, remote_session_id: .Some("s") }
+        assert adapter.begin_prompt("test", 0).is_ok()
+        let ack = r#"{"jsonrpc":"2.0","id":1,"result":{"turnId":"current","disposition":"started"}}"#
+        assert adapter.feed_inbound_line(ack, 1).is_ok()
+        assert adapter.muse_client.waiters.register("poracode-goal-1")
+        let goal = r#"{"jsonrpc":"2.0","id":"poracode-goal-1","result":{"turnId":"next"}}"#
+        assert adapter.feed_inbound_line(goal, 2).is_ok()
+        assert adapter.muse_client.waiters.take("poracode-goal-1") is .Some(.Ok(_))
+        let done = r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"s","turnId":"current","terminal":"completed"}}"#
+        let .Ok(events) = adapter.feed_inbound_line(done, 3) else { assert false; return }
+        assert events.len() == 1
+        let .Some(event) = hostdb.read_json(events[0]) else { assert false; return }
+        assert event.is_text("type", "turn_completed") && event.is_text("turnId", "current") && event.is_text("state", "completed")
+        assert !adapter.is_busy() && adapter.muse_client.has_buffered_input()
+        assert adapter.muse_client.deferred_len() == 0
+        let at: u64 = 0
+        let idle = adapter.muse_client.pump_event_batch("s", [], mut at, false)?
+        assert idle.goal == .Some(wire.parse(r#"{"turnId":"next"}"#)?)
+        assert !adapter.muse_client.has_buffered_input()
+    }
+}
+
+test "MSP replay of an item and its tool view preserves unread input" {
+    let adapter = LiveProviderAdapter { lane: .MuseMsp }
+    let _ = adapter.muse_client.session_command("session/read", wire.parse("{}")?)?
+    let item = r#"{"jsonrpc":"2.0","method":"item/started","params":{"item":{"itemId":"x","kind":"toolCall","tool":"test"}}}"#
+    assert adapter.feed_inbound_line(item, 1) is .Ok(batch) && batch.is_empty()
+    assert adapter.muse_client.deferred_len() == 0
+    let reply = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#
+    let delta = r#"{"jsonrpc":"2.0","method":"item/delta","params":{"itemId":"y","delta":"after"}}"#
+    let .Ok(events) = adapter.feed_inbound_line("$reply\n$delta", 2) else { assert false; return }
+    assert events.len() == 2 && events[0].contains("rpc_completed") && events[1].contains("after")
+    assert !adapter.muse_client.has_buffered_input()
+}

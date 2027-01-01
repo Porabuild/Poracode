@@ -129,8 +129,9 @@ pub fn LiveProviderAdapter.feed_inbound_line(
             let bytes = std.bytes.of_str(payload)
             // A step may consume a deferred notification without advancing
             // the wire cursor. Keep the current line until it too is read.
-            while at < bytes.len() || adapter.muse_client.has_buffered_input() {
+            while at < bytes.len() || adapter.muse_client.deferred_len() > 0 {
                 let previous = at
+                let prev_deferred = adapter.muse_client.deferred_len()
                 let step = adapter.muse_client.next_event(bytes, mut at, false) catch {
                     err => return .Err(err.describe())
                 }
@@ -185,7 +186,10 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                         _ => (),
                     }
                 }
-                if at == previous && at == bytes.len() && !adapter.muse_client.has_buffered_input() { break }
+                // Replaying an item can queue its tool view, keeping the count
+                // level even though next_event delivered the item.
+                if !step.events.is_empty() { continue }
+                if at == previous && adapter.muse_client.deferred_len() >= prev_deferred { break }
             }
         },
         .OpencodeHttpSse => {
