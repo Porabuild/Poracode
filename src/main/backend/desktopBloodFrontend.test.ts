@@ -205,6 +205,16 @@ describe("resolveDesktopBloodFrontend discovery & validation", () => {
     expect(
       electronFrontendStatus(dir, { PORACODE_FRONTEND: "electron" }).frontendEnvironmentOverride,
     ).toBe(true);
+    expect(electronFrontendStatus(dir, { PORACODE_BLOOD_FRONTEND_BIN: binaryPath })).toStrictEqual({
+      frontendAvailable: true,
+      requestedFrontend: "electron",
+      activeFrontend: "electron",
+      frontendEnvironmentOverride: false,
+    });
+    expect(
+      electronFrontendStatus(dir, { PORACODE_BLOOD_FRONTEND_BIN: join(dir, "missing") })
+        .frontendAvailable,
+    ).toBe(false);
     rmSync(binaryPath);
     expect(electronFrontendStatus(dir, {}).frontendAvailable).toBe(false);
   });

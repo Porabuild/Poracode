@@ -3,6 +3,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { bloodRequested, verifiedBloodPlan, applyBloodPlanEnv } from "./bloodPlan";
+import { tryResolveChromeNativeHostBinary } from "@/shared/host/browser/external/chromeNativeHost";
+import {
+  resolveHostDbWriterBinary,
+  tryResolveHostDbWriterBinary,
+} from "@/shared/host/db/rustWriter";
+import {
+  bundledCredStoreBinary,
+  CREDSTORE_BIN_ENV,
+  resolveCredStoreBinary,
+  tryResolveCredStoreBinary,
+} from "@/shared/hostOwnership/rustCredStore";
 import { tryResolveHostdBinary } from "./hostdBinary";
 import {
   bloodBinaryPath,
@@ -124,6 +135,66 @@ it("never uses a staged Blood host as the native plan verifier or fallback", () 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it("ignores inherited Blood binaries while keeping explicit selections and developer paths", () => {
+  const root = mkdtempSync(join(tmpdir(), "blood-resolvers-"));
+  const previous = Object.getOwnPropertyDescriptor(process, "resourcesPath");
+  const target =
+    process.platform === "darwin" ? "darwin-universal" : `${process.platform}-${process.arch}`;
+  const suffix = process.platform === "win32" ? ".exe" : "";
+  function stage(path: string) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "fixture");
+    return path;
+  }
+  try {
+    Object.defineProperty(process, "resourcesPath", { configurable: true, value: root });
+    vi.stubEnv("CARGO_TARGET_DIR", root);
+    const credstore = stage(bundledCredStoreBinary(root));
+    const chrome = stage(
+      join(root, "chrome-native-host", target, "poracode-chrome-native-host" + suffix),
+    );
+    const writer = stage(join(root, "debug", "poracode-hostdb-writer" + suffix));
+    const selected = stage(bloodBinaryPath(root, "credstore"));
+    vi.stubEnv(CREDSTORE_BIN_ENV, selected);
+    vi.stubEnv(
+      "PORACODE_CHROME_NATIVE_HOST_BIN",
+      stage(bloodBinaryPath(root, "chrome-native-host")),
+    );
+    vi.stubEnv("PORACODE_HOSTDB_WRITER_BIN", stage(bloodBinaryPath(root, "hostdb-writer")));
+
+    expect(tryResolveCredStoreBinary()).toBe(credstore);
+    expect(resolveCredStoreBinary()).toBe(credstore);
+    expect(tryResolveCredStoreBinary({ binaryPath: selected })).toBe(selected);
+    expect(resolveCredStoreBinary({ binaryPath: selected })).toBe(selected);
+    expect(tryResolveChromeNativeHostBinary()).toBe(chrome);
+    expect(tryResolveHostDbWriterBinary()).toBe(writer);
+    expect(resolveHostDbWriterBinary({ resetCache: true })).toBe(writer);
+
+    const dev = stage(join(root, "dev-helper"));
+    vi.stubEnv(CREDSTORE_BIN_ENV, dev);
+    vi.stubEnv("PORACODE_CHROME_NATIVE_HOST_BIN", dev);
+    vi.stubEnv("PORACODE_HOSTDB_WRITER_BIN", dev);
+    expect(tryResolveCredStoreBinary()).toBe(dev);
+    expect(resolveCredStoreBinary()).toBe(dev);
+    expect(tryResolveChromeNativeHostBinary()).toBe(dev);
+    expect(tryResolveHostDbWriterBinary()).toBe(dev);
+    expect(resolveHostDbWriterBinary({ resetCache: true })).toBe(dev);
+  } finally {
+    if (previous) Object.defineProperty(process, "resourcesPath", previous);
+    else Reflect.deleteProperty(process, "resourcesPath");
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("skips an undefined spelling when resolving a mixed-case backend choice", () => {
+  const env: NodeJS.ProcessEnv = {
+    PORACODE_HELPER_BACKEND: undefined,
+    poracode_helper_backend: "blood",
+  };
+  applyBloodPlanEnv(env, "host", undefined, undefined);
+  expect(env).toEqual({ PORACODE_HELPER_BACKEND: "blood" });
 });
 
 it.each(["rust", "blood"])(

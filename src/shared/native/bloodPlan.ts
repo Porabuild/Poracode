@@ -166,7 +166,9 @@ const cliOverrides = {
 
 // Spreading process.env loses Windows' case-insensitive lookup.
 function launchValue(env: NodeJS.ProcessEnv, name: string) {
-  const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === name);
+  const key = Object.keys(env).find(
+    (candidate) => candidate.toUpperCase() === name && env[candidate] !== undefined,
+  );
   return env[name] ?? (key ? env[key] : undefined);
 }
 
