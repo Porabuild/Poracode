@@ -2,24 +2,24 @@ namespace shell_desktop
 
 /// Only the storage worker may issue writes after bootstrap. The scoped
 /// mutex keeps the authenticated stream alive through the final joined job.
-priv fn release_control(move control:std.sync.Mutex<Option<transport_native.Stream>>)
+priv fn release_control(move control:std.sync.Mutex<Option<DesktopChannel>>)
     needs { transport_native.Network,std.sys.Clock } {
     match std.sync.Mutex.into_inner(move control) {
         .Some(channel)=>{
             let _=request(mut channel,"4","dispose","{}")??""
-            transport_native.Stream.close(move channel)
+            close_channel(move channel)
         }
         .None=>()
     }
 }
 
-priv fn snapshot(mut channel:transport_native.Stream,id:str) -> str
+priv fn snapshot(mut channel:DesktopChannel,id:str) -> str
     needs { transport_native.Network,std.sys.Clock }
     fails { Startup, transport_native.Failure,std.Malformed,std.json.Bad } {
     request(mut channel,id,"call-service","{\"name\":\"settingsTransactionSnapshot\",\"payload\":{}}")?
 }
 
-priv fn save_preference(mut channel:transport_native.Stream,id:u64,change:str) -> Delivery
+priv fn save_preference(mut channel:DesktopChannel,id:u64,change:str) -> Delivery
     needs { transport_native.Network,std.sys.Clock }
     fails { Startup,transport_native.Failure,std.Malformed,std.json.Bad,protocol.Rejection } {
     let source=snapshot(mut channel,"read-$id")?
@@ -34,19 +34,15 @@ priv fn save_preference(mut channel:transport_native.Stream,id:u64,change:str) -
     let safe=if std.json.Cursor.new(change).str_or("key","")?==state.COMPOSER_EDIT {
         protocol.composer_preferences(settings)?
     } else {state.device_fields(settings)?}
+    channel.activity.policy=desktop_policy(settings)
     Delivery {epoch:0,serial:id,status:if committed {200u64} else {409u64},preferences:true,data:move safe}
 }
 
-priv fn update_preferences(control:std.sync.Mutex<Option<transport_native.Stream>>,id:u64,change:str) -> Delivery
+priv fn update_preferences(control:std.sync.Mutex<Option<DesktopChannel>>,id:u64,change:str) -> Delivery
     needs { transport_native.Network,std.sys.Clock } {
     let rejected=Delivery {epoch:0,serial:id,status:503,preferences:true}
-    control.with {mut socket =>
-        let .Some(channel)=socket.take() else { return rejected.clone() }
+    with_channel(control,rejected) {mut channel=>
         let reply:Option<Delivery> = try save_preference(mut channel,id,change)
-        match std.mem.replace(mut socket,.Some(move channel)) {
-            .Some(stale)=>transport_native.Stream.close(move stale)
-            .None=>()
-        }
         reply??rejected.clone()
     }
 }

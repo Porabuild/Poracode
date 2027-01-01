@@ -57,7 +57,7 @@ static int safe_link_bytes(const uint8_t *input, size_t count) {
 
 // OAuth and authenticated forwards permit HTTP only at literal loopback.
 // General external navigation must also pass the stricter scheme gate below.
-static int authorization_allowed(const uint8_t *input, size_t count) {
+static int web_allowed(const uint8_t *input, size_t count, int general) {
     if (!safe_link_bytes(input, count)) return 0;
     int tls = ascii_prefix(input, count, "https://");
     if (!tls && !ascii_prefix(input, count, "http://")) return 0;
@@ -81,7 +81,7 @@ static int authorization_allowed(const uint8_t *input, size_t count) {
         }
         if (at == start || !ascii_alnum(input[start]) || !ascii_alnum(input[at-1])) return 0;
     }
-    if (!tls && !((at-start == 9 && (ascii_prefix(input+start,9,"localhost") ||
+    if (!general && !tls && !((at-start == 9 && (ascii_prefix(input+start,9,"localhost") ||
                                       ascii_prefix(input+start,9,"127.0.0.1"))) ||
                   (at-start == 5 && ascii_prefix(input+start,5,"[::1]")))) return 0;
     if (at == end) return 1;
@@ -171,8 +171,12 @@ uint32_t pc_open_listener(const uint8_t *input, size_t count) {
     return port > 0 && port <= 65535 ? open_link(input,count) : 0;
 }
 
+uint32_t pc_open_web(const uint8_t *input, size_t count) {
+    return count <= 2048 && web_allowed(input,count,1) && open_link(input,count);
+}
+
 uint32_t pc_open_https(const uint8_t *input, size_t count) {
-    if (count > 2048 || !authorization_allowed(input,count) || !ascii_prefix(input,count,"https://")) return 0;
+    if (count > 2048 || !web_allowed(input,count,0) || !ascii_prefix(input,count,"https://")) return 0;
     return open_link(input, count);
 }
 
@@ -181,7 +185,7 @@ uint32_t pc_open_mail(const uint8_t *input, size_t count) {
 }
 
 uint32_t pc_open_authorization(const uint8_t *input, size_t count) {
-    return authorization_allowed(input, count) ? open_link(input, count) : 0;
+    return web_allowed(input, count,0) ? open_link(input, count) : 0;
 }
 
 // Fixed platform intents only. Never accept a URI or settings category

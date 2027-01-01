@@ -19,19 +19,14 @@ priv fn memory_payload(job:state.MemoryDeviceRequest) -> Option<str> {
     }
 }
 
-priv fn memory_authority(control:std.sync.Mutex<Option<transport_native.Stream>>,job:state.MemoryDeviceRequest) -> Delivery
+priv fn memory_authority(control:std.sync.Mutex<Option<DesktopChannel>>,job:state.MemoryDeviceRequest) -> Delivery
     needs {transport_native.Network,std.sys.Clock} {
     let rejected=Delivery {epoch:job.epoch,serial:job.id,memory_command:true,status:503}
     let .Some(payload)=memory_payload(job) else {return move rejected}
     if payload!=job.payload {return move rejected}
     let body="{\"name\":\"memoryCommand\",\"payload\":$payload}"
-    control.with {mut socket=>
-        let .Some(channel)=socket.take() else {return rejected.clone()}
+    with_channel(control,rejected) {mut channel=>
         let result:Option<str>=try request(mut channel,"memory-settings-${job.id}","call-database",body)
-        match std.mem.replace(mut socket,.Some(move channel)) {
-            .Some(stale)=>transport_native.Stream.close(move stale)
-            .None=>()
-        }
         let .Some(data)=result else {return rejected.clone()}
         Delivery {epoch:job.epoch,serial:job.id,status:200,memory_command:true,data:move data}
     }

@@ -1,0 +1,76 @@
+namespace shell_desktop
+
+// Native events share the authenticated control stream with replies. Only
+// the storage worker consumes it after bootstrap. Preserve interleaved power
+// events even while waiting for an unrelated settings or filesystem reply.
+pub linear struct DesktopChannel {
+    stream:transport_native.Stream
+    activity:DesktopActivity=DesktopActivity {}
+}
+
+priv fn close_channel(move c:DesktopChannel) needs {transport_native.Network} {
+    let DesktopChannel {stream,..}=move c
+    transport_native.Stream.close(move stream)
+}
+
+priv struct DesktopActivity {
+    working:Set<str>=Set.new()
+    sessions:Set<str>=Set.new()
+    policy:DesktopPolicy=DesktopPolicy {}
+}
+
+priv fn activity_change(mut ids:Set<str>,source:std.json.Cursor) fails {std.json.Bad} {
+    let id=source.field("threadId")?.as_str()?
+    if id.is_empty() || id.len()>512 {return}
+    if source.field("active")?.as_bool()? {
+        if ids.len()<16384 {let _=ids.insert(move id)}
+    } else {let _=ids.remove(id)}
+}
+
+priv fn activity_event(mut state:DesktopActivity,row:std.json.Cursor) fails {std.json.Bad} {
+    if row.field("version")?.as_u64()?!=BACKEND_HOST_PROTOCOL_VERSION {return}
+    let kind=row.field("kind")?.as_str()?
+    if kind=="supervisor-reset" {
+        state.working.clear()
+        state.sessions.clear()
+        return
+    }
+    if kind=="native-thread-activity" {
+        let changes=row.field("changes")?
+        while changes.next_elem()? is .Some(change) {activity_change(mut state.working,change)?}
+    } else if kind=="native-event" {
+        let event=row.field("event")?
+        let name=event.field("type")?.as_str()?
+        // The private event contains the committed document. Project it
+        // immediately, even when it precedes an unrelated RPC reply.
+        if name=="shared-settings-changed" {
+            let raw=protocol.field_json(event,"settings")?
+            if raw.starts_with("{") {state.policy=desktop_policy(raw)}
+        }
+        if name=="computer-use-activity" {
+            let item=event.field("event")?
+            if item.str_or("kind","")?=="session" {activity_change(mut state.sessions,item)?}
+        }
+    }
+}
+
+priv fn native_activity(s:DesktopActivity) -> KeepAwakeActivity {
+    let active=false
+    for id in s.sessions.items_view() {if s.working.contains(id) {active=true;break}}
+    KeepAwakeActivity {working_thread_count:s.working.len(),computer_use_active:active}
+}
+
+// Return the linear stream to its one owner even when the operation fails.
+// Only the device worker borrows this slot during the interactive session.
+priv fn with_channel(control:std.sync.Mutex<Option<DesktopChannel>>,rejected:Delivery,
+    run:(mut DesktopChannel)->Delivery) -> Delivery needs {transport_native.Network} {
+    control.with {mut socket=>
+        let .Some(channel)=socket.take() else {return rejected.clone()}
+        let result=run(mut channel)
+        match std.mem.replace(mut socket,.Some(move channel)) {
+            .Some(stale)=>close_channel(move stale)
+            .None=>()
+        }
+        move result
+    }
+}

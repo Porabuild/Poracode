@@ -1,0 +1,133 @@
+namespace shell_desktop
+
+// Native menus retain only a generation and row number. Resolve both back
+// against the current connection before looking up a thread by its stable id.
+@derive(Eq)
+priv struct TrayRow {
+    kind:u32=0
+    label:str=""
+    thread:str=""
+    action:u32=0
+}
+
+priv struct TrayModel {
+    rows:Vec<TrayRow>=[]
+    attention:Vec<str>=[]
+    working:u64=0
+}
+
+priv const TRAY_SHOW:u32=1
+priv const TRAY_QUICK:u32=2
+priv const TRAY_EXIT:u32=3
+priv const TRAY_THREAD:u32=4
+priv const TRAY_EVENT:u32=0x5054
+priv const TRAY_LIMIT:u64=4096
+
+// Electron counts UTF-16 code units. Never split a grapheme or pass a
+// native menu an embedded NUL, tab shortcut, or second line.
+priv fn tray_text(raw:str,limit:u64) -> (str,u64) {
+    let pos=0u64
+    let used=0u64
+    let prev=0u64
+    let before=0u64
+    while pos<raw.len() {
+        let end=std.text.next_grapheme(raw,pos)
+        let cost=protocol.utf16_len(raw[pos..end])
+        if used+cost>limit || end>768 {
+            if used>=limit {pos=prev;used=before}
+            let trimmed=raw[0..pos].clone()
+            trimmed.push("…")
+            return (tray_clean(trimmed),used+1)
+        }
+        prev=pos
+        before=used
+        pos=end
+        used+=cost
+    }
+    (tray_clean(raw),used)
+}
+
+priv fn tray_clean(raw:str) -> str {
+    if !raw.contains("\x00") && !raw.contains("\t") && !raw.contains("\r") && !raw.contains("\n") {
+        return raw.clone()
+    }
+    raw.replace("\x00"," ").replace("\t"," ").replace("\r"," ").replace("\n"," ")
+}
+
+priv fn tray_label(title:str,context:str) -> str {
+    let (suffix,n)=tray_text(context,32)
+    let (name,_)=tray_text(title,if n==0 {48u64} else {72u64-n-3})
+    if n==0 {move name} else {"$name — $suffix"}
+}
+
+priv fn tray_section(mut menu:TrayModel,name:str,move items:Vec<TrayRow>,overflow:bool) {
+    if items.is_empty() {return}
+    if !menu.rows.is_empty() {menu.rows.push(TrayRow {kind:2})}
+    menu.rows.push(TrayRow {kind:1,label:name.clone()})
+    let n=0u64
+    for row in move items {
+        if overflow && n==3 {menu.rows.push(TrayRow {kind:3,label:"More"})}
+        if overflow && n>=3 {row.kind=4}
+        menu.rows.push(move row)
+        n+=1
+    }
+}
+
+priv fn tray_model(work:state.Workspace,live:bool,shortcut:str,nightly:bool) -> TrayModel {
+    let menu=TrayModel {}
+    let order:Vec<u64>=[]
+    if live {
+        for i in 0..work.threads.len() {
+            let row=work.threads[i]
+            if row.status=="working" {menu.working+=1}
+            if !row.done && !row.archived {order.push(i)}
+        }
+        order.sort_by {a,b=>std.text.cmp(work.threads[b].updated,work.threads[a].updated)}
+    }
+    let waiting:Vec<TrayRow>=[]
+    let unread:Vec<TrayRow>=[]
+    let working:Vec<TrayRow>=[]
+    let recent:Vec<TrayRow>=[]
+    for i in order {
+        let t=work.threads[i]
+        let context=if !t.worktree_branch.is_empty() {t.worktree_branch} else {t.project_name}
+        let row=TrayRow {label:tray_label(t.title,context),thread:t.id.clone(),action:TRAY_THREAD}
+        match protocol.input_status_attention_status(t.status,t.attention) {
+            "needs_approval"|"needs_reply"|"waiting"|"error"=>{
+                menu.attention.push(t.id.clone())
+                if waiting.len()<TRAY_LIMIT {waiting.push(move row)}
+            }
+            "finished"=>{
+                menu.attention.push(t.id.clone())
+                if unread.len()<TRAY_LIMIT {unread.push(move row)}
+            }
+            "working"=>if working.len()<TRAY_LIMIT {working.push(move row)}
+            _=>if recent.len()<TRAY_LIMIT {recent.push(move row)}
+        }
+    }
+    tray_section(mut menu,"Needs attention",move waiting,false)
+    tray_section(mut menu,"Unread",move unread,false)
+    tray_section(mut menu,"Working",move working,true)
+    tray_section(mut menu,"Recent",move recent,true)
+    if !menu.rows.is_empty() {menu.rows.push(TrayRow {kind:2})}
+    let label=if shortcut.is_empty() {"New Task"} else {"New Task ($shortcut)"}
+    menu.rows.push(TrayRow {label,action:TRAY_QUICK})
+    menu.rows.push(TrayRow {kind:2})
+    menu.rows.push(TrayRow {label:if nightly {"Open Poracode Nightly"} else {"Open Poracode"},action:TRAY_SHOW})
+    menu.rows.push(TrayRow {kind:2})
+    menu.rows.push(TrayRow {label:"Exit",action:TRAY_EXIT})
+    move menu
+}
+
+priv fn tray_open(mut m:ui_app.Model,id:str) -> bool {
+    if m.connection.phase!=.Live || id.is_empty() {return false}
+    let .Some(index)=m.connection.workspace.threads.find_index {t=>t.id==id && !t.done && !t.archived} else {return false}
+    if m.explorer.session.active() {
+        m.editor_action(.Back {small:false})
+        if m.explorer.session.active() {return false}
+    }
+    m.close_navigation()
+    let _=state.mobile_pages_close(mut m.mobile_pages)
+    m.conversation(index)
+    m.page==.Conversation && m.connection.timeline.thread==id
+}

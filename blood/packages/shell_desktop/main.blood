@@ -28,11 +28,15 @@ priv fn launch() -> u8
     let options = if managed_config.is_some() {
         poraui.capture.Options.parse([], "workspace") catch { poraui.capture.Error { .. } => fail .Install }
     } else {
-        poraui.capture.Options.parse(attach.capture, "workspace") catch { poraui.capture.Error { .. } => fail .Install }
+        poraui.capture.Options.parse(desktop_args(attach.capture), "workspace") catch { poraui.capture.Error { .. } => fail .Install }
     }
     if attach.requested && options.scene != "workspace" { fail .Admission }
     let assets = asset_dir()?
-    let model = ui_app.for_platform(.Desktop, !args.contains("light"), platform)
+    let automatic=!options.offscreen() && !args.contains("--theme") &&
+        std.sys.Env.var("PORACODE_BLOOD_OS_DRY_RUN")!=.Some("1")
+    let dark=if automatic {Installation.initial_theme()!=1} else {!args.contains("light")}
+    let model = ui_app.for_platform(.Desktop, dark, platform)
+    if automatic {model.appearance.mode="system"}
     model.remote_session=attach.requested || options.scene=="pair" || options.scene=="remote"
     model.media.available=true
     model.voice.enabled=model.audio.showVoiceInputButton
@@ -68,7 +72,7 @@ priv fn launch() -> u8
     transport_native.random(mut nonce)?
     model.connection.nonce = std.enc.hex_str(nonce)
     model.mount_browser()
-    let remote=std.sync.Mutex.new<Option<transport_native.Stream>>(.None)
+    let remote=std.sync.Mutex.new<Option<DesktopChannel>>(.None)
     defer {release_control(move remote)}
     if attach.requested {
         if !attach.transfer.is_empty() { return transfer_dialog(mut model, attach)? }

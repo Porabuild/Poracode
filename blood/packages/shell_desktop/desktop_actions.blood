@@ -20,6 +20,7 @@ priv fn safe_native_path(path:str, windows:bool) -> bool {
 }
 
 priv fn open_external(url:str) -> bool needs {Installation} {
+    if url.starts_with("http://") {return Installation.open_web(url)!=0}
     if url.starts_with("https://") {return protocol.external_link(url) && Installation.open_https(url)!=0}
     url.starts_with("mailto:") && Installation.open_mail(url)!=0
 }
@@ -28,7 +29,7 @@ priv fn desktop_action(args:[str]) -> Option<u8> needs {Installation,std.sys.Env
     fails {Startup,std.sys.IoError} {
     if args.is_empty() {return .None}
     let action=args[0]
-    if action!="--open-external" && action!="--reveal" && action!="--open-editor" && action!="--open-terminal" {
+    if action!="--open-path" && action!="--open-external" && action!="--reveal" && action!="--open-editor" && action!="--open-terminal" {
         return .None
     }
     if args.len()!=2 || std.sys.Env.var("PORACODE_HOST_OWNER_LEASE").is_some() {fail .Admission}
@@ -40,6 +41,11 @@ priv fn desktop_action(args:[str]) -> Option<u8> needs {Installation,std.sys.Env
     let windows=std.os.target() is .Windows
     if !safe_native_path(path,windows) {fail .Action}
     let kind=std.sys.Fs.lstat(path)?.kind
+    if action=="--open-path" {
+        if kind!=.Dir && (kind!=.File || !open_document(path)) {fail .Action}
+        if Installation.open_path(path)==0 {fail .Action}
+        return .Some(0)
+    }
     let terminal=action=="--open-terminal"
     let reveal=action=="--reveal"
     if kind!=.Dir && (terminal || kind!=.File) {fail .Action}
@@ -55,4 +61,12 @@ priv fn desktop_action(args:[str]) -> Option<u8> needs {Installation,std.sys.Env
         std.sys.Fs.stat(std.path.resolve(program)?)?.kind!=.File) {fail .Action}
     if Installation.launch(program,path,if terminal {1u32} else {0u32})==0 {fail .Action}
     .Some(0)
+}
+
+priv fn open_document(path:str)->bool {
+    let lower=std.text.ascii_lower_str(path)
+    for ext in [".txt",".md",".pdf",".json",".csv",".png",".jpg",".jpeg",".webp",".gif",".log"] {
+        if lower.ends_with(ext) {return true}
+    }
+    false
 }

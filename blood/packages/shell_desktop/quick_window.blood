@@ -65,10 +65,16 @@ priv fn quick_window_show(mut q:QuickWindow,main:ui.Window,mut model:ui_app.Mode
             return false
         }
     }
+    if existing && (q.width!=bounds.w || q.height!=bounds.h) {
+        q.window.set_logical_size(bounds.w.to_u32(),bounds.h.to_u32())
+        q.width=bounds.w
+        q.height=bounds.h
+    }
     let keep=false
-    if existing && q.window.panel_origin() is .Some(origin) && q.window.window_display() is .Some(monitor) {
+    if existing && q.window.panel_origin() is .Some(origin) {
         let (x,y)=origin
-        keep=quick_grip_visible(ui.Rect.new(x,y,q.width,q.height),monitor.visible_rect())
+        keep=quick_grip_visible(ui.Rect.new(x,y,q.width,q.height),area) && x>=area.x && y>=area.y &&
+            x+q.width<=area.x+area.w && y+q.height<=area.y+area.h
     }
     if !keep && area.w>0.0 && area.h>0.0 {let _=q.window.set_panel_origin(bounds.x,bounds.y)}
     model.quick_motion=.None
@@ -170,7 +176,7 @@ priv fn quick_window_pump(mut q:QuickWindow,mut main:ui.Window,mut model:ui_app.
     }
     q.buffer.exchange(mut model)
     if model.quick_reveal() {
-        main.set_visible(true)
+        reveal_main(mut main)
         return true
     }
     false
