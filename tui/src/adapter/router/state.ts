@@ -52,6 +52,7 @@ export function createRouterState(input: RouterInput) {
     backgroundTasks: new Map<string, Record<string, unknown>[]>(),
     subagentSubscriptions: new Set<string>(),
     threadCache: new Map<string, Thread>(),
+    historyContinuation: undefined,
 
     // Mutable scalars — assigned from routes and helpers across modules, so
     // they live on the context rather than being destructured.

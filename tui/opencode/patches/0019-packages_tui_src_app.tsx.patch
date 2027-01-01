@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index 032655c..e0f2346 100644
+index 032655c..30e87d2 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
 @@ -6,6 +6,7 @@ import { Effect, Latch } from "effect"
@@ -89,7 +89,25 @@ index 032655c..e0f2346 100644
            return { api: OpenCode.make(next), url: endpoint.url, headers: next.headers }
          },
          restart: managed.restart,
-@@ -427,13 +436,14 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+@@ -251,6 +260,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+       const options = {
+         externalOutputMode: "passthrough",
+         targetFps: 60,
++        debounceDelay: 16, // poracode: Coalesce resizes for one frame instead of OpenTUI's default 100 ms.
+         gatherStats: false,
+         exitOnCtrlC: false,
+         useKittyKeyboard: {},
+@@ -313,7 +323,8 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+       )
+       renderer.once("destroy", () => shutdown.openUnsafe())
+       yield* Effect.tryPromise(async () => {
+-        const mode = handoff?.mode ?? (await renderer.waitForThemeMode(1000)) ?? "dark"
++        // poracode: Paint promptly on silent terminals. ThemeProvider handles late replies.
++        const mode = handoff?.mode ?? (await renderer.waitForThemeMode(80)) ?? "dark"
+         if (renderer.isDestroyed) return
+ 
+         await render(() => {
+@@ -427,13 +438,14 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                      <PromptRefProvider>
                                                                        <EditorContextProvider>
                                                                          <AttentionProvider>
@@ -107,7 +125,7 @@ index 032655c..e0f2346 100644
                                                                                >
                                                                                  <App />
                                                                                </PluginProvider>
-@@ -633,30 +643,30 @@ function App() {
+@@ -633,30 +645,30 @@ function App() {
    })
  
    let active: { id: string; title?: string } | undefined
@@ -143,7 +161,7 @@ index 032655c..e0f2346 100644
      }
    })
  
-@@ -735,7 +745,8 @@ function App() {
+@@ -735,7 +747,8 @@ function App() {
      if (config.data.highlights === false) return
      if (route.data.type !== "home" || dialog.stack.length > 0 || promptRef.current?.current.text) return
      if (args.prompt || args.continue || args.sessionID || args.newSessionID) return
@@ -153,7 +171,7 @@ index 032655c..e0f2346 100644
      void claim(storage, {
        version: app.version,
        count: items.length,
-@@ -748,7 +759,6 @@ function App() {
+@@ -748,7 +761,6 @@ function App() {
        .catch(toast.error)
    })
  
@@ -161,7 +179,7 @@ index 032655c..e0f2346 100644
    const appCommands = createMemo(() =>
      [
        {
-@@ -954,14 +964,14 @@ function App() {
+@@ -954,14 +966,14 @@ function App() {
            dialog.replace(() => <DialogAgent />)
          },
        },
@@ -180,7 +198,7 @@ index 032655c..e0f2346 100644
        },
        {
          name: "mcp.list",
-@@ -1018,18 +1028,13 @@ function App() {
+@@ -1018,18 +1030,13 @@ function App() {
        {
          name: "provider.connect",
          title: "Connect an integration",
@@ -204,7 +222,7 @@ index 032655c..e0f2346 100644
          ? [
              {
                name: "opencode.highlights",
-@@ -1055,15 +1060,20 @@ function App() {
+@@ -1055,15 +1062,20 @@ function App() {
          title: "View status",
          slash: { name: "status" },
          run: () => {
@@ -228,7 +246,7 @@ index 032655c..e0f2346 100644
                slash: { name: "update" },
                run: () => updater.open?.("manual"),
                category: "System",
-@@ -1169,7 +1179,7 @@ function App() {
+@@ -1169,7 +1181,7 @@ function App() {
          name: "docs.open",
          title: "Open docs",
          run: () => {
