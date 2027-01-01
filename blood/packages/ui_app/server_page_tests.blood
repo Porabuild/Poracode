@@ -520,3 +520,50 @@ test "MCP editor scope dismisses independently and the narrow footer stays pinne
     h.redraw()
     assert !h.model.server_page.editor.open
 }
+
+test "MCP editor sizes actions by surface and navigates the scope list by keyboard" {
+    for (surface,width,height,button_h) in [(Surface.Desktop,540.0f32,720.0f32,36.0f32),
+        (.Desktop,1440.0,900.0,32.0),(.Browser,390.0,844.0,44.0)] {
+        let model=provide {std.sys.Host} {server_page_test_empty(surface)?}
+        let _=model.theme_viewport(width)
+        model.server_page_action(.Add)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,height,true)
+        h.redraw()
+        let _=h.settle(90)
+        h.model.track_controls(h.scene)
+        let panel="surface/server-page-editor/place/panel"
+        let .Some(box)=h.find(panel) else {assert false;return}
+        if width==1440.0 {assert box.h<720.0}
+        if surface==.Browser {
+            for id in ["stdio","http","sse"] {
+                let .Some(choice)=h.find("$panel/body/type-field/type-options/type-$id/action") else {assert false;return}
+                assert choice.h==44.0 && choice.x>=0.0 && choice.x+choice.w<=width
+            }
+        }
+        for key in ["cancel","save"] {
+            let .Some(button)=h.find("$panel/actions/$key/action") else {assert false;return}
+            assert button.h==button_h && button.y+button.h<=height
+        }
+        assert h.click("$panel/mode-row/scope-trigger/action")
+        h.redraw()
+        let _=h.settle(90)
+        assert h.scene.focused()==editor_scope_option(0)
+        if surface==.Browser {
+            assert h.find("surface/editor-scope/place/panel/title/header/caption/handle").is_some()
+            let .Some(global)=h.find("surface/editor-scope/place/panel/choices/scope-global/action") else {assert false;return}
+            assert global.h==44.0
+        }
+        let count=state.ServerPage.project_rows(h.model.connection).len()
+        assert count>0
+        for (key,index) in [(ui.KeyIn.Down,1u64),(.Home,0),(.End,count),(.Down,0),(.Up,count),(.Home,0),(.Down,1)] {
+            h.input(.Key {key})
+            h.redraw()
+            assert h.scene.focused()==editor_scope_option(index)
+        }
+        h.input(.Key {key:.Enter})
+        h.redraw()
+        assert !h.model.server_page.editor.scope_open && h.model.server_page.editor.open
+        assert h.model.server_page.editor.target_scope==h.model.connection.workspace.projects[0].id
+        assert h.scene.focused()==editor_scope_trigger()
+    }
+}

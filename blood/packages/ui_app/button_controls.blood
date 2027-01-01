@@ -159,10 +159,10 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Th
     let id=v.scope_id().child(key)
     let start=v.decl.len()
     let held=s.appearance_ui.held==id && !spec.disabled && !spec.pending
-    // Outline contributes a stroke on both sides to Blood's intrinsic
-    // width. Keep the same outer inset and icon alignment as the CSS box.
-    let content_inset=if kind==.Outline && !spec.full_width && !only {
-        std.f32.max(0.0,inset-theme.border_width)
+    // Blood paints strokes inward. CSS includes the standalone outline
+    // outside the content padding, including the icon's leading inset.
+    let content_inset=if kind==.Outline && !only && spec.edge==.Alone {
+        inset+theme.border_width
     } else {inset}
     let button=poraui.Button {
         variant:kind,radius:shape,min_height:h

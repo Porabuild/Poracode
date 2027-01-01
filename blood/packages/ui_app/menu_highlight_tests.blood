@@ -32,31 +32,33 @@ test "menu highlight uses the default fill for hover and keyboard focus in both 
 
 priv struct OutlineProbe {
     model:Model
+    size:poraui.core.Size
 }
 
 impl ui.App<Msg> for OutlineProbe {
     fn draw(s:OutlineProbe,mut v:ui.View<Msg>) {
         v.row("buttons",ui.Box {}) {mut v=>
-            app_button(s.model,mut v,"plain","Action",s.model.theme,poraui.Button {variant:.Ghost},.Dismiss)
-            app_button(s.model,mut v,"outline","Action",s.model.theme,poraui.Button {variant:.Outline},.Dismiss)
+            app_button(s.model,mut v,"plain","Action",s.model.theme,poraui.Button {variant:.Ghost,size:s.size},.Dismiss)
+            app_button(s.model,mut v,"outline","Action",s.model.theme,poraui.Button {variant:.Outline,size:s.size},.Dismiss)
         }
     }
     fn on(mut _s:OutlineProbe,_msg:Msg,mut _cmds:ui.Cmds<Msg>) {}
 }
 
-test "outline button keeps its stroke inside the horizontal content inset" {
-    let h=poraui.scene.Harness.open<OutlineProbe,Msg>(OutlineProbe {model:new(.Desktop,true)},540.0,720.0,true)
-    h.redraw()
-    let .Some(plain)=h.find("buttons/plain/action") else {assert false;return}
-    let .Some(outline)=h.find("buttons/outline/action") else {assert false;return}
-    // The ghost control carries two extra focus-border pixels. The
-    // outline must instead hug the measured label plus two CSS insets.
-    let decl=h.scene.slab.v.decl
-    let .Some(slot)=decl.find(poraui.scene.id("buttons/outline/action")) else {assert false;return}
-    let pad=decl.styles[decl.style[slot.to_u64()].to_u64()].pad
-    let inset=control_metrics(h.model.model,540.0).button_md_inset
-    assert pad.left==inset-1.0 && pad.right==inset-1.0
-    assert outline.w==plain.w-2.0 && outline.h==plain.h
+test "outline button adds one CSS border on each side at every size" {
+    let model=new(.Desktop,true)
+    let m=control_metrics(model,540.0)
+    for (size,inset) in [(poraui.core.Size.Sm,m.button_sm_inset),(.Md,m.button_md_inset),(.Lg,m.button_lg_inset)] {
+        let h=poraui.scene.Harness.open<OutlineProbe,Msg>(OutlineProbe {model:model.clone(),size},540.0,720.0,true)
+        h.redraw()
+        let .Some(plain)=h.find("buttons/plain/action") else {assert false;return}
+        let .Some(outline)=h.find("buttons/outline/action") else {assert false;return}
+        let decl=h.scene.slab.v.decl
+        let .Some(slot)=decl.find(poraui.scene.id("buttons/outline/action")) else {assert false;return}
+        let pad=decl.styles[decl.style[slot.to_u64()].to_u64()].pad
+        assert pad.left==inset+1.0 && pad.right==inset+1.0
+        assert outline.w==plain.w+2.0 && outline.h==plain.h
+    }
 }
 
 test "menu highlight follows the pointer into a project submenu and Escape returns to its parent" {
@@ -84,4 +86,83 @@ test "menu highlight follows the pointer into a project submenu and Escape retur
     h.redraw()
     assert h.model.context_menu_open() && h.model.context_menu.branch.is_empty()
     assert h.scene.focused()==poraui.scene.id(parent)
+    h.model.track_controls(h.scene)
+    h.input(.Key {key:.Right})
+    h.redraw()
+    let _=h.settle(90)
+    assert h.model.context_menu.branch=="git"
+    h.input(.Focus(poraui.scene.id(parent)))
+    h.input(.Key {key:.Escape})
+    h.redraw()
+    assert h.model.context_menu_open() && h.model.context_menu.branch.is_empty()
+    h.input(.Key {key:.Right})
+    h.redraw()
+    let _=h.settle(90)
+    assert h.model.context_menu.branch=="git"
+    h.input(.Down {x:4.0,y:4.0})
+    h.input(.Up {x:4.0,y:4.0})
+    h.redraw()
+    assert !h.model.context_menu_open()
+}
+
+priv struct MenuProbe {
+    model:Model
+    picker:poraui.PickerState
+    strip:state.PanelStrip
+}
+
+impl ui.App<Msg> for MenuProbe {
+    fn draw(probe:MenuProbe,mut v:ui.View<Msg>) {
+        let s=probe.model
+        v.stack("surface",ui.Box {h:.Fill}) {mut v=>
+            app_select(s,mut v,"select","Select",probe.picker,s.theme,poraui.Picker {width:180.0}) {move _event=>.Dismiss}
+            overflow_choices(s,mut v,s.theme,probe.strip) {_tab=>.Dismiss}
+            workspace_switcher_overlay(s,mut v)
+            side_chat_picker_rows(s,mut v,180.0)
+            server_scope_picker(s,mut v)
+        }
+    }
+    fn on(mut _s:MenuProbe,_msg:Msg,mut _cmds:ui.Cmds<Msg>) {}
+}
+
+test "menu highlight is shared by select, overflow, workspace, side chat and import scopes" {
+    for dark in [true,false] {
+        let model=provide {std.sys.Host} {ws_ui_model(.Desktop,ws_ui_projects()?,WS_UI_THREE)?}
+        model.appearance.mode=if dark {"dark"} else {"light"}
+        model.apply_theme()
+        model.workspaces_ui.switcher_open=true
+        model.server_page.import.menu=.Source
+        model.connection.providers=[state.agent(std.json.Cursor.new(SIDE_CHAT_AGENT_JSON))?]
+        model.connection.refresh_picker()?
+        model.side_chat.menu=.Models
+        let strip=state.PanelStrip.new(.Git)
+        strip.include(.Git)
+        strip.include(.Browser)
+        model.panel_menu.items=strip.overflow(strip.layout(state.PanelMeasure {row:80.0}))
+        assert model.panel_menu.items.count>0
+        let picker=make_picker([poraui.Item {key:"a",label:"One"},poraui.Item {key:"b",label:"Two"}],"a")
+        picker.overlay.open=true
+        let h=poraui.scene.Harness.open<MenuProbe,Msg>(MenuProbe {model:move model,picker:move picker,strip},1280.0,800.0,true)
+        h.redraw()
+        let _=h.settle(90)
+        let decl=h.scene.slab.v.decl
+        let expected=poraui.ink(h.model.model.theme.default)
+        for key in ["select/place/panel/menu/rows/#1/line","overflow/place/panel/items/browser/action",
+            "workspace-switcher/place/panel/list/#1/option/action","items/model/#1/pick/action",
+            "server-source/place/panel/choices/option/action"] {
+            let .Some(slot)=decl.find(poraui.scene.id("surface/$key")) else {assert false;return}
+            let style=decl.styles[decl.style[slot.to_u64()].to_u64()]
+            assert style.radius==4.0 && style.hover_bg==.Some(expected) && style.pressed_bg==.Some(expected)
+        }
+        h.model.model.surface=.Browser
+        let _=h.model.model.theme_viewport(390.0)
+        h.input(.Resize {width:390.0,height:844.0})
+        h.redraw()
+        let _=h.settle(90)
+        for key in ["select/place/panel/menu/rows/#1","items/model/#1/pick/action",
+            "server-source/place/panel/choices/option/action"] {
+            let .Some(box)=h.find("surface/$key") else {assert false;return}
+            assert box.h==44.0
+        }
+    }
 }

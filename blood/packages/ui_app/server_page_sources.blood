@@ -14,7 +14,7 @@ priv fn server_source_name(s:Model) -> str {
     state.ServerPage.project_label(s.connection,source.source)
 }
 
-priv fn source_action(s:Model,mut v:ui.View<Msg>,name:str,scope:str,which:state.ImportMenu) {
+priv fn source_action(s:Model,mut v:ui.View<Msg>,name:str,scope:str,which:state.ImportMenu,t:poraui.theme.Theme,row:ActionStyle) {
     let source=s.server_page.import
     let selected=if which==.Source {source.source==scope && source.distro.is_empty()} else {source.destination==scope}
     let event=if which==.Source {ServerPageAction.ImportSource {source:scope.clone()}}
@@ -22,9 +22,7 @@ priv fn source_action(s:Model,mut v:ui.View<Msg>,name:str,scope:str,which:state.
     let label=if which==.Source && scope.is_empty() && s.platform=="win32" && s.managed && !s.remote_session && !s.wsls.names.is_empty() {
         s.catalog.text("Windows").to_owned()
     } else {name.clone()}
-    action(mut v,"option",name,label,s.theme,ActionStyle {
-        height:34.0,size:13.0,active:selected,toggle:.Some(selected),trailing:if selected {.Some(.Check)} else {.None}
-    },.ServerPage(move event))
+    action(mut v,"option",name,label,t,menu_option(row,selected),.ServerPage(move event))
 }
 
 pub fn server_scope_picker(s:Model,mut v:ui.View<Msg>) {
@@ -32,8 +30,12 @@ pub fn server_scope_picker(s:Model,mut v:ui.View<Msg>) {
     let source=imp.menu==.Source
     let windows=source && s.platform=="win32" && s.managed && !s.remote_session
     let scope=if source {s.import_source_anchor} else {s.import_destination_anchor}
-    let count=s.connection.workspace.projects.len()+1+(if windows {s.wsls.names.len()} else {0u64})
-    let height=std.f32.min(v.height()*0.6,std.f32.min(322.0,count.to_f32()*34.0+12.0))
+    let small=compact(s.surface,v.width())
+    let t=menu_choice_theme(s,page_theme(s),small)
+    let row=menu_row_style(s,small)
+    let count=1u64+(if windows {s.wsls.names.len()} else {0u64})
+    for project in s.connection.workspace.projects {if project.id!="__lightcode_home__" {count+=1}}
+    let height=std.f32.min(v.height()*0.6,std.f32.min(322.0,count.to_f32()*row.height+12.0))
     let label=if source {server_global_source(s)} else {s.catalog.text("Global")}
     let popup_width=std.f32.min(v.width()-24.0,296.0)
     app_popover(s,mut v,"server-source",popover_theme(s,s.theme),poraui.Popover {
@@ -41,23 +43,21 @@ pub fn server_scope_picker(s:Model,mut v:ui.View<Msg>) {
         placement:if source {.BottomEnd} else {.TopEnd},offset:5.0
     },Msg.ServerPage(.ImportMenu {menu:.Closed})) {mut v=>
         v.scroll("choices",ui.Box {max_h:height-12.0}) {mut v=>
-            source_action(s,mut v,label,"",imp.menu)
+            source_action(s,mut v,label,"",imp.menu,t,row)
             if windows {
                 for i in 0..s.wsls.names.len() {
                     let distro=s.wsls.names[i]
                     let text=s.catalog.text("WSL ({distro})").to_owned().replace("{distro}",distro)
                     let selected=distro==imp.distro
                     v.row_at("wsl",i,ui.Box {}) {mut v=>
-                        action(mut v,"option",text,text,s.theme,ActionStyle {
-                            height:34.0,size:13.0,active:selected,toggle:.Some(selected),trailing:if selected {.Some(.Check)} else {.None}
-                        },.ServerPage(.ImportWsl {distro:distro.clone()}))
+                        action(mut v,"option",text,text,t,menu_option(row,selected),.ServerPage(.ImportWsl {distro:distro.clone()}))
                     }
                 }
             }
             for i in 0..s.connection.workspace.projects.len() {
-                let row=s.connection.workspace.projects[i]
-                if row.id=="__lightcode_home__" {continue}
-                v.row_at("project",i,ui.Box {}) {mut v=> source_action(s,mut v,row.name,row.id,imp.menu)}
+                let project=s.connection.workspace.projects[i]
+                if project.id=="__lightcode_home__" {continue}
+                v.row_at("project",i,ui.Box {}) {mut v=> source_action(s,mut v,project.name,project.id,imp.menu,t,row)}
             }
         }
     }

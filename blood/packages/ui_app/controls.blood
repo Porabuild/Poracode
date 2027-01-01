@@ -2,7 +2,6 @@ namespace ui_app
 
 @derive(Copy)
 pub struct MenuStyle {
-    pub radius:f32
     pub held:ui.Id=ui.Id.none()
     pub press_scale:f32=1.0
 }
@@ -60,13 +59,6 @@ priv fn button_bucket(x:f32,y:f32) -> u64 {
 /// A single accessible hit target with a leading icon, start-aligned text
 /// and optional trailing affordance, shared by menus and navigation rows.
 pub fn action(mut v: ui.View<Msg>, key: str, name: str, value: str, t: poraui.theme.Theme, spec: ActionStyle, move message: Msg) {
-    if message is .ServerPage(.ImportSource {..}) | .ServerPage(.ImportDestination {..}) | .ServerPage(.ImportWsl {..}) {
-        let m=protocol.theme_metrics(.Electron,"comfortable")
-        let row=ActionStyle {height:m.menu_height,inset:m.menu_px,gap:m.menu_gap,radius:m.menu_radius,
-            size:m.menu_label.size,active:false,menu:.Some(MenuStyle {radius:m.menu_radius}),..spec}
-        action_with_leading(mut v,key,name,value,t,row,move message) {mut _v=>()}
-        return
-    }
     action_with_leading(mut v,key,name,value,t,spec,move message) {mut _v=>()}
 }
 
@@ -85,15 +77,15 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:porau
     let menu=spec.menu.is_some()
     let owner=v.scope_id().child(key)
     let held=if spec.menu is .Some(row) {row.held==owner && !spec.disabled} else {false}
-    let radius=if spec.menu is .Some(row) {row.radius} else {spec.radius}
+    let radius=spec.radius
     let ink = if spec.muted || (spec.disabled && !menu) { t.muted } else { t.foreground }
     let icon_ink=if spec.muted_icon {t.muted} else {ink}
     let ground = if spec.active && spec.disabled { control_ground(mut v, t.background) } else { t.background }
     let surface = if spec.active {
         poraui.ink(if spec.disabled { control_tint(ground, css_over(ground, t.default), t.disabled_opacity.to_f64()) } else { t.default })
     } else { ui.Color.clear() }
-    let hover=if menu && !spec.active {t.default} else {t.default_hover ?? t.default}
-    let down=if menu && !spec.active {t.default} else {t.surface_secondary}
+    let hover=t.default_hover ?? t.default
+    let down=t.surface_secondary
     let style = ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(surface), pad: ui.Insets.zero(), radius
         hover_bg: .Some(if spec.disabled { surface } else { poraui.ink(hover) })
@@ -205,7 +197,16 @@ pub fn app_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:poraui.Pic
     let theme=poraui.theme.Theme {muted:poraui.core.rgba32(s.appearance_ui.css.view().paint.trigger_glyph),..ft}
     let base=v.scope_id().child(key)
     let control=base.child("field").child("control")
-    poraui.select(mut v,key,label,picker,theme,spec,send)
+    let small=compact(s.surface,v.width())
+    let row=menu_row_style(s,small)
+    let choices=menu_choice_theme(s,theme,small)
+    // PoraUI derives list item corners from three times the theme radius
+    // minus its eight-point popover inset (forms/list_box.blood).
+    let colors=poraui.theme.Theme {radius:(row.radius+8.0)/3.0,..choices}
+    // Inline selects share hit space with the next form row. Keep their
+    // declared stride. Anchored menus have two points of padding per edge.
+    let stride=if small {row.height} else if spec.anchor.is_some() {row.height+4.0} else {spec.row_height}
+    poraui.select(mut v,key,label,picker,colors,poraui.Picker {row_height:stride,..spec},send)
     control_height_at(mut v,base,h)
     control_height_at(mut v,control,h)
     let remaining=std.f32.max(0.0,h-2.0*m.trigger_top-font.line_height)

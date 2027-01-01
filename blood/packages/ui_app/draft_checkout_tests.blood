@@ -179,7 +179,7 @@ test "branch picker Escape leaves creation before dismissing search" {
     let _=h.settle(90)
     let panel="surface/git-dialog/place/panel"
     let search=poraui.scene.id("$panel/query/edit")
-    h.input(.Focus(search))
+    assert h.scene.focused()==search
     h.input(.Commit {text:"MAIN"})
     h.redraw()
     assert h.find("$panel/branches/#0/pick/action").is_none()
@@ -199,4 +199,50 @@ test "branch picker Escape leaves creation before dismissing search" {
     h.input(.Key {key:.Escape})
     h.redraw()
     assert h.model.git.dialog==.Closed
+    assert h.scene.focused()==poraui.scene.id("$DC/branch/select/action")
+}
+
+test "branch picker keeps the draft trigger with Git visible and dismisses outside creation in one press" {
+    let h=provide {std.sys.Host} {dc_open(false)?}
+    h.model.git.visible=true
+    h.redraw()
+    let _=h.settle(90)
+    let trigger="$DC/branch/select/action"
+    let .Some(box)=h.find(trigger) else {assert false;return}
+    h.input(.Move {x:box.x+5.0,y:box.y+5.0})
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.model.git.branch_trigger==poraui.scene.id(trigger) && h.model.git.branch_anchor==box
+    h.model.git.invalid=true
+    assert h.click(trigger)
+    h.redraw()
+    let _=h.settle(90)
+    assert !h.model.git.invalid
+    assert h.click("surface/git-dialog/place/panel/new/action")
+    h.redraw()
+    assert h.model.git.dialog==.CreateBranch
+    h.input(.Down {x:4.0,y:4.0})
+    h.input(.Up {x:4.0,y:4.0})
+    h.redraw()
+    assert h.model.git.dialog==.Closed && h.model.git.visible
+}
+
+test "branch picker matches the displayed remote ref and the compact sheet exposes Create" {
+    let h=provide {std.sys.Host} {dc_open(false)?}
+    h.model.checkout_event(.Mode(.Worktree))
+    h.model.repository_action(.Show(.Branch))
+    h.model.repository_action(.BranchSearch("ORIGIN/ma"))
+    assert !h.model.git.branch_rows[0].matches && h.model.git.branch_rows[1].matches
+    assert h.model.git.branch_rows[1].name=="origin/main"
+    h.model.surface=.Browser
+    let _=h.model.theme_viewport(390.0)
+    h.input(.Resize {width:390.0,height:844.0})
+    h.redraw()
+    let _=h.settle(100)
+    let panel="surface/git-dialog/place/panel"
+    assert h.find("$panel/title/header/caption/handle").is_some()
+    assert h.click("$panel/new/action")
+    h.redraw()
+    let .Some(create)=h.find("$panel/create/action") else {assert false;return}
+    assert create.h==44.0 && create.y+create.h<=844.0
 }

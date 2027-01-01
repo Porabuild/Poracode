@@ -47,10 +47,15 @@ priv fn server_page_editor_modal(s: Model, mut v: ui.View<Msg>) {
     let small = compact(s.surface, v.width())
     let title = if editor.original.is_some() { s.catalog.text("Edit MCP server").to_owned() } else { s.catalog.text("New MCP server").to_owned() }
     let width = if small { v.width() } else { 640.0 }
-    let height=std.f32.min(720.0, v.height()-32.0)
+    let bounded=small || v.width()<768.0
+    let height=v.height()-32.0
+    let footer=shared_button_height(s,v.width(),.Sm)
+    // Let wide forms hug their content. Reserve the panel padding, title,
+    // description, mode controls, four gaps and footer before scrolling.
+    let max_body=std.f32.max(1.0,height-40.0-32.0-16.0-32.0-4.0*14.0-footer)
     modal(s, mut v, "server-page-editor", title, t, poraui.Panel {
-        width, height, fixed_height: true, padding: 20.0, gap: 14.0
-    }, if editor.scope_open { .ContextMenu(.EditorScope { choice: .None }) } else { .ServerPage(.EditorCancel) }) { mut v =>
+        width, height, fixed_height: bounded, padding: 20.0, gap: 14.0
+    }, .ServerPage(.EditorCancel)) { mut v =>
         poraui.text(mut v, "description", s.catalog.text("Configure the server Poracode will add when supported agents start."), t,
             poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
         v.row("mode-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -64,7 +69,7 @@ priv fn server_page_editor_modal(s: Model, mut v: ui.View<Msg>) {
                 else { state.ServerPage.project_label(s.connection, editor.target_scope.clone()) }
             server_page_pill_button(s, mut v, "scope-trigger", s.catalog.text("Scope"), scope_name,t,small,false,.ServerPage(.EditorScopeMenu))
         }
-        v.scroll("body", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        v.scroll("body", ui.Box { h: if bounded {.Fill} else {.Hug}, max_h:if bounded {height} else {max_body}, gap: 14.0 }) { mut v =>
             if editor.mode == "json" {
                 poraui.field(mut v, "json-field", s.catalog.text("Full configuration"), false, t) { mut v =>
                     app_input(s,mut v, "json", s.catalog.text("MCP server JSON configuration"), editor.json_text, t,
@@ -81,10 +86,10 @@ priv fn server_page_editor_modal(s: Model, mut v: ui.View<Msg>) {
             }
         }
         v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center }) { mut v =>
-            dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost, size: .Sm, min_height: 36.0 }, .ServerPage(.EditorCancel))
+            dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ServerPage(.EditorCancel))
             let saving = p.write.active && p.write.is_editor
             let save_label = if editor.original.is_some() { s.catalog.text("Save") } else { s.catalog.text("Add") }
-            dialog_button(s,mut v, "save", save_label, t, poraui.Button { size: .Sm, min_height: 36.0, pending: saving }, .ServerPage(.EditorSave))
+            dialog_button(s,mut v, "save", save_label, t, poraui.Button { size: .Sm, pending: saving }, .ServerPage(.EditorSave))
         }
     }
     if editor.scope_open { editor_scope_picker(s,mut v) }
@@ -95,27 +100,52 @@ fn editor_scope_trigger() -> ui.Id {
         .child("mode-row").child("scope-trigger").child("action")
 }
 
+fn editor_scope_option(index:u64) -> ui.Id {
+    let root=ui.Id.root().child("surface").child("editor-scope").child("place").child("panel").child("choices")
+    if index==0 {root.child("scope-global").child("action")}
+    else {root.index(index-1).child("scope-option").child("action")}
+}
+
+priv fn editor_scope_keys(mut v:ui.View<Msg>,index:u64,last:u64) {
+    let owner=editor_scope_option(index)
+    for (key,next) in [(ui.KeyIn.Down,if index==last {0u64} else {index+1}),
+        (.Up,if index==0 {last} else {index-1}),(.Home,0u64),(.End,last)] {
+        owner_key(mut v,owner,key,ui.Mods {},.ServerPage(.EditorScopeFocus {index:next}))
+    }
+}
+
 priv fn editor_scope_picker(s:Model,mut v:ui.View<Msg>) {
     let projects=state.ServerPage.project_rows(s.connection)
+    let small=compact(s.surface,v.width())
+    let row=menu_row_style(s,small)
+    let t=menu_choice_theme(s,page_theme(s),small)
+    let m=control_metrics(s,v.width())
+    let rows=(projects.len()+1).to_f32()*row.height
+    if small {
+        compact_layer(s,mut v,"editor-scope",s.catalog.text("Scope"),t,
+            poraui.Panel {height:compact_sheet_insets(m)+rows,gap:0.0,dismiss_outside:true},true,
+            .ServerPage(.EditorCancel)) {mut v=>editor_scope_rows(s,mut v,t,row,projects)}
+    } else {
+        let height=std.f32.min(v.height()*0.5,rows+2.0*m.menu_inset)
+        let width=std.f32.min(296.0,v.width()-24.0)
+        app_popover(s,mut v,"editor-scope",t,poraui.Popover {
+            anchor:s.editor_scope_anchor,placement:.BottomEnd,width,height,padding:m.menu_inset
+        },.ServerPage(.EditorCancel)) {mut v=>editor_scope_rows(s,mut v,t,row,projects)}
+    }
+}
+
+priv fn editor_scope_rows(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,row:ActionStyle,projects:Vec<state.Project>) {
     let selected=s.server_page.editor.target_scope
-    let row=menu_row_style(s,false)
-    let t=menu_choice_theme(s,page_theme(s),false)
-    let inset=s.appearance_ui.css.view().metrics.menu_inset
-    let height=std.f32.min(v.height()*0.5,(projects.len()+1).to_f32()*row.height+2.0*inset)
-    let width=std.f32.min(296.0,v.width()-24.0)
-    app_popover(s,mut v,"editor-scope",t,poraui.Popover {
-        anchor:s.import_source_anchor,placement:.BottomEnd,width,height,padding:inset
-    },.ContextMenu(.EditorScope {choice:.None})) {mut v=>
-        v.scroll("choices",ui.Box {h:.Fill}) {mut v=>
-            let global=s.catalog.text("Global")
-            action(mut v,"scope-global",global,global,t,menu_option(row,selected.is_empty()),
-                .ContextMenu(.EditorScope {choice:.Some("")}))
-            for i in 0..projects.len() {
-                let item=projects[i]
-                v.row_ix(i,ui.Box {}) {mut v=>
-                    action(mut v,"scope-option",item.name,item.name,t,menu_option(row,selected==item.id),
-                        .ContextMenu(.EditorScope {choice:.Some(item.id.clone())}))
-                }
+    v.scroll("choices",ui.Box {h:.Fill}) {mut v=>
+        let global=s.catalog.text("Global")
+        action(mut v,"scope-global",global,global,t,menu_option(row,selected.is_empty()),.ServerPage(.EditorScope {scope:""}))
+        editor_scope_keys(mut v,0,projects.len())
+        for i in 0..projects.len() {
+            let item=projects[i]
+            v.row_ix(i,ui.Box {}) {mut v=>
+                action(mut v,"scope-option",item.name,item.name,t,menu_option(row,selected==item.id),
+                    .ServerPage(.EditorScope {scope:item.id.clone()}))
+                editor_scope_keys(mut v,i+1,projects.len())
             }
         }
     }
@@ -130,11 +160,25 @@ priv fn server_page_editor_form(s: Model, mut v: ui.View<Msg>, t: poraui.theme.T
     }
     if show { server_page_field_error(s, mut v, "name-error", e.errors.name) }
     poraui.field(mut v, "type-field", s.catalog.text("Type"), false, t) { mut v =>
-        v.row("type-options", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            for (id, label) in [("stdio", "stdio (local command)"), ("http", "HTTP (streamable)"), ("sse", "SSE (legacy)")] {
-                poraui.toggle_button(mut v, "type-$id", s.catalog.text(label), e.form.kind == id, t,
-                    poraui.Button { variant: .Secondary, size: .Sm },
-                    .ServerPage(.EditorType { value: id.clone() }))
+        let types=[("stdio", "stdio (local command)"), ("http", "HTTP (streamable)"), ("sse", "SSE (legacy)")]
+        if small {
+            let row=menu_row_style(s,true)
+            let colors=menu_choice_theme(s,t,true)
+            v.col("type-options",ui.Box {gap:4.0}) {mut v=>
+                for (id,label) in types {
+                    let text=s.catalog.text(label)
+                    let selected=e.form.kind==id
+                    action(mut v,"type-$id",text,text,colors,ActionStyle {active:selected,..menu_option(row,selected)},
+                        .ServerPage(.EditorType {value:id.clone()}))
+                }
+            }
+        } else {
+            v.row("type-options", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                for (id,label) in types {
+                    poraui.toggle_button(mut v, "type-$id", s.catalog.text(label), e.form.kind == id, t,
+                        poraui.Button { variant: .Secondary, size: .Sm },
+                        .ServerPage(.EditorType { value: id.clone() }))
+                }
             }
         }
     }

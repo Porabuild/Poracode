@@ -41,9 +41,8 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
         s.track_add_project(scene)
         s.track_request(scene)
     }
-    // Import and edit are mutually exclusive, with one active scope trigger.
     if s.server_page.editor.open {
-        if scene.rect_of(editor_scope_trigger()) is .Some(rect) {s.import_source_anchor=rect}
+        if scene.rect_of(editor_scope_trigger()) is .Some(rect) {s.editor_scope_anchor=rect}
     } else if s.server_page.import.open {
         let root=ui.Id.root().child("surface").child("server-page-import").child("place").child("panel")
         if scene.rect_of(root.child("scope").child("source").child("action")) is .Some(rect) {s.import_source_anchor=rect}
@@ -162,7 +161,7 @@ priv fn choice_theme(s:Model,small:bool)->poraui.theme.Theme {
     }
     let p=s.appearance_ui.css.view().paint
     let sheet=poraui.core.rgba32(p.m_sheet_surface)
-    poraui.theme.Theme {default:css_over(sheet,poraui.core.rgba32(p.sheet_active)),..t}
+    menu_choice_theme(s,poraui.theme.Theme {default:css_over(sheet,poraui.core.rgba32(p.sheet_active)),..t},true)
 }
 
 /// Selected model rows use the stronger foreground wash on the parent
@@ -210,13 +209,10 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
                         if !surface.label.is_empty() { poraui.text(mut v, "runtime", surface.label, s.theme, poraui.Text { muted: true, size: 11.0 }) }
                     }
                 }
-                let over=v.is_hovered(v.scope_id().child("option").child("action"))
-                let colors=if chosen {selected_theme} else if over && !small {
-                    poraui.theme.Theme {surface_secondary:selected_theme.default,..t}
-                } else {t}
+                let colors=if chosen {selected_theme} else {t}
                 action(mut v,"option",model.label,model.label,colors,ActionStyle {
                     toggle:.Some(chosen),active:chosen,face:if small && chosen {ui.FACE_MEDIUM} else {ui.FACE_REGULAR}
-                    menu:.None,..style
+                    ..style
                 },.Choose(item))
             }
             last = item.provider
@@ -247,14 +243,6 @@ priv fn choose_content(s: Model, mut v: ui.View<Msg>, height: f32) {
                     if (order == 0) != home { continue }
                     v.row_ix(i, ui.Box {}) { mut v =>
                         project_item(s,mut v,t,i,small)
-                        // Project rows own a custom two-column caption.
-                        if !small && v.decl.find(v.scope_id().child("pick").child("action")) is .Some(node) {
-                            let index=node.to_u64()
-                            let style=v.decl.styles[v.decl.style[index].to_u64()]
-                            style.radius=s.appearance_ui.css.view().metrics.menu_radius
-                            style.pressed_bg=style.hover_bg
-                            v.decl.style[index]=v.decl.intern_style(node,style)
-                        }
                     }
                 }
             }
@@ -269,15 +257,16 @@ priv fn choose_content(s: Model, mut v: ui.View<Msg>, height: f32) {
                 }
             }
             let count = if efforts { values.len() } else { surface.modes.len() }
+            let row=menu_row_style(s,small)
             for i in 0..count {
                 let label = if efforts { effort_name(s, values[i]) } else { mode_name(s, surface.modes[i]) }
                 let selected = if efforts { values[i] == s.composer.current.selection.effort ||
                     (s.composer.current.selection.effort.is_empty() && values[i] == surface.preferred_reasoning(slot)) }
                     else { surface.modes[i] == s.composer.current.selection.mode }
                 v.row_ix(i, ui.Box {}) { mut v =>
-                    action(mut v, "pick", label, label,menu_choice_theme(s,t,small),
+                    action(mut v, "pick", label, label,t,
                         ActionStyle {trailing:if selected {.Some(.Check)} else {.None},trailing_size:if small {16.0} else {12.0},
-                            active:small && selected,toggle:if efforts && !small {.Some(selected)} else {.None},..menu_row_style(s,small)},
+                            active:small && selected,toggle:if efforts && !small {.Some(selected)} else {.None},..row},
                         if efforts { .Effort {target:slot,index:i} } else { .Mode {target:slot,index:i} })
                 }
             }

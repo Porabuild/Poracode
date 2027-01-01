@@ -65,13 +65,10 @@ pub struct ContextMenu {
 pub enum MenuMove { Next, Previous, First, Last, Enter, Leave }
 
 pub enum MenuEvent {
-    /// A nested picker returns focus to its trigger on selection or dismissal.
-    EditorScope { choice: Option<str> }
     Open { target: MenuTarget, anchor: ui.Rect, origin: ui.Id }
     Choose { id: str }
     Branch { id: str }
     Hover { id: str, rect: ui.Rect, nested: bool }
-    BranchEditor { open: bool }
     /// The menu behind a filter row's "…".
     Aside { id: str }
     Move { step: MenuMove }
@@ -155,12 +152,6 @@ fn Model.open_context_menu(mut s: Model, target: MenuTarget, anchor: ui.Rect, or
 
 fn Model.context_menu_event(mut s: Model, event: MenuEvent, mut cmds: ui.Cmds<Msg>) {
     match event {
-        .EditorScope { choice } => {
-            if !s.server_page.editor.scope_open {return}
-            if choice is .Some(scope) {s.server_page_action(.EditorScope {scope:scope.clone()})}
-            else {s.server_page_action(.EditorScopeClose)}
-            if s.server_page.editor.open && !s.server_page.editor.scope_open {cmds.focus(editor_scope_trigger())}
-        }
         .Open { target, anchor, origin } => {
             if s.open_context_menu(target, anchor, origin) is .Some(first) { cmds.focus(first) }
         }
@@ -173,10 +164,6 @@ fn Model.context_menu_event(mut s: Model, event: MenuEvent, mut cmds: ui.Cmds<Ms
             s.context_menu.from_filter = true
         }
         .Close => {
-            if !s.context_menu.branch.is_empty() {
-                s.context_menu_event(.Move {step:.Leave},mut cmds)
-                return
-            }
             let origin = s.context_menu.origin
             let anchor = s.context_menu.anchor
             let back = s.context_menu.from_filter
@@ -185,7 +172,6 @@ fn Model.context_menu_event(mut s: Model, event: MenuEvent, mut cmds: ui.Cmds<Ms
             if back { s.context_menu_event(.Open { target: .Filter, anchor, origin }, mut cmds); return }
             if !origin.is_none() { cmds.focus(if header { origin.child("more").child("action") } else { menu_return(origin) }) }
         }
-        .BranchEditor {open} => s.branch_editor(open,mut cmds)
         .Hover {id,rect,nested} => {
             if !s.context_menu_open() {return}
             let entries=s.menu_level(nested)
@@ -303,7 +289,7 @@ priv fn menu_list(s: Model, mut v: ui.View<Msg>, entries: Vec<MenuEntry>, phone:
     let gap=menu_gap(s,phone)
     let separator=if phone {9.0f32} else {5.0-2.0*gap}
     v.scroll("items", ui.Box { w: .Fill, h: .Fill, gap }) { mut v =>
-        if branch {v.key(.Escape,ui.Mods {},.ContextMenu(.Move {step:.Leave}))}
+        if branch || !s.context_menu.branch.is_empty() {v.key(.Escape,ui.Mods {},.ContextMenu(.Move {step:.Leave}))}
         v.key(.Down, ui.Mods {}, .ContextMenu(.Move { step: .Next }))
         v.key(.Up, ui.Mods {}, .ContextMenu(.Move { step: .Previous }))
         v.key(.Home, ui.Mods {}, .ContextMenu(.Move { step: .First }))

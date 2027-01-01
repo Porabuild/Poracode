@@ -59,7 +59,7 @@ fn menu_row_style(s:Model,phone:bool) -> ActionStyle {
         muted_icon:true,gap:if phone {m.sheet_icon_gap} else {m.menu_gap}
         radius:if phone {m.card_radius} else {m.menu_radius}
         menu:if phone {.None} else {.Some(MenuStyle {
-            radius:m.menu_radius,held:s.appearance_ui.held,press_scale:m.button_sm_press
+            held:s.appearance_ui.held,press_scale:m.button_sm_press
         })}
     }
 }

@@ -54,7 +54,7 @@ priv fn root_actions(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool)
 }
 
 priv fn submenu_back(s:Model,mut v:ui.View<Msg>,title:str,small:bool) {
-    action(mut v,"back",s.catalog.text("Back"),s.catalog.text(title),s.theme,
+    action(mut v,"back",s.catalog.text("Back"),s.catalog.text(title),menu_choice_theme(s,s.theme,small),
         ActionStyle {icon:.Some(.ChevronLeft),face:ui.FACE_MEDIUM,..menu_row_style(s,small)},.Media(.Pane(.Root)))
 }
 
@@ -72,9 +72,9 @@ priv fn add_switch(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:poraui.theme.T
         }
         v.stack("flag",ui.Box {h:.Fill}) {mut v=>
             let clear=ui.Color.clear()
-            let hover=if row.disabled {clear} else {poraui.ink(poraui.core.with_alpha(t.foreground,0.05))}
+            let hover=if row.disabled {clear} else {poraui.ink(t.default_hover ?? t.default)}
             v.button_box("action",title,.Fill,.Fill,v.style(ui.Style {
-                color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hover),pressed_bg:.Some(hover),radius:6.0
+                color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hover),pressed_bg:.Some(if row.disabled {clear} else {poraui.ink(t.surface_secondary)}),radius:row.radius
                 pad:ui.Insets.zero()
             }),Msg.Media(move event))
             let flags=if row.disabled {ui.DISABLED} else {0u8}
@@ -229,7 +229,7 @@ priv fn add_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,layout:ToolL
 
 pub fn tool_menu(s:Model,mut v:ui.View<Msg>) {
     let small=compact(s.surface,v.width())
-    let t=page_theme(s)
+    let t=menu_choice_theme(s,page_theme(s),small)
     let pane=s.additions.pane
     let viewport=ui.Size {w:v.width(),h:v.height()}
     let root=poraui.Popover {

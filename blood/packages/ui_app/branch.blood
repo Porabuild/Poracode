@@ -5,79 +5,125 @@ pub fn branch_strip(s: Model, mut v: ui.View<Msg>, width: f32) {
 }
 
 fn Model.track_branch(mut s:Model,scene:ui.Scene<Msg>) {
-    if s.git.dialog!=.Closed {return}
+    if s.page==.Settings || s.git.dialog!=.Closed {return}
     let root=ui.Id.root().child("surface")
     let workspace=root.child("workspace")
-    let panel=if s.git.visible {workspace.child("git")} else {workspace.child("body").child("stage")}
-    let drawer=workspace.child("review-panel").child("place").child("panel").child("git")
-    let trigger=ui.Id.none()
-    for id in [panel.child("branch").child("select").child("action"),
+    let panel=workspace.child("git")
+    let drawer=root.child("review-panel").child("place").child("panel").child("git")
+    s.git.branch_trigger=ui.Id.none()
+    s.git.branch_anchor=ui.Rect.zero()
+    for id in [workspace.child("body").child("stage").child("branch").child("select").child("action"),
         panel.child("review").child("branch").child("switch").child("action"),
         panel.child("tabs").child("branch").child("action"),
         drawer.child("review").child("branch").child("switch").child("action"),
         drawer.child("tabs").child("branch").child("action"),
         root.child("workspace-page").child("changes").child("review-tools").child("branch").child("action")] {
         if scene.rect_of(id) is .Some(rect) {
-            if trigger.is_none() || scene.hovered()==id || scene.focused()==id {
-                trigger=id
+            if s.git.branch_trigger.is_none() || scene.hovered()==id || scene.focused()==id || scene.pressed()==id {
+                s.git.branch_trigger=id
                 s.git.branch_anchor=rect
+                if scene.pressed()==id || scene.hovered()==id {return}
             }
         }
     }
 }
 
-/// Search and creation share one popover. Leaving the inline name field
-/// preserves the search text and returns focus to the existing query.
-fn Model.branch_editor(mut s:Model,open:bool,mut cmds:ui.Cmds<Msg>) {
-    if open && s.git.dialog!=.Branch || !open && s.git.dialog!=.CreateBranch {return}
-    s.repository_action(.Show(if open {.CreateBranch} else {.Branch}))
-    let panel=ui.Id.root().child("surface").child("git-dialog").child("place").child("panel")
-    cmds.focus(panel.child(if open {"name"} else {"query"}).child("edit"))
+pub struct BranchOption {
+    pub name:str
+    folded:str
+    matches:bool=true
+}
+
+fn Model.picking_base(s:Model) -> bool {
+    (s.page==.Draft || s.page==.Start) && s.checkout_mode()!=.Branch
+}
+
+/// Fold the displayed name once per repository revision. Redrawing a
+/// filtered picker must not allocate a lowercase copy of every branch.
+fn Model.refresh_branch_rows(mut s:Model) {
+    let base=s.picking_base()
+    let rows:Vec<BranchOption> = []
+    for item in s.git.repo.snapshot.branches {
+        let name=if base && item.remote && !item.origin.is_empty() {"${item.origin}/${item.name}"} else {item.name.clone()}
+        let folded=std.text.lower(name)
+        rows.push(BranchOption {name:move name,folded:move folded})
+    }
+    s.git.branch_rows=move rows
+    s.git.branch_revision=s.git.repo.revision
+    s.git.branch_base=base
+    s.git.filter_branches()
+}
+
+fn GitPanel.filter_branches(mut panel:GitPanel) {
+    let filter=std.text.lower(panel.branch_query.trim())
+    for i in 0..panel.branch_rows.len() {
+        panel.branch_rows[i].matches=filter.is_empty() || panel.branch_rows[i].folded.contains(filter)
+    }
+}
+
+fn branch_field(creating:bool) -> ui.Id {
+    ui.Id.root().child("surface").child("git-dialog").child("place").child("panel")
+        .child(if creating {"name"} else {"query"}).child("edit")
 }
 
 priv fn branch_picker(s:Model,mut v:ui.View<Msg>) {
-    let repo=s.git.repo
-    let base=(s.page==.Draft || s.page==.Start) && s.checkout_mode()!=.Branch
-    let start=if base {s.checkout_choice().start(s.checkout.refs)} else {""}
-    let can=!repo.loading && s.connection.can_call("gitSwitchBranch")
-    let creating=s.git.dialog==.CreateBranch
     let phone=compact(s.surface,v.width())
     let row=menu_row_style(s,phone)
     let t=menu_choice_theme(s,page_theme(s),phone)
     let m=control_metrics(s,v.width())
-    let inset=m.menu_inset
-    let height=std.f32.min(v.height()*0.7,2.0*inset+96.0+row.height*std.f32.min(9.0,repo.snapshot.branches.len().to_f32()))
-    let dismiss=if creating {Msg.ContextMenu(.BranchEditor {open:false})} else {Msg.Dismiss}
+    let rows=row.height*std.f32.min(9.0,s.git.branch_rows.len().to_f32())
+    if phone {
+        let height=compact_sheet_insets(m)+rows+3.0*row.height+24.0
+        compact_layer(s,mut v,"git-dialog",s.catalog.text("Switch branch"),t,
+            poraui.Panel {height,gap:8.0,dismiss_outside:true},true,.Dismiss) {mut v=>
+            branch_content(s,mut v,t,row,true)
+        }
+        return
+    }
+    let height=std.f32.min(v.height()*0.7,2.0*m.menu_inset+96.0+rows)
     app_popover(s,mut v,"git-dialog",t,poraui.Popover {
-        anchor:s.git.branch_anchor,width:320.0,height,padding:inset,placement:.BottomStart
-    },move dismiss) {mut v=>
-        app_input(s,mut v,"query",s.catalog.text("Search branches..."),s.git.branch_query,t,
-            poraui.Input {size:.Sm,icon:.Some(.Search)}) {move value=>.Git(.BranchSearch {value:move value})}
-        input_key(mut v,"query",.Escape,if creating {.ContextMenu(.BranchEditor {open:false})} else {.Dismiss})
-        let filter=std.text.lower(s.git.branch_query.trim())
-        v.scroll("branches",ui.Box {h:.Fill}) {mut v=>
-            for i in 0..repo.snapshot.branches.len() {
-                let item=repo.snapshot.branches[i]
-                if !filter.is_empty() && !std.text.lower(item.name).contains(filter) {continue}
-                let name=if base && item.remote && !item.origin.is_empty() {"${item.origin}/${item.name}"} else {item.name.clone()}
-                let chosen=if base {name==start} else {item.selected}
-                let pick=if base {Msg.Checkout(.Base(name.clone()))} else {Msg.Git(.ChooseBranch {index:i,revision:repo.revision})}
-                v.row_ix(i,ui.Box {}) {mut v=>
-                    action(mut v,"pick",name,name,t,ActionStyle {
-                        icon:.Some(.GitBranch),disabled:!base && (!can || item.selected),..menu_option(row,chosen)
-                    },move pick)
-                }
+        anchor:s.git.branch_anchor,width:320.0,height,padding:m.menu_inset,placement:.BottomStart
+    },.Dismiss) {mut v=>branch_content(s,mut v,t,row,false)}
+}
+
+priv fn branch_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,row:ActionStyle,phone:bool) {
+    let repo=s.git.repo
+    let base=s.git.branch_base
+    let start=if base {s.checkout_choice().start(s.checkout.refs)} else {""}
+    let can=!repo.loading && s.connection.can_call("gitSwitchBranch")
+    let creating=s.git.dialog==.CreateBranch
+    app_input(s,mut v,"query",s.catalog.text("Search branches..."),s.git.branch_query,t,
+        poraui.Input {size:.Sm,icon:.Some(.Search)}) {move value=>.Git(.BranchSearch {value:move value})}
+    input_key(mut v,"query",.Escape,if creating {.Git(.BranchEditor {open:false})} else {.Dismiss})
+    v.scroll("branches",ui.Box {h:.Fill}) {mut v=>
+        for i in 0..s.git.branch_rows.len() {
+            let item=s.git.branch_rows[i]
+            if !item.matches || s.git.branch_revision!=repo.revision {continue}
+            let name=item.name
+            let chosen=if base {name==start} else {repo.snapshot.branches[i].selected}
+            let pick=if base {Msg.Git(.BranchBase {index:i,revision:repo.revision})}
+                else {Msg.Git(.ChooseBranch {index:i,revision:repo.revision})}
+            v.row_ix(i,ui.Box {}) {mut v=>
+                action(mut v,"pick",name,name,t,ActionStyle {
+                    icon:.Some(.GitBranch),disabled:!base && (!can || chosen),..menu_option(row,chosen)
+                },move pick)
             }
         }
-        if creating {
-            app_input(s,mut v,"name",s.catalog.text("New branch name..."),s.git.names,t,
-                poraui.Input {size:.Sm,icon:.Some(.Plus),invalid:s.git.invalid}) {move value=>.Git(.Name(move value))}
-            if !s.git.names.trim_view().is_empty() && can {input_enter(mut v,"name",.Git(.Create))}
-        } else {
-            let label=s.catalog.text("Create new branch...")
-            action(mut v,"new",label,label,t,ActionStyle {icon:.Some(.Plus),disabled:!can,..row},
-                .ContextMenu(.BranchEditor {open:true}))
+    }
+    if creating {
+        app_input(s,mut v,"name",s.catalog.text("New branch name..."),s.git.names,t,
+            poraui.Input {size:.Sm,icon:.Some(.Plus),invalid:s.git.invalid}) {move value=>.Git(.Name(move value))}
+        input_key(mut v,"name",.Escape,.Git(.BranchEditor {open:false}))
+        let submit=can && !s.git.names.trim_view().is_empty()
+        if submit {input_enter(mut v,"name",.Git(.Create))}
+        if phone {
+            dialog_button(s,mut v,"create",s.catalog.text("Create"),t,
+                poraui.Button {size:.Sm,disabled:!submit,full_width:true},.Git(.Create))
         }
+    } else {
+        let label=s.catalog.text("Create new branch...")
+        action(mut v,"new",label,label,t,ActionStyle {icon:.Some(.Plus),disabled:!can,..row},
+            .Git(.BranchEditor {open:true}))
     }
 }
 
