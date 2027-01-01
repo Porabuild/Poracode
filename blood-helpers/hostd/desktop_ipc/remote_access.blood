@@ -29,7 +29,7 @@ pub fn DesktopRemoteAccessController.new(
     channel: str,
     dev_server_url: Option<str>
 ) -> DesktopRemoteAccessController {
-    let app_url: Option<str> = if dev_server_url.is_some() {
+    let app_url: Option<str> = if dev_server_url is .Some(url) && !url.trim().is_empty() {
         .None
     } else if channel == "nightly" {
         .Some("https://app-nightly.poracode.com")
@@ -142,16 +142,17 @@ pub fn DesktopRemoteAccessController.pairing_json(c: DesktopRemoteAccessControll
     obj.set_text("localHttpBaseUrl", c.local_http_base_url)
     obj.set_text("loopbackHttpBaseUrl", c.local_http_base_url)
     obj.set_text("wsBaseUrl", c.ws_base_url)
-    if c.pairing_token is .Some(tok) {
+    if c.enabled && c.pairing_token is .Some(tok) {
         obj.set_text("pairingUrl", build_pairing_url(primary, c.pairing_app_url, tok, c.tls_fingerprint))
     } else {
         obj.set("pairingUrl", .Null)
     }
-    if c.pairing_expires_at is .Some(exp) { obj.set_text("pairingExpiresAt", exp) } else { obj.set("pairingExpiresAt", .Null) }
+    if c.enabled && c.pairing_expires_at is .Some(exp) { obj.set_text("pairingExpiresAt", exp) } else { obj.set("pairingExpiresAt", .Null) }
     if c.lan_http_base_url is .Some(lu) { obj.set_text("lanHttpBaseUrl", lu) }
     if c.tailscale_serve_url is .Some(tu) { obj.set_text("tailscaleHttpBaseUrl", tu) }
     let sess = hostdb.parse_json(sessions_json) catch { hostdb.Unreadable { .. } => hostdb.J.array() }
-    obj.set("sessions", move sess)
+    if sess.is_object() { sess = sess.copy_at("sessions") }
+    obj.set("sessions", if sess.is_array() { sess } else { .array() })
     obj.serde()
 }
 
@@ -209,6 +210,11 @@ pub fn bind_remote_access_port(host: str, explicit_port: Option<u16>) -> Result<
 priv fn desktop_pairing(ctx: hostd_http_v3.ServerContext, mut ra: DesktopRemoteAccessController,
     refresh: bool, viewer: bool, now: u64) -> Result<(), str>
     needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    if !ra.enabled {
+        ra.pairing_id = .None
+        ra.pairing_token = .None
+        ra.pairing_expires_at = .None
+    }
     let next: Result<Option<(str, str, str)>, str> = ctx.auth.with_mutex { mut auth => {
         if !refresh && ra.enabled && ra.pairing_id is .Some(id) {
             for pair in auth.pairings {
@@ -217,7 +223,7 @@ priv fn desktop_pairing(ctx: hostd_http_v3.ServerContext, mut ra: DesktopRemoteA
         }
         let previous = auth.pairings.clone()
         auth.pairings = [pair.clone() for pair in previous if pair.label != .Some("desktop-refresh")]
-        if !refresh && !ra.enabled {
+        if !ra.enabled {
             if previous.len() != auth.pairings.len() && auth.persist().is_err() {
                 auth.pairings = previous
                 return .Err("Failed to revoke desktop pairing.")
@@ -231,10 +237,6 @@ priv fn desktop_pairing(ctx: hostd_http_v3.ServerContext, mut ra: DesktopRemoteA
     } }
     if next? is .Some((token, expires, id)) {
         ra.set_pairing_with_id(token, id, expires)
-    } else if !ra.enabled {
-        ra.pairing_id = .None
-        ra.pairing_token = .None
-        ra.pairing_expires_at = .None
     }
     .Ok(())
 }

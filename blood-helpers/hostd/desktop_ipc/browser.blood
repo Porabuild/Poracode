@@ -122,18 +122,23 @@ priv fn publish_summaries(ctx: hostd_http_v3.ServerContext, summaries: hostdb.J)
     } }
 }
 
+priv const BROWSER_FRAME_LIMIT: u64 = 1048576
+
 priv fn publish_browser_event(mut bus: hostd_transport.EventBusData, payload: hostdb.J) needs { hostd_transport.NetNative } {
     let kind = match payload.text_at("type") {
         "frame" => "browser-frame", "state" => "browser-state", "status" => "browser-mirror-status", _ => return,
     }
     let event = hostdb.record([("type", .string(kind))])
     if kind == "browser-frame" {
+        if payload.str_at("data") is .Some(data) && data.len() > BROWSER_FRAME_LIMIT { return }
         for key in ["tabId", "data", "metadata"] { event.set(key, payload.copy_at(key)) }
     } else {
         let key = payload.text_at("type")
         event.set(key, payload.copy_at(key))
     }
-    let _ = bus.publish(kind, event.serde())
+    let raw = event.serde()
+    if raw.len() > BROWSER_FRAME_LIMIT { return }
+    let _ = bus.publish(kind, raw)
 }
 
 priv fn supervisor_control(ctx: hostd_http_v3.ServerContext, mut router: DesktopHostRouter, id: str, env: hostdb.J,

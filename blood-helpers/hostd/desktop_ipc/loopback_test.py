@@ -1,15 +1,19 @@
 """Exercise the shell listener binary against private ephemeral peers."""
 import base64
-import hashlib
 import hmac
+import os
 import json
 from pathlib import Path
 import socket
 import struct
 import subprocess
 import sys
-import tempfile
 import uuid
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from diff_common import recv_exact
+from local_peer import local_server
 
 
 def frame(data):
@@ -17,16 +21,12 @@ def frame(data):
 
 
 def read_frame(peer):
-    size, = struct.unpack(">I", peer.recv(4, socket.MSG_WAITALL))
-    return peer.recv(size, socket.MSG_WAITALL) if size else b""
+    size, = struct.unpack(">I", recv_exact(peer, 4))
+    return recv_exact(peer, size) if size else b""
 
 
 def exercise(binary):
-    with tempfile.TemporaryDirectory(prefix="poracode-loop-") as root, socket.socket(socket.AF_UNIX) as pipe, socket.socket() as upstream:
-        path = str(Path(root) / "pipe")
-        pipe.bind(path)
-        pipe.listen()
-        pipe.settimeout(4)
+    with local_server() as (pipe, path), socket.socket() as upstream:
         upstream.bind(("127.0.0.1", 0))
         upstream.listen()
         upstream.settimeout(4)
@@ -42,31 +42,47 @@ def exercise(binary):
                 assert reply["ok"], reply
                 return reply["result"]
 
-            def connect():
+            def connect(upgrade=False):
                 channel = str(uuid.uuid4())
                 assert control("open", channel=channel, pipe=path, secret=base64.urlsafe_b64encode(key).decode().rstrip("="),
-                               maxSockets=2, maxFreeSockets=1, timeout=5000) == {"accepted": True}
+                               maxSockets=2, maxFreeSockets=1, timeout=1) == {"accepted": True}
                 peer, _ = pipe.accept()
                 peer.settimeout(4)
-                assert peer.recv(32, socket.MSG_WAITALL) == hmac.digest(key, channel.encode(), hashlib.sha256)
-                head = {"method": "GET", "path": "/probe", "hosts": ["127.0.0.1"], "port": upstream.getsockname()[1],
-                        "upgrade": False, "headers": {}}
-                peer.sendall(hmac.digest(key, ("accept:" + channel).encode(), hashlib.sha256) + frame(json.dumps(head).encode()) + frame(b""))
+                assert recv_exact(peer, 32) == hmac.digest(key, channel.encode(), "sha256")
+                head = {"method": "GET", "path": "/probe", "hosts": ["::1", "127.0.0.1"], "port": upstream.getsockname()[1],
+                        "upgrade": upgrade, "headers": {"connection": ["Upgrade"], "upgrade": ["websocket"]} if upgrade else {}}
+                peer.sendall(hmac.digest(key, ("accept:" + channel).encode(), "sha256") + frame(json.dumps(head).encode()) + (b"" if upgrade else frame(b"")))
                 host, _ = upstream.accept()
                 host.settimeout(4)
-                assert host.recv(4096).startswith(b"GET /probe HTTP/1.1")
+                request = b""
+                while b"\r\n\r\n" not in request:
+                    part = host.recv(4096)
+                    assert part
+                    request += part
+                assert request.startswith(b"GET /probe HTTP/1.1")
                 return channel, peer, host
 
             first, a, one = connect()
             with a, one:
                 second, b, two = connect()
                 with b, two:
-                    two.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n")
+                    if os.name != "nt":
+                        b.shutdown(socket.SHUT_WR)
+                    two.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2 ;test=yes\r\nok\r\n0\r\n\r\n")
                     assert json.loads(read_frame(b))["status"] == 200
                     assert read_frame(b) == b"ok"
                     assert read_frame(b) == b""
                     assert control("cancel", channel=first) == {"cancelled": True}
                     assert one.recv(1) == b""
+            _, ws, remote = connect(upgrade=True)
+            with ws, remote:
+                remote.sendall(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+                assert json.loads(read_frame(ws))["status"] == 101
+                ws.sendall(b"ping")
+                assert recv_exact(remote, 4) == b"ping"
+                remote.sendall(b"pong")
+                assert recv_exact(ws, 4) == b"pong"
+                assert control("close")["closed"]
             _, c, three = connect()
             with c, three:
                 assert control("close") == {"closed": True}

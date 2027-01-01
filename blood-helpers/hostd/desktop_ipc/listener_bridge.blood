@@ -20,12 +20,18 @@ priv fn accept_bridge(entry: hostd_media.ManagedListenerEntry, now: u64) -> Opti
     .Some(hostd_transport.BridgePeer { owner: entry.id.clone(), conn: hostd_transport.Conn { fd, ssl }, deadline: now + 15000, metadata: meta })
 }
 
+priv fn bridge_method_allowed(req: hostd_transport.HttpRequest, local: bool) -> bool {
+    req.method != "CONNECT" && (!local || (req.header("upgrade").is_none() &&
+        !hostd_transport.header_has_token(req.header("connection") ?? "", "upgrade")))
+}
+
 priv fn bridge_request(mut p: hostd_transport.BridgePeer, entry: hostd_media.ManagedListenerEntry, now: u64) -> bool
     needs { hostd_transport.NetNative } {
     let cap = if entry.local_owner.is_some() { 4096u64 } else { 131072u64 }
     let .Some(end) = hostd_transport.find_header_end(p.public_input) else { return p.public_input.len() < cap }
     if end + 4 > cap { return false }
     let .Some((req, size, chunked)) = hostd_transport.parse_request_head(p.public_input.view_of()[0..end]) else { return false }
+    if !bridge_method_allowed(req, entry.local_owner.is_some()) { return false }
     let host = req.header("host") ?? ""
     if (req.version == "HTTP/1.1" && host.is_empty()) || host.contains(",") || req.header("expect").is_some() { return false }
     let headers = hostdb.J.object()
@@ -73,7 +79,7 @@ priv fn bridge_proof(mut p: hostd_transport.BridgePeer, key: Vec<u8>, now: u64) 
     } else {
         if !oscrypto.same(p.expected, p.private_input.view_of()[0..32]) { return false }
         append_frame(mut p.to_app, p.request)
-        p.stage = if p.upgrade { .Duplex } else { .Application }
+        p.stage = if p.upgrade { .Upgrade } else { .Application }
         p.deadline = now + 300000
     }
     shift_bytes(mut p.private_input, 32)
@@ -128,9 +134,21 @@ priv fn bridge_reply(mut p: hostd_transport.BridgePeer) -> bool {
     true
 }
 
+// Only transparent HTTP upgrades use the raw relay. Never send a private
+// framed-WebSocket directive (including a fragmented prefix) over the wire.
+priv fn upgrade_response(mut p: hostd_transport.BridgePeer) -> bool {
+    let .Some(end) = hostd_transport.find_header_end(p.private_input) else { return p.private_input.len() < 131072 }
+    if end > 131072 { return false }
+    let .Ok(head) = try std.text.from_utf8_slice(p.private_input.view_of()[0..end]) else { return false }
+    if !head.starts_with("HTTP/1.1 ") && !head.starts_with("HTTP/1.0 ") { return false }
+    p.stage = .Duplex
+    true
+}
+
 priv fn bridge_turn(mut p: hostd_transport.BridgePeer, entry: hostd_media.ManagedListenerEntry, now: u64, mut buf: Vec<u8>)
     -> bool needs { hostd_transport.NetNative, oscrypto.Native } {
-    if now >= p.deadline { return false }
+    let streaming = p.stage is .Duplex || (p.stage is .Application && p.replied && p.uploaded)
+    if now >= p.deadline && (!streaming || !p.to_client.is_empty() || !p.to_app.is_empty()) { return false }
     let ssl = p.conn.ssl
     if p.stage is .Accept {
         if ssl != 0 {
@@ -143,31 +161,46 @@ priv fn bridge_turn(mut p: hostd_transport.BridgePeer, entry: hostd_media.Manage
     if !p.to_client.is_empty() {
         let n = if ssl == 0 { hostd_transport.NetNative.tcp_write(p.conn.fd, p.to_client) }
             else { hostd_transport.NetNative.tls_try_write(ssl, p.to_client) }
-        if n > 0 { shift_bytes(mut p.to_client, n.to_u64()) } else if n != -2 { return false }
+        if n > 0 { shift_bytes(mut p.to_client, n.to_u64()); p.deadline = now + 300000 } else if n != -2 { return false }
     }
     if p.stage is .Finish { return !p.to_client.is_empty() }
-    if p.to_app.is_empty() && p.public_input.len() < 1100000 {
+    if !p.client_eof && (ssl == 0 || p.to_client.is_empty()) && p.to_app.is_empty() && p.public_input.len() < 1100000 {
         let n = p.conn.read(mut buf.items.slice_mut(0, 65536))
-        if n > 0 { p.public_input.append_move(buf.view_of()[0..n.to_u64()].to_vec()) }
-        else if n != -2 { return false }
+        if n > 0 {
+            p.public_input.append_move(buf.view_of()[0..n.to_u64()].to_vec())
+            if p.stage is .Application || p.stage is .Duplex { p.deadline = now + 300000 }
+        } else if n == 0 {
+            if p.stage is .Headers || p.upgrade { return false }
+            p.client_eof = true
+        } else if n != -2 { return false }
     }
     if p.stage is .Headers { return bridge_request(mut p, entry, now) }
     if !p.to_app.is_empty() {
         let n = hostd_transport.NetNative.pipe_write(p.pipe, p.to_app)
-        if n > 0 { shift_bytes(mut p.to_app, n.to_u64()) } else if n != -2 { return false }
+        if n > 0 {
+            shift_bytes(mut p.to_app, n.to_u64())
+            if p.stage is .Application || p.stage is .Duplex { p.deadline = now + 300000 }
+        } else if n != -2 { return false }
     }
     if p.to_client.is_empty() && p.private_input.len() < 131076 {
         let n = hostd_transport.NetNative.pipe_read(p.pipe, mut buf.items.slice_mut(0, 65536))
-        if n > 0 { p.private_input.append_move(buf.view_of()[0..n.to_u64()].to_vec()) }
+        if n > 0 {
+            p.private_input.append_move(buf.view_of()[0..n.to_u64()].to_vec())
+            if p.stage is .Application || p.stage is .Duplex { p.deadline = now + 300000 }
+        }
         else if n != -2 && p.private_input.is_empty() { return false }
     }
     if p.stage is .Nonce || p.stage is .Proof { return bridge_proof(mut p, entry.secret, now) }
+    if p.stage is .Upgrade && !upgrade_response(mut p) { return false }
+    if p.stage is .Upgrade { return true }
     if p.stage is .Duplex {
         if p.to_app.is_empty() { p.to_app = std.mem.take(mut p.public_input) }
         if p.to_client.is_empty() { p.to_client = std.mem.take(mut p.private_input) }
         return true
     }
-    bridge_upload(mut p) && bridge_reply(mut p)
+    if !bridge_upload(mut p) { return false }
+    if p.client_eof && !p.uploaded && p.to_app.is_empty() { return false }
+    bridge_reply(mut p)
 }
 
 priv fn pump_bridges(mut state: hostd_media.ListenerManager, now: u64, mut buf: Vec<u8>) -> bool

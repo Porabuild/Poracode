@@ -19,9 +19,10 @@ priv fn hub_endpoint(line: str) -> Option<(u16, str)> {
 }
 
 priv fn start_hub(cfg: HubConfig, env: DeviceToolEnv, temp: str, cancel: i64) -> i64 needs { DeviceNative } {
-    let args: Vec<str> = ["-i", "ELECTRON_RUN_AS_NODE=1", "TMPDIR=$temp", "TMP=$temp", "TEMP=$temp"]
+    let args: Vec<str> = ["-i", "--", "ELECTRON_RUN_AS_NODE=1", "PWD=${cfg.root}", "TMPDIR=$temp", "TMP=$temp", "TEMP=$temp"]
     if env.path_env is .Some(path) { args.push("PATH=$path") }
     if env.home is .Some(home) { args.push("HOME=$home") }
+    args.append_move(env.hub_env.clone())
     args.push(cfg.executable.clone())
     let bootstrap = hostd_core.join_host(cfg.root, "bootstrap.mjs")
     let url = "file://"

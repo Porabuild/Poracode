@@ -7,3 +7,12 @@ test "RSS is sampled and missing credentials cannot create TLS contexts" {
         assert NetNative.pipe_open([]) < 0
     }
 }
+
+test "TLS retries reject invalid handles without entering OpenSSL" {
+    provide { NetNative } {
+        assert NetNative.tls_try_write(0, [1]) < 0
+        assert NetNative.tls_step(0) < 0
+        let bytes: Vec<u8> = [0]
+        assert NetNative.program_files(mut bytes.items.slice_mut(0, 0)) == 0
+    }
+}

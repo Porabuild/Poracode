@@ -1,0 +1,13 @@
+namespace hostd_http_v3
+
+// The trusted desktop can edit public provider configuration entries.
+// Credentials still go through their dedicated storage command.
+pub fn keep_desktop_credentials(saved: hostdb.J, mut incoming: hostdb.J) {
+    keep_desktop_managed_settings(saved, mut incoming)
+    let key = "providerConfigs"
+    if !saved.has(key) && !incoming.has(key) { return }
+    let configs = if incoming.object_at(key).is_some() { incoming.lift(key) } else { hostdb.J.object() }
+    strip_forbidden_setting_keys(mut configs)
+    preserve_forbidden_setting_keys(saved.copy_at(key), mut configs)
+    incoming.set(key, configs)
+}

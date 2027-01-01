@@ -20,15 +20,7 @@ priv fn tailscale_status(ra: DesktopRemoteAccessController) -> hostdb.J
     needs { std.sys.Fs, hostd_transport.NetNative, hostd_managed_ssh.ProcNative } {
     let status = hostdb.J.object()
     if tailscale_cli() is .Some(cli) {
-        let opts = hostd_managed_ssh.RunCommandOpts { timeout_ms: 5000 }
-        match hostd_managed_ssh.run_command(cli, ["status", "--json"], opts) {
-            .Ok(raw) => { status = hostdb.read_json(parse_tailscale_status_json(raw)) ?? .object() },
-            .Err(msg) => {
-                let inactive = msg.contains("tailscaled") || msg.contains("not running")
-                status.set_text("daemon", if inactive { "not-running" } else { "error" })
-                status.set_text("message", "Could not read Tailscale status.")
-            },
-        }
+        status = probe_tailscale(cli)
     } else { status.set_text("daemon", "not-installed") }
     status.set("enabled", .Bool(ra.tailscale_https))
     let active = ra.enabled && ra.tailscale_https && ra.tailscale_serve_url.is_some() && status.is_text("daemon", "running")
@@ -47,12 +39,55 @@ priv fn start_tailscale() -> str needs { hostd_transport.NetNative, hostd_manage
     if ok { r#"{"ok":true}"# } else { r#"{"ok":false,"message":"Could not launch Tailscale."}"# }
 }
 
-priv fn configure_serve(mut ra: DesktopRemoteAccessController)
+// Status JSON remains authoritative for a stopped or signed-out daemon,
+// including versions of the CLI that return a nonzero process status.
+priv fn probe_tailscale(cli: str) -> hostdb.J needs { hostd_managed_ssh.ProcNative } {
+    let failed = hostdb.record([("daemon", .Str("error")), ("message", .Str("Could not read Tailscale status."))])
+    let .Ok(argv) = hostd_managed_ssh.pack_argv(cli, ["status", "--json"]) else { return failed }
+    let cap = hostd_managed_ssh.MAX_PROC_OUTPUT
+    let stdout = Vec.filled<u8>(cap, 0)
+    let stderr = Vec.filled<u8>(65536, 0)
+    let written: i64 = 0
+    let errors: i64 = 0
+    let code: i32 = -1
+    let rc = hostd_managed_ssh.ProcNative.run(argv, [], 5000, 0, 0, mut stdout.items.slice_mut(0, cap),
+        mut written, mut stderr.items.slice_mut(0, 65536), mut errors, mut code)
+    if rc != 0 { return failed }
+    let raw = std.text.from_utf8_lossy(stdout.view_of()[0..written.to_u64()])
+    let err = std.text.from_utf8_lossy(stderr.view_of()[0..errors.to_u64()])
+    if status_json(raw, code) is .Some(status) { return status }
+    if err.contains("tailscaled") || err.contains("not running") { failed.set_text("daemon", "not-running") }
+    failed
+}
+
+priv fn status_json(raw: str, code: i32) -> Option<hostdb.J> {
+    let doc = hostdb.read_json(raw)?
+    if !doc.is_object() || (code != 0 && doc.text_at("BackendState").is_empty()) { return .None }
+    hostdb.read_json(parse_tailscale_status_json(raw))
+}
+
+priv fn serve_target(base: str) -> Option<str> {
+    let parts = base.split(":")
+    let port = (try std.num.parse_u64(parts[parts.len() - 1])).ok()?
+    if port == 0 || port > 65535 { return .None }
+    let scheme = if base.starts_with("https://") { "https+insecure" } else { "http" }
+    .Some("$scheme://127.0.0.1:$port")
+}
+
+priv fn explicit_stop(was_enabled: bool, patch: hostdb.J) -> bool {
+    was_enabled && (patch.bool_at("remoteAccessEnabled") == .Some(false) ||
+        patch.bool_at("remoteAccessTailscaleHttps") == .Some(false))
+}
+
+priv fn configure_serve(mut ra: DesktopRemoteAccessController, force_off: bool)
     needs { std.sys.Fs, hostd_transport.NetNative, hostd_managed_ssh.ProcNative } {
     let enabling = ra.enabled && ra.tailscale_https
-    if !enabling && ra.tailscale_serve_url.is_none() { return }
+    if !enabling && !force_off && ra.tailscale_serve_url.is_none() { return }
     ra.tailscale_error = .None
-    let .Some(cli) = tailscale_cli() else { return }
+    let .Some(cli) = tailscale_cli() else {
+        if !enabling { ra.tailscale_error = .Some("Could not disable Tailscale Serve.") }
+        return
+    }
     let args: Vec<str> = ["serve", "--https=443", "off"]
     let url: Option<str> = .None
     if enabling {
@@ -63,11 +98,8 @@ priv fn configure_serve(mut ra: DesktopRemoteAccessController)
             ra.tailscale_error = .Some("Tailscale MagicDNS or HTTPS is unavailable.")
             return
         }
-        let parts = ra.local_http_base_url.split(":")
-        let .Some(port) = (try std.num.parse_u64(parts[parts.len() - 1])).ok() else { return }
-        if port == 0 || port > 65535 { return }
-        let scheme = if ra.local_http_base_url.starts_with("https://") { "https" } else { "http" }
-        args = ["serve", "--bg", "--https=443", "$scheme://127.0.0.1:$port"]
+        let .Some(target) = serve_target(ra.local_http_base_url) else { return }
+        args = ["serve", "--bg", "--https=443", target]
         url = .Some("https://$dns")
     }
     match hostd_managed_ssh.run_command(cli, args, hostd_managed_ssh.RunCommandOpts { timeout_ms: 15000 }) {
@@ -93,16 +125,25 @@ priv fn persist_remote(ctx: hostd_http_v3.ServerContext, mut ra: DesktopRemoteAc
         }
         patch.set(key, .Bool(en))
     }
-    let written = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.patch_object(mut db, patch, false) } }
-    let (text, ver) = match written {
+    let written = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => {
+        let .Ok((raw, _)) = sa.read(mut db) else { return Result.Err(hostd_db.SettingsWriteErr.Io("Cannot read settings.")) }
+        let .Some(doc) = hostdb.read_json(raw) else { return .Err(hostd_db.SettingsWriteErr.Invalid("Invalid settings.")) }
+        let stop = explicit_stop(doc.is_true("remoteAccessTailscaleHttps"), patch)
+        match sa.patch_object(mut db, patch, false) {
+            .Ok(saved) => .Ok((saved, stop)),
+            .Err(reason) => .Err(reason),
+        }
+    } } }
+    let ((text, ver), stop) = match written {
         .Ok(saved) => saved, .Err(reason) => return .Err(settings_write_err_msg(reason)),
     }
     let .Some(saved) = hostdb.read_json(text) else { return .Err("Invalid saved settings.") }
     ra.hydrate_settings(saved)
-    if name == "setRemoteAccessEnabled" || name == "setRemoteAccessTailscaleHttps" { configure_serve(mut ra) }
-    desktop_pairing(ctx, mut ra, false, false, now)?
+    let pairing = desktop_pairing(ctx, mut ra, false, false, now)
+    if name == "setRemoteAccessEnabled" || name == "setRemoteAccessTailscaleHttps" { configure_serve(mut ra, stop) }
+    pairing?
     let filtered = hostd_http_v3.filter_settings_view(text)
-    let info = ra.pairing_json(ctx.auth.with_mutex { mut a => a.list_sessions_json() })
+    let info = ra.pairing_json(ctx.auth.with_mutex { mut a => a.list_sessions_json_at(now) })
     ctx.bus.with_mutex { mut bus => {
         let _ = bus.publish("settings-changed", "{\"sequence\":$ver,\"settings\":$filtered}")
         let _ = bus.publish("remote-access-pairing-changed", "{\"info\":$info}")

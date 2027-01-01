@@ -10,7 +10,11 @@ priv fn normalized_tags(body: hostdb.J) -> hostdb.J {
         for ch in hostdb.lowercase(text.to_owned()).chars() {
             let n = ch.to_u64()
             if (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || n >= 128 {
-                if separator && !slug.is_empty() { slug.push("-"); chars += 1 }
+                if separator && !slug.is_empty() {
+                    if chars >= 31 { break }
+                    slug.push("-")
+                    chars += 1
+                }
                 if chars >= 32 { break }
                 slug.push(std.text.from_scalar(ch))
                 chars += 1

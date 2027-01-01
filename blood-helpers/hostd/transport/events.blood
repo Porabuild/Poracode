@@ -47,7 +47,7 @@ pub struct EventBusData {
     pub cached_git_catalog: Option<(u64, u64, str)> = .None
     pub git_summaries_json: str = "{}"
     pub update_status_json: str = "null"
-    pub observed_settings: bool = false
+    pub settings_sequence: i64 = -1
     pub subject_counters: Map<str, i64> = Map.new()
     pub settings_revisions: Map<str, str> = Map.new()
     pub epoch: str

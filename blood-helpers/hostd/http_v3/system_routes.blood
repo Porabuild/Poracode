@@ -18,7 +18,8 @@ priv fn system_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: s
     if id == "browser-state" {
         return hostd_transport.json_response(200, r#"{"state":{"tabs":[],"activeTabId":null}}"#, req.keep_alive)
     }
-    if ctx.host_mode == "desktop" || (ctx.removals.with_mutex { mut state => state.supervisor.attached }) {
+    let attached = ctx.removals.with_mutex { mut state => state.supervisor.attached }
+    if attached || (ctx.host_mode == "desktop" && id == "host-update") {
         let status = desktop_update_status(ctx)
         if id != "host-update" {
             let install = id == "host-update-install"

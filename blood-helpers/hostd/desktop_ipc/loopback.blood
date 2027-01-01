@@ -5,7 +5,6 @@ priv struct StreamJob {
     proof: Vec<u8>
     expected: Vec<u8>
     pipe: str
-    timeout: u64
 }
 
 priv fn loop_id(params: hostdb.J, field: str) -> Result<str, str> {
@@ -19,6 +18,7 @@ priv fn stream_job(params: hostdb.J) -> Result<StreamJob, str> needs { oscrypto.
     let channel = loop_id(params, "channel")?
     let pipe = params.text_at("pipe")
     let max = params.unsigned_at("maxSockets") ?? 0
+    // The idle pool limit never bounds an active HTTP response or tunnel.
     let timeout = params.unsigned_at("timeout") ?? 60001
     if params.len() != 7 || max < 1 || max > 1024 || (params.unsigned_at("maxFreeSockets") ?? 257) > 256 ||
         timeout > 60000 || pipe.is_empty() || pipe.len() > 1024 || pipe.contains("\0") { return .Err("Invalid loopback limits") }
@@ -28,7 +28,7 @@ priv fn stream_job(params: hostdb.J) -> Result<StreamJob, str> needs { oscrypto.
     if secret.len() != 32 { return .Err("Invalid channel key") }
     let .Some(proof) = oscrypto.hmac(secret, std.bytes.of_str(channel)) else { return .Err("Cannot authenticate channel.") }
     let .Some(expected) = oscrypto.hmac(secret, std.bytes.of_str("accept:$channel")) else { return .Err("Cannot authenticate channel.") }
-    .Ok(StreamJob { key: "$owner/$channel", proof, expected, pipe, timeout })
+    .Ok(StreamJob { key: "$owner/$channel", proof, expected, pipe })
 }
 
 priv fn proxy_head(doc: hostdb.J) -> Option<str> {
@@ -38,8 +38,9 @@ priv fn proxy_head(doc: hostdb.J) -> Option<str> {
     let upgrade = doc.bool_at("upgrade")?
     let hosts = doc.array_at("hosts")?
     if doc.len() != 6 || !wire.header_token(method) || port == 0 || port > 65535 ||
-        !path.starts_with("/") || path.contains("#") || path.len() > 32768 || hosts.is_empty() || hosts.len() > 2 ||
+        !path.starts_with("/") || path.starts_with("//") || path.contains("#") || path.len() > 32768 || hosts.is_empty() || hosts.len() > 2 ||
         !doc.copy_at("headers").is_object() || (upgrade && method != "GET") { return .None }
+    if hosts.len() == 2 && hosts[0].same(hosts[1]) { return .None }
     for host in hosts {
         if host.as_str() != .Some("127.0.0.1") && host.as_str() != .Some("::1") { return .None }
     }
@@ -47,10 +48,13 @@ priv fn proxy_head(doc: hostdb.J) -> Option<str> {
     let head = "$method $path HTTP/1.1\r\n"
     let headers = doc.copy_at("headers")
     let has_host = false
+    let has_upgrade = false
+    let connection_upgrade = false
     for name in headers.keys() {
         if !wire.header_token(name) { return .None }
         let lower = std.text.ascii_lower_str(name)
         let values = headers.array_at(name)?
+        if values.is_empty() { return .None }
         if lower == "transfer-encoding" || lower == "content-length" || (!upgrade && lower == "connection") { continue }
         if lower == "host" {
             if has_host || values.len() != 1 { return .None }
@@ -59,9 +63,12 @@ priv fn proxy_head(doc: hostdb.J) -> Option<str> {
         for item in values {
             let value = item.as_str()?.to_owned()
             if !hostd_transport.is_valid_header_value(value) { return .None }
+            if lower == "connection" && hostd_transport.header_has_token(value, "upgrade") { connection_upgrade = true }
+            if lower == "upgrade" && !value.trim().is_empty() { has_upgrade = true }
             head.push("$name: $value\r\n")
         }
     }
+    if upgrade && (!has_upgrade || !connection_upgrade) { return .None }
     if !has_host { head.push("Host: 127.0.0.1:$port\r\n") }
     if !upgrade { head.push("Connection: close\r\n") }
     .Some(head)
@@ -83,7 +90,7 @@ priv fn loop_control(mut state: hostd_media.ListenerManager, op: str, params: ho
         let pipe = hostd_transport.NetNative.pipe_open(std.bytes.of_str(job.pipe))
         if pipe < 0 { return .Err("Cannot open loopback pipe.") }
         state.limits.insert(owner.clone(), limit)
-        state.streams.push(hostd_transport.LoopStream { key: job.key, pipe, expected: job.expected, to_pipe: job.proof, timeout: job.timeout, deadline: 0 })
+        state.streams.push(hostd_transport.LoopStream { key: job.key, pipe, expected: job.expected, to_pipe: job.proof, deadline: 0 })
         return .Ok(hostdb.record([("accepted", .Bool(true))]))
     }
     let cancel = op == "host.loopback.cancel"

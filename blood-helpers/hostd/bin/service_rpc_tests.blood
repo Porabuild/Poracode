@@ -104,7 +104,15 @@ test "desktop ipc service_rpc persists secrets, reads pr watch, and retires refr
         let .Ok(w1) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "getPrWatch", miss_watch, 2005) else { assert false; return }
         assert w1.contains("\"projectId\":\"proj-1\"") && w1.contains("\"prNumber\":42")
 
-        // 3. refreshRemoteAccessPairing revokes the prior pairing token on second refresh.
+        // 3. Disabled refresh cannot issue a grant. Only an enabled desktop rotates one.
+        let .Ok(disabled) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "refreshRemoteAccessPairing", hostdb.J.object(), 2998)
+            else { assert false; return }
+        let info = hostdb.parse_json(disabled)?
+        assert info.is_text("status", "disabled") && info.copy_at("pairingUrl").is_null() && info.copy_at("pairingExpiresAt").is_null()
+        assert info.copy_at("sessions").is_array() && ra.pairing_token.is_none() && ra.pairing_id.is_none()
+        assert ctx.auth.with_mutex { mut a => a.pairings.is_empty() }
+        let enable = hostdb.record([("enabled", .Bool(true))])
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "setRemoteAccessEnabled", enable, 2999).is_ok()
         assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "refreshRemoteAccessPairing", hostdb.J.object(), 3000) is .Ok(_)
         let tok1 = ra.pairing_token.clone() ?? ""
         assert !tok1.is_empty() && ra.pairing_id.is_some()

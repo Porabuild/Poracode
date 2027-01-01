@@ -16,7 +16,24 @@ priv fn capture_hub() -> Option<HubConfig> needs { std.sys.Env } {
         let .Ok(value) = try arg.to_str() else { return .None }
         args.push(value)
     }
-    let .Ok(opts) = try hostd_core.parse_serve_args(args) else { return .None }
+    hub_from_args(args)
+}
+
+priv fn hub_from_args(args: Vec<str>) -> Option<HubConfig> {
+    let rest: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        let backend = if arg == "--helper-backend" {
+            let value = args.get_cloned(i)?
+            i += 1
+            value
+        } else if arg.starts_with("--helper-backend=") { arg[17..arg.len()].clone() }
+        else { rest.push(arg); continue }
+        if backend != "blood" && backend != "rust" { return .None }
+    }
+    let .Ok(opts) = try hostd_core.parse_serve_args(rest) else { return .None }
     if !opts.electron_run_as_node { return .None }
     let root = opts.device_hub_root?
     let executable = opts.supervisor_executable?
@@ -60,6 +77,7 @@ priv fn valid_hub_manifest(manifest: hostdb.J, platform: str, arch: str, abi: st
 }
 
 priv fn intact_hub(root: str, manifest: hostdb.J) -> bool needs { std.sys.Fs, oscrypto.Native } {
+    let .Some(base) = hub_directory(root) else { return false }
     let files: Map<str, str> = Map.new()
     let directories: Set<str> = Set.new()
     for item in manifest.array_at("files") ?? [] {
@@ -67,18 +85,20 @@ priv fn intact_hub(root: str, manifest: hostdb.J) -> bool needs { std.sys.Fs, os
         for i in 0..path.len() { if path.byte(i) == 47 { let _ = directories.insert(path[0..i].clone()) } }
         files.insert(path, item.text_at("sha256"))
     }
-    let pending: Vec<(str, str)> = [(root.clone(), "")]
+    let pending: Vec<(str, str)> = [(base, "")]
     let total: u64 = 0
     let members: u64 = 0
     while (try pending.pop()) is .Ok((directory, prefix)) {
+        if hub_directory(directory) != .Some(directory.clone()) { return false }
         let .Ok(list) = try std.sys.Fs.list(directory) else { return false }
         for entry in list {
             members += 1
             if members > 32768 { return false }
             let relative = "$prefix${entry.name}"
-            if relative == "manifest.json" { continue }
             let path = hostd_core.join_host(directory, entry.name)
-            let .Ok(meta) = try std.sys.Fs.stat(path) else { return false }
+            let .Ok(meta) = try std.sys.Fs.lstat(path) else { return false }
+            if (try std.sys.Fs.resolve(path)).ok() != .Some(path.clone()) { return false }
+            if relative == "manifest.json" && meta.kind is .File { continue }
             if meta.kind is .Dir && directories.contains(relative) { pending.push((path, "$relative/")); continue }
             if !(meta.kind is .File) { return false }
             let .Some(hash) = files.remove(relative) else { return false }
@@ -92,13 +112,27 @@ priv fn intact_hub(root: str, manifest: hostdb.J) -> bool needs { std.sys.Fs, os
     files.is_empty()
 }
 
+priv fn hub_directory(path: str) -> Option<str> needs { std.sys.Fs } {
+    // A trailing separator can make lstat follow the final link.
+    let end = path.len()
+    while end > 1 && (path.byte(end - 1) == 47 || (std.os.target() is .Windows && path.byte(end - 1) == 92)) { end -= 1 }
+    let dir = (try std.sys.Fs.lstat(path[0..end].clone())).ok()?
+    if !(dir.kind is .Dir) { return .None }
+    let real = (try std.sys.Fs.resolve(path)).ok()?
+    let actual = (try std.sys.Fs.lstat(real)).ok()?
+    if !(actual.kind is .Dir) || !hostdb.custody.is_same_file(dir, actual) { return .None }
+    .Some(real)
+}
+
 pub fn live_preview_available(env: DeviceToolEnv) -> bool needs { std.sys.Fs, oscrypto.Native } {
     let .Some(hub) = env.hub else { return false }
     let .Ok(runtime) = try std.sys.Fs.stat(hub.executable) else { return false }
-    let .Ok(dir) = try std.sys.Fs.stat(hub.root) else { return false }
-    if !(runtime.kind is .File) || !(dir.kind is .Dir) { return false }
-    let .Some(raw) = hostd_core.read_private_text(hostd_core.join_host(hub.root, "manifest.json"), 4194304) else { return false }
+    let .Some(base) = hub_directory(hub.root) else { return false }
+    if !(runtime.kind is .File) { return false }
+    let path = hostd_core.join_host(base, "manifest.json")
+    if !((try std.sys.Fs.lstat(path)) is .Ok(meta) && meta.kind is .File) || (try std.sys.Fs.resolve(path)).ok() != .Some(path.clone()) { return false }
+    let .Some(raw) = hostd_core.read_private_text(path, 4194304) else { return false }
     let .Some(manifest) = hostdb.read_json(raw) else { return false }
     if !valid_hub_manifest(manifest, hostd_core.platform_name(), hostd_core.arch_name(), hub.abi) { return false }
-    std.os.target() is .Windows || intact_hub(hub.root, manifest)
+    intact_hub(base, manifest)
 }

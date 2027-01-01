@@ -403,6 +403,7 @@ void pc_hd_idb_stop(int64_t h) { (void)h; }
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -414,6 +415,7 @@ typedef struct {
     pid_t pid;
     int reaped;
     int32_t status;
+    int control_fd;
     uint8_t *handshake_buf;
     size_t handshake_len;
 } IdbCompanion;
@@ -751,6 +753,7 @@ int64_t pc_hd_idb_start(const uint8_t *argv_frame, size_t argv_len, int32_t time
     IdbCompanion *c = (IdbCompanion *)calloc(1, sizeof(IdbCompanion));
     if (!c) return 0;
     c->status = -1;
+    c->control_fd = -1;
     c->reaped = 1;
     if (dp_is_cancelled(cancel_ptr)) { c->status = -4; return (int64_t)(intptr_t)c; }
     uint32_t argc = 0;
@@ -759,13 +762,33 @@ int64_t pc_hd_idb_start(const uint8_t *argv_frame, size_t argv_len, int32_t time
 
     // A hub prints a banner before its readiness line. Only the fixed,
     // environment-cleared device hub launcher uses this mode.
-    int hub = argc > 4 && !strcmp(argv[0], "/usr/bin/env") && !strcmp(argv[1], "-i")
-              && !strcmp(argv[2], "ELECTRON_RUN_AS_NODE=1");
+    int hub = argc > 5 && !strcmp(argv[0], "/usr/bin/env") && !strcmp(argv[1], "-i")
+              && !strcmp(argv[2], "--") && !strcmp(argv[3], "ELECTRON_RUN_AS_NODE=1")
+              && !strncmp(argv[4], "PWD=/", 5);
+    int input[2] = {-1, -1};
     int out_p[2] = {-1, -1};
     if (pipe(out_p) != 0) { dp_free_argv(argv, argc); return (int64_t)(intptr_t)c; }
     dp_set_cloexec(out_p[0]); dp_set_cloexec(out_p[1]);
+    // A private stdin channel keeps bootstrap alive. A socket pair lets
+    // us suppress SIGPIPE locally when the hub exits before its parent.
+    if (hub) {
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, input)) {
+            close(out_p[0]); close(out_p[1]); dp_free_argv(argv, argc);
+            return (int64_t)(intptr_t)c;
+        }
+        dp_set_cloexec(input[0]); dp_set_cloexec(input[1]);
+#ifdef SO_NOSIGPIPE
+        int yes = 1;
+        if (setsockopt(input[1], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes)) {
+            close(input[0]); close(input[1]); close(out_p[0]); close(out_p[1]);
+            dp_free_argv(argv, argc);
+            return (int64_t)(intptr_t)c;
+        }
+#endif
+    }
     pid_t pid = fork();
     if (pid < 0) {
+        if (hub) { close(input[0]); close(input[1]); }
         close(out_p[0]); close(out_p[1]);
         dp_free_argv(argv, argc);
         return (int64_t)(intptr_t)c;
@@ -773,16 +796,18 @@ int64_t pc_hd_idb_start(const uint8_t *argv_frame, size_t argv_len, int32_t time
     if (pid == 0) {
         setpgid(0, 0);
         int dn = open("/dev/null", O_RDWR);
-        if (dn >= 0) {
-            dup2(dn, STDIN_FILENO);
-            dup2(dn, STDERR_FILENO);
-            if (dn > STDERR_FILENO) close(dn);
+        if (dn < 0 || dup2(hub ? input[0] : dn, STDIN_FILENO) < 0 ||
+            dup2(dn, STDERR_FILENO) < 0 || dup2(out_p[1], STDOUT_FILENO) < 0) _exit(127);
+        if (dn > STDERR_FILENO) close(dn);
+        if (hub) {
+            close(input[0]); close(input[1]);
+            if (chdir(argv[4] + 4) != 0) _exit(127);
         }
-        dup2(out_p[1], STDOUT_FILENO);
         close(out_p[0]); close(out_p[1]);
         execvp(argv[0], argv);
         _exit(127);
     }
+    if (hub) { close(input[0]); c->control_fd = input[1]; }
     setpgid(pid, pid);
     dp_free_argv(argv, argc);
     close(out_p[1]);
@@ -791,7 +816,7 @@ int64_t pc_hd_idb_start(const uint8_t *argv_frame, size_t argv_len, int32_t time
     c->reaped = 0;
 
     uint64_t deadline = dp_now_ms() + (timeout_ms > 0 ? (uint64_t)timeout_ms : 15000ull);
-    size_t cap = 0;
+    size_t cap = 0, banner_bytes = 0;
     int fail = 0;
     for (;;) {
         if (dp_is_cancelled(cancel_ptr)) { fail = -4; break; }
@@ -807,6 +832,7 @@ int64_t pc_hd_idb_start(const uint8_t *argv_frame, size_t argv_len, int32_t time
                 uint8_t b = 0;
                 ssize_t n = read(out_p[0], &b, 1);
                 if (n == 1) {
+                    if (hub && ++banner_bytes > 16384u) { fail = -3; break; }
                     if (b == '\n') {
                         if (hub) {
                             int ready = 0;
@@ -822,7 +848,7 @@ int64_t pc_hd_idb_start(const uint8_t *argv_frame, size_t argv_len, int32_t time
                     int rc = dp_append_dyn(&c->handshake_buf, &c->handshake_len, &cap, 64000u, &b, 1);
                     if (rc != 0) { fail = rc; break; }
                 } else if (n == 0) {
-                    fail = c->handshake_len > 0 ? 0 : -1;
+                    fail = !hub && c->handshake_len > 0 ? 0 : -1;
                     done_line = 1;
                     break;
                 } else if (errno == EINTR) {
@@ -892,6 +918,23 @@ int32_t pc_hd_idb_alive(int64_t h) {
 void pc_hd_idb_stop(int64_t h) {
     IdbCompanion *c = (IdbCompanion *)(intptr_t)h;
     if (!c) return;
+    if (c->control_fd >= 0) {
+        static const char stop[] = "{\"type\":\"device-hub-stop\",\"version\":1}\n";
+        size_t pos = 0;
+        int flags = 0;
+#ifdef MSG_NOSIGNAL
+        flags = MSG_NOSIGNAL;
+#endif
+        while (!c->reaped && pos < sizeof stop - 1) {
+            ssize_t n = send(c->control_fd, stop + pos, sizeof stop - 1 - pos, flags);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            pos += (size_t)n;
+        }
+        close(c->control_fd);
+        uint64_t deadline = dp_now_ms() + 1000;
+        while (pc_hd_idb_alive(h) && dp_now_ms() < deadline) (void)poll(NULL, 0, 10);
+    }
     if (!c->reaped && c->pid > 0) {
         dp_kill_group(c->pid);
         c->reaped = 1;

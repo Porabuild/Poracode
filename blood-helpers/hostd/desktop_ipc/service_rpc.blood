@@ -156,11 +156,12 @@ pub fn dispatch_service_rpc(
     if !is_service_procedure(name) {
         return .Err("Unknown service procedure: $name")
     }
-    if !ra.hydrated && (name.contains("RemoteAccess") || name == "getManagedLoopbackBootstrap") {
+    if name.contains("RemoteAccess") || name == "getManagedLoopbackBootstrap" {
+        let initial = !ra.hydrated
         let (raw, _) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }?
         let .Some(doc) = hostdb.read_json(raw) else { return .Err("Invalid saved settings.") }
         ra.hydrate_settings(doc)
-        if ra.enabled && ra.tailscale_https && !name.starts_with("set") { configure_serve(mut ra) }
+        if initial && ra.enabled && ra.tailscale_https && !name.starts_with("set") { configure_serve(mut ra, false) }
     }
     match name {
         // --- Settings (10) ---
@@ -176,6 +177,7 @@ pub fn dispatch_service_rpc(
             // directly or wrapped with an optimistic revision.
             let next_doc = if payload.has("settings") { payload.copy_at("settings") } else { payload.clone() }
             if !next_doc.is_object() { return .Err("settings must be a JSON object") }
+            if next_doc.has("privacy") { next_doc.set("privacy", normalize_privacy(next_doc.copy_at("privacy"))?) }
             let exp_rev = payload.int_at("expectedRevision")
             next_doc.drop("expectedRevision")
             next_doc.drop(hostd_db.SETTINGS_DOCUMENT_VERSION_KEY)
@@ -187,7 +189,7 @@ pub fn dispatch_service_rpc(
                             let saved = hostdb.parse_json(raw) catch {
                                 hostdb.Unreadable { .. } => return Result.Err(hostd_db.SettingsWriteErr.Invalid("Invalid saved settings."))
                             }
-                            hostd_http_v3.keep_desktop_managed_settings(saved, mut next_doc)
+                            hostd_http_v3.keep_desktop_credentials(saved, mut next_doc)
                             sa.write_full(mut db, next_doc, exp_rev, true)
                         },
                     }
@@ -202,18 +204,7 @@ pub fn dispatch_service_rpc(
                 .Err(e) => .Err(settings_write_err_msg(e)),
             }
         },
-        "settingsTransactionSnapshot" => {
-            let raw = ctx.settings.with_mutex { mut sa => {
-                ctx.db.with_mutex { mut db => sa.read(mut db) }
-            } }?
-            let (contents, seq) = raw
-            let .Some(doc) = hostdb.read_json(contents) else { return .Err("Invalid settings document.") }
-            let version = doc.int_at(hostd_db.SETTINGS_DOCUMENT_VERSION_KEY) ?? hostd_db.SETTINGS_DOCUMENT_VERSION
-            let (revs, counts) = observe_document(ctx, contents, [])?
-            let revisions = revs.serde()
-            let counters = counts.serde()
-            .Ok("{\"authorityId\":${hostd_core.json_escape(ctx.owner_generation)},\"settings\":$contents,\"sequence\":$seq,\"documentVersion\":$version,\"revisions\":$revisions,\"counters\":$counters,\"contents\":${hostd_core.json_escape(contents)}}")
-        },
+        "settingsTransactionSnapshot" => transaction_snapshot(ctx),
         "settingsTransactionMutate" => {
             if payload.has("edits") || payload.has("version") { return mutate_preferences(ctx, payload) }
             legacy_transaction(ctx, payload)
@@ -259,7 +250,7 @@ pub fn dispatch_service_rpc(
         // --- Remote Access & Pairing (10) ---
         "getRemoteAccessPairing" => {
             desktop_pairing(ctx, mut ra, false, false, now_ms)?
-            let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
+            let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json_at(now_ms) }
             .Ok(ra.pairing_json(sessions))
         },
         "getManagedLoopbackBootstrap" => {
@@ -271,7 +262,7 @@ pub fn dispatch_service_rpc(
         },
         "refreshRemoteAccessPairing" => {
             desktop_pairing(ctx, mut ra, true, payload.is_text("preset", "viewer"), now_ms)?
-            let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
+            let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json_at(now_ms) }
             let info = ra.pairing_json(sessions)
             let _ = ctx.bus.with_mutex { mut b => b.publish("remote-access-pairing-changed", "{\"info\":$info}") }
             .Ok(info)
@@ -286,7 +277,7 @@ pub fn dispatch_service_rpc(
             let revoked = ctx.auth.with_mutex { mut a => a.revoke_session(sid, now_ms) }
             if revoked {
                 let _ = ctx.bus.with_mutex { mut b => b.publish("auth-session-revoked", "{\"sessionId\":${hostd_core.json_escape(sid)}}") }
-                let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
+                let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json_at(now_ms) }
                 let info = ra.pairing_json(sessions)
                 let _ = ctx.bus.with_mutex { mut b => b.publish("remote-access-pairing-changed", "{\"info\":$info}") }
             }
@@ -337,10 +328,7 @@ pub fn dispatch_service_rpc(
         "updateStatusChanged" => {
             let st_j = payload.copy_at("status")
             presence.update_status_json = st_j.serde()
-            let _ = ctx.bus.with_mutex { mut b => {
-                b.update_status_json = presence.update_status_json.clone()
-                b.publish("host-update-status-changed", presence.update_status_json)
-            } }
+            ctx.bus.with_mutex { mut b => publish_update_status(mut b, st_j) }
             .Ok("null")
         },
         "setRendererWindowPresent" => {
@@ -375,4 +363,12 @@ pub fn dispatch_service_rpc(
         },
         _ => .Err("Unknown service procedure: $name"),
     }
+}
+
+
+priv fn publish_update_status(mut bus: hostd_transport.EventBusData, status: hostdb.J) needs { hostd_transport.NetNative } {
+    let kind = "host-update-status-changed"
+    bus.update_status_json = status.serde()
+    let event = hostdb.record([("type", .string(kind)), ("kind", .string(kind)), ("status", status.clone())])
+    let _ = bus.publish(kind, event.serde())
 }

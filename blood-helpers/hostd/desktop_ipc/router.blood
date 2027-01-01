@@ -101,8 +101,9 @@ priv fn DesktopHostRouter.handle_v19_message(
             if environment is .Some(config) {
                 ctx.managed_ssh.with_mutex { mut ssh => { ssh.config = .Some(config.clone()) } }
             }
+            let dev = desktop.text_at("devServerUrl").trim()
             let config = ActionJob { id: id.clone(), size: 0, deadline: 0,
-                action: .Configure(desktop.text_at("channel"), desktop.owned_at("devServerUrl")) }
+                action: .Configure(desktop.text_at("channel").trim(), if dev.is_empty() { .None } else { .Some(dev) }) }
             if jobs.try_send(move config).is_err() { return RouteResult { frames: [format_reply_err(id, "Desktop worker unavailable.")] } }
             r.base_dir = base_dir
             r.db_path = db_path
@@ -142,7 +143,9 @@ priv fn DesktopHostRouter.handle_v19_message(
         .CallDatabase { name, payload } => {
             if name == "memoryCommand" {
                 if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
-                return enqueue_action(jobs, mut budget, ctx.checkpoint_writers, req, raw.len(), now_ms)
+                if memory_needs_worker(payload) {
+                    return enqueue_action(jobs, mut budget, ctx.checkpoint_writers, req, raw.len(), now_ms)
+                }
             }
             match dispatch_db_rpc(ctx, name, payload, r.db_opts, now_ms) {
                 .Ok(outcome) => {
@@ -160,9 +163,16 @@ priv fn DesktopHostRouter.handle_v19_message(
             if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
             enqueue_action(jobs, mut budget, ctx.checkpoint_writers, req, raw.len(), now_ms)
         },
-        .CallService { .. } => {
+        .CallService { name, payload } => {
             if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
-            enqueue_action(jobs, mut budget, ctx.checkpoint_writers, req, raw.len(), now_ms)
+            if service_needs_worker(name) {
+                return enqueue_action(jobs, mut budget, ctx.checkpoint_writers, req, raw.len(), now_ms)
+            }
+            let frame = match dispatch_service_rpc(ctx, mut r.presence, r.cu_hook, mut r.remote_access, name, payload, now_ms) {
+                .Ok(value) => format_reply_ok(id, value),
+                .Err(reason) => format_reply_err(id, reason),
+            }
+            RouteResult { frames: [frame] }
         },
         .ResolveNativeRequest { request_id, ok, data, error } => {
             let _ = r.native_requests.resolve(request_id, ok, data.serde(), error)
@@ -196,7 +206,7 @@ pub fn serve_desktop_v19_connection(
         let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 0)
         let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 5000)
     }
-    let jobs: std.sync.Channel<ActionJob> = std.sync.Channel.new(ACTION_LIMIT)
+    let jobs = action_channel()
     let replies: std.sync.Channel<ActionReply> = std.sync.Channel.new(ACTION_LIMIT)
     let presence = router.presence.clone()
     let ra = router.remote_access.clone()

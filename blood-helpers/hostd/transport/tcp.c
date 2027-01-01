@@ -713,9 +713,10 @@ int64_t pc_hd_loop_connect(int32_t ipv6, uint16_t port) {
     if (connect(fd, ipv6 ? (struct sockaddr *)&v6 : (struct sockaddr *)&v4,
                 (socklen_t)(ipv6 ? sizeof v6 : sizeof v4)) != 0) {
 #ifdef _WIN32
-        if (WSAGetLastError() != WSAEWOULDBLOCK) {
+        int error = WSAGetLastError();
+        if (error != WSAEWOULDBLOCK && error != WSAEINPROGRESS) {
 #else
-        if (errno != EINPROGRESS) {
+        if (errno != EINPROGRESS && errno != EINTR) {
 #endif
             close_sock(fd);
             return -1;
@@ -726,11 +727,18 @@ int64_t pc_hd_loop_connect(int32_t ipv6, uint16_t port) {
 
 int32_t pc_hd_loop_connected(int64_t fd) {
 #ifdef _WIN32
-    WSAPOLLFD p = {(SOCKET)fd, POLLWRNORM, 0};
-    int ready = WSAPoll(&p, 1, 0);
+    fd_set wfds, efds;
+    FD_ZERO(&wfds);
+    FD_ZERO(&efds);
+    FD_SET((SOCKET)fd, &wfds);
+    FD_SET((SOCKET)fd, &efds);
+    struct timeval zero_tv = {0, 0};
+    int ready = select(0, NULL, &wfds, &efds, &zero_tv);
+    if (ready > 0 && FD_ISSET((SOCKET)fd, &efds)) return -1;
 #else
     struct pollfd p = {(int)fd, POLLOUT, 0};
     int ready = poll(&p, 1, 0);
+    if (ready < 0 && errno == EINTR) return 0;
 #endif
     if (ready <= 0) return ready;
     int error = 0;

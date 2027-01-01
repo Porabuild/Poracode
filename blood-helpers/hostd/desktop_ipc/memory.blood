@@ -98,6 +98,7 @@ priv fn decide_memory(ctx: hostd_http_v3.ServerContext, payload: hostdb.J, home:
     item.set_text("updatedAt", hostd_core.now_iso(now))
     item.set_text("status", if approve { "approved" } else { "dismissed" })
     let result = hostdb.record([("ok", .Bool(true))])
+    let created: Option<(str, hostd_core.FsStat)> = .None
     if approve {
         for key in ["name", "description", "body", "scope", "availability"] { item.set_some(key, payload.owned_at(key)) }
         if payload.has("projectId") { item.set("projectId", payload.copy_at("projectId")) }
@@ -106,11 +107,30 @@ priv fn decide_memory(ctx: hostd_http_v3.ServerContext, payload: hostdb.J, home:
         let data = std.bytes.of_str(skill_body(item.text_at("body"), item.text_at("name")))
         let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL)
         if fd < 0 { return .Err(.Refused("Could not create skill. Check for an existing skill of this name.")) }
-        let written = hostd_core.write_all_at(fd, 0, data) && hostd_core.FsNative.fsync(fd) == 1
+        let identity = hostd_core.fstat_info(fd)
+        if identity is .Some(st) { created = .Some((path.clone(), st)) }
+        let written = identity.is_some() && hostd_core.write_all_at(fd, 0, data) && hostd_core.FsNative.fsync(fd) == 1
         let _ = hostd_core.FsNative.close(fd)
-        if !written { return .Err(.Refused("Could not write the skill file.")) }
+        if !written {
+            if !discard_skill(path, identity) { return .Err(.Refused("Could not remove the incomplete skill.")) }
+            return .Err(.Refused("Could not write the skill file."))
+        }
         result.set_text("path", path)
     }
-    let _ = run_db(ctx, "upsert_memory_suggestion", hostdb.record([("suggestion", item)]))?
+    if run_db(ctx, "upsert_memory_suggestion", hostdb.record([("suggestion", item)])) is .Err(reason) {
+        if created is .Some((path, identity)) && !discard_skill(path, .Some(identity)) {
+            return .Err(.Refused("Could not save the suggestion or remove its skill file."))
+        }
+        return .Err(reason)
+    }
     .Ok(DbRpcOutcome { data_json: result.serde() })
+}
+
+// Do not remove a replacement installed by another writer.
+priv fn discard_skill(path: str, identity: Option<hostd_core.FsStat>) -> bool needs { std.sys.Fs, hostd_core.FsNative } {
+    let .Ok(info) = hostd_core.lstat_info(path) else { return false }
+    let .Some(current) = info else { return true }
+    if !current.is_file() { return false }
+    if identity is .Some(st) && (current.dev != st.dev || current.ino != st.ino) { return false }
+    (try std.sys.Fs.remove(path)).is_ok()
 }

@@ -6,10 +6,31 @@ namespace hostd_desktop_ipc
 priv const ACTION_LIMIT: u64 = 8
 priv const ACTION_BYTES: u64 = 8388608
 
+// Only initialization bypasses the action budget and never produces a reply.
+priv fn action_channel() -> std.sync.Channel<ActionJob> {
+    std.sync.Channel.new(ACTION_LIMIT + 1)
+}
+
 @derive(Copy)
 priv struct ActionBudget {
     count: u64 = 0
     bytes: u64 = 0
+}
+
+// Keep the remote controller and SSH state on one serial worker. Local
+// transactions and event updates must still complete when its queue is full.
+priv fn service_needs_worker(name: str) -> bool {
+    name.starts_with("ssh") || name.contains("RemoteAccess") || name == "startTailscale" ||
+        name == "getManagedLoopbackBootstrap" || name == "upsertForgePrWatch"
+}
+
+priv fn memory_needs_worker(body: hostdb.J) -> bool {
+    match body.text_at("action") {
+        "dream" | "suggestion" => true,
+        "list" | "status" => body.has("projectId"),
+        "save" => body.copy_at("entry").has("projectId"),
+        _ => false,
+    }
 }
 
 priv enum Action {

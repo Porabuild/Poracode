@@ -11,3 +11,83 @@ test "device preview rejects partial manifests and untrusted helper origins" {
         assert hub_endpoint("Local: http://localhost:4411/?token=short").is_none()
     }
 }
+
+test "hub accepts both helper backend spellings and discovers native Android SDK paths" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("sdk-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = hostd_core.join_host(tmp.path(), "platform-tools")
+        std.sys.Fs.create_dir(dir)?
+        let exe = hostd_core.join_host(dir, if std.os.target() is .Windows { "adb.exe" } else { "adb" })
+        std.sys.Fs.write(exe, [])?
+        let env = DeviceToolEnv { android_sdk_root: .Some(tmp.path().clone()) }
+        assert android_tool_path(env, "adb", "platform-tools") == .Some(exe.clone())
+        assert android_tool_path(DeviceToolEnv { path_env: .Some(dir.clone()) }, "adb", "platform-tools") == .Some(exe.clone())
+        assert std.path.is_abs_in(.Windows, r#"C:\Android\Sdk\platform-tools\adb.exe"#)
+        let forms: Vec<Vec<str>> = [["--helper-backend", "blood"], ["--helper-backend=blood"]]
+        for extra in forms {
+            let args: Vec<str> = ["--serve", "--root", tmp.path().clone(), "--electron-run-as-node",
+                "--supervisor-executable", exe.clone(), "--device-hub-root", dir.clone(), "--device-hub-abi", "150"]
+            args.append_move(extra.clone())
+            assert hub_from_args(args) is .Some(config) && config.root == dir
+        }
+    }
+}
+
+test "hub rejects linked roots and nested directories even with a matching file hash" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, oscrypto.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("hub-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = hostd_core.join_host(tmp.path(), "tree")
+        let nested = hostd_core.join_host(dir, "nested")
+        let outside = hostd_core.join_host(tmp.path(), "other")
+        std.sys.Fs.create_dir(dir)?
+        std.sys.Fs.create_dir(nested)?
+        std.sys.Fs.create_dir(outside)?
+        let file = hostd_core.join_host(nested, "file")
+        std.sys.Fs.write(file, [])?
+        let manifest = hostdb.parse_json(r#"{"files":[{"path":"nested/file","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]}"#)?
+        assert intact_hub(dir, manifest)
+        let link = hostd_core.join_host(tmp.path(), "alias")
+        std.sys.Fs.symlink(dir, link)?
+        assert !intact_hub(link, manifest)
+        assert !intact_hub("$link/", manifest)
+        std.sys.Fs.remove_tree(nested)?
+        std.sys.Fs.write(hostd_core.join_host(outside, "file"), [])?
+        std.sys.Fs.symlink(outside, nested)?
+        assert !intact_hub(dir, manifest)
+    }
+}
+
+test "hub stdin lives through readiness and receives the versioned stop command" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hub-stdin-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let args: Vec<str> = ["-i", "--", "ELECTRON_RUN_AS_NODE=1", "PWD=${tmp.path()}", "/bin/sh", "-c",
+            "echo banner; echo Local:; read -r line && echo \"$$line\" >stop"]
+        let .Ok(frame) = encode_argv_frame("/usr/bin/env", args) else { assert false; return }
+        let child = DeviceNative.idb_start(frame, 3000, 0)
+        let started = child != 0 && DeviceNative.idb_status(child) == 0 && DeviceNative.idb_alive(child) == 1
+        DeviceNative.idb_stop(child)
+        assert started
+        let path = hostd_core.join_host(tmp.path(), "stop")
+        assert hostd_core.read_private_text(path, 256) == .Some("{\"type\":\"device-hub-stop\",\"version\":1}\n")
+    }
+}
+
+
+test "hub refuses unbounded banners and incomplete readiness lines" {
+    if std.os.target() is .Windows { return }
+    provide { DeviceNative } {
+        for script in ["printf partial", "printf 'Local: incomplete'", "i=0; while [ $$i -lt 1025 ]; do echo 1234567890123456; i=$$((i+1)); done; echo Local:"] {
+            let args: Vec<str> = ["-i", "--", "ELECTRON_RUN_AS_NODE=1", "PWD=/", "/bin/sh", "-c", script.clone()]
+            let .Ok(frame) = encode_argv_frame("/usr/bin/env", args) else { assert false; return }
+            let child = DeviceNative.idb_start(frame, 3000, 0)
+            let status = DeviceNative.idb_status(child)
+            DeviceNative.idb_stop(child)
+            assert child != 0 && status == (if script.starts_with("printf") { -1i32 } else { -3i32 })
+        }
+    }
+}

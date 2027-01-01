@@ -12,6 +12,12 @@ priv fn auth_provider(svc: HostAdminService, command: hostdb.J)
     .Err("Provider is not installed in this environment. Run providers list or providers install.")
 }
 
+// startAdminLogin only accepts the registered native default binary.
+priv fn can_start_terminal(command: hostdb.J, status: hostdb.J, registered: bool) -> bool {
+    registered && !status.is_text("envKind", "wsl") && opt_str(command, "wslDistro").is_none() &&
+        opt_str(command, "runtime").is_none()
+}
+
 priv fn handle_auth(svc: HostAdminService, action: str, command: hostdb.J) -> Result<hostdb.J, str>
     needs { std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
     if action == "auth-accounts" || action == "auth-logout" {
@@ -20,17 +26,18 @@ priv fn handle_auth(svc: HostAdminService, action: str, command: hostdb.J) -> Re
     if action == "auth-methods" || action == "auth-login" {
         let status = auth_provider(svc, command)?
         let kind = status.text_at("kind")
-        let terminal = opt_str(status, "loginCommand").is_some() || (opt_str(command, "runtime").is_none() && supervisor_host_providers.login_args(kind).is_some() && !status.is_text("envKind", "wsl"))
+        let terminal = can_start_terminal(command, status, supervisor_host_providers.login_args(kind).is_some())
+        let prefer_terminal = terminal && status.is_true("preferTerminalLogin")
         if action == "auth-methods" {
             return .Ok(hostdb.record([("provider", admin_provider_summary(status)), ("methods", auth_methods(status)),
-                ("terminalLogin", .Bool(terminal)), ("terminalPreferred", .Bool(status.is_true("preferTerminalLogin"))),
+                ("terminalLogin", .Bool(terminal)), ("terminalPreferred", .Bool(prefer_terminal)),
                 ("logout", .Bool(status.is_true("authLogoutSupported")))]))
         }
         let method = select_login_method(status, opt_str(command, "methodId"))?
         let .Some(id) = oscrypto.uuid() else { return .Err("Login session unavailable.") }
         let request = hostdb.record([("agentKind", .string(kind)), ("envKind", .Str(login_environment(command)))])
         request.set_some("wslDistro", opt_str(command, "wslDistro"))
-        if !method.is_null() && !method.is_text("type", "terminal") && !status.is_true("preferTerminalLogin") {
+        if !method.is_null() && !method.is_text("type", "terminal") && !prefer_terminal {
             request.set("version", .Int(1))
             request.set_text("action", "start")
             request.set_text("operationId", id)
@@ -45,10 +52,11 @@ priv fn handle_auth(svc: HostAdminService, action: str, command: hostdb.J) -> Re
             }
             return .Ok(hostdb.record([("authenticated", .Bool(true))]))
         }
-        if !terminal { return .Err("This provider does not offer terminal login. Run auth methods <provider>.") }
+        if !terminal {
+            return .Err("Terminal login is unavailable for this provider, environment or runtime. Run auth methods <provider>.")
+        }
         request.set_text("shellId", "login-$id")
         request.set("startInHome", .Bool(true))
-        request.set_some("runtime", opt_str(command, "runtime"))
         request.set_some("methodId", opt_str(method, "id"))
         let _ = call_supervisor(svc, "startAdminLogin", request)?
         return .Ok(hostdb.record([("sessionId", .Str(id))]))

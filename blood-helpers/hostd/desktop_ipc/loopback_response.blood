@@ -7,7 +7,7 @@ priv fn proxy_response(mut s: hostd_transport.LoopStream) -> bool {
     let parts = lines[0].split(" ")
     if parts.len() < 2 || !parts[0].starts_with("HTTP/1.") { return false }
     let .Some(code) = (try std.num.parse_u64(parts[1])).ok() else { return false }
-    if code < 100 || code > 599 { return false }
+    if code < 100 || code > 599 || (code == 101 && !s.upgrade) { return false }
     shift_bytes(mut s.from_tcp, end + 4)
     if code < 200 && code != 101 { return true }
     let headers = hostdb.J.array()
@@ -53,7 +53,7 @@ priv fn download(mut s: hostd_transport.LoopStream) -> bool {
         let end = std.bytes.find(s.from_tcp, 0, s.from_tcp.len(), "\r\n")
         if end >= s.from_tcp.len() { return s.from_tcp.len() < 8192 }
         let line = std.text.from_utf8_lossy(s.from_tcp.view_of()[0..end])
-        let .Some(num) = hostd_core.parse_hex_u64_bounded(line.split(";")[0], 4294967295) else { return false }
+        let .Some(num) = hostd_core.parse_hex_u64_bounded(line.split(";")[0].trim(), 4294967295) else { return false }
         shift_bytes(mut s.from_tcp, end + 2)
         s.remaining = .Some(num)
         if num == 0 { append_frame(mut s.to_pipe, []); s.phase = .Finish; return true }
@@ -75,17 +75,25 @@ priv fn download(mut s: hostd_transport.LoopStream) -> bool {
 priv fn step_stream(mut s: hostd_transport.LoopStream, mut buf: Vec<u8>, now: u64, mut busy: bool)
     -> bool needs { hostd_transport.NetNative, oscrypto.Native } {
     if s.deadline == 0 { s.deadline = now + 10000 }
-    if now >= s.deadline { return false }
+    let streaming = s.phase is .Duplex || (s.phase is .Exchange && s.received_head && s.uploaded)
+    if now >= s.deadline && (!streaming || !s.to_pipe.is_empty() || !s.to_tcp.is_empty()) { return false }
     if !s.to_pipe.is_empty() {
         let n = hostd_transport.NetNative.pipe_write(s.pipe, s.to_pipe)
-        if n > 0 { shift_bytes(mut s.to_pipe, n.to_u64()); busy = true } else if n != -2 { return false }
+        if n > 0 {
+            shift_bytes(mut s.to_pipe, n.to_u64())
+            busy = true
+            if streaming { s.deadline = now + 60000 }
+        } else if n != -2 { return false }
     }
     if s.phase is .Finish { return !s.to_pipe.is_empty() }
-    if s.to_tcp.is_empty() && s.from_pipe.len() < 131076 {
+    if !s.pipe_eof && s.to_tcp.is_empty() && s.from_pipe.len() < 131076 {
         let n = hostd_transport.NetNative.pipe_read(s.pipe, mut buf.items.slice_mut(0, 65536))
         if n > 0 {
             s.from_pipe.append_move(buf.view_of()[0..n.to_u64()].to_vec())
+            if s.phase is .Exchange || s.phase is .Duplex { s.deadline = now + 60000 }
             busy = true
+        } else if n == 0 && !s.upgrade && (s.phase is .Exchange || s.phase is .Connecting) {
+            s.pipe_eof = true
         } else if n != -2 { return false }
     }
     if !handshake(mut s, now) { return false }
@@ -93,10 +101,11 @@ priv fn step_stream(mut s: hostd_transport.LoopStream, mut buf: Vec<u8>, now: u6
     if s.to_tcp.is_empty() {
         if s.phase is .Duplex { s.to_tcp = std.mem.take(mut s.from_pipe) }
         else if !send_upload(mut s) { return false }
+        if s.pipe_eof && !s.uploaded && s.to_tcp.is_empty() { return false }
     }
     if !s.to_tcp.is_empty() {
         let n = hostd_transport.NetNative.tcp_write(s.fd, s.to_tcp)
-        if n > 0 { shift_bytes(mut s.to_tcp, n.to_u64()); busy = true } else if n != -2 { return false }
+        if n > 0 { shift_bytes(mut s.to_tcp, n.to_u64()); s.deadline = now + 60000; busy = true } else if n != -2 { return false }
     }
     if s.to_pipe.is_empty() {
         if !s.from_tcp.is_empty() {
@@ -107,11 +116,12 @@ priv fn step_stream(mut s: hostd_transport.LoopStream, mut buf: Vec<u8>, now: u6
         let n = hostd_transport.NetNative.tcp_read(s.fd, mut buf.items.slice_mut(0, 65536))
         if n > 0 {
             s.from_tcp.append_move(buf.view_of()[0..n.to_u64()].to_vec())
-            s.deadline = now + (if s.timeout == 0 { 60000u64 } else { s.timeout })
+            s.deadline = now + 60000
             busy = true
         } else if n == 0 && s.phase is .Exchange && !s.chunked && s.remaining.is_none() {
             append_frame(mut s.to_pipe, [])
             s.phase = .Finish
+            s.deadline = now + 60000
         } else if n != -2 { return false }
     }
     true

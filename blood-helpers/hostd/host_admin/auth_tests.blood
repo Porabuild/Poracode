@@ -11,3 +11,13 @@ test "runtime login overlays only the selected variant and requires provider log
     assert select_login_method(alt, .Some("b")).is_err()
     assert select_login_method(alt, .Some("a")) is .Ok(method) && method.is_text("id", "a")
 }
+
+test "terminal login only advertises a registered default native launcher" {
+    let native = hostdb.record([("loginCommand", .Str("custom"))])
+    let command = hostdb.J.object()
+    assert can_start_terminal(command, native, true)
+    assert !can_start_terminal(command, native, false)
+    assert !can_start_terminal(hostdb.record([("runtime", .Str("alternate"))]), native, true)
+    assert !can_start_terminal(hostdb.record([("wslDistro", .Str("linux"))]), native, true)
+    assert !can_start_terminal(command, hostdb.record([("envKind", .Str("wsl"))]), true)
+}

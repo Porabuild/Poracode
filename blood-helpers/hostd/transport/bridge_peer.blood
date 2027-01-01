@@ -1,7 +1,7 @@
 namespace hostd_transport
 
 @derive(Copy)
-pub enum BridgeStage { Accept, Headers, Nonce, Proof, Application, Duplex, Finish }
+pub enum BridgeStage { Accept, Headers, Nonce, Proof, Application, Upgrade, Duplex, Finish }
 
 pub struct BridgePeer {
     pub owner: str
@@ -20,6 +20,7 @@ pub struct BridgePeer {
     pub replied: bool = false
     pub body_length: u64 = 0
     pub chunked: bool = false
+    pub client_eof: bool = false
     pub uploaded: bool = false
 }
 

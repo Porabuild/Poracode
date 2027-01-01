@@ -224,14 +224,14 @@ pub fn android_tool_path(env: DeviceToolEnv, name: str, directory: str) -> Optio
     }
     for root in roots {
         let cand = hostd_core.join_host(hostd_core.join_host(root, directory), exe)
-        if std.path.is_abs(cand) && is_regular_file(cand) { return .Some(cand) }
+        if std.path.is_abs_in(std.path.host_flavor(), cand) && is_regular_file(cand) { return .Some(cand) }
     }
     let sep = if std.os.target() is .Windows { ";" } else { ":" }
     if env.path_env is .Some(path_env) {
         for dir in path_env.split(sep) {
             if dir.is_empty() { continue }
             let cand = hostd_core.join_host(dir, exe)
-            if std.path.is_abs(cand) && is_regular_file(cand) { return .Some(cand) }
+            if std.path.is_abs_in(std.path.host_flavor(), cand) && is_regular_file(cand) { return .Some(cand) }
         }
     }
     .None

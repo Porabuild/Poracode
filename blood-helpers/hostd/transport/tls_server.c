@@ -21,6 +21,8 @@ static uint64_t tls_now_ms(void) { return (uint64_t)GetTickCount64(); }
 #else
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
@@ -115,9 +117,16 @@ static uint8_t *read_pem_file_all(const uint8_t *path, size_t path_len, size_t *
     if (!cpath) return NULL;
     memcpy(cpath, path, path_len);
     cpath[path_len] = '\0';
-    FILE *fp = fopen(cpath, "rb");
+    int fd = open(cpath, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     free(cpath);
-    if (!fp) return NULL;
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > max_pem) {
+        close(fd);
+        return NULL;
+    }
+    FILE *fp = fdopen(fd, "rb");
+    if (!fp) { close(fd); return NULL; }
     size_t cap = 4096, len = 0;
     uint8_t *buf = (uint8_t *)malloc(cap);
     if (!buf) { fclose(fp); return NULL; }
@@ -209,10 +218,11 @@ int64_t pc_hd_managed_tls_new(
     pc_tls_ctx *wrap = NULL;
     if (ctx &&
         SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) == 1 &&
+        SSL_CTX_set_cipher_list(ctx, "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:DHE+CHACHA20:!aNULL:!eNULL:!MD5:!DSS") == 1 &&
         load_cert_chain_and_key_mem(ctx, cert_buf, cert_n, key_buf, key_n) == 1) {
         // Server tolerates legacy clients that drop TCP without TLS close_notify;
         // HTTP framing checks request completeness. Clients enforce close_notify.
-        SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
+        SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF | SSL_OP_NO_RENEGOTIATION);
         wrap = calloc(1, sizeof(*wrap));
         if (wrap) {
             wrap->ctx = ctx;
@@ -645,13 +655,14 @@ int64_t pc_hd_tls_begin(int64_t ctx_handle, int64_t fd) {
     pc_tls_ctx *wrap = (pc_tls_ctx *)(intptr_t)ctx_handle;
     SSL *ssl = wrap ? SSL_new(wrap->ctx) : NULL;
     if (!ssl || !SSL_set_fd(ssl, (int)fd)) { SSL_free(ssl); return 0; }
-    SSL_set_mode(ssl, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+    SSL_set_mode(ssl, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
     SSL_set_accept_state(ssl);
     return (int64_t)(intptr_t)ssl;
 }
 
 int32_t pc_hd_tls_step(int64_t handle) {
     SSL *ssl = (SSL *)(intptr_t)handle;
+    if (!ssl) return -1;
     ERR_clear_error();
     int rc = SSL_accept(ssl);
     if (rc == 1) return 1;
@@ -661,8 +672,10 @@ int32_t pc_hd_tls_step(int64_t handle) {
 
 int64_t pc_hd_tls_try_write(int64_t handle, const uint8_t *data, size_t n) {
     SSL *ssl = (SSL *)(intptr_t)handle;
+    if (!ssl || (n && !data)) return -1;
+    if (!n) return 0;
     ERR_clear_error();
-    int rc = SSL_write(ssl, data, (int)n);
+    int rc = SSL_write(ssl, data, n > 0x7fffffffu ? 0x7fffffff : (int)n);
     if (rc > 0) return rc;
     int err = SSL_get_error(ssl, rc);
     return (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) ? -2 : -1;

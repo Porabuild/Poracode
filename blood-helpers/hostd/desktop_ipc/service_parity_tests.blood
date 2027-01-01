@@ -21,14 +21,17 @@ test "desktop transaction counters follow changes and explicitly repeated edits"
         let id = subject_id("field", "codeWordWrap", "")
         assert initial.has(subject_id("entry", "browser", "zoom"))
         assert initial.has(subject_id("agent-setting", "a", "theme"))
-        assert observe_settings(mut bus, initial, []).int_at(id) == .Some(0)
+        assert observe_settings(mut bus, initial, [], 1).int_at(id) == .Some(0)
         let edit = hostdb.parse_json(r#"{"subject":{"kind":"field","field":"codeWordWrap"},"operation":"set","value":true,"expectedRevision":"missing"}"#)?
         let .Ok(parsed) = parse_preference(edit) else { assert false; return }
         assert apply_preference(mut settings, parsed).is_ok()
         let .Ok(after) = preference_revisions(settings) else { assert false; return }
-        assert observe_settings(mut bus, after, [id.clone()]).int_at(id) == .Some(1)
-        assert observe_settings(mut bus, after, []).int_at(id) == .Some(1)
-        assert observe_settings(mut bus, after, [id.clone()]).int_at(id) == .Some(2)
+        assert observe_settings(mut bus, after, [id.clone()], 2).int_at(id) == .Some(1)
+        assert observe_settings(mut bus, after, [], 2).int_at(id) == .Some(1)
+        assert observe_settings(mut bus, after, [id.clone()], 3).int_at(id) == .Some(2)
+        assert observe_settings(mut bus, initial, [id.clone()], 1).int_at(id) == .Some(2)
+        assert observe_settings(mut bus, after, [id.clone()], 3).int_at(id) == .Some(2)
+        assert bus.settings_revisions.lookup(id) == after.owned_at(id)
         edit.set("subject", hostdb.record([("kind", .Str("entry")), ("field", .Str("browser")), ("key", .Str("__proto__"))]))
         assert parse_preference(edit).is_err()
     }

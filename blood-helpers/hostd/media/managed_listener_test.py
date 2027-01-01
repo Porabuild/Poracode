@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -10,6 +11,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop_ipc"))
+from local_peer import local_server
 from diff_common import ipc_recv, ipc_send, make_self_signed_cert, recv_exact, start_hostd, stop_hostd
 
 
@@ -18,12 +21,8 @@ def frame(data):
 
 
 def exercise(binary):
-    with tempfile.TemporaryDirectory(prefix="poracode-tls-") as directory, socket.socket(socket.AF_UNIX) as bridge:
+    with tempfile.TemporaryDirectory(prefix="poracode-tls-") as directory, local_server() as (bridge, path):
         root = Path(directory)
-        path = str(root / "pipe")
-        bridge.bind(path)
-        bridge.listen()
-        bridge.settimeout(8)
         secret = bytes(range(32))
         cert, key, fingerprint = make_self_signed_cert(root)
         process, ready = start_hostd(binary, root / "state", ["--framed-ipc"])
@@ -41,12 +40,22 @@ def exercise(binary):
                 bind = dict(applicationProtocol=1, host="127.0.0.1", port=0, tls=tls, pipe=path, secret=list(secret))
                 assert not call("bind", **bind)["ok"]
                 tls["fingerprint"] = fingerprint
+                if os.name != "nt":
+                    fifo = root / "not-a-cert"
+                    os.mkfifo(fifo)
+                    tls["certPath"] = str(fifo)
+                    assert not call("bind", **bind)["ok"]
+                    link = root / "current.pem"
+                    link.symlink_to(cert)
+                    tls["certPath"] = str(link)
                 receipt = call("bind", **bind)["result"]
                 assert receipt["fingerprint"] == fingerprint
                 client = ssl.create_default_context(cafile=str(cert))
-                with socket.create_connection(("127.0.0.1", receipt["port"]), timeout=8) as sock, client.wrap_socket(sock, server_hostname="127.0.0.1") as session:
-                    assert hashlib.sha256(session.getpeercert(binary_form=True)).hexdigest() == fingerprint
+                def exchange(session, half_close=False):
+                    session.settimeout(8)
                     session.sendall(b"GET /probe HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    if half_close:
+                        session.shutdown(socket.SHUT_WR)
                     with bridge.accept()[0] as app:
                         app.settimeout(8)
                         app.sendall(secret)
@@ -61,6 +70,14 @@ def exercise(binary):
                         while block := session.recv(1024):
                             data += block
                         assert data.startswith(b"HTTP/1.1 200") and data.endswith(b"\r\n\r\nok"), data
+                with socket.create_connection(("127.0.0.1", receipt["port"]), timeout=8) as sock, client.wrap_socket(sock, server_hostname="127.0.0.1") as session:
+                    assert hashlib.sha256(session.getpeercert(binary_form=True)).hexdigest() == fingerprint
+                    exchange(session)
+                assert call("close")["result"]["closed"]
+                bind.pop("tls")
+                plain = call("bind", **bind)["result"]
+                with socket.create_connection(("127.0.0.1", plain["port"]), timeout=8) as session:
+                    exchange(session, half_close=True)
                 assert call("close")["result"]["closed"]
         finally:
             stop_hostd(process)

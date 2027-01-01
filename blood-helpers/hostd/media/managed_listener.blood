@@ -37,6 +37,10 @@ priv fn strip_brackets(host: str) -> str {
 priv fn parse_ipv4_octets(host: str) -> Option<(u8, u8, u8, u8)> {
     let parts = host.split(".")
     if parts.len() != 4 { return .None }
+    for part in parts {
+        if part.is_empty() || (part.len() > 1 && part.starts_with("0")) { return .None }
+        for i in 0..part.len() { if !std.text.is_ascii_digit(part.byte(i)) { return .None } }
+    }
     let a = (try std.num.parse_u64(parts[0])).ok()?
     let b = (try std.num.parse_u64(parts[1])).ok()?
     let c = (try std.num.parse_u64(parts[2])).ok()?

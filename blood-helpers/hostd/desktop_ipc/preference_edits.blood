@@ -41,18 +41,14 @@ priv fn parse_preference(edit: hostdb.J) -> Result<PreferenceEdit, str> {
     }
     let kind = subject.text_at("kind")
     let key = subject.text_at("key")
-    if !allowed_key(field) || managed_key(field) || (field != "privacy" && hostd_core.is_forbidden_setting_key_name(field)) {
+    let allowed = (kind == "field" && field == "privacy") || (kind == "entry" && field == "providerConfigs")
+    if !allowed_key(field) || managed_key(field) || (!allowed && hostd_core.is_forbidden_setting_key_name(field)) {
         return .Err("Invalid or managed preference field.")
     }
     if kind == "field" {
         if subject.len() != 2 || !subject.has("field") { return .Err("Invalid field subject.") }
         for name in BOOLEAN_PREFERENCES { if name == field && set && !(value is .Bool(_)) { return .Err("Expected a boolean preference.") } }
-        if field == "privacy" {
-            if !set || !value.is_object() { return .Err("Invalid privacy settings.") }
-            for option in value.keys() {
-                if value.bool_at(option).is_none() { return .Err("Invalid privacy settings.") }
-            }
-        }
+        if field == "privacy" { value = normalize_privacy(value)? }
     } else {
         if subject.len() != 3 || !allowed_key(key) || hostd_core.is_forbidden_setting_key_name(key) { return .Err("Invalid preference key.") }
         if kind == "entry" {
@@ -113,11 +109,12 @@ priv fn apply_preference(mut doc: hostdb.J, edit: PreferenceEdit) -> Result<(), 
 }
 
 priv fn commit_preferences(mut sa: hostd_db.SettingsAuthority, mut db: hostd_db.EmbeddedDb,
-    authority: str, expected: str, edits: Vec<PreferenceEdit>) -> Result<(str, Option<(str, i64)>), str>
+    ctx: hostd_http_v3.ServerContext, authority: str, expected: str, edits: Vec<PreferenceEdit>) -> Result<(str, Option<(str, i64)>), str>
     needs { std.sys.Fs, oscrypto.Native, hostdb.Engine, hostd_core.FsNative, hostd_core.SignalNative } {
     let (raw, seq) = sa.read(mut db)?
     let .Some(doc) = hostdb.read_json(raw) else { return .Err("Invalid settings document.") }
     let revisions = preference_revisions(doc)?
+    let _ = ctx.bus.with_mutex { mut bus => observe_settings(mut bus, revisions, [], seq) }
     let current = hostdb.J.array()
     let stale = false
     for edit in edits {
@@ -141,14 +138,15 @@ priv fn commit_preferences(mut sa: hostd_db.SettingsAuthority, mut db: hostd_db.
     let before = doc.clone()
     for edit in edits { apply_preference(mut doc, edit)? }
     let protected = doc.clone()
-    hostd_http_v3.keep_desktop_managed_settings(before, mut protected)
-    for field in ["agentSettings", "machineSettings"] {
+    hostd_http_v3.keep_desktop_credentials(before, mut protected)
+    for field in ["agentSettings", "machineSettings", "providerConfigs"] {
         if protected.has(field) { doc.set(field, protected.copy_at(field)) }
     }
     if !protected.same_at(doc, "agentInstances") || !protected.same_at(doc, "mcpServers") {
         return .Err("Use the dedicated settings command for managed resources.")
     }
     revisions = preference_revisions(doc)?
+    let next_revisions = revisions.clone()
     let changes = hostdb.J.array()
     for edit in edits {
         let rev = revisions.owned_at(edit.id) ?? "missing"
@@ -161,6 +159,8 @@ priv fn commit_preferences(mut sa: hostd_db.SettingsAuthority, mut db: hostd_db.
         .Ok(result) => result,
         .Err(reason) => return .Err(settings_write_err_msg(reason)),
     }
+    let declared = [edit.id.clone() for edit in edits]
+    let _ = ctx.bus.with_mutex { mut bus => observe_settings(mut bus, next_revisions, declared, ver) }
     reply.set_text("status", "committed")
     reply.set("sequence", .Int(ver))
     reply.set("changes", move changes)
@@ -184,10 +184,9 @@ priv fn mutate_preferences(ctx: hostd_http_v3.ServerContext, payload: hostdb.J) 
         edits.push(move edit)
     }
     let (reply, committed) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db =>
-        commit_preferences(mut sa, mut db, ctx.owner_generation, expected, edits)
+        commit_preferences(mut sa, mut db, ctx, ctx.owner_generation, expected, edits)
     } }?
     if move committed is .Some((saved, ver)) {
-        let _ = observe_document(ctx, saved, [edit.id.clone() for edit in edits])?
         let filtered = hostd_http_v3.filter_settings_view(saved)
         let _ = ctx.bus.with_mutex { mut b => b.publish("settings-changed", "{\"sequence\":$ver,\"settings\":$filtered}") }
     }

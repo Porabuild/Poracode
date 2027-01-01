@@ -1,0 +1,110 @@
+namespace hostd_desktop_ipc
+
+test "disabled pairing never renders a cached grant and uses the caller clock for sessions" {
+    let ra = DesktopRemoteAccessController.new("https://127.0.0.1:1234", "", "nightly", .Some("   "))
+    assert ra.pairing_app_url == .Some("https://app-nightly.poracode.com")
+    ra.set_pairing("expired", 500)
+    let auth = hostd_transport.AuthStoreData { path: "" }
+    auth.sessions.push(hostd_transport.AuthSession { id: "old", token_hash: "", scopes: [], issued_at_ms: 1, expires_at_ms: 5 })
+    auth.sessions.push(hostd_transport.AuthSession { id: "new", token_hash: "", scopes: [], issued_at_ms: 2, expires_at_ms: 9 })
+    let view = hostdb.parse_json(ra.pairing_json(auth.list_sessions_json_at(6)))?
+    assert view.copy_at("pairingUrl").is_null() && view.copy_at("pairingExpiresAt").is_null()
+    let .Some(sessions) = view.array_at("sessions") else { assert false; return }
+    assert sessions.len() == 1 && sessions[0].is_text("id", "new")
+}
+
+test "Serve teardown uses saved preference even without a cached URL" {
+    for field in ["remoteAccessEnabled", "remoteAccessTailscaleHttps"] {
+        let off = hostdb.record([(field.clone(), .Bool(false))])
+        assert explicit_stop(true, off) && !explicit_stop(false, off)
+        assert !explicit_stop(true, hostdb.record([(field.clone(), .Bool(true))]))
+    }
+    assert serve_target("https://127.0.0.1:8443") == .Some("https+insecure://127.0.0.1:8443")
+    assert serve_target("http://127.0.0.1:1234") == .Some("http://127.0.0.1:1234")
+    assert status_json(r#"{"BackendState":"NeedsLogin"}"#, 1) is .Some(a) && a.is_text("daemon", "needs-login")
+    assert status_json(r#"{"BackendState":"Stopped"}"#, 1) is .Some(b) && b.is_text("daemon", "not-running")
+    assert status_json("{}", 1).is_none()
+}
+
+test "update envelopes and oversized frames preserve event history" {
+    provide { oscrypto.Native, hostd_transport.NetNative } {
+        let bus = hostd_transport.EventBusData.new()
+        let status = hostdb.record([("type", .Str("downloaded"))])
+        publish_update_status(mut bus, status)
+        let huge = std.text.from_utf8_lossy(Vec.filled<u8>(BROWSER_FRAME_LIMIT, 65))
+        publish_browser_event(mut bus, hostdb.record([("type", .Str("frame")), ("data", .Str(huge))]))
+        assert bus.current_seq() == 1
+        let .Some(first) = bus.entries.get(0) else { assert false; return }
+        let event = hostdb.parse_json(first.payload_json.clone())?
+        assert event.is_text("type", "host-update-status-changed") && event.is_text("kind", "host-update-status-changed")
+        assert event.copy_at("status").same(status)
+    }
+}
+
+test "slow services cannot put settings or status behind a worker deadline" {
+    for name in ["getSharedSettings", "settingsTransactionMutate", "settingsTransactionSnapshot", "updateStatusChanged",
+                 "publishRemoteGitSummaries", "getSchedules", "getPrWatch"] { assert !service_needs_worker(name) }
+    for name in ["sshConnect", "getRemoteAccessTailscaleStatus", "startTailscale", "upsertForgePrWatch"] { assert service_needs_worker(name) }
+    assert memory_needs_worker(hostdb.record([("action", .Str("dream"))]))
+    assert !memory_needs_worker(hostdb.record([("action", .Str("suggestions"))]))
+}
+
+test "privacy and provider configuration respect the trusted desktop boundary" {
+    let .Ok(value) = normalize_privacy(hostdb.parse_json(r#"{"nativeCrashDumps":true,"productAnalytics":true}"#)?) else { assert false; return }
+    assert value.len() == 4 && value.is_true("productAnalytics") && !value.is_true("nativeCrashDumps")
+    assert normalize_privacy(hostdb.record([("extra", .Bool(true))])).is_err()
+    assert normalize_privacy(.Null).is_err()
+    let edit = hostdb.parse_json(r#"{"operation":"set","subject":{"kind":"entry","field":"providerConfigs","key":"demo"},"value":{"secret":"new","theme":"dark"},"expectedRevision":"missing"}"#)?
+    let .Ok(parsed) = parse_preference(edit) else { assert false; return }
+    let doc = hostdb.J.object()
+    assert apply_preference(mut doc, parsed).is_ok()
+    let saved = hostdb.parse_json(r#"{"providerConfigs":{"demo":{"secret":"existing"}}}"#)?
+    hostd_http_v3.keep_desktop_credentials(saved, mut doc)
+    let config = doc.copy_at("providerConfigs").copy_at("demo")
+    assert config.is_text("theme", "dark") && config.is_text("secret", "existing")
+    let tags = normalized_tags(hostdb.parse_json(r#"{"tags":["1234567890123456789012345678901 more"]}"#)?)
+    assert tags.same(hostdb.J.strings(["1234567890123456789012345678901"]))
+}
+
+test "upgrade checks require explicit matching request headers and hide framed bridge directives" {
+    let head = hostdb.parse_json(r#"{"method":"GET","path":"/","headers":{},"hosts":["127.0.0.1"],"port":4321,"upgrade":true}"#)?
+    assert proxy_head(head).is_none()
+    head.set("headers", hostdb.parse_json(r#"{"Upgrade":["websocket"],"Connection":["Keep-alive, Upgrade"]}"#)?)
+    assert proxy_head(head).is_some()
+    head.set_text("path", "//outside")
+    assert proxy_head(head).is_none()
+    head.set_text("path", "/")
+    head.set("hosts", hostdb.J.strings(["::1","::1"]))
+    assert proxy_head(head).is_none()
+    let stream = hostd_transport.LoopStream { key: "", pipe: -1, expected: [], deadline: 0,
+        from_tcp: std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\n\r\n") }
+    assert !proxy_response(mut stream)
+    let peer = hostd_transport.BridgePeer { owner: "", conn: hostd_transport.Conn { fd: -1 }, metadata: [], deadline: 0,
+        stage: .Upgrade, private_input: std.bytes.of_str("PORACODE-WS/1 4096") }
+    assert upgrade_response(mut peer) && peer.stage is .Upgrade
+    peer.private_input.append_move(std.bytes.of_str(" false\r\n\r\n"))
+    assert !upgrade_response(mut peer) && peer.to_client.is_empty()
+    peer.private_input = std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\n\r\n")
+    assert upgrade_response(mut peer) && peer.stage is .Duplex
+}
+
+test "local listener refuses CONNECT and either upgrade header" {
+    for line in ["CONNECT / HTTP/1.1", "GET / HTTP/1.1\r\nUpgrade: websocket", "GET / HTTP/1.1\r\nConnection: keep-alive, UPGRADE"] {
+        let .Some((req, _, _)) = hostd_transport.parse_request_head(std.bytes.of_str("$line\r\nHost: localhost"))
+            else { assert false; return }
+        assert !bridge_method_allowed(req, true)
+    }
+}
+
+test "initialization reserves a separate queue slot" {
+    let queue = action_channel()
+    defer { queue.close(); std.sync.Channel.release(move queue) }
+    assert queue.try_send(ActionJob { id: "", action: .Configure("nightly", .None), size: 0, deadline: 0 }).is_ok()
+    let writers = std.sync.Shared.new_mutex(Set.new<str>())
+    defer std.sync.Shared.release_mutex(move writers)
+    let budget = ActionBudget {}
+    let request = HostRequest { id: "request", op: .CallService { name: "sshConnect", payload: hostdb.J.object() } }
+    for _ in 0..ACTION_LIMIT { assert enqueue_action(queue, mut budget, writers, request, 10, 0).frames.is_empty() }
+    assert !enqueue_action(queue, mut budget, writers, request, 10, 0).frames.is_empty()
+    for _ in 0..ACTION_LIMIT+1 { assert queue.try_recv().is_ok() }
+}

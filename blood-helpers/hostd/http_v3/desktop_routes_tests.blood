@@ -13,6 +13,7 @@ test "catalog overlay scopes live options and summaries and desktop installs req
         let req = mk_test_req("POST", "/api/host-update/install", "/api/host-update/install", "", Map.new(), [])
         assert system_route(ctx, req, "host-update-install", .Null).status == 503
         ctx.host_mode = "desktop"
+        assert system_route(ctx, req, "host-update-install", .Null).status == 503
         ctx.removals.with_mutex { mut r => { r.supervisor.attached = true } }
         assert system_route(ctx, req, "host-update-install", .Null).status == 409
         ctx.bus.with_mutex { mut bus => {
@@ -64,12 +65,55 @@ test "new checkout admission calls Git before binding and a retry is idempotent"
         let row = hostdb.parse_json(r#"{"thread":{"id":"t","projectId":"p","title":"thread","agentKind":"generic","presentationMode":"gui","status":"inactive","archived":false,"done":false,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"},"sortOrder":0}"#)?
         assert domain_db(ctx, "upsert_project", project).is_ok()
         assert domain_db(ctx, "upsert_thread", row).is_ok()
-        let path = hostd_core.join_host(tmp.path(), "fresh")
+        let root = hostd_core.join_host(tmp.path(), "worktrees")
+        let path = hostd_core.join_host(root, "fresh")
+        assert !checkout_target(root, hostd_core.join_host(tmp.path(), "outside"))
+        assert !checkout_target(root, hostd_core.join_host(root, "../escape"))
+        if !(std.os.target() is .Windows) {
+            let other = hostd_core.join_host(tmp.path(), "other")
+            std.sys.Fs.create_dir(other)?
+            std.sys.Fs.symlink(other, root)?
+            assert !checkout_target(root, path)
+            std.sys.Fs.remove(root)?
+        }
         let body = hostdb.record([("kind", .Str("set-worktree")), ("worktreePath", .string(path)), ("worktreeBranch", .Str("new-branch")), ("isNewWorktree", .Bool(true))])
         assert assign_new_checkout(ctx, "t", body, 1000).is_err()
         let .Ok(saved) = domain_db(ctx, "read_thread", hostdb.record([("id", .Str("t"))])) else { assert false; return }
         assert saved.present("worktreePath").is_none()
         ctx.removals.with_mutex { mut state => { state.supervisor.online = true } }
+        for fail_cleanup in [false, true] {
+            let candidate = body.clone()
+            let folder = hostd_core.join_host(root, "failed-$fail_cleanup")
+            candidate.set_text("worktreePath", folder)
+            scope {
+                let owner = fork {
+                    let calls: Vec<str> = []
+                    let deadline = hostd_core.now_unix_ms() + 5000
+                    while calls.len() < 4 && hostd_core.now_unix_ms() < deadline {
+                        ctx.removals.with_mutex { mut state => {
+                            if state.supervisor.take_request() is .Some(job) {
+                                calls.push(job.procedure.clone())
+                                if job.procedure == "prepareWorktree" || (fail_cleanup && job.procedure == "deleteRepositoryBranch") {
+                                    state.supervisor.respond(job.id, .Err(hostd_repositories.domain_err(409, "refused", "Checkout refused.")))
+                                } else {
+                                    state.supervisor.respond(job.id, .Ok(hostdb.record([("ok", .Bool(true))])))
+                                }
+                            }
+                        } }
+                        let _ = hostd_core.SignalNative.wait(1)
+                    }
+                    calls
+                }
+                let result = assign_new_checkout(ctx, "t", candidate, 1500)
+                let calls = std.tasks.Task.join_ok(move owner)
+                assert calls == ["gitAddWorktree", "prepareWorktree", "removeRepositoryCheckout", "deleteRepositoryBranch"]
+                let expected = if fail_cleanup { "command_outcome_uncertain" } else { "refused" }
+                assert result is .Err(err) && err.code == expected
+            }
+            let .Ok(records) = domain_db(ctx, "read_worktree_repositories", hostdb.record([("worktreePath", .string(folder))]))
+                else { assert false; return }
+            assert (records.len() == 1) == fail_cleanup
+        }
         scope {
             let client = fork {
                 let deadline = hostd_core.now_unix_ms() + 5000

@@ -9,7 +9,7 @@ pub struct LoopStream {
     pub fd: i64 = -1
     pub phase: LoopPhase = .Proof
     pub expected: Vec<u8>
-    pub timeout: u64
+    pub pipe_eof: bool = false
     pub deadline: u64
     pub from_pipe: Vec<u8> = []
     pub to_pipe: Vec<u8> = []
