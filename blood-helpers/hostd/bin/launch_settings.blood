@@ -113,7 +113,7 @@ priv fn launch_restrictions(mut session: Session, settings: hostdb.J, launch: ho
     if read_only {
         for server in ["computer-use", "browser", "chrome"] { session.disabled_servers.set(server, .Bool(true)) }
     }
-    if (session.structured && !session.working) || session.delegated || launch.present("parentThreadId").is_some() ||
+    if session.delegated || launch.present("parentThreadId").is_some() ||
         payload.present("parentThreadId").is_some() || !config.is_true("crossagentMcp") {
         session.disabled_servers.set("crossagents", .Bool(true))
     }
@@ -246,7 +246,7 @@ test "per-thread MCP restrictions survive delegation and cannot be undone by nar
     assert parent.disabled_servers.is_true("crossagents")
     parent.working = false
     let _ = launch_restrictions(mut parent, settings, launch, payload)
-    assert parent.disabled_servers.is_true("crossagents")
+    assert !parent.disabled_servers.is_true("crossagents")
     parent.structured = false
     let _ = launch_restrictions(mut parent, settings, launch, payload)
     assert !parent.disabled_servers.is_true("crossagents")

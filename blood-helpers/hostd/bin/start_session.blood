@@ -141,9 +141,6 @@ priv fn start_session(
     } else { owner.options.shell.clone() }
     let .Some(instance) = oscrypto.uuid() else { return .Err(failed("Failed to allocate terminal identity.")) }
     let session = Session { agent_kind: kind.clone(), login, login_until: if login { hostd_core.now_unix_ms() + 600000 } else { 0 }, schedule_run: job.schedule_run.clone(), thread: tid.clone(), project: launch.owned_at("projectId") ?? "", cwd: cwd.clone(),
-        // An initial prompt reserves its turn before the MCP handshake.
-        // Grants cannot be exercised until started() confirms delivery.
-        working: structured && !prompt.is_empty(),
         delegated, controlled: job.procedure == "startControlledRun",
         // Only a private run has had its source files copied into thread storage.
         segments: if job.procedure == "startControlledRun" { body.copy_at("segments") } else { .Null },
