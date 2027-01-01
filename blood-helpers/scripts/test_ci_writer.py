@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import ci_writer
 from lab import ROOT, source_paths, HELPERS
@@ -178,13 +178,15 @@ class Qualification(unittest.TestCase):
                     return ROOT
 
                 build = BUILD["build"]
+                together = Mock(wraps=BUILD["together"])
+                writer = Mock(side_effect=lambda **k: calls.append("writer"))
                 with patch.object(ci_writer.sys, "platform", platform), \
-                        patch.dict(build.__globals__, run=record, cargo=cargo,
+                        patch.dict(build.__globals__, run=record, cargo=cargo, together=together,
                                    ensure_cached=lambda *a: ROOT, linux_prefix=lambda: ROOT,
                                    build_hostd=lambda **k: calls.append("daemon"),
                                    verify_cli=lambda: calls.append("CLI"),
                                    verify_hostd=lambda: calls.append("hostd"),
-                                   verify_hostdb=lambda **k: calls.append("writer")), \
+                                   verify_hostdb=writer), \
                         patch("pathlib.Path.is_file", return_value=True), patch("shutil.which", return_value=None), \
                         patch.dict("os.environ"):
                     build(prepared_writer=compare and platform == "win32", compare=compare)
@@ -199,6 +201,14 @@ class Qualification(unittest.TestCase):
                 self.assertEqual(calls.count("writer"), int(compare and platform != "win32"))
                 if compare:
                     self.assertLess(calls.index("daemon"), calls.index("hostd"))
+                    together.assert_called_once()
+                    tasks = together.call_args.args[0]
+                    self.assertEqual(len(tasks), 3 if platform == "linux" else 2)
+                    if platform == "darwin":
+                        self.assertLess(calls.index("CLI"), calls.index("writer"))
+                        writer.assert_called_once_with(parallel=False)
+                    elif platform == "linux":
+                        writer.assert_called_once_with(parallel=True)
 
 
 if __name__ == "__main__":

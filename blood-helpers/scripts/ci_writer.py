@@ -54,7 +54,7 @@ def check(reports, target):
             "writer shards used different Blood images or source trees")
     parts = Counter(p for r in reports for p in r["parts"])
     expected = Counter(verify.PARTS.keys())
-    expected["migrations"] = 2 if target == "win32" else 1
+    expected["migrations"] = sum("migrations" in names for names, _ in groups(target))
     require(parts == expected, f"incomplete or duplicate writer parts: {parts}")
     cases = Counter()
     operations = set()

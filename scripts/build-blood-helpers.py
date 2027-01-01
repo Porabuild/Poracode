@@ -462,7 +462,7 @@ def build(*, prepared_writer=False, compare=False):
         native = windows_deps()
         selected = []
         if prepared_writer:
-            # The exact PE image already being exercised by the three Windows shards.
+            # The exact PE image is already being exercised by the Windows shards.
             from lab import supported
             selected = [h for h in supported() if h != "hostdb-writer"]
             if not (WORKSPACE / "bin/poracode-hostdb-writer.exe").is_file():
@@ -483,9 +483,22 @@ def build(*, prepared_writer=False, compare=False):
         finish()
         verify_hostd()
 
-    tasks = {"finish and compare hostd": daemon, "compare CLI": verify_cli}
-    if not prepared_writer:
-        tasks["compare storage writer"] = lambda: verify_hostdb(parallel=True)
+    tasks = {"finish and compare hostd": daemon}
+    if sys.platform == "darwin":
+        # On the three-vCPU runner, hostd and computer-use already run alongside
+        # this task. Overlapping the CLI or a second writer can time out imports.
+        def cli_and_writer():
+            try:
+                verify_cli()
+            finally:
+                # Still exercise the writer if the independent CLI check fails.
+                verify_hostdb(parallel=False)
+
+        tasks["compare CLI and storage writer"] = cli_and_writer
+    else:
+        tasks["compare CLI"] = verify_cli
+        if not prepared_writer:
+            tasks["compare storage writer"] = lambda: verify_hostdb(parallel=True)
     together(tasks)
 
 
