@@ -17,6 +17,7 @@ import { EOL, tmpdir } from "node:os"
 import { mkdir, writeFile } from "node:fs/promises"
 import { useRoute, useRouteData } from "../../context/route"
 import { createStore, reconcile } from "solid-js/store"
+import { isSessionNotFoundError } from "@opencode/client"
 import { useData } from "../../context/data"
 import { SplitBorder } from "../../ui/border"
 import { useSessionLinks } from "../../ui/session-link"
@@ -511,7 +512,8 @@ export function Session(props: {
         variant: "error",
         duration: 5000,
       })
-      leaveMissing(sessionID)
+      // poracode: transient transport failures must leave the tab and draft intact.
+      if (isSessionNotFoundError(error)) leaveMissing(sessionID)
     })
   })
 

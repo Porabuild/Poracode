@@ -1,3 +1,5 @@
+import { createRuntimeReplay } from "./runtimeReplay";
+import { assistantItemText, reasoningItemText, authoritativeText, summaryText } from "./itemText";
 import { ascending } from "@opencode/schema/identifier";
 import type {
   LocationRef,
@@ -6,6 +8,7 @@ import type {
   PermissionReply,
   PromptFileAttachment,
   SessionInboxUser,
+  SessionMessageInfo,
   SessionStructuredError,
   TokenUsageInfo,
 } from "@opencode/client";
@@ -13,8 +16,10 @@ import {
   messageItemPayloadSchema,
   reasoningItemPayloadSchema,
   runtimeEventSchema,
+  type RuntimeEvent,
 } from "@/shared/contracts/runtimeEvent";
 import { z } from "zod";
+import type { PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import { formId, messageId, permissionId, sessionId, subSessionId } from "./ids";
 import {
   bounded,
@@ -24,13 +29,8 @@ import {
   stringValue,
   type ToolDefinition,
 } from "./toolMapping";
-import {
-  ELICITATION_PERMISSION_OPTIONS,
-  emptyFormElicitation,
-  formInfoForRequest,
-  formUnavailableMessage,
-} from "./forms";
-import { DEFAULT_PERMISSION_OPTIONS } from "./permissions";
+import { emptyFormElicitation, formInfoForRequest, formUnavailableMessage } from "./forms";
+import { permissionInfoForRequest } from "./permissions";
 
 type EventType = OpenCodeEvent["type"];
 type EventMap = { [Event in OpenCodeEvent as Event["type"]]: Event };
@@ -50,6 +50,7 @@ type StreamPart<Kind extends "text" | "reasoning"> = {
   ordinal: number;
   text: string;
   ended: boolean;
+  resumedEmpty?: boolean;
 };
 type TextPart = StreamPart<"text"> | StreamPart<"reasoning">;
 type ToolPart = {
@@ -83,6 +84,7 @@ type SessionState = {
   seenItemIds: Set<string>;
   /** An open runtime turn (turn.started, not yet turn.completed). */
   turnOpen?: boolean;
+  pendingReasoning?: Set<string>;
 };
 
 const remoteEventSchema = z.discriminatedUnion("type", [
@@ -101,14 +103,6 @@ const remoteEventSchema = z.discriminatedUnion("type", [
     batches: z.array(z.object({ threadId: z.string(), events: z.array(runtimeEventSchema) })),
   }),
 ]);
-const optionsSchema = z.array(
-  z.object({
-    optionId: z.string().min(1),
-    label: z.string().min(1),
-    description: z.string().optional(),
-  }),
-);
-
 // Match the client's 4096-event queue and charge large chunks by byte length.
 const BACKLOG_BYTES = 4 * 1024 * 1024;
 const streamStrategy = {
@@ -352,7 +346,10 @@ export function createEventTranslator(
     return output;
   };
 
-  const translateRuntime = (threadId: string, event: z.infer<typeof runtimeEventSchema>) => {
+  const translateRuntime = (
+    threadId: string,
+    event: z.infer<typeof runtimeEventSchema>,
+  ): OpenCodeEvent[] => {
     // Child items (a subagent's own turns) route to the virtual subsession of
     // their root task item, never into the parent's parts.
     const parents = itemParentsFor(threadId);
@@ -379,6 +376,7 @@ export function createEventTranslator(
     }
     if (event.type === "turn.completed") {
       state.turnOpen = false;
+      state.pendingReasoning?.clear();
       const finish =
         event.state === "failed" ? "error" : event.state === "completed" ? "stop" : "unknown";
       const output = closeRun(sessionID, state, finish);
@@ -470,31 +468,7 @@ export function createEventTranslator(
       ];
     }
     if (event.type === "request.opened") {
-      if (event.requestType === "tool_user_input") {
-        // An empty-schema elicitation is a binary accept/decline prompt —
-        // surface it as a permission request instead of an empty form.
-        const elicitation = emptyFormElicitation(event);
-        if (elicitation) {
-          const permissionID = permissionId(event.requestId);
-          state.permissions.set(event.requestId, permissionID);
-          return [
-            openCodeEvent(
-              "permission.asked",
-              {
-                id: permissionID,
-                sessionID,
-                action: "elicitation",
-                resources: [],
-                message: elicitation.message || event.payload.summary,
-                metadata: {
-                  requestType: event.requestType,
-                  options: [...ELICITATION_PERMISSION_OPTIONS],
-                },
-              },
-              location(context),
-            ),
-          ];
-        }
+      if (event.requestType === "tool_user_input" && !emptyFormElicitation(event)) {
         const form = formInfoForRequest(event);
         if (!form) return [toast(formUnavailableMessage(), "error", context)];
         state.forms.set(event.requestId, form.id);
@@ -502,30 +476,9 @@ export function createEventTranslator(
           openCodeEvent("form.created", { form: form as unknown as FormInfo1 }, location(context)),
         ];
       }
-      const options = optionsSchema.safeParse(event.payload.options);
-      const permissionID = permissionId(event.requestId);
-      state.permissions.set(event.requestId, permissionID);
-      const permissionOptions =
-        options.success && options.data.length > 0
-          ? options.data
-          : DEFAULT_PERMISSION_OPTIONS.map(({ optionId, name }) => ({ optionId, label: name }));
-      return [
-        openCodeEvent(
-          "permission.asked",
-          {
-            id: permissionID,
-            sessionID,
-            action: event.requestType,
-            resources: [],
-            message: event.payload.summary,
-            metadata: {
-              requestType: event.requestType,
-              options: permissionOptions,
-            },
-          },
-          location(context),
-        ),
-      ];
+      const info = permissionInfoForRequest(sessionID, event);
+      state.permissions.set(event.requestId, info.id);
+      return [openCodeEvent("permission.asked", info, location(context))];
     }
     if (event.type === "request.resolved") {
       const formID = state.forms.get(event.requestId);
@@ -536,6 +489,9 @@ export function createEventTranslator(
       const permissionID = state.permissions.get(event.requestId);
       if (!permissionID) return [];
       state.permissions.delete(event.requestId);
+      const key = `${threadId}\0${event.requestId}`;
+      const reply = permissionReplies.get(key);
+      permissionReplies.delete(key);
       return [
         openCodeEvent(
           "permission.replied",
@@ -543,7 +499,7 @@ export function createEventTranslator(
             sessionID,
             requestID: permissionID,
             reply:
-              permissionReplies.get(`${threadId}\0${event.requestId}`) ??
+              reply ??
               (event.outcome === "accepted" || event.outcome === "answered" ? "once" : "reject"),
           },
           location(context),
@@ -552,6 +508,7 @@ export function createEventTranslator(
     }
     if (event.type === "item.started") {
       // Replays (the subagent buffer drains on subscribe) must not re-add parts.
+      state.pendingReasoning?.delete(event.itemId);
       if (state.seenItemIds.has(event.itemId)) return [];
       state.seenItemIds.add(event.itemId);
       if (event.itemType === "user_message") {
@@ -695,12 +652,28 @@ export function createEventTranslator(
       return progress(sessionID, run, part);
     }
     if (event.type === "content.delta") {
+      // A blank reasoning row has no history representation. Materialize
+      // its step and ordinal lazily, just as a fresh item.started would.
+      if (event.stream === "reasoning_text" && state.pendingReasoning?.delete(event.itemId)) {
+        return [
+          ...translateRuntime(threadId, {
+            type: "item.started",
+            threadId,
+            itemId: event.itemId,
+            itemType: "reasoning",
+          }),
+          ...translateRuntime(threadId, event),
+        ];
+      }
       const run = state.run;
       const part = run?.parts.get(event.itemId);
       if (!run || !part) return [];
       if (part.kind === "text" && event.stream === "assistant_text") {
-        part.text = event.replace ? bounded(event.delta) : bounded(part.text + event.delta);
-        if (event.replace) {
+        part.text = event.replace ? event.delta : part.text + event.delta;
+        // OpenCode ignores append deltas on an empty reloaded part until
+        // it sees a full value. Supply that first value as a snapshot.
+        if (event.replace || part.resumedEmpty) {
+          part.resumedEmpty = !part.text;
           part.ended = true;
           return [
             openCodeEvent(
@@ -715,6 +688,7 @@ export function createEventTranslator(
             ),
           ];
         }
+        part.ended = false;
         return [
           openCodeEvent(
             "session.text.delta",
@@ -729,22 +703,8 @@ export function createEventTranslator(
         ];
       }
       if (part.kind === "reasoning" && event.stream === "reasoning_text") {
-        part.text = event.replace ? bounded(event.delta) : bounded(part.text + event.delta);
-        if (event.replace) {
-          part.ended = true;
-          return [
-            openCodeEvent(
-              "session.reasoning.ended",
-              {
-                sessionID,
-                assistantMessageID: run.assistantMessageID,
-                ordinal: part.ordinal,
-                text: part.text,
-              },
-              { durable: durable(sessionID), location: run.context.location },
-            ),
-          ];
-        }
+        part.text = event.replace ? event.delta : part.text + event.delta;
+        part.ended = false;
         return [
           openCodeEvent(
             "session.reasoning.delta",
@@ -754,7 +714,10 @@ export function createEventTranslator(
               ordinal: part.ordinal,
               delta: event.delta,
             },
-            { location: run.context.location },
+            {
+              location: run.context.location,
+              ...(event.replace ? { metadata: { replace: true } } : {}),
+            },
           ),
         ];
       }
@@ -767,6 +730,18 @@ export function createEventTranslator(
       return [];
     }
     if (event.type === "item.completed") {
+      if (state.pendingReasoning?.delete(event.itemId)) {
+        if (!summaryText(event.payload)) return [];
+        return [
+          ...translateRuntime(threadId, {
+            type: "item.started",
+            threadId,
+            itemId: event.itemId,
+            itemType: "reasoning",
+          }),
+          ...translateRuntime(threadId, event),
+        ];
+      }
       const run = state.run;
       const part = run?.parts.get(event.itemId);
       if (!run || !part) return [];
@@ -780,7 +755,7 @@ export function createEventTranslator(
               sessionID,
               assistantMessageID: run.assistantMessageID,
               ordinal: part.ordinal,
-              text: bounded(fullText),
+              text: fullText,
             },
             { durable: durable(sessionID), location: run.context.location },
           ),
@@ -795,7 +770,7 @@ export function createEventTranslator(
               sessionID,
               assistantMessageID: run.assistantMessageID,
               ordinal: part.ordinal,
-              text: bounded(fullText),
+              text: fullText,
             },
             { durable: durable(sessionID), location: run.context.location },
           ),
@@ -815,18 +790,19 @@ export function createEventTranslator(
     return [];
   };
 
+  const replay = createRuntimeReplay(translateRuntime);
   const translate = (value: unknown): OpenCodeEvent[] => {
     const envelope = remoteEventSchema.safeParse(value);
     if (!envelope.success) return [];
     if (envelope.data.type === "thread-runtime-event") {
-      return translateRuntime(envelope.data.threadId, envelope.data.event);
+      return replay.receive(envelope.data.threadId, envelope.data.event);
     }
     if (envelope.data.type === "thread-runtime-events") {
       const threadId = envelope.data.threadId;
-      return envelope.data.events.flatMap((event) => translateRuntime(threadId, event));
+      return envelope.data.events.flatMap((event) => replay.receive(threadId, event));
     }
     return envelope.data.batches.flatMap((batch) =>
-      batch.events.flatMap((event) => translateRuntime(batch.threadId, event)),
+      batch.events.flatMap((event) => replay.receive(batch.threadId, event)),
     );
   };
 
@@ -842,12 +818,118 @@ export function createEventTranslator(
     sessions.get(sessionId(threadId))?.forms.delete(requestId);
   };
 
+  // The host sends only subsequent deltas when attaching mid-turn. Bind
+  // them to the IDs, content and per-kind ordinals already in the read.
+  const resumeTurn = (
+    threadId: string,
+    items: readonly PersistedRuntimeItem[],
+    messages: readonly SessionMessageInfo[],
+    active: boolean,
+    settled?: Extract<RuntimeEvent, { type: "turn.completed" }>,
+  ) => {
+    const sessionID = sessionId(threadId);
+    const context = contexts.get(threadId);
+    const state = stateFor(sessionID);
+    // Solid replaces the transcript during sync, even for the same step
+    // ID. Rebuild only the parts that survived that projection.
+    state.run = undefined;
+    state.pendingReasoning?.clear();
+    if (!active) {
+      state.turnOpen = false;
+      if (!settled) return [];
+      // Retire the busy indicator without adding another idle row when
+      // history already supplied it. Solid derives the row ID from the event.
+      const idle = messages[0];
+      const events = translateRuntime(threadId, settled);
+      return idle?.type === "idle"
+        ? events.map((event) => ({ ...event, id: idle.id.replace(/^msg_/, "evt_") }))
+        : events;
+    }
+    if (!context) return [];
+    const output: OpenCodeEvent[] = [];
+    if (!state.turnOpen) {
+      state.turnOpen = true;
+      output.push(
+        openCodeEvent(
+          "session.execution.started",
+          { sessionID },
+          { durable: durable(sessionID), ...location(context) },
+        ),
+      );
+    }
+    const assistant = messages[0];
+    const lastUser = items.findLastIndex((item) => item.type === "user_message");
+    for (let i = lastUser + 1; i < items.length; i++) {
+      const item = items[i]!;
+      if (item.type === "reasoning" && item.state !== "completed" && !reasoningItemText(item)) {
+        state.seenItemIds.delete(item.id);
+        (state.pendingReasoning ??= new Set()).add(item.id);
+      }
+    }
+    if (assistant?.type !== "assistant" || assistant.time.completed !== undefined) return output;
+    const start = items.findIndex((item) => messageId(item.id) === assistant.id);
+    if (start < 0) return output;
+    const run: Run = {
+      assistantMessageID: assistant.id,
+      context,
+      parts: new Map(),
+      ordinals: { text: 0, reasoning: 0 },
+    };
+    state.run = run;
+    for (const item of items.slice(start)) {
+      if (state.pendingReasoning?.has(item.id)) continue;
+      state.seenItemIds.add(item.id);
+      if (item.type === "assistant_message" || item.type === "reasoning") {
+        const kind = item.type === "assistant_message" ? "text" : "reasoning";
+        const projected = kind === "text" ? assistantItemText(item) : reasoningItemText(item);
+        if (projected === undefined && item.state === "completed") continue;
+        const text = projected ?? "";
+        const ordinal = run.ordinals[kind]++;
+        if (item.state !== "completed")
+          run.parts.set(item.id, { kind, text, ordinal, ended: false, resumedEmpty: !text });
+      } else if (item.state !== "completed") {
+        const definition = mapToolItem(item.type, item.payload, { threadId, itemId: item.id });
+        if (definition)
+          run.parts.set(item.id, {
+            kind: "tool",
+            id: item.id,
+            itemType: item.type,
+            payload: item.payload,
+            definition: {
+              ...definition,
+              output: bounded(
+                item.streams.command_output || item.streams.file_change_output || definition.output,
+              ),
+            },
+            lastProgressAt: 0,
+          });
+      }
+    }
+    return output;
+  };
+
   return {
+    resumeTurn,
+    beginHistory: replay.begin,
+    resetRuntime() {
+      replay.clear();
+      sessions.clear();
+      itemParents.clear();
+      permissionReplies.clear();
+    },
     translate,
     recordPermissionReply,
+    recordPermissionRequest(threadId: string, requestId: string) {
+      stateFor(sessionId(threadId)).permissions.set(requestId, permissionId(requestId));
+    },
+    forgetPermissionRequest(threadId: string, requestId: string) {
+      sessions.get(sessionId(threadId))?.permissions.delete(requestId);
+      permissionReplies.delete(`${threadId}\0${requestId}`);
+    },
     recordFormRequest,
     forgetFormRequest,
     resetThread(threadId: string) {
+      replay.reset(threadId);
       const sessionKey = sessionId(threadId);
       sessions.delete(sessionKey);
       for (const key of sessions.keys()) {
@@ -994,19 +1076,6 @@ function inboxEvents(
       { durable: durable(sessionID), ...location },
     ),
   ];
-}
-
-function authoritativeText(payload: unknown) {
-  const parsed = messageItemPayloadSchema.safeParse(payload);
-  if (!parsed.success || !parsed.data.displayAuthoritative) return undefined;
-  return parsed.data.content
-    .flatMap((block) => (block.kind === "text" ? [block.text] : []))
-    .join("");
-}
-
-function summaryText(payload: unknown) {
-  const parsed = reasoningItemPayloadSchema.safeParse(payload);
-  return parsed.success ? (parsed.data.summary ?? "") : "";
 }
 
 function isToolOutputStream(stream: string) {

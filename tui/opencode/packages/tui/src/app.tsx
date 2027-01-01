@@ -70,7 +70,6 @@ import { DialogMcp } from "./component/dialog-mcp"
 import { DialogStatus } from "./component/dialog-status"
 import { DialogConfig } from "./component/dialog-config"
 import { DialogDebug } from "./component/dialog-debug"
-import { DialogPair } from "./component/dialog-pair"
 import { DialogHighlights } from "./component/dialog-highlights"
 import { claim } from "./util/highlights"
 import { DialogThemeList } from "./component/dialog-theme-list"
@@ -169,7 +168,6 @@ const appBindingCommands = [
   "opencode.settings",
   "opencode.status",
   "opencode.update",
-  "server.pair",
   "service.restart",
   "location.reload",
   "opencode.debug",
@@ -500,7 +498,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   yield* Effect.sync(() => {
     if (result.reason !== undefined)
       process.stderr.write((cliErrorMessage(result.reason) ?? errorFormat(result.reason)) + "\n")
-    const text = epilogue({ session: result.session, updatedVersion: result.updatedVersion })
+    const text = epilogue({ server: input.server.storageKey, session: result.session, updatedVersion: result.updatedVersion })
     if (text) process.stdout.write(text + "\n")
   })
 })
@@ -1136,15 +1134,7 @@ function App() {
             },
           ]
         : []),
-      {
-        name: "server.pair",
-        title: "Pair device",
-        slash: { name: "pair", aliases: ["web"] },
-        run: () => {
-          dialog.replace(() => <DialogPair />)
-        },
-        category: "System",
-      },
+      // poracode: /pair belongs to the bundled server picker.
       ...(client.restart
         ? [
             {

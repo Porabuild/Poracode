@@ -479,7 +479,8 @@ export function make(options: ClientOptions) {
   }
 
   const responseError = async (response: Response, descriptor: RequestDescriptor): Promise<never> => {
-    if (descriptor.declaredStatuses.includes(response.status))
+    // poracode: the in-process adapter can relay host errors outside this endpoint's declared statuses.
+    if (descriptor.declaredStatuses.includes(response.status) || response.headers.get("x-poracode-adapter-error") === "1")
       throw declared((await json(response)) as DeclaredErrorBody)
     try {
       await response.body?.cancel()

@@ -72,7 +72,8 @@ export function createPrompt(ctx: RouterContext) {
     const agentID = String(body.agent ?? raw?.agentID ?? "build");
     // Resolve the saved session before using an unrelated last-model preference.
     if (!threadCache.has(id) && raw?.remoteStarted !== false) await ctx.visibleThread(id);
-    const saved = pinnedProviderRuntimeSelection(threadCache.get(id));
+    const pinned = pinnedProviderRuntimeSelection(threadCache.get(id));
+    const saved = pinned ?? threadCache.get(id);
     const defaultModel =
       !saved && (!raw?.providerID || !raw.model) && (!model.providerID || !model.id)
         ? await resolveDefaultModel(currentProject.location)
@@ -84,7 +85,9 @@ export function createPrompt(ctx: RouterContext) {
       String(
         model.id ?? raw?.model ?? body.modelID ?? saved?.config.model ?? defaultModel?.model ?? "",
       ),
-      model.id === undefined ? raw?.runtimeVariant : undefined,
+      model.id === undefined
+        ? (raw?.runtimeVariant ?? (raw?.providerID ? undefined : saved?.config.runtimeVariant))
+        : undefined,
     );
     const pickedProviderID = choice.providerID;
     const pickedModel = choice.model;
@@ -107,7 +110,6 @@ export function createPrompt(ctx: RouterContext) {
       pick = resolved;
       ctx.applyCrewPick(session, pick);
     }
-    const pinned = saved;
     const providerID = pick ? pick.lead.agentKind : pickedProviderID || pinned?.agentKind || "";
     const requestedVariant = pick ? pick.lead.runtimeVariant : choice.runtimeVariant;
     if (
@@ -399,24 +401,28 @@ export function createPrompt(ctx: RouterContext) {
     }
     // `!command` output becomes one-shot model context — prepended to the
     // final prompt and segments, once, AFTER the mention rewrite.
-    const stashedShell = shellStash.get(session);
+    const stashedShell = shellStash.get(session)?.slice();
     if (stashedShell?.length) {
       const preamble = stashedShell
         .map(
           (entry) =>
-            `Shell output the user ran before this message:\n$ ${entry.command}\n${entry.output}`,
+            `Shell output the user ran before this message:\n$ ${entry.command}\n${entry.output?.output ?? ""}`,
         )
         .join("\n\n");
-      segments.unshift({ kind: "text", content: `${preamble}\n\n` });
+      if (segments.length > 0) segments.unshift({ kind: "text", content: `${preamble}\n\n` });
       promptText = `${preamble}\n\n${promptText}`;
-      shellStash.delete(session);
     }
     const mode = agentID === "plan" ? "plan" : "agent";
     input.registerThreadContext(id, {
       agent: agentID,
       providerID,
       model: tuiModelKey(selectedModel, runtimeVariant),
-      location: { directory: directoryOf(currentProject.location) },
+      location: {
+        directory:
+          threadCache.get(id)?.worktreePath ??
+          raw?.worktreePath ??
+          directoryOf(currentProject.location),
+      },
     });
     await input.setThreadInterests([id]);
     // Cache-first: the route's visibility gate already refreshed the list
@@ -675,14 +681,19 @@ export function createPrompt(ctx: RouterContext) {
         },
       });
     }
-    const status = states.get(id);
-    if (!switchedProvider && status && isThreadTurnActive(status)) {
+    const status = states.get(id) ?? remoteThread?.status;
+    let followUp: "steer" | "queue" | undefined;
+    if (
+      !switchedProvider &&
+      (input.hasActiveRun(session) || (status && isThreadTurnActive(status)))
+    ) {
       // Delivery: the prompt body's explicit choice wins, then the remote
       // followUpBehavior setting, default steer.
       const delivery =
         body.delivery === "steer" || body.delivery === "queue"
           ? body.delivery
           : await followUpDelivery();
+      followUp = delivery;
       if (delivery === "queue") {
         try {
           await input.client.callRemoteProcedure("queueThreadFollowUp", {
@@ -692,7 +703,7 @@ export function createPrompt(ctx: RouterContext) {
             ...(segments.length > 0 ? { segments } : {}),
           });
         } catch (error) {
-          if (error instanceof RemoteClientError)
+          if (error instanceof RemoteClientError && (error.status === 404 || error.status === 501))
             return {
               error: {
                 code: "unsupported",
@@ -906,6 +917,13 @@ export function createPrompt(ctx: RouterContext) {
         throw error;
       }
     }
+    // Every delivery path above has now been acknowledged. A shell may
+    // have finished while the host was busy with this submission.
+    if (stashedShell?.length) {
+      const remaining = shellStash.get(session)?.filter((entry) => !stashedShell.includes(entry));
+      if (remaining?.length) shellStash.set(session, remaining);
+      else shellStash.delete(session);
+    }
     sessions.set(session, {
       ...raw,
       ...sessions.get(session),
@@ -935,8 +953,13 @@ export function createPrompt(ctx: RouterContext) {
       sessionID: session,
       time: { created: Date.now() },
       type: "user",
-      payload: { text, files: [], skills: [] },
-      delivery: "steer",
+      payload: {
+        text,
+        files: [],
+        skills: [],
+        ...(followUp ? { metadata: { hostFollowUp: true } } : {}),
+      },
+      delivery: followUp ?? "steer",
     };
     return { data: output };
   };

@@ -29,6 +29,30 @@ export function permissionPresentation(
   const metadata = { ...dict(source.toolMetadata), ...dict(source.metadata) }
   const resources = source.resources.filter((item): item is string => typeof item === "string")
 
+  // poracode: live and restored requests carry the canonical tool input
+  // even when there is no corresponding OpenCode tool row.
+  if (metadata.requestType && metadata.summary !== undefined) {
+    const details = dict(metadata.details)
+    const args = dict(details.input)
+    const command = args.command ?? details.command
+    const cwd = text(args.cwd) || text(details.cwd)
+    const reason = text(details.decisionReason) || text(details.reason) || text(args.reason)
+    const summary = text(metadata.summary)
+    const serialized = !command && details.input != null ? JSON.stringify(details.input) : ""
+    const preview = serialized.length > 4096 ? Locale.truncate(serialized, 4096) : serialized
+    return {
+      icon: command ? "$" : "→",
+      title: text(details.displayName) || text(details.toolName) || source.action,
+      lines: [
+        ...(command ? [`Command: ${text(command) || JSON.stringify(command)}`] : []),
+        ...(cwd ? [`Directory: ${formatPath(cwd)}`] : []),
+        ...(reason ? [`Reason: ${reason}`] : []),
+        ...(summary && summary !== reason ? [summary] : []),
+        ...(preview && preview !== "{}" ? [preview] : []),
+      ],
+    }
+  }
+
   if (action === "edit") {
     const file = text(input.path) || resources[0] || ""
     const first = dict(Array.isArray(metadata.files) ? metadata.files[0] : undefined)

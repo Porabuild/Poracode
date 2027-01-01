@@ -1,8 +1,16 @@
 diff --git a/packages/tui/package.json b/packages/tui/package.json
-index cadbe67..34248df 100644
+index cadbe67..5d38a60 100644
 --- a/packages/tui/package.json
 +++ b/packages/tui/package.json
-@@ -62,14 +62,13 @@
+@@ -21,6 +21,7 @@
+     "./mini": "./src/mini/index.ts",
+     "./mini/tool": "./src/mini/tool.public.ts",
+     "./model-preference": "./src/model-preference.ts",
++    "./util/terminal-dimensions": "./src/util/terminal-dimensions.ts",
+     "./util/form": "./src/util/form.ts",
+     "./logo": "./src/logo.ts",
+     "./component/spinner": "./src/component/spinner.tsx",
+@@ -62,14 +63,13 @@
      "@opentui/core": "catalog:",
      "@opentui/keymap": "catalog:",
      "@opentui/solid": "catalog:",

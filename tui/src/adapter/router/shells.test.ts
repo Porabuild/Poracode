@@ -167,14 +167,24 @@ test("session.shell runs a host dev shell and stashes output for the next prompt
       return {};
     },
   });
-  const { value } = S.router(client, S.bootstrap.home, () => undefined, S.bootstrap.directory, {
-    watchTerminal: (id: string, onOutput: (data: string) => void) => {
-      watches.set(id, onOutput);
+  const { value, events } = S.router(
+    client,
+    S.bootstrap.home,
+    () => undefined,
+    S.bootstrap.directory,
+    {
+      watchTerminal: (id: string, onOutput: (data: string) => void) => {
+        watches.set(id, onOutput);
+      },
+      unwatchTerminal: (id: string) => {
+        watches.delete(id);
+      },
     },
-    unwatchTerminal: (id: string) => {
-      watches.delete(id);
-    },
-  });
+  );
+  const preview: unknown[] = [];
+  events.emit = (event) => {
+    preview.push(event);
+  };
   const pending = value.handle(
     new Request("http://poracode.invalid/api/session/ses_thread-1/shell", {
       method: "POST",
@@ -192,6 +202,16 @@ test("session.shell runs a host dev shell and stashes output for the next prompt
   const response = await pending;
   expect(response.status).toBe(204);
 
+  expect(preview).toMatchObject([
+    { type: "session.shell.started", data: { shell: { command: "ls -la" } } },
+    { type: "session.shell.ended", data: { output: { output: "file1\nfile2\ndone\n" } } },
+  ]);
+  const reload = await value.handle(
+    new Request("http://poracode.invalid/api/session/ses_thread-1/message"),
+  );
+  expect(await reload.json()).toMatchObject({
+    data: [{ type: "shell", output: { output: "file1\nfile2\ndone\n" } }],
+  });
   // The next real prompt carries the stashed output once.
   await value.handle(
     new Request("http://poracode.invalid/api/session/ses_thread-1/prompt", {
@@ -234,4 +254,113 @@ test("session.shell refuses while launching and on virtual subsessions", async (
     }),
   );
   expect(missing.status).toBe(404);
+});
+
+function shellHarness(
+  sendThreadInput: (input: { prompt: string; segments?: unknown }) => Promise<unknown>,
+) {
+  let feed: (chunk: string) => void = () => {};
+  let chunks: string[] = [];
+  const { value, events } = S.router(
+    S.promptClient({
+      startShell: async () => {},
+      closeShell: async () => {},
+      writeTerminal: async ({ threadId, data }: { threadId: string; data: string }) => {
+        if (data === "exit\r") {
+          for (const chunk of chunks) feed(chunk);
+          value.handleRemoteEvent({ type: "thread-exited", threadId, exitCode: 17 });
+        }
+      },
+      sendThreadInput,
+    }),
+    S.bootstrap.home,
+    undefined,
+    undefined,
+    {
+      watchTerminal: (_, onOutput) => {
+        feed = onOutput;
+      },
+    },
+  );
+  const request = (path: string, body?: object) =>
+    value.handle(
+      new Request(
+        "http://test/api/session/ses_thread-1/" + path,
+        body ? { method: "POST", body: JSON.stringify(body) } : {},
+      ),
+    );
+  return {
+    events,
+    shell: async (command: string, output: string[]) => {
+      chunks = output;
+      expect((await request("shell", { command })).status).toBe(204);
+    },
+    send: () => request("prompt", { text: "continue" }),
+    reload: async () => (await (await request("message")).json()).data,
+  };
+}
+
+test("a failed shell handoff survives retry and consumes only the submitted preview", async () => {
+  const started = Promise.withResolvers<void>(),
+    finish = Promise.withResolvers<void>();
+  const sent: { prompt: string; segments?: unknown }[] = [];
+  const harness = shellHarness(async (input) => {
+    sent.push(input);
+    if (sent.length === 1) throw new Error("offline");
+    if (sent.length === 2) {
+      started.resolve();
+      await finish.promise;
+    }
+  });
+  await harness.shell("first", ["OUTPUT-1"]);
+  expect((await harness.send()).status).toBe(500);
+  expect(await harness.reload()).toMatchObject([{ command: "first", exit: 17 }]);
+  const retry = harness.send();
+  await started.promise;
+  try {
+    await harness.shell("second", ["OUTPUT-2"]);
+  } finally {
+    finish.resolve();
+  }
+  expect((await retry).status).toBe(200);
+  expect(sent[1].prompt).toBe(sent[0].prompt);
+  expect(sent[1].prompt).toContain("OUTPUT-1");
+  expect(sent[1].segments).toBeUndefined();
+  expect(await harness.reload()).toMatchObject([{ command: "second" }]);
+  expect((await harness.send()).status).toBe(200);
+  expect(sent[2].prompt).toContain("OUTPUT-2");
+  expect(sent[2].prompt).not.toContain("OUTPUT-1");
+  expect(await harness.reload()).toEqual([]);
+});
+
+test("shell tails preserve complete Unicode and exclude split CSI and OSC sequences", async () => {
+  const harness = shellHarness(async () => {});
+  let result: unknown;
+  harness.events.emit = (e) => {
+    if (e.type === "session.shell.ended") result = e.data;
+  };
+  const tail = "x".repeat(65535);
+  await harness.shell("long", [
+    "a".repeat(131073),
+    "\x1b]0;",
+    "hidden".repeat(25000),
+    "\x1b",
+    "\\",
+    "\x1b[3",
+    "1m",
+    "🧪",
+    tail,
+  ]);
+  const output = "[earlier shell output omitted]\n" + tail;
+  expect(result).toMatchObject({ shell: { exit: 17 }, output: { output, truncated: true } });
+  expect((await harness.reload())[0]).toMatchObject({ exit: 17, output: { output } });
+  await harness.shell("osc", [
+    "\x1b]0;",
+    "hidden".repeat(25000),
+    "\x07",
+    "\x1b[3",
+    "2m",
+    "visible 🧪",
+  ]);
+  expect((await harness.reload())[0].output.output).toBe("visible 🧪");
 });

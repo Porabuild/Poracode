@@ -17,12 +17,12 @@ import {
   messageItemPayloadSchema,
   modelSwitchItemPayloadSchema,
   providerHandoffItemPayloadSchema,
-  reasoningItemPayloadSchema,
 } from "@/shared/contracts/runtimeEvent";
 import { isThreadTurnActive, type Thread } from "@/shared/contracts";
 import type { PersistedCompletedTurn, PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import { z } from "zod";
 import { bounded, mapToolItem, PORACODE_ITEM_KEY, record, stringValue } from "./toolMapping";
+import { assistantItemText, reasoningItemText } from "./itemText";
 import { messageId } from "./ids";
 
 /** Names the runtime item a notice came from, so the transcript can present it as the desktop does. */
@@ -51,9 +51,10 @@ export function historyMessages(
   const lastTurnStarted = includeLatestIdle
     ? timestampOrUndefined(thread.lastTurnStartedAt)
     : undefined;
-  const lastTurnEnded = includeLatestIdle
-    ? timestampOrUndefined(thread.lastTurnEndedAt)
-    : undefined;
+  const lastTurnEnded =
+    includeLatestIdle && !isThreadTurnActive(thread.status)
+      ? timestampOrUndefined(thread.lastTurnEndedAt)
+      : undefined;
   // A non-completed tool item is live only while its turn is still running and
   // it sits after the last user message; anything older (an interrupted or
   // ended turn) projects as a terminal row like the desktop's plain items.
@@ -169,27 +170,18 @@ export function historyMessages(
     if (anchoredTurn && segmentTurn === undefined) segmentTurn = anchoredTurn;
 
     if (item.type === "assistant_message") {
-      const payload = messageItemPayloadSchema.safeParse(item.payload);
-      const streamed = item.streams.assistant_text;
-      const text =
-        payload.success && payload.data.displayAuthoritative
-          ? payload.data.content
-              .filter((block) => block.kind === "text")
-              .map((block) => block.text)
-              .join("")
-          : (streamed ?? "");
-      if (text || (payload.success && payload.data.displayAuthoritative))
-        currentAssistant(item).content.push({ type: "text", text: bounded(text) });
+      const text = assistantItemText(item);
+      if (text !== undefined || (turnLive && item.state !== "completed" && index > lastUserIndex))
+        currentAssistant(item).content.push({ type: "text", text: text ?? "" });
       continue;
     }
 
     if (item.type === "reasoning") {
-      const payload = reasoningItemPayloadSchema.safeParse(item.payload);
+      const text = reasoningItemText(item);
+      if (!text && item.state !== "completed") continue;
       const part: SessionMessageAssistantReasoning = {
         type: "reasoning",
-        text: bounded(
-          item.streams.reasoning_text || (payload.success ? payload.data.summary : "") || "",
-        ),
+        text,
         ...(item.state === "completed" && lastTurnEnded !== undefined
           ? { time: { created: lastTurnStarted ?? fallbackTime, completed: lastTurnEnded } }
           : {}),
@@ -389,6 +381,12 @@ export async function historyMessagePage(
   fetchPage: (beforePosition: number | undefined, pageSize: number) => Promise<RuntimeItemsPage>,
   options?: {
     includeItem?: (item: PersistedRuntimeItem) => boolean;
+    currentStatus?: () => Thread["status"];
+    onLatest?: (
+      items: readonly PersistedRuntimeItem[],
+      messages: readonly SessionMessageInfo[],
+      status: Thread["status"],
+    ) => void;
     completedTurns?: readonly PersistedCompletedTurn[];
   },
 ): Promise<MessageListOutput> {
@@ -416,13 +414,15 @@ export async function historyMessagePage(
       nextCursor === null ||
       (newestFirst.length > previousLength && newestFirst.at(-1)?.type === "user_message")
     ) {
+      const status = options?.currentStatus?.() ?? thread.status;
       const data = historyMessages(
-        thread,
+        status === thread.status ? thread : { ...thread, status },
         newestFirst.reverse(),
         cursor === undefined,
         options?.completedTurns,
       );
-      if (nextCursor === null || data.length >= limit)
+      if (nextCursor === null || data.length >= limit) {
+        if (cursor === undefined) options?.onLatest?.(newestFirst, data, status);
         return {
           data,
           cursor: {
@@ -430,6 +430,7 @@ export async function historyMessagePage(
             next: nextCursor === null ? null : encodeHistoryCursor(thread.id, nextCursor),
           },
         };
+      }
       newestFirst.reverse();
     }
     beforePosition = nextCursor;

@@ -44,6 +44,15 @@ Package manifests are reduced to the required exports and runtime dependencies s
 - `tui/src/main.ts` passes the paired server ID as `storageKey` for tabs and terminal selections. Local files keep their previous names. Remote layouts start separately. The adapter returns location-scoped empty flags and an empty OpenCode job list (host tasks remain shells).
 - Transcript hooks coexist with Find, the resize window and rich-media groups. The host manages compaction and Find anchors, while claimed rows use the same session disclosure store. Masked form fields continue to show bullets while submitting the original answer.
 
+### Poracode host integration
+
+- `packages/client/src/solid/data.ts` leaves follow-up admission to host events and retracts provisional rows when a send races the start of a turn. `packages/client/src/promise/generated/client.ts` reads explicitly marked adapter errors even for statuses outside the OpenCode endpoint declaration.
+- `packages/tui/src/app.tsx` reserves `/pair` for the bundled server picker and passes the server storage key to `util/presentation.ts` for the continuation command. `routes/session/index.tsx` preserves tabs on transient sync errors.
+- `packages/tui/src/util/permission.ts` shows approval inputs and reasons in both permission layouts. `feature-plugins/system/diff-viewer.tsx` retains the Home location through review. `plugin/api.tsx` and `ui/dialog-select.tsx` show clipped descriptions in the selected row's detail area and mark truncation.
+
+- `packages/client/src/solid/data.ts` tolerates minimal prompt acknowledgements and treats a replacement reasoning snapshot as a live update until completion. The bundled Solid preload returns proxies. `packages/client/test/solid-eviction.test.ts` and `solid-pending-status.test.ts` unwrap those proxies for Bun's structural matcher, preserving the original expected data.
+- `packages/tui/package.json` exports the shared terminal dimensions hook for the draft composer. `ui/dialog-select.tsx` includes the clipped detail area in classic layouts and clips the inline description at the end. `util/permission.ts` formats the approval directory and bounds the generic input preview.
+
 ### Retained customizations
 
 - The command and model pickers use Fuzzysort 4 snapshots and include every matching row in keyboard navigation. The prompt autocomplete keeps its ten-result cap and its file-line-range handling.

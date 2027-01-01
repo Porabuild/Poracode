@@ -1,6 +1,7 @@
+import { SessionMessage } from "@opencode/schema/session-message";
 import { json, record } from "./helpers";
 import { resolveProjectLocation } from "@/shared/worktree";
-import { stripAnsiPreservingLayout } from "@/shared/ansi";
+import { shellOutput } from "./shellOutput";
 import { threadId } from "../ids";
 import { openCodeEvent } from "../events";
 import type { RouteArgs, RouterContext } from "./context";
@@ -129,7 +130,9 @@ export async function handleShellRoutes({
       currentProject.location,
       remoteThread.worktreePath,
     );
-    let output = "";
+    const output = shellOutput();
+    let exit: number | undefined;
+    const started = Date.now();
     try {
       await input.client.startShell({ shellId, projectLocation: shellLocation });
     } catch (error) {
@@ -143,20 +146,18 @@ export async function handleShellRoutes({
         400,
       );
     }
-    const done = new Promise<void>((resolve) => {
-      pendingShellExits.set(shellId, resolve);
+    const done = new Promise<number | undefined>((resolve) => {
+      pendingShellExits.set(shellId, (code) => resolve(code));
     });
     const timer = setTimeout(() => {
       pendingShellTimeouts.add(shellId);
       pendingShellExits.get(shellId)?.();
     }, 120_000);
     try {
-      input.watchTerminal?.(shellId, (data) => {
-        output += data;
-      });
+      input.watchTerminal?.(shellId, output.append);
       await input.client.writeTerminal({ threadId: shellId, data: `${command}\r` });
       await input.client.writeTerminal({ threadId: shellId, data: "exit\r" });
-      await done;
+      exit = await done;
     } finally {
       clearTimeout(timer);
       pendingShellExits.delete(shellId);
@@ -165,32 +166,64 @@ export async function handleShellRoutes({
     }
     const timedOut = pendingShellTimeouts.has(shellId);
     pendingShellTimeouts.delete(shellId);
-    let text = stripAnsiPreservingLayout(output);
-    const cap = 64 * 1024;
-    if (text.length > cap) text = text.slice(-cap);
-    if (timedOut) text += "\n[timed out]";
-    // A synthetic completed bash part — TUI-local, the host transcript
-    // doesn't get it.
-    const messageID = `msg_shell-${crypto.randomUUID()}`;
+    const { text: captured, truncated } = output.finish();
+    const text = timedOut ? captured + "\n[timed out]" : captured;
+    const outcome = exit === undefined ? {} : { exit };
+    // Publish a complete shell row. A tool completion without an owning
+    // assistant step is ignored by the OpenCode store.
+    const shell = {
+      id: `sh_${shellId}`,
+      command,
+      cwd: directoryOf(shellLocation),
+      shell: "",
+      file: "",
+      metadata: {},
+      time: { started },
+    };
+    const options = () => ({
+      location: { directory: shell.cwd },
+      durable: {
+        aggregateID: shellSession,
+        seq: input.events.nextDurableSequence(shellSession),
+        version: 1 as const,
+      },
+    });
+    const preview = openCodeEvent(
+      "session.shell.started",
+      {
+        sessionID: shellSession,
+        shell: { ...shell, status: "running" },
+      },
+      options(),
+    );
+    input.events.emit(preview);
+    const size = Buffer.byteLength(text);
+    const result = { output: text, cursor: size, size, truncated };
+    const status = timedOut ? "timeout" : "exited";
+    const completed = Date.now();
     input.events.emit(
       openCodeEvent(
-        "session.tool.success",
+        "session.shell.ended",
         {
           sessionID: shellSession,
-          assistantMessageID: messageID,
-          id: `part_${crypto.randomUUID()}`,
-          content: [{ type: "text", text }],
-          executed: true,
+          shell: { ...shell, status, ...outcome, time: { started, completed } },
+          output: result,
         },
-        {
-          location: { directory: input.bootstrap.directory },
-          durable: { aggregateID: messageID, seq: 1, version: 2 },
-        },
+        options(),
       ),
     );
     // One-shot context hand-off: the next real prompt carries the output.
     const stash = shellStash.get(shellSession) ?? [];
-    stash.push({ command, output: text });
+    stash.push({
+      id: SessionMessage.ID.fromEvent(preview.id),
+      time: { created: started, completed },
+      type: "shell",
+      shellID: shell.id,
+      command,
+      status,
+      ...outcome,
+      output: result,
+    });
     shellStash.set(shellSession, stash.slice(-3));
     return new Response(null, { status: 204 });
   }

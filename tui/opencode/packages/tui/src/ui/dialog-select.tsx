@@ -71,7 +71,7 @@ export interface DialogSelectProps<T> {
   searchInTitle?: boolean
   /** Placeholder for the search input while it replaces the title, e.g. "Search models". */
   titlePlaceholder?: string
-  /** Under the "new-designs" experiment, show a selected row's description in the detail area when it clips on the row. */
+  /** Show a selected row's description in the detail area when it clips on the row. */
   clippedDescriptionDetail?: boolean
 }
 
@@ -308,17 +308,26 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   const canShowClippedDetail = createMemo(
     () => props.clippedDescriptionDetail === true && rowTextWidth() >= 10 && limit() > 0 && detailMaxRows() > 0,
   )
-  const optionClippedDetail = (option: DialogSelectOption<T>) => {
-    if (!canShowClippedDetail() || option.detail !== undefined || option.titleView !== undefined) return undefined
-    const description = optionDescription(option)
-    if (!description) return undefined
+  // poracode: truncate from the end so the selected row's detail,
+  // rather than the inline ellipsis, exposes the rest of the description.
+  const descriptionWidth = (option: DialogSelectOption<T>) => {
     const footer = optionFooter(option)
     const trailing =
       typeof footer === "string" && footer.length > 0
         ? Math.max(0, stringWidth(footer) - (option.footerOverhang ?? 0)) + 1
         : 0
-    if (stringWidth(formatRowTitle(option)) + 1 + stringWidth(description) <= rowTextWidth() - trailing)
-      return undefined
+    return rowTextWidth() - trailing - stringWidth(formatRowTitle(option)) - 1
+  }
+  const rowDescription = (option: DialogSelectOption<T>) => {
+    const value = optionDescription(option)
+    return props.clippedDescriptionDetail && value && !option.titleView
+      ? Locale.truncateWidth(value, descriptionWidth(option))
+      : value
+  }
+  const optionClippedDetail = (option: DialogSelectOption<T>) => {
+    if (!canShowClippedDetail() || option.detail !== undefined || option.titleView !== undefined) return undefined
+    const description = optionDescription(option)
+    if (!description || stringWidth(description) <= descriptionWidth(option)) return undefined
     return description
   }
   const hasDetail = createMemo(() =>
@@ -871,7 +880,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                       footerOverhang={option.footerOverhang}
                       titleWidth={option.titleWidth}
                       truncateTitle={option.truncateTitle}
-                      description={optionDescription(option)}
+                      description={rowDescription(option)}
                       active={active()}
                       current={current()}
                       activeBackground={option.bg}
@@ -886,7 +895,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
             </For>
           </scrollbox>
           {/* Reserved whenever any option has a detail, so the dialog does not resize as the selection moves. */}
-          <Show when={newDesigns() && hasDetail()}>
+          <Show when={(newDesigns() || props.clippedDescriptionDetail) && hasDetail()}>
             <box paddingTop={1} paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET} flexShrink={0}>
               <Show
                 when={detailView()}
@@ -1018,6 +1027,7 @@ function DialogSelectRow(props: {
         attributes={props.active && !newDesigns() ? TextAttributes.BOLD : undefined}
         overflow="hidden"
         wrapMode="none"
+        truncate
       >
         {props.titleView ?? formatRowTitle(props)}
         <Show when={props.description}>

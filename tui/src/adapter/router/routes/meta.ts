@@ -17,6 +17,7 @@ export async function handleMetaRoutes({
       version: input.bootstrap.appVersion,
       pid: process.pid,
       urls: [],
+      capabilities: { persistentPty: false },
       paths: { tmp: input.bootstrap.home },
     };
     return json(output);

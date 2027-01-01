@@ -48,6 +48,8 @@ const result = await Bun.build({
   external: ["@opencode/simulation/frontend"],
   compile: {
     target: "bun-windows-x64",
+    autoloadBunfig: false,
+    autoloadDotenv: false,
     outfile,
   },
 });

@@ -1,3 +1,6 @@
+import { findKnownWorktree } from "../projects";
+import { resolveProjectLocation } from "@/shared/worktree";
+import { samePath } from "../../paths";
 import { Buffer } from "node:buffer";
 import { z } from "zod";
 import { gitFileStatus, json, parseGitDiff, record } from "../helpers";
@@ -31,8 +34,23 @@ export async function handleFileRoutes({
 }: RouteArgs): Promise<Response | undefined> {
   const { input, createdWorktrees, resolveProject, requestLocation } = ctx;
 
+  // Keep the project root for worktree administration, but scope file
+  // and Git reads to a checkout known to the host, never an arbitrary URL.
+  const checkout = async () => {
+    const project = await resolveProject();
+    const directory = requestLocation(url).directory;
+    if (samePath(ctx.directoryOf(project.location), directory)) return project.location;
+    const known = findKnownWorktree(ctx, directory, project.id);
+    const launch =
+      project.id === input.bootstrap.projectId && samePath(directory, input.bootstrap.directory);
+    return resolveProjectLocation(
+      project.location,
+      known?.worktreePath ?? (launch ? input.bootstrap.directory : undefined),
+    );
+  };
+
   if (path === "/api/fs/find" && method === "GET") {
-    const current = await resolveProject();
+    const projectLocation = await checkout();
     const limitValue = Number(url.searchParams.get("limit"));
     const limit = Number.isFinite(limitValue) ? Math.max(1, Math.min(200, limitValue)) : 50;
     const result = z
@@ -48,7 +66,7 @@ export async function handleFileRoutes({
       })
       .parse(
         await input.client.callRemoteProcedure("searchProjectFiles", {
-          projectLocation: current.location,
+          projectLocation,
           query: url.searchParams.get("query") ?? "",
           limit,
         }),
@@ -61,11 +79,11 @@ export async function handleFileRoutes({
   }
   const fileReadMatch = path.match(/^\/api\/fs\/read\/(.+)$/u);
   if (fileReadMatch && method === "GET") {
-    const current = await resolveProject();
+    const projectLocation = await checkout();
     const filePath = decodeURIComponent(fileReadMatch[1]!);
     const result = readProjectFileResultSchema.parse(
       await input.client.callRemoteProcedure("readProjectFile", {
-        projectLocation: current.location,
+        projectLocation,
         path: filePath,
       }),
     );
@@ -83,11 +101,11 @@ export async function handleFileRoutes({
     );
   }
   if ((path === "/api/file" || path === "/api/fs/list") && method === "GET") {
-    const current = await resolveProject();
+    const projectLocation = await checkout();
     const directoryPath = url.searchParams.get("path") ?? "";
     const result = listProjectTreeResultSchema.parse(
       await input.client.callRemoteProcedure("listProjectTree", {
-        projectLocation: current.location,
+        projectLocation,
         directoryPath,
       }),
     );
@@ -99,10 +117,10 @@ export async function handleFileRoutes({
   }
   if (path === "/api/vcs" && method === "GET") {
     try {
-      const current = await resolveProject();
+      const projectLocation = await checkout();
       const snapshot = gitProjectSnapshotResultSchema.parse(
         await input.client.callRemoteProcedure("gitProjectSnapshot", {
-          projectLocation: current.location,
+          projectLocation,
         }),
       );
       const output: VcsGetOutput = {
@@ -129,10 +147,10 @@ export async function handleFileRoutes({
     } satisfies VcsBaseOutput);
   if (path === "/api/vcs/status" && method === "GET") {
     try {
-      const current = await resolveProject();
+      const projectLocation = await checkout();
       const status = gitStatusResultSchema.parse(
         await input.client.callRemoteProcedure("getGitStatus", {
-          projectLocation: current.location,
+          projectLocation,
         }),
       );
       const data: VcsStatusOutput["data"] = [...status.staged, ...status.unstaged].map(
@@ -153,10 +171,10 @@ export async function handleFileRoutes({
   }
   if (path === "/api/vcs/branch" && method === "GET") {
     try {
-      const current = await resolveProject();
+      const projectLocation = await checkout();
       const branches = gitBranchListResultSchema.parse(
         await input.client.callRemoteProcedure("gitListBranches", {
-          projectLocation: current.location,
+          projectLocation,
           includeRemote: true,
         }),
       );
@@ -180,11 +198,11 @@ export async function handleFileRoutes({
   }
   if (path === "/api/vcs/diff" && method === "GET") {
     try {
-      const current = await resolveProject();
+      const projectLocation = await checkout();
       const mode = url.searchParams.get("mode");
       const result = gitDiffResultSchema.parse(
         await input.client.callRemoteProcedure("getGitDiff", {
-          projectLocation: current.location,
+          projectLocation,
           staged: mode === "committed",
         }),
       );

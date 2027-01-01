@@ -1,13 +1,9 @@
-import type { OpenCodeEvent, PermissionReply } from "@opencode/client";
-import type { RemoteDesktopClient } from "@/shared/remote/client";
 import { TUI_LAST_MODEL_VERSION } from "@/shared/tuiBootstrap";
-import type { TuiBootstrap } from "../bootstrap";
-import { EventStreamHub, type ThreadEventContext } from "./events";
 import { createRouterState } from "./router/state";
 import { createRevert, handleRevertRoutes } from "./router/revert";
 import { createInbox, handleInboxRoutes } from "./router/inbox";
 import { createGoals } from "./router/goals";
-import { createRepositories, type LaunchRepositoryChoice } from "./router/repositories";
+import { createRepositories } from "./router/repositories";
 import { createCheckpoints } from "./router/checkpoints";
 import { createShells, handleShellRoutes } from "./router/shells";
 import { createSubagents } from "./router/subagents";
@@ -17,7 +13,7 @@ import { createThreads } from "./router/threads";
 import { createProjects } from "./router/projects";
 import { createRequests, handleRequestRoutes } from "./router/requests";
 import { createPrompt } from "./router/prompt";
-import type { RouteArgs, RouterContext } from "./router/context";
+import type { RouteArgs, RouterContext, RouterInput } from "./router/context";
 import { handleMetaRoutes } from "./router/routes/meta";
 import { handleCatalogRoutes } from "./router/routes/catalog";
 import { handleFileRoutes } from "./router/routes/files";
@@ -27,31 +23,14 @@ import { handleFallbackRoutes } from "./router/routes/fallback";
 import { createRemoteEvents } from "./router/remoteEvents";
 import { createFacade } from "./router/facade";
 import { createCrews } from "./router/crewFacade";
-import { json, record } from "./router/helpers";
+import { RemoteClientError } from "@/shared/remote/clientErrors";
+import { failure, json, record } from "./router/helpers";
 import { logAdapterDebug, logAdapterError, summarizeAdapterInput } from "./diagnostics";
 
 // Version 1 stays additive; unknown future versions must not be overwritten.
 export const LAST_MODEL_VERSION = TUI_LAST_MODEL_VERSION;
 
-export function createRouter(input: {
-  bootstrap: TuiBootstrap;
-  client: RemoteDesktopClient;
-  events: EventStreamHub;
-  setThreadInterests: (ids: readonly string[]) => void | Promise<void>;
-  /** Test seams for the cold-start status poll (ms). */
-  statusPollIntervalMs?: number;
-  statusPollDeadlineMs?: number;
-  watchTerminal?: (id: string, onOutput: (data: string) => void) => void;
-  unwatchTerminal?: (id: string) => void;
-  translate: (event: unknown) => OpenCodeEvent[];
-  recordPermissionReply: (threadId: string, requestId: string, reply: PermissionReply) => void;
-  recordFormRequest: (threadId: string, requestId: string) => string;
-  forgetFormRequest: (threadId: string, requestId: string) => void;
-  resetThread: (threadId: string) => void;
-  hasActiveRun: (sessionID: string) => boolean;
-  registerThreadContext: (threadId: string, context: ThreadEventContext) => void;
-  launchRepositories?: LaunchRepositoryChoice;
-}) {
+export function createRouter(input: RouterInput) {
   const ctx = createRouterState(input) as RouterContext;
   // Sequential assigns: prompt.ts destructures ctx at factory-eval time, so
   // every earlier factory's members must already be on ctx when it runs.
@@ -141,22 +120,22 @@ export function createRouter(input: {
       );
       if (response !== undefined) return response;
     } catch (error) {
+      const remote = error instanceof RemoteClientError ? error : undefined;
+      const status = remote && remote.status >= 400 && remote.status < 600 ? remote.status : 500;
       await logAdapterError({
         home: input.bootstrap.home,
         method,
         route: path,
-        responseStatus: 500,
+        responseStatus: status,
         input: inputSummary,
         error,
       }).catch(() => undefined);
-      return json(
+      return failure(
         {
-          error: {
-            code: "adapter_error",
-            message: error instanceof Error ? error.message : String(error),
-          },
+          code: remote?.code ?? "adapter_error",
+          message: error instanceof Error ? error.message : String(error),
         },
-        500,
+        status,
       );
     }
     await logAdapterError({
@@ -194,6 +173,15 @@ export function createRouter(input: {
     ...publicFacade,
     handle,
     handleRemoteEvent,
+    reconnect() {
+      // Events missed during the outage may have ended turns, replaced
+      // approvals or drained queued work. Rebuild projections on resync.
+      ctx.states.clear();
+      ctx.inbox.clear();
+      ctx.pending.clear();
+      input.resetRuntime();
+      input.events.resync();
+    },
     // Plugin calls bypass `handle`; run them in their session's project.
     composerState: (...args: Parameters<typeof composerState>) =>
       ctx.runInSessionScope(args[0], () => composerState(...args)),

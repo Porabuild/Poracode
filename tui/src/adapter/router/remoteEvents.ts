@@ -1,7 +1,8 @@
+import type { OpenCodeEvent } from "@opencode/client";
 import { parseTuiModel, tuiModelKey } from "./modelRuntime";
 import { threadConfigSchema, threadStatusSchema, type Thread } from "@/shared/contracts";
 import { remoteThreadsChangedEventSchema } from "@/shared/remote/protocol/resources";
-import { sessionId } from "../ids";
+import { sessionId, threadId } from "../ids";
 import { logAdapterDebug } from "../diagnostics";
 import { openCodeEvent } from "../events";
 import { selectPermissionOption } from "../permissions";
@@ -62,7 +63,7 @@ export function createRemoteEvents(ctx: RouterContext) {
       return;
     }
     if (value.type === "thread-follow-up-queue" && typeof value.threadId === "string") {
-      updateInboxQueue(value.threadId, value.queue ?? null);
+      updateInboxQueue(value.threadId, value.queue);
       return;
     }
     if (typeof value.threadId === "string") {
@@ -125,7 +126,9 @@ export function createRemoteEvents(ctx: RouterContext) {
         agent: config.data.mode === "plan" ? "plan" : "build",
         providerID: choice.providerID,
         model: tuiModelKey(choice.model, choice.runtimeVariant),
-        location: { directory: input.bootstrap.directory },
+        location: {
+          directory: threadCache.get(value.threadId)?.worktreePath ?? input.bootstrap.directory,
+        },
       });
     }
     const rememberRequest = (thread: unknown, runtime: unknown) => {
@@ -161,7 +164,9 @@ export function createRemoteEvents(ctx: RouterContext) {
     }
     // A watched dev shell exiting unblocks the session.shell waiter.
     if (value.type === "thread-exited" && typeof value.threadId === "string")
-      pendingShellExits.get(value.threadId)?.();
+      pendingShellExits.get(value.threadId)?.(
+        typeof value.exitCode === "number" ? value.exitCode : undefined,
+      );
     if (value.type === "thread-runtime-events" && Array.isArray(value.events)) {
       for (const runtime of value.events) {
         rememberRequest(value.threadId, runtime);
@@ -181,7 +186,20 @@ export function createRemoteEvents(ctx: RouterContext) {
         }
       }
     }
-    for (const translated of input.translate(event)) input.events.emit(translated);
+    for (const translated of input.translate(event)) publishTranslated(translated);
+  };
+  const publishTranslated = (translated: OpenCodeEvent) => {
+    if (
+      translated.type === "session.execution.succeeded" ||
+      translated.type === "session.execution.interrupted" ||
+      translated.type === "session.execution.failed"
+    ) {
+      states.set(
+        threadId(translated.data.sessionID),
+        translated.type === "session.execution.failed" ? "error" : "idle",
+      );
+    }
+    input.events.emit(translated);
   };
 
   async function refreshChangedThreads(threadIds: readonly string[], deleted = false) {
@@ -214,9 +232,9 @@ export function createRemoteEvents(ctx: RouterContext) {
         : undefined;
       const eventLocation = {
         location: {
-          directory: changedProject
-            ? directoryOf(changedProject.location)
-            : input.bootstrap.directory,
+          directory:
+            after?.worktreePath ??
+            (changedProject ? directoryOf(changedProject.location) : input.bootstrap.directory),
         },
       };
       if (!before && after) {
@@ -315,5 +333,5 @@ export function createRemoteEvents(ctx: RouterContext) {
   // over HTTP. sessionOptions returns the provider's advertised choices;
   // setSessionOptions validates them, updates the session, and persists via
   // the last-model file.
-  return { handleRemoteEvent, refreshChangedThreads };
+  return { handleRemoteEvent, publishTranslated, refreshChangedThreads };
 }

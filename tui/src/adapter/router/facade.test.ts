@@ -166,7 +166,7 @@ test("sessionActions returns [] on unsupported hosts and refuses virtual subsess
   await expect(value.invokeSessionAction("ses_thread-1__task-1", "x")).rejects.toThrow("read-only");
 });
 
-test("archivedThreads returns only archived gui threads for the project", async () => {
+test("pickerThreads returns only archived gui threads for the project", async () => {
   const client = S.promptClient({
     boundedThreadListPage: async ({ cursor }: { cursor?: string }) => ({
       negotiation: "bounded",
@@ -187,7 +187,7 @@ test("archivedThreads returns only archived gui threads for the project", async 
     agentStatuses: async () => ({ windows: [], wsl: [] }),
   });
   const { value } = S.router(client);
-  const archived = await value.archivedThreads();
+  const archived = await value.pickerThreads(true);
   expect(archived.map((entry) => entry.id)).toEqual(["t-arch"]);
 });
 

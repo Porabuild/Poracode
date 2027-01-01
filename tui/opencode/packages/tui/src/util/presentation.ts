@@ -16,7 +16,7 @@ export type SessionEpilogue = {
 }
 
 // Printed after the TUI closes.
-export function epilogue(input: { readonly session?: SessionEpilogue; readonly updatedVersion?: string }) {
+export function epilogue(input: { readonly server?: string; readonly session?: SessionEpilogue; readonly updatedVersion?: string }) {
   if (!input.session && !input.updatedVersion) return
   // poracode: strokes stay bold on the terminal's own foreground so the art
   // remains legible after the TUI exits; shadow and the Pora dot are truecolor
@@ -47,7 +47,7 @@ export function epilogue(input: { readonly session?: SessionEpilogue; readonly u
     ...(input.session
       ? [
           row("Session", input.session.title),
-          row("Continue", `poracode tui --session ${input.session.sessionID}`),
+          row("Continue", `poracode tui${input.server ? ` --server ${input.server}` : ""} --session ${input.session.sessionID}`),
           "",
         ]
       : []),

@@ -24,6 +24,7 @@ import {
 import { REMOTE_OPERATOR_SCOPES } from "@/shared/remote/protocol/core";
 import {
   RemoteDesktopClient,
+  isRefusedRefreshGrantError,
   type RemoteFetch,
   type RemoteTokenSnapshot,
 } from "@/shared/remote/client";
@@ -381,8 +382,11 @@ export async function connectRemoteSession(home: string) {
     },
   });
   try {
-    await client.refreshTokens();
+    if (!(await client.refreshTokens()))
+      throw new TuiReauthRequiredError("The saved TUI session is missing.");
   } catch (error) {
+    client.setTokenLifecycle(undefined);
+    if (!isRefusedRefreshGrantError(error)) throw error;
     throw new TuiReauthRequiredError(
       `The saved TUI session was rejected (${error instanceof Error ? error.message : String(error)}).`,
     );
@@ -459,6 +463,7 @@ export function connectRemoteSocket(
 ) {
   const reconnect = new RemoteSocketReconnectPolicy();
   const seen = new Map<string, number>();
+  let reconnecting = false;
   let socket: WebSocket | undefined;
   let interests: string[] = [];
   let interestWaiters: Array<{
@@ -559,6 +564,10 @@ export function connectRemoteSocket(
           throw new Error("Poracode event socket failed to open");
         reconnect.reset();
         publishInterests(websocket);
+        // Reload only once the transport is available. A sync during the
+        // outage fails and cannot pick up changes made while disconnected.
+        if (reconnecting) onResync();
+        reconnecting = true;
         const health = new RemoteSocketHealthMonitor<WebSocket>({
           isCurrent: (candidate) => socket === candidate,
           isOpen: (candidate) => candidate.readyState === WebSocket.OPEN,
@@ -574,7 +583,6 @@ export function connectRemoteSocket(
         const resyncAndClose = () => {
           seen.clear();
           resyncIssued = true;
-          onResync();
           websocket.close();
         };
         await new Promise<void>((resolve) => {
@@ -626,7 +634,7 @@ export function connectRemoteSocket(
         });
         clearInterval(heartbeat);
         health.reset();
-        if (!stopped && !resyncIssued) onResync();
+        if (!stopped) seen.clear();
       } catch (error) {
         if (error instanceof RemoteTlsPinError) {
           stopped = true;

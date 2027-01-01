@@ -13,7 +13,7 @@ export const bootstrap: TuiBootstrap = {
   version: TUI_BOOTSTRAP_VERSION,
   auth: "pairing",
   appVersion: "0.0.0",
-  home: "C:/poracode-tui",
+  home: join(tmpdir(), `poracode-tui-router-${crypto.randomUUID()}`),
   pairingUrl: "http://127.0.0.1:49152/#token=temporary",
   directory: "C:/repo",
   projectId: "project-1",
@@ -27,6 +27,7 @@ export function router(
   directory = bootstrap.directory,
   overrides: Partial<Parameters<typeof createRouter>[0]> = {},
 ) {
+  if (home === bootstrap.home) onTestFinished(() => rm(home, { recursive: true, force: true }));
   const events = new EventStreamHub();
   const contexts = new Map<string, ThreadEventContext>();
   const translator = createEventTranslator(contexts, () => 1);
@@ -36,11 +37,16 @@ export function router(
     events,
     setThreadInterests,
     translate: translator.translate,
+    recordPermissionRequest: translator.recordPermissionRequest,
+    forgetPermissionRequest: translator.forgetPermissionRequest,
     recordPermissionReply: translator.recordPermissionReply,
     recordFormRequest: translator.recordFormRequest,
     forgetFormRequest: translator.forgetFormRequest,
+    resetRuntime: translator.resetRuntime,
     resetThread: translator.resetThread,
     hasActiveRun: translator.hasActiveRun,
+    beginHistory: translator.beginHistory,
+    resumeTurn: translator.resumeTurn,
     registerThreadContext: (threadId, context) => contexts.set(threadId, context),
     ...overrides,
   });

@@ -1,0 +1,29 @@
+diff --git a/packages/client/test/solid-eviction.test.ts b/packages/client/test/solid-eviction.test.ts
+index fa48fde..83e5dcd 100644
+--- a/packages/client/test/solid-eviction.test.ts
++++ b/packages/client/test/solid-eviction.test.ts
+@@ -1,5 +1,6 @@
+ import { expect, test } from "bun:test"
+ import { createRoot } from "solid-js"
++import { unwrap } from "solid-js/store"
+ import { createData, type CreateDataInput } from "../src/solid"
+ import { OpenCode, type FormInfo, type OpenCodeEvent, type SessionInfo } from "../src/promise"
+ 
+@@ -41,7 +42,7 @@ test("evicts a whole family while preserving metadata and attention", async () =
+       durable: { aggregateID: "ses_parent", seq: 1, version: 1 },
+       data: { sessionID: "ses_parent", agent: "build" },
+     })
+-    expect(setup.data.session.message.list("ses_parent")).toMatchObject([{ type: "agent-switched" }])
++    expect(unwrap(setup.data.session.message.list("ses_parent"))).toMatchObject([{ type: "agent-switched" }])
+     await setup.data.session.message.sync("ses_parent")
+     expect(setup.data.session.message.list("ses_parent").map((item) => item.id)).toEqual(["msg_page"])
+     await setup.data.session.message.sync("ses_grandchild")
+@@ -139,7 +140,7 @@ test.each(["echo", "reject"] as const)("eviction preserves optimistic submission
+     const request = setup.data.session.prompt({ sessionID: "ses_child", id: "msg_local", text: "local" })
+     const settled = Promise.allSettled([request])
+     setup.data.session.evict("ses_parent")
+-    expect(setup.data.session.message.list("ses_child")).toMatchObject([{ id: "msg_local", text: "local" }])
++    expect(unwrap(setup.data.session.message.list("ses_child"))).toMatchObject([{ id: "msg_local", text: "local" }])
+     if (mode === "echo") setup.emit(enqueued("ses_child", "msg_local"))
+     release.resolve()
+     await settled

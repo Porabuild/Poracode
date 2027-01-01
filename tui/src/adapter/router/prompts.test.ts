@@ -934,7 +934,8 @@ test("a context-file switch extracts, uploads, and orders segments", async () =>
 test("a stashed shell output survives an @file mention exactly once", async () => {
   const shells: string[] = [];
   const watches = new Map<string, (data: string) => void>();
-  const sent: { prompt: string; segments?: { kind: string; content?: string }[] }[] = [];
+  const sent: { prompt: string; segments?: { kind: string; content?: string; path?: string }[] }[] =
+    [];
   const client = S.promptClient({
     startShell: async (input: { shellId: string }) => {
       shells.push(input.shellId);
@@ -946,7 +947,7 @@ test("a stashed shell output survives an @file mention exactly once", async () =
     }),
     sendThreadInput: async (input: {
       prompt: string;
-      segments?: { kind: string; content?: string }[];
+      segments?: { kind: string; content?: string; path?: string }[];
     }) => {
       sent.push(input);
       return {};
@@ -978,7 +979,10 @@ test("a stashed shell output survives an @file mention exactly once", async () =
       body: JSON.stringify({
         text: "look @file.md",
         files: [
-          { uri: "file:///C:/repo/file.md", mention: { start: 5, end: 13, text: "@file.md" } },
+          {
+            uri: pathToFileURL(join("C:/repo", "file.md")).href,
+            mention: { start: 5, end: 13, text: "@file.md" },
+          },
         ],
       }),
     }),
@@ -989,8 +993,10 @@ test("a stashed shell output survives an @file mention exactly once", async () =
   expect(request.prompt.startsWith("Shell output the user ran before this message:")).toBe(true);
   expect(request.prompt.split("Shell output the user ran").length - 1).toBe(1);
   expect(request.prompt).toContain("look");
+  expect(request.segments).toContainEqual({ kind: "file", path: "file.md" });
   expect(request.segments?.[0]?.kind).toBe("text");
   expect(request.segments?.[0]?.content).toContain("Shell output the user ran");
+  expect(request.segments?.map((segment) => segment.content).join("")).toContain("look");
 });
 test("a pending mcp toggle survives a provider switch into startThread", async () => {
   const thread = {

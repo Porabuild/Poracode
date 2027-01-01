@@ -6,6 +6,30 @@ import { parseSubSessionId, threadId } from "../ids";
 import { locationDirectory, pathContains, samePath } from "../paths";
 import type { RouterContext } from "./context";
 
+// Only host-registered threads and local drafts can establish ownership.
+// Directory routing also accepts descendants. File reads require the exact checkout.
+export function findKnownWorktree(ctx: RouterContext, directory: string, projectId?: string) {
+  for (const entry of ctx.threadCache.values()) {
+    if (matchesCheckout(entry, directory, projectId)) return entry;
+  }
+  for (const entry of ctx.sessions.values()) {
+    if (matchesCheckout(entry, directory, projectId)) return entry;
+  }
+}
+
+function matchesCheckout(
+  entry: { projectId: string; worktreePath?: string | undefined },
+  directory: string,
+  projectId: string | undefined,
+) {
+  return (
+    entry.worktreePath &&
+    (projectId === undefined
+      ? pathContains(entry.worktreePath, directory)
+      : entry.projectId === projectId && samePath(entry.worktreePath, directory))
+  );
+}
+
 const INVENTORY_TTL_MS = 30_000;
 
 /**
@@ -73,10 +97,8 @@ export function createProjects(ctx: RouterContext) {
     const projects = [...(await projectInventory()).values()];
     const exact = projects.find((value) => samePath(locationDirectory(value.location), directory));
     if (exact) return exact;
-    const worktree = [...ctx.threadCache.values()].find(
-      (value) => value.worktreePath && pathContains(value.worktreePath, directory),
-    );
-    if (worktree) return projectOfThread(worktree);
+    const worktree = findKnownWorktree(ctx, directory);
+    if (worktree) return (await projectById(worktree.projectId)) ?? current;
     const parent = projects
       .filter(
         (value) =>

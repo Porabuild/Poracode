@@ -248,3 +248,52 @@ test("saving as a new crew syncs the catalog and selects the saved id", async ()
   expect(harness.syncs).toEqual(["model", "provider"]);
   expect(harness.modelSets).toEqual([{ providerID: "poracode", modelID: "crew-new" }]);
 });
+
+test("pair uses the server picker, unarchive uses host history and provider creation opens the returned draft", async () => {
+  const harness = fakeContext({ type: "session", sessionID: "ses_old" });
+  const navigated: unknown[] = [];
+  const updated: unknown[] = [];
+  const provider = { id: "example", model: "m", label: "Example" };
+  const choices: unknown[] = [provider, "archived"];
+  Object.assign(harness.context.ui.router, { navigate: (route: unknown) => navigated.push(route) });
+  Object.assign(harness.context.ui.dialog, { select: async () => choices.shift() });
+  Object.assign(harness.context, {
+    client: {
+      session: {
+        create: async () => ({ id: "ses_draft" }),
+        update: async (input: unknown) => updated.push(input),
+      },
+    },
+  });
+  createPoracodePlugin({
+    adapter: fakeAdapter({
+      offeredProviders: async () => [provider],
+      pickerThreads: async (archived: boolean) =>
+        archived ? [{ id: "archived", title: "Old", updatedAt: "2026-01-01" }] : [],
+    }),
+  }).setup(harness.context);
+  const command = (id: string) =>
+    harness.layers.flatMap((layer) => layer.commands).find((item) => item.id === id)!;
+  expect(command("poracode.server.switch").slash?.name).toBe("pair");
+  await command("poracode.provider.switch").run();
+  expect(navigated).toEqual([{ type: "session", sessionID: "ses_draft" }]);
+  await command("poracode.session.unarchive").run();
+  expect(harness.dispatched).toEqual(["poracode.session.archived"]);
+  await command("poracode.session.archived").run();
+  expect(updated).toEqual([{ sessionID: "ses_archived", archived: false }]);
+});
+
+test("thread actions explain when the selected project is empty", async () => {
+  const harness = fakeContext({ type: "home" });
+  createPoracodePlugin({ adapter: fakeAdapter({ pickerThreads: async () => [] }) }).setup(
+    harness.context,
+  );
+  await harness.layers
+    .flatMap((layer) => layer.commands)
+    .find((item) => item.id === "poracode.session.rename")!
+    .run();
+  expect(harness.toasts).toContainEqual({
+    message: "No active threads in this project.",
+    variant: "info",
+  });
+});

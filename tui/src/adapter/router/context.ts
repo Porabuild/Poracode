@@ -1,6 +1,5 @@
 import type {
   OpenCodeEvent,
-  PermissionListOutput,
   PermissionReply,
   SessionInfo,
   SessionInboxUser,
@@ -41,11 +40,16 @@ export interface RouterInput {
   watchTerminal?: (id: string, onOutput: (data: string) => void) => void;
   unwatchTerminal?: (id: string) => void;
   translate: (event: unknown) => OpenCodeEvent[];
+  recordPermissionRequest: (threadId: string, requestId: string) => void;
+  forgetPermissionRequest: (threadId: string, requestId: string) => void;
   recordPermissionReply: (threadId: string, requestId: string, reply: PermissionReply) => void;
   recordFormRequest: (threadId: string, requestId: string) => string;
   forgetFormRequest: (threadId: string, requestId: string) => void;
   resetThread: (threadId: string) => void;
+  resetRuntime: () => void;
   hasActiveRun: (sessionID: string) => boolean;
+  beginHistory: ReturnType<typeof import("../events").createEventTranslator>["beginHistory"];
+  resumeTurn: ReturnType<typeof import("../events").createEventTranslator>["resumeTurn"];
   registerThreadContext: (threadId: string, context: ThreadEventContext) => void;
   /** `--repo`: the host makes a folder for every new thread of this project. */
   launchRepositories?: LaunchRepositoryChoice;
@@ -104,7 +108,6 @@ export interface RouterContext {
   pendingReverts: Map<string, { messageID: string; checkpointItemId: string }>;
   pending: Map<string, PendingRequest>;
   inbox: Map<string, InboxEntry>;
-  cancelledInboxIds: Set<string>;
   goals: Map<string, GoalItemPayload>;
   goalListeners: Set<(rawThreadId: string) => void>;
   createdWorktrees: Map<string, string>;
@@ -114,9 +117,9 @@ export interface RouterContext {
   finalizedAnchors: Set<string>;
   uncapturableAnchors: Set<string>;
   reconciling: Set<string>;
-  pendingShellExits: Map<string, () => void>;
+  pendingShellExits: Map<string, (code?: number) => void>;
   pendingShellTimeouts: Set<string>;
-  shellStash: Map<string, { command: string; output: string }[]>;
+  shellStash: Map<string, import("@opencode/client").SessionMessageShell[]>;
   sessionMcpPending: Map<string, Map<string, boolean>>;
   backgroundTasks: Map<string, Record<string, unknown>[]>;
   subagentSubscriptions: Set<string>;
@@ -291,10 +294,6 @@ export interface RouterContext {
     requestType: unknown,
     payload: unknown,
   ) => PendingRequest | undefined;
-  permissionItemFor: (
-    session: string,
-    pendingRequest: PendingRequest,
-  ) => PermissionListOutput[number];
   pendingRequestsForSession: (session: string) => Promise<PendingRequest[]>;
   pendingFormRequest: (session: string, rawFormID: string) => Promise<PendingRequest | undefined>;
   formFromPending: (request: PendingRequest) => ReturnType<typeof formInfoForRequest>;
@@ -356,6 +355,7 @@ export interface RouterContext {
   ) => Promise<{ info: SessionInfo; messages: unknown[] }>;
 
   // remoteEvents.ts
+  publishTranslated: (event: OpenCodeEvent) => void;
   handleRemoteEvent: (event: unknown) => void;
 
   // crewFacade.ts
@@ -399,7 +399,7 @@ export interface RouterContext {
   resumeQueue: (session: string) => Promise<{ resumed: boolean }>;
   sessionActions: (sessionID: string) => Promise<{ id: string }[]>;
   invokeSessionAction: (sessionID: string, actionId: string) => Promise<unknown>;
-  archivedThreads: () => Promise<Thread[]>;
+  pickerThreads: (archived: boolean, directory?: string) => Promise<Thread[]>;
   providerUsage: () => Promise<
     Awaited<ReturnType<NonNullable<RemoteDesktopClient["providerUsage"]>>> | undefined
   >;
@@ -417,7 +417,6 @@ export interface RouterContext {
   ) => Promise<{ status: number; error: { code: string; message: string } } | undefined>;
 
   // inbox.ts
-  inboxKey: (rawThreadId: string, id: string) => string;
   inboxEntry: (rawThreadId: string) => InboxEntry;
   inboxUserItem: (
     rawThreadId: string,
@@ -426,7 +425,7 @@ export interface RouterContext {
   ) => SessionInboxUser;
   emitInboxEvent: (
     rawThreadId: string,
-    type: "session.inbox.enqueued" | "session.inbox.delivered" | "session.inbox.cancelled",
+    type: "session.inbox.enqueued" | "session.inbox.cancelled",
     value: PendingSteerState,
     delivery: "steer" | "queue",
   ) => void;

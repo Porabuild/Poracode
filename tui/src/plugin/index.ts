@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui";
 import { createComponent, createSignal } from "solid-js";
+import { sessionId } from "../adapter/ids";
 import type { Adapter } from "../adapter";
 import { configureSessionOptions, configureSessionToggles } from "./composer/actions";
 import { registerComposerUi } from "./composer";
@@ -24,15 +25,18 @@ export function createPoracodePlugin(input: { adapter: Adapter }) {
   return Plugin.define({
     id: "poracode.core",
     setup(context) {
-      // Session select returns the session's SessionInfo so callers keep the id.
+      // The client cache contains only previously opened sessions.
       const pickSession = async (title: string) => {
-        const sessions = context.data.session.list();
-        if (sessions.length === 0) return undefined;
+        const sessions = await adapter.pickerThreads(false, context.location?.directory);
+        if (sessions.length === 0) {
+          context.ui.toast.show({ message: "No active threads in this project.", variant: "info" });
+          return undefined;
+        }
         return context.ui.dialog.select<string>({
           title,
           options: sessions.map((session) => ({
             title: session.title ?? session.id,
-            value: session.id,
+            value: sessionId(session.id),
           })),
         });
       };
@@ -138,13 +142,8 @@ export function createPoracodePlugin(input: { adapter: Adapter }) {
             title: "Unarchive thread",
             group: "Thread",
             palette: true,
-            run: async () => {
-              const sessionID = await pickSession("Unarchive which thread?");
-              if (!sessionID) return;
-              await context.client.session.update({
-                sessionID,
-                archived: false,
-              });
+            run: () => {
+              context.keymap.dispatch("poracode.session.archived");
             },
           },
           {
@@ -353,7 +352,7 @@ export function createPoracodePlugin(input: { adapter: Adapter }) {
             group: "Thread",
             palette: true,
             run: async () => {
-              const threads = await adapter.archivedThreads();
+              const threads = await adapter.pickerThreads(true, context.location?.directory);
               if (threads.length === 0) {
                 void context.ui.dialog.alert({
                   title: "Archived threads",
@@ -370,7 +369,7 @@ export function createPoracodePlugin(input: { adapter: Adapter }) {
               });
               if (!picked) return;
               await context.client.session.update({
-                sessionID: `ses_${picked}`,
+                sessionID: sessionId(picked),
                 archived: false,
               });
               void context.ui.dialog.alert({
@@ -498,9 +497,11 @@ export function createPoracodePlugin(input: { adapter: Adapter }) {
                 })),
               });
               if (!provider?.model) return;
-              await context.client.session.create({
+              const draft = await context.client.session.create({
+                ...(context.location ? { location: context.location } : {}),
                 model: { providerID: provider.id, id: provider.model },
               });
+              context.ui.router.navigate({ type: "session", sessionID: draft.id });
             },
           },
         ],

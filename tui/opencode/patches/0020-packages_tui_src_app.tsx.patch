@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index 16b7574..91523fa 100644
+index 16b7574..4d2bbe3 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
 @@ -7,6 +7,7 @@ import { Effect, Latch } from "effect"
@@ -18,7 +18,7 @@ index 16b7574..91523fa 100644
  import { ErrorComponent } from "./component/error-component"
  import { PluginRouteMissing } from "./component/plugin-route-missing"
  import { EditorContextProvider } from "./context/editor"
-@@ -65,10 +65,8 @@ import { SessionTabsProvider, useSessionTabs } from "./context/session-tabs"
+@@ -65,14 +65,11 @@ import { SessionTabsProvider, useSessionTabs } from "./context/session-tabs"
  import { LocationProvider, useLocation } from "./context/location"
  import { LocalProvider, useLocal } from "./context/local"
  import { PermissionProvider } from "./context/permission"
@@ -30,7 +30,11 @@ index 16b7574..91523fa 100644
  import { DialogStatus } from "./component/dialog-status"
  import { DialogConfig } from "./component/dialog-config"
  import { DialogDebug } from "./component/dialog-debug"
-@@ -100,7 +98,8 @@ import { PromptRefProvider, usePromptRef } from "./context/prompt"
+-import { DialogPair } from "./component/dialog-pair"
+ import { DialogHighlights } from "./component/dialog-highlights"
+ import { claim } from "./util/highlights"
+ import { DialogThemeList } from "./component/dialog-theme-list"
+@@ -100,7 +97,8 @@ import { PromptRefProvider, usePromptRef } from "./context/prompt"
  import { Config, ConfigProvider, useConfig } from "./config"
  import { newSessionLocation } from "./config/new-session-location"
  import { UpdateNotificationProvider, useUpdateNotification, type UpdateSource } from "./context/update-notification"
@@ -40,7 +44,15 @@ index 16b7574..91523fa 100644
  import { localPluginDirectories } from "./plugin/discovery"
  import { PluginRoute, Slot } from "./plugin/render"
  import { CommandPaletteDialog } from "./component/command-palette"
-@@ -195,11 +194,16 @@ export type TuiInput = {
+@@ -170,7 +168,6 @@ const appBindingCommands = [
+   "opencode.settings",
+   "opencode.status",
+   "opencode.update",
+-  "server.pair",
+   "service.restart",
+   "location.reload",
+   "opencode.debug",
+@@ -195,11 +192,16 @@ export type TuiInput = {
      endpoint: Endpoint
      storageKey?: string
      local?: boolean
@@ -57,7 +69,7 @@ index 16b7574..91523fa 100644
    args: Args
    config: Config.Interface
    updater?: UpdateSource
-@@ -224,10 +228,12 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+@@ -224,10 +226,12 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
      terminalSuspend: process.platform !== "win32",
    })
    const headers = Service.headers(input.server.endpoint)
@@ -71,7 +83,7 @@ index 16b7574..91523fa 100644
    }
    const api = OpenCode.make(options)
    const location = yield* Effect.tryPromise(() => api.file.list({ location: { directory: process.cwd() } })).pipe(
-@@ -235,7 +241,10 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+@@ -235,7 +239,10 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
      Effect.catch(() => Effect.tryPromise(() => api.location.get())),
    )
    const directory = location.directory
@@ -83,7 +95,7 @@ index 16b7574..91523fa 100644
    const mediaDirectory = path.join(global.cache, "media")
    const handoff = input.terminalHandoff ? yield* Effect.promise(input.terminalHandoff) : undefined
    const managed = input.server.service
-@@ -243,7 +252,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+@@ -243,7 +250,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
      ? {
          reconnect: async (signal: AbortSignal) => {
            const endpoint = await managed.reconnect(signal)
@@ -92,7 +104,7 @@ index 16b7574..91523fa 100644
            return { api: OpenCode.make(next), url: endpoint.url, headers: next.headers }
          },
          restart: managed.restart,
-@@ -259,6 +268,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+@@ -259,6 +266,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
        const options = {
          externalOutputMode: "passthrough",
          targetFps: 60,
@@ -100,7 +112,7 @@ index 16b7574..91523fa 100644
          gatherStats: false,
          exitOnCtrlC: false,
          useKittyKeyboard: {},
-@@ -323,7 +333,8 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+@@ -323,7 +331,8 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
        )
        renderer.once("destroy", () => shutdown.openUnsafe())
        yield* Effect.tryPromise(async () => {
@@ -110,7 +122,7 @@ index 16b7574..91523fa 100644
          if (renderer.isDestroyed) return
  
          await render(() => {
-@@ -429,14 +440,15 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+@@ -429,14 +438,15 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                      <PromptRefProvider>
                                                                        <EditorContextProvider>
                                                                          <AttentionProvider>
@@ -129,7 +141,16 @@ index 16b7574..91523fa 100644
                                                                                  >
                                                                                    <App />
                                                                                  </PluginProvider>
-@@ -678,30 +690,30 @@ function App() {
+@@ -488,7 +498,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+   yield* Effect.sync(() => {
+     if (result.reason !== undefined)
+       process.stderr.write((cliErrorMessage(result.reason) ?? errorFormat(result.reason)) + "\n")
+-    const text = epilogue({ session: result.session, updatedVersion: result.updatedVersion })
++    const text = epilogue({ server: input.server.storageKey, session: result.session, updatedVersion: result.updatedVersion })
+     if (text) process.stdout.write(text + "\n")
+   })
+ })
+@@ -678,30 +688,30 @@ function App() {
    })
  
    let active: { id: string; title?: string } | undefined
@@ -165,7 +186,7 @@ index 16b7574..91523fa 100644
      }
    })
  
-@@ -789,7 +801,8 @@ function App() {
+@@ -789,7 +799,8 @@ function App() {
      if (config.data.highlights === false) return
      if (route.data.type !== "home" || dialog.stack.length > 0 || promptRef.current?.current.text) return
      if (args.prompt || args.continue || args.sessionID || args.newSessionID) return
@@ -175,7 +196,7 @@ index 16b7574..91523fa 100644
      void claim(storage, {
        version: app.version,
        count: items.length,
-@@ -802,7 +815,6 @@ function App() {
+@@ -802,7 +813,6 @@ function App() {
        .catch(toast.error)
    })
  
@@ -183,7 +204,7 @@ index 16b7574..91523fa 100644
    const appCommands = createMemo(() =>
      [
        {
-@@ -1008,14 +1020,14 @@ function App() {
+@@ -1008,14 +1018,14 @@ function App() {
            dialog.replace(() => <DialogAgent />)
          },
        },
@@ -202,7 +223,7 @@ index 16b7574..91523fa 100644
        },
        {
          name: "mcp.list",
-@@ -1072,16 +1084,13 @@ function App() {
+@@ -1072,16 +1082,13 @@ function App() {
        {
          name: "provider.connect",
          title: "Connect an integration",
@@ -224,7 +245,7 @@ index 16b7574..91523fa 100644
          ? [
              {
                name: "opencode.highlights",
-@@ -1107,15 +1116,20 @@ function App() {
+@@ -1107,30 +1114,27 @@ function App() {
          title: "View status",
          slash: { name: "status" },
          run: () => {
@@ -248,7 +269,23 @@ index 16b7574..91523fa 100644
                slash: { name: "update" },
                run: () => updater.open?.("manual"),
                category: "System",
-@@ -1221,7 +1235,7 @@ function App() {
+             },
+           ]
+         : []),
+-      {
+-        name: "server.pair",
+-        title: "Pair device",
+-        slash: { name: "pair", aliases: ["web"] },
+-        run: () => {
+-          dialog.replace(() => <DialogPair />)
+-        },
+-        category: "System",
+-      },
++      // poracode: /pair belongs to the bundled server picker.
+       ...(client.restart
+         ? [
+             {
+@@ -1221,7 +1225,7 @@ function App() {
          name: "docs.open",
          title: "Open docs",
          run: () => {

@@ -73,7 +73,7 @@ test("recovers a pending question form and resolves its shared answer shape", as
   const permissions = await value.handle(
     new Request(`http://poracode.invalid/api/session/${sessionID}/permission`),
   );
-  expect(await permissions.json()).toMatchObject([
+  expect((await permissions.json()).data).toMatchObject([
     {
       id: expect.stringMatching(/^per_/u),
       sessionID,
@@ -130,7 +130,7 @@ test("returns empty request lists before a local session has a host thread", asy
   expect(forms.status).toBe(200);
   expect(await forms.json()).toEqual({ data: [] });
   expect(permissions.status).toBe(200);
-  expect(await permissions.json()).toEqual([]);
+  expect(await permissions.json()).toEqual({ data: [] });
 });
 
 test("scopes form IDs and pending requests to their thread", async () => {
@@ -278,9 +278,11 @@ test("empty-schema elicitation surfaces as a permission and resolves accept/decl
     ],
     nextCursor: null,
   });
-  const listed = (await (
-    await value.handle(new Request("http://poracode.invalid/api/session/ses_thread-1/permission"))
-  ).json()) as {
+  const listed = (
+    await (
+      await value.handle(new Request("http://poracode.invalid/api/session/ses_thread-1/permission"))
+    ).json()
+  ).data as {
     id: string;
     action: string;
     message: string;
@@ -307,6 +309,8 @@ test("empty-schema elicitation surfaces as a permission and resolves accept/decl
         },
       ),
     );
+  expect((await reply("invalid")).status).toBe(400);
+  expect(resolved).toHaveLength(0);
   expect((await reply("once")).status).toBe(204);
   expect(resolved[0]).toMatchObject({
     threadId: "thread-1",

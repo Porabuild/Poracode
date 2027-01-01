@@ -441,6 +441,7 @@ export function createDialogApi(
         api.show(
           () => (
             <DialogSelect<Value>
+              clippedDescriptionDetail
               title={options.title}
               placeholder={options.placeholder}
               options={options.options.map((option) => ({ ...option }))}

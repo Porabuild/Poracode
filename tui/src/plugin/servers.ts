@@ -18,7 +18,7 @@ export function serverChoices(currentId: string | undefined, saved: readonly Sav
     },
     ...saved.map((server) => ({
       title: `${server.name}${connected(server.id)}`,
-      description: server.signedIn ? server.endpoint : `${server.endpoint} · pair again`,
+      description: server.signedIn ? server.endpoint : `pair again · ${server.endpoint}`,
       value: { kind: "server", server } as Choice,
     })),
     {
@@ -84,6 +84,7 @@ export function registerServerUi(context: Plugin.Context, adapter: ServerAdapter
       {
         id: "poracode.server.switch",
         title: "Switch server",
+        slash: { name: "pair" },
         group: "Poracode",
         palette: true,
         run: async () => {
@@ -99,7 +100,7 @@ export function registerServerUi(context: Plugin.Context, adapter: ServerAdapter
             target = { kind: "local" };
             name = "this computer";
           } else if (choice.kind === "server") {
-            if (choice.server.id === adapter.server?.id) return;
+            if (choice.server.id === adapter.server?.id && choice.server.signedIn) return;
             // An expired or revoked session can only be renewed from that host.
             target = choice.server.signedIn
               ? { kind: "server", id: choice.server.id }
