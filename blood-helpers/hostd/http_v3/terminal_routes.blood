@@ -133,7 +133,19 @@ priv fn dispatch_v3_supervisor_routes(
             }
         }
     }
-    if !proc_call && method == "itemPresentations" { return .Some(item_presentations(ctx, req, tid, payload)) }
+    if !proc_call && method == "itemPresentations" {
+        // Rust's thread dispatcher requires canonical positive safe integers
+        // before the handler applies the host's clamped response limits.
+        for (key, code) in [("maxBytes", "invalid_max_bytes"), ("maxDecodeBytes", "invalid_max_decode_bytes")] {
+            let .Some(raw) = req.query_param(key) else { continue }
+            let limit = (try std.num.parse_u64(raw)).ok() ?? 0
+            if limit == 0 || limit > 9007199254740991 || std.text.show(limit) != raw {
+                return .Some(hostd_transport.error_response(400, code,
+                    "$key must be an integer between 1 and 9007199254740991.", req.keep_alive))
+            }
+        }
+        return .Some(item_presentations(ctx, req, tid, payload))
+    }
     if !proc_call && method == "checkpointRevert" {
         let key = match parse_command_id(req) { .Ok(cmd) => payload.owned_at("operationKey") ?? cmd ?? "", .Err(r) => return .Some(r) }
         return .Some(match revert_checkpoint(ctx, tid, payload.text_at("checkpointItemId"), key) {

@@ -128,6 +128,13 @@ def checkpoint(c, root, project, desktop_request=None):
     entry = result["items"][0]
     assert entry["status"] == "ready" and entry["header"]["durationMs"] == 12, entry
     assert entry["header"]["command"]["title"]["text"] == "git status"
+    for key, code in (("maxBytes", "invalid_max_bytes"), ("maxDecodeBytes", "invalid_max_decode_bytes")):
+        url = rel + f"item-presentations?notices=v1&{key}="
+        for invalid in ("false", "-1", "0", "01", "9007199254740992"):
+            rejected = c.call(url + invalid, dict(version=1, items=[command]), 400)
+            assert rejected["error"]["code"] == code, rejected
+        denied = c.call(url + "1", dict(version=1, items=[command]), 413)
+        assert denied["error"]["code"] == "presentation_too_large", denied
     file = Path(project["location"]["path"]) / "extra"
     file.write_text("before")
     procedure(c, "createFileCheckpoint", dict(threadId="t7", checkpointItemId="u1", projectLocation=project["location"]))
@@ -358,6 +365,21 @@ os.execv("/usr/bin/git", ["git", *sys.argv[1:]])
             result = while_git_held("call-supervisor", dict(id=str(uuid.uuid4()), type="gitCommit", payload=commit))
             assert result["message"] == "ipc test" and result["hash"]
             checkpoint(c, root, project, while_git_held)
+            # Direct desktop database truncation also has to identify the
+            # target inside the event delivered to a paired subscriber.
+            with closing(sqlite3.connect(root / "state.sqlite")) as db, db:
+                db.execute("""INSERT INTO thread_runtime_items (thread_id,item_id,position,type,state,payload)
+                              VALUES ('t7','later',2,'command_execution','completed','{}')""")
+            with closing(c.ws()) as peer:
+                target = dict(threadId="t7", itemId="u1")
+                request("call-database", dict(name="dbTruncateThreadRuntimeAfter", payload=target))
+                for _ in range(32):
+                    notice = json.loads(peer.recv_frame()[1]).get("event", {})
+                    if notice.get("type") == "thread-runtime-event" and notice.get("threadId") == "t7":
+                        assert notice["event"] == dict(type="runtime.truncated", **target, removedCompletedTurnAnchors=[])
+                        break
+                else:
+                    raise AssertionError("Missing desktop truncation event")
             for internal in ["repositorySetup", "applySavedStash", "revertUntracked", "reviewCommand"]:
                 ticket = str(uuid.uuid4())
                 ipc_send(sock, dict(version=19, id=ticket, operation="call-supervisor",

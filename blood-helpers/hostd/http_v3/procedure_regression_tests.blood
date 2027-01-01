@@ -145,8 +145,13 @@ test "presentation budgets ignore non-integers and count UTF-16 decode bytes" {
         assert wire + 1 < decoded
         req.query = "notices=v1&maxDecodeBytes=${wire + 1}"
         assert item_presentations(ctx, req, "t", payload).status == 413
-        req.query = "notices=v1&maxBytes=false&maxDecodeBytes=-1"
-        assert item_presentations(ctx, req, "t", payload).status == 200
+        for key in ["maxBytes", "maxDecodeBytes"] {
+            req.query = "notices=v1&$key=false"
+            assert item_presentations(ctx, req, "t", payload).status == 200
+            req.query = "notices=v1&$key=-1"
+            let denied = item_presentations(ctx, req, "t", payload)
+            assert denied.status == 413 && std.text.from_utf8_lossy(denied.body).contains("presentation_too_large")
+        }
         req.query = "notices=v1&maxBytes=$wire&maxDecodeBytes=$decoded"
         assert item_presentations(ctx, req, "t", payload).status == 200
         req.query = "notices=v1&maxBytes=${wire - 1}"
