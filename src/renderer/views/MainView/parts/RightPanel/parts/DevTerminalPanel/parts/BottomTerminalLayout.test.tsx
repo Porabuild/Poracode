@@ -41,8 +41,7 @@ function renderLayout(options: { showActionTab?: boolean; tab?: DevTerminalTab }
       handleCloseTab={vi.fn<() => void>()}
       handleCloseSplit={vi.fn<() => void>()}
       handleSelectionChange={vi.fn<() => void>()}
-      getTabContextItems={() => []}
-      handleTabContextAction={vi.fn<() => void>()}
+      handleSplitTab={vi.fn<() => void>()}
     />,
   );
 }
@@ -61,12 +60,13 @@ describe("BottomTerminalLayout", () => {
 
   it.each(["bottom", "right"] as const)(
     "renders project-independent tabs with the same %s layout controls",
-    (position) => {
+    async (position) => {
       const tab: TerminalTab = {
         id: "shell:global",
         title: "Home",
         createdAt: "2026-10-17T00:00:00.000Z",
       };
+      const handleSplitTab = vi.fn<(tab: TerminalTab) => void>();
       const handleCloseTab = vi.fn<(tab: TerminalTab) => void>();
       const handleSelectionChange = vi.fn<(key: string | number) => void>();
       const props = {
@@ -88,8 +88,7 @@ describe("BottomTerminalLayout", () => {
           <BottomTerminalLayout
             {...props}
             handleCloseSplit={vi.fn<() => void>()}
-            getTabContextItems={() => []}
-            handleTabContextAction={vi.fn<() => void>()}
+            handleSplitTab={handleSplitTab}
           />
         ) : (
           <RightTerminalLayout {...props} hideHeader={false} />
@@ -98,6 +97,12 @@ describe("BottomTerminalLayout", () => {
 
       expect(screen.getByText("Global terminal")).toBeInTheDocument();
       expect(screen.getByRole("tab", { name: "Home" })).toBeInTheDocument();
+      if (position === "bottom") {
+        fireEvent.contextMenu(screen.getByRole("tab", { name: "Home" }));
+        fireEvent.click(await screen.findByRole("menuitem", { name: "Split Terminal" }));
+      }
+      expect(handleSplitTab.mock.calls).toEqual(position === "bottom" ? [[tab]] : []);
+      expect(screen.queryByRole("menu")).toBeNull();
       fireEvent.click(screen.getAllByRole("tab").at(-1)!);
       expect(handleSelectionChange).toHaveBeenCalledWith("__add__");
       fireEvent.click(screen.getByRole("button", { name: "Close tab" }));
@@ -147,7 +152,7 @@ describe("BottomTerminalLayout", () => {
     expect(localStorage.getItem("poracode-bottom-terminal-sidebar-width")).toBe("210");
   });
 
-  it("shows one row named after the split once the main shell exited", () => {
+  it("shows one row named after the split once the main shell exited", async () => {
     renderLayout({
       tab: {
         id: "shell:main",
@@ -161,6 +166,9 @@ describe("BottomTerminalLayout", () => {
     });
 
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["split", "New"]);
+    fireEvent.contextMenu(screen.getAllByRole("tab")[0]!);
+    expect(await screen.findByRole("menuitem", { name: "Close tab" })).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Split Terminal" })).toBeNull();
   });
 
   it("announces whether an action-owned tab is idle or running", () => {

@@ -105,8 +105,8 @@ export function CommandPalette() {
   return (
     <Modal.Backdrop
       isOpen={isOpen}
-      variant="blur"
-      className={`z-[70] transition-opacity duration-100 ${draggingThread ? "pointer-events-none opacity-0" : ""}`}
+      variant={compact ? "opaque" : "blur"}
+      className={`${compact ? "poracode-compact-search" : "z-[70] transition-opacity duration-100"} ${draggingThread ? "pointer-events-none opacity-0" : ""}`}
       onOpenChange={(open) => {
         if (!open) close();
       }}

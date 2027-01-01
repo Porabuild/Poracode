@@ -490,8 +490,8 @@ export function ThreadComposer(props: {
     });
   };
 
-  const handleToolbarMenuOpenChange = (open: boolean) => {
-    if (open) {
+  const handleToolbarMenuOpenChange = (open: boolean, reason?: "escape") => {
+    if (open || reason === "escape") {
       cancelPendingFocusReturn();
     } else {
       returnFocusToInput();

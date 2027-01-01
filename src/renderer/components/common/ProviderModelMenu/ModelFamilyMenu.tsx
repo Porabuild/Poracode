@@ -58,6 +58,7 @@ export function ModelFamilyMenu(props: ModelConfigurationPanelProps) {
 
   return (
     <ResponsiveMenuSurface
+      buttonTrigger
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
       label={t`Model pairing`}

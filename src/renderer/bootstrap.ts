@@ -27,7 +27,7 @@ initializeAdaptiveLayout();
  */
 const consumedPairingFingerprints = new Set<string>();
 
-async function pairBrowserDesktopFromUrl(href: string, cleanCurrentUrl = false): Promise<unknown> {
+async function pairBrowserDesktopFromUrl(href: string): Promise<unknown> {
   const pairing = parsePairingUrlParts(href);
   if (!pairing) return null;
   const digest = pairingFingerprint(pairing.host ?? pairing.url.origin, pairing.token);
@@ -41,18 +41,14 @@ async function pairBrowserDesktopFromUrl(href: string, cleanCurrentUrl = false):
       import("./state/remoteServersStore"),
       import("./state/appStore"),
     ]);
-    await Promise.all([useRemoteServersStore.persist.rehydrate(), useAppStore.persist.rehydrate()]);
+    await Promise.all([
+      !useRemoteServersStore.persist.hasHydrated() && useRemoteServersStore.persist.rehydrate(),
+      !useAppStore.persist.hasHydrated() && useAppStore.persist.rehydrate(),
+    ]);
     const record = await useRemoteServersStore.getState().pairServer({
       endpoint: normalizePairingEndpoint(pairing.host ?? pairing.url.toString()),
       token: href,
     });
-    if (cleanCurrentUrl) {
-      const nextUrl = new URL(window.location.href);
-      nextUrl.pathname = "/";
-      nextUrl.search = "";
-      nextUrl.hash = "";
-      window.history.replaceState(null, "", nextUrl);
-    }
     return record;
   } catch (error) {
     consumedPairingFingerprints.delete(digest);
@@ -60,25 +56,60 @@ async function pairBrowserDesktopFromUrl(href: string, cleanCurrentUrl = false):
   }
 }
 
-async function showBrowserPairing(href: string, cleanCurrentUrl = false): Promise<void> {
-  if (!parsePairingUrlParts(href)) return;
+// Consume the fragment synchronously, including same-document navigations.
+// A retry keeps its original endpoint and certificate assertion in memory.
+let closePairingNotice: (() => void) | undefined;
+async function showBrowserPairing(href: string): Promise<void> {
   const [{ toast }, { i18n }] = await Promise.all([import("@heroui/react"), import("./i18n/i18n")]);
+  closePairingNotice?.();
+  closePairingNotice = undefined;
   const toastKey = toast.info(i18n._(msg`Connecting to host…`), { isLoading: true, timeout: 0 });
   try {
-    await pairBrowserDesktopFromUrl(href, cleanCurrentUrl);
-    toast.close(toastKey);
-    toast.success(i18n._(msg`Connected`));
+    const record = await pairBrowserDesktopFromUrl(href);
+    if (record) {
+      const url = new URL(href);
+      url.hash = "";
+      if (url.searchParams.has("host") && window.location.href === url.href) {
+        url.searchParams.delete("host");
+        window.history.replaceState(window.history.state, "", url);
+      }
+      toast.success(i18n._(msg`Connected`));
+    }
   } catch (error) {
-    toast.close(toastKey);
-    console.error("[renderer-bootstrap] browser desktop pairing failed:", error);
-    toast.danger(friendlyError(error), {
+    const key = toast.danger(friendlyError(error), {
       actionProps: {
         children: i18n._(msg`Retry`),
-        onPress: () => void showBrowserPairing(href, cleanCurrentUrl),
+        onPress: () => queuePairing(href),
       },
       timeout: 0,
     });
+    closePairingNotice = () => toast.close(key);
+  } finally {
+    toast.close(toastKey);
   }
+}
+
+let ready = false;
+let pairing = false;
+let pendingLink = "";
+function queuePairing(href: string) {
+  pendingLink = href;
+  if (!ready || pairing) return;
+  pairing = true;
+  pendingLink = "";
+  void showBrowserPairing(href).finally(() => {
+    pairing = false;
+    if (pendingLink) queuePairing(pendingLink);
+  });
+}
+
+function consumePairingLink() {
+  const url = new URL(window.location.href);
+  if (!new URLSearchParams(url.hash.slice(1)).has("token")) return;
+  const href = url.href;
+  url.hash = "";
+  window.history.replaceState(window.history.state, "", url);
+  if (parsePairingUrlParts(href)) queuePairing(href);
 }
 
 if (window.poracodeHost) {
@@ -150,6 +181,8 @@ if (window.poracodeHost) {
   const { readBridge } = await bridgeModulePromise;
   window.poracode = readBridge();
 } else {
+  window.addEventListener("hashchange", consumePairingLink);
+  consumePairingLink();
   const { installRemoteBridge } = await import("./browser/remoteBridge");
   installRemoteBridge({ hostSettingsWriteThrough: !isChatSidebarSurface() });
   if (!window.poracode) throw new Error("Browser client bridge failed to initialize.");
@@ -159,7 +192,8 @@ if (window.poracodeHost) {
 await import("./main");
 
 if (!window.poracodeHost) {
-  void showBrowserPairing(window.location.href, true);
+  ready = true;
+  if (pendingLink) queuePairing(pendingLink);
   // The inline build-target check lets the extension build drop the PWA
   // service worker chunk; the extension never installs one.
   if (import.meta.env.VITE_PORACODE_BUILD_TARGET !== "extension" && !isChatSidebarSurface())

@@ -5,44 +5,48 @@ import { describe, expect, it } from "vitest";
 
 const styles = readFileSync(join(process.cwd(), "src/renderer/styles.css"), "utf8");
 
-function ruleIndex(selectorList: readonly string[], declaration: string): number {
-  const escaped = selectorList
-    .map((selector) => selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join(",\\s*");
-  const match = new RegExp(`${escaped}\\s*\\{\\s*${declaration}\\s*\\}`).exec(styles);
-  if (!match) throw new Error(`Missing rule: ${selectorList.join(", ")} { ${declaration} }`);
-  return match.index;
-}
+const movers = [
+  ".poracode-welcome-ring::before",
+  ".poracode-welcome-ring-tracks::before",
+  ".poracode-welcome-ring-tracks::after",
+];
 
-// The welcome ring's infinite glow (box-shadow) and spins (custom property in a
-// conic-gradient) are main-thread animations; an idle, visible-but-unfocused
-// welcome screen otherwise re-styles and repaints every frame.
-describe("welcome ring background pause", () => {
-  it("pauses the ring's infinite movers when the window is hidden or unfocused", () => {
-    const ringRule = ruleIndex(
-      [
-        "html[data-app-hidden] .poracode-welcome-ring",
-        "html[data-app-unfocused] .poracode-welcome-ring",
-      ],
-      // Intro ring: [reveal, glow] — the one-shot reveal must keep running.
-      "animation-play-state: running, paused;",
+describe("welcome ring", () => {
+  it("only animates opacity and transform after the reveal", () => {
+    const spin = styles.slice(
+      styles.indexOf("@keyframes poracode-ring-spin"),
+      styles.indexOf("@keyframes poracode-lightning-glow"),
     );
-    const steadyRule = ruleIndex(
-      [
-        "html[data-app-hidden] .poracode-welcome-ring-steady",
-        "html[data-app-unfocused] .poracode-welcome-ring-steady",
-        "html[data-app-hidden] .poracode-welcome-ring::before",
-        "html[data-app-unfocused] .poracode-welcome-ring::before",
-        "html[data-app-hidden] .poracode-welcome-ring::after",
-        "html[data-app-unfocused] .poracode-welcome-ring::after",
-      ],
-      "animation-play-state: paused;",
+    const glow = styles.slice(
+      styles.indexOf("@keyframes poracode-lightning-glow"),
+      styles.indexOf("@keyframes poracode-welcome-orbit"),
     );
-    // Same specificity: the steady ring (glow only) must win by source order.
-    expect(steadyRule).toBeGreaterThan(ringRule);
-    // `running, paused` assumes the intro ring lists the reveal before the glow.
-    expect(styles).toMatch(
-      /\.poracode-welcome-ring\s*\{[^}]*animation:\s*poracode-welcome-reveal[^;]*,\s*poracode-lightning-glow/,
+    expect(spin).toContain("transform: rotate(1turn)");
+    expect(glow).toContain("opacity: 1");
+    expect(spin + glow).not.toMatch(/box-shadow|background|--ring-angle/);
+    expect(styles).toContain("poracode-ring-spin 6s linear infinite");
+    expect(styles).toContain("poracode-ring-spin 4s linear infinite reverse");
+    expect(styles).toContain("poracode-lightning-glow 4s ease-in-out 2.8s infinite");
+    expect(styles).toMatch(/\.poracode-welcome-ring-steady::before\s*\{\s*animation-delay: 0s;/);
+  });
+
+  it.each(movers)("pauses %s in the background and stops it for reduced motion", (selector) => {
+    const paused = styles
+      .split("{")
+      .filter((_, i, blocks) =>
+        blocks[i + 1]?.trimStart().startsWith("animation-play-state: paused;"),
+      )
+      .join("");
+    for (const attr of ["data-app-hidden", "data-app-unfocused"]) {
+      expect(paused).toContain(`html[${attr}] ${selector}`);
+    }
+    const reduced = styles.slice(
+      styles.indexOf(
+        "@media (prefers-reduced-motion: reduce)",
+        styles.indexOf(".poracode-welcome-code-wall"),
+      ),
     );
+    expect(reduced.slice(0, reduced.indexOf("/* Goal dock"))).toContain(selector);
+    expect(reduced.slice(reduced.indexOf(selector)).split("}")[0]).toContain("animation: none");
   });
 });

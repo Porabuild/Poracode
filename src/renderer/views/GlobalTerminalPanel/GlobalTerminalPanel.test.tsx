@@ -133,3 +133,20 @@ it.each([false, true])(
     expect(useDevTerminalStore.getState().focusRequestId).toBe(requestId + (moveFocus ? 0 : 1));
   },
 );
+
+it.each([true, false])(
+  "keeps the surviving pane after either PTY exits (main first %s)",
+  (mainFirst) => {
+    render(<GlobalTerminalPanel />);
+    const id = layout.current!.selectedTabId;
+    act(() => useGlobalTerminalStore.getState().splitTab(id));
+    const split = layout.current!.tabs[0]!.splitId!;
+    act(() => layout.current!.onTerminalExited(mainFirst ? id : split));
+    expect(layout.current!.tabs).toHaveLength(1);
+    expect(layout.current!.tabs[0]?.splitId).toBe(mainFirst ? split : undefined);
+    expect(Boolean(layout.current!.tabs[0]?.mainExited)).toBe(mainFirst);
+    act(() => layout.current!.onTerminalExited(mainFirst ? split : id));
+    expect(layout.current!.tabs).toHaveLength(0);
+    expect(useDevTerminalStore.getState().isOpen).toBe(false);
+  },
+);

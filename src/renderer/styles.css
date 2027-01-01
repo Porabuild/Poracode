@@ -234,18 +234,6 @@
   inherits: false;
 }
 
-@property --ring-angle-1 {
-  syntax: "<angle>";
-  initial-value: 0deg;
-  inherits: false;
-}
-
-@property --ring-angle-2 {
-  syntax: "<angle>";
-  initial-value: 0deg;
-  inherits: false;
-}
-
 @keyframes poracode-composer-border-spin {
   from {
     transform: translate(-50%, -50%) rotate(0deg);
@@ -266,44 +254,22 @@
   }
 }
 
-@keyframes poracode-ring-spin-1 {
-  from {
-    --ring-angle-1: 0deg;
-  }
+@keyframes poracode-ring-spin {
   to {
-    --ring-angle-1: 360deg;
-  }
-}
-
-@keyframes poracode-ring-spin-2 {
-  from {
-    --ring-angle-2: 360deg;
-  }
-  to {
-    --ring-angle-2: 0deg;
+    transform: rotate(1turn);
   }
 }
 
 @keyframes poracode-lightning-glow {
   0%,
   100% {
-    box-shadow:
-      0 0 0 1px color-mix(in oklab, var(--accent) 38%, transparent),
-      0 0 18px color-mix(in oklab, var(--accent) 22%, transparent),
-      0 0 32px color-mix(in oklab, var(--accent) 10%, transparent);
+    opacity: 0;
   }
   33% {
-    box-shadow:
-      0 0 0 1px color-mix(in oklab, var(--accent) 55%, transparent),
-      0 0 24px color-mix(in oklab, var(--accent) 30%, transparent),
-      0 0 40px color-mix(in oklab, var(--accent) 15%, transparent),
-      0 0 8px color-mix(in oklab, #fff 20%, transparent);
+    opacity: 1;
   }
   66% {
-    box-shadow:
-      0 0 0 1px color-mix(in oklab, var(--accent) 45%, transparent),
-      0 0 14px color-mix(in oklab, var(--accent) 24%, transparent),
-      0 0 28px color-mix(in oklab, var(--accent) 12%, transparent);
+    opacity: 0.25;
   }
 }
 
@@ -543,17 +509,37 @@
 .poracode-welcome-ring {
   box-shadow:
     0 0 0 1px color-mix(in oklab, var(--accent) 38%, transparent),
-    0 0 18px color-mix(in oklab, var(--accent) 22%, transparent);
-  animation:
-    poracode-welcome-reveal 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both,
-    poracode-lightning-glow 4s ease-in-out infinite;
-  animation-delay: 2s, 2.8s;
-  transform: translateZ(0);
+    0 0 18px color-mix(in oklab, var(--accent) 22%, transparent),
+    0 0 32px color-mix(in oklab, var(--accent) 10%, transparent);
+  animation: poracode-welcome-reveal 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) 2s both;
 }
 
-.poracode-welcome-ring::before,
-.poracode-welcome-ring::after {
+.poracode-welcome-ring-steady {
+  animation: none;
+}
+
+/* Blend a prepainted highlight over the stationary shadow. */
+.poracode-welcome-ring::before {
   content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--accent) 27%, transparent),
+    0 0 24px color-mix(in oklab, var(--accent) 10%, transparent),
+    0 0 40px color-mix(in oklab, var(--accent) 6%, transparent),
+    0 0 8px color-mix(in oklab, #fff 20%, transparent);
+  opacity: 0;
+  animation: poracode-lightning-glow 4s ease-in-out 2.8s infinite;
+}
+
+.poracode-welcome-ring-steady::before {
+  animation-delay: 0s;
+}
+
+/* Clip both rotating textures to one fixed rounded square. Rotating the
+   mask itself would make the corners orbit outside the icon. */
+.poracode-welcome-ring-tracks {
   position: absolute;
   inset: 0;
   padding: 2px;
@@ -566,13 +552,18 @@
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
   mask-composite: exclude;
-  mix-blend-mode: screen;
-  pointer-events: none;
 }
 
-.poracode-welcome-ring::before {
+.poracode-welcome-ring-tracks::before,
+.poracode-welcome-ring-tracks::after {
+  content: "";
+  position: absolute;
+  inset: -22%;
+  mix-blend-mode: screen;
+}
+
+.poracode-welcome-ring-tracks::before {
   background: conic-gradient(
-    from var(--ring-angle-1) at center,
     transparent 0deg,
     transparent 180deg,
     color-mix(in oklab, var(--accent) 15%, transparent) 220deg,
@@ -582,14 +573,11 @@
     color-mix(in oklab, var(--accent) 15%, transparent) 350deg,
     transparent 360deg
   );
-  filter: blur(0.5px);
-  animation: poracode-ring-spin-1 6s linear infinite;
-  will-change: transform;
+  animation: poracode-ring-spin 6s linear infinite;
 }
 
-.poracode-welcome-ring::after {
+.poracode-welcome-ring-tracks::after {
   background: conic-gradient(
-    from var(--ring-angle-2) at center,
     transparent 0deg,
     transparent 120deg,
     color-mix(in oklab, var(--accent) 15%, transparent) 160deg,
@@ -599,39 +587,15 @@
     color-mix(in oklab, var(--accent) 15%, transparent) 320deg,
     transparent 360deg
   );
-  filter: blur(0.6px);
-  animation: poracode-ring-spin-2 4s linear infinite;
-  will-change: transform;
+  animation: poracode-ring-spin 4s linear infinite reverse;
 }
 
-/* An icon that re-enters after the intro has already played (a pairing attempt
-   returning to its form, say) keeps the always-on glow pulse but must skip the
-   2s-delayed reveal, which would blink the ring out on the way back. */
-.poracode-welcome-ring-steady {
-  animation: poracode-lightning-glow 4s ease-in-out infinite;
-  animation-delay: 0s;
-}
-
-/* Pause the ring's decorative infinite movers while the window is hidden or
-   unfocused (attributes toggled by uiAnimationActivity.ts). Neither runs on the
-   compositor — the glow animates box-shadow and the spins animate a registered
-   custom property inside a conic-gradient — so a visible-but-unfocused welcome,
-   discovery, or pairing screen otherwise re-styles and repaints every frame
-   (~12% renderer + ~25% GPU process measured on an idle welcome screen). They
-   resume from the same frame on focus. The intro ring lists the one-shot reveal
-   first, so it keeps running; the steady ring has only the glow and must come
-   after this rule. */
-html[data-app-hidden] .poracode-welcome-ring,
-html[data-app-unfocused] .poracode-welcome-ring {
-  animation-play-state: running, paused;
-}
-
-html[data-app-hidden] .poracode-welcome-ring-steady,
-html[data-app-unfocused] .poracode-welcome-ring-steady,
 html[data-app-hidden] .poracode-welcome-ring::before,
 html[data-app-unfocused] .poracode-welcome-ring::before,
-html[data-app-hidden] .poracode-welcome-ring::after,
-html[data-app-unfocused] .poracode-welcome-ring::after {
+html[data-app-hidden] .poracode-welcome-ring-tracks::before,
+html[data-app-unfocused] .poracode-welcome-ring-tracks::before,
+html[data-app-hidden] .poracode-welcome-ring-tracks::after,
+html[data-app-unfocused] .poracode-welcome-ring-tracks::after {
   animation-play-state: paused;
 }
 
@@ -804,13 +768,10 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
     animation: none;
     opacity: 0;
   }
-  /* The infinite conic spins (poracode-ring-spin-1/2) live on the ring
-     PSEUDO-elements; `animation: none` on the base element does NOT reach
-     them. The base selector also stops the ring's infinite lightning-glow
-     box-shadow pulse. */
   .poracode-welcome-ring,
   .poracode-welcome-ring::before,
-  .poracode-welcome-ring::after {
+  .poracode-welcome-ring-tracks::before,
+  .poracode-welcome-ring-tracks::after {
     animation: none;
   }
   /* Show the wordmark/CTAs immediately: the reveal's `both` fill otherwise
@@ -3346,6 +3307,13 @@ html[data-compact-layout]
   pointer-events: none;
 }
 
+/* The compact command palette can mount already open during connection
+   startup. Its first frame must cover Home even before animations advance. */
+.poracode-compact-search[data-entering="true"],
+.poracode-compact-search .modal__container[data-entering="true"] {
+  animation: none;
+}
+
 /* Same capsule as the composer pill they flank: identical height, radius,
    material, hairline and shadow — only the width differs. Every value reads
    from the shared floating-control tokens, so the bottom line cannot end up
@@ -3389,6 +3357,18 @@ html[data-compact-layout] .m-home-compose-action[data-surface="header"] {
   box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+
+html[data-compact-layout][data-keyboard-navigation]
+  .m-home-compose-action:is(:focus-visible, [data-focus-visible="true"]) {
+  outline: var(--focus-outline-width) solid var(--focus);
+  outline-offset: var(--focus-outline-offset);
+}
+
+@media (hover: hover) {
+  html[data-compact-layout] .m-home-compose-action:enabled:hover {
+    background: color-mix(in oklab, var(--foreground) 6%, var(--m-glass-surface));
+  }
 }
 
 html[data-compact-layout] .m-home-compose-action[data-surface="header"]::before {
@@ -4310,12 +4290,16 @@ html[data-compact-layout] .m-continue-provider-composer .poracode-composer-custo
 }
 
 .m-sheet-action:active {
-  background: var(--row-hover);
+  &:not(:disabled, [aria-disabled="true"], [data-static="true"]) {
+    background: var(--row-hover);
+  }
 }
 
 @media (hover: hover) {
   .m-sheet-action:hover {
-    background: var(--row-hover);
+    &:not(:disabled, [aria-disabled="true"], [data-static="true"]) {
+      background: var(--row-hover);
+    }
   }
 }
 

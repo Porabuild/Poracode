@@ -36,7 +36,7 @@ export interface OptionMenuProps {
   collapseTier?: number;
   iconOnly?: boolean;
   tooltip?: string | undefined;
-  onOpenChange?: (open: boolean) => void;
+  onOpenChange?: (open: boolean, reason?: "escape") => void;
 }
 
 function OptionMenuDescribedRow(props: {
@@ -105,9 +105,10 @@ export function OptionMenu(props: OptionMenuProps) {
   const effectiveTooltip = tooltip ?? (hideLabelOnWrap || iconOnly ? currentValue : undefined);
   const buttonProps = className ? { className } : {};
 
-  const handleOpenChange = (open: boolean) => {
+  const handleOpenChange = (open: boolean, reason?: "escape") => {
     setIsOpen(open);
-    onOpenChange?.(open);
+    if (reason) onOpenChange?.(open, reason);
+    else onOpenChange?.(open);
   };
 
   const button = (
@@ -259,6 +260,8 @@ export function OptionMenu(props: OptionMenuProps) {
 
   return (
     <ResponsiveMenuSurface
+      buttonTrigger
+      dismissOnEscape
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
       label={resolvedPlaceholder}

@@ -91,6 +91,7 @@ export function CrewRosterMenu(props: {
 
   return (
     <ResponsiveMenuSurface
+      buttonTrigger
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
       label={props.model.binding.name ?? t`Crew members`}

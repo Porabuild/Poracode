@@ -37,7 +37,7 @@ export interface EffortContextMenuProps {
   forceHideLabel?: boolean;
   collapseTier?: number;
   openSignal?: number;
-  onOpenChange?: (open: boolean) => void;
+  onOpenChange?: (open: boolean, reason?: "escape") => void;
 }
 
 export interface EffortWorkflowsToggle {
@@ -131,9 +131,10 @@ export function EffortContextMenu(props: EffortContextMenuProps) {
     [effortLabel, contextLabel, workflowsLabel].filter((p) => p.length > 0).join(" · ") ||
     (hasThinking ? t`Thinking` : t`Options`);
 
-  function handleOpenChange(open: boolean) {
+  function handleOpenChange(open: boolean, reason?: "escape") {
     setIsOpen(open);
-    onOpenChange?.(open);
+    if (reason) onOpenChange?.(open, reason);
+    else onOpenChange?.(open);
   }
 
   const closeOnSelect = !(hasEffort && hasContext);
@@ -304,6 +305,8 @@ export function EffortContextMenu(props: EffortContextMenuProps) {
 
   const menu = (
     <ResponsiveMenuSurface
+      buttonTrigger
+      dismissOnEscape
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
       label={label ?? t`Effort and context`}

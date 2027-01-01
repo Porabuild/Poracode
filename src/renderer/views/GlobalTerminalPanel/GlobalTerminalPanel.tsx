@@ -5,6 +5,7 @@ import { friendlyError } from "@/shared/messages";
 import { useDevTerminalStore, type TerminalTab } from "@/renderer/state/devTerminalStore";
 import { useGlobalTerminalStore } from "@/renderer/state/globalTerminalStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { closeExitedShell } from "@/renderer/actions/terminalTabActions";
 import { closeGlobalTerminalTab } from "@/renderer/actions/terminalActions";
 import { wasShellStartedDeferred } from "@/renderer/utils/shellUtils";
 import { BottomTerminalLayout } from "@/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout";
@@ -80,7 +81,7 @@ export function GlobalTerminalPanel({ visible = true }: { visible?: boolean }) {
     handleCloseTab,
     handleSelectionChange,
     onTerminalResize: handleTerminalResize,
-    onTerminalExited: closeGlobalTerminalTab,
+    onTerminalExited: closeExitedShell,
   };
 
   return (
@@ -88,9 +89,10 @@ export function GlobalTerminalPanel({ visible = true }: { visible?: boolean }) {
       {position === "bottom" ? (
         <BottomTerminalLayout
           {...layoutProps}
-          handleCloseSplit={handleCloseTab}
-          getTabContextItems={() => []}
-          handleTabContextAction={() => {}}
+          handleSplitTab={(tab) => useGlobalTerminalStore.getState().splitTab(tab.id)}
+          handleCloseSplit={(tab) => {
+            if (tab.splitId) useGlobalTerminalStore.getState().closeSplit(tab.splitId);
+          }}
         />
       ) : (
         <RightTerminalLayout {...layoutProps} hideHeader />

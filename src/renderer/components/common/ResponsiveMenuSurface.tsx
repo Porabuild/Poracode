@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import { useEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { Popover, useMediaQuery } from "@heroui/react";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { isRemoteSession } from "@/renderer/bridge";
@@ -31,8 +31,13 @@ function useCompactMenuSurface(): boolean {
  */
 export function ResponsiveMenuSurface(props: {
   readonly isOpen: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  /** Trigger button. On desktop it is wrapped by `Popover.Trigger`. */
+  readonly onOpenChange: (open: boolean, reason?: "escape") => void;
+  /** HeroUI buttons already consume DialogTrigger context, including through a tooltip.
+   * Plain/custom triggers still need the Pressable supplied by Popover.Trigger. */
+  readonly buttonTrigger?: boolean;
+  /** Give a single-level picker first refusal before ListBox consumes Escape. */
+  readonly dismissOnEscape?: boolean;
+  /** The control anchoring the desktop popover or opening the sheet. */
   readonly trigger: ReactNode;
   /** Menu body, rendered inside the popover dialog or the drawer. */
   readonly children: ReactNode | ((state: { readonly expanded: boolean }) => ReactNode);
@@ -56,6 +61,36 @@ export function ResponsiveMenuSurface(props: {
   readonly triggerClassName?: string;
 }) {
   const mobile = useCompactMenuSurface();
+  const anchor = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLElement>(null);
+  const tabbed = useRef(false);
+  const { isOpen, dismissOnEscape, onOpenChange } = props;
+  useEffect(() => {
+    if (mobile || !isOpen || !dismissOnEscape) {
+      tabbed.current = false;
+      return;
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.target instanceof Node) || !dialog.current?.contains(event.target)) return;
+      if (event.key === "Tab") tabbed.current = true;
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      // Arrow navigation opens row help. Allow its first Escape, but after
+      // Tab the document tooltip listener mustn't swallow picker dismissal.
+      if (!tabbed.current && dialog.current.querySelector("[data-row-tooltip][aria-describedby]"))
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      onOpenChange(false, "escape");
+      // React Aria marks the surrounding page inert until teardown.
+      // Avoid stealing focus from a picker reopened before the next frame.
+      requestAnimationFrame(() => {
+        if (!dialog.current && document.activeElement === document.body)
+          anchor.current?.querySelector("button")?.focus({ preventScroll: true });
+      });
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [mobile, isOpen, dismissOnEscape, onOpenChange]);
   const desktopBody =
     typeof props.children === "function" ? props.children({ expanded: false }) : props.children;
 
@@ -70,9 +105,17 @@ export function ResponsiveMenuSurface(props: {
       .join(" ");
     return (
       <Popover isOpen={props.isOpen} onOpenChange={props.onOpenChange}>
-        <Popover.Trigger {...(props.triggerClassName ? { className: props.triggerClassName } : {})}>
-          {props.trigger}
-        </Popover.Trigger>
+        {props.buttonTrigger ? (
+          <div ref={anchor} className={`popover__trigger ${props.triggerClassName ?? ""}`}>
+            {props.trigger}
+          </div>
+        ) : (
+          <Popover.Trigger
+            {...(props.triggerClassName ? { className: props.triggerClassName } : {})}
+          >
+            {props.trigger}
+          </Popover.Trigger>
+        )}
         {props.isOpen ? (
           <Popover.Content
             placement={props.placement ?? "top start"}
@@ -80,6 +123,7 @@ export function ResponsiveMenuSurface(props: {
             {...(contentClassName ? { className: contentClassName } : {})}
           >
             <Popover.Dialog
+              ref={dialog}
               aria-label={props.label}
               {...(props.dialogClassName ? { className: props.dialogClassName } : {})}
             >

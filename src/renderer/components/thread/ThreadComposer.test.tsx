@@ -1171,6 +1171,33 @@ describe("ThreadComposer menu focus-return cancellation", () => {
     globalThis.ResizeObserver = originalResizeObserver;
   });
 
+  it("leaves keyboard dismissal on the only model trigger after the close frame", async () => {
+    const raf = installManualAnimationFrames();
+    try {
+      renderComposer([
+        {
+          kind: "provider-model",
+          providers: [modelProviderFixture()],
+          currentAgentKind: "codex",
+          currentModel: "gpt-5.4",
+          presentationMode: "gui",
+          hideLabelOnWrap: true,
+          onChange: vi.fn<(next: unknown) => void>(),
+        },
+      ]);
+      const trigger = screen.getByRole("button", { name: "Select model" });
+      expect(trigger.parentElement?.closest('[tabindex="0"], [role="button"]')).toBeNull();
+      expect(document.querySelectorAll(`[id="${trigger.id}"]`)).toHaveLength(1);
+      fireEvent.click(trigger);
+      const search = await screen.findByPlaceholderText("Search models...");
+      fireEvent.keyDown(search, { key: "Escape" });
+      act(() => raf.flush());
+      expect(trigger).toHaveFocus();
+    } finally {
+      raf.restore();
+    }
+  });
+
   it("does not dismiss a reopened toolbar menu when a prior close focus-return rAF flushes", async () => {
     const raf = installManualAnimationFrames();
     try {

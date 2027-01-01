@@ -990,6 +990,23 @@ describe("SidebarProjectFilter", () => {
       expect(onChange).not.toHaveBeenCalled();
     });
 
+    it("lets Git consume its own Escape before closing project actions", async () => {
+      renderFilter(null);
+      await openMenu();
+      fireEvent.click(screen.getByRole("button", { name: "Project actions for Beta" }));
+      const git = await screen.findByRole("menuitem", { name: "Git" });
+      act(() => git.focus());
+      fireEvent.keyDown(git, { key: "ArrowRight" });
+      const review = await screen.findByRole("menuitem", { name: "Review Changes" });
+      act(() => review.focus());
+      fireEvent.keyDown(review, { key: "Escape" });
+      await waitFor(() => expect(review).not.toBeInTheDocument());
+      await waitFor(() => expect(git).toHaveFocus());
+      fireEvent.keyDown(git, { key: "Escape" });
+      expect(git).not.toBeInTheDocument();
+      expect(screen.getByRole("menuitemcheckbox", { name: /Beta/ })).toBeVisible();
+    });
+
     it("peels the stack top-down on Escape, wherever focus sits", async () => {
       renderFilter(null);
       await openMenu();

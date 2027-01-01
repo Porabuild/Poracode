@@ -519,6 +519,7 @@ export function BranchSelector(props: BranchSelectorProps) {
         </span>
       )}
       <ResponsiveMenuSurface
+        buttonTrigger={!trigger}
         isOpen={isOpen}
         onOpenChange={setIsOpen}
         label={t`Select branch`}

@@ -1,3 +1,4 @@
+import { recoveryTimer } from "./recovery.js";
 import { pictureSurfaces } from "./surface-image.js";
 import { jsonFiles, applyTheme } from "./themes.js";
 import { selectedFiles, isValidTransferUploadRequest } from "./files.js";
@@ -1002,22 +1003,27 @@ export async function transport(port, redraw, options) {
   });
   let epoch = 0;
   let streamSerial = 0;
-  let reconnect;
-  let failures = 0;
+  const recovery = recoveryTimer(deliver);
   const active = new Set();
 
   const notices = liveNotifications(port, redraw);
   function send(req, code, bytes = new Uint8Array()) {
     if (closed || req.epoch !== epoch) return;
+    if (recovery.defer(req, code)) return;
+    return deliver(req, code, bytes);
+  }
+  function deliver(req, code, bytes) {
+    if (closed || req.epoch !== epoch) return;
     if (req.method === "WS") notices.prepare();
     const accepted = port.receive(req, code, bytes);
+    if (accepted && req.operation === "token-exchange" && code === 200) options.links?.paired();
     notices.drain();
     if (!accepted && socket && !port.holdsStream(epoch, streamSerial)) stopSocket();
     redraw();
     return accepted;
   }
   function stopSocket() {
-    clearTimeout(reconnect);
+    recovery.cancel();
     if (!socket) return;
     socket.onclose = socket.onmessage = null;
     socket.close();
@@ -1034,13 +1040,13 @@ export async function transport(port, redraw, options) {
         current.close();
         return;
       }
-      failures = 0;
-      send(req, 101, encoder.encode(event.data));
+      if (send(req, 101, encoder.encode(event.data))) recovery.reset();
     };
     current.onclose = () => {
       if (closed || current !== socket) return;
-      const delay = Math.min(30000, 250 * 2 ** Math.min(failures++, 7));
-      reconnect = setTimeout(() => send(req, 0), delay);
+      current.onclose = current.onmessage = null;
+      socket = null;
+      send(req, 0);
     };
   }
   async function execute(req) {
@@ -1055,6 +1061,7 @@ export async function transport(port, redraw, options) {
       send(req, 0);
       return;
     }
+    if (req.operation === "environment") recovery.reset();
     if (req.method === "WS") {
       open(req);
       return;
@@ -1311,10 +1318,13 @@ export async function transport(port, redraw, options) {
     },
   );
   document.documentElement.lang = language;
+  const linked = options.links?.listen((link) => {
+    if (port.pair(link)) redraw();
+  });
   if (options.link) {
     port.pair(options.link);
     options.link = "";
-  } else if (!new URL(location.href).searchParams.has("host")) {
+  } else if (!linked && !new URL(location.href).searchParams.has("host")) {
     await custody.restore();
   }
   const target = options.target;
@@ -1448,6 +1458,7 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      options.links?.close();
       drafts.close();
       metadata.close();
       notices.close();

@@ -3,6 +3,7 @@ import { useDevTerminalStore, type DevTerminalTab } from "@/renderer/state/devTe
 import { useGlobalTerminalStore } from "@/renderer/state/globalTerminalStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { forgetShellLaunch } from "@/renderer/utils/shellStartRegistry";
 import { clearEagerShellStart } from "@/renderer/utils/shellUtils";
 import { closeAllPanels } from "./panelActions";
 import { closeGlobalTerminalTab } from "./terminalActions";
@@ -76,8 +77,17 @@ function closeRightPanelTerminal(): boolean {
  * own shell exiting only clears the running marker.
  */
 export function closeExitedShell(shellId: string): void {
-  if (useGlobalTerminalStore.getState().tabs.some((tab) => tab.id === shellId)) {
-    closeGlobalTerminalTab(shellId);
+  const home = useGlobalTerminalStore.getState();
+  const owner = home.tabs.find((tab) => tab.id === shellId || tab.splitId === shellId);
+  if (owner) {
+    if (owner.splitId && shellId === owner.id) {
+      if (owner.mainExited) return;
+      forgetShellLaunch(shellId);
+      useGlobalTerminalStore.setState({
+        tabs: home.tabs.map((tab) => (tab === owner ? { ...tab, mainExited: true } : tab)),
+      });
+    } else if (owner.splitId && !owner.mainExited) home.closeSplit(shellId);
+    else closeGlobalTerminalTab(owner.id);
     return;
   }
   const store = useDevTerminalStore.getState();

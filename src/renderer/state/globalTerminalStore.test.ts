@@ -266,3 +266,32 @@ it("still cleans up a removed tab after its pending start rejects", async () => 
   );
   expect(wasShellLaunched(tab.id)).toBe(false);
 });
+
+it("starts a single independent home split and closes both shells with their tab", async () => {
+  const store = useGlobalTerminalStore.getState();
+  const first = store.addTab();
+  const other = store.addTab();
+  store.splitTab(first.id);
+  const split = useGlobalTerminalStore.getState().tabs[0]!.splitId!;
+  expect(split).toMatch(/^shell:/);
+  store.splitTab(first.id);
+  await store.ensureStarted(split, size);
+  expect(bridge.startShell).toHaveBeenCalledWith({
+    shellId: split,
+    projectLocation: homeLocation,
+    startInHome: true,
+    initialSize: size,
+  });
+  store.updateTabTitle(split, "second");
+  store.setActiveTab(other.id);
+  store.setActiveTab(split);
+  expect(useGlobalTerminalStore.getState().activeTabId).toBe(first.id);
+  expect(useGlobalTerminalStore.getState().tabs[0]).toMatchObject({
+    title: "~",
+    splitTitle: "second",
+  });
+  store.removeTab(first.id);
+  expect(bridge.closeThread).toHaveBeenCalledWith({ threadId: split });
+  expect(bridge.closeThread).toHaveBeenCalledWith({ threadId: first.id });
+  expect(useGlobalTerminalStore.getState().tabs).toEqual([other]);
+});
