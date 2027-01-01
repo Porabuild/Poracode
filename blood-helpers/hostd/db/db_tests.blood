@@ -243,3 +243,11 @@ test "fresh owner stores a canonical namespace and rejects an unrelated launch r
         assert (try validate_host_root_manifest(root, "default", other)).is_err()
     }
 }
+
+test "the managed namespace skips only the same Windows sibling lease" {
+    let outer = r#"C:\Users\a\desk.host-owner.sqlite"#
+    assert same_lease_path(.Windows, r#"C:\Users\a/desk.host-owner.sqlite"#, outer)
+    assert !same_lease_path(.Windows, r#"C:\Users\a/.host-owner.sqlite"#, outer)
+    assert !same_lease_path(.Windows, outer, "")
+    assert !same_lease_path(.Posix, r#"/desk\file"#, "/desk/file")
+}

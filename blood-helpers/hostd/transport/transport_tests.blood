@@ -133,7 +133,7 @@ test "read_http_response streams chunks incrementally and rejects malformed head
 }
 
 test "event bus separates local and remote feeds and detects epoch mismatch" {
-    provide { oscrypto.Native } {
+    provide { NetNative, oscrypto.Native } {
     let b = EventBusData.new()
     // Local-only event bumps local seq but must never consume a remote seq.
     let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"v\":1}")
@@ -233,5 +233,42 @@ test "random_hex_token_opt returns 64 lowercase ASCII hex characters" {
     assert t1.len() == 64 && t2.len() == 64 && t1 != t2
     assert hostd_core.is_valid_sha256_hex(t1)
     assert hostd_core.is_valid_sha256_hex(t2)
+    }
+}
+
+test "event wakes coalesce until drained and survive another subscriber disconnecting" {
+    provide { NetNative } {
+        let bus = EventBusData { epoch: "local", remote_epoch: "remote" }
+        let a = Vec.filled<i64>(2, -1)
+        let b = Vec.filled<i64>(2, -1)
+        assert NetNative.event_pair(mut a.items.slice_mut(0, 2)) == 1
+        defer { NetNative.tcp_close(a[0]); NetNative.tcp_close(a[1]) }
+        assert NetNative.event_pair(mut b.items.slice_mut(0, 2)) == 1
+        defer { NetNative.tcp_close(b[0]); NetNative.tcp_close(b[1]) }
+        bus.subscribers.push((a[1], false))
+        bus.subscribers.push((b[1], false))
+        assert NetNative.tcp_poll2(a[0], b[0], 0) == 0
+        for _ in 0..500 { let _ = bus.publish("thread-output", "{}") }
+        assert NetNative.tcp_poll2(a[0], b[0], 50) == 3
+        bus.rearm(a[0], a[1])
+        bus.rearm(b[0], b[1])
+        bus.unsubscribe(a[1])
+        assert NetNative.tcp_poll2(a[0], b[0], 0) == 0
+        let _ = bus.publish("remote-projects-changed", "{}")
+        assert NetNative.tcp_poll2(a[0], b[0], 50) == 2
+        bus.unsubscribe(b[1])
+        assert bus.subscribers.is_empty()
+    }
+}
+
+test "one event drain consumes every queued datagram" {
+    provide { NetNative } {
+        let pair = Vec.filled<i64>(2, -1)
+        assert NetNative.event_pair(mut pair.items.slice_mut(0, 2)) == 1
+        defer { NetNative.tcp_close(pair[0]); NetNative.tcp_close(pair[1]) }
+        for _ in 0..4 { assert NetNative.event_signal(pair[1]) == 1 }
+        assert NetNative.tcp_poll2(pair[0], -1, 50) == 1
+        NetNative.event_drain(pair[0])
+        assert NetNative.tcp_poll2(pair[0], -1, 0) == 0
     }
 }

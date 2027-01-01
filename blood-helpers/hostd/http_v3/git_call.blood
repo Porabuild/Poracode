@@ -26,7 +26,7 @@ priv fn procedure_scope(name: str) -> str {
 priv fn supervisor_reply(
     ctx: ServerContext, req: hostd_transport.HttpRequest, sid: str, original: hostdb.J,
     method: str, payload: hostdb.J, procedure: bool
-) -> hostd_transport.HttpResponse needs { std.sys.Fs, hostd_core.FsNative, hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
+) -> hostd_transport.HttpResponse needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.FsNative, hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
     let reopen = method == "ensureThreadRunning" || (method == "startThread" && payload.is_true("ensureRunning"))
     let cmd_id: Option<str> = if reopen || procedure_scope(method) == "session:read" || method == "writeTerminal" || method == "resizeTerminal" {
         .None
@@ -50,6 +50,7 @@ priv fn supervisor_reply(
         .Err(rej) => return reject_response(rej, req.keep_alive),
     }
     let answer: Result<hostdb.J, hostd_repositories.DomainError> = match method {
+        "resolveThreadServerRequest" => hostd_repositories.call_owner(ctx.removals, method, payload),
         "controlThreadGoal" => match hostd_repositories.call_owner(ctx.removals, method, payload) {
             .Ok(_) => .Ok(.Null),
             .Err(err) => if err.message.starts_with("Unknown supervisor procedure") {

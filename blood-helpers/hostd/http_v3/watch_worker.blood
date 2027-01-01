@@ -1,7 +1,7 @@
 namespace hostd_http_v3
 
 priv fn watch_current(ctx: ServerContext, watch: hostdb.J, project: hostdb.J, patch: hostdb.J) -> bool
-    needs { hostdb.Engine } {
+    needs { hostd_transport.NetNative, hostdb.Engine } {
     let pid = watch.text_at("projectId")
     let n = watch.int_at("prNumber") ?? 0
     ctx.db.with_mutex { mut db => {
@@ -31,7 +31,7 @@ priv fn watch_current(ctx: ServerContext, watch: hostdb.J, project: hostdb.J, pa
 }
 
 priv fn check_watch(ctx: ServerContext, pid: str, n: i64)
-    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, std.sys.Clock, hostd_core.SignalNative, hostdb.Engine, oscrypto.Native } {
     let .Ok(raw) = ctx.db.with_mutex { mut db => try hostdb.reads.committed_watch(db.conn_handle(), pid, n) } else { return }
     let watch = watch_wire(raw)
     if !watch.is_true("watchEnabled") && !watch.is_true("autoMerge") { return }
@@ -114,7 +114,7 @@ priv fn check_watch(ctx: ServerContext, pid: str, n: i64)
 
 // One worker serializes all checks. A targeted wake cannot turn a missing
 // watch into a full pass. No database or event lock crosses a source call.
-pub fn watch_loop(move ctx: ServerContext) needs { hostd_device_workspace.DeviceNative, std.sys.Clock, hostd_core.SignalNative, hostdb.Engine, oscrypto.Native } {
+pub fn watch_loop(move ctx: ServerContext) needs { hostd_transport.NetNative, hostd_device_workspace.DeviceNative, std.sys.Clock, hostd_core.SignalNative, hostdb.Engine, oscrypto.Native } {
     defer ServerContext.release(move ctx)
     let next: u64 = 0
     while !(ctx.shutdown.with_mutex { mut s => s }) {

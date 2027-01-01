@@ -26,7 +26,7 @@ priv fn start_session(
     mut svc: supervisor_host_providers.ThreadSessionService, job: hostd_repositories.SupervisorRequest,
     mut ex: Executor, recovery: hostd_execd_recovery.ExecdClientConfig
 ) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
-    needs { hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native } {
     let login = job.procedure == "startAdminLogin"
     let agent = !login && job.procedure != "startShell"
     let body = job.payload
@@ -101,7 +101,11 @@ priv fn start_session(
         } else { resolve_command(owner.search, "bash") ?? "/bin/sh" }
     } else { owner.options.shell.clone() }
     let .Some(instance) = oscrypto.uuid() else { return .Err(failed("Failed to allocate terminal identity.")) }
-    let session = Session { login, login_until: if login { hostd_core.now_unix_ms() + 600000 } else { 0 }, schedule_run: job.schedule_run.clone(), thread: tid.clone(), project: launch.owned_at("projectId") ?? "", cwd: cwd.clone(),
+    let session = Session { agent_kind: kind.clone(), login, login_until: if login { hostd_core.now_unix_ms() + 600000 } else { 0 }, schedule_run: job.schedule_run.clone(), thread: tid.clone(), project: launch.owned_at("projectId") ?? "", cwd: cwd.clone(),
+        controlled: job.procedure == "startControlledRun",
+        // Only a private run has had its source files copied into thread storage.
+        segments: if job.procedure == "startControlledRun" { body.copy_at("segments") } else { .Null },
+        user_item: body.owned_at("userMessageItemId") ?? "",
         ticket: job.id, deadline: job.deadline, sidecar: node, resumed: resume.is_some(), instance, cols: cols.to_u64(), rows: rows.to_u64(), structured, agent, prompt }
     let cmd = std.sys.command(program)
     cmd.cwd = cwd.clone()
@@ -169,6 +173,13 @@ priv fn start_session(
                 else { return .Err(failed("Terminal history unavailable.")) }
             session.tail = saved_tail(baseline)
             session.cursor = baseline.unsigned_at("toCursor") ?? 0
+            let columns = hostdb.writes.requested_changes(baseline.get("columnChanges"))
+            session.widths.record_changes(baseline.int_at("fromCursor") ?? 0, session.cursor.to_i64(), columns)
+            if baseline.array_at("generationBoundaries") is .Some(items) { session.boundaries = items.to_vec() }
+            if session.cursor > 0 {
+                hostdb.writes.append_boundary(mut session.boundaries, hostdb.record([("fromCursor", .unsigned(session.cursor)),
+                    ("generation", .string(session.instance))]))
+            }
         }
         session.root = ex.root.clone()
         if executor_admit(mut ex, journal, mut session, move request) is .Err(_) { return .Err(failed("PTY launch not admitted.")) }

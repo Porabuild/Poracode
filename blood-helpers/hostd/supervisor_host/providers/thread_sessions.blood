@@ -183,10 +183,11 @@ pub fn ThreadSessionService.begin_prompt(
     thread_id: str,
     expected: custody.ExecutionGeneration,
     prompt: str,
+    segments: hostdb.J,
     now_ms: u64
 ) -> Result<str, supervisor_host_core.SupervisorError> needs { std.sys.Random, std.sys.Clock } {
     let idx = check_session_gen(svc, thread_id, expected)?
-    let frame = match svc.entries[idx].adapter.begin_prompt(prompt, now_ms) {
+    let frame = match prompt_files(mut svc.entries[idx].adapter, prompt, segments, now_ms) {
         .Ok(f) => f,
         .Err(msg) => return .Err(supervisor_host_core.sup_err(409, "prompt_rejected", msg)),
     }

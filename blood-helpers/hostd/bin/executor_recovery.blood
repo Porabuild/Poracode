@@ -63,6 +63,7 @@ priv fn recover_terminals(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx
         let s = Session { thread: tid.clone(), agent: true, instance: id.clone(), identity, ticket: 0,
             root: ex.root.clone(), cursor: state.unsigned_at("outputLength") ?? 0, received: from, high_water: from,
             before: pending, opening: preserved, tail: saved_tail(saved) }
+        if state.array_at("generationBoundaries") is .Some(items) { s.boundaries = items.to_vec() }
         ex.operations.insert(id, "session:$tid")
         owner.sessions.insert("session:$tid", move s)
     }

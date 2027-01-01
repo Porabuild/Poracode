@@ -116,7 +116,7 @@ priv fn custom_reply(action: str, move data: hostdb.J) -> hostdb.J {
 }
 
 pub fn handle_custom_providers(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     let .Some(inner_v) = command.get("command") else { return .Err("Missing custom-providers command.") }
     if !inner_v.is_object() { return .Err("Missing custom-providers command.") }
     let inner = inner_v.to_owned()

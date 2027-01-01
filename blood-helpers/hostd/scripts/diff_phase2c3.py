@@ -155,12 +155,18 @@ def exercise_staging_admit(binary: Path, label: str) -> None:
     with tempfile.TemporaryDirectory(prefix=f"poracode-diff2c3-stg-{label}-") as tmp:
         root = Path(tmp) / "profile.host-v1"
         root.mkdir(parents=True)
+        import sqlite3
+        from contextlib import closing
+        def home_count():
+            with closing(sqlite3.connect(root / "state.sqlite")) as db:
+                return db.execute("SELECT count(*) FROM projects WHERE id='__lightcode_home__'").fetchone()[0]
         proc = sp.Popen(
             [
                 str(binary), "--serve", "--root", str(root), "--port", "0",
                 "--host-control", "--staging", "--exit-on-stdin-eof",
                 "--build-version", "2.5.0", "--build-entrypoint-sha256", sha_good,
             ],
+            env={**os.environ, "HOME": tmp, "USERPROFILE": tmp, "PORACODE_BASE_DIR": str(root)},
             stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True,
         )
         try:
@@ -174,6 +180,8 @@ def exercise_staging_admit(binary: Path, label: str) -> None:
                 capture_output=True, text=True, timeout=10,
             )
             assert bad.returncode != 0 and "identity-mismatch" in bad.stderr, f"{label} mismatch admit: {bad.stderr}"
+            # Rust prepares Home before holding. Blood defers until promotion.
+            assert home_count() == (1 if label == "rust" else 0)
             good = sp.run(
                 [str(binary), "--upgrade-admit", "--root", str(root), "--owner-generation", gen, "--expected-version", "2.5.0", "--expected-sha256", sha_good],
                 capture_output=True, text=True, timeout=10,
@@ -181,6 +189,7 @@ def exercise_staging_admit(binary: Path, label: str) -> None:
             assert good.returncode == 0 and json.loads(good.stdout)["admission"] == "open", f"{label} good admit: {good.stdout} {good.stderr}"
             ready_line = json.loads(read_line_with_timeout(proc.stdout, 15.0))
             assert ready_line.get("type") == "ready" and ready_line.get("port", 0) > 0, f"{label} expected ready after admit: {ready_line}"
+            assert home_count() == 1
             stop = sp.run([str(binary), "--host-stop", "--root", str(root)], capture_output=True, text=True, timeout=10)
             assert stop.returncode == 0 and stop.stdout.strip() == "stopped"
             assert proc.wait(timeout=10) == 0

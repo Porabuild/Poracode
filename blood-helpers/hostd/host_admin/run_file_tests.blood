@@ -1,0 +1,85 @@
+namespace hostd_admin
+
+test "controlled files normalize Windows paths and case-insensitive extensions" {
+    for path in [r#"\\WSL$\Ubuntu\home\source"#, "//wsl.localhost/Ubuntu/home/source", "//WsL$/Ubuntu/file"] {
+        let location = derive_location(path)
+        assert location.is_text("kind", "wsl") && location.is_text("distro", "Ubuntu")
+    }
+    assert attachment_mime("/tmp/sample/REPORT.PDF") == .Some("application/pdf")
+    assert attachment_mime("NOTES.TXT") == .Some("text/plain")
+    assert attachment_mime("image.PNG") == .Some("image/png")
+    assert attachment_mime(".txt").is_none() && attachment_mime(".mp4").is_none()
+    assert attachment_mime("hidden.folder/noext").is_none()
+}
+
+test "partial copies and rejected new or resumed CLI launches clean exactly their own files" {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native,
+        hostd_core.FsNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-rollback-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
+        defer {
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db)
+            HostAdminService.release(move svc)
+        }
+        let source = hostd_core.join_host(tmp.path(), "sample.TXT")
+        let other = hostd_core.join_host(tmp.path(), "other.txt")
+        hostd_core.replace_private_text(source, "first")?
+        hostd_core.replace_private_text(other, "second")?
+        let tid = "98765432-1111-4444-8111-000000000001"
+        let root = hostd_media.attachments_root(svc.base_dir)
+        let .Ok((_, dir)) = hostd_media.ensure_thread_dir(root, tid) else { assert false; return }
+        let keep = hostd_core.join_host(dir, "keep")
+        hostd_core.replace_private_text(keep, "kept")?
+        let launch = hostdb.record([("projectId", .Str("proj")), ("threadId", .string(tid)), ("controlled", .Bool(true)),
+            ("createIfMissing", .Bool(true)), ("prompt", .Str("hello"))])
+        let args = hostdb.record([("files", .strings([source.clone(), other.clone()]))])
+        let .Ok(sources) = inspect_files(args) else { assert false; return }
+        launch.set("sources", sources)
+        std.sys.Fs.remove(other)?
+        assert attach_files(svc, mut launch).is_err()
+        assert std.sys.Fs.list(dir)?.len() == 1
+        let single = hostdb.record([("files", .strings([source]))])
+        let .Ok(valid) = inspect_files(single) else { assert false; return }
+        launch.set("sources", valid)
+        for fresh in [true, false] {
+            launch.set("createIfMissing", .Bool(fresh))
+            svc.owner.with_mutex { mut state => {
+                let box = hostd_repositories.SupervisorInbox { online: true }
+                box.replies.insert(1, .Err(hostd_repositories.domain_err(400, "refused", "Fixture refusal.")))
+                box.replies.insert(2, .Ok(.Bool(true)))
+                state.supervisor = box
+            } }
+            assert launch_turn(svc, launch) is .Err(("Fixture refusal.", true))
+            assert std.sys.Fs.list(dir)?.len() == 1 && hostd_core.read_private_text(keep, 100) == .Some("kept")
+        }
+    }
+}
+
+test "an interactive read racing retirement or process replacement returns no pending request" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native,
+        hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-retire-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
+        defer {
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db)
+            HostAdminService.release(move svc)
+        }
+        let cmd = hostdb.record([("runId", .Str("run"))])
+        svc.runs.with_mutex { mut reg => {
+            let meta = hostdb.record([("threadId", .Str("thread")), ("runId", .Str("run"))])
+            reg.jobs.insert("run", ControlledRun { metadata: meta, launch: .Null, interactive: true, touched: 1, started: true, instance: "old" })
+        } }
+        svc.owner.with_mutex { mut state => {
+            state.supervisor.online = true
+            state.supervisor.replies.insert(1, .Err(hostd_repositories.domain_err(409, "generation_mismatch", "The terminal has changed.")))
+        } }
+        assert interactive_request(svc, "run-request-read", cmd, 2) is .Ok(r) && r.copy_at("request").is_null()
+        svc.runs.with_mutex { mut reg => set_run_instance(mut reg, "run", "") }
+        assert interactive_request(svc, "run-request-read", cmd, 3) is .Ok(r) && r.copy_at("request").is_null()
+        assert svc.owner.with_mutex { mut state => state.supervisor.next == 1 }
+    }
+}

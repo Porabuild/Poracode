@@ -1,5 +1,47 @@
 namespace hostd_bin
 
+priv fn test_owner_context(root: str) -> hostd_http_v3.ServerContext
+    needs { hostdb.Engine, oscrypto.Native } fails { hostd_db.DbError } {
+    let db_path = hostd_core.join_host(root, "state.sqlite")
+    hostd_http_v3.ServerContext {
+        root: root.clone(),
+        owner_generation: "gen-1",
+        started_ms: 1000,
+        schema_version: hostd_db.latest_schema_version(),
+        tls_enabled: false,
+        host_mode: "desktop",
+        app_version: "0.2.0",
+        http_base_url: "http://127.0.0.1:0",
+        ws_base_url: "ws://127.0.0.1:0/ws",
+        hook_secret: .None,
+        helpers_json: "{}",
+        desktop_id: "desk-1",
+        label: "Poracode",
+        secret_storage_key: .Some(std.enc.base64_str(Vec.filled<u8>(32, 7), .Standard)),
+        requests_total: std.sync.Shared.new_mutex<u64>(0),
+        ws_active: std.sync.Shared.new_mutex<u64>(0),
+        shutdown: std.sync.Shared.new_mutex<bool>(false),
+        oauth_rate: std.sync.Shared.new_mutex([]),
+        auth: std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(root)),
+        bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
+        db: std.sync.Shared.new_mutex(hostd_db.EmbeddedDb.open(db_path)?),
+        settings: std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(root)),
+        uploads: std.sync.Shared.new_mutex(hostd_media.UploadManager.new()),
+        file_media: std.sync.Shared.new_mutex(hostd_media.FileMediaManager.new()),
+        image_tickets: std.sync.Shared.new_mutex(hostd_media.ImageTicketStore.new()),
+        image_store: std.sync.Shared.new_mutex(hostd_media.ImagePreviewVariantStore.new()),
+        local_images: std.sync.Shared.new_mutex(hostd_media.LocalImageStore.new()),
+        listeners: std.sync.Shared.new_mutex(hostd_media.ListenerManager.new()),
+        devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.new()),
+        forwards: std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(0)),
+        env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
+        cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
+        managed_ssh: std.sync.Shared.new_mutex(hostd_managed_ssh.ManagedSshService.new()),
+        removals: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
+        unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
+    }
+}
+
 test "desktop ipc service_rpc persists secrets, reads pr watch, and retires refreshed pairing" {
     provide {
         std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess,
@@ -9,44 +51,7 @@ test "desktop ipc service_rpc persists secrets, reads pr watch, and retires refr
     } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-ipc-rpc-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let db_path = std.path.join(tmp.path(), "state.sqlite")
-        let ctx = hostd_http_v3.ServerContext {
-            root: tmp.path(),
-            owner_generation: "gen-1",
-            started_ms: 1000,
-            schema_version: hostd_db.latest_schema_version(),
-            tls_enabled: false,
-            host_mode: "desktop",
-            app_version: "0.2.0",
-            http_base_url: "http://127.0.0.1:0",
-            ws_base_url: "ws://127.0.0.1:0/ws",
-            hook_secret: .None,
-            helpers_json: "{}",
-            desktop_id: "desk-1",
-            label: "Poracode",
-            secret_storage_key: .Some(std.enc.base64_str(Vec.filled<u8>(32, 7), .Standard)),
-            requests_total: std.sync.Shared.new_mutex<u64>(0),
-            ws_active: std.sync.Shared.new_mutex<u64>(0),
-            shutdown: std.sync.Shared.new_mutex<bool>(false),
-            oauth_rate: std.sync.Shared.new_mutex([]),
-            auth: std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(tmp.path())),
-            bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
-            db: std.sync.Shared.new_mutex(hostd_db.EmbeddedDb.open(db_path)?),
-            settings: std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(tmp.path())),
-            uploads: std.sync.Shared.new_mutex(hostd_media.UploadManager.new()),
-            file_media: std.sync.Shared.new_mutex(hostd_media.FileMediaManager.new()),
-            image_tickets: std.sync.Shared.new_mutex(hostd_media.ImageTicketStore.new()),
-            image_store: std.sync.Shared.new_mutex(hostd_media.ImagePreviewVariantStore.new()),
-            local_images: std.sync.Shared.new_mutex(hostd_media.LocalImageStore.new()),
-            listeners: std.sync.Shared.new_mutex(hostd_media.ListenerManager.new()),
-            devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.new()),
-            forwards: std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(0)),
-            env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
-            cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
-            managed_ssh: std.sync.Shared.new_mutex(hostd_managed_ssh.ManagedSshService.new()),
-            removals: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
-            unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
-        }
+        let ctx = test_owner_context(tmp.path())?
         defer {
             ctx.db.with_mutex { mut d => d.clean_shutdown() }
             hostd_http_v3.ServerContext.release(move ctx)

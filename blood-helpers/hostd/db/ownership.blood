@@ -14,6 +14,10 @@ pub enum OwnershipError {
     Sqlite { message: str }
 }
 
+pub fn OwnershipError.message(err: OwnershipError) -> str {
+    match err { .Busy { message } | .Io { message } | .Sqlite { message } => message.clone() }
+}
+
 pub struct OwnerLease {
     pub root: str
     pub owner_db: Option<hostdb.Db>
@@ -24,6 +28,7 @@ pub struct OwnerLease {
     pub owner_generation: str
     pub fencing_epoch: u64
     pub host_root_id_hex: str
+    managed_storage: bool = false
     pub released: bool = false
 }
 
@@ -99,20 +104,25 @@ priv fn sibling_ts_owner_candidates(root: str) -> Vec<str> {
     let fname = std.path.file_name_in(flavor, root) ?? ""
     if fname.ends_with(HOST_V1_SUFFIX) && !parent.is_empty() {
         let stem = fname[0..fname.len() - HOST_V1_SUFFIX.len()].clone()
-        let p = std.path.join(parent, "$stem$OWNER_DB_FILE")
+        let p = hostd_core.join_host(parent, "$stem$OWNER_DB_FILE")
         if !out.contains(p) { out.push(p) }
     }
     let literal = "$root$OWNER_DB_FILE"
     if !out.contains(literal) { out.push(literal) }
     if !parent.is_empty() {
-        let beside = std.path.join(parent, OWNER_DB_FILE)
+        let beside = hostd_core.join_host(parent, OWNER_DB_FILE)
         if !out.contains(beside) { out.push(beside) }
     }
     out
 }
 
-priv fn assert_no_ts_sibling_lease(root: str) needs { std.sys.Fs, hostdb.Sqlite } fails { OwnershipError } {
+priv fn same_lease_path(flavor: std.path.PathFlavor, candidate: str, skip: str) -> bool {
+    !skip.is_empty() && std.path.normalize_in(flavor, candidate) == std.path.normalize_in(flavor, skip)
+}
+
+priv fn assert_no_ts_sibling_lease(root: str, skip: str) needs { std.sys.Fs, hostdb.Sqlite } fails { OwnershipError } {
     for candidate in sibling_ts_owner_candidates(root) {
+        if same_lease_path(std.path.host_flavor(), candidate, skip) { continue }
         let st = try std.sys.Fs.lstat(candidate)
         let meta = match st {
             .Ok(m) => m,
@@ -124,7 +134,7 @@ priv fn assert_no_ts_sibling_lease(root: str) needs { std.sys.Fs, hostdb.Sqlite 
         if meta.kind is .Symlink || !(meta.kind is .File) {
             fail OwnershipError.Busy { message: "sibling TypeScript host owner lease $candidate is not a regular file" }
         }
-        let probe = hostdb.Db.open(candidate, hostdb.READ_ONLY) catch {
+        let probe = hostdb.Db.open(normalize_lease_path(candidate), SQLITE_OPEN_RO_NOFOLLOW) catch {
             _ => fail OwnershipError.Busy { message: "sibling TypeScript host owner lease $candidate could not be verified" }
         }
         let check = try probe.batch("PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; SELECT count(*) FROM sqlite_master;")
@@ -334,7 +344,7 @@ priv fn cleanup_acquire_err(
 pub fn OwnerLease.acquire(root: str, profile_namespace: str, now_ms: u64, pid: u32, launch_root: str = "") -> OwnerLease
     needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } fails { OwnershipError } {
     assert_root_usable(root)?
-    assert_no_ts_sibling_lease(root)?
+    assert_no_ts_sibling_lease(root, "")?
     // Acquire .host-v1 sibling namespace & writer locks BEFORE creating or mutating root.
     let sib_owner = lock_namespace_sibling(root, OWNER_DB_FILE)?
     let sib_writer = lock_namespace_sibling(root, DATA_DB_FILE) catch {
@@ -424,7 +434,7 @@ pub fn OwnerLease.release(mut lease: OwnerLease) needs { std.sys.Fs, hostdb.Sqli
     if lease.released { return }
     lease.release_data_fence()
     if lease.owner_db is .Some(owner) {
-        remove_quiet(std.path.join(lease.root, OWNER_JSON_FILE))
+        if !lease.managed_storage { remove_quiet(std.path.join(lease.root, OWNER_JSON_FILE)) }
         commit_and_close(owner)
         lease.owner_db = .None
     }

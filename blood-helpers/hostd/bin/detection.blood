@@ -58,7 +58,7 @@ priv fn inventory(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
 }
 
 priv fn version_observed(ctx: hostd_http_v3.ServerContext, mut owner: Owner, kind: str, line: str)
-    needs { std.sys.Fs, hostd_core.SignalNative, oscrypto.Native } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.SignalNative, oscrypto.Native } {
     let .Some(version) = supervisor_host_workspace.extract_semver_like(line) else { return }
     if version.len() > 128 { return }
     let rows = hostdb.J.array()

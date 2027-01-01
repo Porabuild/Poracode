@@ -36,7 +36,7 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
         }
     } catch {
         e => {
-            let msg = match e { .Busy { message } | .Io { message } | .Sqlite { message } => message }
+            let msg = e.message()
             hostd_core.log_stderr(msg)
             return 1
         }
@@ -308,7 +308,7 @@ priv fn run_serve_body(
     let supervisor = supervisor_options(plan, opts, launch, image)
     // Register the owner's Home once before clients can use the project
     // registry. The writer preserves an existing Home row across restarts.
-    if !opts.staging && supervisor.home is .Some(home) && std.path.is_abs_in(std.path.host_flavor(), home) {
+    if supervisor.home is .Some(home) && std.path.is_abs_in(std.path.host_flavor(), home) {
         let loc = hostd_repositories.derive_location(home, std.os.target() is .Windows)
         if (db_shared.with_mutex { mut db => db.exec_op_code("ensure_home_project", move loc) }) is .Err(_) {
             hostd_core.log_stderr("Could not register the Home project.")
@@ -337,6 +337,23 @@ priv fn run_serve_body(
         relay_hop: relay_hop.clone(), relay_binding, secret_storage_key: secret_storage_key.clone(),
         experimental_runtime_json: .Some(experimental_runtime_json.clone()),
     }, admin.owner.share(), move auth_shared, move db_shared, move bus_shared, move settings_shared, shutdown.share())
+    // Pin the catalog reader to this owner's database before starting
+    // workers. It cannot observe partial imports or compete for write locks.
+    let path = ctx.db.with_mutex { mut db => db.path.clone() }
+    if path != ":memory:" && !path.is_empty() {
+        let reader = try {
+            let conn = hostdb.Db.open(hostd_db.normalize_lease_path(path), hostd_db.SQLITE_OPEN_RO_NOFOLLOW)?
+            errdefer conn.close()
+            conn.batch("PRAGMA query_only=ON;PRAGMA synchronous=NORMAL")?
+            conn
+        } catch { hostdb.Fault { .. } => {
+            cleanup_serve_ctx(listen_fd, ipc_fd, tls_ctx, move ctx, move shutdown)
+            match move ctrl_opt { .Some(ch) => hostd_managed_ssh.HostControlHandle.release(move ch), .None => () }
+            hostd_core.log_stderr("Cannot open the read-only project catalog.")
+            return 1
+        } }
+        ctx.catalog_reader.with_mutex { mut slot => { slot = .Some(reader) } }
+    }
     let relay_link_opt: Option<hostd_relay_client.RelayLink> = .None
     let relay_ready_opt: Option<str> = .None
     if relay_cfg is .Some(rcfg) {
@@ -392,7 +409,6 @@ priv fn run_serve_body(
     let fence = lease.acquire_data_fence()
     let cfg = hostd_execd_recovery.ExecdClientConfig.new(std.path.join_in(std.path.host_flavor(), root, "execd-state"))
     if supervisor.execd.is_some() && fence is .Some(f) {
-        let path = opts.database.clone() ?? std.path.join(root, "state.sqlite")
         let custody_result = hostd_execd_recovery.configure(mut cfg, ctx.db, path, root,
             lease.custody(), f.environment_write_permit(), .None)
         if custody_result is .Err(_) { hostd_core.log_stderr("Executor custody unavailable.") }

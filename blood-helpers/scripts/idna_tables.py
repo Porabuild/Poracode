@@ -60,7 +60,7 @@ def generate():
                               ("SPLITS", "Canonical decompositions. The top bit marks the ones that compose again.", splits),
                               ("CLASS_RANGES", "A first character and the place of its class.", ranges), ("CLASSES", "Combining class, direction, joining type and mark, a byte each.", classes)):
         lines += ["// " + note, f"pub const {name}: [u32; {len(words)}] = ["]
-        lines += ["    " + ", ".join(f"0x{word:x}" for word in words[i:i + 16]) + "," for i in range(0, len(words), 16)]
+        lines += ["    " + ", ".join(f"0x{word:x}" for word in words[i:i + 64]) + "," for i in range(0, len(words), 64)]
         lines += ["]", ""]
     return "\n".join(lines)
 

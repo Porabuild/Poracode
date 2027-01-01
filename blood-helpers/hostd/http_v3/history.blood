@@ -408,7 +408,7 @@ pub fn handle_runtime_gap_ack(ctx: ServerContext, req: hostd_transport.HttpReque
 }
 
 pub fn handle_runtime_truncate(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     if require_protocol_version(req) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }

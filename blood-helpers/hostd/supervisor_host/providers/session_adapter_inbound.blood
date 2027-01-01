@@ -25,13 +25,17 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                 .Update(u) => match u.kind {
                     .AgentMessageChunk(.Text(text)) => events.push(event_json("text_delta", text)),
                     .AgentThoughtChunk(.Text(text)) => events.push(event_json("reasoning_delta", text)),
-                    _ => events.push(event_json("session_update", u.session_id)),
+                    _ => events.push(command_update(line) ?? event_json("session_update", u.session_id)),
                 },
                 .Prompt(p) => {
                     let state = if p.stop_reason == "cancelled" { "cancelled" } else { "completed" }
                     events.push(hostdb.record([("type", .Str("turn_completed")), ("state", .Str(state))]).serde())
                 },
-                .Request(req) => { adapter.outbound = .Some(encode_json_line(req.default_reply())) },
+                .Request(req) => {
+                    if (req.method == .Permission || req.method == .Elicitation) && permission_event(line) is .Some(ev) {
+                        events.push(ev)
+                    } else { adapter.outbound = .Some(encode_json_line(req.default_reply())) }
+                },
                 .Write(value) => { adapter.outbound = .Some(encode_json_line(move value)) },
                 .Result(_) => events.push(event_json("rpc_completed", "")),
                 _ => (),
@@ -48,6 +52,7 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                     err => return .Err(err.describe())
                 }
                 if handler.active is .Some(id) { adapter.active_turn_id = .Some(id.clone()) }
+                events.append_move(move handler.normalized)
                 for delta in handler.text { events.push(event_json("text_delta", delta)) }
                 if move step.write is .Some(bytes) {
                     adapter.append_outbound(std.bytes.Bytes.into_str_lossy(move bytes))

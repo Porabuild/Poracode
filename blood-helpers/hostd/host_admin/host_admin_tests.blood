@@ -66,7 +66,7 @@ test "redact_diagnostic_line masks all credential shapes and preserves prose" {
 }
 
 test "clients pairings projects sessions and bounded export work end-to-end" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-admin-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
@@ -124,7 +124,7 @@ test "clients pairings projects sessions and bounded export work end-to-end" {
 }
 
 test "providers custom-providers mcp and run validation match contract" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-admin-cfg-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
@@ -206,7 +206,7 @@ test "providers custom-providers mcp and run validation match contract" {
 }
 
 test "retire_thread_runtime and sessions stop/archive/done wire through ThreadSessionService" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemProcess, provider_child.Native, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemProcess, provider_child.Native, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-admin-retire-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
@@ -345,7 +345,7 @@ test "export preserves a short final chunk and releases only the matching reserv
 }
 
 test "local admin reads never depend on supervisor startup" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-admin-idle-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }

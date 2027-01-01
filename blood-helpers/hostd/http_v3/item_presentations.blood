@@ -62,6 +62,7 @@ priv fn item_projection(version: u64, inputs: hostdb.J, item: hostdb.J, source: 
     -> Result<hostdb.J, str> needs { oscrypto.Native } {
     if !source.is_text("status", "ready") { return .Err(source.owned_at("reason") ?? "unsupported") }
     if version >= 3 && source.is_text("type", "mcp_tool_call") { return .Err("unsupported") }
+    if version == 5 && !hostd_http_v3.providers.workflow_supported(version, source) { return .Err("unsupported") }
     let .Some(hash) = presentation_digest(version, inputs, source) else { return .Err("too_large") }
     if !item.is_text("inputDigest", hash) { return .Err("changed") }
     let p = source.copy_at("payload")
@@ -71,7 +72,17 @@ priv fn item_projection(version: u64, inputs: hostdb.J, item: hostdb.J, source: 
         if command.is_empty() { command = p.copy_at("args").text_at("command") }
         let git = command.starts_with("git ")
         let limit: u64 = if git { 72 } else { 120 }
-        if hostd_core.utf16_len(command) > limit { return .Err("unsupported") }
+        if hostd_core.utf16_len(command) > limit {
+            let cut: u64 = 0
+            let units: u64 = 0
+            while cut < command.len() {
+                let width = byte_width(command.byte(cut))
+                units += if width == 4 { 2 } else { 1 }
+                if units >= limit { break }
+                cut += width
+            }
+            command = "${command[0..cut]}…"
+        }
         let title = hostdb.record([("kind", .Str("label")), ("label", .Str(if git { "git" } else { "run" })), ("text", .Str(command))])
         header.set("command", hostdb.record([("kind", .Str(if git { "git" } else { "command" })), ("title", title)]))
         if (p.real_at("exitCode") ?? 0.0) != 0.0 { header.set("failed", .Bool(true)) }
@@ -84,11 +95,20 @@ priv fn item_projection(version: u64, inputs: hostdb.J, item: hostdb.J, source: 
             let rest = name[5..name.len()].clone()
             if (try rest.find("__")) is .Ok(pos) { server = rest[0..pos].clone(); tool = rest[pos+2..rest.len()].clone() }
         }
+        if server.is_empty() && (try name.find("-mcp-server-")) is .Ok(pos) {
+            server = name[0..pos].clone()
+            tool = name[pos+12..name.len()].clone()
+        }
         if server.is_empty() || tool.is_empty() { return .Err("unsupported") }
         let label = hostd_http_v3.providers.mcp_label(server).replace("_", " ")
         let title = "$label: $tool"
         if hostd_core.utf16_len(title) > 4096 { return .Err("too_large") }
         header.set("tool", hostdb.record([("kind", .Str("mcp")), ("title", .Str(title))]))
+    } else if version == 5 {
+        let body = workflow_body(p.copy_at("result"))?
+        return .Ok(hostdb.record([("status", .Str("ready")), ("body", body), ("inputDigest", .Str(hash))]))
+    } else if hostd_http_v3.providers.workflow_supported(version, source) {
+        header = hostd_http_v3.providers.workflow_header(version, p)?
     } else { return .Err("unsupported") }
     .Ok(hostdb.record([("status", .Str("ready")), ("header", header), ("inputDigest", .Str(hash))]))
 }

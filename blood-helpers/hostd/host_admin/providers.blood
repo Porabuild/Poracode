@@ -32,7 +32,7 @@ priv fn write_settings_doc(
     bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     next_doc: hostdb.J
 ) -> Result<(), str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let saved = settings.with_mutex { mut sa => db.with_mutex { mut d => sa.write_full(mut d, next_doc, .None, false) } }
     match saved {
         .Ok(_) => {
@@ -206,12 +206,12 @@ pub fn handle_providers_drivers() -> Result<hostdb.J, str> {
 }
 
 pub fn handle_providers_install(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Clock, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let id = req_nonempty_str(command, "agentId", 200)?
     if retired_agent(id) { return .Err("This ACP registry agent has been retired because built-in provider support is included.") }
     supervisor_host_core.validate_install_component(id)?
-    let req = hostdb.record([("agentId", .Str(id.clone())), ("target", admin_environment(command))])
-    let _ = call_supervisor(svc, "installAcpRegistryAgent", req)?
+    if !admin_environment(command).is_text("kind", "native") { return .Err("Registry installation in WSL is unavailable.") }
+    register_package(svc, id)?
     .Ok(hostdb.record([("installed", .Str(id))]))
 }
 
@@ -253,7 +253,7 @@ pub fn handle_providers_check_add(svc: HostAdminService, command: hostdb.J) -> R
 }
 
 pub fn handle_providers_add(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     let .Some(profile) = command.get("profile") else { return .Err("Missing profile payload.") }
     if !profile.is_object() { return .Err("Missing profile payload.") }
     let plain_env = hostdb.J.object()
@@ -327,7 +327,7 @@ pub fn handle_providers_prepare_configuration(svc: HostAdminService, command: ho
 }
 
 pub fn handle_providers_configure(svc: HostAdminService, command: hostdb.J, checked: bool) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     let pid = validate_profile_id(req_nonempty_str(command, "instanceId", 120)?)?
     let expected_rev: Option<str> = if checked { .Some(req_sha256_hex(command, "expectedProfileRevision")?) } else { .None }
     let plain_env = hostdb.J.object()
@@ -392,7 +392,7 @@ pub fn handle_providers_configure(svc: HostAdminService, command: hostdb.J, chec
 }
 
 pub fn handle_providers_remove(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let pid = validate_profile_id(req_nonempty_str(command, "instanceId", 120)?)?
     let settings = read_settings_doc(svc.settings, svc.db)?
     let before = hostd_agent_profiles.saved_instances(settings)
@@ -413,7 +413,7 @@ pub fn handle_providers_remove(svc: HostAdminService, command: hostdb.J) -> Resu
 }
 
 pub fn handle_providers_unset_environment(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let pid = validate_profile_id(req_nonempty_str(command, "instanceId", 120)?)?
     let names = req_env_names_list(command, "names")?
     let settings = read_settings_doc(svc.settings, svc.db)?

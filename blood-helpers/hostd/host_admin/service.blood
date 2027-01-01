@@ -94,7 +94,7 @@ pub fn HostAdminService.execute_command(
     endpoint_override: Option<str>,
     now_ms: u64
 ) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     if !svc.enabled {
         return .Err("Host administration is unavailable on this owner.")
     }
@@ -170,7 +170,7 @@ pub fn HostAdminService.retire_thread_runtime(
     mut sup: supervisor_host_providers.ThreadSessionService,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, str> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, str> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     retire_thread_runtime(mut sup, svc.db, svc.bus, thread_id, now_ms)
 }
 
@@ -181,7 +181,7 @@ pub fn HostAdminService.execute_command_live(
     endpoint_override: Option<str>,
     now_ms: u64
 ) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     if !svc.enabled {
         return .Err("Host administration is unavailable on this owner.")
     }
@@ -200,7 +200,7 @@ pub fn HostAdminService.execute_validated(
     endpoint_override: Option<str>,
     now_ms: u64
 ) -> hostdb.J
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     match svc.execute_command(command, endpoint_override, now_ms) {
         .Ok(data) => admin_ok_result(admin_version, move data),
         .Err(msg) => admin_error_result(admin_version, msg),

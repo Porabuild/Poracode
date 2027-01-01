@@ -33,7 +33,7 @@ priv fn public_snapshot(row: hostdb.J, estimates: bool) -> Option<hostdb.J> {
         _ => return .None,
     }
     let fetched = row.unsigned_at("fetchedAt")?
-    if fetched > 9007199254740991 { return .None }
+    if fetched > hostd_core.MAX_SAFE_INTEGER { return .None }
     let out = usage_fields(row, ["providerId", "status", "fetchedAt", "rateLimitedUntil", "plan", "authenticatedAs"])
     let windows = hostdb.J.array()
     for w in row.array_at("windows")? {
@@ -138,7 +138,24 @@ priv fn provider_usage(ctx: ServerContext, payload: hostdb.J, refresh: bool)
     let disabled = includes_string(usage.copy_at("disabledProviders"), id)
     let estimates = !disabled && usage.bool_at("autoRefresh") != .Some(false) &&
         usage.is_true("showEstimatedCost") && profile_env(ctx, "PORACODE_MOCK_AGENTS") != .Some("1")
-    if refresh || estimates {
+    let quota_id = hostd_http_v3.providers.live_quota_id()
+    if refresh && (!payload.has("providerIds") || includes_string(payload.copy_at("providerIds"), quota_id))
+        && !includes_string(usage.copy_at("disabledProviders"), quota_id) && profile_env(ctx, "PORACODE_MOCK_AGENTS") != .Some("1") {
+        let live = hostd_repositories.call_owner(ctx.removals, "readLiveQuota", hostdb.J.object())?
+        let .Some(snap) = public_snapshot(live, false) else { return .Err(bridge_failure("Invalid provider quota.")) }
+        let rows = hostdb.J.array()
+        for row in response.array_at("snapshots") ?? [] {
+            if !row.is_text("providerId", quota_id) { rows.push(row.clone()) }
+        }
+        let layout = hostd_http_v3.providers.ring_layout(quota_id, snap.array_at("windows") ?? [], usage.copy_at("selectedRingGroups").text_at(quota_id))
+        let layouts = response.lift("ringLayouts")
+        layouts.set(quota_id, layout)
+        response.set("ringLayouts", layouts)
+        rows.push(snap)
+        response.set("snapshots", rows)
+        response.set("fromCache", .Bool(false))
+    }
+    if (refresh && (!payload.has("providerIds") || includes_string(payload.copy_at("providerIds"), id))) || estimates {
         let live = hostd_repositories.call_owner(ctx.removals, "getProviderUsage", payload)
         if refresh && live is .Err(err) { return .Err(err.clone()) }
         if estimates && live is .Ok(totals) && totals.is_object() {

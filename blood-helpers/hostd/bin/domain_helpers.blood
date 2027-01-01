@@ -29,7 +29,26 @@ priv fn usage_refresh(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pi
     .Ok(.Some(owner.usage.clone()))
 }
 
-priv fn helper_finished(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut s: Session, line: str) {
+priv fn helper_finished(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut s: Session, line: str) needs { std.sys.Clock } {
+    if s.method == "readLiveQuota" {
+        let data = hostdb.read_json(line) ?? .Null
+        reply(ctx, s.ticket, .Ok(supervisor_host_providers.parse_quota(data, hostd_core.now_unix_ms())))
+        s.ticket = 0
+        return
+    }
+    if s.method == "manageAgentCredentials" {
+        if s.before.is_text("action", "remove") {
+            s.before.set_text("action", "list")
+            let next = hostd_repositories.SupervisorRequest { id: s.ticket, deadline: s.deadline, size: 0,
+                procedure: s.method.clone(), payload: s.before.clone() }
+            let queued = ctx.removals.with_mutex { mut state => state.supervisor.requeue(next) }
+            if queued.is_ok() { s.ticket = 0 }
+        } else if hostdb.read_json(line) is .Some(status) && supervisor_host_providers.account_rows(status) is .Some(rows) {
+            reply(ctx, s.ticket, .Ok(move rows))
+            s.ticket = 0
+        }
+        return
+    }
     let .Some(data) = hostdb.read_json(line) else { return }
     if !data.is_object() { return }
     if s.method == "importTransfer" && data.has("fault") {
@@ -92,4 +111,57 @@ priv fn mcp_operation(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pi
         state.supervisor.oauth.push_back(job.clone())
         .Ok(.None)
     } }
+}
+
+priv fn account_operation(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { std.sys.Process, provider_child.Native, hostd_core.FsNative, paths.Native } {
+    if owner.options.guard.refuses() { return .Err(invalid("Sign-in changes are unavailable while mock agents are enabled.")) }
+    let spec = match supervisor_host_providers.account_command(job.payload) {
+        .Ok(value) => value, .Err(message) => return .Err(invalid(message)),
+    }
+    let .Some(exe) = resolve_command(owner.search, spec.program) else { return .Err(failed("Provider unavailable.")) }
+    let cmd = std.sys.command(exe)
+    cmd.cwd = ctx.root.clone()
+    cmd.args = spec.args.clone()
+    cmd.env = .Some(provider_child.environment(spec.env, owner.search.inherited_env, .None))
+    let state = Session { ticket: job.id, method: job.procedure.clone(), one_shot: true,
+        deadline: job.deadline, before: job.payload.clone() }
+    if spec.removing { owner.refresh_after = 0 }
+    spawn_pipe(mut owner, mut pipes, "account:${job.id}", cmd, move state)?
+    .Ok(.None)
+}
+
+priv fn quota_request(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { std.sys.Process, provider_child.Native, hostd_core.FsNative, paths.Native, std.sys.Clock } {
+    let now = hostd_core.now_unix_ms()
+    if owner.options.guard.refuses() || owner.search.is_windows {
+        return .Ok(.Some(supervisor_host_providers.quota_snapshot("unsupported", now)))
+    }
+    let spec = supervisor_host_providers.quota_probe()
+    let .Some(exe) = resolve_command(owner.search, spec.program) else {
+        return .Ok(.Some(supervisor_host_providers.quota_snapshot("app-not-running", now)))
+    }
+    let cmd = std.sys.command(exe)
+    cmd.cwd = ctx.root.clone()
+    cmd.args = spec.args.clone()
+    cmd.env = .Some(provider_child.environment(spec.env, owner.search.inherited_env, .None))
+    // Leave time to reap the helper and deliver a per-provider error
+    // before call_owner reaches the request deadline.
+    let deadline = job.deadline.saturating_sub(1000)
+    let state = Session { ticket: job.id, method: job.procedure.clone(), one_shot: true, deadline }
+    if deadline <= now || spawn_pipe(mut owner, mut pipes, "quota:${job.id}", cmd, move state).is_err() {
+        return .Ok(.Some(supervisor_host_providers.quota_snapshot("error", now)))
+    }
+    .Ok(.None)
+}
+
+priv fn fetch_registry(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { std.sys.Process, provider_child.Native } {
+    let .Some(exe) = owner.options.image else { return .Err(failed("Registry helper unavailable.")) }
+    let input = hostdb.record([("source", .Str("acp-registry"))])
+    helper_request(ctx, mut owner, mut pipes, job, exe, ["--provider-registry-stdio"], input, false)?
+    .Ok(.None)
 }

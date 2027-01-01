@@ -98,7 +98,7 @@ priv fn export_transfer(ctx: ServerContext, body: hostdb.J, now: u64) -> Result<
 
 priv fn commit_transfer(ctx: ServerContext, body: hostdb.J, entry: hostdb.J, receipt: hostdb.J, now: u64)
     -> Result<hostdb.J, hostd_repositories.DomainError>
-    needs { hostdb.Engine, std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
     let .Some(tid) = body.owned_at("threadId") else { return .Err(transfer_invalid("threadId is required.")) }
     let .Some(pid) = body.owned_at("projectId") else { return .Err(transfer_invalid("projectId is required.")) }
     let total = body.unsigned_at("byteLength") ?? 0

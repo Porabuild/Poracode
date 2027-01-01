@@ -96,6 +96,7 @@ def exercise(cli, owner, helpers, serve, private=False):
                    PORACODE_BASE_DIR=str(profile), PORACODE_WEB_ROOT=name, PORACODE_HOSTD_BIN=str(owner),
                    PORACODE_CREDSTORE_TEST_VAULT_DIR=str(home / "vault"), PORACODE_TELEMETRY_ENABLED="0",
                    DO_NOT_TRACK="1", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        env["NODE_EXTRA_CA_CERTS"] = str(home / "unavailable-test-roots.pem")
         for helper in ("execd", "hostdb-writer", "git-helper", "mcp-relay"):
             env["PORACODE_" + helper.replace("-", "_").upper() + "_BIN"] = str(helpers / ("poracode-" + helper))
 
@@ -197,7 +198,13 @@ def exercise(cli, owner, helpers, serve, private=False):
                 before = snapshot()
                 marker = home / "reject-start"
                 marker.touch()
-                call("run", *multi, "--repo", "api", "--repo", ".", "reject", expected=1)
+                source=home / "REPORT.PDF"
+                source.write_text("fixture")
+                attachments=home/"profile.host-v1/attachments"
+                existing={file for file in attachments.rglob("*") if file.is_file()}
+                call("run", *multi, "--repo", "api", "--repo", ".", "--file", str(source), "reject", expected=1)
+                assert {file for file in attachments.rglob("*") if file.is_file()} == existing
+                assert source.read_text()=="fixture"
                 failed_folder = marker.read_text()
                 assert failed_folder and not Path(failed_folder).exists(), failed_folder
                 assert snapshot() == before, "failed launch left worktrees, branches or rows behind"

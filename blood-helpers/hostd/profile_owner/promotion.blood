@@ -1,9 +1,5 @@
 namespace hostd_profile_owner
 
-// Matches SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW
-// (no SQLITE_OPEN_CREATE).
-pub const SQLITE_OPEN_RW_NOFOLLOW: i32 = 0x01008002
-
 priv fn normalize_sqlite_path(path: str) -> str {
     if std.os.target() is .MacOs {
         if path.starts_with("/var/") { return "/private$path" }
@@ -65,7 +61,7 @@ pub fn checkpoint_plain_root_database(data_root: str) -> Result<(), str>
     if !fm.is_file() || fm.dev != db_meta.dev || fm.ino != db_meta.ino {
         return .Err("Legacy desktop state.sqlite must be a regular file.")
     }
-    let db = hostdb.Db.open(normalize_sqlite_path(db_path), SQLITE_OPEN_RW_NOFOLLOW) catch {
+    let db = hostdb.Db.open(normalize_sqlite_path(db_path), hostd_db.SQLITE_OPEN_RW_NOFOLLOW) catch {
         hostdb.Fault { message, .. } => return .Err("Cannot open legacy desktop database: $message")
     }
     defer db.close()

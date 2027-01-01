@@ -45,7 +45,7 @@ priv fn get_thread(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
     require_thread(env, tid)
 }
 
-priv fn update_thread_local(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+priv fn update_thread_local(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str> needs { hostd_transport.NetNative, hostdb.Engine } {
     let tid = req_str(args, "threadId")?
     let t = require_thread(env, tid)?
     let next = t.clone()
@@ -166,7 +166,7 @@ pub fn dispatch_thread_tool(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { hostdb.Engine } {
+    needs { hostd_transport.NetNative, hostdb.Engine } {
     match name {
         "get_current_thread" => .Some(get_current_thread(env, identity)),
         "list_threads" => .Some(list_threads(env, args, identity)),

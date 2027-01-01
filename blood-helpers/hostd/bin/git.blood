@@ -156,7 +156,8 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     let class = supervisor_host_workspace.classify_git_process(args)
     let status = method == "getGitStatus" || method == "gitWorktreeStatusBatch"
     let request = hostdb.J.object()
-    request.set("id", .Int(1))
+    owner.git_sequence += 1
+    request.set("id", .Int(owner.git_sequence.to_i64()))
     if method == "checkpointWrite" {
         request.set_text("kind", "checkpoint")
         request.set_text("rootPath", cwd)
@@ -215,7 +216,7 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     cmd.cwd = ctx.root.clone()
     cmd.args = [if status || method == "checkpointWrite" || method == "listProjectTree" { "--serve-v3" } else { "--exec-v1" }]
     cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
-    let state = Session { ticket: job.id, waiting_launch, method: method.clone(), project: pid, cwd, deadline: job.deadline,
+    let state = Session { git_mode: cmd.args[0].clone(), git_id: owner.git_sequence, ticket: job.id, waiting_launch, method: method.clone(), project: pid, cwd, deadline: job.deadline,
         instance: if method == "reviewCommand" { body.text_at("operation") } else { body.owned_at("worktreePath") ?? body.owned_at("path") ?? "" }, git_class: .Some(class), before: project,
         prompt: body.owned_at("message") ?? "" }
     state.git_snapshot = job.git_snapshot.clone()
@@ -223,7 +224,13 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     if owner.git.try_acquire(class, git_environment()) is .Err(reason) {
         return .Err(hostd_repositories.domain_err(503, "git_admission_wait_timeout", reason))
     }
-    owner.git_sequence += 1
+    // A parked process has no ticket, admission permit or project data.
+    for key in owner.sessions.keys() {
+        if owner.sessions.get_view(key) is .Some(idle) && idle.method == "idleGit" && idle.git_mode == state.git_mode {
+            owner.sessions.insert(key.clone(), move state)
+            return .Ok(.None)
+        }
+    }
     let sequence = owner.git_sequence
     if spawn_pipe(mut owner, mut pipes, "git:$sequence", cmd, move state) is .Err(err) {
         owner.git.release(class, git_environment())
@@ -233,8 +240,8 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
 }
 
 priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response: hostdb.J, now: u64)
-    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative } {
-    if response.unsigned_at("id") != .Some(1) || !response.is_true("ok") {
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostd_transport.NetNative, hostdb.Engine, hostd_core.FsNative } {
+    if response.unsigned_at("id") != .Some(session.git_id) || !response.is_true("ok") {
         let message = response.owned_at("error") ?? response.owned_at("stderr") ?? "Git helper failed."
         if session.method == "reviewOrigin" && message.contains("not a git repository") { return .Ok(hostdb.J.object()) }
         if session.method == "reviewCommand" { return .Err(review_error(message)) }

@@ -1,0 +1,73 @@
+namespace supervisor_host_providers
+
+priv fn decision_options(params: hostdb.J) -> hostdb.J {
+    let offered = params.copy_at("availableDecisions")
+    let ids: Vec<str> = []
+    if offered.as_array() is .Some(items) {
+        for item in items { if item.as_str() is .Some(value) { ids.push(value.to_owned()) } }
+    } else { ids = ["accept", "acceptForSession", "decline", "cancel"] }
+    let result = hostdb.J.array()
+    let declines = ids.contains("decline")
+    for id in ids {
+        let label = match id {
+            "accept" => "Allow",
+            "acceptForSession" => "Allow always",
+            "decline" => "Deny",
+            "cancel" => if declines { continue } else { "Deny" },
+            _ => continue,
+        }
+        result.push(hostdb.record([("optionId", .string(id)), ("label", .Str(label))]))
+    }
+    result
+}
+
+priv fn rpc_request(method: str, id: std.json.Value, params: std.json.Value) -> Option<str> {
+    let input = hostdb.read_json(params.encode())?
+    let wire = hostdb.record([("id", hostdb.read_json(id.encode())?), ("method", .string(method))])
+    let kind = "command_execution_approval"
+    let payload = hostdb.J.object()
+    match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "applyPatchApproval" => {
+            let command = method == "item/commandExecution/requestApproval"
+            let write = command && input.is_text("kind", "writeStdin")
+            if !command { kind = "file_change_approval" }
+            let default = if write { "Send terminal input" } else if command { "Run command" } else { "File changes need approval" }
+            payload.set_text("summary", input.owned_at("reason") ?? default)
+            let fields = hostdb.J.object()
+            for key in ["command", "cwd", "grantRoot", "fileChanges"] {
+                if input.present(key).is_some() { fields.set(key, input.copy_at(key)) }
+            }
+            if write { fields.set_text("kind", "writeStdin") }
+            let details = hostdb.record([("input", fields), ("toolName", .Str(if command { "command_execution" } else { "file_change" })),
+                ("displayName", .Str(if write { "Send terminal input" } else if command { "Run" } else { "Edit files" }))])
+            payload.set("details", details)
+            let options = decision_options(input)
+            wire.set("options", options.clone())
+            payload.set("options", options)
+        },
+        "item/tool/requestUserInput" => {
+            if input.copy_at("questions").len() == 0 { return .None }
+            kind = "tool_user_input"
+            payload.set_text("summary", "Input requested")
+            let form = hostdb.record([("questions", input.copy_at("questions"))])
+            payload.set("details", hostdb.record([("codexUserInput", form)]))
+        },
+        _ => return .None,
+    }
+    .Some(hostdb.record([("type", .Str("request.opened")), ("requestType", .Str(kind)), ("payload", payload), ("wire", wire)]).serde())
+}
+
+priv fn rpc_command(item: codex.Item, complete: bool) -> Option<str> {
+    if !(item.kind is .ToolCall { tool: "commandExecution", .. }) { return .None }
+    let raw = hostdb.read_json(item.raw.encode())?
+    let payload = hostdb.J.object()
+    for key in ["command", "cwd", "actions", "durationMs", "exitCode"] {
+        if raw.present(key).is_some() { payload.set(key, raw.copy_at(key)) }
+    }
+    let failed = raw.is_text("status", "failed") || (raw.int_at("exitCode") ?? 0) != 0
+    payload.set_text("status", if !complete { "running" } else if failed { "error" } else { "success" })
+    let event = hostdb.record([("itemId", .string(item.id)), ("payload", payload)])
+    if complete { event.set_text("type", "item.completed") }
+    else { event.set_text("type", "item.started"); event.set_text("itemType", "command_execution") }
+    .Some(event.serde())
+}

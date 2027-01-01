@@ -2,6 +2,11 @@ Package {
     name: "hostd_bin"
     entry: "hostd_bin.main"
     deps: [
+        Dep { name: "childio", caps: [], allow_ffi: true }
+        Dep { name: "provider_transport", caps: [], allow_ffi: true }
+        Dep { name: "router", caps: [], allow_ffi: true }
+        Dep { name: "forge_http", caps: [.Env, .Fs, .Stdio, .Net], allow_ffi: true }
+        Dep { name: "transport", caps: [.Env, .Fs], allow_ffi: true }
         Dep { name: "streams", caps: [] }
         Dep { name: "hostd_execd_recovery", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "supervisor_host_workspace", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
@@ -34,8 +39,8 @@ Package {
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process, .Tty, .Random]
     ffi: Ffi {
-        symbols: ["pc_hd_image_path", "pc_hd_executor_connect", "pc_hd_executor_close", "pc_hd_executor_read", "pc_hd_executor_write"]
-        common: Link { c_sources: ["executor_endpoint.c", "image_path.c"] }
+        symbols: ["pc_hd_process_ticks", "pc_hd_snapshot", "pc_hd_image_path", "pc_hd_executor_connect", "pc_hd_executor_close", "pc_hd_executor_read", "pc_hd_executor_write"]
+        common: Link { c_sources: ["executor_endpoint.c", "image_path.c", "snapshot.c", "owner_file.c"] }
     }
     test_caps: [.Env, .Fs, .Clock, .Net, .Scheduler, .Process]
 }

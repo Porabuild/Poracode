@@ -38,11 +38,23 @@ pub fn sidecar_steer(id: str, session: str, turn: str, item: hostdb.J) -> str {
     req.to_line()
 }
 
-pub fn sidecar_prompt(id: str, prompt: str, turn: str) -> str {
+pub fn sidecar_prompt(id: str, prompt: str, turn: str, parts: hostdb.J) -> str {
+    let segments: Option<std.json.Value> = if parts.is_array() { (try wire.parse(std.bytes.of_str(parts.serde()))).ok() } else { .None }
     let req = sidecar.Request.SendPrompt(sidecar.Prompt {
-        session_id: id.clone(), turn_id: turn.clone(), prompt: prompt.clone(),
+        session_id: id.clone(), turn_id: turn.clone(), prompt: prompt.clone(), segments,
     })
     req.to_line()
+}
+
+pub fn sidecar_resolve_request(session: str, rpc: str, id: str, response: hostdb.J) -> Option<str> {
+    // Permission and question handlers inspect different fields. Discard
+    // conflicting option IDs and answers whenever cancellation wins.
+    let value = if response.is_true("cancelled") {
+        streams.object([("decision", .Str("cancel")), ("action", .Str("cancel")), ("cancelled", .Bool(true))])
+    } else { (try wire.parse(std.bytes.of_str(response.serde()))).ok()? }
+    let request = sidecar.Request.ResolveServerRequest { session_id: session.clone(), rpc_id: rpc.clone(),
+        request_id: id.clone(), response: value }
+    .Some(request.to_line())
 }
 
 pub fn sidecar_stop(id: str, close: bool) -> str {

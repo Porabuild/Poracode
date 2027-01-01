@@ -30,6 +30,9 @@ pub fn cleanup_serve_ctx(
     if listen_fd >= 0 { hostd_transport.NetNative.tcp_close(listen_fd) }
     if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
     if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+    ctx.catalog_reader.with_mutex { mut slot => {
+        if std.mem.replace(mut slot, .None) is .Some(reader) { reader.close() }
+    } }
     ctx.managed_ssh.with_mutex { mut m => m.clean_shutdown() }
     ctx.forwards.with_mutex { mut f => f.shutdown() }
     ctx.listeners.with_mutex { mut l => l.close_all() }

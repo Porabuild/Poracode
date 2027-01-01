@@ -32,7 +32,7 @@ pub fn run_thread_housekeeping(
     archive_after_days: u64,
     runtime_epoch: Option<i64>,
     now_ms: u64
-) -> Result<HousekeepingReport, str> needs { hostdb.Engine } {
+) -> Result<HousekeepingReport, str> needs { hostd_transport.NetNative, hostdb.Engine } {
     let .Some(epoch) = runtime_epoch else {
         return .Err("Missing runtime persistence epoch for housekeeping.")
     }
@@ -99,7 +99,7 @@ pub fn purge_thread_checked(
     thread_id: str,
     current_epoch: i64,
     cutoff_iso: str
-) -> Result<bool, str> needs { hostdb.Engine } {
+) -> Result<bool, str> needs { hostd_transport.NetNative, hostdb.Engine } {
     let insp_p = hostdb.J.object()
     insp_p.set_text("threadId", thread_id)
     insp_p.set_text("cutoff", cutoff_iso)

@@ -1,0 +1,51 @@
+namespace supervisor_host_providers
+
+pub enum GoalAction {
+    Rpc(str)
+    Prompt(str)
+    Interrupt
+    Terminal { text: str, delay: u64 }
+}
+
+pub fn ThreadSessionService.goal_action(svc: ThreadSessionService, thread: str, kind: str, structured: bool,
+    id: str, body: hostdb.J) -> Result<GoalAction, str> needs { std.sys.Random, std.sys.Clock } {
+    let action = body.text_at("action")
+    let objective = body.text_at("objective").trim()
+    match action {
+        "edit" => {
+            if objective.is_empty() { return .Err("objective is required for edit action") }
+            let count: u64 = 0
+            for _ in objective.chars() { count += 1 }
+            if count > 4000 { return .Err("objective exceeds maximum length of 4000") }
+        },
+        "pause" | "resume" | "clear" => (),
+        _ => return .Err("Unknown goal control action."),
+    }
+    if structured && find_entry_index(svc, thread) is .Some(idx) {
+        let adapter = svc.entries[idx].adapter
+        if (adapter.lane == .CodexJsonRpc || adapter.lane == .MuseMsp) && adapter.remote_session_id is .Some(remote) {
+            let params = hostdb.J.object()
+            let method = ""
+            if adapter.lane == .CodexJsonRpc {
+                params.set_text("threadId", remote)
+                method = if action == "clear" { "thread/goal/clear" } else { "thread/goal/set" }
+                if action != "clear" { params.set_text("status", if action == "pause" { "paused" } else { "active" }) }
+            } else {
+                let cmd = muse.mint_command_id() catch { _ => return .Err("Goal command unavailable.") }
+                params.set_text("sessionId", remote)
+                params.set_text("commandId", cmd)
+                method = "goal/$action"
+            }
+            if action == "edit" { params.set_text("objective", objective) }
+            let request = hostdb.record([("jsonrpc", .Str("2.0")), ("id", .string(id)), ("method", .Str(method)), ("params", params)])
+            return .Ok(.Rpc(request.serde()))
+        }
+    }
+    let base = base_provider(kind)
+    if base == "devin" && action == "pause" { return .Ok(.Interrupt) }
+    if (base != "devin" && base != "grok") || action == "edit" { return .Err("This provider does not support this goal control.") }
+    let prompt = "/goal $action"
+    if structured { return .Ok(.Prompt(prompt)) }
+    if base == "devin" { return .Ok(.Terminal { text: "\u{1b}[200~$prompt\u{1b}[201~", delay: 500 }) }
+    .Ok(.Terminal { text: prompt, delay: 120 })
+}

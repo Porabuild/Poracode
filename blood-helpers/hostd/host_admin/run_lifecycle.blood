@@ -54,7 +54,7 @@ priv fn observe_run(mut job: ControlledRun, events: Vec<hostd_transport.BusEvent
                     ("requestType", .Str(take_chars(opt_str(ev, "requestType") ?? "unknown", 100))),
                     ("summary", .Str(take_chars(opt_str(payload, "summary") ?? "Provider input required.", 1000)))])
                 if !enqueue_event(mut job, move request) { return "overflow" }
-                return "blocked"
+                if !job.interactive { return "blocked" }
             },
             _ => (),
         }
@@ -113,7 +113,7 @@ priv fn check_launch(svc: HostAdminService, launch: hostdb.J) -> Result<(), str>
 // A failed new launch may have published a draft before the process
 // failed. Retain all ownership records if the draft no longer belongs to
 // this operation or has already acquired a provider session.
-priv fn discard_run_draft(svc: HostAdminService, launch: hostdb.J) -> bool needs { hostdb.Engine } {
+priv fn discard_run_draft(svc: HostAdminService, launch: hostdb.J) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
     let tid = launch.text_at("threadId")
     svc.db.with_mutex { mut db => {
         let query = hostdb.record([("id", .string(tid))])
@@ -131,12 +131,13 @@ priv fn discard_run_draft(svc: HostAdminService, launch: hostdb.J) -> bool needs
 
 priv fn launch_turn(svc: HostAdminService, body: hostdb.J)
     -> Result<hostdb.J, (str, bool)>
-    needs { std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let pid = body.text_at("projectId")
     let admitted = svc.owner.with_mutex { mut state => state.try_prepare_in_project(pid) }
     if !admitted { return .Err(("This project is being removed.", true)) }
     defer svc.owner.with_mutex { mut state => state.release_prepare_in_project(pid) }
     let launch = body.clone()
+    let controlled = launch.lift("controlled")
     let checkouts: Option<PreparedCheckouts> = .None
     if body.has("repositories") {
         launch.drop("repositories")
@@ -146,7 +147,16 @@ priv fn launch_turn(svc: HostAdminService, body: hostdb.J)
         }
     }
     let tid = launch.text_at("threadId")
-    let (reason, uncertain) = match hostd_repositories.call_owner(svc.owner, "startThread", launch) {
+    let files: Option<RunFiles> = if launch.has("sources") {
+        match attach_files(svc, mut launch) {
+            .Ok(saved) => .Some(saved),
+            .Err(reason) => {
+                if checkouts is .Some(plan) { undo_checkouts(svc, plan.rows, plan.folder, plan.rows.len(), false) }
+                return .Err((reason, true))
+            },
+        }
+    } else { .None }
+    let (reason, uncertain) = match hostd_repositories.call_owner(svc.owner, if controlled is .Bool(true) { "startControlledRun" } else { "startThread" }, launch) {
         .Ok(reply) => {
             if reply.is_true("ok") && reply.is_text("threadId", tid) && opt_str(reply, "terminalInstanceId").is_some() {
                 return .Ok(reply)
@@ -157,8 +167,12 @@ priv fn launch_turn(svc: HostAdminService, body: hostdb.J)
     }
     // A resumed thread may already belong to another caller. Only a
     // freshly allocated thread ID authorizes closing without an instance.
-    if !body.is_true("createIfMissing") { return .Err((reason, !uncertain)) }
+    if !body.is_true("createIfMissing") {
+        if !uncertain && files is .Some(saved) { rollback_files(saved) }
+        return .Err((reason, !uncertain))
+    }
     let retired = confirm_close(svc, tid) is .Ok(true)
+    if retired && !uncertain && files is .Some(saved) { rollback_files(saved) }
     if retired && checkouts is .Some(plan) && discard_run_draft(svc, plan.launch) {
         undo_checkouts(svc, plan.rows, plan.folder, plan.rows.len(), false)
     }
@@ -166,7 +180,7 @@ priv fn launch_turn(svc: HostAdminService, body: hostdb.J)
 }
 
 priv fn start_run(svc: HostAdminService, id: str, now: u64) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let admission: Result<hostdb.J, str> = svc.runs.with_mutex { mut reg => {
         prune_runs(mut reg, now)
         let .Some(job) = reg.jobs.remove(id) else { return .Err(UNKNOWN_RUN_ERR) }
@@ -194,7 +208,9 @@ priv fn start_run(svc: HostAdminService, id: str, now: u64) -> Result<hostdb.J, 
                 reason = take_chars(redact_diagnostic_line(message), 900)
             },
             .Ok(started) => {
+                svc.runs.with_mutex { mut reg => set_run_instance(mut reg, id, started.text_at("terminalInstanceId")) }
                 state = follow_turn(svc, id, after, epoch)
+                svc.runs.with_mutex { mut reg => set_run_instance(mut reg, id, "") }
                 // Scope close to the exact instance that accepted this prompt.
                 let close = hostdb.record([("threadId", .Str(tid.clone())),
                     ("terminalInstanceId", started.copy_at("terminalInstanceId"))])

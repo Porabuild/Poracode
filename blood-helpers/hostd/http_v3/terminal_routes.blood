@@ -15,7 +15,7 @@ priv fn thread_operation(path: str) -> Option<(str, str)> {
 priv fn dispatch_v3_supervisor_routes(
     ctx: ServerContext, req: hostd_transport.HttpRequest, path: str, now: u64
 ) -> Option<hostd_transport.HttpResponse>
-    needs { std.sys.Fs, hostd_core.FsNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.FsNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
     if req.method == "GET" {
         if path == "/api/agent-statuses" { return .Some(inventory(ctx, req, "", now)) }
         if path.starts_with("/api/agents/") && path.ends_with("/slash-commands") && path.len() > 27 {
@@ -37,6 +37,7 @@ priv fn dispatch_v3_supervisor_routes(
         let (raw, op) = thread_operation(path)?
         method = match op {
             "checkpoint-revert" => "checkpointRevert",
+            "requests/resolve" => "resolveThreadServerRequest",
             "goal" => "controlThreadGoal",
             "item-presentations" => "itemPresentations",
             "send" => "sendThreadInput",
@@ -77,7 +78,8 @@ priv fn dispatch_v3_supervisor_routes(
     }
     let proc_call = method == "procedure"
     if proc_call { method = body.owned_at("procedure") ?? "" }
-    let scope = if !proc_call && method == "itemPresentations" { "session:read" } else if proc_call {
+    let scope = if !proc_call && method == "resolveThreadServerRequest" { "requests:resolve" }
+        else if !proc_call && method == "itemPresentations" { "session:read" } else if proc_call {
         procedure_scope(method)
     } else if is_command || method == "startThread" || (thread_operation(path) is .Some((_, op)) && !op.starts_with("terminal/")) { "session:operate" }
     else { "terminal:operate" }
@@ -139,9 +141,9 @@ priv fn dispatch_v3_supervisor_routes(
         for (key, code) in [("maxBytes", "invalid_max_bytes"), ("maxDecodeBytes", "invalid_max_decode_bytes")] {
             let .Some(raw) = req.query_param(key) else { continue }
             let limit = (try std.num.parse_u64(raw)).ok() ?? 0
-            if limit == 0 || limit > 9007199254740991 || std.text.show(limit) != raw {
+            if limit == 0 || limit > hostd_core.MAX_SAFE_INTEGER || std.text.show(limit) != raw {
                 return .Some(hostd_transport.error_response(400, code,
-                    "$key must be an integer between 1 and 9007199254740991.", req.keep_alive))
+                    "$key must be an integer between 1 and ${hostd_core.MAX_SAFE_INTEGER}.", req.keep_alive))
             }
         }
         return .Some(item_presentations(ctx, req, tid, payload))
@@ -152,6 +154,9 @@ priv fn dispatch_v3_supervisor_routes(
             .Ok(result) => domain_ok(req, result),
             .Err(err) => domain_err_response(err, req.keep_alive),
         })
+    }
+    if !proc_call && method == "resolveThreadServerRequest" {
+        payload = match checked_domain_body("request-resolve", req) { .Ok(valid) => valid, .Err(r) => return .Some(r) }
     }
     if !proc_call && method == "controlThreadGoal" {
         payload = match checked_domain_body("thread-goal", req) { .Ok(valid) => valid, .Err(r) => return .Some(r) }
@@ -177,6 +182,8 @@ priv fn dispatch_v3_supervisor_routes(
 // replay cursor never advances for output and carries no terminal bytes.
 priv struct Watch {
     token: str
+    baseline: Option<Baseline> = .None
+    options: hostdb.J = .Null
     generation: str = ""
     cursor: u64 = 0
     after: u64 = 0
@@ -185,73 +192,153 @@ priv struct Watch {
 priv struct TerminalSocket {
     watches: Map<str, Watch> = Map.new()
     local: u64 = 0
+    retained: u64 = 0
+}
+
+priv fn TerminalSocket.take_watch(mut socket: TerminalSocket, id: str) -> Option<Watch> {
+    let watch = socket.watches.remove(id)?
+    if watch.baseline is .Some(p) { socket.retained = socket.retained.saturating_sub(p.retained) }
+    .Some(move watch)
+}
+
+priv fn TerminalSocket.put_watch(mut socket: TerminalSocket, id: str, move watch: Watch) {
+    if watch.baseline is .Some(p) { socket.retained += p.retained }
+    socket.watches.insert(id.clone(), move watch)
 }
 
 priv fn install_watch(ctx: ServerContext, conn: hostd_transport.Conn, mut socket: TerminalSocket, doc: hostdb.J)
     -> bool needs { hostd_transport.NetNative, std.sys.Clock, hostd_core.SignalNative } {
     let id = doc.owned_at("id") ?? ""
-    if id.is_empty() || id.len() > 1024 { return false }
-    let _ = socket.watches.remove(id)
-    if doc.is_text("type", "terminal-unwatch") { return true }
-    if socket.watches.len() >= 128 { return false }
+    if id.is_empty() || id.len() > 1024 { return true }
+    if doc.is_text("type", "terminal-input") {
+        let input = hostdb.record([("threadId", .Str(id)), ("data", doc.copy_at("data"))])
+        let _ = hostd_repositories.call_owner(ctx.removals, "writeTerminal", input)
+        return true
+    }
     let sync = doc.copy_at("cursorSync")
     let token = sync.owned_at("watchId") ?? ""
-    if token.len() > 256 { return false }
+    let version = sync.unsigned_at("version") ?? 0
+    if doc.is_text("type", "terminal-watch-baseline-ack") {
+        let .Some(through) = sync.unsigned_at("throughCursor") else { return true }
+        if version != 2 || through > hostd_core.MAX_SAFE_INTEGER { return true }
+        let .Some(watch) = socket.take_watch(id) else { return true }
+        defer socket.put_watch(id, move watch)
+        if watch.token != token { return true }
+        if !flush_baseline(conn, mut watch, through) { return false }
+        if watch.baseline.is_none() { ctx.bus.with_mutex { mut bus => bus.streamed(watch.generation, watch.cursor) } }
+        return true
+    }
+    if doc.is_text("type", "terminal-unwatch") { let _ = socket.take_watch(id); return true }
+    if doc.has("cursorSync") {
+        if token.is_empty() || token.len() > 256 || version == 0 || sync.serde().len() > 4096 { return true }
+        for field in ["maxChunkBytes", "maxWindowBytes"] {
+            if sync.present(field).is_some() && (sync.unsigned_at(field) ?? 0) == 0 { return true }
+        }
+        if sync.present("resume") is .Some(resume) && (resume.text_at("generation").is_empty()
+            || (resume.unsigned_at("cursor") ?? (hostd_core.MAX_SAFE_INTEGER + 1)) > hostd_core.MAX_SAFE_INTEGER) { return true }
+    }
+    let _ = socket.take_watch(id)
+    if version > 2 { return watch_error(conn, id, token, "unavailable", false, "unsupported-version") }
+    if socket.watches.len() >= 256 {
+        return token.is_empty() || watch_error(conn, id, token, "unavailable", true, "client-watch-capacity")
+    }
     let after = ctx.bus.with_mutex { mut b => b.current_seq() }
     if socket.watches.is_empty() { socket.local = after }
-    let watch = Watch { token: token.clone(), after }
+    let watch = Watch { token: token.clone(), after, options: sync.clone() }
     if !sync.is_null() {
-        let result = hostdb.J.object()
-        if sync.unsigned_at("version") != .Some(1) {
-            // The client re-arms a v1 watch on this explicit negotiation reply.
-            result.set_text("status", "error")
-            result.set_text("reason", "unsupported-version")
-        } else {
-            let query = hostdb.record([("threadId", .Str(id.clone()))])
-            match hostd_repositories.call_owner(ctx.removals, "readTerminalSnapshot", query) {
-                .Ok(snapshot) => {
-                    result = snapshot
-                    result.set_text("status", "ready")
-                    watch.generation = result.owned_at("generation") ?? ""
-                    watch.cursor = result.unsigned_at("toCursor") ?? 0
-                },
-                .Err(_) => {
-                    result = hostdb.record([("status", .Str("ready")), ("processState", .Str("exited")),
-                        ("generation", .Null), ("data", .Str("")), ("fromCursor", .Int(0)), ("toCursor", .Int(0)),
-                        ("terminalSize", hostdb.record([("cols", .Int(80)), ("rows", .Int(24))]))])
-                },
-            }
+        let query = hostdb.record([("threadId", .Str(id.clone()))])
+        let snapshot = match hostd_repositories.call_owner(ctx.removals, "readTerminalSnapshot", query) {
+            .Ok(value) => value,
+            .Err(e) => if e.status == 404 { return watch_error(conn, id, token, "not-found", false, "") }
+                else { return watch_error(conn, id, token, "unavailable", true, "") },
         }
-        let info = hostdb.record([("version", .Int(1)), ("watchId", .Str(token)), ("result", result)])
-        let response = hostdb.record([("type", .Str("terminal-watch-result")), ("id", .Str(id.clone())), ("cursorSync", info)])
-        if !conn.write_all(hostd_ws.encode_text(response.serde())) { return false }
-        if sync.unsigned_at("version") != .Some(1) { return true }
+        watch.generation = snapshot.owned_at("generation") ?? ""
+        watch.cursor = snapshot.unsigned_at("toCursor") ?? 0
+        let generation = watch.generation.clone()
+        let claim: Option<hostd_transport.ReplyClaim> = if snapshot.is_text("processState", "running") {
+            ctx.bus.with_mutex { mut b => b.claim_replies(generation, snapshot.unsigned_at("fromCursor") ?? 0,
+                watch.cursor, hostd_core.now_unix_ms()) }
+        } else { .None }
+        let sent = false
+        defer {
+            if !sent && claim is .Some(c) { ctx.bus.with_mutex { mut b => b.release_replies(generation, c) } }
+        }
+        if claim is .Some(c) { snapshot.set("repliesFromCursor", .unsigned(c.from)) }
+        if version == 2 {
+            watch.baseline = make_baseline(id, sync, snapshot)
+            if watch.baseline.is_none() { return watch_error(conn, id, token, "unavailable", true, "") }
+            if !flush_baseline(conn, mut watch, 0) { return false }
+            if watch.baseline is .Some(p) && socket.retained + p.retained > 4194304 { return false }
+        } else {
+            snapshot.set_text("status", "ready")
+            let info = hostdb.record([("version", .Int(1)), ("watchId", .Str(token)), ("result", snapshot)])
+            let response = hostdb.record([("type", .Str("terminal-watch-result")), ("id", .Str(id.clone())), ("cursorSync", info)])
+            if !conn.write_all(hostd_ws.encode_text(response.serde())) { return false }
+        }
+        sent = true
     }
-    socket.watches.insert(id, move watch)
+    socket.put_watch(id, move watch)
     true
 }
 
-priv fn send_output(conn: hostd_transport.Conn, mut socket: TerminalSocket, entry: hostd_transport.BusEvent)
+priv fn queue_baseline_live(mut p: Baseline, other_bytes: u64, move raw: str) -> bool {
+    if other_bytes + p.retained + raw.len() > 4194304 || p.live.len() >= 4096 { return false }
+    p.retained += raw.len()
+    p.live.push(raw)
+    true
+}
+
+priv fn resync_v2(conn: hostd_transport.Conn, mut socket: TerminalSocket, id: str)
+    -> bool needs { hostd_transport.NetNative } {
+    let hint = hostdb.record([("type", .Str("terminal-output")), ("id", .string(id)), ("data", .Str(""))]).serde()
+    let .Some(watch) = socket.take_watch(id) else { return true }
+    defer socket.put_watch(id, move watch)
+    if std.mem.replace(mut watch.baseline, .None) is .Some(p) {
+        // A quiet PTY may send nothing after the gap. Queue one hint in
+        // delivery order so the final baseline ACK also exposes the gap.
+        let ok = p.live.contains(hint) || queue_baseline_live(mut p, socket.retained, move hint)
+        watch.baseline = .Some(move p)
+        return ok
+    }
+    conn.write_all(hostd_ws.encode_text(hint))
+}
+
+priv fn send_output(ctx: ServerContext, conn: hostd_transport.Conn, mut socket: TerminalSocket, entry: hostd_transport.BusEvent)
     -> bool needs { hostd_transport.NetNative } {
     if entry.event_type != "thread-output" { return true }
     let .Some(event) = hostdb.read_json(entry.payload_json) else { return false }
     let id = event.owned_at("threadId") ?? ""
-    let .Some(watch) = socket.watches.remove(id) else { return true }
-    defer socket.watches.insert(id.clone(), move watch)
+    let .Some(watch) = socket.take_watch(id) else { return true }
+    defer socket.put_watch(id, move watch)
     if entry.seq <= watch.after { return true }
     let frame = hostdb.record([("type", .Str("terminal-output")), ("id", .Str(id.clone())), ("data", event.copy_at("data"))])
     if !watch.token.is_empty() {
         let to = event.unsigned_at("outputLength") ?? 0
         let generation = event.owned_at("terminalInstanceId") ?? ""
         if watch.generation == generation && to <= watch.cursor { return true }
+        let from = event.unsigned_at("fromCursor") ?? to.saturating_sub(hostd_core.utf16_len(event.text_at("data")))
+        if watch.generation == generation && from < watch.cursor {
+            frame.set_text("data", skip_units(event.text_at("data"), watch.cursor - from))
+            from = watch.cursor
+        }
         let tag = hostdb.record([("version", .Int(1)), ("watchId", .Str(watch.token.clone())),
-            ("generation", .Str(generation.clone())), ("fromCursor", event.copy_at("fromCursor")),
+            ("generation", .Str(generation.clone())), ("fromCursor", .unsigned(from)),
             ("toCursor", .Int(to.to_i64())), ("terminalColumns", event.copy_at("terminalColumns"))])
         frame.set("cursorSync", move tag)
         watch.generation = generation
         watch.cursor = to
     }
-    conn.write_all(hostd_ws.encode_text(frame.serde()))
+    let raw = frame.serde()
+    let instance = event.text_at("terminalInstanceId")
+    let through = event.unsigned_at("outputLength") ?? 0
+    if std.mem.replace(mut watch.baseline, .None) is .Some(p) {
+        let ok = queue_baseline_live(mut p, socket.retained, move raw)
+        watch.baseline = .Some(move p)
+        return ok
+    }
+    if !conn.write_all(hostd_ws.encode_text(raw)) { return false }
+    ctx.bus.with_mutex { mut bus => bus.streamed(instance, through) }
+    true
 }
 
 priv fn drain_terminal_output(ctx: ServerContext, conn: hostd_transport.Conn, mut socket: TerminalSocket)
@@ -264,15 +351,19 @@ priv fn drain_terminal_output(ctx: ServerContext, conn: hostd_transport.Conn, mu
     } }
     match output {
         .Replay(items) => {
-            for entry in items { if !send_output(conn, mut socket, entry) { return false } }
+            for entry in items { if !send_output(ctx, conn, mut socket, entry) { return false } }
         },
         .ResyncRequired { .. } => {
-            // The local output history is independent of the paired replay
-            // cursor. Reinstall reliable baselines without dropping the peer.
+            // A v2 client only ACKs a baseline it requested. Let the client
+            // negotiate a new watch id instead of reusing its resume cursor.
             for id in socket.watches.keys() {
                 let .Some(watch) = socket.watches.get_view(id) else { continue }
                 if watch.token.is_empty() { continue }
-                let sync = hostdb.record([("version", .Int(1)), ("watchId", .Str(watch.token.clone()))])
+                if watch.options.unsigned_at("version") == .Some(2) {
+                    if !resync_v2(conn, mut socket, id) { return false }
+                    continue
+                }
+                let sync = watch.options.clone()
                 let doc = hostdb.record([("id", .Str(id.clone())), ("cursorSync", sync)])
                 if !install_watch(ctx, conn, mut socket, doc) { return false }
             }

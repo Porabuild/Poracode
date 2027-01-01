@@ -1,0 +1,94 @@
+namespace hostd_bin
+
+priv linear struct Pipe {
+    key: str
+    process: provider_child.StreamChild
+}
+
+priv fn queue_frame(mut session: Session, frame: str) -> bool {
+    if frame.len() + session.input.len() > 4194304 { return false }
+    session.input.append_move(std.bytes.of_str(frame))
+    if !frame.ends_with("\n") { session.input.push(10) }
+    true
+}
+
+priv fn spawn_pipe(
+    mut owner: Owner, mut pipes: Vec<Pipe>, key: str, cmd: std.sys.Command, move session: Session
+) -> Result<(), hostd_repositories.DomainError> needs { std.sys.Process, provider_child.Native } {
+    if owner.sessions.contains(key) { return .Err(invalid("Session already running.")) }
+    if owner.sessions.len() >= 64 { return .Err(failed("Too many active processes.")) }
+    let child = provider_child.StreamChild.spawn(cmd) catch { _ => return .Err(failed("Could not launch process.")) }
+    if session.one_shot && session.input.is_empty() { child.close_stdin() }
+    pipes.push_linear(Pipe { key: key.clone(), process: move child })
+    owner.sessions.insert(key.clone(), move session)
+    .Ok(())
+}
+
+priv fn awaiting_write(s: Session) -> bool {
+    s.ack_until != 0 && !s.input.is_empty() && s.sent < s.ack_until
+}
+
+priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>) -> Result<Vec<str>, str>
+    needs { provider_child.Native, std.sys.ProcSys, std.sys.Process } {
+    if session.sent < session.input.len() {
+        let n = pipe.process.write_some(session.input[session.sent..session.input.len()]) catch {
+            std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => 0u64,
+            std.sys.IoError { kind: .BrokenPipe, .. } => {
+                if !session.one_shot { return .Err("Write failed.") }
+                session.input.len() - session.sent
+            },
+            _ => return .Err("Write failed."),
+        }
+        session.sent += n
+        if session.sent == session.input.len() {
+            session.input = []
+            session.sent = 0
+            if session.one_shot { pipe.process.close_stdin() }
+        }
+    }
+    let _ = pipe.process.read_available(true, mut scratch[0..65536]) catch { std.sys.IoError { .. } => 0u64 }
+    if awaiting_write(session) { return .Ok([]) }
+    if !session.held.is_empty() { return .Ok(std.mem.replace(mut session.held, [])) }
+    let n = pipe.process.read_available(false, mut scratch[0..65536]) catch {
+        std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => 0u64,
+        _ => return .Err("Read failed."),
+    }
+    let lines: Vec<str> = []
+    if session.one_shot {
+        if n > 0 {
+            if n + session.tail.len() > (if session.method == "listAcpRegistry" { 12582912 } else { 2097152 }) { return .Err("Helper output too large.") }
+            session.tail.append_move(scratch[0..n].to_vec())
+        } else if (try pipe.process.status()) is .Ok(.Some(status)) {
+            if !(status is .Code(0)) {
+                if session.method != "importTransfer" { return .Err("Helper failed.") }
+                let fault = if status is .Code(3) { "invalid-package" } else { "import-failed" }
+                lines.push(hostdb.record([("fault", .Str(fault))]).serde())
+                return .Ok(lines)
+            }
+            lines.push(std.text.from_utf8_lossy(session.tail))
+        }
+        return .Ok(lines)
+    }
+    if n == 0 {
+        if (try pipe.process.status()) is .Ok(.Some(_)) { return .Err("Process exited.") }
+        return .Ok(lines)
+    }
+    read_frames(mut session.pending, scratch[0..n])
+}
+
+priv fn close_pipe(move pipe: Pipe) needs { std.sys.Process, provider_child.Native } {
+    let Pipe { process, .. } = move pipe
+    provider_child.StreamChild.abort(move process)
+}
+
+priv fn read_frames(mut pending: streams.LineBuffer, chunk: [u8]) -> Result<Vec<str>, str> {
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    while at < chunk.len() {
+        let next = pending.read(chunk, mut at, false) catch { err => return .Err(err.message) }
+        let .Some(raw) = next else { break }
+        let line = std.text.from_utf8_slice(raw[0..raw.len() - 1]) catch { _ => return .Err("Invalid process output.") }
+        if !line.is_empty() { lines.push(line) }
+    }
+    .Ok(lines)
+}

@@ -14,7 +14,7 @@ pub fn close_thread_live(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> Result<(), DomainError> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<(), DomainError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     match svc.close_thread(mut db, mut bus, thread_id, now_ms) {
         .Ok(()) => .Ok(()),
         .Err(err) => .Err(map_sup_err(err)),
@@ -27,7 +27,7 @@ pub fn retire_thread_runtime_live(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, DomainError> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, DomainError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     match svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms) {
         .Ok(retired) => .Ok(retired),
         .Err(err) => .Err(map_sup_err(err)),
@@ -42,7 +42,7 @@ pub fn retire_thread_runtime_ordered(
     bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, DomainError> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, DomainError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     let res = db_shared.with_mutex { mut db => {
         bus_shared.with_mutex { mut bus => {
             svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)
@@ -62,7 +62,7 @@ pub fn run_extended_thread_command_live(
     thread_id: str,
     body: hostdb.J,
     now_ms: u64
-) -> Result<hostdb.J, DomainError> needs { hostdb.Engine, std.sys.Clock, oscrypto.Native } {
+) -> Result<hostdb.J, DomainError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, oscrypto.Native } {
     let kind = body.str_at("kind") ?? ""
     let ok_reply = hostdb.J.object()
     ok_reply.set("ok", .Bool(true))
@@ -152,7 +152,7 @@ pub fn run_thread_command_live(
     thread_id: str,
     body: hostdb.J,
     now_ms: u64
-) -> Result<hostdb.J, DomainError> needs { hostdb.Engine, std.sys.Clock, oscrypto.Native } {
+) -> Result<hostdb.J, DomainError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, oscrypto.Native } {
     let kind = body.str_at("kind") ?? ""
     if kind.is_empty() {
         return .Err(domain_err(400, "invalid_request", "Thread command kind is required."))

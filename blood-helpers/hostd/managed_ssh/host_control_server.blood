@@ -219,7 +219,7 @@ priv fn dispatch_control_op(
     op: str,
     payload: hostdb.J,
     now_ms: u64
-) -> (str, bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative } {
+) -> (str, bool) needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative } {
     let admin_parsed: Option<(u64, hostdb.J)> = if op == "admin" {
         match hostd_admin.parse_and_validate_admin_request(payload) {
             .Ok(pair) => .Some(pair),

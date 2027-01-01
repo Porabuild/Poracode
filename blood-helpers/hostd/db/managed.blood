@@ -1,0 +1,63 @@
+namespace hostd_db
+
+pub fn probe_lease(path: str) -> (str, str) needs { hostdb.Sqlite, hostd_core.FsNative } {
+    match hostd_core.lstat_info(path) {
+        .Ok(.None) => return ("free", "Lease file absent; no owner ever acquired."),
+        .Ok(.Some(info)) => if !info.is_file() { return ("unavailable", "Lease path is not a regular file.") },
+        .Err(_) => return ("unavailable", "Cannot inspect lease."),
+    }
+    let db = hostdb.Db.open(normalize_lease_path(path), SQLITE_OPEN_RO_NOFOLLOW) catch {
+        f => return if is_busy_fault(f) { ("locked", "A live owner retains the kernel lock.") } else { ("unavailable", f.message.clone()) }
+    }
+    defer db.close()
+    db.busy_timeout(0) catch { f => return ("unavailable", f.message.clone()) }
+    let last = db.find_text("SELECT generation FROM owner_epoch", []) catch {
+        f => return if is_busy_fault(f) { ("locked", "A live owner retains the kernel lock.") } else { ("unavailable", f.message.clone()) }
+    }
+    ("free", if last is .Some(gen) { "Kernel lock free; last recorded generation $gen." } else { "Kernel lock free." })
+}
+
+priv fn matching_namespace(root: str, gen: str, desktop: bool) -> bool needs { std.sys.Fs, hostdb.Sqlite, hostd_core.FsNative } {
+    if !root.ends_with(HOST_V1_SUFFIX) || gen.is_empty() || !std.path.is_abs_in(std.path.host_flavor(), root) { return false }
+    let ns = strip_host_v1(root)
+    let .Some(raw) = hostd_core.read_regular_bounded("$ns$OWNER_JSON_FILE", 16384) else { return false }
+    let .Some(record) = hostdb.read_json(std.text.from_utf8_lossy(raw)) else { return false }
+    if record.int_at("formatVersion") != .Some(1) || record.int_at("managedHostProtocol") != .Some(1)
+        || (desktop && !record.is_text("kind", "desktop")) || !record.is_text("generation", gen)
+        || !record.is_text("profileNamespace", ns) || !record.is_text("dataRoot", root)
+        || !(record.str_at("phase") is .Some("preparing" | "ready")) { return false }
+    let outer = "$ns$OWNER_DB_FILE"
+    probe_lease(outer).0 == "locked" && (try assert_no_ts_sibling_lease(root, outer)).is_ok()
+}
+
+// Namespace and writer admission precede opening the inner leases. Keep
+// both inner locks through shutdown. Only the caller owns the outer pair.
+@derive(Copy)
+pub enum ManagedRole { Writer, Headless, Storage }
+
+pub fn OwnerLease.managed(root: str, gen: str, role: ManagedRole) -> OwnerLease
+    needs { std.sys.Fs, hostd_core.FsNative, hostdb.Sqlite, oscrypto.Native } fails { OwnershipError } {
+    assert_root_usable(root)?
+    let desktop = role is .Writer
+    let headless = role is .Headless
+    require_host_root_manifest(root, "default")?
+    let refused = OwnershipError.Busy { message: "managed host requires an active matching namespace lease" }
+    let writer: Option<hostdb.Db> = .None
+    let generation = gen.clone()
+    errdefer rollback_sibling_pair(.None, writer)
+    if !headless {
+        if !matching_namespace(root, gen, desktop) { fail refused }
+        let .Some(outer) = lock_namespace_sibling(root, DATA_DB_FILE)? else { fail refused }
+        writer = .Some(outer)
+        let .Some(epoch) = oscrypto.uuid() else { fail refused }
+        generation = epoch.clone()
+        if publish_epoch(outer, "fence_epoch", epoch) is .Err(err) { fail err }
+    }
+    let owner = open_exclusive_lease(hostd_core.join_host(root, OWNER_DB_FILE), "owner")?
+    errdefer rollback_and_close(owner)
+    let data = open_exclusive_lease(hostd_core.join_host(root, DATA_DB_FILE), "data")?
+    errdefer rollback_and_close(data)
+    if !headless && !matching_namespace(root, gen, desktop) { fail refused }
+    OwnerLease { root: root.clone(), owner_db: .Some(owner), managed_storage: true, data_db: .Some(data),
+        sibling_writer_db: writer, owner_generation: generation, fencing_epoch: 0, host_root_id_hex: host_root_id_hex(root)? }
+}

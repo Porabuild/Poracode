@@ -174,7 +174,7 @@ test "memory_capture DB pass preserves cutoff on boot, consumes spool atomically
 }
 
 test "housekeeping archives done threads, enforces purge guard, and respects blockedIds" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-hk-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
@@ -216,7 +216,7 @@ test "housekeeping archives done threads, enforces purge guard, and respects blo
 }
 
 test "pr_watch_launch block_pr_watch and on_pr_merged persist via hostdb-writer" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-prw-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?

@@ -35,7 +35,7 @@ test "sidecar_zero_node_process_at_idle" {
 }
 
 test "sidecar_v6_event_parse_and_hook_dispatch" {
-    provide { oscrypto.Native } {
+    provide { hostd_transport.NetNative, oscrypto.Native } {
         let line = "{\"type\":\"hello\",\"protocolVersion\":6,\"sidecarVersion\":\"1.0.0\"}"
         assert(SidecarHost.parse_event_line(line) is .Ok(.Hello { .. }))
         let bad = "{\"type\":\"unknown_event\"}"

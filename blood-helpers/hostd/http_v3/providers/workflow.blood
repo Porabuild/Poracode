@@ -1,0 +1,134 @@
+namespace hostd_http_v3.providers
+
+// Recover display metadata only. Never open a path or evaluate a script.
+priv fn result_field(raw: str, prefix: str) -> str {
+    for line in raw.split("\n") {
+        if line.starts_with(prefix) { return line[prefix.len()..line.len()].trim() }
+    }
+    ""
+}
+
+priv fn literal_field(raw: str, key: str) -> str {
+    if key.is_empty() { return "" }
+    let at: u64 = 0
+    while at + key.len() <= raw.len() {
+        let pos = raw[at..raw.len()].find(key) catch { NotFound { .. } => break }
+        at += pos + key.len()
+        while at < raw.len() && std.text.is_ascii_space(raw.byte(at)) { at += 1 }
+        if at == raw.len() || raw.byte(at) != 58 { continue }
+        at += 1
+        while at < raw.len() && std.text.is_ascii_space(raw.byte(at)) { at += 1 }
+        if at == raw.len() { break }
+        let quote = raw.byte(at)
+        if quote != 34 && quote != 39 && quote != 96 { continue }
+        at += 1
+        let escaped = false
+        for i in at..raw.len() {
+            let c = raw.byte(i)
+            if c == quote && !escaped { return raw[at..i].trim() }
+            escaped = !escaped && c == 92
+        }
+        break
+    }
+    ""
+}
+
+priv fn valid_text_fields(doc: hostdb.J, keys: [str]) -> bool {
+    if !doc.is_object() { return false }
+    for key in keys { if doc.has(key) && doc.str_at(key).is_none() { return false } }
+    true
+}
+
+pub fn workflow_supported(version: u64, source: hostdb.J) -> bool {
+    let p = source.copy_at("payload")
+    let name = p.text_at("name")
+    if version == 5 {
+        return source.is_text("state", "completed") && !p.is_text("status", "running") && name == "Workflow" &&
+            (p.present("serverId").is_none() || p.is_text("serverId", ""))
+    }
+    if p.has("status") && !(p.str_at("status") is .Some("running" | "success" | "error")) { return false }
+    if name.is_empty() || !p.text_at("serverId").is_empty() || (name != "Workflow" && !p.has("workflow")) { return false }
+    if !valid_text_fields(p, ["serverId", "title"]) { return false }
+    if p.has("progress") && !valid_text_fields(p.copy_at("progress"), ["description", "summary", "lastToolName"]) { return false }
+    let meta = p.copy_at("workflow")
+    if p.has("workflow") && !valid_text_fields(meta, ["runId", "transcriptDir", "summary", "name", "scriptPath"]) { return false }
+    if meta.has("liveDescriptions") {
+        let .Some(rows) = meta.array_at("liveDescriptions") else { return false }
+        for item in rows { if item.as_str().is_none() { return false } }
+    }
+    true
+}
+
+pub fn workflow_header(version: u64, p: hostdb.J) -> Result<hostdb.J, str> {
+    let meta = p.copy_at("workflow")
+    let result = p.text_at("result")
+    let id = meta.owned_at("runId") ?? result_field(result, "Run ID:")
+    let dir = meta.owned_at("transcriptDir") ?? result_field(result, "Transcript dir:")
+    let summary = meta.text_at("summary").trim()
+    if summary.is_empty() { summary = p.copy_at("progress").text_at("description").trim() }
+    if summary.is_empty() { summary = result_field(result, "Summary:") }
+    if version == 3 {
+        id = id.trim()
+        dir = dir.trim()
+        let end = dir.len()
+        while end > 0 && (dir.byte(end - 1) == 47 || dir.byte(end - 1) == 92) { end -= 1 }
+        dir = dir[0..end].clone()
+        let suffix = "/subagents/workflows/$id"
+        if id.is_empty() || id == "." || id == ".." || id.contains("/") || id.contains("\\") || id.contains("\0")
+            || dir.contains("\0") || dir.len() <= suffix.len() || !dir.replace("\\", "/").ends_with(suffix) { return .Err("unsupported") }
+    }
+    if hostd_core.utf16_len(id) > 512 || hostd_core.utf16_len(dir) > 4096 || hostd_core.utf16_len(summary) > 4096 {
+        return .Err("too_large")
+    }
+    let view = hostdb.J.object()
+    if !id.is_empty() { view.set_text("runId", id) }
+    if !dir.is_empty() { view.set_text("transcriptDir", dir) }
+    if version == 3 {
+        if !summary.is_empty() { view.set_text("summary", summary) }
+        else { view.set_some("summary", meta.owned_at("summary")) }
+        if hostd_core.utf16_len(meta.text_at("name")) > 512 { return .Err("too_large") }
+        view.set_some("name", meta.owned_at("name"))
+        return .Ok(hostdb.record([("workflow", view)]))
+    }
+    let args = p.copy_at("args")
+    let script = args.text_at("script")
+    if summary.is_empty() { summary = literal_field(script, "description") }
+    if summary.is_empty() { summary = args.text_at("description").trim() }
+    if hostd_core.utf16_len(summary) > 4096 { return .Err("too_large") }
+    if !summary.is_empty() { view.set_text("description", summary) }
+    let phases = hostdb.J.array()
+    let titles: Map<str, str> = Map.new()
+    if (try script.find("phases")) is .Ok(pos) {
+        let tail = script[pos+6..script.len()].trim()
+        if tail.starts_with(":") && tail[1..tail.len()].trim().starts_with("[") && (try tail.find("]")) is .Ok(end) {
+            let entries = tail[0..end].clone()
+            for object in entries.split("{") {
+                let .Ok(close) = try object.find("}") else { continue }
+                let fields = object[0..close].clone()
+                let title = literal_field(fields, "title")
+                if title.is_empty() { continue }
+                let detail = literal_field(fields, "detail")
+                if phases.len() >= 256 || hostd_core.utf16_len(title) > 512 || hostd_core.utf16_len(detail) > 4096 { return .Err("too_large") }
+                let phase = hostdb.record([("title", .string(title))])
+                titles.insert(std.text.ascii_lower_str(title), title)
+                if !detail.is_empty() { phase.set_text("detail", detail) }
+                phases.push(phase)
+            }
+        }
+    }
+    let live = hostdb.J.array()
+    let seen: Set<str> = Set.new()
+    for entry in meta.array_at("liveDescriptions") ?? [] {
+        let text = (entry.as_str() ?? "").to_owned()
+        let .Ok(pos) = try text.find(":") else { continue }
+        let label = text[pos+1..text.len()].trim()
+        let .Some(title) = titles.get_view(std.text.ascii_lower_str(text[0..pos].trim())) else { continue }
+        if label.is_empty() || !seen.insert(label.clone()) { continue }
+        if live.len() >= 1024 || hostd_core.utf16_len(label) > 4096 { return .Err("too_large") }
+        live.push(hostdb.record([("label", .Str(label)), ("phaseTitle", .Str(title.to_owned()))]))
+    }
+    view.set("phases", phases)
+    view.set("plannedAgents", .Arr([]))
+    view.set("liveAgents", live)
+    .Ok(hostdb.record([("workflowView", view)]))
+}

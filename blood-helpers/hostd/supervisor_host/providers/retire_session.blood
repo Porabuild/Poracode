@@ -48,7 +48,7 @@ pub fn ThreadSessionService.settle_orphaned_thread_inactive(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> bool needs { hostdb.Engine, std.sys.Clock } {
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     let active_runtime = svc.has_active_session(thread_id)
         || (svc.pending_starts.contains(thread_id) && !svc.stopped_starts.contains(thread_id))
     if active_runtime { return false }
@@ -76,7 +76,7 @@ pub fn ThreadSessionService.retire_thread_runtime(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     if svc.disposed {
         return .Err(supervisor_host_core.sup_err(503, "supervisor_unavailable", "Native supervisor has shut down."))
     }
@@ -103,7 +103,7 @@ pub fn ThreadSessionService.retire_for_replacement(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)
 }
 
@@ -113,7 +113,7 @@ pub fn ThreadSessionService.close_thread(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> Result<(), supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<(), supervisor_host_core.SupervisorError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     svc.stop_pending_start(thread_id)
     let _ = svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)?
     .Ok(())
@@ -125,7 +125,7 @@ pub fn ThreadSessionService.close_thread_confirmed(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     svc.stop_pending_start(thread_id)
     let retired = svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)?
     let confirmed = retired && !svc.pending_starts.contains(thread_id) && !svc.has_active_session(thread_id)
@@ -177,7 +177,7 @@ pub fn ThreadSessionService.clear_live_turn(mut svc: ThreadSessionService, threa
 
 // A transport can end without a final wire frame, even on a clean exit.
 priv fn finish_abandoned_turn(entry: LiveSessionEntry, mut db: hostd_db.EmbeddedDb,
-    mut bus: hostd_transport.EventBusData) -> bool needs { hostdb.Engine } {
+    mut bus: hostd_transport.EventBusData) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
     let .Some(turn) = entry.live_turn else { return true }
     let thread = entry.thread_id.clone()
     let events = hostdb.J.array()

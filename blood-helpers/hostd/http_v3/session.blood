@@ -215,7 +215,16 @@ pub fn handle_project_list(ctx: ServerContext, req: hostd_transport.HttpRequest,
         let params = hostdb.J.object()
         params.set("negotiation", move neg)
         if req.query_param("cursor") is .Some(c) { params.set_text("cursor", c) } else { params.set("cursor", .Null) }
-        let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_catalog_project_page", move params) }
+        let reader = ctx.catalog_reader.with_mutex { mut slot => {
+            let .Some(conn) = slot else { return Option<Result<hostdb.J, (str, str)>>.None }
+            let page = hostdb.reads.catalog_project_page(conn, params) catch {
+                f => return .Some(.Err((f.code.clone(), f.message.clone())))
+            }
+            .Some(.Ok(page))
+        } }
+        let res = if reader is .Some(value) { value } else {
+            ctx.db.with_mutex { mut db => db.exec_op_code("read_catalog_project_page", move params) }
+        }
         return match res {
             .Ok(val) => map_catalog_read_result(val, false, now_ms, req.keep_alive),
             .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive),
@@ -258,7 +267,7 @@ pub fn handle_catalog_membership(ctx: ServerContext, req: hostd_transport.HttpRe
 }
 
 pub fn handle_project_notes(ctx: ServerContext, req: hostd_transport.HttpRequest, project_id: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if req.method == "GET" {
         if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
         let p = hostdb.J.object()

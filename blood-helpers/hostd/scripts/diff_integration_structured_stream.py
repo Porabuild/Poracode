@@ -44,6 +44,11 @@ for line in sys.stdin:
         assert initialized and listed and "--trust-workspace" in sys.argv
         notify("session/modelChanged", modelId="default")
         result = dict(session=dict(sessionId="s1"))
+    elif op in ("goal/pause", "goal/resume", "goal/edit", "goal/clear"):
+        assert msg["params"]["sessionId"] == "s1" and msg["params"]["commandId"]
+        if op == "goal/edit":
+            assert msg["params"]["objective"] == "finish"
+        result = {}
     elif op == "config/read":
         result = dict(config={}, origins={})
     elif op == "thread/start":
@@ -110,6 +115,12 @@ def run(binary, provider, exit_code=0):
                     assert "error" in kinds, events
                 else:
                     assert [e["delta"] for e in events if e["type"] == "content.delta"] == [f"response-{index}"]
+        if not failed:
+            for action in ("pause", "resume", "edit", "clear"):
+                body = dict(action=action)
+                if action == "edit":
+                    body["objective"] = "finish"
+                c.call(path + "/goal", body)
         items = c.call(path + "/history?runtimePage=1&notices=v1")["runtimeItems"]
         replies = [item for item in items if item["type"] == "assistant_message"]
         assert len(replies) == (1 if failed else 2) and all(i["state"] == "completed" for i in replies), replies

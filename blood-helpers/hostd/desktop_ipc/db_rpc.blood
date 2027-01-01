@@ -108,7 +108,7 @@ priv fn run_db(
     }
 }
 
-priv fn publish_bus(ctx: hostd_http_v3.ServerContext, ev_type: str, payload_json: str) {
+priv fn publish_bus(ctx: hostd_http_v3.ServerContext, ev_type: str, payload_json: str) needs { hostd_transport.NetNative } {
     let _ = ctx.bus.with_mutex { mut b => b.publish(ev_type, payload_json) }
 }
 
@@ -116,7 +116,7 @@ priv fn dispatch_memory_command(
     ctx: hostd_http_v3.ServerContext,
     payload: hostdb.J,
     now_ms: u64
-) -> Result<DbRpcOutcome, DbRpcError> needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+) -> Result<DbRpcOutcome, DbRpcError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
     let action = payload.owned_at("action") ?? ""
     match action {
         "status" => {
@@ -202,7 +202,7 @@ pub fn dispatch_db_rpc(
     payload: hostdb.J,
     opts: DbRpcOptions,
     now_ms: u64
-) -> Result<DbRpcOutcome, DbRpcError> needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+) -> Result<DbRpcOutcome, DbRpcError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
     if !is_database_wire_procedure(name) {
         return .Err(.UnknownProcedure(name.clone()))
     }

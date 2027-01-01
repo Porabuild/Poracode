@@ -78,7 +78,7 @@ test "creating beyond the merged environment limit leaves both stores readable" 
 }
 
 test "revert skips WSL files, trims the checkpoint and publishes one truncation before invalidating threads" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
         hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
         let tmp = std.r#test.TempDir.with_prefix("poracode-revert-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -160,7 +160,7 @@ test "presentation budgets ignore non-integers and count UTF-16 decode bytes" {
 }
 
 test "workspace owner receives a single usage refresh and normalized untracked revert steps" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
         hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
         let tmp = std.r#test.TempDir.with_prefix("poracode-actions-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -175,19 +175,23 @@ test "workspace owner receives a single usage refresh and normalized untracked r
         // actual requests in the inbox to verify count, order and arguments.
         ctx.removals.with_mutex { mut state => {
             state.supervisor.online = true
-            state.supervisor.replies.insert(1, .Ok(hostdb.J.object()))
-            state.supervisor.replies.insert(2, .Ok(.Str("? dir/new.txt\0")))
-            state.supervisor.replies.insert(3, .Ok(.Null))
+            let snap = hostdb.record([("providerId", .Str(hostd_http_v3.providers.live_quota_id())), ("status", .Str("ok")), ("fetchedAt", .Int(1)), ("windows", .Arr([]))])
+            state.supervisor.replies.insert(1, .Ok(snap))
+            state.supervisor.replies.insert(2, .Ok(hostdb.J.object()))
+            state.supervisor.replies.insert(3, .Ok(.Str("? dir/new.txt\0")))
+            state.supervisor.replies.insert(4, .Ok(.Null))
         } }
         assert workspace_action(ctx, "refreshProviderUsage", hostdb.J.object()).is_ok()
-        assert ctx.removals.with_mutex { mut state => state.supervisor.next == 1 }
+        assert ctx.removals.with_mutex { mut state => state.supervisor.next == 2 }
         for path in ["\\abs", "C:\\abs"] {
             let bad = workspace_action(ctx, "gitRevert", hostdb.tagged("filePath", path))
             assert bad is .Err(err) && err.code == "invalid_request"
         }
         assert workspace_action(ctx, "gitRevert", hostdb.tagged("filePath", "dir\\new.txt")).is_ok()
         ctx.removals.with_mutex { mut state => {
-            assert state.supervisor.pending.len() == 3 && state.supervisor.waiting.is_empty()
+            assert state.supervisor.pending.len() == 4 && state.supervisor.waiting.is_empty()
+            let .Some(quota) = state.supervisor.pending.pop_front() else { assert false; return }
+            assert quota.procedure == "readLiveQuota"
             let .Some(first) = state.supervisor.pending.pop_front() else { assert false; return }
             assert first.procedure == "getProviderUsage"
             let .Some(status) = state.supervisor.pending.pop_front() else { assert false; return }

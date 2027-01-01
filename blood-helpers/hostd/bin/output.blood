@@ -1,8 +1,8 @@
 namespace hostd_bin
 
-priv fn publish_status(ctx: hostd_http_v3.ServerContext, tid: str, status: str, move reference: Option<hostdb.J>) -> bool needs { hostdb.Engine } {
+priv fn publish_status(ctx: hostd_http_v3.ServerContext, tid: str, status: str, move reference: Option<hostdb.J>) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
     let event = hostdb.record([("type", .Str("thread-state")), ("threadId", .Str(tid.clone())),
-        ("status", .Str(status.clone())), ("attention", .Str(if status == "error" { "error" } else { "none" }))])
+        ("status", .Str(status.clone())), ("attention", .Str(if status == "error" || status.starts_with("needs_") { status.clone() } else { "none" }))])
     if move reference is .Some(value) { event.set("sessionRef", move value) }
     let applied = ctx.db.with_mutex { mut db => db.exec_op_code("persist_thread_state", event.clone()) }
     if !(applied is .Ok(.Bool(true))) { return false }
@@ -11,14 +11,15 @@ priv fn publish_status(ctx: hostd_http_v3.ServerContext, tid: str, status: str, 
 }
 
 priv fn started(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
-    mut s: Session, move reference: Option<hostdb.J>) -> bool needs { std.sys.Random, hostdb.Engine, oscrypto.Native, std.sys.Clock } {
+    mut s: Session, move reference: Option<hostdb.J>) -> bool needs { hostd_transport.NetNative, std.sys.Random, hostdb.Engine, oscrypto.Native, std.sys.Clock } {
     if s.started || s.closing { return false }
     if !s.prompt.is_empty() {
         let data = if s.structured { s.prompt.clone() } else { "${s.prompt}\r" }
-        if send_input(mut s, mut svc, data) is .Err(_) { return false }
+        if send_input(ctx, mut s, mut svc, data) is .Err(_) { return false }
     }
     if s.agent && !publish_status(ctx, s.thread, if s.prompt.is_empty() { "idle" } else { "working" }, move reference) { return false }
     s.prompt = ""
+    s.user_item = ""
     s.started = true
     s.deadline = 0
     reply(ctx, s.ticket, .Ok(session_result(s)))
@@ -28,8 +29,9 @@ priv fn started(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_provi
 
 priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
     mut s: Session, line: str, now: u64) -> bool
-    needs { std.sys.Random, hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.FsNative } {
+    needs { hostd_transport.NetNative, std.sys.Random, hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.FsNative } {
     if s.structured {
+        if settle_goal(ctx, mut s, line) { return true }
         let .Some(gen) = svc.active_generation(s.thread) else { return false }
         let events: Vec<str> = if s.sidecar {
             match supervisor_host_providers.sidecar_response(s.instance, line) {
@@ -50,6 +52,7 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
             let .Some(event) = hostdb.read_json(raw) else { return false }
             let kind = event.owned_at("type") ?? ""
             if kind == "control_ack" && s.sidecar {
+                if !settle_sidecar_request(ctx, mut svc, mut s, event) { return false }
                 if s.steer_ticket != 0 && event.is_text("id", "poracode-steer-${s.steer_ticket}") {
                     settle_steer(ctx, mut s, mut svc, if event.is_true("accepted") { .Accepted } else { .Rejected })
                 }
@@ -76,16 +79,34 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
             // A provider can replay saved messages while opening a session.
             // Only a live turn owns durable items and client deltas.
             if !s.started { continue }
+            if kind == "command_update" && !s.sidecar {
+                if !command_event(ctx, mut svc, mut s, event) { return false }
+                continue
+            }
+            if kind == "request.resolved" && s.sidecar {
+                if !settle_sidecar_request(ctx, mut svc, mut s, event) { return false }
+                continue
+            }
+            if kind == "request.opened" {
+                if !open_request(ctx, mut svc, mut s, move event) { return false }
+                if s.interrupting && !cancel_pending_requests(ctx, mut svc, mut s, true) { return false }
+                continue
+            }
             let completed = kind == "turn_completed" || kind == "turn_error" || kind == "turn.completed"
             if s.sidecar && completed && !first_completion(mut s, event) { continue }
             if !s.schedule_run.is_empty() && (kind == "text_delta" || (kind == "content.delta" && event.is_text("stream", "assistant_text"))) {
                 let delta = event.owned_at("text") ?? event.text_at("delta")
                 s.summary = hostd_http_v3.automation_summary(s.summary, delta)
             }
+            let failed_turn = kind == "turn_error" || event.is_text("state", "failed") || event.is_text("state", "error")
+            if completed {
+                if !cancel_pending_requests(ctx, mut svc, mut s, false) { return false }
+                let stopped = failed_turn || event.is_text("state", "interrupted") || event.is_text("state", "cancelled")
+                if !finish_commands(ctx, mut svc, mut s, stopped) { return false }
+            }
             if !persist_event(ctx, mut svc, mut s, event) { return false }
             if completed {
                 svc.clear_live_turn(s.thread)
-                let failed_turn = kind == "turn_error" || event.is_text("state", "failed") || event.is_text("state", "error")
                 if !s.schedule_run.is_empty() {
                     hostd_http_v3.settle_automation(ctx, s.schedule_run, .Running, if failed_turn { 1 } else { 0 }, s.summary, now, false)
                     s.schedule_run = ""
@@ -144,15 +165,22 @@ priv fn uncertain_steer(ctx: hostd_http_v3.ServerContext, ticket: u64) {
 }
 
 priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
-    mut svc: supervisor_host_providers.ThreadSessionService, session: Session)
-    needs { hostdb.Engine, std.sys.Clock } {
+    mut svc: supervisor_host_providers.ThreadSessionService, move session: Session)
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
+    // Settle pending prompts before retirement closes the abandoned turn.
+    let _ = cancel_pending_requests(ctx, mut svc, mut session, false)
     if !session.followups.is_empty() || !session.pending_steer.is_null() {
         let empty = Session { ticket: 0, thread: session.thread.clone() }
         if !session.followups.is_empty() { publish_queue(ctx, empty) }
         if !session.pending_steer.is_null() { publish_pending(ctx, empty) }
     }
+    if session.goal is .Some(goal) { reply(ctx, goal.ticket, .Err(failed("Goal command interrupted."))) }
     if session.steer_ticket != 0 { uncertain_steer(ctx, session.steer_ticket) }
-    if session.ticket != 0 { reply(ctx, session.ticket, .Err(failed("Process closed before confirming the request."))) }
+    if session.ticket != 0 {
+        if session.method == "readLiveQuota" {
+            reply(ctx, session.ticket, .Ok(supervisor_host_providers.quota_snapshot("error", hostd_core.now_unix_ms())))
+        } else { reply(ctx, session.ticket, .Err(failed("Process closed before confirming the request."))) }
+    }
     if session.login { finish_login(ctx, mut owner, session); return }
     if session.one_shot { return }
     if session.waiting_launch is .Some(waiting) {
@@ -182,7 +210,7 @@ priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
 }
 
 priv fn persist_event(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService, mut session: Session, event: hostdb.J) -> bool
-    needs { hostdb.Engine } {
+    needs { hostd_transport.NetNative, hostdb.Engine } {
     let events = hostdb.J.array()
     let item = "${session.instance}:${session.turn}"
     let kind = event.owned_at("type") ?? ""
@@ -204,10 +232,15 @@ priv fn persist_event(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                 ("state", .Str(event.owned_at("state") ?? if kind == "turn_completed" { "completed" } else { "failed" }))]))
         },
         _ => {
-            if !session.sidecar { return true }
+            if !session.sidecar && !kind.starts_with("item.") && !kind.starts_with("request.") && kind != "content.delta" { return true }
             events.push(event.clone())
         },
     }
+    persist_batch(ctx, mut svc, session, move events)
+}
+
+priv fn persist_batch(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    session: Session, move events: hostdb.J) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
     hostd_ws.bind_runtime_thread(mut events, session.thread)
     let params = hostdb.record([("threadId", .Str(session.thread.clone())), ("events", events.clone())])
     let result = ctx.db.with_mutex { mut db => db.exec_op_code("apply_thread_runtime_events", move params) }

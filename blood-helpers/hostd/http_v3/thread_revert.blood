@@ -96,7 +96,7 @@ pub fn ReservedRevert.release(target: ReservedRevert, writers: std.sync.Shared<s
 
 pub fn revert_checkpoint(ctx: ServerContext, tid: str, item: str, key: str)
     -> Result<hostdb.J, hostd_repositories.DomainError>
-    needs { hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative } {
     let target = reserve_revert(ctx.checkpoint_writers, tid, item, key)?
     defer target.release(ctx.checkpoint_writers)
     target.run(ctx)
@@ -104,7 +104,7 @@ pub fn revert_checkpoint(ctx: ServerContext, tid: str, item: str, key: str)
 
 pub fn ReservedRevert.run(target: ReservedRevert, ctx: ServerContext)
     -> Result<hostdb.J, hostd_repositories.DomainError>
-    needs { hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative } {
     let tid = target.thread
     let item = target.item
     let key = target.key
@@ -157,7 +157,7 @@ priv fn revert_files_intact(frozen: hostdb.J, current: hostdb.J) -> bool {
 }
 
 priv fn finish_revert(ctx: ServerContext, tid: str, item: str, receipt: hostdb.J)
-    -> Result<hostdb.J, hostd_repositories.DomainError> {
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostd_transport.NetNative } {
     revert_admission(receipt)?
     if !receipt.has("row") || receipt.present("activeStatus").is_some() {
         return .Err(hostd_repositories.domain_err(409, "thread_turn_active", "Thread changed during revert."))

@@ -4,7 +4,7 @@ namespace hostd_bin
 priv fn drive_automations(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
     mut svc: supervisor_host_providers.ThreadSessionService, mut ex: Executor,
     recovery: hostd_execd_recovery.ExecdClientConfig, now: u64, tick: bool)
-    needs { std.sys.Random, hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, std.sys.Fs,
+    needs { hostd_transport.NetNative, std.sys.Random, hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, std.sys.Fs,
         provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native, hostd_core.SignalNative } {
     let (launches, stops) = hostd_http_v3.poll_schedules(ctx, now, tick)
     for id in stops {
@@ -45,7 +45,7 @@ priv fn launch_automation(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mu
     mut svc: supervisor_host_providers.ThreadSessionService, mut ex: Executor,
     recovery: hostd_execd_recovery.ExecdClientConfig, move job: hostd_repositories.SupervisorRequest)
     -> Result<(), hostd_repositories.DomainError>
-    needs { std.sys.Random, hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, std.sys.Fs,
+    needs { hostd_transport.NetNative, std.sys.Random, hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, std.sys.Fs,
         provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native, hostd_core.SignalNative } {
     let shell = job.procedure == "startShell"
     if !job.payload.has("projectId") {
@@ -85,7 +85,7 @@ priv fn launch_automation(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mu
             if !active.agent || !active.started || active.working || active.closing || !active.schedule_run.is_empty() {
                 return .Err(invalid("Thread is not available."))
             }
-            send_input(mut active, mut svc, job.payload.text_at("prompt"))?
+            send_input(ctx, mut active, mut svc, job.payload.text_at("prompt"))?
             if active.structured { let _ = publish_status(ctx, tid, "working", .None) }
             active.schedule_run = job.schedule_run.clone()
             return .Ok(())

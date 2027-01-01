@@ -131,7 +131,7 @@ pub fn evaluate_pr_watch(watch: hostdb.J, details: hostdb.J, merge_method: str) 
     .LaunchFix { prompt: fix_prompt(pr_num, title, failures, comments) }
 }
 
-pub fn publish_pr_status(mut bus: hostd_transport.EventBusData, project_id: str, pr_number: i64, status: str, detail: str) {
+pub fn publish_pr_status(mut bus: hostd_transport.EventBusData, project_id: str, pr_number: i64, status: str, detail: str) needs { hostd_transport.NetNative } {
     let ev = hostdb.J.object()
     ev.set_text("type", "pr-watch-status")
     ev.set_text("projectId", project_id)

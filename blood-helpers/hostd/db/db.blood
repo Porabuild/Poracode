@@ -1,5 +1,10 @@
 namespace hostd_db
 
+// SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW and the access mode.
+// Connections are always used under their own mutex.
+pub const SQLITE_OPEN_RO_NOFOLLOW: i32 = 0x01008001
+pub const SQLITE_OPEN_RW_NOFOLLOW: i32 = 0x01008002
+
 pub const SETTINGS_KEY: str = "shared-settings"
 pub const SETTINGS_VERSION_KEY: str = "shared-settings-version"
 pub const HOME_PROJECT_ID: str = "__lightcode_home__"
@@ -14,12 +19,14 @@ pub struct EmbeddedDb {
 }
 
 pub fn EmbeddedDb.open(path: str) -> EmbeddedDb needs { hostdb.Engine } fails { DbError } {
-    let conn = hostdb.migrations.open_and_migrate(path) catch {
-        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
-    }
-    let version = hostdb.migrations.checked_version(conn) catch {
-        hostdb.Fault { message, .. } => { conn.close(); fail DbError { message: message.clone() } }
-    }
+    let (conn, version) = try {
+        hostdb.make_dirs(std.path.parent_in(std.path.host_flavor(), path) ?? "")?
+        let writer = hostdb.Db.open(normalize_lease_path(path), SQLITE_OPEN_RW_NOFOLLOW | 4)?
+        errdefer writer.close()
+        let schema = hostdb.migrations.migrate(writer, true)?
+        writer.attempt("PRAGMA shrink_memory;")
+        (writer, schema)
+    } catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
     EmbeddedDb {
         path: path.clone(),
         schema_version: version,
@@ -203,7 +210,7 @@ pub struct RuntimeGapAckInputs {
     pub current_epoch: i64
 }
 
-priv const MAX_SAFE_INT_I64: i64 = 9007199254740991
+priv const MAX_SAFE_INT_I64: i64 = hostdb.MAX_SAFE
 
 priv fn runtime_notice_reason(reason: str) -> str {
     match reason {

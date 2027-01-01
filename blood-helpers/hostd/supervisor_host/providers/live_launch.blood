@@ -96,6 +96,7 @@ pub fn native_stream_enabled() -> bool needs { std.sys.Env } {
 }
 
 priv struct SessionNotifications {
+    normalized: Vec<str> = []
     text: Vec<str> = []
     active: Option<str> = .None
 }
@@ -104,6 +105,15 @@ impl codex.Handler for SessionNotifications {
     fn notify(mut handler: SessionNotifications, move notification: codex.Notification) {
         match move notification {
             .AgentMessageDelta { delta, .. } => handler.text.push(delta),
+            .ItemStarted { item, .. } => { if rpc_command(item, false) is .Some(raw) { handler.normalized.push(raw) } },
+            .ItemCompleted { item, .. } => { if rpc_command(item, true) is .Some(raw) { handler.normalized.push(raw) } },
+            .Other { method, params } => {
+                if method == "item/commandExecution/outputDelta" && hostdb.read_json(params.encode()) is .Some(data) {
+                    let event = hostdb.record([("type", .Str("content.delta")), ("itemId", data.copy_at("itemId")),
+                        ("stream", .Str("command_output")), ("delta", data.copy_at("delta"))])
+                    handler.normalized.push(event.serde())
+                }
+            },
             _ => (),
         }
     }
@@ -112,6 +122,10 @@ impl codex.Handler for SessionNotifications {
     fn can_retarget(mut handler: SessionNotifications, previous: str, replacement: str) -> bool { false }
     fn answer(mut handler: SessionNotifications, id: std.json.Value, method: str, move params: std.json.Value)
         -> Option<Result<std.json.Value, codex.RpcError>> {
+        if rpc_request(method, id, params) is .Some(raw) {
+            handler.normalized.push(raw)
+            return .None
+        }
         .Some(.Err(codex.RpcError.method_not_found(method)))
     }
 }

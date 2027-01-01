@@ -1,0 +1,37 @@
+namespace hostd_bin
+
+// One idle process per protocol. Never replay a command after a broken
+// pipe. A later request gets a fresh child and an independent request id.
+priv fn park_git(mut owner: Owner, mut session: Session, line: str, now: u64) -> bool {
+    let .Some(class) = session.git_class else { return false }
+    if session.ticket != 0 || !session.input.is_empty() || session.pending.buffered_len() != 0 { return false }
+    let .Some(response) = hostdb.read_json(line) else { return false }
+    if response.unsigned_at("id") != .Some(session.git_id) || !response.is_true("ok") { return false }
+    for key in owner.sessions.keys() {
+        if owner.sessions.get_view(key) is .Some(s) && s.method == "idleGit" && s.git_mode == session.git_mode { return false }
+    }
+    owner.git.release(class, git_environment())
+    session = Session { ticket: 0, method: "idleGit", git_mode: session.git_mode.clone(), deadline: now + 30000 }
+    true
+}
+
+priv fn idle_supervisor(owner: Owner) -> bool {
+    if owner.sessions.len() > 2 { return false }
+    for key in owner.sessions.keys() {
+        if owner.sessions.get_view(key) is .Some(session) && session.method != "idleGit" { return false }
+    }
+    true
+}
+
+// A helper can retire itself between owner ticks. Drop the parked slot
+// before admitting work so the first request after retirement starts cleanly.
+priv fn discard_exited_helpers(mut owner: Owner, pipes: Vec<Pipe>, now: u64)
+    needs { provider_child.Native, std.sys.ProcSys } {
+    for i in 0..pipes.len() {
+        let key = pipes[i].key
+        if owner.sessions.get_view(key) is .Some(s) && s.method == "idleGit"
+            && (now >= s.deadline || !((try pipes[i].process.status()) is .Ok(.None))) {
+            let _ = owner.sessions.remove(key)
+        }
+    }
+}

@@ -150,7 +150,7 @@ priv fn repository_view(ctx: ServerContext, pid: str, root: str)
 }
 
 priv fn project_repositories(ctx: ServerContext, method: str, body: hostdb.J)
-    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative, std.sys.Fs, oscrypto.Native } {
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostd_transport.NetNative, hostdb.Engine, hostd_core.FsNative, std.sys.Fs, oscrypto.Native } {
     let pid = body.text_at("projectId")
     let q = hostdb.record([("id", .string(pid))])
     let .Ok(project) = domain_db(ctx, "read_project", q) else { return .Err(repository_error("Cannot read project.")) }

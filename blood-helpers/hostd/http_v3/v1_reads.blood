@@ -348,7 +348,7 @@ pub fn dispatch_legacy_reads(
 }
 
 priv fn handle_hook_event(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool) -> hostd_transport.HttpResponse
-    needs { oscrypto.Native } {
+    needs { hostd_transport.NetNative, oscrypto.Native } {
     if !is_loopback {
         return hostd_transport.error_response(403, "forbidden", "Hook ingress is loopback-only.", req.keep_alive)
     }

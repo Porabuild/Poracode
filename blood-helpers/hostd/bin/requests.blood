@@ -1,0 +1,203 @@
+namespace hostd_bin
+
+priv fn pending_status(s: Session) -> str {
+    if s.requests.is_empty() { return "working" }
+    for request in s.requests {
+        if !request.is_text("requestType", "tool_user_input") { return "needs_approval" }
+    }
+    "needs_reply"
+}
+
+priv fn open_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, move event: hostdb.J) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
+    if !s.working || s.requests.len() >= 32 || event.serde().len() > 65536 { return false }
+    let .Some(token) = oscrypto.uuid() else { return false }
+    let wire = if s.sidecar {
+        let id = event.text_at("requestId")
+        if id.is_empty() || id.len() > 1024 { return false }
+        hostdb.record([("id", .Str(id))])
+    } else {
+        let .Some(id) = oscrypto.uuid() else { return false }
+        event.set_text("requestId", "req-$id")
+        event.copy_at("wire")
+    }
+    for field in ["wire", "requestToken", "replyTicket", "rpc", "cancelReply"] { event.drop(field) }
+    for pending in s.requests {
+        if pending.copy_at("wire").same_at(wire, "id") { return false }
+    }
+    if !persist_event(ctx, mut svc, mut s, event) { return false }
+    event.set_text("requestToken", token)
+    event.set("wire", move wire)
+    s.requests.push(event)
+    publish_status(ctx, s.thread, pending_status(s), .None)
+}
+
+priv fn resolve_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, job: hostd_repositories.SupervisorRequest, controlled: bool) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { hostd_transport.NetNative, hostdb.Engine } {
+    let payload = job.payload
+    let missing = invalid("This request is no longer pending. No answer was replayed.")
+    let key = if controlled { "requestToken" } else { "requestId" }
+    for i in 0..s.requests.len() {
+        let request = s.requests[i]
+        if !request.is_text(key, payload.text_at(key)) { continue }
+        if s.sidecar {
+            if request.has("replyTicket") { return .Err(missing) }
+            let rpc = "poracode-answer-${job.id}"
+            let .Some(frame) = supervisor_host_providers.sidecar_resolve_request(s.instance, rpc,
+                request.text_at("requestId"), payload.copy_at("response")) else { return .Err(invalid("Invalid sidecar reply.")) }
+            if !queue_frame(mut s, frame) { return .Err(failed("Provider input queue full.")) }
+            if payload.copy_at("response").is_true("cancelled") { s.requests[i].set("cancelReply", .Bool(true)) }
+            s.requests[i].set_text("rpc", rpc)
+            s.requests[i].set("replyTicket", .unsigned(job.id))
+            return .Ok(.None)
+        }
+        let wire = request.copy_at("wire")
+        let .Some((frame, outcome)) = supervisor_host_providers.request_answer(wire, payload.copy_at("response"))
+            else { return .Err(invalid("Invalid response for the pending request.")) }
+        if frame.len() + s.input.len() + 1 > 4194304 { return .Err(failed("Provider input queue full.")) }
+        let event = hostdb.record([("type", .Str("request.resolved")), ("requestId", request.copy_at("requestId")),
+            ("outcome", .Str(outcome))])
+        let batch = hostdb.J.Arr([event])
+        if supervisor_host_providers.form_history(wire, payload.copy_at("response")) is .Some(history) {
+            let token = request.text_at("requestId")
+            let item = "question-answer-$token"
+            batch.push(hostdb.record([("type", .Str("item.started")), ("itemType", .Str("question_answer")),
+                ("itemId", .string(item)), ("payload", history)]))
+            batch.push(hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(item))]))
+        }
+        if !persist_batch(ctx, mut svc, s, move batch) { return .Err(failed("Cannot persist request resolution.")) }
+        if (try s.requests.remove(i)).is_err() { return .Err(missing) }
+        let _ = queue_frame(mut s, frame)
+        let _ = publish_status(ctx, s.thread, pending_status(s), .None)
+        return .Ok(.Some(.Null))
+    }
+    .Err(missing)
+}
+
+priv fn command_status(status: str) -> Option<str> {
+    match status {
+        "completed" | "success" => .Some("success"),
+        "failed" | "error" | "cancelled" => .Some("error"),
+        _ => .None,
+    }
+}
+
+priv fn finish_commands(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, failed: bool) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
+    if s.commands.is_empty() { return true }
+    let batch = hostdb.J.array()
+    for key in s.commands.keys() {
+        let .Some(item) = s.commands.get_view(key) else { continue }
+        let payload = hostdb.record([("status", .Str(if failed { "error" } else { "success" }))])
+        batch.push(hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(item.to_owned())), ("payload", payload)]))
+    }
+    if !persist_batch(ctx, mut svc, s, move batch) { return false }
+    s.commands = Map.new()
+    true
+}
+
+priv fn command_event(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, event: hostdb.J) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
+    let key = event.text_at("id")
+    if event.is_true("start") {
+        if s.commands.len() >= 1024 || key.len() > 1024 || s.commands.contains(key) { return false }
+        let .Some(uuid) = oscrypto.uuid() else { return false }
+        let item = "tool-$uuid"
+        let start = hostdb.record([("type", .Str("item.started")), ("itemId", .string(item)), ("itemType", .Str("command_execution")),
+            ("payload", event.copy_at("payload"))])
+        if !persist_event(ctx, mut svc, mut s, start) { return false }
+        s.commands.insert(key.clone(), item)
+    }
+    let .Some(status) = command_status(event.text_at("status")) else { return true }
+    let .Some(item) = s.commands.remove(key) else { return true }
+    let payload = hostdb.record([("status", .Str(status))])
+    let done = hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(item)), ("payload", payload)])
+    persist_event(ctx, mut svc, mut s, done)
+}
+
+priv fn record_prompt(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, data: str) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
+    let .Some(id) = oscrypto.uuid() else { return false }
+    let item = if s.user_item.is_empty() { "user-$id" } else { std.mem.replace(mut s.user_item, "") }
+    let content = hostdb.J.array()
+    content.push(hostdb.record([("kind", .Str("text")), ("text", .string(data))]))
+    for part in s.segments.as_array() ?? [] {
+        if part.is_text("kind", "attachment") { content.push(part.clone()) }
+    }
+    let payload = hostdb.record([("content", content)])
+    if s.before.has("model") { payload.set("model", s.before.copy_at("model")) }
+    let start = hostdb.record([("type", .Str("item.started")), ("itemId", .string(item)), ("itemType", .Str("user_message")),
+        ("payload", payload.clone())])
+    let done = hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(item)), ("payload", payload)])
+    persist_batch(ctx, mut svc, s, .Arr([start, done]))
+}
+
+// A sidecar may report the provider event before or after its RPC reply.
+// The first successful signal owns settlement. A rejected RPC leaves the
+// prompt available for retry. A late duplicate cannot resolve it twice.
+priv fn settle_sidecar_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, event: hostdb.J) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
+    let ack = event.is_text("type", "control_ack")
+    for i in 0..s.requests.len() {
+        let request = s.requests[i]
+        if ack {
+            if !request.is_text("rpc", event.text_at("id")) { continue }
+        } else if !request.is_text("requestId", event.text_at("requestId")) { continue }
+        let ticket = request.unsigned_at("replyTicket") ?? 0
+        if ack && !event.is_true("accepted") {
+            for field in ["rpc", "replyTicket", "cancelReply"] { s.requests[i].drop(field) }
+            reply(ctx, ticket, .Err(invalid("Provider rejected the reply.")))
+            return true
+        }
+        let resolved = hostdb.record([("type", .Str("request.resolved")), ("requestId", request.copy_at("requestId")),
+            ("outcome", .Str(if request.is_true("cancelReply") { "cancelled" } else { event.owned_at("outcome") ?? "accepted" }))])
+        if !persist_event(ctx, mut svc, mut s, resolved) { return false }
+        if (try s.requests.remove(i)).is_err() { return false }
+        reply(ctx, ticket, .Ok(.Null))
+        return publish_status(ctx, s.thread, pending_status(s), .None)
+    }
+    true
+}
+
+priv fn cancel_pending_requests(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, send_wire: bool) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
+    if s.requests.is_empty() { return true }
+    let batch = hostdb.J.array()
+    let frames: Vec<u8> = []
+    let cancelled = hostdb.record([("cancelled", .Bool(true))])
+    for request in s.requests {
+        let id = request.text_at("requestId")
+        if send_wire && !request.has("replyTicket") {
+            let frame = if s.sidecar {
+                let token = request.text_at("requestToken")
+                let .Some(raw) = supervisor_host_providers.sidecar_resolve_request(s.instance, "cancel-$token", id, cancelled)
+                    else { return false }
+                raw
+            } else {
+                let .Some((raw, _)) = supervisor_host_providers.request_answer(request.copy_at("wire"), cancelled)
+                    else { return false }
+                raw
+            }
+            frames.append_move(std.bytes.of_str(frame))
+            if !frame.ends_with("\n") { frames.push(10) }
+        }
+        batch.push(hostdb.record([("type", .Str("request.resolved")), ("requestId", .Str(id)), ("outcome", .Str("cancelled"))]))
+    }
+    if send_wire && s.input.len() + frames.len() > 4194304 { return false }
+    let persisted = persist_batch(ctx, mut svc, s, move batch)
+    if send_wire {
+        if !persisted { return false }
+        s.input.append_move(move frames)
+    }
+    // A retiring session cannot retry or receive an acknowledgement.
+    // Return its tickets even if SQLite refused the cancellation batch.
+    for request in s.requests {
+        if request.unsigned_at("replyTicket") is .Some(ticket) {
+            reply(ctx, ticket, .Err(hostd_repositories.domain_err(503, "command_outcome_uncertain", "Provider reply was not confirmed.")))
+        }
+    }
+    s.requests.clear()
+    if send_wire { let _ = publish_status(ctx, s.thread, "working", .None) }
+    persisted
+}

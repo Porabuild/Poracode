@@ -5,7 +5,7 @@ priv fn handle_v1_put_project_notes(
     req: hostd_transport.HttpRequest,
     project_id: str,
     now_ms: u64
-) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+) -> hostd_transport.HttpResponse needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
     if !body.is_object() {
@@ -128,7 +128,7 @@ priv fn handle_v1_put_project_notes(
 }
 
 priv fn handle_v1_upsert_project(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "projects:manage", now_ms) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
     let .Some(proj) = unwrap_nested_object(body, "project") else {
@@ -163,7 +163,7 @@ priv fn handle_v1_upsert_project(ctx: ServerContext, req: hostd_transport.HttpRe
 }
 
 priv fn handle_v1_delete_project(ctx: ServerContext, req: hostd_transport.HttpRequest, pid: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "projects:manage", now_ms) is .Err(r) { return r }
     if pid.trim().is_empty() {
         return hostd_transport.error_response(400, "invalid_project", "project id must be a non-empty string", req.keep_alive)
@@ -197,7 +197,7 @@ priv fn handle_v1_delete_project(ctx: ServerContext, req: hostd_transport.HttpRe
 }
 
 priv fn handle_v1_upsert_thread(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
     let .Some(th) = unwrap_nested_object(body, "thread") else {
@@ -232,7 +232,7 @@ priv fn handle_v1_upsert_thread(ctx: ServerContext, req: hostd_transport.HttpReq
 }
 
 priv fn handle_v1_patch_thread(ctx: ServerContext, req: hostd_transport.HttpRequest, tid: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     if tid.trim().is_empty() {
         return hostd_transport.error_response(400, "invalid_thread", "thread id must be a non-empty string", req.keep_alive)
@@ -287,7 +287,7 @@ priv fn handle_v1_patch_thread(ctx: ServerContext, req: hostd_transport.HttpRequ
 }
 
 priv fn handle_v1_delete_thread(ctx: ServerContext, req: hostd_transport.HttpRequest, tid: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     if tid.trim().is_empty() {
         return hostd_transport.error_response(400, "invalid_thread", "thread id must be a non-empty string", req.keep_alive)
@@ -321,7 +321,7 @@ priv fn handle_v1_delete_thread(ctx: ServerContext, req: hostd_transport.HttpReq
 }
 
 priv fn handle_v1_thread_runtime_events(ctx: ServerContext, req: hostd_transport.HttpRequest, tid: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     if tid.trim().is_empty() {
         return hostd_transport.error_response(400, "invalid_thread", "thread id must be a non-empty string", req.keep_alive)
@@ -378,7 +378,7 @@ pub fn dispatch_v1_crud(
     req: hostd_transport.HttpRequest,
     path: str,
     now_ms: u64
-) -> Option<hostd_transport.HttpResponse> needs { hostdb.Engine, oscrypto.Native } {
+) -> Option<hostd_transport.HttpResponse> needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if !path.starts_with("/api/v1/") { return .None }
     if path == "/api/v1/projects" && req.method == "POST" { return .Some(handle_v1_upsert_project(ctx, req, now_ms)) }
     if path.starts_with("/api/v1/projects/") {

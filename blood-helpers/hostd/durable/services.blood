@@ -82,7 +82,7 @@ pub fn DurableServices.startup_repairs(svc: DurableServices, now_ms: u64) -> Res
 }
 
 pub fn DurableServices.tick_schedules(svc: DurableServices, now_ms: u64) -> ScheduleTickStats
-    needs { std.sys.Fs, oscrypto.Native, hostdb.Engine } {
+    needs { hostd_transport.NetNative, std.sys.Fs, oscrypto.Native, hostdb.Engine } {
     svc.schedule_tick.with_mutex { mut _t => {
         svc.schedule_settle.with_mutex { mut _s => {
             svc.schedule_state.with_mutex { mut st => {
@@ -97,7 +97,7 @@ pub fn DurableServices.tick_schedules(svc: DurableServices, now_ms: u64) -> Sche
 }
 
 pub fn DurableServices.cancel_run(svc: DurableServices, run_id: str, now_ms: u64) -> bool
-    needs { hostdb.Engine } {
+    needs { hostd_transport.NetNative, hostdb.Engine } {
     svc.schedule_settle.with_mutex { mut _s => {
         svc.schedule_state.with_mutex { mut st => {
             svc.db.with_mutex { mut d => {
@@ -116,7 +116,7 @@ pub fn DurableServices.cancel_memory_models(svc: DurableServices) {
     let _ = svc.supervisor.call(.CancelMemoryText)
 }
 
-pub fn DurableServices.shutdown_now(svc: DurableServices, now_ms: u64) needs { hostdb.Engine } {
+pub fn DurableServices.shutdown_now(svc: DurableServices, now_ms: u64) needs { hostd_transport.NetNative, hostdb.Engine } {
     svc.shutdown.with_mutex { mut stop => { stop = true } }
     svc.cancel_memory_models()
     let _ = svc.supervisor.call(.StopGitBackground)

@@ -67,7 +67,7 @@ test "integration errors fit 200 UTF-16 units without splitting a supplementary 
 }
 
 test "integration preflight creates no cancellation and a failed cancellation stays visible" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-admin-login-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
