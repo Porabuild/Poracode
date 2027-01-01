@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { RGBA } from "@opentui/core"
+import { RGBA, TextareaRenderable } from "@opentui/core"
 import { resolveThemeDocument } from "@opencode/theme/tui"
 import { BRAND, displayThemeName } from "../src/brand"
 import { resolve as resolveConfig } from "../src/config"
@@ -85,7 +85,7 @@ test("Poracode keeps the configured model picker when new designs are enabled", 
     appName: "poracode",
     config: { animations: false, experimental: { "new-designs": true } },
   })
-  await app.ready
+  await app.waitFor(() => app.renderer.currentFocusedEditor instanceof TextareaRenderable)
   await app.mockInput.typeText("/models")
   await app.waitForFrame((frame) => frame.includes("Switch model"))
   app.mockInput.pressEnter()
@@ -93,4 +93,21 @@ test("Poracode keeps the configured model picker when new designs are enabled", 
   expect(frame).not.toContain("Free models")
   expect(frame.toLowerCase()).not.toContain("connect provider")
   expect(frame.toLowerCase()).not.toContain("connect an integration")
+})
+
+test.each([
+  ["opencode", "Poracode Preview"],
+  ["opencode-classic", "Poracode Classic"],
+] as const)("Settings displays the branded name for %s", async (name, label) => {
+  await using app = await createAppFixture({
+    appName: "poracode",
+    config: { animations: false, theme: { name } },
+  })
+  await app.waitFor(() => app.renderer.currentFocusedEditor instanceof TextareaRenderable)
+  await app.mockInput.typeText("/settings")
+  await app.waitForFrame((frame) => frame.includes("Open settings"))
+  app.mockInput.pressEnter()
+  const frame = await app.waitForFrame((value) => value.includes("Color mode"))
+  expect(frame).toContain(label)
+  expect(frame).not.toContain(name)
 })

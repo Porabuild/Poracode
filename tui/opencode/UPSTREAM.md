@@ -6,6 +6,12 @@
 - Vendored: 2027-01-01
 - License: MIT; `LICENSE` is the upstream root license verbatim.
 
+## Native video and third-party notices
+
+The OpenCode license above covers the vendored source. All six shipped `@opentui/core-<platform>-<arch>` 0.9.18 packages declare `MIT AND LGPL-2.1-or-later`. Their native library statically links an unmodified, decode-only FFmpeg 9.0.2 with GPL and nonfree components disabled. The [OpenTUI build script](https://github.com/anomalyco/opentui/blob/514532afbe14fa133a3ad3ec381d7d5053b72e52/packages/native/scripts/build-ffmpeg.ts) pins the [FFmpeg source](https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz) (SHA-256 `8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e`).
+
+Keep [the TUI notices](../THIRD_PARTY_NOTICES.txt) in sync with this MIT license and the native packages’ `LICENSE`, `FFMPEG-SOURCE.md`, `LICENSE-FFMPEG` and `LICENSE-ZLIB`. The standalone executable prints the embedded text with `--third-party-notices`. The release build also publishes `poracode-tui-THIRD_PARTY_NOTICES.txt` alongside the binaries.
+
 ## Packages
 
 Full upstream source and tests. The slice omits package `script/pack.ts` files, `client/script/generate.ts` and `theme/script/{schema.ts,theme-v1.json}`. The protocol tests use `script/openapi-parameters.ts`. Git must treat the TUI's media fixtures as binary so checkout preserves their bytes.
@@ -32,10 +38,10 @@ Package manifests are reduced to the required exports and runtime dependencies s
 
 ### v2.7.0 compatibility
 
-- The new OpenTUI Markdown hook uses `renderBlock` and `block.kind`. The transcript slot keeps its `markdown.renderNode` name for callers. The bundled plugin delegates to the host before decorating finished code blocks. Textarea overrides precede OpenTUI's default bindings.
-- Keep Poracode's rounded prompt, draft header, neutral picker highlight, dialog borders and toasts. New designs remain opt-in for this slice. Upstream calls its previous palette `opencode-classic`, and `opencode2` remains an alias of the new `opencode`. Mini ignores `OPENCODE_CONFIG_DIR` under the same isolation rule as the full TUI.
+- The new OpenTUI Markdown hook uses `renderBlock` and `block.kind`. The private transcript slot exposes `markdown.renderBlock`. The wrapper keeps OpenTUI’s `codeBlockOnly` optimization unless the host handles other blocks. The bundled plugin delegates to the host before decorating finished code blocks. Textarea overrides precede OpenTUI's default bindings.
+- Keep Poracode's rounded prompt, draft header, neutral picker highlight, dialog borders and toasts. New designs remain opt-in for this slice. Upstream calls its previous palette `opencode-classic`, and `opencode2` remains an alias of the new `opencode`. Settings and the theme picker show the same branded labels. Mini ignores `OPENCODE_CONFIG_DIR` under the same isolation rule as the full TUI. An isolated TUI ignores `OPENCODE_FLAGS` and uses its own experiments.
 - The host owns authentication and usage. Keep the connect aliases, Console warnings and Go upgrade prompt out of Poracode. Checkpoint reverts always restore files, so hide “Revert (keep files)”, keep early interrupts from implicitly staging one, and reject `files: false` in the adapter. The interrupt and revert fixtures exercise both host and upstream behavior.
-- `tui/src/main.ts` passes the paired server ID as `storageKey` for tabs and terminal selections. Local files keep their previous names. Remote layouts start separately. The adapter returns location-scoped empty flags, an empty OpenCode job list (host tasks remain shells) and no side-thread parent.
+- `tui/src/main.ts` passes the paired server ID as `storageKey` for tabs and terminal selections. Local files keep their previous names. Remote layouts start separately. The adapter returns location-scoped empty flags and an empty OpenCode job list (host tasks remain shells).
 - Transcript hooks coexist with Find, the resize window and rich-media groups. The host manages compaction and Find anchors, while claimed rows use the same session disclosure store. Masked form fields continue to show bullets while submitting the original answer.
 
 ### Retained customizations
@@ -68,6 +74,6 @@ The dev harness clears `OPENCODE_DRIVE`, and the compile smoke externalizes `@op
 
 ## Re-sync
 
-The vendored tree is reproduced from the pinned tag plus the executable patch series in `patches/`. `bun scripts/regenerate-tui-patches.mjs` fetches the tag, diffs it against the vendored tree, rewrites `patches/NNNN-*.patch` (one per changed file), and verifies that re-applying the series onto a fresh extract reproduces `tui/opencode` byte-for-byte. Regenerate after every intentional vendored edit. Remove the ignored `packages/tui/tsconfig.bun-check.tsbuildinfo` left by the vendored typecheck before running either script.
+The vendored tree is reproduced from the pinned tag plus the executable patch series in `patches/`. `bun scripts/regenerate-tui-patches.mjs` fetches the tag, diffs it against the vendored tree, rewrites `patches/NNNN-*.patch` (one per changed file), and verifies that re-applying the series onto a fresh extract reproduces `tui/opencode` byte-for-byte. Regenerate after every intentional vendored edit.
 
 `bun scripts/sync-tui-upstream.mjs --tag vX.Y.Z` performs a dry-run sync: fetch the tag, rebuild the vendored subset from upstream paths that still exist, apply `patches/*`, and report upstream-removed paths, patch conflicts (`*.rej` written into the staged tree), and upstream-added files inside the sliced packages (reported, not adopted). With `--apply` and zero conflicts it writes the refreshed tree (local-only files carry over); then update this file with the new tag/commit/package slices, run `bun install` from `tui/`, `bun run --cwd tui typecheck`, `bun run --cwd tui test`, the vendored TUI package typecheck, and both source and compiled PTY smokes before accepting the refresh.

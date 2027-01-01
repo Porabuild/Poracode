@@ -1,12 +1,20 @@
+import notices from "../THIRD_PARTY_NOTICES.txt" with { type: "text" };
 import { readTuiBootstrap, UnsupportedTuiBootstrapVersionError } from "./bootstrap";
 import { TuiReauthRequiredError } from "./adapter/connection";
 import { TUI_REPAIR_EXIT_CODE } from "@/shared/tuiSession";
 import { TUI_SWITCH_SERVER_EXIT_CODE } from "@/shared/tuiServers";
 
+// The standalone download is a single executable. Notices need no host or profile.
+if (process.argv[2] === "--third-party-notices") {
+  await Bun.write(Bun.stdout, notices);
+  process.exit(0);
+}
+
 try {
   const bootstrap = readTuiBootstrap();
   process.env.PORACODE_TUI_HOME = bootstrap.home;
   delete process.env.OPENCODE_DRIVE;
+  delete process.env.OPENCODE_FLAGS;
   process.chdir(bootstrap.directory);
   const [
     { createAdapter },

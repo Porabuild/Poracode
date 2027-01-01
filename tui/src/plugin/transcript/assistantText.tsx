@@ -173,11 +173,11 @@ export function AssistantText(props: {
   // renderBlock identity rebuilds every markdown block, so it is memoized on the
   // host renderer, the chip color, the renderer context, and the streaming flag.
   const renderBlock = createMemo<MarkdownOptions["renderBlock"]>(() => {
-    const host = props.markdown.renderNode;
+    const host = props.markdown.renderBlock;
     const chip = theme().background.raised.base;
     const renderer = props.context.renderer;
     const streaming = props.streaming;
-    const node = (
+    const render = (
       block: Parameters<NonNullable<MarkdownOptions["renderBlock"]>>[0],
       rctx: Parameters<NonNullable<MarkdownOptions["renderBlock"]>>[1],
     ): Renderable | undefined | null => {
@@ -203,7 +203,10 @@ export function AssistantText(props: {
       panel.add(rendered);
       return panel;
     };
-    return node;
+    // Let OpenTUI update lists and quotes in place unless the host customizes prose.
+    if (!host || ("codeBlockOnly" in host && host.codeBlockOnly))
+      return Object.assign(render, { codeBlockOnly: true });
+    return render;
   });
   return (
     <Show when={content()}>

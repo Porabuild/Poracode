@@ -1,7 +1,7 @@
 import { createMemo, createSignal } from "solid-js"
 import { copyMode, useConfig, useNewDesigns } from "../config"
 import { useRichMedia } from "../config/flag"
-import { BRAND } from "../brand"
+import { BRAND, displayThemeName } from "../brand"
 import { useThemes } from "../context/theme"
 import { useDialog, type DialogContext } from "../ui/dialog"
 import { DialogSelect, DialogSelectChoice } from "../ui/dialog-select"
@@ -35,6 +35,7 @@ export const settings: Setting[] = [
     path: ["theme", "name"],
     description: "Color theme used across the interface",
     default: BRAND.defaultTheme,
+    format: (value) => displayThemeName(String(value)),
     keywords: ["color scheme", "colors"],
     open: (dialog) =>
       dialog.replace(() => (

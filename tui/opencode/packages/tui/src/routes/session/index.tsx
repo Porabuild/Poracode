@@ -1929,11 +1929,11 @@ export function Session(props: {
   const terminalHeight = createMemo(() => dimensions().height)
 
   const setDisclosure = (key: string, expanded: boolean, anchor: Renderable | null | undefined, ending: boolean) => {
-    // A group that ends the transcript would open off screen while the reader follows the bottom.
-    // Keeps the toggled disclosure's header on its viewport row through the next layout.
-    if (anchor && !(ending && !isAwayFromBottom())) afterLayout(scroll.anchor(anchor))
+    // poracode: match the host's disclosure anchoring, including partially visible headers.
+    if (anchor && anchor.y < scroll.viewport.y) scroll.scrollChildIntoView(anchor, { align: "start" })
+    else if (anchor && !(ending && !isAwayFromBottom())) afterLayout(scroll.anchor(anchor))
     sessionTabs.setGroupExpanded(sessionID, key, expanded)
-    afterLayout(saveScrollAnchor)
+    afterLayout(updateAwayFromBottom)
   }
 
   return (
@@ -2207,7 +2207,7 @@ export function Session(props: {
                 <Slot
                   path="session.transcript.top"
                   input={{
-                    sessionID: route.sessionID,
+                    sessionID: currentSessionID(),
                     get messageID() {
                       return stickyPrompt()
                     },

@@ -48,10 +48,8 @@ export async function handleFallbackRoutes({
   // The TUI syncs flags per location. Unlisted server experiments are off.
   if (path === "/api/experimental/flag" && method === "GET")
     return json({ location: requestLocation(url), data: {} } satisfies ExperimentalFlagGetOutput);
-  // Poracode tasks are shells. There are no separate OpenCode jobs or side threads.
+  // Poracode tasks are shells. There are no separate OpenCode jobs.
   if (path === "/api/experimental/job" && method === "GET") return json({ data: [] });
-  if (/^\/api\/experimental\/session\/[^/]+\/side\/metadata$/u.test(path) && method === "GET")
-    return json({ data: null });
   if (path === "/api/config" && method === "GET") {
     // last-model.json (shared with `poracode -p`) is the TUI default; the
     // TUI's own recent list still drives the picker's Recent section. The

@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
-index f175fcb..eaf80b9 100644
+index f175fcb..1da4d9f 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
 @@ -21,7 +21,7 @@ import { useData } from "../../context/data"
@@ -145,11 +145,11 @@ index f175fcb..eaf80b9 100644
    const terminalHeight = createMemo(() => dimensions().height)
  
 +  const setDisclosure = (key: string, expanded: boolean, anchor: Renderable | null | undefined, ending: boolean) => {
-+    // A group that ends the transcript would open off screen while the reader follows the bottom.
-+    // Keeps the toggled disclosure's header on its viewport row through the next layout.
-+    if (anchor && !(ending && !isAwayFromBottom())) afterLayout(scroll.anchor(anchor))
++    // poracode: match the host's disclosure anchoring, including partially visible headers.
++    if (anchor && anchor.y < scroll.viewport.y) scroll.scrollChildIntoView(anchor, { align: "start" })
++    else if (anchor && !(ending && !isAwayFromBottom())) afterLayout(scroll.anchor(anchor))
 +    sessionTabs.setGroupExpanded(sessionID, key, expanded)
-+    afterLayout(saveScrollAnchor)
++    afterLayout(updateAwayFromBottom)
 +  }
 +
    return (
@@ -190,7 +190,7 @@ index f175fcb..eaf80b9 100644
 +                <Slot
 +                  path="session.transcript.top"
 +                  input={{
-+                    sessionID: route.sessionID,
++                    sessionID: currentSessionID(),
 +                    get messageID() {
 +                      return stickyPrompt()
 +                    },

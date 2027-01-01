@@ -17,7 +17,8 @@ export function flagState(key: ConfigFlag.Key, experimental: Record<string, bool
   return FlagResolve.resolve({
     entries: [{ type: "document", info: { experimental } }],
     channel,
-    overrides: process.env.OPENCODE_FLAGS,
+    // poracode: isolated profiles must not inherit OpenCode's experiment overrides.
+    overrides: process.env.PORACODE_TUI_HOME ? undefined : process.env.OPENCODE_FLAGS,
   })[key]
 }
 

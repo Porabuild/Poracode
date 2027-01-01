@@ -234,7 +234,7 @@ export interface TranscriptRowInput {
     /** "rendered" conceals markdown syntax; "source" shows it. */
     readonly mode: "source" | "rendered"
     /** Code-block renderers other plugins registered; a claim composes them before its own. */
-    readonly renderNode: MarkdownOptions["renderBlock"] | undefined
+    readonly renderBlock: MarkdownOptions["renderBlock"] | undefined
   }
   /** Drops the row's spacing while the claim presents nothing for it. */
   readonly hide: (hidden: boolean) => void

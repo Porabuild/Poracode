@@ -1,6 +1,6 @@
 diff --git a/packages/tui/src/routes/session/transcript-slot.tsx b/packages/tui/src/routes/session/transcript-slot.tsx
 new file mode 100644
-index 0000000..49a27a6
+index 0000000..3a1e352
 --- /dev/null
 +++ b/packages/tui/src/routes/session/transcript-slot.tsx
 @@ -0,0 +1,145 @@
@@ -58,7 +58,7 @@ index 0000000..49a27a6
 +          get mode() {
 +            return ctx.markdownMode()
 +          },
-+          get renderNode() {
++          get renderBlock() {
 +            return plugins.markdown()
 +          },
 +        },

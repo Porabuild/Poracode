@@ -5,7 +5,6 @@ import { useLocal } from "../context/local"
 import { DialogSelect } from "../ui/dialog-select"
 import { DIALOG_LIST_INSET, useDialog } from "../ui/dialog"
 import { DialogIntegration } from "./dialog-integration"
-import { DialogFreeModels } from "./dialog-model-free"
 import { DialogVariant } from "./dialog-variant"
 import { createPickerFilter } from "../util/fuzzy-search"
 import { useConnected } from "./use-connected"
@@ -13,6 +12,7 @@ import { useData } from "../context/data"
 import { modelPreferenceKey } from "../model-preference"
 import { useLocation } from "../context/location"
 import { useNewDesigns } from "../config"
+import { DialogFreeModels } from "./dialog-model-free"
 import { useIsPoracode } from "../context/runtime"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
 import { Spinner } from "./spinner"
@@ -246,10 +246,15 @@ function DialogConnectedModels(props: {
       titlePlaceholder="Search models"
       options={options()}
       actions={[
-        // poracode: preserve the command ID while hiding provider authentication.
         {
           command: "model.dialog.provider",
-          title: "Connect an integration",
+          title: newDesigns()
+            ? connected()
+              ? "connect integration"
+              : "view all integrations"
+            : connected()
+              ? "Connect an integration"
+              : "View all integrations",
           selection: "none",
           hidden: poracode,
           onTrigger: props.onConnect,

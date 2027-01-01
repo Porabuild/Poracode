@@ -1,12 +1,10 @@
 diff --git a/packages/tui/src/component/dialog-model.tsx b/packages/tui/src/component/dialog-model.tsx
-index 2d862c7..44ab606 100644
+index 2d862c7..574088f 100644
 --- a/packages/tui/src/component/dialog-model.tsx
 +++ b/packages/tui/src/component/dialog-model.tsx
-@@ -5,14 +5,15 @@ import { useLocal } from "../context/local"
- import { DialogSelect } from "../ui/dialog-select"
+@@ -6,13 +6,14 @@ import { DialogSelect } from "../ui/dialog-select"
  import { DIALOG_LIST_INSET, useDialog } from "../ui/dialog"
  import { DialogIntegration } from "./dialog-integration"
-+import { DialogFreeModels } from "./dialog-model-free"
  import { DialogVariant } from "./dialog-variant"
 -import * as fuzzysort from "fuzzysort"
 +import { createPickerFilter } from "../util/fuzzy-search"
@@ -15,7 +13,7 @@ index 2d862c7..44ab606 100644
  import { modelPreferenceKey } from "../model-preference"
  import { useLocation } from "../context/location"
  import { useNewDesigns } from "../config"
--import { DialogFreeModels } from "./dialog-model-free"
+ import { DialogFreeModels } from "./dialog-model-free"
 +import { useIsPoracode } from "../context/runtime"
  import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
  import { Spinner } from "./spinner"
@@ -100,21 +98,9 @@ index 2d862c7..44ab606 100644
  
      return [
        ...favoriteOptions,
-@@ -242,16 +246,12 @@ function DialogConnectedModels(props: {
-       titlePlaceholder="Search models"
-       options={options()}
-       actions={[
-+        // poracode: preserve the command ID while hiding provider authentication.
-         {
-           command: "model.dialog.provider",
--          title: newDesigns()
--            ? connected()
--              ? "connect integration"
--              : "view all integrations"
--            : connected()
--              ? "Connect an integration"
--              : "View all integrations",
-+          title: "Connect an integration",
+@@ -252,6 +256,7 @@ function DialogConnectedModels(props: {
+               ? "Connect an integration"
+               : "View all integrations",
            selection: "none",
 +          hidden: poracode,
            onTrigger: props.onConnect,

@@ -52,7 +52,7 @@ export function TranscriptRowSlot(props: {
           get mode() {
             return ctx.markdownMode()
           },
-          get renderNode() {
+          get renderBlock() {
             return plugins.markdown()
           },
         },
