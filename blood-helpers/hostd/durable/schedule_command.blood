@@ -33,7 +33,12 @@ priv fn manual_schedule(supervisor: SupervisorBridge, mut db: hostd_db.EmbeddedD
 pub fn schedule_command(supervisor: SupervisorBridge, mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, mut state: ScheduleLoopState,
     body: hostdb.J, terminal: bool, now_ms: u64) -> Result<hostdb.J, ScheduleError>
     needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs } {
-    let caller = ScheduleCaller.Device { terminal }
+    schedule_command_for(supervisor, mut db, mut bus, mut state, body, .Device { terminal }, now_ms)
+}
+
+pub fn schedule_command_for(supervisor: SupervisorBridge, mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, mut state: ScheduleLoopState,
+    body: hostdb.J, caller: ScheduleCaller, now_ms: u64) -> Result<hostdb.J, ScheduleError>
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs } {
     let id = body.text_at("id")
     let kind = body.text_at("kind")
     if (kind == "update" || kind == "run" || kind == "delete") && id.is_empty() {

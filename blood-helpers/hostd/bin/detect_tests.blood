@@ -1,0 +1,62 @@
+namespace hostd_bin
+
+test "stale WSL inventory normalizes legacy distro keys and enforces caller scope" {
+    let rows = normalized_wsl([
+        hostdb.record([("envKind", .Str("wsl")), ("wslDistro", .Str("Ubuntu"))]),
+        hostdb.tagged("envDistro", "Debian"),
+        hostdb.tagged("wslDistro", "--exec"),
+        hostdb.tagged("envKind", "posix"),
+    ])
+    assert rows.len() == 2
+    let query = hostdb.record([("wslDistros", .strings([" Ubuntu ", "--exec", "Ubuntu", "bad/name"]))])
+    let filter = requested_distros(query)
+    assert filter == .Some(["Ubuntu"])
+    let doc = hostdb.record([("wsl", rows)])
+    let result = scoped_inventory(doc, filter, true)
+    assert result.copy_at("wsl").len() == 1
+    assert result.copy_at("wsl").at(0) is .Some(row) && row.is_text("envDistro", "Ubuntu") && !row.has("wslDistro")
+    assert result.is_true("fromCache")
+    assert scoped_inventory(doc, .Some([]), false).copy_at("wsl").len() == 0
+    assert scoped_inventory(doc, .None, false).copy_at("wsl").len() == 2
+}
+
+test "WSL sweep replaces installed and missing statuses together or rejects the batch" {
+    let batch = std.bytes.Bytes.new()
+    let registry = supervisor_host_providers.detection_registry()
+    assert !registry.is_empty()
+    for i in 0..registry.len() {
+        let kind = registry[i].kind.clone()
+        if i == 0 {
+            batch.push_str("$kind|/home/user/program name|v1.2.3|authenticated\n")
+        } else {
+            batch.push_str("$kind|||missing\n")
+        }
+    }
+    let raw = std.bytes.Bytes.into_str_lossy(move batch)
+    let .Some(rows) = decode_wsl("Ubuntu", raw) else { assert false; return }
+    assert rows.len() == registry.len()
+    assert rows.at(0) is .Some(row) && row.is_true("installed") && row.is_text("version", "1.2.3")
+        && row.is_text("authState", "authenticated") && row.is_text("envDistro", "Ubuntu")
+    assert rows.at(1) is .Some(row) && !row.is_true("installed") && row.is_text("authState", "missing")
+    assert decode_wsl("Ubuntu", "").is_none()
+    assert decode_wsl("Ubuntu", raw.replace("/home/", "/mnt/")).is_none()
+    let script = wsl_batch([])
+    assert script.contains("command -v") && script.contains("$$HOME") && script.contains("wait\n")
+}
+
+test "a saved status cannot replace live auth or migrate versions between binaries" {
+    let prev = hostdb.record([("kind", .Str("fixture")), ("installed", .Bool(true)),
+        ("executablePath", .Str("/old")), ("authState", .Str("authenticated")), ("version", .Str("1.2.3"))])
+    let status = hostdb.record([("kind", .Str("fixture")), ("executablePath", .Str("/new")), ("authState", .Str("unknown"))])
+    seed_status(mut status, prev)
+    assert !status.has("version") && status.is_text("authState", "unknown")
+    status.set_text("executablePath", "/old")
+    status.set("capabilities", hostdb.record([("supportsDirectInput", .Bool(true))]))
+    prev.set("capabilities", hostdb.record([("supportsDirectInput", .Bool(false)), ("unrelated", .Str("secret")),
+        ("models", .strings(["cached"]))]))
+    seed_status(mut status, prev)
+    assert status.is_text("version", "1.2.3") && status.is_text("authState", "unknown")
+    assert status.copy_at("capabilities").is_true("supportsDirectInput")
+    assert status.copy_at("capabilities").copy_at("models").len() == 1
+    assert !status.serde().contains("secret")
+}

@@ -65,7 +65,7 @@ pub fn run_thread_housekeeping(
                 ev.set_text("type", "remote-threads-changed")
                 ev.set_text("threadId", tid)
                 let _ = bus.publish("remote-threads-changed", ev.serde())
-                let _ = supervisor.call(.CloseThread { thread_id: tid.to_owned() })
+                let _ = supervisor.call_locked(.CloseThread { thread_id: tid.to_owned() })
             }
         }
     }
@@ -120,7 +120,7 @@ pub fn purge_thread_checked(
         .Err(_) => "",
     }
 
-    let closed = supervisor.call(.CloseThreadConfirmed { thread_id: thread_id.clone(), wait_for_start: true })
+    let closed = supervisor.call_locked(.CloseThreadConfirmed { thread_id: thread_id.clone(), wait_for_start: true })
     let confirmed = match closed {
         .Ok { data } => data.bool_at("confirmed") ?? false,
         _ => false,
@@ -156,7 +156,7 @@ pub fn purge_thread_checked(
             let deleted = res.array_at("deletedIds") ?? []
             if !list_contains_id(deleted, thread_id) { return .Ok(false) }
             if !worktree.is_empty() {
-                let _ = supervisor.call(.RemoveThreadFolder { folder_path: worktree, reason: "housekeeping-purge" })
+                let _ = supervisor.call_locked(.RemoveThreadFolder { folder_path: worktree, reason: "housekeeping-purge" })
             }
             let ev1 = hostdb.J.object()
             ev1.set_text("type", "thread-deleted")

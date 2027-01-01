@@ -1,21 +1,124 @@
 namespace hostd_app_controls
 
-pub fn dispatch_memory_tool(
-    env: AppControlsEnv,
-    name: str,
-    args: hostdb.J,
-    identity: McpThreadIdentity
-) -> Option<Result<hostdb.J, str>>
-    needs { hostdb.Engine } {
+pub fn dispatch_memory_tool(env: AppControlsEnv, name: str, args: hostdb.J, identity: McpThreadIdentity)
+    -> Option<Result<hostdb.J, str>>
+    needs { hostdb.Engine, hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     if name != "search_memory" && name != "manage_memory" { return .None }
     if !identity.verified || identity.thread_id.is_none() {
         return .Some(.Err("Memory tools require a verified calling thread."))
     }
-    let tid = identity.thread_id ?? ""
-    if require_thread(env, tid) is .Err(e) {
-        return .Some(.Err(e))
-    }
     match env.durable_hook {
+        .Live => .Some(memory_action(env, args, identity.thread_id.clone() ?? "", name == "search_memory")),
         .Unavailable => .Some(.Err("Memory service is not configured on this host.")),
     }
+}
+
+priv fn memory_action(env: AppControlsEnv, args: hostdb.J, tid: str, search: bool) -> Result<hostdb.J, str>
+    needs { hostdb.Engine, hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let caller = require_thread(env, tid)?
+    let pid = req_str(caller, "projectId")?
+    if args.has("projectId") && !caller.same_at(args, "projectId") { return .Err("Memory access is limited to the caller's project.") }
+    let thread = hostdb.record([("threadId", .string(tid))])
+    let mode = read_db_op(env, "read_memory_thread_mode", thread)?
+    let incognito = mode.as_str() == .Some("incognito")
+    let settings = read_settings_field(env, "memory")?
+    if search && (incognito || !settings.is_true("enabled")) { return .Ok(hostdb.record([("entries", hostdb.J.array())])) }
+    if incognito { return .Err("Memory management is unavailable in incognito threads.") }
+    let now = hostd_core.now_unix_ms()
+    let stamp = hostd_core.now_iso(now)
+    let query = hostdb.record([("projectId", .string(pid))])
+    let action = if search { "search" } else { req_str(args, "action")? }
+    let result = match action {
+        "search" | "list" | "get" => {
+            let entries = read_db_op(env, "read_memory_entries", query)?
+            let rows: Vec<hostdb.J> = []
+            let ids: Vec<str> = []
+            let term = std.text.ascii_lower_str(args.text_at("query").trim())
+            if search && term.is_empty() { return .Err("query is required.") }
+            for entry in entries.as_array() ?? [] {
+                if action == "get" && !entry.same_at(args, "id") { continue }
+                if args.has("scope") && !args.is_text("scope", "all") && !entry.same_at(args, "scope") { continue }
+                if search {
+                    let haystack = std.text.ascii_lower_str(std.text.join([entry.text_at("summary"), entry.text_at("body"), entry.text_at("quote")], "\n"))
+                    if !haystack.contains(term) { continue }
+                    ids.push(entry.text_at("id"))
+                }
+                rows.push(entry.clone())
+                if search && rows.len() >= (args.unsigned_at("limit") ?? 10) { break }
+            }
+            if search && !ids.is_empty() {
+                let _ = read_db_op(env, "touch_memory_entries", hostdb.record([("ids", .strings(ids)), ("at", .string(stamp))]))?
+            }
+            if action == "get" {
+                let .Some(entry) = rows.get_cloned(0) else { return .Err("Memory not found.") }
+                entry
+            } else { return .Ok(page_json(args, "entries", rows, .Some(DEFAULT_LIMIT))) }
+        },
+        "save" | "update" | "delete" => {
+            let input = if args.has("entry") { args.copy_at("entry") } else { args.clone() }
+            if input.has("projectId") && !input.same_at(caller, "projectId") { return .Err("Invalid memory scope.") }
+            let edit = hostdb.J.object()
+            if action != "save" || input.has("id") { edit.set_text("id", req_str(input, "id")?) }
+            if action == "delete" {
+                edit.set_text("action", "delete")
+                edit.set_text("projectId", pid)
+                edit.set_text("deletedAt", stamp)
+                edit.set("recordTombstone", .Bool(true))
+            } else {
+                let scope = input.owned_at("scope") ?? "project"
+                if scope != "project" && scope != "global" { return .Err("Invalid memory scope.") }
+                if scope == "project" { edit.set_text("projectId", pid) }
+                edit.set_text("action", "save")
+                edit.set_text("scope", scope)
+                edit.set_text("summary", input.owned_at("summary") ?? input.text_at("content"))
+                edit.set_text("body", input.owned_at("body") ?? input.text_at("content"))
+                edit.set_text("category", input.owned_at("category") ?? "preference")
+                edit.set_text("polarity", input.owned_at("polarity") ?? "positive")
+                edit.set("pinned", .Bool(input.is_true("pinned")))
+                edit.set_text("now", stamp)
+            }
+            let saved = read_db_op(env, "edit_memory_catalog", edit)?
+            if saved.str_at("refusal") is .Some(reason) { return .Err(reason.to_owned()) }
+            let event = if action == "delete" { "memory-entry-deleted" } else { "memory-entry-upserted" }
+            let row = hostdb.record([("type", .string(event)), ("kind", .string(event))])
+            if action == "delete" { row.set("entryId", edit.copy_at("id")) } else { row.set("entry", saved.clone()) }
+            env.bus.with_mutex { mut bus => { let _ = bus.publish(event, row.serde()) } }
+            saved
+        },
+        "mode" | "thread-mode" => {
+            let next = req_str(args, "mode")?
+            if next != "learn" && next != "recall" && next != "incognito" { return .Err("Invalid memory mode.") }
+            thread.set_text("mode", next)
+            thread.set_text("updatedAt", stamp)
+            read_db_op(env, "set_memory_thread_state", thread)?
+        },
+        "suggestions" => read_db_op(env, "read_memory_suggestions", query)?,
+        "status" => read_db_op(env, "read_memory_status", query)?,
+        "sync" => {
+            if !settings.is_true("enabled") || settings.bool_at("syncEnabled") == .Some(false) { return .Err("Memory sync disabled.") }
+            worker_request(env, "memory-sync", hostdb.record([("version", .Int(1))]))?
+        },
+        "dream" => {
+            if !settings.is_true("enabled") { return .Err("Memory disabled.") }
+            let .Some(run) = oscrypto.uuid() else { return .Err("Could not allocate Dream run.") }
+            let input = hostdb.record([("runId", .string(run)), ("now", .string(stamp)),
+                ("suggestSkills", .Bool(settings.bool_at("suggestSkills") ?? true)), ("skillThreshold", .Int(settings.int_at("skillThreshold") ?? 3)),
+                ("archiveUnusedDays", .Int(settings.int_at("archiveUnusedDays") ?? 60)), ("projectRepoKeys", hostdb.J.object()),
+                ("consolidated", hostdb.J.array()), ("retireIds", hostdb.J.array()), ("reviewedCandidateIds", hostdb.J.array())])
+            read_db_op(env, "consolidate_memory", input)?
+        },
+        "undo" => {
+            let run = args.owned_at("runId") ?? args.text_at("id")
+            let undone: Result<hostdb.J, str> = env.db.with_mutex { mut db => {
+                let .Ok(status) = db.exec_op_code("read_memory_status", hostdb.J.object()) else { return .Err("Memory status unavailable.") }
+                if run.is_empty() || !status.is_text("lastDreamRunId", run) { return .Err("Pass the latest Dream run id.") }
+                match db.exec_op_code("undo_memory_dream", hostdb.record([("id", .string(run)), ("now", .string(stamp))])) {
+                    .Ok(v) => .Ok(v), .Err((_, msg)) => .Err(msg),
+                }
+            } }
+            undone?
+        },
+        _ => return .Err("Unsupported memory command."),
+    }
+    .Ok(hostdb.record([("action", .string(action)), ("result", move result)]))
 }

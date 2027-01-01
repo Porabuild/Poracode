@@ -1,0 +1,147 @@
+namespace supervisor_host_providers
+
+pub fn validate_manifests(raw: str) -> Result<(), str> {
+    let _ = provider_registry.dispatcher(raw, false) catch { err => return .Err(err.message()) }
+    .Ok(())
+}
+
+@derive(Copy, Eq)
+pub enum LaunchSurface { Terminal, Structured, Sidecar }
+
+pub struct LaunchProfile {
+    pub binary: Option<str> = .None
+    pub args: Vec<str> = []
+    pub env: Map<str, str> = Map.new()
+    pub cwd: Option<str> = .None
+    pub hook: bool = false
+    pub mcp: bool = false
+    pub launch_file: Option<str> = .None
+    pub relays: Vec<str> = []
+    pub servers: Vec<hostdb.J> = []
+    pub account: Option<Map<str, str>> = .None
+}
+
+priv fn profile_context_size(n: u64) -> str {
+    if n >= 1000000 && n % 10000 == 0 {
+        let whole = n / 1000000
+        let fraction = (n % 1000000) / 10000
+        if fraction == 0 { return "${whole}m" }
+        if fraction % 10 == 0 { return "$whole.${fraction / 10}m" }
+        if fraction < 10 { return "$whole.0${fraction}m" }
+        return "$whole.${fraction}m"
+    }
+    if n % 1000 == 0 { return "${n / 1000}k" }
+    "$n"
+}
+
+priv fn add_profile_vars(mut env: Map<str, str>, fields: hostdb.J, nested: bool) -> Result<(), str> {
+    for name in fields.keys() {
+        let value = if nested { fields.copy_at(name).owned_at("value") } else { fields.owned_at(name) }
+        let .Some(raw) = value else { return .Err("Missing profile environment value.") }
+        if raw.contains("\0") || !supervisor_host_core.validate_env_key(name) || supervisor_host_core.is_host_only_env(name)
+            || std.text.upper(name).starts_with("PORACODE_") || std.text.eq_ignore_ascii_case(name, "WSLENV") {
+            return .Err("Invalid profile environment.")
+        }
+        env.insert(name.clone(), raw)
+    }
+    .Ok(())
+}
+
+pub fn launch_arguments(values: hostdb.J) -> Result<Vec<str>, str> {
+    if values.is_null() { return .Ok([]) }
+    let .Some(items) = values.as_array() else { return .Err("Invalid arguments.") }
+    let out: Vec<str> = []
+    for item in items {
+        let .Some(arg) = item.as_str() else { return .Err("Invalid argument.") }
+        if arg.contains("\0") { return .Err("Invalid argument.") }
+        out.push(arg.to_owned())
+    }
+    .Ok(out)
+}
+
+pub fn launch_instance(kind: str) -> Option<str> {
+    let (_, instance) = supervisor.split_provider_instance(kind)?
+    instance
+}
+
+// Only the admitted settings owner may supply executable, arguments and
+// environment. A missing account never falls back to another profile.
+pub fn ThreadSessionService.launch_profile(svc: ThreadSessionService, root: str, kind: str, instance: hostdb.J,
+    distro: Option<str>, surface: LaunchSurface, mut config: hostdb.J) -> Result<LaunchProfile, str> {
+    let gui = surface != .Terminal
+    let node = surface == .Sidecar
+    let plan = svc.runtime.dispatcher.resolve(kind) catch { err => return .Err(err.message()) }
+    let p = LaunchProfile {}
+    if plan.manifest is .Some(manifest) {
+        if !manifest.binary.is_empty() { p.binary = .Some(manifest.binary.clone()) }
+        if gui { p.args = manifest.acp_args.clone() }
+        p.mcp = gui && manifest.supports_mcp
+        p.hook = manifest.hook_supported
+    } else {
+        if find_capability(kind) is .Some(spec) {
+            p.hook = spec.hook_supported
+            p.mcp = spec.supports_mcp && (node || match plan.provider_id {
+                "codex" | "claude" => true,
+                "pi" => distro.is_none(),
+                "antigravity" | "grok" | "devin" | "opencode" | "muse" => gui,
+                _ => false,
+            })
+        }
+        if gui && !node {
+            let .Some(args) = structured_args(kind) else { return .Err("Structured transport unavailable.") }
+            p.args = args
+            p.env = structured_env(kind)
+        }
+    }
+    if plan.instance_id is .Some(id) {
+        if !instance.is_text("driver", plan.provider_id) || instance.bool_at("enabled") == .Some(false) {
+            return .Err("Selected provider profile is disabled or unavailable.")
+        }
+        let cfg = instance.copy_at("config")
+        let command = if distro is .Some(d) && cfg.has("environmentCommands") {
+            let target = cfg.copy_at("environmentCommands").copy_at("wsl").copy_at(d)
+            if !target.is_object() { return .Err("Agent is not installed in this distribution.") }
+            target
+        } else { cfg.clone() }
+        if command.owned_at("binary") is .Some(binary) && !binary.trim().is_empty() {
+            if binary.contains("\0") || binary.starts_with("-") { return .Err("Invalid agent executable.") }
+            p.binary = .Some(binary.trim())
+        }
+        let args = launch_arguments(command.copy_at("args"))?
+        if !args.is_empty() {
+            if gui && plan.provider_id != "acp-generic" {
+                return .Err("The selected runtime requires its own structured launch arguments.")
+            }
+            if cfg.present("local").is_some() { return .Err("Local profiles cannot override arguments.") }
+            p.args = args
+        }
+        if cfg.is_text("cwd", "fixed") { p.cwd = cfg.owned_at("fixedCwd") }
+        add_profile_vars(mut p.env, instance.copy_at("environment"), true)?
+        add_profile_vars(mut p.env, cfg.copy_at("env"), false)?
+        if distro.is_some() { add_profile_vars(mut p.env, command.copy_at("env"), false)? }
+        if plan.provider_id == "claude" {
+            let account = claude_profile_launch(root, id, cfg, p.env, distro.is_some())?
+            if account.model is .Some(model) {
+                for key in ["effort", "reasoningEffort", "fast"] { config.drop(key) }
+                config.set_text("model", model)
+                if account.context_length is .Some(n) { config.set_text("contextSize", profile_context_size(n)) }
+            }
+            if node { p.account = .Some(account.env.clone()) }
+            p.env = account.env
+        }
+        if plan.provider_id == "codex" {
+            let .Some(home) = cfg.owned_at("homeDir") else { return .Err("Profile home unavailable.") }
+            if home.is_empty() || hostd_core.has_parent_segment(home) || home.contains("\0") { return .Err("Invalid profile home.") }
+            if distro.is_none() && !std.path.is_abs_in(std.path.host_flavor(), home) {
+                return .Err("Profile home must be absolute.")
+            }
+            if distro.is_some() && !home.starts_with("/") { return .Err("WSL profile home must be a Linux path.") }
+            // As in the native launcher, never let an inherited API key
+            // silently replace the authenticated profile's account.
+            for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"] { set_env_ci(mut p.env, key, "") }
+            set_env_ci(mut p.env, "CODEX_HOME", home)
+        }
+    }
+    if plan.provider_id == "acp-generic" && p.binary.is_none() { return .Err("No custom ACP executable configured.") }
+    .Ok(p)
+}

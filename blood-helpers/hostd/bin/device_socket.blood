@@ -1,0 +1,163 @@
+namespace hostd_bin
+
+priv fn device_output(kind: u8, data: [u8]) -> bool needs { std.sys.Stdio } {
+    let out = std.bytes.Bytes.with_capacity(data.len() + 5)
+    out.push_u32_be((data.len() + 1).to_u32())
+    out.push_byte(kind)
+    out.push_bytes(data)
+    std.sys.Stdio.write_out_no_sigpipe(out) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn device_close_valid(body: [u8]) -> bool {
+    if body.is_empty() { return true }
+    if body.len() < 2 || body.len() > 125 { return false }
+    let code = std.bytes.load_u16_be(body, 0)
+    if code < 1000 || code > 4999 || (code >= 1016 && code < 3000)
+        || code == 1004 || code == 1005 || code == 1006 || code == 1015 { return false }
+    (try std.text.from_utf8_slice(body[2..body.len()])).is_ok()
+}
+
+priv struct DeviceFragments {
+    opcode: u8 = 0
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn device_fragment(mut state: DeviceFragments, opcode: u8, fin: bool, move data: Vec<u8>, limit: u64)
+    -> Result<Option<(u8, Vec<u8>)>, str> {
+    if (opcode == 0) != (state.opcode != 0) || data.len() + state.data.len() > limit { return .Err("invalid-frame") }
+    if opcode != 0 && fin { return .Ok(.Some((opcode, data))) }
+    if opcode != 0 { state.opcode = opcode }
+    state.data.push_bytes(data)
+    if !fin { return .Ok(.None) }
+    let tag = std.mem.replace(mut state.opcode, 0)
+    let joined = std.mem.replace(mut state.data, std.bytes.Bytes.new())
+    .Ok(.Some((tag, std.bytes.Bytes.into_vec(move joined))))
+}
+
+priv fn device_send(conn: hostd_transport.Conn, opcode: u8, body: [u8]) -> Result<(), str>
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    if !hostd_relay_client.write_masked_frame(conn, opcode, body) { return .Err("send-failed") }
+    .Ok(())
+}
+
+// Drain only complete frames. Partial input must not hold up video or pings.
+priv fn device_input(conn: hostd_transport.Conn, mut input: std.bytes.Bytes, mut scratch: Vec<u8>) -> Result<bool, str>
+    needs { childio.Input, hostd_transport.NetNative, oscrypto.Native } {
+    let n = childio.Input.read(0, mut scratch[0..65536])
+    if n == 0 {
+        if !input.is_empty() { return .Err("invalid-frame") }
+        device_send(conn, 8, [])?
+        return .Ok(true)
+    }
+    if n == -1 { return .Err("invalid-frame") }
+    if n > 0 { input.push_bytes(scratch.view_of()[0..n.to_u64()]) }
+    while input.len() >= 4 {
+        let size = std.bytes.load_u32_be(input, 0).to_u64()
+        if size == 0 || size > DEVICE_PREVIEW_LIMIT + 1 { return .Err("invalid-frame") }
+        if input.len() < size + 4 { break }
+        let kind = input.view_range(4, 5)[0]
+        let bytes = input.view_range(5, size + 4)
+        match kind {
+            0 => {
+                if (try std.text.from_utf8_slice(bytes)) is .Err(_) { return .Err("invalid-frame") }
+                device_send(conn, 1, bytes)?
+            },
+            1 => device_send(conn, 2, bytes)?,
+            3 => {
+                if !device_close_valid(bytes) { return .Err("invalid-frame") }
+                device_send(conn, 8, bytes)?
+                return .Ok(true)
+            },
+            _ => return .Err("invalid-frame"),
+        }
+        input.consume(size + 4)
+    }
+    .Ok(false)
+}
+
+priv fn device_socket(target: DeviceTarget) -> Result<Vec<u8>, str>
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio, oscrypto.Native, hostd_transport.NetNative, childio.Input } {
+    let start = wire.milliseconds()
+    let deadline = start + target.timeout.to_u64()
+    let conn = device_connect(target)?
+    defer conn.close()
+    let auth = "Bearer ${target.token}"
+    let done = std.sync.Shared.new_mutex(false)
+    defer std.sync.Shared.release_mutex(move done)
+    let opened = scope {
+        let timer = fork { device_deadline(conn.fd, deadline, done) }
+        let reply = hostd_transport.ws_client_handshake(conn, hostd_transport.WsClientHandshakeOpts {
+            authority: target.authority.clone(), path: target.path.clone(), extra_headers: [("Authorization", auth)],
+            disallow_ext_and_proto: true,
+        })
+        done.with_mutex { mut completed => { completed = true } }
+        std.tasks.Task.join_ok(move timer)
+        reply
+    }
+    let .Ok(hand) = opened else {
+        return .Err(if wire.milliseconds() >= deadline { "timeout" } else { "handshake-failed" })
+    }
+    if wire.milliseconds() >= deadline { return .Err("timeout") }
+    let preview = target.angle.is_none()
+    let limit = if preview { DEVICE_PREVIEW_LIMIT } else { 65536u64 }
+    if target.angle is .Some(angle) {
+        let request = std.bytes.Bytes.new()
+        request.push_byte(15)
+        request.push_str("{\"angle\":$angle}")
+        device_send(conn, 2, request)?
+    } else {
+        let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 5000)
+        if !device_output(2, []) { return .Err("invalid-frame") }
+    }
+    let received = std.bytes.Bytes.new()
+    received.push_bytes(hand.leftover)
+    let input = std.bytes.Bytes.new()
+    let scratch = Vec.filled<u8>(65536, 0)
+    let parts = DeviceFragments {}
+    let closing: u64 = 0
+    let idle_deadline = start + 86400000
+    loop {
+        let now = wire.milliseconds()
+        if !preview && now >= deadline { return .Err("timeout") }
+        if preview && closing == 0 && device_input(conn, mut input, mut scratch)? { closing = now + 500 }
+        if closing != 0 && now >= closing { return .Err("closed") }
+        if now >= idle_deadline { return .Err("timeout") }
+        match hostd_transport.ws_decode_frame(received, false, limit) {
+            .More => {
+                let ready = conn.wait_readable(if preview { 5 } else { (deadline - now).to_i32() })
+                if ready == 0 { continue }
+                if ready < 0 { return .Err("closed") }
+                let n = conn.read(mut scratch[0..65536])
+                if n <= 0 { return .Err("closed") }
+                received.push_bytes(scratch.view_of()[0..n.to_u64()])
+                idle_deadline = now + 86400000
+            },
+            .Error(_) => return .Err("invalid-response"),
+            .Frame { fin, opcode, payload, consumed } => {
+                received.consume(consumed)
+                match opcode {
+                    8 => {
+                        if !device_close_valid(payload) { return .Err("invalid-frame") }
+                        if closing == 0 { device_send(conn, 8, payload)? }
+                        if !preview { return .Err("closed") }
+                        if !device_output(3, payload) { return .Err("invalid-frame") }
+                        return .Ok([])
+                    },
+                    9 => device_send(conn, 10, payload)?,
+                    10 => (),
+                    _ => {
+                        let message = device_fragment(mut parts, opcode, fin, payload, limit)?
+                        let .Some((kind, body)) = message else { continue }
+                        if preview {
+                            if kind == 1 && (try std.text.from_utf8_slice(body)) is .Err(_) { return .Err("invalid-frame") }
+                            if !device_output(kind - 1, body) { return .Err("invalid-frame") }
+                        } else if kind == 2 && !body.is_empty() && body[0] == 143 {
+                            return .Ok(body)
+                        }
+                    },
+                }
+            },
+        }
+    }
+}

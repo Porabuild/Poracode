@@ -1,0 +1,52 @@
+namespace hostd_bin
+
+test "plugin compatibility diagnostics distinguish imported, unsupported and invalid components" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-plugin-compat-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = plugin_join(tmp.path(), ".agent-plugin")
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        let raw = "{\"name\":\"demo\",\"commands\":\"cmds\",\"skills\":\"./extra/\",\"displayName\":\"Demo\",\"extensions\":{\"com.poracode.client\":{\"alwaysEnabled\":true}},\"mcpServers\":{\"inline\":{\"url\":\"https://example.test/mcp\",\"type\":\"http\"}}}"
+        hostd_core.replace_private_text(plugin_join(dir, "plugin.json"), raw)?
+        let remote = "{\"local\":{\"command\":\"node\"},\"keyed\":{\"command\":\"node\",\"env\":{\"K\":\"\u{24}{API_KEY}\"}},\"remote\":{\"url\":\"http://example.test/mcp\",\"type\":\"http\"}}"
+        hostd_core.replace_private_text(plugin_join(tmp.path(), ".mcp.json"), remote)?
+        let skill = plugin_join(tmp.path(), "extra")
+        std.sys.Fs.create_dir_mode(skill, 448)?
+        hostd_core.replace_private_text(plugin_join(skill, "SKILL.md"), "skill")?
+        let .Some(plugin) = load_plugin(tmp.path(), "user", false) else { assert false; return }
+        assert plugin.copy_at("skills").len() == 1
+        let servers = plugin.copy_at("mcpServers")
+        assert servers.len() == 2
+        assert servers.at(0) is .Some(local) && local.copy_at("entry").is_text("type", "stdio")
+        assert servers.at(1) is .Some(inline) && inline.copy_at("entry").is_text("type", "streamable-http")
+        let notes = plugin.copy_at("diagnostics")
+        assert notes.len() == 3
+        assert notes.at(0) is .Some(a) && a.is_text("target", "commands")
+        assert notes.at(1) is .Some(b) && b.is_text("target", "mcp:keyed")
+        assert notes.at(2) is .Some(c) && c.is_text("code", "mcp-entry-invalid")
+        assert !plugin.copy_at("poracode").is_true("alwaysEnabled")
+        assert !plugin.copy_at("manifest").has("commands")
+        assert plugin.copy_at("poracode").is_text("title", "Demo")
+        assert plugin_relative("../secret").is_none()
+        assert plugin_relative("folder/NUL.log").is_none()
+    }
+}
+
+test "ACP account operations require advertised actions and a correlated success" {
+    let sign_in = Session { method: "controlAcpAuthentication", ticket: 1, before: hostdb.record([("methodId", .Str("web"))]) }
+    let empty = hostdb.parse_json("{\"id\":1,\"result\":{}}")?
+    assert auth_next(mut sign_in, empty).is_err()
+    let init = hostdb.parse_json("{\"id\":1,\"result\":{\"authMethods\":[{\"id\":\"web\"}]}}")?
+    assert auth_next(mut sign_in, init) is .Ok(false)
+    assert std.text.from_utf8_lossy(sign_in.input).contains("\"method\":\"authenticate\"")
+    assert auth_next(mut sign_in, init) is .Ok(false)
+    let done = hostdb.parse_json("{\"id\":2,\"result\":{}}")?
+    assert auth_next(mut sign_in, done) is .Ok(true)
+    let logout = Session { method: "logoutAcpAgent", ticket: 2 }
+    assert auth_next(mut logout, empty).is_err()
+    let cap = hostdb.parse_json("{\"id\":1,\"result\":{\"agentCapabilities\":{\"auth\":{\"logout\":true}}}}")?
+    assert auth_next(mut logout, cap) is .Ok(false)
+    assert std.text.from_utf8_lossy(logout.input).contains("\"method\":\"logout\"")
+    let rejected = hostdb.parse_json("{\"id\":2,\"error\":{\"message\":\"sensitive\"}}")?
+    assert auth_next(mut logout, rejected) is .Err(reason) && !reason.contains("sensitive")
+}

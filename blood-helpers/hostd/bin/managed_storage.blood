@@ -1,0 +1,121 @@
+namespace hostd_bin
+
+// The standalone writer deliberately refuses host.*. Compose the same public
+// request parser, streaming reply writer and per-connection operation state
+// here, while the managed lease is held. Only the reader owns the writer DB.
+priv struct ManagedExport {
+    id: hostdb.J
+    snapshot: hostdb.history.Export
+}
+
+priv struct ManagedPipe {
+    output: std.sync.Mutex<bool>
+    exports: std.sync.Channel<ManagedExport>
+    images: std.sync.Channel<hostdb.server.Request>
+}
+
+priv fn write_managed_frame(pipe: ManagedPipe, frame: hostdb.J)
+    needs { std.sys.Stdio, hostdb.Os } fails { hostdb.Fault } {
+    let result = pipe.output.with { mut broken => {
+        if broken { return Result<(), hostdb.Fault>.Err(hostdb.failed("Managed output closed.")) }
+        let sent: Result<(), hostdb.Fault> = try hostdb.server.send(frame)
+        if sent.is_err() { broken = true }
+        sent
+    } }
+    if result is .Err(f) { fail hostdb.failed(f.message) }
+}
+
+priv fn managed_refusal(id: hostdb.J, message: str, code: str = "host-refused") -> hostdb.J {
+    hostdb.server.refusal(id, hostdb.record([("code", .string(code)), ("message", .string(message))]))
+}
+
+priv fn export_worker(pipe: ManagedPipe) needs { hostdb.Engine, std.sys.Stdio } {
+    loop {
+        let job = pipe.exports.recv() catch { std.sync.ChannelClosed { .. } => return }
+        let result = try { hostdb.server.answer(job.id, job.snapshot.stage()?) }
+            catch { f => hostdb.server.refusal(job.id, hostdb.server.fault_json(f)) }
+        write_managed_frame(pipe, result) catch { hostdb.Fault { .. } => continue }
+    }
+}
+
+priv fn queue_export(pipe: ManagedPipe, path: str, req: hostdb.server.Request)
+    needs { hostdb.Engine, std.sys.Stdio } fails { hostdb.Fault } {
+    let snapshot = hostdb.history.Export.pin(path, req.params) catch { f => {
+        write_managed_frame(pipe, hostdb.server.refusal(req.id, hostdb.server.fault_json(f)))?
+        return
+    } }
+    let ready = hostdb.record([("id", req.id.clone()), ("snapshotReady", .Bool(true))])
+    write_managed_frame(pipe, ready) catch { f => { snapshot.discard(); fail f } }
+    let queued = pipe.exports.try_send(ManagedExport { id: req.id.clone(), snapshot })
+    if move queued is .Err(reason) {
+        match move reason { .Full { item } | .Closed { item } => item.snapshot.discard() }
+        write_managed_frame(pipe, managed_refusal(req.id, "Thread transfer queue full.", "busy"))?
+    }
+}
+
+priv fn managed_requests(pipe: ManagedPipe, path: str, conn: hostdb.Db)
+    -> Option<hostdb.J> needs { hostdb.Engine, std.sys.Stdio } fails { hostdb.Fault } {
+    let state = hostdb.server.State.new()
+    let lines = hostdb.server.Lines.new()
+    while lines.next()? is .Some(line) {
+        if line.is_empty() { continue }
+        let request = hostdb.server.read_request(line) catch { hostdb.Unreadable { message } => {
+            write_managed_frame(pipe, managed_refusal(.Null, message, "bad-request"))?
+            continue
+        } }
+        if request.op == "shutdown" { return .Some(request.id.clone()) }
+        if request.op == "stage_thread_transfer" {
+            queue_export(pipe, path, request)?
+        } else if request.op.starts_with("host.imagePreview.") || request.op.starts_with("host.imageVariant.") ||
+            request.op.starts_with("host.localImage.") {
+            // Includes the largest base64-encoded two MiB chunk and its envelope.
+            if line.len() > 3145728 {
+                write_managed_frame(pipe, managed_refusal(request.id, "Image request exceeds its size limit."))?
+                continue
+            }
+            let id = request.id.clone()
+            if pipe.images.try_send(move request).is_err() {
+                write_managed_frame(pipe, managed_refusal(id, "Host file read queue full"))?
+            }
+        } else if request.op.starts_with("host.") {
+            write_managed_frame(pipe, managed_refusal(request.id, "Unknown managed host operation."))?
+        } else {
+            write_managed_frame(pipe, state.handle(conn, request)?)?
+        }
+    }
+    .None
+}
+
+priv fn managed_storage(root: str) needs {
+    hostdb.Engine, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, hostd_core.FsNative, hostd_core.SignalNative
+} fails { hostdb.Fault } {
+    let path = hostd_core.join_host(root, "state.sqlite")
+    let conn = hostdb.migrations.open_and_migrate(path)?
+    let pipe = ManagedPipe {
+        output: std.sync.Mutex.new(false),
+        exports: std.sync.Channel.new<ManagedExport>(4),
+        images: std.sync.Channel.new<hostdb.server.Request>(8),
+    }
+    let last: Result<Option<hostdb.J>, hostdb.Fault> = scope {
+        let a = fork { export_worker(pipe) }
+        let b = fork { export_worker(pipe) }
+        let media = fork { managed_image_worker(pipe, root) }
+        let reply: Result<Option<hostdb.J>, hostdb.Fault> = try managed_requests(pipe, path, conn)
+        pipe.images.close()
+        pipe.exports.close()
+        std.tasks.Task.join_ok(move media)
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+        reply
+    }
+    hostdb.migrations.clean_shutdown(conn)
+    conn.close()
+    let ManagedPipe { output, exports, images } = move pipe
+    std.sync.Channel.release(move exports)
+    std.sync.Channel.release(move images)
+    if std.sync.Mutex.into_inner(move output) { fail hostdb.failed("Managed output closed.") }
+    match move last {
+        .Err(f) => fail f,
+        .Ok(id) => if id is .Some(value) { hostdb.server.send(hostdb.server.answer(value, .Null))? },
+    }
+}

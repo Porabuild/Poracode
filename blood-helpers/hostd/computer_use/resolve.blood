@@ -21,8 +21,8 @@ priv fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
 }
 
 pub fn computer_use_available_in_root(root: str, target_dir: str, exe_name: str) -> bool needs { std.sys.Fs } {
-    let manifest_path = std.path.join(root, "manifest.json")
-    let raw_opt: Option<str> = try std.sys.Fs.read_text(manifest_path)
+    let manifest_path = hostd_core.join_host(root, "manifest.json")
+    let raw_opt = hostd_core.read_private_text(manifest_path, 1048576)
     let .Some(raw) = raw_opt else { return false }
     let doc = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => return false }
     let .Some(targets_val) = doc.get("targets") else { return false }
@@ -31,7 +31,7 @@ pub fn computer_use_available_in_root(root: str, target_dir: str, exe_name: str)
         if item.as_str() == .Some(target_dir) { break true }
     } else { false }
     if !has_target { return false }
-    is_regular_file(std.path.join(std.path.join(root, target_dir), exe_name))
+    is_regular_file(hostd_core.join_host(hostd_core.join_host(root, target_dir), exe_name))
 }
 
 pub fn candidate_helper_roots(env: ComputerUseEnvSnapshot, configured_root: Option<str>) -> Vec<str> {
@@ -46,11 +46,11 @@ pub fn candidate_helper_roots(env: ComputerUseEnvSnapshot, configured_root: Opti
     }
     if env.exe_dir is .Some(ed) {
         if !ed.is_empty() {
-            roots.push(std.path.join(ed, "../../computer-use-helper"))
-            roots.push(std.path.join(ed, "../../../resources/computer-use-helper"))
-            roots.push(std.path.join(ed, "../resources/computer-use-helper"))
-            roots.push(std.path.join(ed, "resources/computer-use-helper"))
-            roots.push(std.path.join(ed, "../../resources/computer-use-helper"))
+            roots.push(hostd_core.join_host(ed, "../../computer-use-helper"))
+            roots.push(hostd_core.join_host(ed, "../../../resources/computer-use-helper"))
+            roots.push(hostd_core.join_host(ed, "../resources/computer-use-helper"))
+            roots.push(hostd_core.join_host(ed, "resources/computer-use-helper"))
+            roots.push(hostd_core.join_host(ed, "../../resources/computer-use-helper"))
         }
     }
     roots
@@ -62,7 +62,7 @@ pub fn resolve_helper_binary(env: ComputerUseEnvSnapshot, configured_root: Optio
     if env.helper_path is .Some(raw) {
         let trimmed = raw.trim()
         if !trimmed.is_empty() {
-            if std.path.is_abs(trimmed) && is_regular_file(trimmed) {
+            if std.path.is_abs_in(std.path.host_flavor(), trimmed) && is_regular_file(trimmed) {
                 return .Some(trimmed)
             }
             return .None
@@ -72,7 +72,7 @@ pub fn resolve_helper_binary(env: ComputerUseEnvSnapshot, configured_root: Optio
     let exe_name = helper_exe_name()
     for root in candidate_helper_roots(env, configured_root) {
         if computer_use_available_in_root(root, target_dir, exe_name) {
-            return .Some(std.path.join(std.path.join(root, target_dir), exe_name))
+            return .Some(hostd_core.join_host(hostd_core.join_host(root, target_dir), exe_name))
         }
     }
     .None
@@ -83,11 +83,15 @@ pub fn computer_use_backend_available(env: ComputerUseEnvSnapshot) -> bool needs
 }
 
 pub fn host_capabilities_json(env: ComputerUseEnvSnapshot) -> hostdb.J needs { std.sys.Fs } {
+    host_capabilities_for(computer_use_backend_available(env))
+}
+
+pub fn host_capabilities_for(available: bool) -> hostdb.J {
     let caps = hostdb.J.object()
     caps.set("ssh", .Bool(true))
     caps.set("browserPanel", .Bool(false))
     caps.set("chromeBridge", .Bool(false))
-    caps.set("computerUse", .Bool(computer_use_backend_available(env)))
+    caps.set("computerUse", .Bool(available))
     caps.set("nativeSecrets", .Bool(false))
     caps.set("portForward", .Bool(true))
     caps.set("autoUpdate", .Bool(false))
@@ -101,8 +105,8 @@ pub fn resolve_locked_use_resources_dir(cfg: ComputerUseConfig) -> Option<str> {
         if !t.is_empty() { return .Some(t) }
     }
     if cfg.helper_root_dir is .Some(hr) {
-        if (try std.path.parent(hr)) is .Ok(parent) {
-            return .Some(std.path.join(parent, "locked-computer-use"))
+        if (try std.path.parent_in(std.path.host_flavor(), hr)) is .Ok(parent) {
+            return .Some(hostd_core.join_host(parent, "locked-computer-use"))
         }
     }
     .None

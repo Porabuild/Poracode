@@ -115,9 +115,8 @@ pub enum SupervisorReply {
 
 pub fn SupervisorReply.is_ok(r: SupervisorReply) -> bool { r is .Ok { .. } }
 
-// Narrow supervisor dispatch hook enum matching repositories/thread_commands.blood;
-// D1 (`supervisor_host`) extends this with its `Live(...)` variant.
 pub enum SupervisorBridge {
+    Live
     Deferred
     Unavailable
     StubOk
@@ -125,9 +124,9 @@ pub enum SupervisorBridge {
     StubUnanswered { message: str }
 }
 
-pub fn SupervisorBridge.call(b: SupervisorBridge, move req: SupervisorCall) -> SupervisorReply {
+pub fn SupervisorBridge.call_locked(b: SupervisorBridge, move req: SupervisorCall) -> SupervisorReply {
     match b {
-        .Deferred => .ReplyError { message: "Dispatch requires owner admission." },
+        .Live | .Deferred => .ReplyError { message: "Dispatch requires owner admission." },
         .Unavailable => .Unavailable,
         .StubOk => {
             let data = hostdb.J.object()
@@ -264,11 +263,7 @@ pub fn is_valid_utc_iso(raw: str) -> bool {
     parse_rfc3339_ms(raw).is_some()
 }
 
+// Compatibility for the HTTP memory reader, which passes a borrowed slice.
 pub fn join_strs(items: [str], sep: str) -> str {
-    let out = std.bytes.Bytes.new()
-    for i in 0..items.len() {
-        if i > 0 { out.push_str(sep) }
-        out.push_str(items[i])
-    }
-    std.bytes.Bytes.into_str_lossy(move out)
+    std.text.join(items.to_vec(), sep)
 }

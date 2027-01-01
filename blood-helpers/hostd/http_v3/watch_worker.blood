@@ -16,6 +16,7 @@ priv fn watch_current(ctx: ServerContext, watch: hostdb.J, project: hostdb.J, pa
             if db.exec_op_code("delete_pr_watch", args.clone()).is_err() { return false }
             if patch.is_true("merged") {
                 let merged = args.clone()
+                merged.set_some("worktreePath", watch.owned_at("worktreePath"))
                 publish_v1_event(ctx, "pr-watch-merged", mut merged)
             }
             publish_v1_event(ctx, "pr-watch-deleted", mut args)
@@ -31,12 +32,23 @@ priv fn watch_current(ctx: ServerContext, watch: hostdb.J, project: hostdb.J, pa
 }
 
 priv fn check_watch(ctx: ServerContext, pid: str, n: i64)
-    needs { hostd_transport.NetNative, std.sys.Clock, hostd_core.SignalNative, hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, std.sys.Clock, hostd_core.SignalNative, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, std.sys.Fs } {
     let .Ok(raw) = ctx.db.with_mutex { mut db => try hostdb.reads.committed_watch(db.conn_handle(), pid, n) } else { return }
     let watch = watch_wire(raw)
     if !watch.is_true("watchEnabled") && !watch.is_true("autoMerge") { return }
-    if watch.is_text("blockedReason", "duplicate-project-watches") || watch.is_true("reviewScopeUnsupported") { return }
+    if watch.is_text("blockedReason", "duplicate-project-watches") { return }
     let .Ok(project) = domain_db(ctx, "read_project", hostdb.record([("id", .string(pid))])) else { return }
+    if project.is_null() {
+        let _ = watch_current(ctx, watch, project, hostdb.record([("delete", .Bool(true))]))
+        return
+    }
+    if watch.is_true("reviewScopeUnsupported") {
+        let message = "This review watch uses an unsupported source-scope version. Update the app before changing it."
+        if !watch.is_text("lastError", message) {
+            let _ = watch_current(ctx, watch, project, hostdb.record([("lastError", .Str(message))]))
+        }
+        return
+    }
     if watch.owned_at("activeThreadId") is .Some(tid) {
         let .Ok(thread) = domain_db(ctx, "read_thread", hostdb.record([("id", .string(tid))])) else { return }
         if !thread.is_null() {
@@ -60,25 +72,65 @@ priv fn check_watch(ctx: ServerContext, pid: str, n: i64)
     }
     let enabled = watch.clone()
     enabled.set("autoFix", watch.copy_at("watchEnabled"))
-    let action = hostd_durable.evaluate_pr_watch(enabled, pr, "")
+    let method = if watch.is_true("autoMerge") {
+        let .Ok((raw_settings, _)) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } } else {
+            save_watch_error(ctx, watch, project, .None, "Could not read the merge preference.")
+            return
+        }
+        let .Some(settings) = hostdb.read_json(raw_settings) else {
+            save_watch_error(ctx, watch, project, .None, "Could not read the merge preference.")
+            return
+        }
+        settings.owned_at("prMergeMethod") ?? "squash"
+    } else { "" }
+    let action = hostd_durable.evaluate_pr_watch(enabled, pr, method)
     if !watch_current(ctx, watch, project, .Null) { return }
-    ctx.bus.with_mutex { mut bus => hostd_durable.publish_pr_status(mut bus, pid, n, pr.text_at("state"), "") }
+    let viewer = watch.copy_at("reviewScope").copy_at("account").text_at("login")
+    let summary = review_pr(pr, pr, viewer)
+    for field in ["checksStatus", "isMergeQueueEnabled", "isInMergeQueue"] {
+        if pr.present(field).is_some() { summary.set(field, pr.copy_at(field)) }
+    }
+    let status = hostdb.record([("projectId", .string(pid)), ("prNumber", .Int(n)),
+        ("headBranch", watch.copy_at("headBranch")), ("pr", summary)])
+    status.set_some("worktreePath", watch.owned_at("worktreePath"))
+    publish_v1_event(ctx, "pr-watch-status", mut status)
     let prompt = match action {
         .LaunchFix { prompt } => prompt,
         .Merged { .. } | .DeleteWatch { .. } => {
-            let patch = hostdb.record([("delete", .Bool(true)), ("merged", .Bool(pr.is_text("state", "MERGED")))])
+            let patch = hostdb.record([("delete", .Bool(true)), ("merged", .Bool(std.text.eq_ignore_ascii_case(pr.text_at("state"), "merged")))])
             let _ = watch_current(ctx, watch, project, patch)
             return
         },
+        .SubmitMerge { head_sha, method: selected } => {
+            submit_watch_merge(ctx, watch, project, head_sha, selected)
+            return
+        },
+        .RecordQueueEjection { message } | .SourceError { message } => {
+            save_watch_error(ctx, watch, project, .None, message)
+            return
+        },
+        .BlockWatch { reason, message } => {
+            save_watch_error(ctx, watch, project, .Some(reason), message)
+            return
+        },
         .NoChange => {
+            let head = pr.text_at("headSha")
+            if !head.is_empty() && watch.is_true("autoMerge") {
+                if pr.is_true("isInMergeQueue") {
+                    if !watch.is_text("lastCheckKey", hostd_durable.merge_receipt(head)) || watch.present("lastError").is_some() {
+                        let _ = watch_current(ctx, watch, project, merge_settled(head))
+                    }
+                    return
+                }
+                if watch.is_text("lastCheckKey", hostd_durable.merge_receipt(head)) { return }
+            }
             if watch.present("lastError").is_some() || watch.present("blockedReason").is_some() {
                 let _ = watch_current(ctx, watch, project, hostdb.record([("lastError", .Null), ("blockedReason", .Null)]))
             }
             return
         },
-        _ => return,
     }
-    if !pr.is_text("state", "OPEN") || pr.is_true("isDraft") { return }
+    if !std.text.eq_ignore_ascii_case(pr.text_at("state"), "open") || pr.is_true("isDraft") { return }
     let head = pr.text_at("headSha")
     let .Some(key) = pr.owned_at("issueKey") else { return }
     if watch.is_text("lastCheckKey", key) { return }
@@ -114,7 +166,7 @@ priv fn check_watch(ctx: ServerContext, pid: str, n: i64)
 
 // One worker serializes all checks. A targeted wake cannot turn a missing
 // watch into a full pass. No database or event lock crosses a source call.
-pub fn watch_loop(move ctx: ServerContext) needs { hostd_transport.NetNative, hostd_device_workspace.DeviceNative, std.sys.Clock, hostd_core.SignalNative, hostdb.Engine, oscrypto.Native } {
+pub fn watch_loop(move ctx: ServerContext) needs { hostd_transport.NetNative, hostd_device_workspace.DeviceNative, std.sys.Clock, hostd_core.SignalNative, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, std.sys.Fs } {
     defer ServerContext.release(move ctx)
     let next: u64 = 0
     while !(ctx.shutdown.with_mutex { mut s => s }) {

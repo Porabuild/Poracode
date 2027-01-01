@@ -243,12 +243,12 @@ priv fn route_request_checked(ctx: ServerContext, move raw_req: hostd_transport.
     if path == "/ws" && req.method == "GET" {
         return hostd_transport.error_response(400, "invalid_websocket_upgrade", "Invalid WebSocket upgrade request.", req.keep_alive)
     }
+    let direct = is_loopback && is_direct_loopback(ctx.trusted_proxies, peer_ip, req)
     if path == "/mcp" {
-        if handle_app_controls_mcp_http(ctx, req) is .Some(mresp) {
+        if handle_live_controls(ctx, req, direct) is .Some(mresp) {
             return mresp
         }
     }
-    let direct = is_loopback && is_direct_loopback(ctx.trusted_proxies, peer_ip, req)
     let (origin_allowed, cors_origin) = evaluate_cors_origin(ctx, req, direct)
     if !origin_allowed {
         let denied = hostd_transport.error_response(403, "origin_not_allowed", "Origin is not allowed.", req.keep_alive)
@@ -314,7 +314,7 @@ priv fn route_request_inner(ctx: ServerContext, req: hostd_transport.HttpRequest
         if req.method != "POST" {
             return hostd_transport.json_response(405, "{\"error\":\"method_not_allowed\"}", req.keep_alive)
         }
-        return handle_hook_event(ctx, req, direct)
+        return handle_live_hook(ctx, req, direct)
     }
     if path == "/api/v1/attachments" && req.method == "POST" { return handle_v1_attachment_post(ctx, req, now_ms) }
     if path.starts_with("/api/v1/attachments/") && (req.method == "GET" || req.method == "HEAD") {

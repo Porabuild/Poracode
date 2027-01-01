@@ -87,7 +87,11 @@ pub fn parse_forge_remote_url(raw: str, remote_name: str) -> Option<ForgeRemote>
     let (host, raw_path) = if trimmed.starts_with("https://") || trimmed.starts_with("http://") || trimmed.starts_with("ssh://") {
         let parsed = std.url.parse(trimmed) catch { std.Malformed { .. } => return .None }
         if parsed.host.is_empty() { return .None }
-        (parsed.host.clone(), parsed.path.clone())
+        let name = parsed.host.clone()
+        if parsed.scheme != "ssh" && parsed.port is .Some(port) && port != (if parsed.scheme == "https" { 443u16 } else { 80u16 }) {
+            name = "$name:$port"
+        }
+        (name, parsed.path.clone())
     } else if (try trimmed.find(":")).ok() is .Some(colon) && !trimmed[0..colon].contains("/") {
         let left = trimmed[0..colon].clone()
         let host_part = if (try left.find("@")).ok() is .Some(at) {

@@ -5,7 +5,7 @@ priv fn drive_automations(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mu
     mut svc: supervisor_host_providers.ThreadSessionService, mut ex: Executor,
     recovery: hostd_execd_recovery.ExecdClientConfig, now: u64, tick: bool)
     needs { hostd_transport.NetNative, std.sys.Random, hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, std.sys.Fs,
-        provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native, hostd_core.SignalNative } {
+        provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native, hostd_core.SignalNative, hostd_core.CryptoNative } {
     let (launches, stops) = hostd_http_v3.poll_schedules(ctx, now, tick)
     for id in stops {
         for key in owner.sessions.keys() {
@@ -46,7 +46,7 @@ priv fn launch_automation(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mu
     recovery: hostd_execd_recovery.ExecdClientConfig, move job: hostd_repositories.SupervisorRequest)
     -> Result<(), hostd_repositories.DomainError>
     needs { hostd_transport.NetNative, std.sys.Random, hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, std.sys.Fs,
-        provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native, hostd_core.SignalNative } {
+        provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native, hostd_core.SignalNative, hostd_core.CryptoNative } {
     let shell = job.procedure == "startShell"
     if !job.payload.has("projectId") {
         let home = real_directory(owner.options.home.clone() ?? "")?

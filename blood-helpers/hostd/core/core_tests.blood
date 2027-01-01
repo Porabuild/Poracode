@@ -184,3 +184,15 @@ test "canonical opens reject ambiguous components and stat needs a full record" 
         }
     }
 }
+
+test "serve preserves explicit helper selection and drain policy" {
+    let opts = parse_serve_args(["--serve", "--root", "fixture", "--mcp-relay=a path", "--credstore", "store",
+        "--acp-manifests", "agents.json", "--shutdown-drain-ms=0", "--open", "--server-banner"])?
+    assert opts.mcp_relay == .Some("a path") && opts.credstore == .Some("store")
+    assert opts.acp_manifests == .Some("agents.json")
+    assert opts.shutdown_drain_ms == 0 && opts.open_browser && opts.server_banner
+    assert (try parse_serve_args(["--root", "fixture", "--device-hub-root", "missing"])).is_err()
+    assert (try parse_serve_args(["--root", "fixture", "--device-hub-abi", "123", "--device-hub-root", "relative",
+        "--electron-run-as-node", "--supervisor-executable", "relative"])).is_err()
+    assert (try parse_serve_args(["--root", "fixture", "--shutdown-drain-ms", "-1"])).is_err()
+}

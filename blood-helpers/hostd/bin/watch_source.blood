@@ -1,21 +1,86 @@
 namespace hostd_bin
 
-// The remote and viewer are both checked before returning any observation.
-// Neither the endpoint nor the query text is supplied by the device.
+// The remote is always read through reviewOrigin/watchOrigin on an authorized
+// checkout. Re-resolve every request, including writes, against owner settings.
 priv fn forge_lookup(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
     job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
-    needs { std.sys.Process, provider_child.Native, paths.Native, hostd_core.FsNative } {
-    let account = job.payload.copy_at("forgeAccount")
-    if !account.is_text("forge", "github") || !account.is_text("host", "https://github.com") {
+    needs { std.sys.Process, provider_child.Native, paths.Native, hostd_core.FsNative, std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let req = job.payload.clone()
+    let .Some(source) = supervisor_host_forges.resolve_source(req.text_at("remote"), owner.search.inherited_env) else {
+        if job.procedure == "resolveForgeRemote" { return .Ok(.Some(.Null)) }
         return .Err(invalid("Unsupported source host."))
     }
-    let repo = job.payload.text_at("forgeRepository")
-    let pair = repo.split("/")
-    if pair.len() != 2 || pair[0].is_empty() || pair[1].is_empty() { return .Err(invalid("Invalid repository.")) }
-    let .Some(exe) = resolve_command(owner.search, "gh") else { return .Err(failed("Source host client unavailable.")) }
-    let query = r#"query($org:String!,$repo:String!,$number:Int!){viewer{login} repository(owner:$org,name:$repo){nameWithOwner pullRequest(number:$number){number title state headRefName headRefOid isCrossRepository isDraft isMergeQueueEnabled reviewDecision mergeable mergeStateStatus reviews(last:50){nodes{id state body}} commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{... on CheckRun{name status conclusion completedAt} ... on StatusContext{context state}}}}}}} reviewThreads(first:50){nodes{id isResolved isOutdated comments(first:50){nodes{id body}}}}}}}"#
-    let variables = hostdb.record([("org", .string(pair[0])), ("repo", .string(pair[1])), ("number", job.payload.copy_at("prNumber"))])
-    let input = hostdb.record([("query", .Str(query)), ("variables", variables)])
-    helper_request(ctx, mut owner, mut pipes, job, exe, ["api", "--hostname", "github.com", "graphql", "--input", "-"], input, false)?
+    if job.procedure == "resolveForgeRemote" { return .Ok(.Some(source)) }
+    let repo = source.text_at("repository")
+    let account = req.copy_at("forgeAccount")
+    if !req.is_text("repository", repo) || (!account.is_null() && (!source.same_at(account, "host") || !source.same_at(account, "forge"))) {
+        return .Err(invalid("Source host or repository changed."))
+    }
+    let watching = job.procedure == "forgeGetPrForBranch"
+    let merging = job.procedure == "forgeMergePrAtHead"
+    if watching || merging {
+        if account.text_at("login").is_empty() || !req.is_text("forgeRepository", repo) || (req.unsigned_at("prNumber") ?? 0) == 0 {
+            return .Err(invalid("Missing watched source."))
+        }
+        req.set_text("operation", if watching { "details" } else { "merge" })
+    } else if req.is_text("operation", "merge") { return .Err(invalid("Expected a reviewed watch.")) }
+    if !source.is_true("reviewCli") && (req.is_text("operation", "readMarks") || req.is_text("operation", "saveMarks")) {
+        return forge_marks(ctx.root, source, req)
+    }
+    let (exe, args, data): (str, Vec<str>, hostdb.J) = if source.is_true("reviewCli") {
+        let .Some(path) = resolve_command(owner.search, supervisor_host_forges.review_cli()) else { return .Err(failed("Source host client unavailable.")) }
+        if !watching && !merging { return .Err(invalid("Invalid source host request.")) }
+        let input = github_watch_query(req, merging)?
+        (path, ["api", "--hostname", source_host(source)?, "graphql", "--input", "-"], input)
+    } else {
+        let .Some(image) = owner.options.image else { return .Err(failed("Source host transport unavailable.")) }
+        let input = match supervisor_host_forges.rest_input(source, req, owner.search.inherited_env) {
+            .Ok(input) => input, .Err(message) => return .Err(invalid(message)),
+        }
+        (image.clone(), ["--forge-http-stdio"], input)
+    }
+    let cmd = std.sys.command(exe)
+    cmd.cwd = ctx.root.clone()
+    cmd.args = args
+    cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
+    req.drop("remote")
+    req.set("source", source)
+    req.set("watching", .Bool(watching))
+    let state = Session { ticket: job.id, method: job.procedure.clone(), deadline: job.deadline, one_shot: true, before: req }
+    if !queue_frame(mut state, data.serde()) { return .Err(invalid("Source host request too large.")) }
+    spawn_pipe(mut owner, mut pipes, "forge:${job.id}", cmd, move state)?
     .Ok(.None)
+}
+
+priv fn forge_result(req: hostdb.J, line: str) -> Result<hostdb.J, hostd_repositories.DomainError> {
+    let bad = hostd_repositories.domain_err(502, "forge_request_failed", "The source host did not confirm the requested operation.")
+    let .Some(response) = hostdb.read_json(line) else { return .Err(bad) }
+    if !req.copy_at("source").is_true("reviewCli") {
+        let .Some(value) = supervisor_host_forges.rest_response(req, response) else { return .Err(bad) }
+        return .Ok(value)
+    }
+    if response.has("errors") { return .Err(bad) }
+    let data = response.copy_at("data")
+    if req.is_true("watching") {
+        let repo = data.copy_at("repository")
+        if !repo.is_text("nameWithOwner", req.text_at("repository")) ||
+            !data.copy_at("viewer").is_text("login", req.copy_at("forgeAccount").text_at("login")) { return .Err(bad) }
+        let pr = repo.copy_at("pullRequest")
+        let timeline = pr.copy_at("mergeQueueEvents")
+        let commits = pr.copy_at("commits")
+        let latest = ""
+        for row in commits.array_at("nodes") ?? [] { latest = row.copy_at("commit").text_at("committedDate") }
+        for item in timeline.array_at("nodes") ?? [] {
+            let stamp = item.text_at("createdAt")
+            if stamp.is_empty() || std.text.cmp(stamp, latest) is .Less { continue }
+            latest = stamp
+            if item.is_text("__typename", "RemovedFromMergeQueueEvent") { pr.set("mergeQueueRemoval", item.clone()) }
+            else { pr.drop("mergeQueueRemoval") }
+        }
+        return .Ok(pr)
+    }
+    if req.is_true("isMergeQueueEnabled") {
+        if !data.copy_at("enqueuePullRequest").copy_at("mergeQueueEntry").is_object() { return .Err(bad) }
+    } else if !data.copy_at("mergePullRequest").copy_at("pullRequest").is_true("merged") { return .Err(bad) }
+    .Ok(hostdb.record([("ok", .Bool(true))]))
 }

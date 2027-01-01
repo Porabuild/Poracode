@@ -12,7 +12,7 @@ pub fn Checkout.request(c: Checkout, extra: hostdb.J) -> hostdb.J {
     payload.set("projectLocation", c.location.clone())
     if extra.is_object() {
         for k in extra.keys() {
-            payload.set(k, extra.copy_at(k))
+            if k != "projectLocation" { payload.set(k, extra.copy_at(k)) }
         }
     }
     payload
@@ -64,15 +64,6 @@ pub fn Checkout.in_repository(c: Checkout, wanted: str, known: [hostdb.J]) -> Re
     })
 }
 
-pub fn worktree_key(path: str, windows: bool) -> str {
-    let norm = std.text.replace(path, "\\", "/")
-    let trimmed = norm.trim()
-    while trimmed.len() > 1 && trimmed.ends_with("/") {
-        trimmed = trimmed[0..trimmed.len() - 1].clone()
-    }
-    if windows { std.text.ascii_lower_str(trimmed) } else { trimmed }
-}
-
 pub fn thread_location(base: hostdb.J, wt_path: str) -> hostdb.J {
     let out = base.clone()
     let kind = (out.str_at("kind") ?? "").to_owned()
@@ -89,12 +80,12 @@ pub fn directory_key(location: hostdb.J) -> str {
 }
 
 pub fn checkout_at(env: AppControlsEnv, project_id: str, worktree_path: Option<str>) -> Result<Checkout, str>
-    needs { hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     let project = require_project(env, project_id)?
     let location = project.copy_at("location")
     if worktree_path is .Some(wp) {
         let windows = location.str_at("kind") == .Some("windows")
-        let wanted = worktree_key(wp, windows)
+        let wanted = hostd_repositories.worktree_key(wp, windows)
         let listed = call_supervisor(env, "gitListWorktrees", {
             let p = hostdb.J.object()
             p.set("projectLocation", location.clone())
@@ -105,7 +96,7 @@ pub fn checkout_at(env: AppControlsEnv, project_id: str, worktree_path: Option<s
         }
         let matched: Option<hostdb.J> = .None
         for i in 0..wts.len() {
-            if wts[i].str_at("path") is .Some(tp) && worktree_key(tp.to_owned(), windows) == wanted {
+            if wts[i].str_at("path") is .Some(tp) && hostd_repositories.worktree_key(tp.to_owned(), windows) == wanted {
                 matched = .Some(wts[i].clone())
                 break
             }
@@ -121,7 +112,7 @@ pub fn checkout_at(env: AppControlsEnv, project_id: str, worktree_path: Option<s
 }
 
 pub fn resolve_checkout(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity) -> Result<Checkout, str>
-    needs { hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     let requested_path: Option<str> = if args.str_at("worktreePath") is .Some(wp) {
         let s = wp.to_owned()
         if s.is_empty() { .None } else { .Some(s) }

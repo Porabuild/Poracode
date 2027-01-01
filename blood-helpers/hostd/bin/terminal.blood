@@ -37,7 +37,7 @@ priv fn send_input(ctx: hostd_http_v3.ServerContext, mut session: Session, mut s
             .Err(e) => return .Err(hostd_repositories.domain_err(e.status, e.code, e.message)),
         }
     }
-    if frame.len() + session.input.len() + 1 > 4194304 || !record_prompt(ctx, mut svc, mut session, data) {
+    if frame.len() + session.input.len() + 1 > 4194304 || (!session.delegated && !record_prompt(ctx, mut svc, mut session, data)) {
         session.closing = true
         session.deadline = 1
         return .Err(failed("Could not save the prompt."))
@@ -84,6 +84,25 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
         return .Err(hostd_repositories.domain_err(404, "session_not_found", "No live terminal."))
     }
     defer owner.sessions.insert(key, move s)
+    if s.delegated && (!job.payload.is_text("terminalInstanceId", s.instance) ||
+        (job.procedure != "closeThread" && job.procedure != "setPendingSteer")) {
+        return .Err(invalid("Unknown delegated session."))
+    }
+    if s.delegated && job.procedure == "setPendingSteer" {
+        if !s.working || s.closing || s.steer_ticket != 0 { return .Err(invalid("Delegation is not accepting guidance.")) }
+        let text = job.payload.text_at("prompt")
+        if text.trim().is_empty() || text.len() > 50000 { return .Err(invalid("Invalid guidance.")) }
+        let rpc = "poracode-steer-${job.id}"
+        let frame = if s.sidecar { supervisor_host_providers.sidecar_steer(rpc, s.instance, s.active_turn, job.payload) }
+            else { match svc.steer_frame(s.thread, rpc, text) {
+                .Ok(.Some(raw)) => raw,
+                _ => return .Err(invalid("The current runtime cannot steer an active worker.")),
+            } }
+        if !queue_frame(mut s, frame) { svc.cancel_steer(s.thread, rpc); return .Err(failed("Input queue full.")) }
+        s.steer_ticket = job.id
+        s.steer_deadline = job.deadline
+        return .Ok(.None)
+    }
     if !s.agent && (job.procedure == "sendThreadInput" || job.procedure == "interruptThread") {
         return .Err(invalid("Agent session required."))
     }
@@ -105,6 +124,26 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
         return .Err(invalid("This session is controlled by a CLI run."))
     }
     let op = job.procedure.clone()
+    if op == "appThreadRequests" {
+        if !s.agent || !s.structured || !s.started { return .Err(invalid("Expected a live structured thread.")) }
+        let requests = hostdb.J.array()
+        for row in s.requests {
+            if row.has("replyTicket") { continue }
+            if job.payload.has("requestToken") {
+                if !row.same_at(job.payload, "requestToken") || !row.same_at(job.payload, "requestId") { continue }
+                if !row.is_text("requestType", "tool_user_input") { return .Err(invalid("Only user questions accept MCP replies.")) }
+                let command = job.clone()
+                command.payload.set("response", hostdb.record([("answers", job.payload.copy_at("answers"))]))
+                return resolve_request(ctx, mut svc, mut s, command, true)
+            }
+            let request = row.clone()
+            request.drop("wire")
+            if !request.is_text("requestType", "tool_user_input") { request.drop("requestToken") }
+            requests.push(request)
+        }
+        if job.payload.has("requestToken") { return .Err(invalid("Request is no longer pending.")) }
+        return .Ok(.Some(hostdb.record([("threadId", .string(tid)), ("requests", requests)])))
+    }
     if op == "controlThreadGoal" {
         if !s.agent || !s.started || s.goal.is_some() { return .Err(invalid("Goal control is unavailable.")) }
         let id = "poracode-goal-${job.id}"
@@ -208,7 +247,7 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
             if job.procedure == "sendThreadInput" { s.user_item = job.payload.owned_at("userMessageItemId") ?? "" }
             defer { s.user_item = "" }
             send_input(ctx, mut s, mut svc, data)?
-            if s.structured { let _ = publish_status(ctx, tid, "working", .None) }
+            if s.structured && !s.delegated { let _ = publish_status(ctx, tid, "working", .None) }
         },
     }
     .Ok(.Some(.Null))

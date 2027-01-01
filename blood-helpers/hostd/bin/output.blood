@@ -6,6 +6,7 @@ priv fn publish_status(ctx: hostd_http_v3.ServerContext, tid: str, status: str, 
     if move reference is .Some(value) { event.set("sessionRef", move value) }
     let applied = ctx.db.with_mutex { mut db => db.exec_op_code("persist_thread_state", event.clone()) }
     if !(applied is .Ok(.Bool(true))) { return false }
+    if ctx.computer_use is .Some(cu) { cu.set_turn(tid, status == "working") }
     ctx.bus.with_mutex { mut bus => { let _ = bus.publish("thread-state", event.serde()) } }
     true
 }
@@ -17,7 +18,8 @@ priv fn started(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_provi
         let data = if s.structured { s.prompt.clone() } else { "${s.prompt}\r" }
         if send_input(ctx, mut s, mut svc, data) is .Err(_) { return false }
     }
-    if s.agent && !publish_status(ctx, s.thread, if s.prompt.is_empty() { "idle" } else { "working" }, move reference) { return false }
+    if s.delegated && !child_status(ctx, s, "running", "") { return false }
+    if s.agent && !s.delegated && !publish_status(ctx, s.thread, if s.prompt.is_empty() { "idle" } else { "working" }, move reference) { return false }
     s.prompt = ""
     s.user_item = ""
     s.started = true
@@ -65,6 +67,8 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                     continue
                 }
                 let .Ok(open) = svc.open_wire_session(s.thread, s.before, now) else { return false }
+                s.before.drop("_sessionMcp")
+                s.before.drop("_sessionOverrides")
                 if !queue_frame(mut s, open) { return false }
                 s.ack_until = s.input.len()
                 continue
@@ -78,7 +82,30 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
             }
             // A provider can replay saved messages while opening a session.
             // Only a live turn owns durable items and client deltas.
+            if kind == "request.opened" && (!s.started || !s.working) {
+                if !decline_inactive_request(mut s, event) { return false }
+                continue
+            }
             if !s.started { continue }
+            if s.delegated {
+                if !delegated_event(ctx, mut s, mut svc, event) { return false }
+                continue
+            }
+            if !s.sidecar && kind == "withdraw_request" {
+                if !withdraw_request(ctx, mut svc, mut s, event) { return false }
+                continue
+            }
+            if kind == "tool_call" || kind == "file_change" || kind == "mcp_tool_call" {
+                if !tool_event(ctx, mut svc, mut s, event) { return false }
+                continue
+            }
+            // Provider row ids are scoped to this process. A restarted
+            // provider may recycle counters or replay a different item.
+            if !s.sidecar && (kind.starts_with("item.") || kind == "content.delta") {
+                let id = event.text_at("itemId")
+                if id.is_empty() || id.len() > 1024 { return false }
+                event.set_text("itemId", "${s.instance}:stream:$id")
+            }
             if kind == "command_update" && !s.sidecar {
                 if !command_event(ctx, mut svc, mut s, event) { return false }
                 continue
@@ -102,7 +129,7 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
             if completed {
                 if !cancel_pending_requests(ctx, mut svc, mut s, false) { return false }
                 let stopped = failed_turn || event.is_text("state", "interrupted") || event.is_text("state", "cancelled")
-                if !finish_commands(ctx, mut svc, mut s, stopped) { return false }
+                if !finish_commands(ctx, mut svc, mut s, stopped) || !finish_tools(ctx, mut svc, mut s, stopped) { return false }
             }
             if !persist_event(ctx, mut svc, mut s, event) { return false }
             if completed {
@@ -166,13 +193,31 @@ priv fn uncertain_steer(ctx: hostd_http_v3.ServerContext, ticket: u64) {
 
 priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     mut svc: supervisor_host_providers.ThreadSessionService, move session: Session)
-    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, std.sys.Fs } {
+    release_agent_resources(ctx, session)
+    if session.delegated { finish_delegation(ctx, mut svc, session); return }
+    if session.structured {
+        let background = hostdb.J.array()
+        for id in svc.background_items(session.thread) {
+            background.push(hostdb.record([("type", .Str("item.completed")),
+                ("itemId", .Str("${session.instance}:stream:$id")), ("payload", hostdb.tagged("status", "error"))]))
+        }
+        if background.len() > 0 && !persist_batch(ctx, mut svc, session, move background) {
+            let failure = hostdb.record([("type", .Str("error")), ("threadId", .string(session.thread)),
+                ("message", .Str("Could not settle background transcript items."))])
+            let envelope = hostdb.record([("type", .Str("thread-runtime-event")), ("threadId", .string(session.thread)), ("event", failure)])
+            ctx.bus.with_mutex { mut bus => { let _ = bus.publish("thread-runtime-event", envelope.serde()) } }
+        }
+    }
     // Settle pending prompts before retirement closes the abandoned turn.
     let _ = cancel_pending_requests(ctx, mut svc, mut session, false)
-    if !session.followups.is_empty() || !session.pending_steer.is_null() {
-        let empty = Session { ticket: 0, thread: session.thread.clone() }
-        if !session.followups.is_empty() { publish_queue(ctx, empty) }
-        if !session.pending_steer.is_null() { publish_pending(ctx, empty) }
+    if !session.followups.is_empty() {
+        session.followups.clear()
+        publish_queue(ctx, session)
+    }
+    if !session.pending_steer.is_null() {
+        session.pending_steer = .Null
+        publish_pending(ctx, session)
     }
     if session.goal is .Some(goal) { reply(ctx, goal.ticket, .Err(failed("Goal command interrupted."))) }
     if session.steer_ticket != 0 { uncertain_steer(ctx, session.steer_ticket) }
@@ -182,7 +227,6 @@ priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
         } else { reply(ctx, session.ticket, .Err(failed("Process closed before confirming the request."))) }
     }
     if session.login { finish_login(ctx, mut owner, session); return }
-    if session.one_shot { return }
     if session.waiting_launch is .Some(waiting) {
         hostd_http_v3.settle_automation(ctx, waiting.schedule_run, .Launch, 1, "Checkout verification ended unexpectedly.", hostd_core.now_unix_ms(), false)
     }
@@ -190,6 +234,7 @@ priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
         owner.git.release(class, git_environment())
         return
     }
+    if session.one_shot { return }
     if !session.schedule_run.is_empty() {
         let data = std.text.from_utf8_lossy(session.tail)
         hostd_http_v3.settle_automation(ctx, session.schedule_run, if session.started { .Running } else { .Launch }, session.exit_code, data, hostd_core.now_unix_ms(), session.retirement != 0)
@@ -232,7 +277,7 @@ priv fn persist_event(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                 ("state", .Str(event.owned_at("state") ?? if kind == "turn_completed" { "completed" } else { "failed" }))]))
         },
         _ => {
-            if !session.sidecar && !kind.starts_with("item.") && !kind.starts_with("request.") && kind != "content.delta" { return true }
+            if !session.sidecar && !runtime_output(kind) { return true }
             events.push(event.clone())
         },
     }

@@ -1,0 +1,70 @@
+namespace hostd_durable
+
+// The owner cannot service an inbox request while its database or bus is
+// locked. Bind the queue only at the unlocked service boundary. Schedule
+// launches use the existing two-phase reservation in ScheduleLoopState.
+pub fn SupervisorBridge.uses_inbox(b: SupervisorBridge) -> bool { b is .Live || b is .Deferred }
+
+pub fn SupervisorBridge.call(
+    b: SupervisorBridge, queue: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
+    move req: SupervisorCall
+) -> SupervisorReply needs { std.sys.Clock, hostd_core.SignalNative } {
+    if !(b is .Live) { return b.call_locked(move req) }
+    // These calls also need the live remote and viewer, which are never
+    // trusted from the saved watch or a client request.
+    if req is .ForgeMergePrAtHead { payload } {
+        return match merge_at_head(queue, payload) {
+            .Ok(data) => .Ok { data },
+            .Err(message) => .ReplyError { message },
+        }
+    }
+    if req is .ForgeGetPrForBranch { payload } {
+        return match source_read(queue, payload) {
+            .Ok(data) => .Ok { data },
+            .Err(message) => .ReplyError { message },
+        }
+    }
+    let .Some((procedure, body)) = owner_command(req) else {
+        return .ReplyError { message: "Unsupported durable supervisor request." }
+    }
+    match hostd_repositories.call_owner(queue, procedure, body) {
+        .Ok(value) => {
+            if req is .CloseThreadConfirmed { .. } && value.is_bool() {
+                return .Ok { data: hostdb.record([("confirmed", value)]) }
+            }
+            .Ok { data: value }
+        },
+        .Err(err) => {
+            if err.code == "command_outcome_uncertain" { return .Unanswered { message: err.message } }
+            if err.code == "supervisor_unavailable" { return .Unavailable }
+            .ReplyError { message: err.message }
+        },
+    }
+}
+
+priv fn thread_arg(id: str) -> hostdb.J { hostdb.record([("threadId", .string(id))]) }
+
+// Only route procedures accepted by dispatch_job. Scheduled shells, for
+// example, must use the owner's schedule reservation, never a raw command.
+priv fn owner_command(req: SupervisorCall) -> Option<(str, hostdb.J)> {
+    let pair = match req {
+        .GetAgentStatuses { wsl_distros } => ("getAgentStatuses", hostdb.record([("wslDistros", .strings(wsl_distros.view_of()))])),
+        .StartThread { payload } => ("startThread", payload.clone()),
+        .SendThreadInput { payload } => ("sendThreadInput", payload.clone()),
+        .InterruptThread { thread_id } => ("interruptThread", thread_arg(thread_id)),
+        .CloseThread { thread_id } => ("closeThread", thread_arg(thread_id)),
+        .CloseThreadConfirmed { thread_id, wait_for_start } => {
+            let body = thread_arg(thread_id)
+            body.set("waitForStart", .Bool(wait_for_start))
+            ("closeThreadConfirmed", body)
+        },
+        .ReadTerminalSnapshot { shell_id } => ("readTerminalSnapshot", thread_arg(shell_id)),
+        .CloseShell { shell_id } => ("closeThread", thread_arg(shell_id)),
+        .GitStatus { payload } => ("getGitStatus", payload.clone()),
+        .GitProjectSnapshot { payload } => ("gitProjectSnapshot", payload.clone()),
+        .GitListWorktrees { payload } => ("gitListWorktrees", payload.clone()),
+        .GitAddWorktree { payload } => ("gitAddWorktree", payload.clone()),
+        _ => return .None,
+    }
+    .Some(pair)
+}

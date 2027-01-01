@@ -4,7 +4,7 @@ namespace hostd_bin
 // block the supervisor that pumps PTYs and acknowledges turn controls.
 priv fn plugin_loop(move ctx: hostd_http_v3.ServerContext, bundled: str)
     needs { std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative,
-        hostd_device_workspace.DeviceNative, oscrypto.Digests, oscrypto.Native } {
+        hostd_device_workspace.DeviceNative, oscrypto.Digests, oscrypto.Native, hostdb.Engine, hostd_transport.NetNative } {
     defer hostd_http_v3.ServerContext.release(move ctx)
     while !(ctx.shutdown.with_mutex { mut flag => flag }) {
         let next: Option<hostd_repositories.SupervisorRequest> = ctx.removals.with_mutex { mut state => {
@@ -16,6 +16,14 @@ priv fn plugin_loop(move ctx: hostd_http_v3.ServerContext, bundled: str)
         } }
         let .Some(job) = next else { let _ = hostd_core.SignalNative.wait(40); continue }
         if hostd_core.now_unix_ms() >= job.deadline { reply(ctx, job.id, .Err(failed("Request expired."))); continue }
+        if job.procedure == "pluginAccounts" || job.procedure == "controlMcpAuthentication" {
+            if bind_plugin_auth(ctx, bundled, job) is .Err(msg) { reply(ctx, job.id, .Err(invalid(msg))) }
+            continue
+        }
+        if job.procedure == "mcpWorkspace" {
+            reply(ctx, job.id, hostd_http_v3.controls_workspace(ctx, job.payload))
+            continue
+        }
         let result = if job.procedure == "pluginCatalog" { plugin_catalog(ctx, bundled, job.payload) }
             else { scan_plugins(ctx.root, bundled, job.payload.copy_at("projectLocation").text_at("path")) }
         match result {
@@ -27,7 +35,7 @@ priv fn plugin_loop(move ctx: hostd_http_v3.ServerContext, bundled: str)
 
 priv fn plugin_join(root: str, rel: str) -> str {
     let native = if std.os.target() is .Windows { rel.replace("/", "\\") } else { rel.clone() }
-    std.path.join_in(std.path.host_flavor(), root, native)
+    hostd_core.join_host(root, native)
 }
 
 priv fn plugin_names(dir: str) -> Vec<str> needs { std.sys.Fs, hostd_core.FsNative } {
@@ -75,28 +83,18 @@ priv fn load_plugin(dir: str, source: str, installing: bool) -> Option<hostdb.J>
     let .Ok(.Some(st)) = hostd_core.lstat_info(dir) else { return .None }
     if !st.is_dir() { return .None }
     let root = hostd_core.canonicalize_path(dir)?
-    let manifest = plugin_manifest(root)?
-    let name = manifest.text_at("name")
+    let path = for file in supervisor_host_providers.manifest_paths() {
+        if hostd_core.lstat_info(plugin_join(root, file)) is .Ok(.Some(_)) { break file.clone() }
+    } else { return .None }
+    let raw = plugin_doc(root, path)?
+    let name = raw.text_at("name")
     if !hostd_admin.is_valid_plugin_name(name) { return .None }
-    let skills = hostdb.J.array()
-    let skill_dir = plugin_join(root, "skills")
-    for folder in plugin_names(skill_dir) {
-        let path = plugin_join(skill_dir, folder)
-        if hostd_core.canonicalize_path(path) is .Some(real) && hostd_core.is_contained_path(root, real)
-            && skill_present(real) {
-            skills.push(hostdb.record([("folder", .string(folder)), ("path", .Str(real))]))
-        }
-    }
-    let servers = hostdb.J.array()
-    let doc = plugin_doc(root, "mcp.json") ?? plugin_doc(root, ".mcp.json") ?? manifest.copy_at("mcpServers")
-    if doc.has("mcpServers") { doc = doc.copy_at("mcpServers") }
-    for key in doc.keys() {
-        if key == "$$schema" || !doc.copy_at(key).is_object() { continue }
-        servers.push(hostdb.record([("name", .string(key)), ("entry", doc.copy_at(key))]))
-    }
+    let foreign = path != "plugin.json" && path != ".agents/plugin.json"
+    let (skills, servers, diagnostics) = import_package_parts(root, raw, foreign)?
+    let manifest = if foreign { adapt_manifest(raw) } else { raw }
     let ext = manifest.copy_at("extensions").copy_at("com.poracode.client")
     if !ext.is_object() { ext = hostdb.J.object() }
-    let restricted = installing || plugin_doc(root, ".poracode-install.json").is_some()
+    let restricted = installing || !(hostd_core.lstat_info(plugin_join(root, ".poracode-install.json")) is .Ok(.None))
     if !ext.has("category") { ext.set_text("category", "developer-tools") }
     for key in ["communityMaintained", "featured"] { if !ext.has(key) { ext.set(key, .Bool(false)) } }
     for key in ["defaultEnabled", "alwaysEnabled"] {
@@ -107,7 +105,7 @@ priv fn load_plugin(dir: str, source: str, installing: bool) -> Option<hostdb.J>
     }
     if !ext.has("skills") { ext.set("skills", hostdb.J.object()) }
     .Some(hostdb.record([("name", .Str(name)), ("source", .string(source)), ("root", .Str(root)),
-        ("manifest", manifest), ("poracode", ext), ("skills", skills), ("mcpServers", servers), ("diagnostics", hostdb.J.array())]))
+        ("manifest", manifest), ("poracode", ext), ("skills", skills), ("mcpServers", servers), ("diagnostics", diagnostics)]))
 }
 
 priv fn skill_present(dir: str) -> bool needs { hostd_core.FsNative } {

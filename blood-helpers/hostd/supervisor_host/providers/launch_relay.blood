@@ -1,0 +1,75 @@
+namespace supervisor_host_providers
+
+priv fn relay_linux_path(host: str) -> Result<str, str> {
+    let path = if host.starts_with("\\\\?\\") { host[4..host.len()].clone() } else { host.clone() }
+    if path.len() < 4 || path.byte(1) != 58 || path.byte(2) != 92 || hostd_core.has_parent_segment(path) {
+        return .Err("WSL MCP relay requires a Windows drive.")
+    }
+    let lower = std.text.ascii_lower_str(path[0..1].clone())
+    if lower.byte(0) < 97 || lower.byte(0) > 122 { return .Err("Invalid WSL MCP drive.") }
+    let rest = std.text.replace(path[2..path.len()].clone(), "\\", "/")
+    .Ok("/mnt/$lower$rest")
+}
+
+priv fn relay_envelope(server: hostdb.J) -> Result<str, str> {
+    let tr = server.copy_at("transport")
+    let disabled = if server.has("disabledTools") { server.copy_at("disabledTools") } else { hostdb.J.array() }
+    let doc = if tr.is_text("type", "http") {
+        let headers = if tr.has("headers") { tr.copy_at("headers") } else { hostdb.J.object() }
+        hostdb.record([("version", .Int(1)), ("kind", .Str("httpRelay")), ("url", tr.copy_at("url")),
+            ("headers", headers), ("timeoutMs", server.copy_at("timeoutMs")), ("disabledTools", disabled)])
+    } else {
+        hostdb.record([("version", .Int(3)), ("server", server.clone()), ("disabledTools", disabled)])
+    }
+    let encoded = std.enc.base64_str(std.bytes.of_str(doc.serde()), .UrlNoPad)
+    if encoded.len() > 1048576 { return .Err("MCP relay configuration exceeds 1 MiB.") }
+    .Ok(encoded)
+}
+
+// The relay runs on the host. A WSL agent invokes the Windows executable
+// through interop, passing the private host filename as an opaque argument.
+pub fn prepare_launch_relays(mut p: LaunchProfile, kind: str, root: str, relay: Option<str>, surface: LaunchSurface, wsl: bool)
+    -> Result<(), str> needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    let base = base_provider(kind)
+    let out: Vec<hostdb.J> = []
+    for row in p.servers {
+        let tr = row.copy_at("transport")
+        let stdio = tr.is_text("type", "stdio")
+        let restricted = row.array_at("disabledTools") is .Some(names) && !names.is_empty()
+        if wsl && stdio {
+            let cmd = std.text.ascii_lower_str(tr.text_at("command"))
+            if cmd.contains("\\") || cmd.contains(":") || cmd.starts_with("/mnt/") || cmd.starts_with("-") ||
+                cmd.ends_with(".exe") || cmd.ends_with(".cmd") || cmd.ends_with(".bat") || restricted || tr.present("cwd").is_some() {
+                return .Err("WSL MCP requires a Linux command without host-only options.")
+            }
+        }
+        let terminal_relay = base == "codex" && surface == .Terminal && (stdio || tr.text_at("url").contains("?"))
+        let private_relay = base == "codex" && row.is_text("name", "computer_use") && relay.is_some()
+        if restricted || (base == "muse" && tr.is_text("type", "sse")) || (wsl && !stdio) || terminal_relay || private_relay || tr.present("cwd").is_some() {
+            // The Windows relay would otherwise execute the Linux command
+            // on the host. A WSL stdio launch must stay in the distribution.
+            if wsl && stdio { return .Err("MCP stdio requires a relay inside the WSL distribution.") }
+            let .Some(binary) = relay else { return .Err("A verified MCP relay is required for this server.") }
+            let command = if wsl { relay_linux_path(binary)? } else { binary.clone() }
+            let path = stage_launch_contents(root, relay_envelope(row)?)?
+            p.relays.push(path.clone())
+            let server = row.clone()
+            server.set("disabledTools", hostdb.J.array())
+            server.set("transport", hostdb.record([("type", .Str("stdio")), ("command", .Str(command)),
+                ("args", .strings(["--launch-file", path])), ("env", hostdb.J.object())]))
+            out.push(move server)
+        } else { out.push(row.clone()) }
+    }
+    p.servers = out
+    .Ok(())
+}
+
+test "private HTTP relay carries MCP restrictions in an encoded launch file" {
+    let server = hostdb.parse_json(r#"{"name":"docs","timeoutMs":30000,"disabledTools":["write"],"transport":{"type":"http","url":"https://docs.test"}}"#)?
+    let .Ok(encoded) = relay_envelope(server) else { assert false; return }
+    let bytes = std.enc.base64_decode_vec(encoded, .UrlNoPad)?
+    let doc = hostdb.parse_json(std.text.from_utf8_lossy(bytes))?
+    assert doc.is_text("kind", "httpRelay") && doc.copy_at("disabledTools").serde() == "[\"write\"]"
+    assert relay_linux_path("C:\\Program Files\\relay.exe") is .Ok("/mnt/c/Program Files/relay.exe")
+    assert relay_linux_path("\\\\server\\relay.exe").is_err()
+}

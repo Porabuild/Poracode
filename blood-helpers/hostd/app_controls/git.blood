@@ -6,7 +6,7 @@ pub fn dispatch_git_tool(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine, oscrypto.Native } {
     let method = match name {
         "list_repositories" => "describeRepositories",
         "add_repository" => "addRepository",
@@ -34,6 +34,27 @@ pub fn dispatch_git_tool(
     let extra = args.clone()
     extra.drop("projectId")
     extra.drop("worktreePath")
+    if name == "git_file_content" { return .Some(comparison(env, chk, args)) }
+    if name == "create_worktree" {
+        if chk.location.is_text("kind", "wsl") { return .Some(.Err("This checkout requires the WSL worktree service.")) }
+        let root = chk.location.text_at("path")
+        let path = extra.text_at("path")
+        if path.is_empty() {
+            let branch = args.text_at("branch")
+            if branch.is_empty() { return .Some(.Err("Pass a path or branch.")) }
+            let .Some(hash) = hostd_transport.sha256_hex_opt(directory_key(chk.location)) else { return .Some(.Err("Cannot identify the repository.")) }
+            let repo = std.path.file_name_view_in(std.path.host_flavor(), root) ?? "project"
+            let parent = hostd_core.join_host(hostd_core.join_host(env.root, "worktrees"), "$repo-${hash[0..4]}")
+            extra.set_text("path", hostd_core.join_host(parent, checkout_branch_dir(branch)))
+        } else if !std.path.is_abs_in(std.path.host_flavor(), path) {
+            extra.set_text("path", hostd_core.join_host(root, path))
+        }
+        if !extra.has("branch") {
+            if extra.is_true("createBranch") { return .Some(.Err("Creating a branch requires a branch name.")) }
+            let .Some(leaf) = std.path.file_name_view_in(std.path.host_flavor(), path) else { return .Some(.Err("Invalid worktree path.")) }
+            extra.set_text("branch", leaf)
+        }
+    }
     if name == "git_discard" {
         let has_paths = args.has("paths")
         let has_all = args.bool_at("all") == .Some(true)
@@ -46,4 +67,42 @@ pub fn dispatch_git_tool(
         .Err(e) => return .Some(.Err(e)),
     }
     .Some(.Ok(chk.answer(resp)))
+}
+
+priv fn checkout_branch_dir(branch: str) -> str {
+    let name = std.bytes.Bytes.new()
+    let dash = false
+    let start = if branch.starts_with("origin/") { 7u64 } else { 0u64 }
+    for i in start..branch.len() {
+        let b = branch.byte(i)
+        if hostd_core.is_ascii_alnum(b) || b == 95 || b == 46 {
+            if dash && name.len() != 0 { name.push_byte(45) }
+            if b != 46 || name.len() != 0 { name.push_byte(b) }
+            dash = false
+        } else { dash = true }
+    }
+    let raw = std.bytes.Bytes.into_str_lossy(move name)
+    let end = raw.len()
+    while end > 0 && raw.byte(end-1) == 46 { end -= 1 }
+    if end == 0 { "worktree" } else { raw[0..end].clone() }
+}
+
+priv fn comparison(env: AppControlsEnv, chk: Checkout, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    let staged = args.is_true("staged")
+    let max = args.unsigned_at("maxChars") ?? 50000
+    let query = chk.request(hostdb.record([("filePath", args.copy_at("filePath")), ("head", .Bool(staged))]))
+    let old = call_supervisor(env, "gitBlob", query)?
+    query.set("head", .Bool(false))
+    let next = if staged { call_supervisor(env, "gitBlob", query)? } else { call_supervisor(env, "readProjectFile", query)? }
+    let text = if staged { (next.as_str() ?? "").to_owned() } else { next.text_at("content") }
+    .Ok(chk.answer(hostdb.record([("filePath", args.copy_at("filePath")), ("staged", .Bool(staged)),
+        ("old", page_text(old.as_str() ?? "", args.unsigned_at("oldOffset") ?? 0, max)),
+        ("new", page_text(text, args.unsigned_at("newOffset") ?? 0, max))])))
+}
+
+test "worktree branch folders are a single relative path component" {
+    assert checkout_branch_dir("origin/topic/a") == "topic-a"
+    assert checkout_branch_dir("...") == "worktree"
+    assert checkout_branch_dir("a//b") == "a-b"
 }

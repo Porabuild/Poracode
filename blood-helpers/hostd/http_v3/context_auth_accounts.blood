@@ -1,0 +1,161 @@
+namespace hostd_http_v3
+
+// Keep the v1 JSON store compatible with the native owner. The URL is part
+// of the credential identity and is never projected into an account row.
+priv const PLUGIN_STORE_ERROR: str = "Saved plugin accounts are damaged or from a newer version; they were not changed."
+
+priv fn parse_accounts(raw: str) -> Result<hostdb.J, str> {
+    let .Some(doc) = hostdb.read_json(raw) else { return .Err(PLUGIN_STORE_ERROR) }
+    if doc.int_at("version") != .Some(1) || doc.len() != 2 { return .Err(PLUGIN_STORE_ERROR) }
+    let .Some(rows) = doc.array_at("accounts") else { return .Err(PLUGIN_STORE_ERROR) }
+    let ids: Set<str> = Set.new()
+    for row in rows {
+        if row.len() != 6 || row.bool_at("selected").is_none() || !ids.insert(row.text_at("id")) { return .Err(PLUGIN_STORE_ERROR) }
+        for key in ["id", "label", "serverName", "pluginName", "url"] {
+            if row.text_at(key).is_empty() { return .Err(PLUGIN_STORE_ERROR) }
+        }
+    }
+    .Ok(doc.copy_at("accounts"))
+}
+
+priv fn saved_accounts(root: str) -> Result<hostdb.J, str> needs { std.sys.Fs, hostd_core.FsNative } {
+    let path = hostd_core.join_host(root, "plugin-accounts.json")
+    if hostd_core.lstat_info(path) is .Ok(.None) { return .Ok(.array()) }
+    let .Some(raw) = hostd_core.read_private_text(path, 8388608) else { return .Err(PLUGIN_STORE_ERROR) }
+    parse_accounts(raw)
+}
+
+priv fn save_accounts(root: str, rows: hostdb.J) -> Result<(), str> needs { std.sys.Fs, hostd_core.SignalNative, oscrypto.Native } {
+    let path = hostd_core.join_host(root, "plugin-accounts.json")
+    let raw = hostdb.record([("version", .Int(1)), ("accounts", rows.clone())]).serde()
+    if raw.len() > 8388608 || (try hostd_core.replace_private_text(path, raw)).is_err() { return .Err("Could not save plugin accounts.") }
+    .Ok(())
+}
+
+priv fn account_key(row: hostdb.J) -> str {
+    let identity = hostdb.J.strings([row.text_at("pluginName"), row.text_at("serverName"), row.text_at("id"), row.text_at("url")])
+    "plugin-account-v1:${identity.serde()}"
+}
+
+priv fn listed_accounts(ctx: ServerContext, rows: hostdb.J, name: str, declarations: hostdb.J, now: u64) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative, hostd_core.CryptoNative, oscrypto.Native } {
+    let store = read_store(ctx)?.copy_at("servers")
+    let ring = ctx.load_keyring()?
+    let accounts = hostdb.J.array()
+    for row in rows.as_array() ?? [] {
+        if !row.is_text("pluginName", name) || !declarations.copy_at(row.text_at("serverName")).same_at(row, "url") { continue }
+        let entry = store.copy_at(account_key(row))
+        let status = "disconnected"
+        let scopes = hostdb.J.array()
+        if stored_tokens(ring, entry) is .Some(tokens) {
+            status = if token_current(tokens, entry, now) || !tokens.text_at("refresh_token").is_empty() { "connected" } else { "expired" }
+            let scope = tokens.owned_at("scope") ?? entry.text_at("scope")
+            for part in scope.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") {
+                if !part.is_empty() { scopes.push(.string(part)) }
+            }
+        }
+        let public = row.clone()
+        public.drop("url")
+        public.set_text("status", status)
+        public.set("scopes", scopes)
+        accounts.push(move public)
+    }
+    .Ok(hostdb.record([("accounts", accounts)]))
+}
+
+priv fn plugin_request(ctx: ServerContext, mut worker: AuthWorker, req: hostdb.J, declarations: hostdb.J, now: u64)
+    -> Result<hostdb.J, str> needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
+    let name = req.text_at("pluginName")
+    let rows = saved_accounts(ctx.root)?
+    let action = req.text_at("action")
+    if action == "list" { return listed_accounts(ctx, rows, name, declarations, now) }
+    if action != "begin" && action != "logout" && action != "select" { return .Err("Unsupported plugin account action.") }
+    let server = req.text_at("serverName")
+    if server.is_empty() || server.len() > 1024 { return .Err("Invalid plugin service.") }
+    let .Some(declaration) = declarations.object_at(server) else { return .Err("This service does not support MCP OAuth sign-in.") }
+    let url = declaration.text_at("url")
+    let ring = ctx.load_keyring()?
+    ring.assert_can_persist_secrets()?
+    let id = req.text_at("accountId")
+    let selected = false
+    let index = rows.len()
+    for i in 0..rows.len() {
+        let .Some(row) = rows.at(i) else { continue }
+        if !row.is_text("pluginName", name) || !row.is_text("serverName", server) || !row.is_text("url", url) { continue }
+        if row.is_true("selected") { selected = true }
+        if row.is_text("id", id) { index = i }
+    }
+    let create = index == rows.len()
+    if create && (action != "begin" || req.has("accountId")) { return .Err("Plugin account not found.") }
+    let authorization = hostdb.J.Null
+    if action == "begin" {
+        if declaration.is_true("explicit") { return .Err("This package supplies its own authorization header.") }
+        let label = req.text_at("label").trim()
+        if label.is_empty() || hostd_core.utf16_len(label) > 120 { return .Err("A short account label is required.") }
+        if create {
+            let .Some(fresh) = oscrypto.uuid() else { return .Err("Cannot allocate account.") }
+            id = fresh
+            rows.push(hostdb.record([("id", .string(id)), ("pluginName", .string(name)), ("serverName", .string(server)),
+                ("selected", .Bool(!selected)), ("url", .string(url)), ("label", .string(label))]))
+        } else { rows.edit_item(index) { mut row => row.set_text("label", label) } }
+        let .Some(account) = rows.at(index) else { return .Err(PLUGIN_STORE_ERROR) }
+        let key = account_key(account)
+        authorization = start_owner_grant(ctx, mut worker, url, key, now)
+        if authorization.is_text("status", "redirect") {
+            if save_accounts(ctx.root, rows) is .Err(reason) {
+                cancel_owner_grant(ctx, mut worker, authorization.text_at("flowId"))
+                return .Err(reason)
+            }
+        } else if create {
+            let reply = listed_accounts(ctx, saved_accounts(ctx.root)?, name, declarations, now)?
+            reply.set("authorization", authorization)
+            return .Ok(reply)
+        }
+    } else {
+        let .Some(account) = rows.at(index) else { return .Err(PLUGIN_STORE_ERROR) }
+        let key = account_key(account)
+        let doc = read_store(ctx)?
+        if action == "logout" {
+            revoke_grants_for(ctx, mut worker, key)
+            doc.edit("servers") { mut servers => servers.drop(key) }
+            write_store(ctx, move doc)?
+        } else {
+            let entry = doc.copy_at("servers").copy_at(key)
+            let .Some(tokens) = stored_tokens(ring, entry) else { return .Err("Sign in before selecting this account.") }
+            if !token_current(tokens, entry, now) && tokens.text_at("refresh_token").is_empty() { return .Err("Sign in before selecting this account.") }
+            for i in 0..rows.len() {
+                rows.edit_item(i) { mut row => {
+                    if row.is_text("pluginName", name) && row.is_text("serverName", server) { row.set("selected", .Bool(i == index)) }
+                } }
+            }
+            save_accounts(ctx.root, rows)?
+        }
+    }
+    let out = listed_accounts(ctx, rows, name, declarations, now)?
+    if action == "begin" {
+        out.set("authorization", authorization)
+        out.set_text("accountId", id)
+    }
+    .Ok(out)
+}
+
+priv fn retire_plugin_accounts(ctx: ServerContext, mut worker: AuthWorker, name: str) -> Result<(), str>
+    needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
+    let rows = saved_accounts(ctx.root)?
+    let retained = hostdb.J.array()
+    let keys: Vec<str> = []
+    for row in rows.as_array() ?? [] {
+        if row.is_text("pluginName", name) { keys.push(account_key(row)) }
+        else { retained.push(row.clone()) }
+    }
+    if keys.is_empty() { return .Ok(()) }
+    let store = read_store(ctx)?
+    let servers = store.lift("servers")
+    for key in keys {
+        revoke_grants_for(ctx, mut worker, key)
+        servers.drop(key)
+    }
+    store.set("servers", servers)
+    write_store(ctx, move store)?
+    save_accounts(ctx.root, retained)
+}

@@ -73,8 +73,9 @@ test "LockedUseCoordinator validates thread IDs, evaluates needsRepair, caches w
         assert st_ok.installed && !st_ok.needs_repair && st_ok.active
 
         // Audit writer writes camelCase JSONL and rotates > max_bytes to .1.
-        let audit_dir = "/tmp/poracode-cu-audit-test"
-        let _ = try std.sys.Fs.remove_tree(audit_dir)
+        let audit = std.r#test.TempDir.with_prefix("poracode-cu-audit-")?
+        defer std.r#test.TempDir.close_quiet(move audit)
+        let audit_dir = audit.path()
         let writer = LockedUseAuditWriter { state_dir: audit_dir.clone(), max_bytes: 120 }
         assert writer.append(LockedUseAuditEvent {
             at: "2026-12-30T12:00:00.000Z", thread_id: "t1", event: "begin", outcome: "unlocked",
@@ -103,15 +104,15 @@ test "LockedUseCoordinator validates thread IDs, evaluates needsRepair, caches w
             probe_override: .Some(p_ok),
         })
         let note = locked_use_prepare(lu, driver, "bad id", "click", 1000)
-        assert note is .Some(_)
-        if note is .Some(n) { assert n.starts_with("locked_use_unavailable:invalid_thread_id:") }
+        assert note is .Proceed(.Some(_))
+        if note is .Proceed(.Some(n)) { assert n.starts_with("locked_use_unavailable:invalid_thread_id:") }
         assert driver.slot.with_mutex { mut s => s.mock.calls.len() } == 0
 
         // When screen is NOT locked, locked_use_prepare checks locked_use_status and skips locked_use_begin!
         driver.slot.with_mutex { mut s => {
             s.mock.push_ok("locked_use_status", hostdb.parse_json("{\"screenLocked\":false,\"active\":false}") ?? hostdb.J.object())
         } }
-        assert locked_use_prepare(lu, driver, "good-1", "click", 1000).is_none()
+        assert locked_use_prepare(lu, driver, "good-1", "click", 1000) is .Proceed(.None)
         assert driver.slot.with_mutex { mut s => s.mock.calls.len() } == 1
 
         // When screen IS locked & not active, locked_use_prepare sends overlayTitle & overlaySubtitle in locked_use_begin.
@@ -120,7 +121,7 @@ test "LockedUseCoordinator validates thread IDs, evaluates needsRepair, caches w
             s.mock.push_ok("locked_use_begin", hostdb.parse_json("{\"outcome\":\"unlocked\"}") ?? hostdb.J.object())
             s.mock.push_ok("locked_use_end", hostdb.parse_json("{\"outcome\":\"relocked\"}") ?? hostdb.J.object())
         } }
-        assert locked_use_prepare(lu, driver, "good-1", "click", 1000).is_none()
+        assert locked_use_prepare(lu, driver, "good-1", "click", 1000) is .Proceed(.None)
         let begin_has_overlay = driver.slot.with_mutex { mut s => {
             let last = s.mock.calls[s.mock.calls.len() - 1]
             last.action == "locked_use_begin"
@@ -137,10 +138,12 @@ test "LockedUseCoordinator validates thread IDs, evaluates needsRepair, caches w
         assert r1 > r0 && (lu.with_mutex { mut s => s.turn_note("good-1") }).is_none()
 
         // run_probe_bounded retries across 50ms TimedOut/WouldBlock polls on a real child taking >80ms.
-        let slow_out = run_probe_bounded("/bin/sh", ["-c", "sleep 0.1; printf probe-ok"], 2000, 1024)
+        let slow_out = if std.os.target() is .Windows {
+            run_probe_bounded(test_powershell(), ["-NoProfile", "-NonInteractive", "-Command",
+                "Start-Sleep -Milliseconds 100; [Console]::Write('probe-ok')"], 2000, 1024)
+        } else { run_probe_bounded("/bin/sh", ["-c", "sleep 0.1; printf probe-ok"], 2000, 1024) }
         assert slow_out == .Some("probe-ok")
 
-        let _ = try std.sys.Fs.remove_tree(audit_dir)
         DriverClient.release(move driver)
         std.sync.Shared.release_mutex(move lu)
     }
@@ -156,20 +159,20 @@ test "CompositeDegradation, resolve_helper_binary strict override, and 4 desktop
         assert deg.degraded
 
         // Explicit relative PORACODE_COMPUTER_USE_HELPER_PATH never falls back to valid root!
-        let tmp_root = "/tmp/poracode-cu-resolve-test"
-        let _ = try std.sys.Fs.remove_tree(tmp_root)
+        let tmp = std.r#test.TempDir.with_prefix("poracode-cu-resolve-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let tmp_root = tmp.path()
         let .Some(plat) = platform_directory() else { assert false; return }
-        let bin_dir = std.path.join(tmp_root, plat)
+        let bin_dir = hostd_core.join_host(tmp_root, plat)
         let _ = try std.sys.Fs.make_dir_all(bin_dir)
-        let bin_path = std.path.join(bin_dir, helper_exe_name())
+        let bin_path = hostd_core.join_host(bin_dir, helper_exe_name())
         let _ = try std.sys.Fs.write(bin_path, [1, 2, 3])
-        let _ = try std.sys.Fs.write(std.path.join(tmp_root, "manifest.json"), std.bytes.of_str("{\"targets\":[\"$plat\"]}"))
+        let _ = try std.sys.Fs.write(hostd_core.join_host(tmp_root, "manifest.json"), std.bytes.of_str("{\"targets\":[\"$plat\"]}"))
 
         let env_ok = ComputerUseEnvSnapshot { helper_root: .Some(tmp_root.clone()) }
         assert resolve_helper_binary(env_ok, .None) == .Some(bin_path)
         let env_bad_override = ComputerUseEnvSnapshot { helper_path: .Some("relative/path"), helper_root: .Some(tmp_root.clone()) }
         assert resolve_helper_binary(env_bad_override, .None).is_none()
-        let _ = try std.sys.Fs.remove_tree(tmp_root)
 
         // 4 Desktop IPC RPCs
         let .Some(svc) = ComputerUseService.new(

@@ -1,0 +1,62 @@
+namespace supervisor_host_forges
+
+priv fn status_check(name: str, raw: str, url: Option<str>) -> hostdb.J {
+    let result = match std.text.ascii_lower_str(raw) {
+        "success" | "successful" | "succeeded" | "passed" | "approved" => "SUCCESS",
+        "failure" | "failed" | "error" | "errored" | "rejected" | "broken" => "FAILURE",
+        "cancelled" | "canceled" | "stopped" => "CANCELLED",
+        "skipped" | "not_applicable" => "SKIPPED",
+        _ => "",
+    }
+    let status = if result.is_empty() { "PENDING" } else { "COMPLETED" }
+    let item = hostdb.record([("name", .string(name)), ("conclusion", .Str(result)), ("status", .Str(status))])
+    item.set_some("targetUrl", url)
+    item
+}
+
+// Never infer a green build from a partial response, including a continuation
+// token from Azure when the current page is shorter than its requested limit.
+priv fn status_rows(kind: str, policies: bool, data: hostdb.J, headers: hostdb.J) -> Option<hostdb.J> {
+    if headers.has("x-ms-continuationtoken") || headers.has("x-ms-continuation-token") ||
+        headers.text_at("link").contains("rel=\"next\"") || data.present("next").is_some() { return .None }
+    let items = if kind == "azure-devops" { data.copy_at("value") }
+        else if kind == "bitbucket" { data.copy_at("values") } else { data.clone() }
+    let rows = hostdb.J.array()
+    let latest = hostdb.J.object()
+    for item in items.as_array()? {
+        if policies {
+            let config = item.object_at("configuration")?
+            if config.bool_at("isEnabled") == .Some(false) || !config.bool_at("isBlocking")? { continue }
+            let name = config.copy_at("type").owned_at("displayName") ?? "Policy"
+            rows.push(status_check(name, item.str_at("status")?, .None))
+        } else if kind == "bitbucket" {
+            let name = item.owned_at("name") ?? item.owned_at("key") ?? "check"
+            rows.push(status_check(name, item.str_at("state")?, item.owned_at("url")))
+        } else {
+            let name = if kind == "azure-devops" {
+                let context = item.object_at("context")?
+                "${context.text_at("genre")}/${context.str_at("name")?}"
+            } else { item.owned_at("context")? }
+            let id = item.unsigned_at("id")?
+            if !latest.has(name) || (latest.copy_at(name).unsigned_at("id") ?? 0) < id {
+                latest.set(name, item.clone())
+            }
+        }
+    }
+    for key in latest.keys() {
+        let item = latest.copy_at(key)
+        let state = item.owned_at("state") ?? item.owned_at("status")?
+        rows.push(status_check(key, state, if item.has("targetUrl") { item.owned_at("targetUrl") } else { item.owned_at("target_url") }))
+    }
+    .Some(rows)
+}
+
+test "Azure checks preserve latest per context and reject truncated policy sets" {
+    let data = hostdb.parse_json(r#"{"value":[{"id":2,"state":"failed","context":{"name":"build"}},{"id":1,"state":"succeeded","context":{"name":"build"}}]}"#)?
+    let .Some(rows) = status_rows("azure-devops", false, data, .Null) else { assert false; return }
+    assert rows.len() == 1 && rows.at(0) is .Some(row) && row.is_text("conclusion", "FAILURE")
+    let policies = hostdb.parse_json(r#"{"value":[{"configuration":{"isBlocking":true},"status":"queued"},{"configuration":{"isBlocking":false},"status":"failed"}]}"#)?
+    let .Some(checks) = status_rows("azure-devops", true, policies, .Null) else { assert false; return }
+    assert checks.len() == 1 && checks.at(0) is .Some(row) && row.is_text("status", "PENDING")
+    assert status_rows("azure-devops", true, policies, hostdb.tagged("x-ms-continuationtoken", "next")).is_none()
+}

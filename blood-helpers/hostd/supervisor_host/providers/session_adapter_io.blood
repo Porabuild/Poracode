@@ -43,7 +43,7 @@ pub fn LiveProviderAdapter.begin_initialize(
             .Ok(.Some(encode_json_line(move msg)))
         },
         .MuseMsp => {
-            let msg = adapter.muse_client.initialize(spec.client_name, spec.client_version) catch {
+            let msg = adapter.muse_client.initialize_with_capabilities(spec.client_name, spec.client_version, ["sessionMcp"], false) catch {
                 err => return .Err(err.describe())
             }
             .Ok(.Some(encode_json_line(move msg)))
@@ -81,12 +81,15 @@ pub fn LiveProviderAdapter.begin_prompt(
         },
         .CodexJsonRpc => {
             let .Some(tid) = adapter.remote_session_id else { return .Err("Codex thread is not opened") }
-            let handler = codex.NoopHandler {}
-            let step = adapter.codex_client.turn_start(
+            let handler = take_notifications(mut adapter, now_ms)
+            let pending = try adapter.codex_client.turn_start(
                 codex.TurnStart.text(tid, prompt),
                 now_ms,
                 mut handler
-            ) catch { err => return .Err(err.describe()) }
+            )
+            adapter.codex_events = move handler.state
+            adapter.codex_events.queued = move handler.normalized
+            let step = match move pending { .Ok(value) => move value, .Err(err) => return .Err(err.describe()) }
             let .Some(bytes) = move step.write else { return .Err("Codex turn_start produced no frame") }
             adapter.pending_interrupt = false
             .Ok(std.bytes.Bytes.into_str_lossy(move bytes))
@@ -116,7 +119,7 @@ pub fn LiveProviderAdapter.begin_prompt(
             }
             .Ok(encode_json_line(move msg))
         },
-        .OpencodeHttpSse => .Err("OpenCode prompts use loopback HTTP POST, not line framing"),
+        .OpencodeHttpSse => opencode_prompt(mut adapter, prompt),
         .NodeSidecar => .Err("sidecar prompts route through SidecarHost"),
     }
 }
@@ -141,6 +144,7 @@ pub fn LiveProviderAdapter.begin_interrupt(mut adapter: LiveProviderAdapter) -> 
                 adapter.pending_interrupt = adapter.codex_client.busy()
                 return .Ok(.None)
             }
+            adapter.codex_events.interrupted = .Some(turn_id.clone())
             .Ok(.Some(interrupt_frame(tid, turn_id)))
         },
         .ClaudeStreamJson => {
@@ -161,7 +165,8 @@ pub fn LiveProviderAdapter.begin_interrupt(mut adapter: LiveProviderAdapter) -> 
             .Ok(.Some(encode_json_line(move msg)))
         },
         .PiJsonl => .Ok(.Some(encode_json_line(pi.abort()))),
-        .OpencodeHttpSse | .NodeSidecar => .Ok(.None),
+        .OpencodeHttpSse => .Ok(.Some(stream_frame("interrupt", "", hostdb.J.object()))),
+        .NodeSidecar => .Ok(.None),
     }
 }
 

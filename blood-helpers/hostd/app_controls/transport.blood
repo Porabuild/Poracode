@@ -289,16 +289,19 @@ priv fn eval_http_item(
         },
         .Unauthorized => return .None,
     }
-    if auth is .Scoped(_, .Crossagents, _) {
-        let err_obj = hostdb.J.object()
-        err_obj.set("code", .Int(-32000))
-        err_obj.set_text("message", "Crossagent session is unavailable.")
-        let rep = hostdb.J.object()
-        rep.set_text("jsonrpc", "2.0")
-        rep.set("id", if item.has("id") { item.copy_at("id") } else { hostdb.J.Null })
-        rep.set("error", move err_obj)
-        return .Some(rep)
+    if auth is .Scoped(_, role, _) && env.access is .Some(access) {
+        let active: Option<McpThreadIdentity> = access.with_mutex { mut current => {
+            for scope in current.scopes.scopes {
+                if scope.grant_id == identity.grant && scope.role == role && !scope.revoked && !current.stopped {
+                    return .Some(scope.identity.clone_id())
+                }
+            }
+            .None
+        } }
+        let .Some(updated) = active else { return .Some(tool_error_reply(item.copy_at("id"), "MCP session expired.")) }
+        identity = updated
     }
+    if auth is .Scoped(_, .Crossagents, _) { return crossagent_message(state, env, item, identity) }
     handle_jsonrpc_message(state, env, item, identity)
 }
 

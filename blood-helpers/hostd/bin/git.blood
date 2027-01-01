@@ -25,9 +25,10 @@ priv fn git_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_reposito
         },
         "transferHead" => .Ok(["rev-parse", "--verify", "HEAD"]),
         "reviewCommand" => review_command(body),
+        "forgeLocalDiff" => forge_diff_args(body),
         "reviewOrigin" => .Ok(["remote", "-v"]),
         "watchOrigin" => .Ok(["remote", "get-url", "origin"]),
-        "listProjectTree" => .Ok(["ls-files"]),
+        "listProjectTree" | "searchProjectTree" | "searchProjectFiles" => .Ok(["ls-files"]),
         "getGitStatus" | "gitWorktreeStatusBatch" => .Ok(["status"]),
         "gitListWorktrees" | "prepareWorktree" => .Ok(["worktree", "list", "--porcelain", "-z"]),
         "relocateProject" => .Ok(["worktree", "repair"]),
@@ -36,22 +37,8 @@ priv fn git_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_reposito
             if body.bool_at("includeRemote") != .Some(false) { args.push("refs/remotes") }
             .Ok(args)
         },
-        "gitAddWorktree" => {
-            let checkout = body.owned_at("path") ?? ""
-            let branch = body.owned_at("branch") ?? ""
-            if !std.path.is_abs_in(std.path.host_flavor(), checkout) || checkout.contains("\0") || supervisor_host_workspace.validate_git_ref_name(branch) is .Err(_) {
-                return .Err(invalid("A worktree path and valid branch are required."))
-            }
-            if body.has("ownerToken") || body.has("copyIgnoredPatterns") || body.is_true("transferChanges") {
-                return .Err(invalid("Unsupported worktree options."))
-            }
-            if body.is_true("createBranch") {
-                let base = body.owned_at("startPoint") ?? "HEAD"
-                if supervisor_host_workspace.validate_git_ref_name(base) is .Err(_) { return .Err(invalid("Invalid start point.")) }
-                return .Ok(["worktree", "add", "-b", branch, "--", checkout, base])
-            }
-            .Ok(["worktree", "add", "--", checkout, branch])
-        },
+        "gitAddWorktree" => worktree_args(body),
+        "gitLog" | "gitRangeDiff" | "gitBlob" | "gitSync" | "gitRepository" | "gitRenameBranch" => control_git_args(method, body),
         "gitStageAll" => .Ok(["add", "."]),
         "gitSwitchBranch" | "gitDeleteBranch" | "gitAbortMerge" | "applySavedStash" |
         "gitRevert" | "revertStatus" | "revertUntracked" => mutation_args(method, body),
@@ -114,7 +101,7 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
             let location = body.copy_at("projectLocation")
             // The v3 boundary already checked Home scope for these methods.
             let include_home = method == "listProjectTree" || method.starts_with("checkpoint") ||
-                method == "reviewOrigin" || method == "reviewCommand"
+                method == "reviewOrigin" || method == "reviewCommand" || method == "forgeLocalDiff"
             let .Ok(authorized) = ctx.db.with_mutex { mut db => hostd_media.authorize_location(db, location, include_home) } else {
                 return .Err(hostd_repositories.domain_err(403, "project_location_not_registered", "Unregistered project location."))
             }
@@ -153,7 +140,11 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
         }
     }
     if cwd.is_empty() { return .Err(invalid("A native project location is required.")) }
+    if method == "gitAddWorktree" && (body.has("ownerToken") || body.has("copyIgnoredPatterns") || body.has("sourceBranch")) {
+        return start_worktree(ctx, mut owner, mut pipes, job, cwd)
+    }
     let class = supervisor_host_workspace.classify_git_process(args)
+    let search = method == "searchProjectTree" || method == "searchProjectFiles"
     let status = method == "getGitStatus" || method == "gitWorktreeStatusBatch"
     let request = hostdb.J.object()
     owner.git_sequence += 1
@@ -164,6 +155,8 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
         request.set("protocolVersion", .Int(6))
         request.set("refName", body.copy_at("refName"))
         request.set("message", body.copy_at("message"))
+    } else if search {
+        search_request(mut request, method == "searchProjectTree", cwd, body)?
     } else if method == "listProjectTree" {
         request.set_text("kind", "listTree")
         request.set_text("rootPath", cwd)
@@ -177,8 +170,8 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
         request.set_text("detail", body.str_at("detail") ?? "full")
     } else {
         let review = method == "reviewCommand"
-        let .Some(git) = resolve_command(owner.search, if review { "gh" } else { "git" }) else {
-            if review { return .Err(hostd_repositories.domain_err(502, "github_request_failed", "GitHub CLI (gh) is not installed or not on PATH. Install it from https://cli.github.com")) }
+        let .Some(git) = resolve_command(owner.search, if review { supervisor_host_forges.review_cli() } else { "git" }) else {
+            if review { return .Err(hostd_repositories.domain_err(502, "github_request_failed", "Forge client unavailable.")) }
             return .Err(failed("Git unavailable."))
         }
         request.set_text("kind", "exec")
@@ -186,8 +179,8 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
         request.set_text("cwd", if review { ctx.root.clone() } else { cwd.clone() })
         if review && body.has("reviewBody") { request.set("input", body.copy_at("reviewBody")) }
         request.set("args", hostdb.J.strings(args))
-        request.set("timeout", .Int(10000))
-        request.set("maxBuffer", .Int(2097152))
+        request.set("timeout", .unsigned(if method == "gitAddWorktree" { WORKTREE_ADD_MS } else { 10000u64 }))
+        request.set("maxBuffer", .unsigned(git_output_limit(method, body)))
         let env = hostdb.J.object()
         for (key, value) in owner.search.inherited_env {
             if !catalog || catalog_env_key(key) {
@@ -214,11 +207,13 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     }
     let cmd = std.sys.command(helper)
     cmd.cwd = ctx.root.clone()
-    cmd.args = [if status || method == "checkpointWrite" || method == "listProjectTree" { "--serve-v3" } else { "--exec-v1" }]
+    cmd.args = [if search || status || method == "checkpointWrite" || method == "listProjectTree" { "--serve-v3" } else { "--exec-v1" }]
     cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
     let state = Session { git_mode: cmd.args[0].clone(), git_id: owner.git_sequence, ticket: job.id, waiting_launch, method: method.clone(), project: pid, cwd, deadline: job.deadline,
         instance: if method == "reviewCommand" { body.text_at("operation") } else { body.owned_at("worktreePath") ?? body.owned_at("path") ?? "" }, git_class: .Some(class), before: project,
         prompt: body.owned_at("message") ?? "" }
+    if review_diff(method, body) { state.pending = streams.LineBuffer.new(REVIEW_DIFF_LINE_BYTES) }
+    if method == "gitLog" { state.immediate = body.is_true("includeBody") }
     state.git_snapshot = job.git_snapshot.clone()
     if !queue_frame(mut state, request.serde()) { return .Err(invalid("Git request too large.")) }
     if owner.git.try_acquire(class, git_environment()) is .Err(reason) {
@@ -258,6 +253,7 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
     if session.method.starts_with("checkpoint") { return .Ok(.Str(text.trim())) }
     if session.method.starts_with("xfer") { return .Ok(.Str(text.trim())) }
     match session.method {
+        "searchProjectTree" | "searchProjectFiles" => search_result(session.method == "searchProjectTree", response),
         "listProjectTree" => {
             let .Some(entries) = response.array_at("treeEntries") else { return .Err(failed("Incomplete project tree.")) }
             let rows: Vec<hostdb.J> = []
@@ -297,7 +293,7 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
         "resolveRepositoryBase" | "transferHead" => .Ok(.Str(text.trim())),
         "reviewCommand" => .Ok(.Str(if session.instance == "diff" { text } else { text.trim() })),
         "gitAbortMerge" => .Ok(hostdb.J.object()),
-        "revertStatus" => .Ok(.Str(text)),
+        "revertStatus" | "forgeLocalDiff" => .Ok(.Str(text)),
         "reviewOrigin" => {
             for line in text.split("\n") {
                 if line.starts_with("origin\t") && line.ends_with(" (fetch)") {
@@ -314,7 +310,9 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
             }
             .Ok(hostdb.record([("hash", .Str(hash)), ("message", .Str(session.prompt.clone()))]))
         },
-        "getGitDiff" => .Ok(hostdb.record([("diff", .Str(text))])),
+        "gitLog" => log_records(text, session.immediate),
+        "gitBlob" => .Ok(.Str(text)),
+        "gitRangeDiff" | "getGitDiff" => .Ok(hostdb.record([("diff", .Str(text))])),
         "gitListBranches" => .Ok(branches(text)),
         "gitListWorktrees" => .Ok(hostdb.record([("worktrees", worktrees(text))])),
         "prepareWorktree" => {

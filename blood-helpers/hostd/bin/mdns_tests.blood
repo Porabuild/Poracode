@@ -1,0 +1,84 @@
+namespace hostd_bin
+
+test "TLS is mandatory and loopback advertising is opt-in" {
+    assert !mdns_enabled(false, false, .Some("1"))
+    assert !mdns_enabled(true, true, .None)
+    assert mdns_enabled(true, false, .None)
+    assert !mdns_enabled(true, false, .Some(" FALSE "))
+    assert mdns_enabled(true, true, .Some("true"))
+    assert !mdns_enabled(true, true, .Some("other"))
+    assert mdns_host("https://0.0.0.0:1234", "10.0.0.2", .None) == "10.0.0.2"
+    assert mdns_host("https://desk.local:1234", "10.0.0.2", .None) == "desk.local"
+    assert mdns_host("https://desk.local:1234", "10.0.0.2", .Some("other.example")) == "other.example"
+    let svc = MdnsAdvertiser {}
+    assert svc.due(500)
+    assert !svc.due(1499)
+    assert svc.due(1500)
+    assert !svc.due(300499)
+    assert svc.due(300500)
+    assert svc.due(301500)
+}
+
+// The original host's DNS-SD packet fixtures pin record order, TTLs, TXT
+// fields, host labels, the port, and omission of the A record for hostnames.
+test "mDNS packets match IPv4 and hostname host fixtures" {
+    let ipv4 = "AACEAAAAAAQAAAAACV9wb3JhY29kZQRfdGNwBWxvY2FsAAAMAAEAABGUACkSV29yayBEZXNrIGRlc2t0b3AxCV9wb3JhY29kZQRfdGNwBWxvY2FsABJXb3JrIERlc2sgZGVza3RvcDEJX3BvcmFjb2RlBF90Y3AFbG9jYWwAACGAAQAAEZQAIwAAAADAABVwb3JhY29kZS1kZXNrdG9wLTEyMzQFbG9jYWwAEldvcmsgRGVzayBkZXNrdG9wMQlfcG9yYWNvZGUEX3RjcAVsb2NhbAAAEIABAAARlABbD2lkPWRlc2t0b3AtMTIzNEpmcD1zaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYRVwb3JhY29kZS1kZXNrdG9wLTEyMzQFbG9jYWwAAAGAAQAAAHgABMCoARQ="
+    let hostname = "AACEAAAAAAMAAAAACV9wb3JhY29kZQRfdGNwBWxvY2FsAAAMAAEAABGUACkSV29yayBEZXNrIGRlc2t0b3AxCV9wb3JhY29kZQRfdGNwBWxvY2FsABJXb3JrIERlc2sgZGVza3RvcDEJX3BvcmFjb2RlBF90Y3AFbG9jYWwAACGAAQAAEZQAFAAAAADAAARob3N0B2V4YW1wbGUAEldvcmsgRGVzayBkZXNrdG9wMQlfcG9yYWNvZGUEX3RjcAVsb2NhbAAAEIABAAARlABbD2lkPWRlc2t0b3AtMTIzNEpmcD1zaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ=="
+    let pin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    for (host, expected) in [("192.168.1.20", ipv4), ("host.example", hostname)] {
+        let .Some(packet) = mdns_packet("desktop-1234", "Work Desk", host, 49152, pin) else { assert false; return }
+        assert std.enc.base64_str(packet, .Standard) == expected
+        assert !mdns_query(packet)
+    }
+    assert mdns_packet("x", "Desk", "host", 10, "bad fingerprint").is_none()
+    assert mdns_instance("Desktop_1234", "Work.Desk") == "WorkDesk desktop1"
+    assert mdns_instance("abc", "長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長").len() == 63
+}
+
+test "mDNS only answers bounded service PTR and ANY questions" {
+    let request = std.bytes.Bytes.new()
+    request.push_u32_be(0)
+    request.push_u16_be(2)
+    request.push_u32_be(0)
+    request.push_u16_be(0)
+    request.push_str("\u{6}_other\u{4}_tcp\u{5}local\0")
+    request.push_u16_be(12)
+    request.push_u16_be(1)
+    request.push_str("\t_poracode\u{4}_tcp\u{5}local\0")
+    request.push_u16_be(255)
+    request.push_u16_be(1)
+    let packet = std.bytes.Bytes.into_vec(move request)
+    assert mdns_query(packet)
+    let index = packet.len() - 3
+    packet[index] = 12
+    assert mdns_query(packet)
+    packet[index] = 1
+    assert !mdns_query(packet)
+    packet[index] = 12
+    packet[2] = 128
+    assert !mdns_query(packet)
+    packet[2] = 0
+    packet[5] = 1
+    assert !mdns_query(packet)
+    packet[5] = 2
+    for end in 0..packet.len() { assert !mdns_query(packet[0..end]) }
+    packet[12] = 255
+    assert !mdns_query(packet)
+}
+
+test "mDNS socket opens before TCP and closes once without multicast" {
+    provide { MdnsSocket } {
+        let fd = MdnsSocket.open(0)
+        assert fd >= 0
+        let socket = MdnsAdvertiser { fd }
+        defer socket.close()
+        let bytes = Vec.filled<u8>(4, 0)
+        assert MdnsSocket.addr(fd, mut bytes[0..3]) == -1
+        assert MdnsSocket.addr(fd, mut bytes[0..4]) == 1
+        let packet = Vec.filled<u8>(65541, 0)
+        assert MdnsSocket.recv(fd, mut packet[0..65541]) == 0
+        socket.close()
+        assert socket.fd == -1
+        assert MdnsSocket.addr(socket.fd, mut bytes[0..4]) == -1
+    }
+}

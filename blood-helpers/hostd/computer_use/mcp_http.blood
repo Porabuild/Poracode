@@ -33,7 +33,7 @@ pub fn McpServerState.issue_session_token(
     mut st: McpServerState,
     identity: McpThreadIdentity
 ) -> Option<(str, str)> needs { oscrypto.Native } {
-    if st.stopping || st.policy.disabled { return .None }
+    if st.stopping || st.policy.disabled || st.scopes.len() >= 128 { return .None }
     let sid = oscrypto.uuid()?
     let tok = hostd_transport.random_token_opt("cus_")?
     let hash = hostd_transport.sha256_hex_opt(tok)?
@@ -232,7 +232,20 @@ priv fn handle_rpc_item(
         if find_tool_spec(canonical).is_none() {
             return .Some(jsonrpc_ok(id, tool_error_result("Unknown tool: $raw_name")))
         }
+        // Recheck the grant and publish the active identity under the same
+        // lock used by revocation, before any driver work starts.
+        let admitted = mcp_shared.with_mutex { mut m => {
+            if m.stopping || m.policy.disabled { return false }
+            if scope_id is .Some(sid) {
+                let found = for sc in m.scopes { if sc.id == sid && !sc.revoked { break true } } else { false }
+                if !found { return false }
+            }
+            disp_shared.with_mutex { mut d => { d.active_caller = eff_tid.clone() } }
+            true
+        } }
+        if !admitted { return .Some(jsonrpc_err(id, -32000, "Computer Use session was revoked.")) }
         let out = dispatch_tool_call(disp_shared, driver, lu, canonical, raw_args, eff_tid, now_ms)
+        disp_shared.with_mutex { mut d => { d.active_caller = .None } }
         let formatted = if out.is_error {
             if out.payload.as_str() is .Some(s) { tool_error_result(s.to_owned()) }
             else { format_tool_result(canonical, out.payload, out.backend_notes, true) }
@@ -252,6 +265,7 @@ pub fn handle_mcp_http_request(
     req: hostd_transport.HttpRequest,
     now_ms: u64
 ) -> hostd_transport.HttpResponse needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    if req.body.len() > MAX_MCP_BODY_BYTES { return mcp_json_resp(413, "{\"error\":\"payload too large\"}", []) }
     let (stopping, bound_port) = mcp_shared.with_mutex { mut s => (s.stopping, s.bound_port) }
     if stopping { return mcp_json_resp(503, "{\"error\":\"MCP ingress is shutting down.\"}", []) }
     let .Some(host_hdr) = req.header("host") else {
@@ -326,9 +340,14 @@ pub fn handle_mcp_http_request(
         }
     }
     if doc.as_array() is .Some(arr) {
+        // Bound retained replies and action queues even for tiny request items.
+        if arr.len() > 32 { return mcp_json_resp(413, "{\"error\":\"batch too large\"}", resp_extra) }
         let replies = hostdb.J.array()
+        let bytes: u64 = 0
         for item in arr {
             if handle_rpc_item(mcp_shared, disp_shared, driver, lu, scope_id, identity, item, now_ms) is .Some(r) {
+                bytes += r.serde().len()
+                if bytes > MAX_STDOUT_BUFFER_BYTES { return mcp_json_resp(500, "{\"error\":\"response too large\"}", resp_extra) }
                 replies.push(move r)
             }
         }

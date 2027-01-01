@@ -30,7 +30,7 @@ pub fn LockedUseAuditWriter.new(state_dir: str) -> LockedUseAuditWriter {
 }
 
 pub fn LockedUseAuditWriter.path(w: LockedUseAuditWriter) -> str {
-    std.path.join(w.state_dir, "locked-use-audit.jsonl")
+    hostd_core.join_host(w.state_dir, "locked-use-audit.jsonl")
 }
 
 pub fn LockedUseAuditWriter.rotated_path(w: LockedUseAuditWriter) -> str {

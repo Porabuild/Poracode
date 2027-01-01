@@ -37,6 +37,8 @@ pub struct VisionEntry {
     pub image: Option<str> = .None
     pub captured_at: Option<u64> = .None
     pub last_capture_ms: u64 = 0
+    pub window: Option<hostdb.J> = .None
+    pub pending: bool = false
 }
 
 pub struct ComputerUseVisionStore {
@@ -99,7 +101,7 @@ pub fn ComputerUseVisionStore.begin(
             target: target.clone(),
             image: prev_img,
             captured_at: prev_cap,
-            last_capture_ms: prev.last_capture_ms,
+            last_capture_ms: 0,
         }
         return eid
     }
@@ -130,6 +132,7 @@ pub fn ComputerUseVisionStore.finish(
     if store.entries[idx].entry_id != entry_id { return }
     store.entries[idx].status = if failed { "error" } else { "idle" }
     store.entries[idx].state_rev += 1
+    store.entries[idx].pending = false
     store.entries[idx].updated_at = now_ms
     if target is .Some(t) { store.entries[idx].target = .Some(t.clone()) }
 }
@@ -166,6 +169,8 @@ pub fn ComputerUseVisionStore.stop(mut store: ComputerUseVisionStore, thread_id:
     store.next_entry_id += 1
     store.entries[idx].entry_id = eid
     store.entries[idx].state_rev = 0
+    store.entries[idx].pending = false
+    store.entries[idx].window = .None
     if store.entries[idx].status == "running" {
         store.entries[idx].updated_at = now_ms
     }
@@ -178,6 +183,8 @@ pub fn ComputerUseVisionStore.stop_all(mut store: ComputerUseVisionStore, now_ms
         store.next_entry_id += 1
         store.entries[i].entry_id = eid
         store.entries[i].state_rev = 0
+        store.entries[i].pending = false
+        store.entries[i].window = .None
         if store.entries[i].status == "running" {
             store.entries[i].updated_at = now_ms
         }
@@ -188,6 +195,7 @@ pub fn ComputerUseVisionStore.stop_all(mut store: ComputerUseVisionStore, now_ms
 pub fn ComputerUseVisionStore.can_capture(store: ComputerUseVisionStore, thread_id: str, streaming: bool, now_ms: u64) -> bool {
     let .Some(idx) = find_entry_idx(store.entries, thread_id) else { return false }
     let e = store.entries[idx]
+    if e.state_rev == 0 { return false }
     let recent = e.status == "running" || now_ms.saturating_sub(e.updated_at) < VISION_RECENT_IDLE_CAPTURE_MS
     if !recent { return false }
     let interval = if streaming { AGENT_VISION_FRAME_INTERVAL_MS } else { AGENT_VISION_PREVIEW_INTERVAL_MS }

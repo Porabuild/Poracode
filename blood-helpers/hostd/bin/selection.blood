@@ -13,6 +13,10 @@ priv fn installed_image() -> Option<str> needs { ImagePath, hostd_core.FsNative 
 }
 
 priv struct SupervisorOptions {
+    helpers_dir: Option<str> = .None
+    hook_binary: Option<str> = .None
+    manifests: Option<str> = .None
+    drain_ms: u64 = 10000
     search: supervisor_host_core.BinarySearchSnapshot
     native_stream: bool
     home: Option<str>
@@ -74,9 +78,9 @@ priv fn pick_helper(plan: hello.Selection, slot: str, protocol: u64, supplied: O
     .None
 }
 
-priv fn supervisor_options(plan: hello.Selection, opts: hostd_core.ServeOptions, launch: hello.Launch, image: Option<str>) -> SupervisorOptions
+priv fn supervisor_options(plan: hello.Selection, opts: hostd_core.ServeOptions, launch: hello.Launch, image: Option<str>, helpers: hostdb.J) -> SupervisorOptions
     needs { std.sys.Process, std.sys.Clock, provider_child.Native, std.sys.ProcSys, std.sys.Env } {
-    let executor = opts.execd.clone()
+    let executor = helpers.copy_at("execd").owned_at("path")
     if executor.is_none() { executor = launch.input("PORACODE_EXECD_PATH") }
     if executor.is_none() { executor = launch.input("PORACODE_EXECD_BIN") }
     let entry = opts.supervisor_entry.clone()
@@ -84,6 +88,9 @@ priv fn supervisor_options(plan: hello.Selection, opts: hostd_core.ServeOptions,
     let node = opts.supervisor_executable.clone()
     if node.is_none() && entry.is_some() { node = .Some("node") }
     SupervisorOptions {
+        helpers_dir: non_empty_env("PORACODE_WSL_HELPERS_DIR"),
+        hook_binary: if plan.active() { plan.path("hook") } else { .None },
+        drain_ms: opts.shutdown_drain_ms,
         native_stream: supervisor_host_providers.native_stream_enabled(),
         home: std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }),
         search: supervisor_host_core.BinarySearchSnapshot.capture(),
@@ -92,9 +99,10 @@ priv fn supervisor_options(plan: hello.Selection, opts: hostd_core.ServeOptions,
         image: image.clone(),
         scanner: if std.sys.Env.var("PORACODE_DISABLE_USAGE_SCANNER") == .Some("1") { .None }
             else { pick_helper(plan, "usage-scanner", 2, launch.input("PORACODE_USAGE_SCANNER_BIN"), image) },
-        relay: pick_helper(plan, "mcp-relay", 1, launch.input("PORACODE_MCP_RELAY_BIN"), image),
+        relay: if helpers.has("mcp-relay") { helpers.copy_at("mcp-relay").owned_at("path") }
+            else { pick_helper(plan, "mcp-relay", 1, launch.input("PORACODE_MCP_RELAY_BIN"), image) },
         git: pick_helper(plan, "git-helper", 6, launch.input("PORACODE_GIT_HELPER_BIN"), image),
-        execd: pick_helper(plan, "execd", 5, executor, image),
+        execd: if helpers.has("execd") { executor } else { pick_helper(plan, "execd", 5, executor, image) },
         node, entry,
         electron: opts.electron_run_as_node,
     }

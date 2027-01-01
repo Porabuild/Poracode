@@ -1,0 +1,122 @@
+namespace hostd_bin
+
+priv fn control_revision(value: str) -> bool {
+    if value.is_empty() || value.len() > 256 || value.starts_with("-") || value.contains(":") { return false }
+    for i in 0..value.len() { if value.byte(i) <= 32 || value.byte(i) == 127 { return false } }
+    true
+}
+
+priv fn history_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
+    let args: Vec<str> = []
+    for field in ["base", "head", "commit"] {
+        if body.has(field) && !control_revision(body.text_at(field)) { return .Err(invalid("Invalid Git revision.")) }
+    }
+    if method == "gitLog" {
+        let n = std.num.min(200u64, std.num.max(1u64, body.unsigned_at("maxCount") ?? 20))
+        let fmt = if body.is_true("includeBody") { "--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%b" }
+            else { "--format=%H%x00%P%x00%an%x00%aI%x00%s%x00" }
+        args = ["log", "-z", "--no-show-signature", "--no-color", "--max-count=$n", fmt, body.owned_at("head") ?? "HEAD"]
+        if body.owned_at("base") is .Some(base) { args.push("^$base") }
+    } else {
+        if body.has("commit") == body.has("base") || (body.has("commit") && body.has("head")) {
+            return .Err(invalid("Pass either commit or base with an optional head."))
+        }
+        if body.owned_at("commit") is .Some(commit) { args = ["show", "--format=", commit] }
+        else {
+            args.push("diff")
+            if body.has("head") && body.bool_at("mergeBase") != .Some(false) { args.push("--merge-base") }
+            args.push(body.text_at("base"))
+            if body.owned_at("head") is .Some(head) { args.push(head) }
+        }
+        match body.text_at("format") {
+            "stat" => args.push("--stat"), "names" => args.push("--name-only"),
+            "" | "patch" => (), _ => return .Err(invalid("Invalid Git diff format.")),
+        }
+        args.push("--no-color")
+        args.push("--no-ext-diff")
+        args.push("--no-textconv")
+    }
+    args.push("--")
+    for item in body.array_at("filePaths") ?? [] {
+        let .Some(path) = item.as_str() else { return .Err(invalid("Invalid Git file path.")) }
+        if path.is_empty() || path.contains("\0") { return .Err(invalid("Invalid Git file path.")) }
+        args.push(path.to_owned())
+    }
+    .Ok(args)
+}
+
+priv fn control_git_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
+    if method == "gitLog" || method == "gitRangeDiff" { return history_args(method, body) }
+    if method == "gitBlob" {
+        let path = body.text_at("filePath")
+        if path.is_empty() || path.starts_with("/") || path.contains(":") || path.contains("\0")
+            || path.contains("\\") || hostd_core.has_parent_segment(path) { return .Err(invalid("Invalid file path.")) }
+        let rev = if body.is_true("head") { "HEAD" } else { "" }
+        return .Ok(["show", "--no-textconv", "$rev:$path"])
+    }
+    if method == "gitRenameBranch" {
+        let old = body.text_at("branch")
+        let name = body.text_at("newName")
+        if supervisor_host_workspace.validate_git_ref_name(old).is_err() || supervisor_host_workspace.validate_git_ref_name(name).is_err() {
+            return .Err(invalid("Invalid branch name."))
+        }
+        return .Ok(["branch", "-m", "--", old, name])
+    }
+    let action = body.text_at("action")
+    if method == "gitRepository" && action == "init" { return .Ok(["init"]) }
+    let remote = body.owned_at("remote") ?? "origin"
+    if supervisor_host_workspace.validate_git_ref_name(remote).is_err() || remote.contains("/") || remote.contains(":") {
+        return .Err(invalid("Invalid remote name."))
+    }
+    if method == "gitRepository" && action == "add_remote" {
+        let url = body.text_at("url")
+        if !(url.starts_with("https://") || url.starts_with("ssh://") || url.starts_with("git@"))
+            || url.contains("\0") || url.contains("\n") || url.contains("\r") || url.contains("::") {
+            return .Err(invalid("Use an HTTPS or SSH repository address."))
+        }
+        return .Ok(["remote", "add", "--", remote, url])
+    }
+    let branch = body.owned_at("branch") ?? "HEAD"
+    if supervisor_host_workspace.validate_git_ref_name(branch).is_err() { return .Err(invalid("Invalid branch.")) }
+    match action {
+        "fetch" => .Ok(["fetch", "--", remote]),
+        "pull" => .Ok(["pull", "--ff-only", "--", remote]),
+        "push" => {
+            let args: Vec<str> = ["push"]
+            if body.is_true("forceWithLease") { args.push("--force-with-lease") }
+            args.push("--")
+            args.push(remote)
+            args.push(branch)
+            .Ok(args)
+        },
+        _ => .Err(invalid("Invalid Git operation.")),
+    }
+}
+
+priv fn log_records(text: str, body: bool) -> Result<hostdb.J, hostd_repositories.DomainError> {
+    let fields = text.split("\0")
+    let commits = hostdb.J.array()
+    let i: u64 = 0
+    while i + 5 < fields.len() {
+        let parents = hostdb.J.array()
+        for parent in fields[i+1].split(" ") { if !parent.is_empty() { parents.push(.string(parent)) } }
+        let entry = hostdb.record([("hash", .string(fields[i])), ("parents", parents),
+            ("authorName", .string(fields[i+2])), ("authorDate", .string(fields[i+3])), ("subject", .string(fields[i+4]))])
+        if body { entry.set_text("body", fields[i+5]) }
+        commits.push(entry)
+        i += 6
+    }
+    if i < fields.len() && !fields[i].is_empty() { return .Err(failed("Truncated Git history.")) }
+    .Ok(hostdb.record([("commits", commits)]))
+}
+
+test "Git history honors literal file names and rejects revision flags" {
+    let request = hostdb.record([("filePaths", .strings(["--quiet"])), ("maxCount", .Int(5))])
+    let .Ok(args) = history_args("gitLog", request) else { assert false; return }
+    assert args.contains("--max-count=5") && args[args.len()-2] == "--"
+    request.set_text("head", "--output=elsewhere")
+    assert history_args("gitLog", request).is_err()
+    assert history_args("gitRangeDiff", hostdb.J.object()).is_err()
+    let .Ok(log) = log_records("abc\0\0A\0date\0subject\0text\0", true) else { assert false; return }
+    assert log.copy_at("commits").len() == 1
+}

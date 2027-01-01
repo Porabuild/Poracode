@@ -1,0 +1,90 @@
+namespace hostd_bin
+
+priv fn wsl_ipv4(raw: str) -> bool {
+    if parse_ipv4_octets(raw).is_none() { return false }
+    for field in raw.split(".") {
+        if field.len() > 1 && field.starts_with("0") { return false }
+    }
+    true
+}
+
+priv fn wsl_nameservers(raw: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for line in raw.split("\n") {
+        let fields = hostd_core.split_ascii_ws(line.split("#")[0])
+        if fields.len() != 2 || fields[0] != "nameserver" { continue }
+        let ip = fields[1]
+        if ip == "127.0.0.1" || ip == "::1" || ip == "10.255.255.254" { continue }
+        if !wsl_ipv4(ip) && !(try std.sys.Ipv6Addr.parse(ip)).is_ok() { continue }
+        if seen.insert(ip.clone()) { found.push(ip.clone()) }
+    }
+    found
+}
+
+priv fn wsl_route(text: str) -> Option<str> {
+    let first = true
+    for line in text.split("\n") {
+        let fields = hostd_core.split_ascii_ws(line)
+        if fields.is_empty() { continue }
+        if first && std.text.eq_ignore_ascii_case(line.trim(), "mirrored") { return .Some("127.0.0.1") }
+        first = false
+        for i in 0..fields.len() {
+            if i + 2 < fields.len() && fields[i] == "default" && fields[i+1] == "via" && wsl_ipv4(fields[i+2]) {
+                return .Some(fields[i+2].clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn wsl_access_reply(distro: str, port: Option<u64>, names: Vec<str>, route: Option<str>) -> hostdb.J {
+    let ips: Vec<str> = if route is .Some(address) { [address.clone()] } else { names.clone() }
+    let kind = if ips.is_empty() { "none" } else if route == .Some("127.0.0.1") { "loopback" } else { "gateway" }
+    let candidates = hostdb.J.array()
+    for ip in ips {
+        let candidate = hostdb.record([("kind", .string(kind)), ("ip", .string(ip))])
+        if port is .Some(n) && n > 0 { candidate.set_text("url", format_host_endpoint("http", ip, n.to_i32())) }
+        candidates.push(move candidate)
+    }
+    let out = hostdb.record([("distro", .string(distro)), ("kind", .string(kind)), ("ip", .maybe(ips.get_cloned(0))),
+        ("nameservers", .strings(names)), ("candidates", candidates)])
+    if port is .Some(n) { out.set("port", .unsigned(n)) }
+    out
+}
+
+priv fn wsl_host_access(distro: str, request: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.ProcSys, provider_child.Native } {
+    let port = request.unsigned_at("port")
+    if !request.copy_at("port").is_null() && (port ?? 65536) > 65535 { return .Err("Invalid port.") }
+    if request.str_at("resolvConfText") is .Some(text) {
+        return .Ok(wsl_access_reply(distro, port, wsl_nameservers(text), .None))
+    }
+    if !request.copy_at("resolvConfText").is_null() { return .Err("Invalid resolver text.") }
+    if std.os.target() is .Windows {
+        let root = std.sys.Env.var("SystemRoot") ?? std.sys.Env.var("windir") ?? "C:\\Windows"
+        let .Some(command) = wsl_exe_path(root) else { return .Err("Windows system directory unavailable.") }
+        let dir = hostd_core.join_host(root, "System32")
+        let script = "if command -v wslinfo >/dev/null 2>&1; then wslinfo --networking-mode; else echo unknown; fi; ip route show default"
+        let args: Vec<str> = ["-d", distro.clone(), "--exec", "/bin/sh", "-c", script]
+        let env: Vec<(str, str)> = [("SystemRoot", root.clone()), ("WINDIR", root)]
+        if supervisor_host_core.run_command_bounded_with_base(command, args, .Some(dir), env, Map.new(), 5000) is .Ok(output)
+            && !output.timed_out && output.exit == .Code(0) && wsl_route(std.text.from_utf8_lossy(output.stdout)) is .Some(ip) {
+            return .Ok(wsl_access_reply(distro, port, [], .Some(ip)))
+        }
+        if hostd_core.read_private_text(unc_location(distro, "/etc/resolv.conf"), 65536) is .Some(text) {
+            return .Ok(wsl_access_reply(distro, port, wsl_nameservers(text), .None))
+        }
+    }
+    .Ok(wsl_access_reply(distro, port, [], .None))
+}
+
+test "network mode and DNS gateway candidates reject invalid addresses and deduplicate" {
+    let text = "nameserver 127.0.0.1\nnameserver 10.255.255.254\nnameserver ::1\nnameserver bad\nnameserver 172.20.144.1 # gw\nnameserver 172.20.144.1\nnameserver 2001:db8::1"
+    let candidates = wsl_nameservers(text)
+    assert candidates.len() == 2 && candidates[0] == "172.20.144.1"
+    let result = wsl_access_reply("Test", .Some(8080), candidates, .None)
+    assert result.copy_at("candidates").at(1) is .Some(v) && v.is_text("url", "http://[2001:db8::1]:8080")
+    assert wsl_route("Mirrored\n") == .Some("127.0.0.1")
+    assert wsl_route("nat\ndefault via 172.20.144.1 dev eth0") == .Some("172.20.144.1")
+}

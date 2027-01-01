@@ -167,3 +167,35 @@ priv fn select_helpers(settings_raw: str, backend: Option<bool>, launch: hello.L
     }
     hello.resolve(move resources, requested, forced)
 }
+
+priv extern service ProcessMemory {
+    fn resident_bytes() -> u64 = "pc_hd_rss"
+}
+
+// Sample once per owner tick, never under an HTTP worker's context lock.
+priv fn sample_memory(ctx: hostd_http_v3.ServerContext) needs { ProcessMemory } {
+    let n = ProcessMemory.resident_bytes()
+    if n > 0 { ctx.rss.with_mutex { mut bytes => { bytes = n } } }
+}
+
+priv fn read_manifests(path: Option<str>) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    let .Some(file) = path else { return .Ok(.None) }
+    let .Some(raw) = hostd_core.read_private_text(file, 1048576) else {
+        return .Err("--acp-manifests requires a readable UTF-8 document up to 1048576 bytes.")
+    }
+    if supervisor_host_providers.validate_manifests(raw) is .Err(reason) {
+        return .Err("--acp-manifests is not a valid manifest document: $reason")
+    }
+    .Ok(.Some(raw))
+}
+
+// A requested external owner must never silently become a second embedded
+// supervisor. The inbound framed desktop listener is a separate protocol.
+priv fn validate_supervisor_endpoint(opts: hostd_core.ServeOptions) -> Result<(), str> needs { std.sys.Env } {
+    let addr = opts.supervisor_framed_addr.is_some() || non_empty_env("PORACODE_HOSTD_SUPERVISOR_FRAMED_ADDR").is_some()
+    let token = opts.supervisor_framed_token.is_some() || non_empty_env("PORACODE_HOSTD_SUPERVISOR_FRAMED_TOKEN").is_some()
+    if addr && !token { return .Err("--supervisor-framed-addr requires --supervisor-framed-token") }
+    if !addr && token { return .Err("--supervisor-framed-token requires --supervisor-framed-addr") }
+    if addr { return .Err("External framed supervisor attachment is unavailable in this embedded host.") }
+    .Ok(())
+}

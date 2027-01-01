@@ -1,0 +1,250 @@
+namespace supervisor_host_providers
+
+// Keep wire ids local to this adapter. Row numbers never repeat within a
+// session and the owner prefixes them with its own session incarnation.
+priv struct RpcRow {
+    id: str
+    kind: str
+    streamed: bool = false
+    background: bool = false
+    stopped: bool = false
+    summary: Option<u64> = .None
+}
+
+pub struct CodexEvents {
+    pub interrupted: Option<str> = .None
+    pub model: Option<str> = .None
+    pub queued: Vec<str> = []
+    priv rows: Map<str, RpcRow> = Map.new()
+    priv sequence: u64 = 0
+    priv epoch: u64 = 0
+    priv last: Option<u64> = .None
+    priv fresh: bool = false
+    priv goal: hostdb.J = .Null
+    priv advisories: Set<str> = Set.new()
+    priv error: Option<str> = .None
+    priv overflow: bool = false
+}
+
+priv struct SessionNotifications {
+    state: CodexEvents = CodexEvents {}
+    normalized: Vec<str> = []
+    active: Option<str> = .None
+    thread: Option<str> = .None
+    now: u64 = 0
+}
+
+priv fn take_notifications(mut adapter: LiveProviderAdapter, now: u64) -> SessionNotifications {
+    let state = std.mem.replace(mut adapter.codex_events, CodexEvents {})
+    let normalized = std.mem.replace(mut state.queued, [])
+    SessionNotifications { state, normalized, active: adapter.active_turn_id.clone(), thread: adapter.remote_session_id.clone(), now }
+}
+
+priv fn SessionNotifications.open_row(mut h: SessionNotifications, key: str, kind: str, source: hostdb.J) -> Option<str> {
+    if h.state.rows.get_view(key) is .Some(row) {
+        if row.kind != kind { h.state.overflow = true; return .None }
+        return .Some(row.id.clone())
+    }
+    if key.is_empty() || key.len() > 1024 || h.state.rows.len() >= 4096 {
+        h.state.overflow = true
+        return .None
+    }
+    h.state.sequence += 1
+    let id = "item-${h.state.sequence}"
+    h.state.rows.insert(key.clone(), RpcRow { id: id.clone(), kind: kind.clone() })
+    h.normalized.push(hostdb.record([("type", .Str("item.started")), ("itemId", .string(id)),
+        ("itemType", .string(kind)), ("payload", rpc_payload(kind, source, false))]).serde())
+    .Some(id)
+}
+
+priv fn SessionNotifications.delta(mut h: SessionNotifications, key: str, stream: str, text: str, summary: Option<u64>) {
+    let kind = match stream {
+        "command_output" => "command_execution",
+        "file_change_output" => "file_change",
+        "reasoning_text" => "reasoning",
+        "plan_text" => "plan",
+        "assistant_text" => "assistant_message",
+        _ => { h.state.overflow = true; return },
+    }
+    if text.is_empty() || (h.state.rows.get_view(key) is .Some(previous) && previous.stopped) { return }
+    let .Some(id) = h.open_row(key, kind, .Null) else { return }
+    let .Some(row) = h.state.rows.remove(key) else { return }
+    row.streamed = true
+    let part = summary.is_some() && row.summary.is_some() && summary != row.summary
+    if summary.is_some() { row.summary = summary }
+    h.state.rows.insert(key.clone(), move row)
+    h.normalized.push(hostdb.record([("type", .Str("content.delta")), ("itemId", .Str(id)),
+        ("stream", .string(stream)), ("delta", .Str(if part { "\n\n$text" } else { text.clone() }))]).serde())
+}
+
+priv fn SessionNotifications.complete(mut h: SessionNotifications, key: str, move payload: hostdb.J) {
+    let .Some(row) = h.state.rows.remove(key) else { return }
+    let event = hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(row.id))])
+    if !payload.is_null() { event.set("payload", move payload) }
+    h.normalized.push(event.serde())
+}
+
+priv fn SessionNotifications.item(mut h: SessionNotifications, item: codex.Item, done: bool) {
+    let .Some(source) = hostdb.read_json(item.raw.encode()) else { h.state.overflow = true; return }
+    let kind = match source.text_at("type") {
+        "agentMessage" | "exitedReviewMode" => "assistant_message",
+        "commandExecution" => "command_execution",
+        "fileChange" => "file_change",
+        "mcpToolCall" => "mcp_tool_call",
+        "webSearch" => "web_search",
+        "reasoning" => "reasoning",
+        "dynamicToolCall" => "dynamic_tool_call",
+        "functionCallOutput" | "collabAgentToolCall" => "tool_call",
+        "imageView" | "imageGeneration" => "image_view",
+        "contextCompaction" => "tool_call",
+        "plan" => "plan",
+        _ => return,
+    }
+    let key = item.id
+    if h.open_row(key, kind, source).is_none() { return }
+    if h.state.rows.get_view(key) is .Some(old) && old.stopped {
+        if !done { return }
+        let text = source.owned_at("aggregatedOutput") ?? source.text_at("formattedOutput")
+        if !text.is_empty() {
+            h.normalized.push(hostdb.record([("type", .Str("content.delta")), ("itemId", .string(old.id)),
+                ("stream", .Str("command_output")), ("delta", .Str(text)), ("replace", .Bool(true))]).serde())
+        }
+    } else if h.state.rows.get_view(key) is .Some(row) && !row.streamed {
+        let (stream, text) = match kind {
+            "assistant_message" => ("assistant_text", source.owned_at("text") ?? source.text_at("review")),
+            "command_execution" if done => ("command_output", source.owned_at("aggregatedOutput") ?? source.text_at("formattedOutput")),
+            "plan" if done => ("plan_text", source.text_at("text")),
+            "reasoning" if done => ("reasoning_text", rpc_strings(source, "summary", "\n\n")),
+            _ => ("", ""),
+        }
+        if !text.is_empty() { h.delta(key, stream, text, .None) }
+    }
+    if done { h.complete(key, rpc_payload(kind, source, true)) }
+}
+
+priv fn SessionNotifications.message(mut h: SessionNotifications, text: str, warning: bool) {
+    if !warning {
+        if h.state.error == .Some(text.clone()) { return }
+        h.state.error = .Some(text.clone())
+    }
+    h.normalized.push(hostdb.record([("type", .Str(if warning { "warning" } else { "error" })), ("message", .string(text))]).serde())
+}
+
+priv fn finish_rpc_turn(mut h: SessionNotifications, turn: codex.Turn) {
+    let failed = turn.status == "failed"
+    let stopped = failed || turn.status == "interrupted" || turn.status == "cancelled"
+    if failed && turn.error is .Some(message) { h.message(message, false) }
+    let keys = h.state.rows.keys()
+    for key in keys {
+        let .Some(row) = h.state.rows.get_view(key) else { continue }
+        // A process may continue after the foreground turn. A cancelled
+        // row stays closed until its own completion replaces partial output.
+        if row.kind == "command_execution" {
+            if row.stopped || row.background { continue }
+            let .Some(command) = h.state.rows.remove(key) else { continue }
+            if stopped {
+                command.stopped = true
+                h.normalized.push(hostdb.record([("type", .Str("item.completed")), ("itemId", .string(command.id)),
+                    ("payload", hostdb.tagged("status", "error"))]).serde())
+            } else { command.background = true }
+            h.state.rows.insert(key.clone(), move command)
+            continue
+        }
+        let payload = if row.kind == "reasoning" || row.kind == "assistant_message" { hostdb.J.Null }
+            else { hostdb.tagged("status", if stopped { "error" } else { "success" }) }
+        h.complete(key, move payload)
+    }
+    h.state.interrupted = .None
+    h.state.error = .None
+    h.active = .None
+    h.normalized.push(hostdb.record([("type", .Str(if failed { "turn_error" } else { "turn_completed" })),
+        ("state", .Str(if stopped { turn.status.clone() } else { "completed" }))]).serde())
+}
+
+priv fn SessionNotifications.other(mut h: SessionNotifications, method: str, data: hostdb.J) {
+    let key = data.text_at("itemId")
+    match method {
+        "item/commandExecution/outputDelta" => h.delta(key, "command_output", data.text_at("delta"), .None),
+        "item/fileChange/outputDelta" => h.delta(key, "file_change_output", data.text_at("delta"), .None),
+        "item/reasoning/textDelta" => h.delta(key, "reasoning_text", data.text_at("delta"), .None),
+        "item/reasoning/summaryTextDelta" => h.delta(key, "reasoning_text", data.text_at("delta"), data.unsigned_at("summaryIndex")),
+        "item/plan/delta" => h.delta(if key.is_empty() { "plan" } else { key.clone() }, "plan_text", data.text_at("delta"), .None),
+        "turn/plan/updated" => {
+            let steps = hostdb.J.array()
+            for entry in data.array_at("plan") ?? [] {
+                if entry.text_at("step").is_empty() { continue }
+                let status = match entry.text_at("status") {
+                    "inProgress" | "in_progress" => "in_progress", "completed" => "completed", _ => "pending",
+                }
+                steps.push(hostdb.record([("step", entry.copy_at("step")), ("status", .Str(status))]))
+            }
+            if steps.len() == 0 { return }
+            let .Some(id) = h.open_row("turn:steps", "plan", .Null) else { return }
+            let payload = hostdb.record([("steps", steps)])
+            payload.set_some("explanation", data.owned_at("explanation"))
+            h.normalized.push(hostdb.record([("type", .Str("item.updated")), ("itemId", .Str(id)), ("payload", payload)]).serde())
+        },
+        "item/mcpToolCall/progress" => {
+            let .Some(row) = h.state.rows.get_view(key) else { return }
+            if row.kind != "mcp_tool_call" || data.text_at("message").is_empty() { return }
+            let progress = hostdb.tagged("summary", data.text_at("message"))
+            let payload = hostdb.record([("status", .Str("running")), ("progress", progress)])
+            h.normalized.push(hostdb.record([("type", .Str("item.updated")), ("itemId", .string(row.id)), ("payload", payload)]).serde())
+        },
+        "thread/tokenUsage/updated" => rpc_usage(mut h, data),
+        "thread/settings/updated" => if data.copy_at("threadSettings").owned_at("model") is .Some(model) && !model.trim().is_empty() {
+            h.state.model = .Some(model)
+        },
+        "thread/goal/updated" | "thread/goal/cleared" => rpc_goal(mut h, data, method == "thread/goal/cleared"),
+        "serverRequest/resolved" => if data.present("requestId").is_some() {
+            h.normalized.push(hostdb.record([("type", .Str("withdraw_request")), ("id", data.copy_at("requestId"))]).serde())
+        },
+        "warning" | "guardianWarning" | "deprecationNotice" | "configWarning" | "model/rerouted" => rpc_advisory(mut h, method, data),
+        _ => (),
+    }
+}
+
+impl codex.Handler for SessionNotifications {
+    fn notify(mut handler: SessionNotifications, move notification: codex.Notification) {
+        if notification.thread_id() is .Some(id) && handler.thread != .Some(id.clone()) { return }
+        match move notification {
+            .AgentMessageDelta { item_id, delta, .. } => handler.delta(item_id, "assistant_text", delta, .None),
+            .ItemStarted { item, .. } => handler.item(item, false),
+            .ItemCompleted { item, .. } => handler.item(item, true),
+            .Error { message, will_retry, .. } => handler.message(message, will_retry),
+            .Other { method, params } => if hostdb.read_json(params.encode()) is .Some(data) { handler.other(method, data) },
+            // The client confirms these transitions against its active call.
+            .ThreadStarted { .. } | .TurnStarted { .. } | .TurnCompleted { .. } => (),
+        }
+    }
+    fn started(mut handler: SessionNotifications, turn_id: str) { handler.active = .Some(turn_id.clone()) }
+    fn can_retarget(mut handler: SessionNotifications, previous: str, replacement: str) -> bool {
+        if replacement.is_empty() || replacement.len() > 1024 || replacement == previous ||
+            handler.active != .Some(previous.clone()) || handler.state.interrupted != handler.active { return false }
+        handler.active = .Some(replacement.clone())
+        handler.state.interrupted = .Some(replacement.clone())
+        true
+    }
+    fn answer(mut handler: SessionNotifications, id: std.json.Value, method: str, move params: std.json.Value)
+        -> Option<Result<std.json.Value, codex.RpcError>> {
+        if params.get_view("threadId") is .Some(t) && t.as_str() != handler.thread {
+            return .Some(.Err(codex.RpcError { code: -32602, message: "Request belongs to another thread." }))
+        }
+        if rpc_request(method, id, params) is .Some(raw) {
+            handler.normalized.push(raw)
+            return .None
+        }
+        .Some(.Err(codex.RpcError.method_not_found(method)))
+    }
+}
+
+// The ordinary turn retirement tracker is reset on successful completion.
+// Background rows need their own final settlement on process loss.
+pub fn ThreadSessionService.background_items(svc: ThreadSessionService, thread: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    let .Some(idx) = find_entry_index(svc, thread) else { return ids }
+    for row in svc.entries[idx].adapter.codex_events.rows.values_view() {
+        if row.background { ids.push(row.id.clone()) }
+    }
+    ids
+}

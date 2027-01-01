@@ -1,0 +1,221 @@
+namespace hostd_app_controls
+
+// Translate public tool names before queuing. No user supplied procedure
+// or launch command is ever interpreted as an owner method.
+priv fn owner_command(method: str, payload: hostdb.J) -> Result<(str, hostdb.J), str> {
+    let input = payload.clone()
+    let procedure = match method {
+        "stopThread" => "closeThread",
+        "gitStatus" => "getGitStatus",
+        "gitDiff" => "getGitDiff",
+        "gitCreateWorktree" => "gitAddWorktree",
+        "gitBranch" => match payload.text_at("action") {
+            "list" => "gitListBranches",
+            "checkout" => "gitSwitchBranch",
+            "delete" => "gitDeleteBranch",
+            _ => return .Err("Unsupported branch operation."),
+        },
+        "reopen_thread" => "ensureThreadRunning",
+
+        "thread_follow_ups" => match payload.text_at("action") {
+            "list" => "getThreadFollowUpQueue",
+            "add" => "queueThreadFollowUp",
+            "remove" => { input.set("id", payload.copy_at("followUpId")); "removeQueuedThreadFollowUp" },
+            _ => return .Err("Remove queued messages by followUpId."),
+        },
+        "thread_goal" => "controlThreadGoal",
+        "review_list_prs" | "gh_list_prs" => "forgeListPullRequests",
+        "review_get_pr" | "gh_get_pr" => "forgeGetPrDetails",
+        "review_threads" => "forgeGetPrReviewComments",
+        "gh_pr_comment" | "review_comment" => "forgePostPrComment",
+        "review_submit" => {
+            if payload.has("comments") {
+                if !payload.has("expectedHeadSha") { return .Err("Inline comments require expectedHeadSha.") }
+                "forgeSubmitPrReviewDraft"
+            } else {
+                if payload.has("expectedHeadSha") { return .Err("expectedHeadSha requires inline comments.") }
+                "forgeSubmitPrReview"
+            }
+        },
+        "describeRepositories" => "listWorktreeRepositories",
+        "list_plugins" => if payload.is_true("refresh") { "refreshPlugins" } else { "listPlugins" },
+        "list_plugin_catalogs" => { input.set_text("action", "list"); "pluginCatalog" },
+        "manage_plugin_catalog" => {
+            if payload.is_text("action", "remove") { input.set_text("action", "remove-source") }
+            "pluginCatalog"
+        },
+        "inspect_plugin_package" => { input.set_text("action", "inspect"); "pluginCatalog" },
+        "install_plugin" => { input.set_text("action", "install"); "pluginCatalog" },
+        "remove_plugin_package" => { input.set_text("action", "remove-package"); "pluginCatalog" },
+        _ => method.clone(),
+    }
+    if has_untrusted_launch_overrides(procedure, input) { return .Err("Process launch overrides are not allowed.") }
+    .Ok((procedure, input))
+}
+
+priv fn history_tool(env: AppControlsEnv, name: str, args: hostdb.J) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let tid = req_str(args, "threadId")?
+    let _ = require_thread(env, tid)?
+    let payload = hostdb.record([("threadId", .string(tid)), ("limit", .Int(args.int_at("limit") ?? 20))])
+    if args.has("before") { payload.set("beforePosition", args.copy_at("before")) }
+    if args.has("beforePosition") { payload.set("beforePosition", args.copy_at("beforePosition")) }
+    let op = match args.text_at("view") {
+        "turns" => "read_completed_turn_page",
+        "item" => { payload.set("itemId", args.copy_at("itemId")); "read_history_detail" },
+        _ => {
+            payload.set("conversationOnly", .Bool(name == "read_thread" || args.is_text("view", "conversation")))
+            "read_bounded_history_items"
+        },
+    }
+    if args.str_at("cursor") is .Some(raw) {
+        let before = std.num.parse_i64(raw) catch { _ => return .Err("Invalid history cursor.") }
+        if before < 0 { return .Err("Invalid history cursor.") }
+        payload.set(if op == "read_completed_turn_page" { "cursorIdx" } else { "beforePosition" }, .Int(before))
+    }
+    let caps = hostdb.record([("maxWireBytes", .Int(2097152)), ("maxDecodeBytes", .Int(4194304)), ("softPackWireBytes", .Int(524288))])
+    let query = if op == "read_bounded_history_items" {
+        hostdb.record([("input", payload), ("caps", caps), ("compactDetails", .Bool(true)), ("deferFileChangeBodies", .Bool(true))])
+    } else {
+        payload.set("caps", caps)
+        if op == "read_completed_turn_page" { hostdb.record([("input", payload)]) } else { payload }
+    }
+    let reply = read_db_op(env, op, query)?
+    if reply.as_str() is .Some(raw) { return .Ok(hostdb.read_json(raw) ?? reply.clone()) }
+    if reply.serde().len() > 2097152 { return .Err("History result is too large. Request a smaller page.") }
+    .Ok(reply)
+}
+
+priv fn start_agent_thread(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity, child: Option<str>)
+    -> Result<hostdb.J, str> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    if (args.is_true("newWorktree") || args.has("repositories")) && args.has("existingWorktreePath") {
+        return .Err("Choose either an existing checkout or a new one.")
+    }
+    let source = caller_thread(env, identity)? ?? .Null
+    let pid = args.owned_at("projectId") ?? source.text_at("projectId")
+    let project = require_project(env, pid)?
+    let loc = project.copy_at("location")
+    let path = args.owned_at("existingWorktreePath") ?? loc.text_at(directory_key(loc))
+    let kind = args.owned_at("agentKind") ?? source.text_at("agentKind")
+    if kind.is_empty() || path.is_empty() { return .Err("Choose an installed agent and a project checkout.") }
+    let config = args.copy_at("config")
+    if !config.is_object() {
+        config = hostdb.J.object()
+        if source.is_text("agentKind", kind) {
+            let previous = source.copy_at("config")
+            for key in ["model", "effort", "runtimeVariant", "fast"] {
+                if previous.has(key) { config.set(key, previous.copy_at(key)) }
+            }
+        }
+    }
+    if has_untrusted_launch_overrides("startThread", config) { return .Err("Process launch overrides are not allowed.") }
+    let .Some(id) = (if child.is_some() { child.clone() } else { oscrypto.uuid() }) else { return .Err("Could not allocate thread id.") }
+    let launch = hostdb.record([("threadId", .string(id)), ("projectId", .string(pid)), ("worktreePath", .string(path)),
+        ("agentKind", .string(kind)), ("config", move config), ("presentationMode", .Str("gui")),
+        ("prompt", args.copy_at("prompt")), ("createIfMissing", .Bool(true))])
+    if child.is_some() {
+        launch.set("parentThreadId", .maybe(identity.thread_id))
+        launch.set("readOnly", .Bool(args.is_true("readOnly")))
+        let result = call_supervisor(env, "startDelegation", launch)?
+        return .Ok(hostdb.record([("result", result)]))
+    }
+    let result = if args.has("repositories") {
+        launch.drop("worktreePath")
+        launch.set("repositories", args.copy_at("repositories"))
+        call_supervisor(env, "startThreadFolder", launch)?
+    } else {
+        if args.is_true("newWorktree") {
+            let branch = "work-$id"
+            let checkout = hostd_core.join_host(hostd_core.join_host(env.root, "worktrees"), id)
+            let request = hostdb.record([("projectId", .string(pid)), ("path", .string(checkout)), ("branch", .string(branch)), ("createBranch", .Bool(true))])
+            let _ = call_supervisor(env, "gitAddWorktree", request)?
+            launch.set_text("worktreePath", checkout)
+            launch.set_text("worktreeBranch", branch)
+            launch.set("isNewWorktree", .Bool(true))
+            call_supervisor(env, "startThreadFolder", launch)?
+        } else { call_supervisor(env, "startThread", launch)? }
+    }
+    .Ok(hostdb.record([("threadId", .string(id)), ("result", result)]))
+}
+
+priv fn send_thread(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    let tid = req_str(args, "threadId")?
+    refuse_self(identity, tid, "send to")?
+    let _ = require_thread(env, tid)?
+    let prompt = args.owned_at("prompt") ?? args.text_at("message")
+    if prompt.trim().is_empty() || args.has("questionAnswer") || args.has("segments") || args.has("config") {
+        return .Err("Expected a text message for this session.")
+    }
+    let payload = hostdb.record([("threadId", .string(tid))])
+    if args.is_true("interruptFirst") { let _ = call_supervisor(env, "interruptThread", payload)? }
+    payload.set_text("prompt", prompt)
+    let _ = call_supervisor(env, "sendThreadInput", payload)?
+    .Ok(hostdb.record([("threadId", .string(tid)), ("sent", .Bool(true))]))
+}
+
+priv fn wait_threads(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    let deadline = hostd_core.now_unix_ms() + std.num.min(WAIT_MAX_SECONDS, args.unsigned_at("timeoutSeconds") ?? 30) * 1000
+    loop {
+        for thread in args.array_at("threadIds") ?? [] {
+            let row = require_thread(env, thread.as_str() ?? "")?
+            match row.text_at("status") {
+                "working" | "launching" => (),
+                _ => return .Ok(hostdb.record([("thread", row), ("timedOut", .Bool(false))])),
+            }
+        }
+        if hostd_core.now_unix_ms() >= deadline { return .Ok(hostdb.record([("timedOut", .Bool(true))])) }
+        if env.owner is .Some(owner) && !(owner.with_mutex { mut state => state.supervisor.online }) { return .Err("Supervisor stopped.") }
+        if hostd_core.SignalNative.wait(200) == 1 { return .Err("Host stopping.") }
+    }
+}
+
+priv fn workspace_command(method: str) -> bool {
+    match method {
+        "startThreadFolder" | "createProjectDirectory" | "relocateProject" | "removeProject" |
+        "listWorktreeRepositories" | "gitStage" | "gitDiscard" | "gitCommit" | "gitDeleteBranch" |
+        "gitSwitchBranch" | "listProjectTree" | "readProjectFile" | "manageProjectFile" | "list_thread_checkpoints" |
+        "getProviderUsage" | "refreshProviderUsage" | "forgeListPullRequests" | "forgeGetPrDetails" |
+        "forgeGetPrReviewComments" | "forgePostPrComment" | "forgeSubmitPrReview" | "forgeSubmitPrReviewDraft" => true,
+        _ => false,
+    }
+}
+
+// Older clients cached the event field. Translate it once before applying
+// the current schema, preserving repository and account pins.
+priv fn legacy_review(args: hostdb.J) -> Result<hostdb.J, str> {
+    if args.has("decision") { return .Err("Specify decision without event.") }
+    let decision = match std.text.ascii_lower_str(args.text_at("event")) {
+        "approve" => "approve",
+        "request_changes" | "request-changes" => "request-changes",
+        "comment" => "comment",
+        _ => return .Err("Unsupported review event."),
+    }
+    let normalized = args.clone()
+    normalized.drop("event")
+    normalized.set_text("decision", decision)
+    if decision == "approve" && !normalized.has("body") { normalized.set_text("body", "") }
+    .Ok(normalized)
+}
+
+test "review_submit accepts the public decision schema and maps cached events before validation" {
+    let state = AppControlsState.new("fixture", "1")
+    let .Some(tool) = state.find_tool("review_submit") else { assert false; return }
+    let legacy = hostdb.parse_json(r#"{"prNumber":7,"event":"REQUEST_CHANGES","body":"Please revise.","forgeRepository":"a/b","forgeAccount":{"forge":"gitlab","host":"https://gitlab.com","login":"reviewer"}}"#)?
+    let .Ok(current) = legacy_review(legacy) else { assert false; return }
+    assert current.is_text("decision", "request-changes") && !current.has("event")
+    assert check_args_json(tool.input_schema_json, current).is_ok()
+    let .Ok((method, request)) = owner_command("review_submit", current) else { assert false; return }
+    assert method == "forgeSubmitPrReview" && request.same_at(legacy, "forgeAccount") && request.same_at(legacy, "forgeRepository")
+    current.set_text("decision", "accept")
+    assert check_args_json(tool.input_schema_json, current).is_err()
+    legacy.set_text("event", "invalid")
+    assert legacy_review(legacy).is_err()
+    legacy.set_text("event", "APPROVE")
+    legacy.drop("body")
+    assert legacy_review(legacy) is .Ok(approval) && approval.is_text("body", "")
+    legacy.set_text("decision", "comment")
+    assert legacy_review(legacy).is_err()
+    let .Some(watch) = state.find_tool("pr_watch") else { assert false; return }
+    assert check_args_json(watch.input_schema_json, hostdb.tagged("action", "unknown")).is_err()
+}

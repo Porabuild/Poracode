@@ -1,0 +1,65 @@
+namespace hostd_bin
+
+test "supervisor environment merges once and excludes private host values" {
+    let original = supervisor_host_core.BinarySearchSnapshot { is_windows: true, inherited_env: [("Path", "before"), ("OK", "1")] }
+    let overrides = hostdb.record([("PATH", .Str("after")), ("PORACODE_SECRET_STORAGE_KEY", .Str("private"))])
+    let .Ok(changed) = updated_environment(original, hostdb.record([("extraEnv", overrides)])) else { assert false; return }
+    assert changed.path_var == .Some("after")
+    assert changed.inherited_env == [("OK", "1"), ("PATH", "after")]
+    assert updated_environment(original, hostdb.record([("invalid=name", .Str("x"))])).is_err()
+}
+
+test "starting an embedded supervisor preserves sessions and restart fences agents" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Fixed,
+        oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative,
+        hostd_core.SignalNative, hostd_transport.NetNative, provider_child.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-restart-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = test_owner_context(tmp.path())?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            hostd_http_v3.ServerContext.release(move ctx)
+        }
+        let owner = test_owner()
+        let cfg = supervisor_host_core.SupervisorConfig.new(tmp.path(), "11111111-2222-4333-8444-555555555555", 1)
+        let .Ok(svc) = supervisor_host_providers.ThreadSessionService.new(move cfg, false, "ep")
+            else { assert false; return }
+        defer supervisor_host_providers.ThreadSessionService.dispose(move svc)
+        owner.sessions.insert("session:worker", Session { instance: "private", thread: "worker", agent: true, delegated: true, structured: true, ticket: 0 })
+        owner.sessions.insert("session:t", Session { instance: "a", thread: "t", agent: true, structured: true, ticket: 0 })
+        owner.sessions.insert("session:s", Session { instance: "b", thread: "s", ticket: 0 })
+        let job = hostd_repositories.SupervisorRequest { id: 1, procedure: "startSupervisor", size: 0,
+            deadline: 100, payload: hostdb.record([("extraEnv", hostdb.record([("PATH", .Str("before"))]))]) }
+        assert configure_supervisor(ctx, mut owner, mut svc, job) is .Ok(.Some(.Null))
+        assert owner.sessions.get_view("session:t") is .Some(active) && !active.closing
+        job.procedure = "restartSupervisor"
+        job.payload = hostdb.record([("PATH", .Str("after"))])
+        assert configure_supervisor(ctx, mut owner, mut svc, job) is .Ok(.Some(.Null))
+        assert owner.sessions.get_view("session:worker") is .Some(worker) && worker.closing
+        assert owner.search.path_var == .Some("after")
+        assert owner.sessions.get_view("session:t") is .Some(stopping) && stopping.closing
+        assert owner.sessions.get_view("session:s") is .Some(shell) && !shell.closing
+    }
+}
+
+test "disconnect immediately settles the pending goal as well as launch and retirement" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native,
+        hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-goal-disconnect-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = test_owner_context(tmp.path())?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            hostd_http_v3.ServerContext.release(move ctx)
+        }
+        ctx.removals.with_mutex { mut r => {
+            for id in 1..4 { let _ = r.supervisor.waiting.insert(id) }
+        } }
+        settle_lost_executor(ctx, Session { ticket: 1, retirement: 2, goal: .Some(PendingGoal { ticket: 3, deadline: 1000 }) })
+        ctx.removals.with_mutex { mut r => {
+            assert r.supervisor.replies.remove(3) is .Some(.Err(err)) && err.message == "Goal command interrupted."
+            assert r.supervisor.replies.remove(2) is .Some(.Ok(.Bool(false)))
+            assert r.supervisor.replies.remove(1) is .Some(.Err(lost)) && lost.code == "command_outcome_uncertain"
+        } }
+    }
+}

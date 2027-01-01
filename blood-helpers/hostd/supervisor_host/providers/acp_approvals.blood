@@ -1,0 +1,155 @@
+namespace supervisor_host_providers
+
+// Keep only the data needed to explain a later approval for this call.
+// Completion and turn settlement retire ids before an agent can reuse them.
+priv fn acp_update(mut adapter: LiveProviderAdapter, session: str, raw: std.json.Value) -> Result<Option<str>, str> {
+    if adapter.remote_session_id is .Some(sid) && session != sid { return .Ok(.None) }
+    let .Some(update) = hostdb.read_json(raw.encode()) else { return .Err("Invalid tool update.") }
+    let id = update.text_at("toolCallId")
+    if id.is_empty() || id.len() > 1024 { return .Err("Invalid tool identity.") }
+    let previous = adapter.acp_calls.remove(id)
+    let fresh = previous.is_none()
+    let record = previous ?? hostdb.J.object()
+    for key in ["kind", "title", "rawInput", "name", "_meta"] {
+        if update.present(key).is_some() { record.set(key, update.copy_at(key)) }
+    }
+    let state = match update.text_at("status") {
+        "completed" | "success" => "success",
+        "failed" | "cancelled" | "error" => "error",
+        _ => "running",
+    }
+    let input = record.copy_at("rawInput")
+    let name = input.owned_at("tool_name") ?? record.owned_at("title") ?? record.owned_at("name") ?? record.owned_at("kind") ?? "tool"
+    if fresh {
+        let kind = if asks_user(record) { "question" }
+            else if record.is_text("kind", "execute") || record.is_text("kind", "shell") || input.has("command") { "command_update" }
+            else if record.is_text("kind", "edit") || record.is_text("kind", "write") { "file_change" }
+            else if name.starts_with("mcp__") || record.is_text("kind", "mcp") { "mcp_tool_call" }
+            else { "tool_call" }
+        record.set_text("type", kind)
+    }
+    let kind = record.text_at("type")
+    if state == "running" {
+        if adapter.acp_calls.len() >= 128 { return .Err("Too many concurrent tool calls.") }
+        if record.serde().len() > 32768 {
+            // Large edit bodies remain in their transcript item, never in the prompt cache.
+            record = hostdb.tagged("type", kind)
+        }
+        adapter.acp_calls.insert(id.clone(), record.clone())
+    }
+    if kind == "question" { return .Ok(.None) }
+    let payload = hostdb.record([("name", .string(name)), ("title", .Str(name)), ("status", .string(state))])
+    if !input.is_null() { payload.set("args", input.clone()) }
+    if update.present("rawOutput").is_some() { payload.set("result", update.copy_at("rawOutput")) }
+    else if update.present("content").is_some() { payload.set("result", update.copy_at("content")) }
+    if kind == "command_update" {
+        payload.set_text("command", shown_command(input))
+        payload.set_text("kind", "execute")
+        let event = hostdb.record([("type", .Str(kind)), ("id", .Str(id)), ("start", .Bool(fresh)),
+            ("status", update.copy_at("status")), ("payload", payload)])
+        return .Ok(.Some(event.serde()))
+    }
+    .Ok(.Some(hostdb.record([("type", .Str(kind)), ("itemId", .Str(id)), ("payload", payload)]).serde()))
+}
+
+priv fn asks_user(tool: hostdb.J) -> bool {
+    for name in [tool.text_at("title"), tool.text_at("name"), tool.copy_at("_meta").text_at("toolName")] {
+        let key = std.text.ascii_lower_str(name.trim()).replace("_", "").replace(" ", "")
+        if key.starts_with("askuser") { return true }
+    }
+    false
+}
+
+priv fn shown_command(input: hostdb.J) -> str {
+    let words: Vec<str> = []
+    if input.owned_at("command") is .Some(text) && !text.trim().is_empty() { words.push(text) }
+    else if input.array_at("command") is .Some(parts) {
+        for piece in parts {
+            let .Some(word) = piece.as_str() else { return "" }
+            words.push(word.to_owned())
+        }
+    }
+    if words.is_empty() { return "" }
+    for arg in input.array_at("args") ?? [] {
+        if arg.as_str() is .Some(word) { words.push(word.to_owned()) }
+    }
+    std.text.join(words, " ")
+}
+
+priv fn approval_input(adapter: LiveProviderAdapter, tool: hostdb.J) -> hostdb.J {
+    let input = tool.copy_at("rawInput")
+    let .Some(call) = adapter.acp_calls.get_view(tool.text_at("toolCallId")) else { return input }
+    let .Some(reported) = call.object_at("rawInput") else { return input }
+    if input.is_null() { return reported.to_owned() }
+    if !input.is_object() { return input }
+    for key in ["command", "cwd", "path", "file_path"] {
+        if input.present(key).is_some() && !(input.str_at(key) is .Some(value) && value.trim().is_empty()) { continue }
+        if reported.present(key).is_none() { continue }
+        if key == "command" {
+            match std.text.ascii_lower_str(reported.text_at(key).trim()) {
+                "running command" | "shell" | "execute" | "exec" | "run" | "run command" | "shell exec" => continue,
+                _ => (),
+            }
+        }
+        input.set(key, reported.copy_at(key))
+    }
+    input
+}
+
+priv fn acp_content(tool: hostdb.J) -> str {
+    let lines: Vec<str> = []
+    for item in tool.array_at("content") ?? [] {
+        if item.is_text("type", "content") && item.copy_at("content").owned_at("text") is .Some(text) {
+            lines.push(text)
+        }
+    }
+    std.text.join(lines, "\n").trim()
+}
+
+priv fn acp_approval(tool: hostdb.J, input: hostdb.J, mut payload: hostdb.J) -> str {
+    let title = tool.owned_at("title") ?? tool.owned_at("kind") ?? "Approval requested"
+    let lower = std.text.ascii_lower_str(title.trim())
+    let kind = std.text.ascii_lower_str(tool.text_at("kind"))
+    let text = acp_content(tool)
+    let cmd = shown_command(input)
+    if cmd.is_empty() {
+        for prefix in ["requesting approval to running:", "requesting approval to run:"] {
+            if std.text.ascii_lower_str(text).starts_with(prefix) { cmd = text[prefix.len()..text.len()].clone().trim() }
+        }
+    }
+    let summary = title.clone()
+    let request = "tool_call_approval"
+    let details = hostdb.J.object()
+    if !cmd.is_empty() || kind == "execute" || kind == "shell" || lower.starts_with("run ") || lower.starts_with("shell ") {
+        request = "command_execution_approval"
+        if !cmd.is_empty() {
+            if !tool.has("title") || (title.contains(" ") && title != cmd) { summary = "Run command" }
+            if (try title.find(":")) is .Ok(pos) && title[pos + 1..title.len()].clone().trim() == cmd && pos > 0 {
+                summary = title[0..pos].clone().trim()
+            }
+            let shown = hostdb.tagged("command", cmd)
+            if input.str_at("cwd") is .Some(cwd) { shown.set_text("cwd", cwd) }
+            details = hostdb.record([("toolName", .Str(tool.owned_at("kind") ?? "execute")), ("displayName", .Str("command")), ("input", shown)])
+        } else { details = input.clone() }
+    } else if kind == "edit" || kind == "write" || kind == "apply_patch" || lower.starts_with("edit ") || lower.starts_with("write ") {
+        request = if kind == "write" || lower.starts_with("write ") { "file_change_approval" } else { "apply_patch_approval" }
+        details = input.clone()
+        if details.is_null() {
+            for key in ["locations", "content"] {
+                for location in tool.array_at(key) ?? [] {
+                    if location.str_at("path") is .Some(path) { details = hostdb.tagged("path", path); break }
+                }
+                if !details.is_null() { break }
+            }
+        }
+    } else {
+        let name = input.owned_at("tool_name") ?? title.clone()
+        details.set_text("toolName", name)
+        if title != name { details.set_text("displayName", title) }
+        details.set("input", if input.has("tool_input") { input.copy_at("tool_input") } else { input.clone() })
+    }
+    if cmd.is_empty() && !text.is_empty() && (input.is_null() || request == "command_execution_approval") { summary.push("\n$text") }
+    payload.set_text("summary", summary)
+    if !details.is_null() { payload.set("details", details) }
+    request
+}

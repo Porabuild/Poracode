@@ -1,0 +1,114 @@
+namespace hostd_app_controls
+
+priv fn thread_command(env: AppControlsEnv, tid: str, body: hostdb.J)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostdb.Engine, hostd_transport.NetNative } {
+    let .Some(owner) = env.owner else { return .Err("Thread owner unavailable.") }
+    let now = hostd_core.now_unix_ms()
+    let result = env.db.with_mutex { mut db => env.bus.with_mutex { mut bus =>
+        hostd_repositories.run_thread_command_guarded(mut db, mut bus, owner, tid, body, now)
+    } }
+    match result { .Ok(value) => .Ok(value), .Err(err) => .Err(err.message) }
+}
+
+priv fn thread_lifecycle(env: AppControlsEnv, name: str, args: hostdb.J, identity: McpThreadIdentity)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, oscrypto.Native, hostd_core.SignalNative, hostdb.Engine, hostd_transport.NetNative } {
+    let tid = args.owned_at("threadId") ?? identity.thread_id.clone() ?? ""
+    let source = require_thread(env, tid)?
+    if name == "link_thread_pr" || name == "unlink_thread_pr" {
+        if !args.same_at(source, "projectId") { return .Err("Project does not own this thread.") }
+        let input = args.clone()
+        input.drop("threadId")
+        if name == "link_thread_pr" {
+            let url = input.text_at("url")
+            if !url.starts_with("https://") || url.contains("\r") || url.contains("\n") { return .Err("Expected an HTTPS pull request URL.") }
+            return thread_command(env, tid, hostdb.record([("kind", .Str("link-pull-request")), ("link", input)]))
+        }
+        input.set_text("kind", "unlink-pull-request")
+        return thread_command(env, tid, input)
+    }
+    if name == "fork_thread" {
+        let .Some(id) = oscrypto.uuid() else { return .Err("Could not allocate thread id.") }
+        let title = args.owned_at("title") ?? source.text_at("title")
+        let input = hostdb.record([("kind", .Str("fork")), ("title", .string(title)), ("sourceThreadId", .string(tid))])
+        if args.has("turnId") { input.set_text("throughItemId", req_str(args, "turnId")?) }
+        let _ = thread_command(env, id, input)?
+        return .Ok(hostdb.record([("threadId", .string(id)), ("sourceThreadId", .string(tid)), ("title", .string(title))]))
+    }
+    if name != "delete_thread" { return .Err("Unknown thread command.") }
+    refuse_self(identity, tid, "delete")?
+    let .Some(owner) = env.owner else { return .Err("Thread owner unavailable.") }
+    let ids: Vec<str> = [tid.clone()]
+    if !(owner.with_mutex { mut st => st.try_remove_threads(ids) }) { return .Err("Thread removal already in progress.") }
+    if !hostd_repositories.confirm_retirement(owner, tid) {
+        owner.with_mutex { mut st => st.release_threads(ids) }
+        return .Err("Thread retirement was not confirmed. No history was removed.")
+    }
+    // Hold the catalog writer while transferring removal admission to the
+    // normal command. A concurrent reopen cannot get past thread_launch.
+    let now = hostd_core.now_unix_ms()
+    let result = env.db.with_mutex { mut db => {
+        owner.with_mutex { mut st => st.release_threads(ids) }
+        let command = hostdb.record([("kind", .Str("delete"))])
+        env.bus.with_mutex { mut bus =>
+            hostd_repositories.run_thread_command_guarded(mut db, mut bus, owner, tid, command, now)
+        }
+    } }
+    if result is .Err(err) { return .Err(err.message) }
+    .Ok(hostdb.record([("threadId", .string(tid)), ("deleted", .Bool(true)), ("removedOwnedWorktree", .Bool(false))]))
+}
+
+priv fn thread_context(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    let tid = req_str(args, "threadId")?
+    let thread = require_thread(env, tid)?
+    let result = hostdb.record([("threadId", .string(tid))])
+    let query = result.clone()
+    match args.text_at("action") {
+        "usage" => {
+            result.set("contextUsage", read_db_op(env, "read_context_usage", query)?)
+            result.set("tokenUsage", read_db_op(env, "read_token_usage", query)?)
+        },
+        "transcript" => {
+            query.set("maxChars", .Int(50000))
+            result.set("context", read_db_op(env, "read_handoff_transcript", query)?)
+        },
+        "requests" => {
+            let waiting = thread.is_text("status", "needs_approval") || thread.is_text("status", "needs_reply")
+            result.set("requests", if waiting { read_db_op(env, "read_thread_open_request_items", query)? } else { hostdb.J.array() })
+        },
+        "live_requests" | "reply" => {
+            if !identity.verified { return .Err("A verified calling thread is required.") }
+            if args.is_text("action", "reply") {
+                refuse_self(identity, tid, "reply to")?
+                query.set_text("requestToken", req_str(args, "requestToken")?)
+                query.set_text("requestId", req_str(args, "requestId")?)
+                if args.object_at("answers").is_none() { return .Err("Expected answers.") }
+                query.set("answers", args.copy_at("answers"))
+            }
+            return call_supervisor(env, "appThreadRequests", query)
+        },
+        _ => return .Err("This host cannot extract provider-native context."),
+    }
+    .Ok(result)
+}
+
+priv fn terminal_tool(env: AppControlsEnv, name: str, args: hostdb.J, identity: McpThreadIdentity)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    if !identity.verified || identity.grant.is_empty() { return .Err("A verified calling thread is required.") }
+    let input = hostdb.record([("caller", .maybe(identity.thread_id)), ("grant", .string(identity.grant))])
+    if name == "read_terminal" { input.set_text("terminalId", req_str(args, "terminalId")?) }
+    call_supervisor(env, "mcpTerminals", input)
+}
+
+priv fn goal_tool(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity)
+    -> Result<hostdb.J, str> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
+    let tid = req_str(args, "threadId")?
+    let input = hostdb.record([("threadId", .string(tid))])
+    if args.is_text("action", "get") { return read_db_op(env, "read_latest_thread_goal", input) }
+    refuse_self(identity, tid, "control the goal of")?
+    if args.is_text("action", "set") {
+        input.set_text("action", "edit")
+        input.set_text("objective", req_str(args, "goal")?)
+    } else { input.set_text("action", "clear") }
+    call_supervisor(env, "controlThreadGoal", input)
+}

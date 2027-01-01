@@ -2,48 +2,123 @@ namespace hostd_app_controls
 
 priv const NO_DESKTOP_PORTS: str = "Local port controls require the owning desktop."
 
-pub fn dispatch_desktop_tool(
-    env: AppControlsEnv,
-    name: str,
-    _args: hostdb.J,
-    _identity: McpThreadIdentity
-) -> Option<Result<hostdb.J, str>> {
+// The desktop connection already drains this bounded reverse-RPC queue and
+// cancels the outstanding tickets on disconnect. Never read the socket here.
+priv fn worker_request(env: AppControlsEnv, operation: str, payload: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    let .Some(owner) = env.owner else { return .Err("No owning desktop is connected.") }
+    let desktop = operation != "mcpWorkspace"
+    if desktop && env.desktop_hook != .Live { return .Err("No owning desktop is connected.") }
+    let size = payload.serde().len()
+    let timeout = match operation {
+        "experiment-workflow" | "thread-transfer" => 1205000u64,
+        "mcpWorkspace" => 120000u64,
+        "memory-sync" | "cross-host-thread-read" => 65000u64,
+        "open-thread" | "notify-user" | "local-ports" | "check-for-update" | "provider-login" => 60000u64,
+        _ => return .Err("Unknown desktop operation."),
+    }
+    let deadline = hostd_core.now_unix_ms() + timeout
+    let ticket: Result<u64, str> = owner.with_mutex { mut state => {
+        if !state.supervisor.online || (desktop && !state.supervisor.attached) { return .Err("Host command channel disconnected.") }
+        if state.supervisor.waiting.len() >= 64 || state.supervisor.bytes + size > 8388608 ||
+            state.supervisor.pending.len() + state.supervisor.browser.len() + state.supervisor.plugins.len() >= 64 {
+            return .Err("Host command queue full.")
+        }
+        state.supervisor.next += 1
+        let id = state.supervisor.next
+        let _ = state.supervisor.waiting.insert(id)
+        state.supervisor.bytes += size
+        let job = hostd_repositories.SupervisorRequest {
+            id, procedure: operation.clone(), payload: payload.clone(), size, deadline,
+        }
+        if desktop { state.supervisor.browser.push_back(move job) }
+        else { state.supervisor.plugins.push_back(move job) }
+        .Ok(id)
+    } }
+    let id = ticket?
+    defer owner.with_mutex { mut state => {
+        let _ = state.supervisor.waiting.remove(id)
+        let _ = state.supervisor.replies.remove(id)
+    } }
+    loop {
+        let reply: Option<Result<hostdb.J, str>> = owner.with_mutex { mut state => {
+            if state.supervisor.replies.remove(id) is .Some(result) {
+                return .Some(match result { .Ok(value) => .Ok(value), .Err(err) => .Err(err.message) })
+            }
+            if !state.supervisor.online || (desktop && !state.supervisor.attached) { return .Some(.Err("Host command channel disconnected.")) }
+            .None
+        } }
+        if reply is .Some(value) { return value }
+        if hostd_core.now_unix_ms() >= deadline { return .Err("Host did not confirm the command.") }
+        let _ = hostd_core.SignalNative.wait(8)
+    }
+}
+
+priv fn port_command(env: AppControlsEnv, name: str, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    if env.desktop_hook != .Live { return .Err(NO_DESKTOP_PORTS) }
+    let command = hostdb.J.object()
+    if name == "list_local_ports" {
+        command.set_text("action", "list")
+    } else {
+        command.set("port", args.copy_at("port"))
+        command.set("address", args.copy_at("address"))
+        if name == "open_local_port" {
+            command.set_text("action", "open")
+            command.set_text("target", args.str_at("target") ?? "app")
+        } else {
+            command.set_text("action", "close")
+            command.set("pid", args.copy_at("pid"))
+            command.set("processStartedAt", args.copy_at("processStartedAt"))
+        }
+    }
+    let result = worker_request(env, "local-ports", hostdb.record([("version", .Int(1)), ("command", move command)]))?
+    if name == "list_local_ports" {
+        let .Some(ports) = result.array_at("ports") else { return .Err("Missing port snapshot.") }
+        let rows: Vec<hostdb.J> = []
+        for port in ports {
+            if !args.has("port") || port.same_at(args, "port") { rows.push(port.clone()) }
+        }
+        return .Ok(page_json(args, "ports", rows, .Some(DEFAULT_LIMIT)))
+    }
+    if name == "close_local_port" {
+        let .Some(closed) = result.bool_at("closed") else { return .Err("Desktop did not confirm the close.") }
+        return .Ok(hostdb.record([("closed", .Bool(closed))]))
+    }
+    .Ok(result)
+}
+
+pub fn dispatch_desktop_tool(env: AppControlsEnv, name: str, args: hostdb.J, identity: McpThreadIdentity)
+    -> Option<Result<hostdb.J, str>> needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     match name {
-        "open_thread" => {
-            match env.desktop_hook {
-                .Unavailable => {
-                    let out = hostdb.J.object()
-                    out.set("opened", .Bool(false))
-                    out.set_text("reason", "No Poracode UI is connected, so the thread could not be opened.")
-                    .Some(.Ok(out))
-                },
+        "open_thread" | "notify_user" => {
+            let open = name == "open_thread"
+            let payload = hostdb.J.object()
+            let out = hostdb.J.object()
+            if open {
+                let tid = args.text_at("threadId")
+                if env.desktop_hook == .Live && require_thread(env, tid) is .Err(err) { return .Some(.Err(err)) }
+                payload.set_text("threadId", tid)
+                out.set_text("threadId", tid)
+            } else {
+                let title = args.text_at("title").trim()
+                if title.is_empty() { return .Some(.Err("title must not be blank.")) }
+                payload.set_text("title", title)
+                payload.set_text("body", args.text_at("body").trim())
+                payload.set_text("threadId", identity.thread_id.clone() ?? "")
             }
-        },
-        "notify_user" => {
-            match env.desktop_hook {
-                .Unavailable => {
-                    let out = hostdb.J.object()
-                    out.set("delivered", .Bool(false))
-                    out.set_text("reason", "No Poracode desktop app is connected, so no OS notification could be shown.")
-                    .Some(.Ok(out))
-                },
-            }
+            let response = worker_request(env, if open { "open-thread" } else { "notify-user" }, payload)
+            let confirmed = response is .Ok(.Bool(true))
+            out.set(if open { "opened" } else { "delivered" }, .Bool(confirmed))
+            if !confirmed { out.set_text("note", if response is .Err(msg) { msg } else { "The desktop did not confirm the operation." }) }
+            .Some(.Ok(out))
         },
         "check_for_update" => {
-            match env.desktop_hook {
-                .Unavailable => {
-                    let out = hostdb.J.object()
-                    out.set_text("status", "not-supported")
-                    out.set_text("currentVersion", env.app_version)
-                    .Some(.Ok(out))
-                },
-            }
+            let supported = env.desktop_hook == .Live
+            if supported && worker_request(env, "check-for-update", hostdb.J.object()) is .Err(e) { return .Some(.Err(e)) }
+            .Some(.Ok(hostdb.record([("supported", .Bool(supported)), ("currentVersion", .string(env.app_version))])))
         },
-        "list_local_ports" | "open_local_port" | "close_local_port" => {
-            match env.desktop_hook {
-                .Unavailable => .Some(.Err(NO_DESKTOP_PORTS)),
-            }
-        },
+        "list_local_ports" | "open_local_port" | "close_local_port" => .Some(port_command(env, name, args)),
         _ => .None,
     }
 }

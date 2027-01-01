@@ -210,6 +210,7 @@ pub fn maybe_start_host_control(
 }
 
 priv struct ReadyLineInfo {
+    helpers_json: str = "{}"
     host: str
     port: i32
     owner_gen: str
@@ -265,7 +266,9 @@ priv fn build_ready_line(info: ReadyLineInfo) -> str needs { hostd_transport.Net
     if info.experimental_runtime_json is .Some(er) {
         ready.push_str(",\"experimentalRuntime\":$er")
     }
-    ready.push_str(",\"helpers\":{}}")
+    ready.push_str(",\"helpers\":")
+    ready.push_str(info.helpers_json)
+    ready.push_byte(125)
     std.bytes.Bytes.into_str_lossy(move ready)
 }
 

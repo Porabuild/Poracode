@@ -56,6 +56,7 @@ pub enum ScopeRole {
 }
 
 pub struct McpThreadIdentity {
+    pub grant: str = ""
     pub thread_id: Option<str> = .None
     pub title: Option<str> = .None
     pub disabled_tools: Vec<str> = []
@@ -70,6 +71,7 @@ pub fn McpThreadIdentity.clone_id(id: McpThreadIdentity) -> McpThreadIdentity {
     let dt: Vec<str> = []
     for t in id.disabled_tools { dt.push(t.clone()) }
     McpThreadIdentity {
+        grant: id.grant.clone(),
         thread_id: id.thread_id.clone(),
         title: id.title.clone(),
         disabled_tools: dt,
@@ -113,16 +115,19 @@ pub fn AppControlsScopes.new() -> AppControlsScopes {
 @derive(Copy, Eq)
 pub enum SupervisorHook {
     Unavailable
+    Live
 }
 
 @derive(Copy, Eq)
 pub enum DurableHook {
     Unavailable
+    Live
 }
 
 @derive(Copy, Eq)
 pub enum DesktopHook {
     Unavailable
+    Live
 }
 
 pub struct AppControlsHttpResponse {
@@ -172,10 +177,10 @@ pub struct AppControlsState {
     pub hook_secret: Option<str> = .None
     pub hook_sink_attached: bool = false
     pub stopped: bool = false
-    pub allow_privacy_write: bool = false
     pub supervisor_hook: SupervisorHook = .Unavailable
     pub durable_hook: DurableHook = .Unavailable
     pub desktop_hook: DesktopHook = .Unavailable
+    pub runs: Vec<DelegationRun> = []
     pub scopes: AppControlsScopes
     pub tools: Vec<ToolSpec>
 }
@@ -204,6 +209,9 @@ pub fn AppControlsState.tool_index(state: AppControlsState, name: str) -> Option
 }
 
 pub struct AppControlsEnv {
+    pub owner: Option<view std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>> = .None
+    pub schedules: Option<view std.sync.Shared<std.sync.Mutex<hostd_durable.ScheduleLoopState>>> = .None
+    pub access: Option<view std.sync.Shared<std.sync.Mutex<AppControlsState>>> = .None
     pub db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
     pub settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>
     pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>

@@ -1,0 +1,81 @@
+namespace supervisor_host_forges
+
+priv fn inline_comment(kind: str, item: hostdb.J, refs: hostdb.J) -> Option<hostdb.J> {
+    let path = item.text_at("path")
+    let body = item.text_at("body")
+    let line = item.unsigned_at("line")?
+    if line == 0 || path.is_empty() || body.trim().is_empty() { return .None }
+    let left = item.is_text("side", "LEFT")
+    let start = std.num.min(item.unsigned_at("startLine") ?? line, line)
+    if start == 0 { return .None }
+    match kind {
+        "azure-devops" => {
+            let file = if path.starts_with("/") { path.clone() } else { "/$path" }
+            let anchor = hostdb.tagged("filePath", file)
+            anchor.set(if left { "leftFileStart" } else { "rightFileStart" }, hostdb.record([("line", .unsigned(start)), ("offset", .Int(1))]))
+            anchor.set(if left { "leftFileEnd" } else { "rightFileEnd" }, hostdb.record([("line", .unsigned(line)), ("offset", .Int(1))]))
+            let note = hostdb.record([("parentCommentId", .Int(0)), ("content", .Str(body)), ("commentType", .Int(1))])
+            .Some(hostdb.record([("comments", .Arr([note])), ("status", .Int(1)), ("threadContext", anchor)]))
+        },
+        "bitbucket" => {
+            let anchor = hostdb.tagged("path", path)
+            anchor.set(if left { "from" } else { "to" }, .unsigned(line))
+            if start < line { anchor.set(if left { "start_from" } else { "start_to" }, .unsigned(start)) }
+            .Some(hostdb.record([("content", hostdb.tagged("raw", body)), ("inline", anchor)]))
+        },
+        "gitlab" => {
+            let anchor = hostdb.record([("position_type", .Str("text")), ("old_path", .string(path)), ("new_path", .Str(path))])
+            for key in ["base_sha", "start_sha", "head_sha"] {
+                if !valid_head(refs.str_at(key)?) { return .None }
+                anchor.set(key, refs.copy_at(key))
+            }
+            anchor.set(if left { "old_line" } else { "new_line" }, .unsigned(line))
+            .Some(hostdb.record([("note", .Str(body)), ("position", anchor)]))
+        },
+        "gitea" | "forgejo" => {
+            let note = hostdb.record([("path", .Str(path)), ("body", .Str(body))])
+            note.set(if left { "old_position" } else { "new_position" }, .unsigned(line))
+            .Some(note)
+        },
+        _ => .None,
+    }
+}
+
+priv fn draft_target(kind: str, item: str, req: hostdb.J) -> Option<(str, str, hostdb.J)> {
+    let op = req.text_at("operation")
+    if kind == "gitlab" {
+        if op == "draftRefs" { return .Some(("GET", item.clone(), .Null)) }
+        if op == "publishDraft" || op == "discardDraft" {
+            let id = req.unsigned_at("draftId")?
+            if op == "publishDraft" { return .Some(("PUT", "$item/draft_notes/$id/publish", .Null)) }
+            return .Some(("DELETE", "$item/draft_notes/$id", .Null))
+        }
+        let note = if op == "summaryDraft" { hostdb.tagged("note", req.text_at("reviewBody")) }
+            else { inline_comment(kind, req.copy_at("comment"), req.copy_at("refs"))? }
+        return .Some(("POST", "$item/draft_notes", note))
+    }
+    if kind == "gitea" || kind == "forgejo" {
+        if op == "pendingDraft" { return .Some(("GET", "$item/reviews?limit=100", .Null)) }
+        let event = match req.text_at("decision") {
+            "approve" => "APPROVED", "request-changes" => "REQUEST_CHANGES", "comment" => "COMMENT", _ => return .None,
+        }
+        let notes = hostdb.J.array()
+        for row in req.array_at("comments")? { notes.push(inline_comment(kind, row, .Null)?) }
+        let content = hostdb.record([("body", req.copy_at("reviewBody")), ("commit_id", req.copy_at("expectedHeadSha")),
+            ("event", .Str(event)), ("comments", notes)])
+        return .Some(("POST", "$item/reviews", content))
+    }
+    let target = if kind == "azure-devops" { "$item/threads?api-version=$AZURE_API_VERSION" } else { "$item/comments" }
+    .Some(("POST", target, inline_comment(kind, req.copy_at("comment"), .Null)?))
+}
+
+test "inline anchors preserve both sides, ranges and reviewed commit" {
+    let note = hostdb.parse_json(r#"{"path":"file","body":"message","side":"LEFT","startLine":3,"line":7}"#)?
+    let .Some(azure) = inline_comment("azure-devops", note, .Null) else { assert false; return }
+    assert azure.copy_at("threadContext").copy_at("leftFileStart").int_at("line") == .Some(3)
+    let .Some(bb) = inline_comment("bitbucket", note, .Null) else { assert false; return }
+    assert bb.copy_at("inline").int_at("from") == .Some(7)
+    assert inline_comment("gitlab", note, .Null).is_none()
+    let .Some(gt) = inline_comment("gitea", note, .Null) else { assert false; return }
+    assert gt.int_at("old_position") == .Some(7)
+}

@@ -1,0 +1,145 @@
+namespace supervisor_host_providers
+
+priv fn withdraw_event(id: std.json.Value) -> str {
+    streams.object([("type", .Str("withdraw_request")), ("id", id.clone())]).encode()
+}
+
+priv fn interactive_event(kind: str, move payload: hostdb.J, move route: hostdb.J) -> str {
+    hostdb.record([("type", .Str("request.opened")), ("requestType", .string(kind)), ("payload", payload), ("wire", route)]).serde()
+}
+
+priv fn choice(id: str, label: str) -> hostdb.J {
+    hostdb.record([("optionId", .string(id)), ("label", .string(label))])
+}
+
+priv fn stream_permission(req: claude_stream.ClaudePermissionRequest) -> Result<str, str> {
+    if req.request_id.is_empty() || req.request_id.len() > 1024 || req.tool_name.is_empty() { return .Err("Missing permission request identity.") }
+    let .Some(input) = hostdb.read_json(req.input.encode()) else { return .Err("Invalid permission input.") }
+    let blocked = if req.blocked_path is .Some(path) { hostdb.J.string(path) } else { hostdb.J.Null }
+    let details = hostdb.record([("toolName", .string(req.tool_name)), ("input", input.clone()), ("blockedPath", blocked)])
+    let options = hostdb.J.Arr([choice("allow", "Allow"), choice("deny", "Deny")])
+    let payload = hostdb.record([("summary", .Str("Allow ${req.tool_name}?")), ("details", details), ("options", options)])
+    let route = hostdb.record([("id", .string(req.request_id)), ("method", .Str("can_use_tool")), ("input", input)])
+    .Ok(interactive_event("tool_call_approval", move payload, move route))
+}
+
+priv fn stream_answer(route: hostdb.J, response: hostdb.J) -> Option<(str, str)> {
+    let choice_id = response.owned_at("optionId") ?? response.text_at("behavior")
+    let cancelled = response.is_true("cancelled") || response.is_text("action", "cancel") || choice_id == "cancel"
+    let deny = response.is_text("action", "decline") || response.is_text("behavior", "deny") || choice_id == "deny" || choice_id == "decline"
+    let answer = hostdb.J.object()
+    let outcome = "accepted"
+    if cancelled || deny {
+        answer.set_text("behavior", "deny")
+        answer.set_text("message", if cancelled { "cancelled" } else { "denied by user" })
+        outcome = if cancelled { "cancelled" } else { "declined" }
+    } else if choice_id == "allow" || choice_id == "accept" {
+        let input = if response.has("updatedInput") { response.copy_at("updatedInput") } else { route.copy_at("input") }
+        if !input.is_object() { return .None }
+        answer.set_text("behavior", "allow")
+        answer.set("updatedInput", input)
+    } else { return .None }
+    let reply = hostdb.record([("subtype", .Str("success")), ("request_id", route.copy_at("id")), ("response", answer)])
+    .Some((hostdb.record([("type", .Str("control_response")), ("response", reply)]).serde(), outcome))
+}
+
+priv fn extension_dialog(raw: std.json.Value, now: u64) -> Result<Option<str>, str> {
+    let .Some(event) = hostdb.read_json(raw.encode()) else { return .Err("Invalid extension dialog.") }
+    let method = event.text_at("method")
+    if method == "notify" {
+        let kind = if event.is_text("notifyType", "error") { "error" } else { "warning" }
+        return .Ok(.Some(hostdb.record([("type", .Str(kind)), ("message", .Str(event.text_at("message")))]).serde()))
+    }
+    // Status and decoration updates are one-way. Only dialogs expect a reply.
+    match method {
+        "confirm" | "select" | "input" | "editor" => (),
+        _ => return .Ok(.None),
+    }
+    let id = event.text_at("id")
+    if id.is_empty() || id.len() > 1024 { return .Err("Invalid extension dialog identity.") }
+    let title = event.owned_at("title") ?? method.clone()
+    let text = event.text_at("message")
+    let question = if text.is_empty() { title.clone() } else { text }
+    let options = hostdb.J.array()
+    if method == "confirm" {
+        options.push(choice("yes", "yes"))
+        options.push(choice("no", "no"))
+    } else {
+        for option in event.array_at("options") ?? [] {
+            if option.as_str() is .Some(value) { options.push(choice(value, value)) }
+        }
+    }
+    let form = hostdb.record([("id", .string(id)), ("header", .string(title)), ("question", .string(question))])
+    if options.len() > 0 { form.set("options", options.clone()) }
+    let details = hostdb.record([("userInputForm", hostdb.record([("questions", .Arr([form]))]))])
+    let payload = hostdb.record([("summary", .string(title)), ("details", details)])
+    if options.len() > 0 { payload.set("options", options.clone()) }
+    let route = hostdb.record([("id", .Str(id)), ("method", .Str("extension_ui_request")), ("dialog", .Str(method)),
+        ("title", .Str(title)), ("question", .Str(question)), ("options", options)])
+    if event.unsigned_at("timeout") is .Some(limit) && limit > 0 { route.set("expires", .unsigned(now.saturating_add(limit))) }
+    .Ok(.Some(interactive_event("tool_user_input", move payload, move route)))
+}
+
+priv fn dialog_value(response: hostdb.J) -> Option<hostdb.J> {
+    if response.is_null() || response.is_true("cancelled") || response.is_text("action", "cancel") { return .None }
+    if !response.is_object() { return .Some(response.clone()) }
+    if response.str_at("optionId").is_some() { return .Some(response.copy_at("optionId")) }
+    if response.has("optionIds") { return .Some(response.get("optionIds")?.at(0)?.to_owned()) }
+    let answers = response.get("answers")?
+    let key = answers.keys().get_cloned(0)?
+    let entry = answers.get(key)?
+    let value = entry.get("answers") ?? entry
+    if value.is_array() { return .Some(value.at(0)?.to_owned()) }
+    .Some(value.to_owned())
+}
+
+priv fn dialog_answer(route: hostdb.J, response: hostdb.J) -> Option<(str, str)> {
+    let frame = hostdb.record([("type", .Str("extension_ui_response")), ("id", route.copy_at("id"))])
+    let value = dialog_value(response)
+    if value.is_none() {
+        if !response.is_null() && !response.is_true("cancelled") && !response.is_text("action", "cancel") { return .None }
+        frame.set("cancelled", .Bool(true))
+        return .Some((frame.serde(), "cancelled"))
+    }
+    let answer = value?
+    if route.is_text("dialog", "confirm") {
+        let confirmed = match answer {
+            .Bool(yes) => yes,
+            .Str("yes" | "accept" | "allow") => true,
+            .Str("no" | "decline" | "deny") => false,
+            _ => return .None,
+        }
+        frame.set("confirmed", .Bool(confirmed))
+        return .Some((frame.serde(), if confirmed { "accepted" } else { "declined" }))
+    }
+    let text = answer.as_str()?
+    if route.is_text("dialog", "select") {
+        let found = for option in route.array_at("options")? {
+            if option.is_text("optionId", text) { break true }
+        } else { false }
+        if !found { return .None }
+    }
+    frame.set_text("value", text)
+    .Some((frame.serde(), "accepted"))
+}
+
+priv fn dialog_history(route: hostdb.J, response: hostdb.J) -> Option<hostdb.J> {
+    let value = dialog_value(response)?
+    let label = if value.as_str() is .Some(text) { text.to_owned() } else { value.serde() }
+    let selected = hostdb.J.Arr([hostdb.record([("label", .Str(label))])])
+    let entry = hostdb.record([("header", route.copy_at("title")), ("question", route.copy_at("question")), ("selected", selected)])
+    .Some(hostdb.record([("questions", .Arr([entry]))]))
+}
+
+priv fn handle_acp_request(mut adapter: LiveProviderAdapter,
+    mut events: Vec<str>, line: str, method: str, id: std.json.Value) {
+    if method == "session/request_permission" || method == "elicitation/create" {
+        if line.len() <= 65536 && !id.is_null() && acp.id_key(id).is_some() && permission_event(line, adapter) is .Some(ev) && ev.len() <= 65536 {
+            events.push(ev)
+        } else {
+            adapter.outbound = .Some(encode_json_line(acp.error_response(id, -32602, "Invalid interactive request.")))
+        }
+    } else {
+        adapter.outbound = .Some(encode_json_line(acp.error_response(id, -32601, "Client service unavailable.")))
+    }
+}

@@ -156,11 +156,19 @@ priv fn drain_tx_queue(
     true
 }
 
+pub const MAX_RELAY_WORKERS: u64 = 4
+
+priv fn join_relay_workers(move workers: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
+    while (try workers.pop()) is .Ok(worker) { std.tasks.Task.join_ok(move worker) }
+    if std.Vec.into_empty(move workers) is .Err(rest) { join_relay_workers(move rest) }
+}
+
 pub fn pump_until_disconnect(
     mut link: RelayLink,
     target: RelayLocalTarget,
     forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
-    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    worker_count: u64 = MAX_RELAY_WORKERS
 ) needs { std.tasks.Tasks, hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
     let _ = hostd_transport.NetNative.tcp_set_write_timeout(link.conn.fd, 15000)
     let _ = hostd_transport.NetNative.tcp_set_read_timeout(link.conn.fd, 50)
@@ -173,10 +181,10 @@ pub fn pump_until_disconnect(
     let channels = RelayChannels.new()
     let in_flight_reqs: u64 = 0
     scope {
-        let w1 = fork { relay_req_worker(req_ch, tx_ch, target.clone(), move forwards.share()) }
-        let w2 = fork { relay_req_worker(req_ch, tx_ch, target.clone(), move forwards.share()) }
-        let w3 = fork { relay_req_worker(req_ch, tx_ch, target.clone(), move forwards.share()) }
-        let w4 = fork { relay_req_worker(req_ch, tx_ch, target.clone(), move forwards.share()) }
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..std.num.min(MAX_RELAY_WORKERS, std.num.max(1u64, worker_count)) {
+            workers.push(fork { relay_req_worker(req_ch, tx_ch, target.clone(), move forwards.share()) })
+        }
         loop {
             if (shutdown.with_mutex { mut s => s }) {
                 let _ = write_close_frame(link.conn, CLOSE_NORMAL, "client closed")
@@ -251,10 +259,7 @@ pub fn pump_until_disconnect(
         }
         req_ch.close()
         tx_ch.close()
-        std.tasks.Task.join_ok(move w1)
-        std.tasks.Task.join_ok(move w2)
-        std.tasks.Task.join_ok(move w3)
-        std.tasks.Task.join_ok(move w4)
+        join_relay_workers(move workers)
     }
     std.sync.Channel.release(move req_ch)
     std.sync.Channel.release(move tx_ch)
@@ -268,9 +273,10 @@ pub fn run_relay_loop(
     mut initial: RelayLink,
     target: RelayLocalTarget,
     forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
-    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    worker_count: u64 = MAX_RELAY_WORKERS
 ) needs { std.tasks.Tasks, hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
-    pump_until_disconnect(mut initial, target, forwards, shutdown)
+    pump_until_disconnect(mut initial, target, forwards, shutdown, worker_count)
     let delay_ms: u64 = 1000
     while !(shutdown.with_mutex { mut s => s }) {
         let waited: u64 = 0
@@ -285,7 +291,7 @@ pub fn run_relay_loop(
                     forwards.with_mutex { mut f => { f.origin = orig } }
                     delay_ms = 1000
                     let next_m = next_link
-                    pump_until_disconnect(mut next_m, target, forwards, shutdown)
+                    pump_until_disconnect(mut next_m, target, forwards, shutdown, worker_count)
                 } else {
                     next_link.conn.close()
                     delay_ms = std.num.min(delay_ms * 2, 30000u64)

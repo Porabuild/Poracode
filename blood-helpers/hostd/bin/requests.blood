@@ -34,7 +34,7 @@ priv fn open_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_
 
 priv fn resolve_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
     mut s: Session, job: hostd_repositories.SupervisorRequest, controlled: bool) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
-    needs { hostd_transport.NetNative, hostdb.Engine } {
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     let payload = job.payload
     let missing = invalid("This request is no longer pending. No answer was replayed.")
     let key = if controlled { "requestToken" } else { "requestId" }
@@ -53,6 +53,7 @@ priv fn resolve_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_ho
             return .Ok(.None)
         }
         let wire = request.copy_at("wire")
+        if wire.unsigned_at("expires") is .Some(until) && hostd_core.now_unix_ms() >= until { return .Err(missing) }
         let .Some((frame, outcome)) = supervisor_host_providers.request_answer(wire, payload.copy_at("response"))
             else { return .Err(invalid("Invalid response for the pending request.")) }
         if frame.len() + s.input.len() + 1 > 4194304 { return .Err(failed("Provider input queue full.")) }
@@ -100,20 +101,25 @@ priv fn finish_commands(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_ho
 priv fn command_event(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
     mut s: Session, event: hostdb.J) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     let key = event.text_at("id")
-    if event.is_true("start") {
-        if s.commands.len() >= 1024 || key.len() > 1024 || s.commands.contains(key) { return false }
+    let opening = event.is_true("start")
+    let item = if opening {
+        if key.is_empty() || key.len() > 1024 || s.commands.len() >= 1024 || s.commands.contains(key) { return false }
         let .Some(uuid) = oscrypto.uuid() else { return false }
-        let item = "tool-$uuid"
-        let start = hostdb.record([("type", .Str("item.started")), ("itemId", .string(item)), ("itemType", .Str("command_execution")),
-            ("payload", event.copy_at("payload"))])
-        if !persist_event(ctx, mut svc, mut s, start) { return false }
-        s.commands.insert(key.clone(), item)
+        "tool-$uuid"
+    } else {
+        // An update for a command already settled by the turn must not reopen it.
+        let .Some(id) = s.commands.get_view(key) else { return true }
+        id.to_owned()
     }
-    let .Some(status) = command_status(event.text_at("status")) else { return true }
-    let .Some(item) = s.commands.remove(key) else { return true }
-    let payload = hostdb.record([("status", .Str(status))])
-    let done = hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(item)), ("payload", payload)])
-    persist_event(ctx, mut svc, mut s, done)
+    let status = command_status(event.text_at("status"))
+    let payload = event.copy_at("payload")
+    if !payload.is_object() { return false }
+    if status is .Some(value) { payload.set_text("status", value) }
+    let row = hostdb.record([("type", .Str("command_execution")), ("payload", payload)])
+    if !persist_batch(ctx, mut svc, s, tool_batch(row, item, opening, status.is_some())) { return false }
+    if status.is_some() { let _ = s.commands.remove(key) }
+    else if opening { s.commands.insert(key, item) }
+    true
 }
 
 priv fn record_prompt(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,

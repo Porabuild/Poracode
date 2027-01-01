@@ -1,0 +1,40 @@
+namespace hostd_bin
+
+priv fn durable_services(ctx: hostd_http_v3.ServerContext, namespace_name: str) -> hostd_durable.DurableServices {
+    let path = ctx.db.with_mutex { mut db => db.path.clone() }
+    let config = hostd_durable.DurableConfig {
+        base_dir: ctx.root.clone(), database_path: path, host_id: ctx.desktop_id.clone(),
+        owner_generation: ctx.owner_generation.clone(), profile_namespace: namespace_name.clone(),
+        mode: ctx.host_mode.clone(), app_version: ctx.app_version.clone(),
+        http_base_url: .Some(ctx.http_base_url.clone()), ws_base_url: .Some(ctx.ws_base_url.clone()),
+    }
+    let guard = hostd_db.CustodyGuard { host_root_id_hex: ctx.host_root_id.clone() }
+    hostd_durable.DurableServices.new(move config, guard, move ctx.db.share(), move ctx.bus.share(),
+        move ctx.settings.share(), move ctx.schedule_state.share(), move ctx.shutdown.share(), .Live)
+}
+
+// The supervisor already drives the schedule timer and consumes its reserved
+// launches. The watch worker alone owns checks and expected-head submissions.
+// One further carrier owns the background observations and sweeps.
+priv fn durable_loop(svc: hostd_durable.DurableServices, ctx: hostd_http_v3.ServerContext)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, oscrypto.Native, hostdb.Engine,
+        hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative } {
+    let next_memory: u64 = 0
+    let settings_revision: i64 = -1
+    let observer = hostd_durable.BackgroundObserver {}
+    defer observer.stop(ctx.removals)
+    if svc.housekeeping(ctx.removals, hostd_core.now_unix_ms()) is .Err(_) {
+        hostd_core.log_stderr("Thread housekeeping could not complete.")
+    }
+    while !(svc.shutdown.with_mutex { mut stop => stop }) {
+        let now = hostd_core.now_unix_ms()
+        observer.poll(svc, ctx.removals, now)
+        let current = svc.settings.with_mutex { mut sa => sa.version }
+        if now >= next_memory || current != settings_revision {
+            settings_revision = current
+            next_memory = now + hostd_durable.MEMORY_TICK_INTERVAL_MS
+            if svc.capture(now) is .Err(_) { hostd_core.log_stderr("Memory capture stopped early.") }
+        }
+        let _ = hostd_core.SignalNative.wait(200)
+    }
+}

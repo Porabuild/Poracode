@@ -48,6 +48,8 @@ test "memory_capture respects opt-out and extracts only User lines" {
     assert !(memory_capture_enabled(.Some(off)))
     assert !(memory_capture_enabled(.Some(no_learn)))
     assert memory_capture_enabled(.Some(on))
+    assert !memory_capture_enabled(.None)
+    assert !memory_capture_enabled(.Some(hostdb.J.object()))
     assert extract_user_lines("Assistant: secret\nUser: prefer bun\nUser:   \nUser: dark mode") == "prefer bun\ndark mode"
 }
 
@@ -84,7 +86,7 @@ test "a_merged_pull_request_stays_merged_and_redacts_git_urls" {
     assert !(apply_observed_pull_request(mut st, "p1#2", open))
     assert apply_observed_pull_request(mut st, "p1#2", merged)
     assert !(apply_observed_pull_request(mut st, "p1#2", merged))
-    assert redact_git_error("fatal: https://user:ghp_secret@github.com/org/repo.git failed") == "fatal: https://***@github.com/org/repo.git failed"
+    assert redact_git_error("fatal: https://user:ghp_secret@github.com/org/repo.git failed") == "fatal: <url> failed"
     let multi = redact_git_error("err https://a:b@h1/r http://c:d@h2/r Authorization: Bearer tok123 ghp_abc123 github_pat_xyz glpat-999 token=s1 password=s2 secret=s3 api_key=s4")
     assert !(multi.contains("a:b")) && !(multi.contains("c:d"))
     assert !(multi.contains("tok123")) && !(multi.contains("ghp_abc123")) && !(multi.contains("github_pat_xyz")) && !(multi.contains("glpat-999"))
@@ -107,10 +109,10 @@ test "control proof window, admit identity check, and strip_title_command" {
 }
 
 test "memory_capture DB pass preserves cutoff on boot, consumes spool atomically, and persists meta/backoff" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_core.FsNative, hostd_core.SignalNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-mem-cap-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let db = hostd_db.EmbeddedDb.open(hostd_core.join_host(tmp.path(), "state.sqlite"))?
         let now_ms: u64 = 1767225600000
         let old_cutoff = "2025-01-01T00:00:00.000Z"
 
@@ -131,28 +133,33 @@ test "memory_capture DB pass preserves cutoff on boot, consumes spool atomically
         sp_in.set_text("text", "User: Always use bun instead of npm in this repo.")
         let _ = db.exec_op("spool_memory_capture", move sp_in)?
 
-        let st = MemoryLoopState.new()
-        let pass1 = run_memory_capture_pass(.Unavailable, mut db, mut st, .None, now_ms + 600000)
+        let svc = memory_fixture(tmp.path(), move db)
+        defer DurableServices.release(move svc)
+        defer svc.db.with_mutex { mut d => d.clean_shutdown() }
+        assert publish_memory_policy(svc, true)
+        let pass1 = svc.capture(now_ms + 600000)
         assert pass1.is_ok()
-        let .Ok(s1) = pass1 else { db.clean_shutdown(); assert false; return }
+        let .Ok(s1) = pass1 else { assert false; return }
         assert s1.spooled == 1
-        let spool_after = db.exec_op("read_memory_spool", hostdb.J.object())?
+        let .Ok(spool_after) = svc.op("read_memory_spool", hostdb.J.object()) else { assert false; return }
         assert (spool_after.as_array() ?? []).is_empty()
 
         // Verify captureCutoffAt was preserved on first boot pass.
-        let conn = db.conn_handle()
+        let conn = svc.db.with_mutex { mut d => d.conn_handle() }
         let cut1 = conn.find_text("SELECT value FROM memory_meta WHERE key='captureCutoffAt'", []) catch { hostdb.Fault { .. } => .None }
         assert cut1 == .Some(old_cutoff.clone())
 
         // Verify postpone_memory_capture persists nextAttemptAt via updatedAt/nextAttemptAt keys.
-        assert postpone_memory_capture(mut db, "t1", -1, now_ms + 600000).is_ok()
+        let .Ok(policy) = capture_policy(svc) else { assert false; return }
+        assert postpone_memory_capture(svc, policy, "t1", -1, now_ms + 600000).is_ok()
         let next_at = conn.find_text("SELECT next_attempt_at FROM memory_thread_state WHERE thread_id='t1'", []) catch { hostdb.Fault { .. } => .None }
         assert next_at.is_some()
 
         // Off -> On transition passes onlyIfMissing=false and updates captureCutoffAt.
-        let off = hostdb.parse_json("{\"memory\":{\"enabled\":false,\"learning\":true}}")?
-        assert run_memory_capture_pass(.Unavailable, mut db, mut st, .Some(off), now_ms + 601000).is_ok()
-        assert run_memory_capture_pass(.Unavailable, mut db, mut st, .None, now_ms + 602000).is_ok()
+        assert publish_memory_policy(svc, false)
+        assert svc.capture(now_ms + 601000).is_ok()
+        assert publish_memory_policy(svc, true)
+        assert svc.capture(now_ms + 602000).is_ok()
         let cut2 = conn.find_text("SELECT value FROM memory_meta WHERE key='captureCutoffAt'", []) catch { hostdb.Fault { .. } => .None }
         assert cut2 == .Some(format_iso_ms(now_ms + 602000))
 
@@ -160,16 +167,15 @@ test "memory_capture DB pass preserves cutoff on boot, consumes spool atomically
         // loads real bucket context via read_memory_dream_buckets + read_memory_dream_context,
         // invokes GenerateMemoryText (chunks >= 1, visitedCount >= 1), and persists lastDreamAt.
         let cand_in = hostdb.parse_json("{\"candidate\":{\"id\":\"cand-1\",\"scope\":\"global\",\"category\":\"preference\",\"statement\":\"Prefer concise error messages without stack traces.\",\"polarity\":\"fact\",\"explicit\":true,\"confidence\":0.9,\"status\":\"pending\",\"createdAt\":\"2026-01-01T00:00:00.000Z\"}}")?
-        let _ = db.exec_op("insert_memory_candidate", move cand_in)?
+        assert svc.op("insert_memory_candidate", move cand_in).is_ok()
         let fl = DreamFlight.new()
-        let dream_res = run_memory_dream(.StubOk, mut db, mut fl, true, now_ms + 700000)
+        let dream_res = svc.db.with_mutex { mut d => run_memory_dream(.StubOk, mut d, mut fl, true, now_ms + 700000) }
         assert dream_res.is_ok()
-        let .Ok(dream_out) = dream_res else { db.clean_shutdown(); assert false; return }
+        let .Ok(dream_out) = dream_res else { assert false; return }
         assert (dream_out.int_at("chunks") ?? 0) >= 1
         assert (dream_out.int_at("visitedCount") ?? 0) >= 1
         let last_dream = conn.find_text("SELECT value FROM memory_meta WHERE key='lastDreamAt'", []) catch { hostdb.Fault { .. } => .None }
         assert last_dream == .Some(format_iso_ms(now_ms + 700000))
-        db.clean_shutdown()
     }
 }
 
@@ -177,7 +183,7 @@ test "housekeeping archives done threads, enforces purge guard, and respects blo
     provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-hk-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let db = hostd_db.EmbeddedDb.open(hostd_core.join_host(tmp.path(), "state.sqlite"))?
         let epoch_val = db.exec_op("prepare_runtime_epoch", hostdb.J.object())?
         let epoch = epoch_val.as_int() ?? 1
         let now_ms: u64 = 1767225600000
@@ -219,7 +225,7 @@ test "pr_watch_launch block_pr_watch and on_pr_merged persist via hostdb-writer"
     provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-prw-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let db = hostd_db.EmbeddedDb.open(hostd_core.join_host(tmp.path(), "state.sqlite"))?
         let now_ms: u64 = 1767225600000
 
         let _ = db.exec_op("upsert_project", hostdb.parse_json("{\"project\":{\"id\":\"p1\",\"name\":\"P\",\"location\":{\"kind\":\"posix\",\"path\":\"/tmp\"},\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}}")?)?

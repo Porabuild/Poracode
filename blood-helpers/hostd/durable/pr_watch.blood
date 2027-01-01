@@ -2,7 +2,7 @@ namespace hostd_durable
 
 pub const WATCH_CHANGED: str = "Pull request watch changed while checking."
 pub const AUTO_FIX_UNAVAILABLE: str = "Selected agent cannot run automatic pull request fixes."
-pub const AUTO_MERGE_UNAVAILABLE: str = "Repository forge does not support expected-head auto-merge."
+pub const AUTO_MERGE_UNAVAILABLE: str = "This source host does not support safe automatic merge."
 
 pub struct PrWatchState {
     pub active_fixes: Vec<(str, i64, str)> = []
@@ -51,7 +51,7 @@ pub fn fix_prompt(pr_number: i64, title: str, failures: Vec<str>, comments: Vec<
         parts.push("Review feedback:")
         for c in comments { parts.push("- ${excerpt(c, 500)}") }
     }
-    join_strs(parts.view_of(), "\n")
+    std.text.join(parts, "\n")
 }
 
 pub fn PrWatchState.has_active_fix(st: PrWatchState, project_id: str, pr_number: i64) -> bool {
@@ -89,6 +89,7 @@ pub enum PrCheckAction {
     SubmitMerge { head_sha: str, method: str }
     RecordQueueEjection { message: str }
     BlockWatch { reason: str, message: str }
+    SourceError { message: str }
     LaunchFix { prompt: str }
     Merged { head_sha: str }
 }
@@ -100,21 +101,30 @@ pub fn evaluate_pr_watch(watch: hostdb.J, details: hostdb.J, merge_method: str) 
     if state == "merged" { return .Merged { head_sha } }
     if state == "closed" { return .DeleteWatch { reason: "pr-closed" } }
 
-    let auto_merge = watch.bool_at("autoMerge") ?? false
+    let auto_merge = watch.is_true("autoMerge")
     let last_key = watch.str_at("lastCheckKey") ?? ""
-    let submitted = if !head_sha.is_empty() { merge_receipt(head_sha) } else { "" }
-    let removal = details.str_at("mergeQueueRemovalReason") ?? (details.str_at("queueRemovalReason") ?? "")
-    if !submitted.is_empty() && last_key == submitted && !removal.is_empty() {
-        // Do NOT re-enqueue automatically after a merge queue ejection.
-        return .RecordQueueEjection { message: "Pull request was removed from the merge queue: $removal" }
+    let submitted = merge_receipt(head_sha)
+    let removal = details.copy_at("mergeQueueRemoval")
+    let reason = removal.owned_at("reason") ?? details.owned_at("mergeQueueRemovalReason") ?? details.text_at("queueRemovalReason")
+    let ejected = removal.is_object() || !reason.is_empty()
+    if !head_sha.is_empty() && last_key == submitted && ejected && !details.is_true("isInMergeQueue") {
+        let detail = if reason.is_empty() { "" } else { " (${excerpt(reason, 256)})" }
+        return .RecordQueueEjection { message: "Removed from the merge queue$detail. Inspect before re-queueing." }
     }
-    let checks_ok = details.bool_at("checksPassing") ?? false
-    let approved = details.bool_at("approved") ?? false
-    if auto_merge && checks_ok && approved && !head_sha.is_empty() && last_key != submitted {
-        let method = if merge_method.is_empty() { "squash" } else { merge_method.clone() }
+    if state != "open" || details.bool_at("isDraft") != .Some(false) {
+        if state == "open" && details.is_true("isDraft") { return .NoChange }
+        return .SourceError { message: REVIEW_CHANGED }
+    }
+    if details.is_true("isInMergeQueue") { return .NoChange }
+    let caps = details.copy_at("source").copy_at("capabilities")
+    if auto_merge && last_key != submitted && !ejected && ready_to_merge(details) {
+        let method = select_merge_method(caps, merge_method)
+        if head_sha.is_empty() || !caps.is_true("expectedHeadMerge") || !caps.is_true("autoMerge") || method.is_empty() {
+            return .SourceError { message: AUTO_MERGE_UNAVAILABLE }
+        }
         return .SubmitMerge { head_sha, method }
     }
-    if !(watch.bool_at("autoFix") ?? false) { return .NoChange }
+    if !watch.is_true("autoFix") { return .NoChange }
     let failures: Vec<str> = []
     for item in details.array_at("failingChecks") ?? [] {
         if item.as_str() is .Some(s) { failures.push(s.to_owned()) }
@@ -126,6 +136,12 @@ pub fn evaluate_pr_watch(watch: hostdb.J, details: hostdb.J, merge_method: str) 
         else if item.str_at("body") is .Some(b) { comments.push(b.to_owned()) }
     }
     if failures.is_empty() && comments.is_empty() { return .NoChange }
+    if !caps.is_true("autoFix") {
+        return .SourceError { message: AUTO_FIX_UNAVAILABLE }
+    }
+    if watch.text_at("agentKind").is_empty() || watch.copy_at("config").text_at("model").is_empty() {
+        return .BlockWatch { reason: "agent-unavailable", message: AUTO_FIX_UNAVAILABLE }
+    }
     let pr_num = watch.int_at("prNumber") ?? 0
     let title = details.owned_at("title") ?? ""
     .LaunchFix { prompt: fix_prompt(pr_num, title, failures, comments) }
@@ -139,4 +155,25 @@ pub fn publish_pr_status(mut bus: hostd_transport.EventBusData, project_id: str,
     ev.set_text("status", status)
     if !detail.is_empty() { ev.set_text("message", detail) }
     let _ = bus.publish("pr-watch-status", ev.serde())
+}
+
+priv fn select_merge_method(caps: hostdb.J, preferred: str) -> str {
+    let first = ""
+    for entry in caps.array_at("mergeMethods") ?? [] {
+        let .Some(method) = entry.as_str() else { continue }
+        match method { "merge" | "squash" | "rebase" => (), _ => continue }
+        if method == preferred { return method.to_owned() }
+        if first.is_empty() { first = method.to_owned() }
+    }
+    first
+}
+
+priv fn ready_to_merge(pr: hostdb.J) -> bool {
+    if !pr.is_true("checksPassing") || !pr.is_text("mergeable", "MERGEABLE") { return false }
+    if pr.has("checksStatus") && !pr.is_text("checksStatus", "SUCCESS") { return false }
+    if pr.present("reviewDecision").is_some() && !pr.is_text("reviewDecision", "APPROVED") { return false }
+    if pr.has("approved") && !pr.is_true("approved") { return false }
+    if pr.copy_at("failingChecks").len() != 0 || pr.copy_at("unresolvedComments").len() != 0 { return false }
+    pr.is_text("mergeStateStatus", "CLEAN") || (pr.is_text("mergeStateStatus", "BEHIND") &&
+        pr.is_true("isMergeQueueEnabled") && pr.is_text("checksStatus", "SUCCESS"))
 }

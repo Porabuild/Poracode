@@ -66,6 +66,7 @@ pub fn cleanup_body(
 
 pub struct ServeCtxInputs {
     pub opts: hostd_core.ServeOptions
+    pub helpers_json: str
     pub root: str
     pub owner_gen: str
     pub host_root_id: str
@@ -100,6 +101,7 @@ pub fn build_server_context(
             ac_token,
             inp.opts.build_version.clone() ?? hostd_core.HELPER_VERSION
         )
+        ac_state.hook_secret = inp.hook_secret.clone()
         .Some(std.sync.Shared.new_mutex(ac_state))
     } else {
         .None
@@ -115,7 +117,7 @@ pub fn build_server_context(
         http_base_url: inp.endpoint.clone(),
         ws_base_url: "${inp.ws_base}/ws",
         hook_secret: inp.hook_secret,
-        helpers_json: "{}",
+        helpers_json: inp.helpers_json,
         desktop_id: inp.identity.desktop_id.clone(),
         label: inp.identity.label.clone(),
         host_root_id: inp.host_root_id.clone(),
@@ -148,7 +150,6 @@ pub fn build_server_context(
         unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
         app_controls: app_controls_opt,
         computer_use_env: hostd_computer_use.ComputerUseEnvSnapshot.capture(),
-        computer_use_vision: .Some(std.sync.Shared.new_mutex(hostd_computer_use.ComputerUseVisionStore.new())),
         experimental_runtime_json: inp.experimental_runtime_json,
     }
 }

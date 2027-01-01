@@ -27,6 +27,13 @@ pub fn ThreadSessionService.steer_frame(mut svc: ThreadSessionService, thread: s
 priv fn steer_wire(mut adapter: LiveProviderAdapter, kind: str, id: str, prompt: str)
     -> Result<Option<str>, str> needs { oscrypto.Native } {
     let full = "Steering queue is full."
+    if adapter.lane == .OpencodeHttpSse {
+        if !adapter.opencode_turn.active { return .Ok(.None) }
+        if adapter.opencode_turn.steer.is_some() { return .Err(full) }
+        adapter.opencode_turn.steer = .Some(id.clone())
+        let body = hostdb.record([("text", .string(prompt)), ("delivery", .Str("steer"))])
+        return .Ok(.Some(stream_frame("steer", id, move body)))
+    }
     let text = streams.object([("type", .Str("text")), ("text", .Str(prompt.clone()))])
     let input = std.json.Value.List(std.buf.one(move text))
     if adapter.lane == .PiJsonl {
@@ -74,6 +81,12 @@ priv fn steer_wire(mut adapter: LiveProviderAdapter, kind: str, id: str, prompt:
 
 pub fn ThreadSessionService.take_steer(mut svc: ThreadSessionService, thread: str, id: str) -> Option<SteerResult> {
     let idx = find_entry_index(svc, thread)?
+    if svc.entries[idx].adapter.lane == .OpencodeHttpSse {
+        if svc.entries[idx].adapter.opencode_turn.steer != .Some(id.clone()) { return .None }
+        let answer = std.mem.replace(mut svc.entries[idx].adapter.opencode_turn.response, .None)?
+        svc.entries[idx].adapter.opencode_turn.steer = .None
+        return .Some(answer)
+    }
     let result = match svc.entries[idx].adapter.lane {
         .MuseMsp => svc.entries[idx].adapter.muse_client.waiters.take(id)?,
         .PiJsonl => svc.entries[idx].adapter.pi_client.oob_waiters.take(id)?,
@@ -95,6 +108,13 @@ priv fn kimi_ack(reply: std.json.Value) -> SteerResult {
 
 pub fn ThreadSessionService.cancel_steer(mut svc: ThreadSessionService, thread: str, id: str) {
     if find_entry_index(svc, thread) is .Some(idx) {
+        if svc.entries[idx].adapter.lane == .OpencodeHttpSse {
+            if svc.entries[idx].adapter.opencode_turn.steer == .Some(id.clone()) {
+                svc.entries[idx].adapter.opencode_turn.steer = .None
+                svc.entries[idx].adapter.opencode_turn.response = .None
+            }
+            return
+        }
         let _ = match svc.entries[idx].adapter.lane {
             .MuseMsp => svc.entries[idx].adapter.muse_client.waiters.cancel(id),
             .PiJsonl => svc.entries[idx].adapter.pi_client.oob_waiters.cancel(id),

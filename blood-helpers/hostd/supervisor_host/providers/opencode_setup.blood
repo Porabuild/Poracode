@@ -1,0 +1,115 @@
+namespace supervisor_host_providers
+
+priv fn stream_id(id: str) -> bool {
+    !id.trim().is_empty() && id.len() <= 1024 && id != "." && id != ".." && !id.contains("\0")
+}
+
+priv fn stream_frame(action: str, target: str, move body: hostdb.J) -> str {
+    hostdb.record([("action", .string(action)), ("id", .string(target)), ("body", body)]).serde()
+}
+
+// This queue is private to the supervisor. Never accept a URL, header, or
+// session id from a pending request response.
+priv fn stream_request(session: str, line: str) -> Option<StreamRequest> {
+    let frame = hostdb.read_json(line)?
+    let base = "/api/session/${opencode.encode_path_segment(session)}"
+    let path = match frame.text_at("action") {
+        "prompt" | "steer" => "$base/prompt",
+        "interrupt" => "$base/interrupt",
+        "permission" | "form" | "cancel" => {
+            let raw = frame.text_at("id")
+            if !stream_id(raw) { return .None }
+            let target = opencode.encode_path_segment(raw)
+            if frame.is_text("action", "cancel") { return .Some(StreamRequest { method: "DELETE", path: "$base/form/$target" }) }
+            if frame.is_text("action", "form") { "$base/form/$target/reply" } else { "$base/permission/$target/reply" }
+        },
+        _ => return .None,
+    }
+    let ticket: Option<str> = if frame.is_text("action", "steer") { frame.owned_at("id") } else { .None }
+    .Some(StreamRequest { method: "POST", path, ticket, body: frame.copy_at("body").serde() })
+}
+
+priv fn stream_rule(action: str, effect: str) -> hostdb.J {
+    hostdb.record([("action", .string(action)), ("effect", .string(effect)), ("resource", .Str("*"))])
+}
+
+priv fn stream_permissions(base: str, cwd: str, rules: hostdb.J) -> StreamRequest {
+    StreamRequest { method: "PATCH", path: "$base?location%5Bdirectory%5D=${opencode.encode_path_segment(cwd)}",
+        body: hostdb.record([("permissions", rules.clone())]).serde() }
+}
+
+priv fn stream_mcp_config(server: hostdb.J) -> Option<hostdb.J> {
+    let transport = server.copy_at("transport")
+    let ms = server.unsigned_at("timeoutMs") ?? builtin_mcp_timeout_ms(server.text_at("name"))
+    if ms == 0 { return .None }
+    let config = hostdb.record([("timeout", hostdb.record([("execution", .unsigned(ms))]))])
+    match transport.text_at("type") {
+        "http" | "sse" => {
+            config.set_text("type", "remote")
+            config.set_text("url", transport.str_at("url")?)
+            if transport.has("headers") { config.set("headers", transport.copy_at("headers")) }
+        },
+        "stdio" => {
+            config.set_text("type", "local")
+            let argv = hostdb.J.Arr([.Str(transport.owned_at("command")?)])
+            for arg in transport.array_at("args") ?? [] { argv.push(.Str(arg.as_str()?.to_owned())) }
+            config.set("command", move argv)
+            if transport.has("env") { config.set("environment", transport.copy_at("env")) }
+            if transport.has("cwd") { config.set("cwd", transport.copy_at("cwd")) }
+        },
+        _ => return .None,
+    }
+    .Some(hostdb.record([("config", config)]))
+}
+
+priv fn mcp_action(name: str) -> Option<str> {
+    if !stream_id(name) { return .None }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !hostd_core.is_ascii_alnum(c) && c != 95 && c != 45 && c != 46 { return .None }
+    }
+    .Some(name.replace(".", "_"))
+}
+
+priv fn session_setup(id: str, cwd: str, config: hostdb.J, servers: Vec<hostdb.J>) -> Result<Vec<StreamRequest>, str> {
+    let base = "/api/session/${opencode.encode_path_segment(id)}"
+    let queue: Vec<StreamRequest> = []
+    let deny = hostdb.J.Arr([stream_rule("*", "ask")])
+    let policy = if config.str_at("approvalPolicy") is .Some("never" | "yolo") { "allow" } else { "ask" }
+    let rules = hostdb.J.Arr([stream_rule("*", policy), stream_rule("question", "allow")])
+    let seen: Set<str> = Set.new()
+    let bytes: u64 = 0
+    for server in servers {
+        if server.bool_at("enabled") == .Some(false) { continue }
+        let name = server.text_at("name")
+        let .Some(action) = mcp_action(name) else { return .Err("Invalid MCP name.") }
+        if !seen.insert(std.text.ascii_lower_str(action)) { return .Err("Duplicate MCP server.") }
+        let .Some(doc) = stream_mcp_config(server) else { return .Err("Invalid MCP configuration.") }
+        deny.push(stream_rule("${action}_*", "deny"))
+        for tool in server.array_at("disabledTools") ?? [] {
+            let .Some(raw) = tool.as_str() else { return .Err("Invalid disabled tool.") }
+            let .Some(key) = mcp_action(raw.to_owned()) else { return .Err("Invalid disabled tool name.") }
+            rules.push(stream_rule("${action}_$key", "deny"))
+        }
+        let path = "/api/experimental/mcp/$name?location%5Bdirectory%5D=${opencode.encode_path_segment(cwd)}"
+        let body = doc.serde()
+        bytes += body.len() + path.len()
+        if queue.len() >= 128 || bytes > 4194304 { return .Err("MCP configuration too large.") }
+        queue.push(StreamRequest { method: "PUT", path, body })
+    }
+    let setup: Vec<StreamRequest> = []
+    if !queue.is_empty() {
+        setup.push(stream_permissions(base, cwd, deny))
+        setup.append_move(move queue)
+    }
+    setup.push(stream_permissions(base, cwd, rules))
+    let model = config.text_at("model")
+    if (try model.find("/")) is .Ok(i) && i > 0 && i + 1 < model.len() {
+        let choice = hostdb.record([("providerID", .Str(model[0..i].clone())), ("id", .Str(model[i+1..model.len()].clone()))])
+        if config.str_at("effort") is .Some(v) && !v.is_empty() { choice.set_text("variant", v) }
+        setup.push(StreamRequest { method: "POST", path: "$base/model", body: hostdb.record([("model", choice)]).serde() })
+    }
+    let agent = if config.is_text("mode", "plan") { "plan" } else { "build" }
+    setup.push(StreamRequest { method: "POST", path: "$base/agent", body: hostdb.record([("agent", .Str(agent))]).serde() })
+    .Ok(setup)
+}

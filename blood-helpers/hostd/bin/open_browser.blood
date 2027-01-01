@@ -1,0 +1,70 @@
+namespace hostd_bin
+
+// Only mint a local browser grant for a numeric listener or localhost.
+// No caller-supplied path, query or fragment can become part of this URL.
+priv fn browser_origin(host: str, port: i32, tls: bool) -> Option<str> {
+    let name = match host {
+        "0.0.0.0" | "localhost" => "127.0.0.1",
+        "::" | "[::]" => "::1",
+        _ => host.clone(),
+    }
+    if parse_ipv4_octets(name).is_none() {
+        let literal = if name.starts_with("[") && name.ends_with("]") { name[1..name.len()-1].clone() } else { name.clone() }
+        if (try std.sys.Ipv6Addr.parse(literal)).is_err() { return .None }
+    }
+    .Some(format_host_endpoint(if tls { "https" } else { "http" }, name, port))
+}
+
+priv fn opener(url: str, base: [(str, str)]) -> Option<(str, Vec<str>, Vec<(str, str)>)> {
+    let env: Vec<(str, str)> = []
+    let root = ""
+    for (k, v) in base {
+        for name in ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "USERPROFILE", "APPDATA",
+            "LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "HOME", "TEMP", "TMP", "TMPDIR",
+            "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+            "XDG_DATA_DIRS", "XDG_CURRENT_DESKTOP", "DESKTOP_SESSION", "DBUS_SESSION_BUS_ADDRESS", "LANG", "LC_ALL", "LC_CTYPE"] {
+            if std.text.eq_ignore_ascii_case(k, name) {
+                if name == "SYSTEMROOT" { root = v.clone() }
+                env.push((k.clone(), v.clone()))
+                break
+            }
+        }
+    }
+    if std.os.target() is .Windows {
+        if !std.path.is_abs_in(std.path.host_flavor(), root) { return .None }
+        let exe = hostd_core.join_host(root, "System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+        let data = std.enc.base64_str(std.bytes.of_str(url), .Standard)
+        let script = "Start-Process -ErrorAction Stop -FilePath ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$data')))"
+        let wide: Vec<u8> = []
+        for i in 0..script.len() { wide.push(script.byte(i)); wide.push(0) }
+        return .Some((exe, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", std.enc.base64_str(wide, .Standard)], env))
+    }
+    .Some((if std.os.target() is .MacOs { "/usr/bin/open" } else { "xdg-open" }, [url.clone()], env))
+}
+
+priv fn launch_browser(ctx: hostd_http_v3.ServerContext, origin: Option<str>, fingerprint: Option<str>, search: supervisor_host_core.BinarySearchSnapshot)
+    -> bool needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native, std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let .Some(base) = origin else { return false }
+    let grant = ctx.auth.with_mutex { mut a => a.mint_pairing_with_ttl(hostd_transport.operator_scopes(), .Some("Local web app"), 60000, hostd_core.now_unix_ms()) }
+    let .Some((token, _, id)) = grant else { return false }
+    let url = hostd_desktop_ipc.build_pairing_url(base, .None, token, fingerprint)
+    if opener(url, search.inherited_env) is .Some((exe, args, env)) {
+        let launched = supervisor_host_core.run_command_bounded_with_base(exe, args, .None, env, Map.new(), 10000)
+        if launched is .Ok(done) && !done.timed_out && done.exit == .Code(0) { return true }
+    }
+    ctx.auth.with_mutex { mut a => { let _ = a.revoke_pairing_by_id(id, hostd_core.now_unix_ms()) } }
+    false
+}
+
+test "browser pairing stays on the local listener and omits credentials from environment" {
+    assert browser_origin("0.0.0.0", 3845, false) == .Some("http://127.0.0.1:3845")
+    assert browser_origin("::", 3845, true) == .Some("https://[::1]:3845")
+    assert browser_origin("[2001:db8::1]", 80, false) == .Some("http://[2001:db8::1]:80")
+    assert browser_origin("::::", 80, false).is_none()
+    assert browser_origin("[::1", 80, false).is_none()
+    assert browser_origin("host:123@other", 80, false).is_none()
+    if !(std.os.target() is .Windows) {
+        let .Some((_, args, env)) = opener("https://localhost/#token=test", [("HOME", "home"), ("API_TOKEN", "private")]) else { assert false; return }
+        assert args == ["https://localhost/#token=test"] && env == [("HOME", "home")]
+    }
+}

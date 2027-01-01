@@ -18,6 +18,7 @@ pub struct DurableServices {
     pub memory_state: std.sync.Shared<std.sync.Mutex<MemoryLoopState>>
     pub memory_dream: std.sync.Shared<std.sync.Mutex<DreamFlight>>
     pub git_read_state: std.sync.Shared<std.sync.Mutex<GitReadState>>
+    pub epoch: std.sync.Shared<std.sync.Mutex<Option<i64>>> = std.sync.Shared.new_mutex<Option<i64>>(.None)
     pub shutdown: std.sync.Shared<std.sync.Mutex<bool>>
 }
 
@@ -27,6 +28,8 @@ pub fn DurableServices.new(
     move db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
     move bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     move settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>,
+    move state: std.sync.Shared<std.sync.Mutex<ScheduleLoopState>>,
+    move shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
     move supervisor: SupervisorBridge
 ) -> DurableServices {
     DurableServices {
@@ -38,17 +41,18 @@ pub fn DurableServices.new(
         supervisor,
         schedule_tick: std.sync.Shared.new_mutex<u64>(0),
         schedule_settle: std.sync.Shared.new_mutex<u64>(0),
-        schedule_state: std.sync.Shared.new_mutex(ScheduleLoopState.new()),
+        schedule_state: move state,
         pr_watch_state: std.sync.Shared.new_mutex(PrWatchState.new()),
         forge_state: std.sync.Shared.new_mutex(ForgeActivityState.new()),
         memory_state: std.sync.Shared.new_mutex(MemoryLoopState.new()),
         memory_dream: std.sync.Shared.new_mutex(DreamFlight.new()),
         git_read_state: std.sync.Shared.new_mutex(GitReadState.new()),
-        shutdown: std.sync.Shared.new_mutex<bool>(false),
+        shutdown,
     }
 }
 
 pub fn DurableServices.release(move svc: DurableServices) {
+    std.sync.Shared.release_mutex(move svc.epoch)
     std.sync.Shared.release_mutex(move svc.db)
     std.sync.Shared.release_mutex(move svc.bus)
     std.sync.Shared.release_mutex(move svc.settings)
@@ -65,20 +69,22 @@ pub fn DurableServices.release(move svc: DurableServices) {
 
 pub fn DurableServices.startup_repairs(svc: DurableServices, now_ms: u64) -> Result<(), str>
     needs { std.sys.Fs, hostdb.Engine } {
-    svc.db.with_mutex { mut d => {
+    let epoch = svc.db.with_mutex { mut d => {
         if d.exec_op_code("normalize_schedule_ids", hostdb.J.object()) is .Err((_, msg)) {
-            return Result<(), str>.Err(msg)
+            return Result<i64, str>.Err(msg)
         }
         if d.exec_op_code("repair_project_paths", hostdb.J.object()) is .Err((_, msg)) {
-            return Result<(), str>.Err(msg)
+            return Result<i64, str>.Err(msg)
         }
-        Result<(), str>.Ok(())
+        if recover_schedules(mut d, now_ms) is .Err(msg) { return Result<i64, str>.Err(msg) }
+        match d.exec_op_code("prepare_runtime_epoch", hostdb.J.object()) {
+            .Ok(.Int(epoch)) => .Ok(epoch),
+            .Ok(_) => .Err("Missing runtime epoch."),
+            .Err((_, msg)) => .Err(msg),
+        }
     } }?
-    svc.schedule_tick.with_mutex { mut _t => {
-        svc.schedule_settle.with_mutex { mut _s => {
-            svc.db.with_mutex { mut d => recover_schedules(mut d, now_ms) }
-        } }
-    } }
+    svc.epoch.with_mutex { mut value => { value = .Some(epoch) } }
+    .Ok(())
 }
 
 pub fn DurableServices.tick_schedules(svc: DurableServices, now_ms: u64) -> ScheduleTickStats
@@ -113,26 +119,33 @@ pub fn DurableServices.cancel_memory_models(svc: DurableServices) {
     svc.memory_dream.with_mutex { mut f => {
         f.cancel_epoch += 1
     } }
-    let _ = svc.supervisor.call(.CancelMemoryText)
+    if !(svc.supervisor is .Live) { let _ = svc.supervisor.call_locked(.CancelMemoryText) }
 }
 
-pub fn DurableServices.shutdown_now(svc: DurableServices, now_ms: u64) needs { hostd_transport.NetNative, hostdb.Engine } {
+pub fn DurableServices.shutdown_now(svc: DurableServices, now_ms: u64) needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Stdio } {
     svc.shutdown.with_mutex { mut stop => { stop = true } }
     svc.cancel_memory_models()
-    let _ = svc.supervisor.call(.StopGitBackground)
+    // Live children have been cancelled and reaped by the supervisor before this point.
+    if !(svc.supervisor is .Live) { let _ = svc.supervisor.call_locked(.StopGitBackground) }
     svc.schedule_settle.with_mutex { mut _s => {
         svc.schedule_state.with_mutex { mut st => {
             svc.db.with_mutex { mut d => {
                 svc.bus.with_mutex { mut b => {
-                    let active = st.in_flight
-                    st.in_flight = []
+                    let active = std.mem.take(mut st.in_flight)
                     for run in active {
                         let outcome = build_run_settlement(run, "interrupted", "shutdown", "Host shutting down.", false, now_ms)
                         let _ = save_schedule_settlement(mut d, mut b, mut st, move outcome, run.run_id, run.schedule_id, now_ms)
                     }
+                    for i in 0..st.unsaved.len() { st.unsaved[i].next_try_ms = 0 }
                     retry_unsaved_settlements(mut d, mut b, mut st, now_ms)
                 } }
             } }
         } }
     } }
+    if (svc.epoch.with_mutex { mut value => std.mem.replace(mut value, .None) }) is .Some(epoch) {
+        let body = hostdb.record([("currentEpoch", .Int(epoch)), ("pending", hostdb.J.array())])
+        if (svc.db.with_mutex { mut db => db.exec_op_code("close_runtime_epoch", move body) }) is .Err(_) {
+            hostd_core.log_stderr("Could not close the durable runtime epoch.")
+        }
+    }
 }

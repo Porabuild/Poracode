@@ -1,0 +1,150 @@
+namespace supervisor_host_forges
+
+priv fn api_target(source: hostdb.J, req: hostdb.J) -> Option<(str, str, hostdb.J)> {
+    let kind = source.text_at("forge")
+    let host = source.text_at("host")
+    let repo = source.text_at("repository")
+    let op = req.text_at("operation")
+    let n = req.unsigned_at("prNumber") ?? 0
+    let gitlab = kind == "gitlab"
+    let bitbucket = kind == "bitbucket"
+    let azure = kind == "azure-devops"
+    let root = match kind {
+        "gitlab" => "$host/api/v4",
+        "bitbucket" => "https://api.bitbucket.org/2.0",
+        "azure-devops" => host.clone(),
+        "forgejo" | "gitea" => "$host/api/v1",
+        _ => return .None,
+    }
+    if op == "viewer" {
+        let url = if azure { azure_api_url(root, "_apis/connectionData", [("api-version", AZURE_PREVIEW_VERSION)]) }
+            else { "$root/user" }
+        return .Some(("GET", url, .Null))
+    }
+    let base = if gitlab { "$root/projects/${url_encode_component(repo)}/merge_requests" }
+        else if bitbucket { bitbucket_pr_base(root, repo, .None) }
+        else if azure {
+            let .Ok((_, _, _, prefix)) = azure_project_and_repo(repo) else { return .None }
+            "$root/$prefix/pullRequests"
+        } else { "$root/repos/${encode_repo_segments(repo)}/pulls" }
+    if op == "list" {
+        let state = req.text_at("state")
+        match state { "open" | "closed" | "merged" | "all" => (), _ => return .None }
+        let query = if gitlab {
+            let value = if state == "open" { "opened" } else { state.clone() }
+            "per_page=100&state=$value"
+        } else if bitbucket {
+            let value = match state {
+                "open" => "OPEN", "closed" => "DECLINED&state=SUPERSEDED", "merged" => "MERGED",
+                _ => "OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED",
+            }
+            "pagelen=100&sort=-updated_on&state=$value"
+        } else if azure {
+            let value = match state { "open" => "active", "closed" => "abandoned", "merged" => "completed", _ => "all" }
+            "api-version=$AZURE_API_VERSION&%24top=100&searchCriteria.status=$value"
+        } else {
+            let value = if state == "merged" { "closed" } else { state.clone() }
+            "limit=100&state=$value"
+        }
+        return .Some(("GET", "$base?$query", .Null))
+    }
+    if n == 0 { return .None }
+    let item = "$base/$n"
+    let url = if azure { "$item?api-version=$AZURE_API_VERSION" } else { item.clone() }
+    if op == "details" || op == "head" { return .Some(("GET", url, .Null)) }
+    if op == "inlineDraft" || op == "pendingDraft" || op == "draftRefs" || op == "publishDraft" ||
+        op == "discardDraft" || op == "summaryDraft" { return draft_target(kind, item, req) }
+    if op == "statuses" {
+        let target = if azure { "$item/statuses?api-version=$AZURE_API_VERSION" }
+            else if bitbucket { "$item/statuses?pagelen=100" }
+            else if !gitlab {
+                let sha = req.text_at("headSha")
+                if !valid_head(sha) { return .None }
+                "$root/repos/${encode_repo_segments(repo)}/statuses/$sha?limit=100"
+            } else { return .None }
+        return .Some(("GET", target, .Null))
+    }
+    if op == "policies" && azure {
+        let project_id = req.text_at("policyProjectId")
+        if project_id.is_empty() { return .None }
+        let .Ok((project, _, _, _)) = azure_project_and_repo(repo) else { return .None }
+        let artifact = "vstfs:///CodeReview/CodeReviewId/$project_id/$n"
+        let target = azure_api_url(root, "$project/_apis/policy/evaluations", [("api-version", AZURE_PREVIEW_VERSION), ("artifactId", artifact)])
+        return .Some(("GET", target, .Null))
+    }
+    if op == "diff" {
+        if azure { return .None }
+        let diff = if gitlab { "$item/raw_diffs" } else if bitbucket { "$item/diff" } else { "$item.diff" }
+        return .Some(("GET", diff, .Null))
+    }
+    if op == "merge" {
+        let sha = req.text_at("expectedHeadSha")
+        let method = req.text_at("method")
+        if req.bool_at("admin") != .Some(false) || !valid_head(sha) { return .None }
+        let strategy = match method {
+            "merge" => "noFastForward", "squash" => "squash", "rebase" => "rebase", _ => return .None,
+        }
+        if gitlab && method != "rebase" {
+            return .Some(("PUT", "$item/merge", hostdb.record([("sha", .Str(sha)), ("squash", .Bool(method == "squash")),
+                ("should_remove_source_branch", .Bool(false))])))
+        }
+        if azure {
+            let options = hostdb.record([("mergeStrategy", .Str(strategy)), ("deleteSourceBranch", .Bool(false)), ("bypassPolicy", .Bool(false))])
+            return .Some(("PATCH", url, hostdb.record([("status", .Str("completed")), ("completionOptions", options),
+                ("lastMergeSourceCommit", hostdb.tagged("commitId", sha))])))
+        }
+        return .None
+    }
+    let comments = if azure { "$item/threads?api-version=$AZURE_API_VERSION" } else if gitlab { "$item/notes" }
+        else if bitbucket { "$item/comments" } else { "$root/repos/${encode_repo_segments(repo)}/issues/$n/comments" }
+    if op == "threads" {
+        let path = if gitlab { "$item/discussions?per_page=100" } else if azure { comments }
+            else if bitbucket { "$comments?pagelen=100" } else { "$item/comments?limit=100" }
+        return .Some(("GET", path, .Null))
+    }
+    if op == "comment" {
+        let body = hostdb.read_json(req.text_at("reviewBody"))?.owned_at("body")?
+        if body.trim().is_empty() { return .None }
+        let data = if azure {
+            let comment = hostdb.record([("parentCommentId", .Int(0)), ("content", .Str(body)), ("commentType", .Int(1))])
+            hostdb.record([("comments", .Arr([comment])), ("status", .Int(1))])
+        } else if bitbucket { hostdb.record([("content", hostdb.tagged("raw", body))]) }
+            else { hostdb.tagged("body", body) }
+        return .Some(("POST", comments, data))
+    }
+    if op != "review" { return .None }
+    let decision = req.text_at("decision")
+    if decision != "approve" && decision != "request-changes" { return .None }
+    if bitbucket { return .Some(("POST", "$item/$decision", .Null)) }
+    if azure {
+        let id = req.text_at("viewer")
+        if id.is_empty() || id == "." || id == ".." { return .None }
+        let vote = if decision == "approve" { 10i64 } else { -10i64 }
+        return .Some(("PUT", "$item/reviewers/${url_encode_component(id)}?api-version=$AZURE_API_VERSION",
+            hostdb.record([("id", .Str(id)), ("vote", .Int(vote))])))
+    }
+    let sha = req.text_at("expectedHeadSha")
+    if !valid_head(sha) { return .None }
+    if gitlab {
+        if decision != "approve" { return .None }
+        return .Some(("POST", "$item/approve", hostdb.tagged("sha", sha)))
+    }
+    let event = if decision == "approve" { "APPROVED" } else { "REQUEST_CHANGES" }
+    .Some(("POST", "$item/reviews", hostdb.record([("event", .Str(event)), ("commit_id", .Str(sha)), ("body", req.copy_at("reviewBody"))])))
+}
+
+pub fn valid_head(sha: str) -> bool {
+    (sha.len() == 40 || sha.len() == 64) && std.enc.is_lower_hex(std.text.ascii_lower_str(sha))
+}
+
+pub fn rest_input(source: hostdb.J, req: hostdb.J, env: [(str, str)]) -> Result<hostdb.J, str> {
+    let .Some((method, url, data)) = api_target(source, req) else { return .Err("This source host does not support the requested operation.") }
+    let .Some(auth) = authorization(source, env) else { return .Err("Configure credentials for this exact source host.") }
+    let headers: Map<str, str> = Map.new()
+    headers.insert("Authorization", auth.clone())
+    headers.insert("Content-Type", "application/json")
+    let body: Option<str> = if data.is_null() { .None } else { .Some(data.serde()) }
+    if validate_forge_https_request(url, method, headers, body).is_err() { return .Err("Invalid source host request.") }
+    let fields = hostdb.record([("Authorization", .Str(auth)), ("Content-Type", .Str("application/json"))])
+    .Ok(hostdb.record([("url", .Str(url)), ("method", .Str(method)), ("headers", fields), ("body", .maybe(body))]))
+}

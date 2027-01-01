@@ -18,6 +18,7 @@ pub struct HelperChildConfig {
 }
 
 pub linear struct HelperProcess {
+    pub monitor: Option<std.sync.Shared<std.sync.Mutex<DispatcherState>>> = .None
     pub child: provider_child.StreamChild
     pub scanner: StdoutLineScanner
     pub read_buf: Vec<u8>
@@ -29,7 +30,8 @@ pub linear struct HelperProcess {
 }
 
 pub fn HelperProcess.close(move p: HelperProcess) needs { provider_child.Native, std.sys.Process } {
-    let HelperProcess { child, .. } = move p
+    let HelperProcess { child, monitor, .. } = move p
+    if move monitor is .Some(d) { std.sync.Shared.release_mutex(move d) }
     provider_child.StreamChild.abort(move child)
 }
 
@@ -78,10 +80,16 @@ pub fn HelperProcess.spawn(cfg: HelperChildConfig, env: ComputerUseEnvSnapshot) 
     })
 }
 
-priv fn write_all_stdin(mut p: HelperProcess, data: [u8], deadline_ns: u64) -> Result<(), DriverError>
+priv fn interrupted(p: HelperProcess) -> bool {
+    if p.monitor is .Some(m) { return m.with_mutex { mut d => d.desktop.interrupt_pending } }
+    false
+}
+
+priv fn write_all_stdin(mut p: HelperProcess, data: [u8], deadline_ns: u64, relocking: bool) -> Result<(), DriverError>
     needs { provider_child.Native, std.sys.Clock } {
     let sent: u64 = 0
     while sent < data.len() {
+        if !relocking && interrupted(p) { return .Err(driver_unavailable("interrupted", "Computer Use interrupted.")) }
         if now_ns() >= deadline_ns {
             return .Err(driver_unavailable("timeout", "computer-use helper write timed out"))
         }
@@ -193,8 +201,11 @@ pub fn HelperProcess.request(
     envelope.set("input", input.clone())
     let line = "${envelope.serde()}\n"
     let deadline_ns = now_ns().saturating_add(timeout_ms * 1000000u64)
-    if write_all_stdin(mut p, std.bytes.of_str(line), deadline_ns) is .Err(e) { return .Err(e) }
+    // A cancelled unlock still needs its compensating relock.
+    let relocking = action == "locked_use_end"
+    if write_all_stdin(mut p, std.bytes.of_str(line), deadline_ns, relocking) is .Err(e) { return .Err(e) }
     loop {
+        if !relocking && interrupted(p) { return .Err(driver_unavailable("interrupted", "Computer Use interrupted.")) }
         if take_matching_reply(mut p.pending_lines, req_id) is .Some(res) { return res }
         let cur = now_ns()
         if cur >= deadline_ns {
@@ -216,9 +227,17 @@ pub fn HelperProcess.request(
             }
         }
         if got == 0 {
+            // A Windows stderr-only wake may leave stdout empty while the
+            // helper is still running. Its job handle decides whether it died.
+            if std.os.target() is .Windows && (try p.child.status()) is .Ok(.None) { continue }
             return .Err(format_exit_error(mut p))
         }
         let outcome = p.scanner.feed(p.read_buf.view_of()[0..got], mut p.pending_lines)
+        let pending_bytes: u64 = 0
+        for line in p.pending_lines { pending_bytes += line.len() }
+        if p.pending_lines.len() > 64 || pending_bytes > MAX_STDOUT_BUFFER_BYTES {
+            return .Err(driver_unavailable("buffer_overflow", "Too many pending helper responses."))
+        }
         if outcome == .BufferOverflow {
             return .Err(driver_unavailable("buffer_overflow", "computer-use helper response exceeded the buffer limit"))
         }
@@ -268,7 +287,7 @@ pub struct CompositeDegradation {
 
 // Latch degradation ONLY on Unavailable errors, never on Action errors.
 pub fn CompositeDegradation.record_error(mut d: CompositeDegradation, err: DriverError) {
-    if err.kind == .Unavailable {
+    if err.kind == .Unavailable && err.code != "interrupted" {
         d.degraded = true
         d.reason = .Some(err.message.clone())
     }

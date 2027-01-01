@@ -1,6 +1,7 @@
 Package {
     name: "hostd_durable"
     deps: [
+        Dep { name: "supervisor_host_workspace", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "wire", caps: [] }
         Dep { name: "oscrypto", caps: [], allow_ffi: true }
         Dep { name: "hostdb", caps: [.Env, .Stdio, .Fs, .Clock, .Scheduler], allow_ffi: true }
@@ -14,5 +15,5 @@ Package {
         Dep { name: "hostd_managed_ssh", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
-    test_caps: [.Env, .Fs, .Clock]
+    test_caps: [.Env, .Fs, .Clock, .Stdio, .Net]
 }

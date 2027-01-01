@@ -249,6 +249,9 @@ pub fn dispatch_operation(
     if identity.is_disabled(name) {
         return .Err("Tool disabled by Poracode: $name")
     }
+    if name == "review_submit" && args.has("event") {
+        return dispatch_operation(state, env, name, legacy_review(args)?, identity)
+    }
     if state.find_tool(name) is .Some(s) {
         check_args_json(s.input_schema_json, args)?
     } else {
@@ -262,6 +265,11 @@ pub fn dispatch_operation(
     if dispatch_file_tool(env, name, args, identity) is .Some(r) { return r }
     if dispatch_project_tool(env, name, args, identity) is .Some(r) { return r }
     if dispatch_experiment_tool(env, name, args, identity) is .Some(r) { return r }
+    match name {
+        "list_plugins" | "list_plugin_catalogs" | "manage_plugin_catalog" | "inspect_plugin_package" |
+        "install_plugin" | "remove_plugin_package" => return plugin_tool(env, name, args, identity),
+        _ => (),
+    }
     if dispatch_mcp_tool(env, name, args, identity) is .Some(r) { return r }
     if dispatch_agent_tool(env, name, args, identity) is .Some(r) { return r }
     if dispatch_provider_hooks_tool(env, name, args) is .Some(r) { return r }
@@ -295,7 +303,7 @@ pub fn dispatch_operation(
                     .None => return .Err("expectedVersion must be a non-negative integer."),
                 }
             } else { .None }
-            let (applied, _) = match update_settings_guarded(env, patch.to_owned(), expected, state.allow_privacy_write) {
+            let (applied, _) = match update_settings_guarded(env, patch.to_owned(), expected, false) {
                 .Ok(pair) => pair,
                 .Err(e) => return .Err(e.to_message()),
             }

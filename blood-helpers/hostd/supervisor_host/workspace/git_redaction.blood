@@ -48,14 +48,6 @@ priv fn ascii_lower_byte(b: u8) -> u8 {
     if b >= 65 && b <= 90 { b + 32 } else { b }
 }
 
-priv fn starts_with_exact(s: str, at: u64, lit: str) -> bool {
-    if at + lit.len() > s.len() { return false }
-    for i in 0..lit.len() {
-        if s.byte(at + i) != lit.byte(i) { return false }
-    }
-    true
-}
-
 priv fn push_range(mut out: std.bytes.Bytes, s: str, start: u64, end: u64) {
     for p in start..end { out.push_byte(s.byte(p)) }
 }
@@ -118,26 +110,14 @@ priv fn redact_forge_tokens(raw: str) -> str {
         let at_boundary = i == 0 || !is_word(raw.byte(i - 1))
         if at_boundary {
             let end: u64 = 0
-            if i + 4 <= raw.len() && raw.byte(i) == 103 && raw.byte(i + 1) == 104 && raw.byte(i + 3) == 95 {
-                let kind = raw.byte(i + 2)
-                if kind == 112 || kind == 111 || kind == 117 || kind == 115 || kind == 114 {
-                    let j = i + 4
-                    while j < raw.len() && is_alnum(raw.byte(j)) { j += 1 }
-                    if j - (i + 4) >= 20 && (j == raw.len() || !is_word(raw.byte(j))) {
-                        end = j
-                    }
-                }
-            } else if starts_with_exact(raw, i, "github_pat_") {
-                let j = i + 11
-                while j < raw.len() && is_word(raw.byte(j)) { j += 1 }
-                if j - (i + 11) >= 20 && (j == raw.len() || !is_word(raw.byte(j))) {
-                    end = j
-                }
-            } else if starts_with_exact(raw, i, "glpat-") {
-                let j = i + 6
-                while j < raw.len() && (is_word(raw.byte(j)) || raw.byte(j) == 45) { j += 1 }
-                if j - (i + 6) >= 20 && (j == raw.len() || !is_word(raw.byte(j))) {
-                    end = j
+            // Truncated forge diagnostics can contain only the beginning of a
+            // credential. Redact even short fragments before truncating output.
+            for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-"] {
+                if starts_with_ci(raw, i, prefix) {
+                    let j = i + prefix.len()
+                    while j < raw.len() && (is_word(raw.byte(j)) || raw.byte(j) == 45) { j += 1 }
+                    if j > i + prefix.len() { end = j }
+                    break
                 }
             }
             if end > i {

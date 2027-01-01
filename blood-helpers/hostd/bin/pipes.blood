@@ -3,6 +3,7 @@ namespace hostd_bin
 priv linear struct Pipe {
     key: str
     process: provider_child.StreamChild
+    stream: Option<supervisor_host_providers.ProviderStream>
 }
 
 priv fn queue_frame(mut session: Session, frame: str) -> bool {
@@ -19,7 +20,7 @@ priv fn spawn_pipe(
     if owner.sessions.len() >= 64 { return .Err(failed("Too many active processes.")) }
     let child = provider_child.StreamChild.spawn(cmd) catch { _ => return .Err(failed("Could not launch process.")) }
     if session.one_shot && session.input.is_empty() { child.close_stdin() }
-    pipes.push_linear(Pipe { key: key.clone(), process: move child })
+    pipes.push_linear(Pipe { key: key.clone(), process: move child, stream: std.mem.replace(mut session.stream, .None) })
     owner.sessions.insert(key.clone(), move session)
     .Ok(())
 }
@@ -29,6 +30,20 @@ priv fn awaiting_write(s: Session) -> bool {
 }
 
 priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>) -> Result<Vec<str>, str>
+    needs { provider_child.Native, std.sys.ProcSys, std.sys.Process, std.sys.Clock, supervisor_host_providers.StreamSocket, hostd_transport.NetNative } {
+    if std.mem.replace(mut pipe.stream, .None) is .Some(stream) {
+        defer { pipe.stream = .Some(move stream) }
+        let frames = std.mem.replace(mut session.input, [])
+        let held = std.mem.replace(mut session.held, [])
+        let lines = service_stdio(mut pipe, mut session, mut scratch)?
+        let fresh = stream.pump(lines, frames, mut scratch, hostd_core.now_unix_ms())?
+        held.append_move(move fresh)
+        return .Ok(held)
+    }
+    service_stdio(mut pipe, mut session, mut scratch)
+}
+
+priv fn service_stdio(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>) -> Result<Vec<str>, str>
     needs { provider_child.Native, std.sys.ProcSys, std.sys.Process } {
     if session.sent < session.input.len() {
         let n = pipe.process.write_some(session.input[session.sent..session.input.len()]) catch {
@@ -46,7 +61,13 @@ priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>)
             if session.one_shot { pipe.process.close_stdin() }
         }
     }
-    let _ = pipe.process.read_available(true, mut scratch[0..65536]) catch { std.sys.IoError { .. } => 0u64 }
+    let errors = pipe.process.read_available(true, mut scratch[0..65536]) catch { std.sys.IoError { .. } => 0u64 }
+    let version = session.one_shot && session.method == "version"
+    let limit = helper_output_limit(session)
+    if version && errors > 0 {
+        if errors + session.tail.len() > limit { return .Err("Version probe output too large.") }
+        session.tail.append_move(scratch[0..errors].to_vec())
+    }
     if awaiting_write(session) { return .Ok([]) }
     if !session.held.is_empty() { return .Ok(std.mem.replace(mut session.held, [])) }
     let n = pipe.process.read_available(false, mut scratch[0..65536]) catch {
@@ -56,9 +77,9 @@ priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>)
     let lines: Vec<str> = []
     if session.one_shot {
         if n > 0 {
-            if n + session.tail.len() > (if session.method == "listAcpRegistry" { 12582912 } else { 2097152 }) { return .Err("Helper output too large.") }
+            if n + session.tail.len() > limit { return .Err("Helper output too large.") }
             session.tail.append_move(scratch[0..n].to_vec())
-        } else if (try pipe.process.status()) is .Ok(.Some(status)) {
+        } else if (!version || errors == 0) && (try pipe.process.status()) is .Ok(.Some(status)) {
             if !(status is .Code(0)) {
                 if session.method != "importTransfer" { return .Err("Helper failed.") }
                 let fault = if status is .Code(3) { "invalid-package" } else { "import-failed" }
@@ -76,8 +97,9 @@ priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>)
     read_frames(mut session.pending, scratch[0..n])
 }
 
-priv fn close_pipe(move pipe: Pipe) needs { std.sys.Process, provider_child.Native } {
-    let Pipe { process, .. } = move pipe
+priv fn close_pipe(move pipe: Pipe) needs { std.sys.Process, provider_child.Native, hostd_transport.NetNative } {
+    let Pipe { process, stream, .. } = move pipe
+    if move stream is .Some(client) { supervisor_host_providers.ProviderStream.close(move client) }
     provider_child.StreamChild.abort(move process)
 }
 
@@ -91,4 +113,29 @@ priv fn read_frames(mut pending: streams.LineBuffer, chunk: [u8]) -> Result<Vec<
         if !line.is_empty() { lines.push(line) }
     }
     .Ok(lines)
+}
+
+// A REST reply includes a base64 body plus headers. Direct CLI output
+// carries the diff without an envelope. Keep unrelated helpers at 2 MiB.
+priv fn helper_output_limit(s: Session) -> u64 {
+    match s.method {
+        "version" => 65536,
+        "listAcpRegistry" => 12582912,
+        "forgeRequest" | "forgeMergePrAtHead" | "forgeGetPrForBranch" => {
+            if !s.before.copy_at("source").is_true("reviewCli") { forge_http.MAX_REPLY_BYTES }
+            else if s.before.is_text("operation", "diff") { supervisor_host_forges.FORGE_MAX_DIFF_BYTES }
+            else { 2097152 }
+        },
+        "forgeLocalDiff" => supervisor_host_forges.FORGE_MAX_DIFF_BYTES,
+        _ => 2097152,
+    }
+}
+
+test "forge output admits encoded diffs and retains ordinary helper limits" {
+    let s = Session { method: "forgeRequest", one_shot: true, ticket: 1 }
+    assert helper_output_limit(s) == forge_http.MAX_REPLY_BYTES
+    s.method = "forgeLocalDiff"
+    assert helper_output_limit(s) == supervisor_host_forges.FORGE_MAX_DIFF_BYTES
+    s.method = "readLiveQuota"
+    assert helper_output_limit(s) == 2097152
 }

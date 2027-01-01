@@ -6,7 +6,7 @@ pub fn dispatch_experiment_tool(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     if name != "manage_experiment" { return .None }
     let action = arg_str(args, "action")
     if action == "launch" || action == "judge" || action == "merge" || action == "publish" || action == "cleanup" {
@@ -14,20 +14,13 @@ pub fn dispatch_experiment_tool(
             return .Some(.Err("Experiment workflows require a verified calling thread."))
         }
         return match env.desktop_hook {
+            .Live => {
+                let input = args.clone()
+                input.set("callerThreadId", .maybe(identity.thread_id))
+                .Some(worker_request(env, "experiment-workflow", input))
+            },
             .Unavailable => .Some(.Err("Experiment workflows require an owning Poracode desktop client.")),
         }
     }
-    if action == "cancel_judge" {
-        return .Some(call_supervisor(env, "cancelExperimentJudge", args))
-    }
-    .Some(match action {
-        "list" => read_db_op(env, "read_experiments", hostdb.J.object()),
-        "get" => {
-            let eid = match req_str(args, "experimentId") { .Ok(v) => v, .Err(e) => return .Some(.Err(e)) }
-            let p = hostdb.J.object()
-            p.set_text("id", eid)
-            read_db_op(env, "read_experiment", p)
-        },
-        _ => call_supervisor(env, "manageExperiment", args),
-    })
+    .Some(.Err("This experiment action is unavailable on this host."))
 }

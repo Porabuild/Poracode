@@ -35,3 +35,87 @@ test "bitbucket_and_azure_url_builders" {
     let url = azure_api_url("https://dev.azure.com/org/", "/$prefix/pullrequests", [("status", "active")])
     assert(url.contains("api-version=7.1") && url.contains("status=active"))
 }
+
+test "resolve only known or explicitly configured forge authorities" {
+    let .Some(gh) = resolve_source("git@github.com:org/pr.git", []) else { assert false; return }
+    assert gh.is_true("reviewCli") && gh.is_text("repository", "org/pr")
+    let .Some(gl) = resolve_source("https://gitlab.com/group/sub/pr.git", []) else { assert false; return }
+    assert gl.is_text("forge", "gitlab") && gl.is_text("repository", "group/sub/pr")
+    let .Some(az) = resolve_source("git@ssh.dev.azure.com:v3/org/project/repo", []) else { assert false; return }
+    assert az.is_text("forge", "azure-devops") && az.is_text("host", "https://dev.azure.com/org")
+    assert az.is_text("repository", "project/repo")
+    let .Some(web) = resolve_source("https://dev.azure.com/org/project/_git/repo", []) else { assert false; return }
+    assert web.same(az)
+    let env: Vec<(str, str)> = [("GITEA_HOST", "git.test"), ("GITEA_TOKEN", "fixture")]
+    let .Some(private) = resolve_source("git@git.test:org/repo", env) else { assert false; return }
+    assert private.is_text("forge", "gitea") && authorization(private, env) == .Some("token fixture")
+    assert !private.serde().contains("fixture")
+    for remote in ["https://github.com.evil.test/a/b", "https://git.test:9000/a/b", "https://git.test/%2e%2e/b",
+        "git@git.test:a/b%2Fc", "git@git.test:a/b%5Cc", "https://git.test/a/b?host=foreign", "https://git.test/a/-b"] {
+        assert resolve_source(remote, env).is_none()
+    }
+    assert authorization(private, [("GITEA_TOKEN", "fixture")]).is_none()
+}
+
+test "forge REST requests bind path and credentials to the resolved source" {
+    let env: Vec<(str, str)> = [("BITBUCKET_ACCESS_TOKEN", "fixture"), ("AZURE_DEVOPS_EXT_PAT", "az"), ("GITLAB_TOKEN", "gl")]
+    let req = hostdb.parse_json(r#"{"operation":"details","prNumber":21}"#)?
+    let .Some(gl) = resolve_source("git@gitlab.com:a/b/c", env) else { assert false; return }
+    let .Ok(read) = rest_input(gl, req, env) else { assert false; return }
+    assert read.is_text("url", "https://gitlab.com/api/v4/projects/a%2Fb%2Fc/merge_requests/21")
+    assert read.copy_at("headers").is_text("Authorization", "Bearer gl")
+    let .Some(bb) = resolve_source("https://bitbucket.org/a/b", env) else { assert false; return }
+    let .Ok(other) = rest_input(bb, req, env) else { assert false; return }
+    assert other.is_text("url", "https://api.bitbucket.org/2.0/repositories/a/b/pullrequests/21")
+    assert other.copy_at("headers").is_text("Authorization", "Bearer fixture")
+    req.set_text("operation", "merge")
+    req.set_text("method", "squash")
+    req.set_text("expectedHeadSha", "1234567890123456789012345678901234567890")
+    assert rest_input(gl, req, env).is_err()
+    req.set("admin", .Bool(false))
+    assert rest_input(bb, req, env).is_err()
+    let .Ok(merge) = rest_input(gl, req, env) else { assert false; return }
+    let data = hostdb.parse_json(merge.text_at("body"))?
+    assert merge.is_text("method", "PUT") && data.is_true("squash") && data.same_as("sha", req, "expectedHeadSha")
+    let .Some(az) = resolve_source("https://dev.azure.com/org/project/_git/repo", env) else { assert false; return }
+    let .Ok(complete) = rest_input(az, req, env) else { assert false; return }
+    let body = hostdb.parse_json(complete.text_at("body"))?
+    assert complete.is_text("method", "PATCH") && body.copy_at("lastMergeSourceCommit").same_as("commitId", req, "expectedHeadSha")
+    assert body.copy_at("completionOptions").bool_at("bypassPolicy") == .Some(false)
+}
+
+test "forge response readers preserve source heads and reject failed or changed observations" {
+    let samples: [(str, str); 4] = [
+        ("gitlab", r#"{"iid":2,"state":"opened","sha":"abc","source_branch":"feat","target_branch":"main","head_pipeline":{"status":"success"}}"#),
+        ("gitea", r#"{"number":2,"state":"open","head":{"ref":"feat","sha":"abc"},"base":{"ref":"main"}}"#),
+        ("bitbucket", r#"{"id":2,"state":"OPEN","source":{"branch":{"name":"feat"},"commit":{"hash":"abc"}},"destination":{"branch":{"name":"main"}}}"#),
+        ("azure-devops", r#"{"pullRequestId":2,"status":"active","sourceRefName":"refs/heads/feat","targetRefName":"refs/heads/main","lastMergeSourceCommit":{"commitId":"abc"}}"#),
+    ]
+    for (kind, raw) in samples {
+        let req = hostdb.parse_json(r#"{"operation":"details","prNumber":2,"watching":true}"#)?
+        req.set("source", hostdb.record([("forge", .string(kind)), ("repository", .Str("a/b"))]))
+        let result = hostdb.record([("status", .Int(200)), ("ok", .Bool(true)), ("bodyBase64", .Str(std.enc.base64_str(std.bytes.of_str(raw), .Standard)))])
+        let .Some(pr) = rest_response(req, result) else { assert false; return }
+        assert pr.is_text("headRefOid", "abc") && pr.is_text("headRefName", "feat") && pr.is_text("state", "OPEN")
+        req.set("prNumber", .Int(3))
+        assert rest_response(req, result).is_none()
+        result.set("status", .Int(403))
+        req.set("prNumber", .Int(2))
+        assert rest_response(req, result).is_none()
+    }
+}
+
+test "credential scoping preserves deployment case and binds Azure organizations case-insensitively" {
+    let gitlab: Vec<(str, str)> = [("GITLAB_HOST", "HTTPS://GIT.EXAMPLE/Team/"), ("GITLAB_TOKEN", "test")]
+    let .Some(source) = resolve_source("git@git.example:Team/Org/Repo.git", gitlab) else { assert false; return }
+    assert source.is_text("host", "https://git.example/Team") && source.is_text("repository", "Org/Repo")
+    assert authorization(source, gitlab) == .Some("Bearer test")
+    assert resolve_source("git@git.example:team/Org/Repo.git", gitlab).is_none()
+    let azure: Vec<(str, str)> = [("AZURE_DEVOPS_ORG_SERVICE_URL", "HTTPS://Dev.Azure.Com/MixedOrg/"), ("AZURE_DEVOPS_EXT_PAT", "fixture")]
+    let .Some(org) = resolve_source("https://dev.azure.com/MixedOrg/Proj/_git/Repo", azure) else { assert false; return }
+    assert org.is_text("host", "https://dev.azure.com/MixedOrg") && authorization(org, azure).is_some()
+    let .Some(same) = resolve_source("git@ssh.dev.azure.com:v3/mixedorg/Proj/Repo", azure) else { assert false; return }
+    assert authorization(same, azure).is_some()
+    let .Some(other) = resolve_source("git@ssh.dev.azure.com:v3/OtherOrg/Proj/Repo", azure) else { assert false; return }
+    assert authorization(other, azure).is_none()
+}

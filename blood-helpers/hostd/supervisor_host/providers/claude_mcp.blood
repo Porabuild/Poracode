@@ -115,21 +115,29 @@ pub fn stage_claude_mcp_config(
     if servers.keys().is_empty() { return .Ok(.None) }
     let root = hostdb.J.object()
     root.set("mcpServers", move servers)
-    let contents = root.serde()
+    .Ok(.Some(stage_launch_contents(temp_dir, root.serde())?))
+}
+
+priv fn stage_launch_contents(temp_dir: str, contents: str) -> Result<str, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
     let .Some(id) = oscrypto.uuid() else {
         return .Err("Failed to allocate private MCP config filename.")
     }
-    let dir = "$temp_dir/poracode-claude-mcp-$id"
+    let dir = hostd_core.join_host(temp_dir, "poracode-session-$id")
     if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) {
         return .Err("Failed to create private MCP config directory.")
     }
-    let _ = hostd_core.FsNative.chmod_private(std.bytes.of_str(dir), 1)
-    let file_path = "$dir/mcp.json"
+    if hostd_core.FsNative.chmod_private(std.bytes.of_str(dir), 1) != 1 {
+        remove_quiet(dir)
+        return .Err("Cannot protect MCP configuration directory.")
+    }
+    let file_path = hostd_core.join_host(dir, "mcp.json")
     let fd = hostd_core.FsNative.open_nofollow(
         std.bytes.of_str(file_path),
         hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL
     )
     if fd < 0 {
+        remove_quiet(dir)
         return .Err("Failed to create private MCP config file.")
     }
     let wrote = hostd_core.write_all_at(fd, 0, std.bytes.of_str(contents))
@@ -138,8 +146,11 @@ pub fn stage_claude_mcp_config(
         remove_staged_claude_mcp_config(file_path)
         return .Err("Failed to write private MCP config file.")
     }
-    let _ = hostd_core.FsNative.chmod_private(std.bytes.of_str(file_path), 0)
-    .Ok(.Some(file_path))
+    if hostd_core.FsNative.chmod_private(std.bytes.of_str(file_path), 0) != 1 {
+        remove_staged_claude_mcp_config(file_path)
+        return .Err("Cannot protect MCP configuration.")
+    }
+    .Ok(file_path)
 }
 
 priv fn remove_quiet(path: str) needs { std.sys.Fs } {

@@ -1,0 +1,173 @@
+namespace hostd_bin
+
+priv fn unc_location(distro: str, linux: str) -> str {
+    let first: u64 = 0
+    while first < linux.len() && linux.byte(first) == 47 { first += 1 }
+    let rest = std.text.replace(linux[first..linux.len()].clone(), "/", "\\")
+    "\\\\wsl.localhost\\$distro\\$rest"
+}
+
+priv fn project_translation(distro: str, windows: str) -> Result<hostdb.J, str> {
+    if windows.contains("\0") { return .Err("windowsPath must not contain NUL bytes") }
+    let linux = ""
+    if hostd_repositories.parse_wsl_unc_path(windows) is .Some((parsed, path)) {
+        if parsed != distro { return .Err("UNC path distro '$parsed' does not match target distro '$distro'") }
+        linux = path
+    } else {
+        if windows.len() < 2 || windows.byte(1) != 58 ||
+            (windows.len() > 2 && windows.byte(2) != 47 && windows.byte(2) != 92) {
+            return .Err("Unsupported Windows path.")
+        }
+        let drive = std.text.ascii_lower_str(windows[0..1].clone())
+        if drive.byte(0) < 97 || drive.byte(0) > 122 { return .Err("Invalid Windows drive.") }
+        let components: Vec<str> = ["/mnt", drive]
+        for part in std.text.replace(windows[2..windows.len()].clone(), "\\", "/").split("/") {
+            if !part.is_empty() { components.push(part.clone()) }
+        }
+        linux = std.text.join(components, "/")
+    }
+    let unc = unc_location(distro, linux)
+    let host = unc.clone()
+    if linux.starts_with("/mnt/") && linux.len() >= 6 && linux.byte(5) >= 97 && linux.byte(5) <= 122 &&
+        (linux.len() == 6 || linux.byte(6) == 47) {
+        let segments: Vec<str> = []
+        for part in linux[6..linux.len()].clone().split("/") { if !part.is_empty() { segments.push(part.clone()) } }
+        let drive = std.text.upper(linux[5..6].clone())
+        host = "$drive:\\${std.text.join(segments, "\\")}"
+    }
+    .Ok(hostdb.record([("kind", .Str("wsl")), ("distro", .string(distro)), ("linuxPath", .Str(linux)),
+        ("uncPath", .Str(unc)), ("hostFsPath", .Str(host))]))
+}
+
+priv fn wsl_command_spec(distro: str, doc: hostdb.J) -> Result<hostdb.J, str> {
+    let binary = match doc.text_at("tool") {
+        "wslexec" | "poracode-wslexec" => "poracode-wslexec",
+        "wslfs" | "poracode-wslfs" => "poracode-wslfs",
+        _ => return .Err("Unsupported WSL helper tool."),
+    }
+    let path = doc.text_at("stagedPath")
+    if !path.starts_with("/") || path.contains("\0") { return .Err("Expected absolute Linux stagedPath.") }
+    for part in path.split("/") { if part == ".." { return .Err("stagedPath must not contain '..' segments") } }
+    if !path.ends_with("/$binary") {
+        let end = path.len()
+        while end > 0 && path.byte(end-1) == 47 { end -= 1 }
+        path = "${path[0..end]}/$binary"
+    }
+    let args: Vec<str> = ["-d", distro.clone(), "--exec", path]
+    if doc.has("args") {
+        let .Some(values) = doc.array_at("args") else { return .Err("Expected argument list.") }
+        for item in values {
+            let .Some(value) = item.as_str() else { return .Err("Expected string argument.") }
+            if value.contains("\0") { return .Err("WSL command argument must not contain NUL bytes") }
+            args.push(value.to_owned())
+        }
+    }
+    .Ok(hostdb.record([("program", .Str("wsl.exe")), ("args", .strings(args))]))
+}
+
+priv fn staging_request(doc: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.ProcSys, provider_child.Native,
+        hostd_core.FsNative, oscrypto.Native, oscrypto.Digests } {
+    let op = doc.text_at("op")
+    if op == "ping" { return .Ok(hostdb.J.object()) }
+    if op == "stage" || op == "prune" {
+        let root = doc.text_at("stagingRoot")
+        if root.contains("\0") || !std.path.is_abs_in(std.path.host_flavor(), root) || hostd_core.has_parent_segment(root) {
+            return .Err("Expected absolute staging root.")
+        }
+        if op == "stage" { return stage_helpers(root, doc.copy_at("artifacts")) }
+        let .Some(count) = doc.unsigned_at("keepCount") else { return .Err("Invalid keepCount.") }
+        return prune_helpers(root, count)
+    }
+    let distro = doc.text_at("distro")
+    if !hostd_repositories.validate_distro_name(distro) { return .Err("Invalid WSL distro name.") }
+    match op {
+        "uncPath" => {
+            let .Some(linux) = doc.owned_at("linuxPath") else { return .Err("Missing linuxPath.") }
+            if linux.contains("\0") { return .Err("Linux path must not contain NUL bytes") }
+            let unc = unc_location(distro, linux)
+            .Ok(hostdb.record([("distro", .Str(distro)), ("linuxPath", .Str(linux)), ("uncPath", .Str(unc))]))
+        },
+        "projectLocation" => project_translation(distro, doc.text_at("windowsPath")),
+        "wslCommandSpec" => wsl_command_spec(distro, doc),
+        "hostAccess" => wsl_host_access(distro, doc),
+        _ => .Err("Unknown WSL staging operation."),
+    }
+}
+
+priv fn staging_reply(data: [u8]) -> hostdb.J
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.ProcSys, provider_child.Native,
+        hostd_core.FsNative, oscrypto.Native, oscrypto.Digests } {
+    let invalid_json = hostdb.record([("ok", .Bool(false)), ("error", .Str("invalid JSON request"))])
+    let text = std.text.from_utf8_slice(data) catch { std.Malformed { .. } => return invalid_json }
+    let .Some(doc) = hostdb.read_json(text) else { return invalid_json }
+    let result = match staging_request(doc) {
+        .Ok(v) => { v.set("ok", .Bool(true)); v },
+        .Err(reason) => hostdb.record([("ok", .Bool(false)), ("error", .Str(reason))]),
+    }
+    if doc.has("id") { result.set("id", doc.copy_at("id")) }
+    result
+}
+
+// Bound the buffered line even while draining an oversized request. EOF
+// dispatches a final unterminated line just like the native JSONL server.
+priv fn serve_wsl_staging() -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.ProcSys, provider_child.Native,
+        hostd_core.FsNative, hostd_core.SignalNative, std.sys.Stdio, oscrypto.Native, oscrypto.Digests } {
+    let buf = Vec.filled<u8>(8192, 0)
+    let line: Vec<u8> = []
+    let limit: u64 = 1048576
+    let whitespace = true
+    loop {
+        let n = hostd_core.SignalNative.stdin_read(mut buf[0..8192])
+        if n < 0 { return 1 }
+        let count = if n == 0 { 1u64 } else { n.to_u64() }
+        for i in 0..count {
+            if n > 0 {
+                let b = buf[i]
+                if line.len() <= limit { line.push(b) }
+                if !std.text.is_ascii_space(b) { whitespace = false }
+                if b != 10 { continue }
+            }
+            if line.len() > limit {
+                if println_safe("{\"ok\":false,\"error\":\"request exceeded 1048576 byte limit\"}") != 0 { return 1 }
+            } else if !whitespace {
+                if println_safe(staging_reply(line).serde()) != 0 { return 1 }
+            }
+            line.clear()
+            whitespace = true
+        }
+        if n == 0 { return 0 }
+    }
+}
+
+test "WSL project locations preserve Unicode and reject paths into another distro" {
+    let .Ok(project) = project_translation("Ubuntu 24.04", "C:\\Work\\Pōrā") else { assert false; return }
+    assert project.is_text("linuxPath", "/mnt/c/Work/Pōrā")
+    assert project.is_text("hostFsPath", "C:\\Work\\Pōrā")
+    assert project.is_text("uncPath", "\\\\wsl.localhost\\Ubuntu 24.04\\mnt\\c\\Work\\Pōrā")
+    assert project_translation("Other", project.text_at("uncPath")).is_err()
+    assert project_translation("Ubuntu", "C:relative").is_err()
+    let .Ok(unc) = project_translation("Ubuntu", "\\\\wsl.localhost\\Ubuntu\\home\\me") else { assert false; return }
+    assert unc.is_text("linuxPath", "/home/me") && unc.text_at("hostFsPath") == unc.text_at("uncPath")
+}
+
+test "WSL helper commands preserve argv and reject traversal" {
+    let doc = hostdb.record([("tool", .Str("wslexec")), ("stagedPath", .Str("/root/helpers/")),
+        ("args", .strings(["--hello", "a b"]))])
+    let .Ok(spec) = wsl_command_spec("Test", doc) else { assert false; return }
+    assert spec.is_text("program", "wsl.exe")
+    assert spec.copy_at("args").serde() == hostdb.J.strings(["-d", "Test", "--exec", "/root/helpers/poracode-wslexec", "--hello", "a b"]).serde()
+    doc.set_text("stagedPath", "/root/../helper")
+    assert wsl_command_spec("Test", doc).is_err()
+}
+
+test "staged artifacts reject duplicate destinations and invalid names" {
+    let a = hostdb.record([("name", .Str("poracode-hook")), ("sourcePath", .Str("hook"))])
+    assert staging_inputs(.Arr([a.clone()])) is .Ok(items) && items.len() == 1
+    assert staging_inputs(.Arr([a.clone(), a.clone()])).is_err()
+    for bad in ["../bad", "", "nul", "x:y", "a/b", "dir\\file", ".."] {
+        a.set_text("name", bad)
+        assert staging_inputs(.Arr([a.clone()])).is_err()
+    }
+}

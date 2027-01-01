@@ -1,0 +1,185 @@
+namespace hostd_app_controls
+
+priv fn spawn_run(env: AppControlsEnv, identity: McpThreadIdentity, parent: hostdb.J, task: hostdb.J)
+    -> Result<hostdb.J, str> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    let .Some(access) = env.access else { return .Err("Crossagents registry unavailable.") }
+    let prompt = req_str(task, "prompt")?
+    if prompt.len() > 50000 || prompt.trim().is_empty() { return .Err("Invalid delegation prompt.") }
+    let label = task.owned_at("name") ?? "Delegated task"
+    if label.len() > 256 { return .Err("Task label too long.") }
+    let .Some(run) = oscrypto.uuid() else { return .Err("Could not allocate run.") }
+    let .Some(child) = oscrypto.uuid() else { return .Err("Could not allocate child session.") }
+    let config = hostdb.J.object()
+    let source = parent.copy_at("config")
+    let read_only = task.is_true("readOnly")
+    let provider = task.owned_at("provider") ?? parent.text_at("agentKind")
+    if supervisor_host_crossagent.Crew.parse(source) is .Some(crew) {
+        let role = task.text_at("role")
+        if role.is_empty() && crew.crew_only { return .Err("A crew role is required.") }
+        if !role.is_empty() {
+            let selected = for item in crew.roles { if item.matches(role) { break true } } else { false }
+            if !selected { return .Err("Unknown crew role.") }
+            for item in crew.roles {
+                if item.matches(role) {
+                    provider = item.selection.provider.clone()
+                    read_only = read_only || item.no_edits
+                    config = item.selection.configured_json()
+                    config.drop("provider")
+                    break
+                }
+            }
+        }
+    } else if task.has("role") { return .Err("This thread has no crew.") }
+    if !config.has("model") {
+        for key in ["model", "runtimeVariant", "fast"] {
+            if task.has(key) { config.set(key, task.copy_at(key)) }
+            else if parent.is_text("agentKind", provider) && source.has(key) { config.set(key, source.copy_at(key)) }
+        }
+        if task.has("reasoning") { config.set("effort", task.copy_at("reasoning")) }
+    }
+    let input = hostdb.record([("projectId", parent.copy_at("projectId")), ("agentKind", .string(provider)),
+        ("prompt", .string(prompt)), ("config", move config), ("readOnly", .Bool(read_only))])
+    if !parent.text_at("worktreePath").is_empty() { input.set("existingWorktreePath", parent.copy_at("worktreePath")) }
+    let accepted = access.with_mutex { mut state => {
+        let valid = for scope in state.scopes.scopes {
+            if scope.role == .Crossagents && scope.grant_id == identity.grant && !scope.revoked &&
+                !scope.identity.is_disabled("spawn_agent") { break true }
+        } else { false }
+        if !valid || state.stopped || state.runs.len() >= 128 { return false }
+        let count: u64 = 0
+        let live: u64 = 0
+        for saved in state.runs {
+            if saved.grant != identity.grant { continue }
+            count += 1
+            if saved.status == "running" || saved.status == "starting" { live += 1 }
+        }
+        if count >= 64 || live >= 8 { return false }
+        state.runs.push(DelegationRun { grant: identity.grant.clone(), id: run.clone(), child: child.clone(), label: label.clone() })
+        true
+    } }
+    if !accepted { return .Err("Delegation grant expired or run limit reached.") }
+    let started = start_agent_thread(env, input, identity, .Some(child.clone()))
+    access.with_mutex { mut state => finish_registration(mut state, run, started) }?
+    .Ok(hostdb.record([("run_id", .string(run)), ("name", .string(label)), ("status", .Str("running"))]))
+}
+
+priv fn spawn_runs(env: AppControlsEnv, identity: McpThreadIdentity, parent: hostdb.J, args: hostdb.J, background: bool)
+    -> Result<hostdb.J, str> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    let replies = hostdb.J.array()
+    let ids = hostdb.J.array()
+    if args.has("tasks") {
+        let .Some(tasks) = args.array_at("tasks") else { return .Err("Invalid delegation batch.") }
+        if tasks.is_empty() || tasks.len() > 64 { return .Err("Invalid delegation batch size.") }
+        let defaults = args.clone()
+        defaults.drop("tasks")
+        for task in tasks {
+            let row = match spawn_run(env, identity, parent, deep_merge_patch(defaults, task)) {
+                .Ok(value) => value, .Err(message) => hostdb.record([("error", .Str(message))]),
+            }
+            if row.has("run_id") { ids.push(row.copy_at("run_id")) }
+            replies.push(move row)
+        }
+    } else {
+        let row = spawn_run(env, identity, parent, args)?
+        ids.push(row.copy_at("run_id"))
+        replies.push(move row)
+    }
+    if !background && !args.is_true("background") && ids.len() == replies.len() {
+        let query = hostdb.record([("run_ids", ids), ("timeout_s", args.copy_at("timeout_s"))])
+        return run_action(env, identity, "wait_for_agent", query)
+    }
+    if !args.has("tasks") { return .Ok(replies.lift_item(0)) }
+    .Ok(replies)
+}
+
+priv fn run_action(env: AppControlsEnv, identity: McpThreadIdentity, name: str, args: hostdb.J)
+    -> Result<hostdb.J, str> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
+    let .Some(access) = env.access else { return .Err("Crossagents registry unavailable.") }
+    let wait = name == "wait_for_agent" || name == "wait_for_agents"
+    let ids: Vec<str> = []
+    if args.str_at("run_id") is .Some(id) { ids.push(id.to_owned()) }
+    if wait {
+        for item in args.array_at("run_ids") ?? [] {
+            if item.as_str() is .Some(id) && !ids.contains(id) { ids.push(id.to_owned()) }
+        }
+    }
+    if ids.is_empty() && name != "list_runs" { return .Err("run_id is required.") }
+    let until = hostd_core.now_unix_ms() + std.num.min(480u64, args.unsigned_at("timeout_s") ?? 480) * 1000
+    loop {
+        let runs: Vec<DelegationRun> = access.with_mutex { mut state => {
+            [run.clone() for run in state.runs if run.grant == identity.grant && (ids.is_empty() || ids.contains(run.id))]
+        } }
+        if !ids.is_empty() && runs.len() != ids.len() { return .Err("Unknown run for this parent.") }
+        let results = hostdb.J.array()
+        let done: u64 = 0
+        for run in runs {
+            let payload = hostdb.record([("threadId", .string(run.child)), ("terminalInstanceId", .string(run.generation))])
+            if (name == "cancel" || name == "steer_agent") && run.status != "running" { return .Err("Run is not active.") }
+            if name == "cancel" {
+                let _ = call_supervisor(env, "closeThread", payload)?
+                access.with_mutex { mut state => {
+                    for i in 0..state.runs.len() { if state.runs[i].id == run.id { state.runs[i].cancelled = true } }
+                } }
+                return .Ok(hostdb.record([("run_id", .string(run.id)), ("cancelled", .Bool(true))]))
+            }
+            if name == "steer_agent" {
+                payload.set_text("prompt", req_str(args, "prompt")?)
+                return call_supervisor(env, "setPendingSteer", payload)
+            }
+            let status = if run.cancelled { "cancelled" } else { run.status.clone() }
+            let response = hostdb.record([("run_id", .string(run.id)), ("name", .string(run.label)), ("status", .string(status))])
+            if status != "running" && status != "starting" { done += 1 }
+            if name != "list_runs" {
+                response.set_text("output", run.output)
+                response.set("truncated", .Bool(run.truncated))
+            }
+            results.push(move response)
+        }
+        if !wait || done == runs.len() || (done > 0 && args.is_text("wait_mode", "any")) || hostd_core.now_unix_ms() >= until {
+            if name != "list_runs" && results.len() == 1 { return .Ok(results.lift_item(0)) }
+            return .Ok(results)
+        }
+        if hostd_core.SignalNative.wait(200) == 1 { return .Err("Host stopping.") }
+    }
+}
+
+// A malformed or late owner reply must release its starting slot. If the
+// runtime already confirmed its generation, arrange generation-bound cleanup.
+priv fn finish_registration(mut state: AppControlsState, run: str, started: Result<hostdb.J, str>) -> Result<(), str> {
+    let confirmed = false
+    defer {
+        if !confirmed {
+            for i in 0..state.runs.len() {
+                if state.runs[i].id == run { state.runs[i].grant = "" }
+            }
+            state.runs.retain { saved => saved.id != run || !saved.generation.is_empty() }
+        }
+    }
+    let reply = match started { .Ok(value) => value, .Err(err) => return .Err(err.clone()) }
+    let generation = req_str(reply.copy_at("result"), "terminalInstanceId")?
+    for i in 0..state.runs.len() {
+        if state.runs[i].id != run { continue }
+        if !state.runs[i].generation.is_empty() && state.runs[i].generation != generation {
+            return .Err("Delegated generation changed.")
+        }
+        state.runs[i].generation = generation.clone()
+        confirmed = true
+        return .Ok(())
+    }
+    .Err("Delegation grant expired.")
+}
+
+test "failed or malformed delegation admissions free the starting slot" {
+    let state = AppControlsState.new("secret", "1")
+    let run = DelegationRun { id: "run", label: "task", child: "child", grant: "grant" }
+    state.runs.push(run.clone())
+    assert finish_registration(mut state, "run", .Ok(hostdb.J.object())).is_err()
+    assert state.runs.is_empty()
+    state.runs.push(run.clone())
+    assert finish_registration(mut state, "run", .Err("expired")).is_err()
+    assert state.runs.is_empty()
+    run.generation = "admitted"
+    state.runs.push(run)
+    assert finish_registration(mut state, "run", .Ok(hostdb.J.object())).is_err()
+    assert state.runs.len() == 1 && state.runs[0].grant.is_empty() && state.runs[0].generation == "admitted"
+}

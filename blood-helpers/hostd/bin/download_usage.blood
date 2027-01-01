@@ -1,0 +1,108 @@
+namespace hostd_bin
+
+priv fn usage_plan(doc: hostdb.J, now: u64) -> Result<(TransferRequest, u64), str> {
+    for key in doc.keys() {
+        let value = doc.copy_at(key)
+        let valid = match key {
+            "url" | "method" | "redirect" => value.is_str(),
+            "headers" => value.is_object(),
+            "body" | "bodyBase64" => value.is_null() || value.is_str(),
+            "timeoutMs" | "maxResponseBytes" => value.is_null() || value.as_unsigned().is_some(),
+            _ => false,
+        }
+        if !valid { return .Err("invalid-request") }
+    }
+    let .Some(raw) = doc.owned_at("url") else { return .Err("invalid-request") }
+    let timeout = doc.unsigned_at("timeoutMs") ?? 15000
+    let limit = doc.unsigned_at("maxResponseBytes") ?? 33554432
+    let redirect = doc.owned_at("redirect") ?? "follow"
+    if redirect != "follow" && redirect != "manual" && redirect != "error" { return .Err("invalid-request") }
+    if timeout == 0 || timeout > 120000 { return .Err("invalid-timeout") }
+    if limit == 0 || limit > 33554432 { return .Err("invalid-response-limit") }
+    let url = transfer_url(raw, false)?
+    let method = doc.owned_at("method") ?? "GET"
+    if method != "GET" && method != "POST" { return .Err("unsupported-method") }
+    let body: Option<Vec<u8>> = .None
+    if doc.str_at("body") is .Some(text) { body = .Some(std.bytes.of_str(text)) }
+    if doc.str_at("bodyBase64") is .Some(encoded) {
+        if body.is_some() { return .Err("invalid-request") }
+        body = hostd_core.strict_base64_decode(encoded)
+        if body.is_none() { return .Err("invalid-request") }
+    }
+    if body is .Some(bytes) && bytes.len() > 2097152 { return .Err("request-too-large") }
+    if method == "GET" && body.is_some() { return .Err("invalid-request") }
+    let fields = doc.copy_at("headers")
+    if fields.len() > 128 { return .Err("too-many-headers") }
+    let headers: Vec<(str, str)> = []
+    let size: u64 = 0
+    for name in fields.keys() {
+        let .Some(value) = fields.owned_at(name) else { return .Err("invalid-request") }
+        size += name.len() + value.len()
+        if size > 65536 { return .Err("headers-too-large") }
+        if !wire.header_token(name) || !transport.valid_value(value) { return .Err("invalid-header") }
+        match std.text.ascii_lower_str(name) {
+            "host" | "connection" | "content-length" | "transfer-encoding" | "proxy-authorization" => return .Err("invalid-header"),
+            _ => headers.push((name.clone(), value)),
+        }
+    }
+    .Ok((TransferRequest { url, method, headers, body, redirect, deadline: now.saturating_add(timeout * 1000000) }, limit))
+}
+
+priv fn usage_request(doc: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Env, hostd_transport.NetNative, hostd_core.FsNative, oscrypto.Digests } {
+    let (plan, limit) = usage_plan(doc, std.sys.Clock.now())?
+    let sink = TransferSink { limit }
+    let head = run_transfer(mut plan, mut sink)?
+    let out = hostdb.record([("status", .unsigned(head.status)), ("headers", head.fields),
+        ("bodyBase64", .Str(std.enc.base64_str(sink.data, .Standard)))])
+    if head.cookies.len() > 0 { out.set("setCookies", head.cookies) }
+    .Ok(out)
+}
+
+test "usage validates private JSON frames, credentials, byte caps and redirect origin" {
+    let doc = hostdb.parse_json(r#"{"url":"http://127.0.0.1:8123/read","method":"POST","bodyBase64":"AP8=","timeoutMs":250,"maxResponseBytes":10}"#)?
+    let .Ok((req, limit)) = usage_plan(doc, 0) else { assert false; return }
+    assert limit == 10 && req.deadline == 250000000 && req.body == .Some([0u8, 255u8])
+    assert transfer_redirect(req, "/again").is_ok()
+    assert transfer_loopback("[0:0:0:0:0:0:0:1]") && transfer_loopback("[::1]") && !transfer_loopback("[::2]")
+    assert proxy_error(true) == "proxy-config" && proxy_error(false) == "invalid-proxy"
+    assert transfer_redirect(req, "http://127.0.0.1:8124/other") is .Err("cross-origin-redirect-disallowed")
+    for url in ["http://usage.example/read", "https://user:pass@usage.example/read", "https://usage.example/#secret", "http://0127.0.0.1"] {
+        assert transfer_url(url, false).is_err()
+    }
+    for header in ["Host", "Content-Length", "Connection", "PROXY-AUTHORIZATION", "Transfer-Encoding"] {
+        doc.set("headers", hostdb.tagged(header, "x"))
+        assert usage_plan(doc, 0) is .Err("invalid-header")
+    }
+    doc.drop("headers")
+    doc.set("timeoutMs", .Int(0))
+    assert usage_plan(doc, 0) is .Err("invalid-timeout")
+    doc.drop("timeoutMs")
+    doc.set("maxResponseBytes", .Int(33554433))
+    assert usage_plan(doc, 0) is .Err("invalid-response-limit")
+}
+
+test "runtime download rejects local origins and non-sibling or unbounded staging" {
+    for url in ["https://127.0.0.1/x", "http://download.example/x", "https://test.local/", "https://[::1]/", "https://local.localhost/",
+        "https://user@download.example/x", "https://download.example:444/x", "https://download.example/x#fragment"] {
+        assert transfer_url(url, true).is_err()
+    }
+    let root = if std.os.target() is .Windows { "C:\\data" } else { "/data" }
+    let req = hostdb.record([("url", .Str("https://download.example/x")), ("tempPath", .Str(hostd_core.join_host(root, ".poracode-download-abc.tmp"))),
+        ("destPath", .Str(hostd_core.join_host(root, "output"))), ("maxBytes", .Int(100))])
+    assert stage_valid(req)
+    req.set_text("tempPath", hostd_core.join_host(hostd_core.join_host(root, "other"), ".poracode-download-abc.tmp"))
+    assert !stage_valid(req)
+    req.set_text("tempPath", hostd_core.join_host(root, ".poracode-download-abc.tmp"))
+    req.set("maxBytes", .Int(1073741825))
+    assert !stage_valid(req)
+}
+
+test "usage response framing keeps repeated cookies and rejects ambiguous lengths" {
+    let head = TransferHead { status: 200 }
+    assert transfer_header(mut head, "Set-Cookie: a=b").is_ok()
+    assert transfer_header(mut head, "set-cookie: c=d").is_ok()
+    assert head.cookies.len() == 2 && head.fields.is_text("set-cookie", "a=b, c=d")
+    assert transfer_header(mut head, "Content-Length: 4").is_ok()
+    assert transfer_header(mut head, "Transfer-Encoding: chunked").is_err()
+}

@@ -1,0 +1,52 @@
+namespace hostd_bin
+
+@derive(Copy)
+priv struct WorkerPools {
+    http: u64
+    control: u64
+    relay: u64
+    computer_use: bool
+}
+
+// Reserve before starting host control. Its workers stay alive through
+// staging and admission, and the same relay allocation is reused on reconnect.
+priv fn serve_pools(opts: hostd_core.ServeOptions, relay: bool) -> Option<WorkerPools>
+    needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, ImagePath, hostd_core.FsNative } {
+    let env = hostd_computer_use.ComputerUseEnvSnapshot.capture()
+    if installed_image() is .Some(path) {
+        env.exe_dir = (try std.path.parent_in(std.path.host_flavor(), path)).ok()
+    }
+    compute_worker_count(std.tasks.Tasks.carrier_limit(), opts, relay, hostd_computer_use.computer_use_backend_available(env))
+}
+
+priv fn compute_worker_count(limit: u64, opts: hostd_core.ServeOptions, relay: bool, cu: bool) -> Option<WorkerPools> {
+    // The supervisor runs inline. Push, controller, plugins, OAuth, durable
+    // and watch each fork once. Leave room for deferred desktop action work.
+    let reserve: u64 = 6
+    if opts.desktop_ipc { reserve += 2 }
+    else if opts.desktop_fd3 && !(std.os.target() is .Windows) { reserve += 1 }
+    if opts.open_browser { reserve += 1 }
+    if cu { reserve += 1 }
+    if opts.host_control { reserve += 1 }
+    if relay { reserve += 1 }
+
+    // Every active queue needs at least one consumer. Share spare workers
+    // across active pools, preferring HTTP because relay calls come back to it.
+    let control: u64 = if opts.host_control { 1 } else { 0 }
+    let requests: u64 = if relay { 1 } else { 0 }
+    if limit <= reserve + control + requests { return .None }
+    let available = limit - reserve
+    let http: u64 = 1
+    while http + control + requests < available {
+        if http < 20 { http += 1 }
+        else if (!relay || requests == hostd_relay_client.MAX_RELAY_WORKERS) &&
+            (!opts.host_control || control == hostd_managed_ssh.MAX_CONTROL_WORKERS) { break }
+        if relay && requests < hostd_relay_client.MAX_RELAY_WORKERS && http + control + requests < available {
+            requests += 1
+        }
+        if opts.host_control && control < hostd_managed_ssh.MAX_CONTROL_WORKERS && http + control + requests < available {
+            control += 1
+        }
+    }
+    .Some(WorkerPools { http, control, relay: requests, computer_use: cu })
+}

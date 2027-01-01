@@ -1,0 +1,61 @@
+namespace hostd_computer_use
+
+test "live grants follow settings authority and fence captures from prior launches" {
+    provide { std.sys.Host, std.sys.ProcSys, hostd_core.FsNative, provider_child.Native, oscrypto.Native } {
+        let mock = MockDriver.new()
+        mock.push_ok("get_window_state", hostdb.parse_json("{\"screenshots\":[{\"mimeType\":\"image/png\",\"data\":\"AA==\"}]}")?)
+        let .Some(svc) = ComputerUseService.new(ComputerUseEnvSnapshot {}, ComputerUseConfig {}, move DriverClient.new_mock(mock)) else {
+            assert false
+            return
+        }
+        defer ComputerUseService.release(move svc)
+        let h = svc.handle()
+        defer ComputerUseHandle.release(move h)
+        let settings = std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(""))
+        defer std.sync.Shared.release_mutex(move settings)
+        let launch = hostdb.parse_json("{\"config\":{\"computerUse\":true}}")?
+        let wsl = hostdb.parse_json("{\"config\":{\"computerUse\":true,\"executionEnvironment\":{\"kind\":\"wsl\"}}}")?
+        let disabled = hostdb.parse_json("{\"invariantDisabledBuiltInMcpServerIds\":[\"computer-use\"]}")?
+        svc.mcp.with_mutex { mut m => { m.bound_port = 9231 } }
+        assert !h.refresh(settings, 10)
+        assert h.session("a", launch, .Null).is_none()
+        settings.with_mutex { mut sa => {
+            sa.initialized = true
+            sa.version = 2
+            sa.doc_json = "{\"disabledBuiltInMcpTools\":{\"computer-use\":[\"type_text\"]}}"
+        } }
+        assert h.refresh(settings, 11)
+        assert h.session("a", wsl, .Null).is_none()
+        assert h.session("a", launch, disabled).is_none()
+        let .Some(first) = h.session("a", launch, .Null) else { assert false; return }
+        assert first.url == "http://127.0.0.1:9231/mcp"
+        assert (h.mcp.with_mutex { mut m => m.scopes[0].identity.disabled_tools == ["type_text"] })
+        let win = hostdb.parse_json("{\"app\":\"Notes\",\"id\":12}")?
+        h.dispatcher.with_mutex { mut d => {
+            let id = d.vision.begin("a", "click", .Some("Notes"), 1000)
+            d.vision.bind_window("a", id, .Some(win))
+            assert d.vision.queue_capture("a", true, 1100) == .Some(id)
+            assert d.vision.queue_capture("a", true, 1101) == .Some(id)
+        } }
+        svc.capture_next(1110)
+        let .Some(frame) = h.read_vision("a", .Streaming, 1120) else { assert false; return }
+        assert frame.is_text("image", "data:image/png;base64,AA==")
+        let .Some(meta) = h.read_vision("a", .Metadata, 1120) else { assert false; return }
+        assert !meta.has("image") && meta.has("capturedAt")
+        assert h.read_vision("b", .Streaming, 1120).is_none()
+        h.revoke("a", 1150)
+        assert !(h.mcp.with_mutex { mut m => m.has_thread("a") })
+        assert !(h.dispatcher.with_mutex { mut d => d.vision.can_capture("a", true, 3000) })
+        let .Some(second) = h.session("a", launch, .Null) else { assert false; return }
+        assert first.token != second.token
+        settings.with_mutex { mut sa => {
+            sa.version += 1
+            sa.doc_json = "{\"disabledBuiltInMcpServers\":{\"computer-use\":true}}"
+        } }
+        assert h.refresh(settings, 3100)
+        assert (h.mcp.with_mutex { mut m => m.scopes.is_empty() })
+        assert h.session("a", launch, .Null).is_none()
+        h.begin_shutdown(3200)
+        assert (h.mcp.with_mutex { mut m => m.stopping })
+    }
+}

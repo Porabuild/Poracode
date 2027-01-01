@@ -53,7 +53,7 @@ pub fn on_pr_merged(
             pull_p.set_text("projectId", project_id)
             pull_p.set_text("branch", br)
             pull_p.set("ffOnly", .Bool(true))
-            let _ = supervisor.call(.GitPull { payload: pull_p })
+            let _ = supervisor.call_locked(.GitPull { payload: pull_p })
         }
     }
     if auto_mark_done {
