@@ -227,6 +227,17 @@ test "MCP servers compact editor and row controls drive exact host commands" {
     assert h.speak("$row/controls/toggle/action").contains("Enable remote-memory")
     assert h.click("$row/controls/delete/action")
     h.redraw()
+    assert h.model.connection.take().is_none()
+    assert h.model.server_removal.is_some()
+    h.input(.Key {key:.Escape,mods:ui.Mods {}})
+    h.redraw()
+    assert h.model.server_removal.is_none() && h.model.connection.take().is_none()
+    let _=h.settle(120)
+    assert h.click("$row/controls/delete/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert h.click("surface/delete-server/place/panel/actions/delete/action")
+    h.redraw()
     let .Some(remove_read)=h.model.connection.take() else {assert false;return}
     assert remove_read.operation=="mcp-settings-read"
     assert h.model.connection.accept(remove_read,200,"{\"servers\":[$disabled]}","")
@@ -566,4 +577,76 @@ test "MCP editor sizes actions by surface and navigates the scope list by keyboa
         assert h.model.server_page.editor.target_scope==h.model.connection.workspace.projects[0].id
         assert h.scene.focused()==editor_scope_trigger()
     }
+}
+
+// A disabled HTTP server still has an OAuth status read on page entry.
+// Complete it before checking that dismissal emits no host requests.
+priv fn settle_removal_oauth(mut m:Model) fails {std.json.Bad} {
+    let .Some(status)=m.connection.take() else {assert false;return}
+    assert status.operation=="mcp-settings-operation"
+    assert std.json.Cursor.new(status.body).field("kind")?.as_str()?=="oauth-status"
+    assert m.connection.accept(status,200,r#"{"kind":"oauth-status","authenticatedServerIds":[]}"#,"")
+    m.update_server_page()
+    assert m.connection.take().is_none()
+}
+
+test "R4 MCP delete expires on local drift and refuses a changed authoritative definition" {
+    let id="e61dd80b-a3b6-44d5-aa3d-22606eba2b33"
+    let row=server_page_test_http(id,"memory").replace("\"enabled\":true","\"enabled\":false")
+    let servers="{\"servers\":[$row]}"
+    let m=provide {std.sys.Host} {server_page_test_loaded(.Desktop,servers)?}
+    settle_removal_oauth(mut m)?
+    m.server_page_action(.Delete {scope:"",server_id:id.clone()})
+    assert m.server_removal.is_some()
+    m.server_page.global[0].description="changed"
+    m.update_server_page()
+    assert m.server_removal.is_none() && m.connection.take().is_none()
+    m.server_page_action(.Delete {scope:"",server_id:id.clone()})
+    m.server_page_action(.ConfirmDelete)
+    let .Some(read)=m.connection.take() else {assert false;return}
+    assert read.operation=="mcp-settings-read"
+    assert m.connection.accept(read,200,servers.replace("30000","45000"),"")
+    m.update_server_page()
+    assert !m.server_page.write.active && m.server_page.write_error=="conflict"
+    assert m.connection.take().is_none()
+}
+
+test "R4 MCP Escape restores the initiating control and mobile Back closes only the confirmation" {
+    let id="e61dd80b-a3b6-44d5-aa3d-22606eba2b33"
+    let row=server_page_test_http(id,"memory").replace("\"enabled\":true","\"enabled\":false")
+    let servers="{\"servers\":[$row]}"
+    let m=provide {std.sys.Host} {server_page_test_loaded(.Desktop,servers)?}
+    settle_removal_oauth(mut m)?
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let button="surface/settings/detail/page/mcp-servers/sections/manager/configured/list/configured-row/#0/controls/delete/action"
+    h.redraw()
+    h.input(.Focus(poraui.scene.id(button)))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.click(button)
+    h.redraw()
+    let _=h.settle(90)
+    h.input(.Key {key:.Escape,mods:ui.Mods {}})
+    h.redraw()
+    let _=h.settle(90)
+    h.redraw()
+    assert h.scene.focused()==poraui.scene.id(button)
+    assert h.model.connection.take().is_none()
+    for settings in [true,false] {
+        h.model.server_page_action(.Delete {scope:"",server_id:id.clone()})
+        assert h.model.server_removal.is_some()
+        if !settings {h.model.page=.Draft;h.model.project_options.open=true}
+        let stack=state.mobile_back_stack_new()
+        h.model.mobile_dismissals(mut stack)
+        assert !stack.entries.is_empty() && stack.entries[stack.entries.len()-1].id=="delete-server"
+        h.model.dismiss_mobile_layer("delete-server")
+        assert h.model.server_removal.is_none() && h.model.connection.take().is_none()
+    }
+    h.model.project_options.open=false
+    h.model.ask_project_removal(h.model.connection.workspace.projects[0].id.clone(),ui.Rect.zero(),ui.Id.none())
+    let stack=state.mobile_back_stack_new()
+    h.model.mobile_dismissals(mut stack)
+    assert !stack.entries.is_empty() && stack.entries[stack.entries.len()-1].id=="delete-group"
+    h.model.dismiss_mobile_layer("delete-group")
+    assert !h.model.group_removal.asking() && h.model.connection.take().is_none()
 }

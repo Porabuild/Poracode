@@ -7,6 +7,8 @@ pub enum ServerPageAction {
     Refresh
     Add
     Edit { scope: str, server_id: str }
+    CancelDelete
+    ConfirmDelete
     Delete { scope: str, server_id: str }
     Toggle { scope: str, server_id: str, enabled: bool }
     ToggleTool { scope: str, server_id: str, tool: str, enabled: bool }
@@ -99,6 +101,7 @@ pub fn Model.server_page_open(mut s: Model) {
 }
 
 pub fn Model.server_page_leave(mut s: Model) {
+    s.server_removal=.None
     if s.server_page.crossagent_modal {s.close_crew_page_routing()}
     s.server_page.leave(mut s.connection)
 }
@@ -129,6 +132,7 @@ pub fn Model.update_server_page(mut s: Model) {
     }
     let surface = if !appearance_remote(s) { state.ServerPageSurface.Desktop } else { state.ServerPageSurface.Browser }
     s.server_page.update(mut s.connection,active,id,location,surface)
+    if s.server_removal is .Some(target) && !target.current(s) {s.server_removal=.None}
     if s.managed && !appearance_remote(s) {
         s.server_page.plugin_owners(mut s.connection)
         s.server_page.read_tool_access()
@@ -136,6 +140,9 @@ pub fn Model.update_server_page(mut s: Model) {
 }
 
 fn Model.server_page_dispatch(mut s:Model,action:ServerPageAction,mut cmds:ui.Cmds<Msg>) {
+    if action is .CancelDelete && s.server_removal is .Some(target) && !target.origin.is_none() {
+        cmds.focus(target.origin)
+    }
     let was_open=s.server_page.editor.scope_open
     s.server_page_action(action)
     let editor=s.server_page.editor
@@ -167,7 +174,20 @@ pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
                 s.server_page.open_edit(s.connection, scope, server)
             }
         }
-        .Delete { scope, server_id } => { let _ = s.server_page.remove_server(mut s.connection, scope, server_id) }
+        .Delete { scope, server_id } => {
+            if s.server_removal.is_none() && !s.server_page.write.active &&
+                s.server_page.server_by_id(s.connection,scope,server_id) is .Some(server) {
+                s.server_removal=.Some(ServerRemoval {
+                    scope:scope.clone(), server:move server, origin:if !s.side.focused.is_none() {s.side.focused} else if s.side.hot.is_none() {s.keys.focus} else {s.side.hot},
+                    owner:state.CatalogAuthority.capture(s.connection), project:s.server_page.project_id.clone()
+                })
+            }
+        }
+        .CancelDelete=>s.server_removal=.None
+        .ConfirmDelete=>{
+            let .Some(target)=s.server_removal.take() else {return}
+            if target.current(s) {let _=s.server_page.remove_server(mut s.connection,target.scope,target.server.id)}
+        }
         .Toggle { scope, server_id, enabled } => { let _ = s.server_page.toggle_server(mut s.connection, scope, server_id, enabled) }
         .ToggleTool { scope, server_id, tool, enabled } => { let _ = s.server_page.toggle_tool(mut s.connection, scope, server_id, tool, enabled) }
         .Probe { scope, server_id } => { let _ = s.server_page.start_probe(mut s.connection, scope, server_id) }
@@ -256,4 +276,25 @@ pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
         .ImportSubmit => { let _ = s.server_page.import_submit(mut s.connection) }
         .Export=>s.server_page.start_document(true,if paired {.Browser} else {.Desktop})
     }
+}
+
+pub struct ServerRemoval {
+    scope:str
+    server:protocol.McpServer
+    origin:ui.Id
+    project:str
+    owner:state.CatalogAuthority
+}
+
+fn ServerRemoval.current(r:ServerRemoval,s:Model) -> bool {
+    r.owner.matches(s.connection) && s.connection.phase==.Live && s.server_page.active &&
+        r.project==s.server_page.project_id && !s.server_page.write.active &&
+        s.server_page.server_by_id(s.connection,r.scope,r.server.id) is .Some(server) && server==r.server
+}
+
+fn server_removal_dialog(s:Model,mut v:ui.View<Msg>) {
+    let .Some(r)=s.server_removal else {return}
+    let title=s.catalog.text("Delete {serverName}").to_owned().replace("{serverName}",r.server.name)
+    danger_confirmation(s,mut v,"delete-server",title,s.catalog.text("This cannot be undone."),
+        s.catalog.text("Delete"),.ServerPage(.CancelDelete),.ServerPage(.ConfirmDelete))
 }

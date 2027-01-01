@@ -1090,6 +1090,9 @@ describe("McpServersManager", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Delete memory" }));
+    expect(sourceLoad).not.toHaveBeenCalled();
+    const alert = screen.getByRole("alertdialog", { name: "Delete memory" });
+    fireEvent.click(within(alert).getByRole("button", { name: "Delete" }));
     await act(async () => {});
 
     expect(sourceSave).toHaveBeenCalledExactlyOnceWith([teammate], [server, teammate]);
@@ -1202,6 +1205,9 @@ describe("McpServersManager", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Delete memory" }));
+    expect(sourceLoad).not.toHaveBeenCalled();
+    const alert = screen.getByRole("alertdialog", { name: "Delete memory" });
+    fireEvent.click(within(alert).getByRole("button", { name: "Delete" }));
     await act(async () => {});
 
     expect(sourceSave).not.toHaveBeenCalled();
@@ -1599,5 +1605,48 @@ describe("McpServersManager", () => {
       server: workspaceServer,
       projectLocation,
     });
+  });
+  it("never writes when MCP deletion is cancelled or the displayed server changes", async () => {
+    const onUserChange = vi.fn<(servers: McpServer[]) => void>();
+    const view = render(managerElement({ userServers: [server], onUserChange }));
+    const ask = () => fireEvent.click(screen.getByRole("button", { name: "Delete memory" }));
+    ask();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    ask();
+    view.rerender(
+      managerElement({ userServers: [{ ...server, name: "replacement" }], onUserChange }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    view.rerender(managerElement({ userServers: [server], onUserChange }));
+    ask();
+    view.rerender(managerElement({ userServers: [], onUserChange }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(onUserChange).not.toHaveBeenCalled();
+  });
+
+  it("reports a changed server from the authoritative deletion read without saving", async () => {
+    const save = vi.fn<McpServersSink["saveServers"]>(async () => undefined);
+    const danger = vi.spyOn(toast, "danger");
+    try {
+      render(
+        managerElement({
+          workspaceServers: [server],
+          workspaceLoadServers: async () => [{ ...server, timeoutMs: 1000 }],
+          workspaceSaveServers: save,
+          defaultScope: "workspace",
+        }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Delete memory" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      await waitFor(() =>
+        expect(danger).toHaveBeenCalledExactlyOnceWith(
+          "Provider settings changed. Reload before saving.",
+        ),
+      );
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      danger.mockRestore();
+    }
   });
 });

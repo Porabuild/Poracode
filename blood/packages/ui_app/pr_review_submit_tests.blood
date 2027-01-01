@@ -57,7 +57,7 @@ test "pr_review dialog lays each decision as one clickable row with radio contro
     h.model.pullreq_action(.ToggleReview)
     h.redraw()
     ui_pr_settle(mut h)
-    let base = "surface/pullreq-review/place/panel/decisions"
+    let base = "surface/pullreq-review/place/panel/form/decisions"
     for key in ["comment", "approve", "changes"] {
         assert h.find("$base/$key/action").is_some()
         assert h.find("$base/$key/radio-content/radio-control").is_some()
@@ -141,4 +141,47 @@ test "pr_review changes tab sends draft, new-side thread and old-side thread to 
     let lines = "surface/pullreq/desktop/detail/detail-pane/content/changes/diff-lines"
     assert h.find("$lines/placed/#2/items/thread/#0/head/ask/action").is_none()
     assert h.find("$lines/placed/#2/items/draft/#0/ask/action").is_none()
+}
+
+test "R4 submitted reviews lock dismissal and decision changes for both routes" {
+    for drafts in [false,true] {
+        let model=provide {std.sys.Host} {ui_pr_model(.Desktop)?}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,960.0,true)
+        pr_rev_seed_changes(mut h,true)
+        let cmds=ui.Cmds.new<Msg>()
+        if drafts {
+            h.model.pr_flow_action(.OpenLineDraft {path:"src/a.ts",side:.Right,line:2},mut cmds)
+            h.model.pr_flow_action(.LineDraftBody {value:"Use a constant"},mut cmds)
+            h.model.pr_flow_action(.SaveLineDraft,mut cmds)
+        }
+        h.model.toggle_review_popup(mut cmds)
+        h.model.pullreq_action(.SetReviewBody {value:"Feedback"})
+        h.redraw()
+        ui_pr_settle(mut h)
+        let panel="surface/pullreq-review/place/panel"
+        assert h.click("$panel/actions/submit/action")
+        h.redraw()
+        assert h.model.review_submitting()
+        let .Some(req)=h.model.connection.take() else {assert false;return}
+        assert protocol.call_name(req.body)?==(if drafts {"forgeSubmitPrReviewDraft"} else {"forgeSubmitPrReview"})
+        h.input(.Key {key:.Escape,mods:ui.Mods {}})
+        h.redraw()
+        assert h.model.pullreq.view().review_open
+        h.input(.Down {x:700.0,y:500.0})
+        h.input(.Up {x:700.0,y:500.0})
+        h.redraw()
+        assert h.model.pullreq.view().review_open
+        assert h.click("surface/pullreq/desktop/sidebar/footer/back/action")
+        h.redraw()
+        assert h.model.pullreq.view().open && h.model.pullreq.view().review_open && h.model.review_submitting()
+        let decision="$panel/form/decisions/approve/action"
+        assert ((h.flags(decision)??0u8)&ui.DISABLED)!=0u8
+        let _=h.click(decision)
+        h.model.toggle_review_popup(mut cmds)
+        assert h.model.pullreq.view().review_decision=="comment" && h.model.pullreq.view().review_open
+        assert h.model.connection.accept(req,200,"{}","")
+        h.model.update_pullreq()
+        h.model.update_pr_flow()
+        assert !h.model.pullreq.view().review_open
+    }
 }

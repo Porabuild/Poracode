@@ -84,7 +84,7 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, sma
             if p.pr is .Some(pr) && pr.state == "open" && pr.merge_state_status == "BEHIND" && !(pr.is_in_merge_queue) {
                 let ready = p.readiness()
                 v.row("behind", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                    poraui.text(mut v, "text", s.catalog.text("This branch is behind {baseBranch}.").to_owned().replace("{baseBranch}", details.base_branch.clone()), t,
+                    poraui.text(mut v, "text", s.catalog.text("This branch is behind {0}.").to_owned().replace("{0}", details.base_branch.clone()), t,
                         poraui.Text { size: 11.5, color: .Some(t.warning) })
                     if ready.can_update_branch || ready.can_rebase_branch {
                         let label = s.catalog.text("Update branch")

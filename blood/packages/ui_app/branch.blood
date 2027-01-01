@@ -96,6 +96,9 @@ priv fn branch_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,row:Actio
         poraui.Input {size:.Sm,icon:.Some(.Search)}) {move value=>.Git(.BranchSearch {value:move value})}
     input_key(mut v,"query",.Escape,if creating {.Git(.BranchEditor {open:false})} else {.Dismiss})
     v.scroll("branches",ui.Box {h:.Fill}) {mut v=>
+        // The compact panel already owns Escape for dismissal. Bind the
+        // creation step in a distinct scope so it wins after Tab, too.
+        if creating {v.key(.Escape,ui.Mods {},.Git(.BranchEditor {open:false}))}
         for i in 0..s.git.branch_rows.len() {
             let item=s.git.branch_rows[i]
             if !item.matches || s.git.branch_revision!=repo.revision {continue}

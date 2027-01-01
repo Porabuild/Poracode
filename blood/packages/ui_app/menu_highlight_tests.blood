@@ -166,3 +166,48 @@ test "menu highlight is shared by select, overflow, workspace, side chat and imp
         }
     }
 }
+
+priv fn assert_project_menu_row(h:poraui.scene.Harness<Model,Msg>,path:str,small:bool) {
+    let decl=h.scene.slab.v.decl
+    let .Some(slot)=decl.find(poraui.scene.id(path)) else {assert false;return}
+    let style=decl.styles[decl.style[slot.to_u64()].to_u64()]
+    let colors=menu_choice_theme(h.model,page_theme(h.model),small)
+    assert style.hover_bg==.Some(poraui.ink(colors.default_hover??colors.default))
+    assert style.pressed_bg==.Some(poraui.ink(colors.surface_secondary))
+    assert style.radius==menu_row_style(h.model,small).radius
+}
+
+test "project-menu highlight follows the desktop, runtime and compact menu themes" {
+    for dark in [true,false] {
+        for small in [false,true] {
+            let surface=if small {Surface.Browser} else {Surface.Desktop}
+            let m=provide {std.sys.Host} {new_project_model(surface,!small)?}
+            let width=if small {390.0f32} else {1280.0f32}
+            m.appearance.mode=if dark {"dark"} else {"light"}
+            let _=m.theme_viewport(width)
+            m.apply_theme()
+            if !small {
+                m.platform="win32"
+                m.project_form.platform="win32"
+                let .Some(read)=m.wsls.pending(m.connection,true) else {assert false;return}
+                assert m.wsls.receive(m.connection,read,r#"["Dev"]"#)
+            }
+            let h=poraui.scene.Harness.open<Model,Msg>(move m,width,844.0,true)
+            h.redraw()
+            let _=h.settle(110)
+            let panel="surface/project-menu/place/panel"
+            let root=if small {panel.clone()} else {"$panel/choices"}
+            assert_project_menu_row(h,"$root/existing/item/action",small)
+            assert_project_menu_row(h,"$root/remote/action",small)
+            if !small {
+                assert_project_menu_row(h,"$root/new/action",false)
+                assert_project_menu_row(h,"$root/clone/action",false)
+                assert h.click("$root/existing/item/action")
+                h.redraw()
+                let _=h.settle(110)
+                assert_project_menu_row(h,"$root/#0/runtime/action",false)
+                assert_project_menu_row(h,"$root/#1/runtime/action",false)
+            }
+        }
+    }
+}

@@ -493,8 +493,8 @@ pub fn Model.refresh_thread_header_status(mut s: Model) {
     let agent_label = if thread.provider.is_empty() { thread.provider.clone() }
         else if s.dock_agent(thread.provider) is .Some(agent) { agent.name.clone() }
         else { thread.provider.clone() }
-    let accessible = s.catalog.text("{agent}: {status}. Hover for status details.").to_owned()
-        .replace("{agent}", agent_label).replace("{status}", label)
+    let accessible = s.catalog.text("{agentLabel}: {statusLabel}. Hover for status details.").to_owned()
+        .replace("{agentLabel}", agent_label).replace("{statusLabel}", label)
     let tone = state.thread_status_tone(thread, status_flags)
     let detail = s.catalog.text("Status: {status}").to_owned().replace("{status}", label)
     if s.status_label == label && s.status_accessible == accessible && s.status_tone == tone &&

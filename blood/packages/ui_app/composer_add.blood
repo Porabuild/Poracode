@@ -62,14 +62,6 @@ priv fn add_switch(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:poraui.theme.T
     v.stack(key,ui.Box {h:.Fixed(row.height)}) {mut v=>
         // The entire row owns one native switch hit target, including
         // the name and the empty space before its visual indicator.
-        v.row("content",ui.Box {h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(row.inset,0.0)}) {mut v=>
-            v.decorative()
-            if row.icon is .Some(icon) {draw_icon(mut v,"icon",icon,row.glyph,t.muted,"")}
-            poraui.text(mut v,"title",title,t,poraui.Text {size:row.size,width:.Fill,face:row.face})
-            app_switch(s, mut v,"switch",title,on,t,poraui.Choice {
-                size:.Sm,color:.Success,compact:true,disabled:row.disabled
-            },.Media(event))
-        }
         v.stack("flag",ui.Box {h:.Fill}) {mut v=>
             let clear=ui.Color.clear()
             let hover=if row.disabled {clear} else {poraui.ink(t.default_hover ?? t.default)}
@@ -83,6 +75,22 @@ priv fn add_switch(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:poraui.theme.T
             } else {
                 v.describe_switch(on)
                 v.describe(flags | (if on {ui.CHECKED} else {0u8}),if on {"On"} else {"Off"})
+            }
+        }
+        v.row("content",ui.Box {h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(row.inset,0.0)}) {mut v=>
+            v.decorative()
+            if row.icon is .Some(icon) {draw_icon(mut v,"icon",icon,row.glyph,t.muted,"")}
+            poraui.text(mut v,"title",title,t,poraui.Text {size:row.size,width:.Fill,face:row.face})
+            app_switch(s, mut v,"switch",title,on,t,poraui.Choice {
+                size:.Sm,color:.Success,compact:true,disabled:row.disabled
+            },.LockedDialog)
+            // decorative() hides the subtree from accessibility. The
+            // compact switch also paints its track on a button, so keep
+            // its styled box but remove its independent input route.
+            if v.decl.find(v.scope_id().child("switch").child("action")) is .Some(leaf) {
+                let i=leaf.to_u64()
+                v.decl.kind[i]=.Stack
+                v.decl.msg[i]=.None
             }
         }
     }

@@ -204,6 +204,11 @@ msgstr "{0, plural, one {개 계획} other {개 계획}}"
 msgid "{0, plural, one {target} other {targets}}"
 msgstr "{0, plural, one {목표} other {목표}}"
 
+#. placeholder {0}: members.size
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "{0, plural, one {This permanently deletes # thread.} other {This permanently deletes # threads.}}"
+msgstr "{0, plural, one {스레드 #개가 영구 삭제됩니다.} other {스레드 #개가 영구 삭제됩니다.}}"
+
 #. placeholder {0}: props.checkpointGuard.sharedThreadCount
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "{0, plural, other {# other chats use this same tree. File restore could overwrite their changes.}}"
@@ -675,6 +680,10 @@ msgstr "이번 주 서브에이전트 실행 {count, plural, one {#회} other {#
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "이번 주 워크플로 실행 {count, plural, one {#회} other {#회}}"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "{count} changed files"
+msgstr "변경된 파일 {count}개"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -1762,6 +1771,10 @@ msgstr "파일을 추가하거나 여기에 놓거나 이미지를 붙여넣으�
 msgid "Add folder"
 msgstr "폴더 추가"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Add local line note"
+msgstr "줄에 로컬 메모 추가"
+
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 msgid "Add marketplace"
 msgstr "마켓플레이스 추가"
@@ -1778,6 +1791,10 @@ msgstr "모델 추가"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Add model…"
 msgstr "모델 추가…"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Add note"
+msgstr "메모 추가"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Add one manually or import from another agent."
@@ -4120,6 +4137,10 @@ msgstr "파일 선택…"
 msgid "Choose import destination"
 msgstr "가져오기 대상 선택"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Choose option"
+msgstr "옵션 선택"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Choose or enter a model ID"
 msgstr "모델 ID를 선택하거나 입력하세요"
@@ -4401,6 +4422,7 @@ msgstr "복제 중…"
 
 #: src/renderer/components/common/BottomSheet.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/common/Modal.tsx
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
@@ -5510,6 +5532,14 @@ msgstr "쿠키"
 msgid "Copied"
 msgstr "복사됨"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Copied link"
+msgstr "링크 복사됨"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Copied number"
+msgstr "번호 복사됨"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copied raw TCP address + connect ticket (LAN only) — send the ticket as the first line."
 msgstr "원시 TCP 주소 + 연결 티켓이 복사되었습니다(LAN 전용) — 티켓을 첫 줄로 전송하세요."
@@ -5884,6 +5914,10 @@ msgstr "{0}을(를) 설치할 수 없습니다."
 msgid "Couldn't list repositories."
 msgstr "저장소를 나열할 수 없습니다."
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Couldn't load branches."
+msgstr "브랜치를 불러오지 못했습니다."
+
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 msgid "Couldn’t load earlier messages"
 msgstr "이전 메시지를 불러오지 못했습니다"
@@ -5943,6 +5977,10 @@ msgstr "브랜치를 읽을 수 없습니다."
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Couldn't save memory."
 msgstr "메모리를 저장하지 못했습니다."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Couldn't save project notes."
+msgstr "프로젝트 메모를 저장하지 못했습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Couldn't save the shortcut."
@@ -6500,6 +6538,10 @@ msgstr "디버그 크루"
 msgid "Decline"
 msgstr "거절"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Decrease"
+msgstr "줄이기"
+
 #: src/renderer/components/providers/settings/ClaudeProfileSettingsModel.ts
 msgid "DeepSeek"
 msgstr "DeepSeek"
@@ -6614,6 +6656,7 @@ msgstr "다른 AI 에이전트에게 작업을 위임합니다."
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/repositories/RemoveThreadsDialog.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
@@ -7085,10 +7128,18 @@ msgstr "입력하는 대신 프롬프트를 받아쓰세요"
 msgid "Dictation preview"
 msgstr "받아쓰기 미리보기"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Diff"
+msgstr "차이점"
+
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Diff options"
 msgstr "diff 옵션"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Diff stats unavailable — retrying"
+msgstr "변경 통계를 사용할 수 없어 재시도 중"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Differs on {names}"
@@ -8000,6 +8051,10 @@ msgstr "유효한 절대 프로젝트 경로를 입력하세요."
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "유효한 HTTP 또는 HTTPS URL을 입력하세요."
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Enter a valid name."
+msgstr "올바른 이름을 입력하세요."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Enter a valid project name."
 msgstr "유효한 프로젝트 이름을 입력하세요."
@@ -8120,6 +8175,10 @@ msgstr "오류"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "예상 완료 {endTimeText} (약 {remainingText} 남음)"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Estimate completion"
+msgstr "완료 시간 예상"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Estimate cost from local logs at public API rates."
@@ -8136,6 +8195,14 @@ msgstr "정가 기준 추정치입니다. 일부 사용량은 가격 정보가 �
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "추정치는 저장된 날짜별 100만 토큰당 USD API 정가를 적용하며 구독, 할인, 도구 및 세금은 제외됩니다."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Estimating…"
+msgstr "예상 중…"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "ETA"
+msgstr "완료 예정"
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9053,6 +9120,14 @@ msgstr "폴더 이름"
 msgid "Folder not found"
 msgstr "폴더를 찾을 수 없음"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Folder path"
+msgstr "폴더 경로"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Folder path on the project's machine"
+msgstr "프로젝트 컴퓨터의 폴더 경로"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
@@ -9330,6 +9405,10 @@ msgstr "Gemini는 GEMINI_CLI_HOME을 아래 디렉터리로 설정하여 이 프
 msgid "General"
 msgstr "일반"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Generate"
+msgstr "생성"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Generate commit message"
 msgstr "커밋 메시지 생성"
@@ -9454,6 +9533,10 @@ msgstr "GitHub 스타"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "GitHub 요청 한도에 도달했습니다. 나중에 다시 시도하세요."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
+msgstr "기본 프로젝트에서 각각의 새 작업 트리로 복사할 Gitignored 파일입니다. Gitignore 스타일 패턴, 한 줄에 하나씩(예: .env.*)"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
@@ -10410,6 +10493,10 @@ msgstr "완성되지 않은 HTML 블록입니다. 소스만 표시합니다."
 msgid "Incomplete visual block. Showing source only."
 msgstr "시각화 블록이 완성되지 않았습니다. 소스만 표시합니다."
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Increase"
+msgstr "늘리기"
+
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Indexing saved messages…"
 msgstr "저장된 메시지 색인 생성 중…"
@@ -10870,6 +10957,10 @@ msgstr "작업"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "JSON"
 msgstr "JSON"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Judge with AI"
+msgstr "AI로 평가"
 
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Judging…"
@@ -11871,6 +11962,10 @@ msgstr "모든 작업 태그가 일치하면 수동 경로가 학습된 라우�
 msgid "Mark {0} done"
 msgstr "{0} 완료로 표시"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Mark {0} viewed"
+msgstr "{0} 확인 완료로 표시"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Mark All Done"
@@ -12335,6 +12430,10 @@ msgstr "실험 우승자를 {sourceBranch}에 병합했습니다."
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Merging is blocked"
 msgstr "병합이 차단되었습니다."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Merging winner…"
+msgstr "승자 병합 중…"
 
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
 msgid "Message actions"
@@ -13765,6 +13864,10 @@ msgstr "아직 결과가 없습니다."
 msgid "No retries"
 msgstr "재시도 없음"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "No review guide yet."
+msgstr "아직 리뷰 가이드가 없습니다."
+
 #: src/renderer/views/PullRequestsOverlay/summary/RailReviewers.tsx
 msgid "No reviewers requested"
 msgstr "요청된 리뷰어 없음"
@@ -13829,6 +13932,10 @@ msgstr "음성이 감지되지 않았습니다."
 msgid "No staged changes"
 msgstr "단계적 변경 없음"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "No state changes"
+msgstr "상태 변경 없음"
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "No status reported by this machine yet."
 msgstr "이 기기에서 아직 상태가 보고되지 않았습니다."
@@ -13880,6 +13987,10 @@ msgstr "보고된 창 없음"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "No workflow runs found."
 msgstr "워크플로 실행을 찾을 수 없습니다."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "No workspace metadata."
+msgstr "워크스페이스 메타데이터가 없습니다."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
@@ -15446,6 +15557,10 @@ msgstr "플러그인"
 msgid "Plugin folder"
 msgstr "플러그인 폴더"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Plugin name"
+msgstr "플러그인 이름"
+
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 msgid "Plugin review"
 msgstr "플러그인 검토"
@@ -15703,6 +15818,10 @@ msgstr "PR 검사"
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "PR 데이터를 사용할 수 없습니다. 캐시된 결과가 오래되었을 수 있습니다."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "PR number or URL"
+msgstr "PR 번호 또는 URL"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "PR options"
@@ -16811,6 +16930,10 @@ msgstr "{0} 인증 상태를 새로 고치는 중입니다."
 msgid "Refreshing {env} {0} authentication status."
 msgstr "{env} {0} 인증 상태를 새로 고치는 중입니다."
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Refreshing…"
+msgstr "새로고침 중…"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 msgid "Registry"
 msgstr "레지스트리"
@@ -16963,6 +17086,7 @@ msgstr "패널에서 {label} 제거"
 msgid "Remove {name}"
 msgstr "{name} 제거"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 msgid "Remove {name}?"
 msgstr "{name}을(를) 제거할까요?"
@@ -17969,6 +18093,10 @@ msgstr "리뷰 가이드"
 msgid "Review guide instructions"
 msgstr "검토 가이드 지침"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Review guides require a scoped forge connection."
+msgstr "리뷰 가이드에는 적절한 권한이 있는 저장소 서비스 연결이 필요합니다."
+
 #: src/renderer/views/AutomationsView/hooks/useAutomationPresets.ts
 msgid "Review my recent work and summarize today's priorities and next steps."
 msgstr "최근 작업을 검토하고 오늘의 우선순위와 다음 단계를 요약해 주세요."
@@ -18011,6 +18139,10 @@ msgstr "리뷰 필요"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Review submitted"
 msgstr "리뷰를 제출했습니다"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Review thread"
+msgstr "리뷰 스레드"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -18273,9 +18405,17 @@ msgstr "지금 실행 중"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "작업 트리가 제거되기 전에 실행됩니다(예: <0>rm -rf node_modules</0>)."
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
+msgstr "작업 트리가 제거되기 전에 실행됩니다(예: rm -rf node_modules)."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "새 작업 트리가 생성된 후 터미널에서 실행됩니다(예: <0>pnpm install</0>)."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
+msgstr "새 작업 트리가 생성된 후 터미널에서 실행됩니다(예: pnpm install)."
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Runs in the project folder without asking for approval."
@@ -19033,6 +19173,10 @@ msgstr "보내기"
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 msgid "Send a message..."
 msgstr "메시지 보내기..."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Send error reports to Sentry."
+msgstr "오류 보고서를 Sentry에 전송합니다."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -20391,6 +20535,10 @@ msgstr "상태 업데이트는 CLI 후크 플러그인에서 제공됩니다."
 msgid "Status:"
 msgstr "상태:"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Status: {status}"
+msgstr "상태: {status}"
+
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "stdio (local command)"
 msgstr "stdio(로컬 명령)"
@@ -20832,6 +20980,10 @@ msgstr "동기화 옵션"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Sync right panel to active thread"
 msgstr "오른쪽 패널을 활성 스레드와 동기화"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Sync viewed files"
+msgstr "확인한 파일 동기화"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Synced"
@@ -21602,6 +21754,10 @@ msgstr "연필 끄기 아이콘은 파일을 편집하지 말라는 지시를 �
 msgid "The profile this profile shared a login with ({ownerName}) no longer exists or is not usable. Pick another owner or switch the login source — nothing is lost until you save."
 msgstr "이 프로필이 로그인을 공유하던 프로필({ownerName})이 더 이상 존재하지 않거나 사용할 수 없습니다. 다른 소유자를 선택하거나 로그인 소스를 변경하세요 — 저장하기 전까지는 아무것도 잃지 않습니다."
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "The project changed. Review it before removing it."
+msgstr "프로젝트가 변경되었습니다. 제거하기 전에 확인하세요."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The project moved or was removed before the thread could launch. Review the project and try again."
 msgstr "스레드가 시작되기 전에 프로젝트가 이동되거나 삭제되었습니다. 프로젝트를 확인하고 다시 시도하세요."
@@ -22025,6 +22181,7 @@ msgid "This candidate's response is too large to compare. Split the experiment o
 msgstr "이 후보의 응답이 너무 길어 비교할 수 없습니다. 실험을 나누거나 대화를 줄여 주세요."
 
 #: src/renderer/components/composer/ImageLightboxView.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "이 작업은 취소할 수 없습니다."
@@ -22323,6 +22480,10 @@ msgstr "자동화와 저장된 모든 실행 결과가 삭제됩니다."
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "This removes the environment from the host. The server's child workspace is not deleted."
 msgstr "호스트에서 환경이 제거됩니다. 서버의 자식 작업 공간은 삭제되지 않습니다."
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "This removes the project from Poracode."
+msgstr "Poracode에서 프로젝트를 제거합니다."
 
 #. placeholder {0}: pendingDelete?.origin
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
@@ -23564,6 +23725,10 @@ msgstr "고정 해제"
 msgid "Unpin workflow"
 msgstr "워크플로 고정 해제"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Unplaced review notes"
+msgstr "위치가 지정되지 않은 리뷰 메모"
+
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Unpriced"
 msgstr "가격 없음"
@@ -24043,6 +24208,10 @@ msgstr "감지된 세션을 사용하시겠습니까?"
 msgid "Use Devin's main account"
 msgstr "Devin의 기본 계정 사용"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Use global"
+msgstr "전역 설정 사용"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"
 msgstr "전역 설정 사용(끔)"
@@ -24271,6 +24440,10 @@ msgstr "렌더링 보기"
 #: src/renderer/views/AutomationsView/results/ResultsList.tsx
 msgid "View result for {name}"
 msgstr "{name} 결과 보기"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "View results"
+msgstr "결과 보기"
 
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
@@ -24709,6 +24882,10 @@ msgstr "{elapsed} 동안 작업함"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Workflow"
 msgstr "워크플로"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Workflow actions"
+msgstr "워크플로 작업"
 
 #: src/renderer/views/GitHubActionsView/useGitHubActionsViewModel.ts
 msgid "Workflow cancellation requested."

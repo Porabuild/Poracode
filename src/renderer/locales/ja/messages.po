@@ -204,6 +204,11 @@ msgstr "{0, plural, one {件のプラン} other {件のプラン}}"
 msgid "{0, plural, one {target} other {targets}}"
 msgstr "{0, plural, one {ターゲット} other {ターゲット}}"
 
+#. placeholder {0}: members.size
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "{0, plural, one {This permanently deletes # thread.} other {This permanently deletes # threads.}}"
+msgstr "{0, plural, one {# 件のスレッドを完全に削除します。} other {# 件のスレッドを完全に削除します。}}"
+
 #. placeholder {0}: props.checkpointGuard.sharedThreadCount
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "{0, plural, other {# other chats use this same tree. File restore could overwrite their changes.}}"
@@ -675,6 +680,10 @@ msgstr "今週のサブエージェント実行 {count, plural, one {# 回} othe
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "今週のワークフロー実行 {count, plural, one {# 回} other {# 回}}"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "{count} changed files"
+msgstr "変更ファイル {count} 件"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -1761,6 +1770,10 @@ msgstr "ファイルを追加、ここにドロップ、または画像を貼り
 msgid "Add folder"
 msgstr "フォルダーを追加"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Add local line note"
+msgstr "行にローカルメモを追加"
+
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 msgid "Add marketplace"
 msgstr "マーケットプレイスを追加"
@@ -1777,6 +1790,10 @@ msgstr "モデルを追加"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Add model…"
 msgstr "モデルを追加…"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Add note"
+msgstr "メモを追加"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Add one manually or import from another agent."
@@ -4119,6 +4136,10 @@ msgstr "ファイルを選択…"
 msgid "Choose import destination"
 msgstr "インポート先を選択"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Choose option"
+msgstr "オプションを選択"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Choose or enter a model ID"
 msgstr "モデル ID を選択または入力"
@@ -4400,6 +4421,7 @@ msgstr "クローン作成中…"
 
 #: src/renderer/components/common/BottomSheet.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/common/Modal.tsx
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
@@ -5509,6 +5531,14 @@ msgstr "Cookie"
 msgid "Copied"
 msgstr "コピーされました"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Copied link"
+msgstr "リンクをコピーしました"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Copied number"
+msgstr "番号をコピーしました"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copied raw TCP address + connect ticket (LAN only) — send the ticket as the first line."
 msgstr "生の TCP アドレスと接続チケットをコピーしました（LAN のみ）— チケットを最初の行として送信してください。"
@@ -5883,6 +5913,10 @@ msgstr "{0} をインストールできませんでした。"
 msgid "Couldn't list repositories."
 msgstr "リポジトリを一覧表示できませんでした。"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Couldn't load branches."
+msgstr "ブランチを読み込めませんでした。"
+
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 msgid "Couldn’t load earlier messages"
 msgstr "以前のメッセージを読み込めませんでした"
@@ -5942,6 +5976,10 @@ msgstr "ブランチを読み取れませんでした。"
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Couldn't save memory."
 msgstr "メモリを保存できませんでした。"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Couldn't save project notes."
+msgstr "プロジェクトのメモを保存できませんでした。"
 
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Couldn't save the shortcut."
@@ -6499,6 +6537,10 @@ msgstr "デバッグクルー"
 msgid "Decline"
 msgstr "辞退"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Decrease"
+msgstr "減らす"
+
 #: src/renderer/components/providers/settings/ClaudeProfileSettingsModel.ts
 msgid "DeepSeek"
 msgstr "DeepSeek"
@@ -6613,6 +6655,7 @@ msgstr "他の AI エージェントに作業を委任します。"
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/repositories/RemoveThreadsDialog.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
@@ -7084,10 +7127,18 @@ msgstr "プロンプトは入力せずに音声入力できます"
 msgid "Dictation preview"
 msgstr "音声入力プレビュー"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Diff"
+msgstr "差分"
+
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Diff options"
 msgstr "差分のオプション"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Diff stats unavailable — retrying"
+msgstr "差分統計を取得できません。再試行中"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Differs on {names}"
@@ -7999,6 +8050,10 @@ msgstr "有効なプロジェクトの絶対パスを入力してください。
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "有効なHTTPまたはHTTPSのURLを入力してください。"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Enter a valid name."
+msgstr "有効な名前を入力してください。"
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Enter a valid project name."
 msgstr "有効なプロジェクト名を入力してください。"
@@ -8119,6 +8174,10 @@ msgstr "エラー"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "終了予定 {endTimeText} (残り約 {remainingText})"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Estimate completion"
+msgstr "完了時刻を予測"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Estimate cost from local logs at public API rates."
@@ -8135,6 +8194,14 @@ msgstr "定価で見積もり。一部の利用には価格情報がありませ
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "推定値には保存された日付付きの100万トークンあたりのUSD API定価が適用され、サブスクリプション、割引、ツール、税金は含まれません。"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Estimating…"
+msgstr "予測中…"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "ETA"
+msgstr "完了予定"
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9052,6 +9119,14 @@ msgstr "フォルダ名"
 msgid "Folder not found"
 msgstr "フォルダーが見つかりません"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Folder path"
+msgstr "フォルダーパス"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Folder path on the project's machine"
+msgstr "プロジェクトのマシン上のフォルダーパス"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
@@ -9329,6 +9404,10 @@ msgstr "Gemini はこのプロファイルを、GEMINI_CLI_HOME を下記のデ�
 msgid "General"
 msgstr "一般"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Generate"
+msgstr "生成"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Generate commit message"
 msgstr "コミットメッセージを生成する"
@@ -9453,6 +9532,10 @@ msgstr "GitHub スター"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "GitHub のレート制限に達しました。しばらくしてからもう一度お試しください。"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
+msgstr "メイン プロジェクトから各新しいワークツリーにコピーする、Gitignored ファイル。 Gitignore スタイルのパターン、1 行に 1 つ (例: .env.*)。"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
@@ -10409,6 +10492,10 @@ msgstr "HTMLブロックが未完了です。ソースのみ表示していま�
 msgid "Incomplete visual block. Showing source only."
 msgstr "ビジュアルブロックが未完成です。ソースのみ表示しています。"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Increase"
+msgstr "増やす"
+
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Indexing saved messages…"
 msgstr "保存済みメッセージのインデックスを作成中…"
@@ -10869,6 +10956,10 @@ msgstr "ジョブ"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "JSON"
 msgstr "JSON"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Judge with AI"
+msgstr "AI で評価"
 
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Judging…"
@@ -11870,6 +11961,10 @@ msgstr "すべてのタスクタグが一致する場合、手動ルートが学
 msgid "Mark {0} done"
 msgstr "{0} を完了にする"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Mark {0} viewed"
+msgstr "{0} を確認済みにする"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Mark All Done"
@@ -12333,6 +12428,10 @@ msgstr "実験の勝者を {sourceBranch} にマージしました。"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Merging is blocked"
 msgstr "マージはブロックされています"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Merging winner…"
+msgstr "勝者をマージ中…"
 
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
 msgid "Message actions"
@@ -13763,6 +13862,10 @@ msgstr "まだ結果はありません。"
 msgid "No retries"
 msgstr "再試行なし"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "No review guide yet."
+msgstr "レビューガイドはまだありません。"
+
 #: src/renderer/views/PullRequestsOverlay/summary/RailReviewers.tsx
 msgid "No reviewers requested"
 msgstr "レビュアーはリクエストされていません"
@@ -13827,6 +13930,10 @@ msgstr "音声が検出されませんでした。"
 msgid "No staged changes"
 msgstr "ステージされた変更はありません"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "No state changes"
+msgstr "状態の変更なし"
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "No status reported by this machine yet."
 msgstr "このマシンからのステータス報告はまだありません。"
@@ -13878,6 +13985,10 @@ msgstr "ウィンドウは報告されませんでした"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "No workflow runs found."
 msgstr "ワークフロー実行が見つかりません。"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "No workspace metadata."
+msgstr "ワークスペースのメタデータはありません。"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
@@ -15444,6 +15555,10 @@ msgstr "プラグイン"
 msgid "Plugin folder"
 msgstr "プラグインフォルダ"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Plugin name"
+msgstr "プラグイン名"
+
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 msgid "Plugin review"
 msgstr "プラグインの確認"
@@ -15701,6 +15816,10 @@ msgstr "PR チェック"
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "PR データを取得できません。キャッシュされた結果は古い可能性があります。"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "PR number or URL"
+msgstr "PR 番号または URL"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "PR options"
@@ -16809,6 +16928,10 @@ msgstr "{0}認証ステータスを更新しています。"
 msgid "Refreshing {env} {0} authentication status."
 msgstr "{env}{0}認証ステータスを更新しています。"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Refreshing…"
+msgstr "更新中…"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 msgid "Registry"
 msgstr "レジストリ"
@@ -16961,6 +17084,7 @@ msgstr "{label}をパネルから削除"
 msgid "Remove {name}"
 msgstr "{name} を外す"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 msgid "Remove {name}?"
 msgstr "{name} を削除しますか？"
@@ -17967,6 +18091,10 @@ msgstr "レビューガイド"
 msgid "Review guide instructions"
 msgstr "レビューガイドの指示"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Review guides require a scoped forge connection."
+msgstr "レビューガイドには適切な権限でのリポジトリサービスへの接続が必要です。"
+
 #: src/renderer/views/AutomationsView/hooks/useAutomationPresets.ts
 msgid "Review my recent work and summarize today's priorities and next steps."
 msgstr "最近の作業を確認し、今日の優先事項と次のステップをまとめてください。"
@@ -18009,6 +18137,10 @@ msgstr "レビューが必要"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Review submitted"
 msgstr "レビューを送信しました"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Review thread"
+msgstr "レビュースレッド"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -18271,9 +18403,17 @@ msgstr "実行中"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "ワークツリーが削除される前に実行されます (例: <0>rm -rf node_modules</0>)。"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
+msgstr "ワークツリーが削除される前に実行されます (例: rm -rf node_modules)。"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "新しいワークツリーが作成された後にターミナルで実行されます (<0>pnpm install</0> など)。"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
+msgstr "新しいワークツリーが作成された後にターミナルで実行されます (pnpm install など)。"
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Runs in the project folder without asking for approval."
@@ -19031,6 +19171,10 @@ msgstr "送信"
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 msgid "Send a message..."
 msgstr "メッセージを入力..."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Send error reports to Sentry."
+msgstr "エラーレポートを Sentry に送信します。"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -20389,6 +20533,10 @@ msgstr "ステータスの更新は CLI フック プラグインから行われ
 msgid "Status:"
 msgstr "ステータス:"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Status: {status}"
+msgstr "状態：{status}"
+
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "stdio (local command)"
 msgstr "stdio（ローカルコマンド）"
@@ -20830,6 +20978,10 @@ msgstr "同期オプション"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Sync right panel to active thread"
 msgstr "右パネルをアクティブなスレッドに同期"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Sync viewed files"
+msgstr "確認済みファイルを同期"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Synced"
@@ -21600,6 +21752,10 @@ msgstr "鉛筆オフアイコンは、ファイルを編集しないよう指示
 msgid "The profile this profile shared a login with ({ownerName}) no longer exists or is not usable. Pick another owner or switch the login source — nothing is lost until you save."
 msgstr "このプロファイルがログインを共有していたプロファイル（{ownerName}）は、もう存在しないか利用できません。別のオーナーを選ぶかログインソースを変更してください — 保存するまで何も失われません。"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "The project changed. Review it before removing it."
+msgstr "プロジェクトが変更されました。削除する前に確認してください。"
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The project moved or was removed before the thread could launch. Review the project and try again."
 msgstr "スレッドを開始する前にプロジェクトが移動または削除されました。プロジェクトを確認して、もう一度お試しください。"
@@ -22023,6 +22179,7 @@ msgid "This candidate's response is too large to compare. Split the experiment o
 msgstr "この候補の応答が大きすぎて比較できません。実験を分割するか、会話ログを短くしてください。"
 
 #: src/renderer/components/composer/ImageLightboxView.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "この操作は取り消せません。"
@@ -22321,6 +22478,10 @@ msgstr "オートメーションと、保存されているすべての実行結
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "This removes the environment from the host. The server's child workspace is not deleted."
 msgstr "これによりホストから環境が削除されます。サーバーの子ワークスペースは削除されません。"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "This removes the project from Poracode."
+msgstr "プロジェクトを Poracode から削除します。"
 
 #. placeholder {0}: pendingDelete?.origin
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
@@ -23562,6 +23723,10 @@ msgstr "固定を解除する"
 msgid "Unpin workflow"
 msgstr "ワークフローのピン留めを解除"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Unplaced review notes"
+msgstr "未配置のレビューメモ"
+
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Unpriced"
 msgstr "価格なし"
@@ -24041,6 +24206,10 @@ msgstr "検出されたセッションを使用しますか?"
 msgid "Use Devin's main account"
 msgstr "Devinのメインアカウントを使用"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Use global"
+msgstr "グローバル設定を使用"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"
 msgstr "グローバル設定を使用（オフ）"
@@ -24269,6 +24438,10 @@ msgstr "レンダリング表示"
 #: src/renderer/views/AutomationsView/results/ResultsList.tsx
 msgid "View result for {name}"
 msgstr "{name} の結果を表示"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "View results"
+msgstr "結果を表示"
 
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
@@ -24707,6 +24880,10 @@ msgstr "{elapsed}稼働しました"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Workflow"
 msgstr "ワークフロー"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Workflow actions"
+msgstr "ワークフローの操作"
 
 #: src/renderer/views/GitHubActionsView/useGitHubActionsViewModel.ts
 msgid "Workflow cancellation requested."

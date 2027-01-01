@@ -17,12 +17,71 @@ class KitGateTest(unittest.TestCase):
         self.registry["kit-chrome"]["icons"] = []
         sample = {"center":[85]*3,"arms":[[85]*3 for _ in range(4)],"widths":[1.5,1.75,2,2.5,3,4]}
         ink = {"equalInk":True,"distinct":True,"colorDelta":1,"maxWidthError":0.2,"reference":sample,"blood":copy.deepcopy(sample)}
-        self.snapshot = {"inputs":"inputs","version":1,"comparisons":[
+        self.snapshot = {"inputs":"inputs","version":2,"comparisons":[
             {"key":"/".join(key),"dpr":scale,"uidiff":"1.1.0/r2","comparedControls":len(labels),
-             "fgIoU":0.97,"maxSwatchDelta":1,"stateChecks":len(labels)*7,"referenceFindings":[],
+             "fgIoU":0.97,"maxSwatchDelta":1,"pairedStateChecks":len(kit.paired_keys(key[0],labels)), "stateChecks":len(labels)*7,"referenceFindings":[],
              "pairedExit":0,"strictExit":0,"iconInk":ink,"stateExit":0,"colorExit":0}
             for key,scale,labels in kit.expected_runs(self.registry)
         ]}
+
+    def test_pre_upgrade_receipt_cannot_certify_cross_client_states(self):
+        self.snapshot["version"] = 1
+        with self.assertRaises(ValueError):
+            kit.verify_receipt_data(self.snapshot,self.registry,"inputs")
+
+    def test_paired_states_require_every_target_and_strict_fill(self):
+        targets = ["Collapsed"]
+        rows = [dict(name="Collapsed", state=state, status=0, fill={"oklab_de": 2.49})
+                for state in ("hover", "selected", "focus", "pressed")]
+        gate = {"scene": "kit-inputs", "pairedStates": rows}
+        kit.verify_paired_states(gate, targets)
+        for i in range(4):
+            for change in ({"status":2}, {"state":"unknown"}):
+                bad = copy.deepcopy(gate)
+                bad["pairedStates"][i].update(change)
+                with self.assertRaises(ValueError):
+                    kit.verify_paired_states(bad, targets)
+        rows[1]["fill"]["oklab_de"] = 2.5
+        with self.assertRaises(ValueError):
+            kit.verify_paired_states(gate, targets)
+
+    def test_reference_noop_is_bound_to_the_verified_frame_and_blood_liveness(self):
+        import json
+        import tempfile
+        prefix=b"\x89PNG\r\n\x1a\n"+bytes(4)+b"IHDR"+bytes([0,0,0,1,0,0,0,1])
+        issue = "compact-button-identical-hover-and-focus"
+        with tempfile.TemporaryDirectory() as work:
+            folder=Path(work)/"main/mobile-pwa/dark/390x844/canvas/states/ref/search"
+            folder.mkdir(parents=True)
+            for name in ("rest","hover","focus","click-after"):
+                (folder/(name+".png")).write_bytes(prefix)
+            (folder/"focus-owner.json").write_text(json.dumps({"active":{"name":"Search"}}))
+            def verify():
+                return kit.verify_unchanged_response(folder,"kit-chrome","Search",
+                    {"HOVER_LIVENESS","KEYBOARD_FOCUS_VISIBLE"},
+                    {"source":"ref","referenceIssue":issue},folder/"rest.png","main","mobile-pwa")
+            verified=verify()
+            self.assertEqual(verified,{("Search","hover"):issue,("Search","focus"):issue})
+            rows=[dict(name="Search",state="hover",status=2,fill={"oklab_de":5},referenceNoop=issue),
+                  dict(name="Search",state="focus",status=2,referenceNoop=issue),
+                  dict(name="Search",state="pressed",status=0)]
+            blood=dict(label="Search",source="blood",status=0,passed=7,failed=[])
+            gate={"scene":"kit-chrome","states":[blood],"pairedStates":rows}
+            kit.verify_paired_states(gate,["Search"],verified=verified)
+            with self.assertRaises(ValueError):
+                kit.verify_paired_states(gate,["Search"])
+            for index,change in [(2,dict(status=2)),(2,dict(referenceNoop=issue)),(1,dict(referenceNoop="fake")),
+                                 (0,dict(fill={"status":2,"reason":"Empty visible fill"}))]:
+                bad=copy.deepcopy(gate)
+                bad["pairedStates"][index].update(change)
+                with self.assertRaises(ValueError):
+                    kit.verify_paired_states(bad,["Search"],verified=verified)
+            blood.update(status=2,passed=6,failed=["KEYBOARD_FOCUS_VISIBLE"])
+            with self.assertRaises(ValueError):
+                kit.verify_paired_states(gate,["Search"],verified=verified)
+            (folder/"focus.png").write_bytes(prefix+b"changed")
+            with self.assertRaises(ValueError):
+                verify()
 
     def test_reference_roles_keep_independent_browser_and_native_pairs(self):
         kit.verify_receipt_data(self.snapshot,self.registry,"inputs")

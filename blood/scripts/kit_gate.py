@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter
 from hashlib import sha256
 from pathlib import Path
@@ -27,6 +28,8 @@ COLORS = ("BG_DRIFT", "TOKEN_DRIFT", "EXTRA_TOKEN", "CONTROL_BG_DRIFT",
 STATES = {"HOVER_LIVENESS", "HOVER_NO_SIBLING_SHIFT", "PRESS_LIVENESS",
           "PRESS_DISTINCT_FROM_HOVER", "KEYBOARD_FOCUS_VISIBLE",
           "MOUSE_FOCUS_RING_LEAK", "DISABLED_SILENCE"}
+# Version 1 receipts only proved liveness within a client. Rebuild them from paired frames.
+RECEIPT_VERSION = 2
 TOOL_ID = re.compile(r"^\d+\.\d+\.\d+/r\d+$")
 
 
@@ -187,6 +190,10 @@ def verify_unchanged_response(folder, scene, label, failures, record, rest, vari
         require(measured.returncode==0,"original frame changed")
     else:
         require(equal, f"source changed on {label}")
+    gestures = {"HOVER_LIVENESS": "hover", "KEYBOARD_FOCUS_VISIBLE": "focus",
+                "PRESS_LIVENESS": "pressed", "PRESS_DISTINCT_FROM_HOVER": "pressed"}
+    return {(label, gestures[check]): record["referenceIssue"]
+            for check in failures if check in gestures}
 
 
 def verify_selection(directory):
@@ -440,6 +447,55 @@ def verify_hints(hints, targets, scale, folder=None, expected=None, context="", 
         verify_visual_reports(out,scale,targets,hint["iou"],column=column)
 
 
+def paired_keys(scene, targets):
+    return {(name, state) for name in targets for state in ("hover", "focus", "pressed")} | {
+        (name, "selected") for name in targets if scene == "kit-inputs"
+        and name in ("Collapsed", "Enable alerts", "Include changes")
+    }
+
+
+def verify_paired_states(gate, targets, folder=None, verified=None):
+    # Reconstruct exemptions from verified source gestures, never the paired row.
+    verified = verified or {}
+    rows = gate["pairedStates"]
+    expected = paired_keys(gate["scene"], targets)
+    require(len(rows) == len(expected), "paired state count")
+    for row in rows:
+        key = row["name"], row["state"]
+        issue = verified.get(key)
+        require(key in expected and row.get("referenceNoop") == issue, "invalid reference binding")
+        require(row["status"] in (0, 2) and (issue or row["status"] == 0), "red paired state")
+        expected.remove(key)
+        if issue:
+            require(any(s["label"] == row["name"] and s["source"] == "blood" and
+                        s["status"] == 0 and not s["failed"] and s["passed"] == len(STATES)
+                        for s in gate["states"]), "missing Blood liveness for reference binding")
+        if row["state"] in ("hover", "selected"):
+            delta = (row["fill"] or {}).get("oklab_de")
+            require(type(delta) in (int, float) and math.isfinite(delta) and delta >= 0 and (issue or delta < 2.5),
+                    "paired fill drift")
+        if folder is not None:
+            slot = row["name"].lower().replace(" ", "-")
+            out = folder / "states" / "paired" / slot / row["state"]
+            inputs = [folder / "states" / side / slot / (row["state"] + suffix)
+                      for side in ("ref", "blood") for suffix in (".png", ".json")]
+            require(row["hashes"] == [sha256(p.read_bytes()).hexdigest() for p in inputs],
+                    "stale paired frame or tree")
+            raw = read(out / "paired.json")
+            summary = read(out / "summary.json")
+            require({k:v for k,v in row.items() if k != "referenceNoop"} == dict(raw, name=row["name"]) and
+                    tool_identity(summary) == row["uidiff"] == tool_identity(read(folder/"uidiff/summary.json")),
+                    "paired evidence mismatch")
+            require(summary["profile"] == "strict-ui" and summary["control_scale"] == gate["dpr"],
+                    "paired profile mismatch")
+            tokens = read(out / "tokens-summary.json")
+            if not issue:
+                require(summary["fg_iou"] >= 0.96 and all(summary[k] == 0 for k in GEOMETRY),
+                        "paired visual drift")
+                require(tokens["status"] == "PASS" and not tokens["findings"] and
+                        not tokens["control_findings"] and not tokens["color_map"], "paired color drift")
+
+
 def verify_pair(folder, expected, scale, targets):
     gate = read(folder / "gate.json")
     pairs=layout_owners(targets,gate["surface"])
@@ -490,6 +546,7 @@ def verify_pair(folder, expected, scale, targets):
     if gate["scene"]=="kit-chrome" and gate["variant"]=="main" and gate["surface"]!="mobile-pwa":
         split_sources=("electron",) if gate["surface"]=="electron" else ("react","wasm")
         require(gate.get("splitChecks")=={s:"PASS" for s in split_sources}, "split range input failure")
+    verified = {}
     expected_states = {(source,label) for source in ("ref","blood") for label in targets}
     observed = [(record["source"],record["label"]) for record in gate["states"]]
     require(len(observed) == len(expected_states) and set(observed) == expected_states, "incomplete state coverage")
@@ -520,10 +577,12 @@ def verify_pair(folder, expected, scale, targets):
                 rest=directory/"rest.png"
             else:
                 rest = folder / "states/ref" / targets[0].lower().replace(" ","-") / "rest.png"
-            verify_unchanged_response(directory,gate["scene"],label,failed,record,rest,gate["variant"],gate["surface"])
+            verified.update(verify_unchanged_response(
+                directory,gate["scene"],label,failed,record,rest,gate["variant"],gate["surface"]))
         else:
             require(state["status"] == "PASS" and state["failed"] == 0 and state["passed"] == len(STATES), label)
             require(all(v == "PASS" for v in checks.values()), label)
+    verify_paired_states(gate, targets, folder, verified)
     return gate
 
 
@@ -568,7 +627,8 @@ def receipt_inputs():
         ROOT / "scripts/renderer-probes.mjs", ROOT / "scripts/renderer-settings.jsx",
         ROOT.parent / "src/shared/projectMonogram.ts", ROOT.parent / "src/shared/projectIcon.ts",
         ROOT.parent / "src/renderer/utils/projectIcons.ts",ROOT.parent / "src/renderer/utils/projectIconColors.ts",
-        ROOT / "tests/ui-diff.mjs", ROOT / "tests/visual-controls.mjs",
+        ROOT / "tests/state-fill.mjs", ROOT / "tests/control-geometry.mjs",
+        ROOT / "tests/scene-report.mjs", ROOT / "tests/ui-diff.mjs", ROOT / "tests/visual-controls.mjs",
         ROOT / "packages/shell_desktop/control_tree.blood", ROOT / "packages/shell_desktop/fonts.blood",
         ROOT / "packages/protocol/theme_defaults_generated.blood",
     ]
@@ -639,6 +699,7 @@ def kit_receipt():
             "maxSwatchDelta": gate["maxSwatchDelta"],
             **({"iconInk":read(folder / "icon-ink.json")} if path[:2] == ("kit-chrome","icons") else {}),
             **({"hints":gate["hints"]} if gate.get("hints") else {}),
+            "pairedStateChecks": len(gate["pairedStates"]),
             "stateChecks": sum(x["passed"] for x in gate["states"] if x["source"] == "blood"),
             "referenceFindings": [item for item in gate["states"] if item["source"] == "ref" and item["status"] != 0],
             "absoluteContrastFindings": gate["colorCounts"]["CONTRAST_LOW"],
@@ -648,7 +709,7 @@ def kit_receipt():
             "strictExit": gate["strictExit"],
             "stateExit": gate["stateExit"],
         })
-    return {"version":1,"inputs":source_key(),"comparisons":rows}
+    return {"version":RECEIPT_VERSION,"inputs":source_key(),"comparisons":rows}
 
 
 RECEIPT = ROOT / "parity/kit-results.json"
@@ -665,7 +726,7 @@ def verify_receipt():
 
 
 def verify_receipt_data(data, registry, fingerprint):
-    require(data["version"] == 1 and data["inputs"] == fingerprint, "stale kit source")
+    require(data["version"] == RECEIPT_VERSION and data["inputs"] == fingerprint, "stale kit source")
     require(set(registry) == set(SCENES), "missing kit scenes")
     require({"confirm","menu","hover"} <= registry["kit-overlays"].keys(), "missing overlay variant")
     require("icons" in registry["kit-chrome"], "missing icon coverage")
@@ -692,6 +753,7 @@ def verify_receipt_data(data, registry, fingerprint):
             require(row["colorExit"] == 0 and row["pairedExit"]==0,key)
         require(row["stateChecks"] == len(STATES)*len(labels), "missing state")
         scene,variant,surface,theme,*_=key.split("/")
+        require(row["pairedStateChecks"] == len(paired_keys(scene, labels)), "missing paired states")
         if scene=="kit-chrome" and variant=="main" and surface!="mobile-pwa":
             verify_hints(row.get("hints",[]),labels,scale,context=key,uidiff=row["uidiff"])
         seen=set()

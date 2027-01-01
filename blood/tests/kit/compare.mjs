@@ -4,6 +4,8 @@ import { constants } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
 import { createHash } from "node:crypto";
+import { pairedStates } from "./paired.mjs";
+import registry from "./registry.json" with { type: "json" };
 import edgeReview from "./reviewed-edge.json" with { type: "json" };
 import { publishChromeSheets } from "./details.mjs";
 import { inspectIconInk } from "./icon-ink.mjs";
@@ -185,7 +187,12 @@ export async function compare(job) {
       (side) => !mounts[side]?.passed || mounts[side].count !== candidates.length,
     );
   const hints = await inspectRailHints(job, states);
+  const paired = await pairedStates(job, registry[scene][variant]);
+  const failures = paired.filter(
+    (row) => row.fill?.reason || (row.status !== 0 && !row.referenceNoop),
+  );
   const stateExit =
+    failures.length > 0 ||
     formFailure ||
     splitFailure ||
     mountFailure ||
@@ -216,6 +223,7 @@ export async function compare(job) {
     hints,
     unknownReferenceFailure,
     states,
+    pairedStates: paired,
     maxSwatchDelta,
     colorExit: report.colors.colorExit,
     contrastExit: report.colors.contrastExit,
@@ -240,6 +248,8 @@ export async function compare(job) {
           : exit === 0
             ? "PASS"
             : "FAIL",
+      "paired-failures=" + failures.length,
+      "reference-noops=" + paired.filter((row) => row.referenceNoop).length,
       "Blood-states=" +
         candidates.reduce((total, row) => total + row.passed, 0) +
         "/" +

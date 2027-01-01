@@ -154,10 +154,10 @@ pub fn context_window_section(s: Model, mut v: ui.View<Msg>, thread: state.Threa
             } else { 0.0 }
             v.col("body", ui.Box { gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 10.0 } }) { mut v =>
                 v.row("totals", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                    poraui.text(mut v, "used", s.catalog.text("{used} used").to_owned().replace("{used}", summary.used_label.clone()), t,
+                    poraui.text(mut v, "used", s.catalog.text("{0} used").to_owned().replace("{0}", summary.used_label.clone()), t,
                         poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM })
                     poraui.text(mut v, "dot", "·", t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
-                    poraui.text(mut v, "limit", s.catalog.text("{max} limit").to_owned().replace("{max}", summary.limit_label.clone()), t,
+                    poraui.text(mut v, "limit", s.catalog.text("{0} limit").to_owned().replace("{0}", summary.limit_label.clone()), t,
                         poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
                     if summary.percent is .Some(percent) {
                         poraui.text(mut v, "percent", "${percent}%", t, poraui.Text {

@@ -1,3 +1,4 @@
+import { sceneOptions } from "./scene-report.mjs";
 import { strict as assert } from "node:assert";
 import sharp from "sharp";
 import { join } from "node:path";
@@ -125,7 +126,14 @@ export async function sheet(dir, title, captures, mode, viewport) {
       { input: heading(width, caption, title + " · " + scale + "×"), left, top: 0 },
       { input: input.data, raw, left, top: 100 },
     ];
-    inputs.set(c.label, { data: input.data, layer, file: c.file });
+    inputs.set(c.label, {
+      data: input.data,
+      layer,
+      file: c.file,
+      scene: c.scene,
+      theme: c.theme,
+      hints: c.hints,
+    });
     totalHeight = Math.max(totalHeight, height);
     items.push(...layer(totalWidth));
     totalWidth += width;
@@ -150,7 +158,17 @@ export async function sheet(dir, title, captures, mode, viewport) {
     );
     deltaWidth += width;
     const { status, auditStatus, review, strict, colors, perceptual, perceptualExit } =
-      await inspectCapture([reference.file, c.file], join(dir, name), scale);
+      await inspectCapture(
+        [reference.file, c.file],
+        join(dir, name),
+        scale,
+        reference.scene
+          ? {
+              ...sceneOptions(reference.scene, reference.theme ?? mode, viewport, name, source),
+              hints: reference.hints,
+            }
+          : {},
+      );
     const { summary } = strict;
     for (const entry of colors.map) console.log(name, entry);
     console.log(

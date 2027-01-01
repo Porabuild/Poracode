@@ -246,3 +246,30 @@ test "branch picker matches the displayed remote ref and the compact sheet expos
     let .Some(create)=h.find("$panel/create/action") else {assert false;return}
     assert create.h==44.0 && create.y+create.h<=844.0
 }
+
+test "branch picker Escape steps back after leaving the create field" {
+    for compact_mode in [false,true] {
+        let h=provide {std.sys.Host} {dc_open(false)?}
+        if compact_mode {
+            h.model.surface=.Browser
+            let _=h.model.theme_viewport(390.0)
+            h.input(.Resize {width:390.0,height:844.0})
+        }
+        h.model.repository_action(.Show(.Branch))
+        h.redraw()
+        let _=h.settle(100)
+        let panel="surface/git-dialog/place/panel"
+        assert h.click("$panel/new/action")
+        h.redraw()
+        h.input(.Commit {text:"topic"})
+        h.redraw()
+        let target=if compact_mode {"$panel/create/action"} else {"$panel/branches/#1/pick/action"}
+        if compact_mode {h.input(.Key {key:.Tab})} else {h.input(.Focus(poraui.scene.id(target)))}
+        h.redraw()
+        assert h.scene.focused()==poraui.scene.id(target)
+        h.input(.Key {key:.Escape})
+        h.redraw()
+        assert h.model.git.dialog==.Branch && h.model.git.names.is_empty()
+        assert h.scene.focused()==branch_field(false)
+    }
+}
