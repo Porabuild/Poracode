@@ -17,12 +17,33 @@ class KitGateTest(unittest.TestCase):
         self.registry["kit-chrome"]["icons"] = []
         sample = {"center":[85]*3,"arms":[[85]*3 for _ in range(4)],"widths":[1.5,1.75,2,2.5,3,4]}
         ink = {"equalInk":True,"distinct":True,"colorDelta":1,"maxWidthError":0.2,"reference":sample,"blood":copy.deepcopy(sample)}
-        self.snapshot = {"inputs":"inputs","version":1,"comparisons":[
+        self.snapshot = {"inputs":"inputs","version":2,"comparisons":[
             {"key":"/".join(key),"dpr":scale,"uidiff":"1.1.0/r2","comparedControls":len(labels),
-             "fgIoU":0.97,"maxSwatchDelta":1,"stateChecks":len(labels)*7,"referenceFindings":[],
+             "fgIoU":0.97,"maxSwatchDelta":1,"pairedStateChecks":len(kit.paired_keys(key[0],labels)), "stateChecks":len(labels)*7,"referenceFindings":[],
              "pairedExit":0,"strictExit":0,"iconInk":ink,"stateExit":0,"colorExit":0}
             for key,scale,labels in kit.expected_runs(self.registry)
         ]}
+
+    def test_pre_upgrade_receipt_cannot_certify_cross_client_states(self):
+        self.snapshot["version"] = 1
+        with self.assertRaises(ValueError):
+            kit.verify_receipt_data(self.snapshot,self.registry,"inputs")
+
+    def test_paired_states_require_every_target_and_strict_fill(self):
+        targets = ["Collapsed"]
+        rows = [dict(name="Collapsed", state=state, status=0, fill={"oklab_de": 2.49})
+                for state in ("hover", "selected", "focus", "pressed")]
+        gate = {"scene": "kit-inputs", "pairedStates": rows}
+        kit.verify_paired_states(gate, targets)
+        for i in range(4):
+            for change in ({"status":2}, {"state":"unknown"}):
+                bad = copy.deepcopy(gate)
+                bad["pairedStates"][i].update(change)
+                with self.assertRaises(ValueError):
+                    kit.verify_paired_states(bad, targets)
+        rows[1]["fill"]["oklab_de"] = 2.5
+        with self.assertRaises(ValueError):
+            kit.verify_paired_states(gate, targets)
 
     def test_reference_roles_keep_independent_browser_and_native_pairs(self):
         kit.verify_receipt_data(self.snapshot,self.registry,"inputs")

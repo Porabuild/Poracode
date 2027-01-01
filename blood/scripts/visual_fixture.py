@@ -329,3 +329,71 @@ def seed_review(home: Path, project: Path, env: dict[str, str]) -> dict[str, str
     subprocess.run(["git","remote","add","origin","https://github.com/example/garden.git"],
                    cwd=repo,env={**test,**local},check=True,capture_output=True)
     return local
+
+
+def seed_automation(root):
+    """Match migration 21 in this legacy seed. Never schedule a live execution."""
+    from contextlib import closing
+    with closing(sqlite3.connect(root / "data/state.sqlite")) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS scheduled_tasks (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL, agent_kind TEXT NOT NULL,
+            config TEXT NOT NULL, recurrence TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+            next_run_at TEXT, last_run_at TEXT, last_completed_at TEXT, last_status TEXT NOT NULL DEFAULT 'never',
+            last_result TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+        db.execute("""INSERT INTO scheduled_tasks
+            (id,name,prompt,agent_kind,config,recurrence,enabled,created_at,updated_at)
+            SELECT 'be6592ea-7242-4c57-b285-148dc9043317','Garden notes','Review notes',agent_kind,config,?,0,created_at,updated_at
+            FROM threads WHERE id='smoke-fork-source'""",
+            (json.dumps(dict(kind="weekly", days=[1], time="09:00", timeZone="UTC")),))
+
+
+def ensure_deep():
+    """Stage a test-only dispatcher next to the stock private-pipe capture binary."""
+    import hashlib
+    import inspect
+    import tempfile
+    import kit_build
+    import build
+    source = REPO / "blood/tests/deep_scenes.blood"
+    key = hashlib.sha256(source.read_bytes() + inspect.getsource(ensure_deep).encode() +
+                         kit_build.fingerprint().encode()).hexdigest()
+    dest = kit_build.DEST / "deep"
+    stamp = dest.with_suffix(".sha256")
+    if dest.exists() and stamp.exists() and stamp.read_text() == key:
+        return
+    with tempfile.TemporaryDirectory(prefix="poracode-deep-") as work:
+        root = Path(work) / "fixture"
+        root.mkdir()
+        kit_build.fixture(root)
+        shell = root / "packages/shell_desktop"
+        shutil.copyfile(source, shell / source.name)
+        # Select a real conversation after the private client's first catalog.
+        # The production window, event loop and paint paths stay in control.
+        worker = shell / "worker.blood"
+        content = build.replace(worker.read_text(), "    let ready_sent = false",
+            '''    let ready_sent = false
+    let chrome_case=std.sys.Env.var("VISUAL_CHROME") ?? ""
+    let chrome_ready=false''')
+        worker.write_text(build.replace(content, "            model.reconcile()", '''            model.reconcile()
+            if !chrome_ready && !chrome_case.is_empty() && model.connection.phase==.Live &&
+                model.connection.workspace.threads.find_index({ row => row.id=="smoke-fork-source" }) is .Some(index) {
+                model.conversation(index)
+                if model.sidebar==(chrome_case=="collapsed") {
+                    let cmds=ui.Cmds.new<ui_app.Msg>()
+                    ui.App.on(mut model,.Sidebar,mut cmds)
+                }
+                chrome_ready=true
+                scene.invalidate()
+                std.sys.Stdio.eprintln("visual-chrome-ready")
+            }'''))
+        session = shell / "session.blood"
+        session.write_text(build.replace(session.read_text(), "return capture_set(model, bytes.to_str()?)?",
+            '''let .Some(deep)=std.sys.Env.var("VISUAL_DEEP") else {fail .Install}
+            prepare_deep(mut model,deep)?
+            return capture_set(model, bytes.to_str()?)?'''))
+        env = dict(os.environ, BLOOD_DB=str(Path(work) / "db"), BLOOD_JOBS="3", BLOOD_THREADS="3",
+                   BLOOD_CC=str(REPO / "blood/scripts/blood-cc"))
+        for args in (["pkg","fetch","--offline","--frozen"], ["load",".","--all-errors"],
+                     ["build","shell_desktop.main","-o",str(dest)]):
+            subprocess.run(["blood", *args], cwd=root, env=env, check=True)
+        stamp.write_text(key)

@@ -1,3 +1,4 @@
+import { captureLayout } from "./scene-report.mjs";
 // Run through scripts/visual_parity.py with an isolated, managed mock session.
 import { strict as assert } from "node:assert";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -5,6 +6,7 @@ import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { chromium } from "playwright";
 import { repo, isolated } from "./host.mjs";
+import { deepScenes } from "./deep-scenes.mjs";
 import { sheet, webScale } from "./compare.mjs";
 import {
   portScene,
@@ -1014,6 +1016,7 @@ async function photograph(client, dir, scene) {
   if (reference) await settleReference(page);
   await page.screenshot({ path: file });
   await captureControls(page, file, reference);
+  if (reference) await captureLayout(page, file);
   if (!reference && scene === "tools") {
     const lines = button(page, "Wrap lines");
     await lines.waitFor({ timeout: 4000 });
@@ -1452,6 +1455,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
     await settleReference(electron);
     await electron.screenshot({ path: file });
     await captureControls(electron, file, true);
+    await captureLayout(electron, file);
     return { file, label: "Electron" };
   } finally {
     if (requestScene(scene)) await desktopPrompt(electron, scene, true);
@@ -1592,6 +1596,28 @@ async function main() {
   const marker = "Use the worktree selected in the draft.";
   const seed = scenes.split(",").some(gitPane) && !original.includes(marker);
   assert.equal(await realpath(hello), hello);
+  if (process.env.PORACODE_VISUAL_DEEP === "1") {
+    try {
+      return await deepScenes({
+        page: electron,
+        readyPullRequests,
+        newsTip,
+        referenceThread,
+        link,
+        pair,
+        profile,
+        scenes,
+        themes,
+        dimensions,
+        root,
+      });
+    } finally {
+      await electron.evaluate(
+        (theme) => window.__poracodeDev.stores.sharedSettings.getState().setThemeMode(theme),
+        prior,
+      );
+    }
+  }
   const browser = await chromium.launch();
   try {
     if (seed) await writeFile(hello, original + "\n" + marker + "\n");

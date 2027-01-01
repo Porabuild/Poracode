@@ -1,0 +1,1139 @@
+{
+  "version": 1,
+  "scenes": {
+    "automations/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.903798524881355,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 21.15625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "automations/dark/1280x800/electron-native": {
+      "min_iou": 0.919388495444535,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 21.1640625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "cmdk-query/dark/1280x800/electron-native": {
+      "min_iou": 0.2213965303700383,
+      "max_missing_controls": 12,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "cmdk-query/light/1280x800/electron-native": {
+      "min_iou": 0.7429852636962051,
+      "max_missing_controls": 12,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "cmdk/dark/1280x800/electron-native": {
+      "min_iou": 0.17433192864522196,
+      "max_missing_controls": 18,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "cmdk/light/1280x800/electron-native": {
+      "min_iou": 0.8358150623896556,
+      "max_missing_controls": 18,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "delete-automation/dark/1280x800/electron-native": {
+      "min_iou": 0.47675578757946335,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 8.557812500000011,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "delete-automation/light/1280x800/electron-native": {
+      "min_iou": 0.3358321433751504,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 8.557812500000011,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "diff-comment/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.7261461095123048,
+      "max_missing_controls": 42,
+      "max_geometry_drift_px": 116,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "diff-comment/dark/1280x800/electron-native": {
+      "min_iou": 0.9861378063643957,
+      "max_missing_controls": 51,
+      "max_geometry_drift_px": 116,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "diff/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.6850952273343329,
+      "max_missing_controls": 42,
+      "max_geometry_drift_px": 116,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "diff/dark/1280x800/electron-native": {
+      "min_iou": 0.9861378063643957,
+      "max_missing_controls": 51,
+      "max_geometry_drift_px": 116,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "draft-servers/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.8909226415581637,
+      "max_missing_controls": 8,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "draft-servers/dark/1280x800/electron-native": {
+      "min_iou": 0.8704710128845433,
+      "max_missing_controls": 10,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "draft/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9165942311912382,
+      "max_missing_controls": 9,
+      "max_geometry_drift_px": 102.171875,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "draft/dark/1280x800/electron-native": {
+      "min_iou": 0.8100448576346068,
+      "max_missing_controls": 14,
+      "max_geometry_drift_px": 45.59375,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "draft/dark/390x844/electron-native": {
+      "min_iou": 0.8938347734839553,
+      "max_missing_controls": 7,
+      "max_geometry_drift_px": 34,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "draft/dark/390x844/mobile-pwa": {
+      "min_iou": 0.9995611335968504,
+      "max_missing_controls": 3,
+      "max_geometry_drift_px": 241.796875,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "editor-git/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.6582069533925536,
+      "max_missing_controls": 35,
+      "max_geometry_drift_px": 116,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "editor-git/dark/1280x800/electron-native": {
+      "min_iou": 0.9554868504911149,
+      "max_missing_controls": 46,
+      "max_geometry_drift_px": 115,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "editor-inline/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.6599669653437399,
+      "max_missing_controls": 33,
+      "max_geometry_drift_px": 116,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "editor-inline/dark/1280x800/electron-native": {
+      "min_iou": 0.9862600032940629,
+      "max_missing_controls": 44,
+      "max_geometry_drift_px": 116,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "editor/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.7764727322429268,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 42,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "editor/dark/1280x800/electron-native": {
+      "min_iou": 0.7615449280777135,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 42,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "effort-hover/dark/1280x800/electron-native": {
+      "min_iou": 0.8557439599584957,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 6.90625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 1.798999723479774
+    },
+    "effort-hover/light/1280x800/electron-native": {
+      "min_iou": 0.7855829185159149,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 6.90625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 9.116809611075118
+    },
+    "effort/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9310687061483112,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 0.984375,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "effort/dark/1280x800/electron-native": {
+      "min_iou": 0.855856994878415,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 6.90625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "gh-actions/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9242405200680933,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 5.375,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "gh-actions/dark/1280x800/electron-native": {
+      "min_iou": 0.9612002816545399,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 0.5,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "git/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.6417523435012891,
+      "max_missing_controls": 42,
+      "max_geometry_drift_px": 116,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "git/dark/1280x800/electron-native": {
+      "min_iou": 0.986130681131139,
+      "max_missing_controls": 51,
+      "max_geometry_drift_px": 116,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "git/dark/390x844/electron-native": {
+      "min_iou": 0.1844507792700853,
+      "max_missing_controls": 8,
+      "max_geometry_drift_px": 222.5,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "git/dark/390x844/mobile-pwa": {
+      "min_iou": 0.9777354645143741,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 46,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "mcp-editor-env/dark/540x720/electron-native": {
+      "min_iou": 0.9629899345410426,
+      "max_missing_controls": 8,
+      "max_geometry_drift_px": 286.2109375,
+      "max_clipped_controls": 2,
+      "max_hover_oklab_de": 0
+    },
+    "mcp-editor-env/light/540x720/electron-native": {
+      "min_iou": 0.9961389807968932,
+      "max_missing_controls": 8,
+      "max_geometry_drift_px": 286.2109375,
+      "max_clipped_controls": 2,
+      "max_hover_oklab_de": 0
+    },
+    "mcp-editor-narrow/dark/540x720/electron-native": {
+      "min_iou": 0.9617061862281446,
+      "max_missing_controls": 4,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "mcp-editor-narrow/light/540x720/electron-native": {
+      "min_iou": 0.9942997119450911,
+      "max_missing_controls": 4,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "mcp-editor-scope/dark/540x720/electron-native": {
+      "min_iou": 0.9617061862281446,
+      "max_missing_controls": 4,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "mcp-editor-scope/light/540x720/electron-native": {
+      "min_iou": 0.9943393707209833,
+      "max_missing_controls": 4,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "model-picker-hover/dark/1280x800/electron-native": {
+      "min_iou": 0.8626225401877278,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 34,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 8.512764123783928
+    },
+    "model-picker-hover/light/1280x800/electron-native": {
+      "min_iou": 0.7345137411847081,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 34,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 7.970066500503842
+    },
+    "model-picker/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9371369268871532,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 34,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "model-picker/dark/1280x800/electron-native": {
+      "min_iou": 0.8627608519710993,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 34,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "news-line/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9184251033072602,
+      "max_missing_controls": 9,
+      "max_geometry_drift_px": 63.859375,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "news-line/dark/1280x800/electron-native": {
+      "min_iou": 0.8108888352267332,
+      "max_missing_controls": 13,
+      "max_geometry_drift_px": 45.59375,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "notification-prompt/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9431590913378993,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 0.015625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pair-browser/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.8691737644054699,
+      "max_missing_controls": 3,
+      "max_geometry_drift_px": 8.015625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pair-browser/dark/390x844/mobile-pwa": {
+      "min_iou": 0.9092001084103795,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pair-camera-blocked/dark/390x844/mobile-pwa": {
+      "min_iou": 0.8628097779277399,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pair-manual/dark/390x844/mobile-pwa": {
+      "min_iou": 0.9308168208495228,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 2.5,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "permissions/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9146739218624073,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 4.15625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "permissions/dark/1280x800/electron-native": {
+      "min_iou": 0.8320274266572453,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 4.90625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "ports-actions/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.595635962848963,
+      "max_missing_controls": 48,
+      "max_geometry_drift_px": 9,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "ports-actions/dark/1280x800/electron-native": {
+      "min_iou": 0.9861378063643957,
+      "max_missing_controls": 57,
+      "max_geometry_drift_px": 28,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "ports/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.5905867918680433,
+      "max_missing_controls": 37,
+      "max_geometry_drift_px": 920,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "ports/dark/1280x800/electron-native": {
+      "min_iou": 0.9861378063643957,
+      "max_missing_controls": 44,
+      "max_geometry_drift_px": 1147,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pr-changes/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.4848748758508657,
+      "max_missing_controls": 8,
+      "max_geometry_drift_px": 273.296875,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pr-changes/dark/1280x800/electron-native": {
+      "min_iou": 0.4884586187047959,
+      "max_missing_controls": 8,
+      "max_geometry_drift_px": 273.296875,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pr-review-submit/dark/1280x800/electron-native": {
+      "min_iou": 0.2537216276365681,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 512,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pr-review-submit/light/1280x800/electron-native": {
+      "min_iou": 0.2710752878109472,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 512,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pr-summary/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.4835007991720611,
+      "max_missing_controls": 6,
+      "max_geometry_drift_px": 541,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pr-summary/dark/1280x800/electron-native": {
+      "min_iou": 0.5073877727165351,
+      "max_missing_controls": 6,
+      "max_geometry_drift_px": 541,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pr-timeline/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.5775062057418676,
+      "max_missing_controls": 4,
+      "max_geometry_drift_px": 56,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pr-timeline/dark/1280x800/electron-native": {
+      "min_iou": 0.5851686789293142,
+      "max_missing_controls": 4,
+      "max_geometry_drift_px": 56,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-add/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9017932491973292,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-add/dark/1280x800/electron-native": {
+      "min_iou": 0.8009999610151651,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 45.59375,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-clone/dark/1280x800/electron-native": {
+      "min_iou": 0.9831886088180124,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 0.0274375000000191,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-mcp/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9031138909588439,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 3.5,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-mcp/dark/1280x800/electron-native": {
+      "min_iou": 0.9126540946881573,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 5.5,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-memory/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9458752879662464,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 1.5,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-memory/dark/1280x800/electron-native": {
+      "min_iou": 0.9556994194273497,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 1.5,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-new/dark/1280x800/electron-native": {
+      "min_iou": 0.9709920312316594,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 2.004249999999999,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-picker/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.917604382400434,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 4,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-picker/dark/1280x800/electron-native": {
+      "min_iou": 0.8240680499490883,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-search/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9872789117963672,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 1,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-search/dark/1280x800/electron-native": {
+      "min_iou": 0.9914016854100962,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 1,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-settings/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9502487323524755,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 18.518798828125,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-settings/dark/1280x800/electron-native": {
+      "min_iou": 0.9493072815414524,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 3.366222499999992,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-skills/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.5953975117383347,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 56,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "project-skills/dark/1280x800/electron-native": {
+      "min_iou": 0.5983629538692704,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 56,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "prompt-rail/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9395520288913026,
+      "max_missing_controls": 9,
+      "max_geometry_drift_px": 888,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "prompt-rail/dark/1280x800/electron-native": {
+      "min_iou": 0.9414086364972021,
+      "max_missing_controls": 12,
+      "max_geometry_drift_px": 1112.40625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pull-requests/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.7616858148800149,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 56,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "pull-requests/dark/1280x800/electron-native": {
+      "min_iou": 0.7794446492198058,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 56,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "quick-composer/dark/560x470/electron-native": {
+      "min_iou": 0.990702947845805,
+      "max_missing_controls": 4,
+      "max_geometry_drift_px": 2.6328125,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "request-approval/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9659975504097721,
+      "max_missing_controls": 9,
+      "max_geometry_drift_px": 888,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "request-approval/dark/1280x800/electron-native": {
+      "min_iou": 0.9579112653871314,
+      "max_missing_controls": 20,
+      "max_geometry_drift_px": 1112.40625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "request-form/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9666855123337734,
+      "max_missing_controls": 9,
+      "max_geometry_drift_px": 888,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "request-form/dark/1280x800/electron-native": {
+      "min_iou": 0.9608157016004838,
+      "max_missing_controls": 24,
+      "max_geometry_drift_px": 1112.40625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "request-plan/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.969554030214087,
+      "max_missing_controls": 9,
+      "max_geometry_drift_px": 888,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "request-plan/dark/1280x800/electron-native": {
+      "min_iou": 0.9512976153560737,
+      "max_missing_controls": 20,
+      "max_geometry_drift_px": 1112.40625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "request-questions/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.966024637474896,
+      "max_missing_controls": 9,
+      "max_geometry_drift_px": 888,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "request-questions/dark/1280x800/electron-native": {
+      "min_iou": 0.9589834871895087,
+      "max_missing_controls": 24,
+      "max_geometry_drift_px": 1112.40625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "request-review/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9836681285475288,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 720,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "request-review/dark/1280x800/electron-native": {
+      "min_iou": 0.9844487842080619,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 720,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-ai/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9643818440626839,
+      "max_missing_controls": 6,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-ai/dark/1280x800/electron-native": {
+      "min_iou": 0.9646136163440663,
+      "max_missing_controls": 6,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-appearance/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9492666023589612,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-appearance/dark/1280x800/electron-native": {
+      "min_iou": 0.9614212399272134,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-archived/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9627677088166186,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-archived/dark/1280x800/electron-native": {
+      "min_iou": 0.9676635548503745,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-crews/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.2615712682379349,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 52,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-crews/dark/1280x800/electron-native": {
+      "min_iou": 0.8013548412214335,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-general/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9910791194789201,
+      "max_missing_controls": 5,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-general/dark/1280x800/electron-native": {
+      "min_iou": 0.8190541979017456,
+      "max_missing_controls": 6,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-general/dark/390x844/electron-native": {
+      "min_iou": 0.8701718338332035,
+      "max_missing_controls": 4,
+      "max_geometry_drift_px": 123.19979999999998,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-general/dark/390x844/mobile-pwa": {
+      "min_iou": 0.99382423417853,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 4.637500047683716,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-git/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9401787412055523,
+      "max_missing_controls": 3,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-git/dark/1280x800/electron-native": {
+      "min_iou": 0.950048659718311,
+      "max_missing_controls": 3,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-mcp-import/dark/1280x800/electron-native": {
+      "min_iou": 0.9640338535347338,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 926,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-mcp/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9504784305809405,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-mcp/dark/1280x800/electron-native": {
+      "min_iou": 0.9457979303794056,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-memory/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9593871532078606,
+      "max_missing_controls": 7,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-memory/dark/1280x800/electron-native": {
+      "min_iou": 0.9610396572520503,
+      "max_missing_controls": 7,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-notifications/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9553609159527273,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-notifications/dark/1280x800/electron-native": {
+      "min_iou": 0.9739693493430397,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-profile-costs/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9672782782919217,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-profile-costs/dark/1280x800/electron-native": {
+      "min_iou": 0.9688347298266482,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-profile-share/dark/1280x800/electron-native": {
+      "min_iou": 0.9539559948806703,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 16,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-profile/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9691325849475811,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-profile/dark/1280x800/electron-native": {
+      "min_iou": 0.9670371852516355,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-search/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9869466566627193,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-search/dark/1280x800/electron-native": {
+      "min_iou": 0.9894334952118231,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-skills/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.86370114324647,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 56,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-skills/dark/1280x800/electron-native": {
+      "min_iou": 0.857371460413397,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 56,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-terminal/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9720046206110134,
+      "max_missing_controls": 5,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-terminal/dark/1280x800/electron-native": {
+      "min_iou": 0.972163591269894,
+      "max_missing_controls": 5,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-threads/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9596726438869425,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-threads/dark/1280x800/electron-native": {
+      "min_iou": 0.966757860122377,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-usage/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.7661886101747524,
+      "max_missing_controls": 6,
+      "max_geometry_drift_px": 66.5,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-usage/dark/1280x800/electron-native": {
+      "min_iou": 0.9639552022059045,
+      "max_missing_controls": 2,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 2,
+      "max_hover_oklab_de": 0
+    },
+    "settings-worktrees/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9673944444444444,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-worktrees/dark/1280x800/electron-native": {
+      "min_iou": 0.9632336311999208,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9910791194789201,
+      "max_missing_controls": 4,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings/dark/1280x800/electron-native": {
+      "min_iou": 0.8190541979017456,
+      "max_missing_controls": 6,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "sidebar-collapsed/dark/1280x800/electron-native": {
+      "min_iou": 0.8184079527796253,
+      "max_missing_controls": 8,
+      "max_geometry_drift_px": 34,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "sidebar-collapsed/light/1280x800/electron-native": {
+      "min_iou": 0.8168346602281601,
+      "max_missing_controls": 8,
+      "max_geometry_drift_px": 34,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "sidebar-expanded/dark/1280x800/electron-native": {
+      "min_iou": 0.814481266047744,
+      "max_missing_controls": 13,
+      "max_geometry_drift_px": 45.59375,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "sidebar-expanded/light/1280x800/electron-native": {
+      "min_iou": 0.8132127860376688,
+      "max_missing_controls": 13,
+      "max_geometry_drift_px": 45.59375,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "sidebar-options-hover/dark/1280x800/electron-native": {
+      "min_iou": 0.5980632422832309,
+      "max_missing_controls": 5,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 1.798999723479774
+    },
+    "sidebar-options-hover/light/1280x800/electron-native": {
+      "min_iou": 0.5392434355706951,
+      "max_missing_controls": 5,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 9.116809611075118
+    },
+    "terminal-panel/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.4292915608597299,
+      "max_missing_controls": 12,
+      "max_geometry_drift_px": 888,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "terminal-panel/dark/1280x800/electron-native": {
+      "min_iou": 0.47166013422445924,
+      "max_missing_controls": 17,
+      "max_geometry_drift_px": 1112.40625,
+      "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "thread-context-menu-hover/dark/1280x800/electron-native": {
+      "min_iou": 0.8032404130848131,
+      "max_missing_controls": 60,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 1.798999723479774
+    },
+    "thread-context-menu-hover/light/1280x800/electron-native": {
+      "min_iou": 0.6240582226513375,
+      "max_missing_controls": 60,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 9.116809611075118
+    },
+    "thread-docks/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9526494139243985,
+      "max_missing_controls": 35,
+      "max_geometry_drift_px": 335.15625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "thread-docks/dark/1280x800/electron-native": {
+      "min_iou": 0.985325891840497,
+      "max_missing_controls": 44,
+      "max_geometry_drift_px": 335.1640625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "thread-open/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9505104483373145,
+      "max_missing_controls": 8,
+      "max_geometry_drift_px": 888,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "thread-open/dark/1280x800/electron-native": {
+      "min_iou": 0.9528025337890809,
+      "max_missing_controls": 11,
+      "max_geometry_drift_px": 1112.40625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "thread/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9485712010174507,
+      "max_missing_controls": 8,
+      "max_geometry_drift_px": 102.171875,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "thread/dark/1280x800/electron-native": {
+      "min_iou": 0.9507616849609722,
+      "max_missing_controls": 49,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "thread/dark/390x844/electron-native": {
+      "min_iou": 0.9210795692103632,
+      "max_missing_controls": 34,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "thread/dark/390x844/mobile-pwa": {
+      "min_iou": 0.8952597120498507,
+      "max_missing_controls": 1,
+      "max_geometry_drift_px": 90.39999389648438,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "tools-add/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9071260455555931,
+      "max_missing_controls": 5,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "tools-add/dark/1280x800/electron-native": {
+      "min_iou": 0.935474231419543,
+      "max_missing_controls": 6,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "tools-servers/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9022272510590057,
+      "max_missing_controls": 6,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "tools-servers/dark/1280x800/electron-native": {
+      "min_iou": 0.9321895212332449,
+      "max_missing_controls": 7,
+      "max_geometry_drift_px": 0,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "tools/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9359960546111732,
+      "max_missing_controls": 12,
+      "max_geometry_drift_px": 888,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "tools/dark/1280x800/electron-native": {
+      "min_iou": 0.9361832963710431,
+      "max_missing_controls": 16,
+      "max_geometry_drift_px": 1112.40625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "workflow/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.6052220544930548,
+      "max_missing_controls": 40,
+      "max_geometry_drift_px": 9.125,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "workflow/dark/1280x800/electron-native": {
+      "min_iou": 0.9561452279206883,
+      "max_missing_controls": 51,
+      "max_geometry_drift_px": 9.15625,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    }
+  }
+}

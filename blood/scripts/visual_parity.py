@@ -21,6 +21,9 @@ OUT = REPO / "tmp/pr-shots/blood"
 TMP = REPO / "tmp/blood"
 BROWSER_PAIR = ("pair-browser", "pair-manual", "pair-camera-blocked")
 SCENES = (*BROWSER_PAIR, "request-approval", "request-questions", "request-form", "request-plan", "request-review", "ports", "ports-actions", "quick-composer", "notification-prompt", "project-add", "project-new", "project-clone", "draft", "news-line", "settings-general", "model-picker", "effort", "permissions", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "diff-comment", "editor", "editor-inline", "editor-git", "settings", "settings-appearance", "settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "project-memory", "settings-skills", "project-skills", "settings-ai", "settings-worktrees", "settings-archived", "settings-search", "settings-usage", "settings-notifications", "settings-crews", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import", "tools-add", "tools-servers", "draft-servers", "gh-actions", "project-settings", "project-search", "project-mcp", "automations", "pull-requests", "pr-summary", "pr-timeline", "pr-changes", "terminal-panel", "prompt-rail", "thread-docks")
+DEEP = ("sidebar-expanded", "sidebar-collapsed", "sidebar-options-hover", "model-picker-hover",
+        "effort-hover", "thread-context-menu-hover", "cmdk", "cmdk-query", "pr-review-submit",
+        "mcp-editor-narrow", "mcp-editor-scope", "mcp-editor-env", "delete-automation", "remove-project", "delete-mcp")
 KIT_REGISTRY = json.loads((REPO / "blood/tests/kit/registry.json").read_text())
 KIT_SCENES = tuple(KIT_REGISTRY)
 KIT_SURFACES = ("electron", "desktop-pwa", "mobile-pwa")
@@ -67,6 +70,14 @@ def compare(args, env, session):
             Path(data["baseDir"]).resolve().parent != session.parent or
             "tmp" not in session.parent.parts):
         raise ValueError("A managed, isolated mock session from this worktree is required")
+    if args.verify_live_chrome:
+        import live_window_chrome
+        return live_window_chrome.verify(session, data, env)
+    if args.deep:
+        run(["node", "blood/tests/visual.mjs", str(session), ",".join(args.scene),
+             ",".join(args.size), ",".join(args.theme)], env=env, label="capture")
+        print((TMP / "visual-capture.log").read_text().strip())
+        return
     # A separate native window retains the same dimensions across parent
     # widths. It is not a desktop PWA or mobile PWA page.
     if any(scene in ("ports","ports-actions") for scene in args.scene):
@@ -121,17 +132,39 @@ def compare(args, env, session):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", type=Path)
-    parser.add_argument("--size", choices=(*SIZES,*BREAKPOINTS), nargs="+")
+    parser.add_argument("--size", choices=(*SIZES,*BREAKPOINTS,"540x720"), nargs="+")
     parser.add_argument("--kit", action="store_true", help="compare every isolated kit fixture")
     parser.add_argument("--surface", choices=KIT_SURFACES, nargs="+")
     parser.add_argument("--backend", choices=("webgpu", "canvas"), nargs="+")
     parser.add_argument("--variant", nargs="+", help="capture only these variants of a single kit scene")
     parser.add_argument("--guard-kit", action="store_true", help="lint and run the fixture guards before capture")
     parser.add_argument("--theme", choices=("dark", "light"), nargs="+", default=["dark", "light"])
-    parser.add_argument("--scene", choices=(*SCENES, *KIT_SCENES), nargs="+")
+    parser.add_argument("--scene", choices=(*SCENES, *DEEP, *KIT_SCENES), nargs="+")
     parser.add_argument("--verify-browser", action="store_true", help="verify the browser panel against the disposable Electron owner")
     parser.add_argument("--verify-fork", action="store_true", help="exercise the last tools capture against a disposable owner")
+    parser.add_argument("--deep", action="store_true", help="desktop interaction and destructive intent checks")
+    parser.add_argument("--update-budget", action="store_true", help="record new contexts and tighten measured limits")
+    parser.add_argument("--verify-live-chrome", action="store_true", help="verify real macOS traffic lights")
     args = parser.parse_args()
+    args.deep = args.deep or any(s in DEEP for s in args.scene or [])
+    if args.deep or args.verify_live_chrome:
+        if args.session or args.kit or args.verify_browser or args.verify_fork:
+            parser.error("Live chrome and deep scenes require a new disposable mock owner")
+        if args.verify_live_chrome:
+            if args.deep or args.scene or args.size or args.update_budget:
+                parser.error("--verify-live-chrome runs its own matrix")
+            import sys
+            if sys.platform != "darwin":
+                print("SKIP live traffic lights require macOS")
+                return
+            args.scene = ["live-chrome"]
+        else:
+            args.scene = args.scene or DEEP
+            if not set(args.scene) <= set(DEEP):
+                parser.error("Run deep desktop scenes separately")
+            args.size = args.size or ["1280x800"]
+    if args.update_budget and (args.kit or args.session or any(s in KIT_SCENES for s in args.scene or [])):
+        parser.error("--update-budget requires disposable full-app captures")
     args.browser_only = args.verify_browser and args.scene is None
     if args.verify_browser and (args.session or args.kit or any(s in KIT_SCENES or s=="quick-composer" for s in (args.scene or []))):
         parser.error("--verify-browser needs its own disposable owner")
@@ -170,8 +203,12 @@ def main():
     if not args.browser_only:
         import kit_build
         kit_build.ensure_pages()
+        if args.deep or args.verify_live_chrome:
+            visual_fixture.ensure_deep()
     env = dict(os.environ, PORACODE_TELEMETRY_ENABLED="0", DO_NOT_TRACK="1",
                PORACODE_DISABLE_USAGE_COLLECTION="1", PORACODE_DEV_AGENT_STATUS_SEED="")
+    env["PORACODE_VISUAL_DEEP"] = "1" if args.deep else "0"
+    env["PORACODE_UPDATE_VISUAL_BUDGET"] = "1" if args.update_budget else "0"
     env["PORACODE_BLOOD_VERIFY_BROWSER"] = "1" if args.verify_browser else "0"
     env["PORACODE_BLOOD_VERIFY_FORK"] = "1" if args.verify_fork else "0"
     if all(scene in BROWSER_PAIR for scene in args.scene):
@@ -182,21 +219,23 @@ def main():
         return compare(args, {**env, "PORACODE_SMOKE_ROOT": str(session.parent.parent)}, session)
     # Managed Electron refuses roots under the repo. Resolve /var vs /private/var
     # before the launcher computes relative build links.
-    base = Path(tempfile.mkdtemp(prefix="poracode-blood-visual-")).resolve()
-    root = base / "tmp" / "smoke"
-    root.mkdir(parents=True)
-    profile = root / "desktop"
-    session = profile / "session.json"
-    seed = base / "agents.json"
-    agent = json.loads((REPO / "protocol/remote/v3/fixtures/thread-history.json").read_text())["thread"]["agentKind"]
-    seed.write_text(json.dumps({"version": 99, "wsl": [], "windows": [
-        {"kind": agent, "installed": True, "version": "1.0.0"}
-    ]}))
-    env.update(PORACODE_SMOKE_ROOT=str(root), PORACODE_DEV_AGENT_STATUS_SEED=str(seed),
-               PORACODE_BASE_DIR=str(base / "tmp/data"))
+    base = Path(tempfile.mkdtemp(prefix="poracode-blood-visual-", dir="/tmp" if os.name!="nt" else None)).resolve()
     owner = None
     try:
-        visual_fixture.seed(profile,env,any(scene in args.scene for scene in ("tools","tools-add","tools-servers")),"workflow" in args.scene,any(scene in args.scene for scene in ("draft-servers","settings-mcp","settings-mcp-import","project-mcp")),archived="settings-archived" in args.scene,prompts="prompt-rail" in args.scene)
+        root = base / "tmp" / "smoke"
+        root.mkdir(parents=True)
+        profile = root / "desktop"
+        session = profile / "session.json"
+        seed = base / "agents.json"
+        agent = json.loads((REPO / "protocol/remote/v3/fixtures/thread-history.json").read_text())["thread"]["agentKind"]
+        seed.write_text(json.dumps({"version": 99, "wsl": [], "windows": [
+            {"kind": agent, "installed": True, "version": "1.0.0"}
+        ]}))
+        env.update(PORACODE_SMOKE_ROOT=str(root), PORACODE_DEV_AGENT_STATUS_SEED=str(seed),
+                   BLOOD_DB=str(base / "db"), PORACODE_BASE_DIR=str(base / "tmp/data"))
+        visual_fixture.seed(profile,env,any(scene in args.scene for scene in ("tools","tools-add","tools-servers")),"workflow" in args.scene,any(scene in args.scene for scene in ("draft-servers","settings-mcp","settings-mcp-import","project-mcp","delete-mcp","mcp-editor-narrow","mcp-editor-scope","mcp-editor-env")),archived="settings-archived" in args.scene,prompts="prompt-rail" in args.scene)
+        if "delete-automation" in args.scene:
+            visual_fixture.seed_automation(profile)
         if "settings-usage" in args.scene:
             visual_fixture.seed_usage_cache(profile / "data")
             env["PORACODE_DISABLE_USAGE_COLLECTION"] = "0"
@@ -208,19 +247,21 @@ def main():
         visual_fixture.ready(owner, session)
         compare(args, env, session)
     finally:
-        if owner is not None:
-            try:
-                if session.exists() and owner.poll() is None:
-                    data = json.loads(session.read_text())
-                    if data["state"] == "ready" and data["ownerPid"] == owner.pid:
-                        run(["node", str(CDP), "stop", "--session", str(session)], env=env, label="stop")
-            finally:
-                if owner.poll() is None:
-                    owner.terminate()
-                owner.wait(timeout=45)
-        if session.exists() and json.loads(session.read_text())["state"] not in ("failed", "stopped"):
-            raise RuntimeError("The managed session has not stopped")
-        shutil.rmtree(base)
+        try:
+            if owner is not None:
+                try:
+                    if session.exists() and owner.poll() is None:
+                        data = json.loads(session.read_text())
+                        if data["state"] == "ready" and data["ownerPid"] == owner.pid:
+                            run(["node", str(CDP), "stop", "--session", str(session)], env=env, label="stop")
+                finally:
+                    if owner.poll() is None:
+                        owner.terminate()
+                    owner.wait(timeout=45)
+        finally:
+            # Even a failed CDP stop must release this run's frozen runtime.
+            if owner is None or owner.poll() is not None:
+                shutil.rmtree(base)
 
 
 if __name__ == "__main__":

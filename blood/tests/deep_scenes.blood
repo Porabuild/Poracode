@@ -1,0 +1,57 @@
+/// Test entry in a disposable copy of the desktop shell. The caller has
+/// finished synchronization. No transport consumes this model's requests.
+namespace shell_desktop
+
+fn prepare_deep(mut model:ui_app.Model, scene:str) needs { std.sys.Stdio } fails { Startup } {
+    let cmds=ui.Cmds.new<ui_app.Msg>()
+    if scene=="pr-review-submit" {
+        model.pullreq_action(.ToggleReview)
+        return
+    }
+    if scene=="mcp-editor-narrow" || scene=="mcp-editor-env" || scene=="mcp-editor-scope" {
+        model.server_page_action(.Add)
+        if scene!="mcp-editor-scope" {model.server_page_action(.EditorEnvToggle)}
+        if scene!="mcp-editor-env" {model.server_page_action(.EditorScopeMenu)}
+        return
+    }
+    if scene=="delete-automation" {
+        model.automations_action(.Select {id:"be6592ea-7242-4c57-b285-148dc9043317"})
+        model.automations_action(.Delete {id:"be6592ea-7242-4c57-b285-148dc9043317"})
+        return
+    }
+    if scene=="delete-mcp" {
+        if model.server_page.write.active ||
+            model.server_page.server_by_id(model.connection,"smoke-project","sample-documents").is_none() { fail .Bootstrap }
+        model.server_page_action(.Delete {scope:"smoke-project",server_id:"sample-documents"})
+        std.sys.Stdio.eprintln(if model.server_page.write.active {"guard:write"} else {"guard:idle"})
+        return
+    }
+    let project=model.selected_project.clone()
+    model.draft(project)
+    // Pin the same rotating tip used by the regular draft fixture.
+    let _=model.sync_news(1440.0,model.connection.clock())
+    if !model.news.act(.Pause,model.news.sequence) {fail .Bootstrap}
+    for _i in 0..96u64 {
+        if model.news.view.item is .Some(item) && item.view().id=="tip:palette.open" {break}
+        if !model.news.act(.Next,model.news.sequence) {fail .Bootstrap}
+    }
+    let anchor=ui.Rect {x:164.0,y:132.0,w:1.0,h:1.0}
+    match scene {
+        "remove-project"=>{
+            if model.projects.is_busy() {fail .Bootstrap}
+            ui.App.on(mut model,.ContextMenu(.Open {target:.Project {id:"smoke-project"},anchor,origin:ui.Id.none()}),mut cmds)
+            if !model.context_menu_open() {fail .Bootstrap}
+            ui.App.on(mut model,.ContextMenu(.Choose {id:"remove-project"}),mut cmds)
+            std.sys.Stdio.eprintln(if model.projects.is_busy() {"guard:write"} else {"guard:idle"})
+        }
+        "thread-context-menu-hover"=>ui.App.on(mut model,.ContextMenu(.Open {
+            target:.Thread {id:"smoke-fork-source"},anchor,origin:ui.Id.none()}),mut cmds)
+        "sidebar-collapsed"=>if model.sidebar {ui.App.on(mut model,.Sidebar,mut cmds)}
+        "cmdk" | "cmdk-query"=>{
+            model.open_search_palette("keyboard")
+            if scene=="cmdk-query" {ui.App.on(mut model,.FindThread("settings"),mut cmds)}
+        }
+        "sidebar-options-hover" | "model-picker-hover" | "effort-hover" | "sidebar-expanded"=>()
+        _=>fail .Install
+    }
+}

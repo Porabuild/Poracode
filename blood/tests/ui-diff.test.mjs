@@ -661,3 +661,36 @@ await test("native --focus-inset rejects an inset focus wash after click while a
     "PASS",
   );
 });
+
+await test("paired interaction catches a live but dim menu fill and compares each state", async (t) => {
+  const { inspectPairedState } = await import("./ui-diff.mjs");
+  const { ref, after, files, dir, check } = await pair(t);
+  const target = { label: "Rename", role: "menuitem", x: 40, y: 20, w: 140, h: 28 };
+  ref.paint(40, 20, 140, 28, 0x242429);
+  after.paint(40, 20, 140, 28, 0x19191f);
+  await check([target], [target]);
+  for (const state of ["hover", "selected", "focus", "pressed"]) {
+    const report = await inspectPairedState(files, join(dir, state), 1, state, [target, target]);
+    assert.equal(report.status, 2);
+    if (["hover", "selected"].includes(state)) {
+      assert.equal(report.fill.after, "#19191f");
+      assert.ok(report.fill.oklab_de > 2.5);
+    }
+  }
+  await ref.save(files[1]);
+  assert.equal(
+    (await inspectPairedState(files, join(dir, "hover"), 1, "hover", [target, target])).status,
+    0,
+  );
+});
+
+await test("unchanged pixels cannot hide clipped geometry or a missing accessible name", async (t) => {
+  const { files, dir, check } = await pair(t);
+  const c = { role: "button", label: "Cancel", x: 40, y: 20, w: 70, h: 28 };
+  await check([c, { ...c, label: "Add", x: 140 }], [{ ...c, h: 1.6 }]);
+  const result = await inspectCapture(files, dir, 1);
+  assert.equal(result.status, 2);
+  assert.equal(result.geometry.missing, 1);
+  assert.equal(result.geometry.clipped, 1);
+  assert.equal(JSON.parse(await readFile(join(dir, "geometry.json"))).geometry.missing, 1);
+});

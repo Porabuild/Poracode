@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+
+import { sceneReport } from "./scene-report.mjs";
+import { compareFill } from "./state-fill.mjs";
 
 const bin = join(homedir(), ".local", "bin");
 const suffix = process.platform === "win32" ? ".exe" : "";
@@ -366,14 +370,24 @@ export async function inspectCapture(files, dir, dpr) {
   const perceptualExit = strictKitExit(perceptual.summary);
   // Pixel parity is distinct from absolute contrast. Identical images
   // can match perfectly while both fail the independent contrast check.
-  const status = Math.max(
+  const pixelStatus = Math.max(
     strict.status,
     review.status,
     perceptual.status,
     perceptualExit,
     colors.colorExit,
   );
+  const { geometry, budget, fill, status } = await sceneReport(
+    files,
+    dir,
+    dpr,
+    perceptual.summary,
+    pixelStatus,
+  );
   return {
+    geometry,
+    budget,
+    fill,
     review,
     strict,
     colors,
@@ -509,4 +523,30 @@ export async function inspectStates(files, dir, dpr, target, sensitivity = 4, fo
   assert.equal(task.status, summary.failed === 0 ? 0 : 2);
   assert.equal(summary.status, summary.failed === 0 ? "PASS" : "FAIL");
   return { status: task.status, summary };
+}
+
+// Interaction liveness alone says nothing about agreement with the source.
+export async function inspectPairedState(files, dir, dpr, state, targets) {
+  assert.ok(["hover", "focus", "pressed", "selected"].includes(state));
+  const pair = await inspectProfile(files, dir, dpr, null, "strict-ui");
+  const fill =
+    state === "hover" || state === "selected" ? await compareFill(files, targets, dpr) : null;
+  const status = Math.max(
+    pair.status,
+    strictKitExit(pair.summary),
+    pair.colors.colorExit,
+    fill?.status ?? 0,
+  );
+  const hashes = [];
+  for (const file of files)
+    for (const path of [file, file.replace(/\.png$/u, ".json")]) {
+      hashes.push(
+        createHash("sha256")
+          .update(await readFile(path))
+          .digest("hex"),
+      );
+    }
+  const result = { state, status, fill, uidiff: pair.metadata.uidiff, hashes };
+  await writeFile(join(dir, "paired.json"), JSON.stringify(result, null, 2) + "\n");
+  return result;
 }
