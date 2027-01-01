@@ -1,15 +1,15 @@
 //! HTTP POSTs are independent. Retire only the affected request on failure,
 //! leaving the downstream pipe and unrelated calls usable.
-use super::{Arc, HttpPeer, SchemaProxyCtx, Value, id_key};
+use super::{Arc, HashMap, HttpPeer, IdKey, SchemaProxyCtx, Value, Work, id_key};
 use serde_json::json;
 use std::time::Duration;
 
 pub(super) struct Post {
-    id: Value,
-    tool: bool,
+    pub(super) id: Value,
+    pub(super) tool: bool,
 }
 
-const FORWARD_LIMIT: Duration = Duration::from_secs(5);
+pub(super) const FORWARD_LIMIT: Duration = Duration::from_secs(5);
 
 fn cancel(id: &Value) -> Value {
     json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}})
@@ -24,7 +24,7 @@ impl SchemaProxyCtx {
             .and_then(id_key)
             .filter(|_| message["method"].is_string());
         let Some(key) = key else {
-            self.track_worker(move || {
+            self.track_worker(Work::Forward, move || {
                 if let Ok(replies) = http.post_json(&message, ctx.timeout.min(FORWARD_LIMIT)) {
                     // Ignore bogus responses to notifications, including
                     // id:null errors from older hosts. Keep reverse requests.
@@ -40,22 +40,9 @@ impl SchemaProxyCtx {
             id: message["id"].clone(),
             tool: message["method"] == "tools/call",
         });
-        {
-            let mut inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if inner.in_flight_workers >= 32 {
-                drop(inner);
-                self.http_error(
-                    &post.id,
-                    "Too many pending MCP requests. Wait for a call to finish.",
-                );
-                return;
-            }
-            inner.posts.insert(key.clone(), Arc::clone(&post));
-        }
-        self.track_worker(move || {
+        let work = Work::Request(key.clone(), Arc::clone(&post));
+        let id = post.id.clone();
+        if !self.track_worker(work, move || {
             let result = http.post_json(&message, ctx.timeout);
             let mut inner = ctx
                 .inner
@@ -108,7 +95,12 @@ impl SchemaProxyCtx {
             if post.tool {
                 let _ = http.post_json(&cancel(&post.id), ctx.timeout.min(FORWARD_LIMIT));
             }
-        });
+        }) {
+            self.http_error(
+                &id,
+                "MCP request worker unavailable. Wait for a call to finish and retry.",
+            );
+        }
     }
 
     fn http_error(&self, id: &Value, message: &str) {
@@ -116,28 +108,17 @@ impl SchemaProxyCtx {
             "jsonrpc":"2.0", "id":id, "error":{"code":-32603, "message":message}
         }));
     }
+}
 
-    // Give piped clients time to read already submitted calls on EOF, but
-    // don't leave the helper and a long-running wait alive for half an hour.
-    pub(super) fn drain_http(&self, http: &HttpPeer) {
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (mut inner, _) = self
-            .idle_cv
-            .wait_timeout_while(inner, Duration::from_secs(2), |state| {
-                state.in_flight_workers != 0 && !state.closed
-            })
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let pending: Vec<_> = inner
-            .posts
-            .drain()
-            .filter_map(|(_, post)| post.tool.then(|| cancel(&post.id)))
-            .collect();
-        drop(inner);
-        if !pending.is_empty() {
-            let _ = http.post_json(&Value::Array(pending), Duration::from_secs(1));
+/// Shutdown has one deadline across all calls. Streamable HTTP clients may
+/// not support JSON-RPC batches, even for notifications.
+pub(super) fn cancel_pending(http: &HttpPeer, posts: HashMap<IdKey, Arc<Post>>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    for post in posts.into_values().filter(|post| post.tool) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
         }
+        let _ = http.post_json(&cancel(&post.id), remaining.min(Duration::from_millis(250)));
     }
 }

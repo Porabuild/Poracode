@@ -175,6 +175,9 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
             .Interrupt => op = "interruptThread",
         }
     }
+    if op == "sendThreadInput" && needs_live_steer(s) {
+        return follow_up(ctx, mut s, mut svc, job)
+    }
     match op {
         "readControlledRequest" => {
             if s.requests.is_empty() || s.requests[0].has("replyTicket") { return .Ok(.Some(.Null)) }

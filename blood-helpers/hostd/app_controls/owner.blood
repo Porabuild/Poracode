@@ -85,6 +85,20 @@ priv fn history_tool(env: AppControlsEnv, name: str, args: hostdb.J) -> Result<h
     .Ok(reply)
 }
 
+priv fn inherited_config(source: hostdb.J, kind: str, args: hostdb.J) -> hostdb.J {
+    let config = args.copy_at("config")
+    if !config.is_object() { config = hostdb.J.object() }
+    if source.get("config") is .Some(previous) {
+        if !config.has("model") { config.set_some("model", previous.owned_at("model")) }
+        if source.is_text("agentKind", kind) {
+            for key in ["effort", "runtimeVariant", "fast"] {
+                if !config.has(key) && previous.has(key) { config.set(key, previous.copy_at(key)) }
+            }
+        }
+    }
+    config
+}
+
 priv fn start_agent_thread(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity, child: Option<str>)
     -> Result<hostdb.J, str> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
     if (args.is_true("newWorktree") || args.has("repositories")) && args.has("existingWorktreePath") {
@@ -100,16 +114,7 @@ priv fn start_agent_thread(env: AppControlsEnv, args: hostdb.J, identity: McpThr
     let path = args.owned_at("existingWorktreePath") ?? loc.text_at(directory_key(loc))
     let kind = args.owned_at("agentKind") ?? source.text_at("agentKind")
     if kind.is_empty() || path.is_empty() { return .Err("Choose an installed agent and a project checkout.") }
-    let config = args.copy_at("config")
-    if !config.is_object() {
-        config = hostdb.J.object()
-        if source.is_text("agentKind", kind) {
-            let previous = source.copy_at("config")
-            for key in ["model", "effort", "runtimeVariant", "fast"] {
-                if previous.has(key) { config.set(key, previous.copy_at(key)) }
-            }
-        }
-    }
+    let config = inherited_config(source, kind, args)
     if has_untrusted_launch_overrides("startThread", config) { return .Err("Process launch overrides are not allowed.") }
     let .Some(id) = (if child.is_some() { child.clone() } else { oscrypto.uuid() }) else { return .Err("Could not allocate thread id.") }
     let launch = hostdb.record([("threadId", .string(id)), ("projectId", .string(pid)), ("worktreePath", .string(path)),
@@ -144,7 +149,7 @@ priv fn send_thread(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIden
     -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     let tid = req_str(args, "threadId")?
     refuse_self(identity, tid, "send to")?
-    let thread = require_thread(env, tid)?
+    let _ = require_thread(env, tid)?
     if args.has("prompt") && args.has("message") { return .Err("Pass prompt or message. Use one field per call.") }
     let prompt = args.owned_at("prompt") ?? args.text_at("message")
     if prompt.trim().is_empty() || args.has("questionAnswer") || args.has("segments") || args.has("config") {
@@ -153,8 +158,7 @@ priv fn send_thread(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIden
     let payload = hostdb.record([("threadId", .string(tid))])
     if args.is_true("interruptFirst") { let _ = call_supervisor(env, "interruptThread", payload)? }
     payload.set_text("prompt", prompt)
-    let busy = thread.is_text("presentationMode", "gui") && thread.is_text("status", "working")
-    let _ = call_supervisor(env, if busy { "setPendingSteer" } else { "sendThreadInput" }, payload)?
+    let _ = call_supervisor(env, "sendThreadInput", payload)?
     .Ok(hostdb.record([("threadId", .string(tid)), ("sent", .Bool(true)), ("delivered", .Bool(true)),
         ("interruptedFirst", .Bool(args.is_true("interruptFirst")))]))
 }
@@ -207,4 +211,14 @@ test "review_submit accepts the public decision schema and maps cached events be
     assert legacy_review(legacy).is_err()
     let .Some(watch) = state.find_tool("pr_watch") else { assert false; return }
     assert check_args_json(watch.input_schema_json, hostdb.tagged("action", "unknown")).is_err()
+}
+
+test "partial thread config preserves false switches and inherits compatible defaults" {
+    let source = hostdb.parse_json(r#"{"agentKind":"worker","config":{"model":"m","effort":"high","runtimeVariant":"chat","fast":true,"approvalPolicy":"never"}}"#)?
+    let args = hostdb.parse_json(r#"{"config":{"fast":false,"crossagentMcp":false}}"#)?
+    let config = inherited_config(source, "worker", args)
+    assert config.is_text("model", "m") && config.is_text("runtimeVariant", "chat") && config.is_text("effort", "high")
+    assert config.bool_at("fast") == .Some(false) && config.bool_at("crossagentMcp") == .Some(false)
+    assert !config.has("approvalPolicy")
+    assert !inherited_config(source, "other", args).has("runtimeVariant")
 }

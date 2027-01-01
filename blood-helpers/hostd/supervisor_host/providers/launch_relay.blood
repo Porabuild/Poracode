@@ -45,14 +45,18 @@ pub fn prepare_launch_relays(mut p: LaunchProfile, kind: str, root: str, relay: 
                 return .Err("WSL MCP requires a Linux command without host-only options.")
             }
         }
-        if surface == .Structured && !wsl && !restricted && tr.is_text("type", "http")
-            && row.is_text("id", "app-controls") && relay is .Some(binary)
-            && spec is .Some(profile) && profile.max_schema_depth is .Some(depth) {
-            let doc = hostdb.record([("version", .Int(3)), ("schemaOnly", .Bool(true)),
+        if surface == .Structured && !wsl && spec is .Some(profile) && profile.max_schema_depth is .Some(depth) {
+            let .Some(binary) = relay else { return .Err("A verified MCP schema relay is required for this session.") }
+            let disabled = if restricted { row.copy_at("disabledTools") } else { hostdb.J.array() }
+            let doc = hostdb.record([("version", .Int(3)), ("schemaOnly", .Bool(!restricted)),
                 ("maxSchemaDepth", .unsigned(depth)), ("omitInvalidSchemaPatterns", .Bool(true)),
-                ("disabledTools", .array()), ("server", row.clone())])
-            let env = hostdb.record([("PORACODE_MCP_FILTER_CONFIG_V3", .Str(std.enc.base64_str(std.bytes.of_str(doc.serde()), .UrlNoPad)))])
+                ("disabledTools", disabled), ("server", row.clone())])
+            let env = if stdio && !restricted && tr.object_at("env").is_some() { tr.copy_at("env") } else { hostdb.J.object() }
+            let encoded = std.enc.base64_str(std.bytes.of_str(doc.serde()), .UrlNoPad)
+            if encoded.len() > 1048576 { return .Err("MCP relay configuration exceeds 1 MiB.") }
+            env.set_text("PORACODE_MCP_FILTER_CONFIG_V3", encoded)
             let server = row.clone()
+            server.set("disabledTools", hostdb.J.array())
             server.set("transport", hostdb.record([("type", .Str("stdio")), ("command", .string(binary)),
                 ("args", .array()), ("env", env)]))
             out.push(move server)
@@ -87,4 +91,38 @@ test "private HTTP relay carries MCP restrictions in an encoded launch file" {
     assert doc.is_text("kind", "httpRelay") && doc.copy_at("disabledTools").serde() == "[\"write\"]"
     assert relay_linux_path("C:\\Program Files\\relay.exe") is .Ok("/mnt/c/Program Files/relay.exe")
     assert relay_linux_path("\\\\server\\relay.exe").is_err()
+}
+
+test "structured schema clients wrap HTTP SSE and stdio and require a verified relay" {
+    provide { std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative } {
+        let local = hostdb.parse_json(r#"{"name":"local","transport":{"type":"stdio","command":"example","env":{"FOO":"bar"}}}"#)?
+        let restricted = local.clone()
+        restricted.set_text("name", "restricted")
+        restricted.set("disabledTools", .strings(["blocked"]))
+        let http = hostdb.parse_json(r#"{"name":"remote","timeoutMs":270000,"transport":{"type":"http","url":"https://example.test/mcp"}}"#)?
+        let sse = hostdb.parse_json(r#"{"name":"legacy","transport":{"type":"sse","url":"https://example.test/sse"}}"#)?
+        let launch = LaunchProfile { servers: [local, restricted, http, sse] }
+        assert prepare_launch_relays(mut launch, "muse", "/fixture", .None, .Structured, false).is_err()
+        assert prepare_launch_relays(mut launch, "muse", "/fixture", .Some("relay"), .Structured, false).is_ok()
+        assert launch.servers.len() == 4
+        for row in launch.servers {
+            let transport = row.copy_at("transport")
+            assert transport.is_text("type", "stdio") && transport.is_text("command", "relay")
+            assert row.copy_at("disabledTools").len() == 0
+            let env = transport.copy_at("env")
+            let bytes = std.enc.base64_decode_vec(env.text_at("PORACODE_MCP_FILTER_CONFIG_V3"), .UrlNoPad)?
+            let envelope = hostdb.parse_json(std.text.from_utf8_lossy(bytes))?
+            assert envelope.int_at("version") == .Some(3) && envelope.int_at("maxSchemaDepth") == .Some(9)
+            assert envelope.is_true("omitInvalidSchemaPatterns")
+            assert envelope.is_true("schemaOnly") == !row.is_text("name", "restricted")
+            assert env.is_text("FOO", "bar") == row.is_text("name", "local")
+            let inner = envelope.copy_at("server")
+            assert inner.same_at(row, "name")
+            if row.is_text("name", "restricted") {
+                assert envelope.copy_at("disabledTools").same(hostdb.J.strings(["blocked"]))
+                assert inner.copy_at("transport").copy_at("env").is_text("FOO", "bar")
+            }
+            if row.is_text("name", "remote") { assert inner.int_at("timeoutMs") == .Some(270000) }
+        }
+    }
 }

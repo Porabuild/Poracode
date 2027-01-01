@@ -118,7 +118,7 @@ priv fn AppControlsState.mint_with_budget(
     }
     let id = McpThreadIdentity {
         grant: key_hex.clone(),
-        wait_seconds: std.num.min(WAIT_MAX_SECONDS, seconds),
+        wait_seconds: std.num.max(1u64, std.num.min(WAIT_MAX_SECONDS, seconds)),
         thread_id: .Some(thread_id.clone()),
         title: title.clone(),
         disabled_tools: [],

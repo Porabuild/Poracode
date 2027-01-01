@@ -546,7 +546,7 @@ fn request_timeout_emits_error_cancels_upstream_and_drops_late_reply() {
     assert_eq!(cancel["params"]["requestId"], 5);
     assert_eq!(cancel["params"]["reason"], "Request timed out");
     // The late response at ~800ms produces no further output.
-    relay.expect_silence(Duration::from_millis(900));
+    assert!(relay.expect_silence(Duration::from_millis(900)).is_empty());
     relay.close_stdin();
     assert!(relay.wait_exit(TIMEOUT).is_some_and(|s| s.success()));
 
@@ -579,7 +579,7 @@ fn request_timeout_emits_error_cancels_upstream_and_drops_late_reply() {
         serde_json::from_str(&proxy.recv(TIMEOUT).expect("still connected")).unwrap();
     assert_eq!(reply["id"], 6);
     assert_eq!(reply["result"], json!({}));
-    proxy.expect_silence(Duration::from_millis(700));
+    assert!(proxy.expect_silence(Duration::from_millis(700)).is_empty());
     proxy.close_stdin();
     assert!(proxy.wait_exit(TIMEOUT).is_some_and(|s| s.success()));
 }
@@ -1291,4 +1291,88 @@ fn replies_to_server_requests_are_forwarded_upstream() {
     assert!(recorded[1].json_body().get("method").is_none());
     relay.close_stdin();
     assert!(relay.wait_exit(TIMEOUT).is_some_and(|s| s.success()));
+}
+
+#[test]
+fn schema_shutdown_forwards_one_cancel_object_on_eof_and_framing_error() {
+    use base64::Engine;
+    for malformed in [false, true] {
+        let (release, blocked) = mpsc::channel::<()>();
+        let blocked = Mutex::new(blocked);
+        let server = MockServer::start(Arc::new(move |request, mut stream| {
+            if method_of(&request) == "tools/call" {
+                let _ = blocked.lock().unwrap().recv_timeout(TIMEOUT);
+            } else {
+                respond(&mut stream, 202, &[], "");
+            }
+        }));
+        let config = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({
+            "version":3,"schemaOnly":true,"maxSchemaDepth":9,"disabledTools":[],
+            "server":{"name":"fixture","timeoutMs":30000,"transport":{"type":"http","url":server.url()}}
+        }).to_string());
+        let mut relay = RelayProcess::spawn(None, &[("PORACODE_MCP_FILTER_CONFIG_V3", &config)]);
+        relay.send(&request_line(&json!("wait"), "tools/call", None));
+        assert_eq!(server.wait_for_requests(1, TIMEOUT).len(), 1);
+        if malformed {
+            relay.send("{invalid");
+        }
+        relay.close_stdin();
+        let calls = server.wait_for_requests(2, TIMEOUT);
+        release.send(()).unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[1].json_body(),
+            json!({
+                "jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"wait"}
+            })
+        );
+        assert!(relay.wait_exit(TIMEOUT).is_some());
+    }
+}
+
+#[test]
+fn schema_capacity_rejects_reuse_and_recovers_without_a_stale_response() {
+    use base64::Engine;
+    let (tx, rx) = mpsc::sync_channel(32);
+    let server = MockServer::start(Arc::new(move |request, mut stream| {
+        if method_of(&request) == "pause" {
+            tx.send((request, stream)).unwrap();
+        } else {
+            mcp_respond(&mut stream, &request, json!({}));
+        }
+    }));
+    let config = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({
+        "version":3,"schemaOnly":true,"maxSchemaDepth":9,"disabledTools":[],
+        "server":{"name":"fixture","timeoutMs":30000,"transport":{"type":"http","url":server.url()}}
+    }).to_string());
+    let mut relay = RelayProcess::spawn(None, &[("PORACODE_MCP_FILTER_CONFIG_V3", &config)]);
+    for id in 0..32 {
+        relay.send(&request_line(&json!(id), "pause", None));
+    }
+    let pending: Vec<_> = (0..32).map(|_| rx.recv_timeout(TIMEOUT).unwrap()).collect();
+    relay.send(&request_line(&json!(0), "ping", None));
+    let reply: Value = serde_json::from_str(&relay.recv(TIMEOUT).unwrap()).unwrap();
+    assert_eq!(reply["id"], 0);
+    assert_eq!(reply["error"]["code"], -32603);
+    for (request, mut stream) in pending {
+        respond_json(&mut stream, 200, &result_body(&request, json!({})));
+    }
+    let mut ids: Vec<_> = relay
+        .recv_lines(31, TIMEOUT)
+        .iter()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["id"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (1..32).collect::<Vec<_>>());
+    relay.send(&request_line(&json!(33), "ping", None));
+    let reply: Value = serde_json::from_str(&relay.recv(TIMEOUT).unwrap()).unwrap();
+    assert_eq!(reply["id"], 33);
+    assert_eq!(reply["result"], json!({}));
+    relay.close_stdin();
+    assert!(relay.wait_exit(TIMEOUT).is_some_and(|s| s.success()));
+    assert!(relay.expect_silence(TIMEOUT).is_empty());
 }

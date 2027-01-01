@@ -463,7 +463,9 @@ fn http_wait_cancellation_is_silent_and_bound_to_the_session_and_typed_id() {
         for (session, id) in [
             ("other", json!(7)),
             ("mine", json!("7")),
-            ("mine", json!(7)),
+            ("mine", json!(null)),
+            ("mine", json!(false)),
+            ("mine", json!(7.0)),
         ] {
             let quiet = post(
                 session,
@@ -478,7 +480,7 @@ fn http_wait_cancellation_is_silent_and_bound_to_the_session_and_typed_id() {
             let waits = mcp.waits.lock().unwrap();
             assert_eq!(
                 waits.values().next().unwrap().load(Ordering::Acquire),
-                session == "mine" && id == 7
+                session == "mine" && id.is_number()
             );
         }
         release.send(()).unwrap();
@@ -488,5 +490,27 @@ fn http_wait_cancellation_is_silent_and_bound_to_the_session_and_typed_id() {
         assert_eq!(reply["result"]["isError"], true);
         assert!(reply.to_string().contains("cancelled"));
     });
+    assert!(mcp.waits.lock().unwrap().is_empty());
+}
+
+#[test]
+fn unwinding_a_wait_releases_its_registration() {
+    let (_dir, mcp, _) = fake_mcp(|method, _| {
+        if method == "getThreadSnapshots" {
+            std::panic::resume_unwind(Box::new("aborted snapshot"))
+        }
+        Ok(Value::Null)
+    });
+    seed_thread(&mcp, "busy", json!({}));
+    let mut identity = caller("parent");
+    identity.wait_key = Some(WaitKey(
+        "grant".into(),
+        "session".into(),
+        poracode_mcp_relay::messages::id_key(&json!(1)).unwrap(),
+    ));
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = mcp.wait_for_thread(&json!({"threadIds":["busy"]}), &identity);
+    }));
+    assert!(failure.is_err());
     assert!(mcp.waits.lock().unwrap().is_empty());
 }

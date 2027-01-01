@@ -230,10 +230,7 @@ pub fn handle_jsonrpc_message(
             if identity.is_disabled(name) {
                 return .Some(tool_error_reply(id, "Tool disabled by Poracode: $name. Ask the user to enable it in App Controls settings."))
             }
-            let .Some(s) = state.find_tool(name) else {
-                return .Some(tool_error_reply(id, "Unknown tool: $name. Use poracode_discover to find the operation and its schema."))
-            }
-            if !s.direct {
+            if !(state.find_tool(name) is .Some(s) && s.direct) {
                 return .Some(tool_error_reply(id, "Unknown tool: $name. Use poracode_discover to find the operation and its schema."))
             }
             match dispatch_tool(state, env, name, args, identity) {
@@ -279,7 +276,7 @@ priv fn eval_http_item(
             && env.access is .Some(access) {
             let grant = if auth is .Scoped(sid, _, _) { sid.grant.clone() } else { "" }
             let key = wait_key(grant, session, item.copy_at("params").copy_at("requestId"))
-            access.with_mutex { mut current => { let _ = current.waits.remove(key) } }
+            if !key.is_empty() { access.with_mutex { mut current => { let _ = current.waits.remove(key) } } }
         }
         return .None
     }
@@ -292,7 +289,7 @@ priv fn eval_http_item(
                 err_obj.set_text("message", "App-controls session was revoked.")
                 let rep = hostdb.J.object()
                 rep.set_text("jsonrpc", "2.0")
-                rep.set("id", if item.has("id") { item.copy_at("id") } else { hostdb.J.Null })
+                rep.set("id", item.copy_at("id"))
                 rep.set("error", move err_obj)
                 return .Some(rep)
             }

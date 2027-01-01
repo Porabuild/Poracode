@@ -99,11 +99,11 @@ def rotated_sessions(pair, root, env, pki):
                 require("result" in reply, "valid initial session rejected")
                 send(child, message("tools/list", 2, {}))
 
-            if kind == "relay":
+            if kind in ("relay", "schema"):
                 reply = receive(child)
                 identical("rotation request id", 2, reply["id"])
                 require("PRIVATE_TOKEN" not in str(reply), "credential disclosed in TLS error")
-                if "result" in reply:
+                if kind == "relay" and "result" in reply:
                     # Rust's relay agent can resume the original session when
                     # the server retains ticket keys. Count no parity for this.
                     require(rotation == "certificate" and binary == pair.rust and mock.resumed == 1,
@@ -113,6 +113,7 @@ def rotated_sessions(pair, root, env, pki):
                     finish(child)
                     return "resumed"
                 identical("relay rejected changed peer", -32603, reply["error"]["code"])
+                require(child.poll() is None, "one TLS failure closed the relay")
             else:
                 child.wait(timeout=8)
 
@@ -176,13 +177,17 @@ def tls_sessions(pair, root, env, pki):
             def denied(binary):
                 local = env if cert == "local" else env | {"SSL_CERT_FILE": str(pki / "ca.pem")}
                 with fixture(pki=pki, certificate=cert) as mock:
-                    if kind == "relay":
-                        with running([binary], root, local | {HTTP: encode(relay(mock))}) as child:
+                    with tls_client(binary, root, local, kind, mock) as child:
+                        if kind in ("relay", "schema"):
                             reply = ask(child, "initialize", 1, {"protocolVersion": LATEST})
-                            require("error" in reply and "PRIVATE_TOKEN" not in str(reply), "bad HTTPS refusal")
-                            result = (reply["error"]["code"], finish(child)[0])
-                    else:
-                        with proxy(binary, root, local, proxy_config(network(mock), schema=kind == "schema")) as child:
+                            identical("TLS refusal id", 1, reply["id"])
+                            identical("TLS refusal", -32603, reply["error"]["code"])
+                            require("PRIVATE_TOKEN" not in str(reply), "credential disclosed in TLS error")
+                            require(child.poll() is None, "one TLS failure closed the relay")
+                            code, out, _ = finish(child)
+                            require(not out, "unexpected response after TLS refusal")
+                            result = (reply["error"]["code"], code)
+                        else:
                             send(child, message("initialize", 1, {"protocolVersion": LATEST}))
                             code = child.wait(timeout=8)
                             exit_code, out, err = finish(child, expected=code)

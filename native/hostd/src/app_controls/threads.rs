@@ -16,7 +16,11 @@ pub(crate) const WAIT_MAX_SECONDS: u64 = 1_800;
 /// Bind client-supplied session and request IDs to the authenticated grant.
 /// Keep string and number IDs distinct.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct WaitKey(pub(super) String, pub(super) String, pub(super) Value);
+pub(crate) struct WaitKey(
+    pub(super) String,
+    pub(super) String,
+    pub(super) poracode_mcp_relay::messages::IdKey,
+);
 
 const WAIT_POLL: Duration = Duration::from_millis(500);
 const READ_DEFAULT_LIMIT: u64 = 30;
@@ -369,15 +373,16 @@ impl AppControlsMcpServer {
                 previous.store(true, Ordering::Release);
             }
         }
-        let result = self.poll_threads(args, identity, &cancelled);
-        let mut waits = self.waits.lock().unwrap_or_else(|p| p.into_inner());
-        if waits
-            .get(key)
-            .is_some_and(|flag| Arc::ptr_eq(flag, &cancelled))
-        {
-            waits.remove(key);
-        }
-        result
+        let _registration = std::mem::DropGuard::new((), |_| {
+            let mut waits = self.waits.lock().unwrap_or_else(|p| p.into_inner());
+            if waits
+                .get(key)
+                .is_some_and(|flag| Arc::ptr_eq(flag, &cancelled))
+            {
+                waits.remove(key);
+            }
+        });
+        self.poll_threads(args, identity, &cancelled)
     }
 
     fn poll_threads(

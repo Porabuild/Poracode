@@ -136,7 +136,7 @@ priv fn add_launch_servers(ctx: hostd_http_v3.ServerContext, mut session: Sessio
     let limit: Option<u64> = if supervisor_host_providers.find_capability(launch.text_at("agentKind")) is .Some(spec) {
         spec.app_controls_timeout_ms
     } else { .None }
-    if limit is .Some(ms) { policy.set("maxWaitSeconds", .unsigned((ms / 1000).saturating_sub(30))) }
+    if limit is .Some(ms) { policy.set("maxWaitSeconds", .unsigned(std.num.max(1u64, (ms / 1000).saturating_sub(30)))) }
     let users = saved_launch_servers(settings.copy_at("mcpServers"), project.copy_at("mcpServers"),
         launch.copy_at("config").copy_at("mcpServerOverrides"))?
     for entry in users {

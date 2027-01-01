@@ -63,7 +63,7 @@ priv fn restore_pending(mut s: Session) {
 
 priv fn drain_follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session,
     mut svc: supervisor_host_providers.ThreadSessionService) needs { hostd_transport.NetNative, std.sys.Random, oscrypto.Native, std.sys.Clock, hostdb.Engine } {
-    if s.closing || s.working || s.steer_ticket != 0 { return }
+    if s.closing || s.working || s.interrupting || s.steer_ticket != 0 { return }
     let pending = !s.pending_steer.is_null()
     if !pending && (s.followups_paused || s.followups.is_empty()) { return }
     let text = if pending { s.pending_steer.text_at("prompt") } else { s.followups[0].text_at("prompt") }
@@ -101,10 +101,14 @@ priv fn staged_item(payload: hostdb.J, id: str) -> Result<hostdb.J, hostd_reposi
     .Ok(item)
 }
 
+priv fn needs_live_steer(s: Session) -> bool {
+    s.structured && (s.working || s.interrupting || !s.pending_steer.is_null())
+}
+
 priv fn follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: supervisor_host_providers.ThreadSessionService,
     job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
     needs { hostd_transport.NetNative, std.sys.Random, std.sys.Clock, oscrypto.Native, hostdb.Engine } {
-    let op = job.procedure
+    let op = if job.procedure == "sendThreadInput" { "setPendingSteer" } else { job.procedure.clone() }
     if op == "getThreadFollowUpQueue" { return .Ok(.Some(queue_wire(s))) }
     if !s.structured || !s.agent || !s.started { return .Err(invalid("Live structured session required.")) }
     if op == "clearPendingSteer" {
@@ -149,10 +153,13 @@ priv fn follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: sup
         if rows.len() < s.followups.len() { rows.push(s.followups[i].clone()) }
         s.followups = rows
     } else {
+        if !s.pending_steer.is_null() {
+            return .Err(hostd_repositories.domain_err(409, "steer_pending", "Another message is pending. Wait for delivery or queue a follow-up."))
+        }
         let .Some(uuid) = oscrypto.uuid() else { return .Err(failed("Cannot allocate steer.")) }
         let queued = op == "steerQueuedThreadFollowUp"
         let item = if queued { s.followups[i].clone() } else { staged_item(payload, "steer-$uuid")? }
-        if s.working && !s.interrupting && s.pending_steer.is_null() {
+        if s.working && !s.interrupting {
             let id = "poracode-steer-${job.id}"
             let text = item.text_at("prompt")
             let frame: Option<str> = if s.sidecar { .Some(supervisor_host_providers.sidecar_steer(id, s.instance, s.active_turn, item)) }
@@ -206,4 +213,20 @@ test "failed pending input is retained ahead of the paused queue" {
     restore_pending(mut s)
     assert s.pending_steer.is_null() && s.followups_paused && s.followups.len() == 2
     assert s.followups[0].as_str() == .Some("first") && s.followups[1].as_str() == .Some("second")
+}
+
+test "input delivery uses live structured state through approval and interruption" {
+    let s = Session { ticket: 1, started: true, agent: true, structured: true }
+    assert !needs_live_steer(s)
+    s.working = true
+    s.requests.push(hostdb.tagged("requestType", "tool_call_approval"))
+    assert needs_live_steer(s)
+    s.working = false
+    s.interrupting = true
+    assert needs_live_steer(s)
+    s.interrupting = false
+    s.pending_steer = hostdb.tagged("prompt", "first")
+    assert needs_live_steer(s)
+    s.structured = false
+    assert !needs_live_steer(s)
 }

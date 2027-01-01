@@ -55,6 +55,7 @@ pub fn ThreadSessionService.open_wire_session(mut svc: ThreadSessionService, thr
             svc.entries[idx].adapter.muse_access.missing_servers = !granted && config.has("_sessionMcp")
             let permission_profile = svc.entries[idx].adapter.muse_access.profile.clone()
             let approval_mode = approval_mode_for_session(config)
+            svc.entries[idx].adapter.muse_access.bypass = bypass_approvals(config)
             let model = config.owned_at("model") ?? "default"
             let remote = svc.entries[idx].adapter.remote_session_id.clone()
             let provider_id = svc.entries[idx].adapter.muse_provider.clone()

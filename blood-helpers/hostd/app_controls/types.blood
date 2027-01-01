@@ -186,6 +186,7 @@ pub struct AppControlsState {
     pub desktop_hook: DesktopHook = .Unavailable
     pub runs: Vec<DelegationRun> = []
     pub wait_limit: u64 = 8
+    pub active_waits: u64 = 0
     pub wait_generation: u64 = 0
     pub waits: Map<str, u64> = Map.new()
     pub scopes: AppControlsScopes

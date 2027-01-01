@@ -244,7 +244,7 @@ priv fn serve_with_supervisor(
     let job_ch: std.sync.Channel<WorkerJob> = std.sync.Channel.new(MAX_CONN_QUEUE)
     let worker_count = params.pools.http
     // A long wait must leave a worker for cancellation and follow-up calls.
-    let wait_limit = worker_count / 2
+    let wait_limit = std.num.max(1u64, worker_count / 2)
     if ctx.app_controls is .Some(access) {
         access.with_mutex { mut state => state.wait_limit = wait_limit }
     }

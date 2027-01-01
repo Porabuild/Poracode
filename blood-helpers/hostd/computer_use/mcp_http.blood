@@ -76,6 +76,10 @@ priv fn mcp_headers(extra: Vec<(str, str)>) -> Vec<(str, str)> {
     out
 }
 
+priv fn mcp_empty_resp(status: u64, extra: Vec<(str, str)>) -> hostd_transport.HttpResponse {
+    mcp_json_resp(status, "", extra)
+}
+
 priv fn mcp_json_resp(status: u64, body: str, extra: Vec<(str, str)>) -> hostd_transport.HttpResponse {
     hostd_transport.HttpResponse {
         status,
@@ -282,10 +286,7 @@ pub fn handle_mcp_http_request(
         if req.header("origin") is .Some(orig) {
             if is_allowed_origin_header(orig) { extra.push(("Access-Control-Allow-Origin", orig.trim())) }
         }
-        return hostd_transport.HttpResponse {
-            status: 204, content_type: "application/json", body: [],
-            extra_headers: mcp_headers(extra), keep_alive: false,
-        }
+        return mcp_empty_resp(204, extra)
     }
     if req.header("origin") is .Some(orig) {
         if !is_allowed_origin_header(orig) {
@@ -315,10 +316,7 @@ pub fn handle_mcp_http_request(
     }
     if req.path != "/mcp" { return mcp_json_resp(404, "{\"error\":\"not found\"}", []) }
     if req.method != "POST" {
-        return hostd_transport.HttpResponse {
-            status: 405, content_type: "application/json", body: [],
-            extra_headers: mcp_headers([("Allow", "POST")]), keep_alive: false,
-        }
+        return mcp_empty_resp(405, [("Allow", "POST")])
     }
     let sess_opt: Option<str> = if req.header("mcp-session-id") is .Some(raw_sid) {
         let t = raw_sid.trim()
@@ -351,19 +349,11 @@ pub fn handle_mcp_http_request(
                 replies.push(move r)
             }
         }
-        if replies.len() == 0 {
-            return hostd_transport.HttpResponse {
-                status: 202, content_type: "application/json", body: [],
-                extra_headers: mcp_headers(resp_extra), keep_alive: false,
-            }
-        }
+        if replies.len() == 0 { return mcp_empty_resp(202, resp_extra) }
         return mcp_json_resp(200, replies.serde(), resp_extra)
     }
     match handle_rpc_item(mcp_shared, disp_shared, driver, lu, scope_id, identity, doc, now_ms) {
         .Some(r) => mcp_json_resp(200, r.serde(), resp_extra),
-        .None => hostd_transport.HttpResponse {
-            status: 202, content_type: "application/json", body: [],
-            extra_headers: mcp_headers(resp_extra), keep_alive: false,
-        }
+        .None => mcp_empty_resp(202, resp_extra),
     }
 }

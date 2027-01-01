@@ -114,6 +114,7 @@ fn bad_requests_are_refused_before_any_effect() {
         json!({"workspaceId": "w"}),
         json!({"projectId": "missing"}),
         json!({"config": {"model": "m", "mcpServerOverrides": {"nope": true}}}),
+        json!({"config": {"model": "m", "pluginOverrides": {"tool": "false"}}}),
         json!({"config": {"model": "m", "privacy": true}}),
         json!({"segments": [{"kind": "attachment", "path": "relative.png"}]}),
     ] {

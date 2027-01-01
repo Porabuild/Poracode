@@ -196,7 +196,7 @@ pub(super) fn handle_terminal_start(
     }
 }
 
-const LAUNCH_RESTRICTIONS: [&str; 3] = [
+pub(crate) const LAUNCH_RESTRICTIONS: [&str; 3] = [
     "disabledBuiltInMcpServerIds",
     "invariantDisabledBuiltInMcpServerIds",
     "disabledBuiltInMcpTools",

@@ -10,12 +10,14 @@ priv fn thread_view(row: hostdb.J, config: bool) -> hostdb.J {
         if row.has(key) { result.set(key, row.copy_at(key)) }
     }
     result.set_some("group", row.owned_at("groupName"))
-    let options = row.copy_at("config")
-    result.set_some("model", options.owned_at("model"))
-    result.set_some("effort", options.owned_at("effort"))
-    if config && options.is_object() {
-        for key in ["importedFrom", "_sessionMcp", "_sessionOverrides"] { options.drop(key) }
-        result.set("config", options)
+    if row.get("config") is .Some(options) && options.is_object() {
+        result.set_some("model", options.owned_at("model"))
+        result.set_some("effort", options.owned_at("effort"))
+        if config {
+            let public = options.to_owned()
+            for key in ["importedFrom", "_sessionMcp", "_sessionOverrides"] { public.drop(key) }
+            result.set("config", public)
+        }
     }
     result
 }

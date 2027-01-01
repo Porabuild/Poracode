@@ -39,6 +39,7 @@ priv fn schema_send(mut x: Proxy, mut peer: Peer, value: std.json.Value, now: u6
     let key = message_key(value)
     if peer.kind == "http" && !method.is_empty() && !key.is_empty() {
         if x.schema.posts.len() >= 32 {
+            let _ = x.schema.current.remove(key)
             let _ = x.schema.methods.remove(key)
             write_reply(mut x, rpc_error(wire.field(value, "id").encode(), -32603, "Too many pending MCP requests. Wait for a call to finish."))
             return
@@ -46,8 +47,8 @@ priv fn schema_send(mut x: Proxy, mut peer: Peer, value: std.json.Value, now: u6
         x.schema.current.insert(key.clone(), token)
         x.schema.posts.insert(token, HttpCall { key: key.clone(), id: wire.field(value, "id").encode(), tool: method == "tools/call" })
     }
-    if peer.kind == "sse" && !method.is_empty() && !message_key(value).is_empty() {
-        x.schema.pending.insert(message_key(value), now + x.cfg.timeout)
+    if peer.kind == "sse" && !method.is_empty() && !key.is_empty() {
+        x.schema.pending.insert(key.clone(), now + x.cfg.timeout)
     }
     let timeout = if peer.kind == "http" && key.is_empty() { std.num.min(x.cfg.timeout, 5000) } else { x.cfg.timeout }
     send_peer(mut peer, token, value, x.sized, timeout)
@@ -84,27 +85,32 @@ priv fn schema_downstream(mut x: Proxy, mut peer: Peer, msg: std.json.Value, now
     schema_send(mut x, mut peer, msg, now)
 }
 
+priv fn cancel_json(id: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":$id}}"
+}
+
+priv fn failed_post(mut schema: Schema, token: u64, reason: str) -> Option<(str, Option<str>)> {
+    let call = schema.posts.remove(token)?
+    if (schema.current.get(call.key) ?? 0) != token { return .None }
+    let _ = schema.current.remove(call.key)
+    let _ = schema.methods.remove(call.key)
+    if reason.starts_with("MCP HTTP error: status ") {
+        return .Some((rpc_error(call.id, -32603, "$reason. Check server access and reconnect the session."), .None))
+    }
+    let error = if reason.contains("timeout") { "MCP request timed out" }
+        else if reason.is_empty() { "MCP server returned no matching response" }
+        else { "MCP HTTP request failed" }
+    let reply = rpc_error(call.id, -32603, "$error. Check server access and operation status before retrying.")
+    .Some((reply, if call.tool { .Some(cancel_json(call.id)) } else { .None }))
+}
+
 priv fn schema_sent(mut x: Proxy, mut peer: Peer, token: u64, reason: str, now: u64) needs { transport.Native, std.sys.Stdio } {
     if peer.kind == "http" {
         // Done without a matching response affects only this POST. Older
         // servers sometimes even send a JSON-RPC error for a notification.
-        if x.schema.posts.remove(token) is .Some(call) {
-            if (x.schema.current.get(call.key) ?? 0) != token { return }
-            let _ = x.schema.current.remove(call.key)
-            let _ = x.schema.methods.remove(call.key)
-            let error = if reason.starts_with("MCP HTTP error: status ") { reason.clone() }
-                else if reason.contains("timeout") { "MCP request timed out" }
-                else if reason.is_empty() { "MCP server returned no matching response" }
-                else { "MCP HTTP request failed" }
-            if reason.starts_with("MCP HTTP error: status ") {
-                write_reply(mut x, rpc_error(call.id, -32603, "$error. Check server access and reconnect the session."))
-                return
-            }
-            write_reply(mut x, rpc_error(call.id, -32603, "$error. Check server access and operation status before retrying."))
-            if call.tool {
-                let cancel = json("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":${call.id}}}")
-                schema_send(mut x, mut peer, cancel, now)
-            }
+        if failed_post(mut x.schema, token, reason) is .Some((reply, cancel)) {
+            write_reply(mut x, reply)
+            if cancel is .Some(raw) { schema_send(mut x, mut peer, json(raw), now) }
         }
     } else if !reason.is_empty() { x.closing = true; return }
     if !x.schema.notifications.remove(token) || !x.schema.notifications.is_empty() { return }
@@ -112,15 +118,18 @@ priv fn schema_sent(mut x: Proxy, mut peer: Peer, token: u64, reason: str, now: 
     for msg in queue { schema_send(mut x, mut peer, msg, now) }
 }
 
+priv fn accept_post_reply(mut schema: Schema, key: str, token: u64) -> bool {
+    if key.is_empty() || (schema.current.get(key) ?? 0) != token { return false }
+    let _ = schema.current.remove(key)
+    let _ = schema.posts.remove(token)
+    true
+}
+
 priv fn schema_upstream(mut x: Proxy, mut peer: Peer, token: u64, value: std.json.Value) needs { std.sys.Stdio } {
     if value.get_view("method").is_none() {
         let key = message_key(value)
         if key.is_empty() { return }
-        if peer.kind == "http" {
-            if (x.schema.current.get(key) ?? 0) != token { return }
-            let _ = x.schema.current.remove(key)
-            let _ = x.schema.posts.remove(token)
-        }
+        if peer.kind == "http" && !accept_post_reply(mut x.schema, key, token) { return }
         let _ = x.schema.pending.remove(key)
         if x.schema.methods.remove(key) is .Some(method) {
             if method == "initialize" && wire.field(value, "result").is_object() {
@@ -225,20 +234,7 @@ priv fn proxy_loop(mut x: Proxy, mut peer: Peer)
         if x.eof && quiet { break }
         if x.eof && peer.kind == "http" && x.cfg.mode == .Schema {
             if x.drain_until == 0 { x.drain_until = now + 2000 }
-            if now >= x.drain_until {
-                let batch: Vec<str> = []
-                for token in x.schema.posts.keys_view() {
-                    let .Some(call) = x.schema.posts.get_view(token) else { continue }
-                    if call.tool && (x.schema.current.get(call.key) ?? 0) == token {
-                        batch.push("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":${call.id}}}")
-                    }
-                }
-                if !batch.is_empty() {
-                    let body = "[${std.text.join(batch, ",")}]"
-                    let _ = transport.exchange(peer.session.client, request(peer.session, 1, 1000), body)
-                }
-                break
-            }
+            if now >= x.drain_until { break }
         }
         let wait: i32 = if peer.ended || (quiet && peer.kind == "http" && x.phase == .Ready) { 20 } else { 0 }
         read_downstream(mut x, mut input, mut buf, wait)
@@ -271,6 +267,17 @@ priv fn run_proxy(cfg: Config, client: transport.Client) -> u8
         fail_start(mut proxy, mut peer, if cfg.isolate { "MCP upstream is unavailable" } else { "" })
     }
     proxy_loop(mut proxy, mut peer)
+    // Also retire active waits on signal, broken stdout or framing error.
+    if proxy.cfg.mode == .Schema && peer.kind == "http" {
+        let until = wire.milliseconds() + 1000
+        for token in proxy.schema.posts.keys_view() {
+            let .Some(call) = proxy.schema.posts.get_view(token) else { continue }
+            if !call.tool || (proxy.schema.current.get(call.key) ?? 0) != token { continue }
+            let left = until.saturating_sub(wire.milliseconds())
+            if left == 0 { break }
+            let _ = transport.exchange(peer.session.client, request(peer.session, 1, std.num.min(left, 250)), cancel_json(call.id))
+        }
+    }
     peer_close(move peer, true)
     proxy.exit_code
 }

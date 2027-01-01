@@ -162,7 +162,7 @@ pub fn LiveProviderAdapter.feed_inbound_line(
             }
         },
         .MuseMsp => {
-            if line.contains("poracode-approval-") && decision_receipt(line, mut events) { return .Ok(events) }
+            if line.contains("poracode-approval-") && decision_receipt(mut adapter.muse_access, line, mut events) { return .Ok(events) }
             let payload = if line.ends_with("\n") { line.clone() } else { "$line\n" }
             let at: u64 = 0
             let bytes = std.bytes.of_str(payload)
@@ -233,8 +233,9 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                             }
                         },
                         .Notification { method, params } if method == "approval/resolved" => {
-                            let id = wire.string(params, "approvalId")
-                            if adapter.muse_access.open.remove(id).is_some() { events.push(withdraw_event(.Str(id))) }
+                            if adapter.remote_session_id is .Some(sid) {
+                                resolve_approval(mut adapter.muse_access, sid, params, mut events)
+                            }
                         },
                         .ToolCall(tool) if adapter.active_turn_id.is_some() => {
                             let payload = hostdb.tagged("name", tool.name)

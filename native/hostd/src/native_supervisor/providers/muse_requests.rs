@@ -415,12 +415,19 @@ fn approving_choice(choices: &[Value]) -> Option<String> {
 
 /// The Muse choice for a card answer, which names a choice or a decision.
 fn chosen_choice(choices: &[Value], response: &Value) -> Option<String> {
-    if response["cancelled"] == true || response["action"] == "cancel" {
+    if response["action"] == "decline" {
+        return choice_for(choices, "denied").map(str::to_owned);
+    }
+    let requested = text(response, "optionId").or_else(|| text(response, "decision"));
+    if response["cancelled"] == true
+        || response["action"] == "cancel"
+        || matches!(requested, Some("cancel" | "abort"))
+    {
         return choice_for(choices, "abort")
             .or_else(|| choice_for(choices, "denied"))
             .map(str::to_owned);
     }
-    let requested = text(response, "optionId").or_else(|| text(response, "decision"))?;
+    let requested = requested?;
     if choices.iter().any(|choice| choice["choiceId"] == requested) {
         return Some(requested.to_owned());
     }
@@ -429,7 +436,6 @@ fn chosen_choice(choices: &[Value], response: &Value) -> Option<String> {
     let wanted = match requested {
         "acceptForSession" | "approvedForSession" | "allowForSession" => "approvedForSession",
         "decline" | "deny" | "denied" | "reject" => "denied",
-        "cancel" | "abort" => "abort",
         "accept" | "allow" | "approved" => "approved",
         _ => return None,
     };
@@ -579,6 +585,21 @@ mod tests {
         for answer in [json!({}), json!({"optionId":"stale"})] {
             assert_eq!(chosen_choice(&options, &answer), None);
         }
+        let with_abort = [
+            options[1].clone(),
+            json!({"choiceId":"stop","decision":"abort"}),
+        ];
+        for field in ["optionId", "decision"] {
+            for value in ["cancel", "abort"] {
+                let answer = json!({(field): value});
+                assert_eq!(chosen_choice(&options, &answer).as_deref(), Some("no"));
+                assert_eq!(chosen_choice(&with_abort, &answer).as_deref(), Some("stop"));
+            }
+        }
+        assert_eq!(
+            chosen_choice(&with_abort, &json!({"action":"decline"})).as_deref(),
+            Some("no")
+        );
         let cancel = json!({"cancelled":true, "optionId":"ok"});
         assert_eq!(chosen_choice(&options, &cancel).as_deref(), Some("no"));
         assert_eq!(

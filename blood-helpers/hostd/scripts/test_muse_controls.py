@@ -29,6 +29,7 @@ if "--version" in sys.argv:
     print("1.5.5")
     sys.exit()
 tid = os.environ["PORACODE_THREAD_ID"]
+turn = 0
 for line in sys.stdin:
     frame = json.loads(line)
     op = frame.get("method")
@@ -43,6 +44,7 @@ for line in sys.stdin:
         result = dict(profiles=[dict(profileId=":read-only", available=True)])
     elif op == "session/start":
         assert "--trust-workspace" in sys.argv
+        bypass = frame["params"]["approvalMode"] == "allowAll"
         servers = frame["params"]["config"]["mcpServers"]
         path = Path.home() / tid
         path.with_suffix(".profile").write_text(frame["params"].get("permissionProfile", ""))
@@ -51,15 +53,21 @@ for line in sys.stdin:
         result = dict(session=dict(sessionId=tid))
     elif op == "approval/decide":
         params = frame["params"]
-        assert params["choiceId"] == "deny" and params["sessionId"] == tid
+        assert params["choiceId"] == ("allow" if bypass else "deny") and params["sessionId"] == tid
         assert params["requirementId"]["sourceIndex"] == 0
     elif op == "turn/start":
-        result = dict(turnId="turn", disposition="started")
+        turn += 1
+        result = dict(turnId=f"turn-{turn}", disposition="started")
+    elif op == "turn/steer":
+        result = dict(turnId=f"turn-{turn}", commandId=frame["params"]["commandId"], status="accepted")
     if "id" in frame:
         print(json.dumps(dict(jsonrpc="2.0", id=frame["id"], result=result)), flush=True)
+    if op == "turn/interrupt":
+        print(json.dumps(dict(jsonrpc="2.0", method="turn/completed",
+                              params=dict(sessionId=tid, turnId=f"turn-{turn}", terminal="cancelled"))), flush=True)
     if op == "turn/start":
         print(json.dumps(dict(jsonrpc="2.0", method="turn/started",
-                              params=dict(sessionId=tid, turnId="turn"))), flush=True)
+                              params=dict(sessionId=tid, turnId=f"turn-{turn}"))), flush=True)
         if "ask for approval" in line:
             print(json.dumps(dict(jsonrpc="2.0", method="approval/requested", params=dict(
                 sessionId=tid, approvalId="private-approval", toolName="mcp__poracode__create_thread",
@@ -68,9 +76,9 @@ for line in sys.stdin:
                                   dict(choiceId="deny", label="Deny", decision="denied")]))), flush=True)
     if op == "approval/decide":
         print(json.dumps(dict(jsonrpc="2.0", method="approval/resolved", params=dict(
-            sessionId=tid, approvalId="private-approval", decision="denied"))), flush=True)
+            sessionId=tid, approvalId="private-approval", decision="approved" if bypass else "denied"))), flush=True)
         print(json.dumps(dict(jsonrpc="2.0", method="turn/completed",
-                              params=dict(sessionId=tid, turnId="turn", terminal="completed"))), flush=True)
+                              params=dict(sessionId=tid, turnId=f"turn-{turn}", terminal="completed"))), flush=True)
 '''
 PI = r'''
 import base64, json, os, sys
@@ -213,6 +221,10 @@ def check_approval(client, supervisor, args):
         client.call(f"/api/threads/{tid}/requests/resolve", dict(
             requestId=request["requestId"], method="approval/decide", response=dict(optionId="deny")))
         assert runtime_until(ws, tid, "turn.completed")[-1]["state"] == "completed"
+        unattended = dict(args, config=dict(args["config"], approvalPolicy="never"), prompt="ask for approval")
+        tid = supervisor.call("create_thread", **unattended)["threadId"]
+        events = runtime_until(ws, tid, "turn.completed")
+        assert events[-1]["state"] == "completed" and not any(e["type"] == "request.opened" for e in events)
 
 
 def run(binary, relay, muse=None, seconds=1):

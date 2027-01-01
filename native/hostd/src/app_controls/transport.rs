@@ -342,23 +342,24 @@ impl AppControlsMcpServer {
 
         let handle = |item: &Value| {
             let key = |id: &Value| {
-                WaitKey(
+                Some(WaitKey(
                     scope
                         .as_ref()
                         .map(|s| s.grant_id.clone())
                         .unwrap_or_default(),
                     session_id.clone().unwrap_or_default(),
-                    id.clone(),
-                )
+                    poracode_mcp_relay::messages::id_key(id)?,
+                ))
             };
             if item.get("id").is_none() {
                 if item["jsonrpc"] == "2.0"
                     && item["method"] == "notifications/cancelled"
+                    && let Some(key) = key(&item["params"]["requestId"])
                     && let Some(flag) = self
                         .waits
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
-                        .get(&key(&item["params"]["requestId"]))
+                        .get(&key)
                 {
                     flag.store(true, Ordering::Release);
                 }
@@ -368,7 +369,7 @@ impl AppControlsMcpServer {
                 let revoked = scope.revocation();
                 if revoked.load(Ordering::SeqCst) {
                     return Some(json!({
-                        "jsonrpc": "2.0", "id": item.get("id").cloned().unwrap_or(Value::Null),
+                        "jsonrpc": "2.0", "id": item["id"],
                         "error": {"code": -32000, "message": "App-controls session was revoked."}
                     }));
                 }
@@ -388,7 +389,7 @@ impl AppControlsMcpServer {
             {
                 self.handle_crossagent_message(item, &identity, &scope.grant_id)
             } else {
-                identity.wait_key = Some(key(&item["id"]));
+                identity.wait_key = key(&item["id"]);
                 self.handle_jsonrpc_message(item, &identity)
             }
         };

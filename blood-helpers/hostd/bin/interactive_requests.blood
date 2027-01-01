@@ -2,7 +2,7 @@ namespace hostd_bin
 
 // A provider can send a dialog during session setup or after a turn ends.
 // Give it an explicit cancellation without publishing an unanswerable card.
-priv fn decline_inactive_request(mut s: Session, event: hostdb.J) -> bool {
+priv fn decline_inactive_request(mut s: Session, event: hostdb.J) -> bool needs { oscrypto.Native } {
     let cancelled = hostdb.record([("cancelled", .Bool(true))])
     if s.sidecar {
         let id = event.text_at("requestId")
@@ -11,7 +11,10 @@ priv fn decline_inactive_request(mut s: Session, event: hostdb.J) -> bool {
             else { return false }
         return queue_frame(mut s, raw)
     }
-    let .Some((raw, _)) = supervisor_host_providers.request_answer(event.copy_at("wire"), cancelled) else { return false }
+    let wire = event.copy_at("wire")
+    let .Some(id) = oscrypto.uuid() else { return false }
+    wire.set_text("replyId", id)
+    let .Some((raw, _)) = supervisor_host_providers.request_answer(wire, cancelled) else { return false }
     queue_frame(mut s, raw)
 }
 
@@ -44,4 +47,18 @@ priv fn expire_requests(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_ho
         if !queue_frame(mut s, frame) || !withdraw_request(ctx, mut svc, mut s, route) { return false }
     }
     true
+}
+
+test "inactive approvals get a fresh command id and a cancellation instead of ending the session" {
+    provide { oscrypto.Native } {
+        let event = hostdb.parse_json(r#"{"wire":{"id":"a","sessionId":"s","method":"approval/decide","receipt":"poracode-approval-7","requirement":{"sourceIndex":1},"decisions":{"yes":"approved","no":"denied","stop":"abort"}}}"#)?
+        let s = Session { ticket: 1, started: true, working: false }
+        assert decline_inactive_request(mut s, event)
+        let frame = hostdb.parse_json(std.text.from_utf8_lossy(s.input))?
+        assert frame.is_text("method", "approval/decide")
+        let params = frame.copy_at("params")
+        assert params.is_text("choiceId", "stop") && params.is_text("approvalId", "a")
+        assert hostd_core.valid_uuid_v4(params.text_at("commandId"))
+        assert s.requests.is_empty() && !s.closing
+    }
 }
