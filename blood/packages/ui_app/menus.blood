@@ -30,6 +30,7 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
             else {s.cancel_rail_hint()}
         }
         s.track_context_menu(scene)
+        s.track_branch(scene)
         if s.page==.Draft || s.page==.Start {
             let row=ui.Id.root().child("surface").child("workspace").child("body").child("stage").child("branch").child("where").child("action")
             if scene.rect_of(row) is .Some(rect) {s.checkout.anchor=rect}
@@ -40,7 +41,9 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
         s.track_add_project(scene)
         s.track_request(scene)
     }
-    if s.server_page.import.open {
+    if s.server_page.editor.open {
+        if scene.rect_of(editor_scope_trigger()) is .Some(rect) {s.editor_scope_anchor=rect}
+    } else if s.server_page.import.open {
         let root=ui.Id.root().child("surface").child("server-page-import").child("place").child("panel")
         if scene.rect_of(root.child("scope").child("source").child("action")) is .Some(rect) {s.import_source_anchor=rect}
         if scene.rect_of(root.child("actions").child("destination").child("choose").child("action")) is .Some(rect) {
@@ -154,20 +157,19 @@ pub fn composer_query_id()->ui.Id {
 priv fn choice_theme(s:Model,small:bool)->poraui.theme.Theme {
     let t=page_theme(s)
     if !small {
-        let surface=popover_theme(s,t)
-        return poraui.theme.Theme {default:control_tint(surface.overlay,t.foreground,0.06),..surface}
+        return menu_choice_theme(s,popover_theme(s,t),false)
     }
     let p=s.appearance_ui.css.view().paint
     let sheet=poraui.core.rgba32(p.m_sheet_surface)
-    poraui.theme.Theme {default:css_over(sheet,poraui.core.rgba32(p.sheet_active)),..t}
+    menu_choice_theme(s,poraui.theme.Theme {default:css_over(sheet,poraui.core.rgba32(p.sheet_active)),..t},true)
 }
 
 /// Selected model rows use the stronger foreground wash on the parent
 /// popover. The compact sheet keeps its own selected-row token.
-priv fn selected_model_theme(t:poraui.theme.Theme,small:bool) -> poraui.theme.Theme {
+priv fn selected_model_theme(s:Model,t:poraui.theme.Theme,small:bool) -> poraui.theme.Theme {
     if small {return t}
-    let active=control_tint(t.overlay,t.foreground,if t.is_dark() {0.20} else {0.11})
-    poraui.theme.Theme {default:active,..t}
+    let active=css_over(floating_theme(s,s.theme).overlay,poraui.core.rgba32(s.appearance_ui.css.view().paint.row_active))
+    poraui.theme.Theme {default:active,default_hover:.Some(active),surface_secondary:active,..t}
 }
 
 priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
@@ -179,7 +181,8 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
         c.picker.any { choice => choice.provider != active.provider && c.offers_runtime_model(selected,choice,draft) }
     } else { true }
     let t=choice_theme(s,small)
-    let selected_theme=selected_model_theme(t,small)
+    let selected_theme=selected_model_theme(s,t,small)
+    let style=menu_row_style(s,small)
     let p=s.appearance_ui.css.view().paint
     let sheet_fill=css_over(poraui.core.rgba32(p.m_sheet_surface),poraui.core.rgba32(p.field_background))
     let field=poraui.theme.Theme {
@@ -206,11 +209,11 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
                         if !surface.label.is_empty() { poraui.text(mut v, "runtime", surface.label, s.theme, poraui.Text { muted: true, size: 11.0 }) }
                     }
                 }
-                action(mut v, "option", model.label, model.label, if chosen {selected_theme} else {t}, ActionStyle {
-                    toggle:.Some(chosen),radius:8.0,
-                    size: if small { 14.0 } else { 12.0 }, height: if small { 44.0 } else { 28.0 }, active: chosen
-                    inset: if small { 12.0 } else { 8.0 }, face: if chosen { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
-                }, .Choose(item))
+                let colors=if chosen {selected_theme} else {t}
+                action(mut v,"option",model.label,model.label,colors,ActionStyle {
+                    toggle:.Some(chosen),active:chosen,face:if small && chosen {ui.FACE_MEDIUM} else {ui.FACE_REGULAR}
+                    ..style
+                },.Choose(item))
             }
             last = item.provider
             count += 1
@@ -254,15 +257,16 @@ priv fn choose_content(s: Model, mut v: ui.View<Msg>, height: f32) {
                 }
             }
             let count = if efforts { values.len() } else { surface.modes.len() }
+            let row=menu_row_style(s,small)
             for i in 0..count {
                 let label = if efforts { effort_name(s, values[i]) } else { mode_name(s, surface.modes[i]) }
                 let selected = if efforts { values[i] == s.composer.current.selection.effort ||
                     (s.composer.current.selection.effort.is_empty() && values[i] == surface.preferred_reasoning(slot)) }
                     else { surface.modes[i] == s.composer.current.selection.mode }
                 v.row_ix(i, ui.Box {}) { mut v =>
-                    action(mut v, "pick", label, label,menu_choice_theme(s,t,small),
-                        ActionStyle {trailing:if selected {.Some(.Check)} else {.None},trailing_size:if small {16.0} else {14.0},
-                            active:small && selected,radius:8.0,toggle:if efforts && !small {.Some(selected)} else {.None},..menu_row_style(s,small)},
+                    action(mut v, "pick", label, label,t,
+                        ActionStyle {trailing:if selected {.Some(.Check)} else {.None},trailing_size:if small {16.0} else {12.0},
+                            active:small && selected,toggle:if efforts && !small {.Some(selected)} else {.None},..row},
                         if efforts { .Effort {target:slot,index:i} } else { .Mode {target:slot,index:i} })
                 }
             }

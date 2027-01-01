@@ -264,20 +264,20 @@ priv fn notes_picker_sheet(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme)
 }
 
 priv fn notes_todo_actions(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, todo_id: str, compact_mode: bool) {
-    let gap = if compact_mode { 44.0 } else { 32.0 }
-    let size = if compact_mode { 14.0 } else { 12.0 }
+    let row=menu_row_style(s,compact_mode)
+    let colors=menu_choice_theme(s,t,compact_mode)
     v.col("items", ui.Box { gap: 2.0 }) { mut v =>
         let rename = s.catalog.text("Rename")
-        action(mut v, "rename", rename, rename, t, ActionStyle {
-            icon: .Some(.Pencil), height: gap, size, inset: 10.0, gap: 8.0, glyph: 16.0
+        action(mut v, "rename", rename, rename, colors, ActionStyle {
+            icon: .Some(.Pencil), ..row
         }, Msg.Notes { action: .MenuRename { id: todo_id.clone() } })
         let thread = s.catalog.text("New thread from this to-do")
-        action(mut v, "new-thread", thread, thread, t, ActionStyle {
-            icon: .Some(.MessageSquare), height: gap, size, inset: 10.0, gap: 8.0, glyph: 16.0
+        action(mut v, "new-thread", thread, thread, colors, ActionStyle {
+            icon: .Some(.MessageSquare), ..row
         }, Msg.Notes { action: .MenuThread { id: todo_id.clone() } })
         let delete = s.catalog.text("Delete")
-        action(mut v, "delete", delete, delete, t, ActionStyle {
-            icon: .Some(.Trash2), height: gap, size, inset: 10.0, gap: 8.0, glyph: 16.0
+        action(mut v, "delete", delete, delete, colors, ActionStyle {
+            icon: .Some(.Trash2), ..row
         }, Msg.Notes { action: .MenuDelete { id: todo_id.clone() } })
     }
 }
@@ -300,7 +300,7 @@ priv fn notes_todo_menu_layers(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Th
     } else {
         let anchor = ui.Rect.new(menu.x, menu.y, 1.0, 1.0)
         app_popover(s,mut v, "todo-actions", t, poraui.Popover {
-            anchor, placement: .BottomEnd, width: 216.0, height: 112.0,
+            anchor, placement: .BottomEnd, width: 216.0, height: 16.0+3.0*menu_row_style(s,false).height,
             offset: 4.0, padding: 6.0
         }, Msg.Notes { action: .CloseTodoMenu }) { mut v =>
             notes_todo_actions(s, mut v, t, menu.todo_id.clone(), false)

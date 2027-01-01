@@ -61,9 +61,9 @@ fn project_context_input(mut v:ui.View<Msg>) {
 priv fn project_context_choice(s:Model,mut v:ui.View<Msg>,key:str,label:str,icon:Lucide,
     choice:ProjectContextAction,disabled:bool=false) {
     let text=s.catalog.text(label)
-    let t=floating_theme(s,page_theme(s))
+    let t=menu_choice_theme(s,page_theme(s),false)
     action_with_leading(mut v,key,text,text,t,ActionStyle {
-        height:32.0,size:13.0,inset:8.0,gap:8.0,disabled,trailing:if choice==.Git {.Some(.ChevronRight)} else {.None}
+        disabled,trailing:if choice==.Git {.Some(.ChevronRight)} else {.None},..menu_row_style(s,false)
     },.ProjectContext {kind:choice,anchor:ui.Rect.zero()}) {mut v=>
         draw_lucide(mut v,"icon",icon,14.0,t.muted)
     }

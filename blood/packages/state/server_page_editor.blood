@@ -40,6 +40,7 @@ priv fn server_page_names(list: Vec<protocol.McpServer>, exclude_id: str) -> Vec
 }
 
 pub fn ServerPage.editor_cancel(mut p: ServerPage) {
+    if p.editor.scope_open { p.editor.scope_open = false; return }
     if p.editor.open { p.editor = ServerEditorState {} }
 }
 
@@ -48,7 +49,7 @@ pub fn ServerPage.editor_toggle_env(mut p: ServerPage) {
 }
 
 pub fn ServerPage.editor_toggle_scope_menu(mut p: ServerPage) {
-    p.editor.scope_open = !p.editor.scope_open
+    if p.editor.open { p.editor.scope_open = !p.editor.scope_open }
 }
 
 pub fn ServerPage.editor_scope(mut p: ServerPage, c: Connection, scope: str) {

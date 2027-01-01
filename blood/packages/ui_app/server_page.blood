@@ -40,6 +40,7 @@ pub enum ServerPageAction {
     EditorJson { value: str }
     EditorMode { mode: str }
     EditorScopeMenu
+    EditorScopeFocus { index:u64 }
     EditorScope { scope: str }
     EditorEnvToggle
     EditorSave
@@ -138,6 +139,25 @@ pub fn Model.update_server_page(mut s: Model) {
     }
 }
 
+fn Model.server_page_dispatch(mut s:Model,action:ServerPageAction,mut cmds:ui.Cmds<Msg>) {
+    if action is .CancelDelete && s.server_removal is .Some(target) && !target.origin.is_none() {
+        cmds.focus(target.origin)
+    }
+    let was_open=s.server_page.editor.scope_open
+    s.server_page_action(action)
+    let editor=s.server_page.editor
+    if !editor.open {return}
+    if was_open && !editor.scope_open {cmds.focus(editor_scope_trigger())}
+    else if editor.scope_open {
+        if action is .EditorScopeFocus {index} {cmds.focus(editor_scope_option(index))}
+        else if !was_open {
+            let projects=state.ServerPage.project_rows(s.connection)
+            let current=projects.find_index {item=>item.id==editor.target_scope}
+            cmds.focus(editor_scope_option(if current is .Some(i) {i+1} else {0u64}))
+        }
+    }
+}
+
 pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
     if (!server_settings_view(s) && !server_project_view(s)) || !s.server_page.active || s.server_page.host!=s.connection.host_id || s.server_page.client!=s.connection.nonce || s.server_page.epoch!=s.connection.epoch {return}
     let paired=appearance_remote(s)
@@ -221,6 +241,7 @@ pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
         .EditorHeaders { value } => s.server_page.editor_set("headers", value)
         .EditorJson { value } => s.server_page.editor_set("json", value)
         .EditorMode { mode } => s.server_page.editor_mode(mode)
+        .EditorScopeFocus {..} => ()
         .EditorScopeMenu => s.server_page.editor_toggle_scope_menu()
         .EditorScope { scope } => s.server_page.editor_scope(s.connection, scope)
         .EditorEnvToggle => s.server_page.editor_toggle_env()

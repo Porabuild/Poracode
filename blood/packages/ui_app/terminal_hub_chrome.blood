@@ -8,18 +8,20 @@ fn terminal_hub_context_menu(s: Model, mut v: ui.View<Msg>, layout: state.Termin
     let .Some(tab) = terminal_hub_find_tab(s.terminal_hub.tabs.dev.tabs, s.terminal_hub.menu_tab) else { return }
     let items = state.terminal_tabs_dev_panel_context_items(layout, tab, labels)
     if items.is_empty() { return }
-    let t = s.theme
+    let small=compact(s.surface,v.width())
+    let t=menu_choice_theme(s,s.theme,small)
+    let row=menu_row_style(s,small)
     let count = items.len()
     app_popover(s,mut v, "context", popover_theme(s, t), poraui.Popover {
         anchor: ui.Rect.new(s.terminal_hub.menu_x, s.terminal_hub.menu_y, 1.0, 1.0),
-        placement: .BottomEnd, width: 176.0, height: 12.0 + 30.0 * count.to_f32(),
+        placement: .BottomEnd, width: 176.0, height: 10.0 + (row.height+2.0) * count.to_f32(),
         offset: 2.0, padding: 6.0
     }, .TerminalHub(.ContextDismiss)) { mut v =>
         v.col("items", ui.Box { gap: 2.0 }) { mut v =>
             for i in 0..items.len() {
                 let item = items[i]
                 action(mut v, item.key.clone(), item.label.clone(), item.label.clone(), t,
-                    ActionStyle { height: 30.0, size: 12.0, inset: 8.0 },
+                    row,
                     .TerminalHub(.ContextAction { id: tab.id.clone(), key: item.key.clone() }))
             }
         }

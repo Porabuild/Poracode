@@ -159,34 +159,36 @@ test "MCP servers compact editor and row controls drive exact host commands" {
     assert h.click("$modal/actions/save/action")
     h.redraw()
     assert h.model.server_page.editor.show_errors && h.model.connection.take().is_none()
-    assert h.find("$modal/name-error").is_some()
-    h.input(.Focus(poraui.scene.id("$modal/name-field/name/edit")))
+    assert h.find("$modal/body/name-error").is_some()
+    h.input(.Focus(poraui.scene.id("$modal/body/name-field/name/edit")))
     h.input(.Commit { text: "remote-memory" })
     h.redraw()
-    h.input(.Focus(poraui.scene.id("$modal/command-field/command/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/body/command-field/command/edit")))
     h.input(.Commit { text: "npx" })
     h.redraw()
+    h.model.track_controls(h.scene)
     assert h.click("$modal/mode-row/scope-trigger/action")
     h.redraw()
-    assert h.find("$modal/scope-menu/scope-global/action").is_some()
-    assert h.find("$modal/scope-menu/#0/scope-option/action").is_some()
-    assert h.click("$modal/scope-menu/scope-global/action")
+    let _=h.settle(90)
+    assert h.find("surface/editor-scope/place/panel/choices/scope-global/action").is_some()
+    assert h.find("surface/editor-scope/place/panel/choices/#0/scope-option/action").is_some()
+    assert h.click("surface/editor-scope/place/panel/choices/scope-global/action")
     h.redraw()
     assert h.click("$modal/mode-row/json-mode")
     h.redraw()
-    assert h.find("$modal/json-field/json/edit").is_some()
-    h.input(.Focus(poraui.scene.id("$modal/json-field/json/edit")))
+    assert h.find("$modal/body/json-field/json/edit").is_some()
+    h.input(.Focus(poraui.scene.id("$modal/body/json-field/json/edit")))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: "{\"temp\":{\"command\":\"node\"}}" })
     h.redraw()
     assert h.click("$modal/mode-row/form-mode")
     h.redraw()
     assert h.model.server_page.editor.form.name == "temp" && h.model.server_page.editor.form.command == "node"
-    h.input(.Focus(poraui.scene.id("$modal/name-field/name/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/body/name-field/name/edit")))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: "remote-memory" })
     h.redraw()
-    h.input(.Focus(poraui.scene.id("$modal/command-field/command/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/body/command-field/command/edit")))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: "npx" })
     h.redraw()
@@ -453,16 +455,18 @@ test "MCP editor, plugin-managed built-ins and unavailable probe status behave a
     h.redraw()
     let _ = h.settle(90)
     assert h.find(modal).is_some()
-    h.input(.Focus(poraui.scene.id("$modal/name-field/name/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/body/name-field/name/edit")))
     h.input(.Commit { text: "proj-tool" })
     h.redraw()
-    h.input(.Focus(poraui.scene.id("$modal/command-field/command/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/body/command-field/command/edit")))
     h.input(.Commit { text: "npx" })
     h.redraw()
+    h.model.track_controls(h.scene)
     assert h.click("$modal/mode-row/scope-trigger/action")
     h.redraw()
-    assert h.find("$modal/scope-menu/scope-global/action").is_some()
-    assert h.click("$modal/scope-menu/#0/scope-option/action")
+    let _=h.settle(90)
+    assert h.find("surface/editor-scope/place/panel/choices/scope-global/action").is_some()
+    assert h.click("surface/editor-scope/place/panel/choices/#0/scope-option/action")
     h.redraw()
     assert h.model.server_page.editor.form.name == "proj-tool"
     assert h.model.server_page.editor.form.command == "npx"
@@ -476,6 +480,103 @@ test "MCP editor, plugin-managed built-ins and unavailable probe status behave a
     assert body.field("kind")?.as_str()? == "upsert"
     assert body.field("scope")?.field("kind")?.as_str()? == "project"
     assert body.field("scope")?.field("projectId")?.as_str()? == h.model.connection.workspace.projects[0].id
+}
+
+test "MCP editor scope dismisses independently and the narrow footer stays pinned" {
+    let model=provide {std.sys.Host} {server_page_test_empty(.Desktop)?}
+    model.server_page_action(.Add)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,540.0,720.0,true)
+    h.redraw()
+    let _=h.settle(90)
+    let panel="surface/server-page-editor/place/panel"
+    let scope="$panel/mode-row/scope-trigger/action"
+    let name="$panel/body/name-field/name/edit"
+    h.input(.Focus(poraui.scene.id(name)))
+    h.input(.Commit {text:"demo-server"})
+    h.redraw()
+    h.model.track_controls(h.scene)
+    for escape in [true,false] {
+        assert h.click(scope)
+        h.redraw()
+        let _=h.settle(90)
+        assert h.find("surface/editor-scope/place/panel/choices/scope-global/action").is_some()
+        let .Some(add)=h.find("$panel/actions/save/action") else {assert false;return}
+        assert add.y+add.h<=720.0 && add.h==36.0
+        if escape {h.input(.Key {key:.Escape})}
+        else {
+            h.input(.Down {x:4.0,y:4.0})
+            h.input(.Up {x:4.0,y:4.0})
+        }
+        h.redraw()
+        let _=h.settle(90)
+        assert h.model.server_page.editor.open && !h.model.server_page.editor.scope_open
+        assert h.model.server_page.editor.form.name=="demo-server"
+        assert h.scene.focused()==poraui.scene.id(scope)
+    }
+    let .Some(cancel)=h.find("$panel/actions/cancel/action") else {assert false;return}
+    assert cancel.h==36.0 && cancel.y+cancel.h<=720.0
+    assert h.click("$panel/body/env-toggle/action")
+    h.redraw()
+    let .Some(before)=h.find("$panel/body/env-field/env/edit") else {assert false;return}
+    h.input(.Wheel {x:260.0,y:425.0,dy:400.0,precise:true})
+    h.redraw()
+    let _=h.settle(90)
+    let .Some(after)=h.find("$panel/body/env-field/env/edit") else {assert false;return}
+    assert after.y<before.y && after.y+after.h<cancel.y
+    assert h.find("$panel/actions/cancel/action")==.Some(cancel)
+    assert h.click("$panel/actions/save/action")
+    h.redraw()
+    assert h.model.server_page.editor.show_errors
+    assert h.click("$panel/actions/cancel/action")
+    h.redraw()
+    assert !h.model.server_page.editor.open
+}
+
+test "MCP editor sizes actions by surface and navigates the scope list by keyboard" {
+    for (surface,width,height,button_h) in [(Surface.Desktop,540.0f32,720.0f32,36.0f32),
+        (.Desktop,1440.0,900.0,32.0),(.Browser,390.0,844.0,44.0)] {
+        let model=provide {std.sys.Host} {server_page_test_empty(surface)?}
+        let _=model.theme_viewport(width)
+        model.server_page_action(.Add)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,height,true)
+        h.redraw()
+        let _=h.settle(90)
+        h.model.track_controls(h.scene)
+        let panel="surface/server-page-editor/place/panel"
+        let .Some(box)=h.find(panel) else {assert false;return}
+        if width==1440.0 {assert box.h<720.0}
+        if surface==.Browser {
+            for id in ["stdio","http","sse"] {
+                let .Some(choice)=h.find("$panel/body/type-field/type-options/type-$id/action") else {assert false;return}
+                assert choice.h==44.0 && choice.x>=0.0 && choice.x+choice.w<=width
+            }
+        }
+        for key in ["cancel","save"] {
+            let .Some(button)=h.find("$panel/actions/$key/action") else {assert false;return}
+            assert button.h==button_h && button.y+button.h<=height
+        }
+        assert h.click("$panel/mode-row/scope-trigger/action")
+        h.redraw()
+        let _=h.settle(90)
+        assert h.scene.focused()==editor_scope_option(0)
+        if surface==.Browser {
+            assert h.find("surface/editor-scope/place/panel/title/header/caption/handle").is_some()
+            let .Some(global)=h.find("surface/editor-scope/place/panel/choices/scope-global/action") else {assert false;return}
+            assert global.h==44.0
+        }
+        let count=state.ServerPage.project_rows(h.model.connection).len()
+        assert count>0
+        for (key,index) in [(ui.KeyIn.Down,1u64),(.Home,0),(.End,count),(.Down,0),(.Up,count),(.Home,0),(.Down,1)] {
+            h.input(.Key {key})
+            h.redraw()
+            assert h.scene.focused()==editor_scope_option(index)
+        }
+        h.input(.Key {key:.Enter})
+        h.redraw()
+        assert !h.model.server_page.editor.scope_open && h.model.server_page.editor.open
+        assert h.model.server_page.editor.target_scope==h.model.connection.workspace.projects[0].id
+        assert h.scene.focused()==editor_scope_trigger()
+    }
 }
 
 // A disabled HTTP server still has an OAuth status read on page entry.

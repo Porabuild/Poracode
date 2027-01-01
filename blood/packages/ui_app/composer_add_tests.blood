@@ -228,3 +228,35 @@ test "a desktop submenu stays next to its parent, with a contained fallback on n
         assert h.find("$root/list/servers/item/action").is_some()
     }
 }
+
+test "composer add paints switch feedback behind content with one full-row hit target" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        for position in 0..3u64 {
+            let model=provide {std.sys.Host} {add_model(surface)?}
+            model.connection.scopes=protocol.ALL_SCOPES
+            model.media_action(.Pane(.Memory))
+            let width=if surface==.Desktop {1280.0f32} else {390.0f32}
+            let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+            h.redraw()
+            let _=h.settle(120)
+            let root="surface/add-menu/place/panel/list/enabled"
+            let id=poraui.scene.id("$root/flag/action")
+            let decl=h.scene.slab.v.decl
+            let .Some(action)=decl.find(id) else {assert false;return}
+            let .Some(content)=decl.find(poraui.scene.id("$root/content")) else {assert false;return}
+            assert action<content
+            let .Some(row)=h.find("$root/flag/action") else {assert false;return}
+            let .Some(indicator)=h.find("$root/content/switch/action") else {assert false;return}
+            let x=if position==0 {row.x+3.0} else if position==1 {row.x+row.w*0.5} else {indicator.x+indicator.w*0.5}
+            let y=row.y+row.h*0.5
+            h.input(.Move {x,y})
+            h.redraw()
+            assert h.scene.hovered()==id
+            h.input(.Down {x,y})
+            assert h.scene.pressed()==id
+            h.input(.Up {x,y})
+            h.redraw()
+            assert h.model.prefs.pending && h.model.prefs.key=="memory"
+        }
+    }
+}

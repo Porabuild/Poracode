@@ -60,6 +60,25 @@ def window(source, replace):
 
 
 def host(source, replace):
+    # UPSTREAM(blood/web-secondary-click): Route surface secondary presses through HostEvent.mods and leave DOM editing to the edit menu.
+    source = replace(source, "  function point(type, e) {", """  // Latch the initiating button through pointer capture and chorded releases.
+  let pointerButton = 0
+  const secondaryClick = e => e.button === 2 ||
+    (e.button === 0 && e.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform))
+  function point(type, e, button = 0) {""")
+    source = replace(source, "    send(type, 0, pt[0], pt[1])", "    send(type, button, pt[0], pt[1])")
+    source = replace(source, "if (!point(ev.up, e))", "if (!point(ev.up, e, pointerButton))")
+    source = replace(source, "      if (pointer !== null || e.button !== 0 || !e.isPrimary) return",
+                     """      if (pointer !== null || !e.isPrimary || (e.button !== 0 && e.button !== 2)) return
+      const secondary = secondaryClick(e)
+      if (secondary && isEditableTarget(e.target)) return
+      pointerButton = secondary ? 1 << 16 : 0 // Blood Right at UI_BUTTON_SHIFT""")
+    source = replace(source, "send(ev.down, 0, pt[0], pt[1])", "send(ev.down, pointerButton, pt[0], pt[1])")
+    source = replace(source, "    listen(surface, 'pointerup', onPointerUp)", """    listen(surface, 'contextmenu', e => {
+      if (!tornDown && secondaryClick(e) && !isEditableTarget(e.target)) e.preventDefault()
+    })
+    listen(surface, 'pointerup', onPointerUp)""")
+
     source = 'import { installHolds } from "./compact.js";\nimport { installEditContextMenu } from "./edit-context-menu.js";\nimport { fieldHitClip } from "./field-hit.js";\n' + source
     # Refresh the name when one dialog directly replaces another, and
     # keep the host fallback for untitled sheets and caller-named layers.

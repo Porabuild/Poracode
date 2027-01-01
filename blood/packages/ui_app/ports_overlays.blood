@@ -47,6 +47,8 @@ priv fn port_confirm(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
 
 priv fn port_options(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,items:Vec<state.PortPanelMenuItem>) {
     let small=compact(s.surface,v.width())
+    let row=menu_row_style(s,small)
+    let menu=menu_choice_theme(s,t,small)
     for i in 0..items.len() {
         let item=items[i]
         let mark:Option<poraui.theme.IconName> = match item.icon {
@@ -57,13 +59,11 @@ priv fn port_options(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,items:Vec<s
             "network"=>.Some(.Network)
             _=>.None
         }
-        let colors=if item.danger {poraui.theme.Theme {foreground:t.danger,..t}}
-            else if small {poraui.theme.Theme {muted:poraui.core.rgba32(s.appearance_ui.css.view().paint.overlay_muted),..t}}
-            else {t}
+        let colors=if item.danger {poraui.theme.Theme {foreground:t.danger,muted:t.danger,..menu}}
+            else if small {poraui.theme.Theme {muted:poraui.core.rgba32(s.appearance_ui.css.view().paint.overlay_muted),..menu}}
+            else {menu}
         action(mut v,item.id,item.label,item.label,colors,ActionStyle {
-            icon:mark,
-            height:if small {44.0} else {28.0},size:if small {14.0} else {12.0},
-            inset:10.0,gap:8.0,glyph:16.0,muted:small && !item.danger,disabled:item.disabled
+            icon:mark,muted:small && !item.danger,disabled:item.disabled,..row
         },port_message(s,.Action,i))
     }
 }

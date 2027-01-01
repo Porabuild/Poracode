@@ -44,7 +44,6 @@ def web_shader():
     return (package("ui") / "linux/shaders.wgsl.inc").read_text()
 
 
-# Wire Poracode's port bridge, transport, and font/scrim defaults into PoraUI's reusable web runtime.
 def runtime(name):
     """Adapt only the browser host, keeping the pinned frame and editor ABI."""
     src = (package("ui.web") / "js" / name).read_text()

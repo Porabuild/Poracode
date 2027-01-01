@@ -38,6 +38,9 @@ pub enum GitMessage {
     ExpandPatch {revision:u64}
     ScrollPatch {revision:u64,top:f32,column:u64}
     ChooseBranch { index: u64, revision: u64 }
+    BranchSearch { value:str }
+    BranchEditor { open:bool }
+    BranchBase { index:u64, revision:u64 }
     Name { value: str }
     Create
     Remove { index: u64, revision: u64 }
@@ -93,6 +96,12 @@ pub struct GitPanel {
     pub maximized: bool = false
     pub dialog: GitDialog = .Closed
     pub names: str = ""
+    pub branch_query:str=""
+    pub branch_anchor:ui.Rect=ui.Rect.zero()
+    pub branch_trigger:ui.Id=ui.Id.none()
+    pub branch_rows:Vec<BranchOption> = []
+    pub branch_revision:u64=0
+    pub branch_base:bool=false
     pub drafts: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
     pub submission: str = ""
     pub removal: Option<protocol.Worktree> = .None
@@ -183,6 +192,10 @@ pub fn Model.refresh_repository(mut s: Model) {
     let generating = s.git.repo.activity == "generateCommitMessage"
     let committing = s.git.repo.activity == "gitCommit"
     s.git.repo.update(mut s.connection)
+    if (s.git.dialog==.Branch || s.git.dialog==.CreateBranch) &&
+        (s.git.branch_revision!=s.git.repo.revision || s.git.branch_base!=s.picking_base()) {
+        s.refresh_branch_rows()
+    }
     if generating && s.git.repo.activity != "generateCommitMessage" {
         if s.git.repo.failure.is_empty() && !s.git.repo.generated.is_empty() && s.git.generated_from == s.git.commit_doc.value() {
             s.git.commit_doc = poraui.TextAreaState.new(s.git.repo.generated.clone())
@@ -302,7 +315,28 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             }
         }
         .Maximize => s.git.maximized = !s.git.maximized
+        .BranchBase {index,revision} => {
+            if (s.git.dialog!=.Branch && s.git.dialog!=.CreateBranch) || !s.picking_base() ||
+                revision!=s.git.repo.revision || index>=s.git.branch_rows.len() {return}
+            let name=s.git.branch_rows[index].name.clone()
+            s.checkout_event(.Base(move name))
+        }
+        .BranchEditor {open} => {
+            if open && s.git.dialog==.Branch {s.git.dialog=.CreateBranch}
+            else if !open && s.git.dialog==.CreateBranch {s.git.dialog=.Branch}
+            else {return}
+            s.git.names=""
+        }
+        .BranchSearch {value} => if s.git.dialog==.Branch || s.git.dialog==.CreateBranch {
+            s.git.branch_query=value.clone()
+            s.git.filter_branches()
+        }
         .Show(dialog) => {
+            s.git.invalid=false
+            if dialog==.Branch {
+                s.git.branch_query=""
+                s.refresh_branch_rows()
+            }
             s.git.names = ""
             s.git.dialog = dialog
         }

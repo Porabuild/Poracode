@@ -216,11 +216,11 @@ pub fn side_chat_bubble(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn side_chat_picker_rows(s: Model, mut v: ui.View<Msg>, height: f32) {
-    let t = page_theme(s)
     let menu = s.side_chat.menu
     let sel = s.side_chat.selection.view()
     let small = compact(s.surface, v.width())
     let row_style = menu_row_style(s, small)
+    let t=menu_choice_theme(s,page_theme(s),small)
     v.scroll("items", ui.Box { max_h: std.f32.max(1.0, height - 16.0), gap: 2.0 }) { mut v =>
         if menu == .Models {
             for i in 0..s.connection.picker.len() {
