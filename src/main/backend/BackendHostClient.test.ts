@@ -6,7 +6,7 @@ import { DesktopHelperBackend } from "./desktopHelperBackend";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
@@ -148,6 +148,7 @@ function createClient(
     initWaitTimeoutMs?: number;
     queueDiagnostics?: IpcQueueCapture;
     localControl?: DesktopHostControlGrant;
+    computerUse?: { helperRootDir: string; stateDir: string; lockedUseResourcesDir?: string };
     transportFactory?: (child: ChildProcess) => FramedIpcChannel<unknown, unknown>;
   } = {},
 ) {
@@ -164,12 +165,13 @@ function createClient(
     initialize: {
       baseDir: "/data",
       dbPath: "/data/state.sqlite",
-      ...(options.localControl
+      ...(options.localControl || options.computerUse
         ? {
             desktop: {
               channel: "stable" as const,
               settingsPath: "/data/settings.json",
-              localControl: options.localControl,
+              ...(options.localControl ? { localControl: options.localControl } : {}),
+              ...(options.computerUse ? { computerUse: options.computerUse } : {}),
             },
           }
         : {}),
@@ -534,7 +536,7 @@ describe("BackendHostClient", () => {
     expect(onThreadActivity).toHaveBeenCalledExactlyOnceWith(changes);
     expect(onReset).toHaveBeenCalledOnce();
     expect(reportError).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "worker warning" }),
+      expect.objectContaining({ message: "Backend operation failed." }),
       undefined,
     );
   });
@@ -1238,6 +1240,10 @@ describe("BackendHostClient", () => {
         second = makeFakeChild(2);
       forkMock.mockReturnValueOnce(first).mockReturnValueOnce(second);
       const backend = new DesktopHelperBackend("/resources", "blood", {
+        hostd: "blood/hostd",
+        "computer-use": "blood/computer-use-helper/target/helper",
+        "hostdb-writer": "blood/writer",
+        cli: "blood/cli",
         execd: "blood/execd",
         credstore: "blood/credstore",
         "mcp-relay": "blood/mcp",
@@ -1247,12 +1253,41 @@ describe("BackendHostClient", () => {
         "chrome-native-host": "chrome",
         relay: "blood/relay",
       });
-      const { client } = createClient(undefined, { helperBackend: backend });
+      const computerUse = {
+        helperRootDir: resolvePath("assets/computer-use-helper"),
+        stateDir: "state",
+        ...(operation === "initialize" ? { lockedUseResourcesDir: "custom" } : {}),
+      };
+      const { client } = createClient(undefined, { helperBackend: backend, computerUse });
       const start = client.startSupervisor();
       const env = (index: number) =>
         (forkMock.mock.calls[index]![2] as { env: NodeJS.ProcessEnv }).env;
-      expect(env(0).PORACODE_EXECD_PATH).toBe("blood/execd");
+      expect(forkMock.mock.calls[0]![0]).toBe("blood/hostd");
+      expect(env(0)).toMatchObject({
+        PORACODE_COMPUTER_USE_HELPER_ROOT: join("blood", "computer-use-helper"),
+      });
+      for (const slot of [
+        "HOSTD",
+        "HOSTDB_WRITER",
+        "COMPUTER_USE_HELPER",
+        "CLI",
+        "HOOK",
+        "CHROME_NATIVE_HOST",
+      ])
+        expect(env(0)[`PORACODE_${slot}_BIN`]).toBeUndefined();
       await vi.waitFor(() => expect(requests(first)).toHaveLength(1));
+      expect(requestFor(first, "initialize")).toMatchObject({
+        payload: {
+          desktop: {
+            computerUse: {
+              helperRootDir: join("blood", "computer-use-helper"),
+              lockedUseResourcesDir:
+                computerUse.lockedUseResourcesDir ?? resolvePath("assets/locked-computer-use"),
+            },
+          },
+        },
+      });
+      expect(env(0).PORACODE_EXECD_PATH).toBe("blood/execd");
       if (operation === "start-supervisor") reply(first, requestFor(first, "initialize"));
       await vi.waitFor(() => expect(requests(first).at(-1)?.operation).toBe(operation));
       replyFailure(first, requestFor(first, operation), "failed to start");
@@ -1262,6 +1297,14 @@ describe("BackendHostClient", () => {
       first.emit("exit", 1);
       await vi.advanceTimersByTimeAsync(1000);
       expect(forkMock).toHaveBeenCalledTimes(2);
+      expect(forkMock.mock.calls[1]![0]).toBe("/dist/backendHost.cjs");
+      expect(JSON.stringify(env(1))).not.toContain("blood/writer");
+      expect(requestFor(second, "initialize")).toMatchObject({
+        payload: { desktop: { computerUse } },
+      });
+      expect(env(1).PORACODE_HOSTD_BIN).toBeUndefined();
+      expect(env(1).PORACODE_COMPUTER_USE_HELPER_ROOT).toBeUndefined();
+      expect(env(1).PORACODE_CLI_BIN).toBeUndefined();
       expect(env(1).PORACODE_HELPER_FALLBACK).toBe("initialization");
       expect(env(1).PORACODE_EXECD_PATH).toBeUndefined();
       expect(env(1).PORACODE_MCP_RELAY_BIN).toBeUndefined();
@@ -1522,29 +1565,57 @@ describe("BackendHostClient", () => {
     });
   });
 
-  it.each(["PORACODE_HOSTD_FRAMED_IPC_TOKEN", "poracode_hostd_framed_ipc_token"])(
-    "omits the standalone IPC token override from private desktop launches (%s)",
-    async (key) => {
-      vi.stubEnv(key, "test-override");
-      forkMock.mockReturnValue(makeFakeChild());
-      const { client } = createClient();
-      try {
-        const options = forkMock.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
-        expect(
-          Object.keys(options.env).some(
-            (name) => name.toUpperCase() === "PORACODE_HOSTD_FRAMED_IPC_TOKEN",
-          ),
-        ).toBe(false);
-        expect(process.env[key] === "test-override").toBe(true);
-      } finally {
-        vi.unstubAllEnvs();
-        await client.disposeAsync({ timeoutMs: 0 });
-      }
-    },
-  );
+  it("preserves provider credentials and the custom pairing app in the desktop host", async () => {
+    const keep = {
+      PROVIDER_API_KEY: "key",
+      GH_TOKEN: "gh",
+      AWS_SECRET_ACCESS_KEY: "aws",
+      PORACODE_REMOTE_ACCESS_PAIRING_APP_URL: "https://pair.example",
+    };
+    for (const [key, value] of Object.entries(keep)) vi.stubEnv(key, value);
+    forkMock.mockReturnValue(makeFakeChild());
+    const { client } = createClient();
+    try {
+      expect(forkMock.mock.calls[0]?.[2]).toMatchObject({ env: keep });
+    } finally {
+      vi.unstubAllEnvs();
+      await client.disposeAsync({ timeoutMs: 0 });
+    }
+  });
+
+  it.each([
+    "PORACODE_HOSTD_FRAMED_IPC_TOKEN",
+    "poracode_hostd_framed_ipc_token",
+    "PORACODE_SECRET_STORAGE_KEY",
+    "PORACODE_PAIRING_URL",
+    "poracode_nonce",
+    "PORACODE_HOSTD_SUPERVISOR_FRAMED_TOKEN",
+    "PORACODE_HOSTD_RELAY_ORIGIN_SECRET",
+    "PORACODE_HOSTD_RELAY_SECRET",
+    "poracode_hostd_hook_secret",
+    "poracode_hook_secret",
+    "PORACODE_BROWSER_MCP_TOKEN",
+    "PORACODE_DEVICE_WORKSPACE_AGENT_KEY",
+    "PORACODE_ATTACH_URL",
+    "poracode_cli_bin",
+  ])("omits the standalone IPC token override from private desktop launches (%s)", async (key) => {
+    vi.stubEnv(key, "test-override");
+    forkMock.mockReturnValue(makeFakeChild());
+    const { client } = createClient();
+    try {
+      const options = forkMock.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
+      expect(
+        Object.keys(options.env).some((name) => name.toUpperCase() === key.toUpperCase()),
+      ).toBe(false);
+      expect(process.env[key] === "test-override").toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      await client.disposeAsync({ timeoutMs: 0 });
+    }
+  });
 
   it.each(["win32", "linux"] as const)(
-    "keeps TCP readiness private and forwards diagnostics on %s",
+    "keeps partial readiness and crash diagnostics private on %s",
     async (platform) => {
       const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
       const stdout = new PassThrough();
@@ -1560,9 +1631,9 @@ describe("BackendHostClient", () => {
         ({ client } = createClient());
         stdout.write('{"type":"ready","desktopIpc":{"token":"private-');
         stdout.write('readiness-token"}}\n');
-        stderr.write("diagnostic");
-        expect(output).toHaveBeenCalledTimes(platform === "win32" ? 0 : 2);
-        expect(errors).toHaveBeenCalledWith(Buffer.from("diagnostic"));
+        stderr.write("nonce=private-marker");
+        expect(output).not.toHaveBeenCalled();
+        expect(errors).not.toHaveBeenCalled();
       } finally {
         if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
         output.mockRestore();

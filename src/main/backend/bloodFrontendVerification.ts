@@ -1,3 +1,4 @@
+import { launchEnvironment } from "@/shared/native/launchEnvironment";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import {
@@ -61,10 +62,10 @@ export function spawnErrorToFallbackReason(error: unknown): FrontendFallbackReas
 // A delegated UI (including its --hello probe) gets no parent authority.
 // Clear inherited launch flags before adding this generation's exact values.
 export function frontendEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env = { ...source };
+  const env = launchEnvironment(source);
   for (const key of Object.keys(env)) {
     if (
-      /^PORACODE_(?:SECRET_STORAGE_KEY|ATTACH_URL|DEVICE_WORKSPACE_AGENT_KEY|.*_(?:TOKEN|SECRET|NONCE)|HOST_OWNER_LEASE|OWNER_GENERATION|BLOOD_FRONTEND_(?:MANAGED|PROTOCOL_VERSION|START_HIDDEN))$/iu.test(
+      /^PORACODE_(?:HOST_OWNER_LEASE|OWNER_GENERATION|BLOOD_FRONTEND_(?:MANAGED|PROTOCOL_VERSION|START_HIDDEN))$/iu.test(
         key,
       )
     )
@@ -181,7 +182,7 @@ function executableError(path: string): BinaryLocationFailure | null {
   return null;
 }
 
-function verifyStagedAssets(root: string, verifyNested: boolean): BinaryLocationFailure | null {
+function verifyStagedAssets(root: string): BinaryLocationFailure | null {
   const assetsRoot = join(root, "assets");
   let assetsStat: ReturnType<typeof lstatSync>;
   try {
@@ -201,7 +202,6 @@ function verifyStagedAssets(root: string, verifyNested: boolean): BinaryLocation
       detail: "Blood Frontend staged assets root must be a regular directory.",
     };
   }
-  if (!verifyNested) return null;
 
   let entries: string[];
   try {
@@ -242,12 +242,15 @@ function verifyStagedAssets(root: string, verifyNested: boolean): BinaryLocation
   return null;
 }
 
-export async function verifyStagedBinary(
+// The desktop can report installation without hashing a large binary,
+// walking the asset tree or executing an unselected frontend.
+export function inspectStagedBinary(
   resourcesDir: string,
   platform: NodeJS.Platform,
   arch: string,
-  options: { readonly verifyChecksum: boolean },
-): Promise<BinaryLocationResult> {
+):
+  | BinaryLocationFailure
+  | (BinaryLocationSuccess & { root: string; selectedTarget: string; sha256: string }) {
   const root = resolve(resourcesDir, "blood-frontend");
   let rootStat: ReturnType<typeof lstatSync>;
   try {
@@ -401,32 +404,52 @@ export async function verifyStagedBinary(
   const permissionError = executableError(binaryPath);
   if (permissionError) return permissionError;
 
-  if (options.verifyChecksum) {
-    let actualSha256: string;
-    try {
-      actualSha256 = await sha256File(binaryPath);
-    } catch {
-      return {
-        ok: false,
-        reason: "invalid",
-        detail: `Failed to read Blood Frontend binary for ${selectedTarget}.`,
-      };
-    }
-    if (actualSha256 !== artifact.sha256) {
-      return {
-        ok: false,
-        reason: "invalid",
-        detail: `Blood Frontend binary SHA-256 mismatch for ${selectedTarget}.`,
-      };
-    }
+  return {
+    ok: true,
+    binaryPath,
+    root,
+    selectedTarget,
+    sha256: artifact.sha256,
+    manifestVersion: manifest.frontendVersion,
+  };
+}
+
+export async function verifyStagedBinary(
+  resourcesDir: string,
+  platform: NodeJS.Platform,
+  arch: string,
+): Promise<BinaryLocationResult> {
+  const located = inspectStagedBinary(resourcesDir, platform, arch);
+  if (!located.ok) return located;
+  const { root, selectedTarget, binaryPath, sha256 } = located;
+  let actualSha256: string;
+  try {
+    actualSha256 = await sha256File(binaryPath);
+  } catch {
+    return {
+      ok: false,
+      reason: "invalid",
+      detail: `Failed to read Blood Frontend binary for ${selectedTarget}.`,
+    };
+  }
+  if (actualSha256 !== sha256) {
+    return {
+      ok: false,
+      reason: "invalid",
+      detail: `Blood Frontend binary SHA-256 mismatch for ${selectedTarget}.`,
+    };
   }
 
-  const assetsError = verifyStagedAssets(root, options.verifyChecksum);
+  const assetsError = verifyStagedAssets(root);
   if (assetsError) {
     return assetsError;
   }
 
-  return { ok: true, binaryPath, manifestVersion: manifest.frontendVersion };
+  return {
+    ok: true,
+    binaryPath,
+    ...(located.manifestVersion ? { manifestVersion: located.manifestVersion } : {}),
+  };
 }
 
 export async function probeBloodFrontendHello(
@@ -484,9 +507,7 @@ export async function probeBloodFrontendHello(
     return {
       ok: false,
       reason: "invalid",
-      detail: code
-        ? `Blood Frontend --hello failed with code ${code}.`
-        : "Blood Frontend --hello failed.",
+      detail: "Blood Frontend --hello failed.",
     };
   }
 

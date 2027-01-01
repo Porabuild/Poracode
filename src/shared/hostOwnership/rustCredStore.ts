@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isBloodHelperPath } from "../native/launchEnvironment";
 
 /**
  * TypeScript client for the `poracode-credstore` helper. Key material
@@ -134,9 +135,16 @@ function installRoots(): string[] {
   return [...roots];
 }
 
+function credStoreBinaryOverride(options: CredStoreCallOptions): string | undefined {
+  // A verified plan supplies its path explicitly. Never infer one from the parent.
+  if (options.binaryPath !== undefined) return options.binaryPath;
+  const override = process.env[CREDSTORE_BIN_ENV];
+  return isBloodHelperPath(override) ? undefined : override;
+}
+
 function credStoreBinaryCandidates(options: CredStoreCallOptions): readonly string[] {
   const candidates: string[] = [];
-  const explicit = options.binaryPath ?? process.env[CREDSTORE_BIN_ENV];
+  const explicit = credStoreBinaryOverride(options);
   if (explicit) candidates.push(resolve(explicit));
   const resources = installRoots().map((root) => join(root, "resources"));
   if (typeof process.resourcesPath === "string" && process.resourcesPath.length > 0) {
@@ -169,7 +177,7 @@ export function tryResolveCredStoreBinary(options: CredStoreCallOptions = {}): s
 
 /** Resolve the helper binary: explicit option, env override, packaged/staged resources, then the Cargo debug build. */
 export function resolveCredStoreBinary(options: CredStoreCallOptions = {}): string {
-  const explicit = options.binaryPath ?? process.env[CREDSTORE_BIN_ENV];
+  const explicit = credStoreBinaryOverride(options);
   if (explicit) return resolve(explicit);
   const found = tryResolveCredStoreBinary(options);
   if (!found) {

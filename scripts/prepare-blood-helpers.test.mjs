@@ -11,7 +11,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 import blood from "../build/blood-helpers.cjs";
@@ -33,8 +34,7 @@ import { affectsBloodHelpers } from "./ci-change-scope.mjs";
 const ledger = JSON.parse(readFileSync("blood-helpers/parity/ledger.json", "utf8"));
 
 function scratch(t) {
-  mkdirSync("tmp", { recursive: true });
-  const dir = realpathSync.native(mkdtempSync(resolve("tmp/blood-stage-")));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "blood-stage-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -354,7 +354,7 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
   writeFileSync(join(rust, "manifest.json"), "rust generation");
   const dest = join(root, "blood-helpers");
   publishBlood(root, (next) => fixture(next, "linux", ["x64"]));
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 13);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 14);
   assert.throws(
     () =>
       publishBlood(root, () => {
@@ -362,7 +362,7 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
       }),
     /failed stage/u,
   );
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 13);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 14);
   assert.equal(readFileSync(join(legacy, "manifest.json"), "utf8"), old);
   assert(existsSync(join(dest, "computer-use-helper", "linux-x64", "poracode-computer-use")));
   assert(existsSync(join(dest, "hostd", "linux-x64", "poracode-hostd")));
@@ -380,7 +380,7 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
     assert.throws(() => checkBlood(dest, "linux", ["x64"]));
   }
   writeFileSync(hostdManifest, JSON.stringify(currentHostd));
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 13);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 14);
   writeFileSync(join(dest, "extra"), "unexpected");
   assert.throws(() => checkBlood(dest, "linux", ["x64"]), /Unexpected Blood resources/u);
   assert.equal(readFileSync(join(rust, "manifest.json"), "utf8"), "rust generation");
@@ -413,9 +413,15 @@ void test("each system ships exactly the programs it can run", () => {
     "hook",
     "chrome-native-host",
     "hostdb-writer",
+    "cli",
   ]);
-  assert.deepEqual(names("linux", ["x64"]), [...shared, "wslfs", "wslexec"]);
-  assert.deepEqual(names("win32", ["x64"]), [...shared, "service-launcher", "pty-job-owner"]);
+  assert.deepEqual(names("linux", ["x64"]), [...shared.slice(0, -1), "wslfs", "wslexec", "cli"]);
+  assert.deepEqual(names("win32", ["x64"]), [
+    ...shared.slice(0, -1),
+    "service-launcher",
+    "pty-job-owner",
+    "cli",
+  ]);
   assert.throws(() => blood.layout("linux", ["x64"], true), /Only a Windows package/u);
   assert.throws(() => blood.layout("win32", ["arm64"]));
   assert.deepEqual(blood.cliLayout("darwin", ["arm64", "x64"])[0].files, [
@@ -447,9 +453,11 @@ void test("every package takes the CLI from the archives, with or without the ot
   assert.equal(cliTarget("win32", "arm64"), "win32-x64");
   stageCliFromArchives(root, root, ["win32-x64"]);
   assert.deepEqual(readdirSync(join(root, "cli")).sort(), ["manifest.json", "win32-x64"]);
-  // The opt-in helpers come without another copy of it.
+  // The verified backend copy survives relocation of the public launcher.
   installBlood(root, root, "linux", ["x64"]);
-  assert(!existsSync(join(root, "blood-helpers/cli")));
+  assert(existsSync(join(root, "blood-helpers/cli/linux-x64/poracode-cli")));
+  rmSync(join(root, "blood-helpers/cli"), { recursive: true });
+  assert.throws(() => checkBlood(join(root, "blood-helpers"), "linux", ["x64"]), /cli/u);
   appendFileSync(join(root, "linux-arm64/cli/linux-arm64/poracode-cli"), "changed");
   pack(root, "linux-arm64");
   assert.throws(() => stageCliFromArchives(root, root, ["linux-arm64"]), /Wrong Blood size/u);
@@ -464,7 +472,7 @@ void test("a Windows package adds the WSL programs of both Linux archives", (t) 
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "win32", ["x64"]);
   const guest = files.filter((path) => !path.endsWith(".exe"));
-  assert.equal(files.length, 21);
+  assert.equal(files.length, 22);
   assert(existsSync(join(dest, "hostd/win32-x64/poracode-profile-owner.exe")));
   assert(existsSync(join(dest, "hostd/win32-x64/poracode-shell-listener.exe")));
   assert.deepEqual(
@@ -486,7 +494,7 @@ void test("Linux server combines exact x64 and arm64 manifests without losing ei
   installBlood(root, root, "linux", ["arm64", "x64"]);
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "linux", ["x64", "arm64"]);
-  assert.equal(files.length, 26);
+  assert.equal(files.length, 28);
   appendFileSync(files[0], "changed");
   assert.throws(() => checkBlood(dest, "linux", ["x64", "arm64"]), /Wrong Blood size/u);
 });
@@ -557,7 +565,7 @@ void test("Windows uses GUI programs without a console and rejects changed bytes
   const root = scratch(t);
   fixture(root, "win32", ["x64"]);
   const files = checkBlood(root, "win32", ["x64"]);
-  assert.equal(files.length, 15);
+  assert.equal(files.length, 16);
   for (const slot of blood.windowsGui) {
     const file = join(root, slot + ".exe");
     writeFileSync(file, pe(3));
@@ -578,7 +586,7 @@ void test("Windows uses GUI programs without a console and rejects changed bytes
   appendFileSync(roleBin, "tampered");
   assert.throws(() => checkBlood(root, "win32", ["x64"]), /Wrong Blood size/u);
   writeFileSync(roleBin, pe(2));
-  assert.equal(checkBlood(root, "win32", ["x64"]).length, 15);
+  assert.equal(checkBlood(root, "win32", ["x64"]).length, 16);
   appendFileSync(files[0], "changed");
   assert.throws(() => checkBlood(root, "win32", ["x64"]), /Wrong Blood size/u);
   assert(!existsSync(join(root, "execd", "win32-arm64")));

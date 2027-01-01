@@ -419,6 +419,22 @@ describe("desktopAppShell committed settings cache", () => {
     },
   );
 
+  it("unlocks the shell without starting the optional frontend probe", async () => {
+    const dataRoot = promotedFreshRoot();
+    const frontend = await import("./backend/desktopBloodFrontend");
+    const spy = vi.spyOn(frontend, "resolveDesktopBloodFrontend");
+    try {
+      hoisted.tryResolveCredStoreBinary.mockReturnValue("/fake/poracode-credstore");
+      hoisted.credStoreStatus.mockResolvedValue({ available: true, backend: "macos-keychain" });
+      await (await loadShell()).prepareDesktopNativeShell();
+      expect(spy).not.toHaveBeenCalled();
+      expect(hoisted.getOwnedSecretStorageKey).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  });
+
   it("authorizes a fresh os-native key for a promoted database root on the real OS store", async () => {
     const dataRoot = promotedFreshRoot();
     try {

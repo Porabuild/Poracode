@@ -106,7 +106,7 @@ describe("launchManagedBloodFrontend", () => {
     const recordFallback = vi.fn<RecordFallbackFn>();
     const openElectronStartupWindow = vi.fn<() => void>();
     const callService = vi.fn<BootstrapCallFn>(async () => {
-      throw new Error("loopback server disabled");
+      throw new Error("loopback server disabled #token=private-marker");
     });
 
     await launchManagedBloodFrontend({
@@ -125,7 +125,7 @@ describe("launchManagedBloodFrontend", () => {
     expect(launch).not.toHaveBeenCalled();
     expect(recordFallback).toHaveBeenCalledOnce();
     expect(recordFallback.mock.calls[0]![0]).toBe("handshake");
-    expect(recordFallback.mock.calls[0]![1]).toContain("loopback server disabled");
+    expect(recordFallback.mock.calls[0]![1]).toBe("Managed loopback bootstrap failed.");
     expect(openElectronStartupWindow).toHaveBeenCalledOnce();
   });
 

@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import {
+  computeDatabaseRegistryDigest,
+  LATEST_SCHEMA_VERSION,
+} from "@/shared/host/db/databaseRegistry";
+import * as programs from "@/shared/native/bloodPrograms";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { completeSet, DesktopHelperBackend, resolveDesktopHelpers } from "./desktopHelperBackend";
@@ -20,8 +27,91 @@ function packagedPaths(root: string, platform: string, arch: string) {
   );
 }
 
+function stagePrograms(paths: Record<string, string>) {
+  for (const [slot, path] of Object.entries(paths)) {
+    const target =
+      process.platform === "darwin" ? "darwin-universal" : `${process.platform}-${process.arch}`;
+    const common = {
+      helper: "poracode-" + slot,
+      helperVersion: "0.2.0",
+      protocolVersion: 1,
+      clientProtocolVersion: 1,
+      platform: process.platform,
+      arch: process.arch,
+    };
+    const hello =
+      slot === "hostd"
+        ? {
+            ...common,
+            remoteProtocolVersion: 17,
+            capabilities: [
+              "owner-lease-v1",
+              "data-fence-v1",
+              "embedded-hostdb-v1",
+              "managed-stdio-v2",
+              "remote-http-v1",
+            ],
+          }
+        : slot === "hostdb-writer"
+          ? {
+              ...common,
+              formatVersion: 1,
+              latestSchemaVersion: LATEST_SCHEMA_VERSION,
+              registryDigest: computeDatabaseRegistryDigest(),
+            }
+          : slot === "computer-use"
+            ? {
+                ...common,
+                helperVersion: "0.5.1",
+                protocolVersion: 4,
+                clientProtocolVersion: 4,
+                minClientProtocolVersion: 1,
+                displayServer: null,
+                screenLocked: false,
+                lockedUse: {
+                  supported: process.platform === "darwin",
+                  signed: false,
+                  paused: false,
+                  active: false,
+                },
+                permissions: { accessibility: "unknown", screenRecording: "unknown" },
+                capabilities: {
+                  backgroundPointer: true,
+                  backgroundKeyboard: true,
+                  backgroundChords: true,
+                  accessibilityTree: true,
+                  elementActions: true,
+                  occludedCapture: true,
+                  foregroundInput: true,
+                  launchApp: true,
+                  stableWindowIds: true,
+                },
+                notes: [],
+              }
+            : { ...common, helperVersion: "0.1.0" };
+    const content = `#!/bin/sh
+[ "$1" = --hello ] || exit 1
+[ -z "$PORACODE_PAIRING_TOKEN" ] || exit 2
+echo '${JSON.stringify(hello)}'
+`;
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, content, { mode: 0o755 });
+    const record = {
+      sha256: createHash("sha256").update(content).digest("hex"),
+      bytes: Buffer.byteLength(content),
+    };
+    writeFileSync(
+      join(path, "..", "..", "manifest.json"),
+      JSON.stringify({ ...hello, targets: [target], artifacts: { [target]: record } }),
+    );
+  }
+}
+
 describe("desktop helper backend", () => {
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
 
   it("never implicitly opts in when an old profile or verifier is present", async () => {
     const root = resolve("tmp/missing runtime");
@@ -33,7 +123,7 @@ describe("desktop helper backend", () => {
     const env: NodeJS.ProcessEnv = {};
     missing.configure([], env);
     expect(missing.blood).toBe(false);
-    expect(env.PORACODE_HELPER_FALLBACK).toBe("invalid");
+    expect(env.PORACODE_HELPER_FALLBACK).toBe("missing");
     vi.stubEnv("PORACODE_HELPER_BACKEND", "rust");
     const forced = await resolveDesktopHelpers("absent", root, "blood");
     expect(forced.requested).toBe("rust");
@@ -54,12 +144,10 @@ describe("desktop helper backend", () => {
   });
 
   it("reports installed helpers on a Rust launch without running them and freezes the choice for respawns", async () => {
-    mkdirSync("tmp", { recursive: true });
-    const root = resolve(mkdtempSync(join("tmp", "helper-inventory-")));
+    const root = resolve(mkdtempSync(join(tmpdir(), "helper-inventory-")));
     try {
       const paths = packagedPaths(root, process.platform, process.arch);
-      for (const [slot, path] of Object.entries(paths)) {
-        if (["hostd", "hostdb-writer", "computer-use"].includes(slot)) continue;
+      for (const path of Object.values(paths)) {
         mkdirSync(join(path, ".."), { recursive: true });
         writeFileSync(path, "fixture");
         writeFileSync(join(path, "..", "..", "manifest.json"), "{}");
@@ -133,8 +221,7 @@ describe("desktop helper backend", () => {
   it.skipIf(process.platform === "win32")(
     "accepts only a complete verified set for this system",
     async () => {
-      mkdirSync("tmp", { recursive: true });
-      const root = resolve(mkdtempSync(join("tmp", "helper-plan-")));
+      const root = resolve(mkdtempSync(join(tmpdir(), "helper-plan-")));
       const slots = [
         "execd",
         "credstore",
@@ -168,9 +255,42 @@ describe("desktop helper backend", () => {
       };
       try {
         const paths = packagedPaths(root, process.platform, process.arch);
+        vi.stubEnv("PORACODE_PAIRING_TOKEN", "private-marker");
+        const signatures = vi
+          .spyOn(programs, "verifyProgramSignatures")
+          .mockResolvedValue(undefined);
+        stagePrograms(paths);
+        signatures.mockRejectedValueOnce(new Error("unsigned"));
+        expect(await plan(paths)).toBe(false);
         expect(await plan(paths)).toBe(true);
+        for (const slot of programs.programs) {
+          const path = paths[slot]!;
+          writeFileSync(path, "corrupt");
+          expect(await plan(paths)).toBe(false);
+          rmSync(path);
+          expect(await plan(paths)).toBe(false);
+          stagePrograms(paths);
+        }
         const hostd = join(root, "hostd");
-        const selected = await resolveDesktopHelpers(hostd, root, "blood");
+        const selected = await resolveDesktopHelpers(hostd, root + "/", "blood");
+        const probe = vi.spyOn(programs, "verifyProgram");
+        for (const [code, reason] of [
+          ["ETIMEDOUT", "timeout"],
+          ["EPERM", "invalid"],
+        ]) {
+          probe.mockRejectedValueOnce(Object.assign(new Error("private-marker"), { code }));
+          const retired = await resolveDesktopHelpers(hostd, root, "blood");
+          expect(retired.status()).toMatchObject({
+            activeBackend: "rust",
+            fallbackReason: reason,
+            failedHelper: programs.programs[0],
+          });
+          expect(JSON.stringify(retired.status())).not.toContain("private-marker");
+        }
+        probe.mockRestore();
+        expect(selected.hostd).toBe(paths.hostd);
+        expect(selected.writer).toBe(paths["hostdb-writer"]);
+        expect(selected.status().helpers).toHaveLength(slots.length + 4);
         const next = await resolveDesktopHelpers(hostd, root, "rust");
         expect(selected.status()).toMatchObject({ activeBackend: "blood", available: true });
         expect(next.status().activeBackend).toBe("rust");

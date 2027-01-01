@@ -5,6 +5,7 @@
 // injected controls: the auto-update controller (created later in startup)
 // and the browser-panel native control (owned by the host-services module).
 
+import { FRONTEND_STATE_KEY } from "./backend/desktopFrontendPreference";
 import { ipcMain, shell } from "electron";
 import type { Project, Thread } from "@/shared/contracts";
 import { IPC_EVENT_CHANNELS, IPC_WINDOW_CHANNELS } from "@/shared/ipc";
@@ -61,6 +62,7 @@ export interface DesktopBackendHostDeps {
   readonly initialize: ReturnType<typeof buildDesktopBackendInitialize>;
   readonly backendHostPath: string;
   readonly helperBackend?: import("./backend/desktopHelperBackend").DesktopHelperBackend;
+  getFrontendPreference?(): { readonly enabled: boolean } | undefined;
   getAutoUpdater(): AutoUpdaterController;
   readonly browser: DesktopBrowserNativeControl;
 }
@@ -203,7 +205,10 @@ function createNativeRequestHandler(
   };
 }
 
-function createNativeEventHandler(trayFeed: DesktopTrayFeed): (event: BackendNativeEvent) => void {
+function createNativeEventHandler(
+  trayFeed: DesktopTrayFeed,
+  getFrontendPreference: DesktopBackendHostDeps["getFrontendPreference"],
+): (event: BackendNativeEvent) => void {
   return (event) => {
     switch (event.type) {
       case "database-projection-changed":
@@ -213,9 +218,13 @@ function createNativeEventHandler(trayFeed: DesktopTrayFeed): (event: BackendNat
           captureMainException(error, { "poracode.feature_area": "tray" });
         });
         return;
-      case "shared-settings-changed":
+      case "shared-settings-changed": {
+        const preference = getFrontendPreference?.();
+        const settings = preference
+          ? { ...event.settings, bloodFrontend: preference.enabled }
+          : event.settings;
         updatePowerSaveBlocker();
-        handleSharedSettingsChanged(event.settings);
+        handleSharedSettingsChanged(settings);
         for (const window of [
           desktopApp.mainWindow,
           ...getSideChatWindows(),
@@ -224,11 +233,12 @@ function createNativeEventHandler(trayFeed: DesktopTrayFeed): (event: BackendNat
           if (window && !window.isDestroyed())
             window.webContents.send(
               IPC_EVENT_CHANNELS.sharedSettingsChanged,
-              event.settings,
+              settings,
               event.pluginInventoryChanged,
             );
         }
         return;
+      }
       case "remote-access-pairing-changed":
         desktopApp.mainWindow?.webContents.send(
           IPC_EVENT_CHANNELS.remoteAccessPairingChanged,
@@ -396,8 +406,9 @@ export function createDesktopBackendHost(deps: DesktopBackendHostDeps): DesktopB
     },
     onThreadActivity: (changes) => applyThreadActivity(changes),
     onReset: handleBackendReset,
+    onHostExit: () => desktopApp.bloodFrontend?.hostExited(),
     handleNativeRequest: createNativeRequestHandler(() => backendHost, deps),
-    onNativeEvent: createNativeEventHandler(trayFeed),
+    onNativeEvent: createNativeEventHandler(trayFeed, deps.getFrontendPreference),
   });
   desktopApp.performanceDiagnostics?.observeIpcQueue("main-to-backend", () =>
     backendHost.getQueueDiagnostics(),
@@ -413,6 +424,7 @@ export function createDesktopBackendHost(deps: DesktopBackendHostDeps): DesktopB
     trayFeed,
     preloadShellState: async () => {
       await shellState.preload([
+        FRONTEND_STATE_KEY,
         "window-bounds",
         "browser-extract-window-bounds",
         "browser-panel-tabs-v1",

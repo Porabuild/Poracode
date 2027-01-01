@@ -67,6 +67,7 @@ export async function createDesktopHostServices(
       isExtracted: () =>
         desktopApp.browserExtractWindow !== null && !desktopApp.browserExtractWindow.isDestroyed(),
       focusExtractedWindow: focusBrowserExtractWindow,
+      resolveWriter: () => deps.helperBackend?.writer,
       browserSession: electronSession.fromPartition(BROWSER_SESSION_PARTITION),
       ensureHostWindow: () => {
         if (!desktopApp.isQuitting) ensureMainWindow(false);
