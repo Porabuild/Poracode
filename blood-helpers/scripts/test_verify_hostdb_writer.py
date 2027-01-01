@@ -4,6 +4,7 @@ Two programs that are both dead, or that both crash, agree about everything. Eac
 them. This needs the two built writers and takes seconds, because each part stops at the first one.
 """
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import io
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import hostdb_run
 from hostdb_fixtures import database, empty
@@ -25,11 +26,19 @@ import verify_hostdb_writer as verify
 FAKE = """
 import subprocess, sys
 kind, broken, *command = sys.argv[1:]
-if kind == "reader":
+if kind in ("reader", "writer"):
     import sqlite3
     db = sqlite3.connect(command[command.index("--database") + 1])
-    db.execute("SELECT value FROM app_state WHERE key='schema_version'").fetchone()
-    db.close()
+    try:
+        if kind == "reader":
+            db.execute("SELECT value FROM app_state WHERE key='schema_version'").fetchone()
+        else:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO app_state VALUES('writer','1')")
+            db.execute("UPDATE conversation_search_meta SET generation='4.visual2'")
+            db.commit()
+    finally:
+        db.close()
     sys.exit(0)
 if kind == "dead" and broken in command[0]:
     sys.exit(3)
@@ -89,31 +98,98 @@ class Liveness(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, r"the rival never met rust: [1-9]\d* 0$"):
                 upgrades.contended()
 
-    def test_contention_propagates_non_busy_errors_and_closes_the_rival(self):
-        rival = None
+    @contextlib.contextmanager
+    def contention_connections(self, factory=sqlite3.Connection):
+        connections = []
 
         @contextlib.contextmanager
         def capture(*args, **kwargs):
-            nonlocal rival
-            with database(*args, **kwargs) as rival:
-                yield rival
+            with database(*args, factory=factory, **kwargs) as db:
+                connections.append(db)
+                yield db
 
+        with patch("hostdb_migrations.database", capture):
+            yield connections
+        for db in connections:
+            with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
+                db.execute("SELECT 1")
+
+    def test_snapshot_detects_a_writer_that_finished_between_probes(self):
+        failures = []
+        snapshots = []
+
+        class Connection(sqlite3.Connection):
+            def __exit__(self, kind, error, traceback):
+                result = super().__exit__(kind, error, traceback)
+                if isinstance(error, sqlite3.OperationalError):
+                    failures.append((error.sqlite_errorcode, self.in_transaction))
+                return result
+
+        class Pool(ThreadPoolExecutor):
+            def submit(self, fn, *args):
+                if fn is not hostdb_run.launch:
+                    return super().submit(fn, *args)
+                # The child has committed but the future still reports running.
+                # Only a change in data_version can end the loop on this poll.
+                writer = Mock()
+                writer.result.return_value = fn(*args)
+                writer.done.side_effect = [False, AssertionError("missed the writer's commit")]
+                snapshots.append(writer)
+                return writer
+
+        with (self.broken("writer") as folder, self.contention_connections(Connection),
+              patch("hostdb_migrations.ThreadPoolExecutor", Pool)):
+            upgrades = Upgrades(self.pair.rust, self.pair.blood, {}, folder)
+            self.assertEqual(upgrades.contended(rounds=1), 5)
+        self.assertEqual(len(snapshots), 10)
+        for writer in snapshots:
+            writer.done.assert_called_once_with()
+        self.assertEqual(failures.count((sqlite3.SQLITE_BUSY_SNAPSHOT, False)), 10)
+
+    def test_contention_rolls_back_before_pool_shutdown(self):
+        for rounds, exited in ((1, False), (0, False), (1, True)):
+            with (self.subTest(rounds=rounds, exited=exited), self.broken("reader") as folder,
+                  self.contention_connections() as connections, patch("hostdb_migrations.Talk"),
+                  patch("hostdb_migrations.ThreadPoolExecutor.submit") as submit,
+                  patch("hostdb_migrations.ThreadPoolExecutor.shutdown") as shutdown):
+                writer = submit.return_value
+                transactions = []
+
+                def stop_at_shutdown(**kwargs):
+                    transactions.append(connections[0].in_transaction)
+                    if exited:
+                        raise InterruptedError  # Stop before the next race.
+
+                shutdown.side_effect = stop_at_shutdown
+                if exited:
+                    writer.done.return_value = True
+                    writer.result.return_value = (0, b"", b"")
+                else:
+                    writer.done.side_effect = InterruptedError
+                upgrades = Upgrades(self.pair.rust, self.pair.blood, {}, folder)
+                with self.assertRaises(InterruptedError):
+                    upgrades.contended(rounds=rounds)
+                self.assertEqual(transactions, [False])
+
+    def test_contention_propagates_non_busy_errors_and_closes_the_rival(self):
         def running():
             # Fail only the probe after the setup commit, independent of process timing.
+            rival = connections[0]
             self.assertEqual(rival.execute("PRAGMA synchronous").fetchone(), (1,))  # NORMAL
             rival.execute("PRAGMA query_only=ON")
             yield False
             yield True
 
-        with (self.broken("reader") as folder, patch("hostdb_migrations.database", capture),
-              patch("hostdb_migrations.ThreadPoolExecutor.submit") as submit):
-            submit.return_value.done.side_effect = running()
-            upgrades = Upgrades(self.pair.rust, self.pair.blood, {}, folder)
-            with self.assertRaises(sqlite3.OperationalError) as raised:
-                upgrades.contended()
-            self.assertEqual(raised.exception.sqlite_errorcode, sqlite3.SQLITE_READONLY)
-            with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
-                rival.execute("SELECT 1")
+        for rounds, count in ((1, 1), (0, 2)):
+            with (self.subTest(rounds=rounds), self.broken("reader") as folder,
+                  self.contention_connections() as connections, patch("hostdb_migrations.Talk"),
+                  patch("hostdb_migrations.ThreadPoolExecutor.submit") as submit):
+                submit.return_value.done.side_effect = running()
+                upgrades = Upgrades(self.pair.rust, self.pair.blood, {}, folder)
+                with self.assertRaises(sqlite3.OperationalError) as raised:
+                    upgrades.contended(rounds=rounds)
+                self.assertEqual(raised.exception.sqlite_errorcode, sqlite3.SQLITE_READONLY)
+                self.assertEqual(len(connections), count)
 
     def test_the_other_parts_need_a_result(self):
         with self.assertRaisesRegex(AssertionError, "listed 0 characters"):

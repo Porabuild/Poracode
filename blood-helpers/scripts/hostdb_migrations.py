@@ -316,13 +316,18 @@ class Upgrades:
             db.execute("BEGIN IMMEDIATE")
             committed = refused = 0
             with Talk(binary, ["--batch", "--database", str(path)]) as talk, ThreadPoolExecutor(max_workers=1) as pool:
-                writer = pool.submit(talk.close)
-                while not writer.done():
-                    if probe(db):
-                        committed += 1
-                    else:
-                        refused += 1
-                    time.sleep(.0003)  # Leave the lock free for SQLite's retries.
+                try:
+                    writer = pool.submit(talk.close)
+                    while not writer.done():
+                        if probe(db):
+                            committed += 1
+                        else:
+                            refused += 1
+                        time.sleep(.0003)  # Leave the lock free for SQLite's retries.
+                finally:
+                    # Release the lock before joining a child that may be waiting for it.
+                    if db.in_transaction:
+                        db.rollback()
                 _, _, err = writer.result()
             return committed, refused, err
 
@@ -334,11 +339,15 @@ class Upgrades:
             db.execute("BEGIN")
             db.execute("SELECT value FROM app_state WHERE key='schema_version'").fetchone()
             with database(path) as observer, ThreadPoolExecutor(max_workers=1) as pool:
-                before = observer.execute("PRAGMA data_version").fetchone()
-                writer = pool.submit(launch, binary, ["--batch", "--database", str(path)])
-                while not writer.done() and observer.execute("PRAGMA data_version").fetchone() == before:
-                    time.sleep(.0003)
-                committed = probe(db)
+                try:
+                    before = observer.execute("PRAGMA data_version").fetchone()
+                    writer = pool.submit(launch, binary, ["--batch", "--database", str(path)])
+                    while not writer.done() and observer.execute("PRAGMA data_version").fetchone() == before:
+                        time.sleep(.0003)
+                    committed = probe(db)
+                finally:
+                    if db.in_transaction:
+                        db.rollback()
                 _, _, err = writer.result()
             return int(committed), int(not committed), err
 
@@ -355,7 +364,8 @@ class Upgrades:
                         mode = db.execute("PRAGMA journal_mode=WAL").fetchone()
                         assert mode == ("wal",), mode
                         db.execute("PRAGMA synchronous=NORMAL")
-                        db.execute(setup or "SELECT 1")
+                        if setup:
+                            db.execute(setup)
                         db.execute(write)  # Setup does not count as a competing commit.
                         writes, busy, err = race(db, binary, path)
                         assert err == b"", f"{name} from schema {version}: {err[:300]!r}"
