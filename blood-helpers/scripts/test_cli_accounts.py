@@ -51,6 +51,7 @@ else:
         env = {
             "PATH": f"{home}:/usr/bin:/bin",
             "HOME": name,
+            "NODE_EXTRA_CA_CERTS": str(home / "unavailable-test-roots.pem"),
             "TMPDIR": name,
             "SHELL": "/bin/sh",
             "PORACODE_BASE_DIR": str(home / "profile"),

@@ -40,43 +40,50 @@ priv fn read_selected(source: hostdb.J) -> Result<Vec<u8>, str> needs { hostd_co
 }
 
 priv fn attachment_mime(path: str) -> Option<str> {
-    if hostd_media.image_mime_for_path(path) is .Some(mime) { return .Some(mime) }
-    let ext = ""
-    for part in path.split(".") { ext = part.clone() }
-    match ext {
+    let name = std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+    let dot: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == 46 { dot = i } }
+    if dot == 0 { return .None }
+    if hostd_media.media_content_type_for_path(name) is .Some(mime) { return .Some(mime) }
+    match std.text.ascii_lower_str(name[dot+1..name.len()].clone()) {
         "txt" => .Some("text/plain"), "json" => .Some("application/json"), "md" => .Some("text/markdown"),
-        "pdf" => .Some("application/pdf"), "mp3" => .Some("audio/mpeg"), "wav" => .Some("audio/wav"),
-        "m4a" => .Some("audio/mp4"), "ogg" | "oga" => .Some("audio/ogg"), "flac" => .Some("audio/flac"),
-        "aac" => .Some("audio/aac"), "opus" => .Some("audio/opus"), "mp4" => .Some("video/mp4"),
-        "webm" => .Some("video/webm"), "mov" => .Some("video/quicktime"), "ogv" => .Some("video/ogg"),
-        "mkv" => .Some("video/x-matroska"), _ => .None,
+        "pdf" => .Some("application/pdf"), "ico" => .Some("image/x-icon"), "oga" => .Some("audio/ogg"),
+        "opus" => .Some("audio/opus"), "ogv" => .Some("video/ogg"), "mkv" => .Some("video/x-matroska"),
+        _ => .None,
     }
 }
 
-priv fn attach_files(svc: HostAdminService, mut launch: hostdb.J) -> Result<(), str>
+priv struct RunFiles {
+    root: str
+    directory: str
+    saved: Vec<str> = []
+}
+
+priv fn rollback_files(files: RunFiles) needs { std.sys.Fs, hostd_core.FsNative } {
+    for path in files.saved { hostd_media.remove_contained_file(files.root, files.directory, path) }
+}
+
+priv fn attach_files(svc: HostAdminService, mut launch: hostdb.J) -> Result<RunFiles, str>
     needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
     let sources = launch.lift("sources")
     let root = hostd_media.attachments_root(svc.base_dir)
     let tid = launch.text_at("threadId")
     let segments = hostdb.J.array()
     segments.push(hostdb.record([("kind", .Str("text")), ("content", launch.copy_at("prompt"))]))
-    let saved: Vec<str> = []
+    let (real, directory) = hostd_media.ensure_thread_dir(root, tid)?
+    let files = RunFiles { root: real, directory }
     let complete = false
-    defer {
-        if !complete {
-            for path in saved.clone() { hostd_media.remove_contained_file(root, std.path.join(root, tid), path) }
-        }
-    }
+    defer { if !complete { rollback_files(files) } }
     for source in sources.as_array() ?? [] {
         let data = read_selected(source)?
         let name = std.path.file_name_in(std.path.host_flavor(), source.text_at("path")) ?? "attachment"
         let path = hostd_media.save_attachment(root, tid, name, data)?
-        saved.push(path.clone())
+        files.saved.push(path.clone())
         let segment = hostdb.record([("kind", .Str("attachment")), ("path", .string(path))])
         segment.set_some("mimeType", attachment_mime(path))
         segments.push(segment)
     }
     launch.set("segments", segments)
     complete = true
-    .Ok(())
+    .Ok(files.clone())
 }

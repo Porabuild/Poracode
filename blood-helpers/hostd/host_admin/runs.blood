@@ -23,6 +23,13 @@ priv struct ControlledRun {
     events: std.VecDeque<(hostdb.J, u64)> = std.VecDeque.new<(hostdb.J, u64)>()
 }
 
+priv fn set_run_instance(mut reg: RunRegistry, id: str, instance: str) {
+    if reg.jobs.remove(id) is .Some(job) {
+        job.instance = instance.clone()
+        reg.jobs.insert(id.clone(), move job)
+    }
+}
+
 priv const RUN_LEASE_MS: u64 = 120000
 
 priv fn prune_runs(mut reg: RunRegistry, now: u64) {
@@ -160,7 +167,7 @@ priv fn interactive_request(svc: HostAdminService, action: str, command: hostdb.
         let pending = if instance.is_empty() { hostdb.J.Null } else {
             match hostd_repositories.call_owner(svc.owner, "readControlledRequest", body) {
                 .Ok(value) => value,
-                .Err(err) => if err.status == 404 { hostdb.J.Null } else { return .Err(err.message.clone()) },
+                .Err(err) => if err.status == 404 || err.status == 409 || err.code == "generation_mismatch" { hostdb.J.Null } else { return .Err(err.message.clone()) },
             }
         }
         reply.set("request", pending)

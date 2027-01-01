@@ -14,6 +14,10 @@ pub enum OwnershipError {
     Sqlite { message: str }
 }
 
+pub fn OwnershipError.message(err: OwnershipError) -> str {
+    match err { .Busy { message } | .Io { message } | .Sqlite { message } => message.clone() }
+}
+
 pub struct OwnerLease {
     pub root: str
     pub owner_db: Option<hostdb.Db>
@@ -112,8 +116,9 @@ priv fn sibling_ts_owner_candidates(root: str) -> Vec<str> {
     out
 }
 
-priv fn assert_no_ts_sibling_lease(root: str) needs { std.sys.Fs, hostdb.Sqlite } fails { OwnershipError } {
+priv fn assert_no_ts_sibling_lease(root: str, skip: str) needs { std.sys.Fs, hostdb.Sqlite } fails { OwnershipError } {
     for candidate in sibling_ts_owner_candidates(root) {
+        if candidate == skip { continue }
         let st = try std.sys.Fs.lstat(candidate)
         let meta = match st {
             .Ok(m) => m,
@@ -125,7 +130,7 @@ priv fn assert_no_ts_sibling_lease(root: str) needs { std.sys.Fs, hostdb.Sqlite 
         if meta.kind is .Symlink || !(meta.kind is .File) {
             fail OwnershipError.Busy { message: "sibling TypeScript host owner lease $candidate is not a regular file" }
         }
-        let probe = hostdb.Db.open(candidate, hostdb.READ_ONLY) catch {
+        let probe = hostdb.Db.open(normalize_lease_path(candidate), SQLITE_OPEN_RO_NOFOLLOW) catch {
             _ => fail OwnershipError.Busy { message: "sibling TypeScript host owner lease $candidate could not be verified" }
         }
         let check = try probe.batch("PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; SELECT count(*) FROM sqlite_master;")
@@ -335,7 +340,7 @@ priv fn cleanup_acquire_err(
 pub fn OwnerLease.acquire(root: str, profile_namespace: str, now_ms: u64, pid: u32, launch_root: str = "") -> OwnerLease
     needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } fails { OwnershipError } {
     assert_root_usable(root)?
-    assert_no_ts_sibling_lease(root)?
+    assert_no_ts_sibling_lease(root, "")?
     // Acquire .host-v1 sibling namespace & writer locks BEFORE creating or mutating root.
     let sib_owner = lock_namespace_sibling(root, OWNER_DB_FILE)?
     let sib_writer = lock_namespace_sibling(root, DATA_DB_FILE) catch {

@@ -55,7 +55,7 @@ test "desktop admission reserves the namespace without preparing the profile" {
         let lease = hostd_db.DesktopNamespace.acquire(root)?
         defer hostd_db.DesktopNamespace.release(move lease)
         assert !std.sys.Fs.exists(root)?
-        let db = hostdb.Db.open(std.path.join(tmp.path(), "profile.host-data.sqlite"), SQLITE_OPEN_RW_NOFOLLOW)?
+        let db = hostdb.Db.open(std.path.join(tmp.path(), "profile.host-data.sqlite"), hostd_db.SQLITE_OPEN_RW_NOFOLLOW)?
         defer db.close()
         db.batch("BEGIN IMMEDIATE")?
         assert db.text("SELECT generation FROM fence_epoch", [])? == lease.generation

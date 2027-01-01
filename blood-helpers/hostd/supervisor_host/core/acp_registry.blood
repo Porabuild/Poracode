@@ -40,7 +40,7 @@ pub fn InstallTarget.parse(raw: Option<hostdb.J>) -> Result<InstallTarget, str> 
 }
 
 pub fn acp_registry_cache_path(base_dir: str) -> str {
-    "$base_dir/cache/acp-registry.json"
+    hostd_core.join_host(hostd_core.join_host(base_dir, "cache"), "acp-registry.json")
 }
 
 pub fn acp_registry_install_root(base_dir: str) -> str {
@@ -51,16 +51,13 @@ pub fn validate_install_component(value: str) -> Result<(), str> {
     if value.is_empty() || value.len() > 200 {
         return .Err("Invalid ACP registry path component.")
     }
-    if value == "." || value == ".." || value.contains("/") || value.contains("\\") || value.contains("\0") {
+    if !hostd_core.is_ascii_alnum(value.byte(0)) || value == "__proto__" || value == "constructor" || value == "prototype" {
         return .Err("Invalid ACP registry path component.")
     }
     for i in 0..value.len() {
         let b = value.byte(i)
         let ok = hostd_core.is_ascii_alnum(b) || b == 45 || b == 95 || b == 46
         if !ok { return .Err("Invalid ACP registry path component.") }
-    }
-    if value.starts_with(".") {
-        return .Err("Invalid ACP registry path component.")
     }
     .Ok(())
 }

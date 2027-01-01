@@ -9,7 +9,7 @@ pub const MAX_EXECD_INPUT_CHUNK_BYTES: u64 = 49152
 pub const MAX_EXECD_COMMANDS: u64 = 4096
 pub const MAX_EXECD_QUEUED_BYTES: u64 = 16777216
 pub const MAX_EXECD_EXECUTION_INPUT_BYTES: u64 = 4194304
-pub const MAX_SAFE_INT_U64: u64 = 9007199254740991
+pub const MAX_SAFE_INT_U64: u64 = hostd_core.MAX_SAFE_INTEGER
 
 pub struct ExecdAuthority {
     pub root_id: str

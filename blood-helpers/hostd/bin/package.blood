@@ -39,7 +39,7 @@ Package {
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process, .Tty, .Random]
     ffi: Ffi {
-        symbols: ["pc_hd_process_ticks", "pc_hd_audit_lock", "pc_hd_snapshot", "pc_hd_image_path", "pc_hd_executor_connect", "pc_hd_executor_close", "pc_hd_executor_read", "pc_hd_executor_write"]
+        symbols: ["pc_hd_process_ticks", "pc_hd_snapshot", "pc_hd_image_path", "pc_hd_executor_connect", "pc_hd_executor_close", "pc_hd_executor_read", "pc_hd_executor_write"]
         common: Link { c_sources: ["executor_endpoint.c", "image_path.c", "snapshot.c", "owner_file.c"] }
     }
     test_caps: [.Env, .Fs, .Clock, .Net, .Scheduler, .Process]

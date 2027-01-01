@@ -625,7 +625,9 @@ int32_t pc_hd_event_pair(int64_t *pair, size_t count) {
         addr[i].sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         int len = sizeof(addr[i]);
         u_long nonblocking = 1;
+        BOOL exclusive = TRUE;
         if (s[i] == INVALID_SOCKET ||
+            setsockopt(s[i], SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&exclusive, sizeof(exclusive)) ||
             bind(s[i], (struct sockaddr *)&addr[i], len) ||
             getsockname(s[i], (struct sockaddr *)&addr[i], &len) ||
             ioctlsocket(s[i], FIONBIO, &nonblocking)) goto fail;
@@ -634,24 +636,56 @@ int32_t pc_hd_event_pair(int64_t *pair, size_t count) {
         if (connect(s[i], (struct sockaddr *)&addr[1-i], sizeof(addr[0]))) goto fail;
     }
 #else
+#ifdef __linux__
+    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, s)) return 0;
+#else
     if (socketpair(AF_UNIX, SOCK_DGRAM, 0, s)) return 0;
     for (int i = 0; i < 2; i++) {
-        if (fcntl(s[i], F_SETFD, FD_CLOEXEC) || fcntl(s[i], F_SETFL, O_NONBLOCK)) goto fail;
+        if (fcntl(s[i], F_SETFD, FD_CLOEXEC) || fcntl(s[i], F_SETFL, O_NONBLOCK)) {
+            close_sock(s[0]);
+            close_sock(s[1]);
+            return 0;
+        }
     }
+#endif
+    set_nosigpipe(s[1]);
 #endif
     pair[0] = (int64_t)s[0];
     pair[1] = (int64_t)s[1];
     return 1;
+#ifdef _WIN32
 fail:
     for (int i = 0; i < 2; i++) if (s[i] != PC_INVALID_SOCK) close_sock(s[i]);
     return 0;
+#endif
 }
 
 int32_t pc_hd_event_signal(int64_t fd) {
-    return send((pc_sock_t)fd, "!", 1, 0) == 1;
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags = MSG_NOSIGNAL;
+#endif
+    for (;;) {
+        int result = (int)send((pc_sock_t)fd, "!", 1, flags);
+        if (result >= 0) return result == 1;
+#ifdef _WIN32
+        if (WSAGetLastError() != WSAEINTR) return 0;
+#else
+        if (errno != EINTR) return 0;
+#endif
+    }
 }
 
 void pc_hd_event_drain(int64_t fd) {
     char byte;
-    (void)recv((pc_sock_t)fd, &byte, 1, 0);
+    for (;;) {
+        int result = (int)recv((pc_sock_t)fd, &byte, 1, 0);
+        if (result > 0) continue;
+#ifdef _WIN32
+        if (result < 0 && WSAGetLastError() == WSAEINTR) continue;
+#else
+        if (result < 0 && errno == EINTR) continue;
+#endif
+        break;
+    }
 }

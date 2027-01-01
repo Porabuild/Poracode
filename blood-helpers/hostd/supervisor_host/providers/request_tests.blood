@@ -35,3 +35,21 @@ test "quota reports do not forward private account or provider diagnostic data" 
     assert !report.serde().contains("private")
     assert report.copy_at("windows").len() == 1
 }
+
+test "cancelled requests preserve RPC ids and project only answer fields" {
+    let cancel = hostdb.record([("cancelled", .Bool(true))])
+    let wire = hostdb.record([("id", .Int(5)), ("method", .Str("session/request_permission"))])
+    let .Some((permission, status)) = request_answer(wire, cancel) else { assert false; return }
+    assert status == "cancelled" && permission.contains(r#""outcome":{"outcome":"cancelled"}"#)
+    wire.set_text("method", "item/tool/requestUserInput")
+    let .Some((question, outcome)) = request_answer(wire, cancel) else { assert false; return }
+    assert outcome == "cancelled" && question.contains(r#""answers":{}"#)
+    let data = hostdb.read_json(r#"{"answers":{"q":"yes"},"private":"leak"}"#) ?? .Null
+    let .Some((answer, _)) = request_answer(wire, data) else { assert false; return }
+    assert answer.contains(r#""answers":{"q":"yes"}"#) && !answer.contains("leak")
+}
+
+test "local attachment URIs escape path components and keep drives out of the authority" {
+    assert attachment_uri("C:\\Users\\a b.txt") == "file:///C:/Users/a%20b.txt"
+    assert attachment_uri("/home/user/notes #1.md") == "file:///home/user/notes%20%231.md"
+}

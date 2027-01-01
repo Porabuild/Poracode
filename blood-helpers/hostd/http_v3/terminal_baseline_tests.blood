@@ -18,3 +18,59 @@ test "generation mismatch cannot skip the v2 baseline" {
     let body = frame.copy_at("cursorSync")
     assert !body.is_true("resumeServed") && body.is_text("data", "a🌍")
 }
+
+test "v2 chunks split at widths and generations including the final cursor" {
+    let sync = hostdb.read_json(r#"{"watchId":"w","maxChunkBytes":1024}"#) ?? .Null
+    let snapshot = hostdb.read_json(r#"{"generation":"new","fromCursor":1,"toCursor":7,"data":"a🌍bcd",
+        "columnChanges":[{"fromCursor":0,"columns":80},{"fromCursor":4,"columns":120}],
+        "generationBoundaries":[{"fromCursor":5,"generation":"second"},{"fromCursor":7,"generation":"end"}]}"#) ?? .Null
+    let .Some(base) = make_baseline("thread", sync, snapshot) else { assert false; return }
+    assert base.frames.len() == 3
+    for i in 0..3 {
+        let .Some(raw) = hostdb.read_json(base.frames[i].1) else { assert false; return }
+        let info = raw.copy_at("cursorSync")
+        assert info.unsigned_at("terminalColumns") == .Some(if i == 0 { 80 } else { 120 })
+        assert info.text_at("data") == ["a🌍", "b", "cd"][i]
+        let changes = info.copy_at("generationBoundaries")
+        if i < 2 { assert changes.is_null() }
+        else {
+            assert changes.len() == 2
+            assert changes.at(0) is .Some(first) && first.int_at("fromCursor") == .Some(5)
+            assert changes.at(1) is .Some(last) && last.int_at("fromCursor") == .Some(7)
+        }
+    }
+}
+
+test "v2 replay overflow signals a fresh watch without reinstalling a stale baseline" {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native,
+        hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-watch-overflow-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), hostd_core.join_host(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let pair = Vec.filled<i64>(2, -1)
+        assert hostd_transport.NetNative.event_pair(mut pair.items.slice_mut(0, 2)) == 1
+        let conn = hostd_transport.Conn { fd: pair[1] }
+        let peer = hostd_transport.Conn { fd: pair[0] }
+        defer { peer.close(); conn.close() }
+        let socket = TerminalSocket {}
+        let options = hostdb.read_json(r#"{"version":2,"watchId":"old","resume":{"generation":"stale"}}"#) ?? .Null
+        socket.watches.insert("ready", Watch { token: "old", options: options.clone() })
+        socket.watches.insert("busy", Watch { token: "old", options, baseline: .Some(Baseline { window: 1234 }) })
+        ctx.bus.with_mutex { mut bus => {
+            for _ in 0..1025 { let _ = bus.publish("thread-output", "{}") }
+        } }
+        assert drain_terminal_output(ctx, conn, mut socket)
+        assert socket.watches.get_view("busy") is .Some(w) && w.baseline is .Some(pending) && pending.window == 1234
+        assert socket.watches.get_view("ready") is .Some(w) && w.baseline.is_none()
+        let buf = Vec.filled<u8>(1024, 0)
+        let n = peer.read(mut buf.items.slice_mut(0, 1024))
+        let expected = hostd_ws.encode_text(r#"{"type":"terminal-output","id":"ready","data":""}"#)
+        assert n == expected.len().to_i64() && buf[0..expected.len()].to_vec() == expected
+        assert drain_terminal_output(ctx, conn, mut socket)
+        assert peer.wait_readable(0) == 0
+    }
+}

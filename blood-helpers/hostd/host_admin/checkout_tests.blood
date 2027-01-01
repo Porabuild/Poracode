@@ -37,6 +37,13 @@ priv fn recorded_calls(svc: HostAdminService) -> Vec<str> {
     svc.owner.with_mutex { mut state => {
         let calls: Vec<str> = []
         while state.supervisor.pending.pop_front() is .Some(job) {
+            if job.procedure == "startControlledRun" {
+                let segments = job.payload.copy_at("segments")
+                let prompt = job.payload.text_at("prompt")
+                assert prompt.contains("<poracode_repositories>") && prompt.ends_with("brief me")
+                assert segments.len() == 2 && segments.at(0) is .Some(text) && text.is_text("content", prompt)
+                assert segments.at(1) is .Some(file) && file.is_text("mimeType", "application/pdf")
+            }
             let suffix = if job.payload.has("repositoryId") { job.payload.text_at("repositoryId") } else { job.payload.text_at("threadId") }
             calls.push("${job.procedure}:$suffix")
         }
@@ -65,11 +72,20 @@ test "controlled launches sort root first and unwind confirmed checkouts even af
         assert list.copy_at("repositories").is_text("layout", "superproject")
         let selected = hostdb.parse_json(r#"[{"repositoryId":"api"},{"repositoryId":""}]"#)?
         let retained: u64 = 0
-        for mode in ["start", "timeout", "partial", "server", "remove", "branch", "unconfirmed", "plain"] {
+        for mode in ["files", "start", "timeout", "partial", "server", "remove", "branch", "unconfirmed", "plain"] {
             script_checkout(svc, mode)
             let launch = hostdb.record([("threadId", .Str("fresh")), ("projectId", .Str(pid.clone())),
                 ("agentKind", .Str("generic")), ("worktreePath", .Str(root.clone())), ("createIfMissing", .Bool(true))])
             if mode != "plain" { launch.set("repositories", selected.clone()) }
+            if mode == "files" {
+                let path = hostd_core.join_host(tmp.path(), "REPORT.PDF")
+                hostd_core.replace_private_text(path, "fixture")?
+                let files = hostdb.record([("files", .strings([path]))])
+                let .Ok(sources) = inspect_files(files) else { assert false; return }
+                launch.set("sources", sources)
+                launch.set_text("prompt", "brief me")
+                launch.set("controlled", .Bool(true))
+            }
             let .Ok(meta) = reserve_run(svc, launch, false, false, 3) else { assert false; return }
             let id = meta.text_at("runId")
             let .Ok(done) = start_run(svc, id, 4) else { assert false; return }
@@ -82,7 +98,7 @@ test "controlled launches sort root first and unwind confirmed checkouts even af
                 expected = ["resolveRepositoryBase:", "resolveRepositoryBase:api", "addRepositoryCheckout:", "addRepositoryCheckout:api"]
             }
             if mode != "partial" && mode != "server" {
-                expected.push("startThread:fresh")
+                expected.push(if mode == "files" { "startControlledRun:fresh" } else { "startThread:fresh" })
                 expected.push("closeThreadConfirmed:fresh")
                 if mode != "unconfirmed" && mode != "plain" {
                     expected.push("removeRepositoryCheckout:api")

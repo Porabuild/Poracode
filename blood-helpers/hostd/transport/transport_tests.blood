@@ -260,3 +260,15 @@ test "event wakes coalesce until drained and survive another subscriber disconne
         assert bus.subscribers.is_empty()
     }
 }
+
+test "one event drain consumes every queued datagram" {
+    provide { NetNative } {
+        let pair = Vec.filled<i64>(2, -1)
+        assert NetNative.event_pair(mut pair.items.slice_mut(0, 2)) == 1
+        defer { NetNative.tcp_close(pair[0]); NetNative.tcp_close(pair[1]) }
+        for _ in 0..4 { assert NetNative.event_signal(pair[1]) == 1 }
+        assert NetNative.tcp_poll2(pair[0], -1, 50) == 1
+        NetNative.event_drain(pair[0])
+        assert NetNative.tcp_poll2(pair[0], -1, 0) == 0
+    }
+}

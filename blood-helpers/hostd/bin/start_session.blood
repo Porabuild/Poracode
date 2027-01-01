@@ -173,6 +173,13 @@ priv fn start_session(
                 else { return .Err(failed("Terminal history unavailable.")) }
             session.tail = saved_tail(baseline)
             session.cursor = baseline.unsigned_at("toCursor") ?? 0
+            let columns = hostdb.writes.requested_changes(baseline.get("columnChanges"))
+            session.widths.record_changes(baseline.int_at("fromCursor") ?? 0, session.cursor.to_i64(), columns)
+            if baseline.array_at("generationBoundaries") is .Some(items) { session.boundaries = items.to_vec() }
+            if session.cursor > 0 {
+                hostdb.writes.append_boundary(mut session.boundaries, hostdb.record([("fromCursor", .unsigned(session.cursor)),
+                    ("generation", .string(session.instance))]))
+            }
         }
         session.root = ex.root.clone()
         if executor_admit(mut ex, journal, mut session, move request) is .Err(_) { return .Err(failed("PTY launch not admitted.")) }

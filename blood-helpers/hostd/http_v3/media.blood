@@ -369,7 +369,7 @@ pub fn handle_runtime_image_get(ctx: ServerContext, req: hostd_transport.HttpReq
         match part {
             .Str(_) => {},
             .Int(iv) => {
-                if iv < -9007199254740991 || iv > 9007199254740991 {
+                if iv < -hostdb.MAX_SAFE || iv > hostdb.MAX_SAFE {
                     return hostd_transport.error_response(400, "invalid_path", "Invalid image reference path.", req.keep_alive)
                 }
             },

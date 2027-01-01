@@ -2,7 +2,7 @@ namespace hostd_bin
 
 priv fn admission_ports(root: str) -> hostdb.J needs { std.sys.Fs, hostd_core.FsNative } {
     let empty = hostdb.J.object()
-    let .Some(raw) = hostd_core.read_regular_bounded(std.path.join(root, "remote-access-port.json"), 65536) else { return empty }
+    let .Some(raw) = hostd_core.read_regular_bounded(hostd_core.join_host(root, "remote-access-port.json"), 65536) else { return empty }
     let .Some(doc) = hostdb.read_json(std.text.from_utf8_lossy(raw)) else { return empty }
     let ports = doc.copy_at("ports")
     if !ports.is_object() || doc.int_at("version") != .Some(1) || ports.serde().len() > 12288 { return empty }
@@ -42,12 +42,13 @@ priv fn wait_owner_close() -> Result<(), str> needs { hostd_core.SignalNative } 
 priv fn serve_storage(root: str, gen: str, desktop: bool, headless: bool) -> Result<(), str>
     needs { hostdb.Engine, std.tasks.Tasks, std.sys.Stdio, hostd_core.FsNative, hostd_core.SignalNative } {
     let lease = hostd_db.OwnerLease.managed(root, gen, if headless { .Headless } else if desktop { .Writer } else { .Storage }) catch {
-        hostd_db.OwnershipError.Busy { message } | hostd_db.OwnershipError.Io { message } | hostd_db.OwnershipError.Sqlite { message } => return .Err(message.clone())
+        e => return .Err(e.message())
     }
     defer lease.release()
-    if desktop && !confirm_owner(gen, .Null)? { return .Ok(()) }
-    hostdb.server.serve(std.path.join(root, "state.sqlite")) catch { f => return .Err(f.message.clone()) }
-    if headless { return wait_owner_close() }
+    let _ = hostd_core.SignalNative.init()
+    if desktop && !confirm_owner(lease.owner_generation, .Null)? { return .Ok(()) }
+    hostdb.server.serve(hostd_core.join_host(root, "state.sqlite")) catch { f => return .Err(f.message.clone()) }
+    if headless || desktop { return wait_owner_close() }
     .Ok(())
 }
 
@@ -60,10 +61,11 @@ priv fn managed_mode(mode: str, args: Vec<str>) -> Result<(), str>
     if delegated { return serve_storage(root, args[1], mode == "--own-writer-v1", false) }
     let headless = mode == "--own-headless-v1"
     let owner = hostd_db.DesktopNamespace.admit(root, headless) catch {
-        hostd_db.OwnershipError.Busy { message } | hostd_db.OwnershipError.Io { message } | hostd_db.OwnershipError.Sqlite { message } => {
+        e => {
+            let message = e.message()
             let code = hostd_profile_owner.classify_acquire_error(message)
             let _ = println_safe(hostdb.record([("code", .Str(code)), ("message", .string(message))]).serde())
-            return .Err(message.clone())
+            return .Err(message)
         }
     }
     defer hostd_db.DesktopNamespace.release(move owner)

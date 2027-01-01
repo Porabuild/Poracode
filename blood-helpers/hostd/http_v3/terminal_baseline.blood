@@ -28,7 +28,7 @@ priv fn skip_units(text: str, units: u64) -> str {
     text[i..text.len()].clone()
 }
 
-priv fn baseline_chunks(text: str, start: u64, budget: u64) -> Vec<(u64, u64, str)> {
+priv fn baseline_chunks(text: str, start: u64, budget: u64, transitions: Set<u64> = Set.new()) -> Vec<(u64, u64, str)> {
     let parts: Vec<(u64, u64, str)> = []
     let i: u64 = 0
     let cut: u64 = 0
@@ -42,7 +42,7 @@ priv fn baseline_chunks(text: str, start: u64, budget: u64) -> Vec<(u64, u64, st
             34 | 92 | 8 | 12 | 10 | 13 | 9 => 2u64,
             _ => if b < 32 { 6u64 } else { n },
         }
-        if i > cut && bytes + cost > budget {
+        if i > cut && (bytes + cost > budget || transitions.contains(pos)) {
             parts.push((from, pos, text[cut..i].clone()))
             cut = i
             from = pos
@@ -75,16 +75,50 @@ priv fn make_baseline(id: str, sync: hostdb.J, snapshot: hostdb.J) -> Option<Bas
         ("fromCursor", .Int(9223372036854775807)), ("toCursor", .Int(9223372036854775807)), ("data", .Str(""))])
     if snapshot.has("repliesFromCursor") { info.set("repliesFromCursor", snapshot.copy_at("repliesFromCursor")) }
     let frame = hostdb.record([("type", .Str("terminal-watch-baseline-chunk")), ("id", .string(id)), ("cursorSync", info)])
-    let overhead = frame.serde().len()
+    let cuts: Set<u64> = Set.new()
+    let widths = snapshot.array_at("columnChanges") ?? []
+    for change in widths {
+        if change.unsigned_at("fromCursor") is .Some(pos) { let _ = cuts.insert(pos) }
+    }
+    let boundaries: Map<u64, hostdb.J> = Map.new()
+    let largest: u64 = 0
+    let second: u64 = 0
+    for entry in snapshot.array_at("generationBoundaries") ?? [] {
+        let .Some(pos) = entry.unsigned_at("fromCursor") else { continue }
+        if pos < start || pos > end { continue }
+        let _ = cuts.insert(pos)
+        let size = entry.serde().len()
+        if size > largest { second = largest; largest = size }
+        else { second = std.num.max(second, size) }
+        boundaries.insert(pos, entry.clone())
+    }
+    // Reserve room for the widest column count and up to two markers
+    // (the last chunk also carries a boundary at the end of the data).
+    let overhead = frame.serde().len() + (if widths.is_empty() { 0u64 } else { 24u64 })
+        + (if largest == 0 { 0u64 } else { 29 + largest + second })
     if overhead + 6 > chunk { return .None }
-    let parts = baseline_chunks(text, start, chunk - overhead)
+    let parts = baseline_chunks(text, start, chunk - overhead, cuts)
+    let width: Option<u64> = .None
+    let idx: u64 = 0
     for i in 0..parts.len() {
+        while idx < widths.len() {
+            if (widths[idx].unsigned_at("fromCursor") ?? 0) > parts[i].0 { break }
+            width = widths[idx].unsigned_at("columns")
+            idx += 1
+        }
+        let markers = hostdb.J.array()
+        if boundaries.remove(parts[i].0) is .Some(mark) { markers.push(mark) }
+        if i + 1 == parts.len() && boundaries.remove(parts[i].1) is .Some(mark) { markers.push(mark) }
         frame.edit("cursorSync") { mut part => {
             part.set("chunkIndex", .Int(i.to_i64()))
             part.set("chunkCount", .Int(parts.len().to_i64()))
             part.set("fromCursor", .Int(parts[i].0.to_i64()))
             part.set("toCursor", .Int(parts[i].1.to_i64()))
             part.set_text("data", parts[i].2)
+            if !parts[i].2.is_empty() && width is .Some(cols) { part.set("terminalColumns", .unsigned(cols)) }
+            else { part.drop("terminalColumns") }
+            if markers.len() > 0 { part.set("generationBoundaries", markers.clone()) }
+            else { part.drop("generationBoundaries") }
         } }
         let raw = frame.serde()
         pending.retained += raw.len()

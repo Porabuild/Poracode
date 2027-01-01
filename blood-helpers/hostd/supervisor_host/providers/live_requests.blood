@@ -31,9 +31,17 @@ priv fn permission_event(line: str) -> Option<str> {
 }
 
 pub fn request_answer(wire: hostdb.J, response: hostdb.J) -> Option<(str, str)> {
-    let result = response.clone()
+    let result = hostdb.J.object()
     let outcome = "accepted"
-    if wire.is_text("method", "session/request_permission") {
+    if response.is_true("cancelled") {
+        outcome = "cancelled"
+        match wire.text_at("method") {
+            "session/request_permission" => result.set("outcome", hostdb.record([("outcome", .Str("cancelled"))])),
+            "elicitation/create" => result.set_text("action", "cancel"),
+            "item/tool/requestUserInput" => result.set("answers", .object()),
+            _ => if wire.has("options") { result.set_text("decision", "cancel") } else { return .None },
+        }
+    } else if wire.is_text("method", "session/request_permission") {
         let id = response.owned_at("optionId") ?? ""
         let chosen = false
         for option in wire.array_at("options") ?? [] {
@@ -56,18 +64,21 @@ pub fn request_answer(wire: hostdb.J, response: hostdb.J) -> Option<(str, str)> 
         }
         match response.text_at("action") {
             "accept" => (),
-            "cancel" | "decline" => outcome = "declined",
+            "cancel" => outcome = "cancelled",
+            "decline" => outcome = "declined",
             _ => return .None,
         }
     } else if wire.is_text("method", "item/tool/requestUserInput") {
         if response.object_at("answers").is_none() { return .None }
+        result.set("answers", response.copy_at("answers"))
     } else if wire.has("options") {
         let id = response.owned_at("decision") ?? response.owned_at("optionId")?
         let offered = for option in wire.array_at("options") ?? [] {
             if option.is_text("optionId", id) { break true }
         } else { false }
         if !offered { return .None }
-        if id == "decline" || id == "cancel" { outcome = "declined" }
+        if id == "decline" { outcome = "declined" }
+        if id == "cancel" { outcome = "cancelled" }
         result = hostdb.record([("decision", .Str(id))])
     } else { return .None }
     let reply = hostdb.record([("jsonrpc", .Str("2.0")), ("id", wire.copy_at("id")), ("result", result)])
@@ -88,6 +99,18 @@ priv fn command_update(line: str) -> Option<str> {
         ("status", update.copy_at("status")), ("payload", payload)]).serde())
 }
 
+priv fn attachment_uri(path: str) -> str {
+    let uri = "file://"
+    let first = true
+    for component in path.replace("\\", "/").split("/") {
+        let drive = first && component.len() == 2 && component.ends_with(":") && std.text.is_ascii_alpha(component.byte(0))
+        if !first || drive { uri.push("/") }
+        uri.push(if drive { component.clone() } else { hostd_transport.percent_encode_component(component) })
+        first = false
+    }
+    uri
+}
+
 priv fn prompt_files(mut adapter: LiveProviderAdapter, prompt: str, parts: hostdb.J, now: u64)
     -> Result<str, str> needs { std.sys.Random, std.sys.Clock } {
     let blocks: Vec<acp.ContentBlock> = []
@@ -96,14 +119,7 @@ priv fn prompt_files(mut adapter: LiveProviderAdapter, prompt: str, parts: hostd
         if !part.is_text("kind", "attachment") { continue }
         let path = part.text_at("path")
         let name = std.path.file_name_in(std.path.host_flavor(), path) ?? "attachment"
-        let uri = "file://"
-        let first = true
-        for component in path.replace("\\", "/").split("/") {
-            if !first { uri.push("/") }
-            uri.push(if first && component.ends_with(":") { component.clone() }
-                else { hostd_transport.percent_encode_component(component) })
-            first = false
-        }
+        let uri = attachment_uri(path)
         blocks.push(.ResourceLink(acp.ResourceLink { uri, name, mime_type: part.owned_at("mimeType") }))
         fallback.push(" @$path")
     }

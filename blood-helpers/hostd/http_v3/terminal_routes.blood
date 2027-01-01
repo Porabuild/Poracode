@@ -141,9 +141,9 @@ priv fn dispatch_v3_supervisor_routes(
         for (key, code) in [("maxBytes", "invalid_max_bytes"), ("maxDecodeBytes", "invalid_max_decode_bytes")] {
             let .Some(raw) = req.query_param(key) else { continue }
             let limit = (try std.num.parse_u64(raw)).ok() ?? 0
-            if limit == 0 || limit > 9007199254740991 || std.text.show(limit) != raw {
+            if limit == 0 || limit > hostd_core.MAX_SAFE_INTEGER || std.text.show(limit) != raw {
                 return .Some(hostd_transport.error_response(400, code,
-                    "$key must be an integer between 1 and 9007199254740991.", req.keep_alive))
+                    "$key must be an integer between 1 and ${hostd_core.MAX_SAFE_INTEGER}.", req.keep_alive))
             }
         }
         return .Some(item_presentations(ctx, req, tid, payload))
@@ -220,7 +220,7 @@ priv fn install_watch(ctx: ServerContext, conn: hostd_transport.Conn, mut socket
     let version = sync.unsigned_at("version") ?? 0
     if doc.is_text("type", "terminal-watch-baseline-ack") {
         let .Some(through) = sync.unsigned_at("throughCursor") else { return true }
-        if version != 2 || through > 9007199254740991 { return true }
+        if version != 2 || through > hostd_core.MAX_SAFE_INTEGER { return true }
         let .Some(watch) = socket.take_watch(id) else { return true }
         defer socket.put_watch(id, move watch)
         if watch.token != token { return true }
@@ -235,7 +235,7 @@ priv fn install_watch(ctx: ServerContext, conn: hostd_transport.Conn, mut socket
             if sync.present(field).is_some() && (sync.unsigned_at(field) ?? 0) == 0 { return true }
         }
         if sync.present("resume") is .Some(resume) && (resume.text_at("generation").is_empty()
-            || (resume.unsigned_at("cursor") ?? 9007199254740992) > 9007199254740991) { return true }
+            || (resume.unsigned_at("cursor") ?? (hostd_core.MAX_SAFE_INTEGER + 1)) > hostd_core.MAX_SAFE_INTEGER) { return true }
     }
     let _ = socket.take_watch(id)
     if version > 2 { return watch_error(conn, id, token, "unavailable", false, "unsupported-version") }
@@ -334,11 +334,17 @@ priv fn drain_terminal_output(ctx: ServerContext, conn: hostd_transport.Conn, mu
             for entry in items { if !send_output(ctx, conn, mut socket, entry) { return false } }
         },
         .ResyncRequired { .. } => {
-            // The local output history is independent of the paired replay
-            // cursor. Reinstall reliable baselines without dropping the peer.
+            // A v2 client only ACKs a baseline it requested. Let the client
+            // negotiate a new watch id instead of reusing its resume cursor.
             for id in socket.watches.keys() {
                 let .Some(watch) = socket.watches.get_view(id) else { continue }
                 if watch.token.is_empty() { continue }
+                if watch.options.unsigned_at("version") == .Some(2) {
+                    if watch.baseline.is_some() { continue }
+                    let hint = hostdb.record([("type", .Str("terminal-output")), ("id", .string(id)), ("data", .Str(""))])
+                    if !conn.write_all(hostd_ws.encode_text(hint.serde())) { return false }
+                    continue
+                }
                 let sync = watch.options.clone()
                 let doc = hostdb.record([("id", .Str(id.clone())), ("cursorSync", sync)])
                 if !install_watch(ctx, conn, mut socket, doc) { return false }

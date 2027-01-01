@@ -11,12 +11,12 @@ extern int sqlite3_backup_step(sqlite3_backup *, int);
 extern int sqlite3_backup_finish(sqlite3_backup *);
 extern int sqlite3_sleep(int);
 
-int32_t pc_hd_snapshot(const char *source, const char *destination) {
+int32_t pc_hd_snapshot(const char *source, const char *destination, int32_t ro, int32_t rw) {
     sqlite3 *src = 0, *dst = 0;
     int ok = 0;
     // READONLY and READWRITE respectively, both NOFOLLOW and NOMUTEX.
-    if (sqlite3_open_v2(source, &src, 0x01008001, 0) ||
-        sqlite3_open_v2(destination, &dst, 0x01008002, 0) ||
+    if (sqlite3_open_v2(source, &src, ro, 0) ||
+        sqlite3_open_v2(destination, &dst, rw, 0) ||
         sqlite3_exec(dst, "PRAGMA journal_mode=MEMORY", 0, 0, 0)) goto done;
     sqlite3_backup *copy = sqlite3_backup_init(dst, "main", src, "main");
     if (!copy) goto done;

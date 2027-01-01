@@ -64,6 +64,7 @@ def terminal(binary):
             assert frame["id"] == tid and part["watchId"] == "full" and part["version"] == 2
             assert len(json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode()) <= 1024
             assert part["chunkIndex"] == index and not part["resumeServed"]
+            assert part["terminalColumns"] == 90, part.keys()
             assert part["fromCursor"] == len(text.encode("utf-16-le")) // 2
             text += part["data"]
             assert part["toCursor"] == len(text.encode("utf-16-le")) // 2

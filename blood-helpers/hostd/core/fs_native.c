@@ -586,3 +586,20 @@ int64_t pc_hd_fs_list_dir(int64_t fd, uint8_t *out, size_t cap) {
     }
 #endif
 }
+
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
+
+int32_t pc_hd_fs_flock(int64_t fd, int32_t acquire) {
+#ifdef _WIN32
+    OVERLAPPED pos = {0};
+    HANDLE file = (HANDLE)(intptr_t)fd;
+    if (acquire)
+        return LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                          0, MAXDWORD, MAXDWORD, &pos) != 0;
+    return UnlockFileEx(file, 0, MAXDWORD, MAXDWORD, &pos) != 0;
+#else
+    return flock((int)fd, acquire ? LOCK_EX | LOCK_NB : LOCK_UN) == 0;
+#endif
+}

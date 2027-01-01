@@ -39,7 +39,7 @@ def project(binary):
             "summary": "Check",
             "liveDescriptions": ["Review: audit"],
         },
-        "args": {"script": "phases: [{title:'Review', detail:'inspect'}]"},
+        "args": {"script": "phases: [{title: dynamic, title:'Review', detail:'inspect'}]"},
         "result": '[{"title":"Tests","summary":"passed"}]',
         "status": "success",
     }

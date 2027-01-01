@@ -148,7 +148,7 @@ priv fn quota_request(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pi
     cmd.args = spec.args.clone()
     cmd.env = .Some(provider_child.environment(spec.env, owner.search.inherited_env, .None))
     let state = Session { ticket: job.id, method: job.procedure.clone(), one_shot: true, deadline: job.deadline }
-    spawn_pipe(mut owner, mut pipes, "quota-probe", cmd, move state)?
+    spawn_pipe(mut owner, mut pipes, "quota:${job.id}", cmd, move state)?
     .Ok(.None)
 }
 

@@ -1,12 +1,12 @@
 namespace hostd_bin
 
 priv extern service Snapshot {
-    fn copy(src: std.ffi.CStr, dest: std.ffi.CStr) -> i32 = "pc_hd_snapshot"
+    fn copy(src: std.ffi.CStr, dest: std.ffi.CStr, ro: i32, rw: i32) -> i32 = "pc_hd_snapshot"
 }
 
 priv fn finalize_snapshot(path: str, custody: bool, validate: bool) -> hostdb.J
     needs { hostdb.Sqlite, hostd_core.FsNative } fails { hostdb.Fault } {
-    let conn = hostdb.Db.open(path, hostd_profile_owner.SQLITE_OPEN_RW_NOFOLLOW)?
+    let conn = hostdb.Db.open(path, hostd_db.SQLITE_OPEN_RW_NOFOLLOW)?
     defer conn.close()
     let result = hostdb.J.object()
     if validate {
@@ -51,7 +51,7 @@ priv fn copy_snapshot(source: str, path: str, custody: bool) -> hostdb.J
     let ok = provide { std.mem.Arena } {
         let src = std.ffi.CStr.from_str(source) catch { std.Malformed { .. } => fail hostdb.failed("Invalid source.") }
         let dest = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail hostdb.failed("Invalid destination.") }
-        Snapshot.copy(src, dest) == 1
+        Snapshot.copy(src, dest, hostd_db.SQLITE_OPEN_RO_NOFOLLOW, hostd_db.SQLITE_OPEN_RW_NOFOLLOW) == 1
     }
     if !ok || !matching_snapshot(path, fd) { fail hostdb.failed("SQLite backup failed.") }
     let result = finalize_snapshot(path, custody, true)?
@@ -89,7 +89,7 @@ priv fn sqlite_mode(mode: str, args: Vec<str>) -> hostdb.J
     if !(hostd_core.lstat_info(path) is .Ok(.Some(info)) && info.is_file()) { fail hostdb.failed("Expected a regular database file.") }
     path = hostd_db.normalize_lease_path(path)
     if mode == "--upgrade-plan" {
-        let conn = hostdb.Db.open(path, 0x01008001)?
+        let conn = hostdb.Db.open(path, hostd_db.SQLITE_OPEN_RO_NOFOLLOW)?
         defer conn.close()
         let current = hostdb.migrations.checked_version(conn)?
         let latest = hostdb.migrations.LATEST_SCHEMA_VERSION

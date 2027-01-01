@@ -3,7 +3,7 @@ namespace hostd_environment_proxy
 pub const MAX_ENVIRONMENTS: u64 = 1000
 pub const MAX_STORE_BYTES: u64 = 4194304
 pub const ENVIRONMENTS_FORMAT_VERSION: u64 = 1
-priv const MAX_SAFE_INT: u64 = 9007199254740991
+priv const MAX_SAFE_INT: u64 = hostd_core.MAX_SAFE_INTEGER
 
 pub fn valid_uuid_str(s: str) -> bool {
     hostd_core.valid_uuid_ir(s)

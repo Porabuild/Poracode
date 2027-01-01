@@ -174,7 +174,7 @@ priv fn drive_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: h
         if result is .Ok(false) {
             if ex.awaiting_start == id { ex.awaiting_start = "" }
             let _ = ex.operations.remove(id)
-            finish_session(ctx, mut owner, mut svc, s)
+            finish_session(ctx, mut owner, mut svc, move s)
         } else {
             owner.sessions.insert(key.to_owned(), move s)
             let _ = result?

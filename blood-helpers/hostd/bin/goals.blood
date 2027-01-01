@@ -22,6 +22,10 @@ priv fn settle_goal(ctx: hostd_http_v3.ServerContext, mut session: Session, line
 
 // The owner checks the deadline while continuing to service all streams.
 priv fn poll_goals(ctx: hostd_http_v3.ServerContext, mut owner: Owner, now: u64) {
+    if owner.pending_goals == 0 { return }
+    // Recount outstanding goals in the same pass, including after process
+    // loss or a reply consumed between ticks.
+    owner.pending_goals = 0
     for key in owner.sessions.keys() {
         if !(owner.sessions.get_view(key) is .Some(row) && row.goal.is_some()) { continue }
         let .Some(s) = owner.sessions.remove(key) else { continue }
@@ -33,7 +37,7 @@ priv fn poll_goals(ctx: hostd_http_v3.ServerContext, mut owner: Owner, now: u64)
             if s.input_revision != goal.revision || !queue_frame(mut s, "{\"type\":\"input\",\"data\":\"DQ==\"}") {
                 reply(ctx, goal.ticket, .Err(invalid("Terminal input changed before goal submission.")))
             } else { reply(ctx, goal.ticket, .Ok(.Null)) }
-        } else { continue }
+        } else { owner.pending_goals += 1; continue }
         s.goal = .None
     }
 }

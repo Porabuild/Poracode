@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import subprocess as sp
 import sys
@@ -149,7 +150,7 @@ os.execv({str(binary.with_name("poracode-git-helper"))!r},sys.argv)
             restarted = [line for line in log.read_text().splitlines() if line.startswith("--serve-v3")]
             assert len(restarted) == 2, restarted
             pid = int(restarted[1].split()[1])
-        for _ in range(100):
+        for _ in range(500):
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
@@ -175,6 +176,116 @@ def rollback(binary):
         print(binary.name, "late failure and retry OK", flush=True)
 
 
+def writer_lease(binary):
+    with tempfile.TemporaryDirectory(prefix="poracode-writer-") as home:
+        base = Path(home).resolve() / "desk"
+        root = Path(str(base) + ".host-v1")
+        env = {"HOME": home, "PATH": "/usr/bin:/bin", "DO_NOT_TRACK": "1", "PORACODE_BASE_DIR": str(base)}
+        hello = json.loads(sp.check_output([binary.with_name("poracode-hostdb-writer"), "--hello"], env=env))
+        versions = [str(hello["latestSchemaVersion"]), hello["registryDigest"]]
+        owner = sp.Popen(
+            [binary, "--own-desktop-v1", root, *versions], env=env, text=True, stdin=sp.PIPE, stdout=sp.PIPE
+        )
+        try:
+            generation = json.loads(read_line_with_timeout(owner.stdout, 5))["generation"]
+            root.mkdir()
+            (root / "host-root.json").write_text(
+                json.dumps(
+                    {
+                        "layoutVersion": 1,
+                        "profileNamespace": str(base),
+                        "dataRoot": str(root),
+                        "createdAt": "2026-01-01T00:00:00.000Z",
+                        "source": {"kind": "empty", "activation": "ready"},
+                    }
+                )
+            )
+            Path(str(base) + ".host-owner.json").write_text(
+                json.dumps(
+                    {
+                        "formatVersion": 1,
+                        "managedHostProtocol": 1,
+                        "generation": generation,
+                        "kind": "desktop",
+                        "phase": "ready",
+                        "profileNamespace": str(base),
+                        "dataRoot": str(root),
+                    }
+                )
+            )
+            Path(str(root) + ".host-owner.sqlite").touch()
+            probe = [binary, "--probe-lease", "--lease-path", str(base) + ".host-owner.sqlite"]
+            start = time.monotonic()
+            assert json.loads(sp.check_output(probe, env=env, timeout=8))["state"] == "locked"
+            elapsed = time.monotonic() - start
+            assert elapsed < 0.5, elapsed
+            args = [binary, "--own-writer-v1", root, generation, *versions]
+            writer = sp.Popen(args, env=env, text=True, stdin=sp.PIPE, stdout=sp.PIPE)
+            try:
+                writer_id = json.loads(read_line_with_timeout(writer.stdout, 2))["generation"]
+                assert writer_id and writer_id != generation
+                writer.stdin.write(writer_id + '\n{"id":1,"op":"shutdown","params":{}}\n')
+                writer.stdin.flush()
+                reply = json.loads(read_line_with_timeout(writer.stdout, 5))
+                assert reply == {"id": 1, "ok": True, "result": None}, reply
+                other = sp.run(
+                    args, env=env, input="", text=True, capture_output=True, timeout=3, check=False
+                )
+                assert other.returncode != 0 and writer.poll() is None, other
+                for path in (
+                    root / ".host-owner.sqlite",
+                    root / ".host-data.sqlite",
+                    Path(str(base) + ".host-data.sqlite"),
+                ):
+                    with closing(sqlite3.connect(path, timeout=0)) as conn:
+                        try:
+                            conn.execute("BEGIN EXCLUSIVE")
+                        except sqlite3.OperationalError as exc:
+                            assert "locked" in str(exc)
+                        else:
+                            raise AssertionError(f"unlocked before EOF: {path.name}")
+            finally:
+                stop_hostd(writer)
+            repeated = sp.run(args, env=env, input="", text=True, capture_output=True, timeout=3, check=True)
+            assert json.loads(repeated.stdout)["generation"] not in (writer_id, generation)
+            print(
+                binary.name,
+                "writer admission, legacy sibling, shutdown and EOF, probe ms",
+                round(elapsed * 1000, 3),
+            )
+        finally:
+            stop_hostd(owner)
+
+
+def audit_race(binary):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    with tempfile.TemporaryDirectory(prefix="poracode-drain-") as home:
+        root = Path(home) / "audit"
+        env = {"HOME": home, "PATH": "/usr/bin:/bin", "DO_NOT_TRACK": "1"}
+        barrier = Barrier(3)
+
+        def drain(i):
+            data = json.dumps({"v": 1, "kind": "test", "at": "now", "seq": i}) + "\n"
+            barrier.wait(timeout=5)
+            sp.run(
+                [binary, "--drain-audit-v1", root],
+                env=env,
+                input=json.dumps({"chunk": data, "maxFiles": 2, "maxBytes": 65536}),
+                text=True,
+                check=True,
+                timeout=5,
+            )
+
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(drain, range(12)))
+        assert sorted(
+            json.loads(line)["seq"] for line in (root / "remote-audit.jsonl").read_text().splitlines()
+        ) == list(range(12))
+        print(binary.name, "concurrent audit creation and append OK")
+
+
 def snapshots(binary):
     with tempfile.TemporaryDirectory(prefix="poracode-snapshots-") as tmp:
         home = Path(tmp)
@@ -198,16 +309,21 @@ def snapshots(binary):
         with closing(sqlite3.connect(db)) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("CREATE TABLE app_state(key TEXT PRIMARY KEY, value TEXT)")
-            for version, required in [(80, True), (81, False)]:
+            registry = (
+                Path(__file__).resolve().parents[2] / "hostdb-writer/migrations/registry.blood"
+            ).read_text()
+            latest = int(re.search(r"LATEST_SCHEMA_VERSION: i64 = (\d+)", registry)[1])
+            forward = max(map(int, re.findall(r"Migration \{ version: (\d+),[^\n]*forward: true", registry)))
+            for version, required in [(forward - 1, True), (latest, False)]:
                 conn.execute("INSERT OR REPLACE INTO app_state VALUES('schema_version', ?)", (str(version),))
                 conn.commit()
                 assert run("--upgrade-plan", db)["backupRequired"] is required
             copy = ["--backup-database", "--database", db, "--destination", dest]
-            assert run(*copy)["schemaVersion"] == 81
+            assert run(*copy)["schemaVersion"] == latest
             run(*copy, expected=1)
             assert run("--checkpoint-snapshot", "--database", dest)["ok"]
             with closing(sqlite3.connect(dest)) as saved:
-                assert saved.execute("SELECT value FROM app_state").fetchone()[0] == "81"
+                assert saved.execute("SELECT value FROM app_state").fetchone()[0] == str(latest)
                 assert saved.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
         print(binary.name, "WAL backup, exclusive destination and migration plan OK", flush=True)
 
@@ -215,6 +331,8 @@ def snapshots(binary):
 if __name__ == "__main__":
     for arg in sys.argv[1:]:
         image = Path(arg).resolve()
+        writer_lease(image)
+        audit_race(image)
         snapshots(image)
         tokens(image)
         admission(image, "--own-desktop-v1")

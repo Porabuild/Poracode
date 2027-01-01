@@ -9,18 +9,26 @@ priv fn result_field(raw: str, prefix: str) -> str {
 }
 
 priv fn literal_field(raw: str, key: str) -> str {
-    let pos = raw.find(key) catch { NotFound { .. } => return "" }
-    let rest = raw[pos + key.len()..raw.len()].trim()
-    if !rest.starts_with(":") { return "" }
-    let value = rest[1..rest.len()].trim()
-    if value.is_empty() { return "" }
-    let quote = value.byte(0)
-    if quote != 34 && quote != 39 && quote != 96 { return "" }
-    let escaped = false
-    for i in 1..value.len() {
-        let c = value.byte(i)
-        if c == quote && !escaped { return value[1..i].trim() }
-        escaped = !escaped && c == 92
+    if key.is_empty() { return "" }
+    let at: u64 = 0
+    while at + key.len() <= raw.len() {
+        let pos = raw[at..raw.len()].find(key) catch { NotFound { .. } => break }
+        at += pos + key.len()
+        while at < raw.len() && std.text.is_ascii_space(raw.byte(at)) { at += 1 }
+        if at == raw.len() || raw.byte(at) != 58 { continue }
+        at += 1
+        while at < raw.len() && std.text.is_ascii_space(raw.byte(at)) { at += 1 }
+        if at == raw.len() { break }
+        let quote = raw.byte(at)
+        if quote != 34 && quote != 39 && quote != 96 { continue }
+        at += 1
+        let escaped = false
+        for i in at..raw.len() {
+            let c = raw.byte(i)
+            if c == quote && !escaped { return raw[at..i].trim() }
+            escaped = !escaped && c == 92
+        }
+        break
     }
     ""
 }

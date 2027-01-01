@@ -138,7 +138,6 @@ priv fn launch_turn(svc: HostAdminService, body: hostdb.J)
     defer svc.owner.with_mutex { mut state => state.release_prepare_in_project(pid) }
     let launch = body.clone()
     let controlled = launch.lift("controlled")
-    if launch.has("sources") && attach_files(svc, mut launch) is .Err(reason) { return .Err((reason, true)) }
     let checkouts: Option<PreparedCheckouts> = .None
     if body.has("repositories") {
         launch.drop("repositories")
@@ -148,6 +147,15 @@ priv fn launch_turn(svc: HostAdminService, body: hostdb.J)
         }
     }
     let tid = launch.text_at("threadId")
+    let files: Option<RunFiles> = if launch.has("sources") {
+        match attach_files(svc, mut launch) {
+            .Ok(saved) => .Some(saved),
+            .Err(reason) => {
+                if checkouts is .Some(plan) { undo_checkouts(svc, plan.rows, plan.folder, plan.rows.len(), false) }
+                return .Err((reason, true))
+            },
+        }
+    } else { .None }
     let (reason, uncertain) = match hostd_repositories.call_owner(svc.owner, if controlled is .Bool(true) { "startControlledRun" } else { "startThread" }, launch) {
         .Ok(reply) => {
             if reply.is_true("ok") && reply.is_text("threadId", tid) && opt_str(reply, "terminalInstanceId").is_some() {
@@ -159,8 +167,12 @@ priv fn launch_turn(svc: HostAdminService, body: hostdb.J)
     }
     // A resumed thread may already belong to another caller. Only a
     // freshly allocated thread ID authorizes closing without an instance.
-    if !body.is_true("createIfMissing") { return .Err((reason, !uncertain)) }
+    if !body.is_true("createIfMissing") {
+        if !uncertain && files is .Some(saved) { rollback_files(saved) }
+        return .Err((reason, !uncertain))
+    }
     let retired = confirm_close(svc, tid) is .Ok(true)
+    if retired && !uncertain && files is .Some(saved) { rollback_files(saved) }
     if retired && checkouts is .Some(plan) && discard_run_draft(svc, plan.launch) {
         undo_checkouts(svc, plan.rows, plan.folder, plan.rows.len(), false)
     }
@@ -196,13 +208,9 @@ priv fn start_run(svc: HostAdminService, id: str, now: u64) -> Result<hostdb.J, 
                 reason = take_chars(redact_diagnostic_line(message), 900)
             },
             .Ok(started) => {
-                svc.runs.with_mutex { mut reg => {
-                    if reg.jobs.remove(id) is .Some(job) {
-                        job.instance = started.text_at("terminalInstanceId")
-                        reg.jobs.insert(id.clone(), move job)
-                    }
-                } }
+                svc.runs.with_mutex { mut reg => set_run_instance(mut reg, id, started.text_at("terminalInstanceId")) }
                 state = follow_turn(svc, id, after, epoch)
+                svc.runs.with_mutex { mut reg => set_run_instance(mut reg, id, "") }
                 // Scope close to the exact instance that accepted this prompt.
                 let close = hostdb.record([("threadId", .Str(tid.clone())),
                     ("terminalInstanceId", started.copy_at("terminalInstanceId"))])

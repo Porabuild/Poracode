@@ -72,10 +72,13 @@ priv fn disclosure(items: [hostdb.J]) -> Result<hostdb.J, str> {
         let fields = hostdb.J.array()
         let preview: Vec<str> = []
         for key in item.keys() {
+            let skipped = key == label || details.contains(key)
+            let preview_needed = summary.is_empty() && preview.len() < 3
+            if skipped && !preview_needed { continue }
             let v = item.copy_at(key)
             let text = workflow_display(v)
-            if preview.len() < 3 { preview.push("$key: $text") }
-            if key == label || details.contains(key) { continue }
+            if preview_needed { preview.push("$key: $text") }
+            if skipped { continue }
             if fields.len() >= 4096 || hostd_core.utf16_len(text) > 1048576 { return .Err("too_large") }
             fields.push(hostdb.record([("label", .string(key)), ("text", .Str(text)), ("kind", .Str(if v.as_str().is_some() { "text" } else { "code" }))]))
         }

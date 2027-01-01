@@ -40,12 +40,11 @@ priv fn normalize_project_summary(summary: hostdb.J) -> Result<hostdb.J, str> {
 
 priv fn derive_location(input_path: str) -> hostdb.J {
     let loc = hostdb.J.object()
-    if input_path.starts_with("\\\\wsl.localhost\\") || input_path.starts_with("\\\\wsl$\\") {
-        let rest = if input_path.starts_with("\\\\wsl.localhost\\") {
-            input_path[16..input_path.len()].clone()
-        } else {
-            input_path[7..input_path.len()].clone()
-        }
+    let normalized = input_path.replace("/", "\\")
+    let lower = std.text.ascii_lower_str(normalized)
+    if lower.starts_with("\\\\wsl.localhost\\") || lower.starts_with("\\\\wsl$\\") {
+        let start = if lower.starts_with("\\\\wsl.localhost\\") { 16u64 } else { 7u64 }
+        let rest = normalized[start..normalized.len()].clone()
         let (distro, tail) = match (try rest.find("\\")).ok() {
             .Some(pos) => (rest[0..pos].clone(), rest[pos + 1..rest.len()].clone()),
             .None => (rest, ""),

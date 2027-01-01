@@ -94,7 +94,7 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
         return .Err(hostd_repositories.domain_err(409, "generation_mismatch", "The terminal has changed."))
     }
     if s.closing && job.procedure != "readTerminalSnapshot" && job.procedure != "readTerminalScrollback" {
-        if job.procedure == "closeThread" { return .Ok(.Some(.Null)) }
+        if job.procedure == "closeThread" || job.procedure == "readControlledRequest" { return .Ok(.Some(.Null)) }
         return .Err(invalid("Session is closing."))
     }
     let controlled = job.procedure == "answerControlledRequest" || job.procedure == "readControlledRequest"
@@ -117,6 +117,7 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
                 if !queue_frame(mut s, frame) { return .Err(failed("Provider input queue full.")) }
                 pending.rpc = id
                 s.goal = .Some(pending)
+                owner.pending_goals += 1
                 return .Ok(.None)
             },
             .Terminal { text, delay } => {
@@ -124,6 +125,7 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
                 pending.submit = hostd_core.now_unix_ms() + delay
                 pending.revision = s.input_revision
                 s.goal = .Some(pending)
+                owner.pending_goals += 1
                 return .Ok(.None)
             },
             .Prompt(text) => {
@@ -136,12 +138,12 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     }
     match op {
         "readControlledRequest" => {
-            if s.requests.is_empty() { return .Ok(.Some(.Null)) }
+            if s.requests.is_empty() || s.requests[0].has("replyTicket") { return .Ok(.Some(.Null)) }
             let request = s.requests[0]
             return .Ok(.Some(hostdb.record([("requestToken", request.copy_at("requestToken")),
                 ("requestType", request.copy_at("requestType")), ("payload", request.copy_at("payload"))])))
         },
-        "answerControlledRequest" | "resolveThreadServerRequest" => return resolve_request(ctx, mut svc, mut s, job.payload, controlled),
+        "answerControlledRequest" | "resolveThreadServerRequest" => return resolve_request(ctx, mut svc, mut s, job, controlled),
         "closeThread" => {
             s.closing = true
             s.deadline = hostd_core.now_unix_ms() + if s.sidecar { 250 } else if s.structured { 0 } else { 1500 }
@@ -174,6 +176,7 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
                 s.steering_prompt = .Null
                 s.steering_item = ""
             }
+            if !cancel_pending_requests(ctx, mut svc, mut s, true) { return .Err(failed("Cannot cancel provider requests.")) }
             if s.interrupting { return .Ok(.Some(.Null)) }
             if s.sidecar {
                 if !queue_frame(mut s, supervisor_host_providers.sidecar_stop(s.instance, false)) { return .Err(failed("Input queue full.")) }
@@ -190,13 +193,20 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
             let data = std.text.from_utf8_lossy(s.tail)
             if job.procedure == "readTerminalScrollback" { return .Ok(.Some(.Str(data))) }
             let from = s.cursor.saturating_sub(hostd_core.utf16_len(data))
-            return .Ok(.Some(hostdb.record([("generation", .Str(s.instance.clone())),
-                ("fromCursor", .Int(from.to_i64())), ("toCursor", .Int(s.cursor.to_i64())), ("data", .Str(data)), ("processState", .Str("running")),
-                ("terminalSize", hostdb.record([("cols", .Int(s.cols.to_i64())), ("rows", .Int(s.rows.to_i64()))]))])))
+            let snapshot = hostdb.record([("generation", .Str(s.instance.clone())),
+                ("fromCursor", .unsigned(from)), ("toCursor", .unsigned(s.cursor)), ("data", .Str(data)), ("processState", .Str("running")),
+                ("terminalSize", hostdb.record([("cols", .unsigned(s.cols)), ("rows", .unsigned(s.rows))]))])
+            let widths = s.widths.snapshot(from.to_i64(), s.cursor.to_i64())
+            if hostdb.writes.any_known(widths) { snapshot.set("columnChanges", hostdb.writes.changes_json(widths)) }
+            s.boundaries.retain { mark => (mark.unsigned_at("fromCursor") ?? 0) >= from }
+            if !s.boundaries.is_empty() { snapshot.set("generationBoundaries", .Arr(s.boundaries.clone())) }
+            return .Ok(.Some(snapshot))
         },
         _ => {
             if !s.started || (s.structured && job.procedure == "writeTerminal") { return .Err(invalid("Session not ready.")) }
             let data = job.payload.owned_at("prompt") ?? job.payload.owned_at("data") ?? job.payload.owned_at("input") ?? job.payload.owned_at("text") ?? ""
+            if job.procedure == "sendThreadInput" { s.user_item = job.payload.owned_at("userMessageItemId") ?? "" }
+            defer { s.user_item = "" }
             send_input(ctx, mut s, mut svc, data)?
             if s.structured { let _ = publish_status(ctx, tid, "working", .None) }
         },
@@ -217,6 +227,8 @@ priv fn publish_output(ctx: hostd_http_v3.ServerContext, mut s: Session, bytes: 
         s.tail = s.tail[cut..s.tail.len()].to_vec()
     }
     if s.login || !s.schedule_run.is_empty() { return true }
+    s.widths.record_changes(from.to_i64(), s.cursor.to_i64(),
+        [hostdb.writes.ColumnChange { from: from.to_i64(), columns: .Some(s.cols.to_i64()) }])
     let ev = hostdb.record([("type", .Str("thread-output")), ("threadId", .Str(s.thread.clone())), ("data", .Str(data)),
         ("fromCursor", .Int(from.to_i64())), ("outputLength", .Int(s.cursor.to_i64())),
         ("terminalInstanceId", .Str(s.instance.clone())), ("terminalColumns", .Int(s.cols.to_i64()))])

@@ -3,7 +3,7 @@ namespace hostd_bin
 // One private SQLite temporary database per stdio session. SQLite removes
 // the scratch file on close and FULL auto-vacuum returns deleted pages.
 priv const SPILL_LIMIT: u64 = 25165824
-priv const SPILL_MAX_SEQ: u64 = 9007199254740991
+priv const SPILL_MAX_SEQ: u64 = hostd_core.MAX_SAFE_INTEGER
 
 priv fn read_spill(size: u64) -> Result<Option<Vec<u8>>, str> needs { hostd_core.SignalNative } {
     let out = Vec.filled<u8>(size, 0)

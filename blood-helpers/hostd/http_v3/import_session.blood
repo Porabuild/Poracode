@@ -24,28 +24,38 @@ priv fn import_session(ctx: ServerContext, body: hostdb.J, now: u64) -> Result<h
         ("config", config), ("sessionRef", reference), ("status", .Str("inactive")), ("attention", .Str("none")),
         ("canResumeWithConfig", .Bool(true)), ("archived", .Bool(false)), ("done", .Bool(false)), ("starred", .Bool(false)),
         ("createdAt", .string(stamp)), ("updatedAt", .Str(stamp))])
-    let path = ctx.db.with_mutex { mut db => db.path.clone() }
     let tid = body.text_at("threadId")
-    if (try commit_import(path, thread, tid, now, messages)) is .Err(_) {
-        return .Err(hostd_repositories.domain_err(500, "session_import_failed", "Session import failed."))
-    }
-    ctx.bus.with_mutex { mut bus => hostd_repositories.publish_threads_changed(mut bus, [tid], false) }
-    .Ok(hostdb.record([("ok", .Bool(true))]))
+    ctx.db.with_mutex { mut db => {
+        let result = commit_import(db.conn_handle(), thread, tid, now, messages) catch {
+            hostdb.Fault { .. } => return .Err(hostd_repositories.domain_err(500, "session_import_failed", "Session import failed."))
+        }
+        if result is .Some(err) { return .Err(err) }
+        ctx.bus.with_mutex { mut bus => hostd_repositories.publish_threads_changed(mut bus, [tid], false) }
+        .Ok(hostdb.record([("ok", .Bool(true))]))
+    } }
 }
 
-// A connection scoped to the owner's request uses SQLite's WAL writer
-// lock. Ordinary reads on the shared connection retain the prior snapshot.
-// Revalidate after taking the writer lock. No pending thread or journal
-// marker can escape, even if a later batch fails or the process exits.
-priv fn commit_import(path: str, thread: hostdb.J, tid: str, now: u64, messages: Vec<(bool, str)>)
-    needs { hostdb.Engine } fails { hostdb.Fault } {
-    let conn = hostdb.Db.open(path, 0x8002)?
-    defer conn.close()
-    hostdb.migrations.configure(conn)?
+// Keep the owner's sole writer for the transaction. A competing runtime
+// batch waits for the mutex instead of exhausting its SQLite busy timeout.
+// A lost admission race is a definite refusal, so its receipt is retryable.
+priv fn commit_import(conn: hostdb.Db, thread: hostdb.J, tid: str, now: u64, messages: Vec<(bool, str)>)
+    -> Option<hostd_repositories.DomainError> needs { hostdb.Engine } fails { hostdb.Fault } {
     conn.begin()?
     defer conn.finish()
-    if conn.has_thread(tid)? || !conn.has_project(thread.text_at("projectId"))? { fail hostdb.failed("Import target changed") }
-    hostdb.writes.validate_import(conn, thread)?
+    if !conn.has_project(thread.text_at("projectId"))? {
+        return .Some(hostd_repositories.domain_err(404, "project_not_found", "Project not found."))
+    }
+    if conn.has_thread(tid)? {
+        return .Some(hostd_repositories.domain_err(409, "thread_already_exists", "Thread already exists."))
+    }
+    hostdb.writes.validate_import(conn, thread) catch {
+        f => {
+            if f.message == "Session already imported" {
+                return .Some(hostd_repositories.domain_err(409, "session_already_imported", "Session already imported."))
+            }
+            fail f
+        }
+    }
     hostdb.writes.upsert_thread_row(conn, thread, .Int(0 - now.to_i64()), hostdb.writes.UpsertOptions {})?
     let _ = conn.run("INSERT INTO main_created_threads (thread_id) VALUES (?)", [.Text(tid)])?
     let events: Vec<hostdb.J> = []
@@ -71,4 +81,5 @@ priv fn commit_import(path: str, thread: hostdb.J, tid: str, now: u64, messages:
         }
     }
     conn.commit()?
+    .None
 }

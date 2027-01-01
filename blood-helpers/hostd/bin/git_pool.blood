@@ -4,7 +4,7 @@ namespace hostd_bin
 // pipe. A later request gets a fresh child and an independent request id.
 priv fn park_git(mut owner: Owner, mut session: Session, line: str, now: u64) -> bool {
     let .Some(class) = session.git_class else { return false }
-    if session.ticket != 0 || !session.input.is_empty() { return false }
+    if session.ticket != 0 || !session.input.is_empty() || session.pending.buffered_len() != 0 { return false }
     let .Some(response) = hostdb.read_json(line) else { return false }
     if response.unsigned_at("id") != .Some(session.git_id) || !response.is_true("ok") { return false }
     for key in owner.sessions.keys() {

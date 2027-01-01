@@ -1,22 +1,10 @@
-#include <stdint.h>
+// UPSTREAM(blood/static-msvc-crt): keep native declarations on the static CRT.
 #ifdef _WIN32
+#undef _DLL
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#else
-#include <sys/file.h>
 #endif
-
-int32_t pc_hd_audit_lock(int64_t fd, int32_t acquire) {
-#ifdef _WIN32
-    OVERLAPPED pos = {0};
-    HANDLE file = (HANDLE)(intptr_t)fd;
-    if (acquire)
-        return LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-                          0, MAXDWORD, MAXDWORD, &pos) != 0;
-    return UnlockFileEx(file, 0, MAXDWORD, MAXDWORD, &pos) != 0;
-#else
-    return flock((int)fd, acquire ? LOCK_EX | LOCK_NB : LOCK_UN) == 0;
-#endif
-}
+#include <stdint.h>
 
 uint64_t pc_hd_process_ticks(uint32_t pid) {
 #ifdef _WIN32
@@ -25,7 +13,9 @@ uint64_t pc_hd_process_ticks(uint32_t pid) {
     if (!process) return 0;
     BOOL ok = GetProcessTimes(process, &created, &exited, &kernel, &user);
     CloseHandle(process);
-    if (ok) return ((uint64_t)created.dwHighDateTime << 32) | created.dwLowDateTime;
+    // FILETIME starts in 1601, .NET DateTime ticks in year 1.
+    if (ok) return (((uint64_t)created.dwHighDateTime << 32) | created.dwLowDateTime)
+                   + 504911232000000000ULL;
 #else
     (void)pid;
 #endif

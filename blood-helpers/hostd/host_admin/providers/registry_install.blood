@@ -19,15 +19,23 @@ priv fn package_instance(agent: hostdb.J, id: str, previous: hostdb.J) -> Result
     let config = build_custom_config(.Some(hostdb.record([("binary", .string(runner)), ("args", args)])))?
     let version = agent.owned_at("version") ?? "0.0.0"
     supervisor_host_core.validate_install_component(version)?
+    let wsl = previous.copy_at("config").copy_at("environmentCommands").copy_at("wsl")
+    if wsl.is_object() && wsl.len() > 0 {
+        let native = hostdb.record([("binary", config.copy_at("binary")), ("args", config.copy_at("args"))])
+        config.set("environmentCommands", hostdb.record([("native", native), ("wsl", wsl)]))
+    }
     let instance = hostdb.record([("id", .string(id)), ("driver", .Str(CUSTOM_ACP_DRIVER)), ("enabled", .Bool(true)),
         ("displayName", .Str(agent.owned_at("name") ?? id.clone())), ("version", .Str(version)), ("config", config)])
+    if previous.has("authAcknowledged") { instance.set("authAcknowledged", previous.copy_at("authAcknowledged")) }
     let env = package.copy_at("env")
     let saved = previous.copy_at("environment")
     let merged = if saved.is_object() { saved } else { hostdb.J.object() }
     for key in env.keys() {
         let _ = validate_env_name(key)?
-        if merged.copy_at(key).is_true("sensitive") { continue }
         if env.owned_at(key) is .Some(value) {
+            let _ = validate_env_value(value)?
+            refuse_stored_ciphertext(value)?
+            if merged.copy_at(key).is_true("sensitive") { continue }
             merged.set(key, hostdb.record([("value", .Str(value)), ("sensitive", .Bool(false))]))
         }
     }

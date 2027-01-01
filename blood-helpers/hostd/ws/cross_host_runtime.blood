@@ -1,6 +1,6 @@
 namespace hostd_ws
 
-priv const MAX_SAFE_INT: u64 = 9007199254740991
+priv const MAX_SAFE_INT: u64 = hostd_core.MAX_SAFE_INTEGER
 
 priv fn has_exact_fields(obj: hostdb.J, required: [str], optional: [str]) -> bool {
     if !obj.is_object() { return false }

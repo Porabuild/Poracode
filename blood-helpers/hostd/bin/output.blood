@@ -19,6 +19,7 @@ priv fn started(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_provi
     }
     if s.agent && !publish_status(ctx, s.thread, if s.prompt.is_empty() { "idle" } else { "working" }, move reference) { return false }
     s.prompt = ""
+    s.user_item = ""
     s.started = true
     s.deadline = 0
     reply(ctx, s.ticket, .Ok(session_result(s)))
@@ -51,6 +52,7 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
             let .Some(event) = hostdb.read_json(raw) else { return false }
             let kind = event.owned_at("type") ?? ""
             if kind == "control_ack" && s.sidecar {
+                if !settle_sidecar_request(ctx, mut svc, mut s, event) { return false }
                 if s.steer_ticket != 0 && event.is_text("id", "poracode-steer-${s.steer_ticket}") {
                     settle_steer(ctx, mut s, mut svc, if event.is_true("accepted") { .Accepted } else { .Rejected })
                 }
@@ -81,8 +83,13 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                 if !command_event(ctx, mut svc, mut s, event) { return false }
                 continue
             }
-            if kind == "request.opened" && !s.sidecar {
+            if kind == "request.resolved" && s.sidecar {
+                if !settle_sidecar_request(ctx, mut svc, mut s, event) { return false }
+                continue
+            }
+            if kind == "request.opened" {
                 if !open_request(ctx, mut svc, mut s, move event) { return false }
+                if s.interrupting && !cancel_pending_requests(ctx, mut svc, mut s, true) { return false }
                 continue
             }
             let completed = kind == "turn_completed" || kind == "turn_error" || kind == "turn.completed"
@@ -91,12 +98,15 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                 let delta = event.owned_at("text") ?? event.text_at("delta")
                 s.summary = hostd_http_v3.automation_summary(s.summary, delta)
             }
+            let failed_turn = kind == "turn_error" || event.is_text("state", "failed") || event.is_text("state", "error")
+            if completed {
+                if !cancel_pending_requests(ctx, mut svc, mut s, false) { return false }
+                let stopped = failed_turn || event.is_text("state", "interrupted") || event.is_text("state", "cancelled")
+                if !finish_commands(ctx, mut svc, mut s, stopped) { return false }
+            }
             if !persist_event(ctx, mut svc, mut s, event) { return false }
             if completed {
-                s.requests.clear()
-                s.commands = Map.new()
                 svc.clear_live_turn(s.thread)
-                let failed_turn = kind == "turn_error" || event.is_text("state", "failed") || event.is_text("state", "error")
                 if !s.schedule_run.is_empty() {
                     hostd_http_v3.settle_automation(ctx, s.schedule_run, .Running, if failed_turn { 1 } else { 0 }, s.summary, now, false)
                     s.schedule_run = ""
@@ -155,8 +165,10 @@ priv fn uncertain_steer(ctx: hostd_http_v3.ServerContext, ticket: u64) {
 }
 
 priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
-    mut svc: supervisor_host_providers.ThreadSessionService, session: Session)
+    mut svc: supervisor_host_providers.ThreadSessionService, move session: Session)
     needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
+    // Settle pending prompts before retirement closes the abandoned turn.
+    let _ = cancel_pending_requests(ctx, mut svc, mut session, false)
     if !session.followups.is_empty() || !session.pending_steer.is_null() {
         let empty = Session { ticket: 0, thread: session.thread.clone() }
         if !session.followups.is_empty() { publish_queue(ctx, empty) }

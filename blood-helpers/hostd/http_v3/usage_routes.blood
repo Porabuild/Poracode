@@ -33,7 +33,7 @@ priv fn public_snapshot(row: hostdb.J, estimates: bool) -> Option<hostdb.J> {
         _ => return .None,
     }
     let fetched = row.unsigned_at("fetchedAt")?
-    if fetched > 9007199254740991 { return .None }
+    if fetched > hostd_core.MAX_SAFE_INTEGER { return .None }
     let out = usage_fields(row, ["providerId", "status", "fetchedAt", "rateLimitedUntil", "plan", "authenticatedAs"])
     let windows = hostdb.J.array()
     for w in row.array_at("windows")? {
@@ -139,7 +139,7 @@ priv fn provider_usage(ctx: ServerContext, payload: hostdb.J, refresh: bool)
     let estimates = !disabled && usage.bool_at("autoRefresh") != .Some(false) &&
         usage.is_true("showEstimatedCost") && profile_env(ctx, "PORACODE_MOCK_AGENTS") != .Some("1")
     let quota_id = hostd_http_v3.providers.live_quota_id()
-    if refresh && includes_string(payload.copy_at("providerIds"), quota_id)
+    if refresh && (!payload.has("providerIds") || includes_string(payload.copy_at("providerIds"), quota_id))
         && !includes_string(usage.copy_at("disabledProviders"), quota_id) && profile_env(ctx, "PORACODE_MOCK_AGENTS") != .Some("1") {
         let live = hostd_repositories.call_owner(ctx.removals, "readLiveQuota", hostdb.J.object())?
         let .Some(snap) = public_snapshot(live, false) else { return .Err(bridge_failure("Invalid provider quota.")) }

@@ -1,8 +1,8 @@
 namespace hostd_execd_recovery
 
 // SQLITE_OPEN_NOFOLLOW (0x01000000) | SQLITE_OPEN_NOMUTEX (0x8000) | RO (1) or RW (2).
-pub const OPEN_NOFOLLOW_RO: i32 = 0x01008001
-pub const OPEN_NOFOLLOW_RW: i32 = 0x01008002
+pub const OPEN_NOFOLLOW_RO: i32 = hostd_db.SQLITE_OPEN_RO_NOFOLLOW
+pub const OPEN_NOFOLLOW_RW: i32 = hostd_db.SQLITE_OPEN_RW_NOFOLLOW
 
 pub fn regular_file(path: str) -> Result<bool, str> needs { std.sys.Fs } {
     match try std.sys.Fs.lstat(path) {
