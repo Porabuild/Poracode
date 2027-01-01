@@ -11,7 +11,12 @@ import "./sharedMessages";
 // resolve on the very first render — no flash of empty UI before a catalog
 // loads. Other locales are imported on demand by `dynamicActivate`.
 i18n.load(SOURCE_LOCALE, sourceMessages);
-i18n.activate(SOURCE_LOCALE);
+function activate(locale: SupportedLocale) {
+  if (typeof document !== "undefined") document.documentElement.lang = locale;
+  i18n.activate(locale);
+}
+activate(SOURCE_LOCALE);
+let activation = 0;
 
 const loaded = new Set<SupportedLocale>([SOURCE_LOCALE]);
 
@@ -21,12 +26,13 @@ const loaded = new Set<SupportedLocale>([SOURCE_LOCALE]);
  * with the already-active locale.
  */
 export async function dynamicActivate(locale: SupportedLocale): Promise<void> {
+  const request = ++activation;
   if (!loaded.has(locale)) {
     const { messages } = await import(`../locales/${locale}/messages.po`);
     i18n.load(locale, messages);
     loaded.add(locale);
   }
-  i18n.activate(locale);
+  if (request === activation) activate(locale);
 }
 
 // Mirrors the localStorage key in sharedSettingsStore. Read directly here so the

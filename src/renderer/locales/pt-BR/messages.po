@@ -204,6 +204,11 @@ msgstr "{0, plural, one {plano} many {planos} other {planos}}"
 msgid "{0, plural, one {target} other {targets}}"
 msgstr "{0, plural, one {alvo} other {alvos}}"
 
+#. placeholder {0}: members.size
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "{0, plural, one {This permanently deletes # thread.} other {This permanently deletes # threads.}}"
+msgstr "{0, plural, one {Isso exclui permanentemente # tópico.} other {Isso exclui permanentemente # tópicos.}}"
+
 #. placeholder {0}: props.checkpointGuard.sharedThreadCount
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "{0, plural, other {# other chats use this same tree. File restore could overwrite their changes.}}"
@@ -675,6 +680,10 @@ msgstr "{count, plural, one {# execução de subagente} other {# execuções de 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "{count, plural, one {# execução de workflow} other {# execuções de workflows}} esta semana"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "{count} changed files"
+msgstr "{count} arquivos alterados"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -1762,6 +1771,10 @@ msgstr "Adicione arquivos, solte aqui ou cole uma imagem"
 msgid "Add folder"
 msgstr "Adicionar pasta"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Add local line note"
+msgstr "Adicionar nota local à linha"
+
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 msgid "Add marketplace"
 msgstr "Adicionar marketplace"
@@ -1778,6 +1791,10 @@ msgstr "Adicionar modelo"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Add model…"
 msgstr "Adicionar modelo…"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Add note"
+msgstr "Adicionar nota"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Add one manually or import from another agent."
@@ -4120,6 +4137,10 @@ msgstr "Escolher arquivo…"
 msgid "Choose import destination"
 msgstr "Escolher destino da importação"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Choose option"
+msgstr "Escolher opção"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Choose or enter a model ID"
 msgstr "Escolha ou insira um ID de modelo"
@@ -4401,6 +4422,7 @@ msgstr "Clonando…"
 
 #: src/renderer/components/common/BottomSheet.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/common/Modal.tsx
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
@@ -5510,6 +5532,14 @@ msgstr "Cookies"
 msgid "Copied"
 msgstr "Copiado"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Copied link"
+msgstr "Link copiado"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Copied number"
+msgstr "Número copiado"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copied raw TCP address + connect ticket (LAN only) — send the ticket as the first line."
 msgstr "Endereço TCP bruto + ticket de conexão copiado (somente LAN) — envie o ticket como primeira linha."
@@ -5884,6 +5914,10 @@ msgstr "Não foi possível instalar {0}."
 msgid "Couldn't list repositories."
 msgstr "Não foi possível listar os repositórios."
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Couldn't load branches."
+msgstr "Não foi possível carregar as branches."
+
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 msgid "Couldn’t load earlier messages"
 msgstr "Não foi possível carregar as mensagens anteriores"
@@ -5943,6 +5977,10 @@ msgstr "Não foi possível ler as branches."
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Couldn't save memory."
 msgstr "Não foi possível salvar a memória."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Couldn't save project notes."
+msgstr "Não foi possível salvar as notas do projeto."
 
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Couldn't save the shortcut."
@@ -6500,6 +6538,10 @@ msgstr "Equipe de depuração"
 msgid "Decline"
 msgstr "Recusar"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Decrease"
+msgstr "Diminuir"
+
 #: src/renderer/components/providers/settings/ClaudeProfileSettingsModel.ts
 msgid "DeepSeek"
 msgstr "DeepSeek"
@@ -6614,6 +6656,7 @@ msgstr "Delegue o trabalho a outros agentes de IA."
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/repositories/RemoveThreadsDialog.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
@@ -7085,10 +7128,18 @@ msgstr "Dite prompts em vez de digitá-los"
 msgid "Dictation preview"
 msgstr "Pré-visualização do ditado"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Diff"
+msgstr "Diferenças"
+
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Diff options"
 msgstr "Opções de diff"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Diff stats unavailable — retrying"
+msgstr "Estatísticas de diferenças indisponíveis, tentando novamente"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Differs on {names}"
@@ -8000,6 +8051,10 @@ msgstr "Insira um caminho absoluto de projeto válido."
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "Insira uma URL HTTP ou HTTPS válida."
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Enter a valid name."
+msgstr "Insira um nome válido."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Enter a valid project name."
 msgstr "Insira um nome de projeto válido."
@@ -8120,6 +8175,10 @@ msgstr "Erros"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "Término est. {endTimeText} (~{remainingText} restantes)"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Estimate completion"
+msgstr "Estimar conclusão"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Estimate cost from local logs at public API rates."
@@ -8136,6 +8195,14 @@ msgstr "Estimado com preços de tabela. Parte do uso não tem preço conhecido."
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "As estimativas aplicam tarifas de lista de API em USD datadas e salvas por milhão de tokens e excluem assinaturas, descontos, ferramentas e impostos."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Estimating…"
+msgstr "Estimando…"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "ETA"
+msgstr "Conclusão prevista"
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9053,6 +9120,14 @@ msgstr "Nome da pasta"
 msgid "Folder not found"
 msgstr "Pasta não encontrada"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Folder path"
+msgstr "Caminho da pasta"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Folder path on the project's machine"
+msgstr "Caminho da pasta na máquina do projeto"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
@@ -9330,6 +9405,10 @@ msgstr "O Gemini executa este perfil com GEMINI_CLI_HOME apontando para o diret�
 msgid "General"
 msgstr "Geral"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Generate"
+msgstr "Gerar"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Generate commit message"
 msgstr "Gerar mensagem de commit"
@@ -9454,6 +9533,10 @@ msgstr "Estrelas no GitHub"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "O limite de requisições do GitHub foi atingido. Tente novamente mais tarde."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
+msgstr "Arquivos gitignorados para copiar do projeto principal para cada nova árvore de trabalho. Padrões estilo Gitignore, um por linha (por exemplo, .env.*)."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
@@ -10410,6 +10493,10 @@ msgstr "Bloco HTML incompleto. Exibindo apenas o código-fonte."
 msgid "Incomplete visual block. Showing source only."
 msgstr "Bloco de visualização incompleto. Exibindo apenas o código-fonte."
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Increase"
+msgstr "Aumentar"
+
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Indexing saved messages…"
 msgstr "Indexando mensagens salvas…"
@@ -10870,6 +10957,10 @@ msgstr "Tarefas"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "JSON"
 msgstr "JSON"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Judge with AI"
+msgstr "Avaliar com IA"
 
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Judging…"
@@ -11871,6 +11962,10 @@ msgstr "As rotas manuais substituem o roteamento aprendido quando todas as tags 
 msgid "Mark {0} done"
 msgstr "Marcar {0} como concluído"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Mark {0} viewed"
+msgstr "Marcar {0} como visto"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Mark All Done"
@@ -12335,6 +12430,10 @@ msgstr "As alterações do vencedor do experimento foram mescladas em {sourceBra
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Merging is blocked"
 msgstr "A mesclagem está bloqueada"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Merging winner…"
+msgstr "Mesclando o vencedor…"
 
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
 msgid "Message actions"
@@ -13765,6 +13864,10 @@ msgstr "Ainda não há resultados."
 msgid "No retries"
 msgstr "Sem novas tentativas"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "No review guide yet."
+msgstr "Ainda não há guia de revisão."
+
 #: src/renderer/views/PullRequestsOverlay/summary/RailReviewers.tsx
 msgid "No reviewers requested"
 msgstr "Nenhum revisor solicitado"
@@ -13829,6 +13932,10 @@ msgstr "Nenhuma fala detectada."
 msgid "No staged changes"
 msgstr "Nenhuma alteração no stage"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "No state changes"
+msgstr "Nenhuma alteração de estado"
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "No status reported by this machine yet."
 msgstr "Esta máquina ainda não informou o status."
@@ -13880,6 +13987,10 @@ msgstr "Nenhuma janela relatada"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "No workflow runs found."
 msgstr "Nenhuma execução de fluxo de trabalho encontrada."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "No workspace metadata."
+msgstr "Sem metadados do espaço de trabalho."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
@@ -15446,6 +15557,10 @@ msgstr "Plugin"
 msgid "Plugin folder"
 msgstr "Pasta de plugins"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Plugin name"
+msgstr "Nome do plugin"
+
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 msgid "Plugin review"
 msgstr "Revisão do plugin"
@@ -15703,6 +15818,10 @@ msgstr "Verificações do PR"
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "Os dados das PRs estão indisponíveis; os resultados em cache podem estar desatualizados."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "PR number or URL"
+msgstr "Número ou URL da PR"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "PR options"
@@ -16811,6 +16930,10 @@ msgstr "Atualizando o status de autenticação de {0}."
 msgid "Refreshing {env} {0} authentication status."
 msgstr "Atualizando o status de autenticação {env} {0}."
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Refreshing…"
+msgstr "Atualizando…"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentsHeader.tsx
 msgid "Registry"
 msgstr "Registro"
@@ -16963,6 +17086,7 @@ msgstr "Remover {label} do painel"
 msgid "Remove {name}"
 msgstr "Remover {name}"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 msgid "Remove {name}?"
 msgstr "Remover {name}?"
@@ -17969,6 +18093,10 @@ msgstr "Guia de revisão"
 msgid "Review guide instructions"
 msgstr "Instruções do guia de revisão"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Review guides require a scoped forge connection."
+msgstr "Os guias de revisão exigem conexão ao serviço de repositórios com as permissões adequadas."
+
 #: src/renderer/views/AutomationsView/hooks/useAutomationPresets.ts
 msgid "Review my recent work and summarize today's priorities and next steps."
 msgstr "Revise meu trabalho recente e resuma as prioridades e os próximos passos de hoje."
@@ -18011,6 +18139,10 @@ msgstr "Revisão obrigatória"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Review submitted"
 msgstr "Revisão enviada"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Review thread"
+msgstr "Tópico da revisão"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -18273,9 +18405,17 @@ msgstr "Executando agora"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "É executado antes que uma árvore de trabalho seja removida (por exemplo, <0>rm -rf node_modules</0>)."
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
+msgstr "É executado antes que uma árvore de trabalho seja removida (por exemplo, rm -rf node_modules)."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "É executado em um terminal após a criação de uma nova árvore de trabalho (por exemplo, <0>pnpm install</0>)."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
+msgstr "É executado em um terminal após a criação de uma nova árvore de trabalho (por exemplo, pnpm install)."
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Runs in the project folder without asking for approval."
@@ -19033,6 +19173,10 @@ msgstr "Enviar"
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 msgid "Send a message..."
 msgstr "Envie uma mensagem..."
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Send error reports to Sentry."
+msgstr "Enviar relatórios de erros ao Sentry."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -20391,6 +20535,10 @@ msgstr "As atualizações de status vêm do plugin CLI hook."
 msgid "Status:"
 msgstr "Estado:"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Status: {status}"
+msgstr "Status: {status}"
+
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "stdio (local command)"
 msgstr "stdio (comando local)"
@@ -20832,6 +20980,10 @@ msgstr "Opções de sincronização"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Sync right panel to active thread"
 msgstr "Sincronizar o painel direito com o tópico ativo"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Sync viewed files"
+msgstr "Sincronizar arquivos vistos"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Synced"
@@ -21602,6 +21754,10 @@ msgstr "O ícone de lápis riscado marca um papel instruído a não editar arqui
 msgid "The profile this profile shared a login with ({ownerName}) no longer exists or is not usable. Pick another owner or switch the login source — nothing is lost until you save."
 msgstr "O perfil com o qual este perfil compartilhava login ({ownerName}) não existe mais ou não é utilizável. Escolha outro proprietário ou mude a origem do login — nada é perdido até você salvar."
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "The project changed. Review it before removing it."
+msgstr "O projeto mudou. Confira antes de removê-lo."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The project moved or was removed before the thread could launch. Review the project and try again."
 msgstr "O projeto foi movido ou removido antes de iniciar a conversa. Revise o projeto e tente novamente."
@@ -22025,6 +22181,7 @@ msgid "This candidate's response is too large to compare. Split the experiment o
 msgstr "A resposta deste candidato é grande demais para comparar. Divida o experimento ou encurte a transcrição."
 
 #: src/renderer/components/composer/ImageLightboxView.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "Esta ação não pode ser desfeita."
@@ -22323,6 +22480,10 @@ msgstr "Isso remove a automação e todos os resultados de execução salvos."
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "This removes the environment from the host. The server's child workspace is not deleted."
 msgstr "Isso remove o ambiente do host. O workspace filho do servidor não é excluído."
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "This removes the project from Poracode."
+msgstr "Isso remove o projeto do Poracode."
 
 #. placeholder {0}: pendingDelete?.origin
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
@@ -23564,6 +23725,10 @@ msgstr "Desafixar"
 msgid "Unpin workflow"
 msgstr "Desafixar fluxo de trabalho"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Unplaced review notes"
+msgstr "Notas de revisão sem posição"
+
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Unpriced"
 msgstr "Sem preço"
@@ -24043,6 +24208,10 @@ msgstr "Usar sessão detectada?"
 msgid "Use Devin's main account"
 msgstr "Usar a conta principal do Devin"
 
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Use global"
+msgstr "Usar configuração global"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"
 msgstr "Usar global (desativado)"
@@ -24271,6 +24440,10 @@ msgstr "Ver renderização"
 #: src/renderer/views/AutomationsView/results/ResultsList.tsx
 msgid "View result for {name}"
 msgstr "Ver resultado de {name}"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "View results"
+msgstr "Ver resultados"
 
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
@@ -24709,6 +24882,10 @@ msgstr "Trabalhou por {elapsed}"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Workflow"
 msgstr "Fluxo de trabalho"
+
+#: src/renderer/i18n/bloodMessages.ts
+msgid "Workflow actions"
+msgstr "Ações do fluxo de trabalho"
 
 #: src/renderer/views/GitHubActionsView/useGitHubActionsViewModel.ts
 msgid "Workflow cancellation requested."

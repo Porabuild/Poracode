@@ -1,0 +1,453 @@
+namespace ui_app
+
+pub enum SearchPaletteEvent {
+    Category {name:str}
+    Move {down:bool}
+    Enter
+    Pick {key:str}
+    QueryDue {revision:u64}
+    Poll {revision:u64}
+}
+
+pub struct SearchPaletteUi {
+    category:str="All"
+    rows:Vec<PaletteResult> = []
+    selected:u64=0
+    revision:u64=0
+    commands:Vec<state.SearchCommandEntry> = []
+    origin:ui.Id=ui.Id.none()
+    owner:Option<state.CatalogAuthority> = .None
+    file_token:u64=0
+    message_token:u64=0
+    file_request:u64=0
+}
+
+struct PaletteResult {
+    section:str
+    key:str
+    label:str
+    destination:str
+    detail:str=""
+    expand:bool=false
+    icon:poraui.theme.IconName
+}
+
+fn search_query_id() -> ui.Id {
+    ui.Id.root().child("surface").child("navigate").child("place").child("panel").child("bar").child("query").child("edit")
+}
+
+priv fn wants(s:Model,section:str) -> bool {
+    s.search_ui.category=="All" || s.search_ui.category==section
+}
+
+priv fn expand_category(s:Model,name:str) -> PaletteResult {
+    PaletteResult {section:name.clone(),key:"more:$name",label:s.catalog.text("Show all").to_owned(),
+        destination:name.clone(),icon:.ChevronRight,expand:true}
+}
+
+priv fn append_palette_rows(s:Model,mut rows:Vec<PaletteResult>,move group:Vec<PaletteResult>,preview:bool) {
+    for i in 0..group.len() {
+        if i==5 && preview {rows.push(expand_category(s,group[i].section));break}
+        rows.push(group[i].clone())
+    }
+}
+
+// Command availability belongs to the opening focus context. Dispatch
+// still resolves the destination against the current workspace.
+fn eligible_commands(s:Model,origin:ui.Id) -> Vec<state.SearchCommandEntry> {
+    let context=input_context(s,origin,s.keys.input)
+    let entries:Vec<state.SearchCommandEntry> = []
+    for cmd in shortcut_catalog_commands(s) {
+        // Home can retain a selected project even without a draft or
+        // conversation. The command router checks the live selection.
+        let project_settings=cmd.id=="project.settings.open"
+        if !cmd.show_in_palette || (!project_settings && !state.key_catalog_command_available(cmd,context)) ||
+            command(s,cmd.id,origin).is_none() {continue}
+        entries.push(state.SearchCommandEntry {id:cmd.id.clone(),title:cmd.title.clone(),
+            group:cmd.group.clone(),subtitle:cmd.description.clone(),keywords:cmd.keywords.clone()})
+    }
+    move entries
+}
+
+fn Model.reconcile_search_owner(mut s:Model) {
+    if s.search_ui.owner is .Some(owner) && (s.connection.phase!=.Live || !owner.matches(s.connection)) {
+        s.close_navigation()
+    }
+    if s.navigation.search_jump.target is .Some(target) && (s.page!=.Conversation ||
+        target.thread_id!=s.connection.timeline.thread || target.source.activation_seq!=s.connection.epoch) {
+        s.navigation.search_jump.target=.None
+    }
+}
+
+fn palette_results(s:Model) -> Vec<PaletteResult> {
+    let rows:Vec<PaletteResult> = []
+    let query=s.navigation.query
+    let preview=s.search_ui.category=="All"
+    if wants(s,"Threads") {
+        let projects:Vec<str> = []
+        for p in s.connection.workspace.projects {projects.push(p.id.clone())}
+        let threads:Vec<state.SearchThreadEntry> = []
+        for th in s.connection.workspace.threads {
+            threads.push(state.SearchThreadEntry {id:th.id.clone(),title:th.title.clone(),project_id:th.project.clone(),
+                project_name:th.project_name.clone(),worktree_branch:th.worktree_branch.clone(),
+                worktree_path:th.worktree.clone(),agent_kind:th.provider.clone(),archived:th.archived,starred:th.starred})
+        }
+        let hits=state.filter_threads_for_search(threads,projects,query)
+        for hit in hits {
+            if preview && rows.len()>=5 {rows.push(expand_category(s,"Threads"));break}
+            let .Some(i)=s.thread_row(hit.id) else {continue}
+            let th=s.connection.workspace.threads[i]
+            rows.push(PaletteResult {section:"Threads",key:"thread:${th.id}",label:th.title.clone(),
+                destination:th.id.clone(),detail:th.project_name.clone(),icon:.MessageSquare})
+        }
+    }
+    if wants(s,"Messages") {
+        let group:Vec<PaletteResult> = []
+        for hit in s.navigation.conversation_search.visible_entries() {
+            if s.thread_row(hit.thread_id).is_none() {continue}
+            group.push(PaletteResult {section:"Messages",key:"message:${hit.thread_id}:${hit.item_id}",
+                label:hit.excerpt.clone(),destination:hit.thread_id.clone(),detail:hit.item_id.clone(),icon:.MessageSquare})
+        }
+        append_palette_rows(s,mut rows,move group,preview)
+    }
+    if wants(s,"Commands") || wants(s,"Actions") {
+        let entries=s.search_ui.commands
+        for scripts in [false,true] {
+            let category=if scripts {"Actions"} else {"Commands"}
+            if !wants(s,category) {continue}
+            let group:Vec<PaletteResult> = []
+            for hit in state.filter_commands_for_search(entries,query,scripts) {
+                let .Some(i)=entries.find_index {entry=>entry.id==hit.id} else {continue}
+                let name=if hit.id=="project.settings.open" {"project-settings"} else {"command:${hit.id}"}
+                group.push(PaletteResult {section:category.clone(),key:move name,label:entries[i].title.clone(),
+                    destination:hit.id.clone(),icon:if scripts {.Zap} else {.Command}})
+            }
+            // The project shortcut is also an entry point on the Home page.
+            if query.is_empty() && group.find_index({row=>row.key=="project-settings"}) is .Some(i) && i>=5 {
+                let item=group[i].clone()
+                group[i]=group[4].clone()
+                group[4]=move item
+            }
+            append_palette_rows(s,mut rows,move group,preview)
+        }
+    }
+    if wants(s,"Settings") {
+        let group:Vec<PaletteResult> = []
+        let terms:Vec<str> = []
+        for term in std.text.lower(query.trim()).split(" ") {
+            if !term.is_empty() {terms.push(term.clone())}
+        }
+        for page in s.directory.pages {
+            if !(terms.all {term=>page.search.contains(term)}) {continue}
+            group.push(PaletteResult {section:"Settings",key:"page:${page.id}",label:page.label.clone(),
+                destination:page.id.clone(),icon:.Settings})
+        }
+        // Appearance's segmented density control is outside the static
+        // settings search index. Include its translated description too.
+        if !terms.is_empty() && s.directory.index("appearance").is_some() {
+            let title=s.catalog.text("UI density")
+            let description=s.catalog.text("Adjust spacing across panels and settings without resizing text.")
+            let keywords=std.text.lower("$title $description")
+            if (terms.all {term=>keywords.contains(term)}) {
+                group.push(PaletteResult {section:"Settings",key:"setting:appearance:density",
+                    label:title.to_owned(),destination:"appearance",detail:"appearance.density",icon:.Settings})
+            }
+        }
+        let options=state.SettingsSearchOptions {remote_session:appearance_remote(s),windows:s.platform=="win32"}
+        for hit in state.search_settings(query,s.catalog,options) {
+            if s.directory.index(hit.section).is_none() {continue}
+            group.push(PaletteResult {section:"Settings",key:"setting:${hit.section}:${hit.anchor}",label:hit.title.clone(),
+                destination:hit.section.clone(),detail:hit.anchor.clone(),icon:.Settings})
+        }
+        append_palette_rows(s,mut rows,move group,preview)
+    }
+    if wants(s,"Files") {
+        let group:Vec<PaletteResult> = []
+        for file in s.navigation.file_search.entries {
+            group.push(PaletteResult {section:"Files",key:"file:${file.path}",label:file.path.clone(),
+                destination:file.path.clone(),icon:.FileText})
+        }
+        append_palette_rows(s,mut rows,move group,preview)
+    }
+    move rows
+}
+
+fn Model.palette_scope(s:Model) -> state.ResolvedSearchScope {
+    let focus=if s.explorer.session.active() {SearchScopeFocus.Editor}
+        else if s.git.files && s.git.visible {SearchScopeFocus.FileTree} else {SearchScopeFocus.View}
+    s.navigation_search_scope(focus)
+}
+
+fn Model.search_input(mut s:Model,query:str,mut cmds:ui.Cmds<Msg>) {
+    if s.navigation.menu!=.Search {return}
+    s.reconcile_search_owner()
+    if s.navigation.menu!=.Search {return}
+    let changed=query.trim_view()!=s.navigation.query.trim_view()
+    if changed || !wants(s,"Files") {
+        let _=s.connection.retract(s.search_ui.file_token)
+        s.search_ui.file_token=0
+    }
+    if changed || !wants(s,"Messages") {
+        let _=s.connection.retract(s.search_ui.message_token)
+        s.search_ui.message_token=0
+    }
+    s.search_ui.revision+=1
+    s.search_ui.selected=0
+    s.navigation.query=query.clone()
+    let scope=s.palette_scope()
+    let path=""
+    for project in s.connection.workspace.projects {
+        if project.id==scope.project_id {path=project.path.clone();break}
+    }
+    s.navigation.file_search.set_input(state.FileSearchInput {
+        enabled:wants(s,"Files"),query:query.clone(),scope:state.FileSearchScope {
+            project_id:scope.project_id,project_path:move path,worktree_path:scope.worktree_path,worktree_branch:scope.worktree_branch
+        }
+    })
+    s.navigation.conversation_search.set_input(state.ConversationSearchInput {enabled:wants(s,"Messages"),query:query.clone()})
+    s.search_ui.rows=palette_results(s)
+    if !query.trim_view().is_empty() && (wants(s,"Files") || wants(s,"Messages")) {
+        cmds.after(std.time.Duration {ns:150000000},.SearchPalette(.QueryDue {revision:s.search_ui.revision}))
+    }
+}
+
+fn Model.search_palette_event(mut s:Model,event:SearchPaletteEvent,mut cmds:ui.Cmds<Msg>) {
+    if s.navigation.menu!=.Search {return}
+    if s.connection.phase!=.Live || (s.search_ui.owner is .Some(owner) && !owner.matches(s.connection)) {
+        s.close_navigation()
+        return
+    }
+    match event {
+        .Category {name}=>{
+            s.search_ui.category=name.clone()
+            let query=s.navigation.query.clone()
+            s.search_input(query,mut cmds)
+            cmds.focus(search_query_id())
+        }
+        .Move {down}=>{
+            let count=s.search_ui.rows.len()
+            if count==0 {return}
+            s.search_ui.selected=(s.search_ui.selected+if down {1u64} else {count-1})%count
+        }
+        .Enter=>{
+            if s.search_ui.selected<s.search_ui.rows.len() {
+                let row=s.search_ui.rows[s.search_ui.selected].clone()
+                s.open_result(row,mut cmds)
+            }
+        }
+        .Pick {key}=>{
+            let .Some(i)=s.search_ui.rows.find_index {r=>r.key==key} else {return}
+            let row=s.search_ui.rows[i].clone()
+            s.open_result(row,mut cmds)
+        }
+        .QueryDue {revision}=>if s.search_ui.revision==revision {
+            s.start_palette_reads()
+            s.poll_palette(mut cmds)
+        }
+        .Poll {revision}=>if s.search_ui.revision==revision {s.poll_palette(mut cmds)}
+    }
+}
+
+priv fn Model.open_result(mut s:Model,row:PaletteResult,mut cmds:ui.Cmds<Msg>) {
+    if row.expand {cmds.send(.SearchPalette(.Category {name:row.destination.clone()}));return}
+    let origin=s.search_ui.origin
+    let scope=s.navigation.file_search.scope.clone()
+    s.close_navigation()
+    if row.section=="Files" || row.section=="Threads" || row.section=="Messages" {
+        if s.automations.open {
+            s.automations_action(.Close)
+            if s.automations.open {return}
+        }
+        if s.project_options.open {s.close_project_options()}
+        if s.gh_actions.open {s.close_gh_actions()}
+        if s.pullreq.view().open {s.close_pullreq()}
+        if s.page==.Settings {s.options_action(.Close)}
+        if s.workspace_phone {
+            s.close_conversation_tools()
+            if row.section!="Files" && s.git.visible {s.repository_action(.Hide)}
+            if s.workflow.open {s.workflow_action(.Close)}
+            if s.ports.open {s.ports.close(mut s.connection)}
+            if s.side_chat_open() {s.side_chat_action(.Hide,mut cmds)}
+            let _=state.mobile_pages_close(mut s.mobile_pages)
+        }
+    }
+    match row.section {
+        "Commands" | "Actions"=>if command(s,row.destination,origin) is .Some(action) {cmds.send(move action)}
+        "Settings"=>{
+            cmds.send(.OpenSettingsSection {section:row.destination.clone()})
+            let target=if row.detail=="appearance.density" {appearance_choice_id(false,0)} else {settings_focus(row.detail)}
+            if !target.is_none() {cmds.focus(target)}
+        }
+        "Threads" | "Messages"=>if s.thread_row(row.destination) is .Some(i) {
+            s.open_chat(i)
+            if row.section=="Messages" && s.connection.timeline.thread==row.destination {
+                if s.connection.timeline.loading || s.prompt_rail.thread_id!=row.destination {
+                    s.navigation.search_jump.target=.Some(state.ConversationSearchTarget {
+                        thread_id:row.destination.clone(),item_id:row.detail.clone(),
+                        source:state.ConversationSource {activation_seq:s.connection.epoch}
+                    })
+                } else {s.prompt_rail_action(.Jump {item_id:row.detail.clone()},mut cmds)}
+            }
+        }
+        "Files"=>{
+            if s.git.repo.project!=scope.project_id || s.git.repo.worktree!=scope.worktree_path {
+                s.open_side_panel(scope.project_id,scope.worktree_path,true)
+            }
+            if s.git.repo.project==scope.project_id && s.git.repo.worktree==scope.worktree_path {
+                s.open_file(row.destination)
+            }
+        }
+        _=>()
+    }
+}
+
+fn Model.release_search_reads(mut s:Model) {
+    if s.search_ui.owner is .Some(owner) && owner.matches(s.connection) {
+        let _=s.connection.retract(s.search_ui.file_token)
+        let _=s.connection.retract(s.search_ui.message_token)
+    }
+    s.search_ui.file_token=0
+    s.search_ui.message_token=0
+}
+
+priv fn Model.start_palette_reads(mut s:Model) {
+    let scope=s.navigation.file_search.scope.clone()
+    for request in s.navigation.file_search.advance_ms(150) {
+        // The shared host has one ranked search route. Use its full response.
+        if request.provisional {continue}
+        for project in s.connection.workspace.projects {
+            if project.id!=scope.project_id {continue}
+            let location=protocol.launch_intent_project_location(project.location,scope.worktree_path)
+            let config=protocol.tree_ops_resolve_search_config(
+                protocol.tree_ops_settings_bool(s.connection.settings,"searchUseIgnoreFiles",true),
+                protocol.tree_ops_settings_excludes(s.connection.settings),protocol.tree_ops_project_search(project.raw))
+            let payload:Option<str> = try protocol.tree_ops_search_payload(location,request.query,50,config)
+            if payload is .Some(body) {
+                let token:Option<u64> = try s.connection.call("searchProjectFiles",body)
+                s.search_ui.file_token=token??0
+                s.search_ui.file_request=request.request_id
+            }
+            break
+        }
+        if s.search_ui.file_token==0 {s.navigation.file_search.apply_failure(request.request_id)}
+    }
+    for request in s.navigation.conversation_search.advance_ms(150) {
+        let path="/api/search/conversations?version=1&query=${protocol.encode_param(request.query)}&includeArchived=true&limit=50"
+        let token:Option<u64> = try s.connection.request_json("conversation-search",state.Command {path:move path})
+        s.search_ui.message_token=token??0
+        if token.is_none() {s.navigation.conversation_search.apply_failure(request.query_seq,request.source)}
+    }
+}
+
+priv fn message_page(data:str) -> state.ConversationSearchPage fails {std.json.Bad,protocol.Rejection} {
+    let root=std.json.Cursor.new(data)
+    if root.field("version")?.as_u64()?!=1 {fail .Version}
+    let page=state.ConversationSearchPage {indexing:root.bool_or("indexing",false)?}
+    let rows=root.field("entries")?
+    while rows.next_elem()? is .Some(row) {
+        page.entries.push(state.ConversationSearchHit {
+            thread_id:protocol.required(row,"threadId")?,item_id:protocol.required(row,"itemId")?,
+            project_id:protocol.required(row,"projectId")?,title:row.str_or("title","")?,
+            excerpt:row.str_or("excerpt","")?,archived:row.bool_or("archived",false)?
+        })
+    }
+    move page
+}
+
+priv fn Model.poll_palette(mut s:Model,mut cmds:ui.Cmds<Msg>) {
+    let changed=false
+    if s.search_ui.file_token!=0 && s.connection.receipt(s.search_ui.file_token) is .Some(reply) {
+        s.search_ui.file_token=0
+        let id=s.search_ui.file_request
+        let parsed:Option<Vec<protocol.FileEntry>> = if reply.ok() {try protocol.tree_ops_parse_search(reply.data)} else {.None}
+        if parsed is .Some(files) {
+            let entries:Vec<state.FileSearchEntry> = []
+            for file in files {
+                entries.push(state.FileSearchEntry {name:file.name.clone(),path:file.path.clone(),is_dir:file.folder})
+            }
+            let _=s.navigation.file_search.apply_reply(state.FileSearchReply {request_id:id,entries:move entries})
+        } else {s.navigation.file_search.apply_failure(id)}
+        changed=true
+    }
+    if s.search_ui.message_token!=0 && s.connection.receipt(s.search_ui.message_token) is .Some(reply) {
+        s.search_ui.message_token=0
+        let query_seq=s.navigation.conversation_search.active_query_seq
+        let page:Option<state.ConversationSearchPage> = if reply.ok() {try message_page(reply.data)} else {.None}
+        if page is .Some(results) {
+            let _=s.navigation.conversation_search.apply_reply(state.ConversationSearchReply {query_seq,page:move results})
+        } else {s.navigation.conversation_search.apply_failure(query_seq,state.ConversationSource {})}
+        changed=true
+    }
+    if changed {
+        let selected=s.search_ui.selected
+        let key=if selected<s.search_ui.rows.len() {s.search_ui.rows[selected].key.clone()} else {""}
+        s.search_ui.rows=palette_results(s)
+        s.search_ui.selected=s.search_ui.rows.find_index {row=>row.key==key}??0
+    }
+    if s.search_ui.file_token!=0 || s.search_ui.message_token!=0 {
+        cmds.after(std.time.Duration {ns:50000000},.SearchPalette(.Poll {revision:s.search_ui.revision}))
+    }
+}
+
+fn search_palette(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let narrow=v.width()<700.0
+    let rows=s.search_ui.rows
+    let size=std.f32.min(std.f32.clamp(v.height()-240.0,80.0,430.0),std.f32.max(98.0,rows.len().to_f32()*42.0+72.0))
+    let panel=poraui.Panel {width:720.0,padding:14.0,gap:10.0,close_button:false,dismiss_outside:true}
+    modal(s,mut v,"navigate","",t,panel,Msg.Dismiss) {mut v=>
+        v.row("bar",ui.Box {align:.Center,gap:8.0}) {mut v=>
+            let label=s.catalog.text(if narrow {"Search…"} else {"Search threads, commands, settings, and files…"})
+            app_input(s,mut v,"query",label,s.navigation.query,t,poraui.Input {icon:.Some(.Search),width:.Fill}) {move value=>.FindThread(move value)}
+            input_key(mut v,"query",.Up,.SearchPalette(.Move {down:false}))
+            input_key(mut v,"query",.Down,.SearchPalette(.Move {down:true}))
+            input_enter(mut v,"query",.SearchPalette(.Enter))
+            action(mut v,"close",s.catalog.text("Close search"),"Esc",t,ActionStyle {width:38.0,height:26.0,center:true,muted:true},.Dismiss)
+        }
+        let categories:Vec<str> = ["All","Threads","Messages","Commands","Settings","Files","Actions"]
+        let icons:Vec<poraui.theme.IconName> = [.ListFilter,.MessageSquare,.MessageSquare,.Command,.Settings,.File,.Zap]
+        let per=if narrow {4u64} else {7u64}
+        for line in 0..(if narrow {2u64} else {1u64}) {
+            v.row_at("categories",line,ui.Box {gap:3.0}) {mut v=>
+                for i in line*per..std.num.min((line+1)*per,categories.len()) {
+                    let name=categories[i]
+                    let active=s.search_ui.category==name
+                    let label=s.catalog.text(name)
+                    action(mut v,name,label,label,t,ActionStyle {height:28.0,size:12.0,inset:3.0,center:true,
+                        icon:if narrow {.None} else {.Some(icons[i])},glyph:12.0,gap:4.0,
+                        active,toggle:.Some(active)},.SearchPalette(.Category {name:name.clone()}))
+                }
+            }
+        }
+        if wants(s,"Files") {
+            let project_id=s.navigation.file_search.scope.project_id
+            let hint=if s.connection.workspace.projects.find_index({project=>project.id==project_id}) is .Some(i) {
+                s.catalog.text("File names in {0}").to_owned().replace("{0}",s.connection.workspace.projects[i].name)
+            } else {s.catalog.text("Select a project to search files").to_owned()}
+            poraui.text(mut v,"scope",hint,t,poraui.Text {size:11.0,muted:true,width:.Fill})
+        }
+        v.scroll("results",ui.Box {h:.Fixed(size),gap:2.0}) {mut v=>
+            for i in 0..rows.len() {
+                let row=rows[i]
+                if i==0 || rows[i-1].section!=row.section {
+                    poraui.text(mut v,row.section,s.catalog.text(row.section),t,poraui.Text {size:11.0,
+                        line_height:24.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill})
+                }
+                action(mut v,row.key,row.label,row.label,t,ActionStyle {height:40.0,size:13.0,
+                    icon:.Some(row.icon),active:i==s.search_ui.selected},.SearchPalette(.Pick {key:row.key.clone()}))
+            }
+            if rows.is_empty() {
+                let name=if s.navigation.file_search.loading || s.navigation.conversation_search.loading {"Loading"}
+                    else if s.navigation.file_search.failed {"File search unavailable"}
+                    else if s.navigation.conversation_search.any_failed() {"Message search unavailable"}
+                    else if s.search_ui.category=="Messages" && s.navigation.query.trim_view().len()<2 {"Type at least two characters to search messages"}
+                    else {"No results"}
+                poraui.text(mut v,"empty",s.catalog.text(name),t,poraui.Text {size:13.0,muted:true,width:.Fill,align:.Center})
+            }
+        }
+        if wants(s,"Messages") {
+            poraui.text(mut v,"message-scope",s.catalog.text("Saved messages, including archived chats"),t,
+                poraui.Text {size:11.0,muted:true,width:.Fill})
+        }
+    }
+    immediate_modal_input(mut v,"navigate")
+}

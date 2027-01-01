@@ -1,3 +1,4 @@
+import { ProjectRemovalDialog } from "./Sidebar/parts/useProjectMenu";
 import { Suspense, useState } from "react";
 import { Checkbox } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
@@ -120,6 +121,7 @@ export function AppOverlays() {
 
   return (
     <>
+      <ProjectRemovalDialog />
       <WelcomeOverlay />
       <WhatsNewOverlay />
       <TelemetryConsentPrompt />

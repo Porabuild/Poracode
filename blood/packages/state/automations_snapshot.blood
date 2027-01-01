@@ -127,6 +127,7 @@ priv fn advance_inbox(mut a:Automations,mut s:Connection,count:u64) {
     a.loaded=true
     a.result_key=a.snapshot_key.clone()
     a.schedules=move next.schedules
+    if !a.deleting.is_empty() && a.find(a.deleting).is_none() {a.deleting=""}
     a.runs=move next.runs
     a.unread=next.unread_count
     a.has_more=a.runs.len()==requested

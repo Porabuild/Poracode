@@ -54,6 +54,7 @@ pub struct ServerOpJob {
 }
 
 pub struct ServerWriteState {
+    pub confirmed_removal:Option<protocol.McpServer> = .None
     pub checking:bool=false
     pub tool:str=""
     pub enable_tool:bool=false
@@ -76,6 +77,7 @@ pub struct ServerWriteState {
 }
 
 priv struct ServerWriteIntent {
+    confirmed_removal:Option<protocol.McpServer> = .None
     tool:str=""
     enable_tool:bool=false
     kind: str = ""

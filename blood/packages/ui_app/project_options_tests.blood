@@ -245,7 +245,7 @@ test "project-options harness: repository reply refresh, dialog mutation and rea
 test "project settings from Search consumes Escape before the underlying composer shortcut" {
     for surface in [Surface.Browser,Surface.Desktop] {
         let model=provide {std.sys.Host} {po_model(surface)?}
-        model.navigation.menu=.Search
+        model.open_search_palette("test")
         let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
         h.redraw()
         let _=h.settle(120)

@@ -3,15 +3,9 @@ namespace ui_app
 fn automation_modals(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let data = s.automations.data.view()
     if !data.deleting.is_empty() {
-        modal(s, mut v, "delete-automation", s.catalog.text("Delete automation?"), t,
-            poraui.Panel { header_icon: .Some(.Trash2) }, .Automations(.DeleteCancel)) { mut v =>
-            poraui.text(mut v, "body", s.catalog.text("This removes the automation and all its saved run results."), t,
-                poraui.Text { size: 13.0, muted: true, width: .Fill })
-            v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-                dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost }, .Automations(.DeleteCancel))
-                dialog_button(s,mut v, "confirm", s.catalog.text("Delete"), t, poraui.Button { variant: .Danger }, .Automations(.DeleteConfirm))
-            }
-        }
+        danger_confirmation(s,mut v,"delete-automation",s.catalog.text("Delete automation?"),
+            s.catalog.text("This removes the automation and all its saved run results."),s.catalog.text("Delete"),
+            .Automations(.DeleteCancel),.Automations(.DeleteConfirm),"confirm")
     }
     if data.leaving {
         modal(s, mut v, "discard-automation", s.catalog.text("Discard changes?"), t,

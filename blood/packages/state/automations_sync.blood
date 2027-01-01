@@ -6,6 +6,10 @@ pub fn Automations.update(mut a: Automations, mut s: Connection) {
         a = Automations { revision: a.revision + 1 }
         return
     }
+    if !a.deleting.is_empty() && (a.epoch!=s.epoch || s.phase!=.Live || !s.permits("schedules-command") || a.find(a.deleting).is_none()) {
+        a.deleting=""
+        a.revision+=1
+    }
     if a.epoch != s.epoch {
         a.release(mut s)
         a.epoch=s.epoch

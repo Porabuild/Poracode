@@ -7,6 +7,11 @@ priv fn add_mobile_layer(mut stack:state.MobileBackStack,id:str) {
 /// Keep the same paint order as workspace(). The top registered action
 /// always gets first refusal, including on an edge-swipe over a dirty file.
 fn Model.mobile_dismissals(s:Model,mut stack:state.MobileBackStack) {
+    defer {
+        if s.group_removal.asking() {add_mobile_layer(mut stack,"delete-group")}
+        if s.navigation.menu==.Search {add_mobile_layer(mut stack,"navigation")}
+        if s.server_removal.is_some() {add_mobile_layer(mut stack,"delete-server")}
+    }
     if s.page==.Settings {
         if s.workspaces_ui.create_open || !s.workspaces_ui.rename_id.is_empty() || !s.workspaces_ui.delete_id.is_empty() {
             add_mobile_layer(mut stack,"workspace-dialog")
@@ -18,7 +23,7 @@ fn Model.mobile_dismissals(s:Model,mut stack:state.MobileBackStack) {
     if s.pullreq.view().open && s.pullreq.view().selected {add_mobile_layer(mut stack,"pull-request")}
     if s.workflow.open {add_mobile_layer(mut stack,"workflow")}
     if s.composer.menu!=.Closed {add_mobile_layer(mut stack,"picker")}
-    if s.navigation.menu!=.Closed || s.navigation.expanded_overlay {add_mobile_layer(mut stack,"navigation")}
+    if s.navigation.menu!=.Search && (s.navigation.menu!=.Closed || s.navigation.expanded_overlay) {add_mobile_layer(mut stack,"navigation")}
     if s.mobile_notes_picker {add_mobile_layer(mut stack,"notes-picker")}
     if s.mobile_new_thread_menu {add_mobile_layer(mut stack,"new-thread")}
     if s.git.dialog!=.Closed {add_mobile_layer(mut stack,"git-dialog")}
@@ -78,6 +83,7 @@ fn Model.dismiss_mobile_layer(mut s:Model,id:str) {
         }
         "delete-thread"=>s.close_thread_removal()
         "delete-group"=>s.close_group_removal()
+        "delete-server"=>s.server_removal=.None
         "usage"=>s.meter_action(.Close)
         "changelog"=>s.release_action(.Dismiss)
         "attachments"=>s.media_action(.Close)
