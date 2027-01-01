@@ -1,0 +1,109 @@
+namespace ui_app
+
+priv fn update_progress(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,about:bool) {
+    let u=s.updates
+    let label=u.button(s.catalog)
+    let bytes=u.byte_line()
+    let pct=u.progress_label()
+    v.col("update-progress",ui.Box {w:.Fill,gap:4.0}) {mut v=>
+        v.describe(0,u.progress_description(s.catalog))
+        v.row("status",ui.Box {align:.Center,gap:8.0}) {mut v=>
+            if pct.is_empty() {pixel_loader(s,mut v,"loader",14.0,t.muted,label)}
+            else {draw_icon(mut v,"download",.Download,14.0,t.muted,"")}
+            if about {poraui.text(mut v,"label",label,t,poraui.Text {size:12.0,muted:true})}
+            else {update_track(mut v,t,u,width-76.0)}
+            if !pct.is_empty() {poraui.text(mut v,"percent",pct,t,poraui.Text {size:12.0})}
+        }
+        if about {
+            update_track(mut v,t,u,width)
+            if !bytes.is_empty() {poraui.text(mut v,"bytes",bytes,t,poraui.Text {size:12.0,muted:true})}
+        }
+    }
+}
+
+priv fn update_track(mut v:ui.View<Msg>,t:poraui.theme.Theme,u:state.UpdateState,width:f32) {
+    let progress=u.progress_percent()??50u64
+    let span=std.f32.max(24.0,width)
+    v.row("track",ui.Box {w:.Fixed(span),h:.Fixed(4.0),
+        style:v.style(ui.Style {bg:.Some(poraui.ink(t.default)),radius:2.0,clip_children:true})}) {mut v=>
+        v.rect("fill",ui.Box {w:.Fixed(span*progress.to_f32()/100.0),h:.Fill,
+            style:v.style(ui.Style {bg:.Some(poraui.ink(t.foreground)),radius:2.0})})
+    }
+}
+
+priv fn build_row(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui.theme.Theme) {
+    v.row(key,ui.Box {w:.Fill,align:.Center,pad:row_padding(s,false)}) {mut v=>
+        poraui.text(mut v,"key",s.catalog.text(label),t,poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
+        poraui.text(mut v,"value",value,t,poraui.Text {size:12.0,muted:true})
+    }
+}
+
+fn desktop_about(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let u=s.updates
+    let width=std.f32.min(228.0,v.width()-80.0)
+    let narrow=v.width()<860.0
+    let box=ui.Box {gap:16.0,w:.Fill,pad:ui.Insets.all(16.0),style:v.style(scoped_surface(s,t))}
+    let card=if narrow {v.open_col("actions",box)} else {v.open_row("actions",ui.Box {align:.Center,..box})}
+    v.col("brand",ui.Box {gap:4.0,w:.Fill}) {mut v=>
+        wordmark(mut v,t,18.0)
+        poraui.text(mut v,"tagline",s.catalog.text("Universal AI agent orchestrator."),t,poraui.Text {size:12.0,muted:true,width:.Fill})
+    }
+    if u.phase=="downloading" {
+        v.col("download",ui.Box {w:.Fixed(width)}) {mut v=>update_progress(s,mut v,t,width,true)}
+    } else if s.surface==.Desktop {
+        app_button(s,mut v,"act-0",u.button(s.catalog),t,poraui.Button {
+            variant:if u.phase=="downloaded" {.Primary} else {.Secondary},size:.Sm,disabled:u.action().is_empty()
+        },.DesktopUpdate(u.action()))
+    }
+    v.end(card)
+    let feedback=u.feedback(s.catalog)
+    if u.phase=="error" {inline_alert(s,mut v,"error",InlineAlert {tone:.Danger},ui.Box {w:.Fill},feedback)}
+    else if !feedback.is_empty() {poraui.text(mut v,"latest",feedback,t,poraui.Text {size:12.0,muted:true})}
+    if !u.app_version.is_empty() {
+        section_heading(s,mut v,"build","Build")
+        v.col("details",ui.Box {w:.Fill,style:v.style(scoped_surface(s,t))}) {mut v=>
+            build_row(s,mut v,"version","Version",u.app_version,t)
+            content_divider(s,mut v,"version-divider")
+            build_row(s,mut v,"channel","Channel",u.channel,t)
+            if !u.electron_version.is_empty() {
+                content_divider(s,mut v,"electron-divider")
+                build_row(s,mut v,"electron","Electron",u.electron_version,t)
+            }
+            content_divider(s,mut v,"license-divider")
+            build_row(s,mut v,"license","License","Apache-2.0",t)
+        }
+    }
+    app_button(s,mut v,"act-1",s.catalog.text("Website"),t,poraui.Button {variant:.Secondary,size:.Sm},.Options(.Support))
+}
+
+fn sidebar_update(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,rail:bool,width:f32) {
+    let u=s.updates
+    if s.surface!=.Desktop || !u.visible() {return}
+    if u.phase=="downloading" {
+        if rail {
+            let name=u.progress_description(s.catalog)
+            let owner=v.scope_id().child("update-progress")
+            v.stack("update-progress",ui.Box {w:.Fixed(width),h:.Fixed(width)}) {mut v=>
+                v.describe(ui.READ_ONLY,name)
+                v.col("content",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {mut v=>
+                    if u.total==0 {pixel_loader(s,mut v,"pending",14.0,t.muted,name)}
+                    else {poraui.text(mut v,"percent",u.progress_label(),t,poraui.Text {size:11.0,muted:true})}
+                }
+                v.spacer("hit",.Fill,.Fill)
+                v.decorative()
+                poraui.hover_target(mut v,s.rail_caption.owner==owner) {event=>match event {
+                    .Enter(anchor)=>.RailHint(.Enter {owner,item:.InstallUpdate,anchor})
+                    .Leave=>.RailHint(.Leave {owner})
+                }}
+            }
+        } else {update_progress(s,mut v,t,width,false)}
+        return
+    }
+    let label=u.button(s.catalog)
+    if rail {
+        rail_button(s,mut v,"install-update",.InstallUpdate,t,.DesktopUpdate("install"))
+    } else {
+        action(mut v,"install-update",label,label,t,sidebar_entry(s,ActionStyle {icon:.Some(.RefreshCw)}),
+            .DesktopUpdate("install"))
+    }
+}

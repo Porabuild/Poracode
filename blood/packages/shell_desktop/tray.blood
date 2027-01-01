@@ -22,6 +22,10 @@ priv struct Tray {
     live:bool=false
     sequence:u64=0
     revision:u64=0
+    update_phase:str=""
+    update_version:str=""
+    update_locale:str=""
+    update_label:str=""
     shortcut:str=""
     due:u64=0
     menu:TrayModel=TrayModel {}
@@ -46,9 +50,28 @@ priv fn tray_schedule(mut t:Tray,c:state.Connection,key:str,now:u64) {
     }
 }
 
+priv fn tray_update_label(m:ui_app.Model)->str {
+    if m.updates.phase=="update_available" {return m.catalog.text("Downloading update").to_owned()}
+    if m.catalog.locale=="en" {
+        if m.updates.phase=="downloaded" && !m.updates.version.is_empty() {return "Install Update v${m.updates.version}"}
+        if m.updates.action()=="check" {return "Check for Updates…"}
+    }
+    m.updates.button(m.catalog)
+}
+
+priv fn tray_update_changed(mut t:Tray,m:ui_app.Model)->bool {
+    if t.update_phase==m.updates.phase && t.update_version==m.updates.version && t.update_locale==m.catalog.locale {return false}
+    t.update_phase=m.updates.phase.clone()
+    t.update_version=m.updates.version.clone()
+    t.update_locale=m.catalog.locale.clone()
+    t.update_label=tray_update_label(m)
+    true
+}
+
 priv fn tray_rebuild(mut t:Tray,m:ui_app.Model,key:str,now:u64) needs {Installation} {
     let c=m.connection
     tray_schedule(mut t,c,key,now)
+    if tray_update_changed(mut t,m) {t.due=now}
     if t.generation!=0 && (t.due==0 || now<t.due) {return}
     t.due=0
     let live=c.phase==.Live
@@ -59,7 +82,8 @@ priv fn tray_rebuild(mut t:Tray,m:ui_app.Model,key:str,now:u64) needs {Installat
     t.sequence=c.workspace.seq
     t.revision=c.revision
     t.shortcut=key.clone()
-    let menu=tray_model(c.workspace,live,key,t.nightly)
+    let menu=tray_model(c.workspace,live,key,t.nightly,t.update_label,m.updates.phase=="downloaded",
+        m.updates.phase=="update_available" || m.updates.action().is_empty())
     let count=menu.attention.len()
     let alert=same && !m.notices.focused && tray_new_attention(t.menu.attention,menu.attention)
     if !same || alert || count!=t.menu.attention.len() {
@@ -141,6 +165,12 @@ priv fn tray_tick(mut t:Tray,mut m:ui_app.Model,mut sh:ui.Window,key:str,now:u64
 priv fn tray_activate(t:Tray,mut m:ui_app.Model,generation:u32,index:u64) -> u32 {
     if !t.owned || generation!=t.generation || index>=t.menu.rows.len() {return 0}
     let row=t.menu.rows[index]
+    if row.action==TRAY_CHECK || row.action==TRAY_INSTALL {
+        if row.kind!=0 || row.label!=tray_update_label(m) {return 0}
+        let request=m.updates.action()
+        m.updates.request(request)
+        return TRAY_SHOW
+    }
     if row.action==TRAY_THREAD {
         if t.epoch!=m.connection.epoch || t.socket!=m.connection.socket || !t.live {return 0}
         let _=tray_open(mut m,row.thread)

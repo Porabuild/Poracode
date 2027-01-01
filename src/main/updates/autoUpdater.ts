@@ -32,6 +32,7 @@ export interface AutoUpdaterController {
   checkForUpdate(): Promise<void>;
   startUpdateDownload(): Promise<void>;
   installUpdate(): void;
+  onBeforeQuit?(): void;
 }
 
 export function createAutoUpdaterController(
@@ -39,10 +40,14 @@ export function createAutoUpdaterController(
   channel: PoracodeChannel,
   isDev: boolean,
   reportError: (error: unknown, tags?: PoracodeDiagnosticTags) => void = () => {},
-  beforeInstall: () => void = () => {},
+  beforeInstall: () => void | Promise<void> = () => {},
+  onInstallFailure: () => void = () => {},
 ): AutoUpdaterController {
   let lastStatus: UpdateStatus | null = null;
   let initialized = false;
+  let shuttingDown = false;
+  let installing: symbol | null = null;
+  let watchdog: ReturnType<typeof setTimeout> | null = null;
   // True while a check or download is in flight; gates the periodic timer so a
   // scheduled tick never stacks a redundant check on top of an active one.
   let checkInFlight = false;
@@ -55,6 +60,7 @@ export function createAutoUpdaterController(
   // trigger a redundant re-download.
   let downloadedVersion: string | null = null;
   let availableVersion: string | null = null;
+  let startupTimer: ReturnType<typeof setTimeout> | null = null;
   let periodicTimer: ReturnType<typeof setInterval> | null = null;
   let checkPromise: Promise<void> | null = null;
   let downloadPromise: Promise<void> | null = null;
@@ -94,21 +100,21 @@ export function createAutoUpdaterController(
     );
   }
 
-  async function runOperation(
+  async function runOperation<T>(
     operation: UpdateOperation,
-    invoke: () => Promise<unknown>,
-  ): Promise<void> {
+    invoke: () => Promise<T>,
+  ): Promise<T | undefined> {
     for (let attempt = 0; ; attempt += 1) {
       const attemptState = { operation, eventError: null as unknown | null };
       activeAttempt = attemptState;
       try {
-        await invoke();
+        const result = await invoke();
         if (attemptState.eventError) {
           throw attemptState.eventError instanceof Error
             ? attemptState.eventError
             : new Error("Updater emitted a non-Error failure.");
         }
-        return;
+        return result;
       } catch (error) {
         const failure = classifyUpdateFailure(attemptState.eventError ?? error, operation, channel);
         const retryDelay = TRANSIENT_RETRY_DELAYS_MS[attempt];
@@ -144,8 +150,11 @@ export function createAutoUpdaterController(
   }
 
   function beginDownload(): Promise<void> {
+    if (installing || shuttingDown) return Promise.resolve();
+    initialize();
     if (downloadPromise) return downloadPromise;
     checkInFlight = true;
+    sendStatus({ type: "downloading", percent: 0, bytesPerSecond: 0, transferred: 0, total: 0 });
     downloadPromise = runOperation("download", () =>
       downloadUpdateWithStallFallback(
         (token) => autoUpdater.downloadUpdate(token as never),
@@ -166,12 +175,21 @@ export function createAutoUpdaterController(
   }
 
   function beginCheck(): Promise<void> {
+    if (installing || shuttingDown) return Promise.resolve();
+    initialize();
+    if (downloadPromise) return downloadPromise;
     if (checkPromise) return checkPromise;
     checkInFlight = true;
     updateAvailable = false;
     availableVersion = null;
     checkPromise = runOperation("check", () => autoUpdater.checkForUpdates())
-      .then(() => {
+      .then((result) => {
+        if (result === null && !updateAvailable && !updateReady) {
+          sendStatus({
+            type: "error",
+            messageKey: isDev ? "update.devUnavailable" : "update.operationFailed",
+          });
+        }
         if (updateAvailable && availableVersion !== downloadedVersion) {
           // A newer (or first) release — download it. When an older update is
           // already staged, electron-updater supersedes it, so the pending
@@ -208,7 +226,7 @@ export function createAutoUpdaterController(
   // update does not block checks: a newer release must still be discovered and
   // downloaded, superseding the pending install.
   function runScheduledCheck(): void {
-    if (checkInFlight) {
+    if (checkInFlight || installing || shuttingDown) {
       return;
     }
     void beginCheck();
@@ -268,12 +286,15 @@ export function createAutoUpdaterController(
     autoUpdater.on("download-progress", (progress) => {
       checkInFlight = true;
       downloadStallWatch.markProgress();
+      const nonnegative = (value: number) => (Number.isFinite(value) ? Math.max(0, value) : 0);
+      const bytes = (value: number) =>
+        Math.min(Number.MAX_SAFE_INTEGER, Math.floor(nonnegative(value)));
       sendStatus({
         type: "downloading",
-        percent: progress.percent,
-        bytesPerSecond: progress.bytesPerSecond,
-        transferred: progress.transferred,
-        total: progress.total,
+        percent: Math.min(100, nonnegative(progress.percent)),
+        bytesPerSecond: Math.min(1e15, nonnegative(progress.bytesPerSecond)),
+        transferred: bytes(progress.transferred),
+        total: bytes(progress.total),
       });
     });
     autoUpdater.on("update-downloaded", (info) => {
@@ -283,6 +304,11 @@ export function createAutoUpdaterController(
       sendStatus({ type: "downloaded", version: info.version });
     });
     autoUpdater.on("error", (error) => {
+      if (shuttingDown) return;
+      if (installing) {
+        failInstall(installing, error);
+        return;
+      }
       if (activeAttempt) {
         activeAttempt.eventError = error;
         return;
@@ -309,7 +335,11 @@ export function createAutoUpdaterController(
     // First check ~30s after launch, then keep checking hourly so an app that
     // is never restarted still surfaces new releases (the sidebar install
     // affordance reacts to the resulting status).
-    setTimeout(runScheduledCheck, INITIAL_CHECK_DELAY_MS);
+    startupTimer = setTimeout(runScheduledCheck, INITIAL_CHECK_DELAY_MS);
+    schedulePeriodic();
+  }
+
+  function schedulePeriodic() {
     periodicTimer = setInterval(runScheduledCheck, PERIODIC_CHECK_INTERVAL_MS);
     // Don't let the recurring timer keep the process alive on its own.
     periodicTimer.unref?.();
@@ -332,18 +362,65 @@ export function createAutoUpdaterController(
     await beginDownload();
   }
 
+  function onBeforeQuit() {
+    shuttingDown = true;
+    if (watchdog) clearTimeout(watchdog);
+    if (startupTimer) clearTimeout(startupTimer);
+    if (periodicTimer) clearInterval(periodicTimer);
+  }
+
+  function failInstall(attempt: symbol, error: unknown) {
+    if (installing !== attempt || shuttingDown) return;
+    if (watchdog) clearTimeout(watchdog);
+    watchdog = null;
+    installing = null;
+    updateReady = false;
+    downloadedVersion = null;
+    updateAvailable = false;
+    availableVersion = null;
+    checkInFlight = false;
+    // electron-updater 6 skips the checksum on same-process cache hits.
+    // Drop its protected helper so retries verify the on-disk SHA-512.
+    autoUpdater["downloadedUpdateHelper"] = null;
+    if (initialized) schedulePeriodic();
+    const { kind } = classifyUpdateFailure(error, "install", channel);
+    onInstallFailure();
+    reportError(
+      new UpdateDiagnosticError("install", kind, error),
+      buildUpdateDiagnosticTags(channel, "install", kind),
+    );
+    sendStatus({ type: "error", messageKey: "update.operationFailed" });
+  }
+
   function installUpdate(): void {
-    // Stop the recurring check so it can't race quitAndInstall.
-    if (periodicTimer) {
-      clearInterval(periodicTimer);
-      periodicTimer = null;
+    if (installing || shuttingDown) return;
+    const attempt = Symbol();
+    installing = attempt;
+    if (startupTimer) clearTimeout(startupTimer);
+    if (periodicTimer) clearInterval(periodicTimer);
+    const restart = () => {
+      if (shuttingDown || installing !== attempt) return;
+      // A silent installer failure must not leave the owner alive without UI.
+      watchdog = setTimeout(
+        () => failInstall(attempt, new Error("Install did not initiate quit")),
+        30000,
+      );
+      watchdog.unref?.();
+      autoUpdater.quitAndInstall(process.platform === "win32", true);
+    };
+    try {
+      const pending = beforeInstall();
+      if (pending)
+        void pending.then(restart).catch((error: unknown) => failInstall(attempt, error));
+      else restart();
+    } catch (error) {
+      failInstall(attempt, error);
     }
-    beforeInstall();
-    autoUpdater.quitAndInstall(process.platform === "win32", true);
   }
 
   return {
     initialize,
+    onBeforeQuit,
     getStatus: () => lastStatus,
     checkForUpdate,
     startUpdateDownload,

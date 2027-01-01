@@ -100,6 +100,7 @@ pub enum Msg {
     ExpandSegment { index: u64, revision: u64, part: u64 }
     ExpandTool { position: u64, revision: u64 }
     ToolRows { position: u64, revision: u64, row: Option<u64> }
+    DesktopUpdate {action:str}
     Options { action:OptionsAction }
     Releases { action:ReleaseAction }
     Workflow { event:WorkflowAction }
@@ -183,6 +184,7 @@ pub enum Msg {
 }
 
 pub struct Model {
+    pub updates:state.UpdateState=state.UpdateState {}
     pub panel_menu:PanelMenu=PanelMenu {}
     pub panel_split:state.PanelSplit=state.PanelSplit.new()
     pub indicator_clock:IndicatorClock=IndicatorClock {}

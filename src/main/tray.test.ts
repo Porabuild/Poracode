@@ -150,6 +150,33 @@ describe("resolveTrayIconPath", () => {
     expect(() => handle.setQuickComposerShortcut("Ctrl+Shift+K")).not.toThrow();
   });
 
+  it("places updates before Exit and only rebuilds for visible changes", () => {
+    vi.useFakeTimers();
+    existsSyncMock.mockReturnValue(true);
+    let enabled = true;
+    const handle = createTray({
+      appName: "Poracode",
+      channel: "stable",
+      onShow: () => {},
+      onQuit: () => {},
+      updateItem: () => ({ label: "Check", enabled, click: () => {} }),
+    });
+    expect(buildFromTemplateMock.mock.calls.at(-1)![0]).toMatchObject([
+      { label: "Open Poracode" },
+      { type: "separator" },
+      { label: "Check", enabled: true },
+      { label: "Exit" },
+    ]);
+    handle.refreshMenu();
+    vi.advanceTimersByTime(26);
+    expect(buildFromTemplateMock).toHaveBeenCalledOnce();
+    enabled = false;
+    handle.refreshMenu();
+    vi.advanceTimersByTime(26);
+    expect(buildFromTemplateMock).toHaveBeenCalledTimes(2);
+    handle.destroy();
+  });
+
   it("adds a quick composer entry with the registered shortcut", () => {
     existsSyncMock.mockReturnValue(true);
     const onQuickComposer = vi.fn<() => void>();

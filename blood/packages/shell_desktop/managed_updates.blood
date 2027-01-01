@@ -1,0 +1,60 @@
+namespace shell_desktop
+
+priv fn managed_update_status(item:std.json.Cursor)->Option<state.UpdateState> fails {std.json.Bad} {
+    let kind=item.field("type")?.as_str()?
+    let next=state.UpdateState {}
+    match kind {
+        "checking"=>next.phase="checking"
+        "update-not-available"=>next.phase="not_available"
+        "update-available"|"downloaded"=>{
+            next.phase=if kind=="downloaded" {"downloaded"} else {"update_available"}
+            next.version=item.field("version")?.as_str()?
+            if release_ids(next.version).is_none() {return .None}
+        }
+        "downloading"=>{
+            next.phase="downloading"
+            next.download_percent=item.field("percent")?.as_f64()?
+            next.transferred=.Some(item.field("transferred")?.as_u64()?)
+            next.total=item.field("total")?.as_u64()?
+            let speed=item.field("bytesPerSecond")?.as_f64()?
+            if !speed.is_finite() || speed<0.0 || speed>1.0e15 || !next.download_percent.is_finite() {return .None}
+            next.bytes_per_second=speed.to_u64()
+        }
+        "error"=>{
+            next.phase="error"
+            next.error_key=item.str_or("messageKey","update.operationFailed")?
+        }
+        _=>return .None
+    }
+    .Some(move next)
+}
+
+priv fn project_update(mut current:state.UpdateState,move next:state.UpdateState) {
+    if next.phase=="downloading" && next.version.is_empty() {next.version=current.version.clone()}
+    next.app_version=current.app_version.clone()
+    next.channel=current.channel.clone()
+    next.electron_version=current.electron_version.clone()
+    current=move next
+}
+
+priv fn managed_updates(mut current:state.UpdateState,line:str,channel:str) fails {std.json.Bad} {
+    let boot=std.json.Cursor.new(line)
+    let version=boot.str_or("appVersion",APP_VERSION)?
+    if release_ids(version).is_some() {current.app_version=move version}
+    current.electron_version=boot.str_or("electronVersion","")?
+    current.channel=if boot.str_or("channel",channel)?=="nightly" {"nightly"} else {"stable"}
+    if boot.get_field("updateStatus")? is .Some(status) && managed_update_status(status)? is .Some(next) {
+        project_update(mut current,move next)
+    }
+}
+
+priv fn managed_action(action:str)->str {
+    if action!="check" && action!="install" && action!="download" {return ""}
+    "{\"type\":\"updateAction\",\"action\":\"$action\"}\n"
+}
+
+priv fn update_line(text:str)->Option<state.UpdateState> fails {std.json.Bad} {
+    let record=std.json.Cursor.new(text)
+    if record.field("type")?.as_str()?!="updateStatus" {return .None}
+    managed_update_status(record.field("status")?)?
+}

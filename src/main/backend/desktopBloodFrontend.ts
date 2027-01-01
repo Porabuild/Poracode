@@ -1,7 +1,7 @@
 import { delegatedDesktopSettings } from "./delegatedDesktopSettings";
 import type { DesktopFrontendPreference } from "./desktopFrontendPreference";
 import { spawn, type ChildProcess } from "node:child_process";
-import { createInterface, type Interface } from "node:readline";
+import type { UpdateStatus } from "@/shared/ipc";
 import {
   BLOOD_FRONTEND_HANDSHAKE_TIMEOUT_MS,
   BLOOD_FRONTEND_STDIN_LINE_MAX,
@@ -10,6 +10,8 @@ import {
   BLOOD_FRONTEND_STABILITY_WINDOW_MS,
   bloodFrontendCommandSchema,
   bloodFrontendReadyMessageSchema,
+  bloodFrontendUpdateActionSchema,
+  bloodFrontendUpdateStatusSchema,
 } from "@/shared/bloodFrontend";
 import type {
   BloodFrontendRuntimeStatus,
@@ -51,6 +53,9 @@ export interface LaunchBloodFrontendOptions {
   };
   readonly rootDir: string;
   readonly channel: string;
+  readonly appVersion?: string;
+  readonly getUpdateStatus?: () => UpdateStatus | null;
+  readonly onUpdateAction?: (action: "check" | "download" | "install") => void;
   /**
    * Single-use loopback pairing URL delivered privately over `stdin` as a
    * `bootstrap` JSON line (never passed via CLI argv or environment).
@@ -243,7 +248,7 @@ export class DesktopBloodFrontend {
   private fallbackDetail: string | undefined;
   private fallbackCallbackFired = false;
   private child: ChildProcess | null = null;
-  private stdoutReader: Interface | null = null;
+
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private readyAtMs: number | null = null;
   private disposing = false;
@@ -339,17 +344,33 @@ export class DesktopBloodFrontend {
     if (!this.isActive) return false;
     this.wasShown = true;
     if (this.retirement) return true;
+    this.writeControl({ type: "focus" });
+    return true;
+  }
+
+  sendUpdateStatus(status: UpdateStatus): void {
+    if (!this.isActive || this.retirement) return;
+    const command = bloodFrontendCommandSchema.safeParse({ type: "updateStatus", status });
+    if (command.success) this.writeControl(command.data);
+  }
+
+  private writeControl(command: object): void {
     const stdin = this.child?.stdin;
     try {
-      if (!stdin || stdin.destroyed || !stdin.writable) this.onControlError?.();
+      if (
+        !stdin ||
+        stdin.destroyed ||
+        !stdin.writable ||
+        stdin.writableLength > MAX_HANDSHAKE_STDOUT_BYTES
+      )
+        this.onControlError?.();
       else
-        stdin.write(`${JSON.stringify({ type: "focus" })}\n`, (error) => {
+        stdin.write(`${JSON.stringify(command)}\n`, (error) => {
           if (error) this.onControlError?.();
         });
     } catch {
       this.onControlError?.();
     }
-    return true;
   }
 
   async launch(options: LaunchBloodFrontendOptions): Promise<LaunchBloodFrontendResult> {
@@ -398,12 +419,19 @@ export class DesktopBloodFrontend {
       }
     }
 
+    const initialStatus = options.getUpdateStatus?.();
+    const snapshot = bloodFrontendUpdateStatusSchema.safeParse(initialStatus);
     const bootstrapCommand =
       pairingUrl !== undefined
         ? bloodFrontendCommandSchema.safeParse({
             type: "bootstrap",
             protocolVersion: BLOOD_FRONTEND_PROTOCOL_VERSION,
             pairingUrl,
+            ...(options.appVersion
+              ? { appVersion: options.appVersion, channel: options.channel }
+              : {}),
+            ...(process.versions.electron ? { electronVersion: process.versions.electron } : {}),
+            ...(snapshot.success ? { updateStatus: snapshot.data } : {}),
             experimentalRuntime: {
               frontendAvailable: this.frontendAvailable,
               activeFrontend: "blood",
@@ -491,11 +519,6 @@ export class DesktopBloodFrontend {
           clearTimeout(this.handshakeTimer);
           this.handshakeTimer = null;
         }
-        if (this.stdoutReader) {
-          this.stdoutReader.removeAllListeners();
-          this.stdoutReader.close();
-          this.stdoutReader = null;
-        }
       };
 
       this.cancelPendingLaunch = () => {
@@ -558,22 +581,19 @@ export class DesktopBloodFrontend {
       this.handshakeTimer.unref?.();
 
       if (child.stdout) {
-        child.stdout.on("data", (chunk: Buffer | string) => {
-          if (launchSettled) return;
-          handshakeBytes += Buffer.byteLength(chunk);
-          if (handshakeBytes > MAX_HANDSHAKE_STDOUT_BYTES) {
-            failDuringLaunch(
-              "handshake",
-              "Blood Frontend exceeded stdout limit before signaling ready.",
-              true,
-            );
+        const receiveLine = (line: string) => {
+          if (launchSettled) {
+            if (!this.isActive || this.child !== child || this.retirement || this.disposing) return;
+            let value: unknown;
+            try {
+              value = JSON.parse(line);
+            } catch {
+              return;
+            }
+            const message = bloodFrontendUpdateActionSchema.safeParse(value);
+            if (message.success) options.onUpdateAction?.(message.data.action);
+            return;
           }
-        });
-
-        const reader = createInterface({ input: child.stdout });
-        this.stdoutReader = reader;
-        reader.on("line", (line) => {
-          if (launchSettled) return;
           const trimmed = line.trim();
           if (!trimmed) return;
 
@@ -601,8 +621,6 @@ export class DesktopBloodFrontend {
 
           launchSettled = true;
           clearHandshake();
-          // Keep draining stdout so the child never blocks on a full pipe.
-          child.stdout?.resume();
 
           if (this.disposing) {
             void terminateChildBounded(child, this.disposeGraceMs);
@@ -613,6 +631,8 @@ export class DesktopBloodFrontend {
           this.state = "active";
           this.activeFrontend = "blood";
           this.readyAtMs = this.now();
+          const current = options.getUpdateStatus?.();
+          if (current && current !== initialStatus) this.sendUpdateStatus(current);
           if (this.pendingFocus) {
             this.pendingFocus = false;
             this.focus();
@@ -621,6 +641,35 @@ export class DesktopBloodFrontend {
             launched: true,
             ...(typeof child.pid === "number" ? { pid: child.pid } : {}),
           });
+        };
+        // One bounded reader across ready, including actions in the same chunk.
+        // Discard an oversized line through its newline, never parse its tail.
+        let pending = "";
+        let discarding = false;
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          for (let start = 0; start < chunk.length;) {
+            const newline = chunk.indexOf("\n", start);
+            const part = chunk.slice(start, newline < 0 ? chunk.length : newline);
+            if (!launchSettled) {
+              handshakeBytes += Buffer.byteLength(part) + 1;
+              if (handshakeBytes > MAX_HANDSHAKE_STDOUT_BYTES) {
+                failDuringLaunch(
+                  "handshake",
+                  "Blood Frontend exceeded stdout limit before signaling ready.",
+                  true,
+                );
+                return;
+              }
+            }
+            if (launchSettled && pending.length + part.length > 1024) discarding = true;
+            if (!discarding) pending += part;
+            if (newline < 0) break;
+            if (!discarding) receiveLine(pending);
+            discarding = false;
+            pending = "";
+            start = newline + 1;
+          }
         });
       } else {
         failDuringLaunch("handshake", "Blood Frontend stdout pipe is unavailable.", true);
@@ -711,11 +760,6 @@ export class DesktopBloodFrontend {
     if (this.handshakeTimer) {
       clearTimeout(this.handshakeTimer);
       this.handshakeTimer = null;
-    }
-    if (this.stdoutReader) {
-      this.stdoutReader.removeAllListeners();
-      this.stdoutReader.close();
-      this.stdoutReader = null;
     }
 
     const wasActive = this.state === "active";

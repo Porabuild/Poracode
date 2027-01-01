@@ -7,6 +7,8 @@ import type {
   LaunchBloodFrontendResult,
 } from "./backend/desktopBloodFrontend";
 
+vi.mock("./diagnostics/sentry", () => ({ captureMainException: vi.fn<() => void>() }));
+
 vi.mock("electron", () => ({
   app: {
     isPackaged: false,
@@ -29,7 +31,7 @@ vi.mock("electron", () => ({
   nativeImage: { createFromPath: vi.fn<() => void>() },
 }));
 
-const { launchManagedBloodFrontend } = await import("./desktopAppReady");
+const { launchManagedBloodFrontend, prepareDesktopUpdate } = await import("./desktopAppReady");
 
 type BootstrapCallFn = (
   procedure: "getManagedLoopbackBootstrap",
@@ -59,7 +61,17 @@ describe("launchManagedBloodFrontend", () => {
       pairingUrl: "http://127.0.0.1:41234/#token=loopback-secret",
     }));
 
+    const updater = {
+      initialize: vi.fn<() => void>(),
+      getStatus: vi.fn<import("./updates/autoUpdater").AutoUpdaterController["getStatus"]>(
+        () => null,
+      ),
+      checkForUpdate: vi.fn<() => Promise<void>>(async () => {}),
+      startUpdateDownload: vi.fn<() => Promise<void>>(async () => {}),
+      installUpdate: vi.fn<() => void>(),
+    };
     await launchManagedBloodFrontend({
+      autoUpdater: updater,
       bloodFrontend: { launch, recordFallback },
       backendHost: { callService },
       ownerLease: createLease(),
@@ -82,6 +94,48 @@ describe("launchManagedBloodFrontend", () => {
       pairingUrl: "http://127.0.0.1:41234/#token=loopback-secret",
       showOnReady: true,
     });
+
+    const options = launch.mock.calls[0]![0];
+    expect(options.appVersion).toBe("2.0.0");
+    options.onUpdateAction!("check");
+    options.onUpdateAction!("install");
+    expect(updater.installUpdate).not.toHaveBeenCalled();
+    updater.getStatus.mockReturnValue({ type: "update-available", version: "2.1.0" });
+    options.onUpdateAction!("download");
+    updater.getStatus.mockReturnValue({ type: "downloaded", version: "2.1.0" });
+    options.onUpdateAction!("install");
+    expect(updater.checkForUpdate).toHaveBeenCalledOnce();
+    expect(updater.startUpdateDownload).toHaveBeenCalledOnce();
+    expect(updater.installUpdate).toHaveBeenCalledOnce();
+
+    const { desktopApp } = await import("./desktopAppState");
+    const previous = desktopApp.bloodFrontend;
+    const sendUpdateStatus = vi.fn<(status: unknown) => void>();
+    try {
+      desktopApp.bloodFrontend = { sendUpdateStatus } as unknown as typeof previous;
+      const { captureMainException } = await import("./diagnostics/sentry");
+      updater.getStatus.mockReturnValue({ type: "update-available", version: "2.1.0" });
+      const classified = { type: "error", messageKey: "update.serviceUnavailable" };
+      updater.startUpdateDownload.mockImplementationOnce(async () => {
+        sendUpdateStatus(classified);
+        throw new Error("private download failure");
+      });
+      options.onUpdateAction!("download");
+      await Promise.resolve();
+      expect(sendUpdateStatus).toHaveBeenCalledExactlyOnceWith(classified);
+      expect(captureMainException).not.toHaveBeenCalled();
+
+      updater.checkForUpdate.mockRejectedValueOnce(new Error("load failed"));
+      options.onUpdateAction!("check");
+      await vi.waitFor(() =>
+        expect(sendUpdateStatus).toHaveBeenCalledWith({
+          type: "error",
+          messageKey: "update.operationFailed",
+        }),
+      );
+    } finally {
+      desktopApp.bloodFrontend = previous;
+    }
 
     // Verify wired fallback routes pre-ready vs post-ready to the right Electron window action.
     const onFallback = launch.mock.calls[0]![0].onFallback!;
@@ -256,4 +310,59 @@ describe("launchManagedBloodFrontend", () => {
     });
     expect(showAndFocusElectronWindow).toHaveBeenCalledOnce();
   });
+});
+
+it("joins delegated retirement before an update", async () => {
+  const { desktopApp } = await import("./desktopAppState");
+  const previous = desktopApp.bloodFrontend;
+  const quitting = desktopApp.isQuitting;
+  const pending = Promise.resolve();
+  try {
+    desktopApp.bloodFrontend = { dispose: () => pending } as typeof previous;
+    expect(prepareDesktopUpdate()).toBe(pending);
+    expect(desktopApp.isQuitting).toBe(true);
+  } finally {
+    desktopApp.bloodFrontend = previous;
+    desktopApp.isQuitting = quitting;
+  }
+});
+
+it("recovers a visible Electron fallback when install fails after delegated retirement", async () => {
+  const { desktopApp } = await import("./desktopAppState");
+  const { restoreDesktopAfterFailedInstall } = await import("./desktopAppReady");
+  const previous = desktopApp.bloodFrontend;
+  const quitting = desktopApp.isQuitting;
+  const show = vi.fn<() => void>();
+  try {
+    desktopApp.bloodFrontend = { dispose: async () => {} } as typeof previous;
+    await prepareDesktopUpdate();
+    restoreDesktopAfterFailedInstall(show);
+    expect(desktopApp.isQuitting).toBe(false);
+    expect(show).toHaveBeenCalledOnce();
+  } finally {
+    desktopApp.bloodFrontend = previous;
+    desktopApp.isQuitting = quitting;
+  }
+});
+
+it("refreshes the tray on entering a download but only streams subsequent ticks to Blood", async () => {
+  const { desktopApp } = await import("./desktopAppState");
+  const { desktopUpdateProjection } = await import("./desktopAppReady");
+  const previous = desktopApp.bloodFrontend;
+  const tray = desktopApp.tray;
+  const refreshMenu = vi.fn<() => void>();
+  const sendUpdateStatus = vi.fn<(status: unknown) => void>();
+  try {
+    desktopApp.tray = { refreshMenu } as unknown as typeof tray;
+    desktopApp.bloodFrontend = { sendUpdateStatus } as unknown as typeof previous;
+    const send = desktopUpdateProjection();
+    send({ type: "update-available", version: "3.0.0" });
+    for (const percent of [0, 20, 40])
+      send({ type: "downloading", percent, total: 100, transferred: percent, bytesPerSecond: 1 });
+    expect(refreshMenu).toHaveBeenCalledTimes(2);
+    expect(sendUpdateStatus).toHaveBeenCalledTimes(4);
+  } finally {
+    desktopApp.bloodFrontend = previous;
+    desktopApp.tray = tray;
+  }
 });

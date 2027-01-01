@@ -9,6 +9,7 @@ import {
   type MenuItemConstructorOptions,
   type NativeImage,
 } from "electron";
+import type { LocaleSetting } from "@/shared/locale";
 import type { PoracodeChannel } from "@/shared/channel";
 import type { Project, Thread } from "@/shared/contracts";
 
@@ -24,6 +25,7 @@ interface CreateTrayOptions {
   getProjects?(): readonly Project[];
   getThreads?(): readonly Thread[];
   onOpenThread?(threadId: string): void;
+  updateItem?(): { label: string; enabled?: boolean; click(): void };
   onShow(): void;
   onQuickComposer?(): void;
   onQuit(): void;
@@ -33,6 +35,7 @@ export interface TrayHandle {
   readonly available: boolean;
   destroy(): void;
   refreshMenu(): void;
+  setUpdateLocale?(setting: LocaleSetting): void;
   setQuickComposerShortcut(shortcut: string | null): void;
 }
 
@@ -176,7 +179,13 @@ export function createTray(options: CreateTrayOptions): TrayHandle {
     });
     const unreadItems = threadItems.filter((item) => item.unread);
     const recentItems = threadItems.filter((item) => !item.unread);
-    const nextMenuKey = JSON.stringify({ quickComposerShortcut, unreadItems, recentItems });
+    const update = options.updateItem?.();
+    const nextMenuKey = JSON.stringify({
+      update: update && { label: update.label, enabled: update.enabled },
+      quickComposerShortcut,
+      unreadItems,
+      recentItems,
+    });
     if (nextMenuKey === menuKey) return;
     menuKey = nextMenuKey;
 
@@ -217,6 +226,7 @@ export function createTray(options: CreateTrayOptions): TrayHandle {
         click: onShow,
       },
       { type: "separator" },
+      ...(update ? [update] : []),
       {
         label: "Exit",
         click: onQuit,

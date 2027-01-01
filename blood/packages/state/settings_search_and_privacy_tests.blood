@@ -242,20 +242,34 @@ test "PrivacySettings disables every switch when environment hard-off is active"
 // ── AboutSettings (3 exact 1:1 tests) ────────────────────────────────────────
 
 test "AboutSettings does not show a stuck 0 percent before the first download-progress event" {
-    let view = AboutUpdateView { phase: "downloading", version: "1.6.3-nightly.202608160500", has_total: false }
+    let view = UpdateState { phase: "downloading", version: "1.6.3-nightly.202608160500", total: 0 }
     assert view.progress_percent().is_none() && view.progress_label().is_empty()
 }
 
 test "AboutSettings shows rounded percent once a real total arrives" {
-    let view = AboutUpdateView { phase: "downloading", version: "1.6.3-nightly.202608160500", download_percent: 42.4, has_total: true }
+    let view = UpdateState { phase: "downloading", version: "1.6.3-nightly.202608160500", download_percent: 42.4, total: 100 }
     assert view.progress_percent() == .Some(42) && view.progress_label() == "42%"
 }
 
 test "AboutSettings shows app details and links without the retired data import action" {
-    let view = AboutUpdateView { app_version: "1.0.0", phase: "idle" }
-    let actions = AboutUpdateView.visible_actions(Catalog.source())
+    let view = UpdateState { app_version: "1.0.0", phase: "idle" }
+    let actions = [view.button(Catalog.source()), Catalog.source().text("Website").to_owned()]
     assert view.app_version == "1.0.0" && actions == ["Check for updates", "Website"]
     for label in actions {
         assert !label.contains("Lightcode") && !label.contains("Import")
     }
+}
+
+test "AboutSettings formats bytes and prevents stale check clicks from installing" {
+    let u=UpdateState {phase:"downloading",transferred:.Some(1536)}
+    assert u.byte_line()=="1.5 KB" && u.progress_percent().is_none()
+    u.total=1048576
+    assert u.byte_line()=="1.5 KB / 1.0 MB"
+    u.phase="downloaded"
+    u.version="2.1.0"
+    assert u.button(Catalog.source())=="Install v2.1.0"
+    u.request("check")
+    assert u.pending.is_empty()
+    u.request("install")
+    assert u.pending=="install"
 }

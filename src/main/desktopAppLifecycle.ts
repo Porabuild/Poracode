@@ -3,6 +3,11 @@
 // of `desktopAppReady` along its lifecycle seam (V5 plan 1.4 / H8).
 
 import { statSync, watch } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import { resolveLocale, type LocaleSetting } from "@/shared/locale";
+import { trayUpdateMessages } from "./i18n/trayUpdateMessages";
 import { app, safeStorage } from "electron";
 import { APP_QUIT_CLEANUP_TIMEOUT_MS, raceWithTimeout } from "./appQuitCleanup";
 import { joinRuntimeShutdown } from "@/shared/joinRuntimeShutdown";
@@ -26,12 +31,95 @@ import {
 } from "./desktopAppWindows";
 import { desktopApp, channel, isDev } from "./desktopAppState";
 
+const englishUpdates = {
+  check: "Check for Updates…",
+  checking: "Checking…",
+  download: "Downloading update",
+  install: "Install Update v{version}",
+};
+
+// The native menu has no renderer i18n context. Use the same staged catalog
+// as Blood, keeping older bundles without assets usable.
+export async function trayUpdateLabels(resources: string, setting: LocaleSetting) {
+  const locale = resolveLocale(
+    setting,
+    setting === "system" ? app.getPreferredSystemLanguages() : [],
+  );
+  if (locale === "en") return englishUpdates;
+  const fallback = trayUpdateMessages[locale];
+  try {
+    const path = join(resources, "blood-frontend", "assets", "locales", locale + ".json");
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.size > 4194304) return fallback;
+    const label = z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((value) => !/[\r\n\t]/u.test(value));
+    const { messages } = z
+      .object({
+        format: z.literal(1),
+        locale: z.literal(locale),
+        messages: z.object({
+          "Check for updates": label,
+          "Checking…": label.optional(),
+          "Downloading update": label.optional(),
+          "Install v{version}": label.refine((value) => value.includes("{version}")),
+        }),
+      })
+      .parse(JSON.parse(await readFile(path, "utf8")));
+    return {
+      check: messages["Check for updates"],
+      checking: messages["Checking…"] ?? fallback.checking,
+      download: messages["Downloading update"] ?? fallback.download,
+      install: messages["Install v{version}"],
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function trayUpdateItem(updater: AutoUpdaterController, labels: typeof englishUpdates) {
+  const status = updater.getStatus();
+  if (status?.type === "downloaded")
+    return {
+      label: labels.install.replace("{version}", () => status.version),
+      click: () => {
+        const current = updater.getStatus();
+        if (
+          !desktopApp.isQuitting &&
+          current?.type === "downloaded" &&
+          current.version === status.version
+        )
+          updater.installUpdate();
+      },
+    };
+  const checking = status?.type === "checking";
+  const downloading = status?.type === "update-available" || status?.type === "downloading";
+  return {
+    label: checking ? labels.checking : downloading ? labels.download : labels.check,
+    enabled: !checking && !downloading,
+    click: () => {
+      if (!desktopApp.isQuitting && !checking && !downloading)
+        void updater
+          .checkForUpdate()
+          .catch((error) => captureMainException(error, { "poracode.feature_area": "updates" }));
+    },
+  };
+}
+
 /** Create the tray, bind its feeds, and load the initial projections. */
-export async function createDesktopTray(feed: DesktopTrayFeed): Promise<void> {
+export async function createDesktopTray(
+  feed: DesktopTrayFeed,
+  updater?: AutoUpdaterController,
+  catalog?: { resources: string; setting: LocaleSetting },
+): Promise<void> {
+  let labels = englishUpdates;
   desktopApp.tray = createTray({
     channel,
     appName: getAppName(channel, isDev),
     getProjects: feed.getProjects,
+    ...(updater ? { updateItem: () => trayUpdateItem(updater, labels) } : {}),
     getThreads: feed.getThreads,
     onOpenThread: openThreadFromTray,
     onShow: () => {
@@ -48,6 +136,22 @@ export async function createDesktopTray(feed: DesktopTrayFeed): Promise<void> {
   desktopApp.tray.setQuickComposerShortcut(
     desktopApp.quickComposerShortcutManager?.active[0] ?? null,
   );
+  if (catalog) {
+    const owner = desktopApp.tray;
+    let revision = 0;
+    let current: LocaleSetting | undefined;
+    owner.setUpdateLocale = (setting) => {
+      if (setting === current) return;
+      current = setting;
+      const request = ++revision;
+      void trayUpdateLabels(catalog.resources, setting).then((next) => {
+        if (request !== revision || desktopApp.tray !== owner) return;
+        labels = next;
+        owner.refreshMenu();
+      });
+    };
+    owner.setUpdateLocale(catalog.setting);
+  }
   await feed.refresh();
 }
 
@@ -94,7 +198,7 @@ export interface DesktopLifecycleDeps {
  * owned by the backend composition's durable services (one authoritative
  * reclaimer per attachments root), so main runs no second sweep here. */
 export function registerDesktopAppLifecycle(deps: DesktopLifecycleDeps): void {
-  if (!isDev) {
+  if (!isDev || process.env.UPDATE_SERVER_URL) {
     deps.autoUpdater.initialize();
   }
 
@@ -136,11 +240,14 @@ export function registerDesktopAppLifecycle(deps: DesktopLifecycleDeps): void {
 
 function registerBeforeQuitJoin(deps: DesktopLifecycleDeps): void {
   let quitCleanupStarted = false;
+  let quitCleanupFinished = false;
   app.on("before-quit", (event) => {
     desktopApp.isQuitting = true;
+    if (quitCleanupFinished) return;
+    event.preventDefault();
     if (quitCleanupStarted) return;
     quitCleanupStarted = true;
-    event.preventDefault();
+    deps.autoUpdater.onBeforeQuit?.();
     if (desktopApp.mainWindow && !desktopApp.mainWindow.isDestroyed()) {
       saveWindowBounds(desktopApp.mainWindow, deps.shellState, "window-bounds");
     }
@@ -200,6 +307,7 @@ function registerBeforeQuitJoin(deps: DesktopLifecycleDeps): void {
       } catch (error) {
         captureMainException(error, { "poracode.feature_area": "main-shutdown" });
       } finally {
+        quitCleanupFinished = true;
         app.quit();
       }
     };

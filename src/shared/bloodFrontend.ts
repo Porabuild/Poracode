@@ -2,6 +2,8 @@ import { z } from "zod";
 
 export const BLOOD_FRONTEND_NAME = "poracode-blood-frontend" as const;
 export const BLOOD_FRONTEND_MANIFEST_FORMAT_VERSION = 1 as const;
+// v1 keeps the original handshake. Bootstrap additions are optional, and
+// older peers ignore unknown updateStatus/updateAction lines after ready.
 export const BLOOD_FRONTEND_PROTOCOL_VERSION = 1 as const;
 export const BLOOD_FRONTEND_MAX_BYTES = 256 * 1024 * 1024;
 export const BLOOD_FRONTEND_SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u;
@@ -69,10 +71,34 @@ export const bloodFrontendReadyMessageSchema = z.object({
 });
 export type BloodFrontendReadyMessage = z.infer<typeof bloodFrontendReadyMessageSchema>;
 
+export const bloodFrontendUpdateActionSchema = z.strictObject({
+  type: z.literal("updateAction"),
+  action: z.enum(["check", "download", "install"]),
+});
+
+export const bloodFrontendUpdateStatusSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("checking") }),
+  z.object({ type: z.literal("update-not-available") }),
+  z.object({ type: z.literal("update-available"), version: z.string().min(1) }),
+  z.object({ type: z.literal("downloaded"), version: z.string().min(1) }),
+  z.object({
+    type: z.literal("downloading"),
+    percent: z.number().finite().min(0).max(100),
+    bytesPerSecond: z.number().finite().min(0).max(1e15),
+    transferred: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+  }),
+  z.object({ type: z.literal("error"), messageKey: z.string().default("update.operationFailed") }),
+]);
+
 export const bloodFrontendCommandSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("bootstrap"),
     protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
+    appVersion: z.string().min(1).optional(),
+    electronVersion: z.string().min(1).optional(),
+    channel: z.enum(["stable", "nightly"]).optional(),
+    updateStatus: bloodFrontendUpdateStatusSchema.optional(),
     // Additive in v1. The delegated child can project only its own desktop
     // status onto settings. Older clients ignore unknown bootstrap fields.
     experimentalRuntime: z
@@ -100,6 +126,7 @@ export const bloodFrontendCommandSchema = z.discriminatedUnion("type", [
         );
       }),
   }),
+  z.object({ type: z.literal("updateStatus"), status: bloodFrontendUpdateStatusSchema }),
   z.object({
     type: z.literal("focus"),
   }),
