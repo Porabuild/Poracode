@@ -11,9 +11,8 @@ priv fn has_auth_header(server: hostdb.J) -> bool {
     false
 }
 
-priv fn validate_mcp_auth_target(svc: HostAdminService, command: hostdb.J, check_rev: bool) -> Result<hostdb.J, str>
+priv fn validate_mcp_auth_target(svc: HostAdminService, sid: str, expected: Option<str>) -> Result<hostdb.J, str>
     needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
-    let sid = req_nonempty_str(command, "serverId", 200)?
     let settings = read_settings_doc(svc.settings, svc.db)?
     let matches: Vec<hostdb.J> = []
     for s in read_mcp_servers(settings)? {
@@ -35,12 +34,8 @@ priv fn validate_mcp_auth_target(svc: HostAdminService, command: hostdb.J, check
     ids.sort()
     let target = hostdb.record([("server", srv.clone()), ("sharedServerIds", .strings(ids))])
     let cur = mcp_auth_revision(svc.hmac_secret, target)?
-    if check_rev {
-        let exp = req_sha256_hex(command, "expectedServerRevision")?
-
-        if !oscrypto.same(std.bytes.of_str(cur), std.bytes.of_str(exp)) {
-            return .Err("MCP server configuration changed. Check status again.")
-        }
+    if expected is .Some(exp) && !oscrypto.same(std.bytes.of_str(cur), std.bytes.of_str(exp)) {
+        return .Err("MCP server configuration changed. Check status again.")
     }
     srv.set("sharedServerIds", target.copy_at("sharedServerIds"))
     srv.set_text("serverRevision", cur)
@@ -64,13 +59,14 @@ pub fn handle_integrations(svc: HostAdminService, action: str, command: hostdb.J
                 ("pluginName", .Str(name)), ("operation", .Str(op)), ("accounts", accounts)]))
         },
         "mcp-auth-status" => {
-            let server = validate_mcp_auth_target(svc, command, false)?
+            let sid = req_nonempty_str(command, "serverId", 256)?
+            let server = validate_mcp_auth_target(svc, sid, .None)?
             let status = call_supervisor(svc, "getMcpOauthStatus", hostdb.J.object())?
             let .Some(urls) = status.array_at("authenticatedUrls") else { return .Err("The supervisor returned no MCP credential status.") }
             let url = server.copy_at("transport").text_at("url")
             let usable = false
             for entry in urls { if entry.as_str() == .Some(url) { usable = true } }
-            let fresh = validate_mcp_auth_target(svc, command, false)?
+            let fresh = validate_mcp_auth_target(svc, sid, .None)?
             if fresh.str_at("serverRevision") != server.str_at("serverRevision") { return .Err("MCP server configuration changed. Check status again.") }
             let result = oauth_summary(server)
             result.set("server", summarize_mcp_server(server)?)
@@ -79,8 +75,10 @@ pub fn handle_integrations(svc: HostAdminService, action: str, command: hostdb.J
             .Ok(result)
         },
         "mcp-auth-logout" => {
+            let sid = req_nonempty_str(command, "serverId", 256)?
+            let revision = req_sha256_hex(command, "expectedServerRevision")?
             load_keyring(svc)?.assert_can_persist_secrets()?
-            let server = validate_mcp_auth_target(svc, command, true)?
+            let server = validate_mcp_auth_target(svc, sid, .Some(revision))?
             let _ = call_supervisor(svc, "clearMcpServerOauth", hostdb.record([("url", server.copy_at("transport").copy_at("url"))]))?
             let result = oauth_summary(server)
             result.set("serverId", server.copy_at("id"))
@@ -89,9 +87,8 @@ pub fn handle_integrations(svc: HostAdminService, action: str, command: hostdb.J
         },
         "plugin-account-start" | "plugin-account-wait" | "mcp-auth-start" | "mcp-auth-wait" => {
             let id = validate_uuid(req_nonempty_str(command, "operationId", 64)?, "operationId")?
-            load_keyring(svc)?.assert_can_persist_secrets()?
             let step = if action.ends_with("-start") { "start" } else { "wait" }
-            let pending = step == "wait"
+            let pending = false
             let outcome = login_step(svc, command, id, step, action.starts_with("plugin-"), mut pending)
             if outcome is .Err(reason) && pending && cancel_login(svc, id).is_err() {
                 return .Err("$reason Integration authentication retirement was not confirmed.")
@@ -155,15 +152,24 @@ priv fn login_step(svc: HostAdminService, command: hostdb.J, id: str, step: str,
     needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     let target = hostdb.J.object()
     let sent = hostdb.J.object()
+    let revision: Option<str> = .None
     if plugin {
         target.set_text("scope", "plugin-service")
         target.set_text("pluginName", plugin_name(command)?)
         target.set_text("serverName", req_nonempty_str(command, "serverName", 200)?)
-        if opt_str(command, "accountId") is .Some(account) { target.set_text("accountId", validate_uuid(account, "accountId")?) }
+        if step == "wait" || command.has("accountId") {
+            target.set_text("accountId", validate_uuid(req_nonempty_str(command, "accountId", 64)?, "accountId")?)
+        }
         sent = target.clone()
         if step == "start" { sent.set_text("label", req_nonempty_str(command, "label", 120)?) }
+        load_keyring(svc)?.assert_can_persist_secrets()?
     } else {
-        let server = validate_mcp_auth_target(svc, command, true)?
+        let sid = req_nonempty_str(command, "serverId", 256)?
+        revision = .Some(req_sha256_hex(command, "expectedServerRevision")?)
+        load_keyring(svc)?.assert_can_persist_secrets()?
+        // Only a valid wait owns cleanup if the saved definition drifted.
+        pending = step == "wait"
+        let server = validate_mcp_auth_target(svc, sid, revision)?
         if has_auth_header(server) {
             return .Err("The configured Authorization header takes precedence. Remove it with mcp configure before OAuth login.")
         }
@@ -203,7 +209,7 @@ priv fn login_step(svc: HostAdminService, command: hostdb.J, id: str, step: str,
                 if !connected { return .Err("The selected plugin account is no longer connected; no authentication was confirmed.") }
             } else {
                 let status = call_supervisor(svc, "getMcpOauthStatus", hostdb.J.object())?
-                let url = validate_mcp_auth_target(svc, command, true)?.copy_at("transport").text_at("url")
+                let url = validate_mcp_auth_target(svc, target.text_at("serverId"), revision)?.copy_at("transport").text_at("url")
                 let found = for entry in status.array_at("authenticatedUrls") ?? [] {
                     if entry.as_str() == .Some(url) { break true }
                 } else { false }
@@ -212,7 +218,7 @@ priv fn login_step(svc: HostAdminService, command: hostdb.J, id: str, step: str,
         },
         _ => return .Err(invalid),
     }
-    if !plugin && !auth.is_text("status", "authorized") { let _ = validate_mcp_auth_target(svc, command, true)? }
+    if !plugin && !auth.is_text("status", "authorized") { let _ = validate_mcp_auth_target(svc, target.text_at("serverId"), revision)? }
     request.set("target", move target)
     request.set("authorization", move public)
     .Ok(request)

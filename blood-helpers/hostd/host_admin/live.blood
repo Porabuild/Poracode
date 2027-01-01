@@ -8,8 +8,9 @@ priv fn call_supervisor(svc: HostAdminService, method: str, payload: hostdb.J)
     // supervisor calls need admission, and the startup budget belongs
     // to the host, never to an individual request or a later shutdown.
     let delay: i32 = 1
-    while hostd_core.now_unix_ms() < svc.startup_until &&
-        (svc.owner.with_mutex { mut state => !state.supervisor.online && state.supervisor.next == 0 }) {
+    while (svc.owner.with_mutex { mut state =>
+        !state.supervisor.online && !state.supervisor.started && hostd_core.now_unix_ms() < state.supervisor.startup_until
+    }) {
         let _ = hostd_core.SignalNative.wait(delay)
         delay = std.num.min(delay * 2, 16i32)
     }

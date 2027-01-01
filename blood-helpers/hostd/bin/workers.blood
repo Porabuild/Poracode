@@ -295,7 +295,10 @@ priv fn serve_with_supervisor(
             })
         } else { .None }
 
-        ctx.removals.with_mutex { mut state => { state.supervisor.online = true } }
+        ctx.removals.with_mutex { mut state => {
+            state.supervisor.started = true
+            state.supervisor.online = true
+        } }
         let home = supervisor.home.clone()
         let controller = fork {
             if params.desktop_ipc_mode {

@@ -87,6 +87,29 @@ test "integration preflight creates no cancellation and a failed cancellation st
         let .Err(preflight) = svc.execute_command(cmd, .None, 1) else { assert false; return }
         assert preflight.contains("label")
         assert svc.owner.with_mutex { mut state => state.supervisor.next == 0 }
+        let wait = cmd.clone()
+        wait.set_text("action", "plugin-account-wait")
+        for field in ["pluginName", "serverName", "accountId"] {
+            let malformed = wait.clone()
+            malformed.drop(field)
+            let .Err(reason) = svc.execute_command(malformed, .None, 1) else { assert false; return }
+            assert reason.contains(field) && !reason.contains("retirement")
+            assert svc.owner.with_mutex { mut state => state.supervisor.next == 0 && state.supervisor.pending.is_empty() }
+        }
+        wait.set_text("accountId", "invalid")
+        let .Err(invalid) = svc.execute_command(wait, .None, 1) else { assert false; return }
+        assert invalid.contains("accountId") && !invalid.contains("retirement")
+        assert svc.owner.with_mutex { mut state => state.supervisor.next == 0 }
+        let mcp = hostdb.record([("action", .Str("mcp-auth-wait")), ("operationId", cmd.copy_at("operationId"))])
+        for field in ["serverId", "expectedServerRevision"] {
+            if field == "expectedServerRevision" {
+                mcp.set_text("serverId", "deleted")
+                mcp.set_text("expectedServerRevision", "invalid")
+            }
+            let .Err(reason) = svc.execute_command(mcp, .None, 1) else { assert false; return }
+            assert reason.contains(field) && !reason.contains("retirement")
+            assert svc.owner.with_mutex { mut state => state.supervisor.next == 0 && state.supervisor.pending.is_empty() }
+        }
         cmd.set_text("label", "Test")
         let .Err(failed) = svc.execute_command(cmd, .None, 2) else { assert false; return }
         assert failed == "Fixture failure. Integration authentication retirement was not confirmed."
@@ -94,6 +117,16 @@ test "integration preflight creates no cancellation and a failed cancellation st
             assert state.supervisor.next == 2
             assert state.supervisor.pending.pop_front() is .Some(first) && first.payload.is_text("action", "start")
             assert state.supervisor.pending.pop_front() is .Some(last) && last.payload.is_text("action", "cancel")
+        } }
+
+        // A well-formed wait whose definition disappeared must still cancel.
+        mcp.set_text("expectedServerRevision", std.text.repeat("a", 64))
+        let .Err(drift) = svc.execute_command(mcp, .None, 3) else { assert false; return }
+        assert drift.contains("not found") && drift.contains("retirement was not confirmed")
+        svc.owner.with_mutex { mut state => {
+            assert state.supervisor.next == 3
+            let .Some(cancel) = state.supervisor.pending.pop_front() else { assert false; return }
+            assert cancel.payload.is_text("action", "cancel") && cancel.payload.same_at(mcp, "operationId")
         } }
     }
 }

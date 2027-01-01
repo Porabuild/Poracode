@@ -1,7 +1,12 @@
 namespace hostd_admin
 
 priv fn mk_test_svc(root: str) -> Result<(HostAdminService, std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>), str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, std.sys.Clock } {
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native } {
+    mk_test_svc_at(root, .Some("http://127.0.0.1:4100"))
+}
+
+priv fn mk_test_svc_at(root: str, endpoint: Option<str>) -> Result<(HostAdminService, std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>), str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native } {
     let db_path = std.path.join(root, "state.sqlite")
     let opened = hostd_db.EmbeddedDb.open(db_path) catch {
         hostd_db.DbError { message } => return .Err(message)
@@ -11,7 +16,7 @@ priv fn mk_test_svc(root: str) -> Result<(HostAdminService, std.sync.Shared<std.
     let bus = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
     let settings = std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(root))
     let db_ret = db.share()
-    match HostAdminService.new(root, .Some("http://127.0.0.1:4100"), .None, false, move auth, move db, move bus, move settings) {
+    match HostAdminService.new(root, endpoint, .None, false, move auth, move db, move bus, move settings) {
         .Ok(svc) => .Ok((svc, db_ret)),
         .Err(msg) => { std.sync.Shared.release_mutex(move db_ret); .Err(msg) },
     }
@@ -353,5 +358,40 @@ test "local admin reads never depend on supervisor startup" {
         // The expired request timestamp makes an accidental startup wait fail deterministically.
         assert svc.execute_validated(14, query, .None, 0).copy_at("outcome").is_true("ok")
         assert svc.owner.with_mutex { mut state => state.supervisor.next == 0 }
+    }
+}
+
+priv fn assert_offline_refusal(svc: HostAdminService) needs { std.sys.Clock, hostd_core.SignalNative } {
+    let before = wire.milliseconds()
+    assert call_supervisor(svc, "getAgentStatuses", hostdb.J.object()) is .Err(reason) && reason == "Supervisor unavailable."
+    assert wire.milliseconds().saturating_sub(before) < 1000
+}
+
+test "no supervisor and a stopped idle supervisor both refuse immediately" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-admin-startup-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok((svc, db)) = mk_test_svc_at(tmp.path(), .None) else { assert false; return }
+        defer {
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db)
+            HostAdminService.release(move svc)
+        }
+        assert svc.owner.with_mutex { mut state => state.supervisor.startup_until == 0 && !state.supervisor.started }
+        assert_offline_refusal(svc)
+
+        let worker = svc.share()
+        defer HostAdminService.release(move worker)
+        svc.set_ready()
+        worker.owner.with_mutex { mut state => {
+            assert state.supervisor.startup_until > hostd_core.now_unix_ms()
+            state.supervisor.started = true
+            state.supervisor.online = true
+        } }
+        worker.owner.with_mutex { mut state => {
+            state.supervisor.online = false
+            assert state.supervisor.started && state.supervisor.next == 0
+        } }
+        assert_offline_refusal(svc)
     }
 }

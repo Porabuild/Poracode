@@ -164,7 +164,7 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
         let body_settings = settings_shared.share()
         let body_stop = shutdown.share()
         exit_code = run_serve_body(
-            opts, backend, admin_svc.owner, mut lease, root, owner_gen, host_root_id, fencing_epoch, schema_ver, identity, log_file,
+            opts, backend, admin_svc, mut lease, root, owner_gen, host_root_id, fencing_epoch, schema_ver, identity, log_file,
             move relay_cfg, move relay_binding, secret_storage_key, mut pairing_token,
             move body_auth, move body_db, move body_bus, move body_settings, move body_stop, move body_ctrl
         )
@@ -187,7 +187,7 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
 }
 
 priv fn run_serve_body(
-    opts: hostd_core.ServeOptions, backend: Option<bool>, owner_queue: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>, mut lease: hostd_db.OwnerLease,
+    opts: hostd_core.ServeOptions, backend: Option<bool>, admin: hostd_admin.HostAdminService, mut lease: hostd_db.OwnerLease,
     root: str,
     owner_gen: str,
     host_root_id: str,
@@ -336,7 +336,7 @@ priv fn run_serve_body(
         endpoint: endpoint.clone(), ws_base, hook_secret, identity: identity.clone(), web_opt,
         relay_hop: relay_hop.clone(), relay_binding, secret_storage_key: secret_storage_key.clone(),
         experimental_runtime_json: .Some(experimental_runtime_json.clone()),
-    }, owner_queue.share(), move auth_shared, move db_shared, move bus_shared, move settings_shared, shutdown.share())
+    }, admin.owner.share(), move auth_shared, move db_shared, move bus_shared, move settings_shared, shutdown.share())
     let relay_link_opt: Option<hostd_relay_client.RelayLink> = .None
     let relay_ready_opt: Option<str> = .None
     if relay_cfg is .Some(rcfg) {
@@ -370,7 +370,7 @@ priv fn run_serve_body(
         return 0
     }
     match move ctrl_opt {
-        .Some(ch) => { ch.set_ready(endpoint); hostd_managed_ssh.HostControlHandle.release(move ch) },
+        .Some(ch) => { ch.set_ready(endpoint, admin); hostd_managed_ssh.HostControlHandle.release(move ch) },
         .None => ()
     }
     let local_tls_fp: Option<str> = if tls_ctx != 0 { hostd_transport.tls_ctx_fingerprint(tls_ctx) } else { .None }

@@ -3,7 +3,6 @@ namespace hostd_admin
 pub struct HostAdminService {
     pub owner: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>
     pub enabled: bool = true
-    priv startup_until: u64
     pub base_dir: str
     pub hmac_secret: Vec<u8>
     pub endpoint: Option<str> = .None
@@ -26,7 +25,7 @@ pub fn HostAdminService.new(
     move db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
     move bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     move settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>
-) -> Result<HostAdminService, str> needs { oscrypto.Native, std.sys.Clock } {
+) -> Result<HostAdminService, str> needs { oscrypto.Native } {
     let .Some(hmac_secret) = oscrypto.random(32) else {
         std.sync.Shared.release_mutex(move auth)
         std.sync.Shared.release_mutex(move db)
@@ -37,7 +36,6 @@ pub fn HostAdminService.new(
     .Ok(HostAdminService {
         owner: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
         enabled: true,
-        startup_until: if endpoint.is_none() { hostd_core.now_unix_ms() + 5000 } else { 0 },
         base_dir: base_dir.clone(),
         hmac_secret,
         endpoint: endpoint.clone(),
@@ -52,11 +50,20 @@ pub fn HostAdminService.new(
     })
 }
 
+// Arm the shared inbox just before the channel publishes readiness.
+// Staging admission and relay registration can take minutes before this.
+pub fn HostAdminService.set_ready(svc: HostAdminService) needs { std.sys.Clock } {
+    svc.owner.with_mutex { mut state => {
+        if !state.supervisor.started && state.supervisor.startup_until == 0 {
+            state.supervisor.startup_until = hostd_core.now_unix_ms() + 5000
+        }
+    } }
+}
+
 pub fn HostAdminService.share(svc: HostAdminService) -> HostAdminService {
     HostAdminService {
         owner: svc.owner.share(),
         enabled: svc.enabled,
-        startup_until: svc.startup_until,
         base_dir: svc.base_dir.clone(),
         hmac_secret: svc.hmac_secret.clone(),
         endpoint: svc.endpoint.clone(),
