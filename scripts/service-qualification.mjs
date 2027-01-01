@@ -83,29 +83,60 @@ function asOrdinaryUser(archive) {
   const setup = String.raw`
     $ErrorActionPreference = 'Stop'
     $name = 'poracode-check'
-    $password = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(24)) + 'aA1!'
-    New-LocalUser -Name $name -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
-    Add-LocalGroupMember -Group 'Users' -Member $name
-    Add-LocalGroupMember -Group 'Remote Desktop Users' -Member $name
-    Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
-    Start-Service TermService
-    New-Item 'HKCU:\Software\Microsoft\Terminal Server Client' -Force | Out-Null
-    Set-ItemProperty 'HKCU:\Software\Microsoft\Terminal Server Client' AuthenticationLevelOverride 0 -Type DWord
-    cmdkey /generic:TERMSRV/127.0.0.2 /user:$name /pass:$password | Out-Null
-    Start-Process mstsc -ArgumentList '/v:127.0.0.2'
-    for ($left = 90; $left -gt 0; $left--) {
-      if ((query user $name 2>$null) -match 'Active') { break }
-      Start-Sleep 1
+    $target = 'TERMSRV/127.0.0.2'
+    # Hex, so that the random part holds no '/', which is how the switches of cmdkey start.
+    $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(16)) + 'aA1!'
+    $started = Get-Date
+    $client = $null
+    try {
+      New-LocalUser -Name $name -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+      Add-LocalGroupMember -Group 'Users' -Member $name
+      Add-LocalGroupMember -Group 'Remote Desktop Users' -Member $name
+      Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
+      Start-Service TermService
+      # The service can run before it listens, and mstsc does not connect a second time.
+      for ($left = 60; $left -gt 0; $left--) {
+        if (Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue) { break }
+        Start-Sleep 1
+      }
+      if ($left -eq 0) { throw 'Remote Desktop did not listen on port 3389.' }
+      New-Item 'HKCU:\Software\Microsoft\Terminal Server Client' -Force | Out-Null
+      Set-ItemProperty 'HKCU:\Software\Microsoft\Terminal Server Client' AuthenticationLevelOverride 0 -Type DWord
+      cmdkey /generic:$target /user:$name /pass:$password
+      if ($LASTEXITCODE) { throw 'cmdkey did not store the password.' }
+      $client = Start-Process mstsc -ArgumentList '/v:127.0.0.2' -PassThru
+      for ($left = 90; $left -gt 0; $left--) {
+        if ((query user $name 2>$null) -match 'Active') { break }
+        Start-Sleep 1
+      }
+      query user
+      if ($left -eq 0) { throw 'The ordinary user did not sign in.' }
+      schtasks /create /f /tn $name /tr ('"' + $env:SHARED + '\run.cmd"') /sc once /st 00:00 /ru $name /it
+      schtasks /run /tn $name
+      for ($left = 600; $left -gt 0 -and -not (Test-Path "$env:SHARED\status.txt"); $left--) { Start-Sleep 1 }
+    } catch {
+      # What the sign-in was up against, read before the cleanup removes it.
+      $failure = $_
+      $ErrorActionPreference = 'Continue'
+      "TermService: $((Get-Service TermService).Status)"
+      "Listening on 3389: $([bool](Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue))"
+      if ($client) { "mstsc exited: $($client.HasExited)" }
+      "Password prompt open: $([bool](Get-Process CredentialUIBroker -ErrorAction SilentlyContinue))"
+      cmdkey /list:$target
+      Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4625; StartTime = $started } -ErrorAction SilentlyContinue |
+        ForEach-Object { 'Refused sign-in: status 0x{0:X8}, sub-status 0x{1:X8}' -f $_.Properties[7].Value, $_.Properties[9].Value }
+      throw $failure
+    } finally {
+      $ErrorActionPreference = 'Continue'
+      # Only a session that was found: a bare logoff would end the session of the runner.
+      foreach ($line in query user $name 2>$null) {
+        if ($line -match '\s(\d+)\s+(Active|Disc)\s') { logoff $Matches[1] }
+      }
+      if ($client -and -not $client.HasExited) { Stop-Process -Id $client.Id -Force }
+      cmdkey /delete:$target | Out-Null
+      if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { schtasks /delete /f /tn $name }
+      if (Get-LocalUser $name -ErrorAction SilentlyContinue) { Remove-LocalUser $name }
     }
-    query user
-    if ($left -eq 0) { throw 'The ordinary user did not sign in.' }
-    schtasks /create /f /tn $name /tr ('"' + $env:SHARED + '\run.cmd"') /sc once /st 00:00 /ru $name /it
-    schtasks /run /tn $name
-    for ($left = 600; $left -gt 0 -and -not (Test-Path "$env:SHARED\status.txt"); $left--) { Start-Sleep 1 }
-    logoff ((query user $name | Select-String 'Active') -split '\s+')[3]
-    cmdkey /delete:TERMSRV/127.0.0.2 | Out-Null
-    schtasks /delete /f /tn $name
-    Remove-LocalUser $name
   `;
   const run = spawnSync("pwsh", ["-NoProfile", "-Command", setup], {
     env: { ...process.env, SHARED: shared },
@@ -114,8 +145,11 @@ function asOrdinaryUser(archive) {
   process.stdout.write(`${run.stdout}${run.stderr}`);
   const read = (name) => (existsSync(file(name)) ? readFileSync(file(name), "utf8") : "");
   process.stdout.write(read("log.txt"));
-  assert.equal(read("status.txt").trim(), "0", "the service check of an ordinary user failed");
-  rmSync(shared, { recursive: true, force: true });
+  try {
+    assert.equal(read("status.txt").trim(), "0", "the service check of an ordinary user failed");
+  } finally {
+    rmSync(shared, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  }
 }
 
 let failure;
