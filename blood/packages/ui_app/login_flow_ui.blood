@@ -117,7 +117,7 @@ pub fn Model.update_login_flow(mut s: Model) {
             lf.usage.refresh_pending.token != 0 || !lf.usage.intents.is_empty()
     }
     if !has_work { return }
-    let is_windows = s.platform == "windows"
+    let is_windows = s.platform == "win32"
     let needs_projects = s.login_flow.view().provider.pending.token != 0
     let projects: Vec<state.LoginSessionProject> = []
     if needs_projects {

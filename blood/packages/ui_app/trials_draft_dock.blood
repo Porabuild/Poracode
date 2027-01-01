@@ -55,11 +55,12 @@ pub fn trials_draft_dock(s: Model, mut v: ui.View<Msg>, width: f32) {
                 size: 13.0, face: ui.FACE_SEMIBOLD
             })
             if count > 0u64 {
+                let candidates = state.plural_text(s.catalog, "{0, plural, one {# candidate} other {# candidates}}", count)
                 let summary = if over_limit {
-                    "$count candidates · up to $total_agents agents"
-                } else {
-                    "$count candidates"
-                }
+                    let agents = state.plural_text(s.catalog,
+                        "{agentCount, plural, one {up to # agent} other {up to # agents}}", total_agents)
+                    "$candidates · $agents"
+                } else { candidates }
                 let tone = if over_limit { poraui.theme.Theme { foreground: t.danger, muted: t.danger, ..t } } else { t }
                 poraui.text(mut v, "summary", summary, tone, poraui.Text {
                     size: 12.0, muted: !over_limit, width: .Fill
@@ -69,10 +70,28 @@ pub fn trials_draft_dock(s: Model, mut v: ui.View<Msg>, width: f32) {
             }
             app_button(s, mut v, "add", s.catalog.text("Add candidate"), t, poraui.Button {
                 size: .Sm, variant: .Tertiary, disabled: ops.draft_submitting
-            }, .TrialsDraft(.Open))
+            }, .TrialsDraft(.TogglePicker))
             app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button {
                 size: .Sm, variant: .Ghost, disabled: ops.draft_submitting
             }, .TrialsDraft(.Cancel))
+        }
+        if ops.picker_owner is .Some(owner) && owner.matches(s.connection) {
+            v.scroll("picker", ui.Box { w: .Fill, max_h: 152.0, gap: 2.0 }) { mut v =>
+                v.key(.Escape, ui.Mods {}, .TrialsDraft(.TogglePicker))
+                if s.connection.picker.is_empty() {
+                    poraui.text(mut v, "empty", s.catalog.text("No models found"), t, poraui.Text { muted: true })
+                }
+                for i in 0..s.connection.picker.len() {
+                    let slot = s.connection.picker[i]
+                    let agent = s.connection.providers[slot.provider]
+                    let surface = agent.surfaces[slot.surface]
+                    let mode = if surface.presentation == "terminal" { s.catalog.text("Terminal") } else { s.catalog.text("Chat") }
+                    let label = "${surface.choices[slot.choice].label} · ${agent.name} · $mode"
+                    action(mut v, "model-$i", label, label, t, ActionStyle {
+                        height: 32.0, disabled: ops.draft_submitting || total_agents >= TRIAL_DRAFT_AGENT_LIMIT
+                    }, .TrialsDraft(.Pick { slot }))
+                }
+            }
         }
         if count > 0u64 {
             v.col("rows", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
@@ -80,7 +99,7 @@ pub fn trials_draft_dock(s: Model, mut v: ui.View<Msg>, width: f32) {
                     let row = ops.draft_candidates[i]
                     let primary = trial_candidate_primary(s, row)
                     let secondary = trial_candidate_secondary(s, row)
-                    let remove_label = "Remove candidate ${i + 1u64}"
+                    let remove_label = s.catalog.text("Remove candidate {0}").to_owned().replace("{0}", "${i + 1u64}")
                     v.row_at("candidate", i, ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
                         v.col("labels", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                             poraui.text(mut v, "primary", primary, t, poraui.Text {

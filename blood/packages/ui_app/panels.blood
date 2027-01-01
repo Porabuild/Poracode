@@ -156,7 +156,7 @@ fn sidebar_tooltip_text(s:Model,mut v:ui.View<Msg>,message:str,anchor:ui.Rect,t:
     }
     let paint=tooltip_paint(s,t)
     let colors=poraui.theme.Theme {overlay:paint,overlay_hairline:paint,..popover_theme(s,t)}
-    let native_frost=s.surface!=.Browser && s.platform=="darwin"
+    let native_frost=s.surface!=.Browser && s.native_material
     let detached=detached_popover_shadow(s,mut v,"rail-tip",base_spec,colors.capped(colors.radius*3.0))
     if native_frost {inset_frost(s,mut v,base_spec)}
     let spec=poraui.Popover {elevation:popover_elevation(s,detached),..base_spec}

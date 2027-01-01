@@ -2,13 +2,24 @@
 /// automation controls, stack controls, and Create PR modal.
 namespace ui_app
 
+priv fn pr_sidebar_branches(s: Model) -> Vec<protocol.PrFlowBranchInfo> {
+    let branches: Vec<protocol.PrFlowBranchInfo> = []
+    for br in s.git.repo.snapshot.branches {
+        branches.push(protocol.PrFlowBranchInfo { name: br.name.clone(), is_remote: br.remote, remote: br.origin.clone() })
+    }
+    move branches
+}
+
+priv fn pr_sidebar_readiness(s: Model, pr: protocol.PrData) -> protocol.PrReadiness {
+    let sb = s.pr_flow.view().sidebar.view()
+    let preferred = preferred_pr_merge_method(s).wire()
+    state.pr_flow_readiness(pr, sb.details, sb.source, preferred)
+}
+
 priv fn pr_sidebar_create_modal(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let sb = s.pr_flow.view().sidebar.view()
     if !sb.create.open { return }
-    let branches: Vec<protocol.PrFlowBranchInfo> = []
-    for br in s.git.repo.snapshot.branches {
-        branches.push(protocol.PrFlowBranchInfo { name: br.name.clone(), is_remote: br.remote, remote: "" })
-    }
+    let branches = pr_sidebar_branches(s)
     let flags = protocol.PrFlowCreateFlags {
         pr_loading: sb.create.pr_loading, is_generating_pr: sb.create.is_generating_pr
         can_generate: sb.create.can_generate
@@ -122,7 +133,7 @@ pub fn pr_sidebar_section(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, 
         }
         return
     }
-    let ready = state.pr_flow_readiness(pr, sb.details, sb.source, "")
+    let ready = pr_sidebar_readiness(s, pr)
     let stack_opt = sb.stack.current_stack()
     let actions = protocol.pr_flow_panel_actions(protocol.PrFlowPanelInput {
         pr: pr.clone(), ready: ready.clone(), details: sb.details.clone()

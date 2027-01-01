@@ -4,6 +4,11 @@
 /// hover popovers into `ui_app`.
 namespace ui_app
 
+fn preferred_pr_merge_method(s: Model) -> protocol.PrMergeMethod {
+    let value = std.json.Cursor.new(s.connection.settings).str_or("prMergeMethod", "") ?? ""
+    protocol.PrMergeMethod.parse(value) ?? protocol.PrMergeMethod.Squash
+}
+
 pub enum PrSidebarAction {
     OpenCreate
     CloseCreate

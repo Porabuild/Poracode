@@ -50,7 +50,7 @@ pub fn Model.welcome_gate_action(mut s: Model, action: WelcomeGateAction) {
             let box = s.welcome_gate.view_of_mut()
             box[0].mark_welcome_seen()
             box[0].opened_remote_settings = true
-            s.open_options("servers", false)
+            s.open_options("remoteServers", false)
         }
         .AskQuestion => {
             let local_backend = s.welcome_gate.view().local_backend

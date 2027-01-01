@@ -314,6 +314,7 @@ pub fn Model.reconcile(mut s: Model) {
     }
     let _ = s.older.step(mut s.connection)
     if s.composer.host != s.connection.host_id {
+        s.reset_trials_ops()
         s.leave_drafts()
         let metadata_cache = s.metadata_cache.view_of_mut()
         let _ = state.metadata_ops_cache_purge_host(mut metadata_cache[0], s.composer.host)
@@ -380,7 +381,8 @@ pub fn Model.reconcile(mut s: Model) {
     if s.connection.phase == .Live {s.prefs.complete(mut s.connection)}
     s.update_plugins()
     if s.connection.phase == .Live {
-        s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
+        let windows=s.settings_windows_host()
+        s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed,.Some(windows))
         s.links.refresh(s.directory,s.prefs,s.catalog)
         if s.media.menu {s.refresh_additions()}
         if s.page==.Settings {s.populate_options()}

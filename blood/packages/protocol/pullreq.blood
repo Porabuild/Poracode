@@ -42,6 +42,15 @@ pub enum PrTab { Summary, Timeline, Changes }
 @derive(Copy, Eq)
 pub enum PrMergeMethod { Squash, Merge, Rebase }
 
+pub fn PrMergeMethod.parse(value: str) -> Option<PrMergeMethod> {
+    match value {
+        "merge" => .Some(.Merge)
+        "squash" => .Some(.Squash)
+        "rebase" => .Some(.Rebase)
+        _ => .None
+    }
+}
+
 pub fn PrMergeMethod.wire(m: PrMergeMethod) -> str {
     match m {
         .Squash => "squash"

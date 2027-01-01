@@ -133,7 +133,10 @@ pub fn startup_recovery_view(s: Model, mut v: ui.View<Msg>) {
                             let fill_pct = if progress.determinate {
                                 std.f32.max(0.0, progress.percent.to_f32() / 100.0)
                             } else { 0.5 }
-                            v.spacer("fill", .Fixed(std.f32.max(2.0, (card_w - 72.0) * fill_pct)), .Fill)
+                            v.rect("fill", ui.Box {
+                                w: .Fixed(std.f32.max(2.0, (card_w - 72.0) * fill_pct)), h: .Fill
+                                style: v.style(ui.Style { bg: .Some(poraui.ink(t.foreground)), radius: 3.0 })
+                            })
                         }
                     }
                 }

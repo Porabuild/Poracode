@@ -91,7 +91,12 @@ pub fn request(mut channel: DesktopChannel, id: str, op: str, payload: str) -> s
     fail .IPC
 }
 
-pub fn initialize(p: Paths, generation: str, key: str) -> str {
+pub fn initialize(p: Paths, generation: str, key: str) -> str needs { std.sys.Env } {
+    initialize_payload(p, generation, key, std.sys.Env.var("PORACODE_CHANNEL"))
+}
+
+priv fn initialize_payload(p: Paths, generation: str, key: str, value: Option<str>) -> str {
+    let channel = if value == .Some("nightly") { "nightly" } else { "stable" }
     let db = std.json.encode(local_path(p.root, "state.sqlite"))
     let settings = std.json.encode(local_path(p.root, "settings.json"))
     let fence = std.json.encode("${p.base}.host-data.sqlite")
@@ -99,13 +104,13 @@ pub fn initialize(p: Paths, generation: str, key: str) -> str {
     let wsl = std.json.encode(local_path(p.bin, "wsl"))
     let plugins = std.json.encode(local_path(p.bin, "agent-plugins"))
     let grant = "{\"version\":$DESKTOP_HOST_CONTROL_VERSION,\"profileNamespace\":${std.json.encode(p.base)},\"ownerGeneration\":${std.json.encode(generation)}}"
-    let desktop = "{\"channel\":\"stable\",\"settingsPath\":$settings,\"dataFencePath\":$fence,\"localControl\":$grant,\"environmentAssets\":{\"agentPluginsDir\":$plugins}}"
+    let desktop = "{\"channel\":\"$channel\",\"settingsPath\":$settings,\"dataFencePath\":$fence,\"localControl\":$grant,\"environmentAssets\":{\"agentPluginsDir\":$plugins}}"
     let supervisor = "{\"appVersion\":\"$APP_VERSION\",\"isDev\":false,\"supervisorPath\":$sidecar,\"wslHelpersDir\":$wsl,\"preferUiResponsiveness\":true,\"secretStorageKey\":${std.json.encode(key)}}"
     "{\"baseDir\":${std.json.encode(p.root)},\"dbPath\":$db,\"desktop\":$desktop,\"supervisor\":$supervisor}"
 }
 
 pub fn bootstrap(mut channel: DesktopChannel, p: Paths, generation: str, key: str) -> protocol.Pairing
-    needs { transport_native.Network, std.sys.Clock }
+    needs { transport_native.Network, std.sys.Clock, std.sys.Env }
     fails { Startup, transport_native.Failure, std.Malformed, std.json.Bad, protocol.InvalidLink } {
     let ack = request(mut channel, "1", "initialize", initialize(p, generation, key))?
     if !check_grant(ack, generation)? { fail .Grant }

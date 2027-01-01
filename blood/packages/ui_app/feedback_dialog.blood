@@ -17,7 +17,7 @@ pub enum FeedbackAction {
 }
 
 pub struct FeedbackDialogUi {
-    pub app_version: str = "0.0.0"
+    pub app_version: str = ""
     pub details_area: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub pick_files_requested: bool = false
     pub external_url: str = ""
@@ -83,7 +83,9 @@ pub fn Model.feedback_action(mut s: Model, action: FeedbackAction) {
     match action {
         .Open => {
             s.close_navigation()
-            let version = if s.feedback_ui.app_version.is_empty() { "0.0.0" } else { s.feedback_ui.app_version.clone() }
+            let version = if !s.feedback_ui.app_version.is_empty() { s.feedback_ui.app_version.clone() }
+                else if !s.releases.current.is_empty() { s.releases.current.clone() }
+                else { "0.0.0" }
             state.feedback_delivery_open(mut s.feedback, version, s.platform, s.connection.clock())
             if s.feedback_ui.details_area.value() != s.feedback.details {
                 s.feedback_ui.details_area = poraui.TextAreaState.new(s.feedback.details.clone())

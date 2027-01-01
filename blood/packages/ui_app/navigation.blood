@@ -6,10 +6,11 @@ fn Model.open_chat(mut s: Model, at: u64) {
         settings_open: s.page == .Settings
         project_settings_open: s.project_options.open
         git_overlay_open: s.git.dialog != .Closed || s.git.maximized
-        browser_overlay_open: false
+        browser_overlay_open: s.browser.requested
         editor_overlay_visible: s.explorer.session.active()
     }
     state.reveal_search_destination(mut reveal, .Thread)
+    if !reveal.browser_overlay_open && s.browser.requested { s.browser.close(mut s.connection) }
     if !reveal.project_settings_open && s.project_options.open { s.project_options.open = false }
     if !reveal.editor_overlay_visible && s.explorer.session.active() {
         s.editor_action(.Back { small: false })
@@ -45,14 +46,38 @@ fn Model.open_chat(mut s: Model, at: u64) {
     s.terminal_hub_sync_scope()
 }
 
+pub fn Model.settings_windows_host(s: Model) -> bool {
+    if s.surface != .Desktop || s.remote_session {
+        return s.connection.descriptor is .Some(host) && host.platform == "win32"
+    }
+    s.platform == "win32"
+}
+
 pub fn Model.open_search_palette(mut s: Model, origin: str) {
     s.navigation.palette.open(origin)
     s.navigation.menu = .Search
     s.search_ui.owner=.Some(state.CatalogAuthority.capture(s.connection))
     s.search_ui.origin=s.keys.focus
     s.search_ui.commands=eligible_commands(s,s.keys.focus)
-    s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
-    s.navigation.conversation_search.sync_hosts([state.ConversationHostRegistration {}])
+    let windows = s.settings_windows_host()
+    s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed,.Some(windows))
+    let excluded: Vec<str> = []
+    for project in s.connection.workspace.projects {
+        if protocol.parse_project_disabled(project.raw) {
+            excluded.push(project.id.clone())
+            let remote_id = std.json.Cursor.new(project.raw).str_or("remoteId","") ?? ""
+            if !remote_id.is_empty() && remote_id != project.id { excluded.push(remote_id) }
+        }
+    }
+    // poll_palette delivers both success and failure to the single default
+    // source slot. Bind that slot to the actual host generation here so a
+    // reconnect or re-pair invalidates its cached hits before the next read.
+    let identity: Vec<str> = [
+        s.connection.host_id.clone(), "${s.connection.epoch}", s.connection.nonce.clone(), s.connection.endpoint.clone()
+    ]
+    s.navigation.conversation_search.sync_hosts([state.ConversationHostRegistration {
+        token_fingerprint: std.json.encode(identity), excluded_projects: move excluded
+    }])
     let scope=s.palette_scope()
     s.navigation.file_search.scope.project_id=scope.project_id
     s.search_ui.rows=palette_results(s)
@@ -228,10 +253,7 @@ pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
         }
     }
     if s.machine_scope_visible {
-        let items: Vec<MachineSelectItem> = [
-            MachineSelectItem { id: "local", label: s.catalog.text("Local").to_owned(), status: "online", remote: false }
-        ]
-        machine_select_trigger(s, mut v, "machine-scope", items, s.machine_scope_selected, true, .OverviewDetail { id: "" })
+        home_machine_scope(s, mut v, true)
     }
     v.scroll("threads", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(m.page_inset, 12.0) }) { mut v =>
         let page=s.mobile_home
