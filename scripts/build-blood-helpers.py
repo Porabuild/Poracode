@@ -417,18 +417,41 @@ def verify_hostdb(*, parallel=False, shard=None):
             run(sys.executable, "scripts/test_verify_hostdb_writer.py", **env)
 
 
+def measured(name, check):
+    start = time.monotonic()
+    try:
+        check()
+    finally:
+        print(f"{name}: {time.monotonic() - start:.1f} s", flush=True)
+
+
 def together(tasks):
     """Wait for all independent checks and surface every failure before publication."""
-    def measured(name, check):
-        start = time.monotonic()
-        try:
-            check()
-        finally:
-            print(f"{name}: {time.monotonic() - start:.1f} s", flush=True)
-
     with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
         jobs = [pool.submit(measured, name, check) for name, check in tasks.items()]
-        errors = [exc for job in jobs if (exc := job.exception())]
+        errors = []
+        for job in jobs:
+            if (exc := job.exception()) is not None:
+                errors.extend(exc.exceptions if isinstance(exc, ExceptionGroup) else [exc])
+    if errors:
+        raise ExceptionGroup("Blood qualification failed", errors)
+
+
+def qualify(tasks, *, compare_writer):
+    """Keep the timed writer comparisons off CPUs occupied by either build pool."""
+    errors = []
+    try:
+        together(tasks)
+    except ExceptionGroup as group:
+        # build.py can stage the writer before another helper or comparison fails.
+        if not compare_writer or not (WORKSPACE / "bin/poracode-hostdb-writer").is_file():
+            raise
+        errors.extend(group.exceptions)
+    if compare_writer:
+        try:
+            measured("compare storage writer", lambda: verify_hostdb(parallel=True))
+        except Exception as exc:
+            errors.append(exc)
     if errors:
         raise ExceptionGroup("Blood qualification failed", errors)
 
@@ -438,7 +461,10 @@ def windows_deps():
                  CARGO_ENCODED_RUSTFLAGS="-C\x1ftarget-feature=+crt-static", LIBZ_SYS_STATIC="1")
 
 
-def build(*, prepared_writer=False, compare=False):
+def build(*, prepared_writer=False, compare=False, compare_writer=None):
+    if compare_writer is None:
+        compare_writer = compare and not prepared_writer
+
     if sys.platform == "darwin":
         native = cargo("aarch64-apple-darwin", "git-helper", "execd")
         run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native))
@@ -483,23 +509,18 @@ def build(*, prepared_writer=False, compare=False):
         finish()
         verify_hostd()
 
-    tasks = {"finish and compare hostd": daemon}
-    if sys.platform == "darwin":
-        # On the three-vCPU runner, hostd and computer-use already run alongside
-        # this task. Overlapping the CLI or a second writer can time out imports.
-        def cli_and_writer():
-            try:
-                verify_cli()
-            finally:
-                # Still exercise the writer if the independent CLI check fails.
-                verify_hostdb(parallel=False)
+    qualify({"finish and compare hostd": daemon, "compare CLI": verify_cli}, compare_writer=compare_writer)
 
-        tasks["compare CLI and storage writer"] = cli_and_writer
-    else:
-        tasks["compare CLI"] = verify_cli
-        if not prepared_writer:
-            tasks["compare storage writer"] = lambda: verify_hostdb(parallel=True)
-    together(tasks)
+
+def qualify_with_computer_use(args):
+    # stage.py has a private workspace and Cargo target. Only the outer pool
+    # knows when both builds have stopped competing with the writer.
+    qualify({
+        "computer-use": lambda: run(sys.executable, "blood-helpers/computer-use-helper/stage.py",
+                                    "--installed", *args.computer_use, cwd=ROOT),
+        "helpers": lambda: build(prepared_writer=args.qualify and os.name == "nt",
+                                 compare=args.qualify, compare_writer=False),
+    }, compare_writer=args.qualify and os.name != "nt")
 
 
 if __name__ == "__main__":
@@ -558,12 +579,6 @@ if __name__ == "__main__":
             run(sys.executable, "scripts/build.py", "hostdb-writer", RUST_BIN_DIR=env["RUST_BIN_DIR"],
                 BLOOD_CC=shutil.which("clang.exe") or "clang.exe")
         elif args.computer_use is not None:
-            # stage.py has a private workspace and Cargo target and publishes only
-            # its own binary. Both branches must succeed before staging or signing.
-            together({
-                "computer-use": lambda: run(sys.executable, "blood-helpers/computer-use-helper/stage.py",
-                                             "--installed", *args.computer_use, cwd=ROOT),
-                "helpers": lambda: build(prepared_writer=args.qualify and os.name == "nt", compare=args.qualify),
-            })
+            qualify_with_computer_use(args)
         else:
             build(prepared_writer=args.qualify and os.name == "nt", compare=args.qualify)
