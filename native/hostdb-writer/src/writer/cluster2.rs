@@ -230,7 +230,7 @@ fn insert_head(
 ) -> OpResult<i64> {
     let counters = counters_for(&utf16_units(seed));
     let stream_key = json_string(&Value::String(stream.to_string()));
-    conn.execute(
+    conn.execute_cached(
         "INSERT INTO thread_runtime_item_stream_heads \
          (thread_id, item_id, stream_key, stream_order, seed_chars, head_chars, next_seq, \
           open_seq, open_chars, head_wire_bytes, head_json_units, head_has_content, head_last_unit) \
@@ -262,7 +262,7 @@ fn prepare_head(
     stream: &str,
 ) -> OpResult<Option<i64>> {
     let indexed: i64 = conn
-        .query_row(
+        .query_row_cached(
             "SELECT CASE WHEN EXISTS (SELECT 1 FROM thread_runtime_item_stream_heads \
              WHERE thread_id = ? AND item_id = ?) THEN 1 ELSE 0 END",
             params![thread_id, item_id],
@@ -270,7 +270,7 @@ fn prepare_head(
         )
         .map_err(sql_failed)?;
     let seed_raw: Option<String> = conn
-        .query_row(
+        .query_row_cached(
             "SELECT streams FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
             params![thread_id, item_id],
             |row| row.get(0),
@@ -295,7 +295,7 @@ fn prepare_head(
     }
     let stream_key = json_string(&Value::String(stream.to_string()));
     let existing: Option<i64> = conn
-        .query_row(
+        .query_row_cached(
             "SELECT head_id FROM thread_runtime_item_stream_heads \
              WHERE thread_id = ? AND item_id = ? AND stream_key = ?",
             params![thread_id, item_id, stream_key],
@@ -307,7 +307,7 @@ fn prepare_head(
         return Ok(Some(head_id));
     }
     let ordinal: i64 = conn
-        .query_row(
+        .query_row_cached(
             "SELECT COALESCE(MAX(stream_order), -1) + 1 FROM thread_runtime_item_stream_heads \
              WHERE thread_id = ? AND item_id = ?",
             params![thread_id, item_id],
@@ -497,7 +497,7 @@ fn append_tail(
     if tail_chars > TAIL_CHARS {
         while tail_chars > TAIL_CHARS {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT seq, chars FROM thread_runtime_item_stream_chunks \
                      WHERE thread_id = ? AND item_id = ? AND stream = ? ORDER BY seq ASC LIMIT 64",
                 )
@@ -519,7 +519,7 @@ fn append_tail(
                 if seq >= newest_seq {
                     break;
                 }
-                conn.execute(
+                conn.execute_cached(
                     "DELETE FROM thread_runtime_item_stream_chunks \
                      WHERE thread_id = ? AND item_id = ? AND stream = ? AND seq = ?",
                     params![thread_id, item_id, stream, seq],
@@ -621,20 +621,17 @@ pub(crate) fn write_item_streams(
     item_id: &str,
     streams: &Map<String, Value>,
 ) -> OpResult<()> {
-    conn.execute(
+    conn.execute_cached(
         "UPDATE thread_runtime_items SET streams = '{}' WHERE thread_id = ? AND item_id = ?",
         params![thread_id, item_id],
     )
     .map_err(sql_failed)?;
-    for table in [
-        "thread_runtime_item_stream_chunks",
-        "thread_runtime_item_stream_state",
+    for sql in [
+        "DELETE FROM thread_runtime_item_stream_chunks WHERE thread_id = ? AND item_id = ?",
+        "DELETE FROM thread_runtime_item_stream_state WHERE thread_id = ? AND item_id = ?",
     ] {
-        conn.execute(
-            &format!("DELETE FROM {table} WHERE thread_id = ? AND item_id = ?"),
-            params![thread_id, item_id],
-        )
-        .map_err(sql_failed)?;
+        conn.execute_cached(sql, params![thread_id, item_id])
+            .map_err(sql_failed)?;
     }
     let entries: Vec<(&String, &str)> = streams
         .iter()
@@ -655,7 +652,7 @@ pub(crate) fn write_item_streams(
         let next = append_stream_delta(conn, thread_id, item_id, stream, text, "")?;
         heads.insert(stream.clone(), Value::String(next.unwrap_or_default()));
     }
-    conn.execute(
+    conn.execute_cached(
         "UPDATE thread_runtime_items SET streams = ? WHERE thread_id = ? AND item_id = ?",
         params![json_string(&Value::Object(heads)), thread_id, item_id],
     )
@@ -1299,7 +1296,7 @@ pub(crate) fn externalize_payload(
         let Some(extracted) = extract_canonical_inline_image(&value, &classification) else {
             continue;
         };
-        conn.execute(
+        conn.execute_cached(
             "INSERT OR IGNORE INTO runtime_inline_image_blobs
                (blob_hash, encoding, header, mime, raw_bytes, inline_utf8_bytes, width, height)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

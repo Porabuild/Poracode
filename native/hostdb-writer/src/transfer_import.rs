@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 use crate::js_json::json_string;
 use crate::migrations::{LATEST_SCHEMA_VERSION, configure_connection, read_stored_schema_version};
 use crate::writer::cluster2::{externalize_payload, sync_item_refs, write_item_streams};
-use crate::writer::{OpError, ThreadUpsertOptions, run_thread_upsert, sql_failed};
+use crate::writer::{Cached, OpError, ThreadUpsertOptions, run_thread_upsert, sql_failed};
 
 const MAGIC: &[u8; 8] = b"PCTXFR01";
 const PREFIX_BYTES: u64 = 12;
@@ -518,12 +518,18 @@ impl<'a> ItemScanner<'a> {
 
     fn next_non_whitespace(&mut self) -> io::Result<Option<u8>> {
         loop {
-            let Some(byte) = self.next_byte()? else {
+            if self.position == self.filled && !self.refill()? {
                 return Ok(None);
-            };
-            if !matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
-                return Ok(Some(byte));
             }
+            let remaining = &self.buffer[self.position..self.filled];
+            if let Some(offset) = remaining
+                .iter()
+                .position(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+            {
+                self.position += offset + 1;
+                return Ok(Some(remaining[offset]));
+            }
+            self.position = self.filled;
         }
     }
 
@@ -628,6 +634,17 @@ impl<'a> ItemScanner<'a> {
                     escaped = true;
                 } else if byte == b'"' {
                     in_string = false;
+                } else {
+                    // Copy ordinary string bytes in runs. Leave escapes and quotes
+                    // to the state machine, including at a refill boundary.
+                    let remaining = &self.buffer[self.position..self.filled];
+                    let len = remaining
+                        .iter()
+                        .position(|b| matches!(b, b'\\' | b'"'))
+                        .unwrap_or(remaining.len())
+                        .min(self.max_item_bytes - out.len());
+                    out.extend_from_slice(&remaining[..len]);
+                    self.position += len;
                 }
                 continue;
             }
@@ -729,11 +746,11 @@ const ITEM_STATES: [&str; 3] = ["started", "updated", "completed"];
 /// Mirrors `persistedRuntimeItemSchema.parse` for one item: required fields,
 /// closed `state` values, zod's unknown-key stripping, and schema key order.
 fn normalize_item(raw: &[u8], ordinal: u64) -> Result<(Value, String), ImportError> {
-    let value: Value = serde_json::from_slice(raw).map_err(|error| {
+    let mut value: Value = serde_json::from_slice(raw).map_err(|error| {
         ImportError::invalid(format!("item {ordinal} is not valid JSON: {error}"))
     })?;
     let map = value
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| ImportError::invalid(format!("item {ordinal} is not an object")))?;
     let id = map
         .get("id")
@@ -741,40 +758,32 @@ fn normalize_item(raw: &[u8], ordinal: u64) -> Result<(Value, String), ImportErr
         .filter(|id| !id.is_empty())
         .ok_or_else(|| ImportError::invalid(format!("item {ordinal} has no id")))?
         .to_string();
-    let item_type = map
-        .get("type")
+    map.get("type")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| ImportError::invalid(format!("item {ordinal} has no type")))?;
-    let state = map
-        .get("state")
+    map.get("state")
         .and_then(Value::as_str)
         .filter(|state| ITEM_STATES.contains(state))
         .ok_or_else(|| ImportError::invalid(format!("item {ordinal} has an invalid state")))?;
-    let streams = map
-        .get("streams")
+    map.get("streams")
         .and_then(Value::as_object)
         .filter(|streams| streams.values().all(Value::is_string))
         .ok_or_else(|| ImportError::invalid(format!("item {ordinal} has invalid streams")))?;
-    let parent_item_id = match map.get("parentItemId") {
-        None => None,
-        Some(Value::String(parent)) => Some(parent.clone()),
-        Some(_) => {
-            return Err(ImportError::invalid(format!(
-                "item {ordinal} has an invalid parentItemId"
-            )));
-        }
-    };
-    let mut normalized = Map::new();
-    normalized.insert("id".to_string(), Value::String(id.clone()));
-    normalized.insert("type".to_string(), Value::String(item_type.to_string()));
-    normalized.insert("state".to_string(), Value::String(state.to_string()));
-    if let Some(payload) = map.get("payload") {
-        normalized.insert("payload".to_string(), payload.clone());
+    if map
+        .get("parentItemId")
+        .is_some_and(|parent| !parent.is_string())
+    {
+        return Err(ImportError::invalid(format!(
+            "item {ordinal} has an invalid parentItemId"
+        )));
     }
-    normalized.insert("streams".to_string(), Value::Object(streams.clone()));
-    if let Some(parent) = parent_item_id {
-        normalized.insert("parentItemId".to_string(), Value::String(parent));
+    // Move the validated fields in schema order, including potentially large payloads.
+    let mut normalized = Map::with_capacity(6);
+    for field in ["id", "type", "state", "payload", "streams", "parentItemId"] {
+        if let Some((key, value)) = map.swap_remove_entry(field) {
+            normalized.insert(key, value);
+        }
     }
     Ok((Value::Object(normalized), id))
 }
@@ -1069,6 +1078,8 @@ fn write_database_import(
     }
 
     let mut fork = ForkContextWriter::create(thread_file.with_extension("fork-context.json"))?;
+    let standard_triggers = has_standard_import_triggers(&tx);
+    let mut skipped_resets = 0i64;
     let mut position = 0i64;
     let stream = stream_items(
         package,
@@ -1078,9 +1089,21 @@ fn write_database_import(
         |mut item, id| {
             rewrite_attachment_paths(&mut item, &request.attachment_paths);
             if let Some(map) = item.as_object() {
-                let (installed, refs) =
-                    externalize_payload(&tx, map.get("payload"), None).map_err(op_error)?;
-                insert_item_row(&tx, &thread_id, id, position, map, installed, &refs)?;
+                insert_item_row(&tx, &thread_id, id, position, map)?;
+                if let Some(streams) = map.get("streams").and_then(Value::as_object) {
+                    // The thread was cleared and stream_items rejects duplicate ids before
+                    // visiting. Only searchable messages need the UPDATE's search revision.
+                    let searchable = !map.contains_key("parentItemId")
+                        && matches!(
+                            map["type"].as_str(),
+                            Some("user_message" | "assistant_message")
+                        );
+                    if standard_triggers && streams.is_empty() && !searchable {
+                        skipped_resets += 1;
+                    } else {
+                        write_item_streams(&tx, &thread_id, id, streams).map_err(op_error)?;
+                    }
+                }
             }
             fork.push(&item)?;
             position += 1;
@@ -1088,6 +1111,16 @@ fn write_database_import(
         },
     )?;
 
+    // Each omitted UPDATE would also fire history_revision_thread_runtime_items_update.
+    // The INSERT trigger already created the revision row. Keep its incarnation.
+    if skipped_resets != 0 {
+        tx.execute(
+            "UPDATE thread_history_revisions SET revision = revision + ? WHERE thread_id = ?",
+            params![skipped_resets, thread_id],
+        )
+        .map_err(sql_failed)
+        .map_err(op_error)?;
+    }
     write_completed_turns(&tx, &thread_id, &request.turns).map_err(op_error)?;
     let (fork_path, fork_bytes) = fork.finish()?;
     let written = write_fork_context(&tx, &thread_id, &fork_path, fork_bytes).map_err(op_error);
@@ -1104,11 +1137,17 @@ fn write_database_import(
     })
 }
 
-fn item_streams(map: &Map<String, Value>) -> Map<String, Value> {
-    map.get("streams")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default()
+/// Only batch history revisions for the audited triggers. Additional or modified
+/// triggers can observe (or abort) even a same-value UPDATE. Check once under
+/// the write lock and fall back to the original statements on any difference.
+fn has_standard_import_triggers(connection: &Connection) -> bool {
+    const TRIGGERS_SHA256: &str =
+        "5771c97eccceadc6c5d4b1076fdb37b760a6a5b33ab4a0d84bd547ee6754b9fb";
+    connection.query_row(
+        "SELECT group_concat(sql, char(0) ORDER BY name) FROM sqlite_schema WHERE type = 'trigger'",
+        [],
+        |row| Ok(crate::migrations::transforms::sha256_hex(row.get_ref(0)?.as_bytes()?)),
+    ).is_ok_and(|hash| hash == TRIGGERS_SHA256)
 }
 
 fn insert_item_row(
@@ -1117,11 +1156,11 @@ fn insert_item_row(
     item_id: &str,
     position: i64,
     map: &Map<String, Value>,
-    installed_payload: Option<String>,
-    refs: &[(String, String)],
 ) -> Result<(), ImportError> {
+    let (installed_payload, refs) =
+        externalize_payload(connection, map.get("payload"), None).map_err(op_error)?;
     connection
-        .execute(
+        .execute_cached(
             "INSERT INTO thread_runtime_items \
              (thread_id, item_id, position, type, state, payload, streams, parent_item_id) \
              VALUES (?, ?, ?, ?, ?, ?, '{}', ?) \
@@ -1142,10 +1181,8 @@ fn insert_item_row(
         .map_err(sql_failed)
         .map_err(op_error)?;
     if !refs.is_empty() {
-        sync_item_refs(connection, thread_id, item_id, refs, &[]).map_err(op_error)?;
+        sync_item_refs(connection, thread_id, item_id, &refs, &[]).map_err(op_error)?;
     }
-    let streams = item_streams(map);
-    write_item_streams(connection, thread_id, item_id, &streams).map_err(op_error)?;
     Ok(())
 }
 
@@ -1411,7 +1448,13 @@ mod tests {
     #[test]
     fn imports_a_valid_package_into_the_database() {
         let dir = TempDir::new().unwrap();
-        let package = write_package(dir.path(), &[item("u1"), item("a1")], "a1");
+        let items = [
+            item("u1"),
+            item("a1"),
+            json!({"id":"a2","type":"x","state":"started","streams":{}}),
+            json!({"id":"a3","type":"assistant_message","state":"completed","streams":{}}),
+        ];
+        let package = write_package(dir.path(), &items, "a3");
         let db = dir.path().join("state.sqlite");
         migrated_database(&db);
         let request_path = dir.path().join("request.json");
@@ -1430,8 +1473,8 @@ mod tests {
             &mut out,
         )
         .unwrap();
-        assert_eq!(summary.item_count, 2);
-        assert_eq!(read_summary(&out)["itemCount"], 2);
+        assert_eq!(summary.item_count, 4);
+        assert_eq!(read_summary(&out)["itemCount"], 4);
 
         let conn = Connection::open(&db).unwrap();
         let (title, status, presentation, starred, forked): (String, String, String, i64, String) =
@@ -1456,7 +1499,19 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(ids, vec!["u1".to_string(), "a1".to_string()]);
+        assert_eq!(ids, ["u1", "a1", "a2", "a3"]);
+        // Both empty-stream items advance history. Only the message also
+        // advances the search queue on the reset, as in the original writer.
+        let revisions: (i64, i64) = conn
+            .query_row(
+                "SELECT h.revision, p.revision FROM thread_history_revisions h
+             JOIN conversation_search_pending p USING (thread_id)
+             WHERE h.thread_id = 'moved-1' AND p.item_id = 'a3'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(revisions, (14, 12));
         let stream_rows: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM thread_runtime_item_stream_heads WHERE thread_id = 'moved-1'",
@@ -1483,7 +1538,8 @@ mod tests {
             .unwrap();
         assert_eq!(kind, "text");
         let context: Value = serde_json::from_str(&content).unwrap();
-        assert_eq!(context.as_array().unwrap().len(), 2);
+        assert_eq!(context.as_array().unwrap().len(), 4);
+        assert_eq!(content, crate::js_json::json_string(&json!(items)));
         assert_eq!(context[0]["id"], "u1");
 
         let turns: i64 = conn
@@ -1654,6 +1710,34 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "invalid-package");
         assert!(error.message.contains("item cap"), "{}", error.message);
+
+        // A stream reset can abort before a later item exceeds the cap.
+        let database = dir.path().join("state.sqlite");
+        migrated_database(&database);
+        let db = Connection::open(&database).unwrap();
+        assert!(super::has_standard_import_triggers(&db));
+        db.execute_batch(
+            "CREATE TRIGGER deny BEFORE UPDATE OF streams ON thread_runtime_items
+             WHEN NEW.item_id = 'a2' BEGIN SELECT RAISE(ABORT, 'refused reset'); END;",
+        )
+        .unwrap();
+        let thread_file = dir.path().join("thread.json");
+        std::fs::write(&thread_file, thread_request("moved").to_string()).unwrap();
+        let empty = |id: &str| json!({"id": id, "type": "x", "state": "started", "streams": {}});
+        let package = write_package(dir.path(), &[empty("a1"), empty("a2"), empty("a3")], "a3");
+        let error = import_transfer_with_limits(
+            &package,
+            ImportMode::Database {
+                database: &database,
+                thread_file: &thread_file,
+            },
+            &mut Vec::new(),
+            limits,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("refused reset"), "{}", error.message);
+        assert!(!super::thread_exists(&db, "moved"));
+        assert!(!thread_file.with_extension("fork-context.json").exists());
     }
 
     #[test]

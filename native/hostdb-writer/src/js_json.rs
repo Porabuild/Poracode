@@ -11,8 +11,7 @@
 //! Number-to-String).
 //!
 //! Object insertion order comes from `serde_json`'s `preserve_order` map.
-//! String and key escaping reuse serde_json, whose JSON escapes match
-//! `JSON.stringify`.
+//! Strings and keys are escaped directly into the output buffer.
 
 use serde_json::{Map, Number, Value};
 
@@ -57,13 +56,35 @@ pub(crate) fn write_object(map: &Map<String, Value>, out: &mut String) {
 }
 
 fn write_string(text: &str, out: &mut String) {
-    // serde_json's string encoder emits the same escapes JSON.stringify uses
-    // (\b \t \n \f \r, \" \\, and \u00XX for other controls) and leaves
-    // non-ASCII characters unescaped. Serializing a &str cannot fail.
-    match serde_json::to_string(text) {
-        Ok(escaped) => out.push_str(&escaped),
-        Err(_) => out.push_str("\"\""),
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.reserve(text.len() + 2);
+    out.push('"');
+    let mut start = 0;
+    for (index, byte) in text.bytes().enumerate() {
+        let escape = match byte {
+            b'"' => '"',
+            b'\\' => '\\',
+            b'\n' => 'n',
+            b'\r' => 'r',
+            b'\t' => 't',
+            8 => 'b',
+            12 => 'f',
+            0..=31 => 'u',
+            _ => continue,
+        };
+        // Only ASCII bytes need escaping, so these are UTF-8 boundaries.
+        out.push_str(&text[start..index]);
+        out.push('\\');
+        out.push(escape);
+        if escape == 'u' {
+            out.push_str("00");
+            out.push(HEX[usize::from(byte >> 4)] as char);
+            out.push(HEX[usize::from(byte & 15)] as char);
+        }
+        start = index + 1;
     }
+    out.push_str(&text[start..]);
+    out.push('"');
 }
 
 fn write_number(number: &Number, out: &mut String) {
@@ -138,6 +159,9 @@ mod tests {
 
     #[test]
     fn strings_and_control_escapes_match_json_stringify() {
+        let all: String = (0..=127u8).map(char::from).collect();
+        let value = json!({ (format!("😀{all}")): [all, "", "é\u{2028}\u{2029}"] });
+        assert_eq!(json_string(&value), serde_json::to_string(&value).unwrap());
         let text = "quote:\" slash:\\ newline:\n tab:\t backspace:\u{8} form:\u{c} cr:\r \
                     ctrl:\u{1} unicode:é →";
         assert_eq!(
