@@ -56,7 +56,7 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
     let location = project.copy_at("location")
     let root = location.text_at("path")
     let .Some(uid) = oscrypto.uuid() else { return .Err(repository_error("Cannot allocate repository folder.")) }
-    let folder = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees"), uid)
+    let folder = hostd_core.join_host(hostd_core.join_host(ctx.root, "worktrees"), uid)
     let branch = body.owned_at("worktreeBranch") ?? "work-$uid"
     let rows = hostdb.J.array()
     let seen: Set<str> = Set.new()
@@ -82,7 +82,7 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
         if request.present("baseBranch").is_some() && request.text_at("baseBranch").is_empty() {
             return .Err(repository_error("baseBranch must name a branch."))
         }
-        let source = if id.is_empty() { root.clone() } else { std.path.join_in(std.path.host_flavor(), root, id) }
+        let source = if id.is_empty() { root.clone() } else { hostd_core.join_host(root, id) }
         let name = id.clone()
         let added = added_ids.contains(id)
         let base = request.owned_at("baseBranch") ?? "HEAD"
@@ -117,7 +117,7 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
             if !names.insert(lower.clone()) { return .Err(repository_error("Duplicate checkout path.")) }
             let _ = taken.insert(lower.split("/")[0].clone())
         }
-        let path = if id.is_empty() { folder.clone() } else { std.path.join_in(std.path.host_flavor(), folder, name) }
+        let path = if id.is_empty() { folder.clone() } else { hostd_core.join_host(folder, name) }
         let row = hostdb.record([("projectId", .string(pid)), ("repositoryId", .Str(id)), ("sourcePath", .Str(source)),
             ("name", .Str(name)), ("locationKind", location.copy_at("kind")), ("checkoutPath", .Str(path)),
             ("worktreePath", .string(folder)), ("baseRef", .Str(base)), ("branch", .string(branch)), ("createdByUs", .Bool(true)),
@@ -214,4 +214,46 @@ priv fn rollback_folder(ctx: ServerContext, path: str, rows: hostdb.J, made: u64
         if (try std.sys.Fs.remove(path)) is .Err(err) && !(err.kind is .NotFound) { return }
         let _ = domain_db(ctx, "delete_worktree_repositories", hostdb.record([("worktreePath", .string(path))]))
     }
+}
+
+// Never wait for Git while holding the database, event or removal lock.
+priv fn assign_new_checkout(ctx: ServerContext, tid: str, body: hostdb.J, now: u64)
+    -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { hostdb.Engine, hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative } {
+    let guard = "thread:$tid"
+    if !(ctx.checkpoint_writers.with_mutex { mut writers => writers.insert(guard.clone()) }) {
+        return .Err(hostd_repositories.domain_err(409, "thread_checkout_conflict", "Another thread operation is running."))
+    }
+    defer ctx.checkpoint_writers.with_mutex { mut writers => { let _ = writers.remove(guard) } }
+    let path = body.text_at("worktreePath")
+    let branch = body.text_at("worktreeBranch")
+    if !std.path.is_abs_in(std.path.host_flavor(), path) || path.contains("\0") { return .Err(repository_error("Invalid worktree path.")) }
+    ctx.db.with_mutex { mut db => hostd_repositories.refuse_experiment_candidates(mut db, [tid.clone()]) }?
+    let .Ok(thread) = domain_db(ctx, "read_thread", hostdb.record([("id", .string(tid))])) else { return .Err(transfer_error()) }
+    let .Some(pid) = thread.owned_at("projectId") else { return .Err(hostd_repositories.domain_err(404, "thread_not_found", "Thread not found.")) }
+    if !(ctx.removals.with_mutex { mut r => r.try_prepare_in_project(pid) }) {
+        return .Err(hostd_repositories.domain_err(409, "project_removing", "This project is being removed."))
+    }
+    defer ctx.removals.with_mutex { mut r => r.release_prepare_in_project(pid) }
+    let linked = !thread.text_at("worktreePath").is_empty()
+    let binding = body.clone()
+    binding.drop("isNewWorktree")
+    binding.set_text("projectId", pid)
+    if !linked {
+        match (try std.sys.Fs.stat(path)) {
+            .Ok(_) => {},
+            .Err(e) if e.kind is .NotFound => {
+                if branch.trim().is_empty() { return .Err(repository_error("A branch is required to create a worktree.")) }
+                let add = hostdb.record([("projectId", .string(pid)), ("path", .string(path)), ("branch", .string(branch)), ("createBranch", .Bool(true))])
+                let _ = hostd_repositories.call_owner(ctx.removals, "gitAddWorktree", add)?
+            },
+            .Err(_) => return .Err(repository_error("Cannot inspect worktree path.")),
+        }
+        let _ = hostd_repositories.call_owner(ctx.removals, "prepareWorktree", binding)?
+    }
+    ctx.db.with_mutex { mut db => {
+        let .Ok(current) = db.exec_op_code("read_thread", hostdb.record([("id", .string(tid))])) else { return .Err(transfer_error()) }
+        if !current.is_text("projectId", pid) { return .Err(hostd_repositories.domain_err(409, "thread_checkout_conflict", "The thread changed before its worktree was saved.")) }
+        ctx.bus.with_mutex { mut bus => hostd_repositories.run_thread_command_guarded(mut db, mut bus, ctx.removals, tid, binding, now) }
+    } }
 }

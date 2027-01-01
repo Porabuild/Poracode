@@ -115,13 +115,13 @@ priv fn publish_bus(ctx: hostd_http_v3.ServerContext, ev_type: str, payload_json
 priv fn dispatch_memory_command(
     ctx: hostd_http_v3.ServerContext,
     payload: hostdb.J,
-    now_ms: u64
-) -> Result<DbRpcOutcome, DbRpcError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+    now_ms: u64, home: Option<str>
+) -> Result<DbRpcOutcome, DbRpcError> needs { hostd_device_workspace.DeviceNative, hostd_transport.NetNative, hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
     let action = payload.owned_at("action") ?? ""
     match action {
         "status" => {
             let input = payload.clone()
-            input.drop("repoKey")
+            input.set("repoKey", .maybe(desktop_repo_key(ctx, payload)))
             let .Some(settings) = hostd_http_v3.memory_settings(ctx) else {
                 return .Err(.Refused("Memory settings unavailable."))
             }
@@ -131,17 +131,19 @@ priv fn dispatch_memory_command(
         },
         "list" => {
             let p = payload.clone()
+            p.set("repoKey", .maybe(desktop_repo_key(ctx, payload)))
             let res = run_db(ctx, "read_memory_entries", move p)?
             .Ok(DbRpcOutcome { data_json: res.serde() })
         },
         "save" => {
-            if payload.get("entry") is .None {
+            if payload.object_at("entry").is_none() {
                 return .Err(.InvalidPayload("memoryCommand save requires entry."))
             }
-            let p = payload.clone()
-            p.set("now", .Int(now_ms.to_i64()))
+            let p = payload.copy_at("entry")
+            if !p.has("now") { p.set_text("now", hostd_core.now_iso(now_ms)) }
+            p.set("hostRepoKey", .maybe(desktop_repo_key(ctx, p)))
             let res = run_db(ctx, "save_user_memory", move p)?
-            publish_bus(ctx, "memory-entry-upserted", res.serde())
+            publish_bus(ctx, "memory-entry-upserted", hostdb.record([("type", .Str("memory-entry-upserted")), ("kind", .Str("memory-entry-upserted")), ("entry", res.clone())]).serde())
             .Ok(DbRpcOutcome { data_json: res.serde() })
         },
         "delete" => {
@@ -149,10 +151,10 @@ priv fn dispatch_memory_command(
             if id.is_empty() { return .Err(.InvalidPayload("memoryCommand delete requires id.")) }
             let p = hostdb.J.object()
             p.set_text("id", id)
-            p.set("deletedAt", .Int(now_ms.to_i64()))
+            p.set_text("deletedAt", hostd_core.now_iso(now_ms))
             p.set("recordTombstone", .Bool(true))
             let _ = run_db(ctx, "delete_memory_entry", move p)?
-            publish_bus(ctx, "memory-entry-deleted", "{\"id\":${hostd_core.json_escape(id)}}")
+            publish_bus(ctx, "memory-entry-deleted", hostdb.record([("type", .Str("memory-entry-deleted")), ("kind", .Str("memory-entry-deleted")), ("entryId", .Str(id))]).serde())
             .Ok(DbRpcOutcome { data_json: "{\"ok\":true}" })
         },
         "thread-mode" => {
@@ -164,6 +166,7 @@ priv fn dispatch_memory_command(
             let p = hostdb.J.object()
             p.set_text("threadId", tid)
             p.set_text("mode", mode)
+            p.set_text("updatedAt", hostd_core.now_iso(now_ms))
             let _ = run_db(ctx, "set_memory_thread_state", move p)?
             .Ok(DbRpcOutcome { data_json: "{\"mode\":${hostd_core.json_escape(mode)}}" })
         },
@@ -172,14 +175,16 @@ priv fn dispatch_memory_command(
             let res = run_db(ctx, "read_memory_suggestions", move p)?
             .Ok(DbRpcOutcome { data_json: res.serde() })
         },
-        "suggestion" => .Err(.Refused("Memory suggestion decision requires durable service hook.")),
+        "suggestion" => decide_memory(ctx, payload, home, now_ms),
         "undo" => {
             let p = payload.clone()
-            if p.get("now").is_none() { p.set("now", .Int(now_ms.to_i64())) }
+            if !p.has("id") { p.set("id", payload.copy_at("runId")) }
+            if p.text_at("id").is_empty() { return .Err(.InvalidPayload("Memory undo requires id or runId.")) }
+            if p.text_at("now").is_empty() { p.set_text("now", hostd_core.now_iso(now_ms)) }
             let res = run_db(ctx, "undo_memory_dream", move p)?
             .Ok(DbRpcOutcome { data_json: res.serde() })
         },
-        "dream" => .Err(.Refused("Memory dream requires durable service hook.")),
+        "dream" => consolidate_memory(ctx, now_ms),
         "sync-export" => {
             let p = payload.clone()
             p.set("state", .Null)
@@ -202,7 +207,7 @@ pub fn dispatch_db_rpc(
     payload: hostdb.J,
     opts: DbRpcOptions,
     now_ms: u64
-) -> Result<DbRpcOutcome, DbRpcError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+) -> Result<DbRpcOutcome, DbRpcError> needs { hostd_device_workspace.DeviceNative, hostd_transport.NetNative, hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
     if !is_database_wire_procedure(name) {
         return .Err(.UnknownProcedure(name.clone()))
     }
@@ -394,7 +399,7 @@ pub fn dispatch_db_rpc(
                 .Ok(DbRpcOutcome { data_json: "null" })
             }
         },
-        "memoryCommand" => dispatch_memory_command(ctx, payload, now_ms),
+        "memoryCommand" => dispatch_memory_command(ctx, payload, now_ms, .None),
         "getScheduleRuns" => {
             let sid = payload.owned_at("id") ?? ""
             if sid.is_empty() { return .Err(.InvalidPayload("getScheduleRuns requires id.")) }

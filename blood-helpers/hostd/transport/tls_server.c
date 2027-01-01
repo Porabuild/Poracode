@@ -77,7 +77,7 @@ static int cert_sha256_hex(X509 *cert, char out_hex[65]) {
 
 static uint8_t *read_pem_file_all(const uint8_t *path, size_t path_len, size_t *out_len) {
     if (!path || path_len == 0 || path_len > 32767 || memchr(path, 0, path_len) != NULL) return NULL;
-    const size_t max_pem = 1024u * 1024u;
+    const size_t max_pem = 4u * 1024u * 1024u;
 #ifdef _WIN32
     int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path, (int)path_len, NULL, 0);
     if (wlen <= 0) return NULL;
@@ -123,7 +123,10 @@ static uint8_t *read_pem_file_all(const uint8_t *path, size_t path_len, size_t *
     if (!buf) { fclose(fp); return NULL; }
     for (;;) {
         if (len == cap) {
-            if (cap >= max_pem) { free(buf); fclose(fp); return NULL; }
+            if (cap >= max_pem) {
+                if (fgetc(fp) == EOF && !ferror(fp)) break;
+                free(buf); fclose(fp); return NULL;
+            }
             size_t next = cap * 2;
             if (next > max_pem) next = max_pem;
             uint8_t *grown = (uint8_t *)realloc(buf, next);
@@ -189,7 +192,7 @@ static int load_cert_chain_and_key_mem(
     return ok;
 }
 
-int64_t pc_hd_tls_ctx_new(
+int64_t pc_hd_managed_tls_new(
     const uint8_t *cert_path, size_t cert_len,
     const uint8_t *key_path, size_t key_len
 ) {
@@ -231,7 +234,35 @@ int64_t pc_hd_tls_ctx_new(
     return (int64_t)(intptr_t)wrap;
 }
 
+// The standalone listener owns the primary context. Managed listeners
+// have independent pins and may be closed in any order.
+static pc_tls_ctx *primary;
+
+int64_t pc_hd_tls_ctx_new(const uint8_t *cert, size_t cn, const uint8_t *key, size_t kn) {
+    int64_t handle = pc_hd_managed_tls_new(cert, cn, key, kn);
+    if (handle) {
+        tls_lock();
+        primary = (pc_tls_ctx *)(intptr_t)handle;
+        tls_unlock();
+    }
+    return handle;
+}
+
+int32_t pc_hd_primary_fingerprint(uint8_t *out, size_t cap) {
+    int32_t n = -1;
+    tls_lock();
+    if (primary && cap >= 64) {
+        memcpy(out, primary->fingerprint_hex, 64);
+        n = 64;
+    }
+    tls_unlock();
+    return n;
+}
+
 void pc_hd_tls_ctx_free(int64_t handle) {
+    tls_lock();
+    if (primary == (pc_tls_ctx *)(intptr_t)handle) primary = NULL;
+    tls_unlock();
     pc_tls_ctx *wrap = (pc_tls_ctx *)(intptr_t)handle;
     if (!wrap) return;
     if (wrap->ctx) SSL_CTX_free(wrap->ctx);
@@ -606,4 +637,33 @@ int64_t pc_hd_tls_client_connect(
         }
     }
     return (int64_t)(intptr_t)ssl;
+}
+
+// SSL_new takes a reference to the context. The control loop owns each
+// SSL connection until close and retries WANT_READ/WANT_WRITE on later turns.
+int64_t pc_hd_tls_begin(int64_t ctx_handle, int64_t fd) {
+    pc_tls_ctx *wrap = (pc_tls_ctx *)(intptr_t)ctx_handle;
+    SSL *ssl = wrap ? SSL_new(wrap->ctx) : NULL;
+    if (!ssl || !SSL_set_fd(ssl, (int)fd)) { SSL_free(ssl); return 0; }
+    SSL_set_mode(ssl, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+    SSL_set_accept_state(ssl);
+    return (int64_t)(intptr_t)ssl;
+}
+
+int32_t pc_hd_tls_step(int64_t handle) {
+    SSL *ssl = (SSL *)(intptr_t)handle;
+    ERR_clear_error();
+    int rc = SSL_accept(ssl);
+    if (rc == 1) return 1;
+    int err = SSL_get_error(ssl, rc);
+    return (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) ? 0 : -1;
+}
+
+int64_t pc_hd_tls_try_write(int64_t handle, const uint8_t *data, size_t n) {
+    SSL *ssl = (SSL *)(intptr_t)handle;
+    ERR_clear_error();
+    int rc = SSL_write(ssl, data, (int)n);
+    if (rc > 0) return rc;
+    int err = SSL_get_error(ssl, rc);
+    return (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) ? -2 : -1;
 }

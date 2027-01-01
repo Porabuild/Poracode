@@ -1,0 +1,13 @@
+namespace hostd_admin
+
+test "runtime login overlays only the selected variant and requires provider login" {
+    let status = hostdb.read_json(r#"{"loginCommand":"base","runtimeVariants":{"other":{"installed":true},"alt":{"installed":true,"authUsesProviderLogin":true,"authState":"missing","authMethods":[{"id":"a"},{"id":"b","type":"env_var"}]}}}"#) ?? .Null
+    assert runtime_login_status(status, "missing").is_err()
+    assert runtime_login_status(status, "other").is_err()
+    let .Ok(alt) = runtime_login_status(status, "alt") else { assert false; return }
+    assert alt.copy_at("loginCommand").is_null() && alt.is_text("authState", "missing")
+    assert select_login_method(alt, .None).is_err()
+    assert select_login_method(alt, .Some("missing")).is_err()
+    assert select_login_method(alt, .Some("b")).is_err()
+    assert select_login_method(alt, .Some("a")) is .Ok(method) && method.is_text("id", "a")
+}

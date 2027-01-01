@@ -5,11 +5,6 @@ priv const BOOLEAN_PREFERENCES: [str; 8] = ["codeWordWrap", "newsLineEnabled", "
 
 // Desktop IPC v19 carries transaction v1. Keep the revision opaque to the
 // client and use the same subject IDs and canonical pairs as the Rust owner.
-priv fn preference_id(field: str, key: str) -> str {
-    if key.is_empty() { hostdb.J.strings(["field", field.clone()]).serde() }
-    else { hostdb.J.strings(["entry", field.clone(), key.clone()]).serde() }
-}
-
 priv fn preference_revision(id: str, value: hostdb.J) -> Result<str, str> needs { oscrypto.Native } {
     let pair = hostdb.J.array()
     pair.push(.Str(id.clone()))
@@ -18,24 +13,10 @@ priv fn preference_revision(id: str, value: hostdb.J) -> Result<str, str> needs 
     .Ok("s1:$hash")
 }
 
-priv fn preference_revisions(doc: hostdb.J) -> Result<hostdb.J, str> needs { oscrypto.Native } {
-    let result = hostdb.J.object()
-    for field in BOOLEAN_PREFERENCES {
-        if doc.has(field) {
-            let id = preference_id(field, "")
-            result.set_text(id, preference_revision(id, doc.copy_at(field))?)
-        }
-    }
-    let tools = doc.copy_at("disabledBuiltInMcpTools")
-    for key in tools.keys() {
-        let id = preference_id("disabledBuiltInMcpTools", key)
-        result.set_text(id, preference_revision(id, tools.copy_at(key))?)
-    }
-    .Ok(result)
-}
-
 priv struct PreferenceEdit {
     id: str
+    kind: str
+    delete: bool
     field: str
     key: str
     expected: str
@@ -47,7 +28,7 @@ priv struct PreferenceEdit {
 // The response echoes only validated subjects, never arbitrary client fields.
 priv fn parse_preference(edit: hostdb.J) -> Result<PreferenceEdit, str> {
     let subject = edit.copy_at("subject")
-    let field = subject.text_at("field")
+    let field = if subject.is_text("kind", "agent-setting") { subject.text_at("agentKind") } else { subject.text_at("field") }
     let value = edit.copy_at("value")
     let expected = edit.text_at("expectedRevision")
     if expected != "missing" && !(expected.starts_with("s1:") && hostd_core.is_valid_sha256_hex(expected[3..expected.len()])) {
@@ -58,35 +39,75 @@ priv fn parse_preference(edit: hostdb.J) -> Result<PreferenceEdit, str> {
         edit.keys().len() != (if set { 4u64 } else { 3u64 }) {
         return .Err("Invalid preference operation.")
     }
-    let key = ""
-    if subject.is_text("kind", "field") && subject.keys().len() == 2 {
-        let allowed = for name in BOOLEAN_PREFERENCES { if field == name { break true } } else { false }
-        if !allowed || !(value is .Bool(_)) {
-            return .Err("Unsupported desktop preference edit.")
-        }
-    } else if field == "disabledBuiltInMcpTools" && subject.is_text("kind", "entry") && subject.keys().len() == 3 {
-        key = subject.text_at("key")
-        if key.trim().is_empty() || key.len() > 256 || key == "__proto__" || key == "constructor" || key == "prototype" {
-            return .Err("Invalid tool server.")
-        }
-        if set {
-            let .Some(items) = value.as_array() else { return .Err("Invalid tool edit.") }
-            for item in items {
-                if !(item.as_str() is .Some(name) && !name.is_empty()) { return .Err("Invalid tool name.") }
+    let kind = subject.text_at("kind")
+    let key = subject.text_at("key")
+    if !allowed_key(field) || managed_key(field) || (field != "privacy" && hostd_core.is_forbidden_setting_key_name(field)) {
+        return .Err("Invalid or managed preference field.")
+    }
+    if kind == "field" {
+        if subject.len() != 2 || !subject.has("field") { return .Err("Invalid field subject.") }
+        for name in BOOLEAN_PREFERENCES { if name == field && set && !(value is .Bool(_)) { return .Err("Expected a boolean preference.") } }
+        if field == "privacy" {
+            if !set || !value.is_object() { return .Err("Invalid privacy settings.") }
+            for option in value.keys() {
+                if value.bool_at(option).is_none() { return .Err("Invalid privacy settings.") }
             }
         }
-    } else { return .Err("Unsupported desktop preference edit.") }
-    .Ok(PreferenceEdit { id: preference_id(field, key), field, key, expected, subject, value })
+    } else {
+        if subject.len() != 3 || !allowed_key(key) || hostd_core.is_forbidden_setting_key_name(key) { return .Err("Invalid preference key.") }
+        if kind == "entry" {
+            if !(for name in ENTRY_FIELDS { if name == field { break true } } else { false }) { return .Err("Invalid entry field.") }
+            if field == "disabledBuiltInMcpTools" && set {
+                let .Some(items) = value.as_array() else { return .Err("Invalid tool edit.") }
+                for item in items { if !(item.as_str() is .Some(name) && !name.is_empty()) { return .Err("Invalid tool name.") } }
+            }
+        } else if kind == "list-entry" {
+            if !(for name in LIST_FIELDS { if name == field { break true } } else { false }) || (set && list_id(field, value) != key) {
+                return .Err("Invalid list entry.")
+            }
+        } else if kind != "agent-setting" || !subject.has("agentKind") { return .Err("Invalid preference subject.") }
+    }
+    .Ok(PreferenceEdit { id: subject_id(kind, field, key), kind, delete: !set, field, key, expected, subject, value })
+}
+
+priv fn preference_value(doc: hostdb.J, edit: PreferenceEdit) -> hostdb.J {
+    let value = doc.copy_at(edit.field)
+    match edit.kind {
+        "field" => value,
+        "agent-setting" => doc.copy_at("agentSettings").copy_at(edit.field).copy_at(edit.key),
+        "list-entry" => for item in value.as_array() ?? [] {
+            if list_id(edit.field, item) == edit.key { break item.clone() }
+        } else { .Null },
+        _ => value.copy_at(edit.key),
+    }
 }
 
 priv fn apply_preference(mut doc: hostdb.J, edit: PreferenceEdit) -> Result<(), str> {
-    if edit.key.is_empty() {
-        doc.set(edit.field, edit.value.clone())
+    if edit.kind == "field" {
+        if edit.delete { doc.drop(edit.field) } else { doc.set(edit.field, edit.value.clone()) }
+    } else if edit.kind == "list-entry" {
+        let rows = hostdb.J.array()
+        let found = false
+        for item in doc.array_at(edit.field) ?? [] {
+            if list_id(edit.field, item) == edit.key {
+                if !edit.delete && !found { rows.push(edit.value.clone()) }
+                found = true
+            } else { rows.push(item.clone()) }
+        }
+        if !edit.delete && !found { rows.push(edit.value.clone()) }
+        doc.set(edit.field, rows)
     } else {
-        let tools = if doc.has(edit.field) { doc.lift(edit.field) } else { hostdb.J.object() }
-        if !tools.is_object() { return .Err("Invalid tool settings.") }
-        if edit.value.is_null() { tools.drop(edit.key) } else { tools.set(edit.key, edit.value.clone()) }
-        doc.set(edit.field, move tools)
+        let agents = edit.kind == "agent-setting"
+        let container = if agents { doc.copy_at("agentSettings") } else { hostdb.J.object() }
+        if container.is_null() { container = hostdb.J.object() }
+        let entries = if agents { container.copy_at(edit.field) } else { doc.copy_at(edit.field) }
+        if entries.is_null() { entries = hostdb.J.object() }
+        if !entries.is_object() || !container.is_object() { return .Err("Invalid saved preference map.") }
+        if edit.delete { entries.drop(edit.key) } else { entries.set(edit.key, edit.value.clone()) }
+        if agents {
+            if entries.len() == 0 { container.drop(edit.field) } else { container.set(edit.field, entries) }
+            doc.set("agentSettings", container)
+        } else { doc.set(edit.field, entries) }
     }
     .Ok(())
 }
@@ -104,9 +125,7 @@ priv fn commit_preferences(mut sa: hostd_db.SettingsAuthority, mut db: hostd_db.
         if edit.expected != rev { stale = true }
         let state = hostdb.record([("subject", edit.subject.clone()), ("revision", .Str(rev.clone()))])
         if rev != "missing" {
-            let value = doc.copy_at(edit.field)
-            if edit.key.is_empty() { state.set("value", move value) }
-            else { state.set("value", value.copy_at(edit.key)) }
+            state.set("value", preference_value(doc, edit))
         }
         revisions.set_text(edit.id, rev)
         current.push(move state)
@@ -119,19 +138,26 @@ priv fn commit_preferences(mut sa: hostd_db.SettingsAuthority, mut db: hostd_db.
         reply.set("revisions", move revisions)
         return .Ok((reply.serde(), .None))
     }
+    let before = doc.clone()
+    for edit in edits { apply_preference(mut doc, edit)? }
+    let protected = doc.clone()
+    hostd_http_v3.keep_desktop_managed_settings(before, mut protected)
+    for field in ["agentSettings", "machineSettings"] {
+        if protected.has(field) { doc.set(field, protected.copy_at(field)) }
+    }
+    if !protected.same_at(doc, "agentInstances") || !protected.same_at(doc, "mcpServers") {
+        return .Err("Use the dedicated settings command for managed resources.")
+    }
+    revisions = preference_revisions(doc)?
     let changes = hostdb.J.array()
     for edit in edits {
-        apply_preference(mut doc, edit)?
-        let change = hostdb.record([("subject", edit.subject.clone())])
-        let rev = if edit.value.is_null() { "missing" } else {
-            change.set("value", edit.value.clone())
-            preference_revision(edit.id, edit.value)?
-        }
+        let rev = revisions.owned_at(edit.id) ?? "missing"
         revisions.set_text(edit.id, rev)
-        change.set_text("revision", rev)
+        let change = hostdb.record([("subject", edit.subject.clone()), ("revision", .string(rev))])
+        if rev != "missing" { change.set("value", preference_value(doc, edit)) }
         changes.push(move change)
     }
-    let (saved, ver) = match sa.write_full(mut db, doc, .Some(seq), false) {
+    let (saved, ver) = match sa.write_full(mut db, doc, .Some(seq), true) {
         .Ok(result) => result,
         .Err(reason) => return .Err(settings_write_err_msg(reason)),
     }
@@ -161,6 +187,7 @@ priv fn mutate_preferences(ctx: hostd_http_v3.ServerContext, payload: hostdb.J) 
         commit_preferences(mut sa, mut db, ctx.owner_generation, expected, edits)
     } }?
     if move committed is .Some((saved, ver)) {
+        let _ = observe_document(ctx, saved, [edit.id.clone() for edit in edits])?
         let filtered = hostd_http_v3.filter_settings_view(saved)
         let _ = ctx.bus.with_mutex { mut b => b.publish("settings-changed", "{\"sequence\":$ver,\"settings\":$filtered}") }
     }

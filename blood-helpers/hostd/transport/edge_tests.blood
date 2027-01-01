@@ -1,0 +1,9 @@
+namespace hostd_transport
+
+test "RSS is sampled and missing credentials cannot create TLS contexts" {
+    provide { NetNative } {
+        assert NetNative.process_rss() > 0
+        assert NetNative.managed_tls_new([], []) == 0
+        assert NetNative.pipe_open([]) < 0
+    }
+}

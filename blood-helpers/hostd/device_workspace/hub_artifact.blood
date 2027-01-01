@@ -1,0 +1,104 @@
+namespace hostd_device_workspace
+
+pub struct HubConfig {
+    pub root: str
+    pub executable: str
+    pub abi: str
+}
+
+priv const HUB_ENTRY: str = "node_modules/expo-device-hub/dist/server/cli.mjs"
+priv const HUB_ANDROID: str = "node_modules/expo-device-hub/vendor/serve-emu/vendor/scrcpy-server-v4.0"
+priv const HUB_ANDROID_HASH: str = "84924bd564a1eb6089c872c7521f968058977f91f5ff02514a8c74aff3210f3a"
+
+priv fn capture_hub() -> Option<HubConfig> needs { std.sys.Env } {
+    let args: Vec<str> = []
+    for arg in std.os.args_bytes() {
+        let .Ok(value) = try arg.to_str() else { return .None }
+        args.push(value)
+    }
+    let .Ok(opts) = try hostd_core.parse_serve_args(args) else { return .None }
+    if !opts.electron_run_as_node { return .None }
+    let root = opts.device_hub_root?
+    let executable = opts.supervisor_executable?
+    let abi = opts.device_hub_abi?
+    if !std.path.is_abs_in(std.path.host_flavor(), root) || !std.path.is_abs_in(std.path.host_flavor(), executable) { return .None }
+    .Some(HubConfig { root, executable, abi })
+}
+
+priv fn valid_hub_manifest(manifest: hostdb.J, platform: str, arch: str, abi: str) -> bool {
+    let target = if platform == "darwin" && arch == "arm64" { "ios" }
+        else if platform == "win32" && arch == "x64" { "android" } else { return false }
+    if (abi != "149" && abi != "150") || manifest.len() != 16 || manifest.int_at("version") != .Some(3) ||
+        manifest.int_at("adapterVersion") != .Some(3) || !manifest.is_text("hubVersion", "0.23.2") ||
+        !manifest.is_text("clientVersion", "1.12.2") || !manifest.is_text("entry", HUB_ENTRY) ||
+        !manifest.is_text("sourceCommit", "469524564f7d31c9450d0bd50b1c83d2b3c745b8") ||
+        !manifest.is_text("packageIntegrity", "sha512-j96m6mWj0w++zGWkMEpDidvFTwT8Pj7aUMtWlfPYrpvqsANZI8D/1ee2I7f2+sshFfvxYsclrrfuN2vJjLcBig==") ||
+        !manifest.is_text("clientIntegrity", "sha512-cs27+un0dh63lJUybm/wlepF6D9BN1qFRwnj80Ju+RPi4TLp3uKX5MCIS4nnLYlbTIHM+M0M/DOPo7i280fPsg==") ||
+        !manifest.is_text("clientPatchSha256", "70ef1cce3e419488f9c99007e2e97c221fe007636e15509b35ccd0f39e6629be") ||
+        !manifest.is_text("scrcpyVersion", "4.0") || !manifest.is_text("scrcpySha256", HUB_ANDROID_HASH) ||
+        !manifest.is_text("platform", platform) || !manifest.is_text("arch", arch) || !manifest.is_text("runtimeAbi", abi) ||
+        !manifest.copy_at("qualifiedPlatforms").same(hostdb.J.strings([target.clone()])) { return false }
+    let .Some(files) = manifest.array_at("files") else { return false }
+    if files.is_empty() || files.len() > 16384 { return false }
+    let seen: Set<str> = Set.new()
+    let hashes: Map<str, str> = Map.new()
+    for item in files {
+        let path = item.text_at("path")
+        let lower = std.text.ascii_lower_str(path)
+        let hash = item.text_at("sha256")
+        if item.len() != 2 || !seen.insert(lower.clone()) || lower == "manifest.json" || !hostd_core.is_valid_sha256_hex(hash) ||
+            path.contains("\\") || path.contains(":") || path.contains("\0") { return false }
+        for part in path.split("/") { if part.is_empty() || part.ends_with(".") || part.ends_with(" ") { return false } }
+        hashes.insert(path, hash)
+    }
+    if target == "android" || hashes.contains(HUB_ANDROID) {
+        if hashes.lookup(HUB_ANDROID) != .Some(HUB_ANDROID_HASH) { return false }
+    }
+    hashes.contains(HUB_ENTRY) && hashes.contains("bootstrap.mjs") && hashes.contains("package-lock.json") &&
+        hashes.lookup("node_modules/expo-device-hub/vendor/serve-emu/dist/scrcpy.js") == .Some("e3bf920d99d900cd759cf311e13b857d8dc00b81b203b73a8e7cc3bffc59f4c1") &&
+        hashes.lookup("poracode-native-patch-v1.json") == .Some("ca7a7b30a2a6c9ebffc038ee894ba142e430c91c4ea259ef5231954f315d4ad4")
+}
+
+priv fn intact_hub(root: str, manifest: hostdb.J) -> bool needs { std.sys.Fs, oscrypto.Native } {
+    let files: Map<str, str> = Map.new()
+    let directories: Set<str> = Set.new()
+    for item in manifest.array_at("files") ?? [] {
+        let path = item.text_at("path")
+        for i in 0..path.len() { if path.byte(i) == 47 { let _ = directories.insert(path[0..i].clone()) } }
+        files.insert(path, item.text_at("sha256"))
+    }
+    let pending: Vec<(str, str)> = [(root.clone(), "")]
+    let total: u64 = 0
+    let members: u64 = 0
+    while (try pending.pop()) is .Ok((directory, prefix)) {
+        let .Ok(list) = try std.sys.Fs.list(directory) else { return false }
+        for entry in list {
+            members += 1
+            if members > 32768 { return false }
+            let relative = "$prefix${entry.name}"
+            if relative == "manifest.json" { continue }
+            let path = hostd_core.join_host(directory, entry.name)
+            let .Ok(meta) = try std.sys.Fs.stat(path) else { return false }
+            if meta.kind is .Dir && directories.contains(relative) { pending.push((path, "$relative/")); continue }
+            if !(meta.kind is .File) { return false }
+            let .Some(hash) = files.remove(relative) else { return false }
+            let .Some(bytes) = hostd_core.read_regular_bounded(path, 268435456) else { return false }
+            total += bytes.len()
+            if total > 1073741824 { return false }
+            let .Some(digest) = oscrypto.sha256(bytes) else { return false }
+            if std.enc.hex_str(digest) != hash { return false }
+        }
+    }
+    files.is_empty()
+}
+
+pub fn live_preview_available(env: DeviceToolEnv) -> bool needs { std.sys.Fs, oscrypto.Native } {
+    let .Some(hub) = env.hub else { return false }
+    let .Ok(runtime) = try std.sys.Fs.stat(hub.executable) else { return false }
+    let .Ok(dir) = try std.sys.Fs.stat(hub.root) else { return false }
+    if !(runtime.kind is .File) || !(dir.kind is .Dir) { return false }
+    let .Some(raw) = hostd_core.read_private_text(hostd_core.join_host(hub.root, "manifest.json"), 4194304) else { return false }
+    let .Some(manifest) = hostdb.read_json(raw) else { return false }
+    if !valid_hub_manifest(manifest, hostd_core.platform_name(), hostd_core.arch_name(), hub.abi) { return false }
+    std.os.target() is .Windows || intact_hub(hub.root, manifest)
+}

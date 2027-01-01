@@ -4,6 +4,7 @@
 #undef _DLL
 #endif
 #include <stdint.h>
+#include <stdio.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -422,6 +423,7 @@ int64_t pc_hd_tcp_write(int64_t fd, const uint8_t *data, size_t len) {
 #ifdef _WIN32
     int want = len > 0x7fffffffu ? 0x7fffffff : (int)len;
     int n = send((pc_sock_t)fd, (const char *)data, want, 0);
+    if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) return -2;
     return n < 0 ? -1 : (int64_t)n;
 #else
     int flags = 0;
@@ -432,6 +434,7 @@ int64_t pc_hd_tcp_write(int64_t fd, const uint8_t *data, size_t len) {
         ssize_t n = send((pc_sock_t)fd, data, len, flags);
         if (n >= 0) return (int64_t)n;
         if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
         return -1;
     }
 #endif
@@ -688,4 +691,92 @@ void pc_hd_event_drain(int64_t fd) {
 #endif
         break;
     }
+}
+
+// A loopback stream never waits in connect or send on the control thread.
+int64_t pc_hd_loop_connect(int32_t ipv6, uint16_t port) {
+    pc_hd_wsa_once();
+    int family = ipv6 ? AF_INET6 : AF_INET;
+    pc_sock_t fd = socket(family, SOCK_STREAM, 0);
+    if (fd == PC_INVALID_SOCK) return -1;
+    set_cloexec(fd);
+    set_nonblocking(fd, 1);
+    set_nosigpipe(fd);
+    struct sockaddr_in v4 = {0};
+    struct sockaddr_in6 v6 = {0};
+    v4.sin_family = AF_INET;
+    v4.sin_port = htons(port);
+    v4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    v6.sin6_family = AF_INET6;
+    v6.sin6_port = htons(port);
+    v6.sin6_addr = in6addr_loopback;
+    if (connect(fd, ipv6 ? (struct sockaddr *)&v6 : (struct sockaddr *)&v4,
+                (socklen_t)(ipv6 ? sizeof v6 : sizeof v4)) != 0) {
+#ifdef _WIN32
+        if (WSAGetLastError() != WSAEWOULDBLOCK) {
+#else
+        if (errno != EINPROGRESS) {
+#endif
+            close_sock(fd);
+            return -1;
+        }
+    }
+    return (int64_t)fd;
+}
+
+int32_t pc_hd_loop_connected(int64_t fd) {
+#ifdef _WIN32
+    WSAPOLLFD p = {(SOCKET)fd, POLLWRNORM, 0};
+    int ready = WSAPoll(&p, 1, 0);
+#else
+    struct pollfd p = {(int)fd, POLLOUT, 0};
+    int ready = poll(&p, 1, 0);
+#endif
+    if (ready <= 0) return ready;
+    int error = 0;
+    socklen_t len = sizeof error;
+    if (getsockopt((pc_sock_t)fd, SOL_SOCKET, SO_ERROR, (char *)&error, &len) || error) return -1;
+    return 1;
+}
+
+int32_t pc_hd_ipc_ready(int64_t fd, int32_t pipe_mode, int32_t timeout) {
+#ifdef _WIN32
+    if (pipe_mode) {
+        HANDLE h = (HANDLE)_get_osfhandle((int)fd);
+        DWORD n = 0;
+        if (!PeekNamedPipe(h, NULL, 0, NULL, &n, NULL)) return -1;
+        if (n) return 1;
+        if (timeout > 0) Sleep((DWORD)timeout);
+        return 0;
+    }
+#else
+    (void)pipe_mode;
+#endif
+    return pc_hd_tcp_poll2(fd, -1, timeout);
+}
+
+int32_t pc_hd_bridge_addresses(int64_t fd, uint8_t *out, size_t cap) {
+    struct sockaddr_storage ss;
+    size_t pos = 0;
+    if (cap < 128) return -1;
+    set_nonblocking((pc_sock_t)fd, 1);
+    for (int i = 0; i < 2; i++) {
+        socklen_t len = sizeof ss;
+        struct sockaddr *addr = (struct sockaddr *)&ss;
+        if (i ? getsockname((pc_sock_t)fd, addr, &len) : getpeername((pc_sock_t)fd, addr, &len))
+            return -1;
+        char ip[48];
+        int v4 = ss.ss_family == AF_INET;
+        if (!v4 && ss.ss_family != AF_INET6) return -1;
+        const struct sockaddr_in *a = (const struct sockaddr_in *)addr;
+        const struct sockaddr_in6 *b = (const struct sockaddr_in6 *)addr;
+        if (!inet_ntop(ss.ss_family, v4 ? (const void *)&a->sin_addr : (const void *)&b->sin6_addr, ip, sizeof ip))
+            return -1;
+        unsigned port = ntohs(v4 ? a->sin_port : b->sin6_port);
+        int n = snprintf((char *)out + pos, cap - pos, "%c\"%s\",%u", i ? ',' : '[', ip, port);
+        if (n < 0 || (size_t)n >= cap - pos) return -1;
+        pos += (size_t)n;
+    }
+    out[pos++] = ']';
+    return (int32_t)pos;
 }

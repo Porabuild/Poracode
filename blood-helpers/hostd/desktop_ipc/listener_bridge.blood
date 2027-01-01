@@ -1,0 +1,193 @@
+namespace hostd_desktop_ipc
+
+// One turn per peer. The listener owns every fd, SSL object and private
+// channel through finish, failed authentication, explicit close and EOF.
+priv fn accept_bridge(entry: hostd_media.ManagedListenerEntry, now: u64) -> Option<hostd_transport.BridgePeer>
+    needs { hostd_transport.NetNative } {
+    if entry.pipe.is_empty() || entry.secret.len() != 32 { return .None }
+    let fd = hostd_transport.NetNative.tcp_accept(entry.fd, 0)
+    if fd < 0 { return .None }
+    let meta = Vec.filled<u8>(128, 0)
+    if hostd_transport.NetNative.bridge_addresses(fd, mut meta.items.slice_mut(0, 128)) < 0 {
+        hostd_transport.NetNative.tcp_close(fd)
+        return .None
+    }
+    let ssl: i64 = 0
+    if entry.tls_ctx != 0 {
+        ssl = hostd_transport.NetNative.tls_begin(entry.tls_ctx, fd)
+        if ssl == 0 { hostd_transport.NetNative.tcp_close(fd); return .None }
+    }
+    .Some(hostd_transport.BridgePeer { owner: entry.id.clone(), conn: hostd_transport.Conn { fd, ssl }, deadline: now + 15000, metadata: meta })
+}
+
+priv fn bridge_request(mut p: hostd_transport.BridgePeer, entry: hostd_media.ManagedListenerEntry, now: u64) -> bool
+    needs { hostd_transport.NetNative } {
+    let cap = if entry.local_owner.is_some() { 4096u64 } else { 131072u64 }
+    let .Some(end) = hostd_transport.find_header_end(p.public_input) else { return p.public_input.len() < cap }
+    if end + 4 > cap { return false }
+    let .Some((req, size, chunked)) = hostd_transport.parse_request_head(p.public_input.view_of()[0..end]) else { return false }
+    let host = req.header("host") ?? ""
+    if (req.version == "HTTP/1.1" && host.is_empty()) || host.contains(",") || req.header("expect").is_some() { return false }
+    let headers = hostdb.J.object()
+    let raw = hostdb.J.array()
+    for key in req.headers.keys() {
+        let value = req.header(key) ?? ""
+        headers.set_text(key, value)
+        raw.push(.Str(key.clone()))
+        raw.push(.Str(value))
+    }
+    p.upgrade = entry.local_owner.is_none() && req.header("upgrade").is_some() &&
+        hostd_transport.header_has_token(req.header("connection") ?? "", "upgrade")
+    let head = hostdb.record([("method", .string(req.method)), ("url", .string(req.target)),
+        ("version", .Str(if req.version == "HTTP/1.0" { "1.0" } else { "1.1" })),
+        ("headers", headers), ("rawHeaders", raw), ("upgrade", .Bool(p.upgrade))]).serde()
+    if head.len() > 131072 { return false }
+    p.request = std.bytes.of_str(head)
+    p.chunked = chunked
+    p.body_length = size
+    shift_bytes(mut p.public_input, end + 4)
+    p.pipe = hostd_transport.NetNative.pipe_open(std.bytes.of_str(entry.pipe))
+    if p.pipe < 0 { return false }
+    p.stage = .Nonce
+    p.deadline = now + 5000
+    true
+}
+
+priv fn bridge_proof(mut p: hostd_transport.BridgePeer, key: Vec<u8>, now: u64) -> bool needs { oscrypto.Native } {
+    if p.private_input.len() < 32 { return true }
+    if p.stage is .Nonce {
+        let .Some(nonce) = oscrypto.random(32) else { return false }
+        let transcript = p.private_input.view_of()[0..32].to_vec()
+        transcript.append_move(nonce)
+        transcript.append_move(p.metadata.clone())
+        let peer = std.bytes.of_str("peer")
+        peer.append_move(transcript.clone())
+        let bridge = std.bytes.of_str("bridge")
+        bridge.append_move(transcript.clone())
+        let .Some(proof) = oscrypto.hmac(key, peer) else { return false }
+        let .Some(expected) = oscrypto.hmac(key, bridge) else { return false }
+        p.to_app = transcript.view_of()[32..192].to_vec()
+        p.to_app.append_move(proof)
+        p.expected = expected
+        p.stage = .Proof
+    } else {
+        if !oscrypto.same(p.expected, p.private_input.view_of()[0..32]) { return false }
+        append_frame(mut p.to_app, p.request)
+        p.stage = if p.upgrade { .Duplex } else { .Application }
+        p.deadline = now + 300000
+    }
+    shift_bytes(mut p.private_input, 32)
+    true
+}
+
+priv fn bridge_upload(mut p: hostd_transport.BridgePeer) -> bool {
+    if p.uploaded || !p.to_app.is_empty() { return true }
+    if p.chunked {
+        let .Ok(result) = hostd_transport.decode_chunked_strict(p.public_input, 1048576) else { return false }
+        let .Some(body) = result else { return p.public_input.len() < 1100000 }
+        p.chunked = false
+        p.public_input = body
+        p.body_length = p.public_input.len()
+    }
+    let count = std.num.min(p.public_input.len(), std.num.min(65536u64, p.body_length))
+    if count > 0 {
+        append_frame(mut p.to_app, p.public_input.view_of()[0..count])
+        shift_bytes(mut p.public_input, count)
+        p.body_length -= count
+    }
+    if p.body_length == 0 { append_frame(mut p.to_app, []); p.uploaded = true }
+    true
+}
+
+priv fn bridge_reply(mut p: hostd_transport.BridgePeer) -> bool {
+    if !p.to_client.is_empty() || p.private_input.len() < 4 { return true }
+    let size = frame_size(p.private_input)
+    if size > 131072 { return false }
+    if p.private_input.len() < size + 4 { return true }
+    let frame = p.private_input.view_of()[4..4+size].to_vec()
+    shift_bytes(mut p.private_input, 4 + size)
+    if p.replied {
+        if size == 0 { p.stage = .Finish } else { p.to_client = frame }
+        return true
+    }
+    let .Some(reply) = hostdb.read_json(std.text.from_utf8_lossy(frame)) else { return false }
+    let status = reply.unsigned_at("status") ?? 0
+    if status < 200 || status >= 600 || reply.has("asset") || reply.has("filePlayback") { return false }
+    let .Some(raw) = reply.array_at("rawHeaders") else { return false }
+    if raw.len() % 2 != 0 { return false }
+    let head = "HTTP/1.1 $status ${hostd_transport.reason_phrase(status)}\r\nConnection: close\r\n"
+    for i in 0..raw.len()/2 {
+        let key = (raw[i*2].as_str() ?? "").to_owned()
+        let .Some(value) = raw[i*2+1].as_str() else { return false }
+        if !wire.header_token(key) || !hostd_transport.is_valid_header_value(value) { return false }
+        let lower = std.text.ascii_lower_str(key)
+        if lower != "transfer-encoding" && lower != "connection" { head.push("$key: $value\r\n") }
+    }
+    p.to_client = std.bytes.of_str("$head\r\n")
+    p.replied = true
+    true
+}
+
+priv fn bridge_turn(mut p: hostd_transport.BridgePeer, entry: hostd_media.ManagedListenerEntry, now: u64, mut buf: Vec<u8>)
+    -> bool needs { hostd_transport.NetNative, oscrypto.Native } {
+    if now >= p.deadline { return false }
+    let ssl = p.conn.ssl
+    if p.stage is .Accept {
+        if ssl != 0 {
+            let rc = hostd_transport.NetNative.tls_step(ssl)
+            if rc <= 0 { return rc == 0 }
+        }
+        p.stage = .Headers
+        p.deadline = now + (if entry.local_owner.is_some() { 2000u64 } else { 70000u64 })
+    }
+    if !p.to_client.is_empty() {
+        let n = if ssl == 0 { hostd_transport.NetNative.tcp_write(p.conn.fd, p.to_client) }
+            else { hostd_transport.NetNative.tls_try_write(ssl, p.to_client) }
+        if n > 0 { shift_bytes(mut p.to_client, n.to_u64()) } else if n != -2 { return false }
+    }
+    if p.stage is .Finish { return !p.to_client.is_empty() }
+    if p.to_app.is_empty() && p.public_input.len() < 1100000 {
+        let n = p.conn.read(mut buf.items.slice_mut(0, 65536))
+        if n > 0 { p.public_input.append_move(buf.view_of()[0..n.to_u64()].to_vec()) }
+        else if n != -2 { return false }
+    }
+    if p.stage is .Headers { return bridge_request(mut p, entry, now) }
+    if !p.to_app.is_empty() {
+        let n = hostd_transport.NetNative.pipe_write(p.pipe, p.to_app)
+        if n > 0 { shift_bytes(mut p.to_app, n.to_u64()) } else if n != -2 { return false }
+    }
+    if p.to_client.is_empty() && p.private_input.len() < 131076 {
+        let n = hostd_transport.NetNative.pipe_read(p.pipe, mut buf.items.slice_mut(0, 65536))
+        if n > 0 { p.private_input.append_move(buf.view_of()[0..n.to_u64()].to_vec()) }
+        else if n != -2 && p.private_input.is_empty() { return false }
+    }
+    if p.stage is .Nonce || p.stage is .Proof { return bridge_proof(mut p, entry.secret, now) }
+    if p.stage is .Duplex {
+        if p.to_app.is_empty() { p.to_app = std.mem.take(mut p.public_input) }
+        if p.to_client.is_empty() { p.to_client = std.mem.take(mut p.private_input) }
+        return true
+    }
+    bridge_upload(mut p) && bridge_reply(mut p)
+}
+
+priv fn pump_bridges(mut state: hostd_media.ListenerManager, now: u64, mut buf: Vec<u8>) -> bool
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    let kept: Vec<hostd_transport.BridgePeer> = []
+    while (try state.peers.pop()) is .Ok(peer) {
+        let live = for entry in state.entries {
+            if entry.id == peer.owner { break bridge_turn(mut peer, entry, now, mut buf) }
+        } else { false }
+        if live { kept.push(move peer) } else { peer.close() }
+    }
+    state.peers = kept
+    for entry in state.entries {
+        if state.peers.len() >= 64 { break }
+        if entry.connection_limit > 0 {
+            let count: u64 = 0
+            for peer in state.peers { if peer.owner == entry.id { count += 1 } }
+            if count >= entry.connection_limit { continue }
+        }
+        if accept_bridge(entry, now) is .Some(peer) { state.peers.push(move peer) }
+    }
+    !state.peers.is_empty()
+}

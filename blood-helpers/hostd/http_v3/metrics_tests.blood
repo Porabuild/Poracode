@@ -19,13 +19,17 @@ test "direct peer policy rejects both relay markers and covers IPv6 loopback" {
         hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
         let tmp = std.r#test.TempDir.with_prefix("metrics-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+        let ctx = mk_test_ctx(tmp.path(), hostd_core.join_host(tmp.path(), "state.sqlite"))?
         defer {
             ctx.db.with_mutex { mut db => db.clean_shutdown() }
             ServerContext.release(move ctx)
         }
         let req = mk_test_req("GET", "/metrics", "/metrics", "", Map.new(), [])
-        assert route_request_with_peer(ctx, req.clone(), true, "::1", 1).status == 200
+        let response = route_request_with_peer(ctx, req.clone(), true, "::1", 1)
+        assert response.status == 200
+        let metrics = hostdb.read_json(std.text.from_utf8_lossy(response.body)) ?? .Null
+        assert (metrics.copy_at("process").unsigned_at("rssBytes") ?? 0) > 0
+        assert metrics.copy_at("helpers").copy_at("hostd").has("helperVersion")
         assert route_request_with_peer(ctx, req.clone(), false, "2001:db8::1", 1).status == 403
         for marker in ["rh-secret", "wrong"] {
             let relay = req.clone()

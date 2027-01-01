@@ -156,6 +156,12 @@ pub fn dispatch_service_rpc(
     if !is_service_procedure(name) {
         return .Err("Unknown service procedure: $name")
     }
+    if !ra.hydrated && (name.contains("RemoteAccess") || name == "getManagedLoopbackBootstrap") {
+        let (raw, _) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }?
+        let .Some(doc) = hostdb.read_json(raw) else { return .Err("Invalid saved settings.") }
+        ra.hydrate_settings(doc)
+        if ra.enabled && ra.tailscale_https && !name.starts_with("set") { configure_serve(mut ra) }
+    }
     match name {
         // --- Settings (10) ---
         "getSharedSettings" => {
@@ -202,34 +208,19 @@ pub fn dispatch_service_rpc(
             } }?
             let (contents, seq) = raw
             let .Some(doc) = hostdb.read_json(contents) else { return .Err("Invalid settings document.") }
-            let revisions = preference_revisions(doc)?.serde()
-            .Ok("{\"authorityId\":${hostd_core.json_escape(ctx.owner_generation)},\"settings\":$contents,\"sequence\":$seq,\"documentVersion\":$seq,\"revisions\":$revisions,\"counters\":{},\"contents\":${hostd_core.json_escape(contents)}}")
+            let version = doc.int_at(hostd_db.SETTINGS_DOCUMENT_VERSION_KEY) ?? hostd_db.SETTINGS_DOCUMENT_VERSION
+            let (revs, counts) = observe_document(ctx, contents, [])?
+            let revisions = revs.serde()
+            let counters = counts.serde()
+            .Ok("{\"authorityId\":${hostd_core.json_escape(ctx.owner_generation)},\"settings\":$contents,\"sequence\":$seq,\"documentVersion\":$version,\"revisions\":$revisions,\"counters\":$counters,\"contents\":${hostd_core.json_escape(contents)}}")
         },
         "settingsTransactionMutate" => {
             if payload.has("edits") || payload.has("version") { return mutate_preferences(ctx, payload) }
-            let patch = payload.copy_at("patch")
-            if !patch.is_object() { return .Err("settingsTransactionMutate requires Phase 3 full transaction hook.") }
-            let res = ctx.settings.with_mutex { mut sa => {
-                ctx.db.with_mutex { mut db => sa.patch_object(mut db, patch, true) }
-            } }
-            match res {
-                .Ok((saved, ver)) => {
-                    let filtered = hostd_http_v3.filter_settings_view(saved)
-                    let _ = ctx.bus.with_mutex { mut b => b.publish("settings-changed", "{\"sequence\":$ver,\"settings\":$filtered}") }
-                    .Ok(saved)
-                },
-                .Err(e) => .Err(settings_write_err_msg(e)),
-            }
+            legacy_transaction(ctx, payload)
         },
         "setAgentSecretSetting" => handle_set_agent_secret_setting(ctx, payload),
-        "removeCrossagentRoutingOverride" => {
-            let .Some(tags) = payload.array_at("tags") else { return .Err("tags array is required.") }
-            if tags.is_empty() { return .Err("tags array must not be empty.") }
-            .Err("removeCrossagentRoutingOverride requires Phase 3 settings transaction hook.")
-        },
-        "removeCrossagentMemoryEntry" | "updateCrossagentMemoryEntryTags" => {
-            .Err("$name requires Phase 3 settings transaction hook.")
-        },
+        "removeCrossagentRoutingOverride" | "removeCrossagentMemoryEntry" | "updateCrossagentMemoryEntryTags" =>
+            mutate_crossagent(ctx, name, payload),
         "setProfileEnvironment" | "createProfile" => {
             let cmd = if name == "createProfile" {
                 let p = payload.clone()
@@ -267,6 +258,7 @@ pub fn dispatch_service_rpc(
         },
         // --- Remote Access & Pairing (10) ---
         "getRemoteAccessPairing" => {
+            desktop_pairing(ctx, mut ra, false, false, now_ms)?
             let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
             .Ok(ra.pairing_json(sessions))
         },
@@ -278,60 +270,16 @@ pub fn dispatch_service_rpc(
             }
         },
         "refreshRemoteAccessPairing" => {
-            let preset = payload.owned_at("preset") ?? "operator"
-            let scopes = if preset == "viewer" { hostd_transport.viewer_scopes() } else { hostd_transport.operator_scopes() }
-            let prev_id = ra.pairing_id.clone()
-            let minted = ctx.auth.with_mutex { mut a => {
-                let res = a.mint_pairing_with_ttl(scopes, .Some("desktop-refresh"), hostd_transport.PAIRING_TTL_MS, now_ms)
-                if res.is_some() {
-                    if prev_id is .Some(old_id) { let _ = a.revoke_pairing_by_id(old_id, now_ms) }
-                }
-                res
-            } }
-            match minted {
-                .Some((t, exp_iso, new_id)) => {
-                    ra.set_pairing_with_id(t, new_id, exp_iso)
-                    let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
-                    let info = ra.pairing_json(sessions)
-                    let _ = ctx.bus.with_mutex { mut b => b.publish("remote-access-pairing-changed", "{\"info\":$info}") }
-                    .Ok(info)
-                },
-                .None => .Err("Failed to refresh pairing token."),
-            }
-        },
-        "setRemoteAccessEnabled" => {
-            let .Some(en) = payload.bool_at("enabled") else { return .Err("enabled boolean is required.") }
-            ra.enabled = en
+            desktop_pairing(ctx, mut ra, true, payload.is_text("preset", "viewer"), now_ms)?
             let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
             let info = ra.pairing_json(sessions)
             let _ = ctx.bus.with_mutex { mut b => b.publish("remote-access-pairing-changed", "{\"info\":$info}") }
             .Ok(info)
         },
-        "setRemoteAccessLanEnabled" => {
-            let .Some(en) = payload.bool_at("enabled") else { return .Err("enabled boolean is required.") }
-            ra.lan_enabled = en
-            let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
-            let info = ra.pairing_json(sessions)
-            let _ = ctx.bus.with_mutex { mut b => b.publish("remote-access-pairing-changed", "{\"info\":$info}") }
-            .Ok(info)
-        },
-        "getRemoteAccessTailscaleStatus" => {
-            .Ok("{\"enabled\":${ra.tailscale_https},\"daemon\":\"not-installed\",\"serveActive\":false}")
-        },
-        "setRemoteAccessTailscaleHttps" => {
-            let .Some(en) = payload.bool_at("enabled") else { return .Err("enabled boolean is required.") }
-            ra.tailscale_https = en
-            .Ok("{\"enabled\":$en,\"daemon\":\"not-installed\",\"serveActive\":false}")
-        },
-        "startTailscale" => {
-            .Ok("{\"ok\":false,\"message\":\"Start the Tailscale daemon with: sudo systemctl start tailscaled\"}")
-        },
-        "setRemoteAccessAdvertisedUrl" => {
-            let .Some(url) = payload.owned_at("url") else { return .Err("url string is required.") }
-            ra.advertised_url = normalize_advertised_url_input(url)?
-            let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
-            .Ok(ra.pairing_json(sessions))
-        },
+        "setRemoteAccessEnabled" | "setRemoteAccessLanEnabled" | "setRemoteAccessTailscaleHttps" | "setRemoteAccessAdvertisedUrl" =>
+            persist_remote(ctx, mut ra, name, payload, now_ms),
+        "getRemoteAccessTailscaleStatus" => .Ok(tailscale_status(ra).serde()),
+        "startTailscale" => .Ok(start_tailscale()),
         "revokeRemoteAccessSession" => {
             let sid = payload.owned_at("sessionId") ?? ""
             if sid.is_empty() { return .Err("sessionId is required.") }
@@ -347,29 +295,40 @@ pub fn dispatch_service_rpc(
         // --- Git Summaries (1) ---
         "publishRemoteGitSummaries" => {
             let s = payload.copy_at("summaries")
+            if !s.is_object() || s.serde().len() > 4194304 { return .Err("Invalid Git summaries.") }
             presence.git_supplemental_json = .Some(s.serde())
+            publish_summaries(ctx, s)
             .Ok("null")
         },
         // --- Automations & Schedules (9) ---
         "getAutomationsSnapshot" => db_service_call(ctx, "read_automations_snapshot", payload.clone()),
         "getScheduleRunInbox" => db_service_call(ctx, "read_schedule_inbox", payload.clone()),
-        "updateScheduleRunState" => db_service_call(ctx, "update_schedule_run_state", payload.clone()),
+        "updateScheduleRunState" => {
+            let raw = db_service_call(ctx, "update_schedule_run_state", payload.clone())?
+            if hostdb.read_json(raw) is .Some(row) {
+                let signal = hostdb.record([("type", .Str("schedule-run-updated")), ("scheduleId", row.copy_at("scheduleId"))])
+                let _ = ctx.bus.with_mutex { mut b => b.publish("schedule-run-updated", signal.serde()) }
+            }
+            .Ok(raw)
+        },
         "getSchedules" => db_service_call(ctx, "read_schedules", payload.clone()),
         "cancelScheduleRun" | "createSchedule" | "updateSchedule" | "deleteSchedule" | "runScheduleNow" => {
-            .Err("$name requires Phase 3 durable service hook.")
+            hostd_http_v3.desktop_schedule(ctx, name, payload, now_ms)
         },
         // --- PR Watch (6) ---
         "getPrWatch" => handle_get_pr_watch(ctx, payload),
-        "upsertPrWatch" => db_service_call(ctx, "upsert_pr_watch", payload.clone()),
+
         "deletePrWatch" => {
             let pid = payload.owned_at("projectId") ?? ""
             let pr_num = payload.unsigned_at("prNumber") ?? 0
             if pid.is_empty() || pr_num == 0 { return .Err("projectId and positive prNumber are required.") }
             let _ = db_service_call(ctx, "delete_pr_watch", payload.clone())?
+            let ev = hostdb.record([("type", .Str("pr-watch-deleted")), ("projectId", .Str(pid)), ("prNumber", .Int(pr_num.to_i64()))])
+            let _ = ctx.bus.with_mutex { mut bus => bus.publish("pr-watch-deleted", ev.serde()) }
             .Ok("null")
         },
-        "checkPrWatch" | "upsertForgePrWatch" | "syncPrWatchAgent" => {
-            .Err("$name requires Phase 3 durable service hook.")
+        "upsertPrWatch" | "checkPrWatch" | "upsertForgePrWatch" | "syncPrWatchAgent" => {
+            hostd_http_v3.desktop_watch(ctx, name, payload)
         },
         // --- Profile (5) ---
         "getProfileCoreStats" | "getProfileTokenStats" | "getProfileIdentity" |
@@ -378,13 +337,16 @@ pub fn dispatch_service_rpc(
         "updateStatusChanged" => {
             let st_j = payload.copy_at("status")
             presence.update_status_json = st_j.serde()
-            let _ = ctx.bus.with_mutex { mut b => b.publish("host-update-status-changed", presence.update_status_json) }
+            let _ = ctx.bus.with_mutex { mut b => {
+                b.update_status_json = presence.update_status_json.clone()
+                b.publish("host-update-status-changed", presence.update_status_json)
+            } }
             .Ok("null")
         },
         "setRendererWindowPresent" => {
             let .Some(present) = payload.bool_at("present") else { return .Err("present boolean is required.") }
             presence.renderer_window_present = present
-            if !present { presence.git_supplemental_json = .None }
+            if !present { presence.git_supplemental_json = .None; publish_summaries(ctx, hostdb.J.object()) }
             .Ok("null")
         },
         // --- Managed SSH (3) ---

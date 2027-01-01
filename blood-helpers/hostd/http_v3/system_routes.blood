@@ -3,16 +3,7 @@ namespace hostd_http_v3
 // Desktop IPC publishes this on the host-only bus. Remote clients must never
 // receive the rest of the internal replay log.
 priv fn desktop_update_status(ctx: ServerContext) -> hostdb.J {
-    let raw = ctx.bus.with_mutex { mut bus => {
-        let i = bus.entries.len()
-        while i > 0 {
-            i -= 1
-            if bus.entries.get(i) is .Some(ev) && ev.event_type == "host-update-status-changed" {
-                return ev.payload_json.clone()
-            }
-        }
-        "null"
-    } }
+    let raw = ctx.bus.with_mutex { mut bus => bus.update_status_json.clone() }
     hostdb.read_json(raw) ?? .Null
 }
 
@@ -27,8 +18,23 @@ priv fn system_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: s
     if id == "browser-state" {
         return hostd_transport.json_response(200, r#"{"state":{"tabs":[],"activeTabId":null}}"#, req.keep_alive)
     }
-    if ctx.host_mode == "desktop" && id == "host-update" {
+    if ctx.host_mode == "desktop" || (ctx.removals.with_mutex { mut state => state.supervisor.attached }) {
         let status = desktop_update_status(ctx)
+        if id != "host-update" {
+            let install = id == "host-update-install"
+            if install && !status.is_text("type", "downloaded") {
+                return domain_error(req, 409, "host_update_not_ready", "No host update is ready to install.")
+            }
+            match desktop_update(ctx, if install { "install-update" } else { "check-for-update" }) {
+                .Ok(value) => {
+                    if install { return hostd_transport.json_response(202, "{}", req.keep_alive) }
+                    status = desktop_update_status(ctx)
+                    if status.is_null() && value.has("type") { status = value.clone() }
+                },
+                .Err("unavailable") => return domain_error(req, 503, "host_update_unavailable", "This host cannot update itself remotely."),
+                .Err(_) => return domain_error(req, 502, "host_update_failed", "The host update failed."),
+            }
+        }
         let version = if ctx.app_version.trim().is_empty() { hostd_core.HELPER_VERSION } else { ctx.app_version.clone() }
         return domain_ok(req, hostdb.record([("currentVersion", .Str(version)), ("status", status)]))
     }
@@ -138,4 +144,41 @@ priv fn experiment_route(ctx: ServerContext, req: hostd_transport.HttpRequest, i
         receipt.complete_tracked(mut db, ctx.unsaved_settlements, out.serde())
         domain_ok(req, out)
     } }
+}
+
+// Electron owns update installation. Share the reverse RPC queue with browser
+// commands so native replies and disconnects settle through the same tickets.
+priv fn desktop_update(ctx: ServerContext, op: str) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    let deadline = hostd_core.now_unix_ms() + 65000
+    let ticket: Result<u64, str> = ctx.removals.with_mutex { mut state => {
+        if !state.supervisor.attached { return .Err("unavailable") }
+        if state.supervisor.waiting.len() >= 64 || state.supervisor.browser.len() >= 16 ||
+            state.supervisor.bytes + 2 > 8388608 { return .Err("busy") }
+        state.supervisor.next += 1
+        let key = state.supervisor.next
+        let _ = state.supervisor.waiting.insert(key)
+        state.supervisor.bytes += 2
+        state.supervisor.browser.push_back(hostd_repositories.SupervisorRequest {
+            id: key, procedure: op.clone(), payload: hostdb.J.object(), deadline, size: 2,
+        })
+        .Ok(key)
+    } }
+    let key = ticket?
+    defer ctx.removals.with_mutex { mut state => {
+        let _ = state.supervisor.waiting.remove(key)
+        let _ = state.supervisor.replies.remove(key)
+    } }
+    loop {
+        let result: Option<Result<hostdb.J, str>> = ctx.removals.with_mutex { mut state => {
+            if state.supervisor.replies.remove(key) is .Some(answer) {
+                return .Some(match answer { .Ok(value) => .Ok(value.clone()), .Err(_) => .Err("failed") })
+            }
+            if !state.supervisor.attached { return .Some(.Err("failed")) }
+            .None
+        } }
+        if result is .Some(answer) { return answer }
+        if hostd_core.now_unix_ms() >= deadline { return .Err("timeout") }
+        let _ = hostd_core.SignalNative.wait(4)
+    }
 }

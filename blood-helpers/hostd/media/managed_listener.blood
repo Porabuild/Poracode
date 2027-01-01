@@ -2,6 +2,9 @@ namespace hostd_media
 
 pub struct ManagedListenerEntry {
     pub id: str
+    pub pipe: str = ""
+    pub secret: Vec<u8> = []
+    pub tls_ctx: i64 = 0
     pub fd: i64
     pub host: str
     pub port: i32
@@ -12,6 +15,9 @@ pub struct ManagedListenerEntry {
 }
 
 pub struct ListenerManager {
+    pub peers: Vec<hostd_transport.BridgePeer> = []
+    pub streams: Vec<hostd_transport.LoopStream> = []
+    pub limits: Map<str, u64> = Map.new()
     pub entries: Vec<ManagedListenerEntry> = []
 }
 
@@ -58,9 +64,14 @@ pub fn is_loopback_or_tailnet(raw_host: str) -> bool {
 
 pub fn ListenerManager.close_all(mut m: ListenerManager) needs { hostd_transport.NetNative } {
     for e in m.entries {
-        hostd_transport.NetNative.tcp_close(e.fd)
+        e.close()
     }
     m.entries.clear()
+    for peer in m.peers { peer.close() }
+    m.peers.clear()
+    for stream in m.streams { stream.close() }
+    m.streams.clear()
+    m.limits = Map.new()
 }
 
 pub fn ListenerManager.dispatch(mut m: ListenerManager, op: str, params: hostdb.J) -> Result<hostdb.J, str>
@@ -115,8 +126,34 @@ pub fn ListenerManager.dispatch(mut m: ListenerManager, op: str, params: hostdb.
         if local_owner.is_some() && (host != "127.0.0.1" || port_u64 != 0 || has_tls || has_web || has_ing) {
             return .Err("Invalid local listener configuration")
         }
+        let pipe = params.text_at("pipe")
+        let secret: Vec<u8> = []
+        if params.has("secret") || params.has("pipe") {
+            if pipe.is_empty() || pipe.len() > 1024 || pipe.contains("\0") { return .Err("Invalid listener pipe.") }
+            let .Some(key) = params.array_at("secret") else { return .Err("Invalid listener key.") }
+            if key.len() != 32 { return .Err("Invalid listener key.") }
+            for item in key {
+                let .Int(n) = item else { return .Err("Invalid listener key.") }
+                if n < 0 || n > 255 { return .Err("Invalid listener key.") }
+                secret.push(n.to_u8())
+            }
+        }
+        let tls_ctx: i64 = 0
+        let transferred = false
+        defer { if !transferred && tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) } }
         if has_tls {
-            return .Err("Managed TLS listeners are not yet supported on this host.")
+            let tls = params.copy_at("tls")
+            let cert = tls.text_at("certPath").trim()
+            let key = tls.text_at("keyPath").trim()
+            let pin = tls.text_at("fingerprint")
+            if cert.is_empty() || key.is_empty() || !hostd_core.is_valid_sha256_hex(pin) {
+                return .Err("TLS certificate, key and canonical leaf fingerprint are required.")
+            }
+            tls_ctx = hostd_transport.NetNative.managed_tls_new(std.bytes.of_str(cert), std.bytes.of_str(key))
+            if tls_ctx == 0 { return .Err("Failed to load TLS certificate and private key.") }
+            if hostd_transport.tls_ctx_fingerprint(tls_ctx) != .Some(pin) {
+                return .Err("TLS certificate fingerprint changed.")
+            }
         }
         let lan_ack = params.bool_at("plaintextLanAcknowledged") == .Some(true)
         if !has_tls && !lan_ack && !is_loopback_or_tailnet(host) {
@@ -139,11 +176,13 @@ pub fn ListenerManager.dispatch(mut m: ListenerManager, op: str, params: hostdb.
             for p in available_pairing_paths(wr) { artifacts.push(.Str(p.clone())) }
         }
         m.entries.push(ManagedListenerEntry {
-            id: id.to_owned(), fd, host: host.to_owned(), port: bound_port,
+            id: id.to_owned(), fd, tls_ctx, pipe, secret, host: host.to_owned(), port: bound_port,
             event_epoch: epoch.clone(), cursor_seq: 0, local_owner: local_owner.clone(),
             connection_limit: conn_limit,
         })
+        transferred = true
         let receipt = hostdb.J.object()
+        if has_tls { receipt.set("fingerprint", params.copy_at("tls").copy_at("fingerprint")) }
         receipt.set("applicationProtocol", .Int(1))
         receipt.set("port", .Int(bound_port.to_i64()))
         receipt.set_text("eventEpoch", epoch)
@@ -168,16 +207,36 @@ pub fn ListenerManager.dispatch(mut m: ListenerManager, op: str, params: hostdb.
         let closed = false
         for e in m.entries {
             if e.id == id {
-                hostd_transport.NetNative.tcp_close(e.fd)
+                e.close()
                 closed = true
             } else {
                 kept.push(e.clone())
             }
         }
         m.entries = kept
+        let live: Vec<hostd_transport.BridgePeer> = []
+        while (try m.peers.pop()) is .Ok(peer) {
+            if peer.owner == id { peer.close() } else { live.push(move peer) }
+        }
+        m.peers = live
         let out = hostdb.J.object()
         out.set("closed", .Bool(closed))
         return .Ok(out)
     }
     .Err("unsupported listener operation: $op")
+}
+
+priv fn ManagedListenerEntry.close(entry: ManagedListenerEntry) needs { hostd_transport.NetNative } {
+    hostd_transport.NetNative.tcp_close(entry.fd)
+    if entry.tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(entry.tls_ctx) }
+}
+
+pub fn ManagedListenerEntry.accept(entry: ManagedListenerEntry, timeout: i32)
+    -> Option<hostd_transport.Conn> needs { hostd_transport.NetNative } {
+    let fd = hostd_transport.NetNative.tcp_accept(entry.fd, timeout)
+    if fd < 0 { return .None }
+    if entry.tls_ctx == 0 { return .Some(hostd_transport.Conn { fd }) }
+    let ssl = hostd_transport.NetNative.tls_accept(entry.tls_ctx, fd)
+    if ssl == 0 { hostd_transport.NetNative.tcp_close(fd); return .None }
+    .Some(hostd_transport.Conn { fd, ssl })
 }

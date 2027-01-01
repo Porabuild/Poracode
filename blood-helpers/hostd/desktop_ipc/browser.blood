@@ -93,6 +93,10 @@ priv fn drain_supervisor(ctx: hostd_http_v3.ServerContext, conn: hostd_transport
         } }
         let .Some(result) = answer else { router.calls.insert(ticket, (id, deadline)); continue }
         release_thread_lock(ctx, mut router, ticket)
+        if router.restart_tickets.remove(ticket) && result.is_ok() {
+            let .Some(reset) = encode_json_frame(format_supervisor_reset()) else { return false }
+            if !conn.write_all(reset) { return false }
+        }
         let text = match result {
             .Ok(value) => format_reply_ok(id, value.serde()),
             .Err(err) => format_reply_err(id, err.message),
@@ -106,5 +110,44 @@ priv fn drain_supervisor(ctx: hostd_http_v3.ServerContext, conn: hostd_transport
 priv fn release_thread_lock(ctx: hostd_http_v3.ServerContext, mut router: DesktopHostRouter, ticket: u64) {
     if router.thread_locks.remove(ticket) is .Some(guard) {
         ctx.checkpoint_writers.with_mutex { mut writers => { let _ = writers.remove(guard) } }
+    }
+}
+
+priv fn publish_summaries(ctx: hostd_http_v3.ServerContext, summaries: hostdb.J) needs { hostd_transport.NetNative } {
+    let raw = summaries.serde()
+    ctx.bus.with_mutex { mut bus => {
+        if bus.git_summaries_json == raw { return }
+        bus.git_summaries_json = raw.clone()
+        let _ = bus.publish("remote-git-summaries", "{\"type\":\"remote-git-summaries\",\"summaries\":$raw}")
+    } }
+}
+
+priv fn publish_browser_event(mut bus: hostd_transport.EventBusData, payload: hostdb.J) needs { hostd_transport.NetNative } {
+    let kind = match payload.text_at("type") {
+        "frame" => "browser-frame", "state" => "browser-state", "status" => "browser-mirror-status", _ => return,
+    }
+    let event = hostdb.record([("type", .string(kind))])
+    if kind == "browser-frame" {
+        for key in ["tabId", "data", "metadata"] { event.set(key, payload.copy_at(key)) }
+    } else {
+        let key = payload.text_at("type")
+        event.set(key, payload.copy_at(key))
+    }
+    let _ = bus.publish(kind, event.serde())
+}
+
+priv fn supervisor_control(ctx: hostd_http_v3.ServerContext, mut router: DesktopHostRouter, id: str, env: hostdb.J,
+    restart: bool, now: u64) -> RouteResult {
+    if !router.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
+    let method = if restart { "restartSupervisor" } else { "startSupervisor" }
+    let deadline = hostd_repositories.request_deadline(method, now)
+    let request = hostdb.record([("extraEnv", env.clone())])
+    match hostd_repositories.enqueue_owner(ctx.removals, method, request, deadline) {
+        .Ok(ticket) => {
+            if restart { let _ = router.restart_tickets.insert(ticket) }
+            router.calls.insert(ticket, (id.clone(), deadline))
+            RouteResult {}
+        },
+        .Err(err) => RouteResult { frames: [format_reply_err(id, err.message)] },
     }
 }

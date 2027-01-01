@@ -14,13 +14,14 @@ pub struct DesktopHostRouter {
     pub activity: NativeThreadActivityProjection = NativeThreadActivityProjection.new()
     pub presence: DesktopPresenceState = DesktopPresenceState {}
     pub cu_hook: ComputerUseRpcHook = ComputerUseRpcHook {}
-    pub remote_access: DesktopRemoteAccessController = DesktopRemoteAccessController.new("http://127.0.0.1:0", "ws://127.0.0.1:0/ws", "stable", .None)
+    pub restart_tickets: Set<u64> = Set.new()
+    pub remote_access: DesktopRemoteAccessController = DesktopRemoteAccessController {}
     pub db_opts: DbRpcOptions = DbRpcOptions {}
 }
 
 pub fn DesktopHostRouter.new(local_http_url: str, ws_url: str) -> DesktopHostRouter {
     DesktopHostRouter {
-        remote_access: DesktopRemoteAccessController.new(local_http_url, ws_url, "stable", .None),
+        remote_access: DesktopRemoteAccessController.new(local_http_url, ws_url, "", .None),
     }
 }
 
@@ -49,7 +50,7 @@ priv fn DesktopHostRouter.handle_v19_message(
     raw: str,
     now_ms: u64
 ) -> RouteResult
-    needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+    needs { std.sys.Fs, std.sys.Clock, hostd_device_workspace.DeviceNative, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
     let req = match parse_host_request(raw) {
         .Ok(parsed) => parsed,
         .Err(pe) => {
@@ -100,6 +101,9 @@ priv fn DesktopHostRouter.handle_v19_message(
             if environment is .Some(config) {
                 ctx.managed_ssh.with_mutex { mut ssh => { ssh.config = .Some(config.clone()) } }
             }
+            let config = ActionJob { id: id.clone(), size: 0, deadline: 0,
+                action: .Configure(desktop.text_at("channel"), desktop.owned_at("devServerUrl")) }
+            if jobs.try_send(move config).is_err() { return RouteResult { frames: [format_reply_err(id, "Desktop worker unavailable.")] } }
             r.base_dir = base_dir
             r.db_path = db_path
             r.native_requests.set_attached(true)
@@ -108,12 +112,8 @@ priv fn DesktopHostRouter.handle_v19_message(
             r.initialized = true
             RouteResult { frames: [format_reply_ok(id, reply_data)] }
         },
-        .StartSupervisor { .. } => {
-            RouteResult { frames: [format_reply_ok(id, "null")] }
-        },
-        .RestartSupervisor { .. } => {
-            RouteResult { frames: [format_supervisor_reset(), format_reply_ok(id, "null")] }
-        },
+        .StartSupervisor { extra_env } => supervisor_control(ctx, mut r, id, extra_env, false, now_ms),
+        .RestartSupervisor { extra_env } => supervisor_control(ctx, mut r, id, extra_env, true, now_ms),
         .CallSupervisor { proc_type, payload, .. } => {
             if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
             if !public_procedure(proc_type) { return RouteResult { frames: [format_reply_err(id, "Internal operation.")] } }
@@ -140,6 +140,10 @@ priv fn DesktopHostRouter.handle_v19_message(
             }
         },
         .CallDatabase { name, payload } => {
+            if name == "memoryCommand" {
+                if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
+                return enqueue_action(jobs, mut budget, ctx.checkpoint_writers, req, raw.len(), now_ms)
+            }
             match dispatch_db_rpc(ctx, name, payload, r.db_opts, now_ms) {
                 .Ok(outcome) => {
                     let frames: Vec<str> = []
@@ -156,17 +160,16 @@ priv fn DesktopHostRouter.handle_v19_message(
             if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
             enqueue_action(jobs, mut budget, ctx.checkpoint_writers, req, raw.len(), now_ms)
         },
-        .CallService { name, payload } => {
-            match dispatch_service_rpc(ctx, mut r.presence, r.cu_hook, mut r.remote_access, name, payload, now_ms) {
-                .Ok(data_json) => RouteResult { frames: [format_reply_ok(id, data_json)] },
-                .Err(msg) => RouteResult { frames: [format_reply_err(id, msg)] },
-            }
+        .CallService { .. } => {
+            if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
+            enqueue_action(jobs, mut budget, ctx.checkpoint_writers, req, raw.len(), now_ms)
         },
         .ResolveNativeRequest { request_id, ok, data, error } => {
             let _ = r.native_requests.resolve(request_id, ok, data.serde(), error)
             RouteResult { frames: [format_reply_ok(id, "null")] }
         },
-        .BrowserEvent { .. } => {
+        .BrowserEvent { payload } => {
+            if r.initialized { ctx.bus.with_mutex { mut bus => publish_browser_event(mut bus, payload) } }
             RouteResult { frames: [] }
         },
         .Dispose => {
@@ -181,7 +184,7 @@ pub fn serve_desktop_v19_connection(
     expected_token: Option<str>,
     ctx: hostd_http_v3.ServerContext,
     mut router: DesktopHostRouter
-) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, hostd_device_workspace.DeviceNative, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
     defer conn.close()
     let cfg = desktop_handshake_config(expected_token, conn.is_pipe)
     let .Some(hello_bytes) = encode_json_frame(local_hello_frame(cfg.local_role)) else { return }
@@ -195,8 +198,11 @@ pub fn serve_desktop_v19_connection(
     }
     let jobs: std.sync.Channel<ActionJob> = std.sync.Channel.new(ACTION_LIMIT)
     let replies: std.sync.Channel<ActionReply> = std.sync.Channel.new(ACTION_LIMIT)
+    let presence = router.presence.clone()
+    let ra = router.remote_access.clone()
+    let hook = router.cu_hook
     scope {
-        let worker = fork { action_worker(ctx, jobs, replies) }
+        let worker = fork { action_worker(ctx, jobs, replies, presence.clone(), ra.clone(), hook) }
         desktop_loop(conn, ctx, mut router, jobs, replies)
         router.handle_dispose(ctx)
         jobs.close()
@@ -209,16 +215,16 @@ pub fn serve_desktop_v19_connection(
 
 priv fn desktop_loop(conn: hostd_transport.Conn, ctx: hostd_http_v3.ServerContext, mut router: DesktopHostRouter,
     jobs: std.sync.Channel<ActionJob>, replies: std.sync.Channel<ActionReply>)
-    needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative,
+    needs { std.sys.Fs, std.sys.Clock, hostd_device_workspace.DeviceNative, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative,
         hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
     let budget = ActionBudget {}
     while !(ctx.shutdown.with_mutex { mut stop => stop }) {
         if router.initialized {
             if !drain_native_events(ctx, conn, mut router) || !drain_supervisor(ctx, conn, mut router) ||
                 !service_browser(ctx, conn, mut router) || !drain_actions(conn, replies, mut budget) { return }
-            if should_poll_ipc_conn(conn.is_pipe, std.os.target() is .Windows) {
-                if hostd_transport.NetNative.tcp_poll2(conn.fd, -1, 25) == 0 { continue }
-            }
+            let ready = hostd_transport.NetNative.ipc_ready(conn.fd, if conn.is_pipe { 1 } else { 0 }, 25)
+            if ready < 0 { return }
+            if ready == 0 { continue }
         }
         let .Some(msg) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_FRAME_BYTES, .None) else { return }
         let outcome = router.handle_v19_message(ctx, jobs, mut budget, msg, hostd_core.now_unix_ms())

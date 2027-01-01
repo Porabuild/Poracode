@@ -1,0 +1,108 @@
+namespace hostd_http_v3
+
+test "catalog overlay scopes live options and summaries and desktop installs require download" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative,
+        hostd_core.FsNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-desktop-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), hostd_core.join_host(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let req = mk_test_req("POST", "/api/host-update/install", "/api/host-update/install", "", Map.new(), [])
+        assert system_route(ctx, req, "host-update-install", .Null).status == 503
+        ctx.host_mode = "desktop"
+        ctx.removals.with_mutex { mut r => { r.supervisor.attached = true } }
+        assert system_route(ctx, req, "host-update-install", .Null).status == 409
+        ctx.bus.with_mutex { mut bus => {
+            bus.update_status_json = r#"{"type":"downloaded"}"#
+            bus.git_summaries_json = r#"{"t":{"branch":"main"},"other":{"branch":"other"}}"#
+            let _ = bus.publish("thread-state", r#"{"threadId":"t","agentKind":"a","sessionConfigOptions":[1]}"#)
+            let _ = bus.publish("thread-state", r#"{"threadId":"u","agentKind":"a","sessionConfigOptions":[2]}"#)
+        } }
+        let threads = hostdb.parse_json(r#"[{"id":"t","agentKind":"a"},{"id":"u","agentKind":"b"}]"#)?
+        let git = overlay_catalog(ctx, mut threads)
+        assert git.len() == 1 && git.copy_at("t").is_text("branch", "main")
+        assert threads.at(0) is .Some(t) && t.has("sessionConfigOptions")
+        assert threads.at(1) is .Some(u) && !u.has("sessionConfigOptions")
+        scope {
+            let client = fork {
+                let deadline = hostd_core.now_unix_ms() + 5000
+                while hostd_core.now_unix_ms() < deadline {
+                    if ctx.removals.with_mutex({ mut r => {
+                        if r.supervisor.browser.pop_front() is .Some(job) {
+                            r.supervisor.bytes -= job.size
+                            r.supervisor.respond(job.id, .Ok(.Null))
+                            return job.procedure == "install-update"
+                        }
+                        false
+                    } }) { break }
+                    let _ = hostd_core.SignalNative.wait(1)
+                }
+            }
+            assert system_route(ctx, req, "host-update-install", .Null).status == 202
+            std.tasks.Task.join_ok(move client)
+        }
+        assert ctx.removals.with_mutex { mut r => r.supervisor.waiting.is_empty() }
+        assert desktop_schedule(ctx, "runScheduleNow", hostdb.record([("id", .Str("absent"))]), 2000).is_err()
+        assert desktop_watch(ctx, "checkPrWatch", hostdb.record([("projectId", .Str("p")), ("prNumber", .Int(1))])) == .Ok("null")
+    }
+}
+
+test "new checkout admission calls Git before binding and a retry is idempotent" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative,
+        hostd_core.FsNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("checkout-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), hostd_core.join_host(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let project = hostdb.parse_json(r#"{"project":{"id":"p","name":"project","location":{"kind":"posix","path":"."},"createdAt":"2026-01-01T00:00:00.000Z"}}"#)?
+        let row = hostdb.parse_json(r#"{"thread":{"id":"t","projectId":"p","title":"thread","agentKind":"generic","presentationMode":"gui","status":"inactive","archived":false,"done":false,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"},"sortOrder":0}"#)?
+        assert domain_db(ctx, "upsert_project", project).is_ok()
+        assert domain_db(ctx, "upsert_thread", row).is_ok()
+        let path = hostd_core.join_host(tmp.path(), "fresh")
+        let body = hostdb.record([("kind", .Str("set-worktree")), ("worktreePath", .string(path)), ("worktreeBranch", .Str("new-branch")), ("isNewWorktree", .Bool(true))])
+        assert assign_new_checkout(ctx, "t", body, 1000).is_err()
+        let .Ok(saved) = domain_db(ctx, "read_thread", hostdb.record([("id", .Str("t"))])) else { assert false; return }
+        assert saved.present("worktreePath").is_none()
+        ctx.removals.with_mutex { mut state => { state.supervisor.online = true } }
+        scope {
+            let client = fork {
+                let deadline = hostd_core.now_unix_ms() + 5000
+                let methods: Vec<str> = []
+                while methods.len() < 2 && hostd_core.now_unix_ms() < deadline {
+                    ctx.removals.with_mutex { mut state => {
+                        if state.supervisor.take_request() is .Some(job) {
+                            methods.push(job.procedure.clone())
+                            state.supervisor.respond(job.id, .Ok(hostdb.record([("ok", .Bool(true))])))
+                        }
+                    } }
+                    let _ = hostd_core.SignalNative.wait(1)
+                }
+                methods
+            }
+            let result = assign_new_checkout(ctx, "t", body, 2000)
+            let calls = std.tasks.Task.join_ok(move client)
+            assert calls == ["gitAddWorktree", "prepareWorktree"]
+            assert result.is_ok()
+        }
+        ctx.removals.with_mutex { mut state => { state.supervisor.online = false } }
+        assert assign_new_checkout(ctx, "t", body, 3000).is_ok()
+        let .Ok(bound) = domain_db(ctx, "read_thread", hostdb.record([("id", .Str("t"))])) else { assert false; return }
+        assert bound.is_text("worktreePath", path)
+    }
+}
+
+test "host checkout summaries prefer target state and never fall back to a project's branch for another worktree" {
+    let model = hostd_repositories.empty_git_snapshot()
+    let project = hostdb.parse_json(r#"{"status":{"isRepo":true,"branch":"main","ahead":3}}"#)?
+    let projects = model.lift("projects")
+    projects.set(git_index("project", ["h","p"]), project)
+    model.set("projects", projects)
+    assert thread_git_summary(model, "h", "p", "") is .Some(summary) && summary.int_at("ahead") == .Some(3)
+    assert thread_git_summary(model, "h", "p", "other").is_none()
+}

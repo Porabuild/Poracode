@@ -1,0 +1,74 @@
+namespace hostd_desktop_ipc
+
+test "crossagent routing ignores tag order and memory retag merges usage" {
+    let list = hostdb.parse_json(r#"[{"tags":["front-end","debug"]},{"tags":["review"]}]"#)?
+    let deletion = hostdb.parse_json(r#"{"tags":["bug fix","FE"]}"#)?
+    let .Ok(kept) = crossagent_rows(list, "crossagentRoutingOverrides", deletion, false) else { assert false; return }
+    assert kept.len() == 1 && kept.serde().contains("review")
+    let rows = hostdb.parse_json(r#"[{"modelId":"m","count":2,"lastUsedAt":7},{"modelId":"m","tags":["review"],"count":3,"lastUsedAt":6}]"#)?
+    let change = hostdb.parse_json(r#"{"entry":{"modelId":"m"},"tags":["Code Review"]}"#)?
+    let .Ok(merged) = crossagent_rows(rows, "crossagentSelectionUsage", change, true) else { assert false; return }
+    assert merged.len() == 1
+    assert merged.at(0) is .Some(row) && row.int_at("count") == .Some(5) && row.int_at("lastUsedAt") == .Some(7)
+    assert crossagent_rows(merged, "crossagentSelectionUsage", hostdb.J.object(), false).is_err()
+}
+
+test "desktop transaction counters follow changes and explicitly repeated edits" {
+    provide { oscrypto.Native } {
+        let bus = hostd_transport.EventBusData.new()
+        let settings = hostdb.parse_json(r#"{"codeWordWrap":false,"browser":{"zoom":1},"agentSettings":{"a":{"theme":"dark"}}}"#)?
+        let .Ok(initial) = preference_revisions(settings) else { assert false; return }
+        let id = subject_id("field", "codeWordWrap", "")
+        assert initial.has(subject_id("entry", "browser", "zoom"))
+        assert initial.has(subject_id("agent-setting", "a", "theme"))
+        assert observe_settings(mut bus, initial, []).int_at(id) == .Some(0)
+        let edit = hostdb.parse_json(r#"{"subject":{"kind":"field","field":"codeWordWrap"},"operation":"set","value":true,"expectedRevision":"missing"}"#)?
+        let .Ok(parsed) = parse_preference(edit) else { assert false; return }
+        assert apply_preference(mut settings, parsed).is_ok()
+        let .Ok(after) = preference_revisions(settings) else { assert false; return }
+        assert observe_settings(mut bus, after, [id.clone()]).int_at(id) == .Some(1)
+        assert observe_settings(mut bus, after, []).int_at(id) == .Some(1)
+        assert observe_settings(mut bus, after, [id.clone()]).int_at(id) == .Some(2)
+        edit.set("subject", hostdb.record([("kind", .Str("entry")), ("field", .Str("browser")), ("key", .Str("__proto__"))]))
+        assert parse_preference(edit).is_err()
+    }
+}
+
+test "browser frames stay off paired replay and stale unknown payload fields are stripped" {
+    provide { oscrypto.Native, hostd_transport.NetNative } {
+        let bus = hostd_transport.EventBusData.new()
+        let payload = hostdb.parse_json(r#"{"type":"frame","tabId":"t","data":"test","metadata":{},"unknown":"private"}"#)?
+        publish_browser_event(mut bus, payload)
+        assert bus.current_seq() == 1 && bus.remote_current_seq() == 0
+        assert bus.entries.get(0) is .Some(ev) && ev.event_type == "browser-frame" && !ev.payload_json.contains("private")
+    }
+}
+
+test "loopback limits and literal peer validation reject unsafe channels" {
+    provide { oscrypto.Native } {
+        let request = hostdb.parse_json(r#"{"method":"GET","path":"/","headers":{},"hosts":["127.0.0.1"],"port":4321,"upgrade":false}"#)?
+        assert proxy_head(request).is_some()
+        request.set("hosts", hostdb.J.strings(["localhost"]))
+        assert proxy_head(request).is_none()
+        let open = hostdb.parse_json(r#"{"id":"00000000-0000-0000-0000-000000000001","channel":"00000000-0000-0000-0000-000000000002","pipe":"p","secret":"bad","maxSockets":1,"maxFreeSockets":0,"timeout":5000}"#)?
+        assert stream_job(open).is_err()
+        open.set_text("secret", std.enc.base64_str(Vec.filled<u8>(32, 1), .UrlNoPad))
+        assert stream_job(open).is_ok()
+        open.set("maxSockets", .Int(0))
+        assert stream_job(open).is_err()
+    }
+}
+
+test "skill edits preserve the body and align the frontmatter with the destination" {
+    assert skill_body("---\nname: original\n---\nDo it.", "review") == "---\nname: review\n---\nDo it.\n"
+    assert skill_body("Plain", "review") == "Plain\n"
+}
+
+test "remote access distinguishes missing login from connected DNS and respects channel metadata" {
+    let needs_login = hostdb.read_json(parse_tailscale_status_json(r#"{"BackendState":"NeedsMachineAuth"}"#)) ?? .Null
+    assert needs_login.is_text("daemon", "needs-login")
+    let running = hostdb.read_json(parse_tailscale_status_json(r#"{"BackendState":"Running","CertDomains":[],"Self":{"DNSName":"device.example."}}"#)) ?? .Null
+    assert running.is_text("dnsName", "device.example") && running.bool_at("httpsAvailable") == .Some(false)
+    assert DesktopRemoteAccessController.new("http://localhost", "", "dev", .None).pairing_app_url.is_none()
+    assert DesktopRemoteAccessController.new("http://localhost", "", "stable", .None).pairing_app_url == .Some("https://poracode.com")
+}

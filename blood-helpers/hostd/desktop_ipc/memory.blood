@@ -1,0 +1,116 @@
+namespace hostd_desktop_ipc
+
+priv fn desktop_repo_key(ctx: hostd_http_v3.ServerContext, input: hostdb.J) -> Option<str>
+    needs { hostdb.Engine, hostd_core.FsNative, hostd_device_workspace.DeviceNative } {
+    let pid = input.owned_at("projectId")?
+    let row = run_db(ctx, "read_project", hostdb.record([("id", .Str(pid))])).ok()?
+    hostd_http_v3.desktop_memory_key(row)
+}
+
+priv fn consolidate_memory(ctx: hostd_http_v3.ServerContext, now: u64) -> Result<DbRpcOutcome, DbRpcError>
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_device_workspace.DeviceNative } {
+    let .Some(id) = oscrypto.uuid() else { return .Err(.Refused("Cannot allocate dream run.")) }
+    let .Ok((raw, _)) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }
+        else { return .Err(.Refused("Memory settings unavailable.")) }
+    let settings = (hostdb.read_json(raw) ?? .Null).copy_at("memory")
+    let threshold = settings.int_at("skillThreshold") ?? 3
+    let days = settings.int_at("archiveUnusedDays") ?? 60
+    let keys = hostdb.J.object()
+    let projects = run_db(ctx, "read_projects", hostdb.J.object())?
+    for project in projects.as_array() ?? [] {
+        if ctx.shutdown.with_mutex({ mut stop => stop }) { return .Err(.Refused("Host is disposing.")) }
+        if hostd_http_v3.desktop_memory_key(project) is .Some(key) { keys.set_text(project.text_at("id"), key) }
+    }
+    let params = hostdb.record([("runId", .Str(id)), ("now", .Str(hostd_core.now_iso(now))),
+        ("suggestSkills", .Bool(settings.bool_at("suggestSkills") ?? true)),
+        ("skillThreshold", .Int(if threshold >= 2 && threshold <= 20 { threshold } else { 3 })),
+        ("archiveUnusedDays", .Int(if days >= 0 && days <= 3650 { days } else { 60 })),
+        ("projectRepoKeys", keys), ("consolidated", .array()), ("retireIds", .array()), ("reviewedCandidateIds", .array())])
+    .Ok(DbRpcOutcome { data_json: run_db(ctx, "consolidate_memory", move params)?.serde() })
+}
+
+priv fn skill_body(body: str, name: str) -> str {
+    let out = body.clone()
+    if body.starts_with("---\n") || body.starts_with("---\r\n") {
+        let start = if body.starts_with("---\n") { 4u64 } else { 5u64 }
+        let rest = body[start..body.len()].clone()
+        if (try rest.find("\n---")) is .Ok(end) {
+            let lines = rest[0..end].clone().split("\n")
+            let replaced = for i in 0..lines.len() {
+                if lines[i].starts_with("name:") { lines[i] = "name: $name"; break true }
+            } else { false }
+            out = body[0..start].clone()
+            if !replaced { out.push("name: $name\n") }
+            for i in 0..lines.len() { if i > 0 { out.push("\n") }; out.push(lines[i]) }
+            out.push(rest[end..rest.len()].clone())
+        }
+    }
+    if !out.ends_with("\n") { out.push("\n") }
+    out
+}
+
+priv fn skill_folder(ctx: hostd_http_v3.ServerContext, suggestion: hostdb.J, home: Option<str>)
+    -> Result<str, DbRpcError> needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative } {
+    let name = suggestion.text_at("name")
+    let invalid = "Skill name must use lowercase letters, numbers, and hyphens."
+    if name.is_empty() || name.contains("--") || name.starts_with("-") || name.ends_with("-") { return .Err(.InvalidPayload(invalid)) }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= 97 && c <= 122) && !std.text.is_ascii_digit(c) && c != 45 { return .Err(.InvalidPayload(invalid)) }
+    }
+    let shared = suggestion.is_text("availability", "shared")
+    if !shared && !suggestion.is_text("availability", "poracode") { return .Err(.InvalidPayload("Invalid skill availability.")) }
+    let path = ctx.root.clone()
+    let parts: Vec<str> = []
+    if suggestion.is_text("scope", "project") {
+        let pid = suggestion.text_at("projectId")
+        if pid.is_empty() || pid == hostd_db.HOME_PROJECT_ID { return .Err(.InvalidPayload("Pick a project for a project skill.")) }
+        let project = run_db(ctx, "read_project", hostdb.record([("id", .Str(pid))]))?
+        let loc = project.copy_at("location")
+        path = loc.text_at(if loc.is_text("kind", "wsl") { "uncPath" } else { "path" })
+        parts.push(if shared { ".agents" } else { ".poracode" })
+    } else if suggestion.is_text("scope", "global") {
+        if shared { path = home.clone() ?? ""; parts.push(".agents") }
+    } else { return .Err(.InvalidPayload("Invalid skill scope.")) }
+    if !std.path.is_abs_in(std.path.host_flavor(), path) { return .Err(.Refused("Skill root unavailable.")) }
+    parts.push("skills")
+    parts.push(name)
+    for part in parts {
+        path = hostd_core.join_host(path, part)
+        if hostd_core.lstat_info(path) is .Ok(.None) {
+            if (try std.sys.Fs.create_dir(path)).is_err() { return .Err(.Refused("Could not create the skill folder.")) }
+        }
+        if !(hostd_core.lstat_info(path) is .Ok(.Some(st)) && st.is_dir() && !st.is_symlink()) {
+            return .Err(.Refused("Invalid skill folder."))
+        }
+    }
+    .Ok(path)
+}
+
+priv fn decide_memory(ctx: hostd_http_v3.ServerContext, payload: hostdb.J, home: Option<str>, now: u64)
+    -> Result<DbRpcOutcome, DbRpcError> needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative } {
+    let id = payload.text_at("id")
+    let approve = payload.is_text("decision", "approve")
+    if id.is_empty() || (!approve && !payload.is_text("decision", "dismiss")) { return .Err(.InvalidPayload("Invalid skill suggestion decision.")) }
+    let suggestions = run_db(ctx, "read_memory_suggestions", hostdb.record([("id", .Str(id))]))?
+    let .Some(first) = suggestions.at(0) else { return .Ok(DbRpcOutcome { data_json: r#"{"ok":false}"# }) }
+    let item = first.to_owned()
+    item.set_text("updatedAt", hostd_core.now_iso(now))
+    item.set_text("status", if approve { "approved" } else { "dismissed" })
+    let result = hostdb.record([("ok", .Bool(true))])
+    if approve {
+        for key in ["name", "description", "body", "scope", "availability"] { item.set_some(key, payload.owned_at(key)) }
+        if payload.has("projectId") { item.set("projectId", payload.copy_at("projectId")) }
+        let dir = skill_folder(ctx, item, home)?
+        let path = hostd_core.join_host(dir, "SKILL.md")
+        let data = std.bytes.of_str(skill_body(item.text_at("body"), item.text_at("name")))
+        let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL)
+        if fd < 0 { return .Err(.Refused("Could not create skill. Check for an existing skill of this name.")) }
+        let written = hostd_core.write_all_at(fd, 0, data) && hostd_core.FsNative.fsync(fd) == 1
+        let _ = hostd_core.FsNative.close(fd)
+        if !written { return .Err(.Refused("Could not write the skill file.")) }
+        result.set_text("path", path)
+    }
+    let _ = run_db(ctx, "upsert_memory_suggestion", hostdb.record([("suggestion", item)]))?
+    .Ok(DbRpcOutcome { data_json: result.serde() })
+}

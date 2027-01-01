@@ -1,0 +1,13 @@
+namespace hostd_device_workspace
+
+test "device preview rejects partial manifests and untrusted helper origins" {
+    provide { oscrypto.Native, std.sys.SystemFs } {
+        assert !live_preview_available(DeviceToolEnv {})
+        assert !valid_hub_manifest(hostdb.J.object(), "darwin", "arm64", "150")
+        let token = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        assert hub_endpoint("Local: http://localhost:4411/?token=$token") == .Some((4411, token.clone()))
+        assert hub_endpoint("Local: http://other:4411/?token=$token").is_none()
+        assert hub_endpoint("Local: http://localhost:0/?token=$token").is_none()
+        assert hub_endpoint("Local: http://localhost:4411/?token=short").is_none()
+    }
+}

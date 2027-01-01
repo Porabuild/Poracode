@@ -1,0 +1,112 @@
+namespace hostd_desktop_ipc
+
+priv fn tailscale_cli() -> Option<str> needs { std.sys.Fs, hostd_transport.NetNative } {
+    let paths: Vec<str> = []
+    if std.os.target() is .Windows {
+        let bytes = Vec.filled<u8>(32768, 0)
+        let n = hostd_transport.NetNative.program_files(mut bytes.items.slice_mut(0, 32768))
+        if n <= 0 { return .None }
+        let root = std.text.from_utf8_lossy(bytes.view_of()[0..n.to_u64()])
+        paths.push(hostd_core.join_host(hostd_core.join_host(root, "Tailscale"), "tailscale.exe"))
+    } else {
+        paths = ["/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale", "/usr/bin/tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
+    }
+    for path in paths { if (try std.sys.Fs.exists(path)).ok() == .Some(true) { return .Some(path.clone()) } }
+    .None
+}
+
+priv fn tailscale_status(ra: DesktopRemoteAccessController) -> hostdb.J
+    needs { std.sys.Fs, hostd_transport.NetNative, hostd_managed_ssh.ProcNative } {
+    let status = hostdb.J.object()
+    if tailscale_cli() is .Some(cli) {
+        let opts = hostd_managed_ssh.RunCommandOpts { timeout_ms: 5000 }
+        match hostd_managed_ssh.run_command(cli, ["status", "--json"], opts) {
+            .Ok(raw) => { status = hostdb.read_json(parse_tailscale_status_json(raw)) ?? .object() },
+            .Err(msg) => {
+                let inactive = msg.contains("tailscaled") || msg.contains("not running")
+                status.set_text("daemon", if inactive { "not-running" } else { "error" })
+                status.set_text("message", "Could not read Tailscale status.")
+            },
+        }
+    } else { status.set_text("daemon", "not-installed") }
+    status.set("enabled", .Bool(ra.tailscale_https))
+    let active = ra.enabled && ra.tailscale_https && ra.tailscale_serve_url.is_some() && status.is_text("daemon", "running")
+    status.set("serveActive", .Bool(active))
+    if active { status.set_some("httpsUrl", ra.tailscale_serve_url) }
+    if !status.has("message") { status.set_some("message", ra.tailscale_error) }
+    status
+}
+
+priv fn start_tailscale() -> str needs { hostd_transport.NetNative, hostd_managed_ssh.ProcNative } {
+    let ok = match std.os.target() {
+        .MacOs => hostd_managed_ssh.run_command("/usr/bin/open", ["-a", "Tailscale"], hostd_managed_ssh.RunCommandOpts { timeout_ms: 10000 }).is_ok(),
+        .Windows => hostd_transport.NetNative.launch_tailscale() == 1,
+        _ => return r#"{"ok":false,"message":"Start the Tailscale daemon with: sudo systemctl start tailscaled"}"#,
+    }
+    if ok { r#"{"ok":true}"# } else { r#"{"ok":false,"message":"Could not launch Tailscale."}"# }
+}
+
+priv fn configure_serve(mut ra: DesktopRemoteAccessController)
+    needs { std.sys.Fs, hostd_transport.NetNative, hostd_managed_ssh.ProcNative } {
+    let enabling = ra.enabled && ra.tailscale_https
+    if !enabling && ra.tailscale_serve_url.is_none() { return }
+    ra.tailscale_error = .None
+    let .Some(cli) = tailscale_cli() else { return }
+    let args: Vec<str> = ["serve", "--https=443", "off"]
+    let url: Option<str> = .None
+    if enabling {
+        let status = tailscale_status(ra)
+        if !status.is_text("daemon", "running") { return }
+        let dns = status.text_at("dnsName")
+        if dns.is_empty() || status.bool_at("httpsAvailable") == .Some(false) {
+            ra.tailscale_error = .Some("Tailscale MagicDNS or HTTPS is unavailable.")
+            return
+        }
+        let parts = ra.local_http_base_url.split(":")
+        let .Some(port) = (try std.num.parse_u64(parts[parts.len() - 1])).ok() else { return }
+        if port == 0 || port > 65535 { return }
+        let scheme = if ra.local_http_base_url.starts_with("https://") { "https" } else { "http" }
+        args = ["serve", "--bg", "--https=443", "$scheme://127.0.0.1:$port"]
+        url = .Some("https://$dns")
+    }
+    match hostd_managed_ssh.run_command(cli, args, hostd_managed_ssh.RunCommandOpts { timeout_ms: 15000 }) {
+        .Ok(_) => { ra.tailscale_serve_url = url },
+        .Err(_) => { ra.tailscale_error = .Some("Tailscale Serve configuration failed.") },
+    }
+}
+
+priv fn persist_remote(ctx: hostd_http_v3.ServerContext, mut ra: DesktopRemoteAccessController,
+    name: str, payload: hostdb.J, now: u64) -> Result<str, str>
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, hostd_managed_ssh.ProcNative } {
+    let patch = hostdb.J.object()
+    if name == "setRemoteAccessAdvertisedUrl" {
+        let .Some(raw) = payload.owned_at("url") else { return .Err("url string is required.") }
+        patch.set_text("remoteAccessAdvertisedUrl", normalize_advertised_url_input(raw)? ?? "")
+    } else {
+        let .Some(en) = payload.bool_at("enabled") else { return .Err("enabled boolean is required.") }
+        let key = match name {
+            "setRemoteAccessEnabled" => "remoteAccessEnabled",
+            "setRemoteAccessLanEnabled" => "remoteAccessLanAllowed",
+            "setRemoteAccessTailscaleHttps" => "remoteAccessTailscaleHttps",
+            _ => return .Err("Invalid remote access operation."),
+        }
+        patch.set(key, .Bool(en))
+    }
+    let written = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.patch_object(mut db, patch, false) } }
+    let (text, ver) = match written {
+        .Ok(saved) => saved, .Err(reason) => return .Err(settings_write_err_msg(reason)),
+    }
+    let .Some(saved) = hostdb.read_json(text) else { return .Err("Invalid saved settings.") }
+    ra.hydrate_settings(saved)
+    if name == "setRemoteAccessEnabled" || name == "setRemoteAccessTailscaleHttps" { configure_serve(mut ra) }
+    desktop_pairing(ctx, mut ra, false, false, now)?
+    let filtered = hostd_http_v3.filter_settings_view(text)
+    let info = ra.pairing_json(ctx.auth.with_mutex { mut a => a.list_sessions_json() })
+    ctx.bus.with_mutex { mut bus => {
+        let _ = bus.publish("settings-changed", "{\"sequence\":$ver,\"settings\":$filtered}")
+        let _ = bus.publish("remote-access-pairing-changed", "{\"info\":$info}")
+    } }
+    if (!ra.enabled || !ra.tailscale_https) && ra.tailscale_error.is_some() { return .Err("Could not disable Tailscale Serve.") }
+    .Ok(info)
+}

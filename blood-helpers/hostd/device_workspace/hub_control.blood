@@ -1,0 +1,127 @@
+namespace hostd_device_workspace
+
+priv fn hub_endpoint(line: str) -> Option<(u16, str)> {
+    let parts = line.split("Local:")
+    if parts.len() != 2 { return .None }
+    let endpoint = parts[1].trim()
+    let prefix = "http://localhost:"
+    if !endpoint.starts_with(prefix) { return .None }
+    let fields = endpoint[prefix.len()..endpoint.len()].clone().split("/?token=")
+    if fields.len() != 2 || fields[0].is_empty() || fields[0].len() > 5 { return .None }
+    for i in 0..fields[0].len() { if !std.text.is_ascii_digit(fields[0].byte(i)) { return .None } }
+    let port = (try std.num.parse_u64(fields[0])).ok()?
+    if port == 0 || port > 65535 || fields[1].len() != 43 { return .None }
+    for i in 0..43 {
+        let c = fields[1].byte(i)
+        if !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && !std.text.is_ascii_digit(c) && c != 45 && c != 95 { return .None }
+    }
+    .Some((port.to_u16(), fields[1].clone()))
+}
+
+priv fn start_hub(cfg: HubConfig, env: DeviceToolEnv, temp: str, cancel: i64) -> i64 needs { DeviceNative } {
+    let args: Vec<str> = ["-i", "ELECTRON_RUN_AS_NODE=1", "TMPDIR=$temp", "TMP=$temp", "TEMP=$temp"]
+    if env.path_env is .Some(path) { args.push("PATH=$path") }
+    if env.home is .Some(home) { args.push("HOME=$home") }
+    args.push(cfg.executable.clone())
+    let bootstrap = hostd_core.join_host(cfg.root, "bootstrap.mjs")
+    let url = "file://"
+    for part in bootstrap.split("/") {
+        if !part.is_empty() { url.push("/${hostd_transport.percent_encode_component(part)}") }
+    }
+    args.append_move(["--import", url, hostd_core.join_host(cfg.root, HUB_ENTRY),
+        "--host", "127.0.0.1", "--port", "0", "--require-token", "--hide-sidebar", "--hide-boot-device",
+        "--transport", "h264", "--max-dimension", "1280", "--video-fps", "30", "--video-bitrate", "4000000", "--platform", "ios"])
+    let .Ok(frame) = encode_argv_frame("/usr/bin/env", args) else { return 0 }
+    DeviceNative.idb_start(frame, 15000, cancel)
+}
+
+priv fn hub_start_helper(port: u16, token: str, udid: str) -> bool needs { hostd_transport.NetNative } {
+    let fd = hostd_transport.NetNative.tcp_connect_timeout(std.bytes.of_str("127.0.0.1"), port, 5000)
+    if fd < 0 { return false }
+    let conn = hostd_transport.Conn { fd }
+    defer conn.close()
+    let body = hostdb.record([("udid", .string(udid))]).serde()
+    let req = "POST /vendor/serve-sim/grid/api/start HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAuthorization: Bearer $token\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+    if !conn.write_all(std.bytes.of_str(req)) { return false }
+    let opts = hostd_transport.HttpResponseReadOpts { max_body_bytes: 131072 }
+    hostd_transport.read_http_response(conn, opts) is .Ok(response) && response.status >= 200 && response.status < 300
+}
+
+priv fn send_hinge(port: u16, token: str, udid: str, angle: u16, op: OpContext)
+    -> bool needs { std.sys.Clock, oscrypto.Native, hostd_transport.NetNative } {
+    let fd = hostd_transport.NetNative.tcp_connect_timeout(std.bytes.of_str("127.0.0.1"), port, 5000)
+    if fd < 0 { return false }
+    let conn = hostd_transport.Conn { fd }
+    defer conn.close()
+    let opts = hostd_transport.WsClientHandshakeOpts { authority: "127.0.0.1:$port", path: "/vendor/serve-sim/helper/ws?device=$udid",
+        extra_headers: [("Authorization", "Bearer $token")], disallow_ext_and_proto: true }
+    let .Ok(ws) = hostd_transport.ws_client_handshake(conn, opts) else { return false }
+    let .Some(mask) = oscrypto.random(4) else { return false }
+    let command: Vec<u8> = [15]
+    command.append_move(std.bytes.of_str("{\"angle\":$angle}"))
+    if !conn.write_all(hostd_transport.ws_encode_frame(2, command, .Some(mask))) { return false }
+    let input = ws.leftover.clone()
+    let buf = Vec.filled<u8>(8192, 0)
+    let deadline = hostd_core.now_unix_ms() + 15000
+    let message: Vec<u8> = []
+    let binary = false
+    while hostd_core.now_unix_ms() < deadline && !cancel_flag_is_set(op.cancel) {
+        match hostd_transport.ws_decode_frame(input, false, 65536) {
+            .More => {
+                if conn.wait_readable(100) == 0 { continue }
+                let n = conn.read(mut buf.items.slice_mut(0, 8192))
+                if n <= 0 { return false }
+                input.append_move(buf.view_of()[0..n.to_u64()].to_vec())
+            },
+            .Error(_) => return false,
+            .Frame { fin, opcode, payload, consumed } => {
+                input = input.view_of()[consumed..input.len()].to_vec()
+                if opcode == 8 { return false }
+                if opcode == 9 {
+                    let .Some(nonce) = oscrypto.random(4) else { return false }
+                    if !conn.write_all(hostd_transport.ws_encode_frame(10, payload, .Some(nonce))) { return false }
+                } else if opcode <= 2 {
+                    if opcode != 0 { binary = opcode == 2; message.clear() }
+                    if binary {
+                        if message.len() + payload.len() > 65536 { return false }
+                        message.append_move(payload.clone())
+                        if fin && !message.is_empty() && message[0] == 143 {
+                            let raw = std.text.from_utf8_lossy(message.view_of()[1..message.len()])
+                            return hostdb.read_json(raw) is .Some(answer) && answer.is_true("ok")
+                        }
+                    }
+                }
+            },
+        }
+    }
+    false
+}
+
+priv fn fold_hub(op: OpContext, udid: str, angle: u16) -> Result<IosDisplay, str>
+    needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, DeviceNative, hostd_transport.NetNative } {
+    let failed = "The simulator preview helper could not confirm the fold."
+    let .Some(cfg) = op.env.hub else { return .Err(failed) }
+    let temp = make_private_tmpdir("poracode-device-hub-")?
+    defer { let _ = try std.sys.Fs.remove_tree(temp) }
+    let cancel = cancel_flag_ptr(op.cancel)
+    let handle = start_hub(cfg, op.env, temp, cancel)
+    if handle == 0 { return .Err(failed) }
+    defer DeviceNative.idb_stop(handle)
+    if DeviceNative.idb_status(handle) != 0 { return .Err(failed) }
+    let size = DeviceNative.idb_handshake_len(handle)
+    if size == 0 || size > 16384 { return .Err(failed) }
+    let line = Vec.filled<u8>(size, 0)
+    if DeviceNative.idb_copy_handshake(handle, mut line.items.slice_mut(0, size)) != size { return .Err(failed) }
+    let .Some((port, token)) = hub_endpoint(std.text.from_utf8_lossy(line)) else { return .Err(failed) }
+    if !hub_start_helper(port, token, udid) || cancel_flag_is_set(op.cancel) || !send_hinge(port, token, udid, angle, op) {
+        return .Err(failed)
+    }
+    let deadline = hostd_core.now_unix_ms() + 15000
+    loop {
+        if cancel_flag_is_set(op.cancel) { return .Err("Device command cancelled") }
+        let display = ios_active_display(op.device_id, cancel)?
+        if (angle == 0 && display.outer) || (angle >= 45 && !display.outer) ||
+            (angle > 0 && angle < 45) || hostd_core.now_unix_ms() >= deadline { return .Ok(display) }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+}

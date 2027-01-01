@@ -1,0 +1,64 @@
+namespace hostd_http_v3
+
+// Keep desktop and HTTP writes on the same live schedule state, including
+// the retry and stop queues. Desktop is allowed to operate shell tasks.
+pub fn desktop_schedule(ctx: ServerContext, name: str, payload: hostdb.J, now: u64) -> Result<str, str>
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native } {
+    let id = payload.text_at("id")
+    if name != "createSchedule" && id.is_empty() { return .Err("Schedule id is required.") }
+    let online = ctx.removals.with_mutex { mut state => state.supervisor.online }
+    let body = if name == "createSchedule" { hostdb.record([("task", payload.clone())]) } else { payload.clone() }
+    body.set_text("kind", match name {
+        "createSchedule" => "create", "updateSchedule" => "update", "runScheduleNow" => "run",
+        "deleteSchedule" => "delete", "cancelScheduleRun" => "cancel", _ => return .Err("Unknown schedule action."),
+    })
+    ctx.schedule_state.with_mutex { mut state => ctx.db.with_mutex { mut db => ctx.bus.with_mutex { mut bus => {
+        if name == "cancelScheduleRun" {
+            let cancelled = hostd_durable.cancel_schedule_run(.Deferred, mut db, mut bus, mut state, id, now)
+            return .Ok("$cancelled")
+        }
+        let result = hostd_durable.schedule_command(if online { .Deferred } else { .Unavailable },
+            mut db, mut bus, mut state, body, true, now)
+        match result {
+            .Ok(reply) => .Ok(reply.copy_at("schedule").serde()),
+            .Err(err) => match err {
+                .Invalid { message } | .ShellForbidden { message } | .NotFound { message } | .Failed { message } => .Err(message.clone()),
+            },
+        }
+    } } } }
+}
+
+pub fn desktop_watch(ctx: ServerContext, name: str, payload: hostdb.J) -> Result<str, str>
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
+    let body = if payload.has("watch") { payload.copy_at("watch") } else { payload.clone() }
+    let pid = body.text_at("projectId")
+    let n = body.int_at("prNumber") ?? 0
+    if pid.trim().is_empty() || (name != "syncPrWatchAgent" && n <= 0) { return .Err("Invalid PR watch target.") }
+    if name == "upsertPrWatch" {
+        return ctx.db.with_mutex { mut db => {
+            if db.exec_op_code("upsert_pr_watch", hostdb.record([("watch", body.clone())])) is .Err((_, reason)) {
+                return .Err(reason)
+            }
+            let .Ok(raw) = try hostdb.reads.committed_watch(db.conn_handle(), pid, n) else { return .Err("Cannot read saved PR watch.") }
+            let saved = watch_wire(raw)
+            publish_watch(ctx, saved)
+            .Ok(saved.serde())
+        } }
+    }
+    let route = match name {
+        "syncPrWatchAgent" => "pr-watch-agent-sync",
+        "checkPrWatch" => "pr-watch-check",
+        "upsertForgePrWatch" => "pr-watch-forge",
+        _ => return .Err("Unknown PR watch operation."),
+    }
+    let req = hostd_transport.HttpRequest { method: "POST", target: "", path: "", query: "", version: "HTTP/1.1",
+        headers: Map.new(), body: [], keep_alive: false }
+    let result = watch_route(ctx, req, route, body)
+    let .Some(reply) = hostdb.read_json(std.text.from_utf8_lossy(result.body)) else { return .Err("Invalid PR watch response.") }
+    if result.status != 200 { return .Err(reply.copy_at("error").text_at("message")) }
+    .Ok(reply.copy_at("watch").serde())
+}
+
+pub fn desktop_memory_key(project: hostdb.J) -> Option<str> needs { hostd_core.FsNative, hostd_device_workspace.DeviceNative } {
+    memory_repo_key(project)
+}

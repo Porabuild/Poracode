@@ -41,6 +41,15 @@ pub fn is_desktop_internal_event_type(event_type: str) -> bool {
 }
 
 pub struct EventBusData {
+    pub session_configs: Map<str, str> = Map.new()
+    pub session_config_bytes: u64 = 0
+    pub git_catalog_revision: u64 = 0
+    pub cached_git_catalog: Option<(u64, u64, str)> = .None
+    pub git_summaries_json: str = "{}"
+    pub update_status_json: str = "null"
+    pub observed_settings: bool = false
+    pub subject_counters: Map<str, i64> = Map.new()
+    pub settings_revisions: Map<str, str> = Map.new()
     pub epoch: str
     pub next_seq: u64 = 1
     pub entries: std.VecDeque<BusEvent> = std.VecDeque.new<BusEvent>()
@@ -80,6 +89,14 @@ priv fn push_bounded(mut entries: std.VecDeque<BusEvent>, total_bytes: u64, move
 }
 
 pub fn EventBusData.publish(mut b: EventBusData, event_type: str, payload_json: str) -> BusEvent needs { NetNative } {
+    if event_type == "remote-threads-changed" || event_type == "remote-projects-changed" {
+        b.git_catalog_revision += 1
+        b.cached_git_catalog = .None
+    }
+    if event_type == "thread-exited" || event_type == "thread-reset" ||
+        (event_type == "thread-state" && payload_json.contains("sessionConfigOptions")) {
+        update_session_config(mut b, event_type, payload_json)
+    }
     if is_desktop_internal_event_type(event_type) {
         return BusEvent { seq: 0, event_type: event_type.clone(), payload_json: payload_json.clone() }
     }
@@ -199,4 +216,21 @@ pub fn EventBusData.remote_replay_after(b: EventBusData, after_seq: u64, epoch: 
 
 pub fn BusEvent.to_ws_frame_json(ev: BusEvent) -> str {
     "{\"type\":\"event\",\"seq\":${ev.seq},\"space\":\"loopback\",\"event\":${ev.payload_json}}"
+}
+
+// A catalog read can outlive the replay window. Retain the last options for
+// each live session until a clear/reset, independently of event traffic.
+priv fn update_session_config(mut bus: EventBusData, kind: str, raw: str) {
+    let .Ok(event) = try wire.parse(std.bytes.of_str(raw)) else { return }
+    let id = wire.string(event, "threadId")
+    if id.is_empty() { return }
+    if bus.session_configs.remove(id) is .Some(previous) {
+        bus.session_config_bytes = bus.session_config_bytes.saturating_sub(previous.len())
+    }
+    if kind == "thread-state" && event.get_view("sessionConfigOptions") is .Some(options) && options.is_array() &&
+        !wire.string(event, "agentKind").is_empty() && bus.session_configs.len() < 4096 &&
+        raw.len() + bus.session_config_bytes <= EVENT_LOG_MAX_BYTES {
+        bus.session_config_bytes += raw.len()
+        bus.session_configs.insert(id, raw.clone())
+    }
 }

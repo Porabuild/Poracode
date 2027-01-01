@@ -13,6 +13,9 @@ priv struct ActionBudget {
 }
 
 priv enum Action {
+    Configure(str, Option<str>)
+    Service(str, hostdb.J)
+    Memory(hostdb.J)
     Commit(hostdb.J)
     Revert(hostd_http_v3.ReservedRevert)
 }
@@ -49,6 +52,8 @@ priv fn enqueue_action(jobs: std.sync.Channel<ActionJob>, mut budget: ActionBudg
                 .Err(err) => return RouteResult { frames: [format_reply_err(id, err.message)] },
             }
         },
+        .CallDatabase { name, payload } if name == "memoryCommand" => .Memory(payload.clone()),
+        .CallService { name, payload } => .Service(name.clone(), payload.clone()),
         .CallSupervisor { proc_type, payload, .. } if proc_type == "gitCommit" => .Commit(payload.clone()),
         _ => return RouteResult { frames: [format_reply_err(id, "Invalid desktop action.")] },
     }
@@ -68,6 +73,7 @@ priv fn run_action(ctx: hostd_http_v3.ServerContext, job: ActionJob) -> str
     let result = match job.action {
         .Commit(payload) => hostd_http_v3.workspace_action(ctx, "gitCommit", payload),
         .Revert(target) => target.run(ctx),
+        _ => return format_reply_err(job.id, "Invalid action."),
     }
     match result {
         .Ok(value) => format_reply_ok(job.id, value.serde()),
@@ -76,15 +82,39 @@ priv fn run_action(ctx: hostd_http_v3.ServerContext, job: ActionJob) -> str
 }
 
 priv fn action_worker(ctx: hostd_http_v3.ServerContext, jobs: std.sync.Channel<ActionJob>,
-    replies: std.sync.Channel<ActionReply>)
-    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    replies: std.sync.Channel<ActionReply>, move presence: DesktopPresenceState, move ra: DesktopRemoteAccessController, hook: ComputerUseRpcHook)
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative,
+        hostd_device_workspace.DeviceNative, oscrypto.Digests, hostdb.Zlib, hostd_core.CryptoNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
         if ctx.shutdown.with_mutex({ mut stop => stop }) {
             release_action(job.action, ctx.checkpoint_writers)
             continue
         }
-        let json = run_action(ctx, job)
+        if job.action is .Configure(channel, dev) {
+            ra = DesktopRemoteAccessController.new(ra.local_http_base_url, ra.ws_base_url, channel, dev)
+            if ctx.tls_enabled { ra.tls_fingerprint = hostd_transport.primary_fingerprint() }
+            continue
+        }
+        let json = if job.action is .Service(name, payload) {
+            let now = hostd_core.now_unix_ms()
+            if now >= job.deadline { format_reply_err(job.id, "Desktop action expired before starting.") }
+            else {
+                match dispatch_service_rpc(ctx, mut presence, hook, mut ra, name, payload, now) {
+                    .Ok(data) => format_reply_ok(job.id, data),
+                    .Err(reason) => format_reply_err(job.id, reason),
+                }
+            }
+        } else if job.action is .Memory(payload) {
+            let now = hostd_core.now_unix_ms()
+            if now >= job.deadline { format_reply_err(job.id, "Desktop action expired before starting.") }
+            else {
+                match dispatch_memory_command(ctx, payload, now, presence.home_dir) {
+                    .Ok(data) => format_reply_ok(job.id, data.data_json),
+                    .Err(reason) => format_reply_err(job.id, reason.to_message()),
+                }
+            }
+        } else { run_action(ctx, job) }
         release_action(job.action, ctx.checkpoint_writers)
         if replies.try_send(ActionReply { json, size: job.size }).is_err() { return }
     }

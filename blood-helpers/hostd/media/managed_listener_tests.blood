@@ -1,0 +1,19 @@
+namespace hostd_media
+
+test "failed TLS bind leaves no plaintext fallback or reserved identifier" {
+    provide { std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs, hostd_core.FsNative, hostd_transport.NetNative, oscrypto.Native } {
+        let root = std.r#test.TempDir.with_prefix("managed-tls-")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let manager = ListenerManager.new()
+        defer manager.close_all()
+        let params = hostdb.parse_json(r#"{"applicationProtocol":1,"id":"tls","host":"127.0.0.1","port":0}"#)?
+        params.set("tls", hostdb.record([("certPath", .Str(hostd_core.join_host(root.path(), "missing.pem"))),
+            ("keyPath", .Str(hostd_core.join_host(root.path(), "key.pem"))), ("fingerprint", .Str("0000000000000000000000000000000000000000000000000000000000000000"))]))
+        assert manager.dispatch("host.listener.bind", params).is_err()
+        assert manager.entries.is_empty()
+        params.drop("tls")
+        assert manager.dispatch("host.listener.bind", params).is_ok()
+        assert manager.dispatch("host.listener.close", params) is .Ok(answer) && answer.is_true("closed")
+        assert manager.entries.is_empty()
+    }
+}

@@ -91,3 +91,18 @@ priv fn ProxyNetwork.matches(network: ProxyNetwork, peer: [u8]) -> bool {
     let tail = bits % 8
     tail == 0 || ((network.net[bits / 8] ^ peer[bits / 8]).to_u64() >> (8 - tail)) == 0
 }
+
+// Sample at the response boundary so the ETag covers the final process
+// snapshot. Preserve helper inventories supplied by a supervising launcher.
+priv fn complete_metrics(mut resp: hostd_transport.HttpResponse) needs { hostd_transport.NetNative } {
+    let .Some(doc) = hostdb.read_json(std.text.from_utf8_lossy(resp.body)) else { return }
+    let process = doc.lift("process")
+    process.set("rssBytes", .Int(hostd_transport.NetNative.process_rss().to_i64()))
+    doc.set("process", move process)
+    let helpers = doc.lift("helpers")
+    if helpers.is_object() && !helpers.has("hostd") {
+        if hostdb.read_json(hostd_core.hello_json()) is .Some(info) { helpers.set("hostd", info.clone()) }
+    }
+    doc.set("helpers", move helpers)
+    resp.body = std.bytes.of_str(doc.serde())
+}

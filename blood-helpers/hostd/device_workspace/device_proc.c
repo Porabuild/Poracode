@@ -757,6 +757,10 @@ int64_t pc_hd_idb_start(const uint8_t *argv_frame, size_t argv_len, int32_t time
     char **argv = dp_unpack_argv(argv_frame, argv_len, &argc);
     if (!argv) return (int64_t)(intptr_t)c;
 
+    // A hub prints a banner before its readiness line. Only the fixed,
+    // environment-cleared device hub launcher uses this mode.
+    int hub = argc > 4 && !strcmp(argv[0], "/usr/bin/env") && !strcmp(argv[1], "-i")
+              && !strcmp(argv[2], "ELECTRON_RUN_AS_NODE=1");
     int out_p[2] = {-1, -1};
     if (pipe(out_p) != 0) { dp_free_argv(argv, argc); return (int64_t)(intptr_t)c; }
     dp_set_cloexec(out_p[0]); dp_set_cloexec(out_p[1]);
@@ -803,7 +807,17 @@ int64_t pc_hd_idb_start(const uint8_t *argv_frame, size_t argv_len, int32_t time
                 uint8_t b = 0;
                 ssize_t n = read(out_p[0], &b, 1);
                 if (n == 1) {
-                    if (b == '\n') { done_line = 1; break; }
+                    if (b == '\n') {
+                        if (hub) {
+                            int ready = 0;
+                            for (size_t j = 0; j + 6 <= c->handshake_len; ++j) {
+                                if (!memcmp(c->handshake_buf + j, "Local:", 6)) { ready = 1; break; }
+                            }
+                            if (!ready) { c->handshake_len = 0; continue; }
+                        }
+                        done_line = 1;
+                        break;
+                    }
                     if (c->handshake_len >= 64000u) { fail = -3; break; }
                     int rc = dp_append_dyn(&c->handshake_buf, &c->handshake_len, &cap, 64000u, &b, 1);
                     if (rc != 0) { fail = rc; break; }
