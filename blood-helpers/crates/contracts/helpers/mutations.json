@@ -119,5 +119,11 @@
     "before": "streams.parse_json(output.stdout)",
     "after": "wire.parse(output.stdout)",
     "tests": ["verified helper identities retain only the last value of each decoded key"]
+  },
+  {
+    "path": "hello/launch.blood",
+    "before": "for key in DISCARD { if std.text.eq_ignore_ascii_case(name, key) { return true } }",
+    "after": "for key in DISCARD { if std.text.eq_ignore_ascii_case(name, key) { return false } }",
+    "tests": ["host_private_launch_inputs_do_not_reach_descendants"]
   }
 ]

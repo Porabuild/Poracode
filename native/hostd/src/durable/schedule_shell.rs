@@ -1,10 +1,10 @@
-//! Runs a schedule's shell command in the project's folder. The shell belongs to
+//! Runs a schedule's shell command in its prepared folder. The shell belongs to
 //! the terminal service; its exit reaches the run as a thread event.
 
 use crate::native_supervisor::detection::capabilities::strip_ansi;
 use crate::native_supervisor::terminal::{ProjectScript, ShellExit, utf16_tail};
 
-use super::schedule_launch::LaunchError;
+use super::schedule_launch::{LaunchError, thread_location};
 use super::schedule_turn::Outcome;
 use super::*;
 
@@ -34,6 +34,7 @@ impl DurableServices {
         project: &Value,
         shell_id: &str,
         exit: &ShellExit,
+        link: &Value,
     ) -> Result<(), LaunchError> {
         let native = self
             .native_supervisor
@@ -41,7 +42,8 @@ impl DurableServices {
             .ok_or_else(|| LaunchError::configuration("This host cannot run shell automations."))?;
         let request = json!({
             "shellId": shell_id,
-            "projectLocation": project["location"],
+            "projectLocation": thread_location(project, link),
+            "worktreePath": link["worktreePath"],
             "windowsShellRuntime": "powershell",
             "initialSize": { "cols": COLUMNS, "rows": 30 },
         });

@@ -448,6 +448,35 @@ fn paired_worktree_preparation_accepts_only_registered_secondary_checkouts() {
         assert_eq!(prepare(&alias.join("repo"), "alias-main"), 400);
         assert_eq!(prepare(&alias, "alias-outside"), 400);
         assert_eq!(prepare(&alias.join("checkout"), "alias-linked"), 200);
+        // No recorded rows yet, so only the Git worktree list can match.
+        let moved = dir.path().join("moved");
+        std::fs::rename(&checkout, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &checkout).unwrap();
+        assert_eq!(prepare(&checkout, "git-replaced"), 400);
+        std::fs::remove_file(&checkout).unwrap();
+        std::fs::rename(&moved, &checkout).unwrap();
+
+        let nested = checkout.join("packages/api");
+        std::fs::create_dir_all(&nested).unwrap();
+        let row = serde_json::from_value(json!({
+            "worktreePath":checkout,"repositoryId":"one","projectId":"p",
+            "name":"one","locationKind":"posix","sourcePath":repo,"checkoutPath":nested,
+            "branch":"test","createdByUs":true,"state":"ready",
+        }))
+        .unwrap();
+        db.save_worktree_repositories(&[row]).unwrap();
+        assert_eq!(prepare(&alias.join("checkout"), "registered"), 200);
+        let packages = checkout.join("packages");
+        std::fs::rename(&packages, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &packages).unwrap();
+        assert_eq!(prepare(&checkout, "nested-replaced"), 400);
+        std::fs::remove_file(&packages).unwrap();
+        std::fs::rename(&moved, &packages).unwrap();
+
+        std::fs::rename(&checkout, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &checkout).unwrap();
+        assert_eq!(prepare(&checkout, "replaced"), 400);
+        assert_eq!(prepare(&moved, "redirected"), 400);
     }
 }
 

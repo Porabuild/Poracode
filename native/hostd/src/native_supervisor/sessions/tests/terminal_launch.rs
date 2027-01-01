@@ -440,6 +440,33 @@ fn an_interrupt_the_cli_ignores_leaves_it_working() {
 }
 
 #[test]
+fn unhooked_terminals_drop_inherited_and_payload_hook_secrets() {
+    let (h, cli) = scripted_provider(
+        "qoder",
+        "echo [%PORACODE_HOOK_SECRET%]>\"%~f0.env\"\r\n",
+        "echo \"[$PORACODE_HOOK_SECRET]\" > \"$0.env\"",
+    );
+    h.service.set_extra_env(&BTreeMap::from([(
+        "PORACODE_HOOK_SECRET".into(),
+        "inherited".into(),
+    )]));
+    for id in ["inherited", "payload"] {
+        let mut payload = start_payload(id, "qoder", json!({}));
+        if id == "payload" {
+            payload["env"] = json!({"PORACODE_HOOK_SECRET":"untrusted"});
+        }
+        h.run_terminal(&payload);
+        let mut file = cli.path.clone().into_os_string();
+        file.push(".env");
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("recorded env").trim(),
+            "[]"
+        );
+        std::fs::remove_file(file).expect("clear observation");
+    }
+}
+
+#[test]
 fn a_hooked_cli_reports_its_state_to_the_host() {
     let (h, cli) = scripted_provider(
         "qoder",
@@ -472,8 +499,10 @@ fn a_hooked_cli_reports_its_state_to_the_host() {
     ));
     h.service.set_app_controls(Arc::clone(&server));
     create_thread(&h, "hooked", "qoder");
+    let mut launch = start_payload("hooked", "qoder", json!({}));
+    launch["env"] = json!({"PORACODE_HOOK_SECRET":"untrusted"});
     h.service
-        .dispatch("startThread", &start_payload("hooked", "qoder", json!({})))
+        .dispatch("startThread", &launch)
         .expect("start terminal thread");
     h.wait_for_event(Duration::from_secs(20), |event| {
         event["type"] == "thread-output"
@@ -503,6 +532,7 @@ fn a_hooked_cli_reports_its_state_to_the_host() {
     env_file.push(".env");
     let env = std::fs::read_to_string(env_file).expect("recorded env");
     let (url, secret) = env.trim().split_once(' ').expect("URL and secret");
+    assert_eq!(secret, server.hook_ingress().expect("ingress").1);
     let (address, path) = url
         .trim_start_matches("http://")
         .split_once('/')

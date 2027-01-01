@@ -35,6 +35,28 @@ use history::*;
 use runtime_gap::*;
 pub(crate) use start::*;
 
+/// Git reports physical paths even if a parent was reached via a system
+/// alias such as /tmp. Resolve only existing local directories, never a link
+/// replacing the checkout itself or a WSL path in the host filesystem.
+fn same_worktree_path(location: &Value, left: &str, right: &str) -> bool {
+    use crate::thread_commands::worktree_key;
+    let windows = location["kind"] == "windows";
+    if worktree_key(left, windows) == worktree_key(right, windows) {
+        return true;
+    }
+    if !((cfg!(unix) && location["kind"] == "posix") || (cfg!(windows) && windows)) {
+        return false;
+    }
+    let physical = |name: &str| {
+        let path: std::path::PathBuf = std::path::Path::new(name).components().collect();
+        if !path.is_absolute() || !path.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        path.canonicalize().ok()
+    };
+    matches!((physical(left), physical(right)), (Some(a), Some(b)) if a == b)
+}
+
 /// Dispatch one route in the `Threads` group.
 pub fn handle(
     route_id: &str,

@@ -53,11 +53,8 @@ impl DurableServices {
             .schedule_project(task)
             .map_err(LaunchError::configuration)?;
         let thread_id = run.thread_id.as_str();
-        if let Some(exit) = &run.shell_exit {
-            return self.start_schedule_shell(task, &project, thread_id, exit);
-        }
         match &run.automation.mode {
-            ExecutionMode::NewThread => self.start_schedule_thread(task, &project, thread_id),
+            ExecutionMode::NewThread => self.start_schedule_thread(task, &project, run),
             ExecutionMode::Heartbeat { .. } => {
                 self.send_heartbeat(task, &project, &run.run_id, thread_id)
             }
@@ -79,14 +76,21 @@ impl DurableServices {
         Ok(project)
     }
 
+    /// Shells and agents use the same repository selection and rollback rules.
+    /// Once started, keep the linked checkouts with any work the run produced.
     fn start_schedule_thread(
         &self,
         task: &Value,
         project: &Value,
-        thread_id: &str,
+        run: &ActiveScheduleRun,
     ) -> Result<(), LaunchError> {
+        let thread_id = run.thread_id.as_str();
+        let launch = |link: &Value| match &run.shell_exit {
+            Some(exit) => self.start_schedule_shell(task, project, thread_id, exit, link),
+            None => self.start_unattended_thread(task, project, thread_id, link),
+        };
         let id = project["id"].as_str().unwrap_or_default();
-        let stored = task.get("repositories").filter(|chosen| chosen.is_array());
+        let stored = task.get("repositories").filter(|chosen| !chosen.is_null());
         let native = self.native_supervisor.as_deref();
         let folder = native
             .map(|native| native.make_scheduled_folder(id, stored, thread_id))
@@ -94,25 +98,36 @@ impl DurableServices {
             .map_err(|error| LaunchError::configuration(error.message))?
             .flatten();
         let (Some(native), Some(folder)) = (native, folder) else {
-            return self.start_unattended_thread(task, project, thread_id, &json!({}));
+            if stored.is_some() {
+                return Err(LaunchError::configuration(
+                    "Cannot prepare the selected repositories.",
+                ));
+            }
+            return launch(&json!({}));
         };
+        if !self.is_live_schedule_run(&run.run_id) {
+            return Err(LaunchError::launch(native.remove_thread_folder_of(
+                &folder,
+                "The run stopped while preparing repositories.".to_owned(),
+            )));
+        }
+        let link = json!({ "worktreePath": folder.path, "worktreeBranch": folder.branch });
+        launch(&link).map_err(|mut error| {
+            // The agent may be running there, so nothing is removed.
+            error.message = if error.unanswered {
+                format!(
+                    "{} The run's folder {} was kept.",
+                    error.message, folder.path
+                )
+            } else {
+                native.remove_thread_folder_of(&folder, error.message)
+            };
+            error
+        })?;
         if let Err(error) = native.start_repository_setups(project, &folder.path) {
             eprintln!("poracode-hostd: a setup script of a scheduled run did not start: {error}");
         }
-        let link = json!({ "worktreePath": folder.path, "worktreeBranch": folder.branch });
-        self.start_unattended_thread(task, project, thread_id, &link)
-            .map_err(|mut error| {
-                // The agent may be running there, so nothing is removed.
-                error.message = if error.unanswered {
-                    format!(
-                        "{} The run's folder {} was kept.",
-                        error.message, folder.path
-                    )
-                } else {
-                    native.remove_thread_folder_of(&folder, error.message)
-                };
-                error
-            })
+        Ok(())
     }
 
     /// Creates a native chat thread and starts its agent with `task`'s prompt,

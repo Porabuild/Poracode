@@ -138,6 +138,21 @@ describe("releaseProgram", () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
+  it("stops a Rust-only bin/poracode from handing the same command back to server.cjs", async () => {
+    const program = file("bin", process.platform === "win32" ? "poracode.exe" : "poracode");
+    const lib = join(release, "lib");
+    const profile = join(release, "profile");
+    vi.stubEnv("PORACODE_HELPER_BACKEND", "rust");
+    vi.stubEnv("poracode_server_delegated", "0");
+    const first = await releaseProgram("host", profile, lib);
+    expect(first.env.poracode_server_delegated).toBeUndefined();
+    expect(first.env.PORACODE_SERVER_DELEGATED).toBe("1");
+    expect(first.path).toBe(program);
+    vi.stubEnv("PORACODE_SERVER_DELEGATED", first.env.PORACODE_SERVER_DELEGATED);
+    await expect(releaseProgram("host", profile, lib)).rejects.toThrow("delegated");
+    expect(readServerInvocation(["status", "--json"])).toEqual({ kind: "status" });
+  });
+
   it.each([
     ["rust", "cli"],
     ["blood", "cli"],

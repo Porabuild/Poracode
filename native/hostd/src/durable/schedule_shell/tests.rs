@@ -245,6 +245,114 @@ mod real_shell {
         assert!(thread.is_null());
     }
 
+    fn host_with_repositories() -> Host {
+        use crate::repositories::tests::{git, seed_project};
+        use std::fs;
+
+        let host = Host::new();
+        let group = host.dir.path().join("group");
+        for name in ["one", "two"] {
+            let repo = group.join(name);
+            fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            fs::write(repo.join("file"), "committed").unwrap();
+            git(&repo, &["add", "file"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            fs::write(repo.join("file"), "unsaved").unwrap();
+        }
+        seed_project(&host.svc.db, "p", &group);
+        host
+    }
+
+    #[test]
+    fn selected_repositories_receive_shell_edits_only_in_linked_checkouts() {
+        use std::fs;
+
+        let host = host_with_repositories();
+        let group = host.dir.path().join("group");
+        let mut task = shell_task("for name in one two; do printf edited >> $name/file; done");
+        task["repositories"] = json!([{"repositoryId":"one"},{"repositoryId":"two"}]);
+        let run = host.finished(&host.start(task));
+        assert_eq!(run["status"], "succeeded", "{run}");
+        for name in ["one", "two"] {
+            assert_eq!(
+                fs::read_to_string(group.join(name).join("file")).unwrap(),
+                "unsaved"
+            );
+        }
+        let rows = host.svc.db.worktree_repositories(None, Some("p")).unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let checkout = std::path::Path::new(&row.checkout_path);
+            assert!(checkout.join(".git").is_file());
+            assert_eq!(
+                fs::read_to_string(checkout.join("file")).unwrap(),
+                "committededited"
+            );
+        }
+    }
+
+    #[test]
+    fn refused_schedule_launch_rolls_back_without_starting_setup() {
+        let host = host_with_repositories();
+        host.native
+            .try_dispatch(
+                "updateProjectRepository",
+                &json!({
+                    "projectId":"p", "repositoryId":"one",
+                    "patch":{"setupScript":"touch \"$PORACODE_PROJECT_ROOT/setup-ran\""}
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        let (subscription, events) = host.svc.events.subscribe();
+        let mut task = shell_task("check");
+        task["automation"]["action"] = json!("agent");
+        task["agentKind"] = json!("fixture");
+        task["config"] = json!({"model":"default","runtimeVariant":"missing-runtime"});
+        task["repositories"] = json!([{"repositoryId":"one"}]);
+        let run = host.finished(&host.start(task));
+        host.svc.events.unsubscribe(&subscription);
+        assert_eq!(run["status"], "failed", "{run}");
+        assert!(
+            run["error"].as_str().unwrap().contains("missing-runtime"),
+            "{run}"
+        );
+        // A terminal reset is published synchronously before process spawn,
+        // even if rollback would kill the script before it wrote its marker.
+        assert!(
+            !events
+                .try_iter()
+                .any(|(_, event)| event.contains("shell:worktree-setup:"))
+        );
+        assert!(!host.dir.path().join("group/setup-ran").exists());
+        assert!(
+            host.svc
+                .db
+                .worktree_repositories(None, Some("p"))
+                .unwrap()
+                .is_empty()
+        );
+        for project in std::fs::read_dir(host.dir.path().join("worktrees")).unwrap() {
+            assert!(
+                std::fs::read_dir(project.unwrap().path())
+                    .unwrap()
+                    .next()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn missing_selection_never_falls_back_to_the_source() {
+        let host = Host::new();
+        let mut task = shell_task("touch unexpected");
+        task["repositories"] = json!([{"repositoryId":"missing"}]);
+        let run = host.finished(&host.start(task));
+        assert_eq!(run["status"], "failed", "{run}");
+        assert!(!host.dir.path().join("unexpected").exists());
+    }
+
     #[test]
     fn a_failing_command_fails_with_its_status_and_reads_no_input() {
         let host = Host::new();

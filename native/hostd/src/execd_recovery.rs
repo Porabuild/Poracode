@@ -220,7 +220,16 @@ fn configure(
     guard: CustodyGuard,
     permit: EnvironmentWritePermit,
 ) -> Result<(), String> {
-    let owned = permit.acquire(root).ok_or(CONFLICT)?;
+    // SQLite NOFOLLOW rejects even a link above the profile. Resolve the
+    // owned directory once, never the binding, state directory or store.
+    // A trailing separator otherwise makes lstat follow a final symlink.
+    let root: PathBuf = root.components().collect();
+    if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return Err(CONFLICT.into());
+    }
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let owned = permit.acquire(&root).ok_or(CONFLICT)?;
+    config.state_dir = root.join("execd-state");
     let path = database
         .canonicalize()
         .map_err(|e| e.to_string())?
@@ -236,13 +245,23 @@ fn configure(
     let has_writer = regular(&path)?;
     let host = guard.host_root_id_hex();
     let writer_path = path.to_str().ok_or(CONFLICT)?;
-    if !regular(&binding)? {
+    let has_binding = regular(&binding)?;
+    // Older owners created an empty binding before SQLite refused the
+    // ancestor link. Only finish that first boot when no custody exists.
+    let unfinished = has_binding
+        && !has_writer
+        && !has_store
+        && binding.symlink_metadata().is_ok_and(|meta| meta.len() == 0);
+    if !has_binding || unfinished {
         let legacy = has_writer
             .then(|| legacy_witness(&path, &store))
             .transpose()?;
         if has_store && legacy.as_ref().is_none_or(|row| row.2.is_none()) {
             archive_unused_store(&config.state_dir)?;
             has_store = false;
+        }
+        if unfinished {
+            std::fs::remove_file(&binding).map_err(|e| e.to_string())?;
         }
         let mut options = std::fs::OpenOptions::new();
         #[cfg(unix)]
@@ -353,7 +372,7 @@ fn configure(
     drop(owned);
     let journal = Arc::new(Journal {
         session,
-        root: root.to_owned(),
+        root,
         permit,
         path,
         binding,
@@ -622,6 +641,50 @@ mod tests {
             })
             .map_err(|e| e.to_string())?;
         assert_eq!(instances, (1, 1));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executor_reopens_the_same_binding_through_a_profile_ancestor_link()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("profile");
+        std::fs::create_dir(&root)?;
+        let link = temp.path().join("alias");
+        std::os::unix::fs::symlink(temp.path(), &link)?;
+        let lease = OwnerLease::acquire(&root)?;
+        let fence = lease.acquire_data_fence()?;
+        let database = root.join("state.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&database)?);
+        let prepare = |path: &Path| {
+            let mut cfg = ExecdClientConfig::new(path.join("execd-state"));
+            configure(
+                &mut cfg,
+                &db,
+                &database,
+                path,
+                lease.custody(),
+                fence.environment_write_permit(),
+            )?;
+            Ok::<_, String>(cfg)
+        };
+        let linked_root = temp.path().join("linked-root");
+        std::os::unix::fs::symlink(&root, &linked_root)?;
+        assert!(prepare(&linked_root).is_err());
+        assert!(prepare(&linked_root.join("")).is_err());
+        // The failed first boot of a previous host left a zero-byte file.
+        let binding = root.join(".executor-binding.sqlite");
+        std::fs::File::create_new(&binding)?;
+        let first = prepare(&link.join("profile"))?;
+        let second = prepare(&root)?;
+        assert_eq!(first.root_id, second.root_id);
+        assert!(first.root_epoch < second.root_epoch);
+        assert_eq!(first.state_dir, root.canonicalize()?.join("execd-state"));
+        // Loss of an established binding must still fail closed.
+        std::fs::write(&binding, [])?;
+        assert!(prepare(&root).is_err());
+        assert_eq!(binding.metadata()?.len(), 0);
         Ok(())
     }
 

@@ -12,14 +12,35 @@ pub const OVERRIDES: [(str, str); 7] = [
     ("PORACODE_EXECD_BIN", "execd")
 ]
 
-priv const CONTROLS: [str; 5] = [
+priv const CONTROLS: [str; 7] = [
     "PORACODE_HELPER_BACKEND", "PORACODE_HELPER_RESOURCES",
     "PORACODE_DESKTOP_HELPER_BACKEND", "PORACODE_HELPER_FALLBACK",
-    "PORACODE_PINNED_SERVICE_V2"
+    "PORACODE_PINNED_SERVICE_V2", "PORACODE_COMPUTER_USE_HELPER_ROOT",
+    "PORACODE_COMPUTER_USE_HELPER_PATH"
+]
+
+// Private inputs that must never be captured as helper selection overrides.
+priv const DISCARD: [str; 12] = [
+    "PORACODE_HOSTD_BIN", "PORACODE_HOSTDB_WRITER_BIN",
+    "PORACODE_COMPUTER_USE_HELPER_BIN", "PORACODE_CLI_BIN",
+    "PORACODE_HOOK_BIN", "PORACODE_CHROME_NATIVE_HOST_BIN",
+    "PORACODE_SERVER_DELEGATED", "PORACODE_HOOK_SECRET",
+    "PORACODE_ATTACH_URL", "PORACODE_PAIRING_URL",
+    "PORACODE_PAIRING_TOKEN", "PORACODE_DEVICE_WORKSPACE_AGENT_KEY"
 ]
 
 @budget(max_heap_allocs: 0)
+priv fn private_suffix(name: str, suffix: str) -> bool {
+    if name.len() < suffix.len() { return false }
+    let at = name.len() - suffix.len()
+    name.byte(at) == 95 && std.text.eq_ignore_ascii_case(name[at..name.len()], suffix)
+}
+
+@budget(max_heap_allocs: 0)
 pub fn host_only(name: str) -> bool {
+    if name.len() < 9 || name.byte(8) != 95 || !std.text.eq_ignore_ascii_case(name[0..9], "PORACODE_") { return false }
+    if private_suffix(name, "_MCP_TOKEN") || private_suffix(name, "_NONCE") { return true }
+    for key in DISCARD { if std.text.eq_ignore_ascii_case(name, key) { return true } }
     for key in CONTROLS { if std.text.eq_ignore_ascii_case(name, key) { return true } }
     for (key, _) in OVERRIDES { if std.text.eq_ignore_ascii_case(name, key) { return true } }
     false

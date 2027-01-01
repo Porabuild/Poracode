@@ -1233,7 +1233,7 @@ impl ThreadSessionService {
             crossagent_access,
             browser_access,
             mut args,
-            env: mcp_env,
+            env: mut mcp_env,
             files,
             builtins: mcp_builtins,
             users: mcp_users,
@@ -1277,6 +1277,7 @@ impl ThreadSessionService {
         env.extend(self.inner.collect_host_env(&payload["projectLocation"]));
         env.extend(instance_env);
         env.extend(parse_env_map(payload.get("env")));
+        let hook_secret = mcp_env.remove("PORACODE_HOOK_SECRET");
         env.extend(mcp_env);
         super::super::detection_usage::apply_base_spawn_env(&provider_id, &mut env);
 
@@ -1629,6 +1630,7 @@ impl ThreadSessionService {
         let mut params = ExecdStartParams::new(thread_id.clone(), resolved_cmd, launch_cwd);
         params.args = resolved_args;
         params.env = env;
+        params.hook_secret = hook_secret;
         params.cols = cols;
         params.rows = rows;
         params.mode = StartMode::Pty;

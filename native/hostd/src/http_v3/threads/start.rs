@@ -476,11 +476,9 @@ fn refuse_changed_checkout(project: &Value, saved: &Value, body: &Value) -> Resu
     let Some(path) = saved["worktreePath"].as_str().filter(|p| !p.is_empty()) else {
         return Ok(());
     };
-    let windows = project["location"]["kind"] == "windows";
-    let key = |path: &str| crate::thread_commands::worktree_key(path, windows);
-    let moved = body["worktreePath"]
-        .as_str()
-        .is_some_and(|requested| !requested.is_empty() && key(requested) != key(path));
+    let moved = body["worktreePath"].as_str().is_some_and(|requested| {
+        !requested.is_empty() && !same_worktree_path(&project["location"], requested, path)
+    });
     if !moved && saved["projectId"] == body["projectId"] {
         return Ok(());
     }
@@ -489,6 +487,35 @@ fn refuse_changed_checkout(project: &Value, saved: &Value, body: &Value) -> Resu
         "thread_checkout_conflict",
         "The saved thread checkout changed before launch.",
     ))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn resume_accepts_the_original_checkout_alias_but_not_a_retargeted_parent() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let link = dir.path().join("alias");
+    for root in ["one", "two"] {
+        std::fs::create_dir_all(dir.path().join(root).join("linked"))?;
+    }
+    std::os::unix::fs::symlink(dir.path().join("one"), &link)?;
+    let project = json!({"location":{"kind":"posix","path":dir.path()}});
+    let body = json!({"projectId":"p","worktreePath":link.join("linked"),"isNewWorktree":false});
+    let saved = json!({"projectId":"p","worktreePath":link.join("linked").canonicalize()?});
+    assert!(refuse_changed_checkout(&project, &saved, &body).is_ok());
+    let leaf = dir.path().join("leaf");
+    std::os::unix::fs::symlink(link.join("linked"), &leaf)?;
+    for requested in [leaf.clone(), leaf.join("")] {
+        let body = json!({"projectId":"p", "worktreePath":requested});
+        assert!(
+            matches!(refuse_changed_checkout(&project, &saved, &body), Err(response) if response.status == 409)
+        );
+    }
+    std::fs::remove_file(&link)?;
+    std::os::unix::fs::symlink(dir.path().join("two"), &link)?;
+    assert!(
+        matches!(refuse_changed_checkout(&project, &saved, &body), Err(response) if response.status == 409)
+    );
+    Ok(())
 }
 
 pub(super) fn derived_title(

@@ -3,6 +3,16 @@
 {"op":"launch","path":"/app/Contents/Resources/hostd/x/owner","name":"PORACODE_HELPER_BACKEND","slot":"credstore"}
 {"op":"launch","path":"a/BLOOD-HELPERS/sub/owner","name":"PORACODE_CHANNEL","slot":"service-launcher"}
 {"op":"launch","path":"/other/Resources/hostd/x/owner","name":"PORACODE_EXECD_PATH","slot":"wslexec"}
+{"op":"launch","path":"/tmp/owner","name":"PORACODE_COMPUTER_USE_HELPER_PATH","slot":"unknown"}
+{"op":"launch","path":"/tmp/owner","name":"poracode_computer_use_helper_root","slot":"unknown"}
+{"op":"launch","path":"/tmp/owner","name":"PORACODE_CLI_BIN","slot":"unknown"}
+{"op":"launch","path":"/tmp/owner","name":"PORACODE_SERVER_DELEGATED","slot":"unknown"}
+{"op":"launch","path":"/tmp/owner","name":"poracode_hook_secret","slot":"unknown"}
+{"op":"launch","path":"/tmp/owner","name":"Poracode_New_Mcp_Token","slot":"unknown"}
+{"op":"launch","path":"/tmp/owner","name":"PORACODE_NONCE","slot":"unknown"}
+{"op":"launch","path":"/tmp/owner","name":"poracode_client_nonce","slot":"unknown"}
+{"op":"launch","path":"/tmp/owner","name":"OTHER_MCP_TOKEN","slot":"unknown"}
+{"op":"launch","path":"/tmp/owner","name":"PORACODE_HOOK_SECRET_EXTRA","slot":"unknown"}
 {"op":"resolve","requested":true}
 {"op":"resolve","requested":false}
 {"op":"resolve","path":"relative","requested":true}
