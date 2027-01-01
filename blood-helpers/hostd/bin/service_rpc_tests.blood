@@ -57,21 +57,32 @@ test "desktop ipc service_rpc persists secrets, reads pr watch, and retires refr
             hostd_http_v3.ServerContext.release(move ctx)
         }
         let presence = hostd_desktop_ipc.DesktopPresenceState {}
-        let cu = hostd_desktop_ipc.ComputerUseRpcHook {}
         let ra = hostd_desktop_ipc.DesktopRemoteAccessController.new("http://127.0.0.1:4100", "ws://127.0.0.1:4100/ws", "stable", .None)
+
+        let unavailable = hostdb.parse_json(r#"{"platformSupported":false,"installed":false,"needsRepair":false,"signed":false,"paused":false,"active":false}"#)?
+        for name in ["getLockedComputerUseStatus", "prepareLockedComputerUseUninstall", "refreshLockedComputerUseStatus"] {
+            let .Ok(raw) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, name, hostdb.J.object(), 2000)
+                else { assert false; return }
+            assert hostdb.parse_json(raw)?.same(unavailable)
+        }
+        let no_ids = hostdb.record([("threadIds", .Null)])
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "interruptComputerUse", no_ids, 2000) == .Ok("null")
+        let bad_ids = hostdb.record([("threadIds", .Str("t"))])
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "interruptComputerUse", bad_ids, 2000)
+            == .Err("interruptComputerUse threadIds must be an array of strings.")
 
         // 1. setAgentSecretSetting persists sealed value, broadcasts filtered settings-changed, rejects privacy & bad key.
         let bad_priv = hostdb.parse_json("{\"key\":\"privacy\",\"value\":\"x\"}")?
-        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "setAgentSecretSetting", bad_priv, 2000) is .Err(_)
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "setAgentSecretSetting", bad_priv, 2000) is .Err(_)
         let bad_agent_key = hostdb.parse_json("{\"agentKind\":\"custom-agent\",\"key\":\"theme\",\"value\":\"x\"}")?
-        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "setAgentSecretSetting", bad_agent_key, 2000) is .Err(_)
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "setAgentSecretSetting", bad_agent_key, 2000) is .Err(_)
 
         let set_sec = hostdb.parse_json("{\"agentKind\":\"custom-agent\",\"key\":\"sdkApiKey\",\"value\":\"super-secret-val\"}")?
-        let .Ok(sec_reply) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "setAgentSecretSetting", set_sec, 2000) else { assert false; return }
+        let .Ok(sec_reply) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "setAgentSecretSetting", set_sec, 2000) else { assert false; return }
         let sec_j = hostdb.parse_json(sec_reply)?
         let stored_val = sec_j.owned_at("storedValue") ?? ""
         assert !stored_val.is_empty() && stored_val != "super-secret-val"
-        let .Ok(loaded_raw) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "getSharedSettings", hostdb.J.object(), 2001) else { assert false; return }
+        let .Ok(loaded_raw) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "getSharedSettings", hostdb.J.object(), 2001) else { assert false; return }
         assert loaded_raw.contains(stored_val) && !loaded_raw.contains("super-secret-val")
 
         let bus_seq = ctx.bus.with_mutex { mut b => b.current_seq() }
@@ -89,34 +100,34 @@ test "desktop ipc service_rpc persists secrets, reads pr watch, and retires refr
 
         // Clear secret on null.
         let clr_sec = hostdb.parse_json("{\"agentKind\":\"custom-agent\",\"key\":\"sdkApiKey\",\"value\":null}")?
-        let .Ok(clr_reply) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "setAgentSecretSetting", clr_sec, 2002) else { assert false; return }
+        let .Ok(clr_reply) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "setAgentSecretSetting", clr_sec, 2002) else { assert false; return }
         assert clr_reply == "{\"storedValue\":null}"
 
         // 2. getPrWatch reads from read_review_watches and returns null when absent.
         let proj_doc = hostdb.parse_json("{\"project\":{\"id\":\"proj-1\",\"name\":\"Proj 1\",\"location\":{\"kind\":\"native\",\"path\":${hostd_core.json_escape(tmp.path())}},\"createdAt\":\"2026-01-01T00:00:00.000Z\"}}")?
         assert (ctx.db.with_mutex { mut d => d.exec_op_code("upsert_project", move proj_doc).is_ok() })
         let miss_watch = hostdb.parse_json("{\"projectId\":\"proj-1\",\"prNumber\":42}")?
-        let .Ok(w0) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "getPrWatch", miss_watch, 2003) else { assert false; return }
+        let .Ok(w0) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "getPrWatch", miss_watch, 2003) else { assert false; return }
         assert w0 == "null"
 
         let upsert_watch = hostdb.parse_json("{\"watch\":{\"projectId\":\"proj-1\",\"prNumber\":42,\"headBranch\":\"feat-test\",\"watchEnabled\":true,\"autoMerge\":false}}")?
-        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "upsertPrWatch", upsert_watch, 2004) is .Ok(_)
-        let .Ok(w1) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "getPrWatch", miss_watch, 2005) else { assert false; return }
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "upsertPrWatch", upsert_watch, 2004) is .Ok(_)
+        let .Ok(w1) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "getPrWatch", miss_watch, 2005) else { assert false; return }
         assert w1.contains("\"projectId\":\"proj-1\"") && w1.contains("\"prNumber\":42")
 
         // 3. Disabled refresh cannot issue a grant. Only an enabled desktop rotates one.
-        let .Ok(disabled) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "refreshRemoteAccessPairing", hostdb.J.object(), 2998)
+        let .Ok(disabled) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "refreshRemoteAccessPairing", hostdb.J.object(), 2998)
             else { assert false; return }
         let info = hostdb.parse_json(disabled)?
         assert info.is_text("status", "disabled") && info.copy_at("pairingUrl").is_null() && info.copy_at("pairingExpiresAt").is_null()
         assert info.copy_at("sessions").is_array() && ra.pairing_token.is_none() && ra.pairing_id.is_none()
         assert ctx.auth.with_mutex { mut a => a.pairings.is_empty() }
         let enable = hostdb.record([("enabled", .Bool(true))])
-        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "setRemoteAccessEnabled", enable, 2999).is_ok()
-        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "refreshRemoteAccessPairing", hostdb.J.object(), 3000) is .Ok(_)
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "setRemoteAccessEnabled", enable, 2999).is_ok()
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "refreshRemoteAccessPairing", hostdb.J.object(), 3000) is .Ok(_)
         let tok1 = ra.pairing_token.clone() ?? ""
         assert !tok1.is_empty() && ra.pairing_id.is_some()
-        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "refreshRemoteAccessPairing", hostdb.J.object(), 3001) is .Ok(_)
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra, "refreshRemoteAccessPairing", hostdb.J.object(), 3001) is .Ok(_)
         let tok2 = ra.pairing_token.clone() ?? ""
         assert !tok2.is_empty() && tok2 != tok1
         assert (ctx.auth.with_mutex { mut a => (try a.exchange_pairing(tok1, 3002)).is_err() })

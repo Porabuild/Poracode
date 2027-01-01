@@ -33,16 +33,34 @@ pub fn handle_agent_vision(
     hostd_transport.json_response_with_headers(200, body, [("Cache-Control", "no-store")], req.keep_alive)
 }
 
+// Desktop v19 compares opaque thread IDs literally. Trimming an ID here
+// could redirect an interrupt to a different live grant.
+pub fn validate_cu_thread_ids(payload: hostdb.J) -> Result<Vec<str>, str> {
+    if !payload.is_object() && !payload.is_null() { return .Err("payload must be an object") }
+    let ids: Vec<str> = []
+    match payload.get("threadIds") {
+        .None | .Some(.Null) => .Ok(ids),
+        .Some(.Arr(arr)) => {
+            for item in arr {
+                let id = item.as_str() ?? ""
+                if id.is_empty() {
+                    return .Err("interruptComputerUse threadIds entries must be non-empty strings.")
+                }
+                ids.push(id.to_owned())
+            }
+            .Ok(ids)
+        },
+        .Some(_) => .Err("interruptComputerUse threadIds must be an array of strings."),
+    }
+}
+
 // Called only by trusted desktop service RPC. This is intentionally not an
 // HTTP route. Paired session readers may observe vision but never enable input.
 pub fn computer_use_rpc(ctx: ServerContext, name: str, payload: hostdb.J, now_ms: u64)
     -> Result<str, str> needs { std.sys.Clock } {
     match name {
         "interruptComputerUse" => {
-            let ids = match hostd_computer_use.interrupt_ids(payload) {
-                .Ok(v) => v,
-                .Err((_, msg)) => return .Err(msg),
-            }
+            let ids = validate_cu_thread_ids(payload)?
             if ctx.computer_use is .Some(h) { h.interrupt(ids, now_ms) }
             .Ok("null")
         },

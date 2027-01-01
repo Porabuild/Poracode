@@ -14,7 +14,8 @@ priv fn cu_test_call(port: u16, token: str) -> u64 needs { hostd_transport.NetNa
 
 test "serve loopback Computer Use binds grants and live Agent Vision to the same owner" {
     provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks, oscrypto.Native,
-        hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative,
+        hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostd_core.CryptoNative,
+        oscrypto.Digests, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative,
         hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative, provider_child.Native } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-cu-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -77,12 +78,45 @@ test "serve loopback Computer Use binds grants and live Agent Vision to the same
             req.query = "streaming=1"
             let image = hostd_http_v3.handle_agent_vision(ctx, req, "t", hostd_core.now_unix_ms())
             assert std.text.from_utf8_lossy(image.body).contains("data:image/jpeg;base64,AAAA")
-            let .Ok(status) = hostd_http_v3.computer_use_rpc(ctx, "getLockedComputerUseStatus", .Null, now) else { assert false; return }
-            assert status.contains("\"platformSupported\":true") && status.contains("\"active\":false")
-            assert hostd_http_v3.computer_use_rpc(ctx, "interruptComputerUse", hostdb.parse_json("{\"threadIds\":[\"t\"]}")?, now) == .Ok("null")
-            if ctx.computer_use is .Some(h) {
-                assert (h.dispatcher.with_mutex { mut d => d.exited_threads.contains("t") })
-            }
+            let presence = hostd_desktop_ipc.DesktopPresenceState {}
+            let ra = hostd_desktop_ipc.DesktopRemoteAccessController {}
+            let .Some(h) = ctx.computer_use else { assert false; return }
+            // Seed a cached result that differs from the live probe, independent of wall time.
+            h.locked_use.with_mutex { mut lu => {
+                lu.cached_status = .Some((u64.MAX, hostd_computer_use.LockedComputerUseStatus {
+                    platform_supported: true, installed: true,
+                }))
+            } }
+            let .Ok(status) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "getLockedComputerUseStatus", .Null, now) else { assert false; return }
+            let cached = hostdb.parse_json(status)?
+            assert cached.is_true("platformSupported") && cached.is_true("installed") && cached.bool_at("active") == .Some(false)
+            let .Ok(updated) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "refreshLockedComputerUseStatus", .Null, now) else { assert false; return }
+            let refreshed = hostdb.parse_json(updated)?
+            assert refreshed.is_true("platformSupported") && refreshed.bool_at("installed") == .Some(false)
+
+            let revision = h.locked_use.with_mutex { mut lu => {
+                lu.set_flags(hostd_computer_use.LockedUseFlags { enabled: true })
+                lu.set_turn_active("t", true)
+                lu.thread_rev("t")
+            } }
+            assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "prepareLockedComputerUseUninstall", .Null, now) == .Ok(updated)
+            assert (h.locked_use.with_mutex { mut lu => !lu.flags.enabled && lu.thread_rev("t") > revision })
+
+            let generation = h.dispatcher.with_mutex { mut d => d.generation }
+            let invalid = hostdb.parse_json(r#"{"threadIds":["t",""]}"#)?
+            assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "interruptComputerUse", invalid, now) == .Err("interruptComputerUse threadIds entries must be non-empty strings.")
+            let other = hostdb.parse_json(r#"{"threadIds":[" t "]}"#)?
+            assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "interruptComputerUse", other, now) == .Ok("null")
+            assert (h.dispatcher.with_mutex { mut d => d.generation == generation })
+            let selected = hostdb.parse_json(r#"{"threadIds":["t"]}"#)?
+            assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "interruptComputerUse", selected, now) == .Ok("null")
+            assert (h.dispatcher.with_mutex { mut d => d.generation > generation && d.exited_threads.contains("t") })
             ctx.settings.with_mutex { mut sa => {
                 sa.version += 1
                 sa.doc_json = "{\"disabledBuiltInMcpServers\":{\"computer-use\":true}}"

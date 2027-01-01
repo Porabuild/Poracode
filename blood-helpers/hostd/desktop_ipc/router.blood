@@ -165,10 +165,10 @@ priv fn DesktopHostRouter.handle_v19_message(
         },
         .CallService { name, payload } => {
             if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
-            if service_needs_worker(name) {
+            if service_needs_worker(name, r.cu_hook) {
                 return enqueue_action(jobs, mut budget, ctx.checkpoint_writers, req, raw.len(), now_ms)
             }
-            let frame = match dispatch_service_rpc(ctx, mut r.presence, r.cu_hook, mut r.remote_access, name, payload, now_ms) {
+            let frame = match dispatch_service_rpc(ctx, mut r.presence, mut r.remote_access, name, payload, now_ms) {
                 .Ok(value) => format_reply_ok(id, value),
                 .Err(reason) => format_reply_err(id, reason),
             }
@@ -210,9 +210,8 @@ pub fn serve_desktop_v19_connection(
     let replies: std.sync.Channel<ActionReply> = std.sync.Channel.new(ACTION_LIMIT)
     let presence = router.presence.clone()
     let ra = router.remote_access.clone()
-    let hook = router.cu_hook
     scope {
-        let worker = fork { action_worker(ctx, jobs, replies, presence.clone(), ra.clone(), hook) }
+        let worker = fork { action_worker(ctx, jobs, replies, presence.clone(), ra.clone()) }
         desktop_loop(conn, ctx, mut router, jobs, replies)
         router.handle_dispose(ctx)
         jobs.close()

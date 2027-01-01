@@ -191,7 +191,16 @@ pub fn environment_descriptor_json(ctx: ServerContext) -> str {
     std.bytes.Bytes.into_str_lossy(move out)
 }
 
-pub fn metrics_json(ctx: ServerContext, now_ms: u64) -> str {
+priv fn metrics_helpers(raw: str) -> str {
+    if raw == "{}" { return "{\"hostd\":${hostd_core.hello_json()}}" }
+    let helpers = hostdb.read_json(raw) ?? hostdb.J.object()
+    if helpers.is_object() && !helpers.has("hostd") {
+        if hostdb.read_json(hostd_core.hello_json()) is .Some(info) { helpers.set("hostd", info.clone()) }
+    }
+    helpers.serde()
+}
+
+pub fn metrics_json(ctx: ServerContext, now_ms: u64) -> str needs { hostd_transport.NetNative } {
     let uptime_ms = now_ms.saturating_sub(ctx.started_ms)
     let reqs = ctx.requests_total.with_mutex { mut a => a }
     let ws = ctx.ws_active.with_mutex { mut a => a }
@@ -201,9 +210,11 @@ pub fn metrics_json(ctx: ServerContext, now_ms: u64) -> str {
         retained = b.entries.len()
         last_seq = b.current_seq()
     } }
-    let rss = ctx.rss.with_mutex { mut bytes => bytes }
+    let current = hostd_transport.NetNative.process_rss()
+    let rss = if current > 0 { current } else { ctx.rss.with_mutex { mut bytes => bytes } }
+    let helpers = metrics_helpers(ctx.helpers_json)
     let up_sec = uptime_ms / 1000
-    "{\"ok\":true,\"uptimeMs\":$uptime_ms,\"ownerGeneration\":${hostd_core.json_escape(ctx.owner_generation)},\"requestsTotal\":$reqs,\"helpers\":${ctx.helpers_json},\"schemaVersion\":${ctx.schema_version},\"dbSchemaVersion\":${ctx.schema_version},\"activeWebSocketConnections\":$ws,\"websocketConnections\":$ws,\"wsConnections\":$ws,\"process\":{\"uptimeSeconds\":$up_sec,\"rssBytes\":$rss,\"heapUsedBytes\":0},\"remote\":{\"activeWebSocketClients\":$ws,\"eventBufferEntries\":$retained,\"lastEventSeq\":$last_seq}}"
+    "{\"ok\":true,\"uptimeMs\":$uptime_ms,\"ownerGeneration\":${hostd_core.json_escape(ctx.owner_generation)},\"requestsTotal\":$reqs,\"helpers\":$helpers,\"schemaVersion\":${ctx.schema_version},\"dbSchemaVersion\":${ctx.schema_version},\"activeWebSocketConnections\":$ws,\"websocketConnections\":$ws,\"wsConnections\":$ws,\"process\":{\"uptimeSeconds\":$up_sec,\"rssBytes\":$rss,\"heapUsedBytes\":0},\"remote\":{\"activeWebSocketClients\":$ws,\"eventBufferEntries\":$retained,\"lastEventSeq\":$last_seq}}"
 }
 
 pub fn is_relay_hop(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool) -> bool

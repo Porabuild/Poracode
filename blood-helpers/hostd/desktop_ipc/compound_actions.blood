@@ -17,11 +17,19 @@ priv struct ActionBudget {
     bytes: u64 = 0
 }
 
-// Keep the remote controller and SSH state on one serial worker. Local
-// transactions and event updates must still complete when its queue is full.
-priv fn service_needs_worker(name: str) -> bool {
-    name.starts_with("ssh") || name.contains("RemoteAccess") || name == "startTailscale" ||
-        name == "getManagedLoopbackBootstrap" || name == "upsertForgePrWatch"
+@derive(Copy)
+pub struct ComputerUseRpcHook {
+    pub available: bool = false
+}
+
+// Live status requests wait for the service carrier. Keep interruption and
+// the no-runtime replies independent of the action queue.
+priv fn service_needs_worker(name: str, cu: ComputerUseRpcHook) -> bool {
+    match name {
+        "getLockedComputerUseStatus" | "prepareLockedComputerUseUninstall" | "refreshLockedComputerUseStatus" => cu.available,
+        _ => name.starts_with("ssh") || name.contains("RemoteAccess") || name == "startTailscale" ||
+            name == "getManagedLoopbackBootstrap" || name == "upsertForgePrWatch",
+    }
 }
 
 priv fn memory_needs_worker(body: hostdb.J) -> bool {
@@ -103,7 +111,7 @@ priv fn run_action(ctx: hostd_http_v3.ServerContext, job: ActionJob) -> str
 }
 
 priv fn action_worker(ctx: hostd_http_v3.ServerContext, jobs: std.sync.Channel<ActionJob>,
-    replies: std.sync.Channel<ActionReply>, move presence: DesktopPresenceState, move ra: DesktopRemoteAccessController, hook: ComputerUseRpcHook)
+    replies: std.sync.Channel<ActionReply>, move presence: DesktopPresenceState, move ra: DesktopRemoteAccessController)
     needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative,
         hostd_device_workspace.DeviceNative, oscrypto.Digests, hostdb.Zlib, hostd_core.CryptoNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
     loop {
@@ -121,7 +129,7 @@ priv fn action_worker(ctx: hostd_http_v3.ServerContext, jobs: std.sync.Channel<A
             let now = hostd_core.now_unix_ms()
             if now >= job.deadline { format_reply_err(job.id, "Desktop action expired before starting.") }
             else {
-                match dispatch_service_rpc(ctx, mut presence, hook, mut ra, name, payload, now) {
+                match dispatch_service_rpc(ctx, mut presence, mut ra, name, payload, now) {
                     .Ok(data) => format_reply_ok(job.id, data),
                     .Err(reason) => format_reply_err(job.id, reason),
                 }

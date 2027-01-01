@@ -142,9 +142,9 @@ test "desktop ipc remote access defaults, url rules, tailscale, and cu validatio
     assert parse_tailscale_status_json("{\"BackendState\":\"Stopped\"}").contains("\"daemon\":\"not-running\"")
 
     let ok_cu = hostdb.parse_json("{\"threadIds\":[\"t-1\",\"t-2\"]}")?
-    assert validate_cu_thread_ids(ok_cu) is .Ok(_)
+    assert hostd_http_v3.validate_cu_thread_ids(ok_cu) is .Ok(_)
     let bad_cu = hostdb.parse_json("{\"threadIds\":[\"t-1\",\"\"]}")?
-    assert validate_cu_thread_ids(bad_cu) is .Err(_)
+    assert hostd_http_v3.validate_cu_thread_ids(bad_cu) is .Err(_)
 }
 
 test "compound requests return to the IPC loop before a worker receives either action" {

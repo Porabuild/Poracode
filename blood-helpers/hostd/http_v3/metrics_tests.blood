@@ -24,12 +24,23 @@ test "direct peer policy rejects both relay markers and covers IPv6 loopback" {
             ctx.db.with_mutex { mut db => db.clean_shutdown() }
             ServerContext.release(move ctx)
         }
+        ctx.helpers_json = r#"{"execd":{"helperVersion":"legacy"}}"#
+        let direct = hostdb.parse_json(metrics_json(ctx, 1))?
+        assert (direct.copy_at("process").unsigned_at("rssBytes") ?? 0) > 0
+        let inventory = direct.copy_at("helpers")
+        assert inventory.copy_at("execd").is_text("helperVersion", "legacy")
+        assert inventory.copy_at("hostd").same(hostdb.parse_json(hostd_core.hello_json())?)
         let req = mk_test_req("GET", "/metrics", "/metrics", "", Map.new(), [])
         let response = route_request_with_peer(ctx, req.clone(), true, "::1", 1)
         assert response.status == 200
+        let .Some(digest) = oscrypto.sha256(response.body) else { assert false; return }
+        assert resp_hdr(response, "etag") == .Some("\"${std.enc.hex_str(digest)}\"")
         let metrics = hostdb.read_json(std.text.from_utf8_lossy(response.body)) ?? .Null
         assert (metrics.copy_at("process").unsigned_at("rssBytes") ?? 0) > 0
         assert metrics.copy_at("helpers").copy_at("hostd").has("helperVersion")
+        ctx.helpers_json = r#"{"hostd":{"helperVersion":"launcher"}}"#
+        let supplied = hostdb.parse_json(metrics_json(ctx, 1))?
+        assert supplied.copy_at("helpers").copy_at("hostd").is_text("helperVersion", "launcher")
         assert route_request_with_peer(ctx, req.clone(), false, "2001:db8::1", 1).status == 403
         for marker in ["rh-secret", "wrong"] {
             let relay = req.clone()
