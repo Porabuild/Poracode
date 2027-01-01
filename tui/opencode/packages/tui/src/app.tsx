@@ -14,7 +14,6 @@ import { ExitProvider, useExit } from "./context/exit"
 import { EpilogueProvider } from "./context/epilogue"
 import { epilogue, type SessionEpilogue } from "./util/presentation"
 import { Selection } from "./util/selection"
-import { initialTheme, terminalTiming } from "./util/terminal-timing"
 import {
   CliRenderEvents,
   createCliRenderer,
@@ -260,7 +259,8 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
     Effect.gen(function* () {
       const options = {
         externalOutputMode: "passthrough",
-        ...terminalTiming,
+        targetFps: 60,
+        debounceDelay: 16, // poracode: Coalesce resizes for one frame instead of OpenTUI's default 100 ms.
         gatherStats: false,
         exitOnCtrlC: false,
         useKittyKeyboard: {},
@@ -323,7 +323,8 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
       )
       renderer.once("destroy", () => shutdown.openUnsafe())
       yield* Effect.tryPromise(async () => {
-        const mode = handoff?.mode ?? (await initialTheme(renderer))
+        // poracode: Paint promptly on silent terminals. ThemeProvider handles late replies.
+        const mode = handoff?.mode ?? (await renderer.waitForThemeMode(80)) ?? "dark"
         if (renderer.isDestroyed) return
 
         await render(() => {

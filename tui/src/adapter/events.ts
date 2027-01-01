@@ -174,11 +174,14 @@ export class EventStreamHub {
     this.debug?.(`emit:${event.type}`);
     if (!this.controllers.size) return;
     const chunk = this.encode(event);
+    const size = streamStrategy.size(chunk);
     for (const controller of this.controllers.keys()) {
       try {
         // A failed reader reconnects and reloads authoritative history. Never
         // discard individual deltas and leave a silently incomplete transcript.
-        if ((controller.desiredSize ?? 0) < streamStrategy.size(chunk)) {
+        // An empty queue can accept one oversized event, including a direct read.
+        const desired = controller.desiredSize ?? 0;
+        if (desired < BACKLOG_BYTES && desired < size) {
           controller.error(new Error("Event stream backlog exceeded"));
           this.remove(controller);
           continue;

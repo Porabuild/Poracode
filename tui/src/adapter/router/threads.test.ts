@@ -1,3 +1,5 @@
+import { parseBoundedThreadListPage } from "@/shared/remote/clientBoundedReads";
+import { encodeCatalogThreadPaintCursor } from "@/shared/remote/catalogReadContract";
 import { expect, test } from "bun:test";
 import * as S from "./test-support";
 import { remoteProjectSchema } from "@/shared/remote/protocol/resources";
@@ -338,49 +340,37 @@ test("a completed subagent does not subscribe on load", async () => {
 });
 
 test("session list cursor round-trips across two host pages", async () => {
-  const pages = [
-    {
-      threads: [
-        {
-          id: "t-new",
-          title: "new",
-          agentKind: "codex",
-          projectId: "project-1",
-          presentationMode: "gui",
-          config: {},
-          archived: false,
-          createdAt: "2024-01-02T00:00:00Z",
-          updatedAt: "2024-01-02T00:00:00Z",
-        },
-      ],
-      nextCursor: "host-c1",
-    },
-    {
-      threads: [
-        {
-          id: "t-old",
-          title: "old",
-          agentKind: "codex",
-          projectId: "project-1",
-          presentationMode: "gui",
-          config: {},
-          archived: false,
-          createdAt: "2024-01-01T00:00:00Z",
-          updatedAt: "2024-01-01T00:00:00Z",
-        },
-      ],
-      nextCursor: null,
-    },
-  ];
-  let calls = 0;
-  const cursors: (string | undefined)[] = [];
+  const firstRow = S.forkThread({
+    id: "t-new",
+    attention: "none",
+    canResumeWithConfig: false,
+    done: false,
+    starred: false,
+  });
+  const cursor = encodeCatalogThreadPaintCursor({
+    order: "updated",
+    updatedAt: firstRow.updatedAt,
+    id: firstRow.id,
+  });
+  const requests: { cursor?: string; after?: unknown }[] = [];
   const client = S.promptClient({
-    boundedThreadListPage: async (options: { cursor?: string }) => {
-      calls += 1;
-      cursors.push(options.cursor);
-      return { page: pages[calls - 1]!, reads: { page: calls - 1 } };
+    boundedThreadListPage: async (options: { cursor?: string; after?: unknown }) => {
+      requests.push(options);
+      return parseBoundedThreadListPage(
+        {
+          reads: "bounded-v1",
+          threads: [options.cursor ? { ...firstRow, id: "t-old" } : firstRow],
+          runtimeSummariesByThread: {},
+          nextCursor: options.cursor ? null : cursor,
+        },
+        {
+          mode: "page",
+          order: "updated",
+          cursorProvided: !!options.cursor,
+          strict: options.after !== undefined,
+        },
+      );
     },
-    agentStatuses: async () => ({ windows: [], wsl: [] }),
   });
   const { value } = S.router(client);
   const first = await value.handle(new Request("http://poracode.invalid/api/session"));
@@ -394,46 +384,22 @@ test("session list cursor round-trips across two host pages", async () => {
   );
   const secondBody = await second.json();
   expect(secondBody.data).toHaveLength(1);
-  expect(cursors[0]).toBeUndefined();
-  expect(cursors[1]).toBe("host-c1");
+  expect(requests[0]?.cursor).toBeUndefined();
+  expect(requests[1]).toMatchObject({ cursor, after: { reads: "bounded-v1" } });
+  expect(secondBody.data[0].id).toBe("ses_t-old");
 });
 
 test("a cachedThreadById miss pages onward until the thread is found", async () => {
   const pages = [
-    {
-      threads: [
-        {
-          id: "t-new",
-          agentKind: "codex",
-          projectId: "project-1",
-          presentationMode: "gui",
-          config: {},
-          archived: false,
-          createdAt: "",
-          updatedAt: "",
-        },
-      ],
-      nextCursor: "c1",
-    },
-    {
-      threads: [
-        {
-          id: "t-old",
-          agentKind: "codex",
-          projectId: "project-1",
-          presentationMode: "gui",
-          config: {},
-          archived: false,
-          createdAt: "",
-          updatedAt: "",
-        },
-      ],
-      nextCursor: null,
-    },
+    { threads: [S.forkThread({ id: "t-new" })], nextCursor: "c1" },
+    { threads: [S.forkThread({ id: "t-old" })], nextCursor: null },
   ];
   let calls = 0;
   const client = S.promptClient({
-    boundedThreadListPage: async () => ({ page: pages[calls++]!, reads: {} }),
+    boundedThreadListPage: async () => ({
+      negotiation: "bounded",
+      page: { ...pages[calls++]!, reads: "bounded-v1" },
+    }),
     agentStatuses: async () => ({ windows: [], wsl: [] }),
   });
   const { value } = S.router(client);
@@ -451,10 +417,10 @@ test("a session beyond page one loads its details and messages and shares comple
   let turns = 0;
   const client = S.promptClient({
     boundedThreadListPage: async ({ cursor }: { cursor?: string }) => ({
+      negotiation: "bounded",
       page: cursor
-        ? { threads: [S.forkThread({ id: "older" })] }
-        : { threads: [S.forkThread()], nextCursor: "c1" },
-      reads: {},
+        ? { reads: "bounded-v1", nextCursor: null, threads: [S.forkThread({ id: "older" })] }
+        : { reads: "bounded-v1", threads: [S.forkThread()], nextCursor: "c1" },
     }),
     threadCompletedTurns: async () => {
       turns++;
@@ -483,4 +449,48 @@ test("a session beyond page one loads its details and messages and shares comple
     "msg_entry",
   );
   expect(turns).toBe(1);
+});
+
+test("virtual session resolution walks the catalog once and a real ID on a later page wins", async () => {
+  let calls = 0;
+  let real = false;
+  const { value } = S.router(
+    S.promptClient({
+      boundedThreadListPage: async ({ cursor }: { cursor?: string }) => {
+        calls++;
+        return {
+          negotiation: "bounded",
+          page: {
+            reads: "bounded-v1",
+            threads: cursor
+              ? real
+                ? [S.forkThread({ id: "thread-1__task", title: "Real" })]
+                : []
+              : [S.forkThread()],
+            nextCursor: cursor ? null : "second",
+          },
+        };
+      },
+      threadRuntimeItemsPage: async () => ({
+        items: [
+          {
+            id: "task",
+            type: "tool_call",
+            state: "completed",
+            payload: { name: "Task", title: "Virtual", isSubAgent: true, status: "success" },
+            streams: {},
+          },
+        ],
+        nextCursor: null,
+      }),
+    }),
+  );
+  const url = "http://poracode.invalid/api/session/ses_thread-1__task";
+  expect((await (await value.handle(new Request(url))).json()).data.title).toBe("Virtual");
+  expect(calls).toBe(2);
+  real = true;
+  expect((await (await value.handle(new Request(url))).json()).data.title).toBe("Real");
+  expect(calls).toBe(4);
+  await value.handle(new Request(url + "/message"));
+  expect(calls).toBe(6);
 });

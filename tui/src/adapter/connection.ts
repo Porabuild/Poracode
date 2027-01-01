@@ -467,7 +467,7 @@ export function connectRemoteSocket(
     timer: ReturnType<typeof setTimeout>;
   }> = [];
   let stopped = false;
-  let cancelDelay: (() => void) | undefined;
+  let cancelWait: (() => void) | undefined;
 
   // `!command` dev shells opt into live PTY bytes per shell — high-volume
   // frames only stream to clients that sent `terminal-watch`. Re-sent after
@@ -548,10 +548,12 @@ export function connectRemoteSocket(
             clearTimeout(timer);
             resolve();
           };
+          cancelWait = finish;
           websocket.onopen = finish;
           websocket.onerror = finish;
           websocket.onclose = finish;
         });
+        cancelWait = undefined;
         if (stopped) break;
         if (websocket.readyState !== WebSocket.OPEN)
           throw new Error("Poracode event socket failed to open");
@@ -569,17 +571,19 @@ export function connectRemoteSocket(
           REMOTE_SOCKET_POLICY.healthPingIntervalMs,
         );
         let resyncIssued = false;
+        const resyncAndClose = () => {
+          seen.clear();
+          resyncIssued = true;
+          onResync();
+          websocket.close();
+        };
         await new Promise<void>((resolve) => {
           websocket.onmessage = (message) => {
             if (stopped || resyncIssued || socket !== websocket) return;
             const parsed = client.tryParseSocketMessage(String(message.data));
             if (!parsed) {
               onFrame?.({ type: "invalid", hasSequence: false, omittedRuntimeThreadCount: 0 });
-              seen.clear();
-              resyncIssued = true;
-              onResync();
-              websocket.close();
-              return;
+              return resyncAndClose();
             }
             const eventType =
               parsed.type === "event" ? stringValue(record(parsed.event).type) : undefined;
@@ -604,22 +608,14 @@ export function connectRemoteSocket(
               return;
             }
             if (parsed.type === "resync-required") {
-              seen.clear();
-              resyncIssued = true;
-              onResync();
-              websocket.close();
-              return;
+              return resyncAndClose();
             }
             if (parsed.type === "event") {
               const space = parsed.space ?? "loopback";
               const previous = seen.get(space);
               if (previous !== undefined && parsed.seq <= previous) return;
               if (previous !== undefined && parsed.seq !== previous + 1) {
-                seen.clear();
-                resyncIssued = true;
-                onResync();
-                websocket.close();
-                return;
+                return resyncAndClose();
               }
               seen.set(space, parsed.seq);
               onEvent(parsed.event);
@@ -643,12 +639,12 @@ export function connectRemoteSocket(
       if (stopped) break;
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, reconnect.nextDelay());
-        cancelDelay = () => {
+        cancelWait = () => {
           clearTimeout(timer);
           resolve();
         };
       });
-      cancelDelay = undefined;
+      cancelWait = undefined;
     }
   };
 
@@ -659,7 +655,7 @@ export function connectRemoteSocket(
     unwatchTerminal,
     dispose() {
       stopped = true;
-      cancelDelay?.();
+      cancelWait?.();
       watchedTerminals.clear();
       terminalListeners.clear();
       interestWaiters.forEach((waiter) => {

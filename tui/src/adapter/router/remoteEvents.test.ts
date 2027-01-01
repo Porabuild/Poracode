@@ -1,3 +1,5 @@
+import type { RouterContext } from "./context";
+import { createRemoteEvents } from "./remoteEvents";
 import { expect, test } from "bun:test";
 import * as S from "./test-support";
 import { agentStatusSchema } from "@/shared/contracts";
@@ -224,30 +226,125 @@ test("a duplicate turn.started emits one session.execution.started", async () =>
 
 test("refreshing a thread on a later page renames it without a false deletion", async () => {
   let title = "Before";
+  let inventories = 0;
+  let pages = 0;
   const { events, value } = S.router(
     S.promptClient({
-      boundedThreadListPage: async ({ cursor }: { cursor?: string }) => ({
-        page: cursor
-          ? { threads: [S.forkThread({ id: "older", title })] }
-          : { threads: [S.forkThread()], nextCursor: "c1" },
-        reads: {},
-      }),
+      boundedProjectListPage: async () => {
+        inventories++;
+        return { projects: [S.forkProject()] };
+      },
+      boundedThreadListPage: async ({ cursor }: { cursor?: string }) => {
+        pages++;
+        return {
+          negotiation: "bounded",
+          page: cursor
+            ? {
+                reads: "bounded-v1",
+                nextCursor: null,
+                threads: [S.forkThread({ id: "older", title })],
+              }
+            : { reads: "bounded-v1", threads: [S.forkThread()], nextCursor: "c1" },
+        };
+      },
     }),
   );
   await value.handle(new Request("http://poracode.invalid/api/session/ses_older"));
   const reader = events.subscribe().body!.getReader();
   try {
     await reader.read();
+    const initialPages = pages;
+    const initialInventories = inventories;
     title = "After";
     value.handleRemoteEvent({ type: "remote-threads-changed", threadIds: ["older"] });
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("session.renamed");
+    expect(pages).toBe(initialPages + 2);
+    expect(inventories).toBe(initialInventories + 1);
     value.handleRemoteEvent({
       type: "remote-threads-changed",
       threadIds: ["older"],
       deleted: true,
     });
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("session.deleted");
+    expect(pages).toBe(initialPages + 2);
+    expect(inventories).toBe(initialInventories + 1);
   } finally {
     events.dispose();
   }
+});
+
+test("a truncated catalog never implies deletion, but a subsequent explicit deletion evicts the row", async () => {
+  let scanning = false;
+  let calls = 0;
+  let projects = 0;
+  const { events, value } = S.router(
+    S.promptClient({
+      boundedProjectListPage: async () => {
+        projects++;
+        return { projects: [S.forkProject()] };
+      },
+      boundedThreadListPage: async () => {
+        calls++;
+        return {
+          negotiation: "bounded",
+          page: {
+            reads: "bounded-v1",
+            threads: scanning ? [] : [S.forkThread()],
+            nextCursor: scanning ? String(calls) : null,
+          },
+        };
+      },
+    }),
+  );
+  const url = "http://poracode.invalid/api/session/ses_thread-1";
+  await value.handle(new Request(url));
+  const reader = events.subscribe().body!.getReader();
+  try {
+    await reader.read();
+    const start = projects;
+    scanning = true;
+    calls = 0;
+    const change = { type: "remote-threads-changed", threadIds: ["thread-1"] };
+    value.handleRemoteEvent(change);
+    value.handleRemoteEvent({ ...change, deleted: true });
+    const event = await reader.read();
+    expect(new TextDecoder().decode(event.value)).toContain("session.deleted");
+    expect(calls).toBe(10);
+    expect(projects).toBe(start + 1);
+    scanning = false;
+    value.handleRemoteEvent(change);
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("session.created");
+    expect(projects).toBe(start + 1);
+  } finally {
+    events.dispose();
+  }
+});
+
+test("failed refresh metadata cannot restore a deleted thread or prevent eviction", async () => {
+  const thread = S.forkThread();
+  const threadCache = new Map([[thread.id, thread]]);
+  const page = Promise.withResolvers<void>();
+  const ctx = {
+    threadCache,
+    input: { events: { resync: () => {} } },
+    async findThreadsById() {
+      await page.promise;
+      threadCache.set(thread.id, thread);
+      return { matches: new Map([[thread.id, thread]]), exhausted: true };
+    },
+    async projectInventory() {
+      throw new Error("offline");
+    },
+    async statusListNow() {
+      throw new Error("unavailable");
+    },
+  } as unknown as RouterContext;
+  const { refreshChangedThreads } = createRemoteEvents(ctx);
+  const refresh = refreshChangedThreads([thread.id]).catch(async () => {
+    await expect(refreshChangedThreads([thread.id], true)).rejects.toThrow("unavailable");
+  });
+  await Bun.sleep(0);
+  page.resolve();
+  await refresh;
+  expect(threadCache.has(thread.id)).toBe(false);
 });

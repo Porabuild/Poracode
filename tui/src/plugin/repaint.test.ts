@@ -1,4 +1,14 @@
-import { expect, test } from "bun:test";
+import "../../opencode/packages/tui/test/preload";
+import * as core from "@opentui/core";
+import { run } from "@opencode/tui";
+import { Global } from "@opencode/util/global";
+import { Effect, FileSystem } from "effect";
+import { tmpdir } from "../../opencode/packages/tui/test/fixture/fixture";
+import {
+  createEventStream,
+  createFetch,
+} from "../../opencode/packages/tui/test/fixture/tui-client";
+import { expect, spyOn, test } from "bun:test";
 import { createTestRenderer } from "@opentui/core/testing";
 import { registerRepaint } from "./repaint";
 
@@ -44,18 +54,39 @@ test("a renderer resize clears the screen, forces a full repaint, and requests a
   }
 });
 
-test("startup budgets a frame for resize and falls back when a terminal omits its theme", async () => {
-  const { initialTheme, terminalTiming } =
-    await import("../../opencode/packages/tui/src/util/terminal-timing");
-  expect(terminalTiming.debounceDelay).toBeGreaterThan(0);
-  expect(terminalTiming.debounceDelay).toBeLessThanOrEqual(1000 / terminalTiming.targetFps);
-  expect(
-    await initialTheme({
-      waitForThemeMode: async (timeout) => {
-        expect(timeout).toBeLessThanOrEqual(100);
-        return null;
-      },
-    }),
-  ).toBe("dark");
-  expect(await initialTheme({ waitForThemeMode: async () => "light" })).toBe("light");
+test("app startup configures a one-frame resize debounce and a short theme probe", async () => {
+  await using state = await tmpdir();
+  const { renderer } = await createTestRenderer({ width: 80, height: 24 });
+  const create = spyOn(core, "createCliRenderer").mockResolvedValue(renderer);
+  const theme = spyOn(renderer, "waitForThemeMode").mockImplementation(async () => {
+    // Exit through the real startup cancellation path before mounting the UI.
+    renderer.destroy();
+    return null;
+  });
+  try {
+    await Effect.runPromise(
+      run({
+        app: { name: "poracode", version: "test", channel: "test" },
+        args: {},
+        server: {
+          endpoint: { url: "http://test/" },
+          fetch: createFetch(undefined, createEventStream()).fetch,
+        },
+        config: { get: async () => ({}), update: async () => ({}) },
+        packages: { prepare: async () => ({ directory: "" }) },
+        plugins: { local: false, server: false },
+      }).pipe(
+        Effect.provide(Global.layerWith({ state: state.path })),
+        Effect.provide(FileSystem.layerNoop({})),
+      ),
+    );
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ targetFps: 60, debounceDelay: 16 }),
+    );
+    expect(theme).toHaveBeenCalledWith(80);
+  } finally {
+    create.mockRestore();
+    theme.mockRestore();
+    renderer.destroy();
+  }
 });

@@ -15,7 +15,7 @@ import type {
   ThreadStatus,
   canonicalRequestTypeSchema,
 } from "@/shared/contracts";
-import type { RemoteDesktopClient } from "@/shared/remote/client";
+import type { RemoteDesktopClient, RemoteBoundedReadsProof } from "@/shared/remote/client";
 import type { RemoteAgentStatuses, RemoteProject } from "@/shared/remote";
 import type { PersistedCompletedTurn, PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import type { PermissionOption } from "../permissions";
@@ -27,6 +27,8 @@ import type { CrewMemberSelection, SavedCrew, ThreadCrewBinding } from "@/shared
 import type { CrewResult, CrewSaveResult, CrewState } from "./crewFacade";
 import type { CrewModelChoice, CrewPick } from "./crews";
 import type { LaunchRepositoryChoice, RepositoryStatus } from "./repositories";
+
+export type ThreadContinuation = { cursor: string; after: RemoteBoundedReadsProof };
 
 export interface RouterInput {
   bootstrap: TuiBootstrap;
@@ -121,6 +123,9 @@ export interface RouterContext {
   threadCache: Map<string, Thread>;
 
   // Mutable scalars shared across modules — assigned through ctx.
+  historyContinuation:
+    | { threadId: string; cursor: string; turns: readonly PersistedCompletedTurn[] }
+    | undefined;
   currentSession: string | undefined;
   project: RemoteProject | undefined;
   statuses: RemoteAgentStatuses | undefined;
@@ -153,13 +158,25 @@ export interface RouterContext {
     currentProject: RemoteProject,
   ) => SessionInfo;
   collectThreads: (page: { threads: Thread[] }) => void;
-  threadListPage: (continuation?: { cursor: string; after: unknown }) => Promise<{
+  threadListPage: (continuation?: ThreadContinuation) => Promise<{
     threads: Thread[];
-    next?: { cursor: string; after: unknown };
+    next?: ThreadContinuation;
+    hasMore: boolean;
   }>;
+  walkThreadPages: (visit: (threads: Thread[]) => boolean) => Promise<boolean>;
+  findThreadsById: (
+    ids: Iterable<string>,
+    stopWhen?: (thread: Thread) => boolean,
+  ) => Promise<{ matches: Map<string, Thread>; exhausted: boolean }>;
   findThreadById: (rawId: string) => Promise<Thread | undefined>;
-  encodeThreadCursor: (next: { cursor: string; after: unknown }) => string;
-  decodeThreadCursor: (value: string | null) => { cursor: string; after: unknown } | undefined;
+  readThread: (rawId: string) => Promise<Thread | undefined>;
+  resolveSessionThread: (session: string) => Promise<{
+    remoteThread?: Thread;
+    parent?: Thread;
+    itemId?: string;
+  }>;
+  encodeThreadCursor: (next: ThreadContinuation) => string;
+  decodeThreadCursor: (value: string | null) => ThreadContinuation | undefined;
 
   // catalog.ts
   resolveProject: () => Promise<RemoteProject>;

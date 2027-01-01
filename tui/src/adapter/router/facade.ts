@@ -29,10 +29,10 @@ export function createFacade(ctx: RouterContext) {
     toSession,
     listThreadItems,
     isGuiThread,
-    guiThreads,
+    readThread,
     statusListNow,
     visibleThread,
-    threadListPage,
+    walkThreadPages,
     listThreads,
     cachedThreadById,
   } = ctx;
@@ -275,8 +275,7 @@ export function createFacade(ctx: RouterContext) {
   // projection — every bounded page — in the SessionTransferData shape the
   // generated client expects.
   const exportSession = async (session: string, remoteThread?: Thread) => {
-    const thread =
-      remoteThread ?? (await guiThreads()).find((value) => value.id === threadId(session));
+    const thread = remoteThread ?? (await readThread(threadId(session)));
     if (!thread) throw new Error(`Unknown session: ${session}`);
     await input.setThreadInterests([thread.id]);
     const messages = [];
@@ -444,19 +443,16 @@ export function createFacade(ctx: RouterContext) {
     const currentProject = await resolveProject();
     const statusList = await statusListNow();
     const output: Thread[] = [];
-    let continuation: { cursor: string; after: unknown } | undefined;
-    for (let page = 0; page < 10; page += 1) {
-      const result = await threadListPage(continuation);
-      for (const thread of result.threads)
+    await walkThreadPages((threads) => {
+      for (const thread of threads)
         if (
           isGuiThread(thread, statusList) &&
           thread.projectId === currentProject.id &&
           thread.archived
         )
           output.push(thread);
-      continuation = result.next;
-      if (!continuation) break;
-    }
+      return false;
+    });
     return output;
   };
   // Provider session actions — the host exposes per-thread actions a client

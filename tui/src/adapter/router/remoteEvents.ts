@@ -25,15 +25,23 @@ export function createRemoteEvents(ctx: RouterContext) {
     applyBackgroundTasks,
     subagentKey,
     unsubscribeSubagent,
-    agentStatuses,
+    statusListNow,
     handleAgentStatusEvent,
     directoryOf,
     isGuiThread,
-    threadListPage,
+    findThreadsById,
     pendingRequestKey,
     rememberPendingRequest,
     input,
   } = ctx;
+  // Apply catalog events in arrival order so an older pending page cannot repopulate a deletion.
+  let refresh = Promise.resolve();
+  const resetThread = (id: string) => {
+    if (ctx.historyContinuation?.threadId === id) ctx.historyContinuation = undefined;
+    pendingReverts.delete(sessionId(id));
+    input.resetThread(id);
+    input.events.resync();
+  };
   const handleRemoteEvent = (event: unknown) => {
     const value = record(event);
     if (
@@ -46,9 +54,7 @@ export function createRemoteEvents(ctx: RouterContext) {
     }
     if (value.type === "thread-reset" && typeof value.threadId === "string") {
       states.delete(value.threadId);
-      pendingReverts.delete(sessionId(value.threadId));
-      input.resetThread(value.threadId);
-      input.events.resync();
+      resetThread(value.threadId);
       return;
     }
     if (value.type === "thread-pending-steer" && typeof value.threadId === "string") {
@@ -76,11 +82,7 @@ export function createRemoteEvents(ctx: RouterContext) {
         unsubscribeSubagent(value.threadId, itemEvent.itemId);
       // A checkpoint revert truncates the transcript on the host — drop the
       // per-session runtime state and resync like a thread-reset.
-      if (itemEvent.type === "runtime.truncated") {
-        pendingReverts.delete(sessionId(value.threadId));
-        input.resetThread(value.threadId);
-        input.events.resync();
-      }
+      if (itemEvent.type === "runtime.truncated") resetThread(value.threadId);
       // background_tasks.changed replaces the thread's task list — diff for
       // shell.created/deleted emissions.
       // A completed turn finalizes the file checkpoint captured for the
@@ -93,9 +95,9 @@ export function createRemoteEvents(ctx: RouterContext) {
     }
     const changed = remoteThreadsChangedEventSchema.safeParse(event);
     if (changed.success) {
-      void refreshChangedThreads(changed.data.threadIds, changed.data.deleted).catch(() =>
-        input.events.resync(),
-      );
+      refresh = refresh
+        .then(() => refreshChangedThreads(changed.data.threadIds, changed.data.deleted))
+        .catch(() => input.events.resync());
       return;
     }
     const status = threadStatusSchema.safeParse(value.status);
@@ -185,31 +187,31 @@ export function createRemoteEvents(ctx: RouterContext) {
   async function refreshChangedThreads(threadIds: readonly string[], deleted = false) {
     const previous = new Map(threadIds.map((id) => [id, threadCache.get(id)]));
     if (!previous.size) return;
-    const [first, projectsPage] = await Promise.all([
-      deleted ? undefined : threadListPage(),
-      input.client.boundedProjectListPage({ mode: "inventory", projectLimit: 100 }),
-    ]);
-    // Follow the same bounded continuation as findThreadById, once per batch.
-    // A missing row on a partial page isn't evidence of deletion.
-    const current = new Map<string, Thread>();
-    let page = first;
-    for (let count = 1; page; count++) {
-      for (const thread of page.threads)
-        if (previous.has(thread.id)) current.set(thread.id, thread);
-      if (current.size === previous.size || !page.next || count >= 10) break;
-      page = await threadListPage(page.next);
+    // Finish the cache-writing scan before a metadata failure can release the
+    // next refresh. Explicit deletion must also survive a failed status read.
+    const { matches, exhausted } = deleted
+      ? { matches: new Map<string, Thread>(), exhausted: true }
+      : await findThreadsById(previous.keys());
+    if (exhausted) {
+      for (const [id, before] of previous) {
+        if (matches.has(id) || (!deleted && threadCache.get(id) !== before)) continue;
+        threadCache.delete(id);
+        if (ctx.historyContinuation?.threadId === id) ctx.historyContinuation = undefined;
+      }
     }
-    const statusList =
-      typeof input.client.agentStatuses === "function" ? await agentStatuses() : [];
-    const projects = new Map(projectsPage.projects.map((value) => [value.id, value]));
+    const [projects, statusList] = await Promise.all([
+      deleted ? undefined : ctx.projectInventory(),
+      statusListNow(),
+    ]);
     for (const [id, before] of previous) {
-      const after = current.get(id);
-      if (!after && page?.next) continue;
-      if (!after && threadCache.get(id) === before) threadCache.delete(id);
+      const after = matches.get(id);
+      if (!after && !exhausted) continue;
       const beforeVisible = before !== undefined && isGuiThread(before, statusList);
       const afterVisible = after !== undefined && isGuiThread(after, statusList);
       const sessionID = sessionId(id);
-      const changedProject = after ? projects.get(after.projectId) : undefined;
+      const changedProject = after
+        ? (projects?.get(after.projectId) ?? (await ctx.projectById(after.projectId)))
+        : undefined;
       const eventLocation = {
         location: {
           directory: changedProject

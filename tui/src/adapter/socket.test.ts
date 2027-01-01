@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { REMOTE_SOCKET_POLICY } from "@/shared/remote/socketPolicy";
+import { expect, spyOn, test } from "bun:test";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
 import { connectRemoteSocket } from "./connection";
 
@@ -50,6 +51,46 @@ test("invalid frames resync once and replay interests and terminal watches once 
     expect(messages).toEqual([...subscription, ...subscription]);
   } finally {
     socket.dispose();
+    await server.stop(true);
+  }
+});
+
+test("dispose cancels the handshake timer before a pending upgrade completes", async () => {
+  const pending = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      pending.resolve();
+      return response.promise;
+    },
+  });
+  const client = {
+    websocketTicket: async () => "ticket",
+    websocketUrl: () => `ws://127.0.0.1:${server.port}/`,
+  } as unknown as RemoteDesktopClient;
+  const timers = spyOn(globalThis, "setTimeout");
+  const clear = spyOn(globalThis, "clearTimeout");
+  const socket = connectRemoteSocket(
+    client,
+    () => {},
+    () => {},
+  );
+  try {
+    await pending.promise;
+    const index = timers.mock.calls.findIndex(
+      ([, ms]) => ms === REMOTE_SOCKET_POLICY.connectTimeoutMs,
+    );
+    expect(index).toBeGreaterThanOrEqual(0);
+    const timer = timers.mock.results[index]!.value;
+    socket.dispose();
+    expect(clear).toHaveBeenCalledWith(timer);
+  } finally {
+    timers.mockRestore();
+    clear.mockRestore();
+    socket.dispose();
+    response.resolve(new Response(null, { status: 503 }));
     await server.stop(true);
   }
 });
