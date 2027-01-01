@@ -272,6 +272,15 @@ test "desktop tray chrome follows live system appearance without changing the us
     }
 }
 
+test "desktop tray startup with ready policy waits for the first Windows menu commit" {
+    let policy=DesktopPolicy {login:.Some(true),minimized:true}
+    let t=Tray {owned:true,startup:true,policy_ready:true,policy}
+    let reveal=tray_menu_reveal(mut t,0,false,0,{mut tray=>tray.generation=1},{=>4u32})
+    assert t.generation==1 && !reveal && t.available && t.hidden && !t.startup
+    assert !tray_menu_reveal(mut t,4,false,1,{mut _tray=>()},{=>assert false;0u32})
+    assert tray_menu_reveal(mut t,0,false,2,{mut _tray=>()},{=>assert false;0u32})
+}
+
 test "desktop tray startup waits for an asynchronous watcher only until its deadline" {
     let policy=DesktopPolicy {login:.Some(true),minimized:true}
     let t=Tray {startup:true,policy_ready:true,policy:policy.clone()}

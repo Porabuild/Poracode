@@ -14,7 +14,7 @@ static PCNoticePanel *fallbackPanel;
 static uint64_t panelHost;
 
 @implementation PCNoticePanel
-- (void)finish:(BOOL)clicked {
+- (void)finish:(BOOL)clicked notify:(BOOL)notify {
     if (!self.ticket) return;
     uint64_t ident=self.ticket;
     self.ticket=0;
@@ -22,10 +22,10 @@ static uint64_t panelHost;
     self.expiry=nil;
     [self orderOut:nil];
     self.contentView=nil;
-    if (panelHost) pc_notice_complete(panelHost,ident,clicked);
+    if (notify && panelHost) pc_notice_complete(panelHost,ident,clicked);
 }
-- (void)openThread:(id)sender { [self finish:YES]; }
-- (void)dismiss:(id)sender { [self finish:NO]; }
+- (void)openThread:(id)sender { [self finish:YES notify:YES]; }
+- (void)dismiss:(id)sender { [self finish:NO notify:YES]; }
 @end
 
 uint32_t pc_panel_open(uint64_t host) {
@@ -36,12 +36,16 @@ uint32_t pc_panel_open(uint64_t host) {
     }
 }
 void pc_panel_close(uint64_t ident) {
-    if (fallbackPanel.ticket==ident) [fallbackPanel finish:NO];
+    @autoreleasepool {
+        if (fallbackPanel.ticket==ident) [fallbackPanel finish:NO notify:NO];
+    }
 }
 void pc_panel_shutdown(void) {
-    panelHost=0;
-    [fallbackPanel finish:NO];
-    fallbackPanel=nil;
+    @autoreleasepool {
+        panelHost=0;
+        [fallbackPanel finish:NO notify:NO];
+        fallbackPanel=nil;
+    }
 }
 uint32_t pc_panel_show(uint64_t ident,const uint8_t *title,size_t n,const uint8_t *body,size_t length) {
     @autoreleasepool {
@@ -56,7 +60,7 @@ uint32_t pc_panel_show(uint64_t ident,const uint8_t *title,size_t n,const uint8_
             fallbackPanel.level=NSFloatingWindowLevel;
             fallbackPanel.hasShadow=YES;
         }
-        [fallbackPanel finish:NO];
+        [fallbackPanel finish:NO notify:YES];
         NSString *name=[[NSString alloc] initWithBytes:title length:n encoding:NSUTF8StringEncoding];
         NSString *message=[[NSString alloc] initWithBytes:body length:length encoding:NSUTF8StringEncoding];
         if (!name || !message) return 0;

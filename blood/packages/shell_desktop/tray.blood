@@ -49,7 +49,7 @@ priv fn tray_schedule(mut t:Tray,c:state.Connection,key:str,now:u64) {
 priv fn tray_rebuild(mut t:Tray,m:ui_app.Model,key:str,now:u64) needs {Installation} {
     let c=m.connection
     tray_schedule(mut t,c,key,now)
-    if t.due==0 || now<t.due {return}
+    if t.generation!=0 && (t.due==0 || now<t.due) {return}
     t.due=0
     let live=c.phase==.Live
     let same=t.epoch==c.epoch && t.socket==c.socket && live==t.live && t.generation!=0
@@ -112,14 +112,24 @@ priv fn tray_power(mut t:Tray,power:u32,now:u64,apply:(u32)->u32) {
     }
 }
 
+// Windows reports the icon as usable only after the first menu commit.
+priv fn tray_menu_reveal(mut t:Tray,flags:u32,linux:bool,now:u64,
+    rebuild:(mut Tray)->(),poll:()->u32)->bool {
+    let initial=t.generation==0
+    rebuild(mut t)
+    t.available=((if initial && t.generation!=0 {poll()} else {flags})&4)!=0
+    tray_reveal(mut t,linux,now)
+}
+
 priv fn tray_tick(mut t:Tray,mut m:ui_app.Model,mut sh:ui.Window,key:str,now:u64) -> bool
     needs {Installation,ui.WindowHost} {
     let flags=Installation.tray_poll()
     let changed=desktop_theme(mut m,flags&3)
     if !t.owned {return changed}
-    t.available=(flags&4)!=0
-    if tray_reveal(mut t,m.platform=="linux",now) {reveal_main(mut sh);changed=true}
-    tray_rebuild(mut t,m,if (flags&8)!=0 {""} else {key},now)
+    let reveal=tray_menu_reveal(mut t,flags,m.platform=="linux",now,
+        {mut tray=>tray_rebuild(mut tray,m,if (flags&8)!=0 {""} else {key},now)},
+        {=>Installation.tray_poll()})
+    if reveal {reveal_main(mut sh);changed=true}
     let activity=KeepAwakeActivity {
         working_thread_count:std.num.max(t.menu.working,t.activity.working_thread_count)
         computer_use_active:t.activity.computer_use_active

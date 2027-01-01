@@ -23,7 +23,15 @@ static IOPMAssertionID assertions[2];
 - (void)choose:(NSMenuItem *)sender {
     select_row([sender.representedObject unsignedIntValue], (uint32_t)sender.tag);
 }
-- (void)themeChanged:(NSNotification *)note { appearanceDirty=YES;theme_changed(); }
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                       change:(NSDictionary<NSKeyValueChangeKey,id> *)change context:(void *)context {
+    if (context == &appearance) {
+        appearanceDirty=YES;
+        theme_changed();
+        return;
+    }
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+}
 - (void)openURL:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
     NSString *url = [event paramDescriptorForKeyword:keyDirectObject].stringValue;
     if (url.length <= 8192 && [url.lowercaseString hasPrefix:@"poracode://"]) reopen();
@@ -112,9 +120,7 @@ static void platform_start(void) {
         appearanceDirty=YES;
         names=@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua];
         target=[PCDesktopTarget new];
-        NSDistributedNotificationCenter *center=NSDistributedNotificationCenter.defaultCenter;
-        [center addObserver:target selector:@selector(themeChanged:) name:@"AppleInterfaceThemeChangedNotification"
-            object:nil suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+        [NSApp addObserver:target forKeyPath:@"effectiveAppearance" options:0 context:&appearance];
         if (!standalone) return;
         listenForFocus();
         [NSAppleEventManager.sharedAppleEventManager setEventHandler:target
@@ -220,7 +226,7 @@ uint32_t pc_tray_login(uint32_t enabled) {
 }
 static void platform_stop(void) {
     @autoreleasepool {
-        [NSDistributedNotificationCenter.defaultCenter removeObserver:target];
+        [NSApp removeObserver:target forKeyPath:@"effectiveAppearance" context:&appearance];
         if (standalone) [NSAppleEventManager.sharedAppleEventManager removeEventHandlerForEventClass:kInternetEventClass andEventID:kAEGetURL];
         if (statusItem) [NSStatusBar.systemStatusBar removeStatusItem:statusItem];
         if (focusSource) {
