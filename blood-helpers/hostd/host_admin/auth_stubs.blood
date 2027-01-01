@@ -1,37 +1,74 @@
 namespace hostd_admin
 
-pub fn handle_auth_stub(action: str, command: hostdb.J) -> Result<hostdb.J, str> {
+priv fn auth_provider(svc: HostAdminService, command: hostdb.J)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let kind = req_nonempty_str(command, "agentKind", 128)?
+    for status in refresh_rows(svc, command)? {
+        if status.is_text("kind", kind) && status.is_true("installed") {
+            if opt_str(command, "runtime").is_some() { return .Err("The selected runtime does not support this login operation.") }
+            return .Ok(status.clone())
+        }
+    }
+    .Err("Provider is not installed in this environment. Run providers list or providers install.")
+}
+
+priv fn handle_auth(svc: HostAdminService, action: str, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    if action == "auth-accounts" || action == "auth-logout" {
+        let _ = req_nonempty_str(command, "agentKind", 128)?
+        return .Err(supervisor_unavailable(if action == "auth-accounts" { "manageAgentCredentials" } else { "logoutAcpAgent" }))
+    }
+    if action == "auth-methods" || action == "auth-login" {
+        let status = auth_provider(svc, command)?
+        let kind = status.text_at("kind")
+        let terminal = supervisor_host_providers.login_args(kind).is_some() && !status.is_text("envKind", "wsl")
+        if action == "auth-methods" {
+            return .Ok(hostdb.record([("provider", admin_provider_summary(status)), ("methods", hostdb.J.array()),
+                ("terminalLogin", .Bool(terminal)), ("terminalPreferred", .Bool(status.is_true("preferTerminalLogin"))),
+                ("logout", .Bool(status.is_true("authLogoutSupported")))]))
+        }
+        if !terminal || opt_str(command, "methodId").is_some() { return .Err("Unknown authentication method. Run auth methods <provider>.") }
+        let .Some(id) = oscrypto.uuid() else { return .Err("Login session unavailable.") }
+        let _ = call_supervisor(svc, "startAdminLogin", hostdb.record([("shellId", .Str("login-$id")),
+            ("startInHome", .Bool(true)), ("agentKind", .Str(kind))]))?
+        return .Ok(hostdb.record([("sessionId", .Str(id))]))
+    }
+    let id = req_nonempty_str(command, "sessionId", 64)?
+    let expired = "Login session expired. Run auth login again."
+    if !hostd_core.valid_uuid_v4(id) { return .Err(expired) }
+    let request = hostdb.record([("threadId", .Str("login-$id"))])
     match action {
-        "auth-methods" => {
-            let _ = req_nonempty_str(command, "agentKind", 200)?
-            .Err(supervisor_unavailable("refreshAgentStatuses"))
-        },
-        "auth-accounts" => {
-            let _ = req_nonempty_str(command, "agentKind", 200)?
-            .Err(supervisor_unavailable("manageAgentCredentials"))
-        },
-        "auth-login" => {
-            let _ = req_nonempty_str(command, "agentKind", 200)?
-            .Err(supervisor_unavailable("controlAcpAuthentication"))
-        },
-        "auth-logout" => {
-            let _ = req_nonempty_str(command, "agentKind", 200)?
-            .Err(supervisor_unavailable("logoutAcpAgent"))
-        },
         "auth-read" => {
-            let _ = req_nonempty_str(command, "sessionId", 200)?
-            if command.get("cursor").is_none() { return .Err("Missing cursor.") }
-            .Err(supervisor_unavailable("readTerminalSnapshot"))
+            let .Some(cursor) = command.unsigned_at("cursor") else { return .Err("Missing non-negative cursor.") }
+            let snapshot = call_supervisor(svc, "adminLoginRead", request)?
+            let data = snapshot.text_at("data")
+            let from = snapshot.unsigned_at("fromCursor") ?? 0
+            let skip = cursor.saturating_sub(from)
+            let units: u64 = 0
+            let start: u64 = 0
+            for ch in data.chars() {
+                if units >= skip { break }
+                let n = ch.to_u64()
+                units += if n > 65535 { 2 } else { 1 }
+                start += if n < 128 { 1 } else if n < 2048 { 2 } else if n < 65536 { 3 } else { 4 }
+            }
+            let out = hostdb.record([("data", .Str(data[start..data.len()].clone())),
+                ("finished", .Bool(snapshot.is_text("processState", "exited")))])
+            out.set("cursor", snapshot.copy_at("toCursor"))
+            if snapshot.has("exitCode") { out.set("exitCode", snapshot.copy_at("exitCode")) }
+            .Ok(out)
         },
         "auth-write" => {
-            let _ = req_nonempty_str(command, "sessionId", 200)?
-            let .Some(dv) = command.str_at("data") else { return .Err("Missing terminal input data.") }
-            if dv.len() > 16384 { return .Err("Terminal input exceeds 16384 bytes.") }
-            .Err(supervisor_unavailable("writeTerminal"))
+            let .Some(data) = command.str_at("data") else { return .Err("Missing data string.") }
+            if data.len() > 16384 { return .Err("Auth write payload exceeds 16 KiB.") }
+            request.set_text("data", data)
+            let _ = call_supervisor(svc, "adminLoginWrite", request)?
+            .Ok(hostdb.record([("accepted", .Bool(true))]))
         },
         "auth-close" => {
-            let _ = req_nonempty_str(command, "sessionId", 200)?
-            .Err(supervisor_unavailable("closeThreadConfirmed"))
+            let result = call_supervisor(svc, "adminLoginClose", request)?
+            if !(result is .Bool(true)) { return .Err(expired) }
+            .Ok(hostdb.record([("closed", .Bool(true))]))
         },
         _ => .Err("Unsupported auth action '$action'."),
     }

@@ -15,7 +15,7 @@ priv fn thread_operation(path: str) -> Option<(str, str)> {
 priv fn dispatch_v3_supervisor_routes(
     ctx: ServerContext, req: hostd_transport.HttpRequest, path: str, now: u64
 ) -> Option<hostd_transport.HttpResponse>
-    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
+    needs { hostd_core.FsNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
     if req.method == "GET" {
         if path == "/api/agent-statuses" { return .Some(inventory(ctx, req, "", now)) }
         if path.starts_with("/api/agents/") && path.ends_with("/slash-commands") && path.len() > 27 {
@@ -37,6 +37,7 @@ priv fn dispatch_v3_supervisor_routes(
         let (raw, op) = thread_operation(path)?
         method = match op {
             "send" => "sendThreadInput",
+            "steer/clear" => "clearPendingSteer",
             "steer/set" => "setPendingSteer",
             "interrupt" => "interruptThread",
             "close" => "closeThread",
@@ -49,7 +50,7 @@ priv fn dispatch_v3_supervisor_routes(
         let .Some(decoded) = hostd_transport.percent_decode_segment(raw) else { return .Some(bad_path_param(req)) }
         tid = decoded
     }
-    let body = if req.body.is_empty() && (method == "closeThread" || method == "interruptThread") {
+    let body = if req.body.is_empty() && (method == "clearPendingSteer" || method == "closeThread" || method == "interruptThread") {
         hostdb.J.object()
     } else { match parse_json_body(req) {
         .Ok(v) => v,
@@ -77,7 +78,7 @@ priv fn dispatch_v3_supervisor_routes(
         procedure_scope(method)
     } else if is_command || method == "startThread" || (thread_operation(path) is .Some((_, op)) && !op.starts_with("terminal/")) { "session:operate" }
     else { "terminal:operate" }
-    let (sid, _) = match require_auth(ctx, req, if scope.is_empty() { "session:read" } else { scope }, now) {
+    let (sid, scopes) = match require_auth(ctx, req, if scope.is_empty() { "session:read" } else { scope }, now) {
         .Ok(pair) => pair,
         .Err(r) => return .Some(r),
     }
@@ -88,9 +89,43 @@ priv fn dispatch_v3_supervisor_routes(
         return .Some(hostd_transport.error_response(403, "git_procedure_not_allowed", "Procedure is not available to remote clients.", req.keep_alive))
     }
     if scope != "session:read" && require_protocol_version(req) is .Err(r) { return .Some(r) }
-    let payload = if proc_call { body.copy_at("payload") } else { body.clone() }
+    let payload = if proc_call { if body.has("payload") { body.copy_at("payload") } else { hostdb.J.object() } } else { body.clone() }
     if !payload.is_object() {
         return .Some(hostd_transport.error_response(400, "invalid_request", "Expected an object.", req.keep_alive))
+    }
+    if proc_call && workspace_procedure(method) {
+        let .Some(raw) = hostd_generated.procedure_request_schema(method) else { return .Some(domain_err_response(procedure_invalid(), req.keep_alive)) }
+        let .Some(schema) = hostdb.read_json(raw) else { return .Some(domain_err_response(procedure_invalid(), req.keep_alive)) }
+        let .Some(valid) = domain_checked(schema, schema, payload) else { return .Some(domain_err_response(procedure_invalid(), req.keep_alive)) }
+        payload = valid
+        let manage = hostd_transport.has_scope(scopes, "projects:manage")
+        if method == "pluginCatalog" {
+            if !manage && payload.is_text("action", "add") && payload.copy_at("source").is_text("type", "local") {
+                return .Some(hostd_transport.error_response(403, "plugin_catalog_local_source_forbidden",
+                    "Adding a local plugin marketplace requires projects:manage scope.", req.keep_alive))
+            }
+            let target = payload.copy_at("target")
+            if target.owned_at("projectFsPath") is .Some(requested_path) {
+                let loc = hostd_repositories.derive_location(requested_path, std.os.target() is .Windows)
+                let authorized = if manage { requested_path.clone() } else {
+                    let .Ok(stored) = ctx.db.with_mutex { mut db => hostd_media.authorize_location(db, loc, false) } else {
+                        return .Some(hostd_transport.error_response(403, "project_location_not_registered",
+                            "Project location is not registered on this desktop.", req.keep_alive))
+                    }
+                    stored.text_at("path")
+                }
+                let .Some(real) = hostd_core.canonicalize_path(authorized) else { return .Some(domain_err_response(procedure_invalid(), req.keep_alive)) }
+                target.set_text("projectFsPath", real)
+                payload.set("target", target)
+            }
+        }
+        if payload.has("projectLocation") && !payload.copy_at("projectLocation").is_null() {
+            let include_home = scope != "session:read" || method == "listPlugins" || method == "refreshPlugins" || manage
+            match workspace_location(ctx, payload, include_home) {
+                .Ok(loc) => payload.set("projectLocation", loc),
+                .Err(err) => return .Some(domain_err_response(err, req.keep_alive)),
+            }
+        }
     }
     if !tid.is_empty() { payload.set_text("threadId", tid) }
     let launch = method == "startThread" || method == "ensureThreadRunning"
@@ -98,7 +133,7 @@ priv fn dispatch_v3_supervisor_routes(
     if hostd_repositories.require_runtime_route(payload, launch, mode) is .Err(err) {
         return .Some(domain_err_response(err, req.keep_alive))
     }
-    if launch || method == "sendThreadInput" || method == "setPendingSteer" {
+    if launch || method == "queueThreadFollowUp" || method == "sendThreadInput" || method == "setPendingSteer" {
         if hostd_repositories.require_config_model(payload, is_command || method == "setPendingSteer") is .Err(err) {
             return .Some(domain_err_response(err, req.keep_alive))
         }

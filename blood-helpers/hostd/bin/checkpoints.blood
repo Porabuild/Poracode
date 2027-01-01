@@ -1,0 +1,27 @@
+namespace hostd_bin
+
+// These substeps only accept instructions from the host, never remote
+// argument vectors. Snapshot refs and the temporary index belong to Git.
+priv fn checkpoint_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
+    let prefix = body.text_at("prefix")
+    let oid = body.text_at("oid")
+    match method {
+        "checkpointWrite" => .Ok(["update-ref"]),
+        "checkpointList" => .Ok(["for-each-ref", "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(contents)%00",
+            "refs/poracode/checkpoints/$prefix/", "refs/lightcode/checkpoints/$prefix/"]),
+        "checkpointDiff" => .Ok(["diff", "--name-status", "-M", body.text_at("base"), oid]),
+        "checkpointPrefix" => .Ok(["rev-parse", "--show-prefix"]),
+        "checkpointVerify" => .Ok(["rev-parse", "--verify", "--end-of-options", "$oid^{commit}"]),
+        "checkpointHead" => .Ok(["rev-parse", "--verify", "HEAD"]),
+        "checkpointConflicts" => .Ok(["ls-files", "--unmerged", "--", "."]),
+        "checkpointClearConflicts" => .Ok(["reset", "--quiet", "--", "."]),
+        "checkpointTree" => .Ok(["ls-tree", "--name-only", oid, "--", "."]),
+        "checkpointEmpty" => .Ok(["rm", "-r", "-f", "--quiet", "--ignore-unmatch", "--", "."]),
+        "checkpointFolder" => .Ok(["restore", "--no-recurse-submodules", "--source=$oid", "--staged", "--worktree", "--", "."]),
+        "checkpointUnstage" => .Ok(["reset", "--quiet", "HEAD", "--", "."]),
+        "checkpointClean" => .Ok(["clean", "-fd", "--", "."]),
+        "checkpointRestore" => .Ok(["read-tree", "--reset", "-u", "--no-recurse-submodules", oid]),
+        "checkpointReset" => .Ok(["reset", "--mixed", "--quiet", "--no-recurse-submodules", "HEAD"]),
+        _ => .Err(invalid("Invalid checkpoint operation.")),
+    }
+}

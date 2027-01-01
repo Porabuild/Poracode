@@ -84,6 +84,7 @@ pub struct ServeCtxInputs {
 
 pub fn build_server_context(
     move inp: ServeCtxInputs,
+    move owner_queue: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
     move auth_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
     move db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
     move bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
@@ -139,7 +140,7 @@ pub fn build_server_context(
         env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
         cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
         managed_ssh: std.sync.Shared.new_mutex(hostd_managed_ssh.ManagedSshService.new()),
-        removals: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
+        removals: move owner_queue,
         unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
         app_controls: app_controls_opt,
         computer_use_env: hostd_computer_use.ComputerUseEnvSnapshot.capture(),

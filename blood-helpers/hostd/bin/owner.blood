@@ -11,6 +11,7 @@ priv struct Owner {
     search: supervisor_host_core.BinarySearchSnapshot
     git_sequence: u64 = 0
     git: supervisor_host_workspace.GitAdmissionScheduler = supervisor_host_workspace.GitAdmissionScheduler.new(supervisor_host_workspace.GitAdmissionPolicy {})
+    finished_logins: Map<str, hostdb.J> = Map.new()
     sessions: Map<str, Session> = Map.new()
     scratch: Vec<u8> = Vec.filled<u8>(65536, 0)
 }
@@ -37,6 +38,8 @@ priv struct Session {
     opening: str = ""
     structured: bool = false
     immediate: bool = false
+    login_until: u64 = 0
+    login: bool = false
     agent: bool = false
     closing: bool = false
     deadline: u64 = 0
@@ -47,9 +50,18 @@ priv struct Session {
     pending: streams.LineBuffer = streams.LineBuffer.new(4194304)
     tail: Vec<u8> = []
     input: Vec<u8> = []
-    acknowledge: bool = false
+    ack_until: u64 = 0
+    steering_prompt: hostdb.J = .Null
+    held: Vec<str> = []
     sent: u64 = 0
     resumed: bool = false
+    working: bool = false
+    interrupting: bool = false
+    active_turn: str = ""
+    followups: Vec<hostdb.J> = []
+    followups_paused: bool = false
+    pending_steer: hostdb.J = .Null
+    steering_item: str = ""
     steer_ticket: u64 = 0
     steer_deadline: u64 = 0
     prompt: str = ""
@@ -100,6 +112,10 @@ priv fn spawn_pipe(
     .Ok(())
 }
 
+priv fn awaiting_write(s: Session) -> bool {
+    s.ack_until != 0 && !s.input.is_empty() && s.sent < s.ack_until
+}
+
 priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>) -> Result<Vec<str>, str>
     needs { provider_child.Native, std.sys.ProcSys, std.sys.Process } {
     if session.sent < session.input.len() {
@@ -119,6 +135,8 @@ priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>)
         }
     }
     let _ = pipe.process.read_available(true, mut scratch[0..65536]) catch { std.sys.IoError { .. } => 0u64 }
+    if awaiting_write(session) { return .Ok([]) }
+    if !session.held.is_empty() { return .Ok(std.mem.replace(mut session.held, [])) }
     let n = pipe.process.read_available(false, mut scratch[0..65536]) catch {
         std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => 0u64,
         _ => return .Err("Read failed."),
@@ -148,11 +166,13 @@ priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>)
 
 priv fn dispatch_job(
     ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
-    mut svc: supervisor_host_providers.ThreadSessionService, job: hostd_repositories.SupervisorRequest,
+    mut svc: supervisor_host_providers.ThreadSessionService, incoming: hostd_repositories.SupervisorRequest,
     mut ex: Executor, recovery: hostd_execd_recovery.ExecdClientConfig
 ) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
-    needs { hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
-    if job.deadline <= hostd_core.now_unix_ms() { return .Err(failed("Request expired.")) }
+    needs { std.sys.Random, hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if incoming.deadline <= hostd_core.now_unix_ms() { return .Err(failed("Request expired.")) }
+    let job = incoming.clone()
+    if login_request(mut owner, mut job, hostd_core.now_unix_ms())? is .Some(done) { return .Ok(.Some(done)) }
     match job.procedure {
         "probeMcpServer" | "beginMcpServerOauth" | "waitMcpServerOauth" | "getMcpOauthStatus" | "clearMcpServerOauth" =>
             mcp_operation(ctx, mut owner, mut pipes, job),
@@ -177,7 +197,7 @@ priv fn dispatch_job(
         },
         "forgeGetPrForBranch" => forge_lookup(ctx, mut owner, mut pipes, job),
         "getProviderUsage" => usage_refresh(ctx, mut owner, mut pipes, job),
-        "retireConfirmed" => {
+        "closeThreadConfirmed" | "retireConfirmed" => {
             let tid = job.payload.text_at("threadId")
             let key = "session:$tid"
             if !owner.sessions.contains(key) {
@@ -210,11 +230,14 @@ priv fn dispatch_job(
             launch.procedure = if job.payload.has("shellId") { "startShell" } else { "startThread" }
             start_session(ctx, mut owner, mut pipes, mut svc, launch, mut ex, recovery)
         },
-        "startShell" | "startThread" | "ensureThreadRunning" => start_session(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery),
+        "startAdminLogin" | "startShell" | "startThread" | "ensureThreadRunning" => start_session(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery),
+        "queueThreadFollowUp" | "getThreadFollowUpQueue" | "pauseThreadFollowUps" | "resumeThreadFollowUps" |
+        "removeQueuedThreadFollowUp" | "editQueuedThreadFollowUp" | "reorderQueuedThreadFollowUp" |
+        "steerQueuedThreadFollowUp" | "clearPendingSteer" |
         "readTerminalScrollback" | "readTerminalSnapshot" | "sendThreadInput" | "setPendingSteer" | "writeTerminal" | "resizeTerminal" | "closeThread" | "interruptThread" => {
             control_session(ctx, mut owner, mut svc, job)
         },
-        "getAgentStatuses" | "detectAgents" | "detectWindowsAgents" => {
+        "refreshAgentStatuses" | "getAgentStatuses" | "detectAgents" | "detectWindowsAgents" => {
             let statuses = inventory(ctx, mut owner, mut pipes)
             if job.procedure == "detectWindowsAgents" { return .Ok(.Some(statuses.copy_at("windows"))) }
             .Ok(.Some(statuses))
@@ -232,7 +255,7 @@ priv fn dispatch_job(
 }
 
 priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: SupervisorOptions, recovery: hostd_execd_recovery.ExecdClientConfig)
-    needs { hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, std.sys.Stdio, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { std.sys.Random, hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, std.sys.Stdio, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     defer hostd_http_v3.ServerContext.release(move ctx)
     defer ctx.removals.with_mutex { mut state => { state.supervisor.online = false } }
     let owner = Owner { options: options.clone(), search: options.search.clone() }
@@ -270,7 +293,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
     while !(ctx.shutdown.with_mutex { mut s => s }) {
         let clock = hostd_core.now_unix_ms()
         drive_automations(ctx, mut owner, mut pipes, mut svc, mut ex, recovery, clock, clock >= next_tick)
-        if clock >= next_tick { next_tick = clock + 1000 }
+        if clock >= next_tick { expire_logins(mut owner, clock); next_tick = clock + 1000 }
         let pending = ctx.removals.with_mutex { mut state => state.supervisor.pending.len() }
         for _ in 0..std.num.min(pending, 8u64) {
             let .Some(job) = ctx.removals.with_mutex { mut state => state.supervisor.take_request() } else { break }
@@ -321,13 +344,16 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
                 svc.cancel_steer(session.thread, "poracode-steer-${session.steer_ticket}")
                 uncertain_steer(ctx, session.steer_ticket)
                 session.steer_ticket = 0
+                session.steering_item = ""
+                session.steering_prompt = .Null
+                drain_follow_up(ctx, mut session, mut svc)
             }
             let keep = session.deadline == 0 || now < session.deadline
             if keep {
                 let sending = !session.input.is_empty()
                 let result = service_pipe(mut pipe, mut session, mut owner.scratch)
-                if session.acknowledge && sending && session.input.is_empty() && svc.active_generation(session.thread) is .Some(gen) {
-                    session.acknowledge = false
+                if session.ack_until != 0 && sending && !awaiting_write(session) && svc.active_generation(session.thread) is .Some(gen) {
+                    session.ack_until = 0
                     if svc.ack_outbound_write(session.thread, gen) is .Err(_) { keep = false }
                 }
                 if session.structured && !session.started && session.immediate {
@@ -337,6 +363,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
                     .Err(_) => { keep = false },
                     .Ok(lines) => {
                         for line in lines {
+                            if session.ack_until != 0 { session.held.push(line.clone()); continue }
                             progress = true
                             if session.one_shot {
                                 helper_finished(ctx, mut owner, mut session, line)

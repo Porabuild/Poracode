@@ -1,6 +1,7 @@
 namespace hostd_admin
 
 pub struct HostAdminService {
+    pub owner: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>
     pub enabled: bool = true
     pub base_dir: str
     pub hmac_secret: Vec<u8>
@@ -32,6 +33,7 @@ pub fn HostAdminService.new(
         return .Err("Failed initializing host admin revision secret.")
     }
     .Ok(HostAdminService {
+        owner: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
         enabled: true,
         base_dir: base_dir.clone(),
         hmac_secret,
@@ -48,6 +50,7 @@ pub fn HostAdminService.new(
 
 pub fn HostAdminService.share(svc: HostAdminService) -> HostAdminService {
     HostAdminService {
+        owner: svc.owner.share(),
         enabled: svc.enabled,
         base_dir: svc.base_dir.clone(),
         hmac_secret: svc.hmac_secret.clone(),
@@ -63,6 +66,7 @@ pub fn HostAdminService.share(svc: HostAdminService) -> HostAdminService {
 }
 
 pub fn HostAdminService.release(move svc: HostAdminService) {
+    std.sync.Shared.release_mutex(move svc.owner)
     std.sync.Shared.release_mutex(move svc.auth)
     std.sync.Shared.release_mutex(move svc.db)
     std.sync.Shared.release_mutex(move svc.bus)
@@ -95,15 +99,15 @@ pub fn HostAdminService.execute_command(
 
         "sessions-list" => svc.db.with_mutex { mut d => handle_sessions_list(mut d, command) },
         "sessions-inspect" => svc.db.with_mutex { mut d => handle_sessions_inspect(mut d, command) },
-        "sessions-stop" => svc.db.with_mutex { mut d => handle_sessions_stop(mut d, command) },
-        "sessions-update" => svc.db.with_mutex { mut d => svc.bus.with_mutex { mut b => handle_sessions_update(mut d, mut b, command, now_ms) } },
+        "sessions-stop" => handle_sessions_stop(svc, command) { tid => confirm_close(svc, tid) },
+        "sessions-update" => handle_sessions_update(svc, command, now_ms) { tid => confirm_close(svc, tid) },
 
         "sessions-export-start" => svc.exports.with_mutex { mut reg => svc.db.with_mutex { mut d => handle_export_start(mut reg, mut d, command, now_ms) } },
         "sessions-export-read" => svc.exports.with_mutex { mut reg => handle_export_read(mut reg, command, now_ms) },
         "sessions-export-cancel" => svc.exports.with_mutex { mut reg => handle_export_cancel(mut reg, command, now_ms) },
 
         "providers-inventory" => handle_providers_inventory(svc, command),
-        "providers-list" => .Err(supervisor_unavailable("refreshAgentStatuses")),
+        "providers-list" => live_providers(svc, command),
         "providers-catalog" => .Err(supervisor_unavailable("listAcpRegistry")),
         "providers-install" => handle_providers_install(command),
         "providers-drivers" => handle_providers_drivers(),
@@ -129,15 +133,15 @@ pub fn HostAdminService.execute_command(
         "plugins-list" | "plugins-refresh" | "catalogs-list" | "catalogs-add" |
         "catalogs-inspect" | "catalogs-refresh" | "catalogs-remove" |
         "package-inspect" | "package-install" | "package-update" |
-        "package-remove" | "plugin-enabled" => handle_plugins_stub(action, command),
+        "package-remove" | "plugin-enabled" => handle_plugins(svc, action, command),
 
         "plugin-accounts-list" | "plugin-account-select" | "plugin-account-logout" |
         "plugin-account-start" | "plugin-account-wait" | "mcp-auth-status" |
         "mcp-auth-logout" | "mcp-auth-start" | "mcp-auth-wait" |
-        "integration-auth-cancel" => handle_integrations_stub(svc, action, command),
+        "integration-auth-cancel" => handle_integrations(svc, action, command),
 
         "auth-methods" | "auth-accounts" | "auth-login" | "auth-logout" |
-        "auth-read" | "auth-write" | "auth-close" => handle_auth_stub(action, command),
+        "auth-read" | "auth-write" | "auth-close" => handle_auth(svc, action, command),
 
         _ => if action.starts_with("run-") {
             handle_runs_stub(action, command)
@@ -169,8 +173,8 @@ pub fn HostAdminService.execute_command_live(
     }
     let action = command.owned_at("action") ?? ""
     match action {
-        "sessions-stop" => handle_sessions_stop_live(mut sup, svc.db, svc.bus, command, now_ms),
-        "sessions-update" => handle_sessions_update_live(mut sup, svc.db, svc.bus, command, now_ms),
+        "sessions-stop" => handle_sessions_stop(svc, command) { tid => svc.retire_thread_runtime(mut sup, tid, now_ms) },
+        "sessions-update" => handle_sessions_update(svc, command, now_ms) { tid => svc.retire_thread_runtime(mut sup, tid, now_ms) },
         _ => svc.execute_command(command, endpoint_override, now_ms),
     }
 }

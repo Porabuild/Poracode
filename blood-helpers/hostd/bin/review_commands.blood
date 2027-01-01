@@ -1,0 +1,67 @@
+namespace hostd_bin
+
+// This is an internal helper lane. No caller supplies a program, URL,
+// host, CLI options or environment. Bodies are passed on stdin.
+priv fn review_command(request: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
+    let repo = request.text_at("repository")
+    let parts = repo.split("/")
+    if parts.len() != 2 { return .Err(invalid("Invalid repository.")) }
+    for part in parts {
+        if part.is_empty() || part.starts_with("-") || part == ".." || part == "." { return .Err(invalid("Invalid repository.")) }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !hostd_core.is_ascii_alnum(b) && b != 45 && b != 46 && b != 95 { return .Err(invalid("Invalid repository.")) }
+        }
+    }
+    let n = request.unsigned_at("prNumber") ?? 0
+    let fields = "number,state,title,url,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,reviewDecision,mergeable,mergeStateStatus,updatedAt,author,additions,deletions,labels,reviewRequests,statusCheckRollup"
+    let target = "github.com/$repo"
+    let op = request.text_at("operation")
+    match op {
+        "viewer" => .Ok(["api", "--hostname", "github.com", "user", "--jq", ".login"]),
+        "list" => {
+            let state = request.text_at("state")
+            if state != "open" && state != "all" && state != "closed" && state != "merged" { return .Err(invalid("Invalid pull request state.")) }
+            let args: Vec<str> = ["pr", "list", "--repo", target, "--state", state.clone(), "--limit", "100", "--json", fields]
+            if state == "closed" { args.push("--search"); args.push("is:unmerged") }
+            .Ok(args)
+        },
+        "details" => .Ok(["pr", "view", "$n", "--repo", target, "--json",
+            "$fields,body,changedFiles,createdAt,mergedAt,mergedBy,closedAt,commits,comments,reviews"]),
+        "head" => .Ok(["pr", "view", "$n", "--repo", target, "--json", "headRefOid", "--jq", ".headRefOid"]),
+        "threads" => {
+            let query = r#"query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id path line diffSide isResolved isOutdated comments(first:100){nodes{id body createdAt url author{login avatarUrl}}}}}}}}"#
+            .Ok(["api", "--hostname", "github.com", "graphql", "--paginate", "--slurp", "-f", "query=$query",
+                "-f", "owner=${parts[0]}", "-f", "name=${parts[1]}", "-F", "number=$n"])
+        },
+        "comment" | "draft" => {
+            let endpoint = if op == "draft" { "pulls/$n/reviews" } else { "issues/$n/comments" }
+            .Ok(["api", "--hostname", "github.com", "-X", "POST", "repos/$repo/$endpoint", "--input", "-"])
+        },
+        "review" => {
+            let flag = match request.text_at("decision") {
+                "approve" => "--approve", "request-changes" => "--request-changes", "comment" => "--comment",
+                _ => return .Err(invalid("Invalid review decision.")),
+            }
+            let args: Vec<str> = ["pr", "review", "$n", "--repo", target, flag]
+            if !request.text_at("reviewBody").is_empty() { args.push("--body-file"); args.push("-") }
+            .Ok(args)
+        },
+        _ => .Err(invalid("Unknown review request.")),
+    }
+}
+
+priv fn review_error(message: str) -> hostd_repositories.DomainError {
+    let lower = std.text.ascii_lower_str(message)
+    let text = if lower.contains("gh auth login") || lower.contains("not logged in") || lower.contains("not authenticated") {
+        "GitHub CLI is not authenticated. Run \"gh auth login\" in the terminal."
+    } else { supervisor_host_workspace.redact_git_error(message) }
+    hostd_repositories.domain_err(502, "github_request_failed", text)
+}
+
+test "GitHub unavailable and hard request failures are distinct" {
+    let auth = review_error("please run gh auth login")
+    assert auth.status == 502 && auth.code == "github_request_failed" && auth.message.contains("not authenticated")
+    let failed_request = review_error("offline")
+    assert failed_request.status == 502 && failed_request.code == "github_request_failed" && failed_request.message == "offline"
+}

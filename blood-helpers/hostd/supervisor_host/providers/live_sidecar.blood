@@ -32,12 +32,17 @@ pub fn sidecar_open(id: str, thread: str, config: hostdb.J, kind: str, cwd: str,
     req.to_line()
 }
 
-pub fn sidecar_prompt(id: str, prompt: str) -> Option<str> needs { oscrypto.Native } {
-    let turn = oscrypto.uuid()?
+pub fn sidecar_steer(id: str, session: str, turn: str, item: hostdb.J) -> str {
+    let req = sidecar.Request.SteerTurn { rpc_id: id.clone(), session_id: session.clone(), turn_id: turn.clone(),
+        prompt: item.text_at("prompt"), segments: .None, config: .None }
+    req.to_line()
+}
+
+pub fn sidecar_prompt(id: str, prompt: str, turn: str) -> str {
     let req = sidecar.Request.SendPrompt(sidecar.Prompt {
-        session_id: id.clone(), turn_id: turn, prompt: prompt.clone(),
+        session_id: id.clone(), turn_id: turn.clone(), prompt: prompt.clone(),
     })
-    .Some(req.to_line())
+    req.to_line()
 }
 
 pub fn sidecar_stop(id: str, close: bool) -> str {
@@ -72,6 +77,11 @@ pub fn sidecar_response(id: str, line: str) -> Result<Option<str>, str> {
             let kind = if state == "failed" { "turn_error" } else { "turn_completed" }
             let result = hostdb.record([("type", .Str(kind)), ("turnId", .Str(turn_id.clone())), ("state", .Str(state))])
             .Ok(.Some(result.serde()))
+        },
+        .RpcResult { rpc_id, session_id, ok, .. } => {
+            if session_id is .Some(sid) && sid != id { return .Err("Invalid session.") }
+            let ack = hostdb.record([("type", .Str("control_ack")), ("id", .Str(rpc_id.clone())), ("accepted", .Bool(ok))])
+            .Ok(.Some(ack.serde()))
         },
         .Error { .. } => .Err("Sidecar reported an error."),
         _ => .Ok(.None),

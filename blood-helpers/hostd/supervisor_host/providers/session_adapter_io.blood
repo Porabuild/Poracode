@@ -70,7 +70,7 @@ pub fn LiveProviderAdapter.begin_prompt(
     mut adapter: LiveProviderAdapter,
     prompt: str,
     now_ms: u64
-) -> Result<str, str> needs { oscrypto.Native } {
+) -> Result<str, str> needs { std.sys.Random, std.sys.Clock } {
     match adapter.lane {
         .AcpGeneric | .AntigravityAcp | .GrokAcp => {
             let .Some(sid) = adapter.remote_session_id else { return .Err("ACP session is not opened") }
@@ -104,20 +104,11 @@ pub fn LiveProviderAdapter.begin_prompt(
         },
         .MuseMsp => {
             let .Some(sid) = adapter.remote_session_id else { return .Err("Muse session is not opened") }
-            if wire.trim(prompt).is_empty() { return .Err("Muse prompt must not be empty") }
-            let .Some(cmd_id) = oscrypto.uuid() else { return .Err("could not mint Muse command id") }
-            let input_item = streams.object([("type", .Str("text")), ("text", .Str(prompt.clone()))])
-            let params = streams.object([
-                ("commandId", .Str(cmd_id.clone())),
-                ("sessionId", .Str(sid.clone())),
-                ("input", .List { items: std.buf.one(move input_item) }),
-                ("displayText", .Str(prompt.clone())),
-            ])
-            adapter.muse_client.record_sent_command(cmd_id)
-            let msg = adapter.muse_client.session_command("turn/start", move params) catch {
-                err => return .Err(err.describe())
+            let frame = try adapter.muse_client.send_prompt(sid, prompt)
+            match frame {
+                .Ok(msg) => .Ok(encode_json_line(move msg)),
+                .Err(err) => .Err(err.describe()),
             }
-            .Ok(encode_json_line(move msg))
         },
         .PiJsonl => {
             let msg = adapter.pi_client.prompt(prompt, []) catch {
@@ -160,14 +151,13 @@ pub fn LiveProviderAdapter.begin_interrupt(mut adapter: LiveProviderAdapter) -> 
             let .Some(sid) = adapter.remote_session_id else { return .Err("Muse session is not opened") }
             let .Some(cmd_id) = oscrypto.uuid() else { return .Err("could not mint Muse command id") }
             let fields: Vec<(str, std.json.Value)> = [
-                ("commandId", .Str(cmd_id)),
+                ("commandId", .Str(cmd_id.clone())),
                 ("sessionId", .Str(sid.clone())),
                 ("retract", .Bool(false)),
             ]
             if adapter.active_turn_id is .Some(tid) { fields.push(("turnId", .Str(tid.clone()))) }
-            let msg = adapter.muse_client.session_command("turn/interrupt", streams.object(move fields)) catch {
-                err => return .Err(err.describe())
-            }
+            // The prompt owns the in-band MSP request until turn completion.
+            let msg = streams.request(.Str("poracode-interrupt-$cmd_id"), "turn/interrupt", streams.object(move fields))
             .Ok(.Some(encode_json_line(move msg)))
         },
         .PiJsonl => .Ok(.Some(encode_json_line(pi.abort()))),

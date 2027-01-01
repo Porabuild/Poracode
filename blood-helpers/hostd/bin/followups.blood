@@ -1,0 +1,204 @@
+namespace hostd_bin
+
+priv fn queue_wire(s: Session) -> hostdb.J {
+    if s.followups.is_empty() { return .Null }
+    hostdb.record([("items", .Arr(s.followups.clone())), ("paused", .Bool(s.followups_paused))])
+}
+
+priv fn publish_queue(ctx: hostd_http_v3.ServerContext, s: Session) {
+    let kind = "thread-follow-up-queue"
+    let event = hostdb.record([("type", .Str(kind.clone())), ("threadId", .Str(s.thread.clone())), ("queue", queue_wire(s))])
+    ctx.bus.with_mutex { mut bus => { let _ = bus.publish(kind, event.serde()) } }
+}
+
+priv fn publish_pending(ctx: hostd_http_v3.ServerContext, s: Session) {
+    let kind = "thread-pending-steer"
+    let event = hostdb.record([("type", .Str(kind.clone())), ("threadId", .Str(s.thread.clone())), ("pending", s.pending_steer.clone())])
+    ctx.bus.with_mutex { mut bus => { let _ = bus.publish(kind, event.serde()) } }
+}
+
+priv fn follow_index(s: Session, id: str) -> Option<u64> {
+    for i in 0..s.followups.len() { if s.followups[i].is_text("id", id) { return .Some(i) } }
+    .None
+}
+
+priv fn settle_steer(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: supervisor_host_providers.ThreadSessionService,
+    outcome: supervisor_host_providers.SteerResult) needs { std.sys.Random, oscrypto.Native, std.sys.Clock, hostdb.Engine } {
+    let ticket = std.mem.replace(mut s.steer_ticket, 0)
+    let id = std.mem.replace(mut s.steering_item, "")
+    let staged = std.mem.replace(mut s.steering_prompt, .Null)
+    if outcome == .Rejected {
+        reply(ctx, ticket, .Err(hostd_repositories.domain_err(409, "steer_rejected", "Steering was rejected.")))
+    } else {
+        if outcome == .PromptRequired {
+            s.pending_steer = staged
+            publish_pending(ctx, s)
+        }
+        if !id.is_empty() && follow_index(s, id) is .Some(i) {
+            let .Ok(_) = (try s.followups.remove(i)) else { return }
+            publish_queue(ctx, s)
+        }
+        reply(ctx, ticket, .Ok(.Null))
+    }
+    drain_follow_up(ctx, mut s, mut svc)
+}
+
+priv fn pause_for_stop(ctx: hostd_http_v3.ServerContext, mut s: Session) {
+    if !s.followups.is_empty() && !s.followups_paused {
+        s.followups_paused = true
+        publish_queue(ctx, s)
+    }
+    if !s.pending_steer.is_null() {
+        s.pending_steer = .Null
+        publish_pending(ctx, s)
+    }
+}
+
+priv fn restore_pending(mut s: Session) {
+    let rows: Vec<hostdb.J> = [std.mem.replace(mut s.pending_steer, .Null)]
+    rows.append_move(move std.mem.replace(mut s.followups, []))
+    s.followups = rows
+    s.followups_paused = true
+}
+
+priv fn drain_follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session,
+    mut svc: supervisor_host_providers.ThreadSessionService) needs { std.sys.Random, oscrypto.Native, std.sys.Clock, hostdb.Engine } {
+    if s.closing || s.working || s.steer_ticket != 0 { return }
+    let pending = !s.pending_steer.is_null()
+    if !pending && (s.followups_paused || s.followups.is_empty()) { return }
+    let text = if pending { s.pending_steer.text_at("prompt") } else { s.followups[0].text_at("prompt") }
+    if send_input(mut s, mut svc, text) is .Err(_) {
+        if pending {
+            restore_pending(mut s)
+            publish_pending(ctx, s)
+        }
+        s.followups_paused = true
+        publish_queue(ctx, s)
+        return
+    }
+    if pending {
+        s.pending_steer = .Null
+        publish_pending(ctx, s)
+    } else {
+        let .Ok(_) = (try s.followups.remove(0)) else { return }
+        publish_queue(ctx, s)
+    }
+    let _ = publish_status(ctx, s.thread, "working", .None)
+}
+
+priv fn staged_item(payload: hostdb.J, id: str) -> Result<hostdb.J, hostd_repositories.DomainError> needs { std.sys.Clock } {
+    let prompt = payload.text_at("prompt")
+    if prompt.trim().is_empty() || prompt.len() > supervisor_host_core.MAX_EXECD_INPUT_CHUNK_BYTES {
+        return .Err(invalid("A non-empty prompt within the input limit is required."))
+    }
+    let item = hostdb.record([("id", .string(id)), ("prompt", .Str(prompt)), ("stagedAt", .Int(hostd_core.now_unix_ms().to_i64()))])
+    if payload.array_at("segments").is_some() {
+        for segment in payload.array_at("segments") ?? [] {
+            if !segment.is_text("type", "text") { return .Err(invalid("This input needs an attachment-capable runtime.")) }
+        }
+        item.set("segments", payload.copy_at("segments"))
+    }
+    .Ok(item)
+}
+
+priv fn follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: supervisor_host_providers.ThreadSessionService,
+    job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { std.sys.Random, std.sys.Clock, oscrypto.Native, hostdb.Engine } {
+    let op = job.procedure
+    if op == "getThreadFollowUpQueue" { return .Ok(.Some(queue_wire(s))) }
+    if !s.structured || !s.agent || !s.started { return .Err(invalid("Live structured session required.")) }
+    if op == "clearPendingSteer" {
+        if !s.pending_steer.is_null() { s.pending_steer = .Null; publish_pending(ctx, s) }
+        return .Ok(.Some(.Null))
+    }
+    if s.steer_ticket != 0 { return .Err(hostd_repositories.domain_err(409, "steer_pending", "Steering in progress.")) }
+    let payload = job.payload
+    let item_id = payload.text_at("id")
+    let idx = follow_index(s, item_id)
+    if op != "queueThreadFollowUp" && op != "setPendingSteer" && op != "resumeThreadFollowUps" && idx.is_none() {
+        return .Err(invalid("Queued follow-up not found."))
+    }
+    let i = idx ?? 0
+    if op == "queueThreadFollowUp" || op == "editQueuedThreadFollowUp" {
+        let .Some(uuid) = oscrypto.uuid() else { return .Err(failed("Cannot allocate follow-up.")) }
+        let add = op == "queueThreadFollowUp"
+        let item = staged_item(payload, if add { "follow-up-$uuid" } else { item_id.clone() })?
+        if (add && s.followups.len() >= 64) || queue_wire(s).serde().len() + item.serde().len() > 1048576 {
+            return .Err(invalid("Follow-up queue is full."))
+        }
+        if add { s.followups.push(move item) }
+        else {
+            if payload.unsigned_at("expectedStagedAt") is .Some(stamp) &&
+                (!s.followups_paused || s.followups[i].unsigned_at("stagedAt") != .Some(stamp)) {
+                return .Err(invalid("Queued follow-up changed."))
+            }
+            s.followups[i] = item
+        }
+    } else if op == "pauseThreadFollowUps" { s.followups_paused = true }
+    else if op == "resumeThreadFollowUps" { s.followups_paused = false }
+    else if op == "removeQueuedThreadFollowUp" { let .Ok(_) = (try s.followups.remove(i)) else { return .Err(invalid("Queued follow-up not found.")) } }
+    else if op == "reorderQueuedThreadFollowUp" {
+        let before = payload.text_at("beforeId")
+        if !before.is_empty() && follow_index(s, before).is_none() { return .Err(invalid("Queued follow-up not found.")) }
+        if before == item_id { return .Ok(.Some(.Null)) }
+        let rows: Vec<hostdb.J> = []
+        for row in s.followups {
+            if row.is_text("id", before) { rows.push(s.followups[i].clone()) }
+            if !row.is_text("id", item_id) { rows.push(row.clone()) }
+        }
+        if rows.len() < s.followups.len() { rows.push(s.followups[i].clone()) }
+        s.followups = rows
+    } else {
+        let .Some(uuid) = oscrypto.uuid() else { return .Err(failed("Cannot allocate steer.")) }
+        let queued = op == "steerQueuedThreadFollowUp"
+        let item = if queued { s.followups[i].clone() } else { staged_item(payload, "steer-$uuid")? }
+        if s.working && !s.interrupting && s.pending_steer.is_null() {
+            let id = "poracode-steer-${job.id}"
+            let text = item.text_at("prompt")
+            let frame: Option<str> = if s.sidecar { .Some(supervisor_host_providers.sidecar_steer(id, s.instance, s.active_turn, item)) }
+                else { match svc.steer_frame(s.thread, id, text) {
+                    .Ok(v) => v,
+                    .Err(msg) => return .Err(hostd_repositories.domain_err(409, "steer_rejected", msg)),
+                } }
+            if frame is .Some(line) {
+                if !queue_frame(mut s, line) { svc.cancel_steer(s.thread, id); return .Err(failed("Input queue full.")) }
+                s.steering_item = if queued { item_id.clone() } else { "" }
+                s.steering_prompt = item
+                s.steer_ticket = job.id
+                s.steer_deadline = std.num.min(job.deadline, hostd_core.now_unix_ms() + 15000)
+                return .Ok(.None)
+            }
+            let .Some(gen) = svc.active_generation(s.thread) else { return .Err(invalid("Session unavailable.")) }
+            let .Ok(cancel) = svc.interrupt(s.thread, gen) else { return .Err(invalid("Cannot interrupt session.")) }
+            if cancel is .Some(line) && !queue_frame(mut s, line) { return .Err(failed("Input queue full.")) }
+            s.interrupting = true
+        }
+        s.pending_steer = item
+        if queued { let .Ok(_) = (try s.followups.remove(i)) else { return .Err(invalid("Queued follow-up not found.")) }; publish_queue(ctx, s) }
+        publish_pending(ctx, s)
+        drain_follow_up(ctx, mut s, mut svc)
+        return .Ok(.Some(.Null))
+    }
+    if s.followups.is_empty() { s.followups_paused = false }
+    publish_queue(ctx, s)
+    drain_follow_up(ctx, mut s, mut svc)
+    .Ok(.Some(.Null))
+}
+
+test "provider write boundary survives pipelined control frames" {
+    let s = Session { ticket: 1, structured: true }
+    assert queue_frame(mut s, "open")
+    s.ack_until = s.input.len()
+    assert queue_frame(mut s, "cancel")
+    s.sent = s.ack_until - 1
+    assert awaiting_write(s)
+    s.sent += 1
+    assert !awaiting_write(s) && s.sent < s.input.len()
+}
+
+test "failed pending input is retained ahead of the paused queue" {
+    let s = Session { ticket: 1, pending_steer: .Str("first"), followups: [.Str("second")] }
+    restore_pending(mut s)
+    assert s.pending_steer.is_null() && s.followups_paused && s.followups.len() == 2
+    assert s.followups[0].as_str() == .Some("first") && s.followups[1].as_str() == .Some("second")
+}

@@ -1,0 +1,60 @@
+namespace hostd_bin
+
+// Login terminals never enter the project catalog, replay history, or
+// ordinary terminal stream. Only a private owner operation may address one.
+priv fn login_request(mut owner: Owner, mut job: hostd_repositories.SupervisorRequest, now: u64)
+    -> Result<Option<hostdb.J>, hostd_repositories.DomainError> {
+    let tid = job.payload.text_at("threadId")
+    let login = job.procedure.starts_with("adminLogin")
+    if !login && !tid.starts_with("login-") { return .Ok(.None) }
+    let key = "session:$tid"
+    let expired = "Login session expired. Run auth login again."
+    if login && owner.finished_logins.get_view(tid) is .Some(snapshot) {
+        if job.procedure == "adminLoginRead" { return .Ok(.Some(snapshot.to_owned())) }
+        if job.procedure == "adminLoginClose" {
+            let _ = owner.finished_logins.remove(tid)
+            return .Ok(.Some(.Bool(true)))
+        }
+        return .Err(invalid(expired))
+    }
+    let active = owner.sessions.get_view(key) is .Some(s) && s.login
+    if active != login { return .Err(invalid(expired)) }
+    if login {
+        job.procedure = match job.procedure {
+            "adminLoginRead" => "readTerminalSnapshot",
+            "adminLoginWrite" => "writeTerminal",
+            "adminLoginClose" => "closeThreadConfirmed",
+            _ => return .Err(invalid("Invalid login action.")),
+        }
+        if owner.sessions.remove(key) is .Some(session) {
+            session.login_until = now + 600000
+            owner.sessions.insert(key, move session)
+        }
+        if job.procedure == "writeTerminal" && job.payload.text_at("data").is_empty() {
+            return .Ok(.Some(.Null))
+        }
+    }
+    .Ok(.None)
+}
+
+priv fn finish_login(ctx: hostd_http_v3.ServerContext, mut owner: Owner, session: Session) needs { std.sys.Clock } {
+    if session.retirement != 0 { reply(ctx, session.retirement, .Ok(.Bool(true))); return }
+    if !session.started || session.closing { return }
+    let data = std.text.from_utf8_lossy(session.tail)
+    let from = session.cursor.saturating_sub(hostd_core.utf16_len(data))
+    let snapshot = hostdb.record([("data", .Str(data)), ("fromCursor", .Int(from.to_i64())), ("toCursor", .Int(session.cursor.to_i64())),
+        ("processState", .Str("exited")), ("exitCode", .Int(session.exit_code)), ("expires", .Int(hostd_core.now_unix_ms().to_i64() + 600000))])
+    if owner.finished_logins.len() >= 16 {
+        let keys = owner.finished_logins.keys()
+        let _ = owner.finished_logins.remove(keys[0])
+    }
+    owner.finished_logins.insert(session.thread.clone(), move snapshot)
+}
+
+priv fn expire_logins(mut owner: Owner, now: u64) {
+    for id in owner.finished_logins.keys() {
+        if owner.finished_logins.get_view(id) is .Some(entry) && (entry.unsigned_at("expires") ?? 0) <= now {
+            let _ = owner.finished_logins.remove(id)
+        }
+    }
+}

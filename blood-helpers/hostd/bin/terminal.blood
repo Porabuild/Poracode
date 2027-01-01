@@ -1,15 +1,23 @@
 namespace hostd_bin
 
 priv fn send_input(mut session: Session, mut svc: supervisor_host_providers.ThreadSessionService, data: str)
-    -> Result<(), hostd_repositories.DomainError> needs { oscrypto.Native, std.sys.Clock } {
+    -> Result<(), hostd_repositories.DomainError> needs { std.sys.Random, oscrypto.Native, std.sys.Clock } {
     if data.is_empty() { return .Err(invalid("Input must not be empty.")) }
     if data.len() > supervisor_host_core.MAX_EXECD_INPUT_CHUNK_BYTES { return .Err(invalid("Input exceeds the chunk limit.")) }
+    if session.structured && session.working { return .Err(invalid("A turn is already running.")) }
+    // Leave room for escaped prompt text (also displayText on MSP) and
+    // protocol envelopes before advancing the provider state machine.
+    if session.structured && session.input.len() + 12 * data.len() + 65536 > 4194304 {
+        return .Err(failed("Terminal input queue is full."))
+    }
     let frame = if session.sidecar {
-        let .Some(line) = supervisor_host_providers.sidecar_prompt(session.instance, data) else { return .Err(failed("Turn unavailable.")) }
-        line
+        let .Some(turn) = oscrypto.uuid() else { return .Err(failed("Turn unavailable.")) }
+        session.active_turn = turn
+        supervisor_host_providers.sidecar_prompt(session.instance, data, session.active_turn)
     } else if session.structured {
         let .Some(gen) = svc.active_generation(session.thread) else { return .Err(invalid("Session unavailable.")) }
-        match svc.begin_prompt(session.thread, gen, data, hostd_core.now_unix_ms()) {
+        let prompt = svc.begin_prompt(session.thread, gen, data, hostd_core.now_unix_ms())
+        match prompt {
             .Ok(line) => line,
             .Err(e) => return .Err(hostd_repositories.domain_err(e.status, e.code, e.message)),
         }
@@ -17,21 +25,23 @@ priv fn send_input(mut session: Session, mut svc: supervisor_host_providers.Thre
         let encoded = std.enc.base64_str(std.bytes.of_str(data), .Standard)
         "{\"type\":\"input\",\"data\":\"$encoded\"}"
     }
+    if !queue_frame(mut session, frame) { return .Err(failed("Terminal input queue is full.")) }
     if session.structured {
         session.turn += 1
         session.emitted = false
-        session.acknowledge = !session.sidecar
+        if !session.sidecar { session.ack_until = session.input.len() }
+        session.working = true
     }
-    if !queue_frame(mut session, frame) { return .Err(failed("Terminal input queue is full.")) }
     .Ok(())
 }
 
 priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     mut svc: supervisor_host_providers.ThreadSessionService, job: hostd_repositories.SupervisorRequest
-) -> Result<Option<hostdb.J>, hostd_repositories.DomainError> needs { oscrypto.Native, std.sys.Clock, hostdb.Engine } {
+) -> Result<Option<hostdb.J>, hostd_repositories.DomainError> needs { std.sys.Random, oscrypto.Native, std.sys.Clock, hostdb.Engine } {
     let tid = job.payload.owned_at("threadId") ?? ""
     let key = "session:$tid"
     let .Some(s) = owner.sessions.remove(key) else {
+        if job.procedure == "getThreadFollowUpQueue" || job.procedure == "clearPendingSteer" { return .Ok(.Some(.Null)) }
         if job.procedure == "readTerminalSnapshot" || job.procedure == "readTerminalScrollback" {
             let query = hostdb.record([("threadId", .Str(tid.clone()))])
             let .Ok(saved) = ctx.db.with_mutex { mut db => db.exec_op_code("read_terminal_baseline", move query) } else {
@@ -90,28 +100,20 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
             s.cols = cols.to_u64()
             s.rows = rows.to_u64()
         },
-        "setPendingSteer" => {
-            if !s.structured || !s.started || s.sidecar || !s.agent { return .Err(invalid("Live structured session required.")) }
-            if s.steer_ticket != 0 { return .Err(hostd_repositories.domain_err(409, "steer_pending", "Steering in progress.")) }
-            let prompt = job.payload.text_at("prompt")
-            if prompt.trim().is_empty() || prompt.len() > supervisor_host_core.MAX_EXECD_INPUT_CHUNK_BYTES ||
-                (job.payload.array_at("segments") is .Some(parts) && !parts.is_empty()) {
-                return .Err(invalid("A plain text prompt is required."))
-            }
-            let id = "poracode-steer-${job.id}"
-            let frame = match svc.steer_frame(tid, id, prompt) {
-                .Ok(value) => value,
-                .Err(msg) => return .Err(hostd_repositories.domain_err(409, "steer_rejected", msg)),
-            }
-            if !queue_frame(mut s, frame) {
-                svc.cancel_steer(tid, id)
-                return .Err(failed("Input queue full."))
-            }
-            s.steer_ticket = job.id
-            s.steer_deadline = std.num.min(job.deadline, hostd_core.now_unix_ms() + 15000)
-            return .Ok(.None)
-        },
+        "setPendingSteer" | "clearPendingSteer" | "queueThreadFollowUp" | "getThreadFollowUpQueue" |
+        "pauseThreadFollowUps" | "resumeThreadFollowUps" | "removeQueuedThreadFollowUp" |
+        "editQueuedThreadFollowUp" | "reorderQueuedThreadFollowUp" | "steerQueuedThreadFollowUp" =>
+            return follow_up(ctx, mut s, mut svc, job),
         "interruptThread" => {
+            pause_for_stop(ctx, mut s)
+            if s.steer_ticket != 0 {
+                svc.cancel_steer(tid, "poracode-steer-${s.steer_ticket}")
+                uncertain_steer(ctx, s.steer_ticket)
+                s.steer_ticket = 0
+                s.steering_prompt = .Null
+                s.steering_item = ""
+            }
+            if s.interrupting { return .Ok(.Some(.Null)) }
             if s.sidecar {
                 if !queue_frame(mut s, supervisor_host_providers.sidecar_stop(s.instance, false)) { return .Err(failed("Input queue full.")) }
             } else if svc.active_generation(tid) is .Some(gen) {
@@ -121,6 +123,7 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
                     .Err(e) => return .Err(invalid(e.message)),
                 }
             } else { send_input(mut s, mut svc, "\u{3}")? }
+            if s.structured && s.working { s.interrupting = true }
         },
         "readTerminalScrollback" | "readTerminalSnapshot" => {
             let data = std.text.from_utf8_lossy(s.tail)
@@ -134,6 +137,7 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
             if !s.started || (s.structured && job.procedure == "writeTerminal") { return .Err(invalid("Session not ready.")) }
             let data = job.payload.owned_at("prompt") ?? job.payload.owned_at("data") ?? job.payload.owned_at("input") ?? job.payload.owned_at("text") ?? ""
             send_input(mut s, mut svc, data)?
+            if s.structured { let _ = publish_status(ctx, tid, "working", .None) }
         },
     }
     .Ok(.Some(.Null))
@@ -151,7 +155,7 @@ priv fn publish_output(ctx: hostd_http_v3.ServerContext, mut s: Session, bytes: 
         while cut < s.tail.len() && (s.tail[cut] & 192) == 128 { cut += 1 }
         s.tail = s.tail[cut..s.tail.len()].to_vec()
     }
-    if !s.schedule_run.is_empty() { return true }
+    if s.login || !s.schedule_run.is_empty() { return true }
     let ev = hostdb.record([("type", .Str("thread-output")), ("threadId", .Str(s.thread.clone())), ("data", .Str(data)),
         ("fromCursor", .Int(from.to_i64())), ("outputLength", .Int(s.cursor.to_i64())),
         ("terminalInstanceId", .Str(s.instance.clone())), ("terminalColumns", .Int(s.cols.to_i64()))])

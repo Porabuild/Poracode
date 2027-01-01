@@ -49,7 +49,7 @@ test "all_adapter_lanes_and_zero_idle_node" {
 }
 
 test "wave3b_wire_roundtrips_and_acp_cancel_preserves_pending" {
-    provide { oscrypto.Native } {
+    provide { oscrypto.Native, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
         let .Ok(disp) = build_dispatcher(true) else { assert(false); return }
         let spec = AdapterLaunchSpec { provider_id: "p", cwd: "/tmp", remote_session_id: .Some("s-1") }
 
@@ -352,7 +352,7 @@ test "failed SDK turns preserve their id and failed state" {
 }
 
 test "interrupt during turn start waits for the turn id and preserves outbound frames" {
-    provide { oscrypto.Native } {
+    provide { oscrypto.Native, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
         let .Ok(disp) = build_dispatcher(true) else { assert false; return }
         let .Ok(plan) = try disp.resolve("codex") else { assert false; return }
         let spec = AdapterLaunchSpec { provider_id: "codex", cwd: "/tmp", remote_session_id: .Some("thread") }
@@ -375,5 +375,44 @@ test "interrupt during turn start waits for the turn id and preserves outbound f
         assert !adapter.pending_interrupt && adapter.active_turn_id.is_none()
         assert adapter.begin_prompt("next", 5).is_ok()
         assert adapter.feed_inbound_line(start, 6).is_ok() && adapter.outbound.is_none()
+    }
+}
+
+test "steering frames remain independent from active prompt replies" {
+    provide { oscrypto.Native } {
+        let adapter = LiveProviderAdapter { lane: .MuseMsp, remote_session_id: .Some("remote"), active_turn_id: .Some("active") }
+        let .Ok(.Some(frame)) = steer_wire(mut adapter, "muse", "poracode-steer-3", "next") else { assert false; return }
+        let .Some(msg) = hostdb.read_json(frame) else { assert false; return }
+        assert msg.is_text("method", "turn/steer")
+        assert msg.copy_at("params").is_text("expectedTurnId", "active")
+        assert msg.copy_at("params").is_text("sessionId", "remote")
+        let stream = LiveProviderAdapter { lane: .ClaudeStreamJson }
+        assert steer_wire(mut stream, "claude", "poracode-steer-4", "next") is .Ok(.None)
+        let acp_adapter = LiveProviderAdapter { lane: .AcpGeneric, remote_session_id: .Some("acp-1") }
+        assert steer_wire(mut acp_adapter, "fx", "unadvertised", "next") is .Ok(.None)
+        acp_adapter.steering_offer = steering_offer(r#"{"result":{"agentCapabilities":{"_meta":{"fx":{"steering":true}}}}}"#)
+        let .Ok(.Some(line)) = steer_wire(mut acp_adapter, "fx", "poracode-steer-5", "next") else { assert false; return }
+        let .Some(request) = hostdb.read_json(line) else { assert false; return }
+        assert request.is_text("method", "session/prompt") && request.copy_at("params").copy_at("_meta").copy_at("fx").is_true("steer")
+        let item = hostdb.record([("prompt", .Str("next"))])
+        let .Some(command) = hostdb.read_json(sidecar_steer("rpc", "client", "turn", item)) else { assert false; return }
+        assert command.is_text("turnId", "turn") && command.is_text("sessionId", "client") && command.is_text("rpcId", "rpc")
+    }
+}
+
+test "steering requires the negotiated capability and a positive acknowledgement" {
+    let offer = steering_offer(r#"{"result":{"agentCapabilities":{"_meta":{"factory":{"promptWhileRunning":true},"cognition.ai/midTurnPrompts":true}},"_meta":{"steering":{"supported":true}}}}"#)
+    assert offer.is_true("factory") && offer.is_true("devin") && offer.is_true("kimi") && !offer.is_true("fx")
+    assert kimi_ack(wire.parse(r#"{"outcome":"injected"}"#)?) == .Accepted
+    assert kimi_ack(wire.parse(r#"{"outcome":"promptRequired","reason":"noRunningTurn"}"#)?) == .PromptRequired
+    assert kimi_ack(wire.parse(r#"{"outcome":"promptRequired"}"#)?) == .Rejected
+    assert kimi_ack(.Null) == .Rejected
+    assert login_args("commandcode") == .Some(["login"])
+    assert login_args("commandcode:profile") == .Some(["login"])
+    provide { oscrypto.Native } {
+        for lane in [AdapterLaneKind.CodexJsonRpc, AdapterLaneKind.MuseMsp] {
+            let adapter = LiveProviderAdapter { lane, remote_session_id: .Some("remote") }
+            assert steer_wire(mut adapter, "early", "id", "next") is .Ok(.None)
+        }
     }
 }

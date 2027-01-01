@@ -2,6 +2,15 @@ namespace hostd_http_v3
 
 priv fn procedure_scope(name: str) -> str {
     match name {
+        "ghListPrs" | "forgeListPrs" | "ghListPullRequests" | "forgeListPullRequests" | "forgeListPullRequestsInState" |
+        "ghGetPrDetails" | "forgeGetPrDetails" | "ghGetPrReviewComments" | "forgeGetPrReviewComments" => "session:read",
+        "ghSubmitPrReview" | "forgeSubmitPrReview" | "ghPostPrComment" | "forgePostPrComment" | "forgeSubmitPrReviewDraft" => "session:operate",
+        "listFileCheckpoints" | "listPlugins" | "refreshPlugins" | "getThreadFollowUpQueue" => "session:read",
+        "createFileCheckpoint" | "finalizeFileCheckpoint" | "restoreFileCheckpoint" | "pluginCatalog" => "session:operate",
+        "queueThreadFollowUp" | "pauseThreadFollowUps" | "resumeThreadFollowUps" |
+        "removeQueuedThreadFollowUp" | "editQueuedThreadFollowUp" | "reorderQueuedThreadFollowUp" | "steerQueuedThreadFollowUp" => "session:operate",
+        "listProjectTree" | "readProjectFile" => "session:read",
+        "writeProjectFile" => "session:operate",
         "readTerminalScrollback" | "readTerminalSnapshot" |
         "gitProjectSnapshot" | "getGitStatus" | "getGitDiff" | "gitListWorktrees" | "gitListBranches" => "session:read",
         "gitStage" | "gitUnstage" | "gitStageAll" | "gitUnstageAll" | "gitCommit" | "gitAddWorktree" => "session:operate",
@@ -13,7 +22,7 @@ priv fn procedure_scope(name: str) -> str {
 priv fn supervisor_reply(
     ctx: ServerContext, req: hostd_transport.HttpRequest, sid: str, original: hostdb.J,
     method: str, payload: hostdb.J, procedure: bool
-) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
+) -> hostd_transport.HttpResponse needs { hostd_core.FsNative, hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
     let reopen = method == "ensureThreadRunning" || (method == "startThread" && payload.is_true("ensureRunning"))
     let cmd_id: Option<str> = if reopen || procedure_scope(method) == "session:read" || method == "writeTerminal" || method == "resizeTerminal" {
         .None
@@ -27,10 +36,19 @@ priv fn supervisor_reply(
         .Ok(value) => value,
         .Err(rej) => return reject_response(rej, req.keep_alive),
     }
-    match launch_owner(ctx, method, payload) {
+    let answer = match method {
+        "readProjectFile" => if original.has("fileRevisions") { editor_revisions(ctx, payload, original.copy_at("fileRevisions")) }
+            else { editor_call(ctx, payload, false) },
+        "writeProjectFile" => editor_call(ctx, payload, true),
+        "createFileCheckpoint" | "finalizeFileCheckpoint" | "restoreFileCheckpoint" | "listFileCheckpoints" => checkpoint_call(ctx, method, payload),
+        "listProjectTree" => tree_call(ctx, payload),
+        _ => if method.starts_with("gh") || method.starts_with("forge") { review_call(ctx, method, payload) }
+            else { launch_owner(ctx, method, payload) },
+    }
+    match answer {
         .Ok(reply) => {
             let raw = if procedure {
-                if reply.is_null() { "{}" } else { "{\"result\":${reply.serde()}}" }
+                if reply.is_null() && method != "getThreadFollowUpQueue" { "{}" } else { "{\"result\":${reply.serde()}}" }
             } else if reply.is_null() { "{\"ok\":true}" } else { reply.serde() }
             ctx.db.with_mutex { mut db => receipt.complete_tracked(mut db, ctx.unsaved_settlements, raw) }
             hostd_transport.json_response(200, raw, req.keep_alive)
@@ -44,4 +62,10 @@ priv fn supervisor_reply(
             domain_err_response(err, req.keep_alive)
         }
     }
+}
+
+priv fn workspace_procedure(method: str) -> bool {
+    method.ends_with("FileCheckpoint") || method == "listFileCheckpoints" || method.ends_with("ProjectFile") ||
+        method == "listProjectTree" || method.ends_with("Plugins") || method == "pluginCatalog" ||
+        method.contains("FollowUp") || method.starts_with("gh") || method.starts_with("forge")
 }

@@ -1,0 +1,126 @@
+namespace hostd_http_v3
+
+priv fn checkpoint_segment(id: str) -> str {
+    std.enc.base64_str(std.bytes.of_str(id), .UrlNoPad)
+}
+
+priv fn checkpoint_records(raw: str, thread: str) -> hostdb.J {
+    let records = hostdb.J.array()
+    let turns = hostdb.J.array()
+    let fields = raw.split("\0")
+    let index: u64 = 0
+    while index + 3 < fields.len() {
+        let start = index
+        index += 4
+        if fields[start + 1] != "commit" { continue }
+        let reference = fields[start].trim()
+        for line in fields[start + 3].split("\n") {
+            let .Some(meta) = hostdb.read_json(line) else { continue }
+            if !meta.is_text("threadId", thread) || meta.str_at("capturedAt").is_none() { continue }
+            let .Some(id) = meta.owned_at("checkpointItemId") else { continue }
+            let suffix = "${checkpoint_segment(thread)}/${checkpoint_segment(id)}"
+            if reference != "refs/poracode/checkpoints/$suffix" && reference != "refs/lightcode/checkpoints/$suffix" { continue }
+            let row = hostdb.record([("threadId", .string(thread)), ("checkpointItemId", .Str(id)),
+                ("capturedAt", meta.copy_at("capturedAt")), ("ref", .Str(reference.clone())), ("commit", .string(fields[start + 2]))])
+            records.push(row.clone())
+            if meta.str_at("baseCheckpointItemId").is_some() && meta.str_at("baseRef").is_some() && meta.array_at("changedFiles").is_some() {
+                for key in ["baseCheckpointItemId", "baseRef", "changedFiles"] { row.set(key, meta.copy_at(key)) }
+                turns.push(move row)
+            }
+            break
+        }
+    }
+    hostdb.record([("checkpoints", records), ("turns", turns)])
+}
+
+priv fn checkpoint_changes(diff: str) -> hostdb.J {
+    let files = hostdb.J.array()
+    for line in diff.split("\n") {
+        let fields = line.replace("\r", "").replace("\\", "/").split("\t")
+        if fields.len() < 2 { continue }
+        let row = hostdb.record([("status", .string(fields[0])), ("path", .string(fields[fields.len() - 1]))])
+        if fields.len() == 3 { row.set_text("oldPath", fields[1]) }
+        files.push(move row)
+    }
+    files
+}
+
+priv fn checkpoint_call(ctx: ServerContext, method: str, payload: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative } {
+    let location = payload.copy_at("projectLocation")
+    let key = hostd_core.canonicalize_path(location.text_at("path")) ?? location.text_at("path")
+    let thread = payload.text_at("threadId")
+    let item = payload.text_at("checkpointItemId")
+    let prefix = checkpoint_segment(thread)
+    let request = hostdb.record([("projectLocation", location), ("prefix", .Str(prefix.clone()))])
+    let writing = method != "listFileCheckpoints"
+    if writing {
+        while !(ctx.checkpoint_writers.with_mutex { mut active => active.insert(key.clone()) }) {
+            if ctx.shutdown.with_mutex({ mut stop => stop }) { return .Err(bridge_failure("Host is stopping.")) }
+            let _ = hostd_core.SignalNative.wait(4)
+        }
+    }
+    defer {
+        if writing { ctx.checkpoint_writers.with_mutex { mut active => { let _ = active.remove(key) } } }
+    }
+    let base = hostdb.J.object()
+    if method != "createFileCheckpoint" {
+        let text = hostd_repositories.call_owner(ctx.removals, "checkpointList", request)?
+        let records = checkpoint_records(text.as_str() ?? "", thread)
+        if method == "listFileCheckpoints" { return .Ok(records) }
+        let target = if method == "restoreFileCheckpoint" { item.clone() } else { payload.text_at("baseCheckpointItemId") }
+        for row in records.array_at("checkpoints") ?? [] {
+            if row.is_text("checkpointItemId", target) { base = row.clone() }
+        }
+        if !base.has("commit") { return .Err(bridge_failure("Checkpoint not found.")) }
+        request.set("base", base.copy_at("commit"))
+    }
+    if method == "restoreFileCheckpoint" {
+        request.set("oid", base.copy_at("commit"))
+        let prefix_check = hostd_repositories.call_owner(ctx.removals, "checkpointPrefix", request)?
+        let nested = prefix_check.as_str() != .Some("")
+        let verified = hostd_repositories.call_owner(ctx.removals, "checkpointVerify", request)?
+        if !verified.same(base.copy_at("commit")) { return .Err(bridge_failure("Checkpoint changed.")) }
+        // Preserve untracked files if Git cannot read the checkpoint tree.
+        // Clean after restore while newly restored paths are in the index.
+        let restore = "checkpointRestore"
+        if nested {
+            let conflicts = hostd_repositories.call_owner(ctx.removals, "checkpointConflicts", request)?
+            if conflicts.as_str() != .Some("") {
+                let _ = hostd_repositories.call_owner(ctx.removals, "checkpointClearConflicts", request)?
+            }
+            let saved = hostd_repositories.call_owner(ctx.removals, "checkpointTree", request)?
+            restore = if saved.as_str() == .Some("") { "checkpointEmpty" } else { "checkpointFolder" }
+        }
+        let _ = hostd_repositories.call_owner(ctx.removals, restore, request)?
+        let _ = hostd_repositories.call_owner(ctx.removals, "checkpointClean", request)?
+        if hostd_repositories.call_owner(ctx.removals, "checkpointHead", request).is_ok() {
+            let _ = hostd_repositories.call_owner(ctx.removals, if nested { "checkpointUnstage" } else { "checkpointReset" }, request)?
+        }
+        return .Ok(.Null)
+    }
+    let reference = "refs/poracode/checkpoints/$prefix/${checkpoint_segment(item)}"
+    let meta = hostdb.record([("threadId", .Str(thread)), ("checkpointItemId", .Str(item)),
+        ("ref", .Str(reference.clone())), ("capturedAt", .Str(hostd_core.now_iso(hostd_core.now_unix_ms())))])
+    request.set_text("refName", reference)
+    if method == "finalizeFileCheckpoint" {
+        meta.set("baseCheckpointItemId", base.copy_at("checkpointItemId"))
+        meta.set("baseRef", base.copy_at("ref"))
+        meta.set("changedFiles", hostdb.J.array())
+        request.set_text("message", "Poracode checkpoint\n\n${meta.serde()}\n")
+        let first = hostd_repositories.call_owner(ctx.removals, "checkpointWrite", request)?
+        request.set("oid", first)
+        let diff = hostd_repositories.call_owner(ctx.removals, "checkpointDiff", request)?
+        meta.set("changedFiles", checkpoint_changes(diff.as_str() ?? ""))
+    }
+    request.set_text("message", "Poracode checkpoint\n\n${meta.serde()}\n")
+    meta.set("commit", hostd_repositories.call_owner(ctx.removals, "checkpointWrite", request)?)
+    .Ok(hostdb.record([("checkpoint", meta)]))
+}
+
+test "checkpoint changes strip Windows record separators and normalize renamed paths" {
+    let changes = checkpoint_changes("R100\told\\name\tnew\\name\r\nM\tsrc\\file\r\n")
+    let .Some(rows) = changes.as_array() else { assert false; return }
+    assert rows.len() == 2 && rows[0].is_text("oldPath", "old/name") && rows[0].is_text("path", "new/name")
+    assert rows[1].is_text("path", "src/file") && rows[1].is_text("status", "M")
+}

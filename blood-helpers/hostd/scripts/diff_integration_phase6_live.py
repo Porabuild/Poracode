@@ -394,6 +394,8 @@ def desktop_case(binary):
                     if msg.get("replyTo") == ticket:
                         if reject:
                             assert msg["ok"] is False, msg
+                            if op == "call-supervisor":
+                                assert "Internal operation." in str(msg), msg
                             return
                         assert msg["ok"], msg
                         return msg["data"]
@@ -404,6 +406,14 @@ def desktop_case(binary):
             request("initialize", {"baseDir": str(root), "dbPath": str(root / "state.sqlite"),
                                    "desktop": {}, "supervisor": {}})
             request("start-supervisor", {"extraEnv": {}})
+            for operation in ("checkpointWrite", "checkpointList", "checkpointDiff", "checkpointPrefix",
+                              "checkpointVerify", "checkpointClean", "checkpointHead", "checkpointFolder",
+                              "checkpointUnstage", "checkpointRestore", "checkpointReset", "checkpointTree",
+                              "checkpointEmpty", "checkpointConflicts", "checkpointClearConflicts", "catalogClone",
+                              "catalogHead", "reviewCommand", "reviewOrigin", "startAdminLogin",
+                              "adminLoginRead", "adminLoginWrite", "adminLoginClose", "closeThreadConfirmed",
+                              "futurePrivateCommand"):
+                request("call-supervisor", dict(id=str(uuid.uuid4()), type=operation, payload={}), reject=True)
             desktop_preferences(request, c)
             memory = request("call-database", {"name": "memoryCommand", "payload": {"action": "status"}})
             assert memory["enabled"] is False and memory["learning"] is True

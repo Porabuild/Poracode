@@ -1,0 +1,66 @@
+namespace hostd_bin
+
+priv fn catalog_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
+    let source = body.copy_at("source")
+    let token = body.text_at("token")
+    if !hostd_core.valid_uuid_v4(token) || !source.is_text("type", "git") ||
+        hostd_admin.validate_catalog_source(source).is_err() { return .Err(invalid("Invalid catalog checkout.")) }
+    let args: Vec<str> = ["-c", "core.hooksPath=/dev/null", "-c", "core.longpaths=true", "-c", "protocol.allow=never",
+        "-c", "protocol.https.allow=always", "-c", "credential.helper=", "-c", "http.followRedirects=false"]
+    if method == "catalogHead" {
+        args.push("-C"); args.push(token); args.push("rev-parse"); args.push("--verify"); args.push("HEAD")
+    } else {
+        args.push("clone"); args.push("--depth=1"); args.push("--no-recurse-submodules")
+        if source.owned_at("ref") is .Some(branch) {
+            if supervisor_host_workspace.validate_git_ref_name(branch).is_err() { return .Err(invalid("Invalid catalog Git reference.")) }
+            args.push("--branch"); args.push(branch)
+        }
+        args.push("--"); args.push(source.text_at("url")); args.push(token)
+    }
+    .Ok(args)
+}
+
+priv fn fetch_catalog(ctx: hostd_http_v3.ServerContext, id: str, source: hostdb.J) -> Result<str, str>
+    needs { hostd_core.FsNative, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    let parent = plugin_join(ctx.root, "plugin-catalogs")
+    ensure_plugin_dir(parent)?
+    let .Some(token) = oscrypto.uuid() else { return .Err("Cannot allocate catalog.") }
+    let tmp = plugin_join(parent, token)
+    let target = plugin_join(parent, id)
+    let previous = plugin_join(parent, ".previous-$token")
+    let request = hostdb.record([("token", .Str(token)), ("source", source.clone())])
+    defer { let _ = try std.sys.Fs.remove_tree(tmp) }
+    if hostd_repositories.call_owner(ctx.removals, "catalogClone", request) is .Err(_) {
+        return .Err("Failed to clone catalog repository.")
+    }
+    let .Ok(.Str(head)) = hostd_repositories.call_owner(ctx.removals, "catalogHead", request) else {
+        return .Err("Cannot verify catalog revision.")
+    }
+    if (head.len() != 40 && head.len() != 64) || !std.enc.is_lower_hex(head) { return .Err("Cannot verify catalog revision.") }
+    let valid = for rel in supervisor_host_providers.marketplace_paths() {
+        if plugin_doc(tmp, rel) is .Some(doc) && doc.is_object() && doc.len() > 0 { break true }
+    } else { false }
+    if !valid { return .Err("No marketplace.json found in catalog") }
+    let exists = hostd_core.lstat_info(target) is .Ok(.Some(_))
+    if exists { std.sys.Fs.rename(target, previous) catch { _ => return .Err("Cannot replace catalog.") } }
+    std.sys.Fs.rename(tmp, target) catch {
+        _ => {
+            if exists { std.sys.Fs.rename(previous, target) catch { _ => return .Err("Catalog recovery required. Backup retained at $previous.") } }
+            return .Err("Cannot replace catalog.")
+        }
+    }
+    if exists { std.sys.Fs.remove_tree(previous) catch { _ => return .Err("Cannot remove previous directory.") } }
+    .Ok(head)
+}
+
+priv fn catalog_env_key(key: str) -> bool {
+    for name in ["PATH", "SystemRoot", "SystemDrive", "TEMP", "TMP", "TMPDIR"] {
+        if std.text.eq_ignore_ascii_case(key, name) { return true }
+    }
+    false
+}
+
+test "catalog checkout inherits Windows tool paths without credentials" {
+    assert catalog_env_key("Path") && catalog_env_key("SYSTEMDRIVE") && catalog_env_key("tmp")
+    assert !catalog_env_key("GH_TOKEN")
+}

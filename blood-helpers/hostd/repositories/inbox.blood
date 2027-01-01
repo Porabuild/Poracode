@@ -17,6 +17,7 @@ pub struct SupervisorInbox {
     pub folders: Vec<hostdb.J> = []
     pub watches: Vec<(str, i64)> = []
     pub attached: bool = false
+    pub plugins: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
     pub oauth: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
     pub browser: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
     pub online: bool = false
@@ -51,6 +52,8 @@ pub fn SupervisorInbox.take_request(mut box: SupervisorInbox) -> Option<Supervis
 
 pub fn request_deadline(procedure: str, now: u64) -> u64 {
     now + match procedure {
+        "catalogClone" => 65000u64,
+        "pluginCatalog" => 120000u64,
         "waitMcpServerOauth" => 305000u64,
         "browser-command" | "browser-state" => 65000u64,
         "importTransfer" => 120000u64,
@@ -69,7 +72,7 @@ pub fn enqueue_owner(shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
         if !state.supervisor.online {
             return .Err(domain_err(503, "supervisor_unavailable", "Supervisor unavailable."))
         }
-        if state.supervisor.waiting.len() >= 64 || state.supervisor.pending.len() + state.supervisor.browser.len() >= 64
+        if state.supervisor.waiting.len() >= 64 || state.supervisor.pending.len() + state.supervisor.browser.len() + state.supervisor.plugins.len() >= 64
             || state.supervisor.bytes + size > 8388608 {
             return .Err(domain_err(503, "supervisor_busy", "Supervisor queue full."))
         }
@@ -80,7 +83,8 @@ pub fn enqueue_owner(shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
         let job = SupervisorRequest {
             id, procedure: procedure.clone(), payload: payload.clone(), deadline, size,
         }
-        if browser { state.supervisor.browser.push_back(move job) }
+        if procedure == "listPlugins" || procedure == "refreshPlugins" || procedure == "pluginCatalog" { state.supervisor.plugins.push_back(move job) }
+        else if browser { state.supervisor.browser.push_back(move job) }
         else { state.supervisor.pending.push_back(move job) }
         .Ok(id)
     } }
