@@ -268,6 +268,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
       const options = {
         externalOutputMode: "passthrough",
         targetFps: 60,
+        debounceDelay: 16, // poracode: Coalesce resizes for one frame instead of OpenTUI's default 100 ms.
         gatherStats: false,
         exitOnCtrlC: false,
         useKittyKeyboard: {},
@@ -332,7 +333,8 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
       )
       renderer.once("destroy", () => shutdown.openUnsafe())
       yield* Effect.tryPromise(async () => {
-        const mode = handoff?.mode ?? (await renderer.waitForThemeMode(1000)) ?? "dark"
+        // poracode: Paint promptly on silent terminals. ThemeProvider handles late replies.
+        const mode = handoff?.mode ?? (await renderer.waitForThemeMode(80)) ?? "dark"
         if (renderer.isDestroyed) return
 
         await render(() => {
