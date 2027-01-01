@@ -184,7 +184,7 @@ async function captureReference(job, p, probe) {
     await page.waitForTimeout(360);
     await settleReference(page);
     if (probe) {
-      await captureControls(page, ref, true);
+      await captureControls(page, ref, true, { layout: false });
       p.hover = hoverTarget(scene, await readTree(ref), probe);
       const { x, y } = middle(p.hover.targets[0]);
       await page.mouse.move(x, y);

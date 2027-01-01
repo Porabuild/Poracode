@@ -33,3 +33,91 @@ test "named presentation tabs export their visible titles without the group titl
         assert seen.len()==2 && seen.contains("Chat") && seen.contains("CLI")
     }
 }
+
+test "painted typography projects special faces, preferences, scale, tracking and pitch" {
+    let box=ui.Rect {x:4.0,y:8.0,w:80.0,h:22.0}
+    let base=ui.engine.text_run(box,box,0,6,12.0,ui_app.HEADING_FACE,0,0,0,0,255)
+    let settings=state.Appearance {ui_font:"Inter",code_font:"Fira Code"}
+    let heading=layout_run(base,"EDITOR",settings,"",0)
+    assert heading.fontWeight==600 && heading.renderedFamily=="Geist"
+    assert std.f32.abs(heading.letterSpacing-1.44)<0.001 && !heading.tabularNums
+    let preview=layout_run(ui.engine.TextRun {face:ui_app.EDITOR_PREVIEW_FACE,..base},"hello.txt",settings,"",0)
+    assert preview.fontStyle=="italic" && preview.fontWeight==500 && preview.renderedFamily=="Geist"
+    let style=(320u32<<19u32) | (128u32<<8u32)
+    let digits=layout_run(ui.engine.TextRun {
+        face:ui.FACE_USER+ui_app.TABULAR_OFFSET+ui.FACE_MEDIUM
+        align:ui.engine.RUN_BANDED | ui.engine.RUN_CLIP_INDEX
+        clip:std.simd.f32x4.from_array([std.f32.from_bits(ui.engine.NO_CLIP),std.f32.from_bits(style),2.0,0.0]),..base
+    },"123",settings,"",0)
+    assert digits.tabularNums && digits.fontWeight==500 && digits.lineHeight==.Some(20.0)
+    assert digits.fontSize==24.0 && digits.letterSpacing==0.75
+    assert std.json.encode(preview).contains("\"fontStyle\":\"italic\"")
+}
+
+test "a painted family separates the preference from the face the window drew" {
+    let mono=ui.FACE_USER+ui.FACE_MONO
+    let settings=state.Appearance {ui_font:"Inter",code_font:" Fira Code "}
+    let bound=painted_family(mono,settings,"",1u16<<ui.FACE_MONO,"darwin")
+    assert bound.requested=="Fira Code" && bound.rendered=="Fira Code"
+    let missing=painted_family(mono,settings,"",0,"darwin")
+    assert missing.requested=="Fira Code" && missing.rendered=="Geist Mono"
+    let figures=painted_family(ui.FACE_USER+ui_app.TABULAR_OFFSET,settings,"",1,"darwin")
+    assert figures.requested=="Inter" && figures.rendered=="Geist"
+    for name in ["   "," foo.ttf ","system",""] {
+        let none=painted_family(ui.FACE_USER,state.Appearance {ui_font:name.clone()},"",1,"darwin")
+        assert none.requested=="Geist" && none.rendered=="Geist"
+        assert painted_family(ui.FACE_REGULAR,state.Appearance {ui_font:name.clone()},"",0,"darwin").requested=="SF Pro"
+    }
+    let built_in=painted_family(ui.FACE_REGULAR,settings,"",1,"darwin")
+    assert built_in.requested=="Inter" && built_in.rendered=="SF Pro"
+    let tabular=ui.FACE_TABULAR_MONO
+    assert painted_family(tabular,state.Appearance {},"",0,"darwin").rendered=="SF Pro"
+    assert painted_family(tabular,state.Appearance {},"",0,"win32").rendered=="Cascadia Mono"
+    assert painted_family(tabular,state.Appearance {},"",0,"linux").rendered=="monospace"
+    assert painted_family(ui_app.EDITOR_SOURCE_FACE,settings,"",0,"darwin").rendered==editor_family()
+    assert painted_family(ui_app.TERMINAL_FACE,settings,"  ",0,"linux").rendered=="monospace"
+}
+
+test "an uninstalled preference binds no requested slot" {
+    provide {ui.WindowHost} {
+        let window=ui.Window.open(64.0,64.0,"fonts",.Dark,.Headless {scale:.Scale1x})
+        assert window.is_open()
+        defer window.close()
+        let absent=state.Appearance {ui_font:"DefinitelyMissing",code_font:"DefinitelyMissing"}
+        let fallback=install_families(mut window,absent,"")
+        assert fallback.requested==0 && fallback.faces==0
+        assert painted_family(ui.FACE_USER,absent,"",fallback.requested,host_os()).rendered=="Geist"
+        let installed=state.Appearance {ui_font:editor_family()}
+        let present=install_families(mut window,installed,"")
+        assert (present.requested & (1u16<<ui.FACE_REGULAR))!=0
+        assert painted_family(ui.FACE_USER,installed,"",present.requested,host_os()).rendered==editor_family()
+    }
+}
+
+test "a multiline run reports one row per line inside its clip" {
+    let h=poraui.scene.Harness.open<ui_app.Model,ui_app.Msg>(ui_app.new(.Desktop,true),400.0,300.0,true)
+    h.redraw()
+    let text="one\r\ntwo\nthree"
+    let box=ui.Rect {x:10.0,y:20.0,w:200.0,h:60.0}
+    let fb=ui.engine.FrameBuffers.new()
+    for byte in std.bytes.of_str(text) {fb.text.push(byte)}
+    // The clip ends just above where a third 1.2x line would start.
+    fb.runs.push(ui.engine.text_run(box,ui.Rect {x:0.0,y:0.0,w:400.0,h:51.0},0,text.len().to_u32(),13.0,
+        ui.FACE_REGULAR,0,255,255,255,255))
+    let clipped=text_layout(h.scene,fb,h.model,400.0,300.0,0)
+    assert clipped.len()==2 && clipped[0].text=="one" && clipped[1].text=="two"
+    assert clipped[0].y==20.0 && std.f32.abs(clipped[1].y-35.6)<0.001 && std.f32.abs(clipped[1].h-15.6)<0.001
+    // A declared pitch places the lines, and the viewport drops the same rows.
+    let style=320u32<<19u32
+    fb.runs[0]=ui.engine.TextRun {
+        align:ui.engine.RUN_BANDED | ui.engine.RUN_CLIP_INDEX
+        clip:std.simd.f32x4.from_array([std.f32.from_bits(ui.engine.NO_CLIP),std.f32.from_bits(style),1.0,0.0]),..fb.runs[0]
+    }
+    let pitched=text_layout(h.scene,fb,h.model,400.0,300.0,0)
+    assert pitched.len()==3 && pitched[2].text=="three" && pitched[2].y==60.0 && pitched[2].h==20.0
+    assert text_layout(h.scene,fb,h.model,400.0,40.0,0).len()==1
+    assert text_layout(h.scene,fb,h.model,10.0,300.0,0).is_empty()
+    // A later line that does not fit the run's own box is never drawn.
+    fb.runs[0]=ui.engine.TextRun {rect:std.simd.f32x4.from_array([10.0,20.0,200.0,45.0]),..fb.runs[0]}
+    assert text_layout(h.scene,fb,h.model,400.0,300.0,0).len()==2
+}

@@ -76,3 +76,17 @@ await test("v1 migration preserves every old limit and never budgets away new fi
   assert.deepEqual(book.scenes[key], { ...base, min_iou: 0.98 });
   assert.equal((await sceneBudget(key, base, { file })).failures.length, 1);
 });
+
+await test("a book written by a newer budget version is refused untouched", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "poracode-budget-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "book.json");
+  const original = JSON.stringify({ version: 3, scenes: {} });
+  await writeFile(file, original);
+  for (const update of [false, true])
+    await assert.rejects(
+      sceneBudget("draft/dark/540x720/electron-native", base, { file, update, clean: true }),
+      { code: "ERR_ASSERTION" },
+    );
+  assert.equal(await readFile(file, "utf8"), original);
+});

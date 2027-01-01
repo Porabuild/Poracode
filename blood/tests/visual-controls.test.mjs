@@ -355,3 +355,102 @@ NOT_VISIBLE</textarea>
   );
   assert.equal(await page.evaluate(() => "__visualFontNodes" in window), false);
 });
+
+async function fontPage(t, html) {
+  const root = new URL("../../tmp/blood/", import.meta.url);
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(new URL("control-fonts-", root));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(html);
+  const read = async (name) => JSON.parse(await readFile(join(dir, name + ".layout.json")));
+  return { dir, page, read };
+}
+
+// Route the capture's CDP session through `intercept` before each command.
+function interceptSession(page, intercept) {
+  const context = page.context();
+  const open = context.newCDPSession.bind(context);
+  context.newCDPSession = async (target) => {
+    const session = await open(target);
+    return {
+      send: async (method, params) => {
+        await intercept(method);
+        return session.send(method, params);
+      },
+      detach: () => session.detach(),
+    };
+  };
+}
+
+await test("a node detached mid-capture is sampled offscreen, transport errors still throw", async (t) => {
+  const { dir, page, read } = await fontPage(
+    t,
+    `<div id="gone" style="font:italic 14px serif">Vanishing</div><div>Stays</div>`,
+  );
+  let detached = 0;
+  let failure;
+  interceptSession(page, async (method) => {
+    if (method !== "CSS.getPlatformFontsForNode") return;
+    if (failure) throw Error(failure);
+    const removed = await page.evaluate(() => {
+      const node = document.querySelector("#gone");
+      node?.remove();
+      return Boolean(node);
+    });
+    // Lookups run concurrently, so add only after the await.
+    if (removed) detached++;
+  });
+  await captureControls(page, join(dir, "detached.png"), true);
+  const runs = await read("detached");
+  assert.equal(detached, 1);
+  assert.deepEqual(
+    runs.map((run) => [run.text, Boolean(run.renderedFamily)]),
+    [
+      ["Vanishing", true],
+      ["Stays", true],
+    ],
+  );
+  failure = "Target closed";
+  await assert.rejects(captureControls(page, join(dir, "closed.png"), true), /Target closed/u);
+  assert.equal(
+    await page.evaluate(() => "__visualFontNodes" in window || "__visualFontSamples" in window),
+    false,
+  );
+});
+
+await test("offscreen textarea scripts do not change the family of a visible line", async (t) => {
+  const font = "font:14px/20px Menlo, Consolas, monospace";
+  const { dir, page, read } = await fontPage(
+    t,
+    `<div style="${font}">control</div>
+     <textarea rows="1" style="${font};width:600px">plain ascii
+${"\u4e2d\u6587".repeat(30)}</textarea>`,
+  );
+  await captureControls(page, join(dir, "scripts.png"), true);
+  const runs = await read("scripts");
+  const byText = (text) => runs.find((run) => run.text === text);
+  assert.equal(runs.length, 2);
+  assert.equal(byText("plain ascii").renderedFamily, byText("control").renderedFamily);
+});
+
+await test("the composer draft stays out of the evidence and tree-only captures skip fonts", async (t) => {
+  const { dir, page, read } = await fontPage(
+    t,
+    `<div data-composer-input-anchor><div contenteditable="true"><p>unsent draft</p></div></div>
+     <button>Send</button>`,
+  );
+  await captureControls(page, join(dir, "composer.png"), true);
+  assert.deepEqual(
+    (await read("composer")).map((run) => run.text),
+    ["Send"],
+  );
+  for (const kind of [".json", ".raw.json", ".layout.json"])
+    assert.doesNotMatch(await readFile(join(dir, "composer" + kind), "utf8"), /unsent draft/u);
+  interceptSession(page, () => assert.fail("A tree-only capture opened a font session"));
+  await captureControls(page, join(dir, "composer.png"), true, { layout: false });
+  assert.ok((await readFile(join(dir, "composer.json"), "utf8")).includes("Send"));
+  await assert.rejects(read("composer"), { code: "ENOENT" });
+});

@@ -27,9 +27,7 @@ priv fn native_edit_open(mut m:ui_app.Model,scene:ui.Scene<ui_app.Msg>,x:f32,y:f
         let r=hit.at
         if x<r.x || y<r.y || x>=r.x+r.w || y>=r.y+r.h {continue}
         let id=hit.id
-        if id==ui_app.pair_token_id() || m.request_private_input(id) || ui_app.server_callback_field(id.bits) {
-            return ui.Id.none()
-        }
+        if is_private_field(m,id) {return ui.Id.none()}
         for f in scene.slab.v.fields {
             if f.id!=id || f.value_len>1048576 {continue}
             let .Some(value)=declared_value(scene,f) else {return ui.Id.none()}

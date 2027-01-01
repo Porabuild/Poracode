@@ -3,12 +3,6 @@ import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { describeFinding } from "./control-geometry.mjs";
 
-import { describeTypographyFinding } from "./control-typography.mjs";
-
-export function describeControlColor(f) {
-  return `${f.kind} ${JSON.stringify(f.name)} Blood=${f.after_hex} vs reference=${f.ref_hex} OKLab ΔE ${f.oklab_de.toFixed(2)}`;
-}
-
 const escape = (s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 export async function contactSheet(
   file,
@@ -18,7 +12,7 @@ export async function contactSheet(
   notes = [],
   reference = "Electron",
   chromeScale = 0,
-  diagnostics = [],
+  callouts = [],
 ) {
   const width = 660;
   const { width: w, height: h } = await sharp(images[0]).metadata();
@@ -33,16 +27,9 @@ export async function contactSheet(
       top.push(kind + " " + (names.length ? names.slice(0, 5).join(", ") : group[0].control));
     } else top.push(describeFinding(group[0]));
   }
-  // Reserve one line per new channel even when geometry exhausts the sheet.
-  const callouts = new Map();
-  for (const f of diagnostics) {
-    if (!callouts.has(f.kind))
-      callouts.set(
-        f.kind,
-        f.kind.startsWith("CONTROL_") ? describeControlColor(f) : describeTypographyFinding(f),
-      );
-  }
-  const rows = [...notes, ...top].slice(0, 10).concat([...callouts.values()]);
+  // Notes carry the verdict and are never cut. Callouts keep their own lines
+  // even when geometry exhausts the sheet.
+  const rows = [...notes, ...top].slice(0, Math.max(10, notes.length)).concat(callouts);
   const labels = [reference, "Blood", "uidiff · strict-ui"];
   const text = (x, y, s, color = "#f7f7ff", size = 21) =>
     '<text x="' +

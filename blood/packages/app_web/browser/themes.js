@@ -111,12 +111,23 @@ export function faceStack(code, face = 0, tabular = false) {
   return code ? mono : tabular ? tabularStack(ui) : ui;
 }
 
+// What a Blood face slot paints with. The canvas formats it and visual
+// captures report it, so both read one table.
+export function describeFont(face, run) {
+  const tabular = !!run?.tabularDigits;
+  if (face === 30) return { style: "italic", weight: 500, family: ui, tabularNums: tabular };
+  return {
+    style: "normal",
+    weight: Number(weights[face] ?? "400"),
+    family: faceStack(face === 4 || face === 6, face, tabular),
+    // The tabular mono slot has tabular figures without the feature bit.
+    tabularNums: tabular || face === 6,
+  };
+}
+
 export function resolveFont(face, size, run) {
-  if (face === 30) return "italic 500 " + size + "px " + ui;
-  const weight = weights[face] ?? "400";
-  return (
-    weight + " " + size + "px " + faceStack(face === 4 || face === 6, face, !!run?.tabularDigits)
-  );
+  const { style, weight, family } = describeFont(face, run);
+  return (style === "italic" ? "italic " : "") + weight + " " + size + "px " + family;
 }
 
 export function fontGeneration() {

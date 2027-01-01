@@ -23,24 +23,24 @@ async function capture(browser, endpoint, reference, viewport, theme, scene, dir
     reducedMotion: "reduce",
     serviceWorkers: "block",
   });
-  if (!reference)
-    await page.addInitScript(() => {
-      window.__captureBloodLayout = true;
-    });
   const errors = [];
   page.setDefaultTimeout(7500);
   page.on("pageerror", (error) => errors.push(error.name));
-  await page.addInitScript((mode) => {
-    localStorage.setItem("poracode-shared-settings", JSON.stringify({ themeMode: mode }));
-    Object.defineProperty(navigator, "mediaDevices", {
-      configurable: true,
-      value: {
-        async getUserMedia() {
-          throw new DOMException("", "NotAllowedError");
+  await page.addInitScript(
+    ({ mode, blood }) => {
+      if (blood) window.__captureBloodLayout = true;
+      localStorage.setItem("poracode-shared-settings", JSON.stringify({ themeMode: mode }));
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: {
+          async getUserMedia() {
+            throw new DOMException("", "NotAllowedError");
+          },
         },
-      },
-    });
-  }, theme);
+      });
+    },
+    { mode: theme, blood: !reference },
+  );
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== new URL(endpoint).origin) return route.abort();

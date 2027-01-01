@@ -96,6 +96,8 @@ export async function reviewHintColumn(job, slot, files, report, reference, cand
     report.strict.status ||
     report.review.status ||
     report.colors.colorExit ||
+    report.typography?.status ||
+    report.geometry?.status ||
     job.dpr !== 2 ||
     !candidate
   )

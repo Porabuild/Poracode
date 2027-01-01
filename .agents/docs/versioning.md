@@ -1037,7 +1037,7 @@ static command/flag candidates are valid for existing consumers.
 
 - **Blood visual parity budgets and text evidence**
   - `blood/tests/visual-budget.mjs` reads `blood/parity/visual-budget.json` v1 and v2. V1 limits remain unchanged and new typography and per-control color ceilings start at zero. Explicit successful updates persist v2.
-  - Desktop and browser captures write disposable `.layout.json` arrays. Paired scenes require normalized run metadata. Legacy kit pairs with only CSS shorthand or no layouts retain their original checks until recaptured.
+  - Desktop and browser captures write disposable `.layout.json` arrays. Paired scenes require normalized run metadata. Stored kit pairs with only CSS shorthand or no layouts retain their original checks until recaptured. Budgeted and live kit captures require both layouts.
 
 - **Interactive debug session**
   - Version constant: `.agents/skills/interactive-testing/scripts/poracode-debug-session.mjs` `DEBUG_SESSION_SCHEMA_VERSION` (2)

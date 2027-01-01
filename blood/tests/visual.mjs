@@ -431,9 +431,6 @@ async function browserClient(
           },
         });
         Object.defineProperty(window, "capturedCopies", { value: copies });
-      });
-    if (!reference)
-      await page.addInitScript(() => {
         window.__captureBloodLayout = true;
       });
     await page.context().grantPermissions(["local-network-access"], { origin: url.origin });

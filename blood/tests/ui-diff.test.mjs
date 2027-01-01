@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import sharp from "sharp";
 import { sheet, webScale } from "./compare.mjs";
+import { contactSheet } from "./contact-sheet.mjs";
 import { compare as compareKit } from "./kit/compare.mjs";
 import {
   inspectStates,
@@ -871,4 +872,77 @@ await test("one-pixel light border, sidebar fill and type changes survive all th
     );
   }
   assert.equal(report.status, 2);
+});
+
+await test("a faint light border halo and a text color change fail their own budget channels", async (t) => {
+  const { ref, after, check, files, dir } = await pair(t);
+  const tree = [{ role: "button", label: "Sidebar", x: 20, y: 20, w: 140, h: 48 }];
+  function draw(canvas, border, ink) {
+    canvas.paint(0, 0, 380, 160, 0xffffff);
+    canvas.paint(20, 20, 140, 48, border);
+    canvas.paint(21, 21, 138, 46, 0xfafafa);
+    canvas.paint(40, 38, 66, 8, ink);
+  }
+  for (const canvas of [ref, after]) draw(canvas, 0xd4d4d4, 0x181818);
+  await check(tree, tree);
+  const name = "test-halo-" + process.pid;
+  const options = { budgetKey: name + "/light/380x160/desktop-pwa" };
+  const sheets = join(import.meta.dirname, "../../tmp/pr-shots/blood/sheets");
+  t.after(() => rm(join(sheets, name + "-light-380x160-desktop-pwa.png"), { force: true }));
+  for (const [border, ink, channel] of [
+    [0xcacaca, 0x181818, "BORDER"],
+    [0xd4d4d4, 0x2348a8, "FG"],
+  ]) {
+    draw(after, border, ink);
+    await after.save(files[1]);
+    const report = await inspectCapture(files, dir, 1, options);
+    const drift = report.controlColors.find((row) => row.kind === "CONTROL_" + channel + "_DRIFT");
+    assert.ok(drift, channel);
+    if (channel === "BORDER")
+      assert.ok(drift.oklab_de > 2.5 && drift.oklab_de < 3.5, String(drift.oklab_de));
+    const ceiling = "max_control_" + channel.toLowerCase() + "_drifts";
+    assert.ok(report.budget.failures.some((f) => f.includes(ceiling)));
+    assert.equal(report.status, 2);
+  }
+});
+
+await test("budgeted and live captures refuse missing typography evidence", async (t) => {
+  const { check, files, dir } = await pair(t);
+  await check();
+  for (const file of files) await rm(file.replace(/\.png$/u, ".layout.json"));
+  assert.equal((await inspectCapture(files, dir, 1)).typography, null);
+  for (const options of [
+    { budgetKey: "test-missing/light/380x160/desktop-pwa" },
+    { requireTypography: true },
+  ])
+    await assert.rejects(inspectCapture(files, dir, 1, options), /recapture/u);
+});
+
+await test("the contact sheet escapes markup and grows for every verdict line", async (t) => {
+  const { ref, after, check, files, dir } = await pair(t);
+  for (const canvas of [ref, after]) canvas.paint(0, 0, 380, 160, 0xffffff);
+  await check();
+  const markup = '<tag & "q">';
+  const geometry = [{ kind: "clipped", control: markup, visible: { w: 1, h: 1 } }];
+  const rows = async (notes, callouts) => {
+    const file = join(dir, "sheet.png");
+    await contactSheet(
+      file,
+      [...files, files[0]],
+      markup,
+      geometry,
+      notes,
+      "Electron",
+      0,
+      callouts,
+    );
+    const { height } = await sharp(file).metadata();
+    return (height - Math.round((660 * 160) / 380) - 120) / 30;
+  };
+  const notes = (count) => Array.from({ length: count }, (_, i) => markup + " " + i);
+  // Twelve verdict lines stay whole, with the callout after them.
+  assert.equal(await rows(notes(12), [markup]), 13);
+  // Geometry fills what is left of ten lines and never displaces a callout.
+  assert.equal(await rows(notes(9), [markup, markup]), 12);
+  assert.equal(await rows(notes(2), []), 3);
 });

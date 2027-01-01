@@ -1,12 +1,13 @@
 import { RUN, RUN_BANDED, RUN_CLIP_INDEX, STRIDE } from "./abi.js";
-import { resolveFont } from "./themes.js";
+import { describeFont } from "./themes.js";
 
 // Only isolated visual fixtures opt in before startup. Never expose the frame,
 // its backing memory, semantic values or any mutating methods to the caller.
 export function observeTextLayout() {
-  let snapshot = [];
+  let latest,
+    latestSeq = 0;
   Object.defineProperty(window, "__bloodTextLayout", {
-    value: () => snapshot.map((run) => ({ ...run })),
+    value: () => (latest ? decode(latest) : []),
   });
   const onStart = ({ ui }) => {
     const step = ui.step;
@@ -15,56 +16,59 @@ export function observeTextLayout() {
     ui.step = (...args) => {
       const frame = step.apply(ui, args);
       frame.layoutRunBytes = frame.runBytes?.slice();
+      frame.layoutSeq = ++latestSeq;
       return frame;
     };
   };
-  const onFrame = ({ runs, layoutRunBytes: runBytes }) => {
-    if (!runBytes) return;
-    // ui.web already decoded read_surface_runs. Recover the line pitch from
-    // Font.run_style, stepping over the same zero-size locale markers as readRuns.
-    const bytes = new DataView(runBytes.buffer, runBytes.byteOffset, runBytes.byteLength);
-    const next = [];
-    let index = 0;
-    for (let p = 0; p < bytes.byteLength; p += STRIDE.run) {
-      if (!bytes.getUint16(p + RUN.sizeMilli, true)) continue;
-      const run = runs[index++];
-      const { x, y, w, h, text, size, face, bounds, letterSpacing, tabularDigits } = run;
-      if (!run.alpha || !text.trim() || w <= 0 || h <= 0) continue;
-      const [left, top, width, height] = bounds;
-      if (
-        bounds.some(Boolean) &&
-        (width <= 0 ||
-          height <= 0 ||
-          x >= left + width ||
-          y >= top + height ||
-          x + w <= left ||
-          y + h <= top)
-      )
-        continue;
-      const flags = RUN_BANDED | RUN_CLIP_INDEX;
-      const bits =
-        (bytes.getUint8(p + RUN.align) & flags) === flags
-          ? bytes.getUint32(p + RUN.clip + 4, true)
-          : 0;
-      const pitch = ((bits >>> 19) & 4095) / 16;
-      const font = resolveFont(face, size, run);
-      const [prefix, fontFamily] = font.split(size + "px ");
-      next.push({
-        text,
-        x,
-        y,
-        w,
-        h,
-        fontFamily,
-        fontStyle: prefix.startsWith("italic") ? "italic" : "normal",
-        fontWeight: Number(prefix.trim().split(" ").at(-1)),
-        fontSize: size,
-        lineHeight: pitch || null,
-        letterSpacing,
-        tabularNums: tabularDigits || face === 6,
-      });
-    }
-    snapshot = next;
+  // The host can redraw re-entrantly before it reports a frame, so an older
+  // frame may arrive after a newer one. Only the newest step is evidence.
+  const onFrame = ({ runs, layoutRunBytes: runBytes, layoutSeq }) => {
+    if (runBytes && layoutSeq === latestSeq) latest = { runs, runBytes };
   };
   return { onStart, onFrame };
+}
+
+// A run is painted only where its box, clip and viewport share some area.
+function painted({ x, y, w, h, bounds }) {
+  const clipped = bounds.some(Boolean);
+  const [left, top, width, height] = clipped ? bounds : [0, 0, Infinity, Infinity];
+  const right = Math.min(x + w, left + width, window.innerWidth ?? Infinity);
+  const bottom = Math.min(y + h, top + height, window.innerHeight ?? Infinity);
+  return right > Math.max(x, left, 0) && bottom > Math.max(y, top, 0);
+}
+
+function decode({ runs, runBytes }) {
+  // ui.web already decoded read_surface_runs. Recover the line pitch from
+  // Font.run_style, stepping over the same zero-size locale markers as readRuns.
+  const bytes = new DataView(runBytes.buffer, runBytes.byteOffset, runBytes.byteLength);
+  const flags = RUN_BANDED | RUN_CLIP_INDEX;
+  const rows = [];
+  let index = 0;
+  for (let p = 0; p < bytes.byteLength; p += STRIDE.run) {
+    if (!bytes.getUint16(p + RUN.sizeMilli, true)) continue;
+    const run = runs[index++];
+    const { x, y, w, h, text, size, face, letterSpacing } = run;
+    if (!run.alpha || !text.trim() || !painted(run)) continue;
+    const bits =
+      (bytes.getUint8(p + RUN.align) & flags) === flags
+        ? bytes.getUint32(p + RUN.clip + 4, true)
+        : 0;
+    const pitch = ((bits >>> 19) & 4095) / 16;
+    const { style, weight, family, tabularNums } = describeFont(face, run);
+    rows.push({
+      text,
+      x,
+      y,
+      w,
+      h,
+      fontFamily: family,
+      fontStyle: style,
+      fontWeight: weight,
+      fontSize: size,
+      lineHeight: pitch || null,
+      letterSpacing,
+      tabularNums,
+    });
+  }
+  return rows;
 }

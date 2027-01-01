@@ -44,6 +44,9 @@ function scenarios() {
                 backend,
                 ref: join(dir, "reference.png"),
                 after: join(dir, "blood.png"),
+                // Live captures always write layouts. Only stored older kit
+                // directories may compare without them.
+                requireTypography: true,
               });
             }
           }

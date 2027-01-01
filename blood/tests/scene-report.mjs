@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { compareGeometry } from "./control-geometry.mjs";
-import { describeTypographyFinding } from "./control-typography.mjs";
-import { contactSheet, describeControlColor } from "./contact-sheet.mjs";
+import { describeTypographyFinding, inspectTypography } from "./control-typography.mjs";
+import { contactSheet } from "./contact-sheet.mjs";
 import { compareFill } from "./state-fill.mjs";
 import { sceneBudget } from "./visual-budget.mjs";
 
@@ -63,21 +63,29 @@ export function sceneOptions(
   };
 }
 
+const describeControlColor = (f) =>
+  `${f.kind} ${JSON.stringify(f.name)} Blood=${f.after_hex} vs reference=${f.ref_hex} OKLab ΔE ${f.oklab_de.toFixed(2)}`;
+
 export async function sceneReport(files, dir, dpr, summary, status, options = {}) {
   const {
     budgetKey: key,
     colors,
-    typography,
+    requireTypography = false,
     referenceLabel,
     updateBudget = false,
     hints,
     hover,
     extraRefControls = [],
   } = options;
-  const trees = await Promise.all(
-    files.map(async (file) => JSON.parse(await readFile(file.replace(/\.png$/u, ".json"), "utf8"))),
-  );
-  const { width, height } = await sharp(files[1]).metadata();
+  const [trees, typography, { width, height }] = await Promise.all([
+    Promise.all(
+      files.map(async (file) =>
+        JSON.parse(await readFile(file.replace(/\.png$/u, ".json"), "utf8")),
+      ),
+    ),
+    inspectTypography(files, !!(key || requireTypography)),
+    sharp(files[1]).metadata(),
+  ]);
   for (const action of extraRefControls)
     if (!trees[0].some((c) => c.role === action.role && c.label === action.label))
       trees[0].push(action);
@@ -118,9 +126,17 @@ export async function sceneReport(files, dir, dpr, summary, status, options = {}
       controlColors.length ? 2 : 0,
     ),
   };
-  const diagnostics = [...(typography?.findings ?? []), ...controlColors];
-  for (const f of typography?.findings ?? []) console.log(key ?? dir, describeTypographyFinding(f));
-  for (const f of controlColors) console.log(key ?? dir, describeControlColor(f));
+  // The sheet shows the first finding of each kind; the log carries all.
+  const callouts = new Map();
+  for (const [findings, describe] of [
+    [typography?.findings ?? [], describeTypographyFinding],
+    [controlColors, describeControlColor],
+  ])
+    for (const f of findings) {
+      const line = describe(f);
+      console.log(key ?? dir, line);
+      if (!callouts.has(f.kind)) callouts.set(f.kind, line);
+    }
   const notes = [];
   if (hover) {
     if (hover.targets.every(Boolean)) {
@@ -173,7 +189,7 @@ export async function sceneReport(files, dir, dpr, summary, status, options = {}
         [...notes, ...result.budget.failures],
         referenceLabel,
         0,
-        diagnostics,
+        [...callouts.values()],
       );
     else await rm(sheet, { force: true });
     console.log("Visual", key, notes.join(" "), result.budget.failures.join(", "));

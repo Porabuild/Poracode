@@ -100,6 +100,59 @@ await test("legacy reference-only kit evidence stays readable, incomplete new ev
   await assert.rejects(inspectTypography(files), /recapture/u);
 });
 
+await test("only an absent or shorthand-only reference may skip the comparison", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "poracode-typography-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const files = ["ref.png", "after.png"].map((file) => join(dir, file));
+  const [ref, after] = ["ref", "after"].map((name) => join(dir, name + ".layout.json"));
+  await assert.rejects(inspectTypography(files, true), /recapture/u);
+  // Present but unusable evidence is never mistaken for a missing file.
+  const unusable = ["null", "false", "0", '""', "{}", "[null]", "[]", '[{"text":"a"}]'];
+  for (const body of [...unusable, JSON.stringify([{ ...base, font: "12px Geist" }])]) {
+    await writeFile(ref, body);
+    await assert.rejects(inspectTypography(files), /recapture/u, "reference " + body);
+  }
+  await rm(ref);
+  for (const body of unusable.slice(0, 5)) {
+    await writeFile(after, body);
+    await assert.rejects(inspectTypography(files), /recapture/u, "candidate " + body);
+  }
+  for (const body of ["{}", "[null]", "[1]"]) {
+    await writeFile(ref, body);
+    await writeFile(after, JSON.stringify([base]));
+    await assert.rejects(inspectTypography(files), /recapture/u, "pair " + body);
+  }
+});
+
+await test("unreadable evidence fields fail instead of disabling their check", () => {
+  for (const broken of [
+    { text: 5 },
+    { fontStyle: "  " },
+    { fontStyle: 1 },
+    { renderedFamily: "  " },
+    { fontSize: 0 },
+    { fontWeight: -400 },
+    { lineHeight: "18px" },
+    { lineHeight: 0 },
+    { lineHeight: -18 },
+  ])
+    assert.throws(
+      () => compareTypography([base], [{ ...base, ...broken }]),
+      /recapture/u,
+      JSON.stringify(broken),
+    );
+});
+
+await test("text painted beside an empty reference fails", () => {
+  const report = compareTypography([], [{ ...base, text: "Something went wrong" }]);
+  assert.equal(report.status, 2);
+  assert.deepEqual(
+    report.findings.map((f) => [f.kind, f.text]),
+    [["no_matched_text", "Something went wrong"]],
+  );
+  assert.equal(compareTypography([], [{ ...base, visible: false }]).status, 0);
+});
+
 await test("monospaced digits need no tnum, proportional ones do", () => {
   for (const renderedFamily of ["Menlo", "Geist Mono", "SF Mono", "Consolas", "monospace"]) {
     const row = { ...base, text: "12", renderedFamily };
@@ -120,47 +173,55 @@ await test("evidence sharing no text fails instead of passing empty", () => {
   assert.equal(compareTypography([], []).status, 0);
 });
 
-await test("the Wasm layout hook keeps line pitch when memory grows before the frame callback", async (t) => {
+// The real hook and theme table, with only the generated ABI stubbed.
+async function wasmHook(t, viewport = { innerWidth: 400, innerHeight: 300 }) {
   const dir = await mkdtemp(join(tmpdir(), "poracode-text-layout-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  // abi.js and themes.js are generated beside the hook at build time.
-  await copyFile(
-    new URL("../packages/app_web/browser/text-layout.js", import.meta.url),
-    join(dir, "text-layout.js"),
-  );
+  for (const name of ["text-layout.js", "themes.js"])
+    await copyFile(
+      new URL("../packages/app_web/browser/" + name, import.meta.url),
+      join(dir, name),
+    );
   await writeFile(join(dir, "package.json"), '{"type":"module"}');
   await writeFile(
     join(dir, "abi.js"),
     "export const STRIDE={run:64};export const RUN={sizeMilli:0,align:2,clip:4};" +
       "export const RUN_BANDED=8;export const RUN_CLIP_INDEX=64;",
   );
-  await writeFile(
-    join(dir, "themes.js"),
-    'export const resolveFont=(face,size)=>"400 "+size+"px Menlo";',
-  );
-  globalThis.window = {};
+  globalThis.window = { ...viewport };
   t.after(() => delete globalThis.window);
   const { observeTextLayout } = await import(pathToFileURL(join(dir, "text-layout.js")));
-  const memory = new WebAssembly.Memory({ initial: 1 });
+  return observeTextLayout();
+}
+
+const wasmRun = {
+  text: "fixture",
+  x: 1,
+  y: 2,
+  w: 30,
+  h: 20,
+  size: 13,
+  face: 0,
+  bounds: [0, 0, 0, 0],
+  alpha: 255,
+  letterSpacing: 0,
+  tabularDigits: false,
+};
+// Every run records a 20px line pitch in its banded clip lane.
+function wasmFrame(memory, runs) {
   const view = new DataView(memory.buffer);
-  view.setUint16(0, 832, true);
-  view.setUint8(2, 8 | 64);
-  view.setUint32(8, 320 << 19, true);
-  const run = {
-    text: "fixture",
-    x: 1,
-    y: 2,
-    w: 30,
-    h: 20,
-    size: 13,
-    face: 0,
-    bounds: [0, 0, 0, 0],
-    alpha: 255,
-    letterSpacing: 0,
-    tabularDigits: false,
-  };
-  const ui = { step: () => ({ runs: [run], runBytes: new Uint8Array(memory.buffer, 0, 64) }) };
-  const hook = observeTextLayout();
+  runs.forEach((_, i) => {
+    view.setUint16(i * 64, 832, true);
+    view.setUint8(i * 64 + 2, 8 | 64);
+    view.setUint32(i * 64 + 8, 320 << 19, true);
+  });
+  return { runs, runBytes: new Uint8Array(memory.buffer, 0, runs.length * 64) };
+}
+
+await test("the Wasm layout hook keeps line pitch when memory grows before the frame callback", async (t) => {
+  const hook = await wasmHook(t);
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const ui = { step: () => wasmFrame(memory, [wasmRun]) };
   hook.onStart({ ui });
   const frame = ui.step();
   memory.grow(1);
@@ -168,7 +229,48 @@ await test("the Wasm layout hook keeps line pitch when memory grows before the f
   hook.onFrame(frame);
   const [row] = window.__bloodTextLayout();
   assert.equal(row.lineHeight, 20);
-  assert.equal(row.fontFamily, "Menlo");
+  assert.equal(row.fontFamily, "Geist,system-ui,sans-serif");
+  assert.equal(row.fontWeight, 400);
+});
+
+await test("a re-entrant redraw cannot restore the older Wasm frame", async (t) => {
+  const hook = await wasmHook(t);
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const ui = { step: (text) => wasmFrame(memory, [{ ...wasmRun, text }]) };
+  hook.onStart({ ui });
+  const outer = ui.step("older");
+  const inner = ui.step("newer");
+  hook.onFrame(inner);
+  hook.onFrame(outer);
+  assert.deepEqual(
+    window.__bloodTextLayout().map((row) => row.text),
+    ["newer"],
+  );
+});
+
+await test("the Wasm layout reports face styles and only runs inside clip and viewport", async (t) => {
+  const hook = await wasmHook(t, { innerWidth: 100, innerHeight: 100 });
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const runs = [
+    { ...wasmRun, text: "italic", face: 30 },
+    { ...wasmRun, text: "figures", face: 6 },
+    { ...wasmRun, text: "partly clipped", x: 80, bounds: [90, 0, 40, 40] },
+    // Run meets clip, and run meets viewport, but not all three together.
+    { ...wasmRun, text: "offscreen clip", x: 90, bounds: [105, 0, 20, 40] },
+    { ...wasmRun, text: "empty clip", bounds: [1, 2, 0, 20] },
+    { ...wasmRun, text: "below", y: 100 },
+    { ...wasmRun, text: "transparent", alpha: 0 },
+  ];
+  const ui = { step: () => wasmFrame(memory, runs) };
+  hook.onStart({ ui });
+  hook.onFrame(ui.step());
+  const rows = window.__bloodTextLayout();
+  assert.deepEqual(
+    rows.map((row) => row.text),
+    ["italic", "figures", "partly clipped"],
+  );
+  assert.deepEqual([rows[0].fontStyle, rows[0].fontWeight], ["italic", 500]);
+  assert.equal(rows[1].tabularNums, true);
 });
 
 await test("a typography finding vetoes the reviewed raster edge before its evidence is read", async () => {

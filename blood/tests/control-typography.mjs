@@ -1,11 +1,12 @@
 import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
 
-const normalize = (s) => s.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-const position = (a, b) => a.y - b.y || a.x - b.x || a.w - b.w || a.h - b.h;
+import { byPosition, normalizeLabel, pairBoxes } from "./control-geometry.mjs";
+
+const MISSING = Symbol("missing");
 const slanted = (style) => /^(italic|oblique)\b/iu.test(style);
 function family(name) {
-  const value = normalize(name).replace(/["']/gu, "");
+  const value = normalizeLabel(name).replace(/["']/gu, "");
   // Chromium may return the internal name of a bundled variable cut.
   if (/^geist( variable|tabular)?$/u.test(value)) return "geist";
   if (/^geist ?mono( variable)?$/u.test(value)) return "geist mono";
@@ -16,50 +17,34 @@ function family(name) {
 const monospaced = (name) =>
   /\bmono(space)?\b|^(menlo|monaco|consolas|courier( new)?)$/u.test(family(name));
 
+const named = (value) => typeof value === "string" && value.trim() !== "";
+const extent = (a, b) => Math.abs(a.w - b.w) + Math.abs(a.h - b.h);
+
 function inventory(runs) {
+  const invalid = "Invalid typography evidence, recapture both images";
   const groups = new Map();
   for (const run of runs) {
+    assert.ok(run && typeof run === "object" && typeof run.text === "string", invalid);
     if (run.visible === false || !run.text.trim() || run.w <= 0 || run.h <= 0) continue;
     assert.ok(
       [run.x, run.y, run.w, run.h, run.fontSize, run.fontWeight, run.letterSpacing].every(
         Number.isFinite,
       ) &&
-        run.fontStyle &&
-        run.renderedFamily &&
+        run.fontSize > 0 &&
+        run.fontWeight > 0 &&
+        // An absent line pitch is legitimate, an unreadable one disables the check.
+        (run.lineHeight == null || (Number.isFinite(run.lineHeight) && run.lineHeight > 0)) &&
+        named(run.fontStyle) &&
+        named(run.renderedFamily) &&
         typeof run.tabularNums === "boolean",
-      "Invalid typography evidence, recapture both images",
+      invalid,
     );
-    const key = normalize(run.text);
+    const key = normalizeLabel(run.text);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(run);
   }
-  for (const group of groups.values()) group.sort(position);
+  for (const group of groups.values()) group.sort(byPosition);
   return groups;
-}
-
-// Consume exact boxes first. Choose the closest remaining pair globally
-// within a label, so a missing repeated row cannot steal the next row.
-function* matched(refs, candidates) {
-  const pending = [];
-  for (const ref of refs) {
-    const index = candidates.findIndex((after) => position(ref, after) === 0);
-    if (index >= 0) yield [ref, candidates.splice(index, 1)[0]];
-    else pending.push(ref);
-  }
-  const edges = pending.flatMap((ref, i) =>
-    candidates.map((after, j) => ({
-      i,
-      j,
-      distance: Math.abs(ref.x - after.x) + Math.abs(ref.y - after.y),
-      extent: Math.abs(ref.w - after.w) + Math.abs(ref.h - after.h),
-    })),
-  );
-  edges.sort((a, b) => a.distance - b.distance || a.extent - b.extent);
-  for (const { i, j } of edges) {
-    if (!pending[i] || !candidates[j]) continue;
-    yield [pending[i], candidates[j]];
-    pending[i] = candidates[j] = null;
-  }
 }
 
 export function compareTypography(reference, candidate) {
@@ -68,7 +53,8 @@ export function compareTypography(reference, candidate) {
   const expected = inventory(reference);
   let count = 0;
   for (const [key, refs] of expected) {
-    for (const [a, b] of matched(refs, after.get(key) ?? [])) {
+    for (const [a, b] of pairBoxes(refs, after.get(key) ?? [], extent)) {
+      if (!b) continue;
       count++;
       const add = (kind, field) =>
         findings.push({
@@ -98,9 +84,10 @@ export function compareTypography(reference, candidate) {
         add("tabular_nums", "tabularNums");
     }
   }
-  // Evidence that shares no text proves nothing about the typography.
-  if (!count && expected.size) {
-    const [[first]] = expected.values();
+  // Evidence that shares no text proves nothing about the typography, including
+  // an empty reference beside a candidate that painted text.
+  if (!count && (expected.size || after.size)) {
+    const [[first]] = (expected.size ? expected : after).values();
     findings.push({
       kind: "no_matched_text",
       text: first.text,
@@ -128,16 +115,24 @@ export async function inspectTypography(files, required = false) {
         return JSON.parse(await readFile(file.replace(/\.png$/u, ".layout.json"), "utf8"));
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
-        return null;
+        return MISSING;
       }
     }),
   );
-  // Old kit captures have at most a reference-only CSS shorthand dump.
+  // Old kit captures have nothing, or a reference-only CSS shorthand dump.
   // Never treat a missing half of a new capture as a clean comparison.
-  if (!required && !layouts[1] && (!layouts[0] || layouts[0].every((run) => "font" in run)))
-    return null;
+  const [reference, candidate] = layouts;
+  const legacy =
+    candidate === MISSING &&
+    (reference === MISSING ||
+      (Array.isArray(reference) &&
+        reference.length > 0 &&
+        reference.every(
+          (run) => run && typeof run === "object" && "font" in run && !("renderedFamily" in run),
+        )));
+  if (!required && legacy) return null;
   assert.ok(layouts.every(Array.isArray), "Missing typography evidence, recapture both images");
-  return compareTypography(...layouts);
+  return compareTypography(reference, candidate);
 }
 
 export function describeTypographyFinding(f) {

@@ -6,7 +6,6 @@ import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { inspectTypography } from "./control-typography.mjs";
 import { sceneReport } from "./scene-report.mjs";
 import { compareFill } from "./state-fill.mjs";
 
@@ -391,11 +390,7 @@ export async function inspectCapture(files, dir, dpr, options = {}) {
     dpr,
     results.perceptual.summary,
     results.pixelStatus,
-    {
-      ...options,
-      colors: results.colors,
-      typography: await inspectTypography(files, !!options.budgetKey),
-    },
+    { ...options, colors: results.colors },
   );
   return {
     ...results,

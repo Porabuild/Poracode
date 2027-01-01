@@ -521,7 +521,7 @@ export async function browserStates(page, host, job, source) {
     if (row.select) {
       const opened = join(row.dir, "open.png");
       await paint(page, opened);
-      await captureControls(page, opened, source !== "wasm");
+      await captureControls(page, opened, source !== "wasm", { layout: false });
       const option = await menuOption(row);
       await page.mouse.click(option.x, option.y);
       await page.mouse.move(2, 2);
@@ -529,7 +529,7 @@ export async function browserStates(page, host, job, source) {
     if (row.dismiss) {
       const closed = join(row.dir, "dismissed.png");
       await paint(page, closed);
-      await captureControls(page, closed, source !== "wasm");
+      await captureControls(page, closed, source !== "wasm", { layout: false });
       const button = await reopenTarget(row);
       await page.mouse.click(button.x, button.y);
       await page.mouse.move(2, 2);
@@ -543,11 +543,11 @@ export async function browserStates(page, host, job, source) {
       );
     }
     if (row.dismiss) {
-      await captureControls(page, row.files["click-after"], source !== "wasm");
+      await captureControls(page, row.files["click-after"], source !== "wasm", { layout: false });
       await restoredTarget(row);
     }
     if (row.select) {
-      await captureControls(page, row.files["click-after"], source !== "wasm");
+      await captureControls(page, row.files["click-after"], source !== "wasm", { layout: false });
       await verifySelection(row);
     }
   }
