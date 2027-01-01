@@ -204,5 +204,14 @@ test "editor search and selected file paint one layer over sidebar glass and kee
         let .Some(search)=h.find("$root/filters/search/edit") else {assert false;return}
         let .Some(collapse)=h.find("$root/filters/collapse/action") else {assert false;return}
         assert search.h==32.0 && collapse.x-search.x-search.w==6.0
+        let input=poraui.scene.id("$root/filters/search/edit")
+        h.input(.Focus(input))
+        h.redraw()
+        assert h.scene.focused()==input && h.model.explorer.session.tree_query().is_empty()
+        let focused=h.scene.slab.v.decl
+        let .Some(slot)=focused.find(input) else {assert false;return}
+        let style=focused.styles[focused.style[slot.to_u64()].to_u64()]
+        let .Some(pressed)=style.pressed_bg else {assert false;return}
+        assert pressed.a>0.0 && pressed.a<1.0 && style.pressed_bg!=style.bg
     }
 }

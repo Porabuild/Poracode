@@ -43,7 +43,13 @@ priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:poraui.theme.Theme,
         let edge_base=if clear {t.surface} else {fill}
         style.bg=.Some(if clear {ui.Color.clear()} else {poraui.ink(fill)})
         style.hover_bg=style.bg
-        let pressed_fill=if clear || plain || spec.disabled {fill} else {css_over(fill,poraui.core.with_alpha(t.foreground,0.03))}
+        let tint=poraui.core.with_alpha(t.foreground,0.03)
+        let pressed_fill=if clear || plain || spec.disabled {fill}
+            else if fill.a>=1.0 {css_over(fill,tint)}
+            else if t.background.a<1.0 {
+                // Combine the CSS washes before solving for the translucent sidebar.
+                glass_overlay(t.background,srgb_over_target(poraui.core.rgba32(p.field_background),tint))
+            } else {fill}
         style.pressed_bg=.Some(if clear {ui.Color.clear()} else {poraui.ink(pressed_fill)})
         let edge=if plain || spec.disabled {edge_base} else {css_over(edge_base,poraui.core.rgba32(p.field_edge_hover))}
         let borderless=plain || spec.icon==.Some(.Search)
