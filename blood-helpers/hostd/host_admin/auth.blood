@@ -33,7 +33,7 @@ priv fn handle_auth(svc: HostAdminService, action: str, command: hostdb.J) -> Re
                 ("terminalLogin", .Bool(terminal)), ("terminalPreferred", .Bool(prefer_terminal)),
                 ("logout", .Bool(status.is_true("authLogoutSupported")))]))
         }
-        let method = select_login_method(status, opt_str(command, "methodId"))?
+        let method = select_login_method(status, opt_str(command, "methodId"), prefer_terminal)?
         let .Some(id) = oscrypto.uuid() else { return .Err("Login session unavailable.") }
         let request = hostdb.record([("agentKind", .string(kind)), ("envKind", .Str(login_environment(command)))])
         request.set_some("wslDistro", opt_str(command, "wslDistro"))
@@ -195,14 +195,14 @@ priv fn runtime_login_status(status: hostdb.J, runtime: str) -> Result<hostdb.J,
     .Ok(out)
 }
 
-priv fn select_login_method(status: hostdb.J, requested: Option<str>) -> Result<hostdb.J, str> {
+priv fn select_login_method(status: hostdb.J, requested: Option<str>, prefer_terminal: bool) -> Result<hostdb.J, str> {
     let methods = status.array_at("authMethods") ?? []
     let selected = hostdb.J.Null
     if requested is .Some(id) {
         for method in methods { if method.is_text("id", id) { selected = method.clone(); break } }
         if selected.is_null() { return .Err("Unknown authentication method. Run auth methods <provider>.") }
     } else if methods.len() == 1 { selected = methods[0].clone() }
-    else if methods.len() > 1 && !status.is_true("preferTerminalLogin") {
+    else if methods.len() > 1 && !prefer_terminal {
         return .Err("Choose an authentication method with --method. Run auth methods <provider>.")
     }
     if selected.is_text("type", "env_var") {

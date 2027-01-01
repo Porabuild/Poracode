@@ -87,6 +87,7 @@ int64_t pc_hd_pipe_open(const uint8_t *path, size_t n) {
 
 void pc_hd_pipe_close(int64_t fd) {
 #ifdef _WIN32
+    if (fd <= 0) return;
     LocalPipe *pipe = (LocalPipe *)(intptr_t)fd;
     CancelIoEx(pipe->handle, NULL);
     PipeTransfer *ops[] = {&pipe->input, &pipe->output};
@@ -104,6 +105,8 @@ void pc_hd_pipe_close(int64_t fd) {
 
 #ifdef _WIN32
 static int64_t pipe_io(LocalPipe *pipe, void *data, size_t n, int send_data) {
+    if ((intptr_t)pipe <= 0 || (n && !data)) return -1;
+    if (!n) return 0;
     PipeTransfer *transfer = send_data ? &pipe->output : &pipe->input;
     OVERLAPPED *op = &transfer->op;
     DWORD actual = 0;

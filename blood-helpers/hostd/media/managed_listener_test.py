@@ -51,9 +51,17 @@ def exercise(binary):
                 receipt = call("bind", **bind)["result"]
                 assert receipt["fingerprint"] == fingerprint
                 client = ssl.create_default_context(cafile=str(cert))
-                def exchange(session, half_close=False):
+
+                def read_to_eof(session):
+                    data = bytearray()
+                    while block := session.recv(1024):
+                        data.extend(block)
+                    return data
+
+                def exchange(session, half_close=False, *, truncated=False, upgrade=False):
                     session.settimeout(8)
-                    session.sendall(b"GET /probe HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    extra = b"Upgrade: websocket\r\nConnection: Upgrade\r\n" if upgrade else b""
+                    session.sendall(b"GET /probe HTTP/1.1\r\nHost: localhost\r\n" + extra + b"\r\n")
                     if half_close:
                         session.shutdown(socket.SHUT_WR)
                     with bridge.accept()[0] as app:
@@ -64,12 +72,23 @@ def exercise(binary):
                         app.sendall(hmac.digest(secret, b"bridge" + transcript, "sha256"))
                         length, = struct.unpack(">I", recv_exact(app, 4))
                         assert json.loads(recv_exact(app, length))["url"] == "/probe"
-                        assert recv_exact(app, 4) == frame(b"")
-                        app.sendall(frame(b'{"status":200,"rawHeaders":["content-length","2"]}') + frame(b"ok") + frame(b""))
-                        data = b""
-                        while block := session.recv(1024):
-                            data += block
+                        if upgrade:
+                            app.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: web")
+                        else:
+                            assert recv_exact(app, 4) == frame(b"")
+                            end = frame(b"unfinished")[:-1] if truncated else frame(b"")
+                            app.sendall(frame(b'{"status":200,"rawHeaders":["content-length","2"]}') + frame(b"ok") + end)
+                            if not truncated:
+                                # The terminator alone must finish a normal reply.
+                                data = read_to_eof(session)
+                    if truncated or upgrade:
+                        # EOF must drain complete frames and discard the partial tail.
+                        data = read_to_eof(session)
+                    if upgrade:
+                        assert not data, data
+                    else:
                         assert data.startswith(b"HTTP/1.1 200") and data.endswith(b"\r\n\r\nok"), data
+
                 with socket.create_connection(("127.0.0.1", receipt["port"]), timeout=8) as sock, client.wrap_socket(sock, server_hostname="127.0.0.1") as session:
                     assert hashlib.sha256(session.getpeercert(binary_form=True)).hexdigest() == fingerprint
                     exchange(session)
@@ -78,6 +97,10 @@ def exercise(binary):
                 plain = call("bind", **bind)["result"]
                 with socket.create_connection(("127.0.0.1", plain["port"]), timeout=8) as session:
                     exchange(session, half_close=True)
+                with socket.create_connection(("127.0.0.1", plain["port"]), timeout=8) as session:
+                    exchange(session, truncated=True)
+                with socket.create_connection(("127.0.0.1", plain["port"]), timeout=8) as session:
+                    exchange(session, upgrade=True)
                 assert call("close")["result"]["closed"]
         finally:
             stop_hostd(process)

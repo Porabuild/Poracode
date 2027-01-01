@@ -6,10 +6,10 @@ test "runtime login overlays only the selected variant and requires provider log
     assert runtime_login_status(status, "other").is_err()
     let .Ok(alt) = runtime_login_status(status, "alt") else { assert false; return }
     assert alt.copy_at("loginCommand").is_null() && alt.is_text("authState", "missing")
-    assert select_login_method(alt, .None).is_err()
-    assert select_login_method(alt, .Some("missing")).is_err()
-    assert select_login_method(alt, .Some("b")).is_err()
-    assert select_login_method(alt, .Some("a")) is .Ok(method) && method.is_text("id", "a")
+    assert select_login_method(alt, .None, false).is_err()
+    assert select_login_method(alt, .Some("missing"), false).is_err()
+    assert select_login_method(alt, .Some("b"), false).is_err()
+    assert select_login_method(alt, .Some("a"), false) is .Ok(method) && method.is_text("id", "a")
 }
 
 test "terminal login only advertises a registered default native launcher" {
@@ -20,4 +20,15 @@ test "terminal login only advertises a registered default native launcher" {
     assert !can_start_terminal(hostdb.record([("runtime", .Str("alternate"))]), native, true)
     assert !can_start_terminal(hostdb.record([("wslDistro", .Str("linux"))]), native, true)
     assert !can_start_terminal(command, hostdb.record([("envKind", .Str("wsl"))]), true)
+}
+
+test "multiple login methods require a choice when terminal preference is unavailable" {
+    let status = hostdb.parse_json(r#"{"preferTerminalLogin":true,"authMethods":[{"id":"a"},{"id":"b"}]}"#)?
+    assert select_login_method(status, .None, true) is .Ok(.Null)
+    for field in ["runtime", "wslDistro"] {
+        let command = hostdb.record([(field.clone(), .Str("alternate"))])
+        let prefer = can_start_terminal(command, status, true) && status.is_true("preferTerminalLogin")
+        assert select_login_method(status, .None, prefer) is .Err(reason) && reason.contains("--method")
+        assert select_login_method(status, .Some("b"), prefer) is .Ok(method) && method.is_text("id", "b")
+    }
 }

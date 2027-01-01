@@ -146,11 +146,15 @@ priv fn legacy_transaction(ctx: hostd_http_v3.ServerContext, payload: hostdb.J) 
     }
     if doc.has("privacy") { doc.set("privacy", normalize_privacy(doc.copy_at("privacy"))?) }
     hostd_http_v3.keep_desktop_credentials(saved, mut doc)
+    let before = preference_revisions(saved)?
     let revisions = preference_revisions(doc)?
     let written = ctx.settings.with_mutex { mut sa => {
         let write = ctx.db.with_mutex { mut db => sa.write_full(mut db, doc, .Some(seq), true) }
         if write is .Ok((_, version)) {
-            let _ = ctx.bus.with_mutex { mut bus => observe_settings(mut bus, revisions, [], version) }
+            ctx.bus.with_mutex { mut bus => {
+                let _ = observe_settings(mut bus, before, [], seq)
+                let _ = observe_settings(mut bus, revisions, [], version)
+            } }
         }
         write
     } }

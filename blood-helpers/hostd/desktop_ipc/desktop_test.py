@@ -67,6 +67,17 @@ def exercise(binary):
                             peer.close()
 
                     if attempt == 0:
+                        # No snapshot or versioned transaction has observed this owner yet.
+                        service("settingsTransactionMutate", patch={"confirmThreadDelete": True})
+                        subject = '["field","confirmThreadDelete"]'
+                        first = service("settingsTransactionSnapshot")
+                        assert first["counters"][subject] == 1, first["counters"][subject]
+                        # Capture an intervening ordinary write even when a legacy
+                        # patch restores the last observed value.
+                        service("setSharedSettings", settings=dict(first["settings"], confirmThreadDelete=False))
+                        service("settingsTransactionMutate", patch={"confirmThreadDelete": True})
+                        assert service("settingsTransactionSnapshot")["counters"][subject] == 3
+
                         status, metrics = request("GET", "/metrics")
                         assert status == 200 and metrics["process"]["rssBytes"] > 0
                         protocol = str(metrics["helpers"]["hostd"]["remoteProtocolVersion"])

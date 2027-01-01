@@ -182,25 +182,30 @@ priv fn bridge_turn(mut p: hostd_transport.BridgePeer, entry: hostd_media.Manage
             if p.stage is .Application || p.stage is .Duplex { p.deadline = now + 300000 }
         } else if n != -2 { return false }
     }
+    let pipe_closed = false
     if p.to_client.is_empty() && p.private_input.len() < 131076 {
         let n = hostd_transport.NetNative.pipe_read(p.pipe, mut buf.items.slice_mut(0, 65536))
         if n > 0 {
             p.private_input.append_move(buf.view_of()[0..n.to_u64()].to_vec())
             if p.stage is .Application || p.stage is .Duplex { p.deadline = now + 300000 }
-        }
-        else if n != -2 && p.private_input.is_empty() { return false }
+        } else if n != -2 { pipe_closed = true }
     }
-    if p.stage is .Nonce || p.stage is .Proof { return bridge_proof(mut p, entry.secret, now) }
+    if p.stage is .Nonce || p.stage is .Proof {
+        return !pipe_closed && bridge_proof(mut p, entry.secret, now)
+    }
     if p.stage is .Upgrade && !upgrade_response(mut p) { return false }
-    if p.stage is .Upgrade { return true }
+    if p.stage is .Upgrade { return !pipe_closed }
     if p.stage is .Duplex {
-        if p.to_app.is_empty() { p.to_app = std.mem.take(mut p.public_input) }
+        if !pipe_closed && p.to_app.is_empty() { p.to_app = std.mem.take(mut p.public_input) }
         if p.to_client.is_empty() { p.to_client = std.mem.take(mut p.private_input) }
-        return true
+    } else {
+        if !pipe_closed && !bridge_upload(mut p) { return false }
+        if p.client_eof && !p.uploaded && p.to_app.is_empty() { return false }
+        if !bridge_reply(mut p) { return false }
     }
-    if !bridge_upload(mut p) { return false }
-    if p.client_eof && !p.uploaded && p.to_app.is_empty() { return false }
-    bridge_reply(mut p)
+    // Drain complete buffered replies, but never wait for the missing tail
+    // of a frame once the application has closed its end of the pipe.
+    !pipe_closed || !p.to_client.is_empty() || p.stage is .Finish
 }
 
 priv fn pump_bridges(mut state: hostd_media.ListenerManager, now: u64, mut buf: Vec<u8>) -> bool
