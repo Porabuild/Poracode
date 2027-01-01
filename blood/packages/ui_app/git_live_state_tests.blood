@@ -132,6 +132,18 @@ test "a failed source read is asked again when the repository refreshes" {
     assert again.body.contains("gitGetWorktreeSourceBranch")
 }
 
+test "a hidden panel gives back the source read of a branch it no longer shows" {
+    let model = provide { std.sys.Host } { live_git_model("feat/x")? }
+    model.git.repo.worktree = "/repo/.worktrees/x"
+    model.sync_git_source_branch()
+    assert model.connection.take().is_some()
+    assert model.git.flow.view().source.token != 0
+    model.git.visible = false
+    model.git.repo.snapshot.status.branch = "feat/y"
+    model.sync_git_source_branch()
+    assert model.git.flow.view().source.token == 0
+}
+
 /// The sidebar reads the branch's pull request in the background. Git fixtures
 /// answer it so that a later pending request can only be a command.
 fn settle_branch_pr(mut model:Model)

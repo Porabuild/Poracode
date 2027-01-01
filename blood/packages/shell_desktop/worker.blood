@@ -36,6 +36,7 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
     let armed = false
     let reading_notes=false
     let font_request=0u64
+    let rollbacks:Vec<str>=[]
     while sh.is_open() {
         let changed=false
         for _i in 0..32 {
@@ -160,7 +161,7 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
                 }
                 continue
             }
-            if !reply.peer_rollback.is_empty() {let _=jobs.try_send(.Disconnect {id:reply.peer_rollback.clone()})}
+            if !reply.peer_rollback.is_empty() {rollbacks.push(reply.peer_rollback.clone())}
             if settings_delivery(mut model,reply,delegated) {scene.invalidate();continue}
             if reply.public_news {
                 if reply.status==507 {model.news.device.failed=true}
@@ -214,7 +215,9 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
             model.voice.failure="Microphone permission was denied."
             scene.invalidate()
         }
-        if jobs.len()<16 && model.take_service() is .Some(job) {
+        // A reconnect to the same host must queue behind its rollback.
+        drain_disconnects(mut rollbacks,jobs)
+        if rollbacks.is_empty() && jobs.len()<16 && model.take_service() is .Some(job) {
             let id=job.id
             let owned=(model.managed && !model.remote_session) || job.key=="audio"
             if !owned || jobs.try_send(.Settings(move job)).is_err() {
@@ -441,6 +444,8 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
         due=quick_wait(due,update_due)
         let wait = if just_ready || update_changed || changed_news || out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
             else { due.saturating_sub(std.sys.Clock.now()/1000000) }
+        // Nothing wakes the window when the job queue makes room again.
+        let wait=if rollbacks.is_empty() {wait} else {std.num.min(wait,50u64)}
         for i in 0..events.len() {events[i].kind=0}
         let alive=sh.poll_inputs(wait, mut events, mut scene, mut model, ui.OutlineText {})
         if !tray_events(mut tray,mut model,mut sh,events,alive) {break}

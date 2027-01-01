@@ -80,7 +80,7 @@ test "a paired client is told that host pages are read only" {
 test "the registry offers Update for agents the host already runs and for ones installed here" {
     let m=provide {std.sys.Host} {services_model(.Desktop)?}
     assert std.json.Cursor.new(m.connection.settings).get_field("acpRegistryInstalledAgents")?.is_none()
-    m.connection.providers.push(state.Agent {kind:"acp:goose",name:"Goose",installed:true,auth:"",environment:"posix",
+    m.connection.providers.push(state.Agent {kind:"acp-generic:goose",name:"Goose",installed:true,auth:"",environment:"posix",
         presentation:"gui",capabilities:"{}",raw:"{}"})
     m.open_options("acpRegistry",true)
     let .Some(listing)=take_named_call(mut m,"listAcpRegistry") else {assert false;return}
@@ -91,7 +91,7 @@ test "the registry offers Update for agents the host already runs and for ones i
     assert m.services.view().rows.len()==2
     m.settings_service("install",1,m.services.view().revision)
     let .Some(install)=take_named_call(mut m,"installAcpRegistryAgent") else {assert false;return}
-    m.connection.answer(install.epoch,install.serial,200,r#"{"result":{"installed":[{"id":"other","name":"Other","version":"1","installedAt":"2027-01-01T00:00:00Z","adapterKind":"acp:other","installKind":"generic"}]}}"#,"")?
+    m.connection.answer(install.epoch,install.serial,200,r#"{"result":{"installed":[{"id":"other","name":"Other","version":"1","installedAt":"2027-01-01T00:00:00Z","adapterKind":"acp-generic:other","installKind":"generic"}]}}"#,"")?
     m.sync_services()
     assert registry_installed(m,"other")
     assert take_named_call(mut m,"listAcpRegistry").is_some()

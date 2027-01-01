@@ -77,7 +77,6 @@ pub fn Explorer.edit(mut e: Explorer, change: ui.FieldChange) -> bool {
         let value=e.editor.value().to_owned()
         if !e.session.set_text(e.open_path,value) {return false}
         e.lines=line_numbers(value)
-        e.ui.conflicts=editor_conflicts(value)
         let path=e.open_path.clone()
         e.sync_language(path,value)
         e.project_edits()

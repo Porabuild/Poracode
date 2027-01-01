@@ -397,6 +397,15 @@ describe("FramedIpcTransport", () => {
     expect(messages).toHaveLength(0);
   });
 
+  it("rejects a handshake frame limit that is not a positive 32-bit integer", async () => {
+    const { hostSocket } = await connectLoopbackSockets();
+    for (const maxHandshakeFrameBytes of [Number.NaN, 0, 1.5, 2 ** 32]) {
+      expect(
+        () => new FramedIpcTransport(hostSocket, { role: "host", maxHandshakeFrameBytes }),
+      ).toThrow(/handshake frame limit/);
+    }
+  });
+
   it("returns false from send under backpressure and emits drain when flushed", () => {
     class FakeDuplex extends EventEmitter {
       destroyed = false;

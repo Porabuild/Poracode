@@ -31,22 +31,33 @@ priv struct Input {
     limit: u64 = BODY_LIMIT
 }
 
-priv fn Input.more(mut r: Input, mut stream: Stream) -> bool needs { Network, std.sys.Clock } fails { Failure } {
+/// Buffer more bytes. A watched reply is read in short slices and asks
+/// `allowed` before each one, so it stops mid-headers or mid-body alike.
+priv fn Input.more(mut r: Input, mut stream: Stream, allowed: () -> bool, watched: bool) -> bool
+    needs { Network, std.sys.Clock } fails { Failure } {
     if r.start < r.end { return true }
-    let now = std.sys.Clock.now()
-    if r.deadline != 0 && now >= r.deadline { fail .Timeout }
-    let ms = if r.deadline == 0 { 0u32 } else { (1 + (r.deadline - now) / 1000000).to_u32() }
-    r.start = 0
-    r.end = stream.read(mut r.data, ms)?
-    r.end > 0
+    loop {
+        if watched && !allowed() { fail .Closed }
+        let now = std.sys.Clock.now()
+        if r.deadline != 0 && now >= r.deadline { fail .Timeout }
+        let left = if r.deadline == 0 { 0u32 } else { (1 + (r.deadline - now) / 1000000).to_u32() }
+        let ms = if !watched { left } else if left == 0 { PUBLIC_POLL_MS } else { std.num.min(left, PUBLIC_POLL_MS) }
+        r.start = 0
+        r.end = 0
+        match try stream.read(mut r.data, ms) {
+            .Ok(count) => { r.end = count; return count > 0 }
+            .Err(error) => if !watched || error != .Timeout { fail error }
+        }
+    }
 }
 
-priv fn read_count(mut r: Input, mut stream: Stream, mut output: std.bytes.Bytes, count: u64)
+priv fn read_count(mut r: Input, mut stream: Stream, mut output: std.bytes.Bytes, count: u64,
+    allowed: () -> bool, watched: bool)
     needs { Network, std.sys.Clock } fails { Failure } {
     if count > r.limit || output.len() > r.limit - count { fail .Limit }
     let remaining = count
     while remaining > 0 {
-        if !r.more(mut stream)? { fail .Closed }
+        if !r.more(mut stream, allowed, watched)? { fail .Closed }
         let n = std.num.min(remaining, r.end - r.start)
         output.push_bytes(r.data[r.start..r.start + n])
         remaining -= n
@@ -54,19 +65,21 @@ priv fn read_count(mut r: Input, mut stream: Stream, mut output: std.bytes.Bytes
     }
 }
 
-priv fn read_byte(mut r: Input, mut stream: Stream) -> u8 needs { Network, std.sys.Clock } fails { Failure } {
-    if !r.more(mut stream)? { fail .Closed }
+priv fn read_byte(mut r: Input, mut stream: Stream, allowed: () -> bool, watched: bool) -> u8
+    needs { Network, std.sys.Clock } fails { Failure } {
+    if !r.more(mut stream, allowed, watched)? { fail .Closed }
     let b = r.data[r.start]
     r.start += 1
     b
 }
 
-priv fn Input.line(mut r: Input, mut stream: Stream) -> str needs { Network, std.sys.Clock } fails { Failure } {
+priv fn Input.line(mut r: Input, mut stream: Stream, allowed: () -> bool, watched: bool) -> str
+    needs { Network, std.sys.Clock } fails { Failure } {
     let line = std.bytes.Bytes.new()
     while line.len() <= 8192 {
-        let c = read_byte(mut r, mut stream)?
+        let c = read_byte(mut r, mut stream, allowed, watched)?
         if c == 13 {
-            if read_byte(mut r, mut stream)? != 10 { fail .Invalid }
+            if read_byte(mut r, mut stream, allowed, watched)? != 10 { fail .Invalid }
             return std.bytes.Bytes.into_str(move line) catch { std.Malformed { .. } => fail .Invalid }
         }
         if (c < 32 && c != 9) || c == 127 { fail .Invalid }
@@ -125,13 +138,13 @@ priv fn parse_header_field(mut h: Head, line: str) fails { Failure } {
     }
 }
 
-priv fn read_head(mut r: Input, mut stream: Stream) -> Head
+priv fn read_head(mut r: Input, mut stream: Stream, allowed: () -> bool, watched: bool) -> Head
     needs { Network, std.sys.Clock } fails { Failure } {
-    let first = r.line(mut stream)?
+    let first = r.line(mut stream, allowed, watched)?
     let result = Head { status: status(first)?, limit: r.limit }
     let size = first.len() + 2
     for _i in 0..256 {
-        let field = r.line(mut stream)?
+        let field = r.line(mut stream, allowed, watched)?
         size += field.len() + 2
         if size > HEADER_LIMIT { fail .Limit }
         if field.is_empty() { return move result }
@@ -152,20 +165,20 @@ priv fn chunk_size(line: str, limit: u64 = BODY_LIMIT) -> u64 fails { Failure } 
     n
 }
 
-priv fn Input.body(mut r: Input, mut stream: Stream, h: Head) -> std.bytes.Bytes
+priv fn Input.body(mut r: Input, mut stream: Stream, h: Head, allowed: () -> bool, watched: bool) -> std.bytes.Bytes
     needs { Network, std.sys.Clock } fails { Failure } {
     let data = std.bytes.Bytes.new()
     if h.status == 204 || h.status == 304 { return move data }
     if h.length is .Some(length) {
-        read_count(mut r, mut stream, mut data, length)?
+        read_count(mut r, mut stream, mut data, length, allowed, watched)?
     } else if h.chunked {
         let chunks = 0u64
         loop {
-            let count = chunk_size(r.line(mut stream)?, r.limit)?
+            let count = chunk_size(r.line(mut stream, allowed, watched)?, r.limit)?
             if count == 0 {
                 let size = 0u64
                 loop {
-                    let field = r.line(mut stream)?
+                    let field = r.line(mut stream, allowed, watched)?
                     if field.is_empty() { break }
                     size += field.len() + 2
                     if size > HEADER_LIMIT { fail .Limit }
@@ -174,13 +187,14 @@ priv fn Input.body(mut r: Input, mut stream: Stream, h: Head) -> std.bytes.Bytes
             }
             chunks += 1
             if chunks > 1048576 { fail .Limit }
-            read_count(mut r, mut stream, mut data, count)?
-            if read_byte(mut r, mut stream)? != 13 || read_byte(mut r, mut stream)? != 10 { fail .Invalid }
+            read_count(mut r, mut stream, mut data, count, allowed, watched)?
+            if read_byte(mut r, mut stream, allowed, watched)? != 13 ||
+                read_byte(mut r, mut stream, allowed, watched)? != 10 { fail .Invalid }
         }
     } else {
-        while r.more(mut stream)? {
+        while r.more(mut stream, allowed, watched)? {
             let remaining = r.end - r.start
-            read_count(mut r, mut stream, mut data, remaining)?
+            read_count(mut r, mut stream, mut data, remaining, allowed, watched)?
         }
     }
     move data
@@ -238,8 +252,8 @@ pub fn http_while(req:protocol.Request,content:[u8],allowed:() -> bool) -> Reply
     exchange(req,content,allowed,false)?
 }
 
-/// `http` that also asks `allowed` while the reply is awaited, so a closing app
-/// does not wait out the deadline for a peer that stopped answering.
+/// `http` that also asks `allowed` until the whole reply has arrived, so a
+/// closing app does not wait out the deadline for a peer that stopped answering.
 pub fn http_until(req:protocol.Request,allowed:() -> bool) -> Reply
     needs {Network,std.sys.Clock} fails {Failure} {
     exchange(req,[],allowed,true)?
@@ -266,9 +280,8 @@ priv fn exchange(req:protocol.Request,content:[u8],allowed:() -> bool,watched:bo
         offset=end
     }
     let reader = Input { deadline: std.sys.Clock.now() + 30000000000 }
-    if watched { await_reply(mut reader, mut stream, allowed)? }
-    let head = read_head(mut reader, mut stream)?
-    let body = reader.body(mut stream, head)?
+    let head = read_head(mut reader, mut stream, allowed, watched)?
+    let body = reader.body(mut stream, head, allowed, watched)?
     Reply { status: head.status, body: move body, fingerprint: stream.fingerprint(), version: stream.version() }
 }
 
@@ -277,7 +290,7 @@ priv const PUBLIC_POLL_MS: u32 = 250
 /// One exchange with a fixed public HTTPS origin, verified by the system trust
 /// store. `head` ends with its blank line and names no credentials of ours.
 /// A redirect is a failure. `allowed` is asked while sending and while the
-/// reply is awaited, so a closing app does not wait for the deadline.
+/// reply is read, so a closing app does not wait for the deadline.
 pub fn https_public(host: str, head: str, body: [u8], timeout_ms: u64, limit: u64, allowed: () -> bool) -> Reply
     needs { Network, std.sys.Clock } fails { Failure } {
     if timeout_ms == 0 || limit > BODY_LIMIT || !allowed() { fail .Invalid }
@@ -294,24 +307,10 @@ pub fn https_public(host: str, head: str, body: [u8], timeout_ms: u64, limit: u6
         offset = end
     }
     let reader = Input { deadline, limit }
-    await_reply(mut reader, mut stream, allowed)?
-    let answer = read_head(mut reader, mut stream)?
+    let answer = read_head(mut reader, mut stream, allowed, true)?
     if redirected(answer.status) { fail .Invalid }
-    let data = reader.body(mut stream, answer)?
+    let data = reader.body(mut stream, answer, allowed, true)?
     Reply { status: answer.status, body: move data, fingerprint: stream.fingerprint(), version: stream.version() }
-}
-
-/// Wait for the first bytes of a reply in short slices.
-priv fn await_reply(mut reader: Input, mut stream: Stream, allowed: () -> bool)
-    needs { Network, std.sys.Clock } fails { Failure } {
-    loop {
-        match try stream.read(mut reader.data, PUBLIC_POLL_MS) {
-            .Ok(count) => { reader.end = count; break }
-            .Err(error) => if error != .Timeout { fail error }
-        }
-        if !allowed() { fail .Closed }
-        if std.sys.Clock.now() >= reader.deadline { fail .Timeout }
-    }
 }
 
 priv fn redirected(code: u64) -> bool { code >= 300 && code < 400 }

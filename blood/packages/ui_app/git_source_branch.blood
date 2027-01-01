@@ -65,8 +65,10 @@ pub fn Model.sync_git_source_branch(mut s: Model) {
         gf[0].source = GitSourceBranch { root: move root, checked: move checked, token, owner: .Some(move owner) }
         return
     }
+    // A hidden panel gives its read back rather than holding an unanswered job.
+    if !shown { s.git_source_release(); return }
     let token = s.git.flow.view().source.token
-    if !shown || token == 0 { return }
+    if token == 0 { return }
     let .Some(reply) = s.connection.receipt(token) else { return }
     let branch = if reply.ok() {
         std.json.Cursor.new(reply.data).str_or("sourceBranch", "") ?? ""

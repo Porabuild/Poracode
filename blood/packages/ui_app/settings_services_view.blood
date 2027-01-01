@@ -30,7 +30,9 @@ priv fn audio_controls(s:Model,mut v:ui.View<Msg>) {
 
 priv fn registry_installed(s:Model,id:str) -> bool {
     s.services.view().installed.contains(id) ||
-        (s.connection.providers.any {agent=>agent.installed && agent.kind.starts_with("acp:") && agent.kind[4..]==id})
+        (s.connection.providers.any {agent=>
+            agent.installed && agent.kind.starts_with("acp-generic:") && agent.kind["acp-generic:".len()..]==id
+        })
 }
 
 priv fn remote_access_content(s:Model,mut v:ui.View<Msg>) {

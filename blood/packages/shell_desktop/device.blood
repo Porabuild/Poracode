@@ -42,6 +42,15 @@ priv fn local_value(path:str,limit:u64) -> str needs { std.sys.Fs } {
 
 const DEVICE_JOBS:u64=16
 
+/// A rollback tears down a tunnel the app will never use. A full queue keeps it
+/// for a later frame instead of leaving that tunnel open for the session.
+priv fn drain_disconnects(mut pending:Vec<str>,jobs:std.sync.Channel<DeviceJob>) {
+    while !pending.is_empty() && jobs.len()<DEVICE_JOBS {
+        if jobs.try_send(.Disconnect {id:pending[pending.len()-1].clone()}).is_err() {return}
+        pending.truncate(pending.len()-1)
+    }
+}
+
 priv const UNSENT_DRAFTS:str="composer-drafts.json"
 priv const SIDEBAR_MEMORY:str="sidebar.json"
 
@@ -88,7 +97,6 @@ priv fn device_worker(window:u64,base:str,watch:transport_native.Observer,local:
     scope {
         let peer=fork {peer_worker(window,pairings,out)}
         serve_device(window,base,watch,local,jobs,out,control,files,pairings)
-        pairings.close()
         std.tasks.Task.join_ok(move peer)
     }
 }
@@ -99,6 +107,8 @@ priv fn serve_device(window:u64,base:str,watch:transport_native.Observer,local:b
     needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake,FontInventory,LocalListeners,Microphone } {
     let tunnels:Vec<PeerTunnel>=[]
     defer {for tunnel in tunnels {disconnect_peer(control,tunnel.id)}}
+    // Runs first, so the peer worker unwinds while the tunnels disconnect.
+    defer {pairings.close()}
     let last=DeviceProjection {}
     let observing=local
     loop {

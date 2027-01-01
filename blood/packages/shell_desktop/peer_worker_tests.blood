@@ -22,3 +22,15 @@ test "a tunnel that cannot open leaves nothing behind unless the app is closing"
         assert tunnels.len()==1
     }
 }
+
+test "a rolled back tunnel waits for room in a full job queue" {
+    let jobs=std.sync.Channel.new<DeviceJob>(DEVICE_JOBS)
+    defer {std.sync.Channel.release(move jobs)}
+    for _i in 0..DEVICE_JOBS {assert jobs.try_send(.ReadNews).is_ok()}
+    let pending:Vec<str>=["build"]
+    drain_disconnects(mut pending,jobs)
+    assert pending.len()==1
+    assert jobs.try_recv().is_ok()
+    drain_disconnects(mut pending,jobs)
+    assert pending.is_empty() && jobs.len()==DEVICE_JOBS
+}
