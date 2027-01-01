@@ -61,6 +61,22 @@ test "model search reserves a field gap and stars do not choose a model or dismi
         assert gap>=7.9 && gap<=12.0
         let .Some(last)=h.find("$root/choices/pick/#1/option/action") else {assert false;return}
         assert last.h==row.h && last.y+last.h<=844.0
+        let id=poraui.scene.id("$root/query/edit")
+        let .Some(empty)=h.scene.slab.v.decl.find(id) else {assert false;return}
+        let pad=h.scene.slab.v.decl.pad[empty.to_u64()]
+        assert pad.top>0.0 && pad.bottom>0.0
+        h.input(.Focus(id))
+        h.input(.Commit {text:"b"})
+        h.redraw()
+        assert h.model.composer.filter=="b"
+        let .Some(typed)=h.scene.slab.v.decl.find(id) else {assert false;return}
+        let filled=h.scene.slab.v.decl.pad[typed.to_u64()]
+        assert pad.top==filled.top && pad.bottom==filled.bottom
+        assert h.click("$root/query/trailing/clear/action")
+        h.redraw()
+        let .Some(cleared)=h.scene.slab.v.decl.find(id) else {assert false;return}
+        let reset=h.scene.slab.v.decl.pad[cleared.to_u64()]
+        assert reset.top==pad.top && reset.bottom==pad.bottom
         let before=h.model.composer.current.selection.model.clone()
         assert h.click("$entry/favorite/action")
         assert h.model.composer.menu==.Models && h.model.composer.current.selection.model==before

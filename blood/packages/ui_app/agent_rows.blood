@@ -19,7 +19,7 @@ fn Model.change_agent_row(mut s:Model,index:u64,generation:u64,which:AgentRowAct
             if disabled.contains(kind) {return}
             key="providerOrder"
             values.push(kind.clone())
-            let order=protocol.crew_policy_capability_string_list(s.connection.settings,key)??[]
+            let order=s.connection.provider_order()
             for id in order {if id!=kind {values.push(id.clone())}}
             for page in d.pages {
                 if page.agent is .Some(pos) && pos<s.connection.providers.len() {
@@ -38,8 +38,7 @@ fn Model.change_agent_row(mut s:Model,index:u64,generation:u64,which:AgentRowAct
     if !s.prefs.start(mut s.connection,key,std.json.encode(values)) {s.prefs.failed=true}
 }
 
-priv fn agent_entry(s:Model,mut v:ui.View<Msg>,index:u64,agent:state.Agent,off:bool,first:bool) {
-    let t=page_theme(s)
+priv fn agent_entry(s:Model,mut v:ui.View<Msg>,index:u64,agent:state.Agent,off:bool,first:bool,t:poraui.theme.Theme) {
     let phone=compact(s.surface,v.width())
     let h=if phone {44.0f32} else {36.0f32}
     let generation=s.directory.generation
@@ -72,17 +71,17 @@ priv fn agent_entry(s:Model,mut v:ui.View<Msg>,index:u64,agent:state.Agent,off:b
     }
 }
 
-fn agent_rows(s:Model,mut v:ui.View<Msg>) {
+fn agent_rows(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let d=s.directory
     let disabled=state.disabled_agents(s.connection)
-    let order=protocol.crew_policy_capability_string_list(s.connection.settings,"providerOrder")??[]
+    let order=s.connection.provider_order()
     let pages:Vec<u64> = []
     for kind in order {
         if d.index("agents:$kind") is .Some(i) && d.pages[i].agent.is_some() && !pages.contains(i) {pages.push(i)}
     }
     for i in 0..d.pages.len() {if d.pages[i].agent.is_some() && !pages.contains(i) {pages.push(i)}}
     if pages.is_empty() {
-        poraui.text(mut v,"empty",s.catalog.text("No agents installed on this machine."),page_theme(s),poraui.Text {size:14.0,width:.Fill})
+        poraui.text(mut v,"empty",s.catalog.text("No agents installed on this machine."),t,poraui.Text {size:14.0,width:.Fill})
         return
     }
     for off in [false,true] {
@@ -95,7 +94,7 @@ fn agent_rows(s:Model,mut v:ui.View<Msg>) {
             if shown==0 && off {general_heading(s,mut v,"Disabled")}
             v.col_at("provider",i,ui.Box {}) {mut v=>
                 content_group(s,mut v,"row",ui.Box {w:.Fill}) {mut v=>
-                    agent_entry(s,mut v,i,agent,off,shown==0)
+                    agent_entry(s,mut v,i,agent,off,shown==0,t)
                 }
             }
             shown+=1

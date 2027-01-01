@@ -70,7 +70,7 @@ test "compact editor tree, preview, source, conditional Save and Back use one do
     let id=editor_id(h.model.explorer.generation)
     let .Some(editor)=h.scene.slab.v.decl.find(id) else {assert false;return}
     let font=h.scene.slab.v.decl.font[editor.to_u64()]
-    assert font.face==ui.FACE_MONO && font.line_height==h.model.appearance_ui.css.view().metrics.editor_line.line_height
+    assert font.face==EDITOR_SOURCE_FACE && font.line_height==h.model.appearance_ui.css.view().metrics.editor_line.line_height
     let change=ui.FieldChange {operation:.Type,text:"Updated ",basis:.Some(h.model.explorer.editor.revision()),
         selection:ui.doc.Selection {anchor:0,caret:0}}
     assert h.model.edit_document(id,change)
@@ -132,5 +132,35 @@ test "desktop tab selection preserves independent drafts and close checks the ba
         assert h.click("$dialog/discard/action")
         h.redraw()
         assert !h.model.explorer.session.active() && !h.model.explorer.dirty()
+    }
+}
+
+test "preview tabs use oblique labels until pin and tree ink follows the selected document" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let h=provide {std.sys.Host} {editor_demo(surface,1280.0)?}
+        if surface==.Desktop {h.model.appearance_ui.faces=EDITOR_PREVIEW_MASK | EDITOR_SOURCE_MASK}
+        let tree="surface/workspace-page/columns/tree/rows"
+        assert h.click("$tree/#0/select/action")
+        editor_reply(mut h,"README.md","Hello")?
+        let t=page_theme(h.model)
+        for i in 0..2u64 {
+            let path=poraui.scene.id("$tree/#$i/select/content/value")
+            let .Some(index)=h.scene.slab.v.decl.find(path) else {assert false;return}
+            let style=h.scene.slab.v.decl.styles[h.scene.slab.v.decl.style[index.to_u64()].to_u64()]
+            assert style.color==.Some(poraui.ink(if i==0 {t.foreground} else {t.muted}))
+        }
+        let label=editor_tabs_id(false).child("items").index(0).child("label")
+        let .Some(idx)=h.scene.slab.v.decl.find(label) else {assert false;return}
+        assert h.scene.slab.v.decl.font[idx.to_u64()].face==EDITOR_PREVIEW_FACE
+        let .Some(field)=h.scene.slab.v.decl.find(editor_id(h.model.explorer.generation)) else {assert false;return}
+        let font=h.scene.slab.v.decl.font[field.to_u64()]
+        assert font.face==EDITOR_SOURCE_FACE && font.size_pt==13.0 && font.line_height==20.0
+        let revision=h.model.explorer.session.tabs.revision
+        h.model.editor_action(.Pin {index:0,revision})
+        h.redraw()
+        let .Some(next)=h.scene.slab.v.decl.find(label) else {assert false;return}
+        assert h.scene.slab.v.decl.font[next.to_u64()].face==ui.FACE_MEDIUM
+        h.model.appearance.code_font="Custom"
+        assert editor_source_face(h.model)==ui.FACE_MONO
     }
 }

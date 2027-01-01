@@ -157,7 +157,7 @@ export function ProjectIconPicker(props: { project: Project }) {
       }
     >
       <div className="poracode-search-field poracode-menu-search">
-        <Search className="size-3.5 shrink-0 text-muted" />
+        <Search aria-hidden="true" />
         <input
           ref={searchRef}
           aria-label={t`Search icons`}

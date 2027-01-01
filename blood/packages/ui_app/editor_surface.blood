@@ -118,7 +118,7 @@ priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32
                         let text=if searching {row.path} else {row.name}
                         action_with_leading(mut v,"select",row.name,text,if small {t} else {chrome_row_theme(s,t,true)},ActionStyle {
                             height:if small {44.0} else {24.0},size:14.0,face:ui.FACE_REGULAR,
-                            active,inset:6.0,gap:8.0,muted:!small || !active
+                            active,inset:6.0,gap:6.0,muted:!active
                         },.Files(.Editor(.Pick {index:i,generation:ed.row_generation}))) {mut v=>
                             tree_file_mark(s,mut v,row.name,TreeFileMark {folder:row.folder,expanded:open,flat:searching},t)
                         }
@@ -142,7 +142,7 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f3
     let active=s.explorer.ui.selected
     let tabs=s.explorer.ui.tabs
     if tabs.is_empty() && !inline {return}
-    v.row("toolbar",ui.Box {h:.Fixed(32.0),gap:2.0,align:.Center,pad:ui.Insets {left:6.0,right:11.0}}) {mut v=>
+    v.row("toolbar",ui.Box {h:.Fixed(32.0),gap:2.0,align:.Center,pad:ui.Insets {left:4.0,right:11.0}}) {mut v=>
         if inline && !s.git.visible {
             rail_glyph(s,mut v,"git",s.catalog.text("Git"),.PanelRightOpen,t,24.0,.Git(.Toggle))
         } else if folded {
@@ -157,7 +157,7 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f3
             let available=std.f32.max(1.0,(room-8.0)/count.to_f32())
             let ideal=92.0f32
             for i in start..limit {
-                ideal=std.f32.max(ideal,54.0+advance(s,mut v,tabs[i].label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM}))
+                ideal=std.f32.max(ideal,64.0+advance(s,mut v,tabs[i].label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM}))
             }
             let item_width=std.f32.min(available,std.f32.min(192.0,ideal))
             let p=s.appearance_ui.css.view().paint
@@ -169,6 +169,21 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f3
             v.stack("strip",ui.Box {h:.Fixed(36.0),w:.Fill,style:v.style(ui.Style {clip_children:true})}) {mut v=>
                 poraui.tabs(mut v,"tabs",tabs[start..limit],active-start,colors,poraui.Tabs {size:.Sm,item_width}) {target=>
                     .Files(.Editor(.Select {index:start+target.index,revision:current}))
+                }
+                // UPSTREAM(blood/oblique-text): Use the slanted face only for the replaceable tab, including while inactive.
+                if ed.tabs.preview is .Some(path) && (s.surface==.Browser || (s.appearance_ui.faces & EDITOR_PREVIEW_MASK)!=0) {
+                    for i in start..limit {
+                        if tabs[i].key!=path {continue}
+                        let label=v.scope_id().child("tabs").child("items").index(i-start).child("label")
+                        if v.decl.find(label) is .Some(index) {
+                            let at=index.to_u64()
+                            let font=ui.Font {face:EDITOR_PREVIEW_FACE,explicit_face:true,..v.decl.font[at]}
+                            let style=v.decl.styles[v.decl.style[at].to_u64()]
+                            v.decl.font[at]=font
+                            v.decl.style[at]=v.decl.intern_style(index,ui.Style {font,..style})
+                        }
+                        break
+                    }
                 }
                 if active>=start && active<limit {
                     let tab_id=v.scope_id().child("tabs").child("items").index(active-start)
@@ -188,7 +203,7 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f3
                     v.row("close-buttons",ui.Box {h:.Fill,align:.Center,pad:ui.Insets {left:4.0}}) {mut v=>
                         for i in start..limit {
                             let row=ed.headers[i]
-                            v.row_ix(i,ui.Box {h:.Fill,w:.Fixed(item_width),align:.Center,pad:ui.Insets.xy(6.0,0.0)}) {mut v=>
+                            v.row_ix(i,ui.Box {h:.Fill,w:.Fixed(item_width),align:.Center,pad:ui.Insets {left:11.0,right:7.0}}) {mut v=>
                                 file_mark(s,mut v,"icon",row.basename,false,14.0,t)
                                 v.spacer("gap",.Fill,.Hug)
                                 let close=s.catalog.text("Close {basename}").to_owned().replace("{basename}",row.basename)
@@ -293,14 +308,13 @@ priv fn editor_page(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,w:f32,h:f32,
     let header=if small {48.0f32} else {HEADER_HEIGHT}
     let glass=split && glass_enabled(s)
     if glass {sidebar_backdrop(mut v,tree_width,t)}
-    let bg=ui.Style {bg:if glass {.None} else {.Some(poraui.ink(t.background))},clip_children:true}
+    let bg=ui.Style {bg:if split {.None} else {.Some(poraui.ink(t.background))},clip_children:true}
     if split {
         v.row("editor-rail",ui.Box {h:.Fill}) {mut v=>
             v.decorative()
             v.rect("surface",ui.Box {w:.Fixed(tree_width),h:.Fill,style:v.style(sidebar_style(s))})
             v.rect("content",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(t.background))})})
         }
-        bg.bg=.None
     }
     v.col("workspace-page",ui.Box {w:.Fill,h:.Fixed(h),style:v.style(bg)}) {mut v=>
         editor_top(s,mut v,t,small,only_tree)

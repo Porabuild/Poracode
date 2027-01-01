@@ -63,11 +63,10 @@ export function ChatSidebarHeader(props: {
               aria-label={t`Search recent chats`}
               value={query}
               onChange={setQuery}
-              variant="secondary"
               className="shrink-0 px-1 pt-1 pb-2"
             >
               <SearchField.Group className="poracode-search-field">
-                <SearchField.SearchIcon className="size-3 text-muted" />
+                <SearchField.SearchIcon />
                 <SearchField.Input
                   autoFocus // eslint-disable-line jsx-a11y/no-autofocus -- user-opened chat picker, expected search focus
                   placeholder={t`Search recent chats`}

@@ -389,7 +389,7 @@ export function BranchSelector(props: BranchSelectorProps) {
     <>
       {/* Search */}
       <div className="poracode-search-field poracode-menu-search">
-        <Search className="size-3.5 shrink-0 text-muted" />
+        <Search aria-hidden="true" />
         <input
           ref={searchRef}
           className="poracode-borderless-field"

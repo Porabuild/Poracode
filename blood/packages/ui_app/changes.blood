@@ -44,7 +44,7 @@ priv fn file_row(s: Model, mut v: ui.View<Msg>, file: protocol.FileChange, slot:
     let t = page_theme(s)
     let diff = s.git.repo.patch
     let open = diff.path == file.path && diff.staged == file.staged
-    let blocked = s.git.repo.loading || !s.git.flow.view().review.actions.is_empty()
+    let blocked = review_busy(s)
     let row_style = if open {
         v.style(ui.Style { bg: .Some(poraui.ink(content_fill(s))), radius: 8.0 })
     } else { ui.StyleId.none() }
@@ -85,7 +85,7 @@ priv fn file_group(s: Model, mut v: ui.View<Msg>, staged: bool, files: Vec<proto
             let name = s.catalog.text(if staged { "Unstage all" } else { "Stage all" })
             action(mut v, "all", name, name, t, ActionStyle {
                 muted: true, size: 11.0, height: 24.0, width: 94.0, center: true
-                disabled: repo.loading || !s.connection.can_call(if staged { "gitUnstageAll" } else { "gitStageAll" })
+                disabled: review_busy(s) || !s.connection.can_call(if staged { "gitUnstageAll" } else { "gitStageAll" })
             }, .Git(.StageAll(!staged)))
         }
         for i in 0..files.len() {
@@ -112,7 +112,7 @@ priv fn sync_action(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,space:f32,ph
     let colors=poraui.theme.Theme {default:fill,..t}
     action(mut v,"sync",s.catalog.text(sync.accessible_label),text,colors,ActionStyle {
         icon:.Some(.RefreshCw),width:std.f32.min(space,extent),height:if phone {44.0} else {24.0},size,
-        center:true,active:true,disabled:sync.disabled || s.git.repo.loading || !s.connection.can_call(op)
+        center:true,active:true,disabled:sync.disabled || review_busy(s) || !s.connection.can_call(op)
     },.Git(.Sync(if sync.pushes {2} else {3})))
 }
 

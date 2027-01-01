@@ -11,10 +11,10 @@ fn commit_availability(s:Model) -> protocol.GitFlowCommitAvailability {
     }
 }
 
-fn primary_commit(s:Model) -> protocol.GitFlowCommitAction {
+fn primary_commit(s:Model,availability:protocol.GitFlowCommitAvailability) -> protocol.GitFlowCommitAction {
     let preferred=s.git.flow.view().sticky_action
     if preferred==.Commit {return .Commit}
-    protocol.git_flow_primary_commit_action(preferred,commit_availability(s))
+    protocol.git_flow_primary_commit_action(preferred,availability)
 }
 
 priv fn commit_icon(choice:protocol.GitFlowCommitAction) -> poraui.theme.IconName {
@@ -26,9 +26,10 @@ priv fn commit_icon(choice:protocol.GitFlowCommitAction) -> poraui.theme.IconNam
 }
 
 fn commit_buttons(s:Model,mut v:ui.View<Msg>,tone:poraui.theme.Theme,small:bool,narrow:bool,available:bool) {
-    let primary=primary_commit(s)
+    let availability=commit_availability(s)
+    let primary=primary_commit(s,availability)
     let name=s.catalog.text(primary.msgid())
-    let split=commit_availability(s).has_remote
+    let split=availability.has_remote
     let height=if small {44.0f32} else if narrow {40.0f32} else {36.0f32}
     let radius=if narrow {6.0f32} else {4.0f32}
     let style=ActionStyle {
@@ -60,13 +61,13 @@ fn Model.track_commit(mut s:Model,scene:ui.Scene<Msg>) {
     }
 }
 
-priv fn commit_items(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,phone:bool) {
-    let primary=primary_commit(s)
+priv fn commit_items(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,phone:bool,
+    choices:Vec<protocol.GitFlowCommitAction>) {
     let row=menu_row_style(s,phone)
-    for choice in protocol.git_flow_available_commit_actions(commit_availability(s)) {
-        if choice==primary {continue}
+    let disabled=!can_commit(s)
+    for choice in choices {
         let name=s.catalog.text(choice.msgid())
-        action(mut v,choice.id(),name,name,t,ActionStyle {icon:.Some(commit_icon(choice)),disabled:!can_commit(s),..row},
+        action(mut v,choice.id(),name,name,t,ActionStyle {icon:.Some(commit_icon(choice)),disabled,..row},
             .Git(.ChooseCommit {choice,revision:s.git.commit_revision}))
     }
 }
@@ -75,17 +76,21 @@ fn commit_options(s:Model,mut v:ui.View<Msg>) {
     let phone=compact(s.surface,v.width())
     let t=menu_choice_theme(s,page_theme(s),phone)
     let m=control_metrics(s,v.width())
-    let count=if commit_availability(s).can_create_pr {2.0f32} else {1.0f32}
+    let availability=commit_availability(s)
+    let primary=primary_commit(s,availability)
+    let choices=protocol.git_flow_available_commit_actions(availability)
+    choices.retain {choice=>choice!=primary}
+    let count=choices.len().to_f32()
     let rows=count*menu_row_style(s,phone).height
     if phone {
         compact_layer(s,mut v,"git-dialog",s.catalog.text("Commit options"),t,
             poraui.Panel {height:compact_sheet_insets(m)+rows+44.0,dismiss_outside:true},true,.Dismiss) {mut v=>
-            commit_items(s,mut v,t,true)
+            commit_items(s,mut v,t,true,choices)
         }
     } else {
         app_popover(s,mut v,"git-dialog",t,poraui.Popover {
             anchor:s.git.commit_anchor,placement:.TopEnd,width:224.0,height:rows+(count-1.0)*8.0+2.0*m.menu_inset,padding:m.menu_inset
-        },.Dismiss) {mut v=>commit_items(s,mut v,t,false)}
+        },.Dismiss) {mut v=>commit_items(s,mut v,t,false,choices)}
     }
 }
 

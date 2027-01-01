@@ -5,6 +5,10 @@ pub fn exp_judge_eligible(agent: Agent, disabled: Vec<str>) -> bool {
         agent.one_shot && agent.surfaces.any { surface => !surface.choices.is_empty() }
 }
 
+pub fn Connection.provider_order(s:Connection) -> Vec<str> {
+    strings(std.json.Cursor.new(s.settings),"providerOrder")??[]
+}
+
 pub fn disabled_agents(s: Connection) -> Vec<str> {
     if s.settings.is_empty() { return [] }
     let root = std.json.Cursor.new(s.settings)

@@ -13,7 +13,7 @@ pub fn change_actions(s: Model, mut v: ui.View<Msg>) {
                 poraui.Text {size:14.0,line_height:20.0,width:.Fill,muted:true})
             v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
                 dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost }, .Dismiss)
-                dialog_button(s,mut v, "revert", s.catalog.text("Revert"), t, poraui.Button { variant: .Danger }, .Git(.ConfirmRevert))
+                dialog_button(s,mut v, "revert", s.catalog.text("Revert"), t, poraui.Button { variant: .Danger,disabled:review_busy(s) }, .Git(.ConfirmRevert))
             }
         }
         return
@@ -35,10 +35,10 @@ pub fn change_actions(s: Model, mut v: ui.View<Msg>) {
         let operation = if group { if staged { "gitUnstageAll" } else { "gitStageAll" } }
             else if staged { "gitUnstage" } else { "gitStage" }
         action(mut v, "stage", value, value, t, ActionStyle { icon: .Some(if staged { .Minus } else { .Plus }),
-            disabled: !s.connection.can_call(operation), ..entry }, .Git(move event))
+            disabled: review_busy(s) || !s.connection.can_call(operation), ..entry }, .Git(move event))
         if !staged {
             let name = s.catalog.text(if group { "Revert all" } else { "Revert changes" })
-            action(mut v, "revert", name, name, t, ActionStyle { icon: .Some(.RotateCcw), disabled: !s.connection.can_call("gitRevert"), ..entry },
+            action(mut v, "revert", name, name, t, ActionStyle { icon: .Some(.RotateCcw), disabled: review_busy(s) || !s.connection.can_call("gitRevert"), ..entry },
                 .Git(.Show(if group { .RevertGroup } else { .RevertFile })))
         }
     }

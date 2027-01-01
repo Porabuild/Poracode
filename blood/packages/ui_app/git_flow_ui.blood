@@ -63,7 +63,7 @@ pub fn Model.git_flow_reset(mut s: Model) {
 }
 
 pub fn Model.git_flow_update(mut s: Model) {
-    let has_work = !s.git.flow.view().review.actions.is_empty() || s.git.visible || !s.git.flow.view().last_events.is_empty() ||
+    let has_work = review_flow_busy(s) || s.git.visible || !s.git.flow.view().last_events.is_empty() ||
         s.git.flow.view().reconciled_revision != s.connection.workspace.git.revision
     if !has_work { return }
     let now_u64 = if pr_flow_now_ms(s) > 0 { pr_flow_now_ms(s).to_u64() } else { 0u64 }

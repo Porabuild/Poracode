@@ -206,12 +206,12 @@ function AgentBreadcrumbBarContent(props: {
               aria-label={t`Switch agent`}
               className="flex max-h-[inherit] flex-col overflow-hidden !p-0"
             >
-              <div className="flex shrink-0 items-center gap-2 border-b border-[var(--hairline)] px-3 py-2">
-                <Search className="size-3.5 shrink-0 text-muted" />
+              <div className="poracode-search-field poracode-menu-search">
+                <Search aria-hidden="true" />
                 <input
                   ref={searchInputRef}
                   aria-label={t`Filter agents`}
-                  className="poracode-borderless-field flex-1 bg-transparent text-xs text-foreground placeholder:text-muted outline-none"
+                  className="poracode-borderless-field"
                   placeholder={t`Switch agent…`}
                   value={query}
                   onChange={(event) => {

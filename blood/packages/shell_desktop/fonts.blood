@@ -38,7 +38,16 @@ priv fn bundled_figures(root:str,face:u8) -> str {
     local_path(local_path(root,"fonts"),file)
 }
 
-priv const BUNDLED_FACES:u16=127u16 | (47u16<<ui_app.TABULAR_OFFSET)
+fn editor_family() -> str {
+    match std.os.target() {.MacOs=>"Menlo",.Windows=>"Consolas",_=>"monospace"}
+}
+
+fn preview_font(root:str) -> str {
+    local_path(local_path(root,"fonts"),"PreviewOblique.ttf")
+}
+
+priv const BUNDLED_FIGURES:u16=47u16<<ui_app.TABULAR_OFFSET
+priv const BUNDLED_FACES:u16=127u16 | BUNDLED_FIGURES | ui_app.EDITOR_PREVIEW_MASK | ui_app.EDITOR_SOURCE_MASK
 
 priv fn install_families(mut window:ui.Window,settings:state.Appearance,root:str) -> u16 needs {ui.WindowHost} {
     let mask=0u16
@@ -61,6 +70,12 @@ priv fn install_families(mut window:ui.Window,settings:state.Appearance,root:str
             mask=mask | (1u16<<(face+ui_app.TABULAR_OFFSET))
         }
     }
+    if !root.is_empty() && window.font(ui_app.EDITOR_PREVIEW_FACE,preview_font(root),0) {
+        mask=mask | ui_app.EDITOR_PREVIEW_MASK
+    }
+    if settings.code_font.trim_view().is_empty() && window.font(ui_app.EDITOR_SOURCE_FACE,editor_family(),0) {
+        mask=mask | ui_app.EDITOR_SOURCE_MASK
+    }
     mask
 }
 
@@ -74,12 +89,15 @@ test "only packaged faces use file paths and each UI weight selects its own stat
         assert !safe_family(path)
         assert !safe_family(paths[i])
         let digits=bundled_figures(root,i.to_u8())
-        assert !digits.is_empty()==((BUNDLED_FACES & (1u16<<(i.to_u8()+ui_app.TABULAR_OFFSET)))!=0)
+        assert !digits.is_empty()==((BUNDLED_FIGURES & (1u16<<(i.to_u8()+ui_app.TABULAR_OFFSET)))!=0)
         if !digits.is_empty() {
             assert digits==path.replace("Geist","TableFigures")
             assert !safe_family(digits)
         }
     }
+    assert (BUNDLED_FIGURES & (ui_app.EDITOR_PREVIEW_MASK | ui_app.EDITOR_SOURCE_MASK))==0
+    assert (BUNDLED_FACES & ui_app.EDITOR_PREVIEW_MASK)!=0
+    assert !safe_family(preview_font(root)) && safe_family(editor_family())
     assert bundled_face("",ui.FACE_REGULAR).is_empty()
     assert !safe_family("system") && safe_family("Geist")
 }

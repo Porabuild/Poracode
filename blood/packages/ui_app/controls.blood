@@ -100,21 +100,24 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:porau
     } else { ui.Color.clear() }
     let hover=t.default_hover ?? t.default
     let down=t.surface_secondary
-    let style = ui.Style {
-        color: .Some(ui.Color.clear()), bg: .Some(surface), pad: ui.Insets.zero(), radius
-        hover_bg: .Some(if spec.disabled { surface } else { poraui.ink(hover) })
-        pressed_bg: .Some(if spec.disabled { surface } else { poraui.ink(down) })
-    }
-    if !menu && !spec.disabled && spec.muted_icon {
-        let target=owner.child(if spec.option {"option"} else {"action"})
-        let edge=if v.is_hovered(target) {down} else {css_over(down,t.focus)}
-        style.border=.Some(surface)
-        style.border_w=1.0
-        style.hover_border=.Some(poraui.ink(hover))
-        style.pressed_border=.Some(poraui.ink(edge))
-    } else if !menu && !spec.disabled && !spec.option {
+    let style=if !menu && !spec.disabled && !spec.muted_icon && !spec.option {
         let target=owner.child(if spec.inline_trailing {"visible-caption"} else {"action"})
-        style=navigation_feedback(mut v,target,t,surface,poraui.ink(hover),poraui.ink(down),radius)
+        navigation_feedback(mut v,target,t,surface,poraui.ink(hover),poraui.ink(down),radius)
+    } else {
+        let base=ui.Style {
+            color:.Some(ui.Color.clear()),bg:.Some(surface),pad:ui.Insets.zero(),radius
+            hover_bg:.Some(if spec.disabled {surface} else {poraui.ink(hover)})
+            pressed_bg:.Some(if spec.disabled {surface} else {poraui.ink(down)})
+        }
+        if !menu && !spec.disabled && spec.muted_icon {
+            let target=owner.child(if spec.option {"option"} else {"action"})
+            let edge=if v.is_hovered(target) {down} else {css_over(down,t.focus)}
+            base.border=.Some(surface)
+            base.border_w=1.0
+            base.hover_border=.Some(poraui.ink(hover))
+            base.pressed_border=.Some(poraui.ink(edge))
+        }
+        base
     }
     let box=ui.Box {w:width,h:.Fixed(spec.height)}
     if held && spec.menu is .Some(row) {box.style=v.style(ui.Style {scale:row.press_scale})}

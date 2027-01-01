@@ -91,7 +91,9 @@ pub fn device_fields(raw:str) -> str fails { std.json.Bad,protocol.Rejection } {
 pub fn Preferences.bind(mut p:Preferences,s:Connection) {
     if p.host==s.host_id {return}
     let local=std.mem.replace(mut p.local,"{}")
-    p=Preferences { local:move local,host:s.host_id.clone(),revision:p.revision+1 }
+    let favorites=std.mem.replace(mut p.favorites,[])
+    p=Preferences {local:move local,favorites:move favorites,favorites_invalid:p.favorites_invalid,
+        host:s.host_id.clone(),revision:p.revision+1}
 }
 
 pub fn Preferences.accept_local(mut p:Preferences, raw:str) -> bool {

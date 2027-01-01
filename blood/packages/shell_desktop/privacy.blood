@@ -26,18 +26,22 @@ priv fn privacy_job(control:std.sync.Mutex<Option<DesktopChannel>>,id:u64,change
     }
 }
 
+priv fn send_managed_settings_line(ready_sent:bool,line:str) -> bool needs {std.sys.Stdio,std.sys.Env} {
+    ready_sent && std.sys.Env.var("PORACODE_BLOOD_PRIVACY_V1")==.Some("1") &&
+        line.len()<=MANAGED_STDIN_LINE_MAX && (try std.sys.Stdio.write_out(line)).is_ok()
+}
+
 /// A delegated desktop has no local IPC lease. Its Electron parent owns
 /// the transaction. Older parents lack the optional private pipe extension.
-priv fn privacy_request(mut model:ui_app.Model,delegated:bool,jobs:std.sync.Channel<DeviceJob>) -> bool
-    needs {std.sys.Stdio,std.sys.Env} {
-    if model.privacy_consent.view().owner.outgoing.is_empty() || jobs.len()>=16 {return false}
+priv fn privacy_request(mut model:ui_app.Model,delegated:bool,ready_sent:bool,jobs:std.sync.Channel<DeviceJob>,
+    send:(bool,str)->bool) -> bool needs {std.sys.Env} {
+    if model.privacy_consent.view().owner.outgoing.is_empty() || (delegated && !ready_sent) || (!delegated && jobs.len()>=16) {return false}
     let p=model.privacy_consent.view_of_mut()
     let id=p[0].owner.revision
     let change=p[0].take_owner()
     if model.managed && !model.remote_session && (change=="null" || !privacy_locked()) {
         if delegated {
-            if std.sys.Env.var("PORACODE_BLOOD_PRIVACY_V1")==.Some("1") &&
-                (try std.sys.Stdio.write_out("{\"type\":\"privacy-v1\",\"id\":$id,\"mutation\":$change}\n")).is_ok() {return false}
+            if send(ready_sent,"{\"type\":\"privacy-v1\",\"id\":$id,\"mutation\":$change}\n") {return false}
         } else if jobs.try_send(.Privacy {id,change:move change}).is_ok() {return false}
     }
     p[0].owner_result(id,false,"")
@@ -49,7 +53,7 @@ priv fn managed_privacy_reply(text:str) -> Option<Delivery> {
     let kind=row.str_or("type","")??""
     if (kind!="privacy-v1" && kind!="picker-v1") || !command_object(text) {return .None}
     let .Ok(id)=try row.field("id") else {return .None}
-    let serial=id.as_u64()??0
+    let .Ok(serial)=try id.as_u64() else {return .None}
     if serial==0 && kind=="privacy-v1" {return .None}
     let data=protocol.field_json(row,"snapshot")??""
     .Some(Delivery {epoch:0,serial,privacy:kind=="privacy-v1",picker:kind=="picker-v1",data:move data,status:if row.bool_or("ok",false)??false {200} else {409}})

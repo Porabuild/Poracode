@@ -210,7 +210,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
         setting(s,mut v,i,width)
     }
     if d.active=="changelog" { release_history(s,mut v);return }
-    if d.active=="agentsGeneral" {agent_rows(s,mut v);return}
+    if d.active=="agentsGeneral" {agent_rows(s,mut v,t);return}
     if d.index(d.active) is .Some(page) && d.pages[page].agent is .Some(i) { agent_options(s,mut v,i) }
 }
 

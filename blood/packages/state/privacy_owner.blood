@@ -54,8 +54,11 @@ priv fn read_consent(row:std.json.Cursor) -> PrivacySettings fails {std.json.Bad
 pub fn privacy_snapshot(raw:str) -> str fails {std.json.Bad} {
     let snap=std.json.Cursor.new(raw)
     let authority=snap.field("authorityId")?.as_str()?
-    let rev=snap.field("revisions")?.str_or("[\"field\",\"privacy\"]","missing")?
-    let v=if snap.field("settings")?.get_field("privacy")? is .Some(row) {read_consent(row)?} else {PrivacySettings {}}
+    let rev=field_revision(snap,"privacy")?
+    let v=if snap.field("settings")?.get_field("privacy")? is .Some(row) && row.kind()? is .Object {
+        let decoded:Option<PrivacySettings> = try read_consent(row)
+        decoded ?? PrivacySettings {}
+    } else {PrivacySettings {}}
     "{\"authorityId\":${std.json.encode(authority)},\"revision\":${std.json.encode(rev)},\"privacy\":${v.wire()}}"
 }
 
@@ -77,10 +80,8 @@ pub fn PrivacyConsentState.edit_owner(mut p:PrivacyConsentState,field:str,revisi
         _=>return false
     }
     if !next.set_setting(field,enabled) {return false}
-    let authority=std.json.encode(p.owner.authority)
-    let expected=std.json.encode(p.owner.expected)
-    let edit="{\"subject\":{\"kind\":\"field\",\"field\":\"privacy\"},\"operation\":\"set\",\"expectedRevision\":$expected,\"value\":${next.stored().wire()}}"
-    p.owner.outgoing="{\"version\":1,\"authorityId\":$authority,\"edits\":[$edit]}"
+    let edit=field_set_edit("privacy",p.owner.expected,next.stored().wire())
+    p.owner.outgoing=settings_transaction(p.owner.authority,edit)
     p.owner.revision+=1
     p.owner.pending=true
     p.owner.failed=false

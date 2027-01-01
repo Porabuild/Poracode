@@ -280,7 +280,7 @@ export function SettingsSidebar(props: {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className={sidebarControlStackClass}>
             <label data-poracode-find-scope="settings" className="poracode-search-field">
-              <Search className="size-4 shrink-0" />
+              <Search aria-hidden="true" />
               <input
                 ref={sectionFilterRef}
                 className="poracode-borderless-field"

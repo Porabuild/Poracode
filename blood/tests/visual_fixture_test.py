@@ -16,6 +16,29 @@ import visual_fixture
 
 
 class FixtureTest(unittest.TestCase):
+    def test_failed_group_cannot_replay_an_earlier_capture_log(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import visual_parity
+        TMP.mkdir(parents=True, exist_ok=True)
+        args = SimpleNamespace(theme=["dark"], size=["1280x800"], update_budget=False)
+        with tempfile.TemporaryDirectory(dir=TMP) as temp:
+            path = Path(temp) / "visual-capture.log"
+            path.write_text("stale diagnostic")
+            def launch(cmd, cwd):
+                self.assertFalse(path.exists())
+                if "editor" in cmd:
+                    path.write_text("first group")
+                    return SimpleNamespace(returncode=2)
+                return SimpleNamespace(returncode=1)
+            with patch.object(visual_parity, "TMP", Path(temp)), \
+                    patch.object(visual_parity, "full_app_groups", return_value=[("editor",), ("thread",)]), \
+                    patch.object(visual_parity.subprocess, "run", side_effect=launch) as run, \
+                    patch("builtins.print") as output:
+                self.assertEqual(visual_parity.full_app(args), 1)
+                self.assertEqual(run.call_count, 2)
+                self.assertNotIn("first group", str(output.call_args_list))
+
     def test_capture_entry_preserves_desktop_launch_and_update_teardown(self):
         import kit_build
         TMP.mkdir(parents=True, exist_ok=True)

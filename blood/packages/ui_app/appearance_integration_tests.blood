@@ -136,6 +136,10 @@ test "native tabular digits use registered figures only for their own weight and
     assert registered_typeface(numeric,normal).face==ui.FACE_USER+ui.FACE_MEDIUM
     assert registered_typeface(numeric,normal | figures).face==ui.FACE_USER+slot
     assert registered_typeface(medium,normal | figures).face==ui.FACE_USER+ui.FACE_MEDIUM
+    for face in [ui.FACE_MONO,ui.FACE_TABULAR_MONO] {
+        let mask=127u16 | EDITOR_PREVIEW_MASK | EDITOR_SOURCE_MASK
+        assert registered_typeface(ui.Font {face,..numeric},mask).face==ui.FACE_USER+face
+    }
     let bound=registered_typeface(numeric,normal | figures)
     assert registered_typeface(bound,normal | figures)==bound
     assert registered_typeface(ui.Font {face:TERMINAL_FACE,..numeric},normal | figures).face==TERMINAL_FACE

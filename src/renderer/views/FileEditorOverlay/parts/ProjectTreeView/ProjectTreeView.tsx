@@ -226,7 +226,7 @@ export function ProjectTreeView(props: {
             }`}
           >
             <div data-poracode-find-scope="tree" className="poracode-search-field flex-1">
-              <Search className="size-3.5 shrink-0 text-muted/80" />
+              <Search aria-hidden="true" />
               <input
                 ref={searchInputRef}
                 className="poracode-borderless-field"

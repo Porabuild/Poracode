@@ -165,13 +165,13 @@ def full_app(args):
                "--theme", *args.theme, "--size", *(args.size or SIZES)]
         if args.update_budget:
             cmd.append("--update-budget")
+        path = TMP / "visual-capture.log"
+        path.unlink(missing_ok=True)
         code = subprocess.run(cmd, cwd=REPO).returncode
         if code:
             failures.append((group, code))
-            if code != 2:
-                path = TMP / "visual-capture.log"
-                if path.is_file():
-                    print(path.read_text()[-1200:], flush=True)
+            if code != 2 and path.is_file():
+                print(path.read_text()[-1200:], flush=True)
     for group, code in failures:
         print("Visual group failed", code, *group)
     return 1 if any(code != 2 for _, code in failures) else (2 if failures else 0)

@@ -112,12 +112,13 @@ pub fn app_input(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui
     let font=m.form_input
     let search=spec.icon==.Some(.Search)
     let phone=compact(s.surface,width)
+    let search_font=if phone {16.0f32} else {14.0f32}
     let field_theme=if search {
         poraui.theme.Theme {field:poraui.core.rgba32(s.appearance_ui.css.view().paint.field_background),
             field_placeholder:t.muted,field_radius:m.card_radius,
-            font_xs:if phone {16.0} else {14.0},font_md:if phone {16.0} else {14.0},..t}
+            font_xs:search_font,font_md:search_font,..t}
     } else {t}
-    let theme=field_surface(s,mut v,field_theme,if search {if phone {16.0} else {14.0}} else {font.size})
+    let theme=field_surface(s,mut v,field_theme,if search {search_font} else {font.size})
     // A native sidebar is translucent. Precompositing its field against
     // the opaque document darkens the glass and drops the underlying tint.
     if search && t.background.a<1.0 {
@@ -134,7 +135,11 @@ pub fn app_input(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui
         let inset=match spec.size {.Sm=>m.input_sm_inset,.Md=>m.input_md_inset,.Lg=>m.input_lg_inset}
         let pad=if spec.icon.is_some() || spec.clearable {original} else {ui.Insets.xy(inset,0.0)}
         let trailing=spec.clearable && !spec.disabled && !value.is_empty()
-        if search && !trailing {pad=ui.Insets {left:36.0,right:10.0}}
+        if search {
+            let vertical=std.f32.max(original.top,(h-search_font-6.0)*0.5)
+            pad=ui.Insets {top:vertical,bottom:std.f32.max(original.bottom,vertical),..original}
+            if !trailing {pad=ui.Insets {left:36.0,right:10.0,..pad}}
+        }
         let edit=if search && trailing {poraui.theme.Theme {field:poraui.core.with_alpha(theme.field,0.0),..theme}} else {theme}
         field_material(s,mut v,id,edit,config,pad,h,trailing)
         if trailing {field_material(s,mut v,base,theme,config,ui.Insets.zero(),h)}

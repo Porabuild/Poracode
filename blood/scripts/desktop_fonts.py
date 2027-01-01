@@ -55,6 +55,41 @@ def emit_figures(font, destination, weight):
         assert variant["OS/2"].usWeightClass == weight
 
 
+# UPSTREAM(blood/oblique-text): Stage an oblique Geist Medium for replaceable editor tabs.
+def emit_preview(source, destination):
+    from math import radians, tan
+    from fontTools.pens.recordingPen import DecomposingRecordingPen
+    from fontTools.pens.transformPen import TransformPen
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib import TTFont
+
+    # Chromium synthesizes italics from the upright family. Keep every
+    # advance intact and give the transformed face its own local identity.
+    with TTFont(source, recalcTimestamp=False) as font:
+        original = font.getGlyphSet()
+        advances = {k: v[0] for k, v in font["hmtx"].metrics.items()}
+        transformed = {}
+        for name in font.getGlyphOrder():
+            recording = DecomposingRecordingPen(original)
+            original[name].draw(recording)
+            pen = TTGlyphPen(None)
+            recording.replay(TransformPen(pen, (1, 0, tan(radians(14)), 1, 0, 0)))
+            transformed[name] = pen.glyph()
+        for name, glyph in transformed.items():
+            font["glyf"][name] = glyph
+            glyph.recalcBounds(font["glyf"])
+            font["hmtx"][name] = (advances[name], glyph.xMin)
+        for record in font["name"].names:
+            if record.nameID in (1, 3, 4, 6, 16, 18, 21, 25):
+                record.string = "PreviewOblique".encode(record.getEncoding())
+        font["post"].italicAngle = -14
+        font.save(destination)
+    with TTFont(destination) as result:
+        assert result["name"].getDebugName(6) == "PreviewOblique"
+        assert result["OS/2"].usWeightClass == 500
+        assert {k: v[0] for k, v in result["hmtx"].metrics.items()} == advances
+
+
 def emit(out):
     from fontTools.ttLib import TTFont
     from fontTools.varLib.instancer import instantiateVariableFont
@@ -76,6 +111,7 @@ def emit(out):
                     assert result["name"].getDebugName(1).replace(" ", "").startswith(family)
                 if family == "Geist":
                     emit_figures(font, out / f"TableFigures-{weight}.ttf", weight)
+    emit_preview(out / "Geist-500.ttf", out / "PreviewOblique.ttf")
     shutil.copyfile(LICENSE, out / "OFL.txt")
 
 
@@ -85,7 +121,7 @@ def stage(destination):
     digest = hashlib.sha256(Path(__file__).read_bytes())
     for path in [LICENSE, *(FONTS / f"{family}-Variable.woff2" for family in WEIGHTS)]:
         digest.update(path.read_bytes())
-    files = [f"{family}-{weight}.ttf" for family, weights in WEIGHTS.items() for weight in weights] + numbered_faces() + ["OFL.txt"]
+    files = [f"{family}-{weight}.ttf" for family, weights in WEIGHTS.items() for weight in weights] + numbered_faces() + ["PreviewOblique.ttf", "OFL.txt"]
 
     def key(folder):
         current = digest.copy()

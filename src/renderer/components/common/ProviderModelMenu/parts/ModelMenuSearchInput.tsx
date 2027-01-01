@@ -21,8 +21,8 @@ export function ModelMenuSearchInput(props: {
   const { inputRef, listboxId, expanded, activeDescendantId, value, onChange, onKeyDown } = props;
   const { t } = useLingui();
   return (
-    <div className="poracode-model-menu-search poracode-search-field poracode-menu-search">
-      <Search className="size-3.5 shrink-0 text-muted" />
+    <div className="poracode-search-field poracode-menu-search">
+      <Search aria-hidden="true" />
       <input
         ref={inputRef}
         className="poracode-borderless-field"

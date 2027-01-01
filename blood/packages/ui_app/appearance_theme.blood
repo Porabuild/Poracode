@@ -284,7 +284,10 @@ pub const TABULAR_OFFSET:u8=8u8
 fn registered_typeface(font:ui.Font,faces:u16) -> ui.Font {
     if font.face>ui.FACE_TABULAR_MONO || (faces & (1u16<<font.face))==0 {return font}
     let figures=TABULAR_OFFSET+font.face
-    let offset=if font.tabular_digits && (faces & (1u16<<figures))!=0 {figures} else {font.face}
+    // Mono faces already have tabular advances. Their offset slots are
+    // reserved for the editor and never participate in numeral lookup.
+    let proportional=font.face!=ui.FACE_MONO && font.face!=ui.FACE_TABULAR_MONO
+    let offset=if proportional && font.tabular_digits && (faces & (1u16<<figures))!=0 {figures} else {font.face}
     ui.Font {face:ui.FACE_USER+offset,explicit_face:true,..font}
 }
 

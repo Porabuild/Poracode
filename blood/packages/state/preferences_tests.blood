@@ -113,3 +113,38 @@ test "desktop system edits are scoped, revision checked and keep wake conditions
     form.populate(c,prefs,"general")
     assert !form.rows.any {item=>system_field(item.field)}
 }
+
+test "binding a host preserves the device favorites and malformed storage lock" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    let saved=r#"{"agentKind":"original","modelId":"old","presentationMode":"gui","future":42}"#
+    assert prefs.accept_local("{\"favoriteModels\":[$saved]}")
+    prefs.bind(c)
+    assert prefs.favorites.len()==1 && !prefs.favorites_invalid
+    c.host_id="another-owner"
+    prefs.bind(c)
+    assert prefs.favorite("original","old","gui","")
+    let slot=c.picker[0]
+    let epoch=c.epoch
+    assert prefs.toggle_favorite(mut c,slot,prefs.revision,epoch)
+    let added=read_favorites(prefs.outgoing)?
+    assert added.len()==2 && added[0].provider=="original" && prefs.outgoing.contains(saved)
+    assert added[1].model=="basic"
+    assert prefs.accept_local(r#"{"favoriteModels":[{"invalid":true}]}"#)
+    assert prefs.favorites_invalid
+    c.host_id="new-owner"
+    prefs.bind(c)
+    assert prefs.favorites_invalid && prefs.favorites.is_empty()
+    assert !prefs.toggle_favorite(mut c,slot,prefs.revision,epoch)
+    assert prefs.take().is_empty()
+}
+
+test "pre-consent privacy snapshots tolerate invalid values without granting consent" {
+    for value in ["null","false","[]",r#"{"productAnalytics":true,"crashReports":42}"#] {
+        let wire=privacy_snapshot("{\"authorityId\":\"owner\",\"settings\":{\"privacy\":$value},\"revisions\":{}}")?
+        let p=privacy_consent_new()
+        p.read_owner()
+        p.owner_result(p.owner.revision,true,wire)
+        assert p.hydrated && p.settings==PrivacySettings {}
+    }
+}

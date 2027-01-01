@@ -123,6 +123,8 @@ test "desktop revert confirms the actual file, cancels cleanly and fences replac
     assert h.model.git.dialog==.Closed && h.model.connection.take().is_none()
     assert h.click(trigger)
     h.model.git.repo.revision+=1
+    h.model.refresh_repository()
+    assert h.model.git.dialog==.Closed && h.model.git.subject.is_none()
     h.model.repository_action(.ConfirmRevert)
     assert h.model.connection.take().is_none()
     h.redraw()
@@ -163,7 +165,10 @@ test "More commit options validates the checkout and dispatches a single commit 
     let .Some(req)=h.model.connection.take() else {assert false;return}
     assert protocol.call_name(req.body)?=="gitCommit"
     assert std.json.Cursor.new(req.body).field("payload")?.field("message")?.as_str()?=="Ship changes"
-    assert primary_commit(h.model)==.CommitPush && !can_commit(h.model)
+    assert primary_commit(h.model,commit_availability(h.model))==.CommitPush && !can_commit(h.model)
+    assert review_busy(h.model) && review_flow_busy(h.model)
+    h.model.repository_action(.StageAll(true))
+    h.model.repository_action(.ToggleFile(FileSlot {revision:h.model.git.repo.revision,index:0,staged:false}))
     h.model.repository_action(.Commit)
     assert h.model.connection.take().is_none()
     assert h.model.connection.accept(req,409,r#"{"code":"conflict"}"#,"")

@@ -249,7 +249,7 @@ export function ModelVisibilityPopover(props: {
             overflowing the window. */}
         <Popover.Dialog className="flex max-h-[inherit] flex-col overflow-hidden !p-0">
           <div className="poracode-search-field poracode-menu-search">
-            <Search className="size-3.5 shrink-0 text-muted" />
+            <Search aria-hidden="true" />
             <input
               aria-label={t`Search models`}
               className="poracode-borderless-field"
