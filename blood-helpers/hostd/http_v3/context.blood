@@ -192,12 +192,14 @@ pub fn environment_descriptor_json(ctx: ServerContext) -> str {
 }
 
 priv fn metrics_helpers(raw: str) -> str {
-    if raw == "{}" { return "{\"hostd\":${hostd_core.hello_json()}}" }
-    let helpers = hostdb.read_json(raw) ?? hostdb.J.object()
-    if helpers.is_object() && !helpers.has("hostd") {
-        if hostdb.read_json(hostd_core.hello_json()) is .Some(info) { helpers.set("hostd", info.clone()) }
+    let trimmed = raw.trim()
+    if trimmed != "{}" && hostdb.read_json(trimmed) is .Some(helpers) {
+        if !helpers.is_object() || helpers.has("hostd") { return trimmed }
+        if helpers.len() > 0 {
+            return "${trimmed[0..trimmed.len() - 1]},\"hostd\":${hostd_core.hello_json()}}"
+        }
     }
-    helpers.serde()
+    "{\"hostd\":${hostd_core.hello_json()}}"
 }
 
 pub fn metrics_json(ctx: ServerContext, now_ms: u64) -> str needs { hostd_transport.NetNative } {

@@ -17,16 +17,15 @@ priv struct ActionBudget {
     bytes: u64 = 0
 }
 
+// Retained for the worker startup assignment. The server context owns availability.
 @derive(Copy)
-pub struct ComputerUseRpcHook {
-    pub available: bool = false
-}
+pub struct ComputerUseRpcHook {}
 
 // Live status requests wait for the service carrier. Keep interruption and
 // the no-runtime replies independent of the action queue.
-priv fn service_needs_worker(name: str, cu: ComputerUseRpcHook) -> bool {
+priv fn service_needs_worker(name: str, computer_use_available: bool) -> bool {
     match name {
-        "getLockedComputerUseStatus" | "prepareLockedComputerUseUninstall" | "refreshLockedComputerUseStatus" => cu.available,
+        "getLockedComputerUseStatus" | "prepareLockedComputerUseUninstall" | "refreshLockedComputerUseStatus" => computer_use_available,
         _ => name.starts_with("ssh") || name.contains("RemoteAccess") || name == "startTailscale" ||
             name == "getManagedLoopbackBootstrap" || name == "upsertForgePrWatch",
     }

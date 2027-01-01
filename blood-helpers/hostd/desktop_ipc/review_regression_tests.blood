@@ -42,15 +42,13 @@ test "update envelopes and oversized frames preserve event history" {
 }
 
 test "slow services cannot put settings or status behind a worker deadline" {
-    let live = ComputerUseRpcHook { available: true }
     for name in ["getSharedSettings", "settingsTransactionMutate", "settingsTransactionSnapshot", "updateStatusChanged",
-                 "publishRemoteGitSummaries", "getSchedules", "getPrWatch"] { assert !service_needs_worker(name, live) }
-    for name in ["sshConnect", "getRemoteAccessTailscaleStatus", "startTailscale", "upsertForgePrWatch"] { assert service_needs_worker(name, live) }
-    let absent = ComputerUseRpcHook {}
+                 "publishRemoteGitSummaries", "getSchedules", "getPrWatch"] { assert !service_needs_worker(name, true) }
+    for name in ["sshConnect", "getRemoteAccessTailscaleStatus", "startTailscale", "upsertForgePrWatch"] { assert service_needs_worker(name, true) }
     for name in ["getLockedComputerUseStatus", "prepareLockedComputerUseUninstall", "refreshLockedComputerUseStatus"] {
-        assert service_needs_worker(name, live) && !service_needs_worker(name, absent)
+        assert service_needs_worker(name, true) && !service_needs_worker(name, false)
     }
-    assert !service_needs_worker("interruptComputerUse", live)
+    assert !service_needs_worker("interruptComputerUse", true)
     assert memory_needs_worker(hostdb.record([("action", .Str("dream"))]))
     assert !memory_needs_worker(hostdb.record([("action", .Str("suggestions"))]))
 }

@@ -57,9 +57,8 @@ priv fn stop_cu(move runtime: Option<CuRuntime>)
     }
 }
 
-// Only a scheduling hint for the desktop router. The context owns the live handle.
-priv fn cu_hook(runtime: Option<CuRuntime>) -> hostd_desktop_ipc.ComputerUseRpcHook {
-    hostd_desktop_ipc.ComputerUseRpcHook { available: runtime.is_some() }
+priv fn cu_hook(_runtime: Option<CuRuntime>) -> hostd_desktop_ipc.ComputerUseRpcHook {
+    hostd_desktop_ipc.ComputerUseRpcHook {}
 }
 
 priv fn cu_session(ctx: hostd_http_v3.ServerContext, thread_id: str, launch: hostdb.J, payload: hostdb.J)
