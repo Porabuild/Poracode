@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/feature-plugins/system/storybook/link-clicks.tsx b/packages/tui/src/feature-plugins/system/storybook/link-clicks.tsx
-index 6c87b96..91964f2 100644
+index aabce5b..2563e83 100644
 --- a/packages/tui/src/feature-plugins/system/storybook/link-clicks.tsx
 +++ b/packages/tui/src/feature-plugins/system/storybook/link-clicks.tsx
 @@ -15,14 +15,14 @@ const text = `Click, double-click, drag, right-click, or Ctrl/Shift+click the li

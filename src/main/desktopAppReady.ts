@@ -9,6 +9,7 @@
 //   desktopAppIpc           managed IPC registration
 //   desktopAppLifecycle     tray, owner publication, before-quit join
 //   hostServices            the shared Electron-free service composition
+import { DesktopFrontendPreference } from "./backend/desktopFrontendPreference";
 import { join } from "node:path";
 import { app, globalShortcut, Menu } from "electron";
 import { DESKTOP_HOST_CONTROL_VERSION } from "@/shared/desktopHostControl";
@@ -52,9 +53,12 @@ import {
   registerDesktopAppLifecycle,
 } from "./desktopAppLifecycle";
 import { captureMainException } from "./diagnostics/sentry";
-import type {
-  DesktopBloodFrontend,
-  LaunchBloodFrontendOptions,
+import {
+  type DesktopBloodFrontend,
+  type LaunchBloodFrontendOptions,
+  electronFrontendStatus,
+  frontendOverride,
+  resolveDesktopBloodFrontend,
 } from "./backend/desktopBloodFrontend";
 import type { ManagedLoopbackBootstrap } from "@/shared/managedLoopback";
 import { safeStorageHealth } from "./safeStorageHealth";
@@ -69,6 +73,7 @@ import {
 } from "@/shared/sshRemoteScripts";
 
 export interface LaunchManagedBloodFrontendDeps {
+  readonly preference?: DesktopFrontendPreference;
   readonly bloodFrontend: Pick<DesktopBloodFrontend, "launch" | "recordFallback">;
   readonly backendHost: {
     callService(
@@ -91,22 +96,22 @@ export async function launchManagedBloodFrontend(
   deps: LaunchManagedBloodFrontendDeps,
 ): Promise<void> {
   let pairingUrl: string | undefined;
-  let bootstrapError: string | undefined;
+  let bootstrapFailed = false;
   try {
     const bootstrap = await deps.backendHost.callService("getManagedLoopbackBootstrap", {});
     const candidate = typeof bootstrap?.pairingUrl === "string" ? bootstrap.pairingUrl.trim() : "";
     if (candidate) {
       pairingUrl = candidate;
     }
-  } catch (error) {
-    bootstrapError = error instanceof Error ? error.message : String(error);
+  } catch {
+    bootstrapFailed = true;
   }
 
   if (deps.isQuitting()) return;
 
   if (!pairingUrl) {
-    const detail = bootstrapError
-      ? `Managed loopback bootstrap failed: ${bootstrapError}`
+    const detail = bootstrapFailed
+      ? "Managed loopback bootstrap failed."
       : "Managed loopback bootstrap did not provide a pairing URL.";
     if (deps.bloodFrontend.recordFallback("handshake", detail)) deps.showAndFocusElectronWindow();
     else deps.openElectronStartupWindow();
@@ -118,6 +123,7 @@ export async function launchManagedBloodFrontend(
     rootDir: deps.rootDir,
     channel: deps.channel,
     pairingUrl,
+    ...(deps.preference ? { preference: deps.preference } : {}),
     showOnReady: deps.showOnReady,
     ...(deps.assignWindowsJobPid ? { assignWindowsJobPid: deps.assignWindowsJobPid } : {}),
     onFallback: ({ afterReady, wasVisible }) => {
@@ -180,7 +186,9 @@ export async function startDesktopApp(): Promise<void> {
   }
   ownerLease.assertActive();
   const computerUseAvailable = isComputerUseBackendAvailable(dirs.computerUseHelperRoot);
+  let frontendPreference: DesktopFrontendPreference | undefined;
   const backend = createDesktopBackendHost({
+    getFrontendPreference: () => frontendPreference,
     backendHostPath: dirs.backendHostPath,
     helperBackend: shell.helperBackend,
     initialize: buildDesktopBackendInitialize({
@@ -292,17 +300,29 @@ export async function startDesktopApp(): Promise<void> {
   };
 
   await backend.preloadShellState();
+  frontendPreference = new DesktopFrontendPreference(
+    backend.shellState,
+    shell.initialSettings.bloodFrontend,
+  );
+  const savedBloodFrontend = frontendPreference.enabled;
+  const resourcesDir = shell.helperBackend.resources;
+  const requested = frontendOverride() ?? (savedBloodFrontend ? "blood" : "electron");
 
   // Seam 4: host services — the SAME composition the standalone server runs,
   // plus the native-shell browser panel and computer-use overlay.
-  const hostShell = await createDesktopHostServices({
-    paths: shell.paths,
-    dirs,
-    shellState: backend.shellState,
-    backendHost,
-    helperBackend: shell.helperBackend,
-    computerUseAvailable,
-  });
+  const [hostShell, bloodFrontend] = await Promise.all([
+    createDesktopHostServices({
+      paths: shell.paths,
+      dirs,
+      shellState: backend.shellState,
+      backendHost,
+      helperBackend: shell.helperBackend,
+      computerUseAvailable,
+    }),
+    requested === "blood"
+      ? resolveDesktopBloodFrontend({ resourcesDir, savedBloodFrontend })
+      : null,
+  ]);
   browserControl = hostShell.browser;
 
   desktopApp.quickComposerShortcutManager = new QuickComposerShortcutManager(
@@ -340,7 +360,11 @@ export async function startDesktopApp(): Promise<void> {
     createQuickComposerLifecycleHost((showOnReady) => ensureMainWindow(showOnReady)),
   );
 
+  let installed: ReturnType<typeof electronFrontendStatus> | undefined;
   registerDesktopIpc({
+    getBloodFrontendStatus: () =>
+      bloodFrontend?.status() ?? (installed ??= electronFrontendStatus(resourcesDir)),
+    frontendPreference,
     backendHost,
     autoUpdater,
     quickComposerShortcutManager: desktopApp.quickComposerShortcutManager,
@@ -368,7 +392,12 @@ export async function startDesktopApp(): Promise<void> {
     }
   };
 
-  if (!shell.bloodFrontend.shouldLaunch()) {
+  if (desktopApp.isQuitting) {
+    await bloodFrontend?.dispose();
+    return;
+  }
+  desktopApp.bloodFrontend = bloodFrontend;
+  if (!bloodFrontend?.shouldLaunch()) {
     openElectronStartupWindow();
   }
 
@@ -400,9 +429,10 @@ export async function startDesktopApp(): Promise<void> {
   // Launch the optional Blood Frontend only after the single host owner lease
   // is ready and published. Any bootstrap failure, handshake timeout, or crash
   // falls back to the Electron window without restarting the backend host.
-  if (shell.bloodFrontend.shouldLaunch() && !desktopApp.isQuitting) {
+  if (bloodFrontend?.shouldLaunch() && !desktopApp.isQuitting) {
     await launchManagedBloodFrontend({
-      bloodFrontend: shell.bloodFrontend,
+      preference: frontendPreference,
+      bloodFrontend,
       backendHost,
       ownerLease,
       rootDir: shell.paths.baseDir,

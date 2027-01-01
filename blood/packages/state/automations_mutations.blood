@@ -36,18 +36,17 @@ pub fn Automations.run_now(mut a: Automations, mut s: Connection, id: str) -> bo
 }
 
 pub fn Automations.delete_task(mut a: Automations, mut s: Connection, id: str) {
+    a.deleting=""
+    a.revision+=1
     if a.find(id).is_none() || (a.jobs.any {job=>job.kind=="delete" && job.id==id}) { return }
     if !automation_write(a,s,"schedules-command") {
         a.error = "unavailable"
-        a.revision += 1
         return
     }
     a.error = ""
     let token = issue_json(mut s, "schedules-command", Command { body: protocol.delete_body(id) })
-    if token == 0 { a.error = "unavailable"; a.revision += 1; return }
+    if token == 0 { a.error = "unavailable"; return }
     a.jobs.push(MutationJob { token, kind: "delete", id: id.clone(), epoch: a.epoch, host: a.host.clone() })
-    a.deleting = ""
-    a.revision += 1
 }
 
 pub fn Automations.update_run(mut a: Automations, mut s: Connection, id: str, unread: Option<bool>, archived: Option<bool>) {

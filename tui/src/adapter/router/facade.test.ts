@@ -168,35 +168,21 @@ test("sessionActions returns [] on unsupported hosts and refuses virtual subsess
 
 test("archivedThreads returns only archived gui threads for the project", async () => {
   const client = S.promptClient({
-    boundedThreadListPage: async () => ({
+    boundedThreadListPage: async ({ cursor }: { cursor?: string }) => ({
+      negotiation: "bounded",
       page: {
-        threads: [
-          {
-            id: "t-arch",
-            title: "old",
-            agentKind: "codex",
-            projectId: "project-1",
-            presentationMode: "gui",
-            config: {},
-            archived: true,
-            createdAt: "",
-            updatedAt: "",
-          },
-          {
-            id: "t-act",
-            title: "live",
-            agentKind: "codex",
-            projectId: "project-1",
-            presentationMode: "gui",
-            config: {},
-            archived: false,
-            createdAt: "",
-            updatedAt: "",
-          },
-        ],
-        nextCursor: null,
+        reads: "bounded-v1",
+        threads: cursor
+          ? [
+              S.forkThread({ id: "t-arch", archived: true }),
+              S.forkThread({ id: "terminal", archived: true, presentationMode: "terminal" }),
+            ]
+          : [
+              S.forkThread({ id: "t-act" }),
+              S.forkThread({ id: "other", archived: true, projectId: "elsewhere" }),
+            ],
+        nextCursor: cursor ? null : "older",
       },
-      reads: {},
     }),
     agentStatuses: async () => ({ windows: [], wsl: [] }),
   });

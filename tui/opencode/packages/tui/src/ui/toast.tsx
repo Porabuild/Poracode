@@ -2,7 +2,8 @@ import { createContext, createSignal, onCleanup, useContext, type ParentProps, S
 import { createStore } from "solid-js/store"
 import { usePoracodeOverlayBg, useTheme } from "../context/theme"
 import { useIsPoracode } from "../context/runtime"
-import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import { SplitBorder } from "./border"
 import { TextAttributes } from "@opentui/core"
 import { errorMessage } from "../util/error"
@@ -55,6 +56,8 @@ function ToastSurface(props: {
   return (
     <box
       position="absolute"
+      // Above the media viewer (2500) and below dialogs (3000).
+      zIndex={2600}
       top={1}
       right={2}
       maxWidth={Math.min(60, dimensions().width - 6)}

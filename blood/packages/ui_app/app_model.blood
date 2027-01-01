@@ -146,6 +146,7 @@ pub enum Msg {
     ExpandRail
     Navigate { menu: SidebarMenu }
     MoreThreads
+    SearchPalette {event:SearchPaletteEvent}
     FindThread { query: str }
     Project { index: u64 }
     Thread { index: u64 }
@@ -228,6 +229,7 @@ pub struct Model {
     pub session_import:std.Box<SessionImportUi>=std.Box.new(session_import_ui_new())
     pub thread_transfer:std.Box<ThreadTransferUi>=std.Box.new(thread_transfer_ui_new())
     pub detail_watch:std.Box<state.PrFlowWatchState>=std.Box.new(state.PrFlowWatchState.new())
+    pub review_popup:ReviewPopup=ReviewPopup {}
     pub pr_flow:std.Box<PrFlowUi>=std.Box.new(pr_flow_ui_new())
     pub quick_draft_ui:std.Box<QuickDraftUi>=std.Box.new(quick_draft_ui_new())
     pub login_flow:std.Box<LoginSessionUi>=std.Box.new(login_session_ui_new())
@@ -240,6 +242,8 @@ pub struct Model {
     pub hold:Hold=Hold {}
     pub recent:state.RecentThreads=state.RecentThreads.new()
     pub projects:state.WorkspacePickerActions=state.WorkspacePickerActions {}
+    pub server_removal:Option<ServerRemoval> = .None
+    pub search_ui:SearchPaletteUi=SearchPaletteUi {}
     pub group_removal:GroupRemoval=GroupRemoval {}
     pub panel_scope:Option<PanelScope> = .None
     pub menu_focus:ui.Id=ui.Id.none()

@@ -48,7 +48,13 @@ function readTag() {
 
 function walk(root, base = root, out = []) {
   for (const entry of readdirSync(root)) {
-    if (entry === ".git" || entry === "patches" || entry === "node_modules") continue;
+    if (
+      entry === ".git" ||
+      entry === "patches" ||
+      entry === "node_modules" ||
+      entry.endsWith(".tsbuildinfo")
+    )
+      continue;
     const full = join(root, entry);
     if (statSync(full).isDirectory()) walk(full, base, out);
     else out.push(relative(base, full).split(sep).join("/"));
@@ -88,7 +94,7 @@ try {
 
   // Build the upstream subset: every vendored path that exists upstream.
   const vendoredFiles = walk(vendored).filter(
-    (f) => f !== "UPSTREAM.md" && !f.startsWith("patches/") && !f.endsWith(".tsbuildinfo"),
+    (f) => f !== "UPSTREAM.md" && !f.startsWith("patches/"),
   );
   const subset = join(scratch, "subset");
   const upstreamMissing = [];

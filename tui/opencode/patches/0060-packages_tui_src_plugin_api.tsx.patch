@@ -1,8 +1,8 @@
 diff --git a/packages/tui/src/plugin/api.tsx b/packages/tui/src/plugin/api.tsx
-index c79b86a..887d3ed 100644
+index 4383e0b..b01794d 100644
 --- a/packages/tui/src/plugin/api.tsx
 +++ b/packages/tui/src/plugin/api.tsx
-@@ -46,6 +46,7 @@ import { useOptionalPanel } from "../context/panel"
+@@ -47,6 +47,7 @@ import { useOptionalPanel } from "../context/panel"
  import { useLocal } from "../context/local"
  import { errorMessage } from "../util/error"
  import { abbreviateHome } from "../util/path-format"
@@ -10,7 +10,7 @@ index c79b86a..887d3ed 100644
  
  export type Dispose = () => Promise<void>
  
-@@ -96,6 +97,7 @@ export function usePluginHost() {
+@@ -103,6 +104,7 @@ export function usePluginHost() {
      sessionTabs: useSessionTabs(),
      panel: useOptionalPanel(),
      local: useLocal(),
@@ -18,7 +18,7 @@ index c79b86a..887d3ed 100644
    }
  }
  
-@@ -183,6 +185,10 @@ export function createPluginContext(input: {
+@@ -190,6 +192,10 @@ export function createPluginContext(input: {
      get themeMode() {
        return host.themes.mode()
      },
@@ -29,7 +29,7 @@ index c79b86a..887d3ed 100644
      markdown: {
        registerCodeBlockRenderer(language, render) {
          const name = infoStringToFiletype(language)
-@@ -220,6 +226,7 @@ export function createPluginContext(input: {
+@@ -232,6 +238,7 @@ export function createPluginContext(input: {
        memory: (key, options) => host.storage.memory(`plugin.${input.id}.${key}`, options),
      },
      ui: {
@@ -37,7 +37,7 @@ index c79b86a..887d3ed 100644
        dialog: dialogApi,
        toast: toastApi,
        format: {
-@@ -303,6 +310,18 @@ export function createPluginContext(input: {
+@@ -315,6 +322,18 @@ export function createPluginContext(input: {
            if (!selection) return
            return { providerID: selection.providerID, modelID: selection.modelID, variant: selection.variant }
          },

@@ -84,12 +84,7 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, collaps
     let p = s.project_options
     let items = po_section_list(s)
     if collapsed {
-        v.col("rail", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, right: 0.0, top: 0.0, bottom: 0.0 }, gap: 12.0 }) { mut v =>
-            if s.surface == .Desktop {
-                v.spacer("titlebar", .Hug, .Fixed(32.0))
-            } else {
-                v.spacer("titlebar", .Hug, .Fixed(8.0))
-            }
+        v.col("rail",ui.Box {h:.Fill,pad:ui.Insets {left:SIDE_PAD,top:rail_top(s)},gap:SIDE_SECTION_GAP}) {mut v=>
             v.scroll("sections", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
                 for idx in 0..items.len() {
                     let section = items[idx]
@@ -112,7 +107,7 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, collaps
                 }
             }
             v.col("footer", ui.Box { gap: 0.0, pad: ui.Insets { top: 0.0, bottom: 8.0 } }) { mut v =>
-                v.spacer("gap", .Hug, .Fixed(8.0))
+                sidebar_footer_edge(s,mut v,t)
                 let back_label = s.catalog.text("Return to app")
                 v.col("back", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
                     compact_action(mut v, "action", back_label, .ArrowLeft, t, 32.0, .ProjectOptions(.Close))
@@ -126,24 +121,19 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, collaps
         }
         return
     }
-    v.col("column", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
-        v.row("header", ui.Box { h: .Fixed(32.0), align: .Center, pad: ui.Insets { left: if s.surface == .Desktop { 86.0 } else { 8.0 }, right: 8.0 } }) { mut v =>
-            let pname = s.project_options.name()
-            let raw_title = "${pname} Settings"
-            let title = std.text.ascii_upper_str(raw_title)
-            v.text_box("title", title, .Fill, .Fixed(16.0), v.style(ui.Style {
-                font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, explicit_face: true }
-                color: .Some(poraui.ink(t.muted))
-            }))
+    v.col("column", ui.Box { h: .Fill, pad:ui.Insets {left:SIDE_PAD,right:SIDE_PAD+SIDE_EDGE} }) { mut v =>
+        let (header,room)=sidebar_header(s,SIDE_WIDTH,0.0)
+        v.row("header",header) {mut v=>
+            overlay_title(s,mut v,p.sidebar_title,t,room)
         }
-        v.scroll("sections", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
+        v.scroll("sections", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
             for idx in 0..items.len() {
                 let section = items[idx]
                 let active = p.section == section
                 po_sidebar_nav(s, mut v, idx, section, active, t, 32.0, 16.0)
             }
         }
-        v.col("footer", ui.Box { gap: 0.0, pad: ui.Insets { left: 8.0, right: 8.0, top: 0.0, bottom: 8.0 } }) { mut v =>
+        v.col("footer", ui.Box { gap: 0.0, pad: ui.Insets { top:SIDE_SECTION_GAP, bottom: 8.0 } }) { mut v =>
             sidebar_footer_edge(s, mut v, t)
             po_sidebar_footer_nav(s, mut v, t)
         }
@@ -195,8 +185,7 @@ priv fn po_compact_header(_s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme,
 }
 
 priv fn po_compact_index(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
-    let pname = s.project_options.name()
-    let title=s.catalog.text("{projectName} Settings").to_owned().replace("{projectName}",pname)
+    let title=s.project_options.compact_title
     v.col("compact", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_compact_bg(t))) }) }) { mut v =>
         po_compact_header(s, mut v, t, title, s.catalog.text("Return to app"), .ProjectOptions(.Close))
         let items = po_section_list(s)
@@ -253,7 +242,7 @@ fn project_section_width(s:Model,viewport:f32) -> f32 {
         return std.f32.max(1.0,viewport-pad.left-pad.right)
     }
     let narrow=!s.project_options.sidebar || (s.surface==.Desktop && viewport<890.0)
-    let available=std.f32.max(1.0,viewport-(if narrow {48.0} else {350.0})-48.0)
+    let available=std.f32.max(1.0,viewport-(if narrow {RAIL_WIDTH} else {SIDE_WIDTH})-48.0)
     if full {std.f32.min(920.0,available)} else {std.f32.min(720.0,available)}
 }
 
@@ -290,7 +279,7 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
     let t = base
     let p = s.project_options
     let collapsed = !p.sidebar || (s.surface == .Desktop && v.width() < 890.0)
-    let sidebar_w: f32 = if collapsed { 48.0 } else { 350.0 }
+    let sidebar_w: f32 = if collapsed { RAIL_WIDTH } else { SIDE_WIDTH }
     v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_page_bg(t))) }) }) { mut v =>
         v.row("shell", ui.Box { h: .Fill }) { mut v =>
             v.col("sidebar", ui.Box { w: .Fixed(sidebar_w), h: .Fill, style: v.style(sidebar_style(s)) }) { mut v =>
@@ -308,5 +297,6 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
             }
         }
     }
+    sidebar_divider(s,mut v,sidebar_w)
     project_options_dialogs(s, mut v, t)
 }

@@ -14,7 +14,13 @@ await test("the browser and native packages contain the same complete, localized
   const base = new URL(script, new URL("web-blood/", dist));
   const locales = Object.entries(reference.locales);
   assert.equal(locales.length, 13);
-  assert.equal(reference.keys, 5490);
+  const source = await readFile(
+    new URL("../packages/state/languages.blood", import.meta.url),
+    "utf8",
+  );
+  const count = Number(source.match(/const MESSAGE_COUNT: u64 = (\d+)/u)?.[1]);
+  assert.ok(count > 0);
+  assert.equal(reference.keys, count);
   await openWeb(async (browser, endpoint) => {
     for (const [locale, entry] of locales) {
       const file = "locales/" + locale + ".json";

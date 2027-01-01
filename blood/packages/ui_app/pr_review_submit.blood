@@ -3,6 +3,7 @@
 namespace ui_app
 
 pub enum PrReviewUiAction {
+    EditSummary {generation:u64,change:ui.FieldChange}
     DiscardOutdated
     EditLineDraft { id: str, path: str, side: protocol.PrActionsSide, line: u64, body: str }
     AskDraft { id: str }
@@ -117,6 +118,14 @@ pub fn pr_review_ask_context_json(file: str, line: u64, side: str, comment: str,
 
 pub fn Model.pr_review_ui_action(mut s: Model, event: PrReviewUiAction, mut cmds: ui.Cmds<Msg>) {
     match event {
+        .EditSummary {generation,change}=>{
+            let p=s.pullreq.view()
+            if !p.review_open || p.detail_generation!=generation || p.busy() || s.pr_flow.view().review_actions.submitting {return}
+            if s.review_popup.doc.apply(change) && !(change.operation is .Select) {
+                let value=s.review_popup.doc.value().to_owned()
+                s.pullreq_action(.SetReviewBody {value})
+            }
+        }
         .DiscardOutdated => {
             s.pr_review_sync_actions()
             let pf = s.pr_flow.view_of_mut()
@@ -156,24 +165,62 @@ pub fn Model.pr_review_ui_action(mut s: Model, event: PrReviewUiAction, mut cmds
     }
 }
 
+pub struct ReviewPopup {
+    doc:poraui.TextAreaState=poraui.TextAreaState.new("")
+    origin:ui.Id=ui.Id.none()
+    anchor:ui.Rect=ui.Rect.zero()
+}
+
+fn review_button() -> ui.Id {
+    ui.Id.root().child("surface").child("pullreq").child("desktop").child("detail")
+        .child("detail-pane").child("content").child("changes").child("files-head").child("review").child("action")
+}
+
+fn Model.review_submitting(s:Model) -> bool {
+    s.pullreq.view().busy() || s.pr_flow.view().review_actions.submitting
+}
+
+fn Model.toggle_review_popup(mut s:Model,mut cmds:ui.Cmds<Msg>) {
+    if s.review_submitting() {return}
+    let closing=s.pullreq.view().review_open
+    s.pullreq_action(.ToggleReview)
+    if closing {
+        if !s.review_popup.origin.is_none() {cmds.focus(s.review_popup.origin)}
+        s.review_popup=ReviewPopup {}
+    } else if s.pullreq.view().review_open {
+        // track_side_list records the live pointer or keyboard target in
+        // viewport coordinates before the popover takes focus.
+        let trigger=review_button()
+        let from_toolbar=s.side.hot==trigger
+        let anchor=if from_toolbar {s.side.hot_rect} else {ui.Rect.zero()}
+        s.review_popup=ReviewPopup {
+            anchor,origin:if s.workspace_phone {s.side.hot} else {trigger}
+            doc:poraui.TextAreaState.new(s.pullreq.view().review_body.clone())
+        }
+    }
+}
+
 priv fn pr_review_decision_row(s: Model, mut v: ui.View<Msg>, key: str, label: str, value: str, t: poraui.theme.Theme) {
     let p = s.pullreq.view()
     let ready = p.readiness()
-    let allowed = if value == "approve" { ready.can_approve }
+    let allowed = if s.review_submitting() {false} else if value == "approve" { ready.can_approve }
         else if value == "request-changes" { ready.can_request_changes }
         else { ready.can_comment_review }
     let active = p.review_decision == value
     let caption = s.catalog.text(label)
-    let row_bg = if active { control_tint(t.surface, t.accent, 0.12) } else { t.surface }
+    let description=s.catalog.text(match value {
+        "approve"=>"Submit feedback and approve merging these changes."
+        "request-changes"=>"Submit feedback that must be addressed before merging."
+        _=>"Submit feedback without explicit approval."
+    })
     let dot_border = if active { t.accent } else { t.border }
-    v.stack(key, ui.Box { w: .Fill, h: .Fixed(34.0) }) { mut v =>
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(54.0) }) { mut v =>
         let style = v.style(ui.Style {
-            bg: .Some(poraui.ink(row_bg)), hover_bg: .Some(poraui.ink(t.default)),
+            hover_bg: .Some(poraui.ink(t.default)),
             pressed_bg: .Some(poraui.ink(t.surface_secondary)),
-            border: .Some(poraui.ink(if active { t.accent } else { t.border })),
-            border_w: 1.0, radius: 8.0, color: .Some(ui.Color.clear()), pad: ui.Insets.zero()
+            radius: 8.0, color: .Some(ui.Color.clear()), pad: ui.Insets.zero()
         })
-        v.button_box("action", caption, .Fill, .Fill, style, .PullRequests(.SetReviewDecision { value: value.clone() }))
+        v.button_box("action", caption, .Fill, .Fill, style, if allowed {Msg.PullRequests(.SetReviewDecision {value:value.clone()})} else {Msg.LockedDialog})
         let flags = ui.SELECTABLE | (if active { ui.SELECTED | ui.CHECKED } else { 0u8 }) | (if !allowed { ui.DISABLED } else { 0u8 })
         v.describe(flags, caption)
         v.row("radio-content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
@@ -189,9 +236,14 @@ priv fn pr_review_decision_row(s: Model, mut v: ui.View<Msg>, key: str, label: s
                     })
                 }
             }
-            poraui.text(mut v, "label", caption, t, poraui.Text {
-                size: 12.5, face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, muted: !allowed, width: .Fill
-            })
+            v.col("copy",ui.Box {w:.Fill,gap:2.0}) {mut v=>
+                v.row("choice",ui.Box {align:.Center,gap:6.0}) {mut v=>
+                    let mark:poraui.theme.IconName=if value=="comment" {poraui.theme.IconName.MessageSquare} else if value=="approve" {.Check} else {.X}
+                    draw_icon(mut v,"mark",mark,14.0,t.muted,"")
+                    poraui.text(mut v,"label",caption,t,poraui.Text {size:12.0,face:ui.FACE_MEDIUM,muted:!allowed,width:.Fill})
+                }
+                poraui.text(mut v,"description",description,t,poraui.Text {size:11.0,line_height:14.0,muted:true,width:.Fill})
+            }
         }
     }
 }
@@ -206,43 +258,49 @@ pub fn pr_review_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, sm
     let total_drafts = if supported { pf.line_drafts.count(key) } else { 0u64 }
     let outdated = if total_drafts > current_drafts.len() { total_drafts - current_drafts.len() } else { 0u64 }
     let sends_drafts = supported && !current_drafts.is_empty()
-    let submitting = p.busy() || pf.review_actions.submitting
-    let panel = poraui.Panel { header_icon: .Some(.MessageSquare), padding: 16.0, gap: 10.0 }
-    let title = s.catalog.text("Review changes")
-    modal(s, mut v, "pullreq-review", title, t, panel, Msg.PullRequests(.ToggleReview)) { mut v =>
-        v.col("decisions", ui.Box { gap: 4.0 }) { mut v =>
-            pr_review_decision_row(s, mut v, "comment", "Comment", "comment", t)
-            pr_review_decision_row(s, mut v, "approve", "Approve", "approve", t)
-            pr_review_decision_row(s, mut v, "changes", "Request changes", "request-changes", t)
-        }
-        if sends_drafts {
-            poraui.text(mut v, "draft-count", "${current_drafts.len()} ${s.catalog.text("Draft")}", t,
-                poraui.Text { size: 11.5, color: .Some(t.accent), face: ui.FACE_MEDIUM })
-        }
-        if outdated > 0 {
-            v.row("outdated-bar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                poraui.text(mut v, "label", "$outdated ${s.catalog.text("Outdated")}", t, poraui.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
-                app_button(s, mut v, "discard", s.catalog.text("Discard outdated"), t,
-                    poraui.Button { size: .Sm, variant: .Ghost, disabled: submitting },
-                    .PrFlow(.Review { action: .DiscardOutdated }))
+    let submitting=s.review_submitting()
+    let anchor=if small {ui.Rect.new(v.width()*0.5,v.height()-60.0,1.0,1.0)}
+        else if s.review_popup.anchor.w>0.0 {s.review_popup.anchor}
+        else {ui.Rect.new(v.width()-156.0,140.0,124.0,32.0)}
+    let panel=poraui.Popover {anchor,placement:if small {.Top} else {.BottomEnd},
+        width:340.0,height:std.f32.min(v.height()-16.0,420.0),padding:14.0}
+    app_popover(s,mut v,"pullreq-review",t,panel,if submitting {Msg.LockedDialog} else {Msg.PullRequests(.ToggleReview)}) {mut v=>
+        poraui.text(mut v,"title",s.catalog.text("Finish your review"),t,poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD})
+        v.scroll("form",ui.Box {max_h:std.f32.max(80.0,panel.height-108.0),gap:8.0}) {mut v=>
+            if sends_drafts {
+                poraui.text(mut v, "draft-count", "${current_drafts.len()} ${s.catalog.text("Draft")}", t,
+                    poraui.Text { size: 11.5, color: .Some(t.accent), face: ui.FACE_MEDIUM })
             }
+            if outdated > 0 {
+                v.row("outdated-bar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    poraui.text(mut v, "label", "$outdated ${s.catalog.text("Outdated")}", t, poraui.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
+                    app_button(s, mut v, "discard", s.catalog.text("Discard outdated"), t,
+                        poraui.Button { size: .Sm, variant: .Ghost, disabled: submitting },
+                        .PrFlow(.Review { action: .DiscardOutdated }))
+                }
+            }
+            let generation=p.detail_generation
+            poraui.text_area_with_hint(mut v,"body",s.catalog.text("Review comment"),s.catalog.text("Leave a comment"),
+                s.review_popup.doc,80.0,t,poraui.Input {size:.Sm,disabled:submitting,secondary:true}) {move change=>
+                .PrFlow(.Review {action:.EditSummary {generation,change:move change}})
+            }
+            v.col("decisions",ui.Box {gap:4.0}) {mut v=>
+                pr_review_decision_row(s,mut v,"comment","Comment","comment",t)
+                pr_review_decision_row(s,mut v,"approve","Approve","approve",t)
+                pr_review_decision_row(s,mut v,"changes","Request changes","request-changes",t)
+            }
+            if !p.action_error.is_empty() {poraui.field_error(mut v,"error",p.action_error,t)}
         }
-        app_input(s, mut v, "body", s.catalog.text("Review comment"), p.review_body.clone(), t,
-            poraui.Input { size: .Lg, disabled: submitting }) { move value => .PullRequests(.SetReviewBody { value }) }
         let requires_body = protocol.pr_actions_review_requires_body(p.review_decision, sends_drafts)
         let too_many = protocol.pr_actions_review_too_many(current_drafts.len())
-        if requires_body && p.review_body.trim_view().is_empty() {
-            poraui.text(mut v, "hint", s.catalog.text("A review or comment body is required."), t, poraui.Text { size: 11.5, muted: true })
-        }
-        if !p.action_error.is_empty() { poraui.field_error(mut v, "error", p.action_error, t) }
         v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
             app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
-                poraui.Button { variant: .Ghost, size: .Sm, disabled: submitting }, .PullRequests(.ToggleReview))
+                poraui.Button { variant: .Tertiary, size: .Sm, disabled: submitting }, .PullRequests(.ToggleReview))
             let disabled = submitting || p.read_only() || too_many || (requires_body && p.review_body.trim_view().is_empty())
             app_button(s, mut v, "submit", s.catalog.text("Submit review"), t, poraui.Button {
-                variant: .Primary, size: .Sm, disabled, pending: p.action_kind == "review" || pf.review_actions.submitting
+                variant: .Primary, color:.Success, size: .Sm, disabled, pending: p.action_kind == "review" || pf.review_actions.submitting
             }, .PullRequests(.SubmitReview))
         }
     }
-    let _ = small
+
 }

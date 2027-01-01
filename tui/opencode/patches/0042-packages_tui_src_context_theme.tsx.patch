@@ -1,8 +1,8 @@
 diff --git a/packages/tui/src/context/theme.tsx b/packages/tui/src/context/theme.tsx
-index a5405a5..15a3f58 100644
+index 078e026..b6f1066 100644
 --- a/packages/tui/src/context/theme.tsx
 +++ b/packages/tui/src/context/theme.tsx
-@@ -1,24 +1,20 @@
+@@ -1,23 +1,18 @@
 -import { CliRenderEvents, SyntaxStyle, type TerminalColors } from "@opentui/core"
 +import { CliRenderEvents, SyntaxStyle, type RGBA, type TerminalColors } from "@opentui/core"
  import { useRenderer } from "@opentui/solid"
@@ -16,41 +16,40 @@ index a5405a5..15a3f58 100644
 +import { generateSyntax, type ResolvedTheme, type SurfaceName } from "@opencode/theme/tui"
  import {
    allThemes,
-   getOpenCode2Theme,
    hasTheme,
 -  parseTheme,
 +  resolveThemeWithFallback,
    setCustomThemes,
    setSystemTheme,
    subscribeThemes,
-   type ThemeDocumentSource,
+-  type ThemeDocumentSource,
  } from "../theme"
 +import { BRAND } from "../brand"
  import { generateSystem, terminalMode } from "../theme/system"
  import { discoverThemes } from "../theme/discovery"
 +import { tint } from "../theme/color"
  import { createComponentTheme, type ComponentTheme } from "../theme/component"
- import { createEffect, createMemo, createSignal, onCleanup, onMount, type Accessor, type ParentProps } from "solid-js"
- import { createStore, produce } from "solid-js/store"
-@@ -113,7 +109,7 @@ type ThemeContextValue = {
- const [store, setStore] = createStore<State>({
-   mode: "dark",
-   lock: undefined,
--  active: "opencode",
-+  active: BRAND.defaultTheme,
-   ready: false,
- })
- const [themeSources, setThemeSources] = createSignal(allThemes())
-@@ -136,7 +132,7 @@ const themeContext = createSimpleContext({
-         const mode = lock ?? renderer.themeMode ?? props.mode
-         draft.mode = mode
-         draft.lock = lock
--        draft.active = config.theme?.name ?? "opencode"
-+        draft.active = config.theme?.name ?? BRAND.defaultTheme
-         draft.ready = false
-       }),
-     )
-@@ -163,7 +159,7 @@ const themeContext = createSimpleContext({
+ import {
+   createEffect,
+@@ -138,7 +133,7 @@ const themeContext = createSimpleContext({
+     const [store, setStore] = createStore<State>({
+       mode: lock ?? renderer.themeMode ?? props.mode,
+       lock,
+-      active: config.theme?.name || "opencode",
++      active: config.theme?.name || BRAND.defaultTheme,
+       ready: false,
+     })
+ 
+@@ -146,7 +141,7 @@ const themeContext = createSimpleContext({
+       on(
+         () => config.theme?.name,
+         (name) => {
+-          const theme = name || "opencode"
++          const theme = name || BRAND.defaultTheme
+           if (store.active === theme) return
+           setStore("active", theme)
+           if (theme === "system") refreshPalette()
+@@ -170,7 +165,7 @@ const themeContext = createSimpleContext({
          .then((themes) => {
            setCustomThemes(themes)
          })
@@ -59,11 +58,12 @@ index a5405a5..15a3f58 100644
      }
  
      onMount(() => {
-@@ -297,15 +293,14 @@ const themeContext = createSimpleContext({
+@@ -307,16 +302,14 @@ const themeContext = createSimpleContext({
      const initStarted = performance.now()
      const selected = createMemo(() => {
        const sources = available()
--      const name = sources[store.active] ? store.active : "opencode"
+-      const active = alias(store.active)
+-      const name = sources[active] ? active : "opencode"
 -      try {
 -        return loadTheme(sources[name], name, store.mode, newDesigns())
 -      } catch (error) {
@@ -73,7 +73,7 @@ index a5405a5..15a3f58 100644
 -        return loadTheme(sources.opencode, "opencode", store.mode, newDesigns())
 +      // poracode: missing selections fall back to the built-in theme while keeping their
 +      // name so a late-registered theme can still resolve; only a load failure is rewritten.
-+      const resolved = resolveThemeWithFallback(store.active, sources, store.mode, { newDesigns: newDesigns() })
++      const resolved = resolveThemeWithFallback(alias(store.active), sources, store.mode, { newDesigns: newDesigns() })
 +      if ("error" in resolved && resolved.name !== store.active) {
 +        themeErrors.emit(store.active, resolved.error)
 +        setStore("active", resolved.name)
@@ -82,7 +82,7 @@ index a5405a5..15a3f58 100644
      })
      const modes = () => selected().modes
      const mode = () => selected().mode
-@@ -370,6 +365,21 @@ export function useThemes() {
+@@ -383,6 +376,21 @@ export function useThemes() {
  export function useTheme(): ComponentTheme {
    return themeContext.use().current
  }
@@ -104,7 +104,7 @@ index a5405a5..15a3f58 100644
  export const ThemeProvider = themeContext.provider
  
  /** Switches the ambient theme surface without remounting children; undefined inherits the enclosing view. */
-@@ -392,13 +402,6 @@ function usablePalette(colors: TerminalColors | undefined): colors is TerminalCo
+@@ -405,13 +413,6 @@ function usablePalette(colors: TerminalColors | undefined): colors is TerminalCo
    )
  }
  

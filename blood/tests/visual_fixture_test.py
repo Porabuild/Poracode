@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 from managed import TMP, isolated
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -15,6 +16,27 @@ import visual_fixture
 
 
 class FixtureTest(unittest.TestCase):
+    def test_deep_build_uses_independent_binary_and_reuses_the_matching_stamp(self):
+        from unittest.mock import patch
+        import kit_build
+        TMP.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TMP) as temp, patch.object(kit_build,"DEST",Path(temp)), \
+                patch.object(kit_build,"fingerprint",side_effect=lambda deep:"deep" if deep else "native"), \
+                patch.object(kit_build,"fixture"), patch.object(kit_build,"stage_deep") as stage, \
+                patch.object(kit_build.build,"file_marks"), patch.object(kit_build.build,"artwork"), \
+                patch.object(kit_build.desktop_fonts,"stage"), patch.object(kit_build.subprocess,"run") as run:
+            kit_build.ensure("native",deep=True)
+            self.assertEqual([call.args[0][-1] for call in run.call_args_list if call.args[0][1]=="build"],
+                             [str(Path(temp)/"deep")])
+            stage.assert_called_once()
+            (Path(temp)/"deep").touch()
+            run.reset_mock()
+            kit_build.ensure("native",deep=True)
+            run.assert_not_called()
+            kit_build.ensure("native")
+            self.assertEqual(run.call_args.args[0][-1],str(Path(temp)/"native"))
+            stage.assert_called_once()
+
     def test_discovery_ignores_ambient_paths_and_writes_only_the_disposable_home(self):
         names = set(re.findall(r'"([A-Z0-9_]+_(?:HOME|CONFIG_DIR))"', visual_fixture.discovery_source()))
         self.assertGreaterEqual(len(names), 4)

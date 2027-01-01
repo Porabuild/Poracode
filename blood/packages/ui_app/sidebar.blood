@@ -25,15 +25,15 @@ pub struct Navigation {
 }
 
 pub fn sidebar_width(viewport: f32, expanded: bool) -> f32 {
-    if !expanded || viewport < 890.0 { return 48.0 }
-    350.0
+    if !expanded || viewport < 890.0 { return RAIL_WIDTH }
+    SIDE_WIDTH
 }
 
-pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: poraui.theme.Theme) {
+pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: poraui.theme.Theme, size:f32=16.0) {
     let tint=status_ink(s,t,row.tone())
-    if row.starred { draw_icon(mut v,"mark",.Star,16.0,tint,"") }
-    else if row.presentation == "terminal" {terminal_icon(mut v,"mark",row.tone()==.Working,16.0,tint,s.indicator_clock)}
-    else {status_mark(s,mut v,"mark",row.provider,row.tone(),16.0,t)}
+    if row.starred { draw_icon(mut v,"mark",.Star,size,tint,"") }
+    else if row.presentation == "terminal" {terminal_icon(mut v,"mark",row.tone()==.Working,size,tint,s.indicator_clock)}
+    else {status_mark(s,mut v,"mark",row.provider,row.tone(),size,t)}
 }
 
 fn thread_link(s:Model,mut v:ui.View<Msg>,i:u64,small:bool,position:Option<u64> = .None) {
@@ -121,7 +121,7 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
 priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     let side = s.appearance_ui.css.view().metrics.rail_side
-    v.col("sidebar", ui.Box { w:.Fixed(48.0),h:.Fill,style:v.style(sidebar_style(s)), pad: ui.Insets { top: if has_inset_chrome(s) {32.0} else {8.0}, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
+    v.col("sidebar", ui.Box { w:.Fixed(RAIL_WIDTH),h:.Fill,style:v.style(sidebar_style(s)), pad: ui.Insets { top:rail_top(s), bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
         rail_button(s,mut v,"home",.Home,t,.Home)
         rail_button(s,mut v,"search",.Search,t,.Navigate(.Search))
         if s.browser.available(s.connection) {
@@ -145,7 +145,7 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
                 v.col_ix(i, ui.Box {w:.Fixed(side)}) {mut v=>
                     action_with_leading(mut v,"open",row.title,"",t,ActionStyle {
                         width:side,height:side,label:false,center:true,active,inset:0.0
-                    },.Thread(i)) {mut v=>thread_mark(s,mut v,row,t)}
+                    },.Thread(i)) {mut v=>thread_mark(s,mut v,row,t,14.0)}
                 }
             }
         }
@@ -181,7 +181,9 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
             rail_button(s,mut v,"remote-access",.RemoteAccess,t,.OpenSettingsSection {section:"remoteAccess"},
                 RailAppearance {active:remote_active})
         }
-        v.spacer("footer-inset",.Fixed(1.0),.Fixed(21.0))
+        // The middle block ends with 8px padding and an 8px gap.
+        v.spacer("middle-end",.Hug,.Fixed(12.0))
+        sidebar_footer_edge(s,mut v,t,2.0,SIDE_PAD)
         rail_button(s,mut v,"settings",.Settings,t,.Settings,RailAppearance {active:settings_active})
         v.spacer("footer-gap",.Fixed(1.0),.Fixed(0.0))
         let reveal=if v.width()<890.0 {Msg.ExpandRail} else {Msg.Sidebar}
@@ -191,16 +193,16 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
 
 /// The inset top edge and eight points above the first navigation row
 /// belong to the shared sidebar footer. Account for the parent row gap.
-priv fn sidebar_footer_edge(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, gap: f32 = 0.0) {
+priv fn sidebar_footer_edge(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, gap: f32 = 0.0, left:f32=0.0) {
     let ink = surface_edge(s, sidebar_color(s), t.foreground, false)
-    v.col("footer-inset", ui.Box { h: .Fixed(9.0 - gap) }) { mut v =>
+    v.col("footer-inset", ui.Box { h: .Fixed(9.0 - gap),pad:ui.Insets {left} }) { mut v =>
         v.rect("edge", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(ink)) }) })
     }
 }
 
 pub fn rail(s: Model, mut v: ui.View<Msg>) {
     let width = sidebar_width(v.width(), s.sidebar)
-    if width == 48.0 { slim_rail(s, mut v); return }
+    if width == RAIL_WIDTH { slim_rail(s, mut v); return }
     expanded_sidebar(s,mut v,width,false)
 }
 
@@ -210,17 +212,16 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
     let t = page_theme(s)
     v.col("sidebar", ui.Box {
         w: .Fixed(width), h: .Fill, style: v.style(sidebar_style(s, floating)),
-        pad: ui.Insets { left: 8.0, right: 9.0, bottom: 8.0 }
+        pad: ui.Insets { left:SIDE_PAD, right:SIDE_PAD+SIDE_EDGE, bottom:SIDE_PAD }
     }) { mut v =>
         let web = s.surface != .Desktop
         let margin=s.appearance_ui.css.view().metrics.unit
         let browser=s.browser.available(s.connection)
-        let inset=has_inset_chrome(s) && !floating
-        let pad=if inset {ui.Insets {left:78.0,top:6.0}} else {ui.Insets.zero()}
+        // Include the native update slot when measuring the expanded wordmark.
         let count=3.0f32+(if browser {1.0} else {0.0})+(if web {0.0} else {2.0})
         let title_width=s.appearance_ui.css.view().metrics.chrome_wordmark_width
-        let title_space=width-17.0-pad.left-count*30.0
-        v.row("actions",ui.Box {h:.Fixed(32.0),align:.Center,gap:6.0,pad}) {mut v=>
+        let (header,title_space)=sidebar_header(s,width,count)
+        v.row("actions",header) {mut v=>
             if title_space<title_width {
                 header_action(s,mut v,"brand",s.catalog.text("Poracode"),.Builtin(.House),t,false,.Home)
             } else {brand_control(s,mut v,t,false,.Home)}
@@ -249,13 +250,15 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         if s.side.filtered && !s.side.grouped {v.row("filter", ui.Box { h: .Fixed(32.0), gap: 4.0 }) { mut v =>
             let button = v.scope_id().child("all").child("action")
             action(mut v, "all", s.catalog.text("Filter by project"), s.side.filter_name, t,
-                ActionStyle { muted: true, icon: .Some(.ListFilter), trailing: .Some(.ChevronsUpDown), expanded: s.context_menu.target is .Filter }, .Side(.Filter { button }))
+                ActionStyle { gap:8.0,glyph:14.0,trailing_size:14.0,muted: true, icon: .Some(.ListFilter), trailing: .Some(.ChevronsUpDown), expanded: s.context_menu.target is .Filter }, .Side(.Filter { button }))
             let label = s.catalog.text("New thread")
             let btn_t = if new_active || v.is_hovered(v.scope_id().child("new").child("action")) { t } else {
                 poraui.theme.Theme { foreground: grouped_ink(poraui.core.with_alpha(t.foreground, 0.85), new_ground), ..t }
             }
+            let text=advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true})
+            let button_width=std.f32.clamp(std.f32.ceil(text+36.0),100.0,160.0)
             action(mut v, "new", label, label, btn_t,
-                ActionStyle { center: true, width: 100.0, inset: 3.0, glyph: 12.0, icon: .Some(.Plus), active: new_active }, .NewThread)
+                ActionStyle { center:text+28.0<=button_width, width:button_width, inset:4.0, glyph:14.0, icon: .Some(.Plus), active: new_active }, .NewThread)
         }}
         else if !s.side.grouped {
             let label=s.catalog.text("New thread")
@@ -265,8 +268,12 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
             action(mut v,"new",label,label,btn_t,ActionStyle {icon:.Some(.Plus),glyph:14.0,active:new_active},.NewThread)
         }
         side_list(s,mut v)
-        quota_rail(s,mut v,.None)
-        v.spacer("footer-margin",.Hug,.Fixed(margin))
+        // quota_rail supplies 6px above and 8px below its row.
+        if s.usage_rail.visible {
+            v.spacer("usage-gap",.Hug,.Fixed(SIDE_SECTION_GAP-6.0))
+            quota_rail(s,mut v,.None)
+        }
+        v.spacer("footer-margin",.Hug,.Fixed(if s.usage_rail.visible {SIDE_SECTION_GAP-8.0} else {SIDE_SECTION_GAP}))
         sidebar_footer_edge(s, mut v, t)
         let entry=sidebar_entry(s,ActionStyle {})
         let actions=chrome_row_theme(s,t,true)
@@ -335,6 +342,18 @@ priv fn compact_footer(s:Model,mut v:ui.View<Msg>,width:f32,forced:bool,floating
         if !forced {
             v.spacer("space",.Fill,.Hug)
             rail_button(s,mut v,"expand",.ExpandFooter,t,.Workspaces(.ToggleFooter))
+        }
+    }
+}
+
+/// Conversations in a group hang from a dashed rail under its header.
+priv fn side_rail(mut v: ui.View<Msg>, t: poraui.theme.Theme, height: f32) {
+    v.canvas_static("rail", ui.Size { w: 1.0, h: height }) { mut ctx =>
+        let pen = ui.canvas.StrokeStyle { width: 1.0, ink: poraui.ink(t.border) }
+        let y = 0.0f32
+        while y < height {
+            ctx.line(ui.canvas.Pt.new(0.5, y), ui.canvas.Pt.new(0.5, std.f32.min(y + 3.0, height)), pen)
+            y += 6.0
         }
     }
 }

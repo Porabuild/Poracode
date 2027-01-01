@@ -6,7 +6,8 @@ import { resolveBundledWebClientDir } from "@/shared/host/remote/bundledWebClien
 import type { ChildProcess } from "node:child_process";
 import { constants as osConstants, setPriority } from "node:os";
 import { dirname, resolve as resolvePath } from "node:path";
-import type { Readable } from "node:stream";
+import { applyBloodPlanEnv } from "@/shared/native/bloodPlan";
+import { hostLaunchEnvironment } from "@/shared/native/launchEnvironment";
 import {
   BACKEND_HOST_DISPOSE_TIMEOUT_MS as DISPOSE_TIMEOUT_MS,
   BACKEND_HOST_FORCE_KILL_GRACE_MS as DISPOSE_FORCE_KILL_GRACE_MS,
@@ -90,16 +91,9 @@ export interface BackendHostClientOptions {
    */
   onThreadActivity?(changes: readonly NativeThreadActivityChange[]): void;
   onReset(): void;
+  onHostExit?(): void;
   handleNativeRequest?(request: BackendNativeRequest): Promise<unknown> | unknown;
   onNativeEvent?(event: BackendNativeEvent): void;
-}
-
-function pipeChildStreamsToParent(child: ChildProcess, diagnosticsStdout: boolean): void {
-  const pipeTo = (stream: Readable | null | undefined, output: NodeJS.WriteStream): void => {
-    stream?.on("data", (chunk: string | Buffer) => output.write(chunk));
-  };
-  if (diagnosticsStdout) pipeTo(child.stdout, process.stdout);
-  pipeTo(child.stderr, process.stderr);
 }
 
 /**
@@ -243,21 +237,20 @@ export class BackendHostClient {
     let child: ChildProcess | null;
     try {
       const args = this.buildHostdArgs();
-      const env = { ...process.env };
-      for (const key of Object.keys(env)) {
-        if (key.toUpperCase() === "PORACODE_HOSTD_FRAMED_IPC_TOKEN") delete env[key];
-      }
+      const env = hostLaunchEnvironment(process.env, { storageKeyProvided: true });
       if (this.options.helperBackend) {
         if (this.options.initialize.supervisor.isDev) env.PORACODE_IS_DEV = "1";
         if (this.options.initialize.desktop?.channel === "nightly")
           env.PORACODE_CHANNEL = "nightly";
         this.options.helperBackend.configure(args, env);
-      }
-      child = launchFramedChild(this.options.backendHostPath, env, args);
-    } catch (error) {
-      this.handleSpawnFailure(
-        error instanceof Error ? error : new Error("Failed to spawn backend host."),
+      } else applyBloodPlanEnv(env, "host", undefined, undefined);
+      child = launchFramedChild(
+        this.options.helperBackend?.hostd ?? this.options.backendHostPath,
+        env,
+        args,
       );
+    } catch {
+      this.handleSpawnFailure(new Error("Failed to spawn backend host."));
       return;
     }
     if (!child) {
@@ -265,7 +258,10 @@ export class BackendHostClient {
       return;
     }
     this.child = child;
-    pipeChildStreamsToParent(child, process.platform !== "win32");
+    // Ready records, panic text and partial lines can all contain credentials.
+    // Drain both streams. Only structured IPC diagnostics reach the parent.
+    if (process.platform !== "win32") child.stdout?.resume();
+    child.stderr?.resume();
 
     let assignmentPromise = Promise.resolve();
     if (typeof child.pid === "number") {
@@ -322,7 +318,11 @@ export class BackendHostClient {
         if (!this.disposed) void this.retireChild(child).catch(() => undefined);
       });
     });
-    child.on("error", (error) => this.reportProcessError(error));
+    child.on("error", () => {
+      if (this.child !== child) return;
+      if (child.pid === undefined) this.handleExit(child, null);
+      else this.reportProcessError(new Error("Backend host process error."));
+    });
     child.on("exit", (code) => this.handleExit(child, code));
 
     this.initializePromise = this.runInitialization(child, assignmentPromise);
@@ -335,6 +335,23 @@ export class BackendHostClient {
         })
         .catch((error) => this.reportProcessError(error));
     }
+  }
+
+  private initializePayload(): BackendHostInitializePayload {
+    const init = this.options.initialize;
+    const helperRootDir = this.options.helperBackend?.computerUseRoot;
+    if (!helperRootDir || !init.desktop?.computerUse) return init;
+    const computerUse = init.desktop.computerUse;
+    const lockedUseResourcesDir =
+      computerUse.lockedUseResourcesDir ??
+      resolvePath(dirname(computerUse.helperRootDir), "locked-computer-use");
+    return {
+      ...init,
+      desktop: {
+        ...init.desktop,
+        computerUse: { ...computerUse, helperRootDir, lockedUseResourcesDir },
+      },
+    };
   }
 
   private async runInitialization(
@@ -362,7 +379,7 @@ export class BackendHostClient {
             version: BACKEND_HOST_PROTOCOL_VERSION,
             id: randomUUID(),
             operation: "initialize",
-            payload: this.options.initialize,
+            payload: this.initializePayload(),
           }),
           assignmentPromise,
         ]),
@@ -517,7 +534,7 @@ export class BackendHostClient {
         return;
       case "error":
         this.options.reportError?.(
-          restoreBackendDiagnosticError(message.message, message.diagnostic),
+          restoreBackendDiagnosticError("Backend operation failed.", message.diagnostic),
           message.tags,
         );
     }
@@ -538,6 +555,7 @@ export class BackendHostClient {
     if (!this.disposed) this.options.helperBackend?.fallback("initialization");
     const error = new Error(`Backend host exited with code ${code ?? "unknown"}.`);
     this.rejectPendingRequests(error);
+    this.options.onHostExit?.();
     this.options.onReset();
     if (this.disposed) return;
     if (dismissed) {
@@ -655,6 +673,12 @@ export class BackendHostClient {
     const sender = this.sender;
     if (!sender) return Promise.reject(new Error("Backend host is not running."));
 
+    const privateReply =
+      request.operation === "initialize" ||
+      request.operation === "start-supervisor" ||
+      request.operation === "restart-supervisor" ||
+      (request.operation === "call-service" &&
+        request.payload.name === "getManagedLoopbackBootstrap");
     return new Promise<unknown>((resolve, reject) => {
       const timeout = setTimeout(() => {
         if (this.pendingRequests.delete(request.id)) {
@@ -668,7 +692,11 @@ export class BackendHostClient {
       };
       this.pendingRequests.set(request.id, {
         resolve: (value) => settle(resolve, value),
-        reject: (reason) => settle(reject, reason),
+        reject: (reason) =>
+          settle(
+            reject,
+            privateReply ? new Error(`Backend host ${request.operation} failed.`) : reason,
+          ),
       });
       sender.sendMessage(request);
     });
@@ -804,7 +832,7 @@ export class BackendHostClient {
           this.options.helperBackend &&
           result &&
           typeof result === "object" &&
-          !("experimentalRuntime" in result)
+          (!("experimentalRuntime" in result) || this.options.helperBackend.requested === "blood")
         ) {
           return {
             ...result,

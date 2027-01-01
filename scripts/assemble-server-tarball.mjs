@@ -428,6 +428,12 @@ export function assembleServerTarball(options = {}) {
     blood.includeBlood(process.env, process.platform, arch),
   );
   if (bloodArches.length) {
+    // Keep host defaults available for a failed probe or startup. The
+    // standalone packager relocates the public CLI separately.
+    for (const dir of ["hostd", "hostdb-writer", "computer-use-helper", "cli"]) {
+      if (!existsSync(join(stage, "resources", dir, "manifest.json")))
+        throw new Error("Missing server fallback manifest for " + dir);
+    }
     copyResourceDir(resourceRoot, join(stage, "resources"), "blood-helpers", true);
     const binaries = blood.verifyBlood(
       join(stage, "resources/blood-helpers"),

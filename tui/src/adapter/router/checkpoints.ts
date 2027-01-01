@@ -45,7 +45,10 @@ export function createCheckpoints(ctx: RouterContext) {
   // Desktop parity: after any turn completes, finalize every completed turn
   // whose anchor lacks a checkpoint — hydrating from the host's checkpoint
   // list, not just what this adapter captured in-session.
-  const reconcileCheckpoints = async (rawThreadId: string): Promise<number> => {
+  const reconcileCheckpoints: RouterContext["reconcileCheckpoints"] = async (
+    rawThreadId,
+    turns,
+  ) => {
     if (ctx.reconciling.has(rawThreadId)) return 0;
     ctx.reconciling.add(rawThreadId);
     try {
@@ -61,7 +64,7 @@ export function createCheckpoints(ctx: RouterContext) {
           threadId: rawThreadId,
           projectLocation,
         }),
-        ctx.input.client.threadCompletedTurns(rawThreadId),
+        turns ?? ctx.input.client.threadCompletedTurns(rawThreadId),
       ]);
       const listedRecords = record(listed);
       const checkpointRows = Array.isArray(listedRecords.checkpoints)

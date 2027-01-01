@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/feature-plugins/system/storybook/highlights.tsx b/packages/tui/src/feature-plugins/system/storybook/highlights.tsx
-index cf03eca..df7e640 100644
+index b2a791d..c9a5f38 100644
 --- a/packages/tui/src/feature-plugins/system/storybook/highlights.tsx
 +++ b/packages/tui/src/feature-plugins/system/storybook/highlights.tsx
 @@ -9,15 +9,15 @@ import { StoryFooter } from "./footer"

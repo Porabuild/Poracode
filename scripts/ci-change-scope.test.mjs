@@ -134,12 +134,13 @@ void test("classifier edits keep the fast tier on PRs and leave the full matrix 
   );
 });
 
-void test("renderer-fast manifest changes use the Vitest configuration's CI scope", () => {
+void test("renderer-fast manifest and shared toolchain changes use the Vitest configuration's CI scope", () => {
   const configScope = classifyChanges(["vitest.config.ts"]);
   assert.equal(configScope.testProjects, "all");
   for (const path of [
     "scripts/renderer-fast-test-files.mjs",
     "scripts/renderer-fast-test-files.d.mts",
+    ".github/actions/windows-defender-exclusions/action.yml",
   ]) {
     assert.deepEqual(classifyChanges([path]), configScope, path);
   }
@@ -1216,7 +1217,8 @@ void test("Blood clients select only their relevant contract and packaging check
       nativeShared: false,
       hostServices: false,
     });
-    assert.equal(pullRequestScope([path], true).bloodHelpers, path === "blood/scripts/desktop.py");
+    assert.equal(pullRequestScope([path], true).bloodHelpers, false);
+    assert.equal(pullRequestScope([path], false).bloodHelpers, path === "blood/scripts/desktop.py");
   }
   for (const path of ["blood/packages/protocol/remote.blood", "blood/contracts/v3.schema"]) {
     assert.partialDeepStrictEqual(classifyChanges([path]), {
@@ -1224,5 +1226,12 @@ void test("Blood clients select only their relevant contract and packaging check
       nativeShared: true,
     });
     assert.equal(pullRequestScope([path], true).bloodHelpers, false);
+    assert.equal(pullRequestScope([path], false).bloodHelpers, false);
   }
+  // PR preflight defers the 4-OS Blood packaging matrix to master/merge_group
+  // so PR checks stay fast; doc-only files under blood-helpers/ never trigger it.
+  assert.equal(pullRequestScope(["blood-helpers/execd/main.blood"], true).bloodHelpers, false);
+  assert.equal(pullRequestScope(["blood-helpers/execd/main.blood"], false).bloodHelpers, true);
+  assert.equal(pullRequestScope(["blood-helpers/HANDOVER.md"], false).bloodHelpers, false);
+  assert.equal(pullRequestScope(["unrecognized-root/file.txt"], true).bloodHelpers, true);
 });

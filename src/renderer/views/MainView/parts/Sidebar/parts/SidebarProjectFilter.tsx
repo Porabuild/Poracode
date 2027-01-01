@@ -213,6 +213,7 @@ function ProjectRowMenuButton(props: {
  * it, which is the behaviour we want.
  */
 function ProjectOverflowMenu(props: {
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
   project: Project;
   anchor: { x: number; y: number };
   onClose: () => void;
@@ -233,7 +234,7 @@ function ProjectOverflowMenu(props: {
       items={projectMenu.items}
       onAction={(key) => {
         props.onAction();
-        projectMenu.onAction(key);
+        projectMenu.onAction(key, props.anchor, props.triggerRef.current ?? undefined);
       }}
       onClose={props.onClose}
       shouldCloseOnInteractOutside={closeOnlyOutsideMenus}
@@ -328,6 +329,7 @@ export function SidebarProjectFilter(props: {
   const remoteServerFor = useProjectRemoteServerLookup();
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   // Which project the overflow menu is open for, and where.
   const [overflowTarget, setOverflowTarget] = useState<{
     project: Project;
@@ -453,6 +455,7 @@ export function SidebarProjectFilter(props: {
       (hasWorkspaceSection && workspaceFilter.value !== null);
     const trigger = props.mobileIconTrigger ? (
       <MobileCircleButton
+        ref={triggerRef}
         aria-label={sheetLabel}
         aria-expanded={isOpen}
         className={`poracode-mobile-project-filter ${filtered ? "text-accent" : "text-muted"}`}
@@ -464,6 +467,7 @@ export function SidebarProjectFilter(props: {
     ) : (
       <button
         type="button"
+        ref={triggerRef}
         aria-label={sheetLabel}
         aria-expanded={isOpen}
         className={sidebarRowClass({ size: "xs" })}
@@ -626,6 +630,7 @@ export function SidebarProjectFilter(props: {
           </div>
           {overflowTarget ? (
             <ProjectOverflowMenu
+              triggerRef={triggerRef}
               project={overflowTarget.project}
               anchor={overflowTarget.anchor}
               onClose={() => setOverflowTarget(null)}
@@ -694,6 +699,7 @@ export function SidebarProjectFilter(props: {
         onClickCapture={onTriggerClickCapture}
       >
         <Dropdown.Trigger
+          ref={triggerRef}
           {...{ [TRIGGER_ATTR]: true }}
           aria-label={t`Filter by project`}
           className={`${sidebarRowClass({ size: "xs" })} h-8`}
@@ -787,6 +793,7 @@ export function SidebarProjectFilter(props: {
         </Dropdown.Menu>
         {overflowTarget ? (
           <ProjectOverflowMenu
+            triggerRef={triggerRef}
             project={overflowTarget.project}
             anchor={overflowTarget.anchor}
             onClose={() => setOverflowTarget(null)}

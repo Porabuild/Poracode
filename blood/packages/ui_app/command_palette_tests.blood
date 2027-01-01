@@ -1,0 +1,297 @@
+namespace ui_app
+
+test "Wave 7U3 command search takes immediate typing, arrows, Enter and Escape" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.keys=ShortcutMap.defaults("darwin")
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    h.input(.Key {key:.Char(107),mods:ui.Mods {cmd:true}})
+    h.redraw()
+    assert h.model.navigation.menu==.Search
+    assert h.find("surface/navigate/place/panel/bar/query/edit").is_some()
+    assert h.scene.focused()==search_query_id()
+    for category in ["All","Threads","Messages","Commands","Settings","Actions","Files"] {
+        assert h.find("surface/navigate/place/panel/categories/#0/$category/action").is_some()
+    }
+    h.input(.Commit {text:"Settings"})
+    h.redraw()
+    assert h.model.navigation.query=="Settings"
+    assert h.model.search_ui.rows.len()>=2
+    h.input(.Key {key:.Down,mods:ui.Mods {}})
+    assert h.model.search_ui.selected==1
+    h.input(.Key {key:.Up,mods:ui.Mods {}})
+    assert h.model.search_ui.selected==0
+    h.input(.Key {key:.Enter,mods:ui.Mods {}})
+    h.redraw()
+    assert h.model.page==.Settings && h.model.navigation.menu==.Closed
+}
+
+test "Wave 7U3 cancel or stale project consent never reaches the host" {
+    // Keep the prepared project selected. Replacing the complete workspace
+    // starts a Git refresh, which would occupy the sole HTTP dispatch slot.
+    let model=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
+    model.connection.scopes=protocol.ALL_SCOPES
+    let id=model.connection.workspace.projects[0].id.clone()
+    for name in ["two","three","four"] {
+        model.connection.workspace.threads.push(sl_thread(name,id,"")?)
+    }
+    model.connection.workspace.index_threads()
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let cmds=ui.Cmds.new<Msg>()
+    assert h.model.connection.take().is_none()
+    for mode in ["escape","cancel","outside","rename","disconnect","membership","confirm"] {
+        h.model.side_menu_choice(.Project {id:id.clone()},"remove-project",ui.Rect.zero(),ui.Id.none(),mut cmds)
+        h.redraw()
+        let _=h.settle(120)
+        h.redraw()
+        assert h.model.connection.take().is_none()
+        assert h.model.group_removal.asking()
+        let (title,body,_)=removal_question(h.model)
+        assert title=="Remove Fixture Project?" && body.contains("4 threads")
+        let path="surface/delete-group/place/panel/actions"
+        match mode {
+            "escape"=>h.input(.Key {key:.Escape,mods:ui.Mods {}})
+            "cancel"=>{assert h.click("$path/cancel/action")}
+            "outside"=>{
+                h.input(.Move {x:12.0,y:300.0})
+                h.input(.Down {x:12.0,y:300.0})
+                h.input(.Up {x:12.0,y:300.0})
+            }
+            "rename"=>{
+                h.model.connection.workspace.projects[0].name="New"
+                h.model.group_removal_event(.Confirm,mut cmds)
+                h.model.connection.workspace.projects[0].name="Fixture Project"
+            }
+            "disconnect"=>{
+                let host=h.model.connection.host_id.clone()
+                h.model.connection.host_id="another"
+                h.model.group_removal_event(.Confirm,mut cmds)
+                h.model.connection.host_id=host
+            }
+            "membership"=>{
+                h.model.connection.workspace.threads[0].project="p2"
+                h.model.group_removal_event(.Confirm,mut cmds)
+                h.model.connection.workspace.threads[0].project=id.clone()
+            }
+            _=>{
+                assert h.model.connection.workspace.projects[0].name=="Fixture Project"
+                assert h.model.group_removal.project_ids.len()==4
+                assert h.model.connection.phase==.Live && !h.model.connection.awaiting_baseline()
+                assert h.model.project_removal_current(id)
+                assert h.click("$path/delete/action")
+                assert h.model.projects.error==""
+                assert h.model.projects.is_busy()
+            }
+        }
+        h.redraw()
+        let _=h.settle(120)
+        assert !h.model.group_removal.asking()
+        if mode=="confirm" {
+            let .Some(request)=h.model.connection.take() else {assert false;return}
+            assert request.operation=="project-command" && request.body.contains(id)
+        }
+        assert h.model.connection.take().is_none()
+    }
+}
+
+test "Wave 7U3 PR popover accepts multiple lines and returns keyboard focus" {
+    let model=provide {std.sys.Host} {ui_pr_model(.Desktop)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    ui_pr_accept_list(mut h,ui_pr_vlist([ui_pr_summary(1,"Fix the pixel renderer","fix/pixels","2026-07-13T11:00:00.000Z","")]))
+    assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
+    h.redraw()
+    ui_pr_finish_detail(mut h,1,"Fix the pixel renderer","Renders pixels correctly.","fix/pixels",std.text.repeat("a",40))
+    assert h.click("surface/pullreq/desktop/detail/detail-pane/content/tabs/changes/action")
+    h.redraw()
+    h.input(.Focus(review_button()))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.scene.focused()==review_button()
+    assert h.click("surface/pullreq/desktop/detail/detail-pane/content/changes/files-head/review/action")
+    h.redraw()
+    ui_pr_settle(mut h)
+    assert h.model.pullreq.view().review_open
+    let root="surface/pullreq-review/place/panel/form"
+    for key in ["approve","changes","comment"] {assert h.find("$root/decisions/$key/radio-content/copy/description").is_some()}
+    h.input(.Focus(poraui.scene.id("$root/body")))
+    h.input(.Commit {text:"First\nSecond"})
+    h.redraw()
+    assert h.model.pullreq.view().review_body=="First\nSecond"
+    h.input(.Key {key:.Escape,mods:ui.Mods {}})
+    h.redraw()
+    assert !h.model.pullreq.view().review_open && h.scene.focused()==review_button()
+}
+
+test "Wave 7U3 compact revert shows the irreversible warning for files and groups" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    for dialog in [GitDialog.RevertFile,GitDialog.RevertGroup] {
+        h.model.git.dialog=dialog
+        h.redraw()
+        assert h.speak("surface/revert/place/panel/warning").contains("This cannot be undone.")
+    }
+}
+
+test "Wave 7U3 search cancels stale reads and routes saved messages and project files" {
+    let model=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
+    model.connection.scopes=protocol.ALL_SCOPES
+    let cmds=ui.Cmds.new<Msg>()
+    model.open_search_palette("test")
+    model.search_input("older",mut cmds)
+    let stale=model.search_ui.revision
+    model.search_input("app",mut cmds)
+    model.search_palette_event(.QueryDue {revision:stale},mut cmds)
+    assert model.connection.take().is_none()
+    let revision=model.search_ui.revision
+    model.search_palette_event(.QueryDue {revision},mut cmds)
+    let .Some(files)=model.connection.take() else {assert false;return}
+    assert protocol.call_name(files.body)?=="searchProjectFiles"
+    assert model.connection.accept(files,200,r#"{"result":{"entries":[{"path":"app.ts","name":"app.ts","type":"file"}],"totalIndexed":1}}"#,"")
+    let .Some(messages)=model.connection.take() else {assert false;return}
+    assert messages.operation=="conversation-search" && messages.path.contains("query=app")
+    let th=model.connection.workspace.threads[0]
+    let data="{\"version\":1,\"entries\":[{\"threadId\":${std.json.encode(th.id)},\"itemId\":\"item\",\"projectId\":${std.json.encode(th.project)},\"title\":\"Example\",\"projectName\":\"Sample\",\"archived\":false,\"role\":\"user\",\"excerpt\":\"app request\"}],\"nextCursor\":null,\"indexing\":false}"
+    assert model.connection.accept(messages,200,data,"")
+    model.search_palette_event(.Poll {revision},mut cmds)
+    assert model.search_ui.rows.any {row=>row.section=="Files" && row.label=="app.ts"}
+    assert model.search_ui.rows.any {row=>row.section=="Messages" && row.label=="app request"}
+    model.close_navigation()
+    assert model.search_ui.rows.is_empty()
+}
+
+test "Wave 7U3 keyboard dismissal leaves the underlying draft intact" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.keys=ShortcutMap.defaults("darwin")
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    h.input(.Key {key:.Char(107),mods:ui.Mods {cmd:true}})
+    h.redraw()
+    h.input(.Commit {text:"filter"})
+    h.redraw()
+    h.input(.Key {key:.Escape,mods:ui.Mods {}})
+    h.redraw()
+    assert h.model.navigation.menu==.Closed && h.model.navigation.query.is_empty()
+    assert h.model.composer.current.doc.value().is_empty()
+}
+
+test "R4 search mounts above Settings and fullscreen files, returns focus and routes a result" {
+    for settings in [false,true] {
+        let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+        model.keys=ShortcutMap.defaults("darwin")
+        model.connection.scopes=protocol.ALL_SCOPES
+        if settings {model.open_options("general",true)}
+        else {model.open_editor("README.md",.Fullscreen)}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.redraw()
+        if !settings {assert h.model.explorer.session.active() && h.model.explorer.session.tabs.overlay==.Fullscreen}
+        h.input(.Key {key:.Tab,mods:ui.Mods {}})
+        h.redraw()
+        h.model.track_controls(h.scene)
+        let origin=h.scene.focused()
+        assert !origin.is_none()
+        for escape in [true,false] {
+            h.input(.Key {key:.Char(107),mods:ui.Mods {cmd:true}})
+            h.redraw()
+            assert h.model.navigation.menu==.Search
+            assert h.scene.focused()==search_query_id()
+            if escape {
+                h.input(.Key {key:.Escape,mods:ui.Mods {}})
+                h.redraw()
+                let _=h.settle(120)
+                h.redraw()
+                assert h.scene.focused()==origin
+            } else {
+                h.input(.Commit {text:"Open Settings"})
+                h.redraw()
+                h.input(.Key {key:.Enter,mods:ui.Mods {}})
+                h.redraw()
+                assert h.model.page==.Settings
+            }
+            assert h.model.navigation.menu==.Closed
+        }
+    }
+}
+
+test "R4 a saved message waits for destination history and lands without an unavailable toast" {
+    let m=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
+    m.page=.Conversation
+    m.connection.timeline=state.Timeline.new("previous","")
+    m.prompt_rail.thread_id="previous"
+    let cmds=ui.Cmds.new<Msg>()
+    let id=m.connection.workspace.threads[0].id.clone()
+    let item="item-fixture-assistant"
+    m.open_search_palette("test")
+    m.search_ui.rows=[PaletteResult {section:"Messages",key:"saved",label:"Fixture response",destination:id.clone(),detail:item.clone(),icon:.MessageSquare}]
+    m.search_palette_event(.Enter,mut cmds)
+    assert m.connection.timeline.thread==id && m.connection.timeline.loading
+    m.reconcile_prompt_rail()
+    assert m.prompt_rail.toast_text.is_empty() && m.prompt_rail.jump.unavailable_count==0
+    assert m.navigation.search_jump.target.is_some()
+    let _=m.connection.take()
+    let .Some(read)=m.connection.take() else {assert false;return}
+    assert read.operation=="thread-history"
+    let history=provide {std.sys.Host} {std.sys.Fs.read_text("../protocol/remote/v3/fixtures/thread-history.json")?}
+    assert m.connection.accept(read,200,history,"")
+    m.reconcile()
+    assert m.navigation.search_jump.target.is_none()
+    assert m.prompt_rail.jump.stage==.Landing && m.prompt_rail.jump.target_id==item
+    assert m.prompt_rail.toast_text.is_empty()
+}
+
+test "compact search reveals chats behind Git and consumes failed message jumps without a missing prompt toast" {
+    for section in ["Threads","Messages"] {
+        let m=provide {std.sys.Host} {prepared_composer_model(.Browser,true)?}
+        m.workspace_phone=true
+        m.git.visible=true
+        let id=m.connection.workspace.threads[0].id.clone()
+        let cmds=ui.Cmds.new<Msg>()
+        m.open_search_palette("test")
+        m.search_ui.rows=[PaletteResult {section:section.clone(),key:"hit",label:"Fixture",destination:id.clone(),detail:"item",icon:.MessageSquare}]
+        m.search_palette_event(.Enter,mut cmds)
+        assert !m.git.visible && m.page==.Conversation && m.connection.timeline.thread==id
+        if section=="Messages" {
+            assert m.navigation.search_jump.target.is_some()
+            m.connection.timeline.loading=false
+            m.connection.timeline.last_error="history"
+            m.reconcile_prompt_rail()
+            assert m.navigation.search_jump.target.is_none()
+            assert m.prompt_rail.toast_text.is_empty() && m.prompt_rail.jump.unavailable_count==0
+        }
+    }
+}
+
+test "R4 palette keeps loaded results across filters, matches setting terms and clears on host switch" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    let cmds=ui.Cmds.new<Msg>()
+    m.open_search_palette("test")
+    assert !m.search_ui.commands.is_empty()
+    m.search_input("  settings    spacing ",mut cmds)
+    assert m.search_ui.rows.any {row=>row.label=="UI density"}
+    m.search_input("readme",mut cmds)
+    m.navigation.file_search.entries=[state.FileSearchEntry {name:"README.md",path:"README.md"}]
+    m.search_palette_event(.Category {name:"Files"},mut cmds)
+    assert m.search_ui.rows.any {row=>row.section=="Files" && row.label=="README.md"}
+    m.search_palette_event(.Category {name:"All"},mut cmds)
+    m.navigation.conversation_search.hosts[0].entries=[state.ConversationSearchHit {
+        thread_id:m.connection.workspace.threads[0].id.clone(),item_id:"readme",excerpt:"Readme"
+    }]
+    m.search_palette_event(.Category {name:"Messages"},mut cmds)
+    assert m.search_ui.rows.any {row=>row.section=="Messages" && row.label=="Readme"}
+    m.connection.host_id="replacement"
+    m.reconcile()
+    assert m.search_ui.rows.is_empty() && m.search_ui.commands.is_empty() && m.navigation.menu==.Closed
+}
+
+test "R4 selecting a file reveals the fullscreen editor from Settings" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.open_options("general",true)
+    let cmds=ui.Cmds.new<Msg>()
+    m.open_search_palette("test")
+    m.search_input("README",mut cmds)
+    m.search_ui.rows=[PaletteResult {section:"Files",key:"file",label:"README.md",destination:"README.md",icon:.File}]
+    m.search_palette_event(.Enter,mut cmds)
+    assert m.page!=.Settings && m.explorer.session.active() && m.explorer.session.tabs.overlay==.Fullscreen
+}

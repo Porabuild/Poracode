@@ -1,3 +1,4 @@
+import { isBloodHelperPath } from "./launchEnvironment";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,14 +53,14 @@ function candidateBinaryPaths(): string[] {
 
 /**
  * Resolve the packaged/staged/debug `poracode-hostd` executable without ever
- * running cargo. `PORACODE_HOSTD_BIN` wins; a missing override returns
+ * running cargo. An explicit non-Blood `PORACODE_HOSTD_BIN` wins. A missing override returns
  * `undefined` rather than falling through to a different binary.
  */
 export function tryResolveHostdBinary(
   role?: "profile-owner" | "shell-listener",
 ): string | undefined {
   const override = process.env.PORACODE_HOSTD_BIN?.trim();
-  if (override) return existsSync(override) ? override : undefined;
+  if (override && !isBloodHelperPath(override)) return existsSync(override) ? override : undefined;
   for (const candidate of candidateBinaryPaths()) {
     if (!existsSync(candidate)) continue;
     if (role && process.platform === "win32") {

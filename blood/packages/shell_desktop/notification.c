@@ -11,6 +11,10 @@
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 
 #if defined(__APPLE__)
+#ifdef PC_NOTICE_PANEL
+#include "notice_panel_darwin.h"
+static int panel_active;
+#endif
 #include "notices_darwin.h"
 #elif defined(_WIN32)
 #include "notices_windows.h"
@@ -77,8 +81,15 @@ uint32_t pc_notice_open(uint64_t host) {
 }
 
 #if defined(__APPLE__)
+static id player;
+void pc_notice_release(void) {
+    if (player) {
+        (void)((BOOL (*)(id, SEL))objc_msgSend)(player, sel_registerName("stop"));
+        pcn_send0(player, "release");
+        player = nil;
+    }
+}
 uint32_t pc_notice_sound(const uint8_t *path, uint64_t length) {
-    static id player;
     if (!path || !length || length > SOUND_PATH_MAX) return 0;
     id pool = pcn_autorelease_pool();
     if (!player) {
@@ -102,8 +113,12 @@ uint32_t pc_notice_sound(const uint8_t *path, uint64_t length) {
     return played;
 }
 #elif defined(_WIN32)
+static int ready;
+void pc_notice_release(void) {
+    if (ready) mciSendStringW(L"close pc_notice", NULL, 0, NULL);
+    ready = 0;
+}
 uint32_t pc_notice_sound(const uint8_t *path, uint64_t length) {
-    static int ready;
     if (!path || !length || length > SOUND_PATH_MAX || memchr(path, '"', (size_t)length)) return 0;
     if (!ready) {
         const WCHAR head[] = L"open \"";
@@ -126,9 +141,17 @@ uint32_t pc_notice_sound(const uint8_t *path, uint64_t length) {
 #else
 // GStreamer decodes the file when the desktop has it. It is optional, like the
 // notification service itself, and is never a link-time dependency.
+static void *player;
+static int (*set_state)(void *, int);
+static void (*unref_player)(void *);
+void pc_notice_release(void) {
+    if (player) {
+        set_state(player, 1); // GST_STATE_NULL
+        unref_player(player);
+        player = NULL;
+    }
+}
 uint32_t pc_notice_sound(const uint8_t *path, uint64_t length) {
-    static void *player;
-    static int (*set_state)(void *, int);
     static int tried;
     if (!path || !length || length > SOUND_PATH_MAX || memchr(path, 0, (size_t)length)) return 0;
     if (!tried) {
@@ -141,7 +164,8 @@ uint32_t pc_notice_sound(const uint8_t *path, uint64_t length) {
         char *(*uri_of)(const char *, void **) = (char *(*)(const char *, void **))dlsym(gst, "gst_filename_to_uri");
         void (*set)(void *, const char *, ...) = (void (*)(void *, const char *, ...))dlsym(object, "g_object_set");
         set_state = (int (*)(void *, int))dlsym(gst, "gst_element_set_state");
-        if (!init || !make || !uri_of || !set || !set_state || !init(NULL, NULL, NULL)) return 0;
+        unref_player = (void (*)(void *))dlsym(object, "g_object_unref");
+        if (!unref_player || !init || !make || !uri_of || !set || !set_state || !init(NULL, NULL, NULL)) return 0;
         char *file = malloc((size_t)length + 1);
         if (!file) return 0;
         memcpy(file, path, (size_t)length);

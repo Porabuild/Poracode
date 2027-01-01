@@ -105,10 +105,11 @@ fn install_quick_keys(s:Model,mut v:ui.View<Msg>) {
 
 pub fn install_keys(s: Model, mut v: ui.View<Msg>) {
     if s.keys.capturing { return }
+    if s.navigation.menu==.Search {return}
     if s.surface != .Desktop {
-        // The browser keeps its own shortcuts; only Find replaces one of them.
+        // The browser keeps its own shortcuts; Find and the search palette belong to the app.
         for item in s.keys.registrations {
-            if s.keys.file[item.index].command == "find.open" { v.key(item.key, item.mods, .Shortcut(item.index)) }
+            if s.keys.file[item.index].command == "find.open" || s.keys.file[item.index].command=="palette.open" { v.key(item.key, item.mods, .Shortcut(item.index)) }
         }
         return
     }
@@ -197,6 +198,8 @@ pub fn Model.terminal_key_is_tab_shortcut(s: Model, key: ui.KeyIn, mods: ui.Mods
 }
 
 priv fn command(s: Model, name: str, id: ui.Id) -> Option<Msg> {
+    if name=="palette.open" {return .Some(.Navigate(.Search))}
+    if name=="settings.open" {return .Some(.Settings)}
     if name=="quick-composer.toggle" && s.surface==.Desktop {return .Some(.Quick(.Toggle))}
     if name=="tab.next" || name=="tab.previous" {
         let next = name == "tab.next"
@@ -235,8 +238,6 @@ priv fn command(s: Model, name: str, id: ui.Id) -> Option<Msg> {
         return .None
     }
     match name {
-        "palette.open" => .Some(.Navigate(.Search))
-        "settings.open" => .Some(.Settings)
         "find.open" => .Some(.Find(.Open))
         "composer.start-dictation"=>if s.voice_can_toggle() && s.voice.failure.is_empty() {
             .Some(.Voice(.Toggle))
@@ -281,7 +282,7 @@ pub fn Model.star_active_thread(mut s: Model) {
 }
 
 pub fn Model.key_action(s: Model, chord: str, id: ui.Id, input: bool) -> Option<Msg> {
-    if s.feedback_open() || s.speech_setup_overlay_open() || s.ports.modal() || s.pin_selector.open || s.media.menu || s.media.preview!=0 || s.media.transfer.busy() || s.keys.capturing || s.releases.open || s.gh_actions.open || s.automations.open || s.meter.detail || s.fork.stage != .Closed || s.add_project || s.navigation.menu != .Closed || s.navigation.expanded_overlay ||
+    if s.group_removal.asking() || s.server_removal.is_some() || s.feedback_open() || s.speech_setup_overlay_open() || s.ports.modal() || s.pin_selector.open || s.media.menu || s.media.preview!=0 || s.media.transfer.busy() || s.keys.capturing || s.releases.open || s.gh_actions.open || s.automations.open || s.meter.detail || s.fork.stage != .Closed || s.add_project || s.navigation.menu != .Closed || s.navigation.expanded_overlay ||
         s.composer.menu != .Closed || s.side_chat.menu != .Closed || s.git.dialog != .Closed || s.explorer.dialog != .Closed ||
         s.pr_flow.view().link.open || s.thread_transfer.view().open || session_import_overlay_open(s) || s.edit_menu_open() ||
         s.image_viewer.open || s.connection.phase != .Live || chord.is_empty() || editor_prompt_open(s) { return .None }

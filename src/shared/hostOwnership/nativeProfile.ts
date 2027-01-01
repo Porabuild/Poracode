@@ -1,3 +1,4 @@
+import { launchEnvironment } from "../native/launchEnvironment";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { tryResolveHostdBinary } from "@/shared/host/hostd/HostdClient";
 import {
@@ -53,14 +54,10 @@ export class NativeProfile {
         String(LATEST_SCHEMA_VERSION),
         computeDatabaseRegistryDigest(),
       ],
-      { stdio: "pipe", windowsHide: true },
+      { stdio: "pipe", windowsHide: true, env: launchEnvironment(process.env) },
     );
     const profile = new NativeProfile(child, kind === "desktop");
-    let stderr = "";
-    const capture = (chunk: string) => {
-      stderr = (stderr + chunk).slice(-4096);
-    };
-    child.stderr.setEncoding("utf8").on("data", capture);
+    child.stderr.resume();
     child.stdout.setEncoding("utf8");
     const ready = Promise.withResolvers<string>();
     let pending = "";
@@ -71,20 +68,24 @@ export class NativeProfile {
     };
     child.stdout.on("data", read);
     const stopped = () =>
-      ready.reject(profile.failure ?? new Error(stderr.trim() || "Native profile owner exited."));
+      ready.reject(profile.failure ?? new Error("Native profile owner exited."));
     child.once("close", stopped);
     const timer = setTimeout(
       () => ready.reject(new Error("Native profile admission timed out.")),
       30000,
     );
     try {
-      const reply = JSON.parse(await ready.promise) as Record<string, unknown>;
+      const line = await ready.promise;
+      let reply: Record<string, unknown>;
+      try {
+        reply = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        throw new Error("Invalid native admission reply.");
+      }
       if (reply.code === "owner-busy") throw busy();
       if (reply.code === "data-busy") throw new HostDataFenceInUseError(paths.dataFencePath);
       if (typeof reply.generation !== "string" || !/^[0-9a-f-]{36}$/u.test(reply.generation))
-        throw new Error(
-          typeof reply.message === "string" ? reply.message : "Invalid profile generation.",
-        );
+        throw new Error("Invalid profile generation.");
       profile.ownerGeneration = reply.generation;
       if (kind === "headless" && reply.ports && typeof reply.ports === "object") {
         for (const [host, port] of Object.entries(reply.ports)) {
@@ -107,7 +108,6 @@ export class NativeProfile {
       clearTimeout(timer);
       child.off("close", stopped);
       child.stdout.off("data", read);
-      child.stderr.off("data", capture);
     }
   }
 

@@ -3,6 +3,22 @@
 namespace shell_desktop
 
 pub extern service Installation {
+    fn initial_theme()->u32 = "pc_tray_initial"
+    fn restore_main() = "pc_tray_restore"
+    fn tray_start(host:u64,owned:u32,nightly:u32,assets:[u8]) = "pc_tray_start"
+    fn tray_poll() -> u32 = "pc_tray_poll"
+    fn tray_begin(generation:u32) = "pc_tray_begin"
+    fn tray_item(kind:u32,label:[u8]) = "pc_tray_item"
+    fn tray_commit() = "pc_tray_commit"
+    fn tray_stop() = "pc_tray_stop"
+    fn badge(count:u32,alert:u32) = "pc_tray_badge"
+    fn power(mask:u32) -> u32 = "pc_tray_power"
+    fn login(enabled:u32) -> u32 = "pc_tray_login"
+    fn hotkey(id:u32,code:u32,mods:u32,add:u32) -> u32 = "pc_tray_hotkey"
+    fn focus_owner(pid:u32) -> u32 = "pc_tray_focus"
+    fn open_web(link:[u8]) -> u32 = "pc_open_web"
+    fn open_path(path:[u8]) -> u32 = "pc_open_path"
+
     fn share_image(png:[u8],rgba:[u8],width:u32,height:u32) -> u32 = "pc_share_image"
     fn open_listener(link:[u8]) -> u32 = "pc_open_listener"
     fn drop_attach_url() -> u32 = "pc_drop_attach_url"
@@ -21,6 +37,7 @@ pub extern service Installation {
     fn locale(mut out: [u8]) -> u32 = "pc_preferred_locale"
     fn executable(mut out: [u8]) -> u32 = "pc_executable_path"
     fn arch(mut out: [u8]) -> u32 = "pc_target_arch"
+    fn window_chrome(handle:u64) -> u32 = "pc_window_chrome"
 }
 
 @derive(Copy, Eq, Show)

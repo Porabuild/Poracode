@@ -1,11 +1,11 @@
 diff --git a/packages/tui/src/plugin/context.tsx b/packages/tui/src/plugin/context.tsx
-index 7bcdb4a..ecf8206 100644
+index 08698ec..a2924a7 100644
 --- a/packages/tui/src/plugin/context.tsx
 +++ b/packages/tui/src/plugin/context.tsx
-@@ -84,8 +84,19 @@ type Desired = Pick<Registration, "plugin" | "source" | "target" | "version" | "
+@@ -95,8 +95,19 @@ type Desired = Pick<Registration, "plugin" | "source" | "target" | "version" | "
  type Trace = <T>(stage: string, tags: LogTags, task: () => Promise<T>) => Promise<T>
  
- const PluginContext = createContext<Value>()
+ export const PluginContext = createContext<Value>()
 -
 -export function PluginProvider(props: ParentProps<{ packages: PackageSource; directories: string[] }>) {
 +// poracode: dialogs render above PluginProvider, so one with a slot is given the value.
@@ -24,7 +24,7 @@ index 7bcdb4a..ecf8206 100644
    const host = usePluginHost()
    const log = useLog({ component: "plugin" })
    const config = useConfig()
-@@ -93,8 +104,9 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
+@@ -104,8 +115,9 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
    const client = useClient()
    const data = useData()
    const [serverPlugins, setServerPlugins] = createSignal<readonly PluginInfo[]>([])
@@ -35,7 +35,7 @@ index 7bcdb4a..ecf8206 100644
        (plugin): plugin is PluginInfo & { readonly source: { readonly type: "package" } | { readonly type: "local" } } =>
          plugin.state.status === "active" &&
          plugin.features.tui === true &&
-@@ -314,6 +326,9 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
+@@ -331,6 +343,9 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
      const desired = new Map<string, Desired>()
      for (const plugin of builtins)
        desired.set(plugin.id, { plugin, source: "builtin", version: "builtin", enabled: true })
@@ -45,7 +45,7 @@ index 7bcdb4a..ecf8206 100644
      const failures: State[] = []
      for (const source of entries) {
        const entry = source.entry
-@@ -536,8 +551,9 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
+@@ -553,8 +568,9 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
        },
      ),
    )
@@ -57,7 +57,7 @@ index 7bcdb4a..ecf8206 100644
        .list({ location: data.location.default() })
        .then((response) => {
          const failed = response.data.filter(
-@@ -560,6 +576,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
+@@ -577,6 +593,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
          })
        })
        .catch(() => undefined)

@@ -13,7 +13,18 @@ import {
   Workflow,
 } from "lucide-react";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
-import { useLingui } from "@lingui/react/macro";
+import { create } from "zustand";
+import { useEffect } from "react";
+import { toast } from "@heroui/react";
+import { projectIdentityKey } from "@/shared/projectIdentity";
+import { isHomeProjectId } from "@/shared/homeScope";
+import {
+  isRemoteProjectStatusUnreachable,
+  isRemoteProjectUnreachable,
+} from "@/renderer/state/remoteServers/reachability";
+import { currentRemoteServerGeneration } from "@/renderer/state/remoteServers/eventSocketRegistry";
+import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
+import { Plural, useLingui } from "@lingui/react/macro";
 import type { Project } from "@/shared/contracts";
 import type { ContextMenuEntry, ContextMenuItem } from "@/renderer/components/common/ContextMenu";
 import { setProjectDisabled, deleteProject } from "@/renderer/actions/projectActions";
@@ -45,7 +56,10 @@ import { useProjectEnvironmentMenuItems } from "./useProjectEnvironmentMenuItems
 export function useProjectMenu(
   project: Project,
   options: { isUnreachable: boolean },
-): { items: ContextMenuEntry[]; onAction: (key: string) => void } {
+): {
+  items: ContextMenuEntry[];
+  onAction: (key: string, position?: { x: number; y: number }, trigger?: HTMLElement) => void;
+} {
   const { t } = useLingui();
   const { isUnreachable } = options;
   const workspaceMenuItem = useWorkspaceMenuItems(project.workspaceId);
@@ -171,14 +185,18 @@ export function useProjectMenu(
     },
   ];
 
-  const onAction = (key: string) => {
+  const onAction = (key: string, _position?: { x: number; y: number }, trigger?: HTMLElement) => {
     if (environmentMenu.onAction(key)) return;
     if (key === "project-settings") openProjectSettings(project.id);
     if (key === "open-terminal") showTerminalPanel(project.id);
     if (key === "stop-syncing" && project.remoteServerId && project.remoteId) {
       setRemoteProjectSynced(project.remoteServerId, project.remoteId, false);
     }
-    if (key === "remove-project") deleteProject(project.id);
+    if (key === "remove-project" && !isUnreachable) {
+      const request = removalSnapshot(project, trigger);
+      if (request) useRemoval.setState({ request });
+      return;
+    }
     if (key === "toggle-disabled") setProjectDisabled(project.id, !isDisabled);
     if (key === "git-review") openGitReview(project.id);
     if (key === "github-actions") {
@@ -198,4 +216,132 @@ export function useProjectMenu(
   };
 
   return { items, onAction };
+}
+
+// The filter menu unmounts on selection. Keep the question in AppOverlays
+// and bind consent to the displayed host, project and complete membership.
+function sameProject(project: Project, current: Project | undefined) {
+  return (
+    !!current &&
+    current.createdAt === project.createdAt &&
+    current.name === project.name &&
+    current.remoteId === project.remoteId &&
+    projectIdentityKey(current) === projectIdentityKey(project)
+  );
+}
+
+function removalSnapshot(project: Project, trigger?: HTMLElement) {
+  const { projects, threads } = useAppStore.getState();
+  if (
+    isHomeProjectId(project.id) ||
+    isRemoteProjectUnreachable(project) ||
+    !sameProject(
+      project,
+      projects.find((row) => row.id === project.id),
+    )
+  )
+    return null;
+  const members = new Set(
+    threads.filter((row) => row.projectId === project.id).map((row) => row.id),
+  );
+  const generation = project.remoteServerId
+    ? currentRemoteServerGeneration(project.remoteServerId)
+    : null;
+  return { project, members, generation, trigger };
+}
+
+type Removal = NonNullable<ReturnType<typeof removalSnapshot>>;
+
+function projectUnchanged(
+  { project, members }: Removal,
+  state: ReturnType<typeof useAppStore.getState>,
+) {
+  if (
+    !sameProject(
+      project,
+      state.projects.find((row) => row.id === project.id),
+    )
+  )
+    return false;
+  let count = 0;
+  for (const thread of state.threads) {
+    if (thread.projectId !== project.id) continue;
+    if (!members.has(thread.id)) return false;
+    count++;
+  }
+  return count === members.size;
+}
+
+function hostUnchanged(
+  { project, generation }: Removal,
+  state: ReturnType<typeof useRemoteServersStore.getState>,
+) {
+  const id = project.remoteServerId;
+  return (
+    !id ||
+    (!isRemoteProjectStatusUnreachable(project, state.runtime[id]?.status) &&
+      generation === currentRemoteServerGeneration(id))
+  );
+}
+
+const useRemoval = create<{ request: ReturnType<typeof removalSnapshot> }>(() => ({
+  request: null,
+}));
+
+export function ProjectRemovalDialog() {
+  const request = useRemoval((state) => state.request);
+  useEffect(() => () => useRemoval.setState({ request: null }), []);
+  return request ? <PendingProjectRemoval request={request} /> : null;
+}
+
+function PendingProjectRemoval({ request }: { request: Removal }) {
+  const { t } = useLingui();
+  const validProject = useAppStore((state) => projectUnchanged(request, state));
+  const validHost = useRemoteServersStore((state) => hostUnchanged(request, state));
+  const { project, members, trigger } = request;
+  const { name } = project;
+  useEffect(() => {
+    if ((!validProject || !validHost) && useRemoval.getState().request === request) {
+      useRemoval.setState({ request: null });
+    }
+  }, [request, validHost, validProject]);
+  if (!validHost || !validProject) return null;
+  return (
+    <ConfirmDialog
+      isOpen
+      title={t`Remove ${name}?`}
+      body={
+        members.size === 0 ? (
+          t`This removes the project from Poracode.`
+        ) : (
+          <Plural
+            value={members.size}
+            one="This permanently deletes # thread."
+            other="This permanently deletes # threads."
+          />
+        )
+      }
+      confirmLabel={t`Remove Project`}
+      onClose={() => {
+        if (useRemoval.getState().request !== request) return;
+        useRemoval.setState({ request: null });
+        requestAnimationFrame(() => {
+          if (trigger?.isConnected && !useRemoval.getState().request)
+            trigger.focus({ preventScroll: true });
+        });
+      }}
+      onConfirm={() => {
+        if (useRemoval.getState().request !== request) return;
+        useRemoval.setState({ request: null });
+        if (
+          !projectUnchanged(request, useAppStore.getState()) ||
+          !hostUnchanged(request, useRemoteServersStore.getState())
+        ) {
+          toast.danger(t`The project changed. Review it before removing it.`);
+          return;
+        }
+        deleteProject(project.id);
+      }}
+    />
+  );
 }

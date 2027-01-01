@@ -330,7 +330,14 @@ uint32_t pc_notice_setup(uint64_t host) {
     }
     pthread_mutex_unlock(&pcn_mutex);
 
-    if (!pcn_os_setup()) return 0;
+    if (!pcn_os_setup()) {
+#ifdef PC_NOTICE_PANEL
+        panel_active=pc_panel_open(host);
+        return panel_active;
+#else
+        return 0;
+#endif
+    }
 
     uint64_t generation;
     pthread_mutex_lock(&pcn_mutex);
@@ -365,6 +372,9 @@ uint32_t pc_notice_show(uint64_t ident, const uint8_t *title, uint64_t title_len
     if (title_len > PCN_MAX_TEXT_BYTES || body_len > PCN_MAX_TEXT_BYTES) return 0;
     if ((title_len != 0 && title == NULL) || (body_len != 0 && body == NULL)) return 0;
 
+#ifdef PC_NOTICE_PANEL
+    if (panel_active) return pc_panel_show(ident,title,title_len,body,body_len);
+#endif
     uint64_t serial = 0;
     uint64_t refresh_generation = 0;
     int refresh = 0;
@@ -445,6 +455,9 @@ uint32_t pc_notice_show(uint64_t ident, const uint8_t *title, uint64_t title_len
 }
 
 void pc_notice_close(uint64_t ident) {
+#ifdef PC_NOTICE_PANEL
+    if (panel_active) {pc_panel_close(ident);return;}
+#endif
     if (!ident) return;
     char idbuf[PCN_ID_BYTES];
     int found = 0;
@@ -464,6 +477,9 @@ void pc_notice_close(uint64_t ident) {
 }
 
 void pc_notice_shutdown(void) {
+#ifdef PC_NOTICE_PANEL
+    if (panel_active) {panel_active=0;pc_panel_shutdown();return;}
+#endif
     char ids[PCN_TICKET_CAP][PCN_ID_BYTES];
     const char *ptrs[PCN_TICKET_CAP];
     size_t count = 0;

@@ -1,8 +1,8 @@
 diff --git a/packages/tui/src/mini/footer.prompt.tsx b/packages/tui/src/mini/footer.prompt.tsx
-index 53ae744..41c13c8 100644
+index 1ede244..b1674a4 100644
 --- a/packages/tui/src/mini/footer.prompt.tsx
 +++ b/packages/tui/src/mini/footer.prompt.tsx
-@@ -22,7 +22,8 @@ import { deduplicatePromptImages, promptAttachmentLabel } from "../prompt/attach
+@@ -23,7 +23,8 @@ import { deduplicatePromptImages, promptAttachmentLabel } from "../prompt/attach
  import { resolvePastedAttachments } from "../component/prompt/local-attachment"
  import { createTuiClipboard, type OwnedClipboardService } from "../clipboard"
  import type { ClipboardService } from "../context/clipboard"
@@ -12,7 +12,7 @@ index 53ae744..41c13c8 100644
  import path from "path"
  import { pathToFileURL } from "node:url"
  import {
-@@ -529,7 +530,7 @@ export function createPromptState(input: PromptInput): PromptState {
+@@ -534,7 +535,7 @@ export function createPromptState(input: PromptInput): PromptState {
          description: "compact older session context to free space",
        } satisfies SlashOption,
        ...EXIT_COMMANDS.map(
@@ -21,7 +21,7 @@ index 53ae744..41c13c8 100644
        ),
      ]
      const hidden = new Set(builtins.map((item) => item.name))
-@@ -555,19 +556,19 @@ export function createPromptState(input: PromptInput): PromptState {
+@@ -560,19 +561,19 @@ export function createPromptState(input: PromptInput): PromptState {
      }
  
      const next = stripFileLineRange(query())

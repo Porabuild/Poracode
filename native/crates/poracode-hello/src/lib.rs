@@ -182,17 +182,35 @@ fn main() {
     }
 }
 
+// A sibling probe can fork while we write and keep the script open until exec,
+// even with close-on-exec. Linux rejects that script with ETXTBSY. Let only a
+// separate shell open it for writing and wait for that shell to exit.
+#[cfg(all(test, unix))]
+fn write_test_script(path: &Path, script: &str) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$1" > "$2""#, "write", script])
+        .arg(path)
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "write {}: {status}",
+            path.display()
+        )));
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
 #[cfg(all(test, unix))]
 mod probe_tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn script(directory: &Path, body: &str) -> std::path::PathBuf {
         let path = directory.join("helper");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_test_script(&path, &format!("#!/bin/sh\n{body}\n")).unwrap();
         path
     }
 

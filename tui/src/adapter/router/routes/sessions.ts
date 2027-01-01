@@ -1,8 +1,8 @@
 import { parseTuiModel, tuiModelKey } from "../modelRuntime";
 import { logAdapterDebug, logAdapterError } from "../../diagnostics";
-import { openCodeEvent } from "../../events";
+import { sessionHistoryTurns } from "../sessionHistory";
 import { historyMessagePage, historyMessages } from "../../history";
-import { itemId, parseSubSessionId, sessionId, threadId } from "../../ids";
+import { itemId, sessionId, threadId } from "../../ids";
 import { json, record } from "../helpers";
 import { isThreadTurnActive } from "@/shared/contracts";
 import { hostSupportsCatalogMutations } from "@/shared/remote/protocol/catalogMutations";
@@ -36,10 +36,6 @@ export async function handleSessionRoutes({
     states,
     threadCache,
     createdWorktrees,
-    seedInbox,
-    seedBackgroundTasks,
-    seedGoal,
-    reconcileCheckpoints,
     subscribeSubagent,
     generateTitle,
     firstPromptText,
@@ -57,7 +53,8 @@ export async function handleSessionRoutes({
     isSubAgentItem,
     presentationOf,
     isGuiThread,
-    guiThreads,
+    readThread,
+    resolveSessionThread,
     statusListNow,
     isHiddenThread,
     visibleThread,
@@ -260,7 +257,7 @@ export async function handleSessionRoutes({
   const exportMatch = path.match(/^\/api\/experimental\/session\/([^/]+)\/export$/u);
   if (exportMatch && method === "GET") {
     const id = decodeURIComponent(exportMatch[1]!);
-    const remoteThread = (await guiThreads()).find((value) => value.id === threadId(id));
+    const remoteThread = await readThread(threadId(id));
     if (!remoteThread) return json({ error: "Unknown session" }, 404);
     return json({ data: await exportSession(id, remoteThread) });
   }
@@ -480,7 +477,7 @@ export async function handleSessionRoutes({
   const messageGetMatch = path.match(/^\/api\/session\/([^/]+)\/message\/([^/]+)$/u);
   if (messageGetMatch && method === "GET") {
     const id = decodeURIComponent(messageGetMatch[1]!);
-    const remoteThread = (await guiThreads()).find((value) => value.id === threadId(id));
+    const remoteThread = await readThread(threadId(id));
     if (!remoteThread)
       return json({ error: { code: "not_found", message: "Session not found" } }, 404);
     const items = (await listThreadItems(remoteThread.id)).filter((value) => !value.parentItemId);
@@ -494,73 +491,26 @@ export async function handleSessionRoutes({
   const messageMatch = path.match(/^\/api\/session\/([^/]+)\/message$/u);
   if (messageMatch && method === "GET") {
     const id = decodeURIComponent(messageMatch[1]!);
-    const remoteThreads = await guiThreads();
-    const remoteThread = remoteThreads.find((value) => value.id === threadId(id));
+    const cursor = url.searchParams.get("cursor") ?? undefined;
+    const { remoteThread, parent, itemId: subItemId } = await resolveSessionThread(id);
     if (!remoteThread) {
-      // A real thread wins; the virtual parse only applies when no thread
-      // matches the decoded id.
-      const subSession = parseSubSessionId(id);
-      const parent = subSession
-        ? remoteThreads.find((value) => value.id === subSession.threadId)
-        : undefined;
       if (!parent) return json({ data: [], cursor: { previous: null, next: null } });
-      await input.setThreadInterests([parent.id]);
+      if (cursor === undefined) await input.setThreadInterests([parent.id]);
       const parentItems = await listThreadItems(parent.id);
       // A still-running subagent buffers its child events on the host
       // unless a client subscribes — subscribe once while this virtual
       // session is loaded.
-      const task = parentItems.find((value) => value.id === subSession?.itemId);
-      if (task && task.state !== "completed") subscribeSubagent(parent.id, subSession!.itemId);
-      const items = parentItems.filter((value) => value.parentItemId === subSession?.itemId);
+      const task = parentItems.find((value) => value.id === subItemId);
+      if (cursor === undefined && task && task.state !== "completed")
+        subscribeSubagent(parent.id, task.id);
+      const items = parentItems.filter((value) => value.parentItemId === subItemId);
       return json({
         data: historyMessages(parent, items),
         cursor: { previous: null, next: null },
       });
     }
-    await input.setThreadInterests([threadId(id)]);
-    // Completed turns carry the per-turn start/end times historyMessages
-    // stamps onto each turn's footer; a failed walk degrades to latest-only.
-    const [, , , completedTurns] = await Promise.all([
-      seedInbox(remoteThread.id),
-      seedGoal(remoteThread.id),
-      seedBackgroundTasks(remoteThread.id),
-      input.client.threadCompletedTurns(remoteThread.id).catch(() => []),
-    ]);
-    // Turns completed while the TUI was closed still need their anchors
-    // finalized before checkpointRevert can restore them.
-    void reconcileCheckpoints(remoteThread.id);
-    // The bounded history page carries the persisted context-window
-    // occupancy — emit it once on session load so the dock has a value
-    // before the next live context.updated.
-    const contextUsage = await input.client
-      .threadContextUsage?.(remoteThread.id)
-      ?.catch(() => null);
-    if (contextUsage?.usedTokens) {
-      input.events.emit(
-        openCodeEvent(
-          "session.usage.updated",
-          {
-            sessionID: id,
-            cost: 0,
-            tokens: {
-              input: contextUsage.usedTokens,
-              output: 0,
-              reasoning: 0,
-              cache: { read: 0, write: 0 },
-            },
-          },
-          {
-            location: {
-              directory:
-                remoteThread.worktreePath ?? directoryOf((await resolveProject()).location),
-            },
-          },
-        ),
-      );
-    }
-    ctx.activeProviderID = remoteThread.agentKind;
+    const completedTurns = await sessionHistoryTurns(ctx, remoteThread, cursor);
     const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 20));
-    const cursor = url.searchParams.get("cursor") ?? undefined;
     const output = await historyMessagePage(
       remoteThread,
       limit,
@@ -585,9 +535,19 @@ export async function handleSessionRoutes({
       // Subagent child items render inside their virtual subsession only.
       {
         includeItem: (item) => !item.parentItemId,
-        completedTurns,
+        ...(completedTurns ? { completedTurns } : {}),
       },
     );
+    // Keep at most one continuation per router. A different cursor reloads turn metadata.
+    if (completedTurns && output.cursor.next) {
+      ctx.historyContinuation = {
+        threadId: remoteThread.id,
+        cursor: output.cursor.next,
+        turns: completedTurns,
+      };
+    } else if (ctx.historyContinuation?.threadId === remoteThread.id) {
+      ctx.historyContinuation = undefined;
+    }
     if (ctx.debug)
       await logAdapterDebug(input.bootstrap.home, {
         source: "message.list",
@@ -634,25 +594,17 @@ export async function handleSessionRoutes({
     }
     const id = threadId(sessionID);
     const currentProject = await resolveProject();
-    const remoteThreads = await guiThreads();
-    const remoteThread = remoteThreads.find((value) => value.id === id);
+    const { remoteThread, parent, itemId: subItemId } = await resolveSessionThread(sessionID);
     if (ctx.debug)
       void logAdapterDebug(input.bootstrap.home, {
         source: "session.get",
         threadIDLength: id.length,
-        remoteThreadCount: remoteThreads.length,
         found: Boolean(remoteThread),
       });
     if (!remoteThread) {
-      // A real thread wins over the virtual-id parse — only fall through to
-      // a subsession when no thread matches the decoded id.
-      const subSession = parseSubSessionId(sessionID);
-      const parent = subSession
-        ? remoteThreads.find((value) => value.id === subSession.threadId)
-        : undefined;
       const item = parent
         ? (await listThreadItems(parent.id)).find(
-            (value) => value.id === subSession?.itemId && isSubAgentItem(value),
+            (value) => value.id === subItemId && isSubAgentItem(value),
           )
         : undefined;
       if (parent && item) {

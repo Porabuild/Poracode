@@ -120,10 +120,10 @@ priv fn apply_quick_keys(mut current:QuickKeys,keys:ui_app.ShortcutMap,change:(b
     true
 }
 
-priv fn quick_keys_register(mut sh:ui.Window,keys:ui_app.ShortcutMap)->QuickKeys needs {ui.WindowHost} {
+priv fn quick_keys_register(mut sh:ui.Window,keys:ui_app.ShortcutMap)->QuickKeys needs {ui.WindowHost,Installation} {
     let registry=QuickKeys {}
     let _=apply_quick_keys(mut registry,keys) {add,id,key=>
-        if add {sh.register_hotkey(id,key.code,key.mods)} else {sh.unregister_hotkey(id)}
+        quick_key_change(mut sh,add,id,key)
     }
     move registry
 }
@@ -131,6 +131,13 @@ priv fn quick_keys_register(mut sh:ui.Window,keys:ui_app.ShortcutMap)->QuickKeys
 /// Give every key back while a new one is being recorded.
 priv fn quick_keys_pause(mut registry:QuickKeys,change:(bool,u32,QuickKey)->bool) {registry.release(change)}
 
-priv fn quick_keys_release(mut sh:ui.Window,mut registry:QuickKeys) needs {ui.WindowHost} {
-    registry.release {_add,id,_key=>sh.unregister_hotkey(id)}
+priv fn quick_keys_release(mut sh:ui.Window,mut registry:QuickKeys) needs {ui.WindowHost,Installation} {
+    registry.release {add,id,key=>quick_key_change(mut sh,add,id,key)}
+}
+
+priv fn quick_key_change(mut sh:ui.Window,add:bool,id:u32,key:QuickKey)->bool needs {ui.WindowHost,Installation} {
+    if std.os.target() is .Linux {
+        return Installation.hotkey(id,key.code,ui.engine.mac_mod_bits(key.mods),if add {1u32} else {0u32})!=0
+    }
+    if add {sh.register_hotkey(id,key.code,key.mods)} else {sh.unregister_hotkey(id)}
 }

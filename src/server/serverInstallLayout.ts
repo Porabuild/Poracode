@@ -1,3 +1,4 @@
+import { isBloodHelperPath } from "@/shared/native/launchEnvironment";
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
@@ -184,6 +185,7 @@ export function resolveOptionalServerInstallLayout(
 function declaredDirectory(env: NodeJS.ProcessEnv | undefined, name: string): string | undefined {
   const override = env?.[name]?.trim();
   if (override === undefined || override === "") return undefined;
+  if (name === COMPUTER_USE_HELPER_ROOT_ENV && isBloodHelperPath(override)) return undefined;
   assertAbsolute(override, `${name} override`);
   if (!isDirectory(override)) {
     throw new ServerLayoutError(

@@ -3,7 +3,12 @@ import { expect, test } from "bun:test";
 import { createSignal } from "solid-js";
 import { createTestRenderer } from "@opentui/core/testing";
 import { render } from "@opentui/solid";
-import { SyntaxStyle } from "@opentui/core";
+import {
+  MarkdownRenderable,
+  SyntaxStyle,
+  type MarkdownOptions,
+  type Renderable,
+} from "@opentui/core";
 import { resolveThemeDocument } from "@opencode/theme/tui";
 import { getPoracodeTheme, parseTheme } from "../../../opencode/packages/tui/src/theme";
 import type { Plugin } from "@opencode/plugin/tui";
@@ -32,7 +37,7 @@ test("assistant text reveals appended chunks, then flushes immediately on comple
   }
 });
 
-async function mountAssistant(streaming: boolean) {
+async function mountAssistant(streaming: boolean, host?: MarkdownOptions["renderBlock"]) {
   const output = await createTestRenderer({ width: 60, height: 16 });
   const theme = resolveThemeDocument(parseTheme(getPoracodeTheme()), "dark");
   const context = {
@@ -50,7 +55,7 @@ async function mountAssistant(streaming: boolean) {
     () => (
       <AssistantText
         context={context}
-        markdown={{ mode: "rendered", renderNode: undefined }}
+        markdown={{ mode: "rendered", renderBlock: host }}
         text={
           "Intro `src/app.ts:12` see https://github.com/anomalyco/opencode/pull/1234.\n\n```ts\nconst x = 1\n```\n\nOutro."
         }
@@ -71,6 +76,26 @@ async function mountAssistant(streaming: boolean) {
   );
   return { output, theme };
 }
+
+test("streaming keeps OpenTUI's code-only fast path unless the host renders prose", async () => {
+  const codeOnly = Object.assign(() => undefined, { codeBlockOnly: true });
+  const findMarkdown = (node: Renderable): MarkdownRenderable | undefined =>
+    node instanceof MarkdownRenderable ? node : node.getChildren().map(findMarkdown).find(Boolean);
+  for (const [host, expected] of [
+    [undefined, true],
+    [codeOnly, true],
+    [() => undefined, undefined],
+  ] as const) {
+    const { output } = await mountAssistant(true, host);
+    try {
+      const renderBlock = findMarkdown(output.renderer.root)?.renderBlock;
+      expect(renderBlock).toBeFunction();
+      expect((renderBlock as { codeBlockOnly?: boolean }).codeBlockOnly).toBe(expected);
+    } finally {
+      output.renderer.destroy();
+    }
+  }
+});
 
 function lines(output: Awaited<ReturnType<typeof mountAssistant>>["output"]) {
   const frame = output.captureSpans();
@@ -184,7 +209,7 @@ test("AssistantText animates a revealKey once and renders immediately on remount
     () => (
       <AssistantText
         context={context}
-        markdown={{ mode: "rendered", renderNode: undefined }}
+        markdown={{ mode: "rendered", renderBlock: undefined }}
         text={full}
         streaming={streaming()}
         revealKey="part-reveal-once"
@@ -216,7 +241,7 @@ test("AssistantText animates a revealKey once and renders immediately on remount
     () => (
       <AssistantText
         context={secondContext}
-        markdown={{ mode: "rendered", renderNode: undefined }}
+        markdown={{ mode: "rendered", renderBlock: undefined }}
         text={full}
         streaming={true}
         revealKey="part-reveal-once"

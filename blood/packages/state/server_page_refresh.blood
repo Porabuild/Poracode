@@ -34,6 +34,8 @@ priv fn refresh_command(p:ServerPage,write:ServerWriteState,server:protocol.McpS
         else {tools.push(write.tool.clone())}
         desired=merge(expected,"{\"disabledTools\":${std.json.encode(tools)}}")?
     } else if write.kind=="remove" {
+        let .Some(confirmed)=write.confirmed_removal else {fail .Stale}
+        if confirmed!=server {fail .Stale}
         if write.scope.is_empty() {return protocol.mcp_command_remove(server_page_scope(""),server.id)}
         desired="null"
     } else if write.is_editor && p.editor.open && p.editor.key==write.editor_key {

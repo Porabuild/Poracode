@@ -25,7 +25,7 @@ priv fn pv_device_popover(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, 
     }, Msg.Profile(.ToggleDevice)) { mut v =>
         v.col("options", ui.Box { gap:2.0 }) { mut v =>
             let all_hint = if d.devices.len() > 1u64 {
-                s.catalog.text("{count} devices").to_owned().replace("{count}", "${d.devices.len()}")
+                s.catalog.text("{0} devices").to_owned().replace("{0}", "${d.devices.len()}")
             } else { "" }
             pv_menu_option(s, mut v, t, 0u64, s.catalog.text("All devices").to_owned(), all_hint, .Globe,
                 d.selection.scope == "all", .Profile(.PickDevice { id:"all" }))

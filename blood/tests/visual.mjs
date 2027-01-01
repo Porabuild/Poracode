@@ -1,3 +1,4 @@
+import { captureLayout } from "./scene-report.mjs";
 // Run through scripts/visual_parity.py with an isolated, managed mock session.
 import { strict as assert } from "node:assert";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -5,6 +6,7 @@ import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { chromium } from "playwright";
 import { repo, isolated } from "./host.mjs";
+import { deepScenes } from "./deep-scenes.mjs";
 import { sheet, webScale } from "./compare.mjs";
 import {
   portScene,
@@ -932,7 +934,10 @@ async function browserCapture(client, dir, scene, resized = false) {
   }
   if (scene === "workflow") await openWorkflow(page, reference);
   if (scene === "terminal-panel") {
-    await openThreadTool(page, reference, compact, "Terminal", "Open terminal");
+    // Bypass the transient tools menu on desktop Wasm. Its exit animation
+    // can still make the terminal tree inert during IntersectionObserver.
+    if (!reference && !compact) await page.keyboard.press("Control+Backquote");
+    else await openThreadTool(page, reference, compact, "Terminal", "Open terminal");
     await waitTerminalPanel(page, compact);
   }
   if (scene === "thread-docks") {
@@ -1026,6 +1031,14 @@ async function photograph(client, dir, scene) {
   if (reference) await settleReference(page);
   await page.screenshot({ path: file });
   await captureControls(page, file, reference);
+  if (scene === "terminal-panel" && !reference) {
+    const controls = JSON.parse(await readFile(file.replace(/\.png$/u, ".json"), "utf8"));
+    assert.ok(
+      controls.some((c) => c.label === (viewport.width < 768 ? "Close" : "Close tab")),
+      "Lost terminal accessibility tree during capture",
+    );
+  }
+  const hints = reference ? await captureLayout(page) : null;
   if (!reference && scene === "tools") {
     const lines = button(page, "Wrap lines");
     await lines.waitFor({ timeout: 4000 });
@@ -1040,7 +1053,7 @@ async function photograph(client, dir, scene) {
       "const draft = drafts.get(threadId)",
     ]);
   }
-  return { file, label: reference ? "React PWA" : "Blood Wasm" };
+  return { file, scene, hints, label: reference ? "React PWA" : "Blood Wasm" };
 }
 
 async function waitProfile(page, scene, reference) {
@@ -1464,7 +1477,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
     await settleReference(electron);
     await electron.screenshot({ path: file });
     await captureControls(electron, file, true);
-    return { file, label: "Electron" };
+    return { file, scene, hints: await captureLayout(electron), label: "Electron" };
   } finally {
     if (requestScene(scene)) await desktopPrompt(electron, scene, true);
     if (editorScene(scene)) {
@@ -1604,6 +1617,28 @@ async function main() {
   const marker = "Use the worktree selected in the draft.";
   const seed = scenes.split(",").some(gitPane) && !original.includes(marker);
   assert.equal(await realpath(hello), hello);
+  if (process.env.PORACODE_VISUAL_DEEP === "1") {
+    try {
+      return await deepScenes({
+        page: electron,
+        readyPullRequests,
+        newsTip,
+        referenceThread,
+        link,
+        pair,
+        profile,
+        scenes,
+        themes,
+        dimensions,
+        root,
+      });
+    } finally {
+      await electron.evaluate(
+        (theme) => window.__poracodeDev.stores.sharedSettings.getState().setThemeMode(theme),
+        prior,
+      );
+    }
+  }
   const browser = await chromium.launch();
   try {
     if (seed) await writeFile(hello, original + "\n" + marker + "\n");

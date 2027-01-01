@@ -390,7 +390,11 @@ jobs:
       - name: Check dependencies
         if: runner.os == 'Linux'
         working-directory: native/computer-use-helper
-        run: cargo deny check
+        # Share only the workspace advisory exceptions. Blood parity receipts
+        # pin the helper's own policy for bans, licenses and sources.
+        run: |
+          cargo deny check bans licenses sources
+          cargo deny --config ../hostd/deny.toml check advisories
 
       # The authorization plug-in and its installer are macOS-only; these tests
       # use fakes and temp roots and never touch the authorization database.

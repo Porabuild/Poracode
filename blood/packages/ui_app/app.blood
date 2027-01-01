@@ -24,6 +24,8 @@ impl ui.App<Msg> for Model {
         if s.connection.phase == .Live || s.connection.revision > 0 {
             v.stack("surface", ui.Box { h: .Fill }) { mut v =>
                 workspace(s, mut v)
+                if s.navigation.menu==.Search {search_palette(s,mut v,page_theme(s))}
+                if s.server_removal.is_some() {server_removal_dialog(s,mut v)}
                 find_bar_layer(s, mut v)
                 image_viewer_overlay(s, mut v)
                 dock_goal_edit_modal(s, mut v)
@@ -344,7 +346,12 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SkillPage(event)=>s.skill_page_action(event)
         .MemoryPage(event)=>s.memory_page_action(mut cmds,event)
-        .ServerPage(event)=>s.server_page_action(event)
+        .ServerPage(event)=>{
+            if event is .CancelDelete && s.server_removal is .Some(target) && !target.origin.is_none() {
+                cmds.focus(target.origin)
+            }
+            s.server_page_action(event)
+        }
         .CrewMenu(event)=>s.crew_menu_event(event,mut cmds)
         .CrewPage(action)=>{
             if action is .NewMenuClose {cmds.focus(crew_template_trigger())}
@@ -393,7 +400,11 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
             }
         }
-        .PullRequests(event) => s.pullreq_action(event)
+        .PullRequests(event) => {
+            if (event is .ToggleReview | .SetReviewDecision {..} | .SetReviewBody {..} | .SubmitReview) && s.review_submitting() {return}
+            if event is .ToggleReview {s.toggle_review_popup(mut cmds)}
+            else {s.pullreq_action(event)}
+        }
         .ReviewNavigate {tab,focus}=>if s.pullreq.view().open && s.pullreq.view().selected && review_section_control(focus) {
             s.pullreq_action(.Tab(tab))
             cmds.focus(focus)
@@ -490,17 +501,15 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ExpandRail => s.navigation.expanded_overlay = true
         .Navigate(menu) => {
-            s.navigation.expanded_overlay=false
+            s.close_navigation()
             s.navigation.menu=menu
-            s.navigation.query=""
-            s.navigation.project_settings=true
+            if menu==.Search {
+                s.open_search_palette("navigate")
+                cmds.focus(search_query_id())
+            }
         }
-        .FindThread(query) => {
-            let key=std.text.lower(query)
-            let title=std.text.lower(s.catalog.text("Open Project Settings").to_owned())
-            s.navigation.project_settings=key.is_empty() || title.contains(key)
-            s.navigation.query=move key
-        }
+        .FindThread(query)=>s.search_input(query,mut cmds)
+        .SearchPalette(event)=>s.search_palette_event(event,mut cmds)
         .MoreThreads => {
             s.navigation.visible += 80
             let done=s.mobile_ui.flat_list_show_done
@@ -528,6 +537,12 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ProjectFolder(action)=>s.create_folder_action(action)
         .Dismiss => {
+            if s.navigation.menu==.Search {
+                let origin=s.search_ui.origin
+                s.close_navigation()
+                if !origin.is_none() {cmds.focus(origin)}
+                return
+            }
             s.checkout.menu=false
             if s.add_project {s.close_create_menu();return}
             s.git.dialog = .Closed

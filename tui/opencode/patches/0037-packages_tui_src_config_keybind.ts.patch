@@ -1,8 +1,8 @@
 diff --git a/packages/tui/src/config/keybind.ts b/packages/tui/src/config/keybind.ts
-index 56728ed..8ec91b5 100644
+index cd4267f..82597ed 100644
 --- a/packages/tui/src/config/keybind.ts
 +++ b/packages/tui/src/config/keybind.ts
-@@ -171,7 +171,7 @@ export const Definitions = {
+@@ -175,7 +175,7 @@ export const Definitions = {
    "model.cycle_favorite_reverse": keybind("none", "Previous favorite model"),
    "mcp.list": keybind("none", "List MCP servers"),
    "usage.show": keybind("none", "View usage limits"),

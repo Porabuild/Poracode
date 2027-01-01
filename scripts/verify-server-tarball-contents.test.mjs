@@ -61,6 +61,17 @@ void test("nightly target inventory exempts Windows arm64 and includes both x64 
   await writeFile(join(overlay, "overlay.json"), JSON.stringify({ formatVersion: 1, targets }));
   const env = { PORACODE_RELEASE_CHANNEL: "nightly" };
   const members = requiredServerTarballMembers(overlay, targets, env);
+  for (const [dir, slot] of [
+    ["cli", "cli"],
+    ["hostd", "hostd"],
+    ["hostdb-writer", "hostdb-writer"],
+    ["computer-use-helper", "computer-use"],
+  ]) {
+    for (const prefix of ["resources", "resources/blood-helpers"]) {
+      assert(members.includes(`${prefix}/${dir}/manifest.json`));
+      assert(members.includes(`${prefix}/${dir}/win32-x64/poracode-${slot}.exe`));
+    }
+  }
   for (const role of ["profile-owner", "shell-listener"]) {
     assert(members.includes(`resources/blood-helpers/hostd/win32-x64/poracode-${role}.exe`));
   }
@@ -268,5 +279,24 @@ void test("required members include Windows server native and host helper paths"
   } finally {
     assert.equal(dirname(await realpath(overlay)), await realpath(tmpdir()));
     await rm(overlay, { recursive: true, force: true });
+  }
+});
+
+void test("the dual Linux inventory requires both Blood architectures and keeps the Rust build-host driver", async (t) => {
+  const overlay = await mkdtemp(join(tmpdir(), "server-linux-"));
+  t.after(() => rm(overlay, { recursive: true, force: true }));
+  const targets = ["linux-x64", "linux-arm64"];
+  await writeFile(join(overlay, "overlay.json"), JSON.stringify({ formatVersion: 1, targets }));
+  const members = requiredServerTarballMembers(overlay, targets, {
+    PORACODE_RELEASE_CHANNEL: "nightly",
+  });
+  assert(members.includes("resources/computer-use-helper/linux-x64/poracode-computer-use"));
+  for (const target of targets) {
+    assert(
+      members.includes(
+        `resources/blood-helpers/computer-use-helper/${target}/poracode-computer-use`,
+      ),
+    );
+    assert(members.includes(`resources/blood-helpers/cli/${target}/poracode-cli`));
   }
 });

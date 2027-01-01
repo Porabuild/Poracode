@@ -7,7 +7,10 @@ import { toolCallPayloadSchema } from "@/shared/contracts/runtimeEvent";
 import { record } from "./helpers";
 import { logAdapterDebug } from "../diagnostics";
 import { parseSubSessionId, sessionId, subSessionId, threadId } from "../ids";
-import type { RouterContext } from "./context";
+import { REMOTE_BOUNDED_READS_CAPABILITY } from "@/shared/remote/clientBoundedReads";
+import type { RouterContext, ThreadContinuation } from "./context";
+
+const THREAD_LIST_SCAN_MAX_PAGES = 10;
 
 /** Thread projection helpers: sessions, sub-sessions, paging, and cursors. */
 export function createThreads(ctx: RouterContext) {
@@ -111,14 +114,13 @@ export function createThreads(ctx: RouterContext) {
   };
 
   const isLiveSubSession = async (session: string) => {
-    const parsed = parseSubSessionId(session);
-    if (!parsed) return false;
-    const threads = await guiThreads();
-    if (threads.some((value) => value.id === threadId(session))) return false;
-    const parent = threads.find((value) => value.id === parsed.threadId);
-    if (!parent) return false;
-    return (await listThreadItems(parent.id)).some(
-      (value) => value.id === parsed.itemId && ctx.isSubAgentItem(value),
+    if (!parseSubSessionId(session)) return false;
+    const { parent, itemId } = await resolveSessionThread(session);
+    return (
+      !!parent &&
+      (await listThreadItems(parent.id)).some(
+        (value) => value.id === itemId && ctx.isSubAgentItem(value),
+      )
     );
   };
 
@@ -156,58 +158,84 @@ export function createThreads(ctx: RouterContext) {
       });
     }
   };
-  const threadListPage = async (continuation?: {
-    cursor: string;
-    after: unknown;
-  }): Promise<{ threads: Thread[]; next?: { cursor: string; after: unknown } }> => {
+  const threadListPage: RouterContext["threadListPage"] = async (continuation) => {
+    const options = { mode: "page", order: "updated", limit: 100 } as const;
     const result = await ctx.input.client.boundedThreadListPage(
-      continuation
-        ? {
-            mode: "page",
-            order: "updated",
-            limit: 100,
-            cursor: continuation.cursor,
-            after: continuation.after as never,
-          }
-        : { mode: "page", order: "updated", limit: 100 },
+      continuation ? { ...options, ...continuation } : options,
     );
     collectThreads(result.page);
-    const nextCursor = record(result.page).nextCursor;
-    const after = record(result).reads ?? record(result.page).proof;
+    const cursor = result.page.nextCursor;
+    const after = result.negotiation === "bounded" ? { reads: result.page.reads } : undefined;
     return {
       threads: result.page.threads,
-      // Only page onward when the host gave a real proof — sending the whole
-      // result as `after` breaks the continuation contract.
-      ...(typeof nextCursor === "string" && nextCursor && after !== undefined
-        ? { next: { cursor: nextCursor, after } }
-        : {}),
+      hasMore: !!cursor,
+      ...(cursor && after ? { next: { cursor, after } } : {}),
     };
   };
   const listThreads = async () => (await threadListPage()).threads;
-  // Older threads than the newest page are reachable: a cachedThreadById miss
-  // pages onward (10 pages of 100) until it hits, so deep threads still open.
-  const findThreadById = async (rawId: string) => {
-    let continuation: { cursor: string; after: unknown } | undefined;
-    for (let page = 0; page < 10; page += 1) {
-      const result = await threadListPage(continuation);
-      const hit = result.threads.find((value) => value.id === rawId);
-      if (hit) return hit;
-      continuation = result.next;
-      if (!continuation) return undefined;
+
+  // Return true only at the actual end. A capped or unproven walk can't establish deletion.
+  const walkThreadPages: RouterContext["walkThreadPages"] = async (visit) => {
+    let next: ThreadContinuation | undefined;
+    for (let page = 0; page < THREAD_LIST_SCAN_MAX_PAGES; page++) {
+      const result = await threadListPage(next);
+      if (visit(result.threads) || !result.next) return !result.hasMore;
+      next = result.next;
     }
-    return undefined;
+    return false;
   };
-  // Opaque vendored cursor: `tp1.` + base64({cursor, after}) — wraps the host's
-  // continuation token + the page proof the continuation needs.
-  const encodeThreadCursor = (next: { cursor: string; after: unknown }) =>
+  const findThreadsById: RouterContext["findThreadsById"] = async (ids, stopWhen) => {
+    const wanted = new Set(ids);
+    const matches = new Map<string, Thread>();
+    const exhausted = await walkThreadPages((threads) => {
+      for (const thread of threads) {
+        if (!wanted.delete(thread.id)) continue;
+        matches.set(thread.id, thread);
+        if (!wanted.size || stopWhen?.(thread)) return true;
+      }
+      return false;
+    });
+    return { matches, exhausted };
+  };
+  const findThreadById = async (rawId: string) =>
+    (await findThreadsById([rawId])).matches.get(rawId);
+  const readThread = async (rawId: string) => {
+    const hit = await findThreadById(rawId);
+    return hit && isGuiThread(hit, await statusListNow()) ? hit : undefined;
+  };
+  // A virtual parent may precede a real session with the same encoded ID.
+  const resolveSessionThread: RouterContext["resolveSessionThread"] = async (session) => {
+    const rawId = threadId(session);
+    const sub = parseSubSessionId(session);
+    if (!sub) {
+      const remoteThread = await readThread(rawId);
+      return remoteThread ? { remoteThread } : {};
+    }
+    const statuses = await statusListNow();
+    const { matches } = await findThreadsById(
+      [rawId, sub.threadId],
+      (thread) => thread.id === rawId && isGuiThread(thread, statuses),
+    );
+    const direct = matches.get(rawId);
+    if (direct && isGuiThread(direct, statuses)) return { remoteThread: direct };
+    const parent = matches.get(sub.threadId);
+    return parent && isGuiThread(parent, statuses) ? { parent, itemId: sub.itemId } : {};
+  };
+
+  const encodeThreadCursor = (next: ThreadContinuation) =>
     `tp1.${Buffer.from(JSON.stringify(next), "utf8").toString("base64url")}`;
-  const decodeThreadCursor = (value: string | null) => {
+  const decodeThreadCursor = (value: string | null): ThreadContinuation | undefined => {
     if (!value?.startsWith("tp1.")) return undefined;
     try {
-      return record(JSON.parse(Buffer.from(value.slice(4), "base64url").toString("utf8"))) as {
-        cursor: string;
-        after: unknown;
-      };
+      const { cursor, after } = record(
+        JSON.parse(Buffer.from(value.slice(4), "base64url").toString("utf8")),
+      );
+      if (
+        typeof cursor === "string" &&
+        cursor &&
+        record(after).reads === REMOTE_BOUNDED_READS_CAPABILITY
+      )
+        return { cursor, after: { reads: REMOTE_BOUNDED_READS_CAPABILITY } };
     } catch {
       return undefined;
     }
@@ -231,7 +259,11 @@ export function createThreads(ctx: RouterContext) {
     collectThreads,
     threadListPage,
     listThreads,
+    walkThreadPages,
+    findThreadsById,
     findThreadById,
+    readThread,
+    resolveSessionThread,
     encodeThreadCursor,
     decodeThreadCursor,
   };

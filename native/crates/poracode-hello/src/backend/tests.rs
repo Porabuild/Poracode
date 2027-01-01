@@ -138,7 +138,6 @@ fn verifies_every_slot_including_config_version_and_inventory_capability() {
 
 #[cfg(unix)]
 fn install(root: &Path, fail: Option<(&str, &str)>) -> Result<(), Box<dyn Error>> {
-    use std::os::unix::fs::PermissionsExt;
     for spec in specs() {
         let program = spec.path(root);
         fs::create_dir_all(program.parent().ok_or("missing parent")?)?;
@@ -152,8 +151,9 @@ fn install(root: &Path, fail: Option<(&str, &str)>) -> Result<(), Box<dyn Error>
             )
         };
         let script = format!("#!/bin/sh\n{body}\n");
-        fs::write(&program, &script)?;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        if !program.try_exists()? || fs::read_to_string(&program)? != script {
+            crate::write_test_script(&program, &script)?;
+        }
         let mut manifest = frame(spec, false);
         let mut artifact = json!({"sha256":Sha256::digest(script.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>(),"bytes":script.len()});
         let target = spec.host().target();
@@ -303,7 +303,6 @@ fn wsl_programs_are_optional_together_and_never_run_unverified() -> io::Result<(
 #[cfg(unix)]
 #[test]
 fn the_rust_inventory_starts_only_what_the_host_starts_itself() -> Result<(), Box<dyn Error>> {
-    use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir()?;
     let started = temp.path().join("started");
     fs::create_dir(&started)?;
@@ -311,8 +310,7 @@ fn the_rust_inventory_starts_only_what_the_host_starts_itself() -> Result<(), Bo
         let program = spec.path(temp.path());
         fs::create_dir_all(program.parent().unwrap_or(temp.path()))?;
         let script = format!("#!/bin/sh\n: > '{}/{}'\n", started.display(), spec.slot);
-        fs::write(&program, script)?;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        crate::write_test_script(&program, &script)?;
     }
     let mut plan = Selection::resolve(Some(temp.path().to_owned()), false, None);
     plan.available = true;

@@ -1,0 +1,53 @@
+namespace shell_desktop
+
+// Standalone-only, in logical points. Never read or overwrite Electron's
+// window store, and never serialize host ids, titles or project paths.
+priv const BOUNDS_FILE:str="desktop-window-v1.json"
+
+priv fn saved_bounds(raw:str) -> Option<WindowRect> {
+    let saved:Option<WindowRect>=try std.json.decode<WindowRect>(raw)
+    let .Some(r)=saved else {return .None}
+    if r.width<100 || r.height<100 || r.width>32768 || r.height>32768 ||
+        r.x< -1000000 || r.x>1000000 || r.y< -1000000 || r.y>1000000 {return .None}
+    .Some(r)
+}
+
+priv fn clamp_bounds(r:WindowRect,work:ui.Rect) -> WindowRect {
+    let x=work.x.to_i64()
+    let y=work.y.to_i64()
+    let w=std.num.min(r.width,work.w.to_i64())
+    let h=std.num.min(r.height,work.h.to_i64())
+    WindowRect {width:w,height:h,
+        x:std.num.max(x,std.num.min(r.x,x+work.w.to_i64()-w)),
+        y:std.num.max(y,std.num.min(r.y,y+work.h.to_i64()-h))}
+}
+
+priv fn restore_bounds(mut sh:ui.Window,base:str) needs {ui.WindowHost,std.sys.Fs} {
+    if base.is_empty() {return}
+    let .Some(r)=saved_bounds(local_value(local_path(base,BOUNDS_FILE),512)) else {return}
+    // WindowHost resolves a connected screen for a remembered origin. If
+    // that display disappeared it refuses the move or supplies the nearest.
+    let _=sh.set_panel_origin(r.x.to_f32(),r.y.to_f32())
+    let .Some(display)=sh.window_display() else {return}
+    let work=display.visible_rect()
+    if work.w<100.0 || work.h<100.0 {return}
+    let fit=clamp_bounds(r,work)
+    sh.set_logical_size(fit.width.to_u32(),fit.height.to_u32())
+    let _=sh.set_panel_origin(fit.x.to_f32(),fit.y.to_f32())
+}
+
+priv fn visible_bounds(saved:WindowRect,work:ui.Rect)->bool {
+    let area=WindowRect {x:work.x.to_i64(),y:work.y.to_i64(),width:work.w.to_i64(),height:work.h.to_i64()}
+    rect_overlaps_work_area(saved,area,MIN_VISIBLE_WINDOW_OVERLAP_PX)
+}
+
+priv fn save_bounds(sh:ui.Window,base:str,w:f32,h:f32) needs {ui.WindowHost,std.sys.Fs} {
+    if base.is_empty() || w<100.0 || h<100.0 || !w.is_finite() || !h.is_finite() {return}
+    let .Some(origin)=sh.panel_origin() else {return}
+    let (x,y)=origin
+    if !x.is_finite() || !y.is_finite() {return}
+    let saved=WindowRect {x:x.to_i64(),y:y.to_i64(),width:w.to_i64(),height:h.to_i64()}
+    let .Some(display)=sh.window_display() else {return}
+    if !visible_bounds(saved,display.visible_rect()) {return}
+    let _=try std.sys.Fs.write_atomic(local_path(base,BOUNDS_FILE),std.json.encode(saved))
+}

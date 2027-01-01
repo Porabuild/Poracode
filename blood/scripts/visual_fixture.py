@@ -329,3 +329,19 @@ def seed_review(home: Path, project: Path, env: dict[str, str]) -> dict[str, str
     subprocess.run(["git","remote","add","origin","https://github.com/example/garden.git"],
                    cwd=repo,env={**test,**local},check=True,capture_output=True)
     return local
+
+
+def seed_automation(root):
+    """Match migration 21 in this legacy seed. Never schedule a live execution."""
+    from contextlib import closing
+    with closing(sqlite3.connect(root / "data/state.sqlite")) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS scheduled_tasks (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL, agent_kind TEXT NOT NULL,
+            config TEXT NOT NULL, recurrence TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+            next_run_at TEXT, last_run_at TEXT, last_completed_at TEXT, last_status TEXT NOT NULL DEFAULT 'never',
+            last_result TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+        db.execute("""INSERT INTO scheduled_tasks
+            (id,name,prompt,agent_kind,config,recurrence,enabled,created_at,updated_at)
+            SELECT 'be6592ea-7242-4c57-b285-148dc9043317','Garden notes','Review notes',agent_kind,config,?,0,created_at,updated_at
+            FROM threads WHERE id='smoke-fork-source'""",
+            (json.dumps(dict(kind="weekly", days=[1], time="09:00", timeZone="UTC")),))
