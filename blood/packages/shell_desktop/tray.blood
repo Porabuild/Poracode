@@ -9,10 +9,10 @@ priv struct Tray {
     hidden:bool=false
     available:bool=false
     policy:DesktopPolicy=DesktopPolicy {}
-    read:bool=false
-    poll:u64=0
+    policy_ready:bool=false
+    startup_until:u64=0
+    power_want:u32=0
     activity:KeepAwakeActivity=KeepAwakeActivity {}
-    refresh:bool=false
     applied:Option<bool>=.None
     power:u32=0
     retry:u64=0
@@ -33,7 +33,7 @@ priv fn tray_start(host:u64,delegated:bool,owner:bool,assets:str,nightly:bool,st
     let local=owned && owner
     let login_allowed=local && std.sys.Env.var("PORACODE_BASE_DIR").is_none() && std.sys.Env.var("CI").is_none()
     if !dry {Installation.tray_start(host,if owned {1u32} else {0u32},if nightly {1u32} else {0u32},assets)}
-    Tray {owned,local,nightly,login_allowed,startup,refresh:local}
+    Tray {owned,local,nightly,login_allowed,startup}
 }
 
 priv fn tray_schedule(mut t:Tray,c:state.Connection,key:str,now:u64) {
@@ -81,34 +81,50 @@ priv fn tray_new_attention(old:Vec<str>,next:Vec<str>) -> bool {
     next.any {id=>!prior.contains(id)}
 }
 
-priv fn tray_tick(mut t:Tray,mut m:ui_app.Model,mut sh:ui.Window,key:str,now:u64,
-    jobs:std.sync.Channel<DeviceJob>) -> bool needs {Installation,ui.WindowHost} {
+priv fn tray_deadline(t:Tray)->u64 {
+    quick_wait(t.due,quick_wait(t.retry,t.startup_until))
+}
+
+// Ayatana can connect after the first settings snapshot. Grace is bounded
+// and is never applied to a watcher disappearing after startup.
+priv fn tray_reveal(mut t:Tray,linux:bool,now:u64)->bool {
+    if t.startup && t.policy_ready {
+        let minimize=t.policy.login==.Some(true) && t.policy.minimized
+        if linux && minimize && !t.available {
+            if t.startup_until==0 {t.startup_until=now+1000}
+            if now<t.startup_until {return false}
+        }
+        t.startup_until=0
+        t.startup=false
+        t.hidden=minimize && t.available
+        return !t.hidden
+    }
+    if t.hidden && !t.available {t.hidden=false;return true}
+    false
+}
+
+priv fn tray_power(mut t:Tray,power:u32,now:u64,apply:(u32)->u32) {
+    if power!=t.power_want {t.retry=0;t.power_want=power}
+    if t.power==power {t.retry=0}
+    else if t.retry==0 || t.retry<=now {
+        t.power=apply(power)
+        t.retry=if t.power==power {0u64} else {now+30000}
+    }
+}
+
+priv fn tray_tick(mut t:Tray,mut m:ui_app.Model,mut sh:ui.Window,key:str,now:u64) -> bool
+    needs {Installation,ui.WindowHost} {
     let flags=Installation.tray_poll()
     let changed=desktop_theme(mut m,flags&3)
     if !t.owned {return changed}
     t.available=(flags&4)!=0
-    if t.local && (t.refresh || now>=t.poll) && !t.read && jobs.try_send(.ReadDesktopPolicy(t.refresh)).is_ok() {
-        t.poll=0
-        t.read=true
-        t.refresh=false
-    }
-    if t.startup && !t.read && !t.refresh {
-        t.startup=false
-        t.hidden=t.available && t.policy.login==.Some(true) && t.policy.minimized
-        if !t.hidden {reveal_main(mut sh);changed=true}
-    }
-    if t.hidden && !t.available {t.hidden=false;reveal_main(mut sh);changed=true}
+    if tray_reveal(mut t,m.platform=="linux",now) {reveal_main(mut sh);changed=true}
     tray_rebuild(mut t,m,if (flags&8)!=0 {""} else {key},now)
     let activity=KeepAwakeActivity {
         working_thread_count:std.num.max(t.menu.working,t.activity.working_thread_count)
         computer_use_active:t.activity.computer_use_active
     }
-    let power=sleep_mask(t.policy.sleep,activity)
-    if t.power==power {t.retry=0}
-    else if t.retry==0 || t.retry<=now {
-        t.power=Installation.power(power)
-        t.retry=if t.power==power {0u64} else {now+30000}
-    }
+    tray_power(mut t,sleep_mask(t.policy.sleep,activity),now) {want=>Installation.power(want)}
     changed
 }
 
@@ -139,7 +155,6 @@ priv fn tray_events(mut t:Tray,mut m:ui_app.Model,mut sh:ui.Window,batch:[ui.eng
         else if event.kind==ui.engine.EV_FOCUS {
             m.notices.focused=true
             t.hidden=false
-            if t.local {t.refresh=true}
         } else if event.kind==ui.EV_REOPEN || event.kind==TRAY_EVENT {
             let action=if event.kind==ui.EV_REOPEN {TRAY_SHOW}
                 else {tray_activate(t,mut m,event.b.to_u32(),event.a.to_u64())}
@@ -147,7 +162,7 @@ priv fn tray_events(mut t:Tray,mut m:ui_app.Model,mut sh:ui.Window,batch:[ui.eng
             if action==TRAY_QUICK {
                 if m.quick.visible {m.quick_requested=true} else {m.quick_action(.Toggle)}
             }
-            if action==TRAY_SHOW {t.hidden=false;t.startup=false;reveal_main(mut sh)}
+            if action==TRAY_SHOW {t.hidden=false;t.startup=false;t.startup_until=0;reveal_main(mut sh)}
         }
     }
     alive || hidden

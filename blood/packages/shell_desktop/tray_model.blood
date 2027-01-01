@@ -32,11 +32,7 @@ priv fn tray_text(raw:str,limit:u64) -> (str,u64) {
     let before=0u64
     while pos<raw.len() {
         let end=std.text.next_grapheme(raw,pos)
-        let cost=0u64
-        for i in pos..end {
-            let b=raw.byte(i)
-            if b<128 || b>=192 {cost+=if b>=240 {2u64} else {1u64}}
-        }
+        let cost=protocol.utf16_len(raw[pos..end])
         if used+cost>limit || end>768 {
             if used>=limit {pos=prev;used=before}
             let trimmed=raw[0..pos].clone()
@@ -52,6 +48,9 @@ priv fn tray_text(raw:str,limit:u64) -> (str,u64) {
 }
 
 priv fn tray_clean(raw:str) -> str {
+    if !raw.contains("\x00") && !raw.contains("\t") && !raw.contains("\r") && !raw.contains("\n") {
+        return raw.clone()
+    }
     raw.replace("\x00"," ").replace("\t"," ").replace("\r"," ").replace("\n"," ")
 }
 
@@ -93,7 +92,7 @@ priv fn tray_model(work:state.Workspace,live:bool,shortcut:str,nightly:bool) -> 
         let t=work.threads[i]
         let context=if !t.worktree_branch.is_empty() {t.worktree_branch} else {t.project_name}
         let row=TrayRow {label:tray_label(t.title,context),thread:t.id.clone(),action:TRAY_THREAD}
-        match t.status {
+        match protocol.input_status_attention_status(t.status,t.attention) {
             "needs_approval"|"needs_reply"|"waiting"|"error"=>{
                 menu.attention.push(t.id.clone())
                 if waiting.len()<TRAY_LIMIT {waiting.push(move row)}

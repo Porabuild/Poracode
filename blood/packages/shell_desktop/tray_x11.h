@@ -2,20 +2,27 @@
 
 // A separate XCB connection keeps passive grabs and replies off the
 // toolkit's event queue. Never claim a Wayland-wide shortcut via XWayland.
+static int has_display(const char *variable) {
+    const char *value=getenv(variable);
+    return value && *value;
+}
 #if __has_include(<xcb/xcb.h>)
 #include <xcb/xcb.h>
 #define X_API(X) X(connect) X(disconnect) X(get_setup) X(setup_roots_iterator) X(screen_next) \
     X(get_keyboard_mapping) X(get_keyboard_mapping_reply) X(get_keyboard_mapping_keysyms) \
-    X(grab_key_checked) X(request_check) X(ungrab_key) X(flush) X(poll_for_event)
+    X(grab_key_checked) X(request_check) X(ungrab_key) X(flush) X(poll_for_event) X(get_file_descriptor) X(connection_has_error)
 #define X_FIELD(name) static __typeof__(&xcb_##name) x_##name;
 X_API(X_FIELD)
 static xcb_connection_t *keys;
 static xcb_window_t root_window;
 static struct binding { uint32_t id; uint16_t mods; uint8_t key; } bindings[32];
 
+static int x_fd(void) {
+    return keys && !x_connection_has_error(keys) ? x_get_file_descriptor(keys) : -1;
+}
 static int x_open(void) {
     if (keys) return 1;
-    if (!getenv("DISPLAY") || getenv("WAYLAND_DISPLAY")) return 0;
+    if (!has_display("DISPLAY") || has_display("WAYLAND_DISPLAY")) return 0;
     static void *lib;
     if (!lib) lib=dlopen("libxcb.so.1",RTLD_LOCAL|RTLD_NOW);
     if (!lib) return 0;
@@ -42,9 +49,14 @@ static uint8_t x_key(uint32_t symbol) {
     if (!map) return 0;
     xcb_keysym_t *symbols=x_get_keyboard_mapping_keysyms(map);
     uint8_t code=0;
-    for (unsigned i=0;i<n;i++) {
-        if (map->keysyms_per_keycode && symbols[i*map->keysyms_per_keycode]==symbol) {
-            code=setup->min_keycode+i;break;
+    // Prefer the primary layout, then try the unshifted symbol of each
+    // alternate pair. The server's reply length is in 32-bit keysyms.
+    size_t stride=map->keysyms_per_keycode;
+    for (size_t column=0;column<stride && !code;column+=2) {
+        for (unsigned i=0;i<n;i++) {
+            size_t index=(size_t)i*stride+column;
+            if (index>=(size_t)map->length) break;
+            if (symbols[index]==symbol) {code=setup->min_keycode+i;break;}
         }
     }
     free(map);
@@ -78,21 +90,22 @@ static uint32_t x_hotkey(uint32_t id,uint32_t code,uint32_t mods,uint32_t add) {
     }
     return 0;
 }
-static void x_poll(void) {
-    if (!keys) return;
+static int x_poll(void) {
+    if (!keys) return 0;
     for (int i=0;i<64;i++) {
         xcb_generic_event_t *event=x_poll_for_event(keys);
-        if (!event) break;
+        if (!event) return 0;
         if (event->response_type==XCB_KEY_PRESS) {
             xcb_key_press_event_t *p=(xcb_key_press_event_t *)event;
-            unsigned state=p->state&~(XCB_MOD_MASK_LOCK|XCB_MOD_MASK_2);
+            unsigned state=p->state & (XCB_MOD_MASK_CONTROL|XCB_MOD_MASK_SHIFT|XCB_MOD_MASK_1|XCB_MOD_MASK_4);
             for (int j=0;j<32;j++) {
                 struct binding b=bindings[j];
-                if (b.id && b.key==p->detail && b.mods==state) blood_ui_post_event(window_host,11,0,b.id,0);
+                if (b.id && b.key==p->detail && b.mods==state) hotkey_fired(b.id);
             }
         }
         free(event);
     }
+    return 1;
 }
 static void x_stop(void) {
     if (keys) x_disconnect(keys);
@@ -102,6 +115,7 @@ static void x_stop(void) {
 static uint32_t x_hotkey(uint32_t id,uint32_t code,uint32_t mods,uint32_t add) {
     (void)id;(void)code;(void)mods;(void)add;return 0;
 }
-static void x_poll(void) {}
+static int x_poll(void) {return 0;}
+static int x_fd(void) {return -1;}
 static void x_stop(void) {}
 #endif

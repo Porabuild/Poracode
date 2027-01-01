@@ -25,7 +25,7 @@ static int portal_activated(Message *m,void *data,void *error) {
     const char *path,*id;
     if (shortcut.active && bus.message_read(m,"os",&path,&id)>0 &&
         !strcmp(path,shortcut.path) && !strcmp(id,"quick-composer"))
-        blood_ui_post_event(window_host,11,0,shortcut.id,0);
+        hotkey_fired(shortcut.id);
     return 0;
 }
 static int save_request(Message *reply) {
@@ -34,36 +34,67 @@ static int save_request(Message *reply) {
     strcpy(shortcut.request,request);
     return 1;
 }
+// The portal may include unrelated results and other bindings, in any
+// order. Leave each container at its end before advancing its parent.
+static int portal_result(Message *m) {
+    int entry,found=0;
+    if (bus.message_enter_container(m,'a',"{sv}")<=0) return 0;
+    while ((entry=bus.message_enter_container(m,'e',"sv"))>0) {
+        const char *key;
+        if (bus.message_read(m,"s",&key)<=0) return 0;
+        if (shortcut.creating && !strcmp(key,"session_handle")) {
+            const char *handle;
+            if (found || bus.message_read(m,"v","s",&handle)<=0 || handle[0]!='/') return 0;
+            if (strlen(handle)>=sizeof shortcut.path) {
+                bus.call_method(session,PORTAL_NAME,handle,"org.freedesktop.portal.Session","Close",NULL,NULL,"");
+                return 0;
+            }
+            strcpy(shortcut.path,handle);
+            found=1;
+        } else if (!shortcut.creating && !strcmp(key,"shortcuts")) {
+            if (bus.message_enter_container(m,'v',"a(sa{sv})")<=0 ||
+                bus.message_enter_container(m,'a',"(sa{sv})")<=0) return 0;
+            int tuple;
+            while ((tuple=bus.message_enter_container(m,'r',"sa{sv}"))>0) {
+                const char *id;
+                if (bus.message_read(m,"s",&id)<=0 || bus.message_skip(m,"a{sv}")<=0 ||
+                    bus.message_exit_container(m)<0) return 0;
+                if (!strcmp(id,"quick-composer")) found=1;
+            }
+            if (tuple<0 || bus.message_exit_container(m)<0 || bus.message_exit_container(m)<0) return 0;
+        } else if (bus.message_skip(m,"v")<=0) return 0;
+        if (bus.message_exit_container(m)<0) return 0;
+    }
+    return entry==0 && bus.message_exit_container(m)>=0 && found;
+}
+static void portal_failed(void) {
+    // Retain the requested id until the recorder releases it. The tray
+    // must not advertise an accelerator the compositor did not grant.
+    uint32_t id=shortcut.id;
+    portal_close();
+    shortcut.id=id;
+    shortcut.failed=1;
+}
 static int portal_response(Message *m,void *data,void *error) {
     (void)data;(void)error;
     const char *path=bus.message_get_path(m);
     if (!shortcut.id || !path || strcmp(path,shortcut.request)) return 0;
     shortcut.request[0]=0;
     unsigned status=2;
-    if (bus.message_read(m,"u",&status)<=0 || status) {shortcut.failed=1;return 0;}
-    const char *key;
-    if (bus.message_enter_container(m,'a',"{sv}")<=0 ||
-        bus.message_enter_container(m,'e',"sv")<=0 || bus.message_read(m,"s",&key)<=0) {
-        shortcut.failed=1;return 0;
-    }
-    if (!shortcut.creating) {
-        const char *id;
-        shortcut.active=!strcmp(key,"shortcuts") && bus.message_enter_container(m,'v',"a(sa{sv})")>0 &&
-            bus.message_enter_container(m,'a',"(sa{sv})")>0 && bus.message_enter_container(m,'r',"sa{sv}")>0 &&
-            bus.message_read(m,"s",&id)>0 && !strcmp(id,"quick-composer");
-        shortcut.failed=!shortcut.active;
+    if (bus.message_read(m,"u",&status)<=0 || status || !portal_result(m)) {
+        portal_failed();
         return 0;
     }
-    const char *handle;
-    if (strcmp(key,"session_handle") || bus.message_read(m,"v","s",&handle)<=0 ||
-        strlen(handle)>=sizeof shortcut.path) {shortcut.failed=1;return 0;}
-    strcpy(shortcut.path,handle);
+    if (!shortcut.creating) {
+        shortcut.active=1;
+        return 0;
+    }
     shortcut.creating=0;
     Message *reply=NULL;
     int rc=bus.call_method(session,SHORTCUTS,"BindShortcuts",NULL,&reply,"oa(sa{sv})sa{sv}",
         shortcut.path,1,"quick-composer",2,"description","s","New Task",
         "preferred_trigger","s",shortcut.trigger,"",0);
-    if (rc<0 || !save_request(reply)) shortcut.failed=1;
+    if (rc<0 || !save_request(reply)) portal_failed();
     bus.message_unref(reply);
     return 0;
 }
@@ -91,9 +122,9 @@ static int portal_bind(uint32_t id,uint32_t code,uint32_t mods) {
     if (ok) {shortcut.id=id;shortcut.creating=1;}
     return ok;
 }
-uint32_t pc_tray_hotkey(uint32_t id,uint32_t code,uint32_t mods,uint32_t add) {
+static uint32_t change_hotkey(uint32_t id,uint32_t code,uint32_t mods,uint32_t add) {
     if (!standalone || !id) return 0;
     if (!add && shortcut.id==id) {portal_close();return 1;}
-    if (getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return x_hotkey(id,code,mods,add);
+    if (has_display("DISPLAY") && !has_display("WAYLAND_DISPLAY")) return x_hotkey(id,code,mods,add);
     return add && portal_bind(id,code,mods);
 }

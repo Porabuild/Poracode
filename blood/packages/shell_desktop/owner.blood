@@ -74,6 +74,7 @@ priv fn admit(mut model:ui_app.Model, line:str,generation:str,p:Paths,key:str) -
     errdefer { let _ = request(mut channel, "4", "dispose", "{}") ?? "" }
     let saved=snapshot(mut channel,"5")?
     let preferences=protocol.field_json(std.json.Cursor.new(saved),"settings")?
+    channel.activity.policy=desktop_policy(preferences)
     if !model.prefs.accept_local(preferences) {fail .IPC}
     model.device_values()
     model.preferences = protocol.composer_preferences(preferences) ?? "{}"
@@ -91,7 +92,9 @@ pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
     let lease = spawn_helper(p, "poracode-hostd", ["--own-desktop-v2", p.root.clone(), "$SCHEMA", REGISTRY_DIGEST])?
     defer { retire(move lease) }
     let line=read_line(mut lease)?
-    if (std.json.Cursor.new(line).str_or("code","")??"")=="owner-busy" && desktop_focus_owner(p.base) {return 0}
+    if (std.json.Cursor.new(line).str_or("code","")??"")=="owner-busy" &&
+        std.sys.Env.var("PORACODE_BLOOD_OS_DRY_RUN")!=.Some("1") &&
+        desktop_focus_allowed(std.os.args()) && desktop_focus_owner(p.base) {return 0}
     let generation = admission(line)?
     publish(p, generation, "preparing")?
     defer {

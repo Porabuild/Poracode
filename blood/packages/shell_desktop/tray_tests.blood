@@ -164,8 +164,12 @@ test "desktop tray private stream joins computer-use sessions to working threads
     assert native_activity(a).computer_use_active
     activity_event(mut a,std.json.Cursor.new(event.replace("true","false")))?
     assert !native_activity(a).computer_use_active
+    let setting="{\"version\":$version,\"kind\":\"native-event\",\"event\":{\"type\":\"shared-settings-changed\",\"settings\":{\"closeToTray\":false,\"launchAtStartup\":true}}}"
+    activity_event(mut a,std.json.Cursor.new(setting))?
+    assert !a.policy.close_to_tray && a.policy.login==.Some(true)
     activity_event(mut a,std.json.Cursor.new("{\"version\":$version,\"kind\":\"supervisor-reset\"}"))?
-    assert a.refresh && native_activity(a)==KeepAwakeActivity {}
+    assert a.working.is_empty() && a.sessions.is_empty() && native_activity(a)==KeepAwakeActivity {}
+    assert !a.policy.close_to_tray && a.policy.login==.Some(true)
 }
 
 test "desktop tray headless window hides only with a live restore path and Exit bypasses close" {
@@ -208,4 +212,137 @@ test "desktop tray delegated shortcut recording never registers or rejects the E
     model.shortcut_settings_action(.Commit,mut cmds)
     let saved=keybindings_pump(mut host,mut hotkeys,mut model) {_add,_id,_key=>assert false;false}
     assert saved.write.is_some() && hotkeys.active.is_empty() && model.quick_hotkeys==0
+}
+
+test "desktop tray edit commands consume the live multiline range before a redraw" {
+    provide {std.sys.Host,Installation} {
+        for (command,caret,expected) in [
+            ("clear",1u64,""),("clear",5,""),("delete",5,"xy"),("cut",5,"xy"),("paste",5,"xnewy")
+        ] {
+            let model=ui_app.prepared_composer_model(.Desktop,false)?
+            let h=poraui.scene.Harness.open<ui_app.Model,ui_app.Msg>(move model,1440.0,900.0,true)
+            let id=h.model.prompt_id()
+            h.redraw()
+            h.input(.Focus(id))
+            h.input(.Commit {text:"x🌱y"})
+            h.redraw()
+            let sel=ui.doc.Selection {anchor:1,caret}
+            assert h.model.edit_document(id,ui.FieldChange {operation:.Select,selection:sel})
+            h.redraw()
+            let .Some(i)=h.scene.slab.v.fields.find_index {f=>f.id==id} else {assert false;return}
+            let f=h.scene.slab.v.fields[i]
+            assert f.kind is .MultiLine && f.selection.caret==caret
+            let .Some(value)=declared_value(h.scene,f) else {assert false;return}
+            assert value=="x🌱y"
+            let candidate=native_edit_candidate(value,sel,"${id.bits}-${f.text_rev}",false)
+            assert h.model.open_edit_menu(protocol.EditContextInput {editable:.Some(move candidate)})
+            let cmds=ui.Cmds.new<ui_app.Msg>()
+            assert h.model.edit_menu_run(command,mut cmds)
+            let copied=""
+            assert drain_edit_menu(mut h.model,mut h.scene,{=>"new"},{text=>copied=text.clone();true})
+            assert h.model.composer.current.doc.value()==expected
+            assert copied==if command=="cut" {"🌱"} else {""}
+            assert h.model.edit_menu.view().live.is_none()
+        }
+    }
+}
+
+test "desktop tray chrome follows live system appearance without changing the user revision" {
+    provide {std.sys.Host,ui.WindowHost,Installation} {
+        let m=ui_app.new(.Desktop,true)
+        m.appearance.mode="system"
+        let revision=m.appearance.revision
+        let sh=ui.Window.headless(.Dark)
+        let style=WindowStyle {}
+        assert sync_window_style(mut style,mut sh,mut m) && style.dark==.Some(true)
+        assert !sync_window_style(mut style,mut sh,mut m)
+        for value in [1u32,2u32] {
+            assert desktop_theme(mut m,value)
+            assert m.appearance.revision==revision
+            assert sync_window_style(mut style,mut sh,mut m) && style.dark==.Some(value==2)
+        }
+        for mode in ["light","dark"] {
+            m.appearance.mode=mode.clone()
+            m.apply_theme()
+            let _=sync_window_style(mut style,mut sh,mut m)
+            assert !desktop_theme(mut m,if mode=="light" {1u32} else {2u32})
+            assert !sync_window_style(mut style,mut sh,mut m) && style.dark==.Some(mode=="dark")
+        }
+        sh.close()
+    }
+}
+
+test "desktop tray startup waits for an asynchronous watcher only until its deadline" {
+    let policy=DesktopPolicy {login:.Some(true),minimized:true}
+    let t=Tray {startup:true,policy_ready:true,policy:policy.clone()}
+    assert !tray_reveal(mut t,true,100) && tray_deadline(t)==1100
+    assert !tray_reveal(mut t,true,1099) && tray_deadline(t)==1100
+    t.available=true
+    assert !tray_reveal(mut t,true,1099) && t.hidden && !t.startup && tray_deadline(t)==0
+    t.available=false
+    assert tray_reveal(mut t,true,1100) && !t.hidden
+    let timeout=Tray {startup:true,policy_ready:true,policy}
+    assert !tray_reveal(mut timeout,true,10)
+    assert tray_reveal(mut timeout,true,1010) && !timeout.startup && tray_deadline(timeout)==0
+    assert !tray_reveal(mut timeout,true,1011)
+}
+
+test "desktop tray releases partial power holds immediately and keeps unchanged projections asleep" {
+    let tray=Tray {}
+    tray_power(mut tray,3,100,{mask=>mask&1})
+    assert tray.power==1 && tray.retry==30100
+    tray_power(mut tray,3,101,{_mask=>assert false;0})
+    tray_power(mut tray,0,102,{mask=>mask})
+    assert tray.power==0 && tray.retry==0
+    let last=DeviceProjection {}
+    let p=desktop_policy("{}")
+    let idle=KeepAwakeActivity {}
+    assert policy_change(mut last,p,idle).is_some()
+    assert policy_change(mut last,p,idle).is_none()
+    let working=KeepAwakeActivity {working_thread_count:1}
+    let .Some(update)=policy_change(mut last,p,working) else {assert false;return}
+    assert update.policy.is_none() && update.activity==working
+    assert policy_change(mut last,p,working).is_none()
+    assert policy_change(mut last,desktop_policy(r#"{"closeToTray":false}"#),working).is_some()
+}
+
+test "desktop tray attention overrides working and invalid window origins cannot replace saved bounds" {
+    let row=tray_thread("waiting","working")
+    row.attention="needs_approval"
+    let w=state.Workspace {threads:[move row]}
+    let menu=tray_model(w,true,"",false)
+    assert menu.attention==["waiting"] && menu.working==1 && menu.rows[0].label=="Needs attention"
+    let work=ui.Rect.new(0.0,0.0,1440.0,900.0)
+    let rect=WindowRect {x: -32000,y: -32000,width:1100,height:700}
+    assert !visible_bounds(rect,work)
+    assert visible_bounds(WindowRect {x: -100,y:100,..rect},work)
+    assert !desktop_focus_allowed(["--snap","frame.png"])
+    assert desktop_focus_allowed(["poracode://open"]) && !desktop_focus_allowed(["--unknown"])
+}
+
+test "desktop tray device shutdown drains accepted local writes after the reply receiver closes" {
+    provide {std.sys.Host,transport_native.Network,Wake,FontInventory,LocalListeners} {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let root=std.path.resolve("../tmp/blood")?
+        let area=std.test.TempDir.new_in(root,"device-drain-")?
+        defer {std.test.TempDir.close_quiet(move area)}
+        let watch=transport_native.Watch.open(0,0)?
+        defer {transport_native.Watch.close(move watch)}
+        let control=std.sync.Mutex.new<Option<DesktopChannel>>(.None)
+        defer {release_control(move control)}
+        let files=file_store()
+        defer {close_files(move files)}
+        let jobs=std.sync.Channel.new<DeviceJob>(2)
+        defer {std.sync.Channel.release(move jobs)}
+        let replies=std.sync.Channel.new<Delivery>(1)
+        defer {std.sync.Channel.release(move replies)}
+        assert jobs.try_send(.ReadNews).is_ok()
+        assert jobs.try_send(.UnsentDrafts("{\"draft\":true}")).is_ok()
+        jobs.close()
+        replies.close()
+        watch.signal()
+        device_worker(0,area.path(),watch.observer(),true,jobs,replies,control,files)
+        assert local_value(local_path(area.path(),UNSENT_DRAFTS),256)=="{\"draft\":true}"
+        assert jobs.len()==0
+    }
 }

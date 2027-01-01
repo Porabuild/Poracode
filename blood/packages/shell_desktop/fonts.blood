@@ -102,7 +102,7 @@ priv fn sync_window_style(mut style:WindowStyle,mut window:ui.Window,mut model:u
     let agent=model.terminal_prefs.values.agent_font_size
     let panel=model.terminal_prefs.values.panel_font_size
     let remeasure=style.terminal!=family || agent!=style.agent_size || panel!=style.panel_size
-    if style.revision==model.appearance.revision && !remeasure {return false}
+    if style.revision==model.appearance.revision && style.dark==.Some(model.theme.is_dark()) && !remeasure {return false}
     if style.terminal!=family {
         model.terminal_ui.device_face=safe_family(family) && window.font(ui_app.TERMINAL_FACE,family,0)
         style.terminal=family.clone()

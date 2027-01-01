@@ -36,11 +36,18 @@ priv fn restore_bounds(mut sh:ui.Window,base:str) needs {ui.WindowHost,std.sys.F
     let _=sh.set_panel_origin(fit.x.to_f32(),fit.y.to_f32())
 }
 
+priv fn visible_bounds(saved:WindowRect,work:ui.Rect)->bool {
+    let area=WindowRect {x:work.x.to_i64(),y:work.y.to_i64(),width:work.w.to_i64(),height:work.h.to_i64()}
+    rect_overlaps_work_area(saved,area,MIN_VISIBLE_WINDOW_OVERLAP_PX)
+}
+
 priv fn save_bounds(sh:ui.Window,base:str,w:f32,h:f32) needs {ui.WindowHost,std.sys.Fs} {
     if base.is_empty() || w<100.0 || h<100.0 || !w.is_finite() || !h.is_finite() {return}
     let .Some(origin)=sh.panel_origin() else {return}
     let (x,y)=origin
     if !x.is_finite() || !y.is_finite() {return}
     let saved=WindowRect {x:x.to_i64(),y:y.to_i64(),width:w.to_i64(),height:h.to_i64()}
+    let .Some(display)=sh.window_display() else {return}
+    if !visible_bounds(saved,display.visible_rect()) {return}
     let _=try std.sys.Fs.write_atomic(local_path(base,BOUNDS_FILE),std.json.encode(saved))
 }

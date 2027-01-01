@@ -16,9 +16,14 @@ enum { ROW_ITEM, ROW_HEADER, ROW_SEPARATOR, ROW_MORE, ROW_CHILD };
 static void select_row(uint32_t generation,uint32_t row) {
     if (window_host) blood_ui_post_event(window_host,0x5054,0,row,generation);
 }
-static void reopen(void) {
-    if (window_host) blood_ui_post_event(window_host,19,0,0,0);
+static int reopen(void) {
+    return window_host && blood_ui_post_event(window_host,19,0,0,0);
 }
+#if defined(__linux__)
+static void hotkey_fired(uint32_t id) {
+    if (window_host) blood_ui_post_event(window_host,11,0,id,0);
+}
+#endif
 static void theme_changed(void) {
     if (window_host) blood_ui_post_event(window_host,0x5043,0,0,0);
 }

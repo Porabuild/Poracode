@@ -25,13 +25,8 @@ priv fn memory_authority(control:std.sync.Mutex<Option<DesktopChannel>>,job:stat
     let .Some(payload)=memory_payload(job) else {return move rejected}
     if payload!=job.payload {return move rejected}
     let body="{\"name\":\"memoryCommand\",\"payload\":$payload}"
-    control.with {mut socket=>
-        let .Some(channel)=socket.take() else {return rejected.clone()}
+    with_channel(control,rejected) {mut channel=>
         let result:Option<str>=try request(mut channel,"memory-settings-${job.id}","call-database",body)
-        match std.mem.replace(mut socket,.Some(move channel)) {
-            .Some(stale)=>close_channel(move stale)
-            .None=>()
-        }
         let .Some(data)=result else {return rejected.clone()}
         Delivery {epoch:job.epoch,serial:job.id,status:200,memory_command:true,data:move data}
     }

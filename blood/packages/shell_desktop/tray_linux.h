@@ -12,7 +12,13 @@
 
 // Ayatana exports the SNI and DBusMenu objects. Only a connected indicator
 // can hide the last window. Losing the watcher reveals it on the next pump.
+struct GlibFD {int fd; unsigned short events,revents;};
 static struct {
+    void *(*default_context)(void);
+    int (*acquire)(void *);
+    int (*prepare)(void *,int *);
+    int (*query)(void *,int,int *,struct GlibFD *,int);
+    void (*release)(void *);
     int (*init)(int *,char ***);
     void *(*menu)(void);
     void *(*item)(const char *);
@@ -32,6 +38,7 @@ static struct {
 static void *indicator,*building,*more_menu;
 static int connected,focus_fd=-1;
 static uint32_t generation,next_row;
+#include "tray_watch.h"
 
 static void connection_changed(void *item,int available,void *data) {
     (void)item;(void)data;
@@ -50,6 +57,9 @@ static void indicator_start(void) {
     GTK_FN(submenu,gtk_menu_item_set_submenu);GTK_FN(show,gtk_widget_show_all);
     GTK_FN(connect,g_signal_connect_data);GTK_FN(sink,g_object_ref_sink);GTK_FN(unref,g_object_unref);
     GTK_FN(iterate,g_main_context_iteration);
+    GTK_FN(default_context,g_main_context_default);
+    GTK_FN(acquire,g_main_context_acquire);GTK_FN(release,g_main_context_release);
+    GTK_FN(prepare,g_main_context_prepare);GTK_FN(query,g_main_context_query);
     gtk.indicator=dlsym(app,"app_indicator_new");
     gtk.set_menu=dlsym(app,"app_indicator_set_menu");
     gtk.status=dlsym(app,"app_indicator_set_status");
@@ -91,6 +101,7 @@ void pc_tray_commit(void) {
     gtk.show(building);
     gtk.set_menu(indicator,building);
     gtk.unref(building);building=NULL;
+    watcher_arm();
 }
 
 // Abstract Unix sockets are removed by the kernel on exit. Only a same-uid
@@ -117,7 +128,7 @@ void pc_tray_restore(void) {
 }
 static void platform_start(void) {
     bus_start();
-    if (!standalone) return;
+    if (!watcher_start() || !standalone) return;
     indicator_start();
     focus_fd=socket(AF_UNIX,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
     struct sockaddr_un addr={0};
@@ -137,13 +148,44 @@ static void focus_poll(void) {
     if (h && h->cmsg_level==SOL_SOCKET && h->cmsg_type==SCM_CREDENTIALS &&
         h->cmsg_len>=CMSG_LEN(sizeof(struct ucred)) && ((struct ucred *)CMSG_DATA(h))->uid==getuid()) reopen();
 }
+// A synchronous call can buffer a signal in sd-bus and consume the last
+// readable byte. Drain that queue once and rearm for pending writes.
+static void session_changed(void) {
+    if (!watcher.started || !window_host || atomic_load(&watcher.failed)) return;
+    uint64_t queued=0;
+    if (!bus.queued_read || bus.queued_read(session,&queued)<0 || queued) {
+        if (!atomic_exchange(&watcher.pending,1)) theme_changed();
+    }
+    watcher_arm();
+}
+uint32_t pc_tray_hotkey(uint32_t id,uint32_t code,uint32_t mods,uint32_t add) {
+    if (!watcher.started || atomic_load(&watcher.failed)) return 0;
+    uint32_t result=change_hotkey(id,code,mods,add);
+    // Registration can open the XCB fd or queue a portal response.
+    atomic_store(&watcher.pending,1);
+    return result;
+}
 uint32_t pc_tray_poll(void) {
-    if (session) for (int i=0;i<32 && bus.process(session,NULL)>0;i++) {}
-    if (indicator) for (int i=0;i<16 && gtk.iterate(NULL,0);i++) {}
-    x_poll();focus_poll();
+    if (!watcher.started || atomic_load(&watcher.failed)) return theme|8u;
+    if (atomic_exchange(&watcher.pending,0)) {
+        int more=0;
+        if (session) {
+            int i=0;
+            for (;i<32 && bus.process(session,NULL)>0;i++) {}
+            more=i==32;
+        }
+        if (indicator) for (int i=0;i<16 && gtk.iterate(NULL,0);i++) {}
+        more|=x_poll();
+        focus_poll();
+        watcher_arm();
+        // Drain buffered events in bounded batches even after the socket
+        // itself stops being readable.
+        if (more) {atomic_store(&watcher.pending,1);theme_changed();}
+    }
     return theme | (connected ? 4u : 0u) | (shortcut.id && !shortcut.active ? 8u : 0u);
 }
 static void platform_stop(void) {
+    watcher_stop();
     if (indicator) {gtk.status(indicator,0);gtk.unref(indicator);indicator=NULL;}
     connected=0;
     if (focus_fd>=0) close(focus_fd);

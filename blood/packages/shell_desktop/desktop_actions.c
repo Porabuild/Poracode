@@ -44,7 +44,10 @@ static int launch(const wchar_t *exe, const wchar_t *path, int terminal) {
     return ok;
 }
 #else
-#ifndef __APPLE__
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <sys/stat.h>
+#else
 #include <libgen.h>
 #endif
 #include <unistd.h>
@@ -60,6 +63,17 @@ static int native_path(char *out, const uint8_t *input, size_t n) {
     return 1;
 }
 
+static int spawn_local(char *const args[]) {
+    posix_spawn_file_actions_t io;
+    if (posix_spawn_file_actions_init(&io)) return 0;
+    pid_t pid;
+    int ok = !posix_spawn_file_actions_addopen(&io, 0, "/dev/null", O_RDONLY, 0) &&
+             !posix_spawn_file_actions_addopen(&io, 1, "/dev/null", O_WRONLY, 0) &&
+             !posix_spawn_file_actions_adddup2(&io, 1, 2) &&
+             !posix_spawn(&pid, args[0], &io, NULL, args, environ);
+    posix_spawn_file_actions_destroy(&io);
+    return ok;
+}
 static int launch(char *exe, char *path, int terminal) {
     char *args[] = {exe, terminal ? NULL : path, NULL, NULL};
     if (!exe) {
@@ -75,15 +89,7 @@ static int launch(char *exe, char *path, int terminal) {
     }
     // This entry point exits immediately and never runs a UI event loop.
     if (terminal && chdir(path) != 0) return 0;
-    posix_spawn_file_actions_t io;
-    if (posix_spawn_file_actions_init(&io)) return 0;
-    pid_t pid;
-    int ok = !posix_spawn_file_actions_addopen(&io, 0, "/dev/null", O_RDONLY, 0) &&
-             !posix_spawn_file_actions_addopen(&io, 1, "/dev/null", O_WRONLY, 0) &&
-             !posix_spawn_file_actions_adddup2(&io, 1, 2) &&
-             !posix_spawn(&pid, args[0], &io, NULL, args, environ);
-    posix_spawn_file_actions_destroy(&io);
-    return ok;
+    return spawn_local(args);
 }
 #endif
 
@@ -106,13 +112,35 @@ uint32_t pc_launch_local(const uint8_t *program, size_t pn, const uint8_t *targe
 // validates the normalized absolute path, file type and document extension.
 uint32_t pc_open_path(const uint8_t *input, size_t n) {
 #ifdef _WIN32
-    wchar_t path[32768];
-    return native_path(path,input,n) &&
-        (INT_PTR)ShellExecuteW(NULL,L"open",path,NULL,NULL,SW_SHOWNORMAL)>32;
+    wchar_t *path = calloc(32768, sizeof *path);
+    if (!path) return 0;
+    int ok = 0;
+    if (native_path(path, input, n)) {
+        HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if (SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE)
+            ok = (INT_PTR)ShellExecuteW(NULL, L"open", path, NULL, NULL, SW_SHOWNORMAL) > 32;
+        if (SUCCEEDED(hr)) CoUninitialize();
+    }
+    free(path);
+    return ok;
 #else
     char path[32768];
     if (!native_path(path,input,n)) return 0;
 #ifdef __APPLE__
+    struct stat st;
+    if (lstat(path, &st) || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) return 0;
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, input, (CFIndex)n, S_ISDIR(st.st_mode));
+    if (!url) return 0;
+    CFBooleanRef package = NULL;
+    Boolean known = CFURLCopyResourcePropertyForKey(url, kCFURLIsPackageKey, &package, NULL);
+    int plain = known && package == kCFBooleanFalse;
+    if (package) CFRelease(package);
+    CFRelease(url);
+    if (!plain) return 0;
+    if (S_ISDIR(st.st_mode)) {
+        char *args[] = {"/usr/bin/open", "-a", "/System/Library/CoreServices/Finder.app", path, NULL};
+        return spawn_local(args);
+    }
     return launch("/usr/bin/open",path,0);
 #else
     return launch("/usr/bin/xdg-open",path,0);

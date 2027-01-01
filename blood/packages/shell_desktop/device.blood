@@ -1,7 +1,6 @@
 namespace shell_desktop
 
 priv enum DeviceJob {
-    ReadDesktopPolicy {refresh:bool}
     Releases
     ReadNews
     WriteNews {value:str,cache:bool}
@@ -71,10 +70,27 @@ priv fn public_notes() -> str needs { transport_native.Network,std.sys.Clock } {
     if checked.is_some() { move body } else { "" }
 }
 
-priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<DesktopChannel>>,files:std.sync.Mutex<LocalFiles>)
+priv fn device_worker(window:u64,base:str,watch:transport_native.Observer,local:bool,
+    jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<DesktopChannel>>,files:std.sync.Mutex<LocalFiles>)
     needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake,FontInventory,LocalListeners } {
+    let last=DeviceProjection {}
+    let observing=local
     loop {
-        let .Ok(job)=try jobs.recv() else { return }
+        // On shutdown, recv drains accepted writes before reporting EOF.
+        // Losing the host or the reply queue must not discard local drafts.
+        let job=if observing && !jobs.is_closed() {
+            if jobs.try_recv() is .Ok(next) {move next}
+            else {
+                let update=device_wait(control,watch,mut last)
+                let lost=update.status==0
+                if update.status!=204 && !emit(window,out,move update) {observing=false}
+                if lost {observing=false}
+                continue
+            }
+        } else {
+            let .Ok(next)=try jobs.recv() else {return}
+            move next
+        }
         match job {
             .Fonts(request)=>{let _=emit(window,out,installed_families(request))}
             .ToolAccess(job)=>{
@@ -101,7 +117,7 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             }
             .Listener(req)=>{
                 if !jobs.is_closed() && (control.with {mut current=>current.is_some()}) {
-                    if !emit(window,out,listener_job(req)) {return}
+                    let _=emit(window,out,listener_job(req))
                 } else if !jobs.is_closed() {
                     let _=emit(window,out,Delivery {epoch:req.owner.epoch,serial:req.id,status:0,listener:.Some(req.kind)})
                 }
@@ -109,7 +125,7 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             .VoiceWait(req)=>{
                 if !jobs.is_closed() {
                     let result=http_reply(req,files)??Delivery {epoch:req.epoch,serial:req.serial,status:0}
-                    if !emit(window,out,move result) {return}
+                    let _=emit(window,out,move result)
                 }
             }
             .CloneParent(check)=>{
@@ -133,7 +149,6 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             .Learning(job)=>{
                 if !jobs.is_closed() {let _=emit(window,out,read_learning(control,job))}
             }
-            .ReadDesktopPolicy(refresh)=>{if !jobs.is_closed() {let _=emit(window,out,policy_read(refresh,control))}}
             .Preference {revision,change}=>{
                 let _ = emit(window,out,update_preferences(control,revision,change))
             }
@@ -143,8 +158,9 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
                     live:.Some(source),picture:move picture})
             }
             .ReadNews=>{
+                if jobs.is_closed() {continue}
                 let raw=public_news()
-                if !emit(window,out,Delivery {epoch:0,serial:0,status:200,public_news:true,data:move raw}) {return}
+                let _=emit(window,out,Delivery {epoch:0,serial:0,status:200,public_news:true,data:move raw})
             }
             .WorkspaceWindow(value)=>{
                 if !base.is_empty() && !value.is_empty() && value.len()<=4194304 {

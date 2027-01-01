@@ -2,7 +2,11 @@
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <objc/runtime.h>
 #import <unistd.h>
-#import "notice_panel_darwin.h"
+static CFMessagePortRef focusPort;
+static CFRunLoopSourceRef focusSource;
+static uint32_t appearance;
+static BOOL appearanceDirty;
+static NSArray<NSAppearanceName> *names;
 
 static __weak NSWindow *primary;
 static NSMenuItem *characters;
@@ -19,8 +23,7 @@ static IOPMAssertionID assertions[2];
 - (void)choose:(NSMenuItem *)sender {
     select_row([sender.representedObject unsignedIntValue], (uint32_t)sender.tag);
 }
-- (void)themeChanged:(NSNotification *)note { theme_changed(); }
-- (void)focus:(NSNotification *)note { reopen(); }
+- (void)themeChanged:(NSNotification *)note { appearanceDirty=YES;theme_changed(); }
 - (void)openURL:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
     NSString *url = [event paramDescriptorForKeyword:keyDirectObject].stringValue;
     if (url.length <= 8192 && [url.lowercaseString hasPrefix:@"poracode://"]) reopen();
@@ -33,20 +36,44 @@ static NSMenu *applicationDockMenu(id self,SEL cmd,NSApplication *app) {
     return dockMenu;
 }
 
-static NSString *focusName(uint32_t pid) {
-    return [NSString stringWithFormat:@"com.poracode.blood.focus.%u",pid];
+// A process name or a live PID does not imply a standalone window. Reply
+// only after the actual window host has accepted the reopen event.
+static CFStringRef focusName(uint32_t pid) {
+    return CFStringCreateWithFormat(NULL,NULL,CFSTR("com.poracode.blood.focus.%u.%u"),getuid(),pid);
+}
+static CFDataRef receiveFocus(CFMessagePortRef port,SInt32 message,CFDataRef data,void *context) {
+    (void)data;(void)context;
+    if (port!=focusPort || message!=0x5043 || !standalone || !reopen()) return NULL;
+    return CFDataCreate(NULL,(const UInt8 *)"PC",2);
+}
+static void listenForFocus(void) {
+    CFStringRef name=focusName(getpid());
+    if (!name) return;
+    CFMessagePortContext context={0};
+    focusPort=CFMessagePortCreateLocal(NULL,name,receiveFocus,&context,NULL);
+    CFRelease(name);
+    if (!focusPort) return;
+    focusSource=CFMessagePortCreateRunLoopSource(NULL,focusPort,0);
+    if (focusSource) CFRunLoopAddSource(CFRunLoopGetMain(),focusSource,kCFRunLoopCommonModes);
 }
 uint32_t pc_tray_focus(uint32_t pid) {
-    @autoreleasepool {
-        if (![NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid]) return 0;
-        [NSDistributedNotificationCenter.defaultCenter postNotificationName:focusName(pid)
-            object:nil userInfo:nil deliverImmediately:YES];
-        return 1;
-    }
+    CFStringRef name=focusName(pid);
+    if (!name) return 0;
+    CFMessagePortRef remote=CFMessagePortCreateRemote(NULL,name);
+    CFRelease(name);
+    if (!remote) return 0;
+    CFDataRef ack=NULL;
+    SInt32 result=CFMessagePortSendRequest(remote,0x5043,NULL,0.5,0.5,kCFRunLoopDefaultMode,&ack);
+    CFRelease(remote);
+    int ok=result==kCFMessagePortSuccess && ack && CFDataGetLength(ack)==2 &&
+        !memcmp(CFDataGetBytePtr(ack),"PC",2);
+    if (ack) CFRelease(ack);
+    return ok;
 }
 
 static NSImage *asset(NSString *file) {
     NSString *root=[NSString stringWithUTF8String:resource_root];
+    if (!root) return nil;
     NSArray *roots=@[root, NSBundle.mainBundle.resourcePath ?: root,
         [root stringByAppendingPathComponent:@"../../build"]];
     for (NSString *dir in roots) {
@@ -82,13 +109,14 @@ static void platform_start(void) {
             characters.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagControl;
             break;
         }
+        appearanceDirty=YES;
+        names=@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua];
         target=[PCDesktopTarget new];
         NSDistributedNotificationCenter *center=NSDistributedNotificationCenter.defaultCenter;
         [center addObserver:target selector:@selector(themeChanged:) name:@"AppleInterfaceThemeChangedNotification"
             object:nil suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
         if (!standalone) return;
-        [center addObserver:target selector:@selector(focus:) name:focusName(getpid())
-            object:nil suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+        listenForFocus();
         [NSAppleEventManager.sharedAppleEventManager setEventHandler:target
             andSelector:@selector(openURL:reply:) forEventClass:kInternetEventClass andEventID:kAEGetURL];
         // Extend the toolkit's delegate without replacing its quit/reopen handling.
@@ -108,12 +136,14 @@ static void platform_start(void) {
 }
 
 uint32_t pc_tray_poll(void) {
-    @autoreleasepool {
-        NSAppearanceName name=[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:
-            @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]];
-        return ([name isEqualToString:NSAppearanceNameDarkAqua] ? 2u : 1u) |
-            (statusItem.visible ? 4u : 0u);
+    if (appearanceDirty) {
+        @autoreleasepool {
+            NSAppearanceName name=[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:names];
+            appearance=[name isEqualToString:NSAppearanceNameDarkAqua] ? 2u : 1u;
+            appearanceDirty=NO;
+        }
     }
+    return appearance | (statusItem.visible ? 4u : 0u);
 }
 void pc_tray_begin(uint32_t generation) {
     building=[NSMenu new];
@@ -193,8 +223,17 @@ static void platform_stop(void) {
         [NSDistributedNotificationCenter.defaultCenter removeObserver:target];
         if (standalone) [NSAppleEventManager.sharedAppleEventManager removeEventHandlerForEventClass:kInternetEventClass andEventID:kAEGetURL];
         if (statusItem) [NSStatusBar.systemStatusBar removeStatusItem:statusItem];
-        [fallbackPanel finish:NO];
-        fallbackPanel=nil;
+        if (focusSource) {
+            CFRunLoopSourceInvalidate(focusSource);
+            CFRelease(focusSource);
+            focusSource=NULL;
+        }
+        if (focusPort) {
+            CFMessagePortInvalidate(focusPort);
+            CFRelease(focusPort);
+            focusPort=NULL;
+        }
+        names=nil;
         statusItem=nil;
         dockMenu=nil;
         moreMenu=nil;

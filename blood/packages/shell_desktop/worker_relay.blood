@@ -149,8 +149,8 @@ priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Ch
     }
 }
 
-priv fn drain_edit_menu(mut model: ui_app.Model, mut sh: ui.Window, mut scene:ui.Scene<ui_app.Msg>) -> bool
-    needs { ui.WindowHost, Installation } {
+priv fn drain_edit_menu(mut model: ui_app.Model, mut scene:ui.Scene<ui_app.Msg>,
+    read:()->str,write:(str)->bool) -> bool needs { Installation } {
     let changed = false
     for _pass in 0..4 {
         let had_pending = {
@@ -170,25 +170,29 @@ priv fn drain_edit_menu(mut model: ui_app.Model, mut sh: ui.Window, mut scene:ui
         for effect in move effects {
             match move effect {
                 .Command { ticket,command,value,.. } => {
-                    let ok=native_edit_apply(mut model,mut scene,mut sh,command,value)
+                    let ok=native_edit_apply(mut model,mut scene,read,write,command,value)
                     let sess = model.edit_menu.view_of_mut()
                     // Never let a DOM fallback delete a selection after a failed clipboard write.
-                    if !ok {sess[0].live=.None}
+                    if !ok && command=="cut" {sess[0].live=.None}
                     let _ = state.edit_actions_complete_command(mut sess[0], ticket, ok)
+                    if ok && command!="copy" && command!="selectAll" {sess[0].live=.None}
                 }
                 .SelectAllInput {..}=>{
-                    let _=native_edit_apply(mut model,mut scene,mut sh,"selectAll","")
+                    let _=native_edit_apply(mut model,mut scene,read,write,"selectAll","")
                 }
                 .ReplaceInputRange {start,end,insert,..}=>{
-                    let _=native_edit_apply(mut model,mut scene,mut sh,"replace",insert,start,end)
+                    if native_edit_apply(mut model,mut scene,read,write,"replace",insert,start,end) {
+                        let sess=model.edit_menu.view_of_mut()
+                        sess[0].live=.None
+                    }
                 }
                 .ReadClipboard { ticket } => {
-                    let text = sh.clipboard_read() ?? ""
+                    let text = read()
                     let sess = model.edit_menu.view_of_mut()
                     let _ = state.edit_actions_complete_clipboard(mut sess[0], ticket, text)
                 }
                 .WriteClipboard { text } => {
-                    let _ = sh.clipboard_write(text)
+                    let _ = write(text)
                 }
                 .OpenInSystemBrowser { ticket, url, .. } => {
                     let ok = open_external(url)

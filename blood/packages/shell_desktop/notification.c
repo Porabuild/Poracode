@@ -11,6 +11,10 @@
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 
 #if defined(__APPLE__)
+#ifdef PC_NOTICE_PANEL
+#include "notice_panel_darwin.h"
+static int panel_active;
+#endif
 #include "notices_darwin.h"
 #elif defined(_WIN32)
 #include "notices_windows.h"

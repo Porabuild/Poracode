@@ -43,6 +43,17 @@ priv struct KeybindingsHost {
     external: bool = false
 }
 
+priv fn KeybindingsHost.active(host:KeybindingsHost)->bool {
+    !host.suspended && !host.external
+}
+
+priv fn keybindings_sync(host:KeybindingsHost,mut hotkeys:QuickKeys,mut model:ui_app.Model,
+    change:(bool,u32,QuickKey)->bool) {
+    if !host.active() {return}
+    let _=apply_quick_keys(mut hotkeys,model.keys,change)
+    model.quick_hotkeys=hotkeys.active.len().to_u32()
+}
+
 priv struct KeybindingsPumpResult {
     changed: bool = false
     write: Option<ui_app.ShortcutSaveRequest> = .None
@@ -63,28 +74,24 @@ priv fn keybindings_pump(mut host: KeybindingsHost, mut hotkeys: QuickKeys, mut 
     }
     if model.take_keybindings_save() is .Some(req) {
         let candidate = ui_app.ShortcutMap.compile(model.keys.platform, req.entries.clone())
-        let allowed = if host.suspended || host.external {
+        let allowed = if !host.active() {
             quick_bindings(candidate).is_some()
         } else {
             apply_quick_keys(mut hotkeys, candidate, change)
         }
         if !allowed {
             let _ = model.keybindings_save_result(req.revision, ui_app.KeybindingsSaveReply { unavailable: true })
-            if !host.suspended && !host.external {
-                let _ = apply_quick_keys(mut hotkeys, model.keys, change)
-                model.quick_hotkeys = hotkeys.active.len().to_u32()
-            }
+            keybindings_sync(host,mut hotkeys,mut model,change)
             result.changed = true
             return move result
         }
-        if !host.suspended && !host.external { model.quick_hotkeys = hotkeys.active.len().to_u32() }
+        if host.active() { model.quick_hotkeys = hotkeys.active.len().to_u32() }
         result.write = .Some(move req)
         result.changed = true
         return move result
     }
-    if !host.external && suspend==.Some(false) {
-        let _ = apply_quick_keys(mut hotkeys, model.keys, change)
-        model.quick_hotkeys = hotkeys.active.len().to_u32()
+    if host.active() && suspend==.Some(false) {
+        keybindings_sync(host,mut hotkeys,mut model,change)
         result.changed = true
     }
     move result
@@ -115,17 +122,11 @@ priv fn keybindings_apply_reply(host: KeybindingsHost, mut hotkeys: QuickKeys, m
         let parsed: Option<Vec<protocol.Shortcut>> = try protocol.shortcuts(reply.pin)
         if parsed is .Some(bindings) {
             let applied = model.keybindings_save_result(reply.serial, ui_app.KeybindingsSaveReply { ok: true, path: reply.data.clone(), bindings })
-            if !host.suspended && !host.external {
-                let _ = apply_quick_keys(mut hotkeys, model.keys, change)
-                model.quick_hotkeys = hotkeys.active.len().to_u32()
-            }
+            keybindings_sync(host,mut hotkeys,mut model,change)
             return applied
         }
     }
     let rolled = model.keybindings_save_result(reply.serial, ui_app.KeybindingsSaveReply {})
-    if !host.suspended && !host.external {
-        let _ = apply_quick_keys(mut hotkeys, model.keys, change)
-        model.quick_hotkeys = hotkeys.active.len().to_u32()
-    }
+    keybindings_sync(host,mut hotkeys,mut model,change)
     rolled
 }

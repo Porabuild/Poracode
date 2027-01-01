@@ -17,21 +17,25 @@ static int added,com;
 static ITaskbarList3 *bar;
 enum { TRAY_MESSAGE=WM_APP+0x514 };
 
+struct WindowSearch { DWORD pid; HWND found; };
 static BOOL CALLBACK findWindow(HWND hwnd,LPARAM data) {
+    struct WindowSearch *search=(struct WindowSearch *)data;
     DWORD pid=0;
     GetWindowThreadProcessId(hwnd,&pid);
-    if (pid!=(DWORD)data || GetWindow(hwnd,GW_OWNER)) return TRUE;
+    if (pid!=search->pid || GetWindow(hwnd,GW_OWNER)) return TRUE;
     WCHAR title[64];
     if (!GetWindowTextW(hwnd,title,64) || (wcscmp(title,L"Poracode") && wcscmp(title,L"Poracode Nightly"))) return TRUE;
-    mainWindow=hwnd;
+    search->found=hwnd;
     return FALSE;
 }
 uint32_t pc_tray_focus(uint32_t pid) {
-    EnumWindows(findWindow,pid);
-    if (!mainWindow) return 0;
+    struct WindowSearch search={pid,NULL};
+    EnumWindows(findWindow,(LPARAM)&search);
+    if (!search.found) return 0;
     AllowSetForegroundWindow(pid);
     UINT msg=RegisterWindowMessageW(L"Poracode.Blood.Focus");
-    return msg && PostMessageW(mainWindow,msg,0,0);
+    DWORD_PTR ack=0;
+    return msg && SendMessageTimeoutW(search.found,msg,0,0,SMTO_ABORTIFHUNG,500,&ack) && ack==0x5043;
 }
 
 static int dark(const WCHAR *name) {
@@ -72,7 +76,8 @@ static HICON overlay(uint32_t count) {
     info.bmiHeader.biPlanes=1; info.bmiHeader.biBitCount=32;
     DWORD *pixels=NULL;
     HBITMAP image=CreateDIBSection(dc,&info,DIB_RGB_COLORS,(void **)&pixels,NULL,0);
-    HBITMAP mask=CreateBitmap(32,32,1,1,NULL);
+    static const BYTE bits[128]={0};
+    HBITMAP mask=CreateBitmap(32,32,1,1,bits);
     HICON result=NULL;
     if (image && mask) {
         HGDIOBJ old=SelectObject(dc,image);
@@ -117,8 +122,8 @@ static LRESULT CALLBACK messages(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR
         if (standalone) installIcon();
         theme_changed();
     }
-    if (standalone && msg==restartMsg) {added=0;installIcon();pc_tray_badge(badgeCount,0);theme_changed();}
-    if (standalone && msg==focusMsg) {reopen();return 0;}
+    if (standalone && restartMsg && msg==restartMsg) {added=0;installIcon();pc_tray_badge(badgeCount,0);theme_changed();}
+    if (standalone && focusMsg && msg==focusMsg) {return reopen() ? 0x5043 : 0;}
     if (standalone && msg==TRAY_MESSAGE && wp==ni.uID) {
         if (lp==WM_LBUTTONUP || lp==WM_LBUTTONDBLCLK) reopen();
         if (lp==WM_RBUTTONUP && activeMenu) {
@@ -140,7 +145,9 @@ void pc_tray_restore(void) {
 }
 static void platform_start(void) {
     appearance=pc_tray_initial();
-    EnumWindows(findWindow,GetCurrentProcessId());
+    struct WindowSearch search={GetCurrentProcessId(),NULL};
+    EnumWindows(findWindow,(LPARAM)&search);
+    mainWindow=search.found;
     if (!mainWindow || !SetWindowSubclass(mainWindow,messages,1,0) || !standalone) return;
     focusMsg=RegisterWindowMessageW(L"Poracode.Blood.Focus");
     restartMsg=RegisterWindowMessageW(L"TaskbarCreated");
@@ -150,8 +157,11 @@ static void platform_start(void) {
     wcscpy(ni.szTip,nightly ? L"Poracode Nightly" : L"Poracode");
     installIcon();
     com=SUCCEEDED(CoInitializeEx(NULL,COINIT_APARTMENTTHREADED));
-    if (SUCCEEDED(CoCreateInstance(&CLSID_TaskbarList,NULL,CLSCTX_INPROC_SERVER,&IID_ITaskbarList3,(void **)&bar)))
-        ITaskbarList3_HrInit(bar);
+    if (SUCCEEDED(CoCreateInstance(&CLSID_TaskbarList,NULL,CLSCTX_INPROC_SERVER,&IID_ITaskbarList3,(void **)&bar)) &&
+        FAILED(ITaskbarList3_HrInit(bar))) {
+        ITaskbarList3_Release(bar);
+        bar=NULL;
+    }
 }
 uint32_t pc_tray_poll(void) {
     return appearance | (added && activeMenu ? 4u : 0u);
@@ -182,19 +192,27 @@ uint32_t pc_tray_power(uint32_t mask) {
             (mask&2 ? ES_DISPLAY_REQUIRED : 0))) current=mask;
     return current;
 }
-uint32_t pc_tray_login(uint32_t enabled) {
+struct LoginBuffers { WCHAR exe[32768],cmd[32768],old[32768]; };
+static uint32_t sync_login(uint32_t enabled,struct LoginBuffers *buffers) {
     const WCHAR *key=L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
     const WCHAR *name=nightly ? L"PoracodeBloodNightly" : L"PoracodeBlood";
-    WCHAR exe[32768],cmd[32768],old[32768];
+    WCHAR *exe=buffers->exe,*cmd=buffers->cmd,*old=buffers->old;
     DWORD len=GetModuleFileNameW(NULL,exe,32768);
     if (!len || len>=32750) return 0;
     swprintf(cmd,32768,L"\"%ls\" --startup",exe);
-    DWORD size=sizeof old;
+    DWORD size=sizeof buffers->old;
     LSTATUS result=RegGetValueW(HKEY_CURRENT_USER,key,name,RRF_RT_REG_SZ,NULL,old,&size);
     if (!enabled) return result==ERROR_FILE_NOT_FOUND || (result==ERROR_SUCCESS &&
         RegDeleteKeyValueW(HKEY_CURRENT_USER,key,name)==ERROR_SUCCESS);
     if (result==ERROR_SUCCESS && !wcscmp(old,cmd)) return 1;
     return RegSetKeyValueW(HKEY_CURRENT_USER,key,name,REG_SZ,cmd,(DWORD)((wcslen(cmd)+1)*sizeof(WCHAR)))==ERROR_SUCCESS;
+}
+uint32_t pc_tray_login(uint32_t enabled) {
+    struct LoginBuffers *buffers=calloc(1,sizeof *buffers);
+    if (!buffers) return 0;
+    uint32_t ok=sync_login(enabled,buffers);
+    free(buffers);
+    return ok;
 }
 static void platform_stop(void) {
     if (added) Shell_NotifyIconW(NIM_DELETE,&ni);

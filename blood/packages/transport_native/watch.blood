@@ -30,3 +30,7 @@ pub fn Observer.socket(watch: Observer, ws: Socket) -> u32 needs { Network } {
     if ws.reader.start < ws.reader.end { return 2 }
     Network.wait(watch.handle, ws.stream.handle, 0)
 }
+
+pub fn Observer.stream(watch: Observer, s: Stream) -> u32 needs { Network } {
+    Network.wait(watch.handle, s.handle, 0)
+}

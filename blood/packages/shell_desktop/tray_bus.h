@@ -11,15 +11,21 @@ static struct {
     int (*set_method_call_timeout)(Bus *,uint64_t);
     int (*call_method)(Bus *,const char *,const char *,const char *,const char *,void *,Message **,const char *,...);
     int (*match_signal)(Bus *,void **,const char *,const char *,const char *,const char *,BusHandler,void *);
+    int (*get_fd)(Bus *);
+    int (*get_events)(Bus *);
+    int (*queued_read)(Bus *,uint64_t *);
     int (*process)(Bus *,Message **);
     const char *(*message_get_path)(Message *);
     int (*message_read)(Message *,const char *,...);
     int (*message_enter_container)(Message *,char,const char *);
+    int (*message_exit_container)(Message *);
+    int (*message_skip)(Message *,const char *);
     int (*emit_signal)(Bus *,const char *,const char *,const char *,const char *,...);
     Message *(*message_unref)(Message *);
     Bus *(*flush_close_unref)(Bus *);
 } bus;
 static Bus *session,*system_bus;
+static void session_changed(void);
 static unsigned theme;
 static int inhibitors[2]={-1,-1};
 static uint32_t cookie;
@@ -48,15 +54,21 @@ static int changed(Message *msg,void *data,void *error) {
     return 0;
 }
 static void bus_start(void) {
-    static void *lib;
-    if (!lib) lib=dlopen("libsystemd.so.0",RTLD_NOW|RTLD_LOCAL);
-    if (!lib) return;
+    if (!bus.open_user) {
+        static void *lib;
+        if (!lib) lib=dlopen("libsystemd.so.0",RTLD_NOW|RTLD_LOCAL);
+        if (!lib) return;
 #define LOAD_BUS(name) if (!(bus.name=dlsym(lib,"sd_bus_" #name))) return
-    bus.message_get_path=dlsym(lib,"sd_bus_message_get_path");
-    LOAD_BUS(open_user);LOAD_BUS(open_system);LOAD_BUS(set_method_call_timeout);
-    LOAD_BUS(call_method);LOAD_BUS(match_signal);LOAD_BUS(process);LOAD_BUS(message_read);
-    LOAD_BUS(message_enter_container);LOAD_BUS(emit_signal);LOAD_BUS(message_unref);LOAD_BUS(flush_close_unref);
-    if (standalone && bus.open_system(&system_bus)>=0) bus.set_method_call_timeout(system_bus,300000);
+        bus.queued_read=dlsym(lib,"sd_bus_get_n_queued_read");
+        LOAD_BUS(get_events);LOAD_BUS(get_fd);LOAD_BUS(open_system);LOAD_BUS(set_method_call_timeout);
+        LOAD_BUS(call_method);LOAD_BUS(match_signal);LOAD_BUS(process);LOAD_BUS(message_read);
+        LOAD_BUS(message_enter_container);LOAD_BUS(emit_signal);LOAD_BUS(message_unref);
+        LOAD_BUS(flush_close_unref);LOAD_BUS(message_get_path);
+        LOAD_BUS(message_exit_container);LOAD_BUS(message_skip);
+        LOAD_BUS(open_user);
+#undef LOAD_BUS
+    }
+    if (standalone && !system_bus && bus.open_system(&system_bus)>=0) bus.set_method_call_timeout(system_bus,300000);
     if (session || bus.open_user(&session)<0) return;
     bus.set_method_call_timeout(session,300000);
     bus.match_signal(session,NULL,PORTAL,"SettingChanged",changed,NULL);
@@ -69,6 +81,7 @@ void pc_tray_badge(uint32_t count,uint32_t alert) {
     bus.emit_signal(session,"/com/poracode/Blood","com.canonical.Unity.LauncherEntry","Update","sa{sv}",
         nightly ? "application://poracode-nightly.desktop" : "application://poracode.desktop",
         3,"count","x",(int64_t)count,"count-visible","b",count!=0,"urgent","b",alert!=0);
+    session_changed();
 }
 
 static int hold_logind(unsigned channel) {
@@ -83,15 +96,19 @@ static int hold_logind(unsigned channel) {
     return held;
 }
 uint32_t pc_tray_power(uint32_t mask) {
+    int transaction=0;
     if (session && cookie && !(mask&2)) {
+        transaction=1;
         if (bus.call_method(session,SAVER,"UnInhibit",NULL,NULL,"u",cookie)>=0) cookie=0;
     }
     if (session && !cookie && (mask&2) && inhibitors[1]<0) {
+        transaction=1;
         Message *reply=NULL;
         if (bus.call_method(session,SAVER,"Inhibit",NULL,&reply,"ss","Poracode","Poracode is active")>=0)
             bus.message_read(reply,"u",&cookie);
         bus.message_unref(reply);
     }
+    if (transaction) session_changed();
     unsigned actual=cookie ? 2 : 0;
     for (unsigned i=0;i<2;i++) {
         if (!(mask&(1u<<i)) && inhibitors[i]>=0) {close(inhibitors[i]);inhibitors[i]=-1;}

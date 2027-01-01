@@ -46,6 +46,9 @@ pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u3
     let out = std.sync.Channel.new<Delivery>(32)
     defer { std.sync.Channel.release(move out) }
     defer { std.sync.Channel.release(move inbox) }
+    let device=transport_native.Watch.open(0,0)?
+    defer {transport_native.Watch.close(move device)}
+    let device_events=device.observer()
     let jobs=std.sync.Channel.new<DeviceJob>(16)
     defer { std.sync.Channel.release(move jobs) }
     let files=file_store()
@@ -71,19 +74,21 @@ pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u3
     defer {let _=std.sync.Mutex.into_inner(move recorder)}
     let initial_box=std.sync.Mutex.new<Vec<u8>>(move initial_stdin)
     defer {let _=std.sync.Mutex.into_inner(move initial_box)}
+    let local=tray.local
     let observer = watch.observer()
     scope {
         let watchdog = fork { parent_worker(managed_active, handle, parent_events, out, finished) }
         let work = fork { worker(handle, observer, inbox, out,files) }
-        let storage = fork { device_worker(handle,base,jobs,out,control,files) }
+        let storage = fork { device_worker(handle,base,device_events,local,jobs,out,control,files) }
         let feedback=fork {feedback_worker(handle,reports,out,feedback_files)}
         let dictation=fork {speech_worker(handle,speech,out,recorder)}
         let stdin_ctrl=fork {managed_stdin_worker(handle,stdin_gate,initial_box,initial_eof,out)}
-        let status = pump(mut sh, mut model, mut tray, base, dry, managed_active, watch, inbox, out,jobs,files,feedback_files,reports,source,speech,recorder,local_path(assets,"notification.mp3"))
+        let status = pump(mut sh, mut model, mut tray, base, dry, managed_active, watch, device, inbox, out,jobs,files,feedback_files,reports,source,speech,recorder,local_path(assets,"notification.mp3"))
         recorder.with {mut current=>current.active=0}
         if stdin_gate != 0 { ManagedStdin.signal(stdin_gate) }
         speech.close()
         jobs.close()
+        device.signal()
         reports.close()
         inbox.close()
         out.close()

@@ -21,13 +21,8 @@ priv fn windows_read(control:std.sync.Mutex<Option<DesktopChannel>>,move rejecte
     id:str,method:str,fields:str) -> Delivery needs {transport_native.Network,std.sys.Clock} {
     if !(std.os.target() is .Windows) {return move rejected}
     let body="{\"id\":${std.json.encode(id)},\"type\":${std.json.encode(method)},\"payload\":$fields}"
-    control.with {mut socket=>
-        let .Some(channel)=socket.take() else {return rejected.clone()}
+    with_channel(control,rejected) {mut channel=>
         let result:Option<str>=try request(mut channel,id,"call-supervisor",body)
-        match std.mem.replace(mut socket,.Some(move channel)) {
-            .Some(stale)=>close_channel(move stale)
-            .None=>()
-        }
         let .Some(response)=result else {return rejected.clone()}
         Delivery {status:200,data:move response,..rejected.clone()}
     }

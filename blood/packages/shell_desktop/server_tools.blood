@@ -23,13 +23,8 @@ priv fn server_permissions(mut channel:DesktopChannel,job:state.ToolAccessJob) -
 priv fn tool_permissions(control:std.sync.Mutex<Option<DesktopChannel>>,job:state.ToolAccessJob) -> Delivery
     needs {transport_native.Network,std.sys.Clock} {
     let rejected=Delivery {epoch:0,serial:job.id,status:503,tool_access:true}
-    control.with {mut socket=>
-        let .Some(channel)=socket.take() else {return rejected.clone()}
+    with_channel(control,rejected) {mut channel=>
         let result:Option<Delivery>=try server_permissions(mut channel,job)
-        match std.mem.replace(mut socket,.Some(move channel)) {
-            .Some(stale)=>close_channel(move stale)
-            .None=>()
-        }
         result??rejected.clone()
     }
 }

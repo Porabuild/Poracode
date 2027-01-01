@@ -32,14 +32,7 @@ priv fn native_edit_open(mut m:ui_app.Model,scene:ui.Scene<ui_app.Msg>,x:f32,y:f
         }
         for f in scene.slab.v.fields {
             if f.id!=id || f.value_len>1048576 {continue}
-            let i=f.node.to_u64()
-            let decl=scene.slab.v.decl
-            if i>=decl.len() || decl.id[i]!=id || f.value_len>decl.text_len[i] {return ui.Id.none()}
-            let start=decl.text_at[i].to_u64()
-            let end=start+f.value_len.to_u64()
-            if end>decl.bytes.len() {return ui.Id.none()}
-            let value=std.text.from_utf8_slice(decl.bytes[start..end])??""
-            if value.len()!=f.value_len.to_u64() {return ui.Id.none()}
+            let .Some(value)=declared_value(scene,f) else {return ui.Id.none()}
             let field=native_edit_candidate(value,f.selection,"${id.bits}-${f.text_rev}",f.read_only)
             let cmds=ui.Cmds.new<ui_app.Msg>()
             m.edit_menu_event(.Open {input:protocol.EditContextInput {
@@ -68,8 +61,8 @@ priv fn native_edit_input(mut m:ui_app.Model,mut scene:ui.Scene<ui_app.Msg>,even
     ui.Id.none()
 }
 
-priv fn native_edit_apply(mut m:ui_app.Model,mut scene:ui.Scene<ui_app.Msg>,mut sh:ui.Window,
-    command:str,text:str,start:u64=0,end:u64=0) -> bool needs {ui.WindowHost} {
+priv fn native_edit_apply(mut m:ui_app.Model,mut scene:ui.Scene<ui_app.Msg>,
+    read:()->str,write:(str)->bool,command:str,text:str,start:u64=0,end:u64=0) -> bool {
     let session=m.edit_menu.view()
     if !state.edit_actions_owner_matches(session.owner,m.edit_menu_owner()) {return false}
     let .Some(live)=session.live else {return false}
@@ -77,13 +70,19 @@ priv fn native_edit_apply(mut m:ui_app.Model,mut scene:ui.Scene<ui_app.Msg>,mut 
     let f=scene.slab.v.fields[i]
     let id=f.id
     let multiline=f.kind is .MultiLine
-    let selection=f.selection
     let rev=f.text_rev
-    let value=live.value
+    let .Some(value)=declared_value(scene,f) else {return false}
+    // Select-all and restored selections take effect in the same turn,
+    // before the next scene declaration. Replace already updated live.value.
+    if command!="replace" && value!=live.value {return false}
+    let a=protocol.edit_actions_utf16_to_byte(value,if command=="replace" {start} else {live.start})
+    let b=protocol.edit_actions_utf16_to_byte(value,if command=="replace" {end} else {live.end})
+    let selection=if live.direction=="backward" {ui.doc.Selection {anchor:b,caret:a}}
+        else {ui.doc.Selection {anchor:a,caret:b}}
     if command=="copy" || command=="cut" {
         let left=std.num.min(selection.anchor,selection.caret)
         let right=std.num.max(selection.anchor,selection.caret)
-        if left>=right || right>value.len() || !sh.clipboard_write(value[left..right]) {return false}
+        if left>=right || right>value.len() || !write(value[left..right].clone()) {return false}
         if command=="copy" {return true}
     }
     let change=ui.FieldChange {operation:.Select,selection,basis:.Some(rev)}
@@ -92,17 +91,13 @@ priv fn native_edit_apply(mut m:ui_app.Model,mut scene:ui.Scene<ui_app.Msg>,mut 
         "redo"=>change.operation=.Redo
         "delete"|"cut"=>change.operation=.Cut
         "paste"=>{
-            let pasted=sh.clipboard_read()??""
+            let pasted=read()
             if pasted.is_empty() {return false}
             change.operation=.Paste
             change.text=move pasted
         }
         "selectAll"=>change.selection=ui.doc.Selection {anchor:0,caret:f.value_len.to_u64()}
         "replace"=>{
-            let at=declared_value(scene,i)
-            if at.len()!=f.value_len.to_u64() {return false}
-            change.selection=ui.doc.Selection {anchor:protocol.edit_actions_utf16_to_byte(at,start),
-                caret:protocol.edit_actions_utf16_to_byte(at,end)}
             change.operation=if text.is_empty() {.Cut} else {.Paste}
             change.text=text.clone()
         }
@@ -112,13 +107,12 @@ priv fn native_edit_apply(mut m:ui_app.Model,mut scene:ui.Scene<ui_app.Msg>,mut 
     if multiline {m.edit_document(id,change)} else {scene.edit_field(mut m,id,change)}
 }
 
-priv fn declared_value(scene:ui.Scene<ui_app.Msg>,i:u64) -> str {
-    let f=scene.slab.v.fields[i]
+priv fn declared_value(scene:ui.Scene<ui_app.Msg>,f:ui.engine.FieldBinding) -> Option<str> {
     let node=f.node.to_u64()
     let decl=scene.slab.v.decl
-    if node>=decl.len() || decl.id[node]!=f.id || decl.text_len[node]<f.value_len {return ""}
+    if node>=decl.len() || decl.id[node]!=f.id || decl.text_len[node]<f.value_len {return .None}
     let start=decl.text_at[node].to_u64()
     let end=start+f.value_len.to_u64()
-    if end>decl.bytes.len() {return ""}
-    std.text.from_utf8_slice(decl.bytes[start..end])??""
+    if end>decl.bytes.len() {return .None}
+    try std.text.from_utf8_slice(decl.bytes[start..end])
 }

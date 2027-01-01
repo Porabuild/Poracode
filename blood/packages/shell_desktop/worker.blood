@@ -1,6 +1,6 @@
 namespace shell_desktop
 
-priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str, dry:bool, delegated: bool, watch: transport_native.Watch,
+priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str, dry:bool, delegated: bool, watch: transport_native.Watch, device:transport_native.Watch,
     inbox: std.sync.Channel<LinkTask>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>,
     files:std.sync.Mutex<LocalFiles>,feedback_files:std.sync.Mutex<FeedbackFiles>,reports:std.sync.Channel<FeedbackJob>,source:SpeechRequest,speech:std.sync.Channel<SpeechRequest>,
     recorder:std.sync.Mutex<SpeechControl>,sound:str) -> u8
@@ -34,7 +34,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str
     let reading_notes=false
     let font_request=0u64
     while sh.is_open() {
-        let changed=out.len()>0
+        let changed=false
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
             if tray.local && reply.policy is .Some(settings) {
@@ -45,11 +45,11 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str
                 tray.retry=0
             }
             if reply.policy_read {
-                tray.read=false
+                tray.policy_ready=true
                 tray.activity=reply.activity
-                tray.poll=std.sys.Clock.now()/1000000+1000
                 continue
             }
+            changed=true
             if reply.listener is .Some(kind) {
                 if listener_reply(mut model,reply,kind) {scene.invalidate()}
                 continue
@@ -220,7 +220,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str
             if model.gh_actions.open {model.gh_actions.set_notice(model.catalog.text("Error").to_owned(),true)}
             scene.invalidate()
         }
-        if drain_edit_menu(mut model, mut sh,mut scene) {scene.invalidate()}
+        if drain_edit_menu(mut model,mut scene,{=>sh.clipboard_read()??""},{text=>sh.clipboard_write(text)}) {scene.invalidate()}
         if !model.selection.source.is_empty() {
             let text = std.mem.replace(mut model.selection.source,"")
             let serial = model.selection.serial
@@ -314,7 +314,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str
         if model.releases.reload {
             if reading_notes || jobs.try_send(.Releases).is_ok() { reading_notes=true; model.releases.reload=false }
         }
-        if !dry && tray_tick(mut tray,mut model,mut sh,hotkeys.accelerator,std.sys.Clock.now()/1000000,jobs) {
+        if !dry && tray_tick(mut tray,mut model,mut sh,hotkeys.accelerator,std.sys.Clock.now()/1000000) {
             scene.invalidate()
             quick.scene.invalidate()
         }
@@ -406,12 +406,14 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str
             sandbox_origin=.None
             sandbox_epoch=0
         }
-        let due=quick_wait(quick_wait(model.deadline(),quick_deadline(quick,model)),quick_wait(tray.due,quick_wait(tray.retry,tray.poll)))
+        // The pump is the only producer. Coalesce all enqueues in this
+        // frame into one wake, after the last job and before blocking.
+        if tray.local && jobs.len()>0 {device.signal()}
+        let due=quick_wait(quick_wait(model.deadline(),quick_deadline(quick,model)),tray_deadline(tray))
         let wait = if changed_news || out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
             else { due.saturating_sub(std.sys.Clock.now()/1000000) }
         for i in 0..events.len() {events[i].kind=0}
-        let interval=if model.platform=="linux" && !dry {std.num.min(wait,100u64)} else {wait}
-        let alive=sh.poll_inputs(interval, mut events, mut scene, mut model, ui.OutlineText {})
+        let alive=sh.poll_inputs(wait, mut events, mut scene, mut model, ui.OutlineText {})
         if !tray_events(mut tray,mut model,mut sh,events,alive) {break}
         let edit=native_edit_input(mut model,mut scene,events)
         if !edit.is_none() {edit_focus=edit}

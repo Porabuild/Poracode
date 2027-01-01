@@ -2,6 +2,7 @@ namespace shell_desktop
 
 // Project this subset only on the private owner channel. Even a fully
 // paired remote workspace cannot install a login item on this machine.
+@derive(Eq)
 priv struct DesktopPolicy {
     close_to_tray:bool=true
     login:Option<bool>=.None
@@ -26,32 +27,43 @@ priv fn desktop_policy(raw:str) -> DesktopPolicy {
     }
 }
 
-priv fn policy_read(refresh:bool,control:std.sync.Mutex<Option<DesktopChannel>>) -> Delivery
-    needs {transport_native.Network,std.sys.Clock} {
-    let reply=Delivery {epoch:0,serial:0,status:503,policy_read:true}
-    control.with {mut socket=>
-        let .Some(channel)=socket.take() else {return}
-        let data:Option<str>=if refresh || channel.activity.refresh {
-            channel.activity.refresh=false
-            let raw:Option<str>=try snapshot(mut channel,"desktop-policy")
-            if raw.is_none() {channel.activity.refresh=true}
-            move raw
-        } else {
-            let polled:Option<()>=try poll_activity(mut channel)
-            if polled.is_none() {channel.activity=DesktopActivity {refresh:true}}
-            .None
-        }
-        reply.activity=native_activity(channel.activity)
-        match std.mem.replace(mut socket,.Some(move channel)) {
-            .Some(stale)=>close_channel(move stale)
-            .None=>()
-        }
-        if data is .Some(doc) && (try protocol.field_json(std.json.Cursor.new(doc),"settings")) is .Ok(raw) {
-            reply.policy=.Some(desktop_policy(raw))
-            reply.status=200
-        }
+priv struct DeviceProjection {
+    policy:Option<DesktopPolicy>=.None
+    activity:KeepAwakeActivity=KeepAwakeActivity {}
+}
+
+priv fn policy_change(mut last:DeviceProjection,policy:DesktopPolicy,activity:KeepAwakeActivity) -> Option<Delivery> {
+    let changed=if last.policy is .Some(previous) {previous!=policy} else {true}
+    if !changed && last.activity==activity {return .None}
+    last.activity=activity
+    if changed {last.policy=.Some(policy.clone())}
+    .Some(Delivery {epoch:0,serial:0,status:200,policy_read:true,activity,
+        policy:if changed {.Some(policy.clone())} else {.None}})
+}
+
+// Check the projection before sleeping. An unrelated RPC may already have
+// consumed activity or settings events while waiting for its own reply.
+priv fn device_wait(control:std.sync.Mutex<Option<DesktopChannel>>,watch:transport_native.Observer,
+    mut last:DeviceProjection) -> Delivery needs {transport_native.Network,std.sys.Clock} {
+    let lost=Delivery {epoch:0,serial:0,status:0}
+    with_channel(control,lost) {mut channel=>
+        let current=native_activity(channel.activity)
+        if policy_change(mut last,channel.activity.policy,current) is .Some(update) {return move update}
+        let again=Delivery {epoch:0,serial:0,status:204}
+        let event=watch.stream(channel.stream)
+        if event==1 {return move again}
+        if event!=2 {return lost.clone()}
+        let data:Option<str>=try frame(mut channel.stream,std.sys.Clock.now())
+        let .Some(raw)=data else {return lost.clone()}
+        let _=try activity_event(mut channel.activity,std.json.Cursor.new(raw))
+        move again
     }
-    move reply
+}
+
+priv fn desktop_focus_allowed(args:[str])->bool {
+    let o:Option<poraui.capture.Options>=try poraui.capture.Options.parse(desktop_args(args),"workspace")
+    if o is .Some(options) {return !options.offscreen()}
+    false
 }
 
 priv fn login_sync(mut applied:Option<bool>,requested:Option<bool>,allowed:bool,write:(bool)->bool) -> bool {
