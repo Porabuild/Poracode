@@ -15,7 +15,7 @@ function inOrder(text, ...parts) {
   }
 }
 
-test("mstsc starts only once Remote Desktop listens", () => {
+void test("mstsc starts only once Remote Desktop listens", () => {
   inOrder(
     setup,
     "Start-Service TermService",
@@ -25,12 +25,12 @@ test("mstsc starts only once Remote Desktop listens", () => {
   );
 });
 
-test("cmdkey gets a password without '/' and its failure stops the sign-in", () => {
+void test("cmdkey gets a password without '/' and its failure stops the sign-in", () => {
   assert.match(setup, /\$password = \[Convert\]::ToHexString\(/u);
   inOrder(setup, "/pass:$password\n", "if ($LASTEXITCODE) { throw", "Start-Process mstsc");
 });
 
-test("a failed sign-in is described, then cleaned up without ending the runner session", () => {
+void test("a failed sign-in is described, then cleaned up without ending the runner session", () => {
   inOrder(
     setup,
     "try {",
