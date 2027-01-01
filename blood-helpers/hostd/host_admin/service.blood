@@ -12,6 +12,7 @@ pub struct HostAdminService {
     pub db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
     pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
     pub settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>
+    pub runs: std.sync.Shared<std.sync.Mutex<RunRegistry>>
     pub exports: std.sync.Shared<std.sync.Mutex<ExportRegistry>>
 }
 
@@ -44,6 +45,7 @@ pub fn HostAdminService.new(
         db,
         bus,
         settings,
+        runs: std.sync.Shared.new_mutex(RunRegistry {}),
         exports: std.sync.Shared.new_mutex(ExportRegistry.new()),
     })
 }
@@ -61,6 +63,7 @@ pub fn HostAdminService.share(svc: HostAdminService) -> HostAdminService {
         db: svc.db.share(),
         bus: svc.bus.share(),
         settings: svc.settings.share(),
+        runs: svc.runs.share(),
         exports: svc.exports.share(),
     }
 }
@@ -71,6 +74,7 @@ pub fn HostAdminService.release(move svc: HostAdminService) {
     std.sync.Shared.release_mutex(move svc.db)
     std.sync.Shared.release_mutex(move svc.bus)
     std.sync.Shared.release_mutex(move svc.settings)
+    std.sync.Shared.release_mutex(move svc.runs)
     std.sync.Shared.release_mutex(move svc.exports)
 }
 
@@ -108,8 +112,8 @@ pub fn HostAdminService.execute_command(
 
         "providers-inventory" => handle_providers_inventory(svc, command),
         "providers-list" => live_providers(svc, command),
-        "providers-catalog" => .Err(supervisor_unavailable("listAcpRegistry")),
-        "providers-install" => handle_providers_install(command),
+        "providers-catalog" => provider_catalog(svc),
+        "providers-install" => handle_providers_install(svc, command),
         "providers-drivers" => handle_providers_drivers(),
         "providers-check-add" => handle_providers_check_add(svc, command),
         "providers-add" => handle_providers_add(svc, command),
@@ -144,7 +148,7 @@ pub fn HostAdminService.execute_command(
         "auth-read" | "auth-write" | "auth-close" => handle_auth(svc, action, command),
 
         _ => if action.starts_with("run-") {
-            handle_runs_stub(action, command)
+            handle_runs(svc, action, command, now_ms)
         } else {
             .Err("Unsupported admin action '$action'.")
         }
@@ -187,6 +191,16 @@ pub fn HostAdminService.execute_validated(
     now_ms: u64
 ) -> hostdb.J
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    // Control advertises ready before executor recovery and the supervisor
+    // worker start. Wait for admission before dispatch, never replay a write.
+    let delay: i32 = 1
+    while (svc.owner.with_mutex { mut state => !state.supervisor.online && state.supervisor.next == 0 }) {
+        if hostd_core.now_unix_ms().saturating_sub(now_ms) >= 5000 {
+            return admin_error_result(admin_version, "Supervisor unavailable.")
+        }
+        let _ = hostd_core.SignalNative.wait(delay)
+        delay = std.num.min(delay * 2, 16i32)
+    }
     match svc.execute_command(command, endpoint_override, now_ms) {
         .Ok(data) => admin_ok_result(admin_version, move data),
         .Err(msg) => admin_error_result(admin_version, msg),

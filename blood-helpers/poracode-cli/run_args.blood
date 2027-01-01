@@ -40,7 +40,7 @@ priv fn run_target(g: Given, here: bool) -> (str, bool) needs { Os } fails { Fai
     if directory.is_none() && (g.has("project") || !here) { return (g.text("project") ?? "", false) }
     let path = resolved_path(directory ?? "")?
     if g.has("wsl") || in_wsl(path) { fail Failure { text: NATIVE_ONLY } }
-    (path, true)
+    (project_path(path), true)
 }
 
 // The task without its prompt, or the question for the choices of a provider.

@@ -1,0 +1,191 @@
+namespace hostd_admin
+
+priv fn enqueue_event(mut job: ControlledRun, move event: hostdb.J) -> bool {
+    let size = event.serde().len()
+    if job.queued + size > HOST_RUN_BUFFER_BYTES - HOST_RUN_CHUNK_BYTES || job.events.len() >= 4096 { return false }
+    job.queued += size
+    job.events.push_back((move event, size))
+    true
+}
+
+priv fn queue_delta(mut job: ControlledRun, ev: hostdb.J) -> bool {
+    let id = ev.text_at("itemId")
+    if !hostd_core.valid_utf16_bounded(id, 200) { return false }
+    let text = ev.text_at("delta")
+    let at: u64 = 0
+    while at < text.len() {
+        // Limit by bytes too, so even escaped control characters fit a page.
+        let end = std.num.min(at + 4096, text.len())
+        while end < text.len() && (text.byte(end) & 192) == 128 { end -= 1 }
+        let piece = hostdb.record([("type", .Str("text.delta")), ("itemId", .Str(id.clone())),
+            ("text", .Str(text[at..end].clone())), ("replace", .Bool(at == 0 && ev.is_true("replace")))])
+        if !enqueue_event(mut job, move piece) { return false }
+        at = end
+    }
+    true
+}
+
+priv fn observe_run(mut job: ControlledRun, events: Vec<hostd_transport.BusEvent>) -> str {
+    if job.cancelled { return "cancelled" }
+    for frame in events {
+        if frame.event_type != "thread-runtime-event" && frame.event_type != "thread-exited" && frame.event_type != "thread-state" { continue }
+        let .Some(body) = hostdb.read_json(frame.payload_json) else { continue }
+        if !body.same_as("threadId", job.metadata, "threadId") { continue }
+        if frame.event_type == "thread-exited" || body.is_text("status", "error") { return "failed" }
+        let ev = body.copy_at("event")
+        match ev.text_at("type") {
+            "content.delta" => {
+                if (ev.is_text("stream", "command_output") || ev.is_text("stream", "file_change_output")) &&
+                    !observe_tool(mut job, ev) { return "overflow" }
+                if ev.is_text("stream", "assistant_text") && !queue_delta(mut job, ev) { return "overflow" }
+            },
+            "item.started" | "item.updated" | "item.completed" => {
+                if !observe_tool(mut job, ev) { return "overflow" }
+            },
+            "error" => return "failed",
+            "turn.completed" => {
+                if ev.is_text("state", "completed") { return "completed" }
+                if ev.is_text("state", "interrupted") || ev.is_text("state", "cancelled") { return "cancelled" }
+                return "failed"
+            },
+            "request.opened" | "request.required" => {
+                let payload = ev.copy_at("payload")
+                let request = hostdb.record([("type", .Str("request.required")),
+                    ("requestType", .Str(take_chars(opt_str(ev, "requestType") ?? "unknown", 100))),
+                    ("summary", .Str(take_chars(opt_str(payload, "summary") ?? "Provider input required.", 1000)))])
+                if !enqueue_event(mut job, move request) { return "overflow" }
+                return "blocked"
+            },
+            _ => (),
+        }
+    }
+    ""
+}
+
+// The owner publishes runtime events after applying them to the database.
+// Capture the cursor before launch, including a turn that finishes before
+// startThread returns. Eviction or a missing completion is never success.
+priv fn follow_turn(svc: HostAdminService, id: str, initial: u64, epoch: str)
+    -> str needs { std.sys.Clock, hostd_core.SignalNative } {
+    let after = initial
+    loop {
+        if !(svc.owner.with_mutex { mut owner => owner.supervisor.online }) { return "failed" }
+        let plan = svc.bus.with_mutex { mut bus => bus.replay_after(after, epoch) }
+        let .Replay(events) = plan else { return "overflow" }
+        if !events.is_empty() { after = events[events.len() - 1].seq }
+        let now = hostd_core.now_unix_ms()
+        let state = svc.runs.with_mutex { mut reg => {
+            let .Some(job) = reg.jobs.remove(id) else { return "cancelled" }
+            defer reg.jobs.insert(id.clone(), move job)
+            if now.saturating_sub(job.touched) >= RUN_LEASE_MS { return "cancelled" }
+            observe_run(mut job, events)
+        } }
+        if !state.is_empty() { return state }
+        let _ = hostd_core.SignalNative.wait(12)
+    }
+}
+
+priv fn history_saved(svc: HostAdminService, tid: str) -> bool needs { hostdb.Engine } {
+    svc.db.with_mutex { mut db => {
+        let .Ok((gap, _)) = try db.read_runtime_gap_and_notice(tid) else { return false }
+        if gap.is_some() { return false }
+        let args = hostdb.record([("id", .string(tid))])
+        db.exec_op_code("read_thread", move args) is .Ok(saved) && saved.is_text("id", tid)
+    } }
+}
+
+priv fn check_launch(svc: HostAdminService, launch: hostdb.J) -> Result<(), str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let project = run_project(svc, launch.text_at("projectId"), launch.text_at("agentKind"))?
+    if !project.copy_at("location").same_as("path", launch, "worktreePath") { return .Err("Project location changed.") }
+    let tid = launch.text_at("threadId")
+    if launch.is_true("createIfMissing") {
+        if !run_record(svc, "read_thread", tid)?.is_null() { return .Err("Session already exists.") }
+    } else {
+        let saved = resume_target(svc, tid)?
+        for key in ["agentKind", "projectId", "config"] {
+            if saved.copy_at(key).serde() != launch.copy_at(key).serde() { return .Err("Saved session changed.") }
+        }
+    }
+    .Ok(())
+}
+
+priv fn launch_turn(svc: HostAdminService, body: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let pid = body.text_at("projectId")
+    let admitted = svc.owner.with_mutex { mut state => state.try_prepare_in_project(pid) }
+    if !admitted { return .Err(hostd_repositories.domain_err(409, "project_removing", "This project is being removed.")) }
+    defer svc.owner.with_mutex { mut state => state.release_prepare_in_project(pid) }
+    let launch = body.clone()
+    if body.has("repositories") {
+        launch.drop("repositories")
+        launch = match make_checkouts(svc, launch, body.copy_at("repositories")) {
+            .Ok(prepared) => prepared,
+            .Err(msg) => return .Err(hostd_repositories.domain_err(400, "invalid_repository", msg)),
+        }
+    }
+    hostd_repositories.call_owner(svc.owner, "startThread", launch)
+}
+
+priv fn start_run(svc: HostAdminService, id: str, now: u64) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let admission: Result<hostdb.J, str> = svc.runs.with_mutex { mut reg => {
+        prune_runs(mut reg, now)
+        let .Some(job) = reg.jobs.remove(id) else { return .Err(UNKNOWN_RUN_ERR) }
+        defer reg.jobs.insert(id.clone(), move job)
+        if job.started { return .Err("This run was already submitted or cancelled. A provider was not launched again.") }
+        job.started = true
+        job.touched = now
+        .Ok(job.launch.clone())
+    } }
+    let launch = admission?
+    let tid = launch.text_at("threadId")
+    let (after, epoch) = svc.bus.with_mutex { mut bus => (bus.current_seq(), bus.epoch.clone()) }
+    let reason = ""
+    let state = "failed"
+    let confirmed = true
+    let committed = false
+    if check_launch(svc, launch) is .Err(message) {
+        reason = take_chars(redact_diagnostic_line(message), 900)
+    } else if (svc.runs.with_mutex { mut reg => reg.jobs.get_view(id) is .Some(job) && job.cancelled }) {
+        state = "cancelled"
+    } else {
+        match launch_turn(svc, launch) {
+            .Err(err) => {
+                // A rejected resume can belong to another client. Never close its runtime.
+                confirmed = err.code != "command_outcome_uncertain"
+                reason = take_chars(redact_diagnostic_line(err.message), 900)
+            },
+            .Ok(started) => {
+                confirmed = false
+                if started.is_true("ok") && started.is_text("threadId", tid) && opt_str(started, "terminalInstanceId").is_some() {
+                    state = follow_turn(svc, id, after, epoch)
+                    // Scope close to the exact instance that accepted this prompt.
+                    let close = hostdb.record([("threadId", .Str(tid.clone())),
+                        ("terminalInstanceId", started.copy_at("terminalInstanceId"))])
+                    confirmed = call_supervisor(svc, "closeThreadConfirmed", close) is .Ok(.Bool(true))
+                    committed = history_saved(svc, tid)
+                }
+                if state == "overflow" { state = "failed"; reason = "CLI run output exceeded the available buffer." }
+                if !confirmed || !committed { state = "failed"; reason = "The CLI run did not confirm matching output, history and retirement." }
+            },
+        }
+    }
+    let result = hostdb.record([("type", .Str("run.finished")), ("state", .Str(state)),
+        ("historyCommitted", .Bool(committed)), ("retirementConfirmed", .Bool(confirmed))])
+    if !reason.is_empty() { result.set_text("error", reason) }
+    svc.runs.with_mutex { mut reg => {
+        let .Some(job) = reg.jobs.remove(id) else { return .Err(UNKNOWN_RUN_ERR) }
+        defer reg.jobs.insert(id.clone(), move job)
+        job.finished = true
+        job.confirmed = confirmed
+        job.touched = hostd_core.now_unix_ms()
+        let out = job.metadata.clone()
+        out.set("result", result.clone())
+        let size = result.serde().len()
+        job.queued += size
+        job.events.push_back((result.clone(), size))
+        .Ok(out)
+    } }
+}

@@ -31,7 +31,7 @@ pub fn resolved_path(path: str) -> str needs { Os } fails { Failure } {
     out
 }
 
-priv fn physical_profile(profile: str) -> str needs { Os } fails { Failure } {
+pub fn physical_profile(profile: str) -> str needs { Os } fails { Failure } {
     if !absolute(profile) { fail Failure { text: "Poracode profile namespaces must be absolute paths." } }
     let place = resolved_path(profile)?
     let tail: Vec<str> = []
@@ -86,25 +86,50 @@ priv fn read_private(path: str, lease: str, limit: u64) -> Option<std.bytes.Byte
     if data.len() > limit { .None } else { .Some(data) }
 }
 
-priv fn live_generation(paths: ProfilePaths) -> Option<str> needs { Os } {
+// A Rust owner may publish the logical spelling of an ancestor (e.g.
+// /tmp on macOS). Resolve ancestors only, never a redirected root or lease.
+priv fn same_record_path(path: str, expected: str) -> bool needs { Os } {
+    if path == expected { return true }
+    if !absolute(path) || path.contains("\0") || file_name(path) != file_name(expected) { return false }
+    let .Some(dir) = parent(path) else { return false }
+    let actual: Option<str> = try canonical_plain(dir)
+    actual.is_some() && actual == parent(expected)
+}
+
+priv fn matches_owner(record: Json, paths: ProfilePaths, unnamed: bool) -> bool needs { Os } {
+    same_record_path(record.text("dataRoot") ?? "", paths.root) &&
+        ((unnamed && record.is("profileNamespace", UNNAMED)) ||
+            same_record_path(record.text("profileNamespace") ?? "", paths.profile))
+}
+
+priv fn live_lease(paths: ProfilePaths) -> Option<Json> needs { Os } {
     let text: Option<str> = try read_metadata(paths.record, 65536)
     let record: Option<Json> = try parse(text?)
     let owner = record?
-    if !owner.counts("formatVersion", 1) || !owner.is("profileNamespace", paths.profile) || !owner.is("dataRoot", paths.root) || (owner.count("pid") ?? 0) == 0 { return .None }
+    if !owner.counts("formatVersion", 1) || !matches_owner(owner, paths, false) || (owner.count("pid") ?? 0) == 0 { return .None }
     let kind = owner.text("kind")?
     let phase = owner.text("phase")?
     let active = phase == "preparing" || phase == "ready" || phase == "staging-import"
     if (kind != "desktop" && kind != "headless") || !active || owner.text("startedAt").is_none() { return .None }
-    owner.text("generation")
+    .Some(owner)
+}
+
+pub fn Link.started_by(link: Link, pid: u32) -> bool needs { Os } {
+    let .Some(owner) = live_lease(link.paths) else { return false }
+    if !owner.is("generation", link.generation) { return false }
+    let child = owner.count("pid") ?? 0
+    if child == 0 || child > 4294967295 { return false }
+    child == pid.to_u64() || parent_pid(child.to_u32()) == .Some(pid)
 }
 
 priv fn control_of(paths: ProfilePaths) -> Option<Control> needs { Os } {
-    let shape = Shape.Fields([part("formatVersion", .Number(1)), part("profileNamespace", .OneOf([paths.profile.clone(), UNNAMED])), part("dataRoot", exactly(paths.root)),
+    let shape = Shape.Fields([part("formatVersion", .Number(1)), part("profileNamespace", some_text()), part("dataRoot", some_text()),
         part("ownerGeneration", .Matches(.Uuid)), part("token", .Matches(.Token)),
         part("transport", .Fields([part("kind", exactly("http-loopback")), part("port", .Count(1, 65535))]))])
     let record = fit(shape, parse_record(read_private(join(paths.root, CONTROL_FILE), paths.lease, CONTROL_LIMIT)?)?)?
+    if !matches_owner(record, paths, true) { return .None }
     let generation = record.text("ownerGeneration")?
-    if live_generation(paths) != Option.Some(generation.clone()) { return .None }
+    if !live_lease(paths)?.is("generation", generation) { return .None }
     .Some(Control { generation, port: record.at("transport").count("port")?.to_u16(), token: record.text("token")? })
 }
 
@@ -193,7 +218,8 @@ priv fn call(paths: ProfilePaths, operation: str, payload: Json, expected: Optio
     let sent = signed(paths, operation, payload, expected)?
     let out = Vec.filled<u8>(sent.limit() + 4097, 0)
     let size = out.len()
-    let count = Os.exchange(sent.port, sent.text, mut out.slice_mut(0, size), sent.wait_ms())
+    let reservation = operation == "admin" && payload.at("command").is("action", "sessions-export-start")
+    let count = Os.exchange(sent.port, sent.text, mut out.slice_mut(0, size), sent.wait_ms(), if reservation { 1 } else { 0 })
     sent.accept(out, count)?
 }
 
@@ -232,12 +258,30 @@ pub fn admin_version(action: str) -> u64 {
 // One owner for a whole command, including its questions and its cleanup.
 pub struct Link { pub paths: ProfilePaths, pub generation: str }
 
-pub fn connect(profile: str) -> Link needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+pub fn discover(profile: str) -> (Link, str) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
     let paths = profile_paths(profile)?
     let generation = need(control_of(paths), NO_CONTROL)?.generation
     let found = call(paths, "describe", object([]), .Some(generation.clone()))?
-    if !found.is("dataRoot", paths.root) || !(found.is("profileNamespace", paths.profile) || found.is("profileNamespace", UNNAMED)) || found.text("state").is_none() { fail Failure { text: BAD_REPLY } }
-    Link { paths, generation }
+    if !matches_owner(found, paths, true) || found.text("state").is_none() { fail Failure { text: BAD_REPLY } }
+    (Link { paths, generation }, found.text("state") ?? "")
+}
+
+pub fn connect(profile: str) -> Link needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let (link, state) = discover(profile)?
+    if state == "ready" { return link }
+    if state != "starting" { fail Failure { text: "Host control request refused: $state." } }
+    let deadline = wire.milliseconds() + START_LIMIT
+    let delay: u64 = 2
+    while wire.milliseconds() < deadline {
+        if Os.stop_requested() == 1 { fail Failure { text: "Startup was cancelled." } }
+        sleep_ms(delay)
+        delay = next_delay(delay)
+        let reply = link.describe()?
+        if !matches_owner(reply, link.paths, true) { fail Failure { text: BAD_REPLY } }
+        if reply.is("state", "ready") { return link }
+        if !reply.is("state", "starting") { break }
+    }
+    fail Failure { text: "Host control request refused: not-ready." }
 }
 
 priv fn envelope(command: Json) -> Json { object([("adminVersion", number(admin_version(command.text("action") ?? ""))), ("command", command.clone())]) }

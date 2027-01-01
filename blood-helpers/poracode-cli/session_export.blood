@@ -69,7 +69,9 @@ priv fn read_parts(link: Link, call: ExportCall, id: str, sink: Sink, run: i64) 
         }
         let bytes = wire.base64_decode(found.text("data") ?? "") catch { wire.Invalid { .. } => fail Failure { text: BAD_PART } }
         if bytes.is_empty() || bytes.len() > EXPORT_PART || !found.counts("nextOffset", at + bytes.len()) || Os.digest_add(run, bytes) != 1 { fail Failure { text: BAD_PART } }
-        if sink.file is .Some(file) { told(try write_all(file, bytes))? } else if Os.print(1, bytes) < 0 { fail Failure { text: "Export output closed unexpectedly." } }
+        if sink.file is .Some(file) { told(try write_all(file, bytes))? } else if Os.emit(bytes) < 0 {
+            fail Failure { text: if Os.stop_requested() == 1 { "Session export cancelled." } else { "Export output closed unexpectedly." } }
+        }
         at += bytes.len()
     }
 }
@@ -106,10 +108,21 @@ pub fn run_export(args: Vec<str>, profile: str) needs { Sys } fails { Failure } 
 }
 
 priv fn export_with(link: Link, call: ExportCall) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
-    let started = expect(about([part("format", exactly("poracode-session-json")), part("chunkBytes", .Number(EXPORT_PART)), part("expiresAt", .Count(1, 9007199254740991))]), link.ask(command("start", call, "", []))?)?
-    if !started.is("threadId", call.thread) { fail Failure { text: "The owner returned a different session; no export was written." } }
-    let id = started.text("exportId") ?? ""
-    let outcome = export_to(link, call, id)
+    let raw = link.ask(command("start", call, "", []))?
+    let shape = about([part("format", exactly("poracode-session-json")), part("chunkBytes", .Number(EXPORT_PART)), part("expiresAt", .Count(1, 9007199254740991))])
+    let checked = try expect(shape, raw)
+    let id = raw.text("exportId") ?? ""
+    // Even an incompatible owner (e.g. an ISO expiry) may have reserved
+    // the slot. Never cancel a reply belonging to another thread.
+    if !raw.is("threadId", call.thread) || !matches(.Uuid, id) {
+        let _ = expect(shape, raw)?
+        fail Failure { text: "The owner returned a different session; no export was written." }
+    }
+    let outcome = if checked is .Err(Failure { text }) {
+        Outcome { open: true, reason: .Some(text.clone()) }
+    } else if Os.stop_requested() == 1 {
+        Outcome { open: true, reason: .Some("Session export cancelled.") }
+    } else { export_to(link, call, id) }
     let .Some(text) = outcome.reason else { return }
     if !outcome.open { fail Failure { text } }
     // The host keeps one export at a time, so an unfinished one is closed.

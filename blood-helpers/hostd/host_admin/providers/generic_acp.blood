@@ -107,3 +107,34 @@ pub fn build_custom_config(defn_opt: Option<hostdb.J>) -> Result<hostdb.J, str> 
     cfg.set("environmentCommands", move env_cmds)
     .Ok(cfg)
 }
+
+priv fn retired_agent(id: str) -> bool {
+    id == "antigravity-acp" || id == "cursor" || id == "acp-generic:cursor" || id == "acp-generic:antigravity-acp"
+}
+
+priv fn registry_summary(manifest: hostdb.J) -> hostdb.J {
+    let agents = hostdb.J.array()
+    for entry in manifest.array_at("agents") ?? [] {
+        let .Some(id) = entry.owned_at("id") else { continue }
+        if retired_agent(id) { continue }
+        let .Some(name) = entry.owned_at("name") else { continue }
+        agents.push(hostdb.record([("id", .Str(id)), ("name", .Str(name)), ("description", .Str(entry.text_at("description")))]))
+    }
+    hostdb.record([("agents", agents)])
+}
+
+priv fn provider_catalog(svc: HostAdminService) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
+    match call_supervisor(svc, "listAcpRegistry", hostdb.J.object()) {
+        .Ok(reply) => return .Ok(registry_summary(reply)),
+        .Err(reason) => if reason != "Unknown supervisor procedure: listAcpRegistry" { return .Err(reason) },
+    }
+    // Same offline manifest used by the native owner. Never expose install
+    // arguments, environment fields or arbitrary registry metadata to the CLI.
+    let path = supervisor_host_core.acp_registry_cache_path(svc.base_dir)
+    if hostd_core.lstat_info(path) is .Ok(.None) { return .Ok(registry_summary(hostdb.J.object())) }
+    let .Some(raw) = hostd_core.read_regular_bounded(path, supervisor_host_core.MAX_REGISTRY_BYTES) else {
+        return .Err("Could not read the cached ACP registry.")
+    }
+    .Ok(registry_summary(supervisor_host_core.validate_registry_manifest_bytes(raw)?))
+}

@@ -205,9 +205,14 @@ pub fn handle_providers_drivers() -> Result<hostdb.J, str> {
     .Ok(out)
 }
 
-pub fn handle_providers_install(command: hostdb.J) -> Result<hostdb.J, str> {
-    let _ = req_nonempty_str(command, "agentId", 200)?
-    .Err(supervisor_unavailable("installAcpRegistryAgent"))
+pub fn handle_providers_install(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    let id = req_nonempty_str(command, "agentId", 200)?
+    if retired_agent(id) { return .Err("This ACP registry agent has been retired because built-in provider support is included.") }
+    supervisor_host_core.validate_install_component(id)?
+    let req = hostdb.record([("agentId", .Str(id.clone())), ("target", admin_environment(command))])
+    let _ = call_supervisor(svc, "installAcpRegistryAgent", req)?
+    .Ok(hostdb.record([("installed", .Str(id))]))
 }
 
 pub fn handle_providers_check_add(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>

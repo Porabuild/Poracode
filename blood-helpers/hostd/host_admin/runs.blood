@@ -1,0 +1,152 @@
+namespace hostd_admin
+
+// Shared across the control workers. Only run-start owns launch, event
+// observation and retirement. Reads and cancellation never wait under a lock.
+pub struct RunRegistry {
+    jobs: Map<str, ControlledRun> = Map.new()
+    retired: std.VecDeque<hostdb.J> = std.VecDeque.new<hostdb.J>()
+}
+
+priv struct ControlledRun {
+    metadata: hostdb.J
+    launch: hostdb.J
+    touched: u64
+    interactive: bool = false
+    started: bool = false
+    cancelled: bool = false
+    finished: bool = false
+    confirmed: bool = false
+    cursor: u64 = 0
+    queued: u64 = 0
+    tools: Map<str, RunTool> = Map.new()
+    events: std.VecDeque<(hostdb.J, u64)> = std.VecDeque.new<(hostdb.J, u64)>()
+}
+
+priv const RUN_LEASE_MS: u64 = 120000
+
+priv fn prune_runs(mut reg: RunRegistry, now: u64) {
+    for id in reg.jobs.keys() {
+        let stale = reg.jobs.get_view(id) is .Some(job) && (!job.started || job.finished) &&
+            now.saturating_sub(job.touched) >= RUN_LEASE_MS
+        if stale { let _ = reg.jobs.remove(id) }
+    }
+}
+
+priv fn reserve_run(svc: HostAdminService, launch: hostdb.J, tools: bool, interactive: bool, now: u64)
+    -> Result<hostdb.J, str> needs { oscrypto.Native } {
+    let .Some(id) = oscrypto.uuid() else { return .Err("Failed generating run id.") }
+    let version = if tools { HOST_RUN_TOOL_EVENT_FORMAT_VERSION } else { HOST_RUN_FORMAT_VERSION }
+    let meta = hostdb.record([("formatVersion", .Int(version.to_i64())), ("scope", .Str("controlled-run")),
+        ("runId", .Str(id.clone())), ("threadId", launch.copy_at("threadId"))])
+    svc.runs.with_mutex { mut reg => {
+        prune_runs(mut reg, now)
+        if reg.jobs.len() >= 4 {
+            return .Err("Four CLI runs are already reserved. Cancel an unused run or finish an active run.")
+        }
+        reg.jobs.insert(id.clone(), ControlledRun { interactive, metadata: meta.clone(), launch: launch.clone(), touched: now })
+        .Ok(meta.clone())
+    } }
+}
+
+priv fn read_run(mut reg: RunRegistry, command: hostdb.J, now: u64) -> Result<hostdb.J, str> {
+    prune_runs(mut reg, now)
+    let id = req_nonempty_str(command, "runId", 64)?
+    let .Some(job) = reg.jobs.remove(id) else { return .Err(UNKNOWN_RUN_ERR) }
+    defer reg.jobs.insert(id, move job)
+    let .Some(cursor) = command.unsigned_at("cursor") else { return .Err("Missing non-negative run cursor.") }
+    if cursor != job.cursor {
+        return .Err("CLI output cursor mismatch. Output was not replayed or discarded.")
+    }
+    job.touched = now
+    let out = job.metadata.clone()
+    let page = hostdb.J.array()
+    let bytes: u64 = 0
+    while job.cursor - cursor < 128 {
+        let .Some(next) = job.events.front() else { break }
+        if bytes > 0 && bytes + next.1 > HOST_RUN_CHUNK_BYTES { break }
+        let .Some((event, size)) = job.events.pop_front() else { break }
+        page.push(move event)
+        bytes += size
+        job.queued -= size
+        job.cursor += 1
+    }
+    out.set("cursor", .Int(cursor.to_i64()))
+    out.set("nextCursor", .Int(job.cursor.to_i64()))
+    out.set("events", move page)
+    out.set("finished", .Bool(job.finished && job.events.is_empty()))
+    .Ok(out)
+}
+
+priv fn request_cancel(mut reg: RunRegistry, id: str) -> Result<Option<hostdb.J>, str> {
+    let .Some(job) = reg.jobs.remove(id) else {
+        for i in 0..reg.retired.len() {
+            if reg.retired.get(i) is .Some(meta) && meta.is_text("runId", id) { return .Ok(.Some(meta.to_owned())) }
+        }
+        return .Err(UNKNOWN_RUN_ERR)
+    }
+    if job.started && !job.finished {
+        job.cancelled = true
+        reg.jobs.insert(id.clone(), move job)
+        return .Ok(.None)
+    }
+    if job.started && !job.confirmed {
+        return .Err("CLI run retirement was not confirmed.")
+    }
+    let out = job.metadata.clone()
+    out.set("retired", .Bool(true))
+    if reg.retired.len() >= 64 { let _ = reg.retired.pop_front() }
+    reg.retired.push_back(out.clone())
+    .Ok(.Some(out))
+}
+
+priv fn handle_runs(svc: HostAdminService, action: str, command: hostdb.J, now: u64)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    match action {
+        "run-read" => svc.runs.with_mutex { mut reg => read_run(mut reg, command, now) },
+        "run-cancel" => {
+            let id = req_nonempty_str(command, "runId", 64)?
+            loop {
+                let retired = svc.runs.with_mutex { mut reg => request_cancel(mut reg, id) }?
+                if retired is .Some(reply) { return .Ok(reply.clone()) }
+                if hostd_core.now_unix_ms() >= now + 32000 { return .Err("CLI run retirement was not confirmed.") }
+                let _ = hostd_core.SignalNative.wait(10)
+            }
+        },
+        "run-start" => start_run(svc, req_nonempty_str(command, "runId", 64)?, now),
+        "run-request-read" | "run-request-respond" => {
+            let id = req_nonempty_str(command, "runId", 64)?
+            svc.runs.with_mutex { mut reg => {
+                prune_runs(mut reg, now)
+                let .Some(job) = reg.jobs.remove(id) else { return .Err(UNKNOWN_INTERACTIVE_ERR) }
+                defer reg.jobs.insert(id.clone(), move job)
+                if !job.interactive { return .Err(UNKNOWN_INTERACTIVE_ERR) }
+                job.touched = now
+                if action == "run-request-respond" {
+                    let _ = req_nonempty_str(command, "requestToken", 64)?
+                    if !command.has("response") { return .Err("Missing run response payload.") }
+                    if command.copy_at("response").serde().len() > HOST_RUN_REQUEST_BYTES {
+                        return .Err("The run response exceeds 24 KiB.")
+                    }
+                    // Without a supervisor-issued pending token we must never
+                    // turn a caller's answer into ordinary provider input.
+                    return .Err("This request is no longer pending. No answer was replayed.")
+                }
+                let reply = job.metadata.clone()
+                reply.set("request", .Null)
+                .Ok(reply)
+            } }
+        },
+        "run-repositories" => run_repositories(svc, command, now),
+        "run-repositories-prepare" => {
+            let .Some(repos) = command.array_at("repositories") else { return .Err("Name at least one repository.") }
+            if repos.is_empty() { return .Err("Name at least one repository.") }
+            if repos.len() > 64 { return .Err("Name between one and 64 repositories.") }
+            let inner = command.copy_at("command")
+            let tools = inner.is_text("action", "run-tool-events-prepare")
+            let task = if tools { inner.copy_at("command") } else { inner }
+            prepare_run(svc, task, tools, now, command.copy_at("repositories"))
+        },
+        "run-tool-events-prepare" => prepare_run(svc, command.copy_at("command"), true, now, .Null),
+        _ => prepare_run(svc, command, false, now, .Null),
+    }
+}

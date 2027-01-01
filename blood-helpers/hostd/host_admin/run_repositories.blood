@@ -1,0 +1,183 @@
+namespace hostd_admin
+
+priv fn repository_db(svc: HostAdminService, op: str, args: hostdb.J) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    match (svc.db.with_mutex { mut db => db.exec_op_code(op, args.clone()) }) {
+        .Ok(result) => .Ok(result),
+        .Err((_, message)) => .Err(message),
+    }
+}
+
+priv fn repository_present(path: str) -> bool needs { hostd_core.FsNative } {
+    if !(hostd_core.lstat_info(path) is .Ok(.Some(dir)) && dir.is_dir() && !dir.is_symlink()) { return false }
+    let marker = std.path.join_in(std.path.host_flavor(), path, ".git")
+    hostd_core.lstat_info(marker) is .Ok(.Some(info)) && !info.is_symlink() && (info.is_dir() || info.is_file())
+}
+
+priv fn repository_choices(svc: HostAdminService, project: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine, hostd_core.FsNative, std.sys.Fs } {
+    let pid = project.text_at("id")
+    let root = project.copy_at("location").text_at("path")
+    let result = hostdb.record([("projectId", .Str(pid.clone())), ("layout", .Str("single")), ("repositories", hostdb.J.array())])
+    if pid == hostd_db.HOME_PROJECT_ID { return .Ok(result) }
+    let stored = repository_db(svc, "read_project_repositories", hostdb.record([("projectId", .Str(pid))]))?
+    let paths: Map<str, str> = Map.new()
+    let sources: Map<str, str> = Map.new()
+    if repository_present(root) { paths.insert("", root.clone()); sources.insert("", "root") }
+    let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return .Err("The repositories of this project could not be read.") }
+    for entry in entries {
+        if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
+        let path = std.path.join_in(std.path.host_flavor(), root, entry.name)
+        if repository_present(path) {
+            paths.insert(entry.name.clone(), path)
+            sources.insert(entry.name.clone(), "found")
+        }
+        if paths.len() >= 256 { result.set("truncated", .Bool(true)); break }
+    }
+    for choice in stored.array_at("repositories") ?? [] {
+        if choice.is_text("source", "added") {
+            paths.insert(choice.text_at("repositoryId"), choice.text_at("path"))
+            sources.insert(choice.text_at("repositoryId"), "added")
+        }
+    }
+    let ids = paths.keys()
+    ids.sort()
+    let rows = hostdb.J.array()
+    let has_root = false
+    let has_found = false
+    let has_other = false
+    for id in ids {
+        let .Some(path_view) = paths.get_view(id) else { continue }
+        let path = path_view.to_owned()
+        let .Some(source_view) = sources.get_view(id) else { continue }
+        let source = source_view.to_owned()
+        let name = std.path.file_name_in(std.path.host_flavor(), path) ?? id.clone()
+        let row = hostdb.record([("id", .string(id)), ("name", .Str(name)), ("source", .string(source)),
+            ("state", .Str(if repository_present(path) { "ready" } else { "missing" })),
+            ("location", derive_location(path)), ("submodule", .Bool(false)), ("hidden", .Bool(false))])
+        for saved in stored.array_at("repositories") ?? [] {
+            if saved.is_text("repositoryId", id) {
+                row.set("hidden", .Bool(saved.is_true("hidden")))
+                row.set_some("baseBranch", saved.owned_at("baseBranch"))
+            }
+        }
+        if source == "found" { has_found = true }
+        if !row.is_true("hidden") {
+            if source == "root" { has_root = true } else { has_other = true }
+        }
+        rows.push(move row)
+    }
+    if has_root && has_other { result.set_text("layout", "superproject") }
+    else if !has_root && has_found { result.set_text("layout", "folder") }
+    else if !has_root && rows.len() > 0 { result.set_text("layout", "separate") }
+    result.set("repositories", rows)
+    .Ok(result)
+}
+
+priv fn run_repositories(svc: HostAdminService, command: hostdb.J, now: u64) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let pid = if opt_str(command, "directory") is .Some(path) {
+        let add = hostdb.record([("path", .Str(path.clone()))])
+        let registered = svc.db.with_mutex { mut db => svc.bus.with_mutex { mut bus => handle_projects_add(mut db, mut bus, add, now) } }?
+        registered.copy_at("project").text_at("id")
+    } else { req_nonempty_str(command, "projectId", 200)? }
+    let project = run_project(svc, pid, "")?
+    .Ok(hostdb.record([("formatVersion", .Int(1)), ("scope", .Str("controlled-run-repositories")),
+        ("repositories", repository_choices(svc, project)?)]))
+}
+
+// Keep the operation record whenever the outcome of a Git request is
+// uncertain. The owner checks that record on every checkout and removal.
+priv fn undo_checkouts(svc: HostAdminService, rows: hostdb.J, folder: str, made: u64)
+    needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, hostd_core.SignalNative } {
+    let count = made
+    while count > 0 {
+        count -= 1
+        let .Some(row) = rows.at(count) else { return }
+        if call_supervisor(svc, "removeRepositoryCheckout", row).is_err() { return }
+        if call_supervisor(svc, "deleteRepositoryBranch", row).is_err() { return }
+    }
+    if (try std.sys.Fs.remove(folder)) is .Err(err) && !(err.kind is .NotFound) { return }
+    let _ = repository_db(svc, "delete_worktree_repositories", hostdb.record([("worktreePath", .string(folder))]))
+}
+
+priv fn make_checkouts(svc: HostAdminService, launch: hostdb.J, selected: hostdb.J)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, hostd_core.SignalNative, hostd_core.FsNative, oscrypto.Native } {
+    let pid = launch.text_at("projectId")
+    let project = run_project(svc, pid, launch.text_at("agentKind"))?
+    let choices = repository_choices(svc, project)?
+    let uid = oscrypto.uuid() ?? return .Err("Cannot allocate repository folder.")
+    let folder = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), svc.base_dir, "worktrees"), uid)
+    let branch = "work-$uid"
+    let rows = hostdb.J.array()
+    let used: Set<str> = Set.new()
+    for request in selected.as_array() ?? [] {
+        let .Some(id) = request.owned_at("repositoryId") else { return .Err("repositoryId is required.") }
+        let repo = for choice in choices.array_at("repositories") ?? [] {
+            if choice.is_text("id", id) && !choice.is_true("hidden") && choice.is_text("state", "ready") { break choice.clone() }
+        } else { return .Err("Repository is missing or hidden.") }
+        let name = if id.is_empty() { "" } else { repo.text_at("name") }
+        if (!id.is_empty() && name.is_empty()) || name.contains("/") || name.contains("\\") || name.contains(":") ||
+            name.starts_with(".") || !used.insert(std.text.ascii_lower_str(name)) { return .Err("Invalid or duplicate checkout path.") }
+        let path = if id.is_empty() { folder.clone() } else { std.path.join_in(std.path.host_flavor(), folder, name) }
+        let base = request.owned_at("baseBranch") ?? repo.owned_at("baseBranch") ?? "HEAD"
+        let loc = repo.copy_at("location")
+        let row = hostdb.record([("projectId", .string(pid)), ("repositoryId", .Str(id)), ("sourcePath", loc.copy_at("path")),
+            ("name", .Str(name)), ("locationKind", loc.copy_at("kind")), ("checkoutPath", .Str(path)),
+            ("worktreePath", .string(folder)), ("baseRef", .Str(base)), ("branch", .string(branch)), ("createdByUs", .Bool(true)),
+            ("operationKey", launch.copy_at("threadId")), ("state", .Str("creating"))])
+        let commit = call_supervisor(svc, "resolveRepositoryBase", row)?
+        row.set("baseCommit", commit)
+        rows.push(move row)
+    }
+    let _ = repository_db(svc, "save_worktree_repositories", hostdb.record([("repositories", rows.clone())]))?
+    let made: u64 = 0
+    for row in rows.as_array() ?? [] {
+        if hostd_repositories.call_owner(svc.owner, "addRepositoryCheckout", row) is .Err(err) {
+            if err.code != "command_outcome_uncertain" && err.status < 500 { undo_checkouts(svc, rows, folder, made) }
+            return .Err(err.message.clone())
+        }
+        made += 1
+    }
+    for i in 0..rows.len() {
+        let row = rows.lift_item(i)
+        row.set_text("state", "ready")
+        rows.put_item(i, mut row)
+    }
+    if repository_db(svc, "save_worktree_repositories", hostdb.record([("repositories", rows.clone())])).is_err() {
+        undo_checkouts(svc, rows, folder, made)
+        return .Err("Cannot confirm repository folder.")
+    }
+    let body = launch.clone()
+    body.set_text("worktreePath", folder)
+    body.set_text("worktreeBranch", branch)
+    body.set_text("prompt", repository_prompt(rows, launch.text_at("prompt")))
+    .Ok(body)
+}
+
+// Match the launch briefing of a native multi-repository thread. Never
+// let an untrusted folder name close the note or insert another line.
+priv fn note_field(value: str, limit: u64) -> str {
+    let line = take_chars(value, limit).replace("</poracode_repositories>", "")
+    let out = ""
+    for ch in line.chars() {
+        if ch < 32 || (ch >= 127 && ch < 160) || ch == 8232 || ch == 8233 { out.push(" ") }
+        else { out.push(std.text.from_scalar(ch)) }
+    }
+    out
+}
+
+priv fn repository_prompt(rows: hostdb.J, prompt: str) -> str {
+    let text = "<poracode_repositories>\nThis project has several Git repositories. This thread works in:\n"
+    for row in rows.as_array() ?? [] {
+        let name = note_field(row.text_at("name"), 200)
+        let path = note_field(row.text_at("checkoutPath"), 1000)
+        let branch = note_field(row.text_at("branch"), 200)
+        let line = "- $name: folder $path, branch $branch\n"
+        if text.len() + line.len() > 8000 { break }
+        text.push(line)
+    }
+    text.push("Read a repository's own AGENTS.md or CLAUDE.md before you change files there; it applies to that repository only. Run the tests of each repository you change, in its folder. Use `git -C <folder>` and explicit paths. Do not commit changed submodule pins in an outer repository unless the user asks for it.")
+    text.push("\n</poracode_repositories>\n\n")
+    text.push(prompt)
+    text
+}

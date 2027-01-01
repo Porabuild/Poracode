@@ -170,8 +170,11 @@ int64_t pc_cli_wait(int64_t child, int64_t wait_ms, int64_t *status, size_t coun
         if (ended > 0) break;
         if (ended < 0 && errno != EINTR) return -(int64_t)errno;
         if (ended < 0) continue;
-        if (now_ms() >= deadline) return 0;
-        nanosleep(&(struct timespec){.tv_nsec = pause}, NULL);
+        int64_t left = deadline - now_ms();
+        if (left <= 0) return 0;
+        // A short readiness probe should not overshoot by a full poll.
+        long delay = left < 16 && left * 1000000 < pause ? (long)left * 1000000 : pause;
+        nanosleep(&(struct timespec){.tv_nsec = delay}, NULL);
         if (pause < 10000000) pause *= 2;
     }
     status[0] = WIFEXITED(state) ? WEXITSTATUS(state) : -1;

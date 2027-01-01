@@ -1,0 +1,80 @@
+namespace hostd_admin
+
+// Tool events are public summaries. Retain neither provider arguments,
+// file paths nor raw output in the registry.
+priv struct RunTool {
+    kind: str
+    name: str
+    input: str
+    status: str = ""
+    bytes: u64 = 0
+    code: Option<i64> = .None
+    duration: Option<i64> = .None
+    result: str = ""
+    previous: str = ""
+}
+
+priv fn tool_start(ev: hostdb.J) -> Option<RunTool> {
+    let kind = ev.text_at("itemType")
+    let payload = ev.copy_at("payload")
+    let name = opt_str(payload, "name") ?? kind.clone()
+    let input = match kind {
+        "command_execution" => { name = "bash"; "command and working directory omitted" },
+        "file_change" => {
+            let change = payload.owned_at("changeKind") ?? "file"
+            name = if change == "create" { "write" } else { "edit" }
+            "${take_chars(redact_diagnostic_line(change), 100)} change; path omitted"
+        },
+        "web_search" => "search query omitted",
+        "image_view" => "image path omitted",
+        "plan" => "plan content omitted (${payload.copy_at("steps").len()} steps)",
+        "tool_call" | "dynamic_tool_call" | "mcp_tool_call" => "arguments omitted (${payload.copy_at("args").keys().len()} fields)",
+        _ => return .None,
+    }
+    .Some(RunTool { kind, name: take_chars(redact_diagnostic_line(name), 64), input })
+}
+
+priv fn observe_tool(mut job: ControlledRun, ev: hostdb.J) -> bool {
+    if job.metadata.unsigned_at("formatVersion") != .Some(HOST_RUN_TOOL_EVENT_FORMAT_VERSION) { return true }
+    let id = ev.text_at("itemId")
+    let kind = ev.text_at("type")
+    let tool = if kind == "item.started" {
+        let .Some(new_tool) = tool_start(ev) else { return true }
+        if job.tools.len() >= 128 || !hostd_core.valid_utf16_bounded(id, 200) { return false }
+        new_tool
+    } else {
+        let .Some(existing) = job.tools.remove(id) else { return true }
+        existing
+    }
+    if kind == "content.delta" {
+        if ev.is_true("replace") { tool.bytes = 0 }
+        tool.bytes += ev.text_at("delta").len()
+        job.tools.insert(id, move tool)
+        return true
+    }
+    let payload = ev.copy_at("payload")
+    if payload.has("status") { tool.status = take_chars(redact_diagnostic_line(payload.text_at("status")), 200) }
+    if payload.has("exitCode") { tool.code = payload.int_at("exitCode") }
+    if payload.has("durationMs") { tool.duration = payload.int_at("durationMs") }
+    let result = payload.copy_at("result")
+    if result.as_str() is .Some(text) { tool.result = "result text (${text.len()} bytes)" }
+    else if result.is_array() { tool.result = "result list (${result.len()} items)" }
+    else if result.is_object() { tool.result = "structured result" }
+    let details: Vec<str> = []
+    if !tool.status.is_empty() { details.push("status ${tool.status}") }
+    if tool.code is .Some(code) { details.push("exit code $code") }
+    if tool.duration is .Some(ms) { details.push("duration $ms ms") }
+    if tool.bytes > 0 { details.push("${tool.bytes} output bytes") }
+    if !tool.result.is_empty() { details.push(tool.result.clone()) }
+    let output = std.text.join(details, "; ")
+    let state = match kind { "item.started" => "tool.started", "item.updated" => "tool.updated", _ => "tool.completed" }
+    if kind != "item.updated" || output != tool.previous {
+        let public = hostdb.record([("type", .Str(state)), ("itemType", .string(tool.kind)), ("itemId", .string(id)),
+            ("toolName", .string(tool.name)), ("inputSummary", .string(tool.input))])
+        if !output.is_empty() { public.set_text("outputSummary", output) }
+        if !enqueue_event(mut job, move public) { return false }
+    }
+    tool.previous = output
+    if kind != "item.completed" { job.tools.insert(id, move tool) }
+    true
+}

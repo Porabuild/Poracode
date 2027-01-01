@@ -149,10 +149,27 @@ pub fn handle_projects_add(
             _ => return .Err("Project path does not exist."),
         }
     }
-    let look = hostdb.J.object()
-    look.set("location", location.clone())
-    let existing = db.exec_op_code("read_project_by_location", move look)
-    if existing is .Ok(ev) && !ev.is_null() {
+    // Older clients may have registered the logical macOS temp path.
+    // Reuse it even when the new client sends the physical spelling.
+    let locations = [location.clone()].to_vec()
+    if hostd_core.platform_name() == "darwin" && location.is_text("kind", "posix") {
+        if hostd_core.canonicalize_path(input_path) is .Some(real) {
+            location.set_text("path", real)
+            if real != input_path { locations.push(location.clone()) }
+            if real.starts_with("/private/tmp/") {
+                let logical = real[8..real.len()].clone()
+                if logical != input_path && hostd_core.canonicalize_path(logical) == .Some(real.clone()) {
+                    locations.push(derive_location(logical))
+                }
+            }
+        }
+    }
+    for candidate in locations {
+        let look = hostdb.record([("location", candidate.clone())])
+        let ev = match db.exec_op_code("read_project_by_location", move look) {
+            .Ok(row) => row, .Err((_, msg)) => return .Err(msg),
+        }
+        if ev.is_null() { continue }
         let out = hostdb.J.object()
         out.set("formatVersion", .Int(HOST_PROJECT_INVENTORY_VERSION.to_i64()))
         out.set_text("scope", "persisted-profile")

@@ -14,8 +14,8 @@ pub fn take_base_dir(args: Vec<str>) -> BaseDir needs { Os } fails { Failure } {
     let at: u64 = 0
     while at < args.len() {
         if args[at] == "--" { while at < args.len() { out.args.push(args[at].clone()); at += 1 }; break }
-        let inline = args[at].starts_with("--base-dir=")
-        if args[at] != "--base-dir" && !inline { out.args.push(args[at].clone()); at += 1; continue }
+        let inline = args[at].starts_with("--base-dir=") || args[at].starts_with("--data-dir=")
+        if args[at] != "--base-dir" && args[at] != "--data-dir" && !inline { out.args.push(args[at].clone()); at += 1; continue }
         let value = if inline { args[at][11..args[at].len()].clone() } else if at + 1 < args.len() { args[at + 1].clone() } else { "" }
         if value.is_empty() || value.starts_with("--") || out.path.is_some() { fail Failure { text: "Usage: --base-dir <profile namespace path> (once)." } }
         out.path = .Some(resolved_path(value)?)
@@ -28,6 +28,9 @@ priv fn same_profile(a: str, b: str) -> bool needs { Os } {
     let left = resolved_path(a) catch { Failure { .. } => return false }
     let right = resolved_path(b) catch { Failure { .. } => return false }
     if same_path(left, right) { return true }
+    let physical_left: Option<str> = try physical_profile(left)
+    let physical_right: Option<str> = try physical_profile(right)
+    if physical_left.is_some() && physical_left == physical_right { return true }
     let one: Option<Facts> = try target(left)
     let two: Option<Facts> = try target(right)
     let (.Some(first), .Some(second)) = (one, two) else { return false }
