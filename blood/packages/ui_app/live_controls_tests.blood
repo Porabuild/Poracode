@@ -217,9 +217,9 @@ test "offline paired settings disable Automations without leaving Settings" {
 }
 
 test "Windows settings follow the selected host across palette open and reconcile" {
-    for (surface, remote) in [(Surface.Desktop,false), (Surface.Desktop,true), (Surface.Browser,false)] {
+    for (surface, remote) in [(Surface.Desktop,false), (Surface.Desktop,true), (Surface.Browser,false), (Surface.ChatSidebar,false)] {
         let m = provide { std.sys.Host } { ready_model(surface)? }
-        m.platform = if remote || surface == .Browser { "darwin" } else { "win32" }
+        m.platform = if remote || surface != .Desktop { "darwin" } else { "win32" }
         m.remote_session = remote
         let .Some(host) = m.connection.descriptor.clone() else { assert false; return }
         m.connection.descriptor = .Some(protocol.Environment { platform: "win32", ..host })

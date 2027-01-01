@@ -278,3 +278,40 @@ test "trial PR language follows the catalog and leaves English at the default" {
     assert trial_pr_language("pt-BR") == "Brazilian Portuguese"
     assert trial_pr_language("unknown") == ""
 }
+
+test "settled app launch polls the late generated title receipt until idle" {
+    let m = provide { std.sys.Host } { hub_test_model(.Desktop)? }
+    let app = state.TrialLaunchApp.new()
+    app.experiment_id = "late"
+    app.phase = .Launching
+    assert app.launch.start(m.connection, protocol.TrialLaunchInput {
+        experiment_id: "late", project_id: "p", base_branch: "main", prompt: "Compare", title_generation: true,
+        project_location: r#"{"kind":"posix","path":"/repo"}"#,
+        candidates: [
+            protocol.TrialLaunchCandidate { thread_id: "thread-1", agent_kind: "sample", agent_label: "A", config_json: r#"{"model":"first"}"# },
+            protocol.TrialLaunchCandidate { thread_id: "thread-2", agent_kind: "sample", agent_label: "B", config_json: r#"{"model":"second"}"# }
+        ]
+    }, state.TrialLaunchAuthority {})
+    let .Some(branches) = app.take_effect() else { assert false; return }
+    assert app.complete_effect(mut m.connection, mut m.trials, branches.id, .Ok,
+        r#"{"current":"main","branches":[{"name":"main","current":true,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","isRemote":false}]}"#)
+    assert app.launch.phase == .Create
+    let .Some(create) = m4c_lh_take(mut m, "experiment-command") else { assert false; return }
+    assert m.connection.accept(create, 200, r#"{"ok":true,"revision":"r2"}"#, "")
+    assert app.launch.update(mut m.connection, mut m.trials)
+    let .Some(title) = app.take_effect() else { assert false; return }
+    assert title.kind == .GenerateTitle
+    // Model the launch settling while only title generation remains in flight.
+    app.launch.effects.clear()
+    app.launch.finish(.Launched)
+    app.settle()
+    assert app.phase == .Done && app.done && app.launch.busy()
+    let ops = m.trials_ops.view_of_mut()
+    ops[0].launch_app = move app
+    assert m.trials_complete_app_effect(title.id, .Ok, "Generated title")
+    let .Some(rename) = m4c_lh_take(mut m, "experiment-command") else { assert false; return }
+    assert m.connection.accept(rename, 200, r#"{"ok":true,"revision":"r3"}"#, "")
+    m.update_trials_ops()
+    assert m.trials.record("late") is .Some(record) && record.title == "Generated title"
+    assert !m.trials_ops.view().launch_app.launch.busy()
+}

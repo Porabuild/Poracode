@@ -47,7 +47,7 @@ fn Model.open_chat(mut s: Model, at: u64) {
 }
 
 pub fn Model.settings_windows_host(s: Model) -> bool {
-    if s.surface == .Browser || s.remote_session {
+    if s.surface != .Desktop || s.remote_session {
         return s.connection.descriptor is .Some(host) && host.platform == "win32"
     }
     s.platform == "win32"

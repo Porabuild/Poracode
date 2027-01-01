@@ -120,8 +120,14 @@ priv fn TrialsOpsUi.mutation_busy(ops: TrialsOpsUi) -> bool {
         state.trial_winner_compare_busy(ops.compare) || ops.retire.busy() || state.judge_review_busy(ops.judge)
 }
 
+priv fn TrialsOpsUi.app_launch_active(ops: TrialsOpsUi) -> bool {
+    // The title rename can still be awaiting a host receipt after settlement.
+    let app = ops.launch_app
+    app.phase != .Idle && (!app.done || app.launch.busy())
+}
+
 priv fn TrialsOpsUi.any_active(ops: TrialsOpsUi) -> bool {
-    ops.launch.busy() || (ops.launch_app.phase != .Idle && !ops.launch_app.done) ||
+    ops.launch.busy() || ops.app_launch_active() ||
         ops.mutation_busy() || ops.response_read.is_some()
 }
 
@@ -243,7 +249,7 @@ pub fn Model.update_trials_ops(mut s: Model) {
     if ops[0].launch.busy() {
         let _ = ops[0].launch.update(mut s.connection, mut s.trials)
     }
-    if ops[0].launch_app.phase != .Idle {
+    if ops[0].app_launch_active() {
         let _ = ops[0].launch_app.update(mut s.connection, mut s.trials)
     }
     let judge = std.mem.replace(mut ops[0].judge, state.JudgeReview.new())
