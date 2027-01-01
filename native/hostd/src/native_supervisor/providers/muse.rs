@@ -165,6 +165,17 @@ pub(super) fn muse_portable_servers(
         .map(UserMcpServer::from_builtin)
         .chain(users.iter().cloned())
         .collect();
+    if let Some(limit) = super::super::detection_usage::find_detection_spec("muse")
+        .and_then(|spec| spec.app_controls_timeout_ms)
+    {
+        for server in servers
+            .iter_mut()
+            .take(builtins.len())
+            .filter(|s| s.name == "poracode")
+        {
+            server.timeout_ms = server.timeout_ms.min(limit);
+        }
+    }
     for server in &mut servers {
         super::super::user_mcp::wrap_schema_limits(server, relay_path, MCP_SCHEMA_DEPTH);
     }

@@ -33,6 +33,7 @@ priv fn permission_event(line: str, adapter: LiveProviderAdapter) -> Option<str>
 }
 
 pub fn request_answer(wire: hostdb.J, response: hostdb.J) -> Option<(str, str)> {
+    if wire.is_text("method", "approval/decide") { return approval_answer(wire, response) }
     if wire.is_text("transport", "opencode") { return opencode_answer(wire, response) }
     if wire.is_text("method", "item/permissions/requestApproval") { return permission_answer(wire, response) }
     if wire.is_text("method", "can_use_tool") { return stream_answer(wire, response) }

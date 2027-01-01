@@ -19,7 +19,9 @@ priv fn open_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_
     } else {
         let .Some(id) = oscrypto.uuid() else { return false }
         event.set_text("requestId", "req-$id")
-        event.copy_at("wire")
+        let route = event.copy_at("wire")
+        route.set_text("replyId", id)
+        route
     }
     for field in ["wire", "requestToken", "replyTicket", "rpc", "cancelReply"] { event.drop(field) }
     for pending in s.requests {

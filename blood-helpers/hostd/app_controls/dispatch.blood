@@ -215,7 +215,7 @@ priv fn tool_gateway_invoke(
         return .Err("Unknown Poracode operation: $op. Call poracode_discover to list available operations.")
     }
     if identity.is_disabled(op) {
-        return .Err("Tool disabled by Poracode: $op")
+        return .Err("Tool disabled by Poracode: $op. Ask the user to enable it in App Controls settings.")
     }
     if read_only_required && !s.read_only {
         return .Err("Operation \"$op\" can mutate state and cannot run via poracode_read. Call poracode_run instead.")
@@ -247,7 +247,7 @@ pub fn dispatch_operation(
 ) -> Result<hostdb.J, str>
     needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     if identity.is_disabled(name) {
-        return .Err("Tool disabled by Poracode: $name")
+        return .Err("Tool disabled by Poracode: $name. Ask the user to enable it in App Controls settings.")
     }
     if name == "review_submit" && args.has("event") {
         return dispatch_operation(state, env, name, legacy_review(args)?, identity)

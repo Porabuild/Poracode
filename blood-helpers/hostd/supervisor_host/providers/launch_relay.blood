@@ -30,7 +30,9 @@ priv fn relay_envelope(server: hostdb.J) -> Result<str, str> {
 // through interop, passing the private host filename as an opaque argument.
 pub fn prepare_launch_relays(mut p: LaunchProfile, kind: str, root: str, relay: Option<str>, surface: LaunchSurface, wsl: bool)
     -> Result<(), str> needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
-    let base = base_provider(kind)
+    let spec = find_capability(kind)
+    let private = spec is .Some(entry) && entry.private_mcp_launch
+    let relay_sse = spec is .Some(entry) && entry.relay_sse
     let out: Vec<hostdb.J> = []
     for row in p.servers {
         let tr = row.copy_at("transport")
@@ -43,9 +45,22 @@ pub fn prepare_launch_relays(mut p: LaunchProfile, kind: str, root: str, relay: 
                 return .Err("WSL MCP requires a Linux command without host-only options.")
             }
         }
-        let terminal_relay = base == "codex" && surface == .Terminal && (stdio || tr.text_at("url").contains("?"))
-        let private_relay = base == "codex" && row.is_text("name", "computer_use") && relay.is_some()
-        if restricted || (base == "muse" && tr.is_text("type", "sse")) || (wsl && !stdio) || terminal_relay || private_relay || tr.present("cwd").is_some() {
+        if surface == .Structured && !wsl && !restricted && tr.is_text("type", "http")
+            && row.is_text("id", "app-controls") && relay is .Some(binary)
+            && spec is .Some(profile) && profile.max_schema_depth is .Some(depth) {
+            let doc = hostdb.record([("version", .Int(3)), ("schemaOnly", .Bool(true)),
+                ("maxSchemaDepth", .unsigned(depth)), ("omitInvalidSchemaPatterns", .Bool(true)),
+                ("disabledTools", .array()), ("server", row.clone())])
+            let env = hostdb.record([("PORACODE_MCP_FILTER_CONFIG_V3", .Str(std.enc.base64_str(std.bytes.of_str(doc.serde()), .UrlNoPad)))])
+            let server = row.clone()
+            server.set("transport", hostdb.record([("type", .Str("stdio")), ("command", .string(binary)),
+                ("args", .array()), ("env", env)]))
+            out.push(move server)
+            continue
+        }
+        let terminal_relay = private && surface == .Terminal && (stdio || tr.text_at("url").contains("?"))
+        let private_relay = private && row.is_text("name", "computer_use") && relay.is_some()
+        if restricted || (relay_sse && tr.is_text("type", "sse")) || (wsl && !stdio) || terminal_relay || private_relay || tr.present("cwd").is_some() {
             // The Windows relay would otherwise execute the Linux command
             // on the host. A WSL stdio launch must stay in the distribution.
             if wsl && stdio { return .Err("MCP stdio requires a relay inside the WSL distribution.") }

@@ -90,6 +90,9 @@ priv fn start_agent_thread(env: AppControlsEnv, args: hostdb.J, identity: McpThr
     if (args.is_true("newWorktree") || args.has("repositories")) && args.has("existingWorktreePath") {
         return .Err("Choose either an existing checkout or a new one.")
     }
+    if child.is_none() && (args.has("parentThreadId") || args.has("readOnly") || args.has("crossagentMcp")) {
+        return .Err("create_thread starts a top-level thread. Set config.approvalPolicy and config.crossagentMcp instead.")
+    }
     let source = caller_thread(env, identity)? ?? .Null
     let pid = args.owned_at("projectId") ?? source.text_at("projectId")
     let project = require_project(env, pid)?
@@ -141,7 +144,8 @@ priv fn send_thread(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIden
     -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     let tid = req_str(args, "threadId")?
     refuse_self(identity, tid, "send to")?
-    let _ = require_thread(env, tid)?
+    let thread = require_thread(env, tid)?
+    if args.has("prompt") && args.has("message") { return .Err("Pass prompt or message. Use one field per call.") }
     let prompt = args.owned_at("prompt") ?? args.text_at("message")
     if prompt.trim().is_empty() || args.has("questionAnswer") || args.has("segments") || args.has("config") {
         return .Err("Expected a text message for this session.")
@@ -149,25 +153,10 @@ priv fn send_thread(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIden
     let payload = hostdb.record([("threadId", .string(tid))])
     if args.is_true("interruptFirst") { let _ = call_supervisor(env, "interruptThread", payload)? }
     payload.set_text("prompt", prompt)
-    let _ = call_supervisor(env, "sendThreadInput", payload)?
-    .Ok(hostdb.record([("threadId", .string(tid)), ("sent", .Bool(true))]))
-}
-
-priv fn wait_threads(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
-    let deadline = hostd_core.now_unix_ms() + std.num.min(WAIT_MAX_SECONDS, args.unsigned_at("timeoutSeconds") ?? 30) * 1000
-    loop {
-        for thread in args.array_at("threadIds") ?? [] {
-            let row = require_thread(env, thread.as_str() ?? "")?
-            match row.text_at("status") {
-                "working" | "launching" => (),
-                _ => return .Ok(hostdb.record([("thread", row), ("timedOut", .Bool(false))])),
-            }
-        }
-        if hostd_core.now_unix_ms() >= deadline { return .Ok(hostdb.record([("timedOut", .Bool(true))])) }
-        if env.owner is .Some(owner) && !(owner.with_mutex { mut state => state.supervisor.online }) { return .Err("Supervisor stopped.") }
-        if hostd_core.SignalNative.wait(200) == 1 { return .Err("Host stopping.") }
-    }
+    let busy = thread.is_text("presentationMode", "gui") && thread.is_text("status", "working")
+    let _ = call_supervisor(env, if busy { "setPendingSteer" } else { "sendThreadInput" }, payload)?
+    .Ok(hostdb.record([("threadId", .string(tid)), ("sent", .Bool(true)), ("delivered", .Bool(true)),
+        ("interruptedFirst", .Bool(args.is_true("interruptFirst")))]))
 }
 
 priv fn workspace_command(method: str) -> bool {

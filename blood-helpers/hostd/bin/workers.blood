@@ -243,7 +243,12 @@ priv fn serve_with_supervisor(
     let bundled = std.sys.Env.var_non_empty("PORACODE_BUNDLED_PLUGINS_DIR") ?? ""
     let job_ch: std.sync.Channel<WorkerJob> = std.sync.Channel.new(MAX_CONN_QUEUE)
     let worker_count = params.pools.http
-    let idle_limit = std.num.min(MAX_IDLE_HTTP, worker_count.saturating_sub(2))
+    // A long wait must leave a worker for cancellation and follow-up calls.
+    let wait_limit = worker_count / 2
+    if ctx.app_controls is .Some(access) {
+        access.with_mutex { mut state => state.wait_limit = wait_limit }
+    }
+    let idle_limit = std.num.min(MAX_IDLE_HTTP, worker_count.saturating_sub(wait_limit + 1))
     let idle_slots = std.sync.Shared.new_mutex(IdleHttpSlots { active: 0, limit: idle_limit })
     scope {
         let tls_ctx = params.tls_ctx

@@ -195,7 +195,11 @@ impl MuseRequests {
             .filter_map(|choice| {
                 let id = text(choice, "choiceId")?;
                 let label = text(choice, "label")?;
-                Some(json!({"optionId": id, "label": label}))
+                let mut option = json!({"optionId": id, "label": label});
+                if let Some(preview) = text(choice, "rulePreview") {
+                    option["description"] = json!(preview);
+                }
+                Some(option)
             })
             .collect();
         let Some(pending) =
@@ -411,24 +415,25 @@ fn approving_choice(choices: &[Value]) -> Option<String> {
 
 /// The Muse choice for a card answer, which names a choice or a decision.
 fn chosen_choice(choices: &[Value], response: &Value) -> Option<String> {
-    let requested = text(response, "optionId").or_else(|| text(response, "decision"));
-    let lower = requested.unwrap_or_default().to_ascii_lowercase();
-    let wanted = if lower.contains("session") {
-        "approvedForSession"
-    } else if ["decline", "deny", "reject"]
-        .iter()
-        .any(|word| lower.contains(word))
-    {
-        "denied"
-    } else if lower.contains("cancel") {
-        "abort"
-    } else {
-        "approved"
+    if response["cancelled"] == true || response["action"] == "cancel" {
+        return choice_for(choices, "abort")
+            .or_else(|| choice_for(choices, "denied"))
+            .map(str::to_owned);
+    }
+    let requested = text(response, "optionId").or_else(|| text(response, "decision"))?;
+    if choices.iter().any(|choice| choice["choiceId"] == requested) {
+        return Some(requested.to_owned());
+    }
+    // Never interpret a stale option, a malformed response or a cancellation
+    // as permission to run a tool.
+    let wanted = match requested {
+        "acceptForSession" | "approvedForSession" | "allowForSession" => "approvedForSession",
+        "decline" | "deny" | "denied" | "reject" => "denied",
+        "cancel" | "abort" => "abort",
+        "accept" | "allow" | "approved" => "approved",
+        _ => return None,
     };
-    requested
-        .filter(|id| choices.iter().any(|choice| choice["choiceId"] == *id))
-        .or_else(|| choice_for(choices, wanted))
-        .map(str::to_owned)
+    choice_for(choices, wanted).map(str::to_owned)
 }
 
 fn question_form(question: &Value) -> Option<Value> {
@@ -559,4 +564,26 @@ fn answered(question: &Value, settled: &Value) -> Option<Value> {
         entry["customAnswer"] = json!(custom.join("\n"));
     }
     Some(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_and_stale_answers_never_approve_a_tool() {
+        let options = [
+            json!({"choiceId":"ok", "decision":"approved"}),
+            json!({"choiceId":"no", "decision":"denied"}),
+        ];
+        for answer in [json!({}), json!({"optionId":"stale"})] {
+            assert_eq!(chosen_choice(&options, &answer), None);
+        }
+        let cancel = json!({"cancelled":true, "optionId":"ok"});
+        assert_eq!(chosen_choice(&options, &cancel).as_deref(), Some("no"));
+        assert_eq!(
+            chosen_choice(&options, &json!({"decision":"accept"})).as_deref(),
+            Some("ok")
+        );
+    }
 }

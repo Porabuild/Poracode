@@ -814,6 +814,7 @@ fn every_mcp_server_goes_through_the_schema_relay() {
         })
         .collect();
     assert_eq!(envelopes["poracode"].0["schemaOnly"], true);
+    assert_eq!(envelopes["poracode"].0["server"]["timeoutMs"], 270_000);
     assert_eq!(envelopes["local"].0["schemaOnly"], true);
     assert_eq!(envelopes["local"].1["TOKEN"], "value");
     assert!(envelopes["restricted"].0["schemaOnly"].is_null());

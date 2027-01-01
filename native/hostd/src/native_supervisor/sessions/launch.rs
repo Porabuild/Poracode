@@ -571,6 +571,13 @@ impl ThreadSessionService {
                     wsl,
                 )?;
             }
+            if let Some(access) = &mcp.app_controls_access
+                && let Some(limit) =
+                    super::super::detection_usage::find_detection_spec(&plan.provider_id)
+                        .and_then(|spec| spec.app_controls_timeout_ms)
+            {
+                access.limit_blocking_call(limit);
+            }
             if let Some(target) = relayed_target {
                 mcp.relay_into_wsl(
                     &target.distro,

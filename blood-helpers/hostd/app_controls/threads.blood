@@ -1,5 +1,25 @@
 namespace hostd_app_controls
 
+// Do not return private session metadata or the launch configuration in
+// list results. Keep the existing id alias for older clients.
+priv fn thread_view(row: hostdb.J, config: bool) -> hostdb.J {
+    let result = hostdb.record([("threadId", row.copy_at("id"))])
+    for key in ["id", "title", "projectId", "agentKind", "status", "attention", "presentationMode",
+        "archived", "done", "starred", "createdAt", "updatedAt", "workspaceId", "worktreePath",
+        "worktreeBranch", "errorMessage", "activeTurnStartedAt", "lastTurnStartedAt", "lastTurnEndedAt"] {
+        if row.has(key) { result.set(key, row.copy_at(key)) }
+    }
+    result.set_some("group", row.owned_at("groupName"))
+    let options = row.copy_at("config")
+    result.set_some("model", options.owned_at("model"))
+    result.set_some("effort", options.owned_at("effort"))
+    if config && options.is_object() {
+        for key in ["importedFrom", "_sessionMcp", "_sessionOverrides"] { options.drop(key) }
+        result.set("config", options)
+    }
+    result
+}
+
 priv fn list_threads(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity) -> Result<hostdb.J, str>
     needs { hostdb.Engine } {
     let raw = read_db_op(env, "read_threads", hostdb.J.object())?
@@ -27,7 +47,7 @@ priv fn list_threads(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIde
                 let rwt = (row.str_at("worktreePath") ?? "").to_owned()
                 if hostd_repositories.worktree_key(rwt, windows) != cwt { continue }
             }
-            rows.push(row)
+            rows.push(thread_view(row, false))
         }
     }
     .Ok(page_json(args, "threads", rows, .None))
@@ -38,12 +58,12 @@ priv fn get_current_thread(env: AppControlsEnv, identity: McpThreadIdentity) -> 
     let .Some(tid) = identity.thread_id else {
         return .Err("No calling thread identity is bound to this MCP request.")
     }
-    require_thread(env, tid)
+    .Ok(thread_view(require_thread(env, tid)?, true))
 }
 
 priv fn get_thread(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str> needs { hostdb.Engine } {
     let tid = req_str(args, "threadId")?
-    require_thread(env, tid)
+    .Ok(thread_view(require_thread(env, tid)?, true))
 }
 
 priv fn update_thread_local(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
@@ -214,7 +234,7 @@ pub fn dispatch_thread_tool(
                     }
                 }
             }
-            wait_threads(env, args)
+            wait_threads(env, args, identity)
         }),
         "read_thread" | "read_thread_history" => .Some(history_tool(env, name, args)),
         "create_thread" => .Some(start_agent_thread(env, args, identity, .None)),

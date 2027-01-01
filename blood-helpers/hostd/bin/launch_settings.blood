@@ -105,6 +105,9 @@ priv fn launch_restrictions(mut session: Session, settings: hostdb.J, launch: ho
     session.disabled_servers = hostdb.J.object()
     session.disabled_tools = hostdb.J.object()
     add_restrictions(mut session, settings)
+    // normalizeBuiltInMcpServerDisabled ignores this retired global flag.
+    // Keep tool restrictions, explicit launch exclusions and inherited policy.
+    session.disabled_servers.drop("app-controls")
     add_restrictions(mut session, launch)
     add_restrictions(mut session, payload)
     let config = launch.copy_at("config")
@@ -130,6 +133,10 @@ priv fn add_launch_servers(ctx: hostd_http_v3.ServerContext, mut session: Sessio
         return .Err(failed("Cannot read project MCP servers."))
     }
     let policy = launch_restrictions(mut session, settings, launch, payload)
+    let limit: Option<u64> = if supervisor_host_providers.find_capability(launch.text_at("agentKind")) is .Some(spec) {
+        spec.app_controls_timeout_ms
+    } else { .None }
+    if limit is .Some(ms) { policy.set("maxWaitSeconds", .unsigned((ms / 1000).saturating_sub(30))) }
     let users = saved_launch_servers(settings.copy_at("mcpServers"), project.copy_at("mcpServers"),
         launch.copy_at("config").copy_at("mcpServerOverrides"))?
     for entry in users {
@@ -169,8 +176,10 @@ priv fn add_launch_servers(ctx: hostd_http_v3.ServerContext, mut session: Sessio
         let id = match name { "poracode" => "app-controls", "computer_use" => "computer-use", _ => name.clone() }
         if disabled.is_true(id) { continue }
         tr.drop("name")
+        let timeout = supervisor_host_providers.builtin_mcp_timeout_ms(name)
+        if id == "app-controls" && limit is .Some(ms) { timeout = std.num.min(timeout, ms) }
         profile.servers.push(hostdb.record([("id", .Str(id)), ("name", .string(name)), ("enabled", .Bool(true)),
-            ("timeoutMs", .unsigned(supervisor_host_providers.builtin_mcp_timeout_ms(name))), ("transport", tr)]))
+            ("timeoutMs", .unsigned(timeout)), ("transport", tr)]))
     }
     .Ok(())
 }
@@ -232,6 +241,10 @@ test "per-thread MCP restrictions survive delegation and cannot be undone by nar
     let settings = hostdb.parse_json(r#"{"disabledBuiltInMcpTools":{"app-controls":["get_settings"]}}"#)?
     let payload = hostdb.parse_json(r#"{"invariantDisabledBuiltInMcpServerIds":["browser"],"disabledBuiltInMcpServerIds":["app-controls","computer-use"],"disabledBuiltInMcpTools":{"app-controls":["create_thread"],"computer-use":["click"]}}"#)?
     let launch = hostdb.parse_json(r#"{"config":{"crossagentMcp":true}}"#)?
+    settings.set("disabledBuiltInMcpServers", hostdb.record([("app-controls", .Bool(true))]))
+    let _ = launch_restrictions(mut parent, settings, launch, hostdb.J.object())
+    assert !parent.disabled_servers.is_true("app-controls")
+    assert parent.disabled_tools.copy_at("app-controls").same(hostdb.J.strings(["get_settings"]))
     let _ = launch_restrictions(mut parent, settings, launch, payload)
     assert !parent.disabled_servers.is_true("crossagents")
     let inherited = hostdb.record([("disabledBuiltInMcpServers", parent.disabled_servers.clone()),

@@ -515,6 +515,13 @@ fn request_timeout_emits_error_cancels_upstream_and_drops_late_reply() {
                 thread::sleep(Duration::from_millis(800));
                 respond_json(&mut stream, 200, &result_body(&request, json!("late")));
             }
+            // Pre-fix host replied to cancellation without a usable id.
+            "notifications/cancelled" => respond_json(
+                &mut stream,
+                200,
+                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32601,"message":"Method not found"}}"#,
+            ),
+            "denied" => respond(&mut stream, 403, &[], "private upstream response"),
             _ => mcp_respond(&mut stream, &request, json!({})),
         },
     ));
@@ -542,6 +549,39 @@ fn request_timeout_emits_error_cancels_upstream_and_drops_late_reply() {
     relay.expect_silence(Duration::from_millis(900));
     relay.close_stdin();
     assert!(relay.wait_exit(TIMEOUT).is_some_and(|s| s.success()));
+
+    // The schema-only V3 proxy is a different executable mode from the
+    // ordinary HTTP relay. An individual POST failure used to exit it.
+    use base64::Engine;
+    let config = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({
+        "version":3,"schemaOnly":true,"maxSchemaDepth":9,"disabledTools":[],
+        "server":{"name":"fixture","timeoutMs":250,"transport":{"type":"http","url":server.url()}}
+    }).to_string());
+    let mut proxy = RelayProcess::spawn(None, &[("PORACODE_MCP_FILTER_CONFIG_V3", &config)]);
+    for (id, method, expected) in [
+        ("slow", "tools/call", "timed out"),
+        ("blocked", "denied", "403"),
+    ] {
+        proxy.send(&request_line(&json!(id), method, None));
+        let reply: Value = serde_json::from_str(&proxy.recv(TIMEOUT).expect("RPC error")).unwrap();
+        assert_eq!(reply["id"], id);
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{reply}"
+        );
+        assert!(!reply.to_string().contains("private"));
+    }
+    proxy.send(&request_line(&json!(6), "ping", None));
+    let reply: Value =
+        serde_json::from_str(&proxy.recv(TIMEOUT).expect("still connected")).unwrap();
+    assert_eq!(reply["id"], 6);
+    assert_eq!(reply["result"], json!({}));
+    proxy.expect_silence(Duration::from_millis(700));
+    proxy.close_stdin();
+    assert!(proxy.wait_exit(TIMEOUT).is_some_and(|s| s.success()));
 }
 
 #[test]

@@ -196,6 +196,7 @@ priv fn start_session(
         if create && !delegated { save_launch(ctx, tid, launch)?; saved = true }
         let (_, init) = match svc.open_session(supervisor_host_providers.LiveSessionRequest {
             thread_id: tid.clone(), worktree_path: runtime_cwd.clone(), agent_kind: kind.clone(), command: cmd.program.clone(),
+            read_only: config.is_text("approvalPolicy", "read-only"),
             sidecar: node, remote_session_id: resume.clone(),
             model: config.owned_at("model") ?? "default", now_ms: hostd_core.now_unix_ms(),
         }) {

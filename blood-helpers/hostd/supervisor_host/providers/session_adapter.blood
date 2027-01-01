@@ -38,6 +38,7 @@ pub struct AdapterLaunchSpec {
     pub client_name: str = "poracode-hostd"
     pub client_version: str = "0.1.0"
     pub model: str = "default"
+    pub read_only: bool = false
     pub remote_session_id: Option<str> = .None
     pub opencode_addr: Option<str> = .None
     pub opencode_auth: Option<str> = .None
@@ -128,6 +129,7 @@ pub struct LiveProviderAdapter {
     pub devin_client: devin.DevinClient = devin.DevinClient.new()
     muse_streamed: Set<str> = Set.new()
     pub muse_mcp: bool = false
+    muse_access: MuseAccess = MuseAccess {}
     muse_model: str = "default"
     muse_provider: Option<str> = .None
     pub muse_client: muse.MuseClient = muse.MuseClient.new(.Standard)
@@ -159,6 +161,7 @@ pub fn open_adapter_for_plan(
             adapter.acp_client = launch.client()
         },
         .MuseMsp => {
+            adapter.muse_access.read_only = spec.read_only
             adapter.muse_model = spec.model.clone()
             adapter.muse_client = muse.MuseClient.new(spec.muse_mode)
         },

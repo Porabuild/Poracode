@@ -15,12 +15,14 @@ use crate::framing::{
 use crate::messages::{IdKey, id_key};
 use crate::schema::{limit_tool_schema_depth, omit_invalid_schema_patterns};
 use serde_json::Value;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufWriter};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+mod http;
 
 enum UpstreamHandle {
     Stdio(Arc<ManagedChild>),
@@ -39,6 +41,7 @@ impl UpstreamHandle {
 }
 
 struct ProxyInner {
+    posts: HashMap<IdKey, Arc<http::Post>>,
     lists: HashSet<IdKey>,
     initializations: HashSet<IdKey>,
     queued: HashSet<IdKey>,
@@ -90,6 +93,7 @@ impl SchemaProxyCtx {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let prev = guard.closed;
             guard.closed = true;
+            guard.posts.clear();
             guard.lists.clear();
             guard.initializations.clear();
             guard.queued.clear();
@@ -121,7 +125,10 @@ impl SchemaProxyCtx {
             .as_object()
             .is_some_and(|obj| !obj.contains_key("method"));
 
-        if is_response && let Some(resp_id) = message.get("id").and_then(id_key) {
+        if is_response {
+            let Some(resp_id) = message.get("id").and_then(id_key) else {
+                return;
+            };
             let (was_init, was_list) = {
                 let mut guard = self
                     .inner
@@ -223,6 +230,7 @@ impl SchemaProxyCtx {
                     return false;
                 }
                 if let Some(cid) = &cancelled_id {
+                    guard.posts.remove(cid);
                     guard.lists.remove(cid);
                     guard.initializations.remove(cid);
                     guard.queued.remove(cid)
@@ -293,17 +301,11 @@ impl SchemaProxyCtx {
             UpstreamHandle::Http(http) => {
                 let ctx = Arc::clone(self);
                 let http = Arc::clone(http);
-                self.track_worker(move || match http.post_json(&message, ctx.timeout) {
-                    Ok(replies) => {
-                        ctx.finish_initialized(true);
-                        for reply in replies {
-                            ctx.handle_upstream_message(reply);
-                        }
-                    }
-                    Err(_) => {
-                        ctx.finish_initialized(false);
-                        ctx.shutdown();
-                    }
+                self.track_worker(move || {
+                    // A notification has no reply. Release the gate even if
+                    // this POST fails so the next request can report errors.
+                    let _ = http.post_json(&message, ctx.timeout.min(Duration::from_secs(5)));
+                    ctx.finish_initialized(true);
                 });
             }
             UpstreamHandle::Sse(sse) => {
@@ -360,20 +362,7 @@ impl SchemaProxyCtx {
                     self.shutdown();
                 }
             }
-            UpstreamHandle::Http(http) => {
-                let ctx = Arc::clone(self);
-                let http = Arc::clone(http);
-                self.track_worker(move || match http.post_json(&message, ctx.timeout) {
-                    Ok(replies) => {
-                        for reply in replies {
-                            ctx.handle_upstream_message(reply);
-                        }
-                    }
-                    Err(_) => {
-                        ctx.shutdown();
-                    }
-                });
-            }
+            UpstreamHandle::Http(http) => self.dispatch_http(http, message),
             UpstreamHandle::Sse(sse) => {
                 let ctx = Arc::clone(self);
                 let sse = Arc::clone(sse);
@@ -420,6 +409,9 @@ impl SchemaProxyCtx {
     }
 
     fn wait_workers(&self) {
+        if let UpstreamHandle::Http(http) = &self.upstream {
+            return self.drain_http(http);
+        }
         let mut guard = self
             .inner
             .lock()
@@ -460,6 +452,7 @@ pub fn run_schema_proxy(config: FilterConfig, #[cfg(unix)] signal_set: libc::sig
         downstream_framing: AtomicU8::new(Framing::Line as u8),
         stdout_writer: Mutex::new(BufWriter::new(io::stdout())),
         inner: Mutex::new(ProxyInner {
+            posts: HashMap::new(),
             lists: HashSet::new(),
             initializations: HashSet::new(),
             queued: HashSet::new(),

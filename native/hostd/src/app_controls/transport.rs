@@ -1,5 +1,6 @@
 //! The MCP HTTP endpoint.
 
+use super::threads::WaitKey;
 use super::*;
 use crate::computer_use::tools::publish_tool_input_schema;
 use crate::native_supervisor::crossagent_mcp::keepalive;
@@ -312,9 +313,13 @@ impl AppControlsMcpServer {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("mcp-session-id"))
             .map(|(_, v)| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let resp_headers = vec![("Mcp-Session-Id".to_owned(), session_id)];
+            .filter(|v| !v.is_empty());
+        let resp_headers = vec![(
+            "Mcp-Session-Id".to_owned(),
+            session_id
+                .clone()
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+        )];
 
         let parsed: Value = if body.is_empty() {
             json!({})
@@ -336,18 +341,44 @@ impl AppControlsMcpServer {
         };
 
         let handle = |item: &Value| {
-            let identity = if let Some(scope) = &scope {
-                if scope.revocation().load(Ordering::SeqCst) {
+            let key = |id: &Value| {
+                WaitKey(
+                    scope
+                        .as_ref()
+                        .map(|s| s.grant_id.clone())
+                        .unwrap_or_default(),
+                    session_id.clone().unwrap_or_default(),
+                    id.clone(),
+                )
+            };
+            if item.get("id").is_none() {
+                if item["jsonrpc"] == "2.0"
+                    && item["method"] == "notifications/cancelled"
+                    && let Some(flag) = self
+                        .waits
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get(&key(&item["params"]["requestId"]))
+                {
+                    flag.store(true, Ordering::Release);
+                }
+                return None;
+            }
+            let mut identity = if let Some(scope) = &scope {
+                let revoked = scope.revocation();
+                if revoked.load(Ordering::SeqCst) {
                     return Some(json!({
                         "jsonrpc": "2.0", "id": item.get("id").cloned().unwrap_or(Value::Null),
                         "error": {"code": -32000, "message": "App-controls session was revoked."}
                     }));
                 }
-                scope
+                let mut identity = scope
                     .identity
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .clone()
+                    .clone();
+                identity.revoked = Some(revoked);
+                identity
             } else {
                 McpThreadIdentity::from_query(raw_query)
             };
@@ -357,6 +388,7 @@ impl AppControlsMcpServer {
             {
                 self.handle_crossagent_message(item, &identity, &scope.grant_id)
             } else {
+                identity.wait_key = Some(key(&item["id"]));
                 self.handle_jsonrpc_message(item, &identity)
             }
         };
@@ -366,6 +398,9 @@ impl AppControlsMcpServer {
                 if let Some(reply) = handle(item) {
                     replies.push(reply);
                 }
+            }
+            if replies.is_empty() {
+                return McpHttpResponse::empty(202, resp_headers);
             }
             return McpHttpResponse::json(200, Value::Array(replies), resp_headers);
         }
@@ -391,7 +426,7 @@ impl AppControlsMcpServer {
             return None;
         }
         let method = obj.get("method").and_then(Value::as_str)?;
-        let id = obj.get("id").cloned().unwrap_or(Value::Null);
+        let id = obj.get("id")?.clone();
         let result = match method {
             "initialize" => {
                 let mut result = json!({
@@ -511,7 +546,7 @@ impl AppControlsMcpServer {
             return None;
         }
         let method = obj.get("method").and_then(Value::as_str)?;
-        let id = obj.get("id").cloned().unwrap_or(Value::Null);
+        let id = obj.get("id")?.clone();
         let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
 
         match method {
@@ -569,7 +604,9 @@ impl AppControlsMcpServer {
                 if identity.disabled_tools.iter().any(|d| d == name) {
                     return Some(tool_error_reply(
                         id,
-                        &format!("Tool disabled by Poracode: {name}"),
+                        &format!(
+                            "Tool disabled by Poracode: {name}. Ask the user to enable it in App Controls settings."
+                        ),
                     ));
                 }
                 if !self
@@ -577,7 +614,12 @@ impl AppControlsMcpServer {
                     .get(name)
                     .is_some_and(|index| self.tools[*index].direct)
                 {
-                    return Some(tool_error_reply(id, &format!("Unknown tool: {name}")));
+                    return Some(tool_error_reply(
+                        id,
+                        &format!(
+                            "Unknown tool: {name}. Use poracode_discover to find the operation and its schema."
+                        ),
+                    ));
                 }
                 match self.dispatch_tool(name, &args, identity) {
                     Ok(result) => {

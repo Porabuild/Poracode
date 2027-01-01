@@ -13,6 +13,11 @@ use crate::worktree_location::directory_key;
 /// Default and longest `wait_for_thread`, matching `appControlsMcpTiming.ts`.
 const WAIT_DEFAULT_SECONDS: u64 = 600;
 pub(crate) const WAIT_MAX_SECONDS: u64 = 1_800;
+/// Bind client-supplied session and request IDs to the authenticated grant.
+/// Keep string and number IDs distinct.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct WaitKey(pub(super) String, pub(super) String, pub(super) Value);
+
 const WAIT_POLL: Duration = Duration::from_millis(500);
 const READ_DEFAULT_LIMIT: u64 = 30;
 const READ_DEFAULT_CHARS: u64 = 2_000;
@@ -350,6 +355,37 @@ impl AppControlsMcpServer {
     }
 
     fn wait_for_thread(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let Some(key) = &identity.wait_key else {
+            return self.poll_threads(args, identity, &cancelled);
+        };
+        {
+            let mut waits = self.waits.lock().unwrap_or_else(|p| p.into_inner());
+            // Keep capacity for cancellation and ordinary calls.
+            if waits.len() >= crate::shutdown::MAX_INCOMING_SOCKETS / 2 {
+                return Err("Too many active waits. Retry after a wait finishes.".into());
+            }
+            if let Some(previous) = waits.insert(key.clone(), Arc::clone(&cancelled)) {
+                previous.store(true, Ordering::Release);
+            }
+        }
+        let result = self.poll_threads(args, identity, &cancelled);
+        let mut waits = self.waits.lock().unwrap_or_else(|p| p.into_inner());
+        if waits
+            .get(key)
+            .is_some_and(|flag| Arc::ptr_eq(flag, &cancelled))
+        {
+            waits.remove(key);
+        }
+        result
+    }
+
+    fn poll_threads(
+        &self,
+        args: &Value,
+        identity: &McpThreadIdentity,
+        cancelled: &AtomicBool,
+    ) -> Result<Value, String> {
         let ids: Vec<&str> = args["threadIds"]
             .as_array()
             .into_iter()
@@ -362,9 +398,22 @@ impl AppControlsMcpServer {
         }
         let seconds = args["timeoutSeconds"]
             .as_u64()
-            .unwrap_or(WAIT_DEFAULT_SECONDS);
+            .unwrap_or(WAIT_DEFAULT_SECONDS)
+            .min(identity.wait_seconds.unwrap_or(WAIT_MAX_SECONDS));
         let deadline = Instant::now() + Duration::from_secs(seconds);
         loop {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("Thread wait cancelled.".into());
+            }
+            if identity
+                .revoked
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+            {
+                return Err(
+                    "App-controls session was revoked. Reopen the thread to reconnect.".into(),
+                );
+            }
             let snapshots = self.live_snapshots();
             let mut statuses = Map::new();
             let mut settled = Vec::new();
@@ -385,16 +434,22 @@ impl AppControlsMcpServer {
             }
             let timed_out = settled.is_empty() && Instant::now() >= deadline;
             if !settled.is_empty() || timed_out {
-                return Ok(json!({
+                let mut result = json!({
                     "timedOut": timed_out,
                     "statuses": statuses,
                     "settled": settled,
-                }));
+                });
+                if timed_out {
+                    result["note"] = json!(
+                        "The wait window elapsed. Work continues. Call wait_for_thread again with the same threadIds to keep waiting."
+                    );
+                }
+                return Ok(result);
             }
             if self.stop.load(Ordering::SeqCst) {
                 return Err("The host is shutting down.".to_owned());
             }
-            thread::sleep(WAIT_POLL);
+            thread::sleep(WAIT_POLL.min(deadline.saturating_duration_since(Instant::now())));
         }
     }
 
@@ -845,7 +900,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ),
         read(
             "wait_for_thread",
-            "Block until one of the listed threads leaves its working state or needs attention (idle, finished, needs_approval, needs_reply, error, or inactive), or the timeout elapses. Returns each thread's final status.",
+            "Wait until a thread settles or needs attention (idle, finished, needs_approval, needs_reply, error, or inactive). Returns current statuses. The client may limit the wait window. If timedOut is true, work continues and you can call wait_for_thread again.",
             object(
                 &["threadIds"],
                 json!({

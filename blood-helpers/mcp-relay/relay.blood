@@ -138,7 +138,8 @@ priv fn dispatch(mut r: Relay) needs { transport.Native } {
 priv fn deliver(mut r: Relay, msg: Message) needs { std.sys.Stdio } fails { BadFrame } {
     if msg.data.is_null() { fail BadFrame { reason: "Cannot read properties of null (reading 'method')" } }
     let key = message_key(msg.data)
-    if msg.data.get_view("method").is_none() && !key.is_empty() {
+    if msg.data.get_view("method").is_none() {
+        if key.is_empty() { return }
         let .Some(entry) = settle(mut r, key) else { return }
         if entry.method == "initialize" {
             let result = wire.field(msg.data, "result")

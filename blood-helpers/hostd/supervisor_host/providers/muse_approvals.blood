@@ -1,0 +1,119 @@
+namespace supervisor_host_providers
+
+priv struct MuseAccess {
+    read_only: bool = false
+    profile: Option<str> = .None
+    missing_servers: bool = false
+    open: Map<str, str> = Map.new()
+}
+
+priv fn approval_mode_for_session(config: hostdb.J) -> muse.MuseApprovalMode {
+    match config.text_at("approvalPolicy") {
+        "read-only" | "untrusted" | "promptUnmatched" => .PromptUnmatched,
+        "never" | "yolo" | "bypassPermissions" | "allowAll" => .AllowAll,
+        _ => .OnRequest,
+    }
+}
+
+// The initial receipt acknowledges delivery only. The decision is a separate
+// command, bound to the exact session, stage and set of offered choices.
+priv fn approval_request(mut access: MuseAccess, sid: str, params: std.json.Value, mut events: Vec<str>) -> Result<(), str> {
+    let bad = "Invalid approval request. Reopen the session to retry."
+    let .Some(doc) = hostdb.read_json(params.encode()) else { return .Err(bad) }
+    if doc.has("sessionId") && !doc.is_text("sessionId", sid) { return .Ok(()) }
+    let id = doc.text_at("approvalId")
+    let requirement = doc.copy_at("currentRequirementId")
+    if id.is_empty() || id.len() > 1024 || !requirement.is_object() { return .Err(bad) }
+    let stage = requirement.serde()
+    if access.open.get_view(id) is .Some(previous) {
+        if previous == stage { return .Ok(()) }
+        events.push(withdraw_event(.Str(id.clone())))
+    }
+    if access.open.len() >= 32 { return .Err("Too many pending approvals.") }
+    let options = hostdb.J.array()
+    let decisions = hostdb.J.object()
+    for offer in doc.array_at("availableChoices") ?? [] {
+        let key = offer.text_at("choiceId")
+        let label = offer.text_at("label")
+        if key.is_empty() || label.is_empty() || decisions.has(key) || options.len() >= 128 { return .Err(bad) }
+        decisions.set_text(key, offer.text_at("decision"))
+        let option = choice(key, label)
+        option.set_some("description", offer.owned_at("rulePreview"))
+        options.push(move option)
+    }
+    if options.len() == 0 { return .Err(bad) }
+    let subject = doc.copy_at("subject")
+    let tool = doc.owned_at("toolName") ?? subject.owned_at("toolName") ?? "Tool"
+    let details = hostdb.record([("toolName", .string(tool)), ("input", if subject.is_object() { subject.clone() } else { doc.copy_at("rawArgs") })])
+    let summary = subject.owned_at("command") ?? subject.owned_at("path") ?? tool.clone()
+    let payload = hostdb.record([("summary", .Str(summary)), ("options", options), ("details", details)])
+    let route = hostdb.record([("method", .Str("approval/decide")), ("sessionId", .string(sid)),
+        ("id", .string(id)), ("requirement", requirement), ("decisions", decisions)])
+    access.open.insert(id, stage)
+    events.push(interactive_event("tool_call_approval", move payload, move route))
+    .Ok(())
+}
+
+priv fn approval_answer(route: hostdb.J, response: hostdb.J) -> Option<(str, str)> {
+    let choices = route.copy_at("decisions")
+    let key = response.owned_at("optionId") ?? response.text_at("decision")
+    let cancelled = response.is_true("cancelled") || response.is_text("action", "cancel")
+    if cancelled {
+        key = ""
+        for option in choices.keys() {
+            if choices.is_text(option, "abort") || choices.is_text(option, "denied") { key = option.clone(); break }
+        }
+    }
+    if !choices.has(key) && !cancelled {
+        let wanted = match key {
+            "acceptForSession" | "approvedForSession" | "allowForSession" => "approvedForSession",
+            "decline" | "deny" | "denied" | "reject" => "denied",
+            "cancel" | "abort" => "abort",
+            "accept" | "allow" | "approved" => "approved",
+            _ => return .None,
+        }
+        for option in choices.keys() {
+            if choices.is_text(option, wanted) { key = option.clone(); break }
+        }
+    }
+    if !choices.has(key) { return .None }
+    let outcome = if cancelled || choices.is_text(key, "abort") { "cancelled" }
+        else if choices.is_text(key, "denied") { "declined" } else { "accepted" }
+    let command = route.owned_at("replyId")?
+    let params = hostdb.record([("commandId", .string(command)), ("sessionId", route.copy_at("sessionId")),
+        ("approvalId", route.copy_at("id")), ("requirementId", route.copy_at("requirement")), ("choiceId", .Str(key))])
+    let frame = hostdb.record([("jsonrpc", .Str("2.0")), ("id", .Str("poracode-approval-$command")),
+        ("method", .Str("approval/decide")), ("params", params)])
+    .Some((frame.serde(), outcome))
+}
+
+priv fn decision_receipt(line: str, mut events: Vec<str>) -> bool {
+    let .Some(frame) = hostdb.read_json(line) else { return false }
+    if frame.has("method") || !frame.text_at("id").starts_with("poracode-approval-") { return false }
+    if frame.has("error") {
+        events.push(hostdb.record([("type", .Str("error")), ("message", .Str("Muse refused the approval response. Check the pending request before retrying."))]).serde())
+    }
+    true
+}
+
+test "MCP approvals bind the current requirement and reject stale answers" {
+    let events: Vec<str> = []
+    let access = MuseAccess {}
+    let params = wire.parse(r#"{"sessionId":"s","approvalId":"approval","toolName":"list_threads","currentRequirementId":{"sourceIndex":1},"availableChoices":[{"choiceId":"ok","label":"Allow","decision":"approved"},{"choiceId":"no","label":"Deny","decision":"denied"}]}"#)?
+    assert approval_request(mut access, "other", params, mut events).is_ok()
+    assert events.is_empty()
+    for _ in 0..2 { assert approval_request(mut access, "s", params, mut events).is_ok() }
+    assert events.len() == 1
+    let route = hostdb.parse_json(events[0])?.copy_at("wire")
+    route.set_text("replyId", "cmd")
+    assert request_answer(route, hostdb.tagged("optionId", "unknown")).is_none()
+    let cancel = hostdb.record([("cancelled", .Bool(true)), ("optionId", .Str("ok"))])
+    let .Some((frame, outcome)) = request_answer(route, cancel) else { assert false; return }
+    let reply = hostdb.parse_json(frame)?
+    let body = reply.copy_at("params")
+    assert outcome == "cancelled" && reply.is_text("method", "approval/decide")
+    assert body.is_text("choiceId", "no") && body.is_text("sessionId", "s")
+    assert body.copy_at("requirementId").int_at("sourceIndex") == .Some(1)
+    assert decision_receipt(r#"{"jsonrpc":"2.0","id":"poracode-approval-cmd","error":{"code":-32053}}"#, mut events)
+    assert hostdb.parse_json(events[1])?.is_text("type", "error")
+}

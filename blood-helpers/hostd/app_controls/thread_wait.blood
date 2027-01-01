@@ -1,0 +1,72 @@
+namespace hostd_app_controls
+
+// Length-bound the registry by the HTTP worker budget. Encode the tuple
+// unambiguously, including string vs number ids and the authenticated grant.
+priv fn wait_key(grant: str, session: str, id: hostdb.J) -> str {
+    let parts = hostdb.J.strings([grant.clone(), session.clone()])
+    parts.push(id.clone())
+    parts.serde()
+}
+
+priv fn wait_threads(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    let key = identity.wait_key.clone()
+    let generation: u64 = 0
+    if env.access is .Some(access) && !key.is_empty() {
+        generation = access.with_mutex { mut state => {
+            if state.waits.len() >= state.wait_limit { return 0u64 }
+            state.wait_generation += 1
+            state.waits.insert(key.clone(), state.wait_generation)
+            state.wait_generation
+        } }
+        if generation == 0 { return .Err("Too many active waits. Retry after a wait finishes.") }
+    }
+    let result = poll_threads(env, args, identity, generation)
+    if env.access is .Some(access) && generation != 0 {
+        access.with_mutex { mut state => {
+            if (state.waits.get(key) ?? 0) == generation { let _ = state.waits.remove(key) }
+        } }
+    }
+    result
+}
+
+priv fn poll_threads(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity, generation: u64)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    let seconds = std.num.min(identity.wait_seconds, args.unsigned_at("timeoutSeconds") ?? 600)
+    let deadline = std.sys.Clock.now().saturating_add(seconds * 1000000000)
+    loop {
+        if env.access is .Some(access) && generation != 0 {
+            let active = access.with_mutex { mut state => {
+                if state.stopped || (state.waits.get(identity.wait_key) ?? 0) != generation { return false }
+                if identity.grant.is_empty() { return true }
+                for scope in state.scopes.scopes {
+                    if scope.grant_id == identity.grant { return !scope.revoked }
+                }
+                false
+            } }
+            if !active { return .Err("Thread wait cancelled or session revoked.") }
+        }
+        let statuses = hostdb.J.object()
+        let settled = hostdb.J.array()
+        for thread in args.array_at("threadIds") ?? [] {
+            let id = (thread.as_str() ?? "").to_owned()
+            let row = require_thread(env, id)?
+            let status = row.owned_at("status") ?? "inactive"
+            let attention = row.owned_at("attention") ?? "none"
+            statuses.set(id, hostdb.record([("status", .string(status)), ("attention", .string(attention))]))
+            match status {
+                "idle" | "finished" | "needs_approval" | "needs_reply" | "error" | "inactive" => settled.push(.string(id)),
+                _ => (),
+            }
+        }
+        let remaining = deadline.saturating_sub(std.sys.Clock.now())
+        if settled.len() > 0 || remaining == 0 {
+            let elapsed = settled.len() == 0
+            let result = hostdb.record([("timedOut", .Bool(elapsed)), ("statuses", statuses), ("settled", settled)])
+            if elapsed { result.set_text("note", "The wait window elapsed. Work continues. Call wait_for_thread again with the same threadIds to keep waiting.") }
+            return .Ok(result)
+        }
+        if env.owner is .Some(owner) && !(owner.with_mutex { mut state => state.supervisor.online }) { return .Err("Supervisor stopped.") }
+        if hostd_core.SignalNative.wait(200) == 1 { return .Err("Host stopping.") }
+    }
+}

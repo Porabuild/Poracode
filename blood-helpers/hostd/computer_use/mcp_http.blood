@@ -152,7 +152,7 @@ priv fn handle_rpc_item(
 ) -> Option<hostdb.J> needs { std.sys.Fs, hostd_core.FsNative, provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
     if !item.is_object() || item.owned_at("jsonrpc") != .Some("2.0") { return .None }
     let method = item.owned_at("method") ?? ""
-    let has_id = item.get("id").is_some()
+    if !item.has("id") { return .None }
     let id = item.copy_at("id")
     if method == "notifications/initialized" || method == "initialized" { return .None }
     let (stopping, revoked, srv_disabled, policy_disabled) = mcp_shared.with_mutex { mut s => {
@@ -162,7 +162,7 @@ priv fn handle_rpc_item(
         (s.stopping, rev, s.policy.disabled, s.policy.disabled_tools.clone())
     } }
     if revoked {
-        return if has_id { .Some(jsonrpc_err(id, -32000, "Computer Use session was revoked.")) } else { .None }
+        return .Some(jsonrpc_err(id, -32000, "Computer Use session was revoked."))
     }
     let disabled = merge_disabled(policy_disabled, identity.disabled_tools)
     if method == "initialize" {
@@ -254,7 +254,7 @@ priv fn handle_rpc_item(
         }
         return .Some(jsonrpc_ok(id, formatted))
     }
-    if has_id { .Some(jsonrpc_err(id, -32601, "Method not found: $method")) } else { .None }
+    .Some(jsonrpc_err(id, -32601, "Method not found: $method"))
 }
 
 pub fn handle_mcp_http_request(
@@ -349,6 +349,12 @@ pub fn handle_mcp_http_request(
                 bytes += r.serde().len()
                 if bytes > MAX_STDOUT_BUFFER_BYTES { return mcp_json_resp(500, "{\"error\":\"response too large\"}", resp_extra) }
                 replies.push(move r)
+            }
+        }
+        if replies.len() == 0 {
+            return hostd_transport.HttpResponse {
+                status: 202, content_type: "application/json", body: [],
+                extra_headers: mcp_headers(resp_extra), keep_alive: false,
             }
         }
         return mcp_json_resp(200, replies.serde(), resp_extra)
