@@ -37,16 +37,44 @@ export function createRuntimeReplay(
     };
     return {
       current,
-      align(items: readonly PersistedRuntimeItem[]) {
+      align(items: readonly PersistedRuntimeItem[], active: boolean) {
         // When the read also observed a buffered item start, its stream
         // can already contain the initial deltas. Only compare from a
         // known start, never deduplicate arbitrary repeated tokens.
         if (!current() || !read.events.length) return;
         const byId = new Map(items.map((item) => [item.id, item]));
+        // The snapshot already contains the turn that owns the last
+        // reflected item. An earlier completion must not close that turn.
+        const reflected = read.events.findLastIndex((e) => "itemId" in e && byId.has(e.itemId));
+        let through = read.events.findLastIndex(
+          (e, i) => i <= reflected && (e.type === "turn.started" || e.type === "turn.completed"),
+        );
+        let settled: Extract<RuntimeEvent, { type: "turn.completed" }> | undefined;
+        if (!active && reflected >= 0) {
+          // A queued turn can start after this idle snapshot. Keep its
+          // entire suffix and deliver just the settled status separately.
+          const next = read.events.findIndex((e, i) => i > reflected && e.type === "turn.started");
+          through = next < 0 ? read.events.length - 1 : next - 1;
+          const end = read.events.findLast((e, i) => i <= through && e.type === "turn.completed");
+          if (end?.type === "turn.completed") settled = end;
+        }
         const offsets = new Map<string, number>();
-        read.events = read.events.filter((event) => {
-          if (event.type === "item.started" && byId.has(event.itemId)) {
+        read.events = read.events.filter((event, index) => {
+          if (
+            index <= through &&
+            (event.type === "turn.started" ||
+              event.type === "turn.completed" ||
+              event.type === "error" ||
+              "itemId" in event)
+          )
+            return false;
+          if (!("itemId" in event)) return true;
+          const item = byId.get(event.itemId);
+          if (!item) return true;
+          if (item.state === "completed") return false;
+          if (event.type === "item.started") {
             offsets.set(event.itemId, 0);
+            return false;
           }
           if (
             event.type !== "content.delta" ||
@@ -55,7 +83,7 @@ export function createRuntimeReplay(
             return true;
           const offset = offsets.get(event.itemId);
           if (offset === undefined) return true;
-          const text = byId.get(event.itemId)?.streams[event.stream];
+          const text = item.streams[event.stream];
           if (!event.replace && text?.startsWith(event.delta, offset)) {
             offsets.set(event.itemId, offset + event.delta.length);
             return false;
@@ -63,6 +91,7 @@ export function createRuntimeReplay(
           offsets.delete(event.itemId);
           return true;
         });
+        return settled;
       },
       finish() {
         // The generated client consumes the response on the current microtask

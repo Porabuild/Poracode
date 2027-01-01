@@ -485,6 +485,16 @@ async function liveStore(router: ReturnType<typeof S.router>) {
     received,
     deltaDelivered: deltaDelivered.promise,
     sync: () => data.message.sync(sessionID),
+    status: () => data.status(sessionID),
+    idleRows: () =>
+      data.message
+        .list(sessionID)
+        .filter((row) => row.type === "idle")
+        .map((row) => row.id),
+    resync: () => {
+      data.message.invalidate(sessionID);
+      return data.message.sync(sessionID);
+    },
     rows: () =>
       data.message
         .list(sessionID)
@@ -653,3 +663,131 @@ test("a reconnect read replaces a mismatched provisional run with the persisted 
   store.emit({ type: "content.delta", itemId: "tail", stream: "assistant_text", delta: "!" });
   expect(store.rows()).toEqual([{ id: "msg_anchor", parts: ["one", "two!"] }]);
 });
+
+const anchor = {
+  id: "anchor",
+  type: "assistant_message",
+  state: "completed",
+  streams: { assistant_text: "prefix" },
+};
+const blank = { id: "r_tail", type: "reasoning", state: "started", streams: {} };
+for (const scenario of ["first", "tail", "mid-turn"]) {
+  test(`sync restores a previously seen empty reasoning part (${scenario})`, async () => {
+    let items = scenario === "first" ? [blank] : [anchor, blank];
+    const router = S.router(
+      S.promptClient({
+        boundedThreadListPage: list,
+        threadRuntimeItemsPage: async () => ({ items, nextCursor: null }),
+      }),
+    );
+    router.value.reconnect();
+    const store = await liveStore(router);
+    if (scenario === "mid-turn") {
+      items = [anchor];
+      await store.sync();
+      items = [anchor, blank];
+    }
+    store.emit({ type: "item.started", itemId: blank.id, itemType: blank.type });
+    await store.resync();
+    expect(store.rows()).toEqual(
+      scenario === "first" ? [] : [{ id: "msg_anchor", parts: ["prefix"] }],
+    );
+    const delta = { type: "content.delta", itemId: blank.id, stream: "reasoning_text" };
+    store.emit({ ...delta, delta: "live" });
+    store.emit({ ...delta, delta: " now" });
+    expect(store.rows()).toEqual(
+      scenario === "first"
+        ? [{ id: "msg_r_tail", parts: ["live now"] }]
+        : [{ id: "msg_anchor", parts: ["prefix", "live now"] }],
+    );
+  });
+}
+
+for (const nextTurn of [false, true]) {
+  test(
+    nextTurn
+      ? "an older completion cannot close the queued turn loaded by history"
+      : "completion during a read does not replay a second assistant row",
+    async () => {
+      const reading = Promise.withResolvers<void>(),
+        ready = Promise.withResolvers<void>();
+      const router = S.router(
+        S.promptClient({
+          boundedThreadListPage: async () => ({
+            page: { threads: [{ ...active, lastTurnEndedAt: "2026-01-02T00:00:00Z" }] },
+          }),
+          threadRuntimeItemsPage: async () => {
+            reading.resolve();
+            await ready.promise;
+            return {
+              items: [
+                anchor,
+                ...(nextTurn
+                  ? [
+                      {
+                        id: "u2",
+                        type: "user_message",
+                        state: "completed",
+                        payload: { content: [{ kind: "text", text: "next" }] },
+                        streams: {},
+                      },
+                    ]
+                  : []),
+                {
+                  id: "a2",
+                  type: "assistant_message",
+                  state: nextTurn ? "started" : "completed",
+                  streams: { assistant_text: "two" },
+                },
+              ],
+              nextCursor: null,
+            };
+          },
+        }),
+      );
+      const store = await liveStore(router);
+      store.emit({ type: "turn.started", turnId: "t1" });
+      const syncing = store.sync();
+      await reading.promise;
+      const complete = { type: "turn.completed", turnId: "t1", state: "completed" };
+      if (nextTurn)
+        store.emit(
+          complete,
+          { type: "turn.started", turnId: "t2" },
+          {
+            type: "item.started",
+            itemId: "u2",
+            itemType: "user_message",
+            payload: { content: [{ kind: "text", text: "next" }] },
+          },
+        );
+      const delta = { type: "content.delta", stream: "assistant_text", itemId: "a2" };
+      store.emit(
+        { type: "item.started", itemId: "a2", itemType: "assistant_message" },
+        { ...delta, delta: "two" },
+      );
+      if (!nextTurn) store.emit({ type: "item.completed", itemId: "a2" }, complete);
+      router.value.handleRemoteEvent({
+        type: "thread-state",
+        threadId: "thread-1",
+        status: nextTurn ? "working" : "idle",
+      });
+      ready.resolve();
+      await syncing;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (nextTurn) {
+        store.emit({ ...delta, delta: "!" });
+        expect(store.rows()).toEqual([
+          { id: "msg_anchor", parts: ["prefix"] },
+          { id: "msg_a2", parts: ["two!"] },
+        ]);
+        expect(store.status()).toBe("running");
+        expect(store.idleRows()).toEqual([]);
+      } else {
+        expect(store.rows()).toEqual([{ id: "msg_anchor", parts: ["prefix", "two"] }]);
+        expect(store.status()).toBe("idle");
+        expect(store.idleRows()).toHaveLength(1);
+      }
+    },
+  );
+}

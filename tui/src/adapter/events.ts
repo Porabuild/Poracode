@@ -16,6 +16,7 @@ import {
   messageItemPayloadSchema,
   reasoningItemPayloadSchema,
   runtimeEventSchema,
+  type RuntimeEvent,
 } from "@/shared/contracts/runtimeEvent";
 import { z } from "zod";
 import type { PersistedRuntimeItem } from "@/shared/ipc/schemas";
@@ -823,10 +824,27 @@ export function createEventTranslator(
     threadId: string,
     items: readonly PersistedRuntimeItem[],
     messages: readonly SessionMessageInfo[],
+    active: boolean,
+    settled?: Extract<RuntimeEvent, { type: "turn.completed" }>,
   ) => {
     const sessionID = sessionId(threadId);
     const context = contexts.get(threadId);
     const state = stateFor(sessionID);
+    // Solid replaces the transcript during sync, even for the same step
+    // ID. Rebuild only the parts that survived that projection.
+    state.run = undefined;
+    state.pendingReasoning?.clear();
+    if (!active) {
+      state.turnOpen = false;
+      if (!settled) return [];
+      // Retire the busy indicator without adding another idle row when
+      // history already supplied it. Solid derives the row ID from the event.
+      const idle = messages[0];
+      const events = translateRuntime(threadId, settled);
+      return idle?.type === "idle"
+        ? events.map((event) => ({ ...event, id: idle.id.replace(/^msg_/, "evt_") }))
+        : events;
+    }
     if (!context) return [];
     const output: OpenCodeEvent[] = [];
     if (!state.turnOpen) {
@@ -843,17 +861,12 @@ export function createEventTranslator(
     const lastUser = items.findLastIndex((item) => item.type === "user_message");
     for (let i = lastUser + 1; i < items.length; i++) {
       const item = items[i]!;
-      if (
-        item.type === "reasoning" &&
-        item.state !== "completed" &&
-        !reasoningItemText(item) &&
-        !state.seenItemIds.has(item.id)
-      ) {
+      if (item.type === "reasoning" && item.state !== "completed" && !reasoningItemText(item)) {
+        state.seenItemIds.delete(item.id);
         (state.pendingReasoning ??= new Set()).add(item.id);
       }
     }
     if (assistant?.type !== "assistant" || assistant.time.completed !== undefined) return output;
-    if (state.run?.assistantMessageID === assistant.id) return output;
     const start = items.findIndex((item) => messageId(item.id) === assistant.id);
     if (start < 0) return output;
     const run: Run = {

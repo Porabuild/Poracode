@@ -546,9 +546,10 @@ export async function handleSessionRoutes({
           includeItem: (item) => !item.parentItemId,
           currentStatus: () => states.get(remoteThread.id) ?? remoteThread.status,
           onLatest: (items, messages, status) => {
-            if (!replay?.current() || !isThreadTurnActive(status)) return;
-            replay.align(items);
-            for (const event of input.resumeTurn(remoteThread.id, items, messages))
+            if (!replay?.current()) return;
+            const active = isThreadTurnActive(status);
+            const settled = replay.align(items, active);
+            for (const event of input.resumeTurn(remoteThread.id, items, messages, active, settled))
               input.events.emit(event);
           },
           ...(completedTurns ? { completedTurns } : {}),
