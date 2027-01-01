@@ -1,3 +1,4 @@
+import { sceneOptions } from "./scene-report.mjs";
 // The native-only overlay owns its own window, at the same fixed size in
 // every parent layout. Reuse an existing hidden overlay between captures.
 import { strict as assert } from "node:assert";
@@ -107,7 +108,12 @@ try {
       after = join(dir, "desktop.png");
     await panel.screenshot({ path: ref, omitBackground: true });
     await captureControls(panel, ref, true);
-    const result = await inspectCapture([ref, after], join(dir, "electron-native"), 2);
+    const result = await inspectCapture(
+      [ref, after],
+      join(dir, "electron-native"),
+      2,
+      sceneOptions("quick-composer", plan.theme, plan),
+    );
     console.log(
       "Quick Composer",
       plan.theme,
