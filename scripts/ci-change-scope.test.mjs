@@ -134,12 +134,13 @@ void test("classifier edits keep the fast tier on PRs and leave the full matrix 
   );
 });
 
-void test("renderer-fast manifest changes use the Vitest configuration's CI scope", () => {
+void test("renderer-fast manifest and shared toolchain changes use the Vitest configuration's CI scope", () => {
   const configScope = classifyChanges(["vitest.config.ts"]);
   assert.equal(configScope.testProjects, "all");
   for (const path of [
     "scripts/renderer-fast-test-files.mjs",
     "scripts/renderer-fast-test-files.d.mts",
+    ".github/actions/windows-defender-exclusions/action.yml",
   ]) {
     assert.deepEqual(classifyChanges([path]), configScope, path);
   }
