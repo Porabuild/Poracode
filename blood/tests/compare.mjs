@@ -126,7 +126,14 @@ export async function sheet(dir, title, captures, mode, viewport) {
       { input: heading(width, caption, title + " · " + scale + "×"), left, top: 0 },
       { input: input.data, raw, left, top: 100 },
     ];
-    inputs.set(c.label, { data: input.data, layer, file: c.file, scene: c.scene, hints: c.hints });
+    inputs.set(c.label, {
+      data: input.data,
+      layer,
+      file: c.file,
+      scene: c.scene,
+      theme: c.theme,
+      hints: c.hints,
+    });
     totalHeight = Math.max(totalHeight, height);
     items.push(...layer(totalWidth));
     totalWidth += width;
@@ -157,7 +164,7 @@ export async function sheet(dir, title, captures, mode, viewport) {
         scale,
         reference.scene
           ? {
-              ...sceneOptions(reference.scene, mode, viewport, name, source),
+              ...sceneOptions(reference.scene, reference.theme ?? mode, viewport, name, source),
               hints: reference.hints,
             }
           : {},

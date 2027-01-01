@@ -81,7 +81,7 @@ export async function sceneReport(files, dir, dpr, summary, status, options = {}
   for (const c of trees[0]) {
     if (
       c.role === "button" &&
-      hints?.outlines.some((box) =>
+      hints?.outlines?.some((box) =>
         ["x", "y", "w", "h"].every((k) => Math.abs(box[k] - c[k]) < 0.5),
       )
     )
@@ -128,7 +128,7 @@ export async function sceneReport(files, dir, dpr, summary, status, options = {}
   }
   if (key) {
     notes.unshift(
-      `Foreground IoU ${summary.fg_iou.toFixed(4)}   ·   ${geometry.missing} missing   ·   ${geometry.extra} extra   ·   ${geometry.clipped} clipped   ·   max drift ${geometry.maxDrift.toFixed(1)} px`,
+      `Foreground IoU ${summary.fg_iou.toFixed(4)}   ·   ${geometry.missing} missing   ·   ${geometry.extra} extra   ·   ${geometry.ambiguous} ambiguous   ·   ${geometry.clipped} clipped   ·   max drift ${geometry.maxDrift.toFixed(1)} px`,
     );
     const metrics = {
       min_iou: summary.fg_iou,

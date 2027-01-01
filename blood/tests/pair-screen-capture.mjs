@@ -78,7 +78,7 @@ async function capture(browser, endpoint, reference, viewport, theme, scene, dir
     const file = join(directory, reference ? "react.png" : "wasm.png");
     await page.screenshot({ path: file });
     await captureControls(page, file, reference);
-    return { file, scene, label: reference ? "React PWA" : "Blood Wasm" };
+    return { file, scene, theme, label: reference ? "React PWA" : "Blood Wasm" };
   } finally {
     await page.close();
   }

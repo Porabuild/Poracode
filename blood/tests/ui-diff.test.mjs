@@ -156,6 +156,20 @@ await test("duplicate names consume the closest exact matches before reporting t
   assert.ok(s.tree_findings.some((r) => r.kind === "EXTRA_CONTROL" && r.name === "Remove"));
 });
 
+await test("a dark camera overlay retains the light pairing scene's budget key", async (t) => {
+  const { dir, files, check } = await pair(t, 360, 480);
+  await check();
+  const captures = ["React PWA", "Blood Wasm"].map((label, i) => ({
+    label,
+    file: files[i],
+    scene: "pair-camera-blocked",
+    theme: "light",
+  }));
+  await sheet(dir, "Camera blocked", captures, "dark", { width: 120, height: 160 });
+  const report = JSON.parse(await readFile(join(dir, "mobile-pwa/geometry.json"), "utf8"));
+  assert.equal(report.budget.key, "pair-camera-blocked/light/120x160/mobile-pwa");
+});
+
 await test("phone sheets preserve 3x PWA pixels and 2x desktop pixels without resampling", async (t) => {
   assert.equal(webScale(390), 3);
   assert.equal(webScale(767), 3);
@@ -758,6 +772,7 @@ await test("clean pristine frame is eligible without a baseline, but an empty ho
   await check([target], [target]);
   const clean = await inspectCapture(files, dir, 1, {
     budgetKey: "fresh-scene/dark/380x160/electron-native",
+    hints: { edge: 180 },
   });
   assert.equal(clean.status, 0);
   assert.deepEqual(clean.budget.failures, []);
