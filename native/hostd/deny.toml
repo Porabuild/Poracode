@@ -35,6 +35,9 @@ allow = ["BSL-1.0"]
 unmaintained = "workspace"
 unsound = "all"
 yanked = "deny"
+ignore = [
+  { id = "RUSTSEC-2026-0752", reason = "The Linux computer-use helper uses ashpd and nexaccess-atspi only as D-Bus clients and serves no objects. Remove when the parity-pinned lockfile moves to zbus >=6.12.0." },
+]
 
 [bans]
 multiple-versions = "allow"

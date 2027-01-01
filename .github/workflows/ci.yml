@@ -390,7 +390,9 @@ jobs:
       - name: Check dependencies
         if: runner.os == 'Linux'
         working-directory: native/computer-use-helper
-        run: cargo deny check
+        # Blood parity receipts hash every TOML inside this helper. Keep the
+        # temporary advisory exception outside it and mirror its strict policy.
+        run: cargo deny --config ../computer-use-helper.deny.toml check
 
       # The authorization plug-in and its installer are macOS-only; these tests
       # use fakes and temp roots and never touch the authorization database.

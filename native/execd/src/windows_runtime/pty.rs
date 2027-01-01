@@ -1814,51 +1814,39 @@ mod reconciliation_tests {
 
     #[test]
     fn reconcile_terminates_open_job_with_reused_root_pid_outside_job() {
-        let session = session_identity().unwrap();
-        let id = Uuid::new_v4().to_string();
-        let name = format!("Local\\poracode-execd-test-{id}");
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::System::Threading::DETACHED_PROCESS;
+
+        // Keep the job open throughout reconciliation. Its name cannot disappear,
+        // so proof requires capturing every member. Creating suspended processes
+        // without a console prevents startup from changing the job after the snapshot.
+        let suspended = || {
+            ChildGuard(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .arg("--list")
+                    .creation_flags(DETACHED_PROCESS.0 | CREATE_SUSPENDED.0)
+                    .spawn()
+                    .unwrap(),
+            )
+        };
+        let name = format!("Local\\poracode-execd-test-{}", Uuid::new_v4());
         let job = create_job(&name).unwrap();
-        let mut job_member = ChildGuard(
-            hidden_command("ping.exe")
-                .args(["-n", "30", "127.0.0.1"])
-                .spawn()
-                .unwrap(),
-        );
+        let mut job_member = suspended();
         unsafe { AssignProcessToJobObject(job.0, HANDLE(job_member.0.as_raw_handle())).unwrap() };
         // Unrelated live process outside the job simulates PID reuse of the dead root.
-        let mut unrelated = ChildGuard(
-            hidden_command("ping.exe")
-                .args(["-n", "30", "127.0.0.1"])
-                .spawn()
-                .unwrap(),
-        );
+        let mut unrelated = suspended();
         let unrelated_creation = creation_time(HANDLE(unrelated.0.as_raw_handle())).unwrap();
         let prior_creation = (unrelated_creation.parse::<u64>().unwrap() - 1).to_string();
-        let record = Record {
-            execution: Execution {
-                operation_id: id.clone(),
-                operation_seq: 1,
-                generation_id: id,
-                lease_id: Uuid::new_v4().to_string(),
-                stream_id: Uuid::new_v4().to_string(),
-            },
-            scope: "scope".into(),
-            state: "running".into(),
-            pid: Some(unrelated.0.id()),
-            creation: Some(prior_creation),
-            job: name,
-            session: session.clone(),
-            proof: false,
-            exit_code: None,
-        };
-        // Drop our test handle so reconcile owns the sole handle after OpenJobObjectW,
-        // wait: OpenJobObjectW needs the job alive until reconcile opens it, so keep
-        // `job`? With no external handle after TerminateJobObject, active processes hit 0;
-        // if TotalProcesses matches we don't even need job drop. Here job_member is the
-        // only process in the job so TotalProcesses == 1 and reconcile succeeds directly!
-        assert!(reconcile(&record, &session, Instant::now() + Duration::from_secs(5)).is_ok());
-        assert!(job_member.0.wait().is_ok());
+        let record = record_for(&name, Some(unrelated.0.id()), Some(prior_creation));
+        assert_eq!(inspect_root_pid(&record).unwrap().2, RootPidState::Reused);
+        assert_eq!(job_process_ids(job.0).unwrap(), [job_member.0.id()]);
+        assert_eq!(job_accounting(job.0).unwrap().TotalProcesses, 1);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(reconcile(&record, &record.session, deadline).is_ok());
+        let exit = job_member.0.try_wait().unwrap();
+        assert_eq!(exit.and_then(|status| status.code()), Some(1));
+        assert!(job_empty(job.0).unwrap());
         assert!(unrelated.0.try_wait().unwrap().is_none());
-        drop(job);
     }
 }
