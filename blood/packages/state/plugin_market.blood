@@ -26,7 +26,15 @@ pub fn PluginsPage.open_market(mut page:PluginsPage,mut c:Connection,force:bool=
     if page.market.read!=0 {c.release_read(page.market.read)}
     let read=c.call("pluginCatalog",r#"{"action":"list"}"#)??0
     let source=if browse && force && page.market.open {page.market.source.clone()} else {""}
-    page.market=PluginMarket {open:browse,read,failed:read==0,force_refresh:force,source:move source}
+    // A replacement request retires the inspection, but the last complete
+    // inventory remains usable if the list is cancelled or fails.
+    let sources=std.mem.replace(mut page.market.sources,[])
+    let entries=std.mem.replace(mut page.market.entries,[])
+    let receipts=std.mem.replace(mut page.market.receipts,[])
+    page.market=PluginMarket {
+        open:browse,read,failed:read==0,force_refresh:force,source:move source
+        sources:move sources,entries:move entries,receipts:move receipts
+    }
     page.generation+=1
 }
 
@@ -44,12 +52,12 @@ pub fn PluginsPage.select_source(mut page:PluginsPage,mut c:Connection,source_id
     page.market.review=.None
     page.market.selected=.None
     page.market.failed=false
+    page.market.partial=false
     page.category=""
     page.generation+=1
     let query=page.query.clone()
     page.filter(query)
     if refresh {
-        page.market.partial=false
         page.market.refresh_ids.push(source_id.clone())
         next_catalog(mut page,mut c)
     }

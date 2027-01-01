@@ -270,7 +270,6 @@ priv fn Model.side_tip_event(mut s: Model, event: SideTipEvent, mut cmds: ui.Cmd
 
 /// After a frame: what is under the pointer, and where captions belong.
 fn Model.track_side_list(mut s: Model, scene: ui.Scene<Msg>) {
-    s.side.focused = if scene.focus_visible() { scene.focused() } else { ui.Id.none() }
     let hot = if scene.hovered().is_none() { scene.focused() } else { scene.hovered() }
     if !hot.is_none() && scene.rect_of(hot) is .Some(rect) {
         s.side.hot = hot

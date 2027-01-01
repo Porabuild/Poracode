@@ -50,6 +50,9 @@ fn Model.plugin_action(mut s:Model,action:PluginAction) {
                     s.plugins.market.read=0
                     s.plugins.market.refresh_ids.clear()
                     s.plugins.market.refreshing=false
+                    s.plugins.market.force_refresh=false
+                    s.plugins.market.partial=false
+                    if !s.plugins.market.sources.is_empty() {s.plugins.market.failed=false}
                     s.plugins.market.open=false
                     s.plugins.market.choosing=false
                     s.plugins.market.source=""
