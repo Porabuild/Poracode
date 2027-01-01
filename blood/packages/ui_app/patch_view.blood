@@ -12,7 +12,7 @@ priv fn patch_layout(s:Model,mut v:ui.View<Msg>,layout:poradiff.Layout,move unif
         ActionStyle {icon:.Some(.Columns2),active,muted:!active,toggle:.Some(active),..style},move split)
 }
 
-priv fn git_layout(s:Model,mut v:ui.View<Msg>,width:f32) {
+priv fn git_layout(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) {
     let repo=s.git.repo
     if repo.patch.doc.lines.is_empty() || width<220.0 {return}
     let revision=repo.revision
@@ -22,7 +22,7 @@ priv fn git_layout(s:Model,mut v:ui.View<Msg>,width:f32) {
             ActionStyle {icon:.Some(.ChevronsUpDown),width:side,height:std.f32.min(side,28.0),glyph:14.0,center:true,label:false,
                 inset:0.0,muted:true,disabled:repo.loading || repo.dirty},.Git(.ExpandPatch {revision}))
     }
-    wrap_control(s,mut v,repo_wrap(s),.Git(.Wrap))
+    wrap_control(s,mut v,t,repo_wrap(s),.Git(.Wrap))
     patch_layout(s,mut v,repo.patch.layout(width,false),
         .Git(.Layout {revision,value:.Unified}),.Git(.Layout {revision,value:.Split}))
 }

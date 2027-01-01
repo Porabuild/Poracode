@@ -67,6 +67,19 @@ fn Model.prepare_pr_files(mut s:Model) {
 priv fn pr_file_rows(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,rows:Vec<PrFileRow>) {
     let p=s.pullreq.view()
     let pf=s.pr_flow.view()
+    let positive=review_ink(t,t.success)
+    let negative=review_ink(t,t.danger)
+    let muted=review_ink(t,t.muted)
+    let disabled=viewed_disabled(s)
+    // Keep disabled captions readable. The action already sets DISABLED
+    // and uses the muted foreground for unavailable actions.
+    let ink=poraui.theme.Theme {foreground:positive,muted,disabled_opacity:1.0,..t}
+    let diff_w=pr_diff_width(p,v.width(),compact(s.surface,v.width()))
+    let viewed=s.catalog.text("Viewed")
+    let mark=s.catalog.text("Mark as viewed")
+    let font=ui.Font {size_pt:11.0,face:ui.FACE_MEDIUM}
+    let viewed_w=advance(s,mut v,viewed,font)+34.0
+    let mark_w=advance(s,mut v,mark,font)+34.0
     for i in 0..std.num.min(rows.len(),p.limits.files) {
         let file=rows[i].file
         let fp=rows[i].fingerprint
@@ -76,21 +89,18 @@ priv fn pr_file_rows(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,rows:Vec<Pr
             bg: .Some(poraui.ink(t.surface)), radius: 6.0
         }) }) { mut v =>
             file_mark(s,mut v,"icon",file.path,false,16.0,t)
-            poraui.text(mut v, "path", file.path, t, poraui.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO, muted: is_viewed })
+            poraui.text(mut v, "path", file.path, t, poraui.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO, color: .Some(if is_viewed {muted} else {t.foreground}) })
             if viewed_state == .Changed {
                 poraui.text(mut v, "changed", s.catalog.text("Changed"), t, poraui.Text { size: 10.5, color: .Some(t.warning) })
             }
-            let positive=review_ink(t,t.success)
-            let negative=review_ink(t,t.danger)
             poraui.text(mut v,"adds",rows[i].added,t,poraui.Text {size:10.0,face:ui.FACE_MEDIUM,color:.Some(positive)})
             poraui.text(mut v,"dels",rows[i].removed,t,poraui.Text {size:10.0,face:ui.FACE_MEDIUM,color:.Some(negative)})
-            let caption=s.catalog.text(if is_viewed {"Viewed"} else {"Mark as viewed"})
-            let width=advance(s,mut v,caption,ui.Font {size_pt:11.0,face:ui.FACE_MEDIUM})+34.0
-            let show=width+166.0<=pr_diff_width(p,v.width(),compact(s.surface,v.width()))
-            let ink=poraui.theme.Theme {foreground:positive,..t}
+            let caption:view str=if is_viewed {viewed} else {mark}
+            let width=if is_viewed {viewed_w} else {mark_w}
+            let show=width+166.0<=diff_w
             action(mut v,"viewed",rows[i].label,caption,ink,ActionStyle {
                 icon:.Some(.Check),height:24.0,width:if show {width} else {28.0},glyph:12.0,size:11.0,
-                gap:4.0,center:true,label:show,muted:!is_viewed,toggle:.Some(is_viewed),disabled:viewed_disabled(s)
+                gap:4.0,center:true,label:show,muted:!is_viewed,toggle:.Some(is_viewed),disabled
             },.PrFlow(.ToggleFileViewed {path:file.path.clone(),additions:file.additions,deletions:file.deletions}))
         }
     }

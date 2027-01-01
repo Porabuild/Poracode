@@ -25,8 +25,34 @@ pub fn PluginsPage.open_market(mut page:PluginsPage,mut c:Connection,force:bool=
     if page.market.writing || !(page.owner is .Some(owner) && owner.matches(c)) {return}
     if page.market.read!=0 {c.release_read(page.market.read)}
     let read=c.call("pluginCatalog",r#"{"action":"list"}"#)??0
-    page.market=PluginMarket {open:browse,read,failed:read==0,force_refresh:force}
+    let source=if browse && force && page.market.open {page.market.source.clone()} else {""}
+    page.market=PluginMarket {open:browse,read,failed:read==0,force_refresh:force,source:move source}
     page.generation+=1
+}
+
+/// Only an explicit selection can fetch a never-refreshed preview source.
+pub fn PluginsPage.select_source(mut page:PluginsPage,mut c:Connection,source_id:str) {
+    if page.market.writing || page.market.read!=0 || !(page.owner is .Some(owner) && owner.matches(c)) {return}
+    let refresh=false
+    if !source_id.is_empty() {
+        let .Some(i)=page.market.sources.find_index {source=>source.id==source_id} else {return}
+        refresh=page.market.sources[i].refreshed_at==0
+    }
+    page.market.choosing=false
+    page.market.open=!source_id.is_empty()
+    page.market.source=source_id.clone()
+    page.market.review=.None
+    page.market.selected=.None
+    page.market.failed=false
+    page.category=""
+    page.generation+=1
+    let query=page.query.clone()
+    page.filter(query)
+    if refresh {
+        page.market.partial=false
+        page.market.refresh_ids.push(source_id.clone())
+        next_catalog(mut page,mut c)
+    }
 }
 
 pub fn PluginsPage.installable(page:PluginsPage) -> bool {
@@ -115,11 +141,13 @@ fn PluginsPage.update_market(mut page:PluginsPage,mut c:Connection) {
                 if source.refreshed_at==0 || page.market.force_refresh {page.market.refresh_ids.push(source.id.clone())}
             }
         }
+        if !page.market.source.is_empty() && !(snapshot.sources.any {source=>source.id==page.market.source}) {
+            page.market.source=""
+        }
         page.market.sources=move snapshot.sources
         page.market.entries=move snapshot.entries
         page.market.receipts=move snapshot.receipts
-        let query=page.query.clone()
-        page.filter(query)
+        page.filter_market()
         next_catalog(mut page,mut c)
     }
     page.market.failed=false

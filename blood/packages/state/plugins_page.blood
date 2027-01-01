@@ -11,6 +11,8 @@ pub struct PluginsPage {
     pub rows:Vec<protocol.PluginPackage>=[]
     pub matches:Vec<u64>=[]
     pub groups:Vec<PluginGroup>=[]
+    pub summaries:Vec<str>=[]
+    pub summary_locale:str=""
     pub category:str=""
     pub shortcuts:Vec<u64>=[]
     pub query:str=""
@@ -47,8 +49,14 @@ pub fn PluginsPage.filter(mut page:PluginsPage,value:str) {
         }
     }
     page.group_plugins()
+    page.filter_market()
+}
+
+/// Catalog replies can arrive while a local detail or a later page is open.
+fn PluginsPage.filter_market(mut page:PluginsPage) {
     page.market.matches.clear()
     if page.market.open {
+        let needle=std.text.lower(page.query.trim())
         for i in 0..page.market.entries.len() {
             let item=page.market.entries[i]
             if !page.market.source.is_empty() && item.catalog_id!=page.market.source {continue}
@@ -152,17 +160,45 @@ priv fn PluginsPage.group_plugins(mut page:PluginsPage) {
             if page.rows[index].category!=key {continue}
             count+=1
             let _=known.insert(index)
-            if page.category.is_empty() || page.category==title {sorted.push(index)}
+            sorted.push(index)
         }
         if count>0 {page.groups.push(PluginGroup {title:title.clone(),start,count})}
     }
     if known.len()<page.matches.len() {
         page.groups.push(PluginGroup {title:"Other",start:sorted.len(),count:page.matches.len()-known.len()})
-        if page.category.is_empty() || page.category=="Other" {
-            for index in page.matches {
-                if !known.contains(index) {sorted.push(index)}
-            }
+        for index in page.matches {
+            if !known.contains(index) {sorted.push(index)}
         }
     }
+    if !page.category.is_empty() {
+        if (page.groups.find_index {g=>g.title==page.category}) is .Some(i) {
+            let start=page.groups[i].start
+            page.groups[i].start=0
+            page.matches.clear()
+            for j in start..(start+page.groups[i].count) {page.matches.push(sorted[j])}
+            return
+        }
+        page.category=""
+    }
     page.matches=move sorted
+}
+
+pub fn plugin_source_label(item:protocol.PluginPackage) -> str {
+    if item.source=="project" {"Project"} else if item.source=="bundled" {"Built-in"} else {"Community"}
+}
+
+/// A fresh scan replaces the page. Enable and install edits leave contribution
+/// counts unchanged, so only a new scan or locale needs to format the cards.
+pub fn PluginsPage.cache_summaries(mut page:PluginsPage,catalog:Catalog) {
+    if page.summary_locale==catalog.locale && page.summaries.len()==page.rows.len() {return}
+    page.summary_locale=catalog.locale.clone()
+    page.summaries.clear()
+    for item in page.rows {
+        let skills=profile_render(catalog,"{0, plural, one {# skill} other {# skills}}",[("0","${item.skills.len()}")])
+        let n=item.servers.len()+item.builtin_servers
+        let servers=profile_render(catalog,"{serverCount, plural, one {# server} other {# servers}}",[("serverCount","$n")])
+        let key=plugin_source_label(item)
+        let source=catalog.text(key)
+        page.summaries.push("$source · $skills · $servers")
+    }
 }

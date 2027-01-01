@@ -178,7 +178,7 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,base:poraui.theme.Theme,small:bo
                     icon:.Some(.MessageSquarePlus), height: 24.0, size: 11.0, muted: true
                 }, .PrFlow(.OpenLineDraft { path: note_path, side: note_side, line: note_line }))
             }
-            wrap_control(s,mut v,wrap,.PullRequests(.PatchWrap(generation)))
+            wrap_control(s,mut v,t,wrap,.PullRequests(.PatchWrap(generation)))
             patch_layout(s,mut v,layout,
                 .PullRequests(.PatchLayout {generation,layout:.Unified}),
                 .PullRequests(.PatchLayout {generation,layout:.Split}))

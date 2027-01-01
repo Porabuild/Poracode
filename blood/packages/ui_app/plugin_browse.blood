@@ -29,31 +29,42 @@ priv fn plugin_toolbar(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32
         row_title(s,mut v,"title",s.catalog.text("Plugins"),false)
     }
     row_desc(s,mut v,"subtitle",s.catalog.text("Discover skills and MCP servers from your marketplace sources."),phone)
+    let show_source=!page.installed_only && !page.market.sources.is_empty() && page.market.review.is_none()
+    let source=selected_catalog_name(s)
+    let extent=if show_source {advance(s,mut v,source,ui.Font {size_pt:if phone {16.0} else {14.0}})+54.0} else {0.0f32}
+    let stack=show_source && width<extent+246.0
     v.row("tools",ui.Box {gap:8.0,align:.Center}) {mut v=>
         app_search(s,mut v,"search",s.catalog.text("Search plugins"),page.query,t,
             poraui.Input {size:.Md},s.catalog.text("Search plugins, skills, and servers...")) {move edit=>
                 .QueryField {field:.Plugins,edit:move edit}
             }
-        if !page.installed_only && !page.market.sources.is_empty() && width>=330.0 && page.market.review.is_none() {
-            let name=s.catalog.text("All sources").to_owned()
-            for source in page.market.sources {
-                if source.id==page.market.source {name=source.name.clone();break}
-            }
-            scoped_choice(s,mut v,"source",s.catalog.text("Marketplace source"),name,page.market.read!=0,
-                phone,if narrow {106.0} else {138.0},.Options(.Plugin(.Sources(true))))
+        if show_source && !stack {
+            scoped_choice(s,mut v,"source",s.catalog.text("Marketplace source"),source,page.market.read!=0,
+                phone,extent,.Options(.Plugin(.Sources(true))))
         }
         app_button(s,mut v,"refresh",s.catalog.text("Refresh"),t,
             poraui.Button {size:.Sm,variant:.Tertiary,icon:.Some(.RefreshCw),icon_only:true,
                 disabled:page.read!=0 || page.market.read!=0 || page.market.writing},.Options(.Plugin(.Refresh)))
     }
+    if stack {
+        scoped_choice(s,mut v,"source",s.catalog.text("Marketplace source"),source,page.market.read!=0,
+            phone,width,.Options(.Plugin(.Sources(true))))
+    }
+}
+
+priv fn selected_catalog_name(s:Model) -> view str from {s} {
+    for source in s.plugins.market.sources {
+        if source.id==s.plugins.market.source {return source.name}
+    }
+    s.catalog.text("All sources")
 }
 
 /// Keep each plugin's identity independent of its position in filtered results.
-priv fn plugin_grid(s:Model,mut v:ui.View<Msg>,width:f32) {
+priv fn plugin_grid(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) {
     let page=s.plugins
     let count=std.num.min(page.limit,page.matches.len())
     if page.installed_only {
-        plugin_cards(s,mut v,width,0,count)
+        plugin_cards(s,mut v,t,width,0,count)
         return
     }
     for i in 0..page.groups.len() {
@@ -61,20 +72,20 @@ priv fn plugin_grid(s:Model,mut v:ui.View<Msg>,width:f32) {
         if !page.category.is_empty() && page.category!=group.title {continue}
         if group.start>=count {break}
         v.row_at("heading",i,ui.Box {align:.Center,gap:8.0,pad:ui.Insets {top:10.0}}) {mut v=>
-            poraui.text(mut v,"label",s.catalog.text(group.title),s.theme,
+            poraui.text(mut v,"label",s.catalog.text(group.title),t,
                 poraui.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Hug})
             scoped_badge(s,mut v,"${group.count}")
         }
-        plugin_cards(s,mut v,width,group.start,std.num.min(count,group.start+group.count))
+        plugin_cards(s,mut v,t,width,group.start,std.num.min(count,group.start+group.count))
     }
 }
 
-priv fn plugin_cards(s:Model,mut v:ui.View<Msg>,width:f32,start:u64,end:u64) {
+priv fn plugin_cards(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,start:u64,end:u64) {
     let page=s.plugins
     if width<640.0 {
         for j in start..end {
             let index=page.matches[j]
-            v.col_ix(index,ui.Box {}) {mut v=>plugin_card(s,mut v,index)}
+            v.col_ix(index,ui.Box {}) {mut v=>plugin_card(s,mut v,t,index)}
         }
         return
     }
@@ -85,14 +96,14 @@ priv fn plugin_cards(s:Model,mut v:ui.View<Msg>,width:f32,start:u64,end:u64) {
                 let position=left+side
                 if position<end {
                     let index=page.matches[position]
-                    v.col_ix(index,ui.Box {w:.Fill}) {mut v=>plugin_card(s,mut v,index)}
+                    v.col_ix(index,ui.Box {w:.Fill}) {mut v=>plugin_card(s,mut v,t,index)}
                 } else {v.spacer("empty",.Fill,.Hug)}
             }
         }
     }
 }
 
-priv fn plugin_categories(s:Model,mut v:ui.View<Msg>,width:f32) {
+priv fn plugin_categories(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) {
     let page=s.plugins
     if page.groups.len()>1 || !page.category.is_empty() {
         let total=0u64
@@ -100,8 +111,8 @@ priv fn plugin_categories(s:Model,mut v:ui.View<Msg>,width:f32) {
         let used=0.0f32
         let line=v.open_row_at("categories",0,ui.Box {gap:4.0})
         for i in 0..(page.groups.len()+1) {
-            let value=if i==0 {""} else {page.groups[i-1].title.clone()}
-            let title=s.catalog.text(if i==0 {"All"} else {value})
+            let value:view str=if i==0 {""} else {page.groups[i-1].title}
+            let title=if i==0 {s.catalog.text("All")} else {s.catalog.text(page.groups[i-1].title)}
             let count=if i==0 {total} else {page.groups[i-1].count}
             let label="$title  $count"
             let extent=std.f32.min(width,advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+24.0)
@@ -112,9 +123,11 @@ priv fn plugin_categories(s:Model,mut v:ui.View<Msg>,width:f32) {
             }
             used+=extent+4.0
             let active=page.category==value
-            action(mut v,"category-$i",title,label,s.theme,ActionStyle {
-                active,toggle:.Some(active),muted:!active,height:28.0,width:extent,center:true,radius:14.0
-            },.Options(.Plugin(.Category(value.clone()))))
+            v.col_ix(i,ui.Box {w:.Fixed(extent)}) {mut v=>
+                action(mut v,"category",title,label,t,ActionStyle {
+                    active,toggle:.Some(active),muted:!active,height:28.0,center:true,radius:14.0
+                },.Options(.Plugin(.Category(i))))
+            }
         }
         v.end(line)
     }
@@ -126,10 +139,12 @@ priv fn plugin_categories(s:Model,mut v:ui.View<Msg>,width:f32) {
                 for k in (j*columns)..std.num.min(page.shortcuts.len(),(j+1)*columns) {
                     let index=page.shortcuts[k]
                     let item=page.rows[index]
-                    action_with_leading(mut v,"installed-$index",item.title,"",s.theme,ActionStyle {
-                        width:40.0,height:40.0,label:false,center:true,active:true,radius:12.0
-                    },.Options(.Plugin(.Details {index,generation:page.generation}))) {mut v=>
-                        plugin_mark(mut v,item.name,20.0,s.theme)
+                    v.col_ix(index,ui.Box {w:.Fixed(40.0)}) {mut v=>
+                        action_with_leading(mut v,"installed",item.title,"",t,ActionStyle {
+                            width:40.0,height:40.0,label:false,center:true,active:true,radius:12.0
+                        },.Options(.Plugin(.Details {index,generation:page.generation}))) {mut v=>
+                            plugin_mark(mut v,item.name,20.0,t)
+                        }
                     }
                 }
             }
@@ -141,30 +156,21 @@ priv fn plugin_market_button(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,wid
     let market=s.plugins.market
     let label=s.catalog.text("Marketplace sources")
     let caption=if market.sources.is_empty() {label.to_owned()} else {"$label  ${market.sources.len()}"}
+    let extent=advance(s,mut v,caption,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+44.0
     action(mut v,"market",label,caption,t,ActionStyle {
-        width:std.f32.min(width,198.0),icon:.Some(.Settings2),center:true,
+        width:std.f32.min(width,extent),icon:.Some(.Settings2),center:true,
         active:true,toggle:.Some(market.open),disabled:market.writing
     },.Options(.Plugin(.Browse {market:!market.open,installed:false})))
 }
 
 priv fn plugin_source_picker(s:Model,mut v:ui.View<Msg>) {
     let market=s.plugins.market
-    let t=page_theme(s)
-    let height=std.f32.max(64.0,v.height()-132.0)
-    modal(s,mut v,"sources",s.catalog.text("Marketplace source"),t,poraui.Panel {width:380.0},
-        .Options(.Plugin(.Sources(false)))) {mut v=>
-        v.scroll("choices",ui.Box {max_h:height,gap:4.0}) {mut v=>
-            for i in 0..(market.sources.len()+1) {
-                let name=if i==0 {s.catalog.text("All sources").to_owned()} else {market.sources[i-1].name.clone()}
-                let selected=if i==0 {market.source.is_empty()} else {market.source==market.sources[i-1].id}
-                let index:Option<u64>=if i==0 {.None} else {.Some(i-1)}
-                v.col_ix(i,ui.Box {}) {mut v=>
-                    action(mut v,"choose",name,name,t,ActionStyle {
-                        active:selected,toggle:.Some(selected),height:40.0,size:14.0
-                        trailing:if selected {.Some(.Check)} else {.None}
-                    },.Options(.Plugin(.Source {generation:s.plugins.generation,index})))
-                }
-            }
+    choice_list(s,mut v,"sources",s.catalog.text("Marketplace source"),.Options(.Plugin(.Sources(false)))) {mut v,t,height=>
+        for i in 0..(market.sources.len()+1) {
+            let name:view str=if i==0 {s.catalog.text("All sources")} else {market.sources[i-1].name}
+            let selected=if i==0 {market.source.is_empty()} else {market.source==market.sources[i-1].id}
+            let index:Option<u64>=if i==0 {.None} else {.Some(i-1)}
+            choice_item(mut v,i,"choose",name,t,height,selected,.Options(.Plugin(.Source {generation:s.plugins.generation,index})))
         }
     }
 }

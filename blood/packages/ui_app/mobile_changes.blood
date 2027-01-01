@@ -28,13 +28,13 @@ priv fn change_card(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, file: 
                 v.text_box("path", file.path, .Fill, .Fixed(20.0), v.style(ui.Style { color: .Some(poraui.ink(t.foreground)), font }))
                 poraui.text(mut v, "stats", file.counts, t, poraui.Text {
                     face: ui.FACE_MEDIUM, size: 11.0, width: .Fixed(64.0), align: .Right
-                    color: .Some(review_ink(t,if file.deletions > 0 { t.danger } else { t.success }))
+                    color: .Some(if file.deletions > 0 { t.danger } else { t.success })
                 })
             }
         }
         if open {
             let width=std.f32.max(1.0,v.width()-23.0)
-            git_patch_body(s,mut v,t,width,true)
+            git_patch_body(s,mut v,phone_theme(s),width,true)
         }
     }
 }
@@ -66,7 +66,7 @@ priv fn mobile_group(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, stage
                 }
                 v.spacer("space", .Fill, .Hug)
                 poraui.text(mut v, "stats", if staged { status.staged_total } else { status.unstaged_total }, t,
-                    poraui.Text { width: .Fixed(84.0), align: .Right, size: 12.0, face: ui.FACE_MEDIUM, color: .Some(review_ink(t,t.success)) })
+                    poraui.Text { width: .Fixed(84.0), align: .Right, size: 12.0, face: ui.FACE_MEDIUM, color: .Some(t.success) })
             }
         }
         if !collapsed {
@@ -79,8 +79,40 @@ priv fn mobile_group(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, stage
     }
 }
 
+/// Only offer the thread link action for its own checkout. A pinned
+/// repository can outlive a change of conversation or paired host.
+priv fn compact_link_thread(s:Model) -> view str from {s} {
+    let c=s.connection
+    let repo=s.git.repo
+    if !repo.snapshot.status.has_remote || repo.snapshot.status.remote.is_empty() ||
+        repo.host!=c.host_id || c.phase!=.Live || c.awaiting_baseline() ||
+        !c.permits("thread-command") || !c.can_call("forgeListPullRequestsInState") ||
+        s.pr_flow.view().sidebar.view().pr.is_some() {return ""}
+    let .Some(i)=s.thread_row(c.timeline.thread) else {return ""}
+    let thread=c.workspace.threads[i]
+    if thread.project!=repo.project || thread.worktree!=repo.worktree || thread.archived {return ""}
+    thread.id
+}
+
+priv fn compact_link_row(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let thread=compact_link_thread(s)
+    if thread.is_empty() {return}
+    let label=s.catalog.text("Link PR…")
+    let width=std.f32.min(v.width()*0.48,advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+34.0)
+    let fill=css_over(t.background,poraui.core.rgba32(s.appearance_ui.css.view().paint.button_bg))
+    let colors=poraui.theme.Theme {default:fill,..t}
+    v.row("link-row",ui.Box {gap:8.0,align:.Center,pad:ui.Insets.xy(0.0,6.0)}) {mut v=>
+        draw_icon(mut v,"icon",.GitPullRequest,14.0,t.muted,"")
+        poraui.text(mut v,"label",s.catalog.text("No pull request"),t,poraui.Text {size:12.0,width:.Fill,muted:true})
+        action(mut v,"link",label,label,colors,ActionStyle {
+            icon:.Some(.Link2),width,height:44.0,size:12.0,glyph:12.0,center:true,active:true
+        },.PrFlow(.OpenLink {thread_id:thread.to_owned()}))
+    }
+}
+
 pub fn mobile_changes(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let repo = s.git.repo
+    let stats=poraui.theme.Theme {success:review_ink(t,t.success),danger:review_ink(t,t.danger),..t}
     let status = repo.snapshot.status
     v.col("changes", ui.Box {
         h: .Fill, pad: ui.Insets { top: 4.0, left: 8.0, right: 8.0, bottom: 6.0 }
@@ -100,14 +132,15 @@ pub fn mobile_changes(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
             action(mut v, "branch", s.catalog.text("Switch branch"), status.branch, t,
                 ActionStyle { icon: .Some(.GitBranch), height: 28.0, glyph: 12.0, muted: true, inset: 0.0, face: ui.FACE_REGULAR }, .Git(.Show(.Branch)))
             if !repo.patch.doc.lines.is_empty() {
-                wrap_control(s,mut v,repo_wrap(s),.Git(.Wrap))
+                wrap_control(s,mut v,t,repo_wrap(s),.Git(.Wrap))
             }
             let space=v.width()
             if space>=300.0 {sync_action(s,mut v,t,space*0.32,true)}
         }
+        compact_link_row(s,mut v,t)
         v.scroll("content", ui.Box { h: .Fill, pad: ui.Insets { right: 7.0 } }) { mut v =>
-            mobile_group(s, mut v, t, true, status.staged)
-            mobile_group(s, mut v, t, false, status.unstaged)
+            mobile_group(s, mut v, stats, true, status.staged)
+            mobile_group(s, mut v, stats, false, status.unstaged)
             if status.staged.is_empty() && status.unstaged.is_empty() {
                 poraui.text(mut v, "empty", s.catalog.text("No changes"), t, poraui.Text { size: 13.0, width: .Fill, align: .Center, muted: true })
             }

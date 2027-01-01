@@ -15,7 +15,7 @@
     "procedure": 212,
     "pwa": 12,
     "runtime": 16,
-    "shell": 162,
+    "shell": 164,
     "shortcut": 56,
     "view": 17,
     "ws-client": 13,
@@ -2038,117 +2038,117 @@
     {
       "id": "locale:de",
       "source": "src/renderer/locales/de/messages.po",
-      "keys": 5519,
-      "bytes": 434027,
-      "sha256": "514bf0ce5f2883d4576ca76dd6281393691f66c5832863a8c8fefa8d9837c091",
+      "keys": 5562,
+      "bytes": 436815,
+      "sha256": "550697d30dd3e2a111711e1fb9c8234837317a1a3f7dd42dc5ae9a19e83066f5",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:en",
       "source": "src/renderer/locales/en/messages.po",
-      "keys": 5519,
-      "bytes": 386919,
-      "sha256": "9d79795826b0c0f744d2db821b3dfdaa77fd876e0d86b12d036bc955968b192d",
+      "keys": 5562,
+      "bytes": 389317,
+      "sha256": "bdb982efb4b3e56aa4d26fbbac1f6dab0fceca64f5478c2f9ba4ac9acf71bd45",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:es",
       "source": "src/renderer/locales/es/messages.po",
-      "keys": 5519,
-      "bytes": 427151,
-      "sha256": "6726db6fcc2a0de6a152e125790e66f4972a033f0d24fd39a468c380c7e41f15",
+      "keys": 5562,
+      "bytes": 429899,
+      "sha256": "444e74cafde1c330e81591101d03465c82ae858c9acc2a713b477d407ed03474",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:fr",
       "source": "src/renderer/locales/fr/messages.po",
-      "keys": 5519,
-      "bytes": 443642,
-      "sha256": "c74c930bad94a09baaf290234f65d0323c26db62ac1e16f822b3ec19adc4602e",
+      "keys": 5562,
+      "bytes": 446456,
+      "sha256": "970f001ca98b5ba7be1797c0e88530e5f806b8c244e7d50d448c062c5a75fb99",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:ja",
       "source": "src/renderer/locales/ja/messages.po",
-      "keys": 5519,
-      "bytes": 490092,
-      "sha256": "3d8b50e580bd40aeb68cd44718f658a8ba58e2a6e204b21b55fcab3904a47afb",
+      "keys": 5562,
+      "bytes": 493182,
+      "sha256": "ca58a28d11bba07d4ce39894d3fde551e8e214ceb63a2617c931e5a4b1dea0d0",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:ko",
       "source": "src/renderer/locales/ko/messages.po",
-      "keys": 5519,
-      "bytes": 444456,
-      "sha256": "169deacd6f2853ddebf2fd921a1f936851cb8bf2baf336407a0542b1427c586b",
+      "keys": 5562,
+      "bytes": 447284,
+      "sha256": "c47ca251b7faf82fcc1badc6f62657a86608a391fd5bae3115fa7f95478f6ec0",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:pl",
       "source": "src/renderer/locales/pl/messages.po",
-      "keys": 5519,
-      "bytes": 429117,
-      "sha256": "7df54f22e952634991cde38f91613464339c9e5f32f97ba2ec3ca881b7d10b8f",
+      "keys": 5562,
+      "bytes": 431879,
+      "sha256": "4105f05d68a3d12bc41de63fba0501fdea3c72e90f75fd03305517171bb051b3",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:pt-BR",
       "source": "src/renderer/locales/pt-BR/messages.po",
-      "keys": 5519,
-      "bytes": 425017,
-      "sha256": "081a27d3f82d5ec4dcbb43f6b2796236b0582e573679fb70becbbbb66d23334c",
+      "keys": 5562,
+      "bytes": 427802,
+      "sha256": "264ef572f9b2ec51884bbb9f87196d9e1df6b48b0c6fd2757def7b93c4876a49",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:ru",
       "source": "src/renderer/locales/ru/messages.po",
-      "keys": 5519,
-      "bytes": 566778,
-      "sha256": "c1a320d3040f851bfd0d0a300dccbebcaab4383817d540d406041d077421ec0a",
+      "keys": 5562,
+      "bytes": 570689,
+      "sha256": "aff168100d06f838bbfd8162dedd48601e7d8d85d9ab4e17843bdc10103f21dc",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:tr",
       "source": "src/renderer/locales/tr/messages.po",
-      "keys": 5519,
-      "bytes": 426246,
-      "sha256": "ee11ff5c50f64c3abae968c3b8afeea01d86f3271406f579ec04d3b0cc62f45e",
+      "keys": 5562,
+      "bytes": 429003,
+      "sha256": "ba8ce7b650f51ed41b69545d705fba7e2d804c97357554a38aa97fc57e885bde",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:uk",
       "source": "src/renderer/locales/uk/messages.po",
-      "keys": 5519,
-      "bytes": 562630,
-      "sha256": "6a41f61dac30fb170b8f762a9ddd9f58b305b2b2d07ff23bca1be808dc44bdc1",
+      "keys": 5562,
+      "bytes": 566522,
+      "sha256": "221692644975201d034c09c04e015b5c6d7090c32c4e7a3c8b3eead252a7d8b0",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:vi",
       "source": "src/renderer/locales/vi/messages.po",
-      "keys": 5519,
-      "bytes": 460392,
-      "sha256": "febf8ba7cbaca1485de7d7fd5bfb2112e949dbcb399eb16ceef895820964db63",
+      "keys": 5562,
+      "bytes": 463354,
+      "sha256": "b6e703bc00363f525512df17db34c56fa8e6010b9c582f70749a2c067b724383",
       "status": "verified",
       "proofs": ["catalogs"]
     },
     {
       "id": "locale:zh-CN",
       "source": "src/renderer/locales/zh-CN/messages.po",
-      "keys": 5519,
-      "bytes": 384258,
-      "sha256": "d7211491f5edd0c5f22930d08974050242464249bd39e9fef7e9bfd738b30089",
+      "keys": 5562,
+      "bytes": 386749,
+      "sha256": "31b086c2cea98436976b366e435ecf0d4578f893dac9c2e25a561b1fc3bba359",
       "status": "verified",
       "proofs": ["catalogs"]
     },
@@ -3653,7 +3653,7 @@
     {
       "id": "shell:src/main/backend/BackendHostClient.ts",
       "source": "src/main/backend/BackendHostClient.ts",
-      "digest": "512ca01843d1b0a861c328081f1ca148679b17c3dc9d36a8eb715b7bcfdfc79a",
+      "digest": "a1ef6a20115e7fe64d068be21484c47d463359e32574cee1027a0a48a2ea9f52",
       "exports": [
         "BACKEND_HOST_INITIALIZATION_DEADLINE_MS",
         "BACKEND_HOST_INIT_WAIT_TIMEOUT_MS",
@@ -3686,16 +3686,25 @@
     {
       "id": "shell:src/main/backend/bloodFrontendVerification.ts",
       "source": "src/main/backend/bloodFrontendVerification.ts",
-      "digest": "81edc22f83fcaee85eee78cf223767622fbf5aa90878487ec0b67c81dbcb9a96",
+      "digest": "360b24512b5efef399af72921a5815678ba3ce599fe001c61c625fcda82c8f5f",
       "exports": [
         "defaultExecHello",
         "errorCode",
         "frontendEnvironment",
+        "inspectStagedBinary",
         "probeBloodFrontendHello",
         "spawnErrorToFallbackReason",
         "verifyEnvOverrideBinary",
         "verifyStagedBinary"
       ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/delegatedDesktopSettings.ts",
+      "source": "src/main/backend/delegatedDesktopSettings.ts",
+      "digest": "e8c8081b115cd92d9c69b09b3e682269d9c3ae33094018c29178a7129b8426af",
+      "exports": ["delegatedDesktopSettings"],
       "status": "planned",
       "proofs": []
     },
@@ -3732,19 +3741,28 @@
     {
       "id": "shell:src/main/backend/desktopBloodFrontend.ts",
       "source": "src/main/backend/desktopBloodFrontend.ts",
-      "digest": "0da4f60381427354b147993cb953f48d2a08beffc646ee1627fb8cbc2ffba0b3",
+      "digest": "6647fdee993f6db09abb09df32e61f7658290c06e520b9d206f06a466424868e",
       "exports": [
         "DesktopBloodFrontend",
-        "mergeBloodFrontendRuntime",
+        "electronFrontendStatus",
+        "frontendOverride",
         "resolveDesktopBloodFrontend"
       ],
       "status": "planned",
       "proofs": []
     },
     {
+      "id": "shell:src/main/backend/desktopFrontendPreference.ts",
+      "source": "src/main/backend/desktopFrontendPreference.ts",
+      "digest": "e199baca5cf9ce351a095397764c579c4721911e442cc5a4361045ce340b5b49",
+      "exports": ["DesktopFrontendPreference", "FRONTEND_STATE_KEY"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
       "id": "shell:src/main/backend/desktopHelperBackend.ts",
       "source": "src/main/backend/desktopHelperBackend.ts",
-      "digest": "f290c06499018d027c902c3a87045b60b906210629c1be4e0738f36d99be1222",
+      "digest": "61bc419e986430f67cb479e5ab167184b3c3f713e163099b0c79662a4c9429e8",
       "exports": ["DesktopHelperBackend", "completeSet", "resolveDesktopHelpers"],
       "status": "planned",
       "proofs": []
@@ -4064,7 +4082,7 @@
     {
       "id": "shell:src/main/browser/BrowserPanelManager.ts",
       "source": "src/main/browser/BrowserPanelManager.ts",
-      "digest": "1a5d6b74af07de9b77b4d436d9c9789567c4de045b93d93877fc3e4cd64d8cca",
+      "digest": "02bdbd973012160f54d2348420eded71d9880aa90d82f509f00150da9346116f",
       "exports": ["BrowserPanelManager"],
       "status": "planned",
       "proofs": []
@@ -4088,7 +4106,7 @@
     {
       "id": "shell:src/main/browser/ChromiumImportService.ts",
       "source": "src/main/browser/ChromiumImportService.ts",
-      "digest": "9fd299d91037d5a650f3f3d82aea6a305638ce2a65a03ccab7514d8b7ef3ba24",
+      "digest": "b6dc7e5a6baa7f54c88570784f370c58b1b4ab20d03be393348d194a3a625cc4",
       "exports": [
         "BROWSER_IMPORT_ERROR_CODES",
         "ChromiumImportService",
@@ -4374,7 +4392,7 @@
     {
       "id": "shell:src/main/desktopAppBackendHost.ts",
       "source": "src/main/desktopAppBackendHost.ts",
-      "digest": "ff25d4d171d5376864341e0a3197d59c4b0c227104917b5d205de13792a65a19",
+      "digest": "a7af618ead663c27e1b106befaf7547dedcc352fff46fb0d2e825eb720601226",
       "exports": ["createDesktopBackendHost"],
       "status": "planned",
       "proofs": []
@@ -4382,7 +4400,7 @@
     {
       "id": "shell:src/main/desktopAppHostServices.ts",
       "source": "src/main/desktopAppHostServices.ts",
-      "digest": "0dfa9af89445d4cdb5dc05a48d5c762933e5c24f40106a73f47d4e7f37f9bf98",
+      "digest": "251311aa1a2eaef21158d12bf5844807dfcb48c9fd5de8a5e356f544f8ea0cda",
       "exports": ["createDesktopHostServices"],
       "status": "planned",
       "proofs": []
@@ -4390,7 +4408,7 @@
     {
       "id": "shell:src/main/desktopAppIpc.ts",
       "source": "src/main/desktopAppIpc.ts",
-      "digest": "23d699057f236363f142e47664727fe16df9145bbc8328463bfe4c5de4c67800",
+      "digest": "c1936c26178660a734ab570d0670e0cf0c879e0919d051f39dc96af059f951e9",
       "exports": ["registerDesktopIpc"],
       "status": "planned",
       "proofs": []
@@ -4410,7 +4428,7 @@
     {
       "id": "shell:src/main/desktopAppReady.ts",
       "source": "src/main/desktopAppReady.ts",
-      "digest": "afb766701dbc4541f782663865ea987e8b5363a56be9fb41bba89acd6a5370bf",
+      "digest": "559668fe50398903f543d3a6ba17529be61902ccb9d37f1488586a4fe4f3d9fe",
       "exports": ["launchManagedBloodFrontend", "startDesktopApp"],
       "status": "partial",
       "proofs": ["managed"]
@@ -4418,7 +4436,7 @@
     {
       "id": "shell:src/main/desktopAppShell.ts",
       "source": "src/main/desktopAppShell.ts",
-      "digest": "dda1cf55550e7c3b0b1cc30b117af2ffaf2332f92fcc37a936bddb1d0eb380c3",
+      "digest": "c792d9db34a1def52546d27d41f424ddc21156c43bb235049866ef9213017079",
       "exports": [
         "applyThreadActivity",
         "handleSharedSettingsChanged",
@@ -4643,7 +4661,7 @@
     {
       "id": "shell:src/main/ipc/localHandlers.ts",
       "source": "src/main/ipc/localHandlers.ts",
-      "digest": "40b10a61fc059c8c6946363c87ab8a089d804fb45a21f998fd942bfe52354310",
+      "digest": "c1cc8779a160689921ace5ddc782894a1586f8d6dde4bc3578ab2a58ac0949e1",
       "exports": ["createLocalIpcHandlers", "showAddFilesDialog"],
       "status": "planned",
       "proofs": []

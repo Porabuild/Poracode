@@ -197,8 +197,9 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f3
                                 let close=s.catalog.text("Close {basename}").to_owned().replace("{basename}",row.basename)
                                 let ground=if i==active {tab_bg} else {t.background}
                                 let colors=poraui.theme.Theme {muted:control_tint(ground,t.muted,0.55),..t}
-                                let hovered=v.is_hovered(v.scope_id().child("close").child("action"))
-                                action(mut v,"close",close,"",if hovered {t} else {colors},ActionStyle {
+                                let button=v.scope_id().child("close").child("action")
+                                let reveal=v.is_hovered(button) || s.side.focused==button
+                                action(mut v,"close",close,"",if reveal {t} else {colors},ActionStyle {
                                     icon:.Some(.X),width:16.0,height:16.0,glyph:12.0,center:true,label:false,inset:0.0,muted:true
                                 },.Files(.Editor(.CloseTab {index:i,revision:current})))
                             }

@@ -172,3 +172,24 @@ test "compact Git toggles wrap on the cached patch without changing the user def
     h.redraw()
     assert h.find(button).is_none()
 }
+
+test "compact Git links only the current thread on the same host and checkout" {
+    let m=provide {std.sys.Host} {patch_review(.Browser)?}
+    let thread=m.connection.workspace.threads[0]
+    m.connection.timeline.thread=thread.id.clone()
+    m.git.repo.project=thread.project.clone()
+    m.git.repo.worktree=thread.worktree.clone()
+    m.git.repo.snapshot.status.has_remote=true
+    m.git.repo.snapshot.status.remote="example/garden"
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    h.redraw()
+    let button="surface/workspace-page/changes/link-row/link/action"
+    let .Some(link)=h.find(button) else {assert false;return}
+    assert link.h==44.0 && link.x+link.w<=390.0
+    assert h.click(button)
+    assert h.model.pr_flow.view().link.open && h.model.pr_flow.view().link.thread_id==h.model.connection.timeline.thread
+    h.model.git.repo.worktree="other checkout"
+    assert compact_link_thread(h.model).is_empty()
+    h.model.git.repo.host="detached"
+    assert compact_link_thread(h.model).is_empty()
+}

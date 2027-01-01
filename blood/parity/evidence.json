@@ -6592,7 +6592,7 @@
     ],
     "suites": {
       "src/renderer/components/mcp/McpServersManager.test.tsx": {
-        "digest": "d078a34feb40c8dbca80f89b77bb9309b783f1337646bdbedddd85753681e139",
+        "digest": "a0c7baa86e6b412a5bdfa74b9171510acdf38fce0f53dcfcf87a5967724c3dbb",
         "cases": [24, 26, 27, 29]
       },
       "src/renderer/components/mcp/mcpServersMutation.test.ts": {
@@ -6737,7 +6737,7 @@
     ],
     "suites": {
       "src/renderer/components/mcp/McpServersManager.test.tsx": {
-        "digest": "d078a34feb40c8dbca80f89b77bb9309b783f1337646bdbedddd85753681e139",
+        "digest": "a0c7baa86e6b412a5bdfa74b9171510acdf38fce0f53dcfcf87a5967724c3dbb",
         "cases": [1, 3, 4, 5]
       }
     }
@@ -6798,7 +6798,7 @@
     ],
     "suites": {
       "src/renderer/components/mcp/McpServersManager.test.tsx": {
-        "digest": "d078a34feb40c8dbca80f89b77bb9309b783f1337646bdbedddd85753681e139",
+        "digest": "a0c7baa86e6b412a5bdfa74b9171510acdf38fce0f53dcfcf87a5967724c3dbb",
         "cases": [14, 15, 32, 36, 38]
       }
     }
@@ -6858,7 +6858,7 @@
     ],
     "suites": {
       "src/renderer/components/mcp/McpServersManager.test.tsx": {
-        "digest": "d078a34feb40c8dbca80f89b77bb9309b783f1337646bdbedddd85753681e139",
+        "digest": "a0c7baa86e6b412a5bdfa74b9171510acdf38fce0f53dcfcf87a5967724c3dbb",
         "cases": [7, 8, 12]
       }
     }
@@ -15395,8 +15395,8 @@
     ],
     "suites": {
       "src/renderer/components/thread/PresentationModeTabs.test.tsx": {
-        "digest": "4018e81c7cec6d933d5bbe960ac7450ef01ed2b021d0829933f8f6682361884a",
-        "cases": [1, 2, 3, 4]
+        "digest": "0cda5831e08fd82cafbb2efbc8a731ba9ec3f40a0082caf539f67dffc3071def",
+        "cases": [2, 3, 4, 5]
       },
       "src/renderer/components/thread/ThreadDraftView.test.tsx": {
         "digest": "2c743ca29bf0802b848ecea91a37223bb524c5228ccdadff4e080629a48e02fa",
@@ -32536,8 +32536,8 @@
         "cases": [1, 2, 3, 4, 5, 6, 7]
       },
       "src/renderer/i18n/i18n.test.ts": {
-        "digest": "f67e65fa845d1330ef66ec236319fdec7842014b2a3bb1c923bbad5209712b14",
-        "cases": [1, 2, 3, 4]
+        "digest": "95ce1c96c5115510652ac0cca50684ae6b55931f80029e5afc742eaf4c0a0993",
+        "cases": [1, 3, 4, 5]
       },
       "src/renderer/i18n/AppLocaleProvider.test.tsx": {
         "digest": "6785eec876dbc39ef1eaaaad3519a6f435d31eff6c46d175038a1c81b8467f72",
@@ -37157,7 +37157,8 @@
       "packages/state/server_page_refresh_tests.blood#MCP delete preserves another client's row, rename preserves peers and an open editor cannot recreate a deleted server",
       "packages/state/server_page_refresh_tests.blood#MCP masked moves cover Global-to-Project and Project-to-Global and keep source open on refusal",
       "packages/state/server_page_refresh_tests.blood#MCP probes, workspace discovery import and OAuth scope global vs workspace accurately",
-      "packages/ui_app/server_page_tests.blood#MCP editor, plugin-managed built-ins and unavailable probe status behave accurately in desktop UI"
+      "packages/ui_app/server_page_tests.blood#MCP editor, plugin-managed built-ins and unavailable probe status behave accurately in desktop UI",
+      "packages/ui_app/server_page_tests.blood#R4 MCP delete expires on local drift"
     ],
     "suites": {
       "src/renderer/components/mcp/RemoteMcpServersManager.test.tsx": {
@@ -37169,7 +37170,7 @@
         "cases": [7, 8, 11]
       },
       "src/renderer/components/mcp/McpServersManager.test.tsx": {
-        "digest": "d078a34feb40c8dbca80f89b77bb9309b783f1337646bdbedddd85753681e139",
+        "digest": "a0c7baa86e6b412a5bdfa74b9171510acdf38fce0f53dcfcf87a5967724c3dbb",
         "cases": [2, 6, 10, 11, 13, 16, 17, 22, 25, 28, 34, 35, 37, 39, 40, 41]
       }
     }
@@ -38752,7 +38753,8 @@
       "packages/ui_app/experimental_tests.blood#Experimental writes one runtime field",
       "packages/ui_app/experimental_tests.blood#Experimental opt-in honors capability",
       "tests/experimental-browser.test.mjs#all shipped catalogs translate runtime choices",
-      "tests/experimental-browser.test.mjs#paired runtime controls change only the backend"
+      "tests/experimental-browser.test.mjs#paired runtime controls change only the backend",
+      "packages/ui_app/appearance_integration_tests.blood#disabled switch thumbs use the authored foreground"
     ]
   },
   "settings-plugin-inventory": {
@@ -38776,7 +38778,9 @@
       "packages/state/plugin_market_tests.blood#plugin marketplace binds installation",
       "packages/state/plugin_market_tests.blood#marketplace loads a fresh catalog once",
       "packages/state/plugin_market_tests.blood#marketplace repairs an unloaded same-source installation",
-      "packages/ui_app/plugins_page_tests.blood#Plugins settings refresh through the selected owner"
+      "packages/ui_app/plugins_page_tests.blood#Plugins settings refresh through the selected owner",
+      "packages/state/plugin_market_tests.blood#selecting a cold catalog refreshes it once",
+      "packages/ui_app/plugins_page_tests.blood#compact plugin details and source choices"
     ]
   },
   "settings-language-and-panel": {
@@ -38856,7 +38860,10 @@
       "packages/ui_app/patch_view_tests.blood#compact Git toggles wrap on the cached patch",
       "packages/ui_app/review_controls_tests.blood#Git and PR diff digits remain readable",
       "packages/ui_app/review_controls_tests.blood#review wrap keeps tabs",
-      "packages/ui_app/review_controls_tests.blood#wrapped Git viewport keeps long lines"
+      "packages/ui_app/review_controls_tests.blood#wrapped Git viewport keeps long lines",
+      "libs/poradiff/ui/viewport_tests.blood#whole replacement coverage ignores token boundaries",
+      "packages/ui_app/patch_view_tests.blood#compact Git links only the current thread",
+      "packages/ui_app/changes_tests.blood#narrow desktop Git covers the window"
     ]
   }
 }

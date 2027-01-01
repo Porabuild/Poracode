@@ -213,3 +213,33 @@ test "a focus coordinate selects the requested side of split context and the mat
     let other=poradiff.Line {kind:.Add,text:"+added",new_line:8}
     assert !left.focused(other,.None) && !right.focused(other,.None)
 }
+
+test "whole replacement coverage ignores token boundaries but preserves shared text" {
+    let patch=poradiff.FileDiff.from_files("a.txt","fixture data\n","Project notes\n")?
+    let partial=poradiff.FileDiff.from_files("a.txt","keep old tail\n","keep new tail\n")?
+    for mode in [poradiff.LineDiffType.WordAlt,.Word,.Char] {
+        patch.set_line_diff_type(mode)
+        partial.set_line_diff_type(mode)
+        let seen=0u64
+        for line in patch.lines {
+            if line.kind!=.Add && line.kind!=.Delete {continue}
+            seen+=1
+            let length=line.code().len()
+            let covered=0u64
+            for span in line.highlights {covered+=span.end-span.start}
+            let whole=whole_highlight(line.highlights.view_of(),length)
+            assert whole==(covered==length)
+            if mode==.WordAlt {assert whole}
+        }
+        assert seen==2
+        for line in partial.lines {
+            if line.kind!=.Add && line.kind!=.Delete {continue}
+            assert !line.highlights.is_empty()
+            assert !whole_highlight(line.highlights.view_of(),line.code().len())
+        }
+    }
+    let spans:Vec<poradiff.Highlight>=[poradiff.Highlight {start:0,end:8},poradiff.Highlight {start:8,end:13}]
+    assert whole_highlight(spans.view_of(),13)
+    spans[1].start=9
+    assert !whole_highlight(spans.view_of(),13)
+}

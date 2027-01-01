@@ -179,6 +179,12 @@ pub fn app_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:poraui.Pic
     }
 }
 
+priv fn disabled_switch_thumb(t:poraui.theme.Theme,checked:bool) -> poraui.core.RgbaColor {
+    let paint=css_swatch(t)
+    let alpha=poraui.core.rgba32(if checked {paint.switch_thumb_selected_disabled} else {paint.switch_thumb_disabled}).a
+    poraui.core.with_alpha(if checked {t.accent_foreground} else {t.default_foreground},alpha)
+}
+
 /// Switch uses PoraUI's track_height and min_height while applying Poracode's
 /// CSS 2px thumb inset, shadowless thumb, and compact focus border.
 priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked: bool,
@@ -196,8 +202,7 @@ priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked:
         let opaque_track=css_over(base,if checked {sw.accent} else {sw.default})
         dimmed_track=control_tint(base,opaque_track,alpha)
         // HeroUI tints the thumb over its track before dimming the control.
-        let paint=s.appearance_ui.css.view().paint
-        let thumb=poraui.core.rgba32(if checked {paint.switch_thumb_selected_disabled} else {paint.switch_thumb_disabled})
+        let thumb=disabled_switch_thumb(t,checked)
         dimmed_thumb=control_tint(base,css_over(opaque_track,thumb),alpha)
         theme=poraui.theme.Theme {
             accent:dimmed_track,default:dimmed_track

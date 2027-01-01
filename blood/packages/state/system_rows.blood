@@ -23,7 +23,7 @@ fn SettingsForm.system_rows(mut form:SettingsForm,local:std.json.Cursor,windows:
         let saved:Option<Vec<str>>=.None
         if (local.opt_field(field)??.None) is .Some(raw) {saved=try raw.decode<Vec<str>>()}
         let current=saved??(if field=="preventSleepWhen" {["working","remote-access"]} else {[]})
-        let row=SettingRow {field:field.clone(),label:title.clone(),description:description.clone(),kind:.Options}
+        let row=SettingRow {field:field.clone(),label:title.clone(),description:description.clone(),kind:.Options,multi:true}
         for (id,name) in [("working","Working"),("computer-use","Computer Use"),("remote-access","Remote access"),("always","Always")] {
             row.items.push(Preset {id:id.clone(),name:name.clone(),checked:current.contains(id)})
         }

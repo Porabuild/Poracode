@@ -16,6 +16,20 @@ python3 blood/scripts/resume.py --pending suite --match Terminal
 
 Read `AGENTS.md` and `blood/AGENTS.md`. The current checkout, its uncommitted changes and both parity ledgers are authoritative for progress. This note records the last review. The live command prints the actual HEAD, modified and untracked paths, local test locks, kit fingerprint status and exact counts by domain. It also supports `--json`. A partial or planned entry still needs proof. Never restore over newer work or stage someone else's changes.
 
+### Wave 6A review follow-up (2027-01-01)
+
+Merged `053f8c3538b` in `64ac8ac5399`. The gate expects v2. Master’s v1 receipt is unchanged pending the consolidated refresh after Wave 7U4. The earlier 160-pair run below predates that gate. The updated guarded run passed 7,351 tests in `ui_app`, `state`, `poradiff` and `poradiff.ui`. All 16 new Plugins and Experimental measurements pass their recorded budgets with zero clipped controls.
+
+Run the following separately in fresh disposable mock sessions. The table shows React PWA vs Blood Wasm strict-ui foreground IoU at 390 × 844, 3×, uidiff 1.2.5/r2.
+
+| Scenes                         | Dark before → after | Light before → after |
+| ------------------------------ | ------------------- | -------------------- |
+| `diff`                         | 0.9794 → 0.9794     | 0.9541 → 0.9541      |
+| `diff pr-changes` (Diff)       | 0.5042 → 0.9734     | 0.4706 → 0.9489      |
+| `diff pr-changes` (PR changes) | 0.6459 → 0.6459     | 0.5692 → 0.5692      |
+
+Use `python3 blood/scripts/visual_parity.py --scene diff --theme dark light --size 390x844`, then repeat with `--scene diff pr-changes`. The latter seeds a remote. The shorter Push row and absent Link PR row moved the first file up 72 CSS pixels. Both clients now start that row at y=177 with the remote. Compact Wrap stays reachable. Full-page comparisons remain red, including differences in the Git footer and PR layout. The dark 1280 × 800 PR reference budgets pass on Metal and desktop Wasm.
+
 ### Wave 6A checkpoint (2027-01-01)
 
 Based on `e13a1d46bee`. The six kit scenes passed all 160 comparisons and 4,284 Blood interaction checks on uidiff 1.2.5/r2. Keep whole-page parity open. Across 64 pairs the Stage 2 baseline and this run had 46 → 14 introduced contrast findings, 6 → 2 background shifts, 10 → 0 edge clips and 29 → 34 low-contrast warnings. Color passes rose from 11 to 15. Both remaining background shifts occur on narrow dark Electron Diff and Editor. The reference clips the left side of the panel. Keep the candidate controls reachable.

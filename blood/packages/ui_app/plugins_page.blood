@@ -5,7 +5,7 @@ pub enum PluginAction {
     Browse {market:bool,installed:bool}
     Inspect {index:u64,generation:u64,install:bool}
     Filter {value:str}
-    Category {value:str}
+    Category {index:u64}
     Sources {open:bool}
     Source {generation:u64,index:Option<u64>}
     Details {index:u64,generation:u64}
@@ -23,6 +23,7 @@ fn Model.update_plugins(mut s:Model) {
     if s.page==.Settings && s.directory.active=="plugins" && !s.directory.suspended {
         let location=s.plugin_location().to_owned()
         s.plugins.update(mut s.connection,s.selected_project,location)
+        s.plugins.cache_summaries(s.catalog)
     } else if s.plugins.owner.is_some() {s.plugins.leave(mut s.connection)}
 }
 
@@ -38,16 +39,25 @@ fn Model.plugin_action(mut s:Model,action:PluginAction) {
             else {s.plugins.leave(mut s.connection);s.update_plugins()}
         }
         .Browse {market,installed}=>{
-            if s.plugins.market.writing {return}
+            if s.plugins.market.writing || (market==s.plugins.market.open && installed==s.plugins.installed_only) {return}
             s.plugins.expanded=.None
             s.plugins.category=""
+            s.plugins.installed_only=installed
             if market {s.plugins.open_market(mut s.connection)}
             else {
-                if s.plugins.owner is .Some(owner) && owner.matches(s.connection) {s.connection.release_read(s.plugins.market.read)}
-                s.plugins.market=state.PluginMarket {}
-                s.plugins.installed_only=installed
+                if s.plugins.market.open {
+                    if s.plugins.owner is .Some(owner) && owner.matches(s.connection) {s.connection.release_read(s.plugins.market.read)}
+                    s.plugins.market.read=0
+                    s.plugins.market.refresh_ids.clear()
+                    s.plugins.market.refreshing=false
+                    s.plugins.market.open=false
+                    s.plugins.market.choosing=false
+                    s.plugins.market.source=""
+                    s.plugins.market.review=.None
+                    s.plugins.market.selected=.None
+                    s.plugins.generation+=1
+                }
                 s.plugins.filter("")
-                if !installed && s.connection.can_call("pluginCatalog") {s.plugins.open_market(mut s.connection,false,false)}
             }
         }
         .CancelReview=>{s.plugins.market.review=.None;s.plugins.market.selected=.None;s.plugins.generation+=1}
@@ -72,17 +82,12 @@ fn Model.plugin_action(mut s:Model,action:PluginAction) {
                 if i>=s.plugins.market.sources.len() {return}
                 source=s.plugins.market.sources[i].id.clone()
             }
-            s.plugins.market.choosing=false
-            s.plugins.market.open=!source.is_empty()
-            s.plugins.market.source=move source
-            s.plugins.category=""
-            s.plugins.generation+=1
-            let query=s.plugins.query.clone()
-            s.plugins.filter(query)
+            s.plugins.select_source(mut s.connection,source)
         }
-        .Category(value)=>{
+        .Category(index)=>{
+            if index>s.plugins.groups.len() {return}
             let query=s.plugins.query.clone()
-            s.plugins.category=value.clone()
+            s.plugins.category=if index==0 {""} else {s.plugins.groups[index-1].title.clone()}
             s.plugins.filter(query)
         }
         .Details {index,generation}=>{
@@ -125,10 +130,9 @@ priv fn plugin_contributions(s:Model,mut v:ui.View<Msg>,index:u64,skill:bool,dis
     }
 }
 
-priv fn plugin_card(s:Model,mut v:ui.View<Msg>,index:u64) {
+priv fn plugin_card(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,index:u64) {
     let page=s.plugins
     let item=page.rows[index]
-    let t=page_theme(s)
     let expanded=page.expanded==.Some(index)
     let disabled=!item.supported || !page.writable(s.connection,s.prefs)
     let phone=compact(s.surface,v.width())
@@ -151,17 +155,13 @@ priv fn plugin_card(s:Model,mut v:ui.View<Msg>,index:u64) {
             }
         }
         if !item.description.is_empty() {row_desc(s,mut v,"description",item.description,phone)}
-        if !expanded {
-            let skills=sk_count(s,item.skills.len())
-            let n=item.servers.len()+item.builtin_servers
-            let servers=state.profile_render(s.catalog,"{serverCount, plural, one {# server} other {# servers}}",[("serverCount","$n")])
-            let source=s.catalog.text(if item.source=="project" {"Project"} else if item.source=="bundled" {"Built-in"} else {"Community"})
-            poraui.text(mut v,"meta","$source · $skills · $servers",t,poraui.Text {size:11.0,muted:true,width:.Fill})
+        if !expanded && index<page.summaries.len() {
+            poraui.text(mut v,"meta",page.summaries[index],t,poraui.Text {size:11.0,muted:true,width:.Fill})
         }
         if !item.supported {poraui.text(mut v,"unsupported",s.catalog.text("Unavailable on this device"),t,poraui.Text {muted:true})}
         if expanded {
             content_divider(s,mut v,"divider")
-            let source=if item.source=="project" {"Project"} else if item.source=="bundled" {"Built-in"} else {"Community"}
+            let source=state.plugin_source_label(item)
             v.row("metadata",ui.Box {gap:8.0}) {mut v=>
                 poraui.text(mut v,"source",s.catalog.text(source),t,poraui.Text {size:12.0,muted:true})
                 poraui.text(mut v,"version",item.version,t,poraui.Text {size:12.0,muted:true})
@@ -183,12 +183,12 @@ priv fn plugins_settings(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f
             let label=s.catalog.text("Back")
             action(mut v,"back",label,label,t,ActionStyle {icon:.Some(.ArrowLeft),muted:true},
                 .Options(.Plugin(.Details {index,generation:page.generation})))
-            plugin_card(s,mut v,index)
+            plugin_card(s,mut v,t,index)
             return
         }
         plugin_toolbar(s,mut v,t,width)
         if !page.market.open && !page.installed_only && !page.failed && page.read==0 && !page.installed.is_empty() {
-            plugin_categories(s,mut v,width)
+            plugin_categories(s,mut v,t,width)
             if page.market.failed {
                 let message=s.catalog.text("Could not manage this plugin or marketplace. Check the source, compatibility, and local file changes, then try again.")
                 alert_content(s,mut v,"catalog-error",InlineAlert {tone:.Warning,role:.Alert},ui.Box {},message,"",true) {mut v=>
@@ -203,7 +203,7 @@ priv fn plugins_settings(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f
         else if page.market.open {market_list(s,mut v,t)}
         else if page.matches.is_empty() {poraui.text(mut v,"empty",s.catalog.text("No plugins match your search."),t,poraui.Text {muted:true})}
         else {
-            plugin_grid(s,mut v,width)
+            plugin_grid(s,mut v,t,width)
             if page.limit<page.matches.len() {
                 app_button(s,mut v,"more",s.catalog.text("Show more"),t,poraui.Button {variant:.Ghost},.Options(.Plugin(.More)))
             }

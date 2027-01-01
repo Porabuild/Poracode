@@ -14,6 +14,7 @@ pub struct SettingRow {
     pub label:str
     pub description:str = ""
     pub kind:ControlType
+    pub multi:bool=false
     pub selected:u64 = 0
     pub checked:bool = false
     pub items:Vec<Preset> = []
@@ -120,7 +121,7 @@ pub fn SettingsForm.submit(mut form:SettingsForm, mut p:Preferences, mut c:Conne
         .Number => { if target<8 || target>20 {return}; "$target" }
         .Options => {
             if target>=row.items.len() {form.pick=.None;return}
-            if system_field(row.field) {awake_change(row,target)}
+            if row.multi {awake_change(row,target)}
             else {
                 if row.selected==target {form.pick=.None;return}
                 std.json.encode(row.items[target].id)

@@ -26,8 +26,9 @@ pub fn git_overlay(s: Model, mut v: ui.View<Msg>) {
     // desktop retains a reachable left edge and complete controls.
     let viewport=v.width()
     let width=review_drawer_width(viewport)
+    let safe_top=if width==viewport && has_inset_chrome(s) {rail_top(s)} else {0.0f32}
     app_drawer(s, mut v, "review-panel", .Right, poraui.Panel {
-        width, full_viewport:width==viewport, padding: 0.0, gap: 0.0, close_button: false
+        width,safe_top,full_viewport:width==viewport, padding: 0.0, gap: 0.0, close_button: false
     }, Msg.Git(.Hide)) { mut v => git_panel(s, mut v, width) }
 }
 
@@ -104,7 +105,7 @@ priv fn sync_action(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,space:f32,ph
     let fill=css_over(base,poraui.core.rgba32(s.appearance_ui.css.view().paint.button_bg))
     let colors=poraui.theme.Theme {default:fill,..t}
     action(mut v,"sync",s.catalog.text(sync.accessible_label),text,colors,ActionStyle {
-        icon:.Some(.RefreshCw),width:std.f32.min(space,extent),height:if phone {28.0} else {24.0},size,
+        icon:.Some(.RefreshCw),width:std.f32.min(space,extent),height:if phone {44.0} else {24.0},size,
         center:true,active:true,disabled:sync.disabled || s.git.repo.loading || !s.connection.can_call(op)
     },.Git(.Sync(if sync.pushes {2} else {3})))
 }
@@ -131,7 +132,7 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
         v.col("review", ui.Box { h: .Fill, gap:4.0,pad:ui.Insets {left:9.0,right:9.0,top:9.0,bottom:7.0},style:v.style(sheet) }) { mut v =>
             v.row("bar", ui.Box { h: .Fixed(24.0), align: .Center, gap: 4.0 }) { mut v =>
                 poraui.text(mut v, "project", repo_title(s), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
-                git_layout(s,mut v,width-34.0)
+                git_layout(s,mut v,t,width-34.0)
                 compact_action(mut v, "maximize", s.catalog.text(if git.maximized { "Restore" } else { "Maximize" }),if git.maximized {.Minimize2} else {.Maximize2},t,24.0,.Git(.Maximize))
             }
             if !repo.failure.is_empty() || git.invalid {

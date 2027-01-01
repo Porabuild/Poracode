@@ -175,6 +175,7 @@ fn app_drawer(s:Model,mut v:ui.View<Msg>,key:str,side:poraui.DrawerSide,
     spec:poraui.Panel,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
     let t=drawer_theme(s)
     let panel=poraui.Panel {display_scrim:s.surface==.Browser,..spec}
+    // UPSTREAM(bloodheroui/drawer-full-viewport): side drawers reserve a gutter and ignore viewport safe insets.
     if panel.full_viewport {
         // A covering panel keeps the drawer's dismissal and focus ownership
         // without reserving the side gutter on a narrow desktop window.

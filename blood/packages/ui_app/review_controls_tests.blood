@@ -132,6 +132,8 @@ test "Git and PR diff digits remain readable on both addition and deletion gutte
         for surface in [Surface.Desktop,.Browser] {
             let model=new(surface,dark)
             let t=patch_theme(model,page_theme(model))
+            let page=page_theme(model)
+            assert protocol.contrast(packed_channels(review_ink(page,page.muted)),packed_channels(page.surface))>=4.5
             for ink in [t.success,t.danger] {
                 assert protocol.contrast(packed_channels(review_ink(t,ink)),packed_channels(t.surface))>=4.5
             }

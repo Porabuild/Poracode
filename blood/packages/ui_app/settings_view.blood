@@ -149,6 +149,9 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
         .Cancel=>s.form.pick=.None
         .Back=>{
             if s.form.pick.is_some() {s.form.pick=.None}
+            else if s.directory.active=="plugins" && s.plugins.market.choosing {s.plugins.market.choosing=false}
+            else if s.directory.active=="plugins" && s.plugins.market.review.is_some() {s.plugin_action(.CancelReview)}
+            else if s.directory.active=="plugins" && s.plugins.expanded.is_some() {s.plugins.expanded=.None}
             else {
                 s.leave_section()
                 if !s.directory.back() {s.page=s.return_page}

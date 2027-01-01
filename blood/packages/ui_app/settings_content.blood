@@ -1,23 +1,32 @@
 namespace ui_app
 
+priv fn choice_list(s:Model,mut v:ui.View<Msg>,key:str,title:view str,move cancel:Msg,
+    body:(mut ui.View<Msg>,poraui.theme.Theme,f32)->()) {
+    let t=page_theme(s)
+    let height=if compact(s.surface,v.width()) {48.0f32} else {34.0f32}
+    let max_height=std.f32.max(64.0,v.height()-132.0)
+    modal(s,mut v,key,title,t,poraui.Panel {width:380.0},move cancel) {mut v=>
+        v.scroll("choices",ui.Box {max_h:max_height,gap:4.0}) {mut v=>body(mut v,t,height)}
+    }
+}
+
+priv fn choice_item(mut v:ui.View<Msg>,i:u64,key:str,name:str,t:poraui.theme.Theme,height:f32,selected:bool,move pick:Msg) {
+    v.col_ix(i,ui.Box {}) {mut v=>
+        action(mut v,key,name,name,t,ActionStyle {
+            active:selected,toggle:.Some(selected),height,size:14.0
+            trailing:if selected {.Some(.Check)} else {.None}
+        },move pick)
+    }
+}
+
 pub fn choice_dialog(s:Model,mut v:ui.View<Msg>,index:u64) {
     if index>=s.form.rows.len() {return}
-    let t=page_theme(s)
     let field=s.form.rows[index]
-    let small=compact(s.surface,v.width())
-    let max_height=std.f32.max(64.0,v.height()-132.0)
-    modal(s,mut v,"settings-pick",s.catalog.text(field.label),t,poraui.Panel {width:380.0},.Options(.Cancel)) { mut v =>
-        v.scroll("choices",ui.Box {max_h:max_height,gap:4.0}) { mut v =>
-            for i in 0..field.items.len() {
-                let name=s.catalog.text(field.items[i].name)
-                let selected=if state.system_field(field.field) {field.items[i].checked} else {field.selected==i}
-                v.col_ix(i,ui.Box {}) { mut v =>
-                    action(mut v,"pick",name,name,t,ActionStyle {
-                        active:selected,height:if small {48.0} else {34.0},size:14.0
-                        trailing:if selected {.Some(.Check)} else {.None}
-                    },.Options(.Commit {index,revision:s.form.revision,target:i}))
-                }
-            }
+    choice_list(s,mut v,"settings-pick",s.catalog.text(field.label),.Options(.Cancel)) {mut v,t,height=>
+        for i in 0..field.items.len() {
+            let selected=if field.multi {field.items[i].checked} else {field.selected==i}
+            choice_item(mut v,i,"pick",s.catalog.text(field.items[i].name),t,height,selected,
+                .Options(.Commit {index,revision:s.form.revision,target:i}))
         }
     }
 }

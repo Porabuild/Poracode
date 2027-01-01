@@ -99,6 +99,19 @@ priv fn tone(t:poraui.theme.Theme,token:syntax.Tone) -> poraui.core.RgbaColor {
     }
 }
 
+/// Adjacent changed tokens can jointly cover the entire UTF-8 line.
+@budget(max_heap_allocs:0)
+fn whole_highlight(spans:[poradiff.Highlight],length:u64) -> bool {
+    if length==0 {return false}
+    let end=0u64
+    for span in spans {
+        if span.start>end {return false}
+        end=std.num.max(end,span.end)
+        if end>=length {return true}
+    }
+    false
+}
+
 /// Produce colored spans from the cached syntax and inline indices.
 /// A large line is clipped before constructing UI nodes. Tab stops are
 /// computed on display columns, independent of UTF-8 byte length.
@@ -115,7 +128,8 @@ priv fn code_text<Msg>(mut v:ui.View<Msg>,line:poradiff.Line,t:poraui.theme.Them
         let pos=0u64
         let col=0u64
         let token=0u64
-        let mark=0u64
+        let whole_line=whole_highlight(line.highlights.view_of(),text.len())
+        let mark=if whole_line {line.highlights.len()} else {0u64}
         while pos<text.len() && col<first+columns {
             while token<line.tokens.len() && line.tokens[token].end<=pos {token+=1}
             while mark<line.highlights.len() && line.highlights[mark].end<=pos {mark+=1}
@@ -126,10 +140,7 @@ priv fn code_text<Msg>(mut v:ui.View<Msg>,line:poradiff.Line,t:poraui.theme.Them
                 color=tone(t,line.tokens[token].tone)
             }
             let strong=false
-            // Whole-line replacements already have a row tint. Reserve
-            // the stronger background for changes inside a shared line.
-            if mark<line.highlights.len() && !(m.paint.is_some() && line.highlights.len()==1 &&
-                line.highlights[0].start==0 && line.highlights[0].end==text.len()) {
+            if mark<line.highlights.len() {
                 let span=line.highlights[mark]
                 strong=span.start<=pos
                 boundary=std.num.min(boundary,if strong {span.end} else {span.start})
