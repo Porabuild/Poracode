@@ -2729,9 +2729,18 @@ fn parse_data_url_mime(value: &str) -> String {
 }
 
 pub(crate) fn classify_inline_image(value: &str) -> Option<ImageClassification> {
-    let head_units: Vec<u16> = value.encode_utf16().take(16).collect();
-    let trimmed_head = String::from_utf16_lossy(&head_units);
-    let trimmed_head = trimmed_head.trim_start();
+    // Match the JavaScript 16-unit prefix without allocating a UTF-16 copy.
+    // A split surrogate cannot match an ASCII signature or whitespace.
+    let mut units = 0;
+    let mut end = 0;
+    for ch in value.chars() {
+        units += ch.len_utf16();
+        if units > 16 {
+            break;
+        }
+        end += ch.len_utf8();
+    }
+    let trimmed_head = value[..end].trim_start();
     if ascii_prefix_ignore_case(trimmed_head, "data:image/") {
         let comma = value.find(',')?;
         if !value[comma + 1..].chars().any(|c| !c.is_whitespace()) {
@@ -2742,10 +2751,10 @@ pub(crate) fn classify_inline_image(value: &str) -> Option<ImageClassification> 
             mime: parse_data_url_mime(value),
         });
     }
-    if sniff_text_image_mime(trimmed_head).is_some() {
+    if let Some(mime) = sniff_text_image_mime(trimmed_head) {
         return Some(ImageClassification {
             kind: ImageKind::RawSvg,
-            mime: "image/svg+xml".to_string(),
+            mime,
         });
     }
     for (prefix, mime) in BASE64_SIGNATURES {
@@ -2829,33 +2838,51 @@ pub(crate) fn extract_canonical_inline_image(
     })
 }
 
-pub(crate) fn collect_deep_locations(
-    value: &Value,
-    path: &mut Vec<Value>,
+#[derive(Clone, Copy)]
+enum PathSeg<'a> {
+    Key(&'a str),
+    Index(usize),
+}
+
+type ImageLocation = (Vec<Value>, String, ImageClassification);
+
+pub(crate) fn collect_deep_locations(value: &Value) -> Vec<ImageLocation> {
+    // Match the persisted path depth limit. Only materialize a JSON path on a hit.
+    let mut path = [PathSeg::Index(0); 12];
+    let mut out = Vec::new();
+    visit_images(value, &mut path, 0, &mut out);
+    out
+}
+
+fn visit_images<'a>(
+    value: &'a Value,
+    path: &mut [PathSeg<'a>],
     depth: usize,
-    out: &mut Vec<(Vec<Value>, String, ImageClassification)>,
+    out: &mut Vec<ImageLocation>,
 ) {
-    if depth > 12 {
-        return;
-    }
     match value {
-        Value::String(s) => {
+        Value::String(s) if s.len() >= INLINE_IMAGE_REF_MIN_BYTES => {
             if let Some(classification) = classify_inline_image(s) {
-                out.push((path.clone(), s.clone(), classification));
+                let owned = path[..depth]
+                    .iter()
+                    .map(|seg| match seg {
+                        PathSeg::Key(key) => Value::from(*key),
+                        PathSeg::Index(index) => Value::from(*index),
+                    })
+                    .collect();
+                out.push((owned, s.clone(), classification));
             }
         }
-        Value::Array(items) => {
+        Value::Array(items) if depth < path.len() => {
             for (index, item) in items.iter().enumerate() {
-                path.push(Value::from(index));
-                collect_deep_locations(item, path, depth + 1, out);
-                path.pop();
+                path[depth] = PathSeg::Index(index);
+                visit_images(item, path, depth + 1, out);
             }
         }
-        Value::Object(map) => {
+        Value::Object(map) if depth < path.len() => {
             for (key, item) in map {
-                path.push(Value::String(key.clone()));
-                collect_deep_locations(item, path, depth + 1, out);
-                path.pop();
+                path[depth] = PathSeg::Key(key);
+                visit_images(item, path, depth + 1, out);
             }
         }
         _ => {}
@@ -3104,9 +3131,7 @@ fn backfill_runtime_inline_images(conn: &Connection) -> Result<(), String> {
                     refs.push((path_json.clone(), blob_hash.clone()));
                 }
             }
-            let mut locations: Vec<(Vec<Value>, String, ImageClassification)> = Vec::new();
-            collect_deep_locations(&next_payload, &mut Vec::new(), 0, &mut locations);
-            for (path, value, classification) in locations {
+            for (path, value, classification) in collect_deep_locations(&next_payload) {
                 if path.is_empty() {
                     continue;
                 }
@@ -3884,6 +3909,20 @@ mod tests {
 
     #[test]
     fn classify_inline_image_keeps_javascript_prefix_semantics() {
+        let image = |size| format!("<svg>{}", "a".repeat(size - 5));
+        let min = super::INLINE_IMAGE_REF_MIN_BYTES;
+        let mut payload = serde_json::json!({"content": [image(min - 1), image(min)]});
+        let found = super::collect_deep_locations(&payload);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].0,
+            [serde_json::json!("content"), serde_json::json!(1)]
+        );
+        for _ in 2..12 {
+            payload = serde_json::Value::Array(vec![payload]);
+        }
+        assert_eq!(super::collect_deep_locations(&payload).len(), 1);
+        assert!(super::collect_deep_locations(&serde_json::Value::Array(vec![payload])).is_empty());
         let data_url = classify_inline_image("data:image/png;base64,iVBORw0KGgo=")
             .expect("canonical data URL classifies");
         assert_eq!(data_url.kind, ImageKind::DataUrl);
