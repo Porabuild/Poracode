@@ -153,6 +153,9 @@ pub(crate) fn prepare_worktree(
             "Worktree is not registered with this project.",
         ));
     };
+    if let Some(place) = crate::repositories::parse_location(location) {
+        check_setup_directory(&place.host_path(registered))?;
+    }
     let _ = ctx.call_supervisor(
         "gitWatchWorktrees",
         json!({"projectId":project_id,"worktreePaths":paths}),
@@ -205,10 +208,56 @@ fn recorded_thread_folder(
     };
     let rows = crate::repositories::thread_folder_rows(db, id, &location, path)
         .map_err(|error| V3Response::error(500, &error.code, &error.message))?;
-    Ok(rows
-        .into_iter()
-        .find(|row| row.state == "ready")
-        .map(|row| row.worktree_path))
+    let Some(ready) = rows.iter().find(|row| row.state == "ready") else {
+        return Ok(None);
+    };
+    // Match aliases above the registered folder, but never follow a replaced
+    // folder or an intermediate link on the way to a repository setup script.
+    let folder = location.host_path(&ready.worktree_path);
+    check_setup_directory(&folder)?;
+    for row in &rows {
+        let checkout = location.host_path(&row.checkout_path);
+        let relative = checkout
+            .strip_prefix(&folder)
+            .map_err(|_| invalid_setup_directory())?;
+        let mut current = folder.clone();
+        for part in relative.components() {
+            let std::path::Component::Normal(name) = part else {
+                return Err(invalid_setup_directory());
+            };
+            current.push(name);
+            check_setup_directory(&current)?;
+        }
+    }
+    Ok(Some(ready.worktree_path.clone()))
+}
+
+fn invalid_setup_directory() -> V3Response {
+    V3Response::error(
+        400,
+        "invalid_worktree",
+        "The registered worktree directory changed.",
+    )
+}
+
+fn check_setup_directory(path: &std::path::Path) -> Result<(), V3Response> {
+    let metadata = path
+        .symlink_metadata()
+        .map_err(|_| invalid_setup_directory())?;
+    if !metadata.is_dir() {
+        return Err(invalid_setup_directory());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes()
+            & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0
+            != 0
+        {
+            return Err(invalid_setup_directory());
+        }
+    }
+    Ok(())
 }
 
 /// Makes the folder for a start that names `repositories`, and puts it into

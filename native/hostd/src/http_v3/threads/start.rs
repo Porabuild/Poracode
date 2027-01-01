@@ -478,9 +478,23 @@ fn refuse_changed_checkout(project: &Value, saved: &Value, body: &Value) -> Resu
     };
     let windows = project["location"]["kind"] == "windows";
     let key = |path: &str| crate::thread_commands::worktree_key(path, windows);
-    let moved = body["worktreePath"]
-        .as_str()
-        .is_some_and(|requested| !requested.is_empty() && key(requested) != key(path));
+    let local =
+        (cfg!(unix) && project["location"]["kind"] == "posix") || (cfg!(windows) && windows);
+    let moved = body["worktreePath"].as_str().is_some_and(|requested| {
+        if requested.is_empty() || key(requested) == key(path) {
+            return false;
+        }
+        // Git records physical paths. Compare existing local directories only,
+        // never resolve a WSL path against the host or equate two failed lookups.
+        let physical = |name: &str| {
+            let dir = std::path::Path::new(name);
+            if !local || !dir.is_absolute() || !dir.symlink_metadata().ok()?.is_dir() {
+                return None;
+            }
+            dir.canonicalize().ok()
+        };
+        !matches!((physical(requested), physical(path)), (Some(a), Some(b)) if a == b)
+    });
     if !moved && saved["projectId"] == body["projectId"] {
         return Ok(());
     }
@@ -489,6 +503,27 @@ fn refuse_changed_checkout(project: &Value, saved: &Value, body: &Value) -> Resu
         "thread_checkout_conflict",
         "The saved thread checkout changed before launch.",
     ))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn resume_accepts_the_original_checkout_alias_but_not_a_retargeted_parent() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let link = dir.path().join("alias");
+    for root in ["one", "two"] {
+        std::fs::create_dir_all(dir.path().join(root).join("linked"))?;
+    }
+    std::os::unix::fs::symlink(dir.path().join("one"), &link)?;
+    let project = json!({"location":{"kind":"posix","path":dir.path()}});
+    let body = json!({"projectId":"p","worktreePath":link.join("linked"),"isNewWorktree":false});
+    let saved = json!({"projectId":"p","worktreePath":link.join("linked").canonicalize()?});
+    assert!(refuse_changed_checkout(&project, &saved, &body).is_ok());
+    std::fs::remove_file(&link)?;
+    std::os::unix::fs::symlink(dir.path().join("two"), &link)?;
+    assert!(
+        matches!(refuse_changed_checkout(&project, &saved, &body), Err(response) if response.status == 409)
+    );
+    Ok(())
 }
 
 pub(super) fn derived_title(

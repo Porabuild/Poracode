@@ -448,6 +448,19 @@ fn paired_worktree_preparation_accepts_only_registered_secondary_checkouts() {
         assert_eq!(prepare(&alias.join("repo"), "alias-main"), 400);
         assert_eq!(prepare(&alias, "alias-outside"), 400);
         assert_eq!(prepare(&alias.join("checkout"), "alias-linked"), 200);
+        let row = serde_json::from_value(json!({
+            "worktreePath":checkout,"repositoryId":"one","projectId":"p",
+            "name":"one","locationKind":"posix","sourcePath":repo,"checkoutPath":checkout,
+            "branch":"test","createdByUs":true,"state":"ready",
+        }))
+        .unwrap();
+        db.save_worktree_repositories(&[row]).unwrap();
+        assert_eq!(prepare(&alias.join("checkout"), "registered"), 200);
+        let moved = dir.path().join("moved");
+        std::fs::rename(&checkout, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &checkout).unwrap();
+        assert_eq!(prepare(&checkout, "replaced"), 400);
+        assert_eq!(prepare(&moved, "redirected"), 400);
     }
 }
 

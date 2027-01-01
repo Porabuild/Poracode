@@ -246,6 +246,55 @@ mod real_shell {
     }
 
     #[test]
+    fn selected_repositories_receive_shell_edits_only_in_linked_checkouts() {
+        use crate::repositories::tests::{git, seed_project};
+        use std::fs;
+
+        let host = Host::new();
+        let group = host.dir.path().join("group");
+        for name in ["one", "two"] {
+            let repo = group.join(name);
+            fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            fs::write(repo.join("file"), "committed").unwrap();
+            git(&repo, &["add", "file"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            fs::write(repo.join("file"), "unsaved").unwrap();
+        }
+        seed_project(&host.svc.db, "p", &group);
+        let mut task = shell_task("for name in one two; do printf edited >> $name/file; done");
+        task["repositories"] = json!([{"repositoryId":"one"},{"repositoryId":"two"}]);
+        let run = host.finished(&host.start(task));
+        assert_eq!(run["status"], "succeeded", "{run}");
+        for name in ["one", "two"] {
+            assert_eq!(
+                fs::read_to_string(group.join(name).join("file")).unwrap(),
+                "unsaved"
+            );
+        }
+        let rows = host.svc.db.worktree_repositories(None, Some("p")).unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let checkout = std::path::Path::new(&row.checkout_path);
+            assert!(checkout.join(".git").is_file());
+            assert_eq!(
+                fs::read_to_string(checkout.join("file")).unwrap(),
+                "committededited"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_selection_never_falls_back_to_the_source() {
+        let host = Host::new();
+        let mut task = shell_task("touch unexpected");
+        task["repositories"] = json!([{"repositoryId":"missing"}]);
+        let run = host.finished(&host.start(task));
+        assert_eq!(run["status"], "failed", "{run}");
+        assert!(!host.dir.path().join("unexpected").exists());
+    }
+
+    #[test]
     fn a_failing_command_fails_with_its_status_and_reads_no_input() {
         let host = Host::new();
         let id = host.start(shell_task(

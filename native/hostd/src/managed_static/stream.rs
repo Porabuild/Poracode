@@ -1,4 +1,5 @@
 //! Native static file preparation and backpressured HTTP streaming.
+use super::representation::Encoding;
 use flate2::{Compression, read::GzEncoder};
 use futures_util::stream;
 use http_body_util::{BodyExt, StreamBody, combinators::UnsyncBoxBody};
@@ -16,7 +17,7 @@ const CHUNK: usize = 64 * 1024;
 pub(crate) type HttpBody = UnsyncBoxBody<Bytes, io::Error>;
 
 /// Select the representation of one allowlisted asset: head rewrite, cache
-/// policy, gzip or byte range. A null head means nothing servable is there.
+/// policy, compression or byte range. A null head means nothing servable is there.
 pub(crate) fn prepare(request: Value) -> io::Result<(Value, Body)> {
     let root = request["webRoot"]
         .as_str()
@@ -54,10 +55,10 @@ pub(crate) fn prepare(request: Value) -> io::Result<(Value, Body)> {
     .map_err(io::Error::other)?;
     file.seek(SeekFrom::Start(plan.offset))?;
     let body = io::Cursor::new(plan.prefix).chain(ExactFile(file.take(plan.length)));
-    let reader: Body = if plan.gzip {
-        Box::new(GzEncoder::new(body, Compression::new(6)))
-    } else {
-        Box::new(body)
+    let reader: Body = match plan.encoding {
+        Some(Encoding::Brotli) => Box::new(brotli::CompressorReader::new(body, CHUNK, 4, 22)),
+        Some(Encoding::Gzip) => Box::new(GzEncoder::new(body, Compression::new(6))),
+        None => Box::new(body),
     };
     Ok((json!({"status":plan.status,"headers":plan.headers}), reader))
 }

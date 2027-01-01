@@ -116,6 +116,10 @@ export function resolveReleaseProgram(
 }
 
 export async function releaseProgram(target: "cli" | "host", baseDir?: string, libDir = __dirname) {
+  // A Rust-only release sends unsupported commands back to lib/server.cjs.
+  // Limit the handoff to one hop even when the program is a renamed binary.
+  if (process.env.PORACODE_SERVER_DELEGATED === "1")
+    throw new Error("The installed poracode program delegated this command back to the server.");
   const path = resolveReleaseProgram(libDir);
   if (path === undefined)
     throw new Error(
@@ -125,6 +129,7 @@ export async function releaseProgram(target: "cli" | "host", baseDir?: string, l
   const env: NodeJS.ProcessEnv = {
     PORACODE_APP_VERSION: resolveServerVersion().version,
     ...hostLaunchEnvironment(process.env),
+    PORACODE_SERVER_DELEGATED: "1",
   };
   const resources = resolveOptionalServerInstallLayout({ libDir })?.resourcesDir;
   const verifier = tryResolveHostdBinary();

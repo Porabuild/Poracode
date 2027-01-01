@@ -15,21 +15,52 @@ pub const OVERRIDES: [(&str, &str); 7] = [
     ("PORACODE_EXECD_BIN", "execd"),
 ];
 
-const CONTROLS: [&str; 5] = [
+const CONTROLS: [&str; 6] = [
     "PORACODE_HELPER_BACKEND",
     "PORACODE_HELPER_RESOURCES",
     "PORACODE_DESKTOP_HELPER_BACKEND",
     "PORACODE_HELPER_FALLBACK",
     "PORACODE_PINNED_SERVICE_V2",
+    "PORACODE_COMPUTER_USE_HELPER_ROOT",
 ];
 
 static INPUTS: OnceLock<BTreeMap<&'static str, OsString>> = OnceLock::new();
 
+// CLI discovery paths are not host helper slots. Adding them to OVERRIDES
+// would also enable probes and pass them back to hostd on the next launch.
+const DISCARD: &[&str] = &[
+    "PORACODE_HOSTD_BIN",
+    "PORACODE_HOSTDB_WRITER_BIN",
+    "PORACODE_COMPUTER_USE_HELPER_BIN",
+    "PORACODE_CLI_BIN",
+    "PORACODE_HOOK_BIN",
+    "PORACODE_CHROME_NATIVE_HOST_BIN",
+    "PORACODE_SERVER_DELEGATED",
+    "PORACODE_HOOK_SECRET",
+    "PORACODE_ATTACH_URL",
+    "PORACODE_PAIRING_URL",
+    "PORACODE_PAIRING_TOKEN",
+    "PORACODE_DEVICE_WORKSPACE_AGENT_KEY",
+];
+
 pub fn host_only(name: &str) -> bool {
-    CONTROLS
-        .into_iter()
-        .chain(OVERRIDES.map(|(key, _)| key))
-        .any(|key| name.eq_ignore_ascii_case(key))
+    let Some((prefix, _)) = name.split_once('_') else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case("PORACODE") {
+        return false;
+    }
+    let suffix = |ending: &str| {
+        name.get(name.len().saturating_sub(ending.len())..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(ending))
+    };
+    suffix("_MCP_TOKEN")
+        || suffix("_NONCE")
+        || CONTROLS
+            .into_iter()
+            .chain(OVERRIDES.map(|(key, _)| key))
+            .chain(DISCARD.iter().copied())
+            .any(|key| name.eq_ignore_ascii_case(key))
 }
 
 /// Called at the same single-threaded entry point as the host's secret filter.
@@ -100,6 +131,43 @@ pub fn blood_path(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_private_launch_inputs_do_not_reach_descendants() {
+        for key in [
+            "PORACODE_HOSTD_BIN",
+            "PORACODE_HOSTDB_WRITER_BIN",
+            "PORACODE_COMPUTER_USE_HELPER_BIN",
+            "PORACODE_COMPUTER_USE_HELPER_ROOT",
+            "PORACODE_CLI_BIN",
+            "PORACODE_HOOK_BIN",
+            "PORACODE_CHROME_NATIVE_HOST_BIN",
+            "PORACODE_HOOK_SECRET",
+            "PORACODE_ATTACH_URL",
+            "PORACODE_PAIRING_TOKEN",
+            "PORACODE_PAIRING_URL",
+            "PORACODE_DEVICE_WORKSPACE_AGENT_KEY",
+            "PORACODE_NEW_MCP_TOKEN",
+            "PORACODE_NONCE",
+            "PORACODE_TEST_NONCE",
+            "PORACODE_SERVER_DELEGATED",
+        ]
+        .into_iter()
+        .chain(OVERRIDES.map(|(key, _)| key))
+        {
+            assert!(host_only(key), "{key}");
+            assert!(host_only(&key.to_ascii_lowercase()), "{key}");
+        }
+        for key in [
+            "GH_TOKEN",
+            "OPENAI_API_KEY",
+            "PORACODE_BASE_DIR",
+            "PORACODE_REMOTE_RELAY_SECRET",
+            "PORACODE_HOOK_SECRET_EXTRA",
+        ] {
+            assert!(!host_only(key), "{key}");
+        }
+    }
+
     #[test]
     fn only_a_packaged_owner_identifies_an_implicit_resources_root() {
         let root = std::env::temp_dir().join("resources");

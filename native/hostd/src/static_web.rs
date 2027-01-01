@@ -263,6 +263,59 @@ mod tests {
     }
 
     #[test]
+    fn wasm_negotiates_brotli_and_preserves_identity_ranges() -> std::io::Result<()> {
+        let dir = web_root("app-shell");
+        std::fs::create_dir(dir.path().join("assets"))?;
+        let bytes = b"\0asm".repeat(1024);
+        std::fs::write(dir.path().join("assets/app.wasm"), &bytes)?;
+        let web = StaticWeb::new(dir.path()).expect("web root");
+        for (encoding, range, expected) in [
+            ("gzip, br", None, Some("br")),
+            ("br;q=0, gzip", None, Some("gzip")),
+            ("br;q=0", None, None),
+            ("br", Some("bytes=0-3"), None),
+        ] {
+            let StaticOutcome::Found {
+                content_type,
+                headers,
+                body,
+                ..
+            } = web.serve("GET", "/assets/app.wasm", range, Some(encoding), None)
+            else {
+                panic!("missing wasm")
+            };
+            assert_eq!(content_type, "application/wasm");
+            let header = |key| {
+                headers
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.as_str())
+            };
+            assert_eq!(header("vary"), Some("Accept-Encoding"));
+            assert_eq!(header("content-encoding"), expected);
+            let mut decoded = Vec::new();
+            match expected {
+                Some("br") => {
+                    brotli::Decompressor::new(body.as_slice(), 4096).read_to_end(&mut decoded)?;
+                }
+                Some(_) => {
+                    flate2::read::GzDecoder::new(body.as_slice()).read_to_end(&mut decoded)?;
+                }
+                None => decoded = body,
+            }
+            assert_eq!(
+                decoded,
+                if range.is_some() {
+                    &bytes[..4]
+                } else {
+                    &bytes[..]
+                }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn get_content_length_matches_the_read_body() {
         let dir = web_root("app-shell");
         let web = StaticWeb::new(dir.path()).expect("web root");

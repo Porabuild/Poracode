@@ -173,7 +173,9 @@ pub fn resolve_default_helper_root() -> Option<PathBuf> {
         }
     }
     let mut candidate_roots: Vec<PathBuf> = Vec::new();
-    if let Ok(root_env) = env::var("PORACODE_COMPUTER_USE_HELPER_ROOT") {
+    if let Some(root_env) = poracode_hello::launch::input("PORACODE_COMPUTER_USE_HELPER_ROOT")
+        .and_then(|value| value.into_string().ok())
+    {
         let trimmed = root_env.trim();
         if !trimmed.is_empty() {
             candidate_roots.push(PathBuf::from(trimmed));

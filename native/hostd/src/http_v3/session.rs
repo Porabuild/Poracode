@@ -1016,7 +1016,9 @@ pub(crate) fn computer_use_backend_available() -> bool {
     };
     let exe_name = computer_use_exe_name();
     let mut candidate_roots: Vec<PathBuf> = Vec::new();
-    if let Ok(root_env) = std::env::var("PORACODE_COMPUTER_USE_HELPER_ROOT") {
+    if let Some(root_env) = poracode_hello::launch::input("PORACODE_COMPUTER_USE_HELPER_ROOT")
+        .and_then(|value| value.into_string().ok())
+    {
         let trimmed = root_env.trim();
         if !trimmed.is_empty() {
             candidate_roots.push(PathBuf::from(trimmed));

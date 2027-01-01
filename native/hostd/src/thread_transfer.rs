@@ -560,6 +560,30 @@ pub fn open_thread_transfer_package(path: &Path) -> Result<OpenedPackage, String
     if offset != file_size {
         return Err("Invalid thread transfer package: layout does not match the file".to_owned());
     }
+    // Validate every reference before commit can save files or import Git.
+    if let Some(attachments) = header["attachments"].as_array() {
+        if attachments.len() > MAX_ATTACHMENTS {
+            return Err("Too many attachments in transfer package.".to_owned());
+        }
+        let mut sources = HashSet::new();
+        let mut referenced = HashSet::new();
+        for entry in attachments {
+            let source = entry["sourcePath"].as_str().unwrap_or_default();
+            let name = entry["part"].as_str().unwrap_or_default();
+            if source.is_empty()
+                || !sources.insert(source)
+                || !name.starts_with("attachment-")
+                || !referenced.insert(name)
+                || parts
+                    .get(name)
+                    .is_none_or(|part| part.length > MAX_ATTACHMENT_BYTES)
+            {
+                return Err(
+                    "Invalid thread transfer package: invalid attachment reference".to_owned(),
+                );
+            }
+        }
+    }
     Ok(OpenedPackage {
         path: path.to_path_buf(),
         header,
@@ -813,7 +837,19 @@ pub fn handle_upload(
     }
 
     if end <= staged.received {
-        return V3Response::json(200, json!({ "received": staged.received }));
+        let received = staged.received;
+        let path = staged.package_path.clone();
+        drop(mgr);
+        // Keep only the transfer lease while comparing this bounded range.
+        return match matches_staged_chunk(&path, offset, req.body) {
+            Ok(true) => V3Response::json(200, json!({ "received": received })),
+            Ok(false) => V3Response::error(
+                409,
+                "thread_transfer_mismatch",
+                "The upload does not match.",
+            ),
+            Err(_) => V3Response::error(500, "transfer_failed", "Upload read failed."),
+        };
     }
     if offset != staged.received {
         return V3Response::error(
@@ -854,6 +890,20 @@ pub fn handle_upload(
     staged.received = end;
     staged.expires_at_ms = now + STAGING_TTL_MS;
     V3Response::json(200, json!({ "received": staged.received }))
+}
+
+fn matches_staged_chunk(path: &Path, offset: u64, bytes: &[u8]) -> std::io::Result<bool> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut buffer = [0; 64 * 1024];
+    for chunk in bytes.chunks(buffer.len()) {
+        let staged = &mut buffer[..chunk.len()];
+        file.read_exact(staged)?;
+        if staged != chunk {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A refusal from the host's Git work is definite: nothing moved. The bridge
@@ -1748,13 +1798,6 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
 
     let apply_res: Result<Value, V3Response> = (|| {
         if let Some(att_arr) = pkg.header.get("attachments").and_then(Value::as_array) {
-            if att_arr.len() > MAX_ATTACHMENTS {
-                return Err(V3Response::error(
-                    400,
-                    "thread_transfer_invalid_package",
-                    "Too many attachments in transfer package.",
-                ));
-            }
             for entry in att_arr {
                 let part_name = entry.get("part").and_then(Value::as_str).unwrap_or("");
                 let file_name = entry

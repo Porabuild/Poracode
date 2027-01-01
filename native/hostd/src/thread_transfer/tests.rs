@@ -160,6 +160,35 @@ fn export_refuses_missing_owned_attachments_and_ignores_external_paths() {
 }
 
 #[test]
+fn duplicate_attachment_references_are_refused_when_opening_the_package() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (index, (part, source)) in [
+        ("attachment-0", "old"),
+        ("attachment-1", "old"),
+        ("attachment-0", "other"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = dir.path().join(index.to_string());
+        let header = make_header(
+            "thread",
+            json!([
+                {"part":"attachment-0","sourcePath":"old","fileName":"one"},
+                {"part":part,"sourcePath":source,"fileName":"two"}
+            ]),
+            Value::Null,
+        );
+        let parts = ["attachment-0", "attachment-1"].map(|name| PackagePartInput {
+            name,
+            source: PackagePartSource::Bytes(b"data"),
+        });
+        write_thread_transfer_package(&path, header, &parts).expect("package");
+        assert!(open_thread_transfer_package(&path).is_err());
+    }
+}
+
+#[test]
 fn chunked_upload_whole_package_sha_commit_idempotent_replay_and_rollback() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
@@ -293,6 +322,30 @@ fn chunked_upload_whole_package_sha_commit_idempotent_replay_and_rollback() {
         serde_json::from_slice::<Value>(&r1.body).expect("json")["received"],
         mid as u64
     );
+
+    for (offset, bytes, expected) in [
+        (0, &full_bytes[..mid], 200),
+        (0, b"zzzz".as_slice(), 409),
+        (3, &full_bytes[3..7], 200),
+        (3, b"zzzz".as_slice(), 409),
+    ] {
+        let replay = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: &path_c1,
+                query: &[
+                    ("offset".into(), offset.to_string()),
+                    ("total".into(), written.byte_length.to_string()),
+                    ("sha256".into(), written.sha256.clone()),
+                ],
+                headers: &headers,
+                body: bytes,
+            },
+            &ctx,
+        )
+        .expect("replay");
+        assert_eq!(replay.status, expected);
+    }
 
     let r2 = dispatch_v3_api(
         &V3Request {

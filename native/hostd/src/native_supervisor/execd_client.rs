@@ -259,6 +259,8 @@ pub struct ExecdStartParams {
     pub args: Vec<String>,
     pub cwd: String,
     pub env: BTreeMap<String, String>,
+    /// Supplied only by this host's hook ingress, never inherited.
+    pub(super) hook_secret: Option<String>,
     pub cols: u16,
     pub rows: u16,
     pub mode: StartMode,
@@ -285,6 +287,7 @@ impl ExecdStartParams {
             args: Vec::new(),
             cwd: cwd.into(),
             env: BTreeMap::new(),
+            hook_secret: None,
             cols: 120,
             rows: 30,
             mode: StartMode::Pty,
@@ -2888,6 +2891,9 @@ impl ExecdClient {
             }
         }
         params.env.retain(|name, _| !super::host_only_env(name));
+        if let Some(secret) = params.hook_secret.take() {
+            params.env.insert("PORACODE_HOOK_SECRET".into(), secret);
+        }
         let execution_generation_id = Uuid::new_v4().to_string();
         match &self.backend {
             ClientBackend::Unavailable(reason) => Err(reason.clone()),

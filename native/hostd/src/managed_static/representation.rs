@@ -1,12 +1,18 @@
 use serde_json::{Value, json};
 
-const GZIP_MIN_BYTES: u64 = 1024;
+const COMPRESSION_MIN_BYTES: u64 = 1024;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Encoding {
+    Brotli,
+    Gzip,
+}
 
 pub(super) struct Plan {
     pub(super) status: u16,
     pub(super) headers: Value,
-    pub(super) gzip: bool,
+    pub(super) encoding: Option<Encoding>,
     /// Rewritten representation bytes that precede the selected file bytes.
     pub(super) prefix: Vec<u8>,
     /// Byte offset in the original asset file.
@@ -68,7 +74,7 @@ pub(super) fn plan(
                 "content-length": "0",
                 "content-range": format!("bytes */{representation_size}"),
             }),
-            gzip: false,
+            encoding: None,
             prefix: Vec::new(),
             offset: 0,
             length: 0,
@@ -78,11 +84,15 @@ pub(super) fn plan(
     let range = parsed_range.range();
     let start = range.map_or(0, |range| range.start);
     let end = range.map_or_else(|| representation_size.saturating_sub(1), |range| range.end);
-    let should_gzip = method == "GET"
+    let encoding = if method == "GET"
         && range.is_none()
-        && representation_size >= GZIP_MIN_BYTES
+        && representation_size >= COMPRESSION_MIN_BYTES
         && compressible
-        && accepts_gzip(accept_encoding);
+    {
+        accept_encoding.and_then(preferred_encoding)
+    } else {
+        None
+    };
 
     let mut headers = json!({
         "content-type": content_type,
@@ -93,8 +103,11 @@ pub(super) fn plan(
     if compressible {
         headers["vary"] = json!("Accept-Encoding");
     }
-    if should_gzip {
-        headers["content-encoding"] = json!("gzip");
+    if let Some(encoding) = encoding {
+        headers["content-encoding"] = json!(match encoding {
+            Encoding::Brotli => "br",
+            Encoding::Gzip => "gzip",
+        });
     } else {
         let content_length = if representation_size == 0 {
             0
@@ -114,7 +127,7 @@ pub(super) fn plan(
         return Ok(Plan {
             status: if range.is_some() { 206 } else { 200 },
             headers,
-            gzip: should_gzip,
+            encoding,
             prefix: Vec::new(),
             offset: 0,
             length: 0,
@@ -146,7 +159,7 @@ pub(super) fn plan(
     Ok(Plan {
         status: if range.is_some() { 206 } else { 200 },
         headers,
-        gzip: should_gzip,
+        encoding,
         prefix: selected_prefix,
         offset: if file_count == 0 { 0 } else { file_offset },
         length: file_count,
@@ -248,24 +261,42 @@ fn parse_safe_integer(value: &str) -> Option<u64> {
         .filter(|number| *number <= MAX_SAFE_INTEGER)
 }
 
-fn accepts_gzip(header: Option<&str>) -> bool {
-    let Some(header) = header else {
-        return false;
-    };
-    if contains_word(header, "br") {
-        return false;
+/// Prefer Brotli on a tie. Explicit refusals override a wildcard.
+fn preferred_encoding(header: &str) -> Option<Encoding> {
+    let (mut br, mut gzip, mut wildcard, mut identity) = (None, None, 0.0, 0.0);
+    for token in header.split(',') {
+        let (name, quality) = match token.trim().split_once(';') {
+            None => (token.trim(), 1.0),
+            Some((name, weight)) => {
+                let quality = weight
+                    .trim()
+                    .split_once('=')
+                    .filter(|(key, _)| key.trim().eq_ignore_ascii_case("q"))
+                    .and_then(|(_, value)| value.trim().parse::<f32>().ok())
+                    .filter(|q| (0.0..=1.0).contains(q))
+                    .unwrap_or(0.0);
+                (name.trim(), quality)
+            }
+        };
+        if name.eq_ignore_ascii_case("br") {
+            br = Some(quality);
+        } else if name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip") {
+            gzip = Some(quality);
+        } else if name == "*" {
+            wildcard = quality;
+        } else if name.eq_ignore_ascii_case("identity") {
+            identity = quality;
+        }
     }
-    contains_word(header, "gzip")
-}
-
-fn contains_word(header: &str, word: &str) -> bool {
-    let lowercase = header.to_ascii_lowercase();
-    lowercase.match_indices(word).any(|(start, matched)| {
-        let before = lowercase[..start].chars().next_back();
-        let after = lowercase[start + matched.len()..].chars().next();
-        let word_char = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
-        before.is_none_or(|ch| !word_char(ch)) && after.is_none_or(|ch| !word_char(ch))
-    })
+    let br = br.unwrap_or(wildcard);
+    let gzip = gzip.unwrap_or(wildcard);
+    if br > 0.0 && br >= gzip && br >= identity {
+        Some(Encoding::Brotli)
+    } else if gzip > 0.0 && gzip >= identity {
+        Some(Encoding::Gzip)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -325,16 +356,23 @@ mod tests {
     fn gzip_negotiation_matches_precedence_and_head_rules() -> Result<(), Box<dyn std::error::Error>>
     {
         let gzip = plan("GET", None, Some("gzip, deflate"), &asset(2048, true), None)?;
-        assert!(gzip.gzip);
+        assert_eq!(gzip.encoding, Some(Encoding::Gzip));
         assert_eq!(gzip.headers["content-encoding"], "gzip");
         assert!(gzip.headers.get("content-length").is_none());
 
         let brotli_first = plan("GET", None, Some("gzip, br"), &asset(2048, true), None)?;
-        assert!(!brotli_first.gzip);
+        assert_eq!(brotli_first.encoding, Some(Encoding::Brotli));
+        assert_eq!(preferred_encoding("br;q=0, *"), Some(Encoding::Gzip));
+        assert_eq!(
+            preferred_encoding("br;q=0.1, GZIP;q=0.5"),
+            Some(Encoding::Gzip)
+        );
+        assert_eq!(preferred_encoding("br;q=0.1, identity"), None);
+        assert_eq!(preferred_encoding("br;q=invalid, gzip;q=0"), None);
 
         let head = plan("HEAD", None, Some("gzip"), &asset(2048, true), None)?;
         assert_eq!(head.status, 200);
-        assert!(!head.gzip);
+        assert_eq!(head.encoding, None);
         assert!(head.prefix.is_empty());
         assert_eq!(head.length, 0);
         assert_eq!(head.headers["content-length"], "2048");

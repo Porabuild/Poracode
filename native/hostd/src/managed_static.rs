@@ -244,6 +244,7 @@ fn content_type(relative: &str) -> &'static str {
         "png" => "image/png",
         "svg" => "image/svg+xml; charset=utf-8",
         "txt" => "text/plain; charset=utf-8",
+        "wasm" => "application/wasm",
         "webmanifest" => "application/manifest+json; charset=utf-8",
         "webp" => "image/webp",
         "woff" => "font/woff",
@@ -268,7 +269,7 @@ fn cache_control(relative: &str) -> &'static str {
 fn is_compressible(relative: &str) -> bool {
     matches!(
         extension(relative).to_ascii_lowercase().as_str(),
-        "js" | "css" | "html" | "json" | "svg" | "txt" | "webmanifest"
+        "js" | "css" | "html" | "json" | "svg" | "txt" | "wasm" | "webmanifest"
     )
 }
 
