@@ -67,7 +67,7 @@ test "desktop ipc v19 envelope enforces version 19 and flat string error replies
     for svc in BACKEND_SERVICE_PROCEDURE_NAMES {
         assert is_service_procedure(svc)
     }
-    assert THREAD_EXCLUSIVE_PROCEDURES.len() == 16
+    assert hostd_http_v3.THREAD_EXCLUSIVE_PROCEDURES.len() == 16
     assert is_thread_exclusive_procedure("rollbackThreadConversation")
     assert !is_thread_exclusive_procedure("readThread")
 }
@@ -145,9 +145,37 @@ test "desktop ipc remote access defaults, url rules, tailscale, and cu validatio
     assert validate_cu_thread_ids(ok_cu) is .Ok(_)
     let bad_cu = hostdb.parse_json("{\"threadIds\":[\"t-1\",\"\"]}")?
     assert validate_cu_thread_ids(bad_cu) is .Err(_)
+}
 
-    assert checkpoint_files_intact(hostdb.parse_json("{\"a\":1}")?, hostdb.parse_json("{\"a\":1}")?)
-    assert !checkpoint_files_intact(hostdb.parse_json("{\"a\":1}")?, hostdb.parse_json("{\"a\":2}")?)
-    assert map_revert_provider_error(true) == "providerAmbiguous"
-    assert map_revert_provider_error(false) == "providerFailed"
+test "compound requests return to the IPC loop before a worker receives either action" {
+    let writers = std.sync.Shared.new_mutex(Set.new<str>())
+    defer std.sync.Shared.release_mutex(move writers)
+    let jobs: std.sync.Channel<ActionJob> = std.sync.Channel.new(2)
+    defer { jobs.close(); std.sync.Channel.release(move jobs) }
+    let budget = ActionBudget {}
+    let revert = HostRequest { id: "revert", op: .RevertCheckpoint {
+        thread_id: "thread", checkpoint_item_id: " item ", operation_key: "revert-id",
+    } }
+    let commit = HostRequest { id: "commit", op: .CallSupervisor {
+        call_id: "c", proc_type: "gitCommit", payload: hostdb.record([("addAll", .Bool(true))]),
+    } }
+    // There is deliberately no consumer. Neither admission can wait for
+    // Git, and a conflicting request must fail without taking another slot.
+    assert enqueue_action(jobs, mut budget, writers, revert, 60, 10).frames.is_empty()
+    assert !enqueue_action(jobs, mut budget, writers, revert, 60, 11).frames.is_empty()
+    assert enqueue_action(jobs, mut budget, writers, commit, 50, 12).frames.is_empty()
+    assert budget.count == 2 && budget.bytes == 110
+    let other = HostRequest { id: "more", op: .RevertCheckpoint {
+        thread_id: "other", checkpoint_item_id: "next", operation_key: "revert-other",
+    } }
+    assert !enqueue_action(jobs, mut budget, writers, other, 50, 13).frames.is_empty()
+    assert !(writers.with_mutex { mut set => set.contains("thread:other") })
+    let .Ok(first) = jobs.try_recv() else { assert false; return }
+    assert first.id == "revert" && first.action is .Revert(_)
+    release_action(first.action, writers)
+    assert writers.with_mutex { mut set => set.is_empty() }
+    let .Ok(second) = jobs.try_recv() else { assert false; return }
+    assert second.id == "commit" && second.action is .Commit(body) && body.is_true("addAll")
+    assert !enqueue_action(jobs, mut budget, writers, commit, ACTION_BYTES, 14).frames.is_empty()
+    assert jobs.try_recv().is_err()
 }

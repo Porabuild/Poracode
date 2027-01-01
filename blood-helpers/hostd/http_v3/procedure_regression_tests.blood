@@ -1,0 +1,199 @@
+namespace hostd_http_v3
+
+priv fn environment_test_headers(ctx: ServerContext) -> Map<str, str> needs { oscrypto.Native, std.sys.Fs, hostd_core.SignalNative } {
+    let token = ctx.auth.with_mutex { mut a => {
+        let .Some(p) = a.mint_pairing(hostd_transport.operator_scopes(), .Some("test"), 1000, .None) else { return Option<str>.None }
+        let .Ok(t) = (try a.exchange_pairing(p, 1001)) else { return Option<str>.None }
+        Option.Some(t.access_token)
+    } }
+    let headers: Map<str, str> = Map.new()
+    headers.insert("authorization", "Bearer ${token ?? ""}")
+    headers.insert(REMOTE_PROTOCOL_VERSION_HEADER.clone(), std.text.show(hostd_core.REMOTE_PROTOCOL_VERSION))
+    headers.insert("content-type", "application/json")
+    headers
+}
+
+test "legacy mutations preserve canonical spelling and enforce delete revision" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-legacy-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let file = std.path.join(tmp.path(), hostd_environment_proxy.NATIVE_ENV_FILE)
+        hostd_core.replace_private_text(file, r#"{"formatVersion":1,"environments":{"Lab-1":{"id":"Lab-1","revision":1,"target":"example","label":"Lab","childToken":"private"}}}"#)?
+        let headers = environment_test_headers(ctx)
+        let path = "/api/environments/lab-1"
+        let stale = mk_test_req("POST", "", "$path/delete", "", headers.clone(), std.bytes.of_str(r#"{"expectedRevision":2}"#))
+        assert handle_env_http(ctx, stale, 1002).status == 409
+        let patch = r#"{"expectedRevision":1,"patch":{"label":"Edited"}}"#
+        let update = mk_test_req("POST", "", path.clone(), "", headers.clone(), std.bytes.of_str(patch))
+        assert handle_env_http(ctx, update, 1003).status == 200
+        let disconnect = mk_test_req("POST", "", "$path/disconnect", "", headers.clone(), [])
+        assert handle_env_http(ctx, disconnect, 1004).status == 200
+        let .Ok(before) = hostd_environment_proxy.read_native_store(tmp.path()) else { assert false; return }
+        assert before.len() == 1 && before[0].0 == "Lab-1"
+        assert before[0].1.is_text("label", "Edited") && before[0].1.is_text("state", "disconnected")
+        assert before[0].1.int_at("revision") == .Some(3) && before[0].1.is_text("childToken", "private")
+        assert handle_env_http(ctx, stale, 1005).status == 409
+        let delete = mk_test_req("POST", "", "$path/delete", "", headers.clone(), std.bytes.of_str(r#"{"expectedRevision":3}"#))
+        assert handle_env_http(ctx, delete, 1006).status == 200
+        assert hostd_environment_proxy.read_native_store(tmp.path()) is .Ok(remaining) && remaining.is_empty()
+        assert !(hostd_core.read_private_text(file, 4096) ?? "").contains("private")
+    }
+}
+
+test "creating beyond the merged environment limit leaves both stores readable" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-limit-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let file = std.path.join(tmp.path(), hostd_environment_proxy.NATIVE_ENV_FILE)
+        let records = hostdb.J.object()
+        for i in 0..hostd_environment_proxy.MAX_ENVIRONMENTS { records.set("Lab-$i", hostdb.J.object()) }
+        let doc = hostdb.record([("formatVersion", .Int(1)), ("environments", records)]).serde()
+        hostd_core.replace_private_text(file, doc)?
+        ctx.managed_ssh.with_mutex { mut ssh => {
+            ssh.config = .Some(hostd_managed_ssh.EnvironmentConfig {
+                main_bundle_dir: "", agent_plugins_dir: "", wsl_helpers_dir: "", cache_dir: "", release_version: .Some("1.2.3")
+            })
+        } }
+        let headers = environment_test_headers(ctx)
+        let create = mk_test_req("POST", "", "/api/environments", "", headers.clone(), std.bytes.of_str(r#"{"label":"New","target":"test@host"}"#))
+        let denied = handle_env_http(ctx, create, 1002)
+        assert denied.status == 503 && std.text.from_utf8_lossy(denied.body).contains("environment_store_error")
+        assert hostd_environment_proxy.read_node_store(tmp.path()) is .Ok(remaining) && remaining.is_empty()
+        assert hostd_core.read_private_text(file, 1048576) == .Some(doc)
+        let list = mk_test_req("GET", "", "/api/environments", "", headers, [])
+        assert handle_env_http(ctx, list, 1003).status == 200
+    }
+}
+
+test "revert skips WSL files, trims the checkpoint and publishes one truncation before invalidating threads" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-revert-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let context = hostdb.record([("project", hostdb.record([("location", hostdb.tagged("kind", "wsl"))])),
+            ("thread", hostdb.tagged("worktreePath", "/checkout"))])
+        assert revert_location(context).is_null()
+        assert ctx.db.with_mutex { mut db => {
+            try db.conn.batch(r#"INSERT INTO projects(id,name,location_kind,location_path,location_distro,location_linux_path,location_unc_path,created_at)
+                VALUES('p','P','wsl','','fixture','/repo','fixture','2026-01-01');
+                INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,created_at,updated_at)
+                VALUES('thread','p','T','generic','{}','inactive','none',0,'2026-01-01','2026-01-01');
+                INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload)
+                VALUES('thread','item',1,'user_message','completed','{}'),('thread','later',2,'command_execution','completed','{}');"#)
+        } } is .Ok(())
+        let refused = finish_revert(ctx, "thread", "item", hostdb.record([("inherited", .Bool(true))]))
+        assert refused is .Err(err) && err.status == 409 && err.code == "inherited_fork_history"
+        let .Ok(first) = revert_checkpoint(ctx, "thread", " item ", "revert-id") else { assert false; return }
+        assert first.is_text("filesPhase", "skipped_no_location") && first.is_text("truncatePhase", "completed")
+        let .Ok(replay) = revert_checkpoint(ctx, "thread", "item", "revert-id") else { assert false; return }
+        assert replay.is_true("replayed")
+        let .Replay(events) = ctx.bus.with_mutex { mut bus => bus.remote_replay_after(0, bus.remote_epoch) } else { assert false; return }
+        assert events.len() == 2 && events[0].event_type == "thread-runtime-event" && events[1].event_type == "remote-threads-changed"
+        let outer = hostdb.parse_json(events[0].payload_json)?
+        assert outer.is_text("threadId", "thread") && outer.is_text("kind", "thread-runtime-event")
+        let inner = outer.copy_at("event")
+        assert inner.is_text("type", "runtime.truncated") && inner.is_text("threadId", "thread") && inner.is_text("itemId", "item")
+        assert inner.copy_at("removedCompletedTurnAnchors").is_array() && inner.same_at(first, "removedCompletedTurnAnchors")
+    }
+}
+
+test "repository branch trims before checking option prefixes" {
+    assert checked_repository_patch(hostdb.tagged("baseBranch", " -b")).is_err()
+    let .Ok(valid) = checked_repository_patch(hostdb.tagged("baseBranch", " topic ")) else { assert false; return }
+    assert valid.is_text("baseBranch", "topic")
+    let .Ok(empty) = checked_repository_patch(hostdb.tagged("baseBranch", "  ")) else { assert false; return }
+    assert empty.has("baseBranch") && empty.copy_at("baseBranch").is_null()
+}
+
+test "presentation budgets ignore non-integers and count UTF-16 decode bytes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-budget-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        assert ctx.db.with_mutex { mut db => {
+            try db.conn.batch("INSERT INTO projects(id,name,location_kind,location_path,created_at) VALUES('p','P','posix','/p','2026-01-01'); INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,created_at,updated_at) VALUES('t','p','T','generic','{}','inactive','none',0,'2026-01-01','2026-01-01');")
+        } } is .Ok(())
+        let item = hostdb.record([("itemId", .Str("missing-🌍")), ("inputDigest", .Str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))])
+        let payload = hostdb.record([("version", .Int(1)), ("items", .Arr([item]))])
+        let req = mk_test_req("POST", "", "", "notices=v1", Map.new(), [])
+        let response = item_presentations(ctx, req, "t", payload)
+        assert response.status == 200
+        let wire = response.body.len()
+        let decoded = hostd_core.utf16_len(std.text.from_utf8_lossy(response.body)) * 2
+        assert wire + 1 < decoded
+        req.query = "notices=v1&maxDecodeBytes=${wire + 1}"
+        assert item_presentations(ctx, req, "t", payload).status == 413
+        for key in ["maxBytes", "maxDecodeBytes"] {
+            req.query = "notices=v1&$key=false"
+            assert item_presentations(ctx, req, "t", payload).status == 200
+            req.query = "notices=v1&$key=-1"
+            let denied = item_presentations(ctx, req, "t", payload)
+            assert denied.status == 413 && std.text.from_utf8_lossy(denied.body).contains("presentation_too_large")
+        }
+        req.query = "notices=v1&maxBytes=$wire&maxDecodeBytes=$decoded"
+        assert item_presentations(ctx, req, "t", payload).status == 200
+        req.query = "notices=v1&maxBytes=${wire - 1}"
+        assert item_presentations(ctx, req, "t", payload).status == 413
+    }
+}
+
+test "workspace owner receives a single usage refresh and normalized untracked revert steps" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-actions-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let settings = r#"{"usage":{"autoRefresh":true,"showEstimatedCost":true}}"#
+        ctx.db.with_mutex { mut db => try db.write_settings_json_atomic(settings, 1) }?
+        // Supply deterministic replies without launching any child. Leave the
+        // actual requests in the inbox to verify count, order and arguments.
+        ctx.removals.with_mutex { mut state => {
+            state.supervisor.online = true
+            state.supervisor.replies.insert(1, .Ok(hostdb.J.object()))
+            state.supervisor.replies.insert(2, .Ok(.Str("? dir/new.txt\0")))
+            state.supervisor.replies.insert(3, .Ok(.Null))
+        } }
+        assert workspace_action(ctx, "refreshProviderUsage", hostdb.J.object()).is_ok()
+        assert ctx.removals.with_mutex { mut state => state.supervisor.next == 1 }
+        for path in ["\\abs", "C:\\abs"] {
+            let bad = workspace_action(ctx, "gitRevert", hostdb.tagged("filePath", path))
+            assert bad is .Err(err) && err.code == "invalid_request"
+        }
+        assert workspace_action(ctx, "gitRevert", hostdb.tagged("filePath", "dir\\new.txt")).is_ok()
+        ctx.removals.with_mutex { mut state => {
+            assert state.supervisor.pending.len() == 3 && state.supervisor.waiting.is_empty()
+            let .Some(first) = state.supervisor.pending.pop_front() else { assert false; return }
+            assert first.procedure == "getProviderUsage"
+            let .Some(status) = state.supervisor.pending.pop_front() else { assert false; return }
+            let .Some(clean) = state.supervisor.pending.pop_front() else { assert false; return }
+            assert status.procedure == "revertStatus" && clean.procedure == "revertUntracked"
+            assert status.payload.is_text("filePath", "dir/new.txt") && clean.payload.is_text("filePath", "dir/new.txt")
+        } }
+    }
+}

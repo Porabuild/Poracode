@@ -1,0 +1,45 @@
+namespace hostd_bin
+
+// The HTTP worker supplies only the newly committed thread identity. Fetch
+// both the directory and script from the owner, never from a client payload.
+// Private stdin prevents the command from being echoed into a terminal.
+priv fn repository_setup(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { hostdb.Engine, hostd_core.FsNative, std.sys.Process, provider_child.Native, paths.Native } {
+    let tid = job.payload.text_at("threadId")
+    let query = hostdb.record([("id", .string(tid))])
+    let .Ok(thread) = ctx.db.with_mutex { mut db => db.exec_op_code("read_thread", query) } else { return .Err(invalid_tree()) }
+    let folder = thread.text_at("worktreePath")
+    let pid = thread.text_at("projectId")
+    let base = real_directory(folder)?
+    if !recorded_folder(ctx, pid, folder, base) { return .Err(invalid_tree()) }
+    let q = hostdb.record([("projectId", .string(pid)), ("worktreePath", .string(folder))])
+    let .Ok(rows) = ctx.db.with_mutex { mut db => db.exec_op_code("read_worktree_repositories", q) } else { return .Err(invalid_tree()) }
+    let spec = hostdb.record([("projectId", .string(pid))])
+    let .Ok(choices) = ctx.db.with_mutex { mut db => db.exec_op_code("read_project_repositories", spec) } else { return .Err(invalid_tree()) }
+    for row in rows.as_array() ?? [] {
+        if !row.is_text("operationKey", tid) || !row.is_true("createdByUs") || !row.is_text("state", "ready") { continue }
+        let path = row.text_at("checkoutPath")
+        let .Ok(real) = real_directory(path) else { continue }
+        if !inside_project(base, real) { continue }
+        let .Ok(.Some(info)) = hostd_core.lstat_info(path) else { continue }
+        if !info.is_dir() { continue }
+        let script = for saved in choices.array_at("repositories") ?? [] {
+            if saved.same_at(row, "repositoryId") { break saved.text_at("setupScript") }
+        } else { "" }
+        if script.trim().is_empty() || script.contains("\0") { continue }
+        let win = std.os.target() is .Windows
+        let program = if win { resolve_command(owner.search, "pwsh.exe") ?? resolve_command(owner.search, "powershell.exe") ?? "" }
+            else { resolve_command(owner.search, "bash") ?? "/bin/sh" }
+        if program.is_empty() { continue }
+        let cmd = std.sys.command(program)
+        let key = "setup:${supervisor_host_core.setup_shell_id(pid, real)}"
+        cmd.cwd = real
+        cmd.args = if win { ["-NoProfile", "-NonInteractive", "-Command", "-"] } else { ["-s"] }
+        cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
+        let session = Session { one_shot: true, method: "repositorySetup", ticket: 0, deadline: job.deadline + 285000 }
+        if !queue_frame(mut session, script) { continue }
+        let _ = spawn_pipe(mut owner, mut pipes, key, cmd, move session)
+    }
+    .Ok(.Some(.Null))
+}

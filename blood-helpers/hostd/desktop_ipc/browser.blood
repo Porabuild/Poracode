@@ -73,6 +73,7 @@ priv fn disconnect_browser(ctx: hostd_http_v3.ServerContext, mut router: Desktop
             let _ = state.supervisor.replies.remove(id)
         }
     } }
+    for ticket in router.thread_locks.keys() { release_thread_lock(ctx, mut router, ticket) }
     router.calls = Map.new()
 }
 
@@ -91,6 +92,7 @@ priv fn drain_supervisor(ctx: hostd_http_v3.ServerContext, conn: hostd_transport
             reply
         } }
         let .Some(result) = answer else { router.calls.insert(ticket, (id, deadline)); continue }
+        release_thread_lock(ctx, mut router, ticket)
         let text = match result {
             .Ok(value) => format_reply_ok(id, value.serde()),
             .Err(err) => format_reply_err(id, err.message),
@@ -99,4 +101,10 @@ priv fn drain_supervisor(ctx: hostd_http_v3.ServerContext, conn: hostd_transport
         if !conn.write_all(frame) { return false }
     }
     true
+}
+
+priv fn release_thread_lock(ctx: hostd_http_v3.ServerContext, mut router: DesktopHostRouter, ticket: u64) {
+    if router.thread_locks.remove(ticket) is .Some(guard) {
+        ctx.checkpoint_writers.with_mutex { mut writers => { let _ = writers.remove(guard) } }
+    }
 }

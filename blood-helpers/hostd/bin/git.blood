@@ -28,7 +28,7 @@ priv fn git_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_reposito
         "reviewOrigin" => .Ok(["remote", "-v"]),
         "watchOrigin" => .Ok(["remote", "get-url", "origin"]),
         "listProjectTree" => .Ok(["ls-files"]),
-        "getGitStatus" => .Ok(["status"]),
+        "getGitStatus" | "gitWorktreeStatusBatch" => .Ok(["status"]),
         "gitListWorktrees" | "prepareWorktree" => .Ok(["worktree", "list", "--porcelain", "-z"]),
         "relocateProject" => .Ok(["worktree", "repair"]),
         "gitListBranches" => {
@@ -52,7 +52,9 @@ priv fn git_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_reposito
             }
             .Ok(["worktree", "add", "--", checkout, branch])
         },
-        "gitStageAll" => .Ok(["add", "-A"]),
+        "gitStageAll" => .Ok(["add", "."]),
+        "gitSwitchBranch" | "gitDeleteBranch" | "gitAbortMerge" | "applySavedStash" |
+        "gitRevert" | "revertStatus" | "revertUntracked" => mutation_args(method, body),
         "gitUnstageAll" => .Ok(["reset", "HEAD", "--"]),
         "gitCommit" => {
             let msg = body.owned_at("message") ?? ""
@@ -84,6 +86,7 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     job: hostd_repositories.SupervisorRequest, move waiting_launch: Option<hostd_repositories.SupervisorRequest>) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
     needs { hostdb.Engine, std.sys.Process, provider_child.Native, hostd_core.FsNative, paths.Native } {
     let method = job.procedure
+    if method == "repositorySetup" { return repository_setup(ctx, mut owner, mut pipes, job) }
     let body = job.payload
     let catalog = method == "catalogClone" || method == "catalogHead"
     let args = if catalog { catalog_args(method, body)? } else if method.starts_with("xfer") { transfer_args(method, body)? } else if method.starts_with("checkpoint") { checkpoint_args(method, body)? } else { git_args(method, body)? }
@@ -151,7 +154,7 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     }
     if cwd.is_empty() { return .Err(invalid("A native project location is required.")) }
     let class = supervisor_host_workspace.classify_git_process(args)
-    let status = method == "getGitStatus"
+    let status = method == "getGitStatus" || method == "gitWorktreeStatusBatch"
     let request = hostdb.J.object()
     request.set("id", .Int(1))
     if method == "checkpointWrite" {
@@ -168,7 +171,8 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     } else if status {
         request.set_text("kind", "statusBatch")
         request.set("protocolVersion", .Int(6))
-        request.set("paths", hostdb.J.strings([cwd.clone()]))
+        let paths = if method == "gitWorktreeStatusBatch" { registered_status_paths(ctx, body)? } else { hostdb.J.strings([cwd.clone()]) }
+        request.set("paths", paths)
         request.set_text("detail", body.str_at("detail") ?? "full")
     } else {
         let review = method == "reviewCommand"
@@ -212,7 +216,7 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     cmd.args = [if status || method == "checkpointWrite" || method == "listProjectTree" { "--serve-v3" } else { "--exec-v1" }]
     cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
     let state = Session { ticket: job.id, waiting_launch, method: method.clone(), project: pid, cwd, deadline: job.deadline,
-        instance: body.owned_at("worktreePath") ?? body.owned_at("path") ?? "", git_class: .Some(class), before: project,
+        instance: if method == "reviewCommand" { body.text_at("operation") } else { body.owned_at("worktreePath") ?? body.owned_at("path") ?? "" }, git_class: .Some(class), before: project,
         prompt: body.owned_at("message") ?? "" }
     state.git_snapshot = job.git_snapshot.clone()
     if !queue_frame(mut state, request.serde()) { return .Err(invalid("Git request too large.")) }
@@ -258,6 +262,7 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
             }
             .Ok(.Arr(rows))
         },
+        "gitWorktreeStatusBatch" => batch_result(response),
         "getGitStatus" => {
             let status = response.copy_at("statuses").copy_at(session.cwd)
             if !status.is_object() || response.unsigned_at("protocolVersion") != .Some(6) {
@@ -283,7 +288,9 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
             .Ok(status)
         },
         "resolveRepositoryBase" | "transferHead" => .Ok(.Str(text.trim())),
-        "reviewCommand" => .Ok(.Str(text.trim())),
+        "reviewCommand" => .Ok(.Str(if session.instance == "diff" { text } else { text.trim() })),
+        "gitAbortMerge" => .Ok(hostdb.J.object()),
+        "revertStatus" => .Ok(.Str(text)),
         "reviewOrigin" => {
             for line in text.split("\n") {
                 if line.starts_with("origin\t") && line.ends_with(" (fetch)") {
@@ -402,19 +409,6 @@ priv fn enqueue_setup(ctx: hostd_http_v3.ServerContext, s: Session) -> Result<bo
         })
         .Ok(true)
     } }
-}
-
-priv fn commit_hash(output: str) -> Option<str> {
-    for line in output.split("\n") {
-        let header = line.trim()
-        if !header.starts_with("[") { continue }
-        let end = header.find("]") catch { NotFound { .. } => continue }
-        let bracket = header[1..end].clone()
-        let hash = ""
-        for part in bracket.split(" ") { if !part.is_empty() { hash = part.clone() } }
-        if hash.len() >= 7 && std.enc.is_lower_hex(hash) { return .Some(hash) }
-    }
-    .None
 }
 
 // Continue on a later owner tick so the current Git permit is released

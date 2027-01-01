@@ -1,0 +1,77 @@
+namespace hostd_http_v3
+
+priv fn file_patches(raw: str) -> hostdb.J {
+    let patches = hostdb.J.object()
+    let start: u64 = 0
+    let pos: u64 = 0
+    let path = ""
+    for line in raw.split("\n") {
+        if line.starts_with("diff --git ") {
+            if !path.is_empty() { patches.set_text(path, raw[start..pos]) }
+            path = ""
+            start = pos
+            if (try line.find(" b/")) is .Ok(index) { path = line[index+3..line.len()].clone() }
+        }
+        pos += line.len() + 1
+    }
+    if !path.is_empty() { patches.set_text(path, raw[start..raw.len()]) }
+    patches
+}
+
+priv fn diff_batch(ctx: ServerContext, body: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
+    let result = hostdb.J.object()
+    let query = hostdb.record([("projectLocation", body.copy_at("projectLocation"))])
+    for key in ["staged", "unstaged"] {
+        query.set("staged", .Bool(key == "staged"))
+        let response = hostd_repositories.call_owner(ctx.removals, "getGitDiff", query)?
+        let changes = file_patches(response.text_at("diff"))
+        if key == "unstaged" {
+            let left: u64 = 2097152
+            let paths = body.array_at("untrackedPaths") ?? []
+            if paths.len() > 512 { return .Err(procedure_invalid()) }
+            for item in paths {
+                let .Some(raw_path) = item.as_str() else { continue }
+                let path = raw_path.to_owned()
+                if path.contains("\n") || path.contains("\r") || changes.has(path) { continue }
+                query.set_text("path", path)
+                let .Ok(read) = editor_call(ctx, query, false) else { continue }
+                let .Some(text) = read.owned_at("content") else { continue }
+                if text.is_empty() { continue }
+                let clean = if text.ends_with("\n") { text[0..text.len()-1].clone() } else { text.clone() }
+                let count = clean.split("\n").len()
+                let added = clean.replace("\n", "\n+")
+                let patch = "diff --git a/$path b/$path\nnew file mode 100644\n--- /dev/null\n+++ b/$path\n@@ -0,0 +1,$count @@\n+$added\n"
+                if patch.len() > left { return .Err(bridge_failure("Untracked diff exceeds the response limit.")) }
+                left -= patch.len()
+                changes.set_text(path, patch)
+            }
+        }
+        result.set(key, changes)
+    }
+    .Ok(result)
+}
+
+priv fn worktree_repositories(ctx: ServerContext, body: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative } {
+    let .Ok(rows) = domain_db(ctx, "read_worktree_repositories", body.clone()) else { return .Err(repository_error("Cannot list repositories.")) }
+    let entries = hostdb.J.array()
+    for row in rows.as_array() ?? [] {
+        let path = row.text_at("checkoutPath")
+        let entry = hostdb.J.object()
+        for key in ["repositoryId", "name", "branch", "baseRef", "baseCommit", "createdByUs", "state"] {
+            if row.has(key) { entry.set(key, row.copy_at(key)) }
+        }
+        entry.set("location", hostd_repositories.derive_location(path, std.os.target() is .Windows))
+        if !native_directory(path) { entry.set("missing", .Bool(true)) }
+        entries.push(entry)
+    }
+    .Ok(entries)
+}
+
+test "batch patches preserve spaces, final newline and diff-like data" {
+    let patch = "diff --git a/a b b/a b\n+diff --git a/k b/k\n"
+    let second = "diff --git a/c b/c\n-z"
+    let rows = file_patches("$patch$second")
+    assert rows.len() == 2 && rows.is_text("a b", patch) && rows.is_text("c", second)
+}

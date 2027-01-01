@@ -83,6 +83,9 @@ priv fn load_merged_stores(base_dir: str) -> Result<(Vec<(str, hostdb.J)>, Vec<(
         .Ok(v) => v,
         .Err(e) => return .Err(hostd_transport.error_response(503, "environment_store_error", e, true))
     }
+    if node.len() + native.len() > hostd_environment_proxy.MAX_ENVIRONMENTS {
+        return .Err(hostd_transport.error_response(503, "environment_store_error", "Environment stores exceed the record limit.", true))
+    }
     if hostd_environment_proxy.check_id_collisions(native, node) is .Err(e) {
         return .Err(hostd_transport.error_response(503, "environment_store_error", e, true))
     }
@@ -155,7 +158,7 @@ priv fn handle_env_media_route(
 }
 
 pub fn handle_env_http(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { oscrypto.Native, hostd_core.FsNative } {
+    needs { oscrypto.Native, hostd_core.FsNative, std.sys.Fs, hostd_core.SignalNative } {
     if req.path == "/api/environments" && req.method == "GET" {
         if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
         let (node, _) = match load_merged_stores(ctx.root) { .Ok(v) => v, .Err(r) => return r }
@@ -177,7 +180,7 @@ pub fn handle_env_http(ctx: ServerContext, req: hostd_transport.HttpRequest, now
         if !valid_create_body(body) {
             return hostd_transport.error_response(400, "invalid_environment", "Invalid environment configuration.", req.keep_alive)
         }
-        return hostd_transport.error_response(503, "environment_management_unavailable", "The host environment runtime is unavailable.", req.keep_alive)
+        return environment_change(ctx, req, "environment-create", .None, body, now_ms)
     }
     let proxy_check = hostd_environment_proxy.parse_proxy_target(req.target)
     if proxy_check is .Err((code, msg)) {
@@ -218,7 +221,7 @@ pub fn handle_env_http(ctx: ServerContext, req: hostd_transport.HttpRequest, now
             return hostd_transport.json_response(200, out.serde(), req.keep_alive)
         }
         if find_env_case_insensitive(native, env_id) is .Some(rec) {
-            let out = hostdb.J.object(); out.set("environment", rec.clone())
+            let out = hostdb.J.object(); out.set("environment", legacy_projection(rec))
             return hostd_transport.json_response(200, out.serde(), req.keep_alive)
         }
         return hostd_transport.error_response(404, "environment_not_found", "Environment not found.", req.keep_alive)
@@ -249,6 +252,28 @@ pub fn handle_env_http(ctx: ServerContext, req: hostd_transport.HttpRequest, now
         if find_env_case_insensitive(node, env_id).is_none() &&
            find_env_case_insensitive(native, env_id).is_none() {
             return hostd_transport.error_response(404, "environment_not_found", "Environment not found.", req.keep_alive)
+        }
+        if (tail == "/delete" || tail == "/disconnect" || tail.is_empty()) && find_env_case_insensitive(native, env_id).is_some() {
+            return legacy_change(ctx, req, env_id, tail, now_ms)
+        }
+        if find_env_case_insensitive(node, env_id) is .Some(record) {
+            let configured = ctx.managed_ssh.with_mutex { mut ssh => ssh.is_configured() }
+            if (tail == "/connect" || tail == "/pairing") && configured &&
+                (!record.is_text("desired", "enabled") || !record.copy_at("trust").is_text("state", "pinned")) {
+                return hostd_transport.error_response(409, "environment_trust_required", "Enable the environment and confirm its SSH host key first.", req.keep_alive)
+            }
+            if tail == "/disconnect" && !configured { return public_environment(req, record) }
+        }
+        let route = match tail {
+            "" => "environment-update",
+            "/delete" => "environment-delete",
+            "/adopt-legacy" => "environment-adopt-legacy",
+            "/upgrade" => "environment-upgrade",
+            _ => "",
+        }
+        if !route.is_empty() && find_env_case_insensitive(node, env_id).is_some() {
+            let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+            return environment_change(ctx, req, route, .Some(env_id), body, now_ms)
         }
         return hostd_transport.error_response(503, "environment_management_unavailable", "The host environment runtime is unavailable.", req.keep_alive)
     }

@@ -32,8 +32,9 @@ pub fn handle_shell_request(mut listeners: hostd_media.ListenerManager, raw_line
     }
     let res: Result<hostdb.J, str> = if op == "host.listener.bind" && !shell_bind_allowed(listeners.entries.len(), params) {
         .Err("Invalid shell listener")
-    } else if op.starts_with("host.loopback.") {
-        .Err("Loopback broker is not yet implemented on this host.")
+    } else if op == "host.loopback.close" {
+        if !hostd_core.valid_uuid_ir(params.text_at("id")) { .Err("Invalid loopback identifier") }
+        else { .Ok(hostdb.record([("closed", .Bool(true))])) }
     } else {
         listeners.dispatch(op, params)
     }

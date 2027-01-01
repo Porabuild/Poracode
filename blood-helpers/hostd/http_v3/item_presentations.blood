@@ -1,0 +1,138 @@
+namespace hostd_http_v3
+
+// Use the advertised projection fields, never the serialized database row.
+priv fn presentation_inputs(version: u64) -> hostdb.J {
+    let .Some(catalog) = hostdb.read_json(hostd_generated.CLIENT_TOOL_PRESENTATION_CATALOG) else { return .Null }
+    for kind in catalog.array_at("itemTypes") ?? [] {
+        let presentation = kind.copy_at("presentation")
+        for key in ["headerProjection", "workflowProjection", "workflowViewProjection", "bodyProjection"] {
+            let projection = presentation.copy_at(key)
+            if projection.unsigned_at("version") == .Some(version) { return projection.copy_at("inputs") }
+        }
+    }
+    .Null
+}
+
+priv fn encode_input(v: hostdb.J, mut bytes: std.bytes.Bytes, depth: u64, mut nodes: u64) -> bool {
+    nodes += 1
+    if depth > 64 || nodes > 16384 || bytes.len() > 4194304 { return false }
+    if v.is_null() { bytes.push_str("n") }
+    else if v.as_bool() is .Some(b) { bytes.push_str(if b { "b1" } else { "b0" }) }
+    else if v.as_real() is .Some(n) {
+        let raw = std.bytes.Bytes.with_capacity(8)
+        raw.push_u64_be(if n == 0.0 { 0 } else { n.to_bits() })
+        bytes.push_str("d")
+        bytes.push_str(std.enc.hex_str(std.bytes.Bytes.into_vec(move raw)))
+    } else if v.as_str() is .Some(s) {
+        bytes.push_str("s${s.len()}:")
+        bytes.push_str(s)
+    } else if v.as_array() is .Some(items) {
+        bytes.push_str("a${items.len()}[")
+        for item in items { if !encode_input(item, mut bytes, depth + 1, mut nodes) { return false } }
+        bytes.push_str("]")
+    } else {
+        let keys = v.keys()
+        if nodes + keys.len() > 16384 { return false }
+        keys.sort()
+        bytes.push_str("o${keys.len()}{")
+        for key in keys {
+            bytes.push_str("s${key.len()}:")
+            bytes.push_str(key)
+            if !encode_input(v.copy_at(key), mut bytes, depth + 1, mut nodes) { return false }
+        }
+        bytes.push_str("}")
+    }
+    bytes.len() <= 4194304
+}
+
+priv fn presentation_digest(version: u64, inputs: hostdb.J, source: hostdb.J) -> Option<str> needs { oscrypto.Native } {
+    let values = hostdb.J.Arr([.Str("runtime-item-header-v$version"), source.copy_at("type"), source.copy_at("state")])
+    for field in inputs.as_array()? {
+        let value = source.copy_at("payload")
+        for key in field.array_at("path")? { value = value.copy_at(key.as_str()?) }
+        values.push(.Arr([field.copy_at("root"), field.copy_at("path"), value]))
+    }
+    let bytes = std.bytes.Bytes.with_capacity(256)
+    let nodes: u64 = 0
+    if !encode_input(values, mut bytes, 0, mut nodes) { return .None }
+    .Some(std.enc.hex_str(oscrypto.sha256(std.bytes.Bytes.into_vec(move bytes))?))
+}
+
+priv fn item_projection(version: u64, inputs: hostdb.J, item: hostdb.J, source: hostdb.J)
+    -> Result<hostdb.J, str> needs { oscrypto.Native } {
+    if !source.is_text("status", "ready") { return .Err(source.owned_at("reason") ?? "unsupported") }
+    if version >= 3 && source.is_text("type", "mcp_tool_call") { return .Err("unsupported") }
+    let .Some(hash) = presentation_digest(version, inputs, source) else { return .Err("too_large") }
+    if !item.is_text("inputDigest", hash) { return .Err("changed") }
+    let p = source.copy_at("payload")
+    let header = hostdb.record([("failed", .Bool(p.is_text("status", "error")))])
+    if version == 1 {
+        let command = p.text_at("command")
+        if command.is_empty() { command = p.copy_at("args").text_at("command") }
+        let git = command.starts_with("git ")
+        let limit: u64 = if git { 72 } else { 120 }
+        if hostd_core.utf16_len(command) > limit { return .Err("unsupported") }
+        let title = hostdb.record([("kind", .Str("label")), ("label", .Str(if git { "git" } else { "run" })), ("text", .Str(command))])
+        header.set("command", hostdb.record([("kind", .Str(if git { "git" } else { "command" })), ("title", title)]))
+        if (p.real_at("exitCode") ?? 0.0) != 0.0 { header.set("failed", .Bool(true)) }
+        if (p.real_at("durationMs") ?? -1.0) >= 0.0 { header.set("durationMs", p.copy_at("durationMs")) }
+    } else if version == 2 {
+        let server = p.text_at("serverId")
+        let name = p.text_at("name")
+        let tool = name.clone()
+        if name.starts_with("mcp__") {
+            let rest = name[5..name.len()].clone()
+            if (try rest.find("__")) is .Ok(pos) { server = rest[0..pos].clone(); tool = rest[pos+2..rest.len()].clone() }
+        }
+        if server.is_empty() || tool.is_empty() { return .Err("unsupported") }
+        let label = hostd_http_v3.providers.mcp_label(server).replace("_", " ")
+        let title = "$label: $tool"
+        if hostd_core.utf16_len(title) > 4096 { return .Err("too_large") }
+        header.set("tool", hostdb.record([("kind", .Str("mcp")), ("title", .Str(title))]))
+    } else { return .Err("unsupported") }
+    .Ok(hostdb.record([("status", .Str("ready")), ("header", header), ("inputDigest", .Str(hash))]))
+}
+
+priv fn item_presentations(ctx: ServerContext, req: hostd_transport.HttpRequest, tid: str, payload: hostdb.J)
+    -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    let bad = domain_err_response(procedure_invalid(), req.keep_alive)
+    let version = payload.unsigned_at("version") ?? 0
+    let .Some(items) = payload.array_at("items") else { return bad }
+    if version < 1 || version > 5 || items.is_empty() || items.len() > 32 { return bad }
+    if !thread_exists(ctx, tid) { return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive) }
+    if req.query_param("notices") != .Some("v1") {
+        return hostd_transport.error_response(400, "invalid_notices_capability", "Item presentations require notices=v1.", req.keep_alive)
+    }
+    if check_runtime_notice_gate(ctx, tid, true, req.keep_alive) is .Err(r) { return r }
+    let ids = hostdb.J.array()
+    let seen: Set<str> = Set.new()
+    for item in items {
+        let id = item.text_at("itemId")
+        let digest = item.text_at("inputDigest")
+        if id.is_empty() || hostd_core.utf16_len(id) > 512 || digest.len() != 64 || !std.enc.is_lower_hex(digest) { return bad }
+        if !seen.insert(id.clone()) {
+            return hostd_transport.error_response(400, "invalid_presentation_request", "Presentation item ids must be distinct.", req.keep_alive)
+        }
+        ids.push(.Str(id))
+    }
+    let args = hostdb.record([("threadId", .string(tid)), ("itemIds", ids), ("commands", .Bool(version == 1))])
+    let .Ok(rows) = domain_db(ctx, "read_presentation_sources", args) else { return bad }
+    let inputs = presentation_inputs(version)
+    let entries = hostdb.J.array()
+    for i in 0..items.len() {
+        let .Some(row) = rows.at(i) else { return hostd_transport.error_response(500, "database_error", "Incomplete presentation batch.", req.keep_alive) }
+        let entry = match item_projection(version, inputs, items[i], row) {
+            .Ok(result) => result,
+            .Err(reason) => hostdb.record([("status", .Str("unavailable")), ("reason", .Str(reason))]),
+        }
+        entry.set("itemId", items[i].copy_at("itemId"))
+        entries.push(entry)
+    }
+    let text = hostdb.record([("version", .unsigned(version)), ("items", entries)]).serde()
+    let caps = resolve_catalog_caps(req)
+    if text.len().to_i64() > (caps.int_at("maxWireBytes") ?? 0) ||
+        (hostd_core.utf16_len(text) * 2).to_i64() > (caps.int_at("maxDecodeBytes") ?? 0) {
+        return hostd_transport.error_response(413, "presentation_too_large", "Presentation exceeds the negotiated response budget.", req.keep_alive)
+    }
+    hostd_transport.json_response(200, text, req.keep_alive)
+}

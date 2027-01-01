@@ -190,3 +190,15 @@ test "CompositeDegradation, resolve_helper_binary strict override, and 4 desktop
         ComputerUseService.release(move svc)
     }
 }
+
+test "computer use child keeps ordinary values and strips host state in both environment paths" {
+    let source: Vec<str> = ["PATH=/bin", "HOME=/tmp/home", "USER=test", "TMPDIR=/tmp", "DISPLAY=a=b", "PORACODE_CHANNEL=stable",
+        "PORACODE_HOOK_SECRET=private", "poracode_other_mcp_TOKEN=private", "PORACODE_NEW_NONCE=private",
+        "PORACODE_SERVER_DELEGATED=1", "PORACODE_SECRET_STORAGE_KEY=private", "PORACODE_EXECD_BIN=private",
+        "PORACODE_HOSTD_FRAMED_IPC_TOKEN=private", "malformed", "=private"]
+    let env = ComputerUseEnvSnapshot { inherited_env: source.clone() }
+    let pairs = build_helper_env(env)
+    assert pairs.len() == 6 && helper_pairs(source).len() == 6
+    for i in 0..6 { assert pairs[i] == source[i] }
+    assert build_helper_env(ComputerUseEnvSnapshot { home: .Some("/tmp/home") })[0] == "HOME=/tmp/home"
+}

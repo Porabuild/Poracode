@@ -201,7 +201,10 @@ priv fn drain_accept(
     }
 }
 
-priv fn compute_worker_count(carrier_limit: u64, reserve: u64) -> u64 {
+priv fn compute_worker_count(carrier_limit: u64, desktop_ipc_mode: bool) -> u64 {
+    // The v19 connection forks a long-lived action_worker after the handshake.
+    // Leave its carrier free when sizing the pool at startup.
+    let reserve: u64 = if desktop_ipc_mode { 9 } else { 8 }
     let avail = if carrier_limit > reserve { carrier_limit - reserve } else { 4 }
     std.num.min(20u64, std.num.max(4u64, avail))
 }
@@ -247,8 +250,7 @@ priv fn serve_with_supervisor(
     }
     let bundled = std.sys.Env.var_non_empty("PORACODE_BUNDLED_PLUGINS_DIR") ?? ""
     let job_ch: std.sync.Channel<WorkerJob> = std.sync.Channel.new(MAX_CONN_QUEUE)
-    // Fit workers strictly within PoolTasks carrier_limit so low-core Windows runners never starve accept/IPC.
-    let worker_count = compute_worker_count(std.tasks.Tasks.carrier_limit(), 8)
+    let worker_count = compute_worker_count(std.tasks.Tasks.carrier_limit(), params.desktop_ipc_mode)
     let idle_limit = std.num.min(MAX_IDLE_HTTP, if worker_count > 2 { worker_count - 2 } else { 1 })
     let idle_slots = std.sync.Shared.new_mutex(IdleHttpSlots { active: 0, limit: idle_limit })
     scope {

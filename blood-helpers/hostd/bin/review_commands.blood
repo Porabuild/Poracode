@@ -29,6 +29,24 @@ priv fn review_command(request: hostdb.J) -> Result<Vec<str>, hostd_repositories
         "details" => .Ok(["pr", "view", "$n", "--repo", target, "--json",
             "$fields,body,changedFiles,createdAt,mergedAt,mergedBy,closedAt,commits,comments,reviews"]),
         "head" => .Ok(["pr", "view", "$n", "--repo", target, "--json", "headRefOid", "--jq", ".headRefOid"]),
+        "diff" => .Ok(["pr", "diff", "$n", "--repo", target]),
+        "viewed" => {
+            let query = r#"query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){id files(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{path viewerViewedState}}}}}"#
+            .Ok(["api", "--hostname", "github.com", "graphql", "--paginate", "--jq",
+                ".data.repository.pullRequest | {id, files: .files.nodes}", "-f", "query=$query",
+                "-f", "owner=${parts[0]}", "-f", "name=${parts[1]}", "-F", "number=$n"])
+        },
+        "mark" | "unmark" => {
+            let query = if op == "mark" {
+                r#"mutation($id:ID!,$path:String!){markFileAsViewed(input:{pullRequestId:$id,path:$path}){clientMutationId}}"#
+            } else {
+                r#"mutation($id:ID!,$path:String!){unmarkFileAsViewed(input:{pullRequestId:$id,path:$path}){clientMutationId}}"#
+            }
+            let id = request.text_at("pullId")
+            let path = request.text_at("filePath")
+            if id.is_empty() || path.is_empty() || path.contains("\0") { return .Err(invalid("Invalid pull request file.")) }
+            .Ok(["api", "--hostname", "github.com", "graphql", "-f", "query=$query", "-f", "id=$id", "-f", "path=$path"])
+        },
         "threads" => {
             let query = r#"query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id path line diffSide isResolved isOutdated comments(first:100){nodes{id body createdAt url author{login avatarUrl}}}}}}}}"#
             .Ok(["api", "--hostname", "github.com", "graphql", "--paginate", "--slurp", "-f", "query=$query",

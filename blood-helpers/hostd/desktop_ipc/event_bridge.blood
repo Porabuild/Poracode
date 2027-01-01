@@ -179,3 +179,45 @@ pub fn NativeThreadActivityProjection.drain_batch(
     }
     batch
 }
+
+// Subscribe at initialize. Never replay a previous desktop's private events.
+// Copy under the bus lock, then map and write after releasing it.
+priv fn drain_native_events(ctx: hostd_http_v3.ServerContext, conn: hostd_transport.Conn,
+    mut router: DesktopHostRouter) -> bool needs { hostd_transport.NetNative, std.sys.Clock } {
+    let now = hostd_core.now_unix_ms()
+    let plan = ctx.bus.with_mutex { mut bus => bus.replay_after(router.event_cursor, bus.epoch) }
+    match plan {
+        .Replay(events) => {
+            let latest: Option<u64> = .None
+            for event in events {
+                if event.event_type != "settings-updated" && event.event_type != "settings-changed" { continue }
+                if hostdb.read_json(event.payload_json) is .Some(data) {
+                    let seq = data.unsigned_at("sequence") ?? data.unsigned_at("version") ?? 0
+                    if seq > (latest ?? 0) { latest = .Some(seq) }
+                }
+            }
+            for event in events {
+                router.event_cursor = event.seq
+                if event.event_type == "thread-output" { continue }
+                let .Some(data) = hostdb.read_json(event.payload_json) else { continue }
+                router.activity.observe_event(event.event_type, data, now)
+                let .Some(out) = router.event_bridge.map_bus_event(event.event_type, data, latest) else { continue }
+                let .Some(frame) = encode_json_frame(format_native_event(out)) else { return false }
+                if !conn.write_all(frame) { return false }
+            }
+        },
+        .ResyncRequired { current_seq, .. } => {
+            router.event_cursor = current_seq
+            let .Some(frame) = encode_json_frame(format_native_event(r#"{"type":"database-projection-changed"}"#)) else { return false }
+            if !conn.write_all(frame) { return false }
+        },
+    }
+    if router.activity.next_flush_ms is .Some(due) && now >= due {
+        let changes = router.activity.drain_batch(now)
+        if !changes.is_empty() {
+            let .Some(frame) = encode_json_frame(format_thread_activity(changes)) else { return false }
+            if !conn.write_all(frame) { return false }
+        }
+    }
+    true
+}

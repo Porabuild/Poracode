@@ -331,10 +331,12 @@ pub fn dispatch_db_rpc(
             if r.owned_at("activeStatus") is .Some(st) && !st.is_empty() {
                 return .Err(.Refused("Cannot truncate runtime while thread is $st."))
             }
-            let ev = hostdb.J.object()
+            let ev = hostdb.record([("type", .Str("thread-runtime-event")), ("kind", .Str("thread-runtime-event"))])
             ev.set_text("threadId", tid)
             let inner = hostdb.J.object()
             inner.set_text("type", "runtime.truncated")
+            inner.set_text("threadId", tid)
+            if payload.owned_at("itemId") is .Some(item) { inner.set_text("itemId", item) }
             if r.get("removedCompletedTurnAnchors") is .Some(rem) { inner.set("removedCompletedTurnAnchors", rem.to_owned()) }
             ev.set("event", move inner)
             publish_bus(ctx, "thread-runtime-event", ev.serde())

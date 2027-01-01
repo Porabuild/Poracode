@@ -28,12 +28,16 @@ test "http keep-alive enforces 16-idle slot cap, 65s idle timeout, and 100-reque
     assert !should_keep_alive_request(false, 0, true, false)
     assert !should_keep_alive_request(true, 0, false, false)
     assert !should_keep_alive_request(true, 0, true, true)
+}
 
-    // Unified worker pool stays strictly inside low-core carrier_limit headroom.
-    assert compute_worker_count(4, 4) == 4
-    assert compute_worker_count(8, 4) == 4
-    assert compute_worker_count(16, 4) == 12
-    assert compute_worker_count(64, 4) == 20
+test "desktop IPC leaves a carrier for the action worker on a 16-carrier pool" {
+    assert compute_worker_count(16, true) == 7
+    assert compute_worker_count(16, false) == 8
+    for desktop in [false, true] {
+        assert compute_worker_count(4, desktop) == 4
+        assert compute_worker_count(8, desktop) == 4
+        assert compute_worker_count(64, desktop) == 20
+    }
 }
 
 test "plaintext LAN guard, hook secret without flag, 64-hex IPC token, and ready line fields" {

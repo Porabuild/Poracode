@@ -1,0 +1,109 @@
+namespace hostd_http_v3
+
+// Format 1 remote-environments.json may contain a child token, private
+// connection endpoints and SSH credentials. Only project known scalars.
+priv fn legacy_projection(record: hostdb.J) -> hostdb.J {
+    let result = hostdb.J.object()
+    if !record.is_object() { return result }
+    for key in ["id", "environmentId", "revision", "label", "target", "port", "kind", "desired",
+        "createdAt", "updatedAt", "legacyConnectionId"] {
+        let v = record.copy_at(key)
+        if v.is_str() || v.is_number() || v.is_bool() { result.set(key, v) }
+    }
+    for key in ["trust", "runtime", "childIdentity", "ssh"] {
+        let value = record.copy_at(key)
+        if key == "trust" && value.is_str() { result.set(key, value); continue }
+        if !value.is_object() { continue }
+        let fields: Vec<str> = match key {
+            "trust" => ["state", "observedFingerprint", "hostKeyFingerprint"],
+            "runtime" => ["hash", "appVersion"],
+            "childIdentity" => ["desktopId"],
+            _ => ["host", "port"],
+        }
+        let projected = hostdb.J.object()
+        for field in fields {
+            let v = value.copy_at(field)
+            if v.is_str() || v.is_number() { projected.set(field, v) }
+        }
+        result.set(key, projected)
+    }
+    result.set_text("state", "disconnected")
+    result.set("hasCredentials", .Bool(!record.text_at("childToken").is_empty()))
+    result
+}
+
+priv fn legacy_change(ctx: ServerContext, req: hostd_transport.HttpRequest, env_id: str, tail: str, now: u64)
+    -> hostd_transport.HttpResponse needs { hostd_core.FsNative, std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let body = if tail == "/disconnect" { hostdb.J.object() } else {
+        match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    }
+    let unavailable = hostd_transport.error_response(503, "environment_management_unavailable", "Environment storage unavailable.", req.keep_alive)
+    ctx.managed_ssh.with_mutex { mut ssh => {
+        if ssh.closing || ctx.shutdown.with_mutex({ mut stop => stop }) { return unavailable }
+        let (_, native) = match load_merged_stores(ctx.root) { .Ok(pair) => pair, .Err(r) => return r }
+        let records = hostdb.J.object()
+        let canonical = env_id.clone()
+        for (key, value) in native {
+            if std.text.eq_ignore_ascii_case(key, env_id) { canonical = key.clone() }
+            records.set(key, value.clone())
+        }
+        let previous = records.copy_at(canonical)
+        let deleted = hostd_transport.json_response(200, r#"{"ok":true}"#, req.keep_alive)
+        if !previous.is_object() {
+            if tail == "/delete" { return deleted }
+            return hostd_transport.error_response(404, "environment_not_found", "Environment not found.", req.keep_alive)
+        }
+        let revision = previous.unsigned_at("revision") ?? 1
+        if tail != "/disconnect" {
+            let expected = body.unsigned_at("expectedRevision") ?? 0
+            if expected == 0 { return hostd_transport.error_response(400, "invalid_revision", "A revision is required.", req.keep_alive) }
+            if expected != revision {
+                return hostd_transport.error_response(409, "environment_revision_conflict", "Environment changed concurrently.", req.keep_alive)
+            }
+        }
+        let next = previous.clone()
+        if tail == "/delete" { records.drop(canonical) }
+        else {
+            if tail.is_empty() {
+                let patch = body.copy_at("patch")
+                let bad = hostd_transport.error_response(400, "invalid_environment", "Invalid environment patch.", req.keep_alive)
+                if !patch.is_object() { return bad }
+                for key in patch.keys() {
+                    if key != "target" && key != "label" && key != "port" && key != "credentialRef" && key != "desired" { return bad }
+                    let value = patch.copy_at(key)
+                    if value.is_null() && (key == "port" || key == "credentialRef") { next.drop(key) }
+                    else { next.set(key, value) }
+                }
+                let config = hostdb.J.object()
+                for key in ["target", "label", "port", "credentialRef", "desired"] {
+                    if next.has(key) { config.set(key, next.copy_at(key)) }
+                }
+                if !valid_create_body(config) { return bad }
+                if !previous.same_at(next, "target") || !previous.same_at(next, "port") || !previous.same_at(next, "credentialRef") {
+                    for key in ["childToken", "baseUrl", "httpBaseUrl", "endpoint", "endpoints", "ssh", "trustedFingerprint", "observedFingerprint"] {
+                        next.drop(key)
+                    }
+                    next.set_text("trust", "unknown")
+                    next.set_text("state", "disconnected")
+                }
+            } else { next.set_text("state", "disconnected") }
+            next.set("revision", .unsigned(revision + 1))
+            next.set_text("updatedAt", hostd_core.now_iso(now))
+            records.set(canonical, next.clone())
+        }
+        let doc = hostdb.record([("formatVersion", .Int(1)), ("environments", records)]).serde()
+        let path = std.path.join(ctx.root, hostd_environment_proxy.NATIVE_ENV_FILE)
+        if doc.len() > hostd_environment_proxy.MAX_STORE_BYTES || (try hostd_core.replace_private_text(path, doc)).is_err() { return unavailable }
+        if tail == "/delete" { return deleted }
+        domain_ok(req, hostdb.record([("environment", legacy_projection(next))]))
+    } }
+}
+
+test "legacy environment read keeps child credentials and nested transport details private" {
+    let value = hostdb.record([("id", .Str("test")), ("childToken", .Str("private")), ("credentialRef", .Str("private")),
+        ("ssh", hostdb.record([("host", .Str("example")), ("identityFile", .Str("private"))])),
+        ("runtime", hostdb.record([("hash", .Str("hash")), ("appVersion", hostdb.tagged("secret", "private"))]))])
+    let projected = legacy_projection(value)
+    assert !projected.serde().contains("private") && projected.is_true("hasCredentials")
+    assert projected.copy_at("ssh").is_text("host", "example")
+}

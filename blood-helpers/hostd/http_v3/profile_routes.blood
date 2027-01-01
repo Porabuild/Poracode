@@ -138,8 +138,18 @@ priv fn profile_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: 
     let stats = id.ends_with("-stats")
     let code = if stats { "profile_stats_error" } else if id == "profile-devices" { "profile_devices_error" } else { "profile_identity_error" }
     let status: u64 = if stats { 400 } else { 500 }
+    match profile_value(ctx, id, body, now_ms) {
+        .Ok(value) => domain_ok(req, value),
+        .Err(msg) => domain_error(req, status, code, msg),
+    }
+}
+
+// Both transports share the device identity, storage transaction and stats projection.
+priv fn profile_value(ctx: ServerContext, id: str, body: hostdb.J, now_ms: u64)
+    -> Result<hostdb.J, str> needs { hostdb.Engine, oscrypto.Native } {
+    let stats = id.ends_with("-stats")
     let .Some(candidate) = oscrypto.uuid() else {
-        return hostd_transport.error_response(status, code, "Unable to allocate device id.", req.keep_alive)
+        return .Err("Unable to allocate device id.")
     }
     let label = profile_env(ctx, "COMPUTERNAME") ?? (profile_env(ctx, "HOSTNAME") ?? ctx.label.clone())
     let input = hostdb.record([("candidateId", .Str(candidate)), ("label", .Str(label)),
@@ -147,17 +157,36 @@ priv fn profile_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: 
     if id == "profile-identity" && body.has("name") { input.set("identity", profile_identity(ctx, body)) }
     let snapshot = match domain_db(ctx, "profile_snapshot", move input) {
         .Ok(v) => v,
-        .Err((_, msg)) => return domain_error(req, status, code, msg),
+        .Err((_, msg)) => return .Err(msg),
     }
     if stats {
-        return match profile_projection(ctx, body, snapshot, id == "profile-core-stats", now_ms) {
-            .Ok(v) => domain_ok(req, v),
-            .Err(msg) => domain_error(req, status, code, msg),
-        }
+        return profile_projection(ctx, body, snapshot, id == "profile-core-stats", now_ms)
     }
     let device = snapshot.lift("device")
     if id == "profile-devices" {
-        return domain_ok(req, hostdb.record([("devices", snapshot.lift("devices")), ("currentDeviceId", device.copy_at("id"))]))
+        return .Ok(hostdb.record([("devices", snapshot.lift("devices")), ("currentDeviceId", device.copy_at("id"))]))
     }
-    domain_ok(req, hostdb.record([("device", device), ("identity", stored_identity(ctx, snapshot.copy_at("identity")))]))
+    .Ok(hostdb.record([("device", device), ("identity", stored_identity(ctx, snapshot.copy_at("identity")))]))
+}
+
+pub fn desktop_profile(ctx: ServerContext, name: str, payload: hostdb.J, now: u64)
+    -> Result<str, str> needs { hostdb.Engine, oscrypto.Native } {
+    let id = match name {
+        "getProfileDevices" => "profile-devices",
+        "getProfileTokenStats" => "profile-token-stats",
+        "getProfileCoreStats" => "profile-core-stats",
+        "getProfileIdentity" | "setProfileIdentity" => "profile-identity",
+        _ => return .Err("Invalid profile request."),
+    }
+    let body = hostdb.J.object()
+    if name == "setProfileIdentity" || id.ends_with("-stats") {
+        let .Some(raw) = hostd_generated.route_request_schema(id) else { return .Err("Unknown profile request.") }
+        let .Some(schema) = hostdb.read_json(raw) else { return .Err("Invalid profile schema.") }
+        let .Some(valid) = domain_checked(schema, schema, payload) else { return .Err("Invalid profile request.") }
+        body = valid
+    }
+    match profile_value(ctx, id, body, now) {
+        .Ok(value) => .Ok(value.serde()),
+        .Err(_) => .Err("The profile operation failed."),
+    }
 }

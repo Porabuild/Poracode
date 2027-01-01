@@ -190,6 +190,22 @@ priv fn review_call(ctx: ServerContext, method: str, payload: hostdb.J)
         let .Some(raw) = hostdb.read_json(response) else { return .Err(bridge_failure("Invalid pull request response.")) }
         return map_pulls(raw, request, viewer, branches)
     }
+    if method.ends_with("GetPrDiff") {
+        return .Ok(hostdb.record([("diff", .Str(review_step(ctx, request, "diff")?))]))
+    }
+    if method == "forgeGetPrViewedFiles" || method == "forgeSetPrFileViewed" {
+        let (id, files) = viewed_files(review_step(ctx, request, "viewed")?)?
+        if method == "forgeGetPrViewedFiles" { return .Ok(files) }
+        let path = payload.text_at("path")
+        let found = for file in files.array_at("files") ?? [] { if file.is_text("path", path) { break true } } else { false }
+        if !found { return .Err(bridge_failure("That file is not part of the pull request.")) }
+        request.set_text("pullId", id)
+        request.set_text("filePath", path)
+        let _ = review_step(ctx, request, if payload.str_at("fingerprint").is_some() { "mark" } else { "unmark" })?
+        let (next, refreshed) = viewed_files(review_step(ctx, request, "viewed")?)?
+        if next != id { return .Err(bridge_failure("Pull request changed.")) }
+        return .Ok(refreshed)
+    }
     if method.ends_with("GetPrReviewComments") {
         let .Some(raw) = hostdb.read_json(review_step(ctx, request, "threads")?) else { return .Err(bridge_failure("Invalid review response.")) }
         return review_threads(raw)
@@ -204,4 +220,31 @@ priv fn review_call(ctx: ServerContext, method: str, payload: hostdb.J)
 
 priv fn gh_unavailable(message: str) -> bool {
     message.starts_with("GitHub CLI (gh) is not installed") || message.starts_with("GitHub CLI is not authenticated")
+}
+
+priv fn viewed_files(raw: str) -> Result<(str, hostdb.J), hostd_repositories.DomainError> {
+    let bad = bridge_failure("Invalid pull request file response.")
+    let id = ""
+    let files = hostdb.J.array()
+    for line in raw.split("\n") {
+        if line.trim().is_empty() { continue }
+        let .Some(page) = hostdb.read_json(line) else { return .Err(bad) }
+        let next = page.text_at("id")
+        if next.is_empty() || (!id.is_empty() && id != next) { return .Err(bad) }
+        id = next
+        let .Some(rows) = page.array_at("files") else { return .Err(bad) }
+        for row in rows {
+            if row.text_at("path").is_empty() || row.str_at("viewerViewedState").is_none() { return .Err(bad) }
+            files.push(hostdb.record([("path", row.copy_at("path")), ("fingerprint", row.copy_at("viewerViewedState"))]))
+        }
+    }
+    if id.is_empty() { return .Err(bad) }
+    .Ok((id, hostdb.record([("storage", .Str("forge")), ("files", files)])))
+}
+
+test "viewed files preserve forge state across pages and reject changed targets" {
+    let first = r#"{"id":"PR1","files":[{"path":"a","viewerViewedState":"VIEWED"}]}"#
+    let .Ok((_, report)) = viewed_files("$first\n$first") else { assert false; return }
+    assert report.copy_at("files").len() == 2
+    assert viewed_files("$first\n${first.replace("PR1", "PR2")}").is_err()
 }
