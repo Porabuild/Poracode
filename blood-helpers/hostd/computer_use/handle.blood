@@ -63,7 +63,7 @@ pub fn ComputerUseHandle.apply_policy(h: ComputerUseHandle, policy: SessionPolic
         let had_grants = !m.scopes.is_empty()
         let changed = m.set_policy(policy)
         h.locked_use.with_mutex { mut lu => {
-            lu.flags = flags
+            lu.set_flags(flags)
             if changed { lu.running_turns = []; lu.enabled_threads = []; lu.thread_revs = []; lu.turn_notes = [] }
         } }
         if changed && had_grants {

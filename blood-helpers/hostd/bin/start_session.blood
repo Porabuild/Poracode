@@ -141,6 +141,9 @@ priv fn start_session(
     } else { owner.options.shell.clone() }
     let .Some(instance) = oscrypto.uuid() else { return .Err(failed("Failed to allocate terminal identity.")) }
     let session = Session { agent_kind: kind.clone(), login, login_until: if login { hostd_core.now_unix_ms() + 600000 } else { 0 }, schedule_run: job.schedule_run.clone(), thread: tid.clone(), project: launch.owned_at("projectId") ?? "", cwd: cwd.clone(),
+        // An initial prompt reserves its turn before the MCP handshake.
+        // Grants cannot be exercised until started() confirms delivery.
+        working: structured && !prompt.is_empty(),
         delegated, controlled: job.procedure == "startControlledRun",
         // Only a private run has had its source files copied into thread storage.
         segments: if job.procedure == "startControlledRun" { body.copy_at("segments") } else { .Null },
@@ -161,7 +164,7 @@ priv fn start_session(
         if saved && !admitted { hostd_http_v3.discard_new_thread(ctx, tid, launch.text_at("projectId"), launch.text_at("worktreePath")) }
     }
     if agent {
-        if profile.mcp { add_launch_servers(ctx, tid, launch, body, settings, mut profile, target.is_some())? }
+        if profile.mcp { add_launch_servers(ctx, mut session, launch, body, settings, mut profile, target.is_some())? }
         if supervisor_host_providers.prepare_launch_relays(mut profile, kind, ctx.root, owner.options.relay, surface,
             target.is_some()) is .Err(err) { return .Err(failed(err)) }
         let helpers = owner.options.helpers_dir.clone()
@@ -214,12 +217,10 @@ priv fn start_session(
             if !node { session.ack_until = session.input.len() }
         }
     } else {
+        if agent { session.before = launch.copy_at("config") }
         let .Some(journal) = recovery.recovery else { return .Err(failed("PTY executor unavailable.")) }
-        let env = profile.env.clone()
-        if target.is_none() {
-            for (k,v) in owner.search.inherited_env { if !env.contains(k) { env.insert(k.clone(), v.clone()) } }
-        }
-        env.insert("TERM", "xterm-256color")
+        let env = if target.is_some() { terminal_environment(profile.env, [], false) }
+            else { terminal_environment(profile.env, owner.search.inherited_env, owner.search.is_windows) }
         let args = profile.args.clone()
         if login {
             let .Some(arguments) = supervisor_host_providers.login_args(kind) else { return .Err(invalid("Unsupported login.")) }
@@ -300,4 +301,48 @@ priv fn scheduled_powershell(script: str) -> str {
     command.push(encoded)
     command.push(r#"'))) } catch { $_ | Out-String | Write-Host -NoNewline; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }; exit $LASTEXITCODE"#)
     command
+}
+
+// The executor takes a map rather than a process environment block. Match
+// provider_child's native merge, including deterministic duplicate spelling.
+priv fn terminal_environment(profile: Map<str, str>, inherited: [(str, str)], windows: bool) -> Map<str, str> {
+    let result: Map<str, str> = Map.new()
+    let original: Map<str, str> = Map.new()
+    for (name, value) in inherited {
+        if name.is_empty() || name.contains("=") { continue }
+        if windows {
+            let key = std.text.upper(name)
+            if original.get_view(key) is .Some(previous) { let _ = result.remove(previous) }
+            original.insert(key, name.clone())
+        }
+        result.insert(name.clone(), value.clone())
+    }
+    let keys = profile.keys()
+    keys.sort()
+    for name in keys {
+        let .Some(value) = profile.get_view(name) else { continue }
+        if windows {
+            let key = std.text.upper(name)
+            if original.get_view(key) is .Some(previous) { let _ = result.remove(previous) }
+            original.insert(key, name.clone())
+        }
+        result.insert(name.clone(), value.to_owned())
+    }
+    if windows && original.get_view("TERM") is .Some(previous) { let _ = result.remove(previous) }
+    result.insert("TERM", "xterm-256color")
+    result
+}
+
+test "Windows terminal environment preserves profile precedence across case variants" {
+    let profile: Map<str, str> = Map.new()
+    profile.insert("PATH", "profile")
+    profile.insert("SERVICE_API_KEY", "")
+    profile.insert("term", "old")
+    let base: [(str, str)] = [("Path", "inherited"), ("Service_API_Key", "ambient"), ("Term", "inherited"), ("other", "ok")]
+    let win = terminal_environment(profile, base, true)
+    assert win.len() == 4 && win.get_view("PATH") == .Some("profile") && !win.contains("Path")
+    assert win.get_view("SERVICE_API_KEY") == .Some("") && !win.contains("Service_API_Key")
+    assert win.get_view("TERM") == .Some("xterm-256color") && !win.contains("term")
+    let posix = terminal_environment(profile, base, false)
+    assert posix.contains("Path") && posix.contains("PATH") && posix.contains("Term") && posix.contains("term")
 }

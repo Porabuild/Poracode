@@ -211,10 +211,13 @@ priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     }
     // Settle pending prompts before retirement closes the abandoned turn.
     let _ = cancel_pending_requests(ctx, mut svc, mut session, false)
-    if !session.followups.is_empty() || !session.pending_steer.is_null() {
-        let empty = Session { ticket: 0, thread: session.thread.clone() }
-        if !session.followups.is_empty() { publish_queue(ctx, empty) }
-        if !session.pending_steer.is_null() { publish_pending(ctx, empty) }
+    if !session.followups.is_empty() {
+        session.followups.clear()
+        publish_queue(ctx, session)
+    }
+    if !session.pending_steer.is_null() {
+        session.pending_steer = .Null
+        publish_pending(ctx, session)
     }
     if session.goal is .Some(goal) { reply(ctx, goal.ticket, .Err(failed("Goal command interrupted."))) }
     if session.steer_ticket != 0 { uncertain_steer(ctx, session.steer_ticket) }

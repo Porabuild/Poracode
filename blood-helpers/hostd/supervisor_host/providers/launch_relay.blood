@@ -46,6 +46,9 @@ pub fn prepare_launch_relays(mut p: LaunchProfile, kind: str, root: str, relay: 
         let terminal_relay = base == "codex" && surface == .Terminal && (stdio || tr.text_at("url").contains("?"))
         let private_relay = base == "codex" && row.is_text("name", "computer_use") && relay.is_some()
         if restricted || (base == "muse" && tr.is_text("type", "sse")) || (wsl && !stdio) || terminal_relay || private_relay || tr.present("cwd").is_some() {
+            // The Windows relay would otherwise execute the Linux command
+            // on the host. A WSL stdio launch must stay in the distribution.
+            if wsl && stdio { return .Err("MCP stdio requires a relay inside the WSL distribution.") }
             let .Some(binary) = relay else { return .Err("A verified MCP relay is required for this server.") }
             let command = if wsl { relay_linux_path(binary)? } else { binary.clone() }
             let path = stage_launch_contents(root, relay_envelope(row)?)?

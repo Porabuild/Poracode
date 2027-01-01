@@ -1,0 +1,40 @@
+namespace hostd_bin
+
+test "runtime download rolls back streamed bytes on bad digest and excessive size" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, hostd_core.FsNative, oscrypto.Digests } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-download-stage-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dest = hostd_core.join_host(tmp.path(), "existing.bin")
+        let part = hostd_core.join_host(tmp.path(), ".poracode-download-test.tmp")
+        std.sys.Fs.write(dest, b"keep")?
+        let doc = hostdb.record([("destPath", .string(dest)), ("tempPath", .string(part)), ("maxBytes", .Int(3)),
+            ("sha256", .Str("0000000000000000000000000000000000000000000000000000000000000000"))])
+        let bad = stage_artifact(doc) { mut sink =>
+            transfer_accept(mut sink, b"a")?
+            transfer_accept(mut sink, b"bc")?
+            .Ok(TransferHead { status: 200 })
+        }
+        let .Ok(reply) = bad else { assert false; return }
+        assert reply.is_text("code", "sha256-mismatch")
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert reply.is_text("actualSha256", digest)
+        assert hostd_core.read_private_text(dest, 8) == .Some("keep")
+        assert hostd_core.lstat_info(part) is .Ok(.None)
+        doc.set_text("sha256", digest)
+        let too_large = stage_artifact(doc) { mut sink =>
+            transfer_accept(mut sink, b"abc")?
+            transfer_accept(mut sink, b"d")?
+            .Ok(TransferHead { status: 200 })
+        }
+        assert too_large is .Err("too-large")
+        assert hostd_core.read_private_text(dest, 8) == .Some("keep")
+        assert hostd_core.lstat_info(part) is .Ok(.None)
+        let valid = stage_artifact(doc) { mut sink =>
+            transfer_accept(mut sink, b"abc")?
+            .Ok(TransferHead { status: 200 })
+        }
+        assert valid is .Ok(done) && done.is_text("kind", "done") && done.is_text("sha256", digest)
+        assert hostd_core.read_private_text(dest, 8) == .Some("abc")
+        assert hostd_core.lstat_info(part) is .Ok(.None)
+    }
+}

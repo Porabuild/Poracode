@@ -1,0 +1,45 @@
+namespace hostd_app_controls
+
+test "live controls offer backed file search and hide unsupported owner workflows" {
+    for desktop in [false, true] {
+        let state = AppControlsState.new("secret", "1")
+        state.activate_catalog(desktop)
+        assert state.find_tool("find_files").is_some()
+        assert state.find_tool("search").is_some()
+        for name in ["clone_project", "project_action", "handoff_thread", "manage_experiment", "manage_terminal"] {
+            assert state.find_tool(name).is_none()
+        }
+        let .Some(install) = state.find_tool("install_plugin") else { assert false; return }
+        let request = hostdb.record([("packageId", .Str("docs")), ("catalogId", .Str("store"))])
+        assert check_args_json(install.input_schema_json, request).is_err()
+        request.set_text("reviewDigest", std.text.repeat("G", 64))
+        assert check_args_json(install.input_schema_json, request).is_err()
+        request.set_text("reviewDigest", std.text.repeat("a", 64))
+        assert check_args_json(install.input_schema_json, request).is_ok()
+    }
+}
+
+test "project creation without an explicit name uses the host path component" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess,
+        hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib,
+        hostd_transport.NetNative, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-project-leaf-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Some((_, env)) = make_test_env(tmp.path()) else { assert false; return }
+        defer close_test_env(move env)
+        let path = hostd_core.join_host(tmp.path(), "sample project")
+        std.sys.Fs.create_dir_mode(path, 448)?
+        let args = hostdb.record([("path", .string(path))])
+        let .Ok(reply) = create_project_local(env, args) else { assert false; return }
+        let project = reply.copy_at("project")
+        assert project.is_text("name", "sample project")
+        assert project.copy_at("location").same(hostd_repositories.derive_location(path, std.os.target() is .Windows))
+        for op in ["clone_project", "project_action"] {
+            assert dispatch_project_tool(env, op, .Null, McpThreadIdentity.empty()) is .Some(.Err(msg)) && msg.contains("unavailable")
+        }
+        for action in ["cancel_judge", "rename"] {
+            let input = hostdb.tagged("action", action)
+            assert dispatch_experiment_tool(env, "manage_experiment", input, McpThreadIdentity.empty()) is .Some(.Err(msg)) && msg.contains("unavailable")
+        }
+    }
+}

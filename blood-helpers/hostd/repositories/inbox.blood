@@ -54,8 +54,11 @@ pub fn SupervisorInbox.take_request(mut box: SupervisorInbox) -> Option<Supervis
     .None
 }
 
+pub const WORKTREE_ADD_MS: u64 = 240000
+
 pub fn request_deadline(procedure: str, now: u64) -> u64 {
-    now + match procedure {
+    now.saturating_add(match procedure {
+        "gitAddWorktree" => WORKTREE_ADD_MS,
         "manageAgentCredentials" => 45000u64,
         "catalogClone" => 65000u64,
         "pluginCatalog" => 120000u64,
@@ -63,7 +66,7 @@ pub fn request_deadline(procedure: str, now: u64) -> u64 {
         "browser-command" | "browser-state" => 65000u64,
         "importTransfer" => 120000u64,
         _ => 15000u64,
-    }
+    })
 }
 
 pub fn enqueue_owner(shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>,

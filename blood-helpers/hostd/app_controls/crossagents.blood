@@ -71,6 +71,10 @@ priv fn crossagent_message(state: AppControlsState, env: AppControlsEnv, item: h
 
 priv fn crossagent_call(env: AppControlsEnv, identity: McpThreadIdentity, name: str, args: hostdb.J)
     -> Result<hostdb.J, str> needs { hostdb.Engine, hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let binding = hostdb.record([("threadId", .maybe(identity.thread_id)), ("grant", .string(identity.grant))])
+    if !(call_supervisor(env, "crossagentParent", binding) is .Ok(.Bool(true))) {
+        return .Err("Delegation requires an active authorized parent turn.")
+    }
     let .Some(parent) = caller_thread(env, identity)? else { return .Err("Crossagents parent unavailable.") }
     let crew = supervisor_host_crossagent.Crew.parse(parent.copy_at("config"))
     match name {

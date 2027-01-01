@@ -107,12 +107,17 @@ priv fn walk_digests(root: str, target: str, installed: bool) -> Result<(str, st
     let bad = "Cannot hash plugin package."
     if digest == 0 { return .Err(bad) }
     let staged = if dest.is_empty() { 0i64 } else { oscrypto.Digests.open() }
+    if !dest.is_empty() && staged == 0 {
+        let discard: Vec<u8> = []
+        let _ = oscrypto.Digests.end(digest, mut discard.items.slice_mut(0, 0))
+        return .Err(bad)
+    }
     let walk = PackageWalk { digest, staged }
     let result = package_walk(base, "", dest, installed, 0, mut walk)
     let sum = Vec.filled<u8>(32, 0)
     let installed_sum = Vec.filled<u8>(32, 0)
     let ok = oscrypto.Digests.end(digest, mut sum.items.slice_mut(0, 32)) == 1
-    if !dest.is_empty() && (staged == 0 || oscrypto.Digests.end(staged, mut installed_sum.items.slice_mut(0, 32)) != 1) { return .Err(bad) }
+    if staged != 0 && oscrypto.Digests.end(staged, mut installed_sum.items.slice_mut(0, 32)) != 1 { return .Err(bad) }
     if !ok { return .Err(bad) }
     result?
     .Ok((std.enc.hex_str(sum), std.enc.hex_str(installed_sum)))

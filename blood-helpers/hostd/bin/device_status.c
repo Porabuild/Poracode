@@ -13,16 +13,19 @@
 // DeviceNative.spawn_detached returns a process HANDLE on Windows and the
 // actual pid on Unix. Never expose a process handle in the stdio protocol.
 uint32_t pc_hd_device_pid(int64_t child) {
+    if (child <= 0) return 0;
 #ifdef _WIN32
     return GetProcessId((HANDLE)(intptr_t)child);
 #else
-    return (uint32_t)child;
+    return child <= INT32_MAX ? (uint32_t)child : 0;
 #endif
 }
 
 // -1 means running, -2 means error, -(2 + signo) means termination by
 // signal. A final release drops our handle without killing the emulator.
 int64_t pc_hd_device_wait(int64_t child, int32_t release) {
+    // Negative or zero waitpid selectors could reap a different child.
+    if (child <= 0) return -2;
 #ifdef _WIN32
     HANDLE process = (HANDLE)(intptr_t)child;
     if (release) {
@@ -34,6 +37,7 @@ int64_t pc_hd_device_wait(int64_t child, int32_t release) {
     if (state != WAIT_OBJECT_0 || !GetExitCodeProcess(process, &code)) return -2;
     return (int64_t)code;
 #else
+    if (child > INT32_MAX) return -2;
     if (release) return 0;
     int status;
     pid_t pid;

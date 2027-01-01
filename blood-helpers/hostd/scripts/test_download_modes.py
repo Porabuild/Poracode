@@ -15,6 +15,13 @@ class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_CONNECT(self):
+        # Record the attempted tunnel, then reject it without forwarding.
+        self.server.tunnel = (self.path, self.headers.get("Proxy-Authorization"))
+        self.send_response(403)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self):
         if self.path == "/cross":
             self.send_response(302)
@@ -70,6 +77,16 @@ def run(binary: Path) -> None:
             assert request(dict(url=url + "/cross", redirect="manual"))["status"] == 302
             assert request(dict(url=url + "/same"))["bodyBase64"] == "aGkh"
             assert request(dict(url=url + "/chunked", maxResponseBytes=2)) == {"error": "response-too-large"}
+            # Even a broken implementation can only reach a local listener.
+            target = f"0.0.0.0:{server.server_port}"
+            probe = dict(url=f"https://{target}/private", method="POST")
+            env.update(NODE_USE_ENV_PROXY="1", HTTPS_PROXY="invalid-private-fixture")
+            assert request(probe) == {"error": "invalid-proxy"}
+            env.update(HTTPS_PROXY=f"  http://private-fixture:pass@127.0.0.1:{server.server_port}  ")
+            assert request(probe) == {"error": "request-failed"}
+            expected = "Basic " + base64.b64encode(b"private-fixture:pass").decode()
+            assert server.tunnel == (target, expected)
+            del env["HTTPS_PROXY"], env["NODE_USE_ENV_PROXY"]
             dest = root / "existing.bin"
             dest.write_bytes(b"keep")
             temp = root / ".poracode-download-fixture.tmp"
@@ -88,7 +105,7 @@ def run(binary: Path) -> None:
         finally:
             server.shutdown()
             thread.join()
-    print("OK: usage HTTP binary bodies, cookies, redirect isolation and limits, runtime staging guards")
+    print("OK: usage HTTP binary bodies, cookies, redirect isolation, proxy errors and limits, runtime staging guards")
 
 
 if __name__ == "__main__":

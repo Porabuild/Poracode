@@ -73,13 +73,11 @@ priv fn drain_control_retirements(ctx: hostd_http_v3.ServerContext, mut owner: O
         rows
     } }
     for (tid, instance) in ended {
-        let .Some(session) = owner.sessions.get_view("session:$tid") else { continue }
-        if session.instance != instance || session.closing { continue }
+        if !retire_child_grants(ctx, owner, tid, instance, now) { continue }
         let job = hostd_repositories.SupervisorRequest {
             id: 0, size: 0, procedure: "closeThread", deadline: now + 15000,
             payload: hostdb.record([("threadId", .string(tid)), ("terminalInstanceId", .string(instance))]),
         }
-        revoke_controls(ctx, tid)
         if control_session(ctx, mut owner, mut svc, job).is_err() { hostd_core.log_stderr("Child retirement could not be confirmed.") }
     }
 }
@@ -119,4 +117,14 @@ priv fn control_terminals(ctx: hostd_http_v3.ServerContext, owner: Owner, payloa
     }
     if !target.is_empty() { return .Err(invalid("No live terminal on this checkout.")) }
     .Ok(.Some(hostdb.record([("count", .unsigned(rows.len())), ("terminals", rows)])))
+}
+
+// Revoke both ingress grants even if an earlier close is still draining.
+// Never affect a replacement session using this thread id.
+priv fn retire_child_grants(ctx: hostd_http_v3.ServerContext, owner: Owner, tid: str, instance: str, now: u64) -> bool {
+    let .Some(session) = owner.sessions.get_view("session:$tid") else { return false }
+    if session.instance != instance || !session.delegated { return false }
+    revoke_controls(ctx, tid)
+    revoke_cu(ctx, tid, now)
+    !session.closing
 }

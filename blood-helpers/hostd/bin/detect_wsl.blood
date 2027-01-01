@@ -105,9 +105,9 @@ priv fn start_wsl_scan(mut owner: Owner, mut pipes: Vec<Pipe>, key: str, distro:
         if std.text.eq_ignore_ascii_case(name, "SystemRoot") { system = value.clone() }
         base.push((name.clone(), value.clone()))
     }
-    if !std.path.is_abs_in(std.path.host_flavor(), system) { return .Err(failed("Windows system directory unavailable.")) }
+    let .Some(exe) = wsl_exe_path(system) else { return .Err(failed("Windows system directory unavailable.")) }
     let dir = hostd_core.join_host(system, "System32")
-    let cmd = std.sys.command(hostd_core.join_host(dir, "wsl.exe"))
+    let cmd = std.sys.command(exe)
     cmd.cwd = dir
     cmd.args = ["-d", distro.clone(), "--exec", "/bin/sh", "-s"]
     cmd.env = .Some(provider_child.environment(Map.new(), base, .None))

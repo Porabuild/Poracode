@@ -39,7 +39,7 @@ priv fn live_operation(name: str, desktop: bool) -> bool {
         "gh_list_prs" | "review_list_prs" | "gh_get_pr" | "review_get_pr" | "gh_pr_comment" | "review_comment" |
         "review_threads" | "review_submit" | "pr_watch" | "list_repositories" | "git_status" | "git_diff" | "git_log" |
         "git_range_diff" | "git_file_content" | "git_stage" | "git_commit" | "git_discard" | "git_repository" |
-        "git_branch" | "git_sync" | "list_worktrees" | "create_worktree" | "list_project_files" | "read_project_file" |
+        "git_branch" | "git_sync" | "list_worktrees" | "create_worktree" | "find_files" | "list_project_files" | "read_project_file" |
         "manage_project_file" | "list_workspaces" | "create_workspace" | "update_workspace" | "remove_workspace" |
         "list_projects" | "get_project" | "create_project" | "create_project_directory" | "update_project" |
         "relocate_project" | "remove_project" | "get_project_notes" | "update_project_notes" => true,

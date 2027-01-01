@@ -51,6 +51,8 @@ priv struct Session {
     immediate: bool = false
     login_until: u64 = 0
     login: bool = false
+    disabled_servers: hostdb.J = .Null
+    disabled_tools: hostdb.J = .Null
     delegated: bool = false
     agent: bool = false
     closing: bool = false
@@ -142,6 +144,7 @@ priv fn dispatch_job(
         "retirePluginAccounts" | "pluginAccounts" | "controlMcpAuthentication" => enqueue_auth(ctx, job),
         "controlAcpAuthentication" | "logoutAcpAgent" => acp_account(ctx, mut owner, mut pipes, job, svc),
         "agentHook" => accept_agent_hook(mut svc, job.payload),
+        "crossagentParent" => active_crossagent_parent(ctx, owner, job.payload),
         "mcpTerminals" => control_terminals(ctx, owner, job.payload),
         "forgeGetPrForBranch" | "forgeMergePrAtHead" | "resolveForgeRemote" | "forgeRequest" => forge_lookup(ctx, mut owner, mut pipes, job),
         "listAcpRegistry" => fetch_registry(ctx, mut owner, mut pipes, job),
@@ -292,10 +295,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
                             if custody(j, action, hostdb.record([("operationId", .Str(s.instance.clone()))])) is .Err(_) {
                                 hostd_core.log_stderr("Could not record executor loss.")
                             }
-                            reply(ctx, s.retirement, .Ok(.Bool(false)))
-                            if s.ticket != 0 {
-                                reply(ctx, s.ticket, .Err(hostd_repositories.domain_err(503, "command_outcome_uncertain", "Execution could not be confirmed.")))
-                            }
+                            settle_lost_executor(ctx, s)
                         }
                     }
                 },

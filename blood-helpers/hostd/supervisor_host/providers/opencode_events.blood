@@ -105,11 +105,14 @@ priv fn opencode_inbound(mut adapter: LiveProviderAdapter, line: str) -> Result<
     let .Some(sid) = adapter.remote_session_id else { return .Ok([]) }
     if !adapter.opencode_turn.active { return .Ok([]) }
     let .Some(envelope) = hostdb.read_json(packet.text_at("data")) else { return .Ok([]) }
-    let kind = envelope.owned_at("type") ?? packet.text_at("event")
-    let data = if envelope.has("data") { envelope.copy_at("data") } else { envelope.clone() }
+    // A snapshot packet already contains the event payload. In particular,
+    // a recovered message's type describes its author, not the event.
+    let repair = packet.is_true("repair")
+    let kind = if repair { packet.text_at("event") } else { envelope.owned_at("type") ?? packet.text_at("event") }
+    let data = if !repair && envelope.has("data") { envelope.copy_at("data") } else { envelope.clone() }
     let owner = data.owned_at("sessionID") ?? data.copy_at("info").owned_at("sessionID") ?? data.copy_at("form").text_at("sessionID")
     if owner != sid { return .Ok([]) }
-    if kind == "repair.message" && packet.is_true("repair") { return replay_message(mut adapter.opencode_turn, data, sid) }
+    if kind == "repair.message" && repair { return replay_message(mut adapter.opencode_turn, data, sid) }
     if data.str_at("assistantMessageID") is .Some(mid) && adapter.opencode_turn.messages.get_view(mid) is .Some(seen)
         && seen.repaired && (kind.starts_with("session.text.") || kind.starts_with("session.reasoning.") || kind.starts_with("session.tool.")) {
         return .Ok([])

@@ -167,3 +167,63 @@ test "steering matches only the active request and waits for HTTP success" {
         assert adapter.opencode_turn.response == .Some(.Rejected)
     }
 }
+
+test "recovery routes assistant snapshots through the stream adapter before completing the turn" {
+    let adapter = LiveProviderAdapter { lane: .OpencodeHttpSse, can_load_session: true, remote_session_id: .Some("owned") }
+    assert opencode_prompt(mut adapter, "first") is .Ok(_)
+    let delta = r#"{"event":"session.text.delta","data":"{\"sessionID\":\"owned\",\"assistantMessageID\":\"msg\",\"delta\":\"Hello \"}"}"#
+    let .Ok(initial) = opencode_inbound(mut adapter, delta) else { assert false; return }
+    assert initial.len() == 1 && initial[0].contains("Hello ")
+    let page = hostdb.parse_json(r#"{"data":[{"type":"assistant","id":"msg","time":{"completed":1},"content":[{"type":"text","text":"Hello again"}],"tokens":{"output":12}},{"type":"user","id":"prompt"}]}"#)?
+    let repair = StreamRepair { after: 0, until: 1000, next: 4 }
+    let .Ok(.Some(packets)) = repair_snapshot(mut repair, "owned", page) else { assert false; return }
+    assert packets.len() == 2
+    let .Ok(items) = opencode_inbound(mut adapter, packets[0]) else { assert false; return }
+    assert items.len() == 2 && items[0] == event_json("text_delta", "again") && items[1].contains("usage.spent")
+    let .Ok(duplicate) = opencode_inbound(mut adapter, packets[0]) else { assert false; return }
+    assert duplicate.is_empty()
+    let .Ok(done) = opencode_inbound(mut adapter, packets[1]) else { assert false; return }
+    assert done.len() == 1 && done[0].contains("turn_completed") && !adapter.opencode_turn.active
+}
+
+test "queued and in-flight prompts supersede recovery and release the snapshot socket" {
+    provide { StreamSocket, hostd_transport.NetNative } {
+        let address = std.bytes.of_str("127.0.0.1")
+        let listener = hostd_transport.NetNative.tcp_listen(address, 0)
+        assert listener >= 0
+        defer hostd_transport.NetNative.tcp_close(listener)
+        let port = hostd_transport.NetNative.tcp_port(listener).to_u16()
+        let frame = stream_frame("prompt", "", hostdb.tagged("text", "new"))
+        let .Some(prompt) = stream_request("s", frame) else { assert false; return }
+        let .Some(steer) = stream_request("s", stream_frame("steer", "ticket", hostdb.tagged("text", "go"))) else { assert false; return }
+        assert begins_turn(prompt) && !begins_turn(steer)
+        for in_flight in [false, true] {
+            let stream = ProviderStream { cwd: "/isolated", password: "isolated", session: .Some("s"),
+                servers: [], config: .Null, port, opened: true, configured: true, ready: true }
+            defer ProviderStream.close(move stream)
+            let fd = hostd_transport.NetNative.tcp_connect_timeout(address, port, 1000)
+            assert fd >= 0
+            stream.recovery = .Some(StreamRepair { read: Exchange { fd, deadline: 1000 }, after: 0, until: 1000 })
+            let peer = hostd_transport.NetNative.tcp_accept(listener, 1000)
+            assert peer >= 0
+            defer hostd_transport.NetNative.tcp_close(peer)
+            let _ = hostd_transport.NetNative.tcp_set_read_timeout(peer, 1000)
+            stream.events.fd = hostd_transport.NetNative.tcp_connect_timeout(address, port, 1000)
+            assert stream.events.fd >= 0
+            let subscription = hostd_transport.NetNative.tcp_accept(listener, 1000)
+            assert subscription >= 0
+            defer hostd_transport.NetNative.tcp_close(subscription)
+            assert consume_exchange(mut stream.events, std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\n"), true) is .Ok(())
+            let frames: Vec<u8> = []
+            if in_flight {
+                let .Ok(exchange) = start_exchange(port, stream.password, 1, prompt) else { assert false; return }
+                stream.command = exchange
+            } else { frames = std.bytes.of_str(frame) }
+            let scratch = Vec.filled<u8>(8192, 0)
+            let .Ok(output) = stream.pump([], frames, mut scratch, 2) else { assert false; return }
+            assert output.is_empty() && stream.recovery.is_none()
+            assert stream.command.begins_turn == in_flight && stream.pending.is_empty() == in_flight
+            assert hostd_transport.NetNative.tcp_read(peer, mut scratch[0..1]) == 0
+        }
+    }
+}

@@ -218,37 +218,30 @@ priv fn memory_interval(settings: hostdb.J) -> Option<u64> {
     }
 }
 
-priv fn scheduled_dream(mut db: hostd_db.EmbeddedDb, settings: hostdb.J, now: u64)
+priv fn scheduled_dream(svc: DurableServices, snapshot: CapturePolicy, now: u64)
     -> Result<Option<hostdb.J>, str> needs { hostdb.Engine, oscrypto.Native } {
-    let .Some(interval) = memory_interval(settings) else { return .Ok(.None) }
-    let schedule = match db.exec_op_code("read_memory_dream_schedule", hostdb.J.object()) {
-        .Ok(v) => v,
-        .Err((_, message)) => return .Err(message),
-    }
+    let .Some(interval) = memory_interval(snapshot.settings) else { return .Ok(.None) }
+    let schedule = memory_op(svc, snapshot, "read_memory_dream_schedule", hostdb.J.object())?
     if schedule.as_bool() == .Some(false) { return .Ok(.None) }
     if schedule.as_str() is .Some(raw) && parse_iso_ms_u64(raw) is .Some(last) && now.saturating_sub(last) < interval {
         return .Ok(.None)
     }
     let .Some(id) = oscrypto.uuid() else { return .Err("Cannot assign memory run identity.") }
-    let policy = settings.copy_at("memory")
+    let policy = snapshot.settings.copy_at("memory")
     let days = policy.unsigned_at("archiveUnusedDays") ?? 60
     let threshold = policy.unsigned_at("skillThreshold") ?? 3
     let input = hostdb.record([("runId", .Str(id)), ("now", .Str(format_iso_ms(now))),
         ("archiveUnusedDays", hostdb.J.unsigned(if days <= 3650 { days } else { 60 })),
         ("projectRepoKeys", hostdb.J.object())])
-    let clean = match db.exec_op_code("preclean_memory_dream", input.clone()) {
-        .Ok(v) => v,
-        .Err((_, message)) => return .Err(message),
-    }
-    if db.exec_op_code("read_memory_dream_schedule", hostdb.J.object()) is .Ok(.Bool(false)) {
+    let clean = memory_op(svc, snapshot, "preclean_memory_dream", input.clone())?
+    let after = memory_op(svc, snapshot, "read_memory_dream_schedule", hostdb.J.object())?
+    if after is .Bool(false) {
         return .Ok(.Some(clean))
     }
     input.set("appendRun", .Bool(clean.is_true("changed")))
     input.set("suggestSkills", .Bool(policy.bool_at("suggestSkills") ?? true))
     input.set("skillThreshold", hostdb.J.unsigned(if threshold >= 2 && threshold <= 20 { threshold } else { 3 }))
     for key in ["consolidated", "retireIds", "reviewedCandidateIds"] { input.set(key, hostdb.J.array()) }
-    match db.exec_op_code("consolidate_memory", move input) {
-        .Ok(value) => .Ok(.Some(value)),
-        .Err((_, message)) => .Err(message),
-    }
+    let result = memory_op(svc, snapshot, "consolidate_memory", move input)?
+    .Ok(.Some(result))
 }

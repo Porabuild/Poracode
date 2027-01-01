@@ -51,10 +51,13 @@ test "the live durable bridge preserves close confirmation and fails closed offl
         defer std.sync.Shared.release_mutex(move queue)
         let bridge = SupervisorBridge.Live
         let close = SupervisorCall.CloseThreadConfirmed { thread_id: "t", wait_for_start: true }
-        let (name, body) = owner_command(close)
+        let .Some((name, body)) = owner_command(close) else { assert false; return }
         assert name == "closeThreadConfirmed" && body.is_text("threadId", "t") && body.is_true("waitForStart")
         assert bridge.call(queue, move close) is .Unavailable
         assert bridge.uses_inbox()
+        assert bridge.call(queue, .StopGitBackground) is .ReplyError { .. }
+        assert bridge.call(queue, .GenerateTitle { payload: hostdb.J.object() }) is .ReplyError { .. }
+        assert (queue.with_mutex { mut q => q.supervisor.next == 0 })
     }
 }
 

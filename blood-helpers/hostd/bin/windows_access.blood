@@ -63,9 +63,8 @@ priv fn wsl_host_access(distro: str, request: hostdb.J) -> Result<hostdb.J, str>
     if !request.copy_at("resolvConfText").is_null() { return .Err("Invalid resolver text.") }
     if std.os.target() is .Windows {
         let root = std.sys.Env.var("SystemRoot") ?? std.sys.Env.var("windir") ?? "C:\\Windows"
-        if !std.path.is_abs_in(std.path.host_flavor(), root) { return .Err("Windows system directory unavailable.") }
+        let .Some(command) = wsl_exe_path(root) else { return .Err("Windows system directory unavailable.") }
         let dir = hostd_core.join_host(root, "System32")
-        let command = hostd_core.join_host(dir, "wsl.exe")
         let script = "if command -v wslinfo >/dev/null 2>&1; then wslinfo --networking-mode; else echo unknown; fi; ip route show default"
         let args: Vec<str> = ["-d", distro.clone(), "--exec", "/bin/sh", "-c", script]
         let env: Vec<(str, str)> = [("SystemRoot", root.clone()), ("WINDIR", root)]

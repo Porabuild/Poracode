@@ -31,12 +31,37 @@ test "http keep-alive enforces 16-idle slot cap, 65s idle timeout, and 100-reque
 }
 
 test "desktop IPC leaves a carrier for the action worker on a 16-carrier pool" {
-    assert compute_worker_count(16, true) == 5
-    assert compute_worker_count(16, false) == 6
-    for desktop in [false, true] {
-        assert compute_worker_count(4, desktop) == 4
-        assert compute_worker_count(8, desktop) == 4
-        assert compute_worker_count(64, desktop) == 20
+    let opts = hostd_core.ServeOptions { desktop_ipc: true, host_control: true, open_browser: true }
+    let .Some(small) = compute_worker_count(16, opts, true, true) else { assert false; return }
+    // Six permanent services, acceptance and action, two nested controllers,
+    // a browser opener and CU leave four carriers for the three pools.
+    assert small.http == 2 && small.relay == 1 && small.control == 1
+    let plain = hostd_core.ServeOptions {}
+    assert compute_worker_count(7, plain, false, false) is .Some(one) && one.http == 1
+    assert compute_worker_count(8, plain, false, false) is .Some(two) && two.http == 2
+    assert compute_worker_count(8, plain, false, true) is .Some(less) && less.http == 1
+    assert compute_worker_count(4, plain, false, false).is_none()
+    assert compute_worker_count(64, opts, true, true) is .Some(full) && full.http == 20
+        && full.control == hostd_managed_ssh.MAX_CONTROL_WORKERS && full.relay == hostd_relay_client.MAX_RELAY_WORKERS
+    for flags in 0..32 {
+        let options = hostd_core.ServeOptions { desktop_ipc: flags & 1 != 0, host_control: flags & 2 != 0, open_browser: flags & 4 != 0 }
+        let relay = flags & 8 != 0
+        let cu = flags & 16 != 0
+        let fixed: u64 = 6
+        if options.desktop_ipc { fixed += 2 }
+        if options.host_control { fixed += 1 }
+        if options.open_browser { fixed += 1 }
+        if relay { fixed += 1 }
+        if cu { fixed += 1 }
+        for limit in 1..65 {
+            let allocation = compute_worker_count(limit, options, relay, cu)
+            let minimum = fixed + 1 + (if options.host_control { 1u64 } else { 0u64 }) + (if relay { 1u64 } else { 0u64 })
+            assert allocation.is_some() == (limit >= minimum)
+            if allocation is .Some(plan) {
+                assert plan.http >= 1 && fixed + plan.http + plan.control + plan.relay <= limit
+                assert (plan.control > 0) == options.host_control && (plan.relay > 0) == relay
+            }
+        }
     }
 }
 

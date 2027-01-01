@@ -9,13 +9,8 @@ priv fn browser_origin(host: str, port: i32, tls: bool) -> Option<str> {
         _ => host.clone(),
     }
     if parse_ipv4_octets(name).is_none() {
-        if !name.contains(":") { return .None }
-        for i in 0..name.len() {
-            let b = name.byte(i)
-            if (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102) || b == 58 || b == 46 { continue }
-            if (b == 91 && i == 0) || (b == 93 && i + 1 == name.len()) { continue }
-            return .None
-        }
+        let literal = if name.starts_with("[") && name.ends_with("]") { name[1..name.len()-1].clone() } else { name.clone() }
+        if (try std.sys.Ipv6Addr.parse(literal)).is_err() { return .None }
     }
     .Some(format_host_endpoint(if tls { "https" } else { "http" }, name, port))
 }
@@ -64,6 +59,9 @@ priv fn launch_browser(ctx: hostd_http_v3.ServerContext, origin: Option<str>, fi
 test "browser pairing stays on the local listener and omits credentials from environment" {
     assert browser_origin("0.0.0.0", 3845, false) == .Some("http://127.0.0.1:3845")
     assert browser_origin("::", 3845, true) == .Some("https://[::1]:3845")
+    assert browser_origin("[2001:db8::1]", 80, false) == .Some("http://[2001:db8::1]:80")
+    assert browser_origin("::::", 80, false).is_none()
+    assert browser_origin("[::1", 80, false).is_none()
     assert browser_origin("host:123@other", 80, false).is_none()
     if !(std.os.target() is .Windows) {
         let .Some((_, args, env)) = opener("https://localhost/#token=test", [("HOME", "home"), ("API_TOKEN", "private")]) else { assert false; return }

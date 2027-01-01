@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 TOKEN = "fixture-only"
 SIM = "/vendor/serve-sim"
@@ -46,7 +47,9 @@ def exchange(binary, env, case):
         if case == "start":
             path = f"{SIM}/grid/api/start"
             doc.update(method="POST", body="{}")
-        if case in ("config", "redirect"):
+        if case == "deadline":
+            doc["timeoutMs"] = 300
+        if case in ("config", "redirect", "deadline"):
             doc["method"] = "GET"
         if case == "hinge":
             doc.update(operation="hinge", angle=90)
@@ -87,7 +90,21 @@ def exchange(binary, env, case):
                         else:
                             if case == "start":
                                 assert reader.read(int(headers["content-length"])) == b"{}"
-                            if case == "redirect":
+                            if case == "deadline":
+                                # A single read timeout cannot stop this peer. It sends a
+                                # byte every 30 ms, keeping the socket continuously alive.
+                                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+                                stop = time.monotonic() + 2
+                                while proc.poll() is None and time.monotonic() < stop:
+                                    try:
+                                        conn.sendall(b"x")
+                                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                                        break
+                                    time.sleep(0.03)
+                                else:
+                                    assert proc.poll() is not None, "peer outlived the absolute deadline"
+                                proc.wait(timeout=1)
+                            elif case == "redirect":
                                 conn.sendall(b"HTTP/1.1 302 Found\r\nLocation: /wrong\r\nContent-Length: 0\r\n\r\n")
                             else:
                                 conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc")
@@ -95,6 +112,8 @@ def exchange(binary, env, case):
                 assert proc.returncode == 0 and TOKEN.encode() not in out + err, (case, err)
                 if case == "preview":
                     assert out == framed(b"\2") + framed(b"\1abcd") + framed(b"\3\x03\xe8"), out
+                elif case == "deadline":
+                    assert json.loads(out) == {"ok": False, "error": "request-failed"}, out
                 elif case == "hinge":
                     assert json.loads(out) == {"ok": True, "messageBase64": "j29r"}
                 else:
@@ -134,7 +153,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="poracode-device-test-") as root:
         environment = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
         environment.update(PORACODE_BASE_DIR=root, HOME=root, USERPROFILE=root, TEMP=root, TMP=root)
-        for name in ("config", "start", "redirect", "hinge", "preview"):
+        for name in ("config", "start", "redirect", "deadline", "hinge", "preview"):
             exchange(executable, environment, name)
         launch(executable, environment)
-    print("Device stdio passed for config, start, redirect, hinge, preview and launch")
+    print("Device stdio passed for config, start, redirect, absolute deadline, hinge, preview and launch")

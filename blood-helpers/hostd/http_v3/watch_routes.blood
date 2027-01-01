@@ -1,17 +1,6 @@
 namespace hostd_http_v3
 
-priv fn watch_wire(raw: hostdb.J) -> hostdb.J {
-    let row = normalize_pr_watch_row(raw)
-    if row.is_null() { return .Null }
-    for key in ["worktreePath", "agentKind", "config", "reviewScope"] {
-        if row.present(key).is_none() { row.drop(key) }
-    }
-    if raw.present("review_scope").is_some() && row.copy_at("reviewScope").int_at("version") != .Some(1) {
-        row.drop("reviewScope")
-        row.set("reviewScopeUnsupported", .Bool(true))
-    }
-    row
-}
+priv fn watch_wire(raw: hostdb.J) -> hostdb.J { hostd_durable.watch_wire(raw) }
 
 priv fn publish_watch(ctx: ServerContext, row: hostdb.J) needs { hostd_transport.NetNative } {
     let event = hostdb.record([("watch", row.clone())])

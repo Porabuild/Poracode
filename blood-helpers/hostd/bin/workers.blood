@@ -201,15 +201,6 @@ priv fn drain_accept(
     }
 }
 
-priv fn compute_worker_count(carrier_limit: u64, desktop_ipc_mode: bool) -> u64 {
-    // The v19 connection forks a long-lived action_worker after the handshake.
-    // Leave its carrier free when sizing the pool at startup.
-    // Computer Use and durable services each own one additional carrier.
-    let reserve: u64 = if desktop_ipc_mode { 11 } else { 10 }
-    let avail = if carrier_limit > reserve { carrier_limit - reserve } else { 4 }
-    std.num.min(20u64, std.num.max(4u64, avail))
-}
-
 priv fn join_workers(move ws: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
     while (try ws.pop()) is .Ok(t) {
         std.tasks.Task.join_ok(move t)
@@ -220,6 +211,7 @@ priv fn join_workers(move ws: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs 
 }
 
 priv struct WorkerLoopParams {
+    pools: WorkerPools
     open_browser: bool
     browser: Option<str>
     listen_fd: i64
@@ -250,9 +242,8 @@ priv fn serve_with_supervisor(
 } {
     let bundled = std.sys.Env.var_non_empty("PORACODE_BUNDLED_PLUGINS_DIR") ?? ""
     let job_ch: std.sync.Channel<WorkerJob> = std.sync.Channel.new(MAX_CONN_QUEUE)
-    let provision = if params.open_browser { 1u64 } else { 0u64 }
-    let worker_count = compute_worker_count(std.tasks.Tasks.carrier_limit().saturating_sub(provision), params.desktop_ipc_mode)
-    let idle_limit = std.num.min(MAX_IDLE_HTTP, if worker_count > 2 { worker_count - 2 } else { 1 })
+    let worker_count = params.pools.http
+    let idle_limit = std.num.min(MAX_IDLE_HTTP, worker_count.saturating_sub(2))
     let idle_slots = std.sync.Shared.new_mutex(IdleHttpSlots { active: 0, limit: idle_limit })
     scope {
         let tls_ctx = params.tls_ctx
@@ -269,7 +260,7 @@ priv fn serve_with_supervisor(
                 if params.relay_cfg is .Some(rcfg) && params.relay_link is .Some(link) {
                     let target = hostd_relay_client.RelayLocalTarget { port: params.bound_port, tls_fingerprint: params.local_tls_fp.clone(), hop: params.relay_hop.clone() }
                     let mlink = hostd_relay_client.RelayLink { conn: link.conn, registration: link.registration.clone(), reader: link.reader.clone() }
-                    hostd_relay_client.run_relay_loop(rcfg, mut mlink, target, r_fwd, r_stop)
+                    hostd_relay_client.run_relay_loop(rcfg, mut mlink, target, r_fwd, r_stop, params.pools.relay)
                 }
             })
         } else { .None }
@@ -303,7 +294,9 @@ priv fn serve_with_supervisor(
             state.supervisor.online = true
         } }
         let home = supervisor.home.clone()
-        let cu_task = fork { serve_cu(ctx, cu) }
+        let cu_task: Option<std.tasks.Task<(), std.tasks.NoError>> = if cu.is_some() {
+            .Some(fork { serve_cu(ctx, cu) })
+        } else { .None }
         let controller = fork {
             if params.desktop_ipc_mode {
                 let router = hostd_desktop_ipc.DesktopHostRouter.new(ctx.http_base_url, ctx.ws_base_url)
@@ -351,7 +344,7 @@ priv fn serve_with_supervisor(
         hostd_core.SignalNative.wake()
         std.tasks.Task.join_ok(move controller)
         match move browser_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
-        std.tasks.Task.join_ok(move cu_task)
+        match move cu_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
         std.tasks.Task.join_ok(move background)
         std.tasks.Task.join_ok(move watches)
         std.tasks.Task.join_ok(move plugins)

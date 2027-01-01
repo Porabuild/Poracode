@@ -28,7 +28,15 @@ priv fn owner_command(method: str, payload: hostdb.J) -> Result<(str, hostdb.J),
         "review_get_pr" | "gh_get_pr" => "forgeGetPrDetails",
         "review_threads" => "forgeGetPrReviewComments",
         "gh_pr_comment" | "review_comment" => "forgePostPrComment",
-        "review_submit" => if payload.has("comments") { "forgeSubmitPrReviewDraft" } else { "forgeSubmitPrReview" },
+        "review_submit" => {
+            if payload.has("comments") {
+                if !payload.has("expectedHeadSha") { return .Err("Inline comments require expectedHeadSha.") }
+                "forgeSubmitPrReviewDraft"
+            } else {
+                if payload.has("expectedHeadSha") { return .Err("expectedHeadSha requires inline comments.") }
+                "forgeSubmitPrReview"
+            }
+        },
         "describeRepositories" => "listWorktreeRepositories",
         "list_plugins" => if payload.is_true("refresh") { "refreshPlugins" } else { "listPlugins" },
         "list_plugin_catalogs" => { input.set_text("action", "list"); "pluginCatalog" },
@@ -171,4 +179,43 @@ priv fn workspace_command(method: str) -> bool {
         "forgeGetPrReviewComments" | "forgePostPrComment" | "forgeSubmitPrReview" | "forgeSubmitPrReviewDraft" => true,
         _ => false,
     }
+}
+
+// Older clients cached the event field. Translate it once before applying
+// the current schema, preserving repository and account pins.
+priv fn legacy_review(args: hostdb.J) -> Result<hostdb.J, str> {
+    if args.has("decision") { return .Err("Specify decision without event.") }
+    let decision = match std.text.ascii_lower_str(args.text_at("event")) {
+        "approve" => "approve",
+        "request_changes" | "request-changes" => "request-changes",
+        "comment" => "comment",
+        _ => return .Err("Unsupported review event."),
+    }
+    let normalized = args.clone()
+    normalized.drop("event")
+    normalized.set_text("decision", decision)
+    if decision == "approve" && !normalized.has("body") { normalized.set_text("body", "") }
+    .Ok(normalized)
+}
+
+test "review_submit accepts the public decision schema and maps cached events before validation" {
+    let state = AppControlsState.new("fixture", "1")
+    let .Some(tool) = state.find_tool("review_submit") else { assert false; return }
+    let legacy = hostdb.parse_json(r#"{"prNumber":7,"event":"REQUEST_CHANGES","body":"Please revise.","forgeRepository":"a/b","forgeAccount":{"forge":"gitlab","host":"https://gitlab.com","login":"reviewer"}}"#)?
+    let .Ok(current) = legacy_review(legacy) else { assert false; return }
+    assert current.is_text("decision", "request-changes") && !current.has("event")
+    assert check_args_json(tool.input_schema_json, current).is_ok()
+    let .Ok((method, request)) = owner_command("review_submit", current) else { assert false; return }
+    assert method == "forgeSubmitPrReview" && request.same_at(legacy, "forgeAccount") && request.same_at(legacy, "forgeRepository")
+    current.set_text("decision", "accept")
+    assert check_args_json(tool.input_schema_json, current).is_err()
+    legacy.set_text("event", "invalid")
+    assert legacy_review(legacy).is_err()
+    legacy.set_text("event", "APPROVE")
+    legacy.drop("body")
+    assert legacy_review(legacy) is .Ok(approval) && approval.is_text("body", "")
+    legacy.set_text("decision", "comment")
+    assert legacy_review(legacy).is_err()
+    let .Some(watch) = state.find_tool("pr_watch") else { assert false; return }
+    assert check_args_json(watch.input_schema_json, hostdb.tagged("action", "unknown")).is_err()
 }

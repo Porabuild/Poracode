@@ -12,9 +12,15 @@ priv fn env_value(env: [(str, str)], key: str) -> Option<str> {
 }
 
 priv fn origin(raw: str) -> str {
-    let host = std.text.ascii_lower_str(raw.trim())
-    while host.ends_with("/") { host = host[0..host.len()-1].clone() }
-    if host.contains("://") { host } else { "https://$host" }
+    // Scheme and authority are case-insensitive. Deployment paths are not.
+    let text = raw.trim()
+    let base = if text.contains("://") { text.clone() } else { "https://$text" }
+    let start = (base.find("://") ?? 0) + 3
+    let end = std.bytes.find_byte(base, start, base.len(), 47)
+    let authority = std.text.ascii_lower_str(base[0..end].clone())
+    let path = base[end..base.len()].clone()
+    while path.ends_with("/") { path = path[0..path.len()-1].clone() }
+    "$authority$path"
 }
 
 priv fn configured_host(kind: str, env: [(str, str)]) -> str {
@@ -132,6 +138,8 @@ priv fn authorization(source: hostdb.J, env: [(str, str)]) -> Option<str> {
     let host = source.text_at("host")
     if kind == "azure-devops" && env_value(env, "AZURE_DEVOPS_ORG_SERVICE_URL").is_none() {
         if !host.starts_with("https://dev.azure.com/") && !host.ends_with(".visualstudio.com") { return .None }
+    } else if kind == "azure-devops" {
+        if !std.text.eq_ignore_ascii_case(host, configured_host(kind, env)) { return .None }
     } else if host != configured_host(kind, env) { return .None }
     match kind {
         "gitlab" => {

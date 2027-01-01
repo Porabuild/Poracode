@@ -1,0 +1,22 @@
+namespace hostd_bin
+
+// stdout and stderr are capped independently. Each byte can become a
+// six-byte JSON escape. LineBuffer allocates only as the frame arrives.
+priv const REVIEW_DIFF_LINE_BYTES: u64 = supervisor_host_forges.FORGE_MAX_DIFF_BYTES * 12 + 65536
+
+priv fn review_diff(method: str, body: hostdb.J) -> bool {
+    method == "forgeLocalDiff" || (method == "reviewCommand" && body.is_text("operation", "diff"))
+}
+
+priv fn git_output_limit(method: str, body: hostdb.J) -> u64 {
+    if review_diff(method, body) { supervisor_host_forges.FORGE_MAX_DIFF_BYTES } else { 2097152 }
+}
+
+test "only review diffs accept the forge limit and escaped output" {
+    let diff = hostdb.tagged("operation", "diff")
+    assert git_output_limit("reviewCommand", diff) == supervisor_host_forges.FORGE_MAX_DIFF_BYTES
+    assert git_output_limit("forgeLocalDiff", .Null) == supervisor_host_forges.FORGE_MAX_DIFF_BYTES
+    assert git_output_limit("reviewCommand", hostdb.tagged("operation", "details")) == 2097152
+    assert git_output_limit("getGitDiff", diff) == 2097152
+    assert REVIEW_DIFF_LINE_BYTES > 6 * supervisor_host_forges.FORGE_MAX_DIFF_BYTES
+}

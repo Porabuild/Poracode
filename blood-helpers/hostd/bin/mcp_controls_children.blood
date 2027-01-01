@@ -7,7 +7,7 @@ priv fn bind_delegation(ctx: hostd_http_v3.ServerContext, owner: Owner, tid: str
     let .Some(access) = ctx.app_controls else { return .Err(failed("Delegation unavailable.")) }
     let parent_id = launch.text_at("parentThreadId")
     let .Some(parent) = owner.sessions.get_view("session:$parent_id") else { return .Err(invalid("Delegation parent closed.")) }
-    if !parent.agent || parent.delegated || !parent.started || parent.closing || !launch.is_text("presentationMode", "gui")
+    if !delegation_active(parent) || !launch.is_text("presentationMode", "gui")
         || !launch.is_text("projectId", parent.project) { return .Err(invalid("Invalid delegation parent.")) }
     let allowed = access.with_mutex { mut state => {
         for run in state.runs {
@@ -25,9 +25,14 @@ priv fn bind_delegation(ctx: hostd_http_v3.ServerContext, owner: Owner, tid: str
     let next = supervisor_host_providers.delegated_config(parent.agent_kind, parent.before, launch.text_at("agentKind"),
         launch.copy_at("config"), !parent.structured || launch.is_true("readOnly"))
     match next {
-        .Ok(config) => launch.set("config", config),
+        .Ok(config) => {
+            if supervisor_host_providers.delegated_read_only(launch.text_at("agentKind"), config) { launch.set("readOnly", .Bool(true)) }
+            launch.set("config", config)
+        },
         .Err(reason) => return .Err(invalid(reason)),
     }
+    launch.set("disabledBuiltInMcpServers", parent.disabled_servers.clone())
+    launch.set("disabledBuiltInMcpTools", parent.disabled_tools.clone())
     launch.set_text("worktreePath", parent.cwd)
     .Ok(())
 }
@@ -84,4 +89,51 @@ priv fn finish_delegation(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_
     if session.steer_ticket != 0 { uncertain_steer(ctx, session.steer_ticket) }
     if session.ticket != 0 { reply(ctx, session.ticket, .Err(failed("Delegated worker closed before launch."))) }
     if session.retirement != 0 { reply(ctx, session.retirement, .Ok(.Bool(!svc.has_active_session(session.thread)))) }
+}
+
+priv fn delegation_active(parent: Session) -> bool {
+    parent.agent && !parent.delegated && parent.started && (!parent.structured || parent.working) &&
+        !parent.interrupting && !parent.closing && parent.before.is_true("crossagentMcp")
+}
+
+priv fn active_crossagent_parent(ctx: hostd_http_v3.ServerContext, owner: Owner, payload: hostdb.J)
+    -> Result<Option<hostdb.J>, hostd_repositories.DomainError> {
+    let tid = payload.text_at("threadId")
+    let expired = invalid("Delegation requires an active authorized parent turn.")
+    let .Some(parent) = owner.sessions.get_view("session:$tid") else { return .Err(expired) }
+    if !delegation_active(parent) { return .Err(expired) }
+    let .Some(access) = ctx.app_controls else { return .Err(expired) }
+    let allowed = access.with_mutex { mut state => {
+        for scope in state.scopes.scopes {
+            if scope.role == .Crossagents && !scope.revoked && scope.grant_id == payload.text_at("grant") &&
+                scope.identity.thread_id == .Some(tid.clone()) { return true }
+        }
+        false
+    } }
+    if !allowed { return .Err(expired) }
+    .Ok(.Some(.Bool(true)))
+}
+
+test "delegation needs opt-in and a live structured parent on every turn" {
+    let parent = Session { agent: true, structured: true, started: true, working: true, ticket: 0 }
+    assert !delegation_active(parent)
+    parent.before = hostdb.record([("crossagentMcp", .Bool(true))])
+    assert delegation_active(parent)
+    parent.working = false
+    assert !delegation_active(parent)
+    parent.working = true
+    assert delegation_active(parent)
+    parent.structured = false
+    parent.working = false
+    assert delegation_active(parent)
+    parent.before.set("crossagentMcp", .Bool(false))
+    assert !delegation_active(parent)
+    parent.before.set("crossagentMcp", .Bool(true))
+    parent.working = true
+    parent.structured = true
+    parent.delegated = true
+    assert !delegation_active(parent)
+    parent.delegated = false
+    parent.closing = true
+    assert !delegation_active(parent)
 }

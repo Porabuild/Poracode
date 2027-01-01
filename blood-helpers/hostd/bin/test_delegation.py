@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 import sys
@@ -38,6 +39,9 @@ def fixture():
             result = {"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": True}}, "authMethods": []}
         elif method == "session/new":
             servers = {row["name"]: row for row in request["params"]["mcpServers"]}
+            if "crossagents" in servers:
+                # The grant can bootstrap, but a worker cannot run before a turn.
+                tool(servers["crossagents"], "list_agents", {}, refused=True)
             result = {"sessionId": "fixture-" + os.environ["PORACODE_THREAD_ID"]}
         elif method == "session/prompt":
             try:
@@ -52,6 +56,12 @@ def fixture():
                     changed = tool(controls, "poracode_read", {"operation": "git_range_diff",
                         "params": {"commit": "HEAD", "format": "names"}})
                     assert "example.txt" in changed["diff"], changed
+                    found = tool(controls, "poracode_read", {"operation": "find_files",
+                        "params": {"query": "example", "limit": 1}})
+                    assert found["count"] == 1 and found["entries"][0]["path"] == "example.txt", found
+                    search = tool(controls, "search", {"scope": "files", "projectId": found["projectId"], "query": "example"})
+                    assert [row["path"] for row in search["files"]["entries"]] == ["example.txt"], search
+                    assert search["files"]["totalIndexed"] >= 1
                     tool(controls, "poracode_read", {"operation": "git_log", "params": {"head": "--output=other"}}, refused=True)
                     cross = servers["crossagents"]
                     tool(cross, "list_agents", {})
@@ -61,6 +71,8 @@ def fixture():
                     tool(cross, "get_status", {"run_id": "unrelated"}, refused=True)
                     text = "delegation verified"
                 else:
+                    tool(servers["poracode"], "poracode_read", {"operation": "get_app_info"}, refused=True)
+                    assert "computer_use" not in servers
                     text = "private delegate output"
             except Exception as error:
                 text = f"fixture failed: {error!s}"
@@ -92,9 +104,19 @@ def run(binary: Path) -> None:
             "acpArgs": ["-I", "-B", str(Path(__file__).resolve()), "--fixture"],
         }]), encoding="utf-8")
         env = {k: str(home) for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "PATH")}
-        env["PATH"] = str(home) + os.pathsep + os.defpath
+        helper = binary.resolve().with_name("poracode-git-helper.exe" if os.name == "nt" else "poracode-git-helper")
+        assert helper.is_file(), helper
+        env["PORACODE_GIT_HELPER_BIN"] = str(helper)
+        git = shutil.which("git")
+        assert git is not None, "Git is required for project search."
+        env["PATH"] = os.pathsep.join((str(home), str(helper.parent), str(Path(git).parent), os.defpath))
+        for key in ("SystemRoot", "WINDIR", "COMSPEC"):
+            if key in os.environ:
+                env[key] = os.environ[key]
         env["GIT_CONFIG_NOSYSTEM"] = "1"
         (repo / "example.txt").write_text("one")
+        (repo / ".gitignore").write_text("example-hidden.txt\n")
+        (repo / "example-hidden.txt").write_text("ignored")
         for args in (["init", "-q", "-b", "main"], ["add", "example.txt"],
                      ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]):
             subprocess.run(["git", *args], env=env, cwd=repo, check=True)
@@ -107,7 +129,9 @@ def run(binary: Path) -> None:
             with closing(client.ws()) as ws:
                 client.call(path + "/command", {
                     "kind": "start", "worktreePath": str(repo), "projectId": project["id"],
-                    "agentKind": "test-provider", "presentationMode": "gui", "config": {"model": "default"},
+                    "agentKind": "test-provider", "presentationMode": "gui", "config": {"model": "default", "crossagentMcp": True},
+                    "disabledBuiltInMcpTools": {"app-controls": ["get_app_info"]},
+                    "disabledBuiltInMcpServerIds": ["computer-use"],
                     "title": "Parent", "prompt": "verify",
                 })
                 expect_turn(ws, tid, "delegation verified")

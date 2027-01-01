@@ -76,7 +76,52 @@ priv fn saved_launch_servers(global: hostdb.J, project: hostdb.J, overrides: hos
     .Ok(resolved)
 }
 
-priv fn add_launch_servers(ctx: hostd_http_v3.ServerContext, tid: str, launch: hostdb.J, payload: hostdb.J,
+// Effective restrictions are monotone. Neither a child nor a later change
+// to the host defaults can clear the grant's per-thread restrictions.
+priv fn add_restrictions(mut session: Session, source: hostdb.J) {
+    let servers = source.copy_at("disabledBuiltInMcpServers")
+    for server in servers.keys() {
+        if servers.is_true(server) { session.disabled_servers.set(server, .Bool(true)) }
+    }
+    for field in ["disabledBuiltInMcpServerIds", "invariantDisabledBuiltInMcpServerIds"] {
+        for item in source.array_at(field) ?? [] {
+            if item.as_str() is .Some(id) { session.disabled_servers.set(id.to_owned(), .Bool(true)) }
+        }
+    }
+    let tools = source.copy_at("disabledBuiltInMcpTools")
+    for server in tools.keys() {
+        let merged = session.disabled_tools.copy_at(server)
+        if !merged.is_array() { merged = hostdb.J.array() }
+        for item in tools.array_at(server) ?? [] {
+            if !item.is_str() { continue }
+            let present = for prev in merged.as_array() ?? [] { if prev.same(item) { break true } } else { false }
+            if !present { merged.push(item.clone()) }
+        }
+        session.disabled_tools.set(server, move merged)
+    }
+}
+
+priv fn launch_restrictions(mut session: Session, settings: hostdb.J, launch: hostdb.J, payload: hostdb.J) -> hostdb.J {
+    session.disabled_servers = hostdb.J.object()
+    session.disabled_tools = hostdb.J.object()
+    add_restrictions(mut session, settings)
+    add_restrictions(mut session, launch)
+    add_restrictions(mut session, payload)
+    let config = launch.copy_at("config")
+    add_restrictions(mut session, config)
+    let read_only = session.delegated && launch.is_true("readOnly")
+    if read_only {
+        for server in ["computer-use", "browser", "chrome"] { session.disabled_servers.set(server, .Bool(true)) }
+    }
+    if (session.structured && !session.working) || session.delegated || launch.present("parentThreadId").is_some() ||
+        payload.present("parentThreadId").is_some() || !config.is_true("crossagentMcp") {
+        session.disabled_servers.set("crossagents", .Bool(true))
+    }
+    hostdb.record([("disabledBuiltInMcpServers", session.disabled_servers.clone()),
+        ("disabledBuiltInMcpTools", session.disabled_tools.clone()), ("readOnly", .Bool(read_only))])
+}
+
+priv fn add_launch_servers(ctx: hostd_http_v3.ServerContext, mut session: Session, launch: hostdb.J, payload: hostdb.J,
     settings: hostdb.J, mut profile: supervisor_host_providers.LaunchProfile, wsl: bool)
     -> Result<(), hostd_repositories.DomainError>
     needs { std.sys.Fs, std.sys.Clock, hostdb.Engine, hostd_core.FsNative, oscrypto.Native, hostd_core.SignalNative, hostd_core.CryptoNative } {
@@ -84,6 +129,7 @@ priv fn add_launch_servers(ctx: hostd_http_v3.ServerContext, tid: str, launch: h
     let .Ok(project) = ctx.db.with_mutex { mut db => db.exec_op_code("read_project", move query) } else {
         return .Err(failed("Cannot read project MCP servers."))
     }
+    let policy = launch_restrictions(mut session, settings, launch, payload)
     let users = saved_launch_servers(settings.copy_at("mcpServers"), project.copy_at("mcpServers"),
         launch.copy_at("config").copy_at("mcpServerOverrides"))?
     for entry in users {
@@ -110,27 +156,9 @@ priv fn add_launch_servers(ctx: hostd_http_v3.ServerContext, tid: str, launch: h
         profile.servers.push(move server)
     }
     // WSL endpoints are converted to private relay launch files before spawn.
-    let disabled = settings.copy_at("disabledBuiltInMcpServers")
-    for field in ["disabledBuiltInMcpServerIds", "invariantDisabledBuiltInMcpServerIds"] {
-        if payload.array_at(field) is .Some(items) {
-            for item in items { if item.as_str() is .Some(id) { disabled.set(id.to_owned(), .Bool(true)) } }
-        }
-    }
-    let policy = settings.clone()
-    policy.set("disabledBuiltInMcpServers", disabled.clone())
-    let tools = settings.copy_at("disabledBuiltInMcpTools")
-    let extra = payload.copy_at("disabledBuiltInMcpTools")
-    for server in extra.keys() {
-        let merged = if tools.array_at(server).is_some() { tools.copy_at(server) } else { hostdb.J.array() }
-        if extra.array_at(server) is .Some(names) {
-            for name in names { if name.is_str() { merged.push(name.clone()) } }
-        }
-        tools.set(server, move merged)
-    }
-    policy.set("disabledBuiltInMcpTools", move tools)
-    let child = launch.present("parentThreadId").is_some() || payload.present("parentThreadId").is_some()
-    let builtins = session_controls(ctx, tid, launch.owned_at("title"), policy, !child && !disabled.is_true("crossagents"))?
-    if !wsl && !disabled.is_true("computer-use") && cu_session(ctx, tid, launch, payload) is .Some(info) {
+    let disabled = session.disabled_servers.clone()
+    let builtins = session_controls(ctx, session.thread, launch.owned_at("title"), policy, !disabled.is_true("crossagents"))?
+    if !wsl && !disabled.is_true("computer-use") && cu_session(ctx, session.thread, launch, policy) is .Some(info) {
         let headers = hostdb.record([("Authorization", .Str("Bearer ${info.token}"))])
         builtins.push(hostdb.record([("name", .Str("computer_use")), ("type", .Str("http")),
             ("url", .Str(info.url.clone())), ("headers", headers)]))
@@ -197,4 +225,32 @@ priv fn resolve_launch_profile(ctx: hostd_http_v3.ServerContext, svc: supervisor
         profile.env.insert("PORACODE_AGENT_KIND", kind.clone())
     }
     .Ok(profile)
+}
+
+test "per-thread MCP restrictions survive delegation and cannot be undone by narrower host settings" {
+    let parent = Session { ticket: 1, agent: true, structured: true, working: true }
+    let settings = hostdb.parse_json(r#"{"disabledBuiltInMcpTools":{"app-controls":["get_settings"]}}"#)?
+    let payload = hostdb.parse_json(r#"{"invariantDisabledBuiltInMcpServerIds":["browser"],"disabledBuiltInMcpServerIds":["app-controls","computer-use"],"disabledBuiltInMcpTools":{"app-controls":["create_thread"],"computer-use":["click"]}}"#)?
+    let launch = hostdb.parse_json(r#"{"config":{"crossagentMcp":true}}"#)?
+    let _ = launch_restrictions(mut parent, settings, launch, payload)
+    assert !parent.disabled_servers.is_true("crossagents")
+    let inherited = hostdb.record([("disabledBuiltInMcpServers", parent.disabled_servers.clone()),
+        ("disabledBuiltInMcpTools", parent.disabled_tools.clone()), ("config", launch.copy_at("config"))])
+    let child = Session { ticket: 2, agent: true, structured: true, delegated: true }
+    let current = hostdb.parse_json(r#"{"disabledBuiltInMcpServers":{"app-controls":false},"disabledBuiltInMcpTools":{"computer-use":["type"]}}"#)?
+    let effective = launch_restrictions(mut child, current, inherited, hostdb.J.object())
+    for id in ["browser", "app-controls", "computer-use", "crossagents"] { assert child.disabled_servers.is_true(id) }
+    assert effective.copy_at("disabledBuiltInMcpTools").copy_at("computer-use").same(hostdb.J.strings(["type", "click"]))
+    assert child.disabled_tools.copy_at("app-controls").same(hostdb.J.strings(["get_settings", "create_thread"]))
+    let _ = launch_restrictions(mut parent, settings, hostdb.J.object(), payload)
+    assert parent.disabled_servers.is_true("crossagents")
+    parent.working = false
+    let _ = launch_restrictions(mut parent, settings, launch, payload)
+    assert parent.disabled_servers.is_true("crossagents")
+    parent.structured = false
+    let _ = launch_restrictions(mut parent, settings, launch, payload)
+    assert !parent.disabled_servers.is_true("crossagents")
+    let readonly = hostdb.record([("readOnly", .Bool(true))])
+    let _ = launch_restrictions(mut child, settings, readonly, hostdb.J.object())
+    assert child.disabled_servers.is_true("computer-use") && child.disabled_servers.is_true("chrome")
 }

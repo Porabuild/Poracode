@@ -74,3 +74,30 @@ test "launch cleanup removes only the owned private session configuration" {
         assert hostd_core.read_private_text(untouched, 64) == .Some("keep")
     }
 }
+
+test "terminal relay never transfers a Linux stdio command to a Windows process" {
+    provide { std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative } {
+        let row = hostdb.parse_json(r#"{"name":"docs","transport":{"type":"stdio","command":"linux-docs","args":[]}}"#)?
+        let profile = LaunchProfile { servers: [row] }
+        assert prepare_launch_relays(mut profile, "codex", "", .Some("C:\\relay.exe"), .Terminal, true).is_err()
+        assert profile.relays.is_empty()
+        assert prepare_launch_relays(mut profile, "codex", "", .Some("C:\\relay.exe"), .Structured, true).is_ok()
+        assert profile.servers[0].copy_at("transport").is_text("command", "linux-docs")
+    }
+}
+
+test "built-in protocol drivers reject arguments that would replace framing" {
+    provide { std.sys.SystemProcess, provider_child.Native } {
+        let cfg = supervisor_host_core.SupervisorConfig.new("/host", "11111111-2222-4333-8444-555555555555", 1)
+        let .Ok(svc) = ThreadSessionService.new(move cfg, false, "profile") else { assert false; return }
+        defer ThreadSessionService.dispose(move svc)
+        let config = hostdb.J.object()
+        for base in ["pi", "qwen", "opencode"] {
+            let instance = hostdb.record([("driver", .string(base)), ("config", hostdb.record([("args", .strings(["--version"]))]))])
+            assert svc.launch_profile("/host", "$base:work", instance, .None, .Structured, mut config).is_err()
+            let .Ok(terminal) = svc.launch_profile("/host", "$base:work", instance, .None, .Terminal, mut config)
+                else { assert false; return }
+            assert terminal.args == ["--version"]
+        }
+    }
+}

@@ -2,7 +2,7 @@ namespace hostd_bin
 
 pub extern service MdnsSocket {
     fn addr(fd: i64, mut data: [u8]) -> i32 = "pc_hd_mdns_addr"
-    fn open() -> i64 = "pc_hd_mdns_open"
+    fn open(discovery: u8) -> i64 = "pc_hd_mdns_open"
     fn recv(fd: i64, mut data: [u8]) -> i32 = "pc_hd_mdns_recv"
     fn send(fd: i64, data: [u8], peer: [u8]) -> i32 = "pc_hd_mdns_send"
     fn close(fd: i64) = "pc_hd_mdns_close"
@@ -59,7 +59,7 @@ priv fn mdns_start(ctx: hostd_http_v3.ServerContext, listener: i64, port: u16, f
         hostd_core.log_stderr("Nearby discovery is off. Invalid DNS-SD advertisement.")
         return MdnsAdvertiser {}
     }
-    let fd = MdnsSocket.open()
+    let fd = MdnsSocket.open(1)
     if fd < 0 {
         hostd_core.log_stderr("Nearby discovery is off. Cannot join the multicast group.")
         return MdnsAdvertiser {}

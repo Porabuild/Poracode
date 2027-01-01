@@ -40,6 +40,8 @@ priv fn permission_level(kind: str, config: hostdb.J) -> u64 {
     std.num.min(level, match sandbox { "danger-full-access" => FULL, "workspace-write" => EDIT, _ => ASK })
 }
 
+pub fn delegated_read_only(kind: str, config: hostdb.J) -> bool { permission_level(kind, config) == READ }
+
 pub fn delegated_config(parent: str, config: hostdb.J, child: str, requested: hostdb.J, read_only: bool)
     -> Result<hostdb.J, str> {
     let out = hostdb.J.object()
@@ -51,6 +53,9 @@ pub fn delegated_config(parent: str, config: hostdb.J, child: str, requested: ho
     }
     let held = permission_level(parent, config)
     let level = if read_only { READ } else { held }
+    if level == READ {
+        for key in ["browserMcp", "chromeMcp", "computerUse"] { out.drop(key) }
+    }
     let id = base_provider(child)
     let refused = "The selected agent cannot be limited to this thread's permissions."
     if parent == child && held == level && config.str_at("approvalPolicy").is_some() &&
@@ -91,8 +96,14 @@ test "delegation caps parent sandbox and rejects an unrepresentable read-only ch
     let request = hostdb.record([("approvalPolicy", .Str("never")), ("sandboxMode", .Str("danger-full-access"))])
     let .Ok(edit) = delegated_config("codex", source, "claude", request, false) else { assert false; return }
     assert edit.is_text("approvalPolicy", "acceptEdits")
+    source.set("computerUse", .Bool(true))
+    source.set("browserMcp", .Bool(true))
+    source.set("chromeMcp", .Bool(true))
     let .Ok(read) = delegated_config("codex", source, "codex", request, true) else { assert false; return }
     assert read.is_text("sandboxMode", "read-only")
+    assert !read.has("computerUse") && !read.has("chromeMcp") && !read.has("browserMcp")
+    let .Ok(inherited) = delegated_config("codex", read, "codex", request, false) else { assert false; return }
+    assert delegated_read_only("codex", inherited) && !inherited.has("computerUse")
     assert delegated_config("codex", source, "pi", request, true).is_err()
     assert delegated_config("claude", edit, "pi", request, false).is_err()
 }

@@ -1,0 +1,46 @@
+namespace hostd_durable
+
+priv const MEMORY_POLICY_CHANGED: str = "Memory settings changed during capture."
+
+// The authoritative settings file can predate its database mirror. Capture
+// both revisions while reading the file, then release both locks before
+// parsing any JSON or processing the first row.
+priv struct CapturePolicy {
+    version: i64
+    mirrored: Option<str>
+    settings: hostdb.J
+}
+
+priv fn capture_policy(svc: DurableServices) -> Result<CapturePolicy, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let snapshot: Result<(str, i64, Option<str>), str> = svc.settings.with_mutex { mut sa => svc.db.with_mutex { mut db => {
+        let .Ok((raw, version)) = sa.read(mut db) else { return .Err("Unreadable memory settings.") }
+        let .Ok(mirrored) = try db.conn_handle().stored_state(hostd_db.SETTINGS_VERSION_KEY) else {
+            return .Err("Unreadable memory settings revision.")
+        }
+        .Ok((raw, version, mirrored))
+    } } }
+    let (raw, version, mirrored) = snapshot?
+    let .Some(doc) = hostdb.read_json(raw) else { return .Err("Unreadable memory settings.") }
+    let settings = hostdb.record([("memory", doc.lift("memory"))])
+    .Ok(CapturePolicy { version, mirrored, settings })
+}
+
+// Settings writes commit the mirror under this same DB mutex. Recheck
+// inside the lock to close the race between the revision read and a commit,
+// without reversing the settings -> DB lock order.
+priv fn memory_op(svc: DurableServices, policy: CapturePolicy, name: str, move params: hostdb.J)
+    -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    if (svc.shutdown.with_mutex { mut stop => stop }) { return .Err("Host stopping.") }
+    if (svc.settings.with_mutex { mut sa => sa.version }) != policy.version { return .Err(MEMORY_POLICY_CHANGED) }
+    svc.db.with_mutex { mut db => {
+        let .Ok(current) = try db.conn_handle().stored_state(hostd_db.SETTINGS_VERSION_KEY) else {
+            return .Err("Unreadable memory settings revision.")
+        }
+        if current != policy.mirrored { return .Err(MEMORY_POLICY_CHANGED) }
+        match db.exec_op_code(name, move params) {
+            .Ok(result) => .Ok(result),
+            .Err((_, message)) => .Err(message),
+        }
+    } }
+}

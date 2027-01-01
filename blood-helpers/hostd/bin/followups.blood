@@ -169,6 +169,11 @@ priv fn follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: sup
                 return .Ok(.None)
             }
             let .Some(gen) = svc.active_generation(s.thread) else { return .Err(invalid("Session unavailable.")) }
+            // A provider waiting for an approval may not process its
+            // interrupt until the outstanding request receives an answer.
+            if !cancel_pending_requests(ctx, mut svc, mut s, true) {
+                return .Err(failed("Could not cancel pending requests before steering."))
+            }
             let .Ok(cancel) = svc.interrupt(s.thread, gen) else { return .Err(invalid("Cannot interrupt session.")) }
             if cancel is .Some(line) && !queue_frame(mut s, line) { return .Err(failed("Input queue full.")) }
             s.interrupting = true

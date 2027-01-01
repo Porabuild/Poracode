@@ -194,9 +194,9 @@ priv fn tuple_key(row: hostdb.J) -> str {
         if value.as_array() is .Some(items) {
             let ids: Vec<str> = []
             for item in items { ids.push((item.as_str() ?? "").to_owned()) }
-            fields.push(join_strs(ids.view_of(), ","))
+            fields.push(std.text.join(ids, ","))
         } else if value.is_bool() { fields.push(value.serde()) }
         else { fields.push((value.as_str() ?? "").to_owned()) }
     }
-    js_order(join_strs(fields.view_of(), ","))
+    js_order(std.text.join(fields, ","))
 }

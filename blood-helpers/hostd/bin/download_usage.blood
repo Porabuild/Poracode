@@ -64,6 +64,8 @@ test "usage validates private JSON frames, credentials, byte caps and redirect o
     let .Ok((req, limit)) = usage_plan(doc, 0) else { assert false; return }
     assert limit == 10 && req.deadline == 250000000 && req.body == .Some([0u8, 255u8])
     assert transfer_redirect(req, "/again").is_ok()
+    assert transfer_loopback("[0:0:0:0:0:0:0:1]") && transfer_loopback("[::1]") && !transfer_loopback("[::2]")
+    assert proxy_error(true) == "proxy-config" && proxy_error(false) == "invalid-proxy"
     assert transfer_redirect(req, "http://127.0.0.1:8124/other") is .Err("cross-origin-redirect-disallowed")
     for url in ["http://usage.example/read", "https://user:pass@usage.example/read", "https://usage.example/#secret", "http://0127.0.0.1"] {
         assert transfer_url(url, false).is_err()

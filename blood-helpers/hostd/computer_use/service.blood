@@ -149,7 +149,8 @@ pub fn rpc_refresh_locked_status(s: ComputerUseService, now_ms: u64) -> str
 pub fn rpc_prepare_locked_uninstall(s: ComputerUseService, now_ms: u64) -> str
     needs { std.sys.Fs, hostd_core.FsNative, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
     let active_opt = s.locked_use.with_mutex { mut lu => {
-        lu.flags.enabled = false
+        let flags = LockedUseFlags { dim_display: lu.flags.dim_display }
+        lu.set_flags(flags)
         lu.active_thread.clone()
     } }
     if active_opt is .Some(tid) {

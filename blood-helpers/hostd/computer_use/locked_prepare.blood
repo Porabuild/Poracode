@@ -1,0 +1,95 @@
+namespace hostd_computer_use
+
+// An informational note may accompany a permitted action. Cancellation
+// instead vetoes the entire action, including any vision capture.
+pub enum LockedUsePreparation {
+    Proceed(Option<str>)
+    Cancelled
+}
+
+priv fn still_eligible(s: LockedUseState, tid: str, revision: u64) -> bool {
+    s.thread_rev(tid) == revision && s.is_eligible(tid)
+}
+
+priv fn finish_preparation(
+    lu: std.sync.Shared<std.sync.Mutex<LockedUseState>>, driver: DriverClient,
+    tid: str, revision: u64, outcome: str, stage: Option<str>, now_ms: u64
+) -> LockedUsePreparation needs { std.sys.Fs, hostd_core.FsNative, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let unlocked = outcome == "unlocked" || outcome == "already_active"
+    let note = format_locked_use_note(outcome, stage)
+    // Commit the active owner and test the revision under the same lock.
+    let accepted = lu.with_mutex { mut s => {
+        if !still_eligible(s, tid, revision) { return false }
+        if unlocked {
+            s.active_thread = .Some(tid.clone())
+            s.last_activity_ms = now_ms
+            s.paused = false
+            s.clear_turn_note(tid)
+        } else if outcome == "paused" {
+            s.paused = true
+        }
+        if note is .Some(n) { s.set_turn_note(tid, n) }
+        true
+    } }
+    if accepted { return .Proceed(note) }
+    if unlocked && !locked_use_end(lu, driver, tid, "cancelled", now_ms) { driver.dispose() }
+    .Cancelled
+}
+
+pub fn locked_use_prepare(
+    lu_shared: std.sync.Shared<std.sync.Mutex<LockedUseState>>,
+    driver: DriverClient,
+    thread_id: str,
+    tool_name: str,
+    now_ms: u64
+) -> LockedUsePreparation needs { std.sys.Fs, hostd_core.FsNative, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    if LOCKED_USE_EXEMPT_TOOLS.contains(tool_name) { return .Proceed(.None) }
+    let (eligible, dim, rev_before, existing_note) = lu_shared.with_mutex { mut s => {
+        (s.is_eligible(thread_id), s.flags.dim_display, s.thread_rev(thread_id), s.turn_note(thread_id))
+    } }
+    if !eligible { return .Proceed(.None) }
+    if existing_note.is_some() { return .Proceed(existing_note) }
+    if !is_valid_helper_thread_id(thread_id) {
+        write_audit(lu_shared, LockedUseAuditEvent {
+            at: hostd_core.now_iso(now_ms), thread_id: thread_id.clone(),
+            event: "begin", outcome: "unavailable", stage: .Some("invalid_thread_id"),
+        })
+        return finish_preparation(lu_shared, driver, thread_id, rev_before, "unavailable", .Some("invalid_thread_id"), now_ms)
+    }
+    let installed = locked_use_status(lu_shared, false, now_ms).installed
+    if !(lu_shared.with_mutex { mut s => still_eligible(s, thread_id, rev_before) }) { return .Cancelled }
+    if !installed { return .Proceed(.None) }
+    let status = driver.call("locked_use_status", hostdb.J.object(), true)
+    if status is .Ok(doc) && doc.is_true("active") {
+        return finish_preparation(lu_shared, driver, thread_id, rev_before, "already_active", .None, now_ms)
+    }
+    if !(lu_shared.with_mutex { mut s => still_eligible(s, thread_id, rev_before) }) { return .Cancelled }
+    if !(status is .Ok(doc) && doc.is_true("screenLocked")) { return .Proceed(.None) }
+    let params = hostdb.J.object()
+    params.set_text("threadId", thread_id)
+    params.set("dimDisplay", .Bool(dim))
+    params.set_text("overlayTitle", LOCKED_USE_OVERLAY_TITLE)
+    params.set_text("overlaySubtitle", LOCKED_USE_OVERLAY_SUBTITLE)
+    let res = driver.call("locked_use_begin", params, true)
+    let (outcome, stage): (str, Option<str>) = match res {
+        .Ok(doc) => (doc.owned_at("outcome") ?? "failed", doc.owned_at("stage")),
+        .Err(_) => ("failed", .Some("driver_error")),
+    }
+    write_audit(lu_shared, LockedUseAuditEvent {
+        at: hostd_core.now_iso(now_ms), thread_id: thread_id.clone(),
+        event: "begin", outcome: outcome.clone(), stage: stage.clone(),
+    })
+    finish_preparation(lu_shared, driver, thread_id, rev_before, outcome, stage, now_ms)
+}
+
+// A global interrupt may invalidate the dispatch generation without changing
+// this thread's revision. Retire a completed unlock before returning to MCP.
+priv fn cancel_prepared_action(
+    lu: std.sync.Shared<std.sync.Mutex<LockedUseState>>, driver: DriverClient,
+    thread_id: Option<str>, now_ms: u64
+) -> DispatchOutcome needs { std.sys.Fs, hostd_core.FsNative, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    if thread_id is .Some(tid) && (lu.with_mutex { mut s => s.active_thread == thread_id }) {
+        if !locked_use_end(lu, driver, tid, "cancelled", now_ms) { driver.dispose() }
+    }
+    interrupted_action()
+}

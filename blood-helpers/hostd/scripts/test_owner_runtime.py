@@ -64,11 +64,28 @@ def run(binary):
             assert git("config", "branch.topic/a.poracodeSource") == "main"
             assert (checkout / ".env").read_text() == (checkout / "secret/.env").read_text() == "fixture"
             assert not (checkout / "node_modules").exists()
+            # A nonempty destination makes Git reject the checkout after the
+            # branch and both ownership markers have been created.
+            blocked = profile.parent / "occupied"
+            blocked.mkdir()
+            (blocked / "preserve").write_text("unchanged")
+            job.update(branch="topic/rollback", path=str(blocked))
+            client.call("/api/git/call", body, expected=(400, 409, 422))
+            assert (blocked / "preserve").read_text() == "unchanged"
+            assert not git("branch", "--list", "topic/rollback")
+            for key in ("poracodeOwner", "poracodeSource"):
+                absent = sp.run(["git", "config", "--local", "--get", "branch.topic/rollback." + key],
+                                env=env, cwd=repo, capture_output=True)
+                assert absent.returncode == 1, key
+            assert git("config", "branch.topic/a.poracodeOwner") == "test-owner"
+            job.update(path=str(profile.parent / "second checkout"))
+            client.call("/api/git/call", body)
+            assert git("config", "branch.topic/rollback.poracodeSource") == "main"
             git("commit", "--allow-empty", "-qm", "advance")
             job.update(branch="topic/b", path=str(profile.parent / "refused"))
             client.call("/api/git/call", body, expected=(400, 409, 422))
             assert "topic/b" not in git("branch", "--list")
-    print("PASS owner flags, verified helper metrics, RSS, owned checkout and stale source refusal")
+    print("PASS owner flags, verified helper metrics, RSS, owned checkout, failed-add rollback, retry and stale source refusal")
 
 
 if __name__ == "__main__":

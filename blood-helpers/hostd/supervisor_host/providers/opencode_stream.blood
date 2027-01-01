@@ -32,7 +32,12 @@ priv struct StreamRequest {
     body: str = ""
 }
 
+priv fn begins_turn(req: StreamRequest) -> bool {
+    req.method == "POST" && req.ticket.is_none() && req.path.ends_with("/prompt")
+}
+
 priv struct Exchange {
+    begins_turn: bool = false
     ticket: Option<str> = .None
     fd: i64 = -1
     deadline: u64 = 0
@@ -91,7 +96,7 @@ priv fn start_exchange(port: u16, password: str, now: u64, req: StreamRequest) -
     needs { StreamSocket } {
     let fd = StreamSocket.connect_local(port)
     if fd < 0 { return .Err("Cannot connect to the local provider server.") }
-    .Ok(Exchange { fd, ticket: req.ticket.clone(), output: stream_request_bytes(port, password, req), deadline: now + 15000 })
+    .Ok(Exchange { fd, begins_turn: begins_turn(req), ticket: req.ticket.clone(), output: stream_request_bytes(port, password, req), deadline: now + 15000 })
 }
 
 priv fn consume_exchange(mut ex: Exchange, input: [u8], events: bool) -> Result<(), str> {
@@ -173,7 +178,12 @@ pub fn ProviderStream.pump(mut stream: ProviderStream, lines: Vec<str>, frames: 
     stream.admit(frames)?
     if std.mem.replace(mut stream.recovery, .None) is .Some(repair) {
         let finished = false
-        defer { if !finished { stream.recovery = .Some(move repair) } }
+        defer {
+            if finished {
+                // A new turn can supersede an in-flight snapshot read.
+                if repair.read.fd >= 0 { hostd_transport.NetNative.tcp_close(repair.read.fd) }
+            } else { stream.recovery = .Some(move repair) }
+        }
         if now >= repair.until { return .Err("Provider event recovery timed out.") }
         if now < repair.after { return .Ok([]) }
         if stream.events.fd < 0 {
@@ -188,13 +198,14 @@ pub fn ProviderStream.pump(mut stream: ProviderStream, lines: Vec<str>, frames: 
             }
             if stream.events.body.is_none() { return .Ok([]) }
         }
-        // A prompt queued during an outage still belongs to the next turn.
-        // Do not recover the preceding answer into that new turn.
-        for request in stream.pending {
-            if request.path.ends_with("/prompt") && request.ticket.is_none() {
-                finished = true
-                return .Ok([])
-            }
+        // The previous answer is still the latest snapshot until the new
+        // prompt has been accepted. A steer stays on the current turn.
+        let queued = for request in stream.pending {
+            if begins_turn(request) { break true }
+        } else { false }
+        if queued || stream.command.begins_turn {
+            finished = true
+            return .Ok([])
         }
         let .Some(sid) = stream.session else { return .Err("Missing provider session.") }
         let snapshot = repair_stream(mut repair, stream.port, stream.password, sid, mut scratch, now)?

@@ -24,7 +24,9 @@ pub fn SupervisorBridge.call(
             .Err(message) => .ReplyError { message },
         }
     }
-    let (procedure, body) = owner_command(req)
+    let .Some((procedure, body)) = owner_command(req) else {
+        return .ReplyError { message: "Unsupported durable supervisor request." }
+    }
     match hostd_repositories.call_owner(queue, procedure, body) {
         .Ok(value) => {
             if req is .CloseThreadConfirmed { .. } && value.is_bool() {
@@ -42,8 +44,10 @@ pub fn SupervisorBridge.call(
 
 priv fn thread_arg(id: str) -> hostdb.J { hostdb.record([("threadId", .string(id))]) }
 
-priv fn owner_command(req: SupervisorCall) -> (str, hostdb.J) {
-    match req {
+// Only route procedures accepted by dispatch_job. Scheduled shells, for
+// example, must use the owner's schedule reservation, never a raw command.
+priv fn owner_command(req: SupervisorCall) -> Option<(str, hostdb.J)> {
+    let pair = match req {
         .GetAgentStatuses { wsl_distros } => ("getAgentStatuses", hostdb.record([("wslDistros", .strings(wsl_distros.view_of()))])),
         .StartThread { payload } => ("startThread", payload.clone()),
         .SendThreadInput { payload } => ("sendThreadInput", payload.clone()),
@@ -54,49 +58,13 @@ priv fn owner_command(req: SupervisorCall) -> (str, hostdb.J) {
             body.set("waitForStart", .Bool(wait_for_start))
             ("closeThreadConfirmed", body)
         },
-        .StartShell { request, command, marker } => {
-            let body = request.clone()
-            body.set_text("shellId", request.text_at("id"))
-            body.set_text("command", command)
-            body.set_text("marker", marker)
-            ("startShell", body)
-        },
         .ReadTerminalSnapshot { shell_id } => ("readTerminalSnapshot", thread_arg(shell_id)),
         .CloseShell { shell_id } => ("closeThread", thread_arg(shell_id)),
-        .GenerateTitle { payload } => ("generateTitle", payload.clone()),
-        .GenerateMemoryText { payload } => ("generateMemoryText", payload.clone()),
-        .CancelMemoryText => ("cancelMemoryText", hostdb.J.object()),
-        .EvaluateScheduleCompletion { payload } => ("evaluateScheduleCompletion", payload.clone()),
-        .CancelScheduleCompletionEvaluation { id } => ("cancelScheduleCompletionEvaluation", hostdb.record([("id", .string(id))])),
         .GitStatus { payload } => ("getGitStatus", payload.clone()),
         .GitProjectSnapshot { payload } => ("gitProjectSnapshot", payload.clone()),
-        .GitFetch { payload } => ("gitFetch", payload.clone()),
-        .GitPull { payload } => ("gitPull", payload.clone()),
         .GitListWorktrees { payload } => ("gitListWorktrees", payload.clone()),
         .GitAddWorktree { payload } => ("gitAddWorktree", payload.clone()),
-        .GitRemoveWorktree { payload } => ("gitRemoveWorktree", payload.clone()),
-        .GitWorktreeSourceBranch { payload } => ("gitWorktreeSourceBranch", payload.clone()),
-        .GitReconcileTrackingRef { payload } => ("gitReconcileTrackingRef", payload.clone()),
-        .ForgeGetPrForBranch { payload } => ("forgeGetPrForBranch", payload.clone()),
-        .ForgeGetPrDetails { payload } => ("forgeGetPrDetails", payload.clone()),
-        .ForgeGetPrReviewComments { payload } => ("forgeGetPrReviewComments", payload.clone()),
-        .ForgeMergePrAtHead { payload } => ("forgeMergePrAtHead", payload.clone()),
-        .GhPollPullRequests { payload } => ("ghPollPullRequests", payload.clone()),
-        .GhGetPrDetails { payload } => ("ghGetPrDetails", payload.clone()),
-        .GhGetPrFiles { payload } => ("ghGetPrFiles", payload.clone()),
-        .GhGetPrDiff { payload } => ("ghGetPrDiff", payload.clone()),
-        .GhGetPrReviewComments { payload } => ("ghGetPrReviewComments", payload.clone()),
-        .MakeScheduledFolder { project_id, repositories, thread_id } => {
-            let body = thread_arg(thread_id)
-            body.set_text("projectId", project_id)
-            if repositories is .Some(items) { body.set("repositories", items.clone()) }
-            ("makeScheduledFolder", body)
-        },
-        .RemoveThreadFolder { folder_path, reason } => ("removeThreadFolder", hostdb.record([("folderPath", .string(folder_path)), ("reason", .string(reason))])),
-        .CompleteWorktree { project_id, path } => ("completeWorktree", hostdb.record([("projectId", .string(project_id)), ("path", .string(path))])),
-        .StartRepositorySetups { project, path } => ("startRepositorySetups", hostdb.record([("project", project.clone()), ("path", .string(path))])),
-        .RunWorktreeScript { location, script } => ("runWorktreeScript", hostdb.record([("location", location.clone()), ("script", .string(script))])),
-        .FlushRuntimeEvents { thread_id } => ("flushRuntimeEvents", thread_arg(thread_id)),
-        .StopGitBackground => ("stopGitBackground", hostdb.J.object()),
+        _ => return .None,
     }
+    .Some(pair)
 }

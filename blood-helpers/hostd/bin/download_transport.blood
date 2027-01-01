@@ -1,7 +1,11 @@
 namespace hostd_bin
 
 priv fn transfer_loopback(host: str) -> bool {
-    if host == "localhost" || host == "[::1]" { return true }
+    if host == "localhost" { return true }
+    if host.starts_with("[") && host.ends_with("]") {
+        let .Ok(address) = (try std.sys.Ipv6Addr.parse(host[1..host.len()-1])) else { return false }
+        return address == std.sys.Ipv6Addr.LOCALHOST
+    }
     let .Some((a, b, c, d)) = parse_ipv4_octets(host) else { return false }
     a == 127 && host == "$a.$b.$c.$d"
 }
@@ -41,6 +45,10 @@ priv fn transfer_redirect(req: TransferRequest, location: str) -> Result<hostd_r
     .Ok(next)
 }
 
+priv fn proxy_error(artifact: bool) -> str {
+    if artifact { "proxy-config" } else { "invalid-proxy" }
+}
+
 priv fn connect_transfer(req: TransferRequest) -> Result<hostd_transport.Conn, str>
     needs { std.sys.Clock, std.sys.Env, hostd_transport.NetNative } {
     let url = req.url
@@ -54,7 +62,7 @@ priv fn connect_transfer(req: TransferRequest) -> Result<hostd_transport.Conn, s
         let bypass = non_empty_env("NO_PROXY")
         if bypass.is_none() { bypass = non_empty_env("no_proxy") }
         let target = std.url.parse("https://${hostd_remote_http_bridge.host_header_value(url)}/") catch { _ => return .Err("invalid-url") }
-        let config = forge_http.proxy_for(target, proxy, bypass) catch { _ => return .Err("proxy-config") }
+        let config = forge_http.proxy_for(target, proxy, bypass) catch { _ => return .Err(proxy_error(req.artifact)) }
         if config is .Some(p) && !p.is_no_proxy(url.host) && proxy is .Some(endpoint) {
             return transfer_tunnel(req, endpoint, timeout)
         }
@@ -74,12 +82,12 @@ priv fn connect_transfer(req: TransferRequest) -> Result<hostd_transport.Conn, s
 // the configured proxy cannot be used. TLS still verifies the original host.
 priv fn transfer_tunnel(req: TransferRequest, endpoint: str, timeout: i32) -> Result<hostd_transport.Conn, str>
     needs { std.sys.Clock, hostd_transport.NetNative } {
-    let proxy = std.url.parse(endpoint) catch { _ => return .Err("proxy-config") }
-    if proxy.scheme != "http" { return .Err("proxy-config") }
+    let proxy = std.url.parse(endpoint.trim()) catch { _ => return .Err(proxy_error(req.artifact)) }
+    if proxy.scheme != "http" { return .Err(proxy_error(req.artifact)) }
     let auth = ""
     if !proxy.userinfo.is_empty() {
         let decoded = ""
-        std.enc.push_percent_decode(mut decoded, proxy.userinfo) catch { _ => return .Err("proxy-config") }
+        std.enc.push_percent_decode(mut decoded, proxy.userinfo) catch { _ => return .Err(proxy_error(req.artifact)) }
         auth = "Proxy-Authorization: Basic ${std.enc.base64_str(std.bytes.of_str(decoded), .Standard)}\r\n"
     }
     let target = "${req.url.host}:${req.url.port}"

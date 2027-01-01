@@ -64,3 +64,13 @@ test "detached device launcher rejects relative commands, nonstring arguments an
     request.set("args", .Arr([.Str("x\0y")]))
     assert device_args(request) is .Err(_)
 }
+
+test "device status refuses zero and negative process selectors" {
+    provide { DeviceStatus } {
+        for child in [0i64, -1i64, -3i64] {
+            assert DeviceStatus.pid(child) == 0
+            assert DeviceStatus.status(child, 0) == -2
+            assert DeviceStatus.status(child, 1) == -2
+        }
+    }
+}

@@ -1,5 +1,7 @@
 namespace hostd_bin
 
+priv const WORKTREE_ADD_MS: u64 = hostd_repositories.WORKTREE_ADD_MS
+
 priv fn worktree_args(body: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
     let path = body.text_at("path")
     let branch = body.text_at("branch")
@@ -41,7 +43,7 @@ priv fn start_worktree(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut p
             return .Err(failed("A checkout is already being created in this repository."))
         }
     }
-    let request = hostdb.record([("git", .Str(git)), ("cwd", .Str(cwd.clone())), ("payload", job.payload.clone())])
+    let request = hostdb.record([("git", .Str(git)), ("cwd", .Str(cwd.clone())), ("deadline", .unsigned(job.deadline)), ("payload", job.payload.clone())])
     let cmd = std.sys.command(image)
     cmd.cwd = ctx.root.clone()
     cmd.args = ["--internal-add-worktree"]
@@ -65,24 +67,87 @@ priv fn complete_worktree(ctx: hostd_http_v3.ServerContext, mut s: Session, line
     s.ticket = 0
 }
 
-priv struct CheckoutGit { exe: str, root: str, env: Vec<(str, str)> }
+priv struct CheckoutGit { exe: str, root: str, env: Vec<(str, str)>, deadline: u64 }
+
+priv fn checkout_timeout(args: Vec<str>, deadline: u64, now: u64) -> u64 {
+    let adding = args.len() >= 2 && args[0] == "worktree" && args[1] == "add"
+    // Preserve time for checking branch ownership and rolling back a failed
+    // checkout before the caller's hard deadline terminates the child.
+    let available = deadline.saturating_sub(now).saturating_sub(if adding { 2000 } else { 100 })
+    std.num.min(available, if adding { WORKTREE_ADD_MS } else { 10000u64 })
+}
 
 priv fn checkout_git(g: CheckoutGit, args: Vec<str>) -> Result<str, str>
     needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let result = checkout_output(g, args, false)?
+    .Ok(result ?? "")
+}
+
+priv fn checkout_output(g: CheckoutGit, args: Vec<str>, allow_missing: bool) -> Result<Option<str>, str>
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let timeout = checkout_timeout(args, g.deadline, hostd_core.now_unix_ms())
+    if timeout == 0 { return .Err("Worktree request deadline expired.") }
     let env: Map<str, str> = Map.new()
     env.insert("GIT_TERMINAL_PROMPT", "0")
-    let out = supervisor_host_core.run_command_bounded_with_base(g.exe, args, .Some(g.root.clone()), g.env, env, 10000)?
+    let out = supervisor_host_core.run_command_bounded_with_base(g.exe, args, .Some(g.root.clone()), g.env, env, timeout)?
     if out.timed_out { return .Err("Git timed out. Check the checkout before retrying.") }
+    if allow_missing && out.exit == .Code(1) { return .Ok(.None) }
     if out.exit != .Code(0) { return .Err(supervisor_host_workspace.redact_git_error(std.text.from_utf8_lossy(out.stderr))) }
     if out.stdout.len() >= 4194304 { return .Err("Git result too large.") }
-    .Ok(std.text.from_utf8(out.stdout) catch { _ => return .Err("Invalid file path encoding.") })
+    .Ok(.Some(std.text.from_utf8(out.stdout) catch { _ => return .Err("Invalid file path encoding.") }))
+}
+
+priv struct OwnedCheckout {
+    branch: str
+    oid: str
+    token: str
+    source: str
+}
+
+priv fn checkout_metadata(g: CheckoutGit, key: str) -> Result<Option<str>, str>
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    checkout_output(g, ["config", "--local", "--null", "--get-all", key.clone()], true)
+}
+
+// A hook can fail *after* registration, and another process may have
+// advanced the ref or replaced its ownership. Preserve those checkouts.
+priv fn rollback_checkout(g: CheckoutGit, owned: OwnedCheckout, recorded: u64) -> Result<(), str>
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let branch = owned.branch
+    let name = "refs/heads/$branch"
+    let owner_key = "branch.$branch.poracodeOwner"
+    let source_key = "branch.$branch.poracodeSource"
+    let listing = checkout_git(g, ["worktree", "list", "--porcelain", "-z"])?
+    for field in listing.split("\0") {
+        if field == "branch $name" { return .Err("The branch is checked out.") }
+    }
+    if recorded >= 1 && checkout_metadata(g, owner_key)? != .Some("${owned.token}\0") {
+        return .Err("The branch owner changed.")
+    }
+    if recorded == 2 && checkout_metadata(g, source_key)? != .Some("${owned.source}\0") {
+        return .Err("The branch source changed.")
+    }
+    let _ = checkout_git(g, ["update-ref", "--no-deref", "-d", name, owned.oid.clone()])?
+    let failed_owner = recorded >= 1 && checkout_git(g, ["config", "--local", "--fixed-value", "--unset", owner_key, owned.token.clone()]).is_err()
+    let failed_source = recorded == 2 && checkout_git(g, ["config", "--local", "--fixed-value", "--unset", source_key, owned.source.clone()]).is_err()
+    if failed_owner || failed_source { return .Err("The branch was removed but its metadata could not be cleared.") }
+    .Ok(())
+}
+
+priv fn checkout_failure(g: CheckoutGit, owned: OwnedCheckout, recorded: u64, reason: str) -> str
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    match rollback_checkout(g, owned, recorded) {
+        .Ok(()) => reason.clone(),
+        .Err(detail) => "$reason Rollback incomplete for ${owned.branch}: $detail",
+    }
 }
 
 priv fn worktree_job() -> Result<hostdb.J, str>
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native, hostd_core.FsNative } {
     let input = read_document(4194304)?
     let body = input.copy_at("payload")
-    let g = CheckoutGit { exe: input.text_at("git"), root: input.text_at("cwd"), env: supervisor_host_core.capture_filtered_child_env() }
+    let g = CheckoutGit { exe: input.text_at("git"), root: input.text_at("cwd"), env: supervisor_host_core.capture_filtered_child_env(),
+        deadline: input.unsigned_at("deadline") ?? hostd_core.now_unix_ms().saturating_add(WORKTREE_ADD_MS) }
     let args = match worktree_args(body) { .Ok(a) => a, .Err(e) => return .Err(e.message) }
     let branch = body.text_at("branch")
     let path = body.text_at("path")
@@ -97,20 +162,35 @@ priv fn worktree_job() -> Result<hostdb.J, str>
         let zero = if oid.len() == 40 { "0000000000000000000000000000000000000000" }
             else { "0000000000000000000000000000000000000000000000000000000000000000" }
         let name = "refs/heads/$branch"
-        let _ = checkout_git(g, ["update-ref", "--create-reflog", "-m", "poracode experiment owner $token", name.clone(), oid.clone(), zero])?
-        if checkout_git(g, ["config", "--local", "branch.$branch.poracodeOwner", token]).is_err()
-            || checkout_git(g, ["config", "--local", "branch.$branch.poracodeSource", source.clone()]).is_err() {
-            if checkout_git(g, ["update-ref", "-d", name, oid]).is_err() {
-                return .Err("Could not record ownership. The branch changed and was preserved.")
-            }
-            let _ = checkout_git(g, ["config", "--local", "--unset", "branch.$branch.poracodeOwner"])
-            return .Err("Could not record worktree ownership.")
+        let owned = OwnedCheckout { branch: branch.clone(), token: token.clone(), oid: oid.clone(), source: source.clone() }
+        if checkout_metadata(g, "branch.$branch.poracodeOwner")?.is_some() ||
+            checkout_metadata(g, "branch.$branch.poracodeSource")?.is_some() {
+            return .Err("Worktree branch metadata already exists.")
         }
+        let _ = checkout_git(g, ["update-ref", "--no-deref", "--create-reflog", "-m", "poracode experiment owner $token", name, oid.clone(), zero])?
+        if checkout_git(g, ["config", "--local", "branch.$branch.poracodeOwner", token]).is_err() {
+            return .Err(checkout_failure(g, owned, 0, "Could not record worktree ownership."))
+        }
+        if checkout_git(g, ["config", "--local", "branch.$branch.poracodeSource", source.clone()]).is_err() {
+            return .Err(checkout_failure(g, owned, 1, "Could not record worktree source."))
+        }
+        if checkout_git(g, args) is .Err(reason) { return .Err(checkout_failure(g, owned, 2, reason)) }
+    } else {
+        let _ = checkout_git(g, args)?
     }
-    let _ = checkout_git(g, args)?
     if !source.is_empty() && !body.has("ownerToken") {
         let _ = checkout_git(g, ["config", "--local", "branch.$branch.poracodeSource", source])?
     }
     if !specs.is_empty() { copy_ignored(g, path, specs)? }
     .Ok(hostdb.record([("path", .Str(path))]))
+}
+
+test "worktree add uses the four minute budget without exceeding the caller deadline" {
+    let args: Vec<str> = ["worktree", "add", "--", "/checkout", "topic"]
+    assert hostd_repositories.request_deadline("gitAddWorktree", 1000) == 241000
+    assert hostd_repositories.request_deadline("gitStage", 1000) == 16000
+    assert checkout_timeout(args, 300000, 1000) == 240000
+    assert checkout_timeout(args, 16000, 1000) == 13000
+    assert checkout_timeout(args, 1000, 1000) == 0
+    assert checkout_timeout(["config", "--local"], 300000, 1000) == 10000
 }

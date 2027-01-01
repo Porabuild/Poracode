@@ -28,15 +28,23 @@ priv fn safe_ignored_file(rel: str) -> bool {
     true
 }
 
+// Git returns slash-separated index names on every OS. Each component
+// must use the native separator before the canonical open on Windows.
+priv fn ignored_path(root: str, parts: Vec<str>) -> str {
+    let path = root.clone()
+    for part in parts { path = hostd_core.join_host(path, part) }
+    path
+}
+
 priv fn copy_one(src: str, dest: str, rel: str) -> bool needs { std.sys.Fs, hostd_core.FsNative } {
-    let source = hostd_core.join_host(src, rel)
-    let target = hostd_core.join_host(dest, rel)
+    let dirs = rel.split("/")
+    let source = ignored_path(src, dirs)
+    let target = ignored_path(dest, dirs)
     let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(source), hostd_core.OPEN_CANONICAL | hostd_core.OPEN_READ)
     if fd < 0 { return false }
     defer { let _ = hostd_core.FsNative.close(fd) }
     let .Some(info) = hostd_core.fstat_info(fd) else { return false }
     if !info.is_file() || info.nlink != 1 { return false }
-    let dirs = rel.split("/")
     let current = dest.clone()
     for i in 0..dirs.len()-1 {
         current = hostd_core.join_host(current, dirs[i])
@@ -84,6 +92,12 @@ test "worktree copy confines patterns and never selects dependency trees" {
     assert !safe_ignored_file("a/.git/config")
     assert !safe_ignored_file("a/Node_Modules/p/key")
     assert safe_ignored_file("dir/my config.env")
+    let parts = "nested/dir/my config.env".split("/")
+    if std.os.target() is .Windows {
+        assert ignored_path("C:\\repo", parts) == "C:\\repo\\nested\\dir\\my config.env"
+    } else {
+        assert ignored_path("/repo", parts) == "/repo/nested/dir/my config.env"
+    }
     assert copy_specs(hostdb.record([("copyIgnoredPatterns", .strings([":(exclude)*"]))])).is_err()
     assert copy_specs(hostdb.record([("copyIgnoredPatterns", .strings([".env", "dir/"]))])).is_ok()
 }

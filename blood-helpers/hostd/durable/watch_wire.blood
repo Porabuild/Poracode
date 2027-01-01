@@ -1,0 +1,52 @@
+namespace hostd_durable
+
+// The writer retains JSON text for guarded replacements and returns the
+// database column names. Normalize before comparing scope or runtime keys.
+pub fn watch_wire(raw: hostdb.J) -> hostdb.J {
+    if !raw.is_object() { return raw.clone() }
+    let row = hostdb.J.object()
+    for (name, column) in [("projectId", "project_id"), ("prNumber", "pr_number"), ("headBranch", "head_branch"),
+        ("worktreePath", "worktree_path"), ("agentKind", "agent_kind"), ("lastCommentCursor", "last_comment_cursor"),
+        ("lastReviewCommentCursor", "last_review_comment_cursor"), ("lastReviewCursor", "last_review_cursor"),
+        ("lastCheckKey", "last_check_key"), ("activeThreadId", "active_thread_id"), ("lastError", "last_error"),
+        ("blockedReason", "blocked_reason")] {
+        let value = if raw.has(name) { raw.copy_at(name) } else { raw.copy_at(column) }
+        if value.is_null() && (name == "agentKind" || name == "worktreePath") { continue }
+        row.set(name, value)
+    }
+    row.set("watchEnabled", .Bool(raw.bool_at("watchEnabled") ?? (raw.int_at("watch_enabled") == .Some(1))))
+    row.set("autoMerge", .Bool(raw.bool_at("autoMerge") ?? (raw.int_at("auto_merge") == .Some(1))))
+    for (name, column) in [("config", "config"), ("reviewScope", "review_scope")] {
+        let stored = if raw.has(name) { raw.copy_at(name) } else { raw.copy_at(column) }
+        if stored.is_null() { continue }
+        let value = if stored.as_str() is .Some(text) { hostdb.read_json(text) ?? hostdb.J.Null } else { stored.clone() }
+        if name == "reviewScope" && value.int_at("version") != .Some(1) {
+            row.set("reviewScopeUnsupported", .Bool(true))
+        } else if !value.is_null() { row.set(name, value) }
+    }
+    if raw.is_true("reviewScopeUnsupported") { row.set("reviewScopeUnsupported", .Bool(true)) }
+    row
+}
+
+test "committed watch normalization preserves live repairs and merge receipts on same scope edits" {
+    let scope = hostdb.parse_json(r#"{"version":1,"forge":"github","host":"https://github.com","repository":"org/project","account":{"forge":"github","host":"https://github.com","login":"reader"}}"#)?
+    let raw = hostdb.parse_json(r#"{"project_id":"p","pr_number":2,"head_branch":"topic","watch_enabled":1,"auto_merge":1,"agent_kind":"agent","active_thread_id":"running","last_check_key":"forge-merge-v1:abc","last_comment_cursor":"a","last_review_comment_cursor":"b","last_review_cursor":"c"}"#)?
+    raw.set_text("review_scope", scope.serde())
+    raw.set_text("config", r#"{"model":"fixture","runtimeVariant":"structured"}"#)
+    let input = hostdb.parse_json(r#"{"projectId":"p","prNumber":2,"headBranch":"topic","watchEnabled":true,"autoMerge":true,"agentKind":"agent","config":{"model":"changed"}}"#)?
+    input.set("reviewScope", scope.clone())
+    let current = watch_wire(raw)
+    assert watch_wire(current).same(current)
+    let .Ok(saved) = reviewed_watch(current, input) else { assert false; return }
+    assert saved.is_text("lastCheckKey", "forge-merge-v1:abc") && saved.is_text("activeThreadId", "running")
+    assert saved.is_text("lastCommentCursor", "a") && saved.is_text("lastReviewCommentCursor", "b") && saved.is_text("lastReviewCursor", "c")
+    assert saved.copy_at("config").is_text("runtimeVariant", "structured")
+    input.set_text("headBranch", "changed")
+    let .Ok(moved) = reviewed_watch(current, input) else { assert false; return }
+    assert moved.copy_at("lastCheckKey").is_null() && moved.is_text("activeThreadId", "running")
+    scope.set("version", .Int(2))
+    raw.set_text("review_scope", scope.serde())
+    assert reviewed_watch(watch_wire(raw), input).is_err()
+    input.set("reviewScope", scope)
+    assert reviewed_watch(current, input).is_err()
+}

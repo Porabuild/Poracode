@@ -89,7 +89,7 @@ def run(binary: Path) -> None:
                 with closing(client.ws()) as ws:
                     client.call(path + "/command", {
                         "kind": "start", "worktreePath": str(repo), "projectId": project["id"],
-                        "agentKind": kind, "presentationMode": "gui", "config": {"model": "default"},
+                        "agentKind": kind, "presentationMode": "gui", "config": {"model": "default", "crossagentMcp": True},
                         "title": "Launch", "prompt": "verify",
                     })
                     expect_turn(ws, tid, expected)

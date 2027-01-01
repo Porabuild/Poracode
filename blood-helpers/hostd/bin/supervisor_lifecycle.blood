@@ -39,6 +39,7 @@ priv fn configure_supervisor(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
     needs { hostd_transport.NetNative, std.sys.Random, oscrypto.Native, std.sys.Clock, hostdb.Engine, std.sys.Fs } {
     let next = updated_environment(owner.search, job.payload)?
+    let incomplete = false
     if job.procedure == "restartSupervisor" {
         for key in owner.sessions.keys() {
             if !key.starts_with("session:") { continue }
@@ -47,14 +48,23 @@ priv fn configure_supervisor(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
             let close = job.clone()
             close.id = 0
             close.procedure = "closeThread"
-            close.payload = hostdb.record([("threadId", .Str(s.thread.clone()))])
+            close.payload = hostdb.record([("threadId", .Str(s.thread.clone())), ("terminalInstanceId", .Str(s.instance.clone()))])
             release_agent_resources(ctx, s)
-            let _ = control_session(ctx, mut owner, mut svc, close)?
+            if control_session(ctx, mut owner, mut svc, close).is_err() { incomplete = true }
         }
         ctx.bus.with_mutex { mut bus => { let _ = bus.publish("supervisor-reset", "{\"type\":\"supervisor-reset\"}") } }
     }
     owner.search = next
     owner.refresh_after = 0
     svc.runtime.config.sidecar_base_env = owner.search.inherited_env.clone()
+    if incomplete { return .Err(failed("Supervisor reset, but some sessions could not be retired.")) }
     .Ok(.Some(.Null))
+}
+
+priv fn settle_lost_executor(ctx: hostd_http_v3.ServerContext, s: Session) {
+    if s.goal is .Some(goal) { reply(ctx, goal.ticket, .Err(failed("Goal command interrupted."))) }
+    reply(ctx, s.retirement, .Ok(.Bool(false)))
+    if s.ticket != 0 {
+        reply(ctx, s.ticket, .Err(hostd_repositories.domain_err(503, "command_outcome_uncertain", "Execution could not be confirmed.")))
+    }
 }

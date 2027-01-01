@@ -249,6 +249,9 @@ pub fn dispatch_operation(
     if identity.is_disabled(name) {
         return .Err("Tool disabled by Poracode: $name")
     }
+    if name == "review_submit" && args.has("event") {
+        return dispatch_operation(state, env, name, legacy_review(args)?, identity)
+    }
     if state.find_tool(name) is .Some(s) {
         check_args_json(s.input_schema_json, args)?
     } else {

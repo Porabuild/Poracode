@@ -104,3 +104,18 @@ test "forge response readers preserve source heads and reject failed or changed 
         assert rest_response(req, result).is_none()
     }
 }
+
+test "credential scoping preserves deployment case and binds Azure organizations case-insensitively" {
+    let gitlab: Vec<(str, str)> = [("GITLAB_HOST", "HTTPS://GIT.EXAMPLE/Team/"), ("GITLAB_TOKEN", "test")]
+    let .Some(source) = resolve_source("git@git.example:Team/Org/Repo.git", gitlab) else { assert false; return }
+    assert source.is_text("host", "https://git.example/Team") && source.is_text("repository", "Org/Repo")
+    assert authorization(source, gitlab) == .Some("Bearer test")
+    assert resolve_source("git@git.example:team/Org/Repo.git", gitlab).is_none()
+    let azure: Vec<(str, str)> = [("AZURE_DEVOPS_ORG_SERVICE_URL", "HTTPS://Dev.Azure.Com/MixedOrg/"), ("AZURE_DEVOPS_EXT_PAT", "fixture")]
+    let .Some(org) = resolve_source("https://dev.azure.com/MixedOrg/Proj/_git/Repo", azure) else { assert false; return }
+    assert org.is_text("host", "https://dev.azure.com/MixedOrg") && authorization(org, azure).is_some()
+    let .Some(same) = resolve_source("git@ssh.dev.azure.com:v3/mixedorg/Proj/Repo", azure) else { assert false; return }
+    assert authorization(same, azure).is_some()
+    let .Some(other) = resolve_source("git@ssh.dev.azure.com:v3/OtherOrg/Proj/Repo", azure) else { assert false; return }
+    assert authorization(other, azure).is_none()
+}

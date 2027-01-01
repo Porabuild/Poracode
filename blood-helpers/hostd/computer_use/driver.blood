@@ -85,11 +85,11 @@ priv fn interrupted(p: HelperProcess) -> bool {
     false
 }
 
-priv fn write_all_stdin(mut p: HelperProcess, data: [u8], deadline_ns: u64) -> Result<(), DriverError>
+priv fn write_all_stdin(mut p: HelperProcess, data: [u8], deadline_ns: u64, relocking: bool) -> Result<(), DriverError>
     needs { provider_child.Native, std.sys.Clock } {
     let sent: u64 = 0
     while sent < data.len() {
-        if interrupted(p) { return .Err(driver_unavailable("interrupted", "Computer Use interrupted.")) }
+        if !relocking && interrupted(p) { return .Err(driver_unavailable("interrupted", "Computer Use interrupted.")) }
         if now_ns() >= deadline_ns {
             return .Err(driver_unavailable("timeout", "computer-use helper write timed out"))
         }
@@ -201,9 +201,11 @@ pub fn HelperProcess.request(
     envelope.set("input", input.clone())
     let line = "${envelope.serde()}\n"
     let deadline_ns = now_ns().saturating_add(timeout_ms * 1000000u64)
-    if write_all_stdin(mut p, std.bytes.of_str(line), deadline_ns) is .Err(e) { return .Err(e) }
+    // A cancelled unlock still needs its compensating relock.
+    let relocking = action == "locked_use_end"
+    if write_all_stdin(mut p, std.bytes.of_str(line), deadline_ns, relocking) is .Err(e) { return .Err(e) }
     loop {
-        if interrupted(p) { return .Err(driver_unavailable("interrupted", "Computer Use interrupted.")) }
+        if !relocking && interrupted(p) { return .Err(driver_unavailable("interrupted", "Computer Use interrupted.")) }
         if take_matching_reply(mut p.pending_lines, req_id) is .Some(res) { return res }
         let cur = now_ns()
         if cur >= deadline_ns {

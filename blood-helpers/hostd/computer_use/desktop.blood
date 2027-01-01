@@ -15,16 +15,25 @@ pub struct DesktopRequests {
 @derive(Copy, Eq)
 pub enum DesktopStatusAction { Cached, Refresh, Uninstall }
 
-pub fn ComputerUseHandle.desktop_status(h: ComputerUseHandle, action: DesktopStatusAction)
-    -> Result<str, str> needs { std.sys.Clock } {
+pub fn ComputerUseHandle.queue_status(h: ComputerUseHandle, action: DesktopStatusAction) -> u64 {
     let uninstall = action == .Uninstall
-    if uninstall { h.locked_use.with_mutex { mut lu => { lu.flags.enabled = false } } }
-    let id = h.dispatcher.with_mutex { mut d => {
+    if uninstall {
+        h.locked_use.with_mutex { mut lu => {
+            let flags = LockedUseFlags { dim_display: lu.flags.dim_display }
+            lu.set_flags(flags)
+        } }
+    }
+    h.dispatcher.with_mutex { mut d => {
         d.desktop.requested += 1
         d.desktop.refresh = d.desktop.refresh || action == .Refresh
         d.desktop.uninstall = d.desktop.uninstall || uninstall
         d.desktop.requested
     } }
+}
+
+pub fn ComputerUseHandle.desktop_status(h: ComputerUseHandle, action: DesktopStatusAction)
+    -> Result<str, str> needs { std.sys.Clock } {
+    let id = h.queue_status(action)
     let until = std.sys.Clock.now().saturating_add(10000000000)
     while std.sys.Clock.now() < until {
         let reply: Option<LockedComputerUseStatus> = h.dispatcher.with_mutex { mut d => {

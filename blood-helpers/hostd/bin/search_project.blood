@@ -1,0 +1,51 @@
+namespace hostd_bin
+
+// The index and its ranking policy belong to the v6 Git helper. Always
+// supply the owner's registered root and keep ignore files enabled.
+priv fn search_request(mut request: hostdb.J, tree: bool, root: str, payload: hostdb.J)
+    -> Result<(), hostd_repositories.DomainError> {
+    let query = payload.text_at("query").trim()
+    if query.is_empty() || hostd_core.utf16_len(query) > 500 { return .Err(invalid("Invalid file query.")) }
+    let limit = payload.unsigned_at("limit") ?? if tree { 30u64 } else { 50u64 }
+    if limit < 1 || limit > 200 { return .Err(invalid("Invalid file search limit.")) }
+    request.set("protocolVersion", .Int(6))
+    request.set_text("kind", if tree { "searchTree" } else { "searchFiles" })
+    request.set_text("rootPath", root)
+    request.set_text("query", query)
+    request.set("limit", .unsigned(limit))
+    request.set("timeoutMs", .Int(10000))
+    request.set("useIgnoreFiles", .Bool(true))
+    .Ok(())
+}
+
+priv fn search_result(tree: bool, response: hostdb.J) -> Result<hostdb.J, hostd_repositories.DomainError> {
+    let bad = failed("Incomplete project search response.")
+    if response.unsigned_at("protocolVersion") != .Some(6) { return .Err(bad) }
+    let key = if tree { "treeEntries" } else { "fileEntries" }
+    let .Some(entries) = response.array_at(key) else { return .Err(bad) }
+    if entries.len() > 200 { return .Err(bad) }
+    let result = hostdb.record([("count", .unsigned(entries.len())), ("entries", response.copy_at(key))])
+    if !tree {
+        let .Some(total) = response.unsigned_at("totalIndexed") else { return .Err(bad) }
+        result.set("totalIndexed", .unsigned(total))
+    }
+    .Ok(result)
+}
+
+test "project search uses the owner root and preserves ranked helper results" {
+    let input = hostdb.parse_json(r#"{"query":" main ","rootPath":"other","useIgnoreFiles":false}"#)?
+    for tree in [false, true] {
+        let request = hostdb.J.object()
+        assert search_request(mut request, tree, "registered", input).is_ok()
+        assert request.is_text("rootPath", "registered") && request.is_true("useIgnoreFiles")
+        assert request.is_text("kind", if tree { "searchTree" } else { "searchFiles" })
+        assert request.is_text("query", "main")
+        let response = hostdb.parse_json(r#"{"protocolVersion":6,"totalIndexed":12}"#)?
+        assert search_result(tree, response).is_err()
+        let entries = hostdb.parse_json(r#"[{"path":"z/main","type":"file"},{"path":"a/alt-main","type":"file"}]"#)?
+        response.set(if tree { "treeEntries" } else { "fileEntries" }, entries.clone())
+        let .Ok(page) = search_result(tree, response) else { assert false; return }
+        assert page.copy_at("entries").same(entries) && page.int_at("count") == .Some(2)
+        assert page.has("totalIndexed") != tree
+    }
+}

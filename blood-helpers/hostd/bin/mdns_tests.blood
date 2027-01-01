@@ -65,3 +65,20 @@ test "mDNS only answers bounded service PTR and ANY questions" {
     packet[12] = 255
     assert !mdns_query(packet)
 }
+
+test "mDNS socket opens before TCP and closes once without multicast" {
+    provide { MdnsSocket } {
+        let fd = MdnsSocket.open(0)
+        assert fd >= 0
+        let socket = MdnsAdvertiser { fd }
+        defer socket.close()
+        let bytes = Vec.filled<u8>(4, 0)
+        assert MdnsSocket.addr(fd, mut bytes[0..3]) == -1
+        assert MdnsSocket.addr(fd, mut bytes[0..4]) == 1
+        let packet = Vec.filled<u8>(65541, 0)
+        assert MdnsSocket.recv(fd, mut packet[0..65541]) == 0
+        socket.close()
+        assert socket.fd == -1
+        assert MdnsSocket.addr(socket.fd, mut bytes[0..4]) == -1
+    }
+}

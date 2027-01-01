@@ -62,10 +62,9 @@ priv fn wrap_distribution(target: DistributionLaunch, search: supervisor_host_co
     for (name, value) in search.inherited_env {
         if std.text.eq_ignore_ascii_case(name, "SystemRoot") { root = value.clone(); break }
     }
-    if !std.path.is_abs_in(std.path.host_flavor(), root) { return .Err(failed("Windows system directory unavailable.")) }
+    let .Some(exe) = wsl_exe_path(root) else { return .Err(failed("WSL launcher unavailable.")) }
+    if !(hostd_core.stat_info(exe) is .Ok(.Some(file)) && file.is_file()) { return .Err(failed("WSL launcher unavailable.")) }
     let system = hostd_core.join_host(root, "System32")
-    let exe = hostd_core.join_host(system, "wsl.exe")
-    if !(hostd_core.stat_info(exe) is .Ok(.Some(_))) { return .Err(failed("WSL launcher unavailable.")) }
     if program.is_empty() || program.starts_with("-") || program.contains("\\") || program.contains("\0") {
         return .Err(invalid("Invalid WSL program."))
     }

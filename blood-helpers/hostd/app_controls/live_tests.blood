@@ -47,3 +47,17 @@ test "MCP maps operations onto the owner's public procedure and validates launch
     let .Ok((op, item)) = owner_command("thread_follow_ups", parse_j(r#"{"action":"remove","followUpId":"one"}"#)) else { assert false; return }
     assert op == "removeQueuedThreadFollowUp" && item.is_text("id", "one")
 }
+
+test "read-only grants preserve explicit restrictions and remove every mutation including gateway calls" {
+    provide { oscrypto.Native } {
+        let state = AppControlsState.new("secret", "1")
+        let settings = parse_j(r#"{"readOnly":true,"disabledBuiltInMcpTools":{"app-controls":["get_settings"]}}"#)
+        let .Ok(entries) = state.issue_endpoints("child", .None, settings, true, "http://127.0.0.1:8000/mcp") else { assert false; return }
+        assert entries.len() == 1 && entries[0].is_text("name", "poracode")
+        let value = entries[0].copy_at("headers").text_at("Authorization")
+        let .Scoped(id, .AppControls, false) = state.authorize([("authorization", value)], true) else { assert false; return }
+        assert id.is_disabled("get_settings") && !id.is_disabled("poracode_read")
+        assert id.is_disabled("poracode_run") && id.is_disabled("send_to_thread")
+        for tool in state.tools { if !tool.read_only { assert id.is_disabled(tool.name) } }
+    }
+}

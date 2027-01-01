@@ -96,17 +96,37 @@ priv fn schedule_tool(env: AppControlsEnv, name: str, args: hostdb.J, identity: 
 
 priv fn watch_tool(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
     needs { hostd_transport.NetNative, std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
-    if args.is_text("action", "list") { return read_db_op(env, "read_review_watches", hostdb.J.object()) }
+    match args.text_at("action") {
+        "list" => {
+            let raw = read_db_op(env, "read_review_watches", hostdb.J.object())?
+            let watches = hostdb.J.array()
+            for item in raw.as_array() ?? [] {
+                let row = hostd_durable.watch_wire(item)
+                if !args.has("projectId") || row.same_at(args, "projectId") { watches.push(row) }
+            }
+            return .Ok(watches)
+        },
+        "add" | "update" | "remove" => (),
+        _ => return .Err("Unsupported pr_watch action."),
+    }
+    if args.present("reviewScope").is_some() && args.copy_at("reviewScope").int_at("version") != .Some(1) {
+        return .Err("Unsupported review scope version.")
+    }
     let pid = req_str(args, "projectId")?
     let n = args.int_at("prNumber") ?? 0
     if n <= 0 { return .Err("Expected a positive prNumber.") }
     let project = require_project(env, pid)?
     let key = hostdb.record([("projectId", .string(pid)), ("prNumber", .Int(n))])
     if args.is_text("action", "remove") {
-        let _ = read_db_op(env, "delete_pr_watch", key)?
-        key.set_text("type", "pr-watch-deleted")
-        env.bus.with_mutex { mut bus => { let _ = bus.publish("pr-watch-deleted", key.serde()) } }
-        return .Ok(key)
+        return env.db.with_mutex { mut db => {
+            let .Ok(old) = try hostdb.reads.committed_watch(db.conn_handle(), pid, n) else { return .Err(hostd_durable.REVIEW_CHANGED) }
+            if hostd_durable.watch_wire(old).is_true("reviewScopeUnsupported") { return .Err("Unsupported review scope version.") }
+            if db.exec_op_code("delete_pr_watch", key.clone()) is .Err((_, msg)) { return .Err(msg) }
+            let event = key.clone()
+            event.set_text("type", "pr-watch-deleted")
+            env.bus.with_mutex { mut bus => { let _ = bus.publish("pr-watch-deleted", event.serde()) } }
+            .Ok(event)
+        } }
     }
     let .Some(owner) = env.owner else { return .Err("Supervisor unavailable.") }
     let _ = hostd_durable.reviewed_source(owner, project, args, true)?
@@ -114,9 +134,11 @@ priv fn watch_tool(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
         let .Ok(current) = db.exec_op_code("read_project", hostdb.record([("id", .string(pid))])) else { return .Err(hostd_durable.REVIEW_CHANGED) }
         if !current.same_at(project, "location") { return .Err(hostd_durable.REVIEW_CHANGED) }
         let .Ok(old) = try hostdb.reads.committed_watch(db.conn_handle(), pid, n) else { return .Err(hostd_durable.REVIEW_CHANGED) }
-        let watch = hostd_durable.reviewed_watch(old, args)?
+        let patch = hostd_durable.reviewed_watch(hostd_durable.watch_wire(old), args)?
+        if db.exec_op_code("upsert_pr_watch", hostdb.record([("watch", patch)])) is .Err((_, msg)) { return .Err(msg) }
+        let .Ok(saved) = try hostdb.reads.committed_watch(db.conn_handle(), pid, n) else { return .Err(hostd_durable.REVIEW_CHANGED) }
+        let watch = hostd_durable.watch_wire(saved)
         let event = hostdb.record([("watch", watch.clone())])
-        if db.exec_op_code("upsert_pr_watch", event.clone()) is .Err((_, msg)) { return .Err(msg) }
         event.set_text("type", "pr-watch-upserted")
         env.bus.with_mutex { mut bus => { let _ = bus.publish("pr-watch-upserted", event.serde()) } }
         .Ok(watch)

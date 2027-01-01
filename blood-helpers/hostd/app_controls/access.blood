@@ -239,6 +239,12 @@ pub fn AppControlsState.issue_endpoints(mut state: AppControlsState, thread_id: 
     for (role, key, name) in [(ScopeRole.AppControls, "app-controls", "poracode"), (ScopeRole.Crossagents, "crossagents", "crossagents")] {
         if disabled.is_true(key) || (role is .Crossagents && !crossagents) { continue }
         let policy = read_str_list(settings, "disabledBuiltInMcpTools", key)
+        if settings.is_true("readOnly") {
+            if role == .Crossagents { continue }
+            for tool in state.tools {
+                if !tool.read_only && !policy.contains(tool.name) { policy.push(tool.name.clone()) }
+            }
+        }
         let token = match state.mint_session_scope(thread_id, title, policy, role) {
             .Ok((t, _)) => t,
             .Err(msg) => { state.revoke_thread_scopes(thread_id); return .Err(msg) },

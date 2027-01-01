@@ -8,30 +8,25 @@ pub fn DurableServices.op(svc: DurableServices, name: str, move params: hostdb.J
     }
 }
 
-// Read the admission policy and apply the bounded local-only rules in the
-// same settings transaction. An unreadable policy must never enable learning.
 pub fn DurableServices.capture(svc: DurableServices, now: u64) -> Result<MemoryCaptureStats, str>
     needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
-    svc.settings.with_mutex { mut sa => svc.db.with_mutex { mut db => {
-        let (raw, _) = sa.read(mut db)?
-        let .Some(settings) = hostdb.read_json(raw) else { return .Err("Unreadable memory settings.") }
-        let stats = svc.memory_state.with_mutex { mut state => run_memory_capture_pass(svc.supervisor, mut db, mut state, .Some(settings.clone()), now) }?
-        svc.memory_dream.with_mutex { mut flight => {
-            if flight.running || flight.retry_after > now { return .Ok(stats) }
-            match scheduled_dream(mut db, settings, now) {
-                .Ok(.Some(result)) => {
-                    flight.finished += 1
-                    flight.last_result = .Some(result.serde())
-                },
-                .Ok(.None) => (),
-                .Err(msg) => {
-                    flight.retry_after = now + DREAM_RETRY_MS
-                    return .Err(msg)
-                },
-            }
-            .Ok(stats)
-        } }
-    } } }
+    let policy = capture_policy(svc)?
+    let stats = svc.memory_state.with_mutex { mut state => run_memory_capture_pass(svc, policy, mut state, now) }?
+    svc.memory_dream.with_mutex { mut flight => {
+        if flight.running || flight.retry_after > now { return .Ok(stats) }
+        match scheduled_dream(svc, policy, now) {
+            .Ok(.Some(result)) => {
+                flight.finished += 1
+                flight.last_result = .Some(result.serde())
+            },
+            .Ok(.None) => (),
+            .Err(msg) => {
+                if msg != MEMORY_POLICY_CHANGED { flight.retry_after = now + DREAM_RETRY_MS }
+                return .Err(msg)
+            },
+        }
+        .Ok(stats)
+    } }
 }
 
 priv fn publish_changed(svc: DurableServices, ids: hostdb.J, deleted: bool) needs { hostd_transport.NetNative } {

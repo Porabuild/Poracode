@@ -63,7 +63,7 @@ priv fn service_stdio(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>
     }
     let errors = pipe.process.read_available(true, mut scratch[0..65536]) catch { std.sys.IoError { .. } => 0u64 }
     let version = session.one_shot && session.method == "version"
-    let limit: u64 = if version { 65536 } else if session.method == "listAcpRegistry" { 12582912 } else { 2097152 }
+    let limit = helper_output_limit(session)
     if version && errors > 0 {
         if errors + session.tail.len() > limit { return .Err("Version probe output too large.") }
         session.tail.append_move(scratch[0..errors].to_vec())
@@ -113,4 +113,29 @@ priv fn read_frames(mut pending: streams.LineBuffer, chunk: [u8]) -> Result<Vec<
         if !line.is_empty() { lines.push(line) }
     }
     .Ok(lines)
+}
+
+// A REST reply includes a base64 body plus headers. Direct CLI output
+// carries the diff without an envelope. Keep unrelated helpers at 2 MiB.
+priv fn helper_output_limit(s: Session) -> u64 {
+    match s.method {
+        "version" => 65536,
+        "listAcpRegistry" => 12582912,
+        "forgeRequest" | "forgeMergePrAtHead" | "forgeGetPrForBranch" => {
+            if !s.before.copy_at("source").is_true("reviewCli") { forge_http.MAX_REPLY_BYTES }
+            else if s.before.is_text("operation", "diff") { supervisor_host_forges.FORGE_MAX_DIFF_BYTES }
+            else { 2097152 }
+        },
+        "forgeLocalDiff" => supervisor_host_forges.FORGE_MAX_DIFF_BYTES,
+        _ => 2097152,
+    }
+}
+
+test "forge output admits encoded diffs and retains ordinary helper limits" {
+    let s = Session { method: "forgeRequest", one_shot: true, ticket: 1 }
+    assert helper_output_limit(s) == forge_http.MAX_REPLY_BYTES
+    s.method = "forgeLocalDiff"
+    assert helper_output_limit(s) == supervisor_host_forges.FORGE_MAX_DIFF_BYTES
+    s.method = "readLiveQuota"
+    assert helper_output_limit(s) == 2097152
 }

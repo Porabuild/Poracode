@@ -116,12 +116,10 @@ priv fn create_project_local(env: AppControlsEnv, args: hostdb.J) -> Result<host
     let .Some(id) = oscrypto.uuid() else {
         return .Err("Failed to generate project id.")
     }
-    let loc = hostdb.J.object()
-    loc.set_text("kind", "native")
-    loc.set_text("path", path)
+    let loc = hostd_repositories.derive_location(path, std.os.target() is .Windows)
     let proj = hostdb.J.object()
     proj.set_text("id", id)
-    let name = if args.str_at("name") is .Some(n) { n.to_owned() } else { std.path.file_name(path) ?? path }
+    let name = if args.str_at("name") is .Some(n) { n.to_owned() } else { (std.path.file_name_view_in(std.path.host_flavor(), path) ?? path).to_owned() }
     proj.set_text("name", name)
     proj.set("location", move loc)
     if args.str_at("workspaceId") is .Some(wid) { proj.set_text("workspaceId", wid.to_owned()) }
@@ -147,7 +145,7 @@ pub fn dispatch_project_tool(
         "get_project" => .Some(get_project(env, args)),
         "create_project" => .Some(create_project_local(env, args)),
         "create_project_directory" => .Some(call_supervisor(env, "createProjectDirectory", args)),
-        "clone_project" => .Some(call_supervisor(env, "cloneProject", args)),
+        "clone_project" => .Some(.Err("Repository cloning is unavailable on this host.")),
         "update_project" => .Some(update_project(env, args)),
         "relocate_project" => .Some(call_supervisor(env, "relocateProject", args)),
         "remove_project" => .Some(call_supervisor(env, "removeProject", args)),
@@ -155,7 +153,7 @@ pub fn dispatch_project_tool(
         "update_project_notes" => .Some(update_project_notes(env, args)),
         "list_workspaces" => .Some(list_workspaces(env)),
         "create_workspace" | "update_workspace" | "remove_workspace" => .Some(workspace_tool(env, name, args)),
-        "project_action" => .Some(call_supervisor(env, "projectAction", args)),
+        "project_action" => .Some(.Err("Saved project actions are unavailable on this host.")),
         _ => .None,
     }
 }

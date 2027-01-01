@@ -25,3 +25,8 @@ test "registry path leaves expansion variables intact and refuses truncated text
     assert registry_path_value([255], 1).is_null()
     assert registry_path_value([1], 2).is_null()
 }
+
+priv fn wsl_exe_path(root: str) -> Option<str> {
+    if !std.path.is_abs_in(std.path.host_flavor(), root) || root.contains("\0") || hostd_core.has_parent_segment(root) { return .None }
+    .Some(hostd_core.join_host(hostd_core.join_host(root, "System32"), "wsl.exe"))
+}

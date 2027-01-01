@@ -263,11 +263,7 @@ pub fn is_valid_utc_iso(raw: str) -> bool {
     parse_rfc3339_ms(raw).is_some()
 }
 
+// Compatibility for the HTTP memory reader, which passes a borrowed slice.
 pub fn join_strs(items: [str], sep: str) -> str {
-    let out = std.bytes.Bytes.new()
-    for i in 0..items.len() {
-        if i > 0 { out.push_str(sep) }
-        out.push_str(items[i])
-    }
-    std.bytes.Bytes.into_str_lossy(move out)
+    std.text.join(items.to_vec(), sep)
 }

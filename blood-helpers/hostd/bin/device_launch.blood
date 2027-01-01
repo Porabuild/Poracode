@@ -36,7 +36,7 @@ priv fn device_launch() -> Result<(), str>
     let frame = hostd_device_workspace.encode_argv_frame(program, args)?
     let _ = hostd_core.clear_host_environment()
     let child = hostd_device_workspace.DeviceNative.spawn_detached(frame)
-    if child == 0 { return .Err("device process could not be launched") }
+    if child <= 0 { return .Err("device process could not be launched") }
     defer { let _ = DeviceStatus.status(child, 1) }
     let pid = DeviceStatus.pid(child)
     if pid == 0 { return .Err("device process could not be launched") }

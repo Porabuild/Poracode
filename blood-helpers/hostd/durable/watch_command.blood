@@ -64,7 +64,8 @@ pub fn reviewed_watch(current: hostdb.J, input: hostdb.J) -> Result<hostdb.J, st
         return .Err("Watching a PR requires an agent and model.")
     }
     if has_model { next.set("config", watch_runtime(current, next.text_at("agentKind"), config)) }
-    if current.is_true("reviewScopeUnsupported") {
+    if current.is_true("reviewScopeUnsupported") || input.is_true("reviewScopeUnsupported") ||
+        (input.present("reviewScope").is_some() && input.copy_at("reviewScope").int_at("version") != .Some(1)) {
         return .Err("This review watch uses an unsupported source-scope version. Update the app before changing it.")
     }
     let reset = !current.same_at(input, "headBranch") || !same_review_scope(current.copy_at("reviewScope"), input.copy_at("reviewScope"))

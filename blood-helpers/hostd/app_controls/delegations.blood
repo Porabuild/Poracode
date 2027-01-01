@@ -58,19 +58,8 @@ priv fn spawn_run(env: AppControlsEnv, identity: McpThreadIdentity, parent: host
         true
     } }
     if !accepted { return .Err("Delegation grant expired or run limit reached.") }
-    let session = match start_agent_thread(env, input, identity, .Some(child.clone())) {
-        .Ok(result) => result.copy_at("result"),
-        .Err(err) => {
-            access.with_mutex { mut state => { state.runs.retain { saved => saved.id != run } } }
-            return .Err(err)
-        }
-    }
-    let generation = req_str(session, "terminalInstanceId")?
-    access.with_mutex { mut state => {
-        for i in 0..state.runs.len() {
-            if state.runs[i].id == run { state.runs[i].generation = generation.clone() }
-        }
-    } }
+    let started = start_agent_thread(env, input, identity, .Some(child.clone()))
+    access.with_mutex { mut state => finish_registration(mut state, run, started) }?
     .Ok(hostdb.record([("run_id", .string(run)), ("name", .string(label)), ("status", .Str("running"))]))
 }
 
@@ -152,4 +141,45 @@ priv fn run_action(env: AppControlsEnv, identity: McpThreadIdentity, name: str, 
         }
         if hostd_core.SignalNative.wait(200) == 1 { return .Err("Host stopping.") }
     }
+}
+
+// A malformed or late owner reply must release its starting slot. If the
+// runtime already confirmed its generation, arrange generation-bound cleanup.
+priv fn finish_registration(mut state: AppControlsState, run: str, started: Result<hostdb.J, str>) -> Result<(), str> {
+    let confirmed = false
+    defer {
+        if !confirmed {
+            for i in 0..state.runs.len() {
+                if state.runs[i].id == run { state.runs[i].grant = "" }
+            }
+            state.runs.retain { saved => saved.id != run || !saved.generation.is_empty() }
+        }
+    }
+    let reply = match started { .Ok(value) => value, .Err(err) => return .Err(err.clone()) }
+    let generation = req_str(reply.copy_at("result"), "terminalInstanceId")?
+    for i in 0..state.runs.len() {
+        if state.runs[i].id != run { continue }
+        if !state.runs[i].generation.is_empty() && state.runs[i].generation != generation {
+            return .Err("Delegated generation changed.")
+        }
+        state.runs[i].generation = generation.clone()
+        confirmed = true
+        return .Ok(())
+    }
+    .Err("Delegation grant expired.")
+}
+
+test "failed or malformed delegation admissions free the starting slot" {
+    let state = AppControlsState.new("secret", "1")
+    let run = DelegationRun { id: "run", label: "task", child: "child", grant: "grant" }
+    state.runs.push(run.clone())
+    assert finish_registration(mut state, "run", .Ok(hostdb.J.object())).is_err()
+    assert state.runs.is_empty()
+    state.runs.push(run.clone())
+    assert finish_registration(mut state, "run", .Err("expired")).is_err()
+    assert state.runs.is_empty()
+    run.generation = "admitted"
+    state.runs.push(run)
+    assert finish_registration(mut state, "run", .Ok(hostdb.J.object())).is_err()
+    assert state.runs.len() == 1 && state.runs[0].grant.is_empty() && state.runs[0].generation == "admitted"
 }

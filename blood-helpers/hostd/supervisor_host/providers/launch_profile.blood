@@ -109,6 +109,9 @@ pub fn ThreadSessionService.launch_profile(svc: ThreadSessionService, root: str,
         }
         let args = launch_arguments(command.copy_at("args"))?
         if !args.is_empty() {
+            if gui && plan.provider_id != "acp-generic" {
+                return .Err("The selected runtime requires its own structured launch arguments.")
+            }
             if cfg.present("local").is_some() { return .Err("Local profiles cannot override arguments.") }
             p.args = args
         }

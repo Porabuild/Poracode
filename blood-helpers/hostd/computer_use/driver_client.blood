@@ -62,7 +62,14 @@ pub struct DriverSlot {
     pub degradation: CompositeDegradation = CompositeDegradation {}
 }
 
+pub struct MockReplyGate {
+    pub action: str
+    pub entered: std.sync.Semaphore = std.sync.Semaphore.new(1)
+    pub resume: std.sync.Semaphore = std.sync.Semaphore.new(1)
+}
+
 pub struct DriverClient {
+    pub mock_gate: Option<std.sync.Shared<MockReplyGate>> = .None
     pub monitor: Option<std.sync.Shared<std.sync.Mutex<DispatcherState>>> = .None
     pub slot: std.sync.Shared<std.sync.Mutex<DriverSlot>>
     pub proc: std.sync.Shared<std.sync.Mutex<Option<HelperProcess>>>
@@ -85,6 +92,7 @@ pub fn DriverClient.new_mock(mock: MockDriver) -> DriverClient {
 pub fn DriverClient.share(d: DriverClient) -> DriverClient {
     DriverClient {
         slot: d.slot.share(), proc: d.proc.share(),
+        mock_gate: if d.mock_gate is .Some(g) { .Some(g.share()) } else { .None },
         monitor: if d.monitor is .Some(m) { .Some(m.share()) } else { .None },
     }
 }
@@ -100,6 +108,7 @@ pub fn DriverClient.dispose(d: DriverClient) needs { provider_child.Native, std.
 }
 
 pub fn DriverClient.release(move d: DriverClient) needs { provider_child.Native, std.sys.Process } {
+    if move d.mock_gate is .Some(g) { std.sync.Shared.release(move g) }
     if move d.monitor is .Some(m) { std.sync.Shared.release_mutex(move m) }
     std.sync.Shared.release_mutex(move d.slot)
     std.sync.Shared.release_mutex_with(move d.proc) { move opt => {
@@ -117,6 +126,16 @@ pub fn DriverClient.call(d: DriverClient, action: str, params: hostdb.J, is_lock
     } }
     if is_mock {
         let res = d.slot.with_mutex { mut s => s.mock.call(action, params) }
+        // Expose an in-flight reply to deterministic concurrent tests. Never
+        // hold the slot while a control thread is applying a state change.
+        if d.mock_gate is .Some(gate) {
+            gate.with { g => {
+                if action == g.action {
+                    g.entered.release(1)
+                    g.resume.acquire(1)
+                }
+            } }
+        }
         if res is .Err(e) { d.slot.with_mutex { mut s => s.degradation.record_error(e) } }
         return res
     }

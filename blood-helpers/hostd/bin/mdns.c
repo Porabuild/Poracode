@@ -21,6 +21,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
+extern void pc_hd_wsa_once(void);
 typedef SOCKET mdns_fd;
 #define MDNS_BAD INVALID_SOCKET
 #define mdns_close closesocket
@@ -123,7 +124,7 @@ static struct in_addr lan_ipv4(void) {
 int32_t pc_hd_mdns_addr(int64_t fd, uint8_t *out, size_t cap) {
     struct sockaddr_storage ss;
     socklen_t len = sizeof(ss);
-    if (cap < 4 || getsockname((mdns_fd)fd, (struct sockaddr *)&ss, &len)) return -1;
+    if (fd < 0 || !out || cap < 4 || getsockname((mdns_fd)fd, (struct sockaddr *)&ss, &len)) return -1;
     struct in_addr ip;
     if (ss.ss_family == AF_INET) {
         ip = ((struct sockaddr_in *)&ss)->sin_addr;
@@ -146,9 +147,10 @@ void pc_hd_mdns_close(int64_t fd) {
     if (fd >= 0) mdns_close((mdns_fd)fd);
 }
 
-int64_t pc_hd_mdns_open(void) {
-    // The TCP listener has already initialized Winsock.
+// A local-only socket can be opened and inspected without joining a group.
+int64_t pc_hd_mdns_open(uint8_t discovery) {
 #ifdef _WIN32
+    pc_hd_wsa_once();
     mdns_fd s = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0,
         WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
     DWORD ttl = 255, loop = 0;
@@ -162,7 +164,8 @@ int64_t pc_hd_mdns_open(void) {
     struct sockaddr_in address = {0};
     struct ip_mreq membership = {0};
     address.sin_family = AF_INET;
-    address.sin_port = htons(5353);
+    address.sin_port = discovery ? htons(5353) : 0;
+    if (!discovery) address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     membership.imr_multiaddr.s_addr = htonl(0xe00000fbU);
 #ifdef _WIN32
     if (ioctlsocket(s, FIONBIO, &nonblocking)) goto failed;
@@ -175,7 +178,7 @@ int64_t pc_hd_mdns_open(void) {
     if (MDNS_OPT(SOL_SOCKET, SO_REUSEPORT, enabled)) goto failed;
 #endif
     if (bind(s, (struct sockaddr *)&address, sizeof(address)) ||
-        MDNS_OPT(IPPROTO_IP, IP_ADD_MEMBERSHIP, membership) ||
+        (discovery && MDNS_OPT(IPPROTO_IP, IP_ADD_MEMBERSHIP, membership)) ||
         MDNS_OPT(IPPROTO_IP, IP_MULTICAST_LOOP, loop) ||
         MDNS_OPT(IPPROTO_IP, IP_MULTICAST_TTL, ttl) ||
         MDNS_OPT(SOL_SOCKET, SO_BROADCAST, enabled)) goto failed;
@@ -189,7 +192,7 @@ failed:
 // Six network-order bytes carry the source address and port for a reply.
 // Never expose or retain a pointer into Blood-owned memory.
 int32_t pc_hd_mdns_recv(int64_t fd, uint8_t *buf, size_t cap) {
-    if (cap != 65541) return -1;
+    if (fd < 0 || !buf || cap != 65541) return -1;
     struct sockaddr_in peer = {0};
     socklen_t len = sizeof(peer);
     int n = (int)recvfrom((mdns_fd)fd, (char *)buf + 6, 65535, 0, (struct sockaddr *)&peer, &len);
@@ -210,7 +213,7 @@ int32_t pc_hd_mdns_recv(int64_t fd, uint8_t *buf, size_t cap) {
 }
 
 int32_t pc_hd_mdns_send(int64_t fd, const uint8_t *data, size_t n, const uint8_t *peer, size_t len) {
-    if (!n || n > 65507 || (len && len != 6)) return 0;
+    if (fd < 0 || !data || !n || n > 65507 || (len && (!peer || len != 6))) return 0;
     struct sockaddr_in dest = {0};
     dest.sin_family = AF_INET;
     dest.sin_port = htons(5353);

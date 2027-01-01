@@ -19,5 +19,5 @@ pub fn dispatch_handoff_tool(
     if require_thread(env, tid) is .Err(e) {
         return .Some(.Err(e))
     }
-    .Some(call_supervisor(env, "handoffThread", args))
+    .Some(.Err("Thread handoff is unavailable on this host."))
 }

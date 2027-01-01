@@ -6,13 +6,14 @@ priv fn list_threads(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIde
     let pid_f: Option<str> = if args.str_at("projectId") is .Some(p) { .Some(p.to_owned()) } else { .None }
     let status_f: Option<str> = if args.str_at("status") is .Some(s) { .Some(s.to_owned()) } else { .None }
     let cur_wt = args.bool_at("currentWorktree") == .Some(true)
-    let caller_wt: Option<(str, str)> = if cur_wt {
+    let caller_wt: Option<(str, str, bool)> = if cur_wt {
         let .Some(ct) = caller_thread(env, identity)? else {
             return .Err("currentWorktree requires calling from a Poracode thread.")
         }
         let cpid = (ct.str_at("projectId") ?? "").to_owned()
         let cwt = (ct.str_at("worktreePath") ?? "").to_owned()
-        .Some((cpid, cwt))
+        let windows = require_project(env, cpid)?.copy_at("location").is_text("kind", "windows")
+        .Some((cpid, hostd_repositories.worktree_key(cwt, windows), windows))
     } else { .None }
     let rows: Vec<hostdb.J> = []
     if raw.is_array() {
@@ -21,10 +22,10 @@ priv fn list_threads(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIde
             let row = t.to_owned()
             if pid_f is .Some(pf) && row.str_at("projectId") != .Some(pf) { continue }
             if status_f is .Some(sf) && row.str_at("status") != .Some(sf) { continue }
-            if caller_wt is .Some((cpid, cwt)) {
+            if caller_wt is .Some((cpid, cwt, windows)) {
                 if row.str_at("projectId") != .Some(cpid) { continue }
                 let rwt = (row.str_at("worktreePath") ?? "").to_owned()
-                if worktree_key(rwt, false) != worktree_key(cwt, false) { continue }
+                if hostd_repositories.worktree_key(rwt, windows) != cwt { continue }
             }
             rows.push(row)
         }
@@ -166,7 +167,13 @@ pub fn dispatch_search_tool(env: AppControlsEnv, args: hostdb.J) -> Result<hostd
         p.set("projectLocation", proj.copy_at("location"))
         p.set_text("query", query)
         p.set("limit", .Int(50))
-        out.set("files", call_supervisor(env, "searchProjectFiles", p)?)
+        let hits = call_supervisor(env, "searchProjectFiles", p)?
+        hits.set_text("projectId", pid)
+        if hits.copy_at("entries").len() >= 50 {
+            hits.set("truncated", .Bool(true))
+            hits.set_text("note", "Showing first 50 matches.")
+        }
+        out.set("files", move hits)
     }
     .Ok(out)
 }

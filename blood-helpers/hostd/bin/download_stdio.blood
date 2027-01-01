@@ -69,6 +69,16 @@ priv fn runtime_artifact(doc: hostdb.J) -> Result<hostdb.J, str>
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, hostd_transport.NetNative, hostd_core.FsNative, oscrypto.Digests } {
     if !stage_valid(doc) { return .Err("invalid-request") }
     let url = transfer_url(doc.text_at("url"), true)?
+    let accept = if doc.is_true("json") { "application/json" } else { "*/*" }
+    let req = TransferRequest { url, artifact: true, deadline: std.sys.Clock.now().saturating_add(600000000000),
+        headers: [("Accept-Encoding", "identity"), ("User-Agent", "Poracode-Runtime-Download/1.0"), ("Accept", accept)] }
+    stage_artifact(doc) { mut sink => run_transfer(mut req, mut sink) }
+}
+
+// Own the staging descriptor across the whole transfer, including verification.
+// The source only gets a bounded sink, never the final destination.
+priv fn stage_artifact(doc: hostdb.J, receive: (mut TransferSink) -> Result<TransferHead, str>)
+    -> Result<hostdb.J, str> needs { std.sys.Fs, std.sys.Stdio, hostd_core.FsNative, oscrypto.Digests } {
     let dest = doc.text_at("destPath")
     let temp = doc.text_at("tempPath")
     let .Ok(existing) = hostd_core.lstat_info(dest) else { return .Err("destination-unavailable") }
@@ -90,10 +100,7 @@ priv fn runtime_artifact(doc: hostdb.J) -> Result<hostdb.J, str>
         }
     }
     let sink = TransferSink { limit: doc.unsigned_at("maxBytes") ?? 0, fd, digest }
-    let accept = if doc.is_true("json") { "application/json" } else { "*/*" }
-    let req = TransferRequest { url, artifact: true, deadline: std.sys.Clock.now().saturating_add(600000000000),
-        headers: [("Accept-Encoding", "identity"), ("User-Agent", "Poracode-Runtime-Download/1.0"), ("Accept", accept)] }
-    let head = match run_transfer(mut req, mut sink) {
+    let head = match receive(mut sink) {
         .Ok(head) => head,
         .Err(reason) => return .Err(match reason {
             "request-timeout" => "timeout", "response-too-large" => "too-large",

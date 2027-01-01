@@ -46,24 +46,20 @@ pub fn extract_user_lines(text: str) -> str {
             if !body.is_empty() { out.push(body) }
         }
     }
-    join_strs(out.view_of(), "\n")
+    std.text.join(out, "\n")
 }
 
 priv fn analyze_capture_observations(
     supervisor: SupervisorBridge,
-    mut db: hostd_db.EmbeddedDb,
     thread_id: str,
     has_project: bool,
     text: str
-) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+) -> Result<hostdb.J, str> {
     let an_p = hostdb.J.object()
     an_p.set_text("text", text)
     an_p.set_text("kind", "user")
     an_p.set("hasProject", .Bool(has_project))
-    let an = match db.exec_op_code("analyze_memory_observations", move an_p) {
-        .Ok(v) => v,
-        .Err((_, msg)) => return .Err(msg),
-    }
+    let an = hostdb.memory.analyze(an_p) catch { hostdb.Fault { message, .. } => return .Err(message) }
     // The local rules never send transcripts to an unconfigured model.
     if !(supervisor is .Live) && (an.bool_at("shouldCallModel") ?? false) {
         let mp = hostdb.J.object()
@@ -84,18 +80,18 @@ priv fn analyze_capture_observations(
 }
 
 // Enforces B4 bounds: 500 rows max, 2 MiB bytes max, and max 5 captures per pass.
-pub fn run_memory_capture_pass(
-    supervisor: SupervisorBridge,
-    mut db: hostd_db.EmbeddedDb,
+priv fn run_memory_capture_pass(
+    svc: DurableServices,
+    policy: CapturePolicy,
     mut st: MemoryLoopState,
-    settings: Option<hostdb.J>,
     now_ms: u64
-) -> Result<MemoryCaptureStats, str> needs { oscrypto.Native, hostdb.Engine } {
+) -> Result<MemoryCaptureStats, str> needs { hostdb.Engine } {
+    let settings = Option.Some(policy.settings.clone())
     let stats = MemoryCaptureStats {}
     let enabled = memory_capture_enabled(settings)
     let act = st.was_enabled == .Some(false) && enabled
-    st.was_enabled = .Some(enabled)
     if !enabled {
+        st.was_enabled = .Some(false)
         return .Ok(stats)
     }
     let need_admit = act || !st.admitted
@@ -104,20 +100,16 @@ pub fn run_memory_capture_pass(
         let sp = hostdb.J.object()
         sp.set("onlyIfMissing", .Bool(!act))
         sp.set_text("now", now_iso)
-        if db.exec_op_code("start_memory_capture", move sp) is .Err((_, msg)) {
-            return .Err(msg)
-        }
+        let _ = memory_op(svc, policy, "start_memory_capture", move sp)?
         st.admitted = true
     }
 
+    st.was_enabled = .Some(true)
     let spool_on_delete = memory_spool_on_delete(settings)
     let settle_ms = memory_settle_ms(settings)
 
     // Drain bounded spool rows first; capture_memory consumes spoolId atomically.
-    let spool_res = match db.exec_op_code("read_memory_spool", hostdb.J.object()) {
-        .Ok(v) => v,
-        .Err((_, msg)) => return .Err(msg),
-    }
+    let spool_res = memory_op(svc, policy, "read_memory_spool", hostdb.J.object())?
     for row in spool_res.as_array() ?? (spool_res.array_at("items") ?? []) {
         let .Some(sid) = row.owned_at("id") else { continue }
         if spool_on_delete {
@@ -128,7 +120,7 @@ pub fn run_memory_capture_pass(
                 .Some(p) => !p.is_empty() && p != hostd_db.HOME_PROJECT_ID,
                 .None => false,
             }
-            let obs = match analyze_capture_observations(supervisor, mut db, tid, has_proj, text) {
+            let obs = match analyze_capture_observations(svc.supervisor, tid, has_proj, text) {
                 .Ok(o) => o,
                 .Err(_) => break,
             }
@@ -141,20 +133,15 @@ pub fn run_memory_capture_pass(
             cap_p.set_text("now", now_iso)
             cap_p.set("observations", move obs)
             cap_p.set_text("userText", extract_user_lines(text))
-            match db.exec_op_code("capture_memory", move cap_p) {
-                .Ok(.Bool(true)) => {
-                    stats.spooled += 1
-                    st.total_captured += 1
-                },
-                .Ok(_) => (),
-                .Err((_, msg)) => return .Err(msg),
+            let saved = memory_op(svc, policy, "capture_memory", move cap_p)?
+            if saved is .Bool(true) {
+                stats.spooled += 1
+                st.total_captured += 1
             }
         } else {
             let del = hostdb.J.object()
             del.set_text("id", sid)
-            if db.exec_op_code("delete_memory_spool", move del) is .Err((_, msg)) {
-                return .Err(msg)
-            }
+            let _ = memory_op(svc, policy, "delete_memory_spool", move del)?
         }
     }
 
@@ -169,10 +156,7 @@ pub fn run_memory_capture_pass(
         req.set("settleMs", if settle_ms is .Some(ms) { hostdb.J.unsigned(ms) } else { .Null })
         req.set("remainingRows", .Int(remaining_rows.to_i64()))
         req.set("remainingBytes", .Int(remaining_bytes.to_i64()))
-        let slice = match db.exec_op_code("read_memory_capture_slice", move req) {
-            .Ok(v) => v,
-            .Err((_, msg)) => return .Err(msg),
-        }
+        let slice = memory_op(svc, policy, "read_memory_capture_slice", move req)?
         if slice.is_null() { break }
         let .Some(tid) = slice.owned_at("threadId") else { break }
         let project_id = slice.owned_at("projectId") ?? ""
@@ -195,16 +179,14 @@ pub fn run_memory_capture_pass(
             st_p.set("cursor", .Int(cursor))
             st_p.set("expectedCursor", .Int(expected_cursor))
             st_p.set_text("updatedAt", now_iso)
-            if db.exec_op_code("set_memory_thread_state", move st_p) is .Err((_, msg)) {
-                return .Err(msg)
-            }
+            let _ = memory_op(svc, policy, "set_memory_thread_state", move st_p)?
             continue
         }
         let has_proj = !project_id.is_empty() && project_id != hostd_db.HOME_PROJECT_ID
-        let obs = match analyze_capture_observations(supervisor, mut db, tid, has_proj, text) {
+        let obs = match analyze_capture_observations(svc.supervisor, tid, has_proj, text) {
             .Ok(o) => o,
             .Err(_) => {
-                postpone_memory_capture(mut db, tid, expected_cursor, now_ms)?
+                postpone_memory_capture(svc, policy, tid, expected_cursor, now_ms)?
                 continue
             },
         }
@@ -218,22 +200,23 @@ pub fn run_memory_capture_pass(
         cap_p.set_text("projectId", project_id)
         cap_p.set("repoKey", .Null)
         cap_p.set_text("now", now_iso)
-        match db.exec_op_code("capture_memory", move cap_p) {
+        match memory_op(svc, policy, "capture_memory", move cap_p) {
             .Ok(.Bool(true)) => {
                 stats.captured += 1
                 st.total_captured += 1
             },
             .Ok(_) => (),
             .Err(_) => {
-                postpone_memory_capture(mut db, tid, expected_cursor, now_ms)?
+                postpone_memory_capture(svc, policy, tid, expected_cursor, now_ms)?
             },
         }
     }
     .Ok(stats)
 }
 
-pub fn postpone_memory_capture(
-    mut db: hostd_db.EmbeddedDb,
+priv fn postpone_memory_capture(
+    svc: DurableServices,
+    policy: CapturePolicy,
     thread_id: str,
     expected_cursor: i64,
     now_ms: u64
@@ -243,8 +226,6 @@ pub fn postpone_memory_capture(
     p.set("expectedCursor", .Int(expected_cursor))
     p.set_text("nextAttemptAt", format_iso_ms(now_ms + MEMORY_RETRY_BACKOFF_MS))
     p.set_text("updatedAt", format_iso_ms(now_ms))
-    match db.exec_op_code("set_memory_thread_state", move p) {
-        .Ok(_) => .Ok(()),
-        .Err((_, msg)) => .Err(msg),
-    }
+    let _ = memory_op(svc, policy, "set_memory_thread_state", move p)?
+    .Ok(())
 }

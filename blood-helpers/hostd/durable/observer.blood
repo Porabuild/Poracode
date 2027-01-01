@@ -52,6 +52,13 @@ priv fn observe_runtime_item(svc: DurableServices, thread: str, event: hostdb.J,
         row.text_at("worktreePath"), row.owned_at("worktreeBranch"), id, phase, payload, now) }
 }
 
+// Only skip an envelope when no relevant lifecycle marker is present.
+// A batch can contain a delta and the completion of a different item.
+priv fn only_unrelated_deltas(raw: str) -> bool {
+    raw.contains("content.delta") && !raw.contains("item.started") && !raw.contains("item.updated")
+        && !raw.contains("item.completed") && !raw.contains("turn.completed") && !raw.contains("\\u")
+}
+
 priv fn BackgroundObserver.observe(mut st: BackgroundObserver, svc: DurableServices, now: u64)
     needs { hostdb.Engine, hostd_transport.NetNative } {
     let events = svc.bus.with_mutex { mut bus => {
@@ -77,6 +84,7 @@ priv fn BackgroundObserver.observe(mut st: BackgroundObserver, svc: DurableServi
                     "thread-reset" | "thread-exited" => (),
                     _ => continue,
                 }
+                if ev.event_type.starts_with("thread-runtime-event") && only_unrelated_deltas(ev.payload_json) { continue }
                 let .Some(doc) = hostdb.read_json(ev.payload_json) else { continue }
                 let thread = doc.text_at("threadId")
                 if ev.event_type == "thread-reset" || ev.event_type == "thread-exited" {
@@ -111,6 +119,7 @@ priv fn recent_checkouts(conn: hostdb.Db) -> Vec<(str, str)> needs { hostdb.Sqli
 
 priv fn BackgroundObserver.reap(mut st: BackgroundObserver, queue: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
     now: u64) {
+    if st.pending.is_empty() { return }
     let keep: Vec<(u64, u64, str)> = []
     let completed: Vec<(str, hostdb.J)> = []
     queue.with_mutex { mut q => {

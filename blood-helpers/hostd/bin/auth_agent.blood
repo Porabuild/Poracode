@@ -10,6 +10,13 @@ priv fn auth_request(id: i64, method: str, move params: hostdb.J) -> str {
     hostdb.record([("jsonrpc", .Str("2.0")), ("id", .Int(id)), ("method", .string(method)), ("params", params)]).serde()
 }
 
+priv fn valid_account_program(binary: str, wsl: bool) -> bool {
+    if binary.is_empty() || binary.starts_with("-") || binary.contains("\0") { return false }
+    if !binary.contains("/") && !binary.contains("\\") { return true }
+    if wsl { return binary.starts_with("/") && !binary.contains("\\") }
+    std.path.is_abs_in(std.path.host_flavor(), binary)
+}
+
 priv fn acp_account(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>, job: hostd_repositories.SupervisorRequest,
     svc: supervisor_host_providers.ThreadSessionService)
     -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
@@ -46,6 +53,9 @@ priv fn acp_account(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipe
     } else { hostdb.J.Null }
     let (plan, cli) = match svc.account_profile(ctx.root, kind, instance, distro, logout) {
         .Ok(v) => v, .Err(msg) => return .Err(invalid(msg)),
+    }
+    if plan.binary is .Some(binary) && !valid_account_program(binary, wsl) {
+        return .Err(invalid("Profile executables must be absolute paths or command names."))
     }
     let env: Map<str, str> = Map.new()
     for (name, raw) in plan.env.entries() { env.insert(name.clone(), open_launch_value(ctx, raw)?) }
@@ -174,4 +184,14 @@ priv fn record_account_change(ctx: hostd_http_v3.ServerContext, s: Session)
     if !written { return .Err(failed("Could not confirm the provider profile change.")) }
     ctx.bus.with_mutex { mut bus => { let _ = bus.publish("settings-updated", "{\"type\":\"settings-updated\"}") } }
     .Ok(.Null)
+}
+
+test "profile account executables must be names or absolute paths in the selected environment" {
+    assert valid_account_program("agent", false)
+    assert valid_account_program(if std.os.target() is .Windows { "C:\\tools\\agent.exe" } else { "/usr/bin/agent" }, false)
+    assert valid_account_program("/opt/test/agent", true)
+    for value in ["../agent", ".\\agent", "sub/agent", "sub\\agent", "agent\0other", "-option"] {
+        assert !valid_account_program(value, false)
+        assert !valid_account_program(value, true)
+    }
 }

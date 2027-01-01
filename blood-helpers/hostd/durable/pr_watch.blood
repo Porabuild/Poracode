@@ -51,7 +51,7 @@ pub fn fix_prompt(pr_number: i64, title: str, failures: Vec<str>, comments: Vec<
         parts.push("Review feedback:")
         for c in comments { parts.push("- ${excerpt(c, 500)}") }
     }
-    join_strs(parts.view_of(), "\n")
+    std.text.join(parts, "\n")
 }
 
 pub fn PrWatchState.has_active_fix(st: PrWatchState, project_id: str, pr_number: i64) -> bool {

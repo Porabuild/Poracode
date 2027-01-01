@@ -70,6 +70,11 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
         .Ok(c) => c,
         .Err(msg) => { cleanup_startup(-1, -1, 0, .Some(db), mut lease); hostd_core.log_stderr(msg); return 1 }
     }
+    let .Some(pools) = serve_pools(opts, relay_cfg.is_some()) else {
+        cleanup_startup(-1, -1, 0, .Some(db), mut lease)
+        hostd_core.log_stderr("Not enough task carriers for the configured host services.")
+        return 1
+    }
     let relay_binding: Option<hostd_transport.RelayBinding> = if relay_cfg is .Some(rcfg) {
         match hostd_transport.RelayBinding.new(rcfg.server_id, rcfg.secret) {
             .Ok(rb) => .Some(rb),
@@ -135,7 +140,7 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
                 if ctrl_opt is .Some(ch) {
                     let c_handle = ch.share()
                     defer hostd_managed_ssh.HostControlHandle.release(move c_handle)
-                    hostd_managed_ssh.serve_control_loop(c_handle, c_auth, c_admin, c_stop)
+                    hostd_managed_ssh.serve_control_loop(c_handle, c_auth, c_admin, c_stop, pools.control)
                 }
             })
         } else { .None }
@@ -157,7 +162,7 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
         let body_settings = settings_shared.share()
         let body_stop = shutdown.share()
         exit_code = run_serve_body(
-            opts, manifests, backend, admin_svc, mut lease, root, owner_gen, host_root_id, fencing_epoch, schema_ver, identity, log_file,
+            opts, pools, manifests, backend, admin_svc, mut lease, root, owner_gen, host_root_id, fencing_epoch, schema_ver, identity, log_file,
             move relay_cfg, move relay_binding, secret_storage_key, mut pairing_token,
             move body_auth, move body_db, move body_bus, move body_settings, move body_stop, move body_ctrl
         )
@@ -180,7 +185,7 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
 }
 
 priv fn run_serve_body(
-    opts: hostd_core.ServeOptions, manifests: Option<str>, backend: Option<bool>, admin: hostd_admin.HostAdminService, mut lease: hostd_db.OwnerLease,
+    opts: hostd_core.ServeOptions, pools: WorkerPools, manifests: Option<str>, backend: Option<bool>, admin: hostd_admin.HostAdminService, mut lease: hostd_db.OwnerLease,
     root: str,
     owner_gen: str,
     host_root_id: str,
@@ -402,7 +407,7 @@ priv fn run_serve_body(
         .None => ()
     }
     sample_memory(ctx)
-    let cu = start_cu(mut ctx, supervisor.image)
+    let cu: Option<CuRuntime> = if pools.computer_use { start_cu(mut ctx, supervisor.image) } else { .None }
     defer stop_cu(move cu)
     let local_tls_fp: Option<str> = if tls_ctx != 0 { hostd_transport.tls_ctx_fingerprint(tls_ctx) } else { .None }
     log_file.info("ready $http_scheme://${opts.host}:$bound_port ownerGeneration=$owner_gen schemaVersion=$schema_ver")
@@ -420,6 +425,7 @@ priv fn run_serve_body(
         let _ = println_safe("[poracode-server] websocket at:      $ws_scheme://${opts.host}:$bound_port")
     }
     let params = WorkerLoopParams {
+        pools,
         open_browser: opts.open_browser,
         browser: if opts.open_browser { browser_origin(opts.host, bound_port, tls_ctx != 0) } else { .None },
         listen_fd, ipc_fd, tls_ctx, bound_port: bound_port.to_u16(), ipc_token,
