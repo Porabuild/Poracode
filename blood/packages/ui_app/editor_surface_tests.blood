@@ -68,6 +68,9 @@ test "compact editor tree, preview, source, conditional Save and Back use one do
     assert h.click(preview)
     h.redraw()
     let id=editor_id(h.model.explorer.generation)
+    let .Some(editor)=h.scene.slab.v.decl.find(id) else {assert false;return}
+    let font=h.scene.slab.v.decl.font[editor.to_u64()]
+    assert font.face==ui.FACE_MONO && font.line_height==h.model.appearance_ui.css.view().metrics.editor_line.line_height
     let change=ui.FieldChange {operation:.Type,text:"Updated ",basis:.Some(h.model.explorer.editor.revision()),
         selection:ui.doc.Selection {anchor:0,caret:0}}
     assert h.model.edit_document(id,change)

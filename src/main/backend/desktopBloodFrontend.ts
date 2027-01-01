@@ -1,3 +1,4 @@
+import { listenForDesktopPrivacy, type PrivacyAuthority } from "./bloodPrivacy";
 import { delegatedDesktopSettings } from "./delegatedDesktopSettings";
 import type { DesktopFrontendPreference } from "./desktopFrontendPreference";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -57,6 +58,7 @@ export interface LaunchBloodFrontendOptions {
    */
   readonly pairingUrl?: string;
   readonly preference?: DesktopFrontendPreference;
+  readonly privacy?: PrivacyAuthority;
   /** False for start-minimized / login launches so Blood Frontend starts hidden in tray. */
   readonly showOnReady?: boolean;
   readonly assignWindowsJobPid?: (pid: number) => Promise<void>;
@@ -452,6 +454,7 @@ export class DesktopBloodFrontend {
     const env: NodeJS.ProcessEnv = {
       ...frontendEnvironment(this.env),
       PORACODE_BLOOD_FRONTEND_MANAGED: "1",
+      PORACODE_BLOOD_PRIVACY_V1: options.privacy ? "1" : "0",
       PORACODE_BLOOD_FRONTEND_PROTOCOL_VERSION: String(BLOOD_FRONTEND_PROTOCOL_VERSION),
       PORACODE_OWNER_GENERATION: options.ownerLease.generation,
       PORACODE_HOST_OWNER_LEASE: "delegated-client",
@@ -610,6 +613,13 @@ export class DesktopBloodFrontend {
             return;
           }
 
+          if (options.privacy)
+            listenForDesktopPrivacy(
+              child,
+              options.privacy,
+              this.env,
+              () => this.child === child && !this.disposing && !this.hostLost,
+            );
           this.state = "active";
           this.activeFrontend = "blood";
           this.readyAtMs = this.now();

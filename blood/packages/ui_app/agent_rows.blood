@@ -1,0 +1,104 @@
+namespace ui_app
+
+@derive(Copy,Eq)
+pub enum AgentRowAction { Enable, Disable, First }
+
+fn Model.change_agent_row(mut s:Model,index:u64,generation:u64,which:AgentRowAction) {
+    let d=s.directory
+    if d.active!="agentsGeneral" || d.suspended || generation!=d.generation || index>=d.pages.len() ||
+        d.host!=s.connection.host_id || d.revision!=s.connection.model_revision ||
+        s.prefs.pending || s.connection.phase!=.Live || !s.connection.permits("settings-write") {return}
+    let .Some(i)=d.pages[index].agent else {return}
+    if i>=s.connection.providers.len() || !s.connection.providers[i].installed {return}
+    let kind=s.connection.providers[i].kind.clone()
+    let disabled=state.disabled_agents(s.connection)
+    let key="disabledAgents"
+    let values:Vec<str> = []
+    match which {
+        .First=>{
+            if disabled.contains(kind) {return}
+            key="providerOrder"
+            values.push(kind.clone())
+            let order=protocol.crew_policy_capability_string_list(s.connection.settings,key)??[]
+            for id in order {if id!=kind {values.push(id.clone())}}
+            for page in d.pages {
+                if page.agent is .Some(pos) && pos<s.connection.providers.len() {
+                    let name=s.connection.providers[pos].kind
+                    if !values.contains(name) {values.push(name.clone())}
+                }
+            }
+        }
+        .Disable | .Enable=>{
+            let off=which is .Disable
+            if disabled.contains(kind)==off {return}
+            for id in disabled {if id!=kind {values.push(id.clone())}}
+            if off {values.push(kind.clone())}
+        }
+    }
+    if !s.prefs.start(mut s.connection,key,std.json.encode(values)) {s.prefs.failed=true}
+}
+
+priv fn agent_entry(s:Model,mut v:ui.View<Msg>,index:u64,agent:state.Agent,off:bool,first:bool) {
+    let t=page_theme(s)
+    let phone=compact(s.surface,v.width())
+    let h=if phone {44.0f32} else {36.0f32}
+    let generation=s.directory.generation
+    let blocked=s.prefs.pending || !s.connection.permits("settings-write") || s.connection.phase!=.Live
+    let version=std.json.Cursor.new(agent.raw).str_or("version","")??""
+    let needs_login=agent.auth=="missing"
+    v.row_ix(index,ui.Box {h:.Fixed(h),align:.Center,gap:6.0,pad:ui.Insets {right:8.0}}) {mut v=>
+        action_with_leading(mut v,"open",agent.name,agent.name,t,ActionStyle {
+            height:h,inset:12.0,size:12.0,gap:8.0,face:ui.FACE_MEDIUM,muted:off
+        },.Options(.Select {index,generation})) {mut v=>
+            agent_mark(s,mut v,"icon",agent.kind,16.0,if off {t.muted} else {t.foreground})
+        }
+        if !phone && !version.is_empty() {
+            poraui.text(mut v,"version",version,t,poraui.Text {size:11.0,muted:true})
+        }
+        if !off && needs_login {
+            poraui.text(mut v,"status",s.catalog.text("Login"),t,poraui.Text {size:11.0,face:ui.FACE_MEDIUM,color:.Some(t.warning)})
+        }
+        if !off && !first {
+            action(mut v,"first",s.catalog.text("Move to top"),"",t,ActionStyle {
+                icon:.Some(.ArrowUp),height:h,width:h,glyph:14.0,muted:true,center:true,label:false,disabled:blocked
+            },.Options(.AgentRow {index,generation,which:.First}))
+        }
+        let label=s.catalog.text(if off {"Enable"} else {"Disable"})
+        let full=s.catalog.text(if off {"Enable {0}"} else {"Disable {0}"}).to_owned().replace("{0}",agent.name)
+        action(mut v,"availability",full,label,t,ActionStyle {
+            height:if phone {h} else {24.0},width:std.f32.max(64.0,advance(s,mut v,label,ui.Font {size_pt:11.0,face:ui.FACE_MEDIUM})+16.0),
+            size:11.0,muted:true,center:true,disabled:blocked
+        },.Options(.AgentRow {index,generation,which:if off {.Enable} else {.Disable}}))
+    }
+}
+
+fn agent_rows(s:Model,mut v:ui.View<Msg>) {
+    let d=s.directory
+    let disabled=state.disabled_agents(s.connection)
+    let order=protocol.crew_policy_capability_string_list(s.connection.settings,"providerOrder")??[]
+    let pages:Vec<u64> = []
+    for kind in order {
+        if d.index("agents:$kind") is .Some(i) && d.pages[i].agent.is_some() && !pages.contains(i) {pages.push(i)}
+    }
+    for i in 0..d.pages.len() {if d.pages[i].agent.is_some() && !pages.contains(i) {pages.push(i)}}
+    if pages.is_empty() {
+        poraui.text(mut v,"empty",s.catalog.text("No agents installed on this machine."),page_theme(s),poraui.Text {size:14.0,width:.Fill})
+        return
+    }
+    for off in [false,true] {
+        let shown=0u64
+        for i in pages {
+            let .Some(pos)=d.pages[i].agent else {continue}
+            if pos>=s.connection.providers.len() {continue}
+            let agent=s.connection.providers[pos]
+            if off!=disabled.contains(agent.kind) {continue}
+            if shown==0 && off {general_heading(s,mut v,"Disabled")}
+            v.col_at("provider",i,ui.Box {}) {mut v=>
+                content_group(s,mut v,"row",ui.Box {w:.Fill}) {mut v=>
+                    agent_entry(s,mut v,i,agent,off,shown==0)
+                }
+            }
+            shown+=1
+        }
+    }
+}

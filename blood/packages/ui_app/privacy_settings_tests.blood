@@ -1,0 +1,60 @@
+namespace ui_app
+
+test "Privacy reads the owner and commits opt-in only after a revision checked reply" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    m.managed=true
+    m.remote_session=false
+    m.open_options("privacy",true)
+    let p=m.privacy_consent.view_of_mut()
+    assert p[0].take_owner()=="null"
+    let before=state.privacy_snapshot(r#"{"authorityId":"desktop","revisions":{"[\"field\",\"privacy\"]":"old"},"settings":{"other":"private"}}"#)?
+    assert !before.contains("private")
+    p[0].owner_result(p[0].owner.revision,true,before)
+    assert !p[0].settings.product_analytics && !p[0].settings.consent_decided
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    assert h.click("surface/settings/detail/page/privacy/rows/productAnalytics/toggle/action")
+    let owner=h.model.privacy_consent.view_of_mut()
+    let serial=owner[0].owner.revision
+    let mutation=owner[0].take_owner()
+    assert mutation.contains("\"field\":\"privacy\"") && mutation.contains("\"expectedRevision\":\"old\"")
+    assert mutation.contains("\"productAnalytics\":true") && mutation.contains("\"consentDecided\":true")
+    assert !owner[0].settings.product_analytics && owner[0].take_owner().is_empty()
+    owner[0].owner_result(serial-1,true,before)
+    assert owner[0].owner.pending
+    let saved=state.privacy_snapshot(r#"{"authorityId":"desktop","revisions":{"[\"field\",\"privacy\"]":"new"},"settings":{"privacy":{"productAnalytics":true,"consentDecided":true}}}"#)?
+    owner[0].owner_result(serial,true,saved)
+    assert owner[0].effective_consent().product_analytics
+    assert !owner[0].edit_owner("nativeCrashDumps",owner[0].owner.revision)
+    assert owner[0].edit_owner("crashReports",owner[0].owner.revision)
+    assert owner[0].take_owner().contains("\"expectedRevision\":\"new\"")
+    owner[0].owner_result(owner[0].owner.revision,false,before)
+    assert owner[0].owner.failed && !owner[0].settings.product_analytics
+    assert h.model.connection.take().is_none() && !h.model.prefs.local.contains("privacy")
+}
+
+test "Privacy hard-off locks the actual switch and remote clients never request consent" {
+    assert state.telemetry_hard_off("0","","")
+    assert state.telemetry_hard_off("","1","")
+    assert state.telemetry_hard_off("",""," YES ")
+    assert !state.telemetry_hard_off("on","no","false")
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let m=provide {std.sys.Host} {ready_model(surface)?}
+        m.remote_session=true
+        m.open_options("privacy",true)
+        assert !m.privacy_consent.view().owner.pending
+    }
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    m.managed=true
+    m.remote_session=false
+    m.open_options("privacy",true)
+    let p=m.privacy_consent.view_of_mut()
+    p[0].hard_disabled=true
+    p[0].owner_result(p[0].owner.revision,true,r#"{"authorityId":"desktop","revision":"rev","privacy":{"crashReports":true}}"#)
+    assert !p[0].effective_consent().crash_reports && !p[0].edit_owner("productAnalytics",p[0].owner.revision)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    assert h.find("surface/settings/detail/page/privacy/hard-off").is_some()
+    let _=h.click("surface/settings/detail/page/privacy/rows/productAnalytics/toggle/action")
+    assert !h.model.privacy_consent.view().owner.pending && h.model.connection.take().is_none()
+}

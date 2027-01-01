@@ -388,11 +388,11 @@ export function BranchSelector(props: BranchSelectorProps) {
   const menuBody = (
     <>
       {/* Search */}
-      <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+      <div className="poracode-search-field poracode-menu-search">
         <Search className="size-3.5 shrink-0 text-muted" />
         <input
           ref={searchRef}
-          className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted outline-none"
+          className="poracode-borderless-field"
           placeholder={t`Search branches...`}
           role="combobox"
           aria-autocomplete="list"

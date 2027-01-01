@@ -211,3 +211,17 @@ await test("commit language survives device reload without publishing runtime pr
   assert.equal(replies[1].ok, false);
   assert.equal(JSON.parse(source.raw).gitTextLanguage, "match-app");
 });
+
+await test("model stars stay on this device and stale windows cannot clobber another edit", (t) => {
+  const hidden = { privacy: { productAnalytics: true } };
+  const entry = { agentKind: "sample", modelId: "small", presentationMode: "gui" };
+  const { settings, source, values, replies, storage } = fixture(t, hidden);
+  const edit = { key: "favoriteModels", base: "", patch: { favoriteModels: [entry] }, revision: 1 };
+  settings.commit(edit);
+  storage();
+  assert.equal(replies[0].ok, true);
+  assert.deepEqual(values.at(-1), edit.patch);
+  settings.commit({ ...edit, revision: 2, patch: { favoriteModels: [] } });
+  assert.equal(replies[1].ok, false);
+  assert.deepEqual(JSON.parse(source.raw), { ...hidden, ...edit.patch });
+});

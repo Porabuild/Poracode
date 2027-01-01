@@ -345,9 +345,8 @@ async function paint(page, path) {
   await page.screenshot({ path, scale: "device", caret: "hide", omitBackground: true });
 }
 
-// Mobile sheet rows have an unconditional CSS :hover wash in the renderer,
-// even on a native disabled button. Record that fact separately from the
-// visual diff. A click must leave the entire overlay and its controls intact.
+// A disabled bottom-sheet row keeps its rest paint under a fine pointer.
+// Verify both the real hover target and the entire inert overlay.
 async function recordSheetHover(page, row) {
   const button = page.getByRole("button", { name: row.name, exact: true });
   assert.equal(await button.count(), 1);
@@ -364,7 +363,12 @@ async function recordSheetHover(page, row) {
     };
   });
   assert.ok(proof.disabled && !proof.focusable && proof.hover && proof.isSheet);
-  assert.notEqual(proof.color, "rgba(0, 0, 0, 0)");
+  assert.equal(proof.color, "rgba(0, 0, 0, 0)");
+  assert.ok(
+    (await readFile(row.files["disabled-rest"])).equals(
+      await readFile(row.files["disabled-hover"]),
+    ),
+  );
   assert.equal(proof.opacity, 0.45);
   const clicked = join(row.dir, "disabled-click.png");
   await page.mouse.click(row.x, row.y);

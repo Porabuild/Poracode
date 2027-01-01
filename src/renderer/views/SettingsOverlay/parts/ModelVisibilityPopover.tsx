@@ -248,11 +248,11 @@ export function ModelVisibilityPopover(props: {
             popover element, so the list shrinks near screen edges instead of
             overflowing the window. */}
         <Popover.Dialog className="flex max-h-[inherit] flex-col overflow-hidden !p-0">
-          <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+          <div className="poracode-search-field poracode-menu-search">
             <Search className="size-3.5 shrink-0 text-muted" />
             <input
               aria-label={t`Search models`}
-              className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted outline-none"
+              className="poracode-borderless-field"
               placeholder={t`Search models...`}
               value={search}
               onChange={(event) => setSearch(event.target.value)}

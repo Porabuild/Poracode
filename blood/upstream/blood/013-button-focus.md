@@ -21,6 +21,7 @@ Expose an opt-in focus treatment in `ui.Style`. Keep the current pressed-paint f
 <!-- sites -->
 
 - [`packages/ui_app/button_controls.blood`](../../packages/ui_app/button_controls.blood) — app_button distinguishes keyboard focus from a held pointer in the shared pressed paint slot.
+- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — navigation controls keep their rest fill under an inset keyboard ring while the pointer uses the pressed fill.
 
 <!-- /sites -->
 

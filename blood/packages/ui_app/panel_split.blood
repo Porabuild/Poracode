@@ -18,8 +18,18 @@ fn panel_divider(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,p:state.PanelSp
         down:.Some(css_over(background,poraui.core.rgba32(css.paint.split_press))),
         disabled,commit_on_cancel:true
     }
+    let id=poradrag.ui.handle_id(v.scope_id().child("splitter"),p.size.policy.axis)
     poradrag.ui.splitter(mut v,"splitter",s.catalog.text("Resize split"),p.spoken,
         p.size,extent,t,grip,send)
+    if !disabled && v.decl.find(id) is .Some(index) {
+        let i=index.to_u64()
+        let hit=v.decl.styles[v.decl.style[i].to_u64()]
+        hit.focus_for=ui.Id.none()
+        hit.border=.Some(ui.Color.clear())
+        hit.border_w=m.card_border
+        hit.pressed_border=.Some(if p.size.dragging {ui.Color.clear()} else {poraui.ink(css_over(background,t.focus))})
+        v.decl.style[i]=v.decl.intern_style(index,hit)
+    }
 }
 
 /// The shared header always precedes the inset sheets. Only the tool

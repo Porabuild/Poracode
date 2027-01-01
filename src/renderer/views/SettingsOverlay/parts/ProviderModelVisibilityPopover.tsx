@@ -736,12 +736,12 @@ function ProviderModelVisibilityPanel(props: {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+      <div className="poracode-search-field poracode-menu-search">
         <Search className="size-3.5 shrink-0 text-muted" />
         <input
           ref={searchRef}
           aria-label={t`Search models`}
-          className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted outline-none"
+          className="poracode-borderless-field"
           placeholder={t`Search models...`}
           value={search}
           onChange={(event) => {

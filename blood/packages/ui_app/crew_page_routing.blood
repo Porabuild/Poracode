@@ -382,11 +382,10 @@ priv fn crp_filter_panel(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, w
     v.col("filter-panel", ui.Box {
         w: .Fixed(width), gap: 0.0, style: v.style(card)
     }) { mut v =>
-        v.row("search-row", ui.Box { w: .Fill, h: .Fixed(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-            draw_icon(mut v, "icon", .Search, 14.0, t.muted, "")
+        v.row("search-row", ui.Box { w: .Fill, pad:ui.Insets {left:6.0,right:6.0,top:6.0,bottom:8.0} }) { mut v =>
             v.col("field", ui.Box { w: .Fill }) { mut v =>
                 app_input(s,mut v, "search", s.catalog.text("Search models"), routing.filter_query.clone(), t,
-                    poraui.Input { size: .Sm }) { move value =>
+                    poraui.Input { size: .Sm,icon:.Some(.Search) }) { move value =>
                     .CrewPage(.RoutingFilterQuery { value: move value })
                 }
             }

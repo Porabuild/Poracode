@@ -55,7 +55,8 @@ fn chrome_row_theme(s:Model,t:poraui.theme.Theme,sidebar:bool) -> poraui.theme.T
     let active_ink=poraui.core.rgba32(if sidebar {sidebar_row_active_token(s)} else {p.row_active})
     let active=if sidebar {srgb_over_ink(base,active_ink)} else {css_over(base,active_ink)}
     let active_srgb=if sidebar {srgb_over_target(base,active_ink)} else {active}
-    let hover=css_over(base,poraui.core.rgba32(if sidebar {p.sidebar_row_hover} else {p.row_hover}))
+    let hover=if sidebar {srgb_over_ink(base,poraui.core.rgba32(p.sidebar_row_hover))}
+        else {css_over(base,poraui.core.rgba32(p.row_hover))}
     poraui.theme.Theme {
         default:active,default_hover:.Some(hover),
         surface_secondary:css_over(active_srgb,poraui.core.rgba32(p.row_hover)),..t
@@ -93,7 +94,9 @@ fn rail_glyph(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:poraui.theme.Icon
 priv fn header_action(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:Lucide,t:poraui.theme.Theme,
     disabled:bool,move msg:Msg,toggle:Option<bool> = .None,subtle:bool = false) {
     let row=chrome_row_theme(s,t,true)
-    let hovered=subtle && !disabled && v.is_hovered(v.scope_id().child(key).child("action"))
+    let press=poraui.core.rgba32(s.appearance_ui.css.view().paint.ghost_button_bg_pressed)
+    row.surface_secondary=srgb_over_ink(sidebar_row_base(s),press)
+    let hovered=!disabled && v.is_hovered(v.scope_id().child(key).child("action"))
     let rest=if subtle {
         let ground=control_ground(mut v,t.background)
         grouped_ink(poraui.core.with_alpha(t.muted,poraui.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
@@ -107,11 +110,9 @@ fn brand_control(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,disabled:bool,m
     let m=s.appearance_ui.css.view().metrics
     let row=chrome_row_theme(s,t,!s.appearance_ui.phone)
     let clear=ui.Color.clear()
-    let style=v.style(ui.Style {
-        color:.Some(clear),bg:.Some(clear),pad:ui.Insets.zero(),radius:m.button_radius,
-        hover_bg:.Some(if disabled {clear} else {poraui.ink(row.default_hover??row.default)}),
-        pressed_bg:.Some(if disabled {clear} else {poraui.ink(row.default)})
-    })
+    let owner=v.scope_id().child("brand").child("home")
+    let feedback=navigation_feedback(mut v,owner,t,clear,poraui.ink(row.default_hover??row.default),poraui.ink(row.default),m.button_radius)
+    let style=v.style(if disabled {ui.Style {bg:.Some(clear),color:.Some(clear)}} else {feedback})
     v.stack("brand",ui.Box {w:.Fixed(m.chrome_wordmark_width),h:.Fixed(m.chrome_wordmark_height)}) {mut v=>
         v.button_box("home","Poracode",.Fill,.Fill,style,move msg)
         v.describe(if disabled {ui.DISABLED} else {0u8},"Poracode")
@@ -143,8 +144,9 @@ fn panel_icon(s:Model,mut v:ui.View<Msg>,key:str,label:str,mark:Lucide,t:poraui.
     selected:PanelEmphasis,disabled:bool,move msg:Msg,disclosure:Option<bool> = .None) {
     let split=selected==.Split
     let hover=t.default_hover??t.default
-    let ink=if selected==.Rest {t.muted} else if split {css_over(hover,poraui.core.with_alpha(t.foreground,0.85))} else {t.foreground}
-    let colors=if split {poraui.theme.Theme {default:hover,default_hover:.Some(t.default),..t}} else {t}
+    let hot=!disabled && v.is_hovered(v.scope_id().child(key).child("action"))
+    let ink=if hot {t.foreground} else if selected==.Rest {t.muted} else if split {css_over(hover,poraui.core.with_alpha(t.foreground,0.85))} else {t.foreground}
+    let colors=if split {poraui.theme.Theme {default:hover,default_hover:.Some(hover),..t}} else {t}
     action_with_leading(mut v,key,label,"",colors,ActionStyle {
         width:22.0,height:22.0,center:true,label:false,inset:0.0,gap:0.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,
         active:selected!=.Rest,expanded:disclosure??false,disabled,toggle:if mark==.Builtin(.PanelRightClose) {.None} else {.Some(selected!=.Rest)}
@@ -157,11 +159,9 @@ fn chrome_title(s:Model,mut v:ui.View<Msg>,name:str,description:str,t:poraui.the
     disabled:bool,move msg:Msg) {
     let row=chrome_row_theme(s,t,false)
     let clear=ui.Color.clear()
-    let style=v.style(ui.Style {
-        color:.Some(clear),bg:.Some(clear),pad:ui.Insets.zero(),radius:4.0,
-        hover_bg:.Some(if disabled {clear} else {poraui.ink(row.default_hover??row.default)}),
-        pressed_bg:.Some(if disabled {clear} else {poraui.ink(row.default)})
-    })
+    let owner=v.scope_id().child("visible-caption")
+    let feedback=navigation_feedback(mut v,owner,t,clear,poraui.ink(row.default_hover??row.default),poraui.ink(row.default),4.0)
+    let style=v.style(if disabled {ui.Style {bg:.Some(clear),color:.Some(clear)}} else {feedback})
     v.button_box("visible-caption",name,.Fill,.Fill,style,move msg)
     v.describe(if disabled {ui.DISABLED} else {0u8},description)
 }
@@ -245,7 +245,7 @@ priv fn rail_top(s:Model) -> f32 {
 /// Most columns already supply the side insets. The PR list spans the
 /// entire sidebar, so its header owns those insets instead.
 priv fn sidebar_header(s:Model,width:f32,actions:f32,full_width:bool=false) -> (ui.Box,f32) {
-    let mac=has_inset_chrome(s)
+    let mac=page_layout_for_surface(s,.Keep).reserve_traffic_light_space
     let left=if mac {12.0f32+68.0+HEADER_GAP} else {SIDE_PAD}
     let right=SIDE_PAD+SIDE_EDGE
     // CSS gives controls a 2px translateY in addition to the 2px top inset.

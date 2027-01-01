@@ -4,6 +4,11 @@ pub fn Model.device_values(mut s:Model) {
     s.links.refresh(s.directory,s.prefs,s.catalog)
     let source=std.json.Cursor.new(s.prefs.local)
     if s.surface==.Browser {s.push.preference(mut s.connection,source.bool_or("notificationsEnabled",true)??false)}
+    let saved=source.str_or("commitDefaultAction","")??""
+    if protocol.GitFlowCommitAction.parse(saved) is .Some(action) {
+        let flow=s.git.flow.view_of_mut()
+        flow[0].sticky_action=action
+    }
     s.audio=state.AudioSettings.read(s.prefs.local)
     s.voice.enabled=s.audio.showVoiceInputButton
     if !s.voice.enabled && s.voice.active() {s.voice_action(.Discard)}
@@ -40,6 +45,7 @@ pub fn Model.take_external_url(mut s:Model) -> str {
     match std.mem.replace(mut s.directory.link,0) {
         1=>"https://poracode.com/privacy"
         2=>"https://poracode.com/support"
+        3=>state.PORACODE_TELEMETRY_DOC_URL
         _=>if s.pullreq.view().open { let pr = s.pullreq.view_of_mut(); pr[0].take_link(s.connection) } else {s.take_gh_external_url()}
     }
 }

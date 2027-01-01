@@ -1,0 +1,31 @@
+namespace ui_app
+
+/// A star has its own hit target and keyboard stop. Toggling it never
+/// selects a model or dismisses the picker.
+fn model_menu_row(s:Model,mut v:ui.View<Msg>,index:u64,slot:state.Slot,chosen:bool,small:bool,colors:poraui.theme.Theme,style:ActionStyle) {
+    let provider=s.connection.providers[slot.provider]
+    let surface=provider.surfaces[slot.surface]
+    let model=surface.choices[slot.choice]
+    let saved=s.prefs.favorite(provider.kind,model.id,surface.presentation,surface.runtime)
+    let id=v.scope_id().child("pick").index(index)
+    let star=id.child("favorite").child("action")
+    let option=id.child("option").child("action")
+    let hot=v.is_hovered(star) || v.is_hovered(option) || s.keys.focus==star || s.keys.focus==option
+    let visible=small || saved || hot
+    let fill=if chosen {colors.default} else if hot {colors.default_hover??colors.default} else {colors.background}
+    let ink=if saved {colors.accent} else if visible {if small || v.is_hovered(star) || s.keys.focus==star {colors.muted} else {control_tint(fill,colors.muted,0.4)}} else {poraui.core.with_alpha(colors.muted,0.0)}
+    let radius=s.appearance_ui.css.view().metrics.thread_row_radius
+    let background=if chosen || hot {poraui.ink(fill)} else {ui.Color.clear()}
+    v.row_at("pick",index,ui.Box {h:.Fixed(style.height),align:.Center,style:v.style(ui.Style {bg:.Some(background),radius})}) {mut v=>
+        action(mut v,"option",model.label,model.label,colors,ActionStyle {
+            toggle:.Some(chosen),active:chosen,face:if small && chosen {ui.FACE_MEDIUM} else {ui.FACE_REGULAR},..style
+        },.Choose(slot))
+        let side=if small {44.0f32} else {20.0f32}
+        let star_theme=poraui.theme.Theme {foreground:ink,muted:ink,..colors}
+        action(mut v,"favorite",s.catalog.text(if saved {"Remove from favorites"} else {"Add to favorites"}),"",star_theme,
+            ActionStyle {width:side,height:side,glyph:14.0,icon:.Some(.Star),center:true,label:false,inset:0.0,
+                disabled:s.prefs.pending || s.prefs.favorites_invalid},
+            .FavoriteModel {slot,revision:s.prefs.revision,epoch:s.connection.epoch})
+        if !small {v.spacer("end",.Fixed(8.0),.Hug)}
+    }
+}

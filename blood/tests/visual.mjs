@@ -648,11 +648,16 @@ async function readyEditor(page, reference, panel = null) {
 async function newsTip(page) {
   const region = page.getByRole("region", { name: "News", exact: true });
   await region.waitFor({ state: "attached", timeout: 7000 });
-  const pause = button(page, "Pause news");
+  // The host can render other carousels and unrelated Next buttons.
+  // Wait for this news slot to advance, not a changing counter or clock.
+  const item = region.locator("[data-news-item]");
+  const react = (await item.count()) !== 0;
+  const control = (label) => button(react ? region : page, label);
+  const pause = control("Pause news");
   if (await pause.count()) {
     await pause.focus();
     await page.keyboard.press("Enter");
-    await button(page, "Resume news").waitFor({ state: "attached", timeout: 3500 });
+    await control("Resume news").waitFor({ state: "attached", timeout: 3500 });
   }
   for (let i = 0; i < 96; i++) {
     const current = await region.textContent();
@@ -660,11 +665,18 @@ async function newsTip(page) {
       await page.evaluate(() => document.activeElement?.blur());
       return;
     }
-    await button(page, "Next").focus();
+    const slot = react ? await item.getAttribute("data-news-slot") : null;
+    await control("Next").focus();
     await page.keyboard.press("Enter");
     await page.waitForFunction(
-      (value) => document.querySelector('[aria-roledescription="carousel"]')?.textContent !== value,
-      current,
+      ([value, previous]) => {
+        const news = document.querySelector('[aria-roledescription="carousel"][aria-label="News"]');
+        if (!news) return false;
+        if (!previous) return news.textContent !== value;
+        const next = news.querySelector("[data-news-slot]")?.getAttribute("data-news-slot");
+        return !!next && next !== previous;
+      },
+      [current, slot],
       { timeout: 3500 },
     );
   }

@@ -12,6 +12,9 @@ pub struct GitFlowUi {
     pub world: state.GitRefreshWorld = state.GitRefreshWorld {}
     pub reconcile: state.RemoteGitReconcile = state.remote_git_reconcile_new()
     pub repos: std.Box<RepoWorkspaceUi> = std.Box.new(RepoWorkspaceUi.new())
+    pub creating:state.PrFlowCreateState=state.PrFlowCreateState.new()
+    pub creating_id:u64=0
+    pub creating_key:str=""
     pub sticky_action: protocol.GitFlowCommitAction = .Commit
     pub last_events: Vec<state.GitFlowEvent> = []
     pub last_step: Option<protocol.GitFlowPanelStep> = .None
@@ -43,7 +46,8 @@ pub fn Model.git_flow_build_context(s: Model) -> state.GitFlowActionContext {
         key: key.clone(), project_id: s.git.repo.project.clone()
         location: s.git.repo.location.clone(), worktree_location: s.git.repo.location.clone()
         worktree_path: s.git.repo.worktree.clone(), worktree_branch: branch.clone()
-        source_branch: "", effective_branch: branch
+        source_branch: s.git.repo.snapshot.main.clone(), effective_branch: branch
+        default_pr_target_branch:if s.git.repo.snapshot.main.is_empty() {.None} else {.Some(s.git.repo.snapshot.main.clone())}
         effective_pr_key: state.git_refresh_pr_key(s.git.repo.project, s.git.repo.worktree)
         has_remote, has_tracking, is_worktree_status: !s.git.repo.worktree.is_empty()
         is_wsl: false, settings_json: s.connection.settings.clone()
@@ -59,7 +63,7 @@ pub fn Model.git_flow_reset(mut s: Model) {
 }
 
 pub fn Model.git_flow_update(mut s: Model) {
-    let has_work = s.git.visible || !s.git.flow.view().last_events.is_empty() ||
+    let has_work = !s.git.flow.view().review.actions.is_empty() || s.git.visible || !s.git.flow.view().last_events.is_empty() ||
         s.git.flow.view().reconciled_revision != s.connection.workspace.git.revision
     if !has_work { return }
     let now_u64 = if pr_flow_now_ms(s) > 0 { pr_flow_now_ms(s).to_u64() } else { 0u64 }
@@ -79,7 +83,19 @@ pub fn Model.git_flow_update(mut s: Model) {
         let _ = gf[0].review.sync_authority(mut s.connection)
     }
     let _ = gf[0].review.update(mut s.connection)
+    finish_commit_steps(mut gf[0],mut s.connection)
     let events = state.git_flow_take_events(mut gf[0].review)
+    for event in events {
+        if event.kind=="commit-created" {
+            if event.key==key {
+                if s.git.commit_doc.value()==s.git.submission {s.git.commit_doc=poraui.TextAreaState.new("")}
+                s.git.submission=""
+                s.git.repo.dirty=true
+            } else {let _=s.git.drafts.remove(event.location.clone())}
+        }
+        if event.key==key && event.kind=="error" {s.git.invalid=true}
+        if event.key==key && event.kind=="action-complete" {s.git.repo.dirty=true}
+    }
     if !events.is_empty() { gf[0].last_events = move events }
     let rec = std.mem.replace(mut gf[0].reconcile, state.remote_git_reconcile_new())
     let _ = state.remote_git_reconcile_poll(mut rec, mut s.connection, mut gf[0].cache)
@@ -132,7 +148,10 @@ pub fn Model.git_flow_update(mut s: Model) {
 pub fn Model.git_flow_commit_action(mut s: Model, action: protocol.GitFlowCommitAction, add_all: bool) -> bool {
     let ctx = s.git_flow_build_context()
     let gf = s.git.flow.view_of_mut()
-    gf[0].sticky_action = action
+    let _=gf[0].review.sync_authority(mut s.connection)
+    if !gf[0].review.actions.is_empty() {return false}
+    s.git.submission=s.git.commit_doc.value().to_owned()
+    let _=gf[0].review.patch_panel(ctx.key,state.GitFlowPanelPatch {commit_message:.Some(s.git.submission.clone())})
     match action {
         .Commit => gf[0].review.commit(mut s.connection, ctx, add_all)
         .CommitPush => gf[0].review.commit_and_push(mut s.connection, ctx, add_all)

@@ -18,6 +18,8 @@ priv struct Delivery {
     activity:KeepAwakeActivity=KeepAwakeActivity {}
     policy_read:bool=false
     policy:Option<DesktopPolicy>=.None
+    picker:bool=false
+    privacy:bool=false
     preferences:bool = false
     learning:bool=false
     wsls:bool=false

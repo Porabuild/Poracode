@@ -74,6 +74,7 @@ import {
 
 export interface LaunchManagedBloodFrontendDeps {
   readonly preference?: DesktopFrontendPreference;
+  readonly privacy?: LaunchBloodFrontendOptions["privacy"];
   readonly bloodFrontend: Pick<DesktopBloodFrontend, "launch" | "recordFallback">;
   readonly backendHost: {
     callService(
@@ -123,6 +124,7 @@ export async function launchManagedBloodFrontend(
     rootDir: deps.rootDir,
     channel: deps.channel,
     pairingUrl,
+    ...(deps.privacy ? { privacy: deps.privacy } : {}),
     ...(deps.preference ? { preference: deps.preference } : {}),
     showOnReady: deps.showOnReady,
     ...(deps.assignWindowsJobPid ? { assignWindowsJobPid: deps.assignWindowsJobPid } : {}),
@@ -432,6 +434,10 @@ export async function startDesktopApp(): Promise<void> {
   if (bloodFrontend?.shouldLaunch() && !desktopApp.isQuitting) {
     await launchManagedBloodFrontend({
       preference: frontendPreference,
+      privacy: {
+        read: () => backendHost.callService("settingsTransactionSnapshot", {}),
+        mutate: (edit) => backendHost.callService("settingsTransactionMutate", edit),
+      },
       bloodFrontend,
       backendHost,
       ownerLease,

@@ -153,6 +153,20 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str
                 }
                 continue
             }
+            if reply.picker && delegated {
+                let merged=if reply.data.is_empty() {""} else {state.merge(model.prefs.local,reply.data)??""}
+                if reply.serial==0 {
+                    if !model.prefs.pending && !merged.is_empty() && model.prefs.accept_local(merged) {model.device_values()}
+                } else {model.device_result(reply.serial,reply.status==200,merged)}
+                scene.invalidate()
+                continue
+            }
+            if reply.privacy {
+                let p=model.privacy_consent.view_of_mut()
+                p[0].owner_result(reply.serial,reply.status==200,reply.data)
+                scene.invalidate()
+                continue
+            }
             if reply.preferences {
                 let lang=std.json.Cursor.new(model.prefs.local).str_or("locale","system")??"system"
                 model.device_result(reply.serial,reply.status==200,reply.data)
@@ -303,10 +317,18 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str
                 scene.invalidate()
             }
         }
+        if privacy_request(mut model,delegated,jobs) {scene.invalidate()}
         if !model.prefs.outgoing.is_empty() && jobs.len()<16 {
             let revision=model.prefs.revision
             let change=model.prefs.take()
-            if jobs.try_send(.Preference {revision,change:move change}).is_err() {model.device_result(revision,false,"")}
+            if delegated && (model.prefs.key=="favoriteModels" || model.prefs.key=="commitDefaultAction") {
+                let line="{\"type\":\"picker-v1\",\"id\":$revision,\"change\":$change}\n"
+                if !ready_sent || std.sys.Env.var("PORACODE_BLOOD_PRIVACY_V1")!=.Some("1") ||
+                    line.len()>MANAGED_STDIN_LINE_MAX || (try std.sys.Stdio.write_out(line)).is_err() {
+                    model.device_result(revision,false,"")
+                    scene.invalidate()
+                }
+            } else if jobs.try_send(.Preference {revision,change:move change}).is_err() {model.device_result(revision,false,"")}
         }
         if model.panel_split.persist is .Some(percent) && jobs.len()<16 &&
             jobs.try_send(.SavePanelSplit(percent)).is_ok() {let _=model.panel_split.take_change()}

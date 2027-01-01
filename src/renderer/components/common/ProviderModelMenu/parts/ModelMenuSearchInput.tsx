@@ -21,11 +21,11 @@ export function ModelMenuSearchInput(props: {
   const { inputRef, listboxId, expanded, activeDescendantId, value, onChange, onKeyDown } = props;
   const { t } = useLingui();
   return (
-    <div className="poracode-model-menu-search flex items-center gap-2 border-b border-border px-3 py-2">
+    <div className="poracode-model-menu-search poracode-search-field poracode-menu-search">
       <Search className="size-3.5 shrink-0 text-muted" />
       <input
         ref={inputRef}
-        className="poracode-borderless-field flex-1 bg-transparent text-sm text-foreground placeholder:text-muted outline-none"
+        className="poracode-borderless-field"
         placeholder={t`Search models...`}
         autoComplete="off"
         autoCorrect="off"

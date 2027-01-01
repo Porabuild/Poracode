@@ -1,0 +1,113 @@
+namespace state
+
+/// The trusted desktop channel carries only the privacy subject. Never
+/// hydrate it from device storage, the paired settings mirror or a draft.
+pub struct PrivacyOwner {
+    pub revision:u64=0
+    pub pending:bool=false
+    pub failed:bool=false
+    pub outgoing:str=""
+    priv authority:str=""
+    priv expected:str=""
+}
+
+fn telemetry_truthy(value:str) -> bool {
+    match std.text.lower(value.trim()) {
+        "1" | "yes" | "on" | "true"=>true
+        _=>false
+    }
+}
+
+pub fn telemetry_hard_off(enabled:str,dnt:str,ci:str) -> bool {
+    match std.text.lower(enabled.trim()) {
+        "0" | "no" | "off" | "false"=>true
+        _=>telemetry_truthy(dnt) || telemetry_truthy(ci)
+    }
+}
+
+pub fn PrivacySettingsState.stored(s:PrivacySettingsState) -> PrivacySettings {
+    PrivacySettings {product_analytics:s.product_analytics,crash_reports:s.crash_reports,
+        native_crash_dumps:s.crash_reports && s.native_crash_dumps,consent_decided:s.consent_decided}
+}
+
+pub fn PrivacyConsentState.switches(p:PrivacyConsentState) -> PrivacySettingsState {
+    let v=p.settings
+    PrivacySettingsState {product_analytics:v.product_analytics,crash_reports:v.crash_reports,
+        native_crash_dumps:v.crash_reports && v.native_crash_dumps,
+        consent_decided:v.consent_decided,hard_disabled:p.hard_disabled}
+}
+
+priv fn PrivacySettings.wire(v:PrivacySettings) -> str {
+    "{\"productAnalytics\":${v.product_analytics},\"crashReports\":${v.crash_reports},\"nativeCrashDumps\":${v.native_crash_dumps},\"consentDecided\":${v.consent_decided}}"
+}
+
+priv fn read_consent(row:std.json.Cursor) -> PrivacySettings fails {std.json.Bad} {
+    let crash=row.bool_or("crashReports",false)?
+    PrivacySettings {
+        product_analytics:row.bool_or("productAnalytics",false)?
+        crash_reports:crash
+        native_crash_dumps:crash && row.bool_or("nativeCrashDumps",false)?
+        consent_decided:row.bool_or("consentDecided",false)?
+    }
+}
+
+pub fn privacy_snapshot(raw:str) -> str fails {std.json.Bad} {
+    let snap=std.json.Cursor.new(raw)
+    let authority=snap.field("authorityId")?.as_str()?
+    let rev=snap.field("revisions")?.str_or("[\"field\",\"privacy\"]","missing")?
+    let v=if snap.field("settings")?.get_field("privacy")? is .Some(row) {read_consent(row)?} else {PrivacySettings {}}
+    "{\"authorityId\":${std.json.encode(authority)},\"revision\":${std.json.encode(rev)},\"privacy\":${v.wire()}}"
+}
+
+pub fn PrivacyConsentState.read_owner(mut p:PrivacyConsentState) {
+    if p.owner.pending {return}
+    p.owner.revision+=1
+    p.owner.pending=true
+    p.owner.failed=false
+    p.owner.outgoing="null"
+}
+
+pub fn PrivacyConsentState.edit_owner(mut p:PrivacyConsentState,field:str,revision:u64) -> bool {
+    if !p.hydrated || p.owner.pending || p.owner.revision!=revision || p.owner.authority.is_empty() || p.hard_disabled {return false}
+    let next=p.switches()
+    let enabled=match field {
+        "productAnalytics"=>!next.product_analytics
+        "crashReports"=>!next.crash_reports
+        "nativeCrashDumps"=>!next.native_crash_dumps
+        _=>return false
+    }
+    if !next.set_setting(field,enabled) {return false}
+    let authority=std.json.encode(p.owner.authority)
+    let expected=std.json.encode(p.owner.expected)
+    let edit="{\"subject\":{\"kind\":\"field\",\"field\":\"privacy\"},\"operation\":\"set\",\"expectedRevision\":$expected,\"value\":${next.stored().wire()}}"
+    p.owner.outgoing="{\"version\":1,\"authorityId\":$authority,\"edits\":[$edit]}"
+    p.owner.revision+=1
+    p.owner.pending=true
+    p.owner.failed=false
+    true
+}
+
+pub fn PrivacyConsentState.take_owner(mut p:PrivacyConsentState) -> str {
+    std.mem.replace(mut p.owner.outgoing,"")
+}
+
+pub fn PrivacyConsentState.owner_result(mut p:PrivacyConsentState,id:u64,ok:bool,raw:str) {
+    if !p.owner.pending || id!=p.owner.revision {return}
+    p.owner.pending=false
+    p.owner.outgoing=""
+    p.owner.revision+=1
+    p.owner.failed=true
+    p.hydrated=false
+    let row=std.json.Cursor.new(raw)
+    let authority=row.str_or("authorityId","")??""
+    let rev=row.str_or("revision","")??""
+    let .Ok(privacy)=try row.field("privacy") else {return}
+    let .Ok(values)=try read_consent(privacy) else {return}
+    if authority.is_empty() || rev.is_empty() {return}
+    p.owner.authority=move authority
+    p.owner.expected=move rev
+    p.settings=values
+    p.seeded=false
+    p.hydrated=true
+    p.owner.failed=!ok
+}

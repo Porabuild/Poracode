@@ -70,6 +70,20 @@ pub fn is_list_option(tree:ui.engine.Decl,id:ui.Id) -> bool {
     parent<child.to_u64() && tree.id[parent].child("option")==id
 }
 
+// UPSTREAM(blood/button-focus): navigation controls keep their rest fill under an inset keyboard ring while the pointer uses the pressed fill.
+fn navigation_feedback(mut v:ui.View<Msg>,id:ui.Id,t:poraui.theme.Theme,rest:ui.Color,hover:ui.Color,down:ui.Color,radius:f32) -> ui.Style {
+    let pointer=v.is_hovered(id)
+    let ground=if rest.a==1.0 {
+        poraui.core.RgbaColor {r:rest.r,g:rest.g,b:rest.b,a:rest.a}
+    } else {control_ground(mut v,t.background)}
+    let ring=poraui.ink(css_over(ground,t.focus))
+    ui.Style {
+        color:.Some(ui.Color.clear()),bg:.Some(rest),pad:ui.Insets.zero(),radius,
+        hover_bg:.Some(hover),pressed_bg:.Some(if pointer {down} else {rest}),
+        border_w:1.0,border:.Some(rest),hover_border:.Some(hover),pressed_border:.Some(if pointer {down} else {ring})
+    }
+}
+
 /// An owner-supplied icon shares the row's label, focus and press target.
 pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:poraui.theme.Theme,
     spec:ActionStyle,move message:Msg,leading:(mut ui.View<Msg>)->()) {
@@ -90,6 +104,17 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:porau
         color: .Some(ui.Color.clear()), bg: .Some(surface), pad: ui.Insets.zero(), radius
         hover_bg: .Some(if spec.disabled { surface } else { poraui.ink(hover) })
         pressed_bg: .Some(if spec.disabled { surface } else { poraui.ink(down) })
+    }
+    if !menu && !spec.disabled && spec.muted_icon {
+        let target=owner.child(if spec.option {"option"} else {"action"})
+        let edge=if v.is_hovered(target) {down} else {css_over(down,t.focus)}
+        style.border=.Some(surface)
+        style.border_w=1.0
+        style.hover_border=.Some(poraui.ink(hover))
+        style.pressed_border=.Some(poraui.ink(edge))
+    } else if !menu && !spec.disabled && !spec.option {
+        let target=owner.child(if spec.inline_trailing {"visible-caption"} else {"action"})
+        style=navigation_feedback(mut v,target,t,surface,poraui.ink(hover),poraui.ink(down),radius)
     }
     let box=ui.Box {w:width,h:.Fixed(spec.height)}
     if held && spec.menu is .Some(row) {box.style=v.style(ui.Style {scale:row.press_scale})}
@@ -285,7 +310,8 @@ priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked:
         hit.pressed_bg=style.bg
         hit.border_w=m.card_border
         hit.border=.Some(track_ink)
-        hit.pressed_border=.Some(poraui.ink(css_over(t.surface,t.focus)))
+        let track_base=if checked {sw.accent} else {sw.default}
+        hit.pressed_border=.Some(poraui.ink(css_over(track_base,t.focus)))
         hit.focus_for=ui.Id.none()
         v.decl.style[a]=v.decl.intern_style(action,hit)
         style.bg=.Some(ui.Color.clear())
@@ -353,7 +379,12 @@ priv fn app_checkbox(s:Model,mut v:ui.View<Msg>,key:str,label:str,checked:bool,t
         style.pad.left=m.checkbox_side+m.checkbox_gap
         if !spec.disabled {
             let base=control_ground(mut v,t.background)
-            style.pressed_bg=.Some(poraui.ink(css_over(base,poraui.core.rgba32(p.row_active))))
+            let pointer=v.is_hovered(id.child("action"))
+            style.pressed_bg=.Some(if pointer {poraui.ink(css_over(base,poraui.core.rgba32(p.row_active)))} else {ui.Color.clear()})
+            style.pressed_border=.Some(if pointer {ui.Color.clear()} else {poraui.ink(css_over(base,t.focus))})
+            style.border=.Some(ui.Color.clear())
+            style.border_w=m.card_border
+            style.focus_for=ui.Id.none()
             style.radius=m.field_radius
         }
         v.decl.pad[i]=style.pad

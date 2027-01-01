@@ -129,6 +129,54 @@ def compare(args, env, session):
         raise SystemExit(2)
 
 
+def full_app_groups():
+    """Keep independent owner, checkout and navigation state for each flow.
+
+    Each native pane signs in separately. The owner and both browser clients
+    also share the host's 20 exchanges per five minutes. Do not mix unrelated
+    thread histories in a renderer that can restore its earlier cached thread.
+    """
+    groups = [
+        BROWSER_PAIR, ("quick-composer",),
+        ("draft", "news-line", "model-picker", "effort", "permissions", "project-picker",
+         "thread", "thread-open", "git", "diff", "diff-comment"),
+        ("tools", "tools-add", "tools-servers"), ("workflow",), ("draft-servers",),
+        ("settings-general", "settings-experimental", "settings-plugins", "settings", "settings-appearance"),
+        ("settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "settings-skills", "settings-ai"),
+        ("settings-worktrees", "settings-archived", "settings-search", "settings-usage", "settings-notifications"),
+        ("settings-crews", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import"),
+        ("request-approval", "request-questions", "request-form", "request-plan", "request-review"),
+        ("ports", "ports-actions"), ("notification-prompt", "project-add", "project-new", "project-clone"),
+    ]
+    grouped = [name for group in groups for name in group]
+    if len(grouped) != len(set(grouped)) or not set(grouped) <= set(SCENES):
+        raise ValueError("Invalid visual scene grouping")
+    return [*groups, *((name,) for name in SCENES if name not in grouped)]
+
+
+def full_app(args):
+    # Preserve all failures and exit codes. A broken scene should not prevent
+    # later flows from being inspected. Each invocation owns its teardown.
+    import sys
+    failures = []
+    for group in full_app_groups():
+        print("Capturing", *group, flush=True)
+        cmd = [sys.executable, "-u", str(Path(__file__).resolve()), "--scene", *group,
+               "--theme", *args.theme, "--size", *(args.size or SIZES)]
+        if args.update_budget:
+            cmd.append("--update-budget")
+        code = subprocess.run(cmd, cwd=REPO).returncode
+        if code:
+            failures.append((group, code))
+            if code != 2:
+                path = TMP / "visual-capture.log"
+                if path.is_file():
+                    print(path.read_text()[-1200:], flush=True)
+    for group, code in failures:
+        print("Visual group failed", code, *group)
+    return 1 if any(code != 2 for _, code in failures) else (2 if failures else 0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", type=Path)
@@ -173,6 +221,8 @@ def main():
             parser.error("Pass --scene with --size or --verify-fork")
         args.scene = ["browser-integration"]
     full_kit = args.kit and not (args.scene or args.size or args.surface or args.backend or args.variant) and set(args.theme) == {"dark", "light"}
+    if not any((args.scene, args.session, args.kit, args.verify_fork, args.surface, args.backend, args.variant, args.guard_kit)):
+        raise SystemExit(full_app(args))
     args.scene = args.scene or (KIT_SCENES if args.kit else SCENES)
     if args.kit or any(name in KIT_SCENES for name in args.scene):
         if args.session or args.verify_fork or any(name not in KIT_SCENES for name in args.scene):

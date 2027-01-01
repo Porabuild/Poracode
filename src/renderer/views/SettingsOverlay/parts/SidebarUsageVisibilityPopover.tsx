@@ -111,12 +111,12 @@ export function SidebarUsageVisibilityPopover(props: {
       trigger={trigger}
     >
       {showSearch ? (
-        <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+        <div className="poracode-search-field poracode-menu-search">
           <Search className="size-3.5 shrink-0 text-muted" />
           <input
             ref={searchRef}
             aria-label={t`Search providers`}
-            className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted"
+            className="poracode-borderless-field"
             placeholder={t`Search providers…`}
             value={search}
             onChange={(event) => setSearch(event.target.value)}

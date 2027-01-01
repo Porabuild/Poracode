@@ -44,24 +44,30 @@ priv fn file_row(s: Model, mut v: ui.View<Msg>, file: protocol.FileChange, slot:
     let t = page_theme(s)
     let diff = s.git.repo.patch
     let open = diff.path == file.path && diff.staged == file.staged
-    let blocked = s.git.repo.loading
+    let blocked = s.git.repo.loading || !s.git.flow.view().review.actions.is_empty()
     let row_style = if open {
         v.style(ui.Style { bg: .Some(poraui.ink(content_fill(s))), radius: 8.0 })
     } else { ui.StyleId.none() }
-    v.row("bar", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0, style: row_style }) { mut v =>
+    v.row("bar", ui.Box { h: .Fixed(28.0), align: .Center, gap: 2.0, style: row_style }) { mut v =>
         panel_file(s,mut v,"file",file.path,t,file.path,file.status,file.counts,PanelFileStyle {
-            width:std.f32.max(1.0,width-56.0),selected:false,disabled:blocked
+            width:std.f32.max(1.0,width-(if file.staged {36.0} else {54.0})),selected:false,disabled:blocked
         },.Git(.Review(slot)))
         action(mut v,"edit",s.catalog.text("Open in editor"),"",t,ActionStyle {
-            icon:.Some(.Pencil),height:24.0,width:24.0,glyph:14.0,center:true,label:false,inset:0.0,muted:true
+            icon:.Some(.FileEdit),height:16.0,width:16.0,glyph:12.0,center:true,label:false,inset:0.0,muted:true
             disabled:blocked || !s.connection.can_call("readProjectFile")
         },.Git(.OpenChange(slot)))
         let name = s.catalog.text(if file.staged { "Unstage" } else { "Stage" })
         let available = s.connection.can_call(if file.staged { "gitUnstage" } else { "gitStage" })
         action(mut v, "stage", name, "", t, ActionStyle {
-            icon: .Some(if file.staged { .Minus } else { .Plus }), height: 24.0, width: 24.0
-            center: true, label: false, inset: 0.0, muted: true, disabled: blocked || !available
+            icon: .Some(if file.staged { .Minus } else { .Plus }), height: 16.0, width: 16.0
+            glyph:12.0,center: true, label: false, inset: 0.0, muted: true, disabled: blocked || !available
         }, .Git(.ToggleFile(slot)))
+        if !file.staged {
+            action(mut v,"revert",s.catalog.text("Revert changes"),"",t,ActionStyle {
+                icon:.Some(.Undo2),height:16.0,width:16.0,glyph:12.0,center:true,label:false,inset:0.0,muted:true
+                disabled:blocked || !s.connection.can_call("gitRevert")
+            },.Git(.Revert(slot)))
+        }
     }
     if open { patch_lines(s, mut v,width) }
 }

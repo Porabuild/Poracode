@@ -1,0 +1,56 @@
+namespace shell_desktop
+
+priv fn privacy_locked() -> bool needs {std.sys.Env} {
+    state.telemetry_hard_off(std.sys.Env.var("PORACODE_TELEMETRY_ENABLED")??"",
+        std.sys.Env.var("DO_NOT_TRACK")??"",std.sys.Env.var("CI")??"")
+}
+
+priv fn privacy_result(mut channel:DesktopChannel,id:u64,change:str) -> Delivery
+    needs {transport_native.Network,std.sys.Clock}
+    fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad} {
+    let ok=change=="null"
+    if !ok {
+        let reply=request(mut channel,"privacy-write-$id","call-service","{\"name\":\"settingsTransactionMutate\",\"payload\":$change}")?
+        ok=std.json.Cursor.new(reply).field("status")?.as_str()?=="committed"
+    }
+    let fresh=snapshot(mut channel,"privacy-read-$id")?
+    Delivery {epoch:0,serial:id,status:if ok {200} else {409},privacy:true,data:state.privacy_snapshot(fresh)?}
+}
+
+priv fn privacy_job(control:std.sync.Mutex<Option<DesktopChannel>>,id:u64,change:str) -> Delivery
+    needs {transport_native.Network,std.sys.Clock} {
+    let rejected=Delivery {epoch:0,serial:id,status:503,privacy:true}
+    with_channel(control,rejected) {mut channel=>
+        let result:Option<Delivery> = try privacy_result(mut channel,id,change)
+        result??rejected.clone()
+    }
+}
+
+/// A delegated desktop has no local IPC lease. Its Electron parent owns
+/// the transaction. Older parents lack the optional private pipe extension.
+priv fn privacy_request(mut model:ui_app.Model,delegated:bool,jobs:std.sync.Channel<DeviceJob>) -> bool
+    needs {std.sys.Stdio,std.sys.Env} {
+    if model.privacy_consent.view().owner.outgoing.is_empty() || jobs.len()>=16 {return false}
+    let p=model.privacy_consent.view_of_mut()
+    let id=p[0].owner.revision
+    let change=p[0].take_owner()
+    if model.managed && !model.remote_session && (change=="null" || !privacy_locked()) {
+        if delegated {
+            if std.sys.Env.var("PORACODE_BLOOD_PRIVACY_V1")==.Some("1") &&
+                (try std.sys.Stdio.write_out("{\"type\":\"privacy-v1\",\"id\":$id,\"mutation\":$change}\n")).is_ok() {return false}
+        } else if jobs.try_send(.Privacy {id,change:move change}).is_ok() {return false}
+    }
+    p[0].owner_result(id,false,"")
+    true
+}
+
+priv fn managed_privacy_reply(text:str) -> Option<Delivery> {
+    let row=std.json.Cursor.new(text)
+    let kind=row.str_or("type","")??""
+    if (kind!="privacy-v1" && kind!="picker-v1") || !command_object(text) {return .None}
+    let .Ok(id)=try row.field("id") else {return .None}
+    let serial=id.as_u64()??0
+    if serial==0 && kind=="privacy-v1" {return .None}
+    let data=protocol.field_json(row,"snapshot")??""
+    .Some(Delivery {epoch:0,serial,privacy:kind=="privacy-v1",picker:kind=="picker-v1",data:move data,status:if row.bool_or("ok",false)??false {200} else {409}})
+}

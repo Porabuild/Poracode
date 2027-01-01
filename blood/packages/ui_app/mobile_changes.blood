@@ -2,7 +2,7 @@ namespace ui_app
 
 pub fn can_commit(s: Model) -> bool {
     let current = s.git.repo.snapshot.status
-    !s.git.repo.loading && current.conflicts.is_empty() && (!current.staged.is_empty() || !current.unstaged.is_empty()) &&
+    s.git.flow.view().review.actions.is_empty() && !s.git.repo.loading && current.conflicts.is_empty() && (!current.staged.is_empty() || !current.unstaged.is_empty()) &&
         (!s.git.commit_doc.value().trim_view().is_empty() || s.can_generate_commit()) && s.connection.can_call("gitCommit")
 }
 

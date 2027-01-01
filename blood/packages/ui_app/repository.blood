@@ -1,7 +1,7 @@
 namespace ui_app
 
 @derive(Copy, Eq)
-pub enum GitDialog { Closed, Branch, CreateBranch, Worktrees, CreateWorktree, RemoveWorktree, Options, FileActions, GroupActions, RevertFile, RevertGroup }
+pub enum GitDialog { Closed, Branch, CreateBranch, Worktrees, CreateWorktree, RemoveWorktree, Options, CommitOptions, FileActions, GroupActions, RevertFile, RevertGroup }
 
 @derive(Copy)
 pub struct FileSlot {
@@ -23,6 +23,9 @@ pub enum GitMessage {
     Group { staged: bool }
     GroupActions { staged: bool }
     FileActions { choice: FileSlot }
+    Revert {choice:FileSlot}
+    MoreCommit {revision:u64}
+    ChooseCommit {choice:protocol.GitFlowCommitAction,revision:u64}
     ConfirmRevert
     EditFile {small:bool}
     OpenChange {choice:FileSlot}
@@ -97,6 +100,8 @@ pub struct GitPanel {
     pub dialog: GitDialog = .Closed
     pub names: str = ""
     pub branch_query:str=""
+    pub commit_anchor:ui.Rect=ui.Rect.zero()
+    pub commit_revision:u64=0
     pub branch_anchor:ui.Rect=ui.Rect.zero()
     pub branch_trigger:ui.Id=ui.Id.none()
     pub branch_rows:Vec<BranchOption> = []
@@ -171,6 +176,7 @@ pub fn Model.refresh_repository(mut s: Model) {
         s.git.after_generate = false
         s.git.names = ""
         s.git.dialog = .Closed
+        s.git.subject=.None
         s.git.removal = .None
         s.git.invalid = false
         s.git.submission = ""
@@ -213,6 +219,7 @@ pub fn Model.refresh_repository(mut s: Model) {
         s.git.commit_doc = poraui.TextAreaState.new("")
         s.git.submission = ""
     }
+    if s.git.dialog==.CommitOptions && (s.git.commit_revision!=s.git.repo.revision || !can_commit(s)) {s.git.dialog=.Closed}
     s.git_flow_update()
 }
 
@@ -292,9 +299,17 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
         .FileActions(choice) => {
             if s.git.file(choice).is_some() { s.git.subject = .Some(choice); s.git.dialog = .FileActions }
         }
+        .Revert(choice)=>{
+            if !s.git.visible || s.git.files || s.git.dialog!=.Closed || choice.staged ||
+                !s.connection.can_call("gitRevert") || !s.git.flow.view().review.actions.is_empty() {return}
+            if s.git.file(choice) is .Some(file) && !file.staged && !file.path.is_empty() {
+                s.git.subject=.Some(choice)
+                s.git.dialog=.RevertFile
+            }
+        }
         .ConfirmRevert => {
             if s.git.dialog == .RevertGroup { s.git.invalid = !s.git.repo.revert(mut s.connection, "") }
-            if s.git.dialog == .RevertFile && s.git.subject is .Some(slot) && s.git.file(slot) is .Some(file) && !file.staged {
+            if s.git.dialog == .RevertFile && s.git.subject is .Some(slot) && s.git.file(slot) is .Some(file) && !file.staged && !file.path.is_empty() && s.connection.can_call("gitRevert") {
                 s.git.invalid = !s.git.repo.revert(mut s.connection, file.path)
             }
             s.git.dialog = .Closed
@@ -347,8 +362,33 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             s.git.invalid = !s.git.repo.refresh(mut s.connection)
         }
         .Generate => s.generate_commit(false)
+        .MoreCommit(revision)=>{
+            if s.git.visible && !s.git.files && s.git.dialog==.Closed && s.git.repo.revision==revision &&
+                can_commit(s) && commit_availability(s).has_remote {
+                s.git.commit_revision=revision
+                s.git.dialog=.CommitOptions
+            }
+        }
+        .ChooseCommit {choice,revision}=>{
+            if s.git.dialog!=.CommitOptions {return}
+            s.git.dialog=.Closed
+            if !s.git.visible || s.git.files || !can_commit(s) || revision!=s.git.commit_revision ||
+                s.git.repo.revision!=revision || !protocol.git_flow_available_commit_actions(commit_availability(s)).contains(choice) {return}
+            let gf=s.git.flow.view_of_mut()
+            gf[0].sticky_action=choice
+            s.repository_action(.Commit)
+            if !s.git.invalid && !s.prefs.start(mut s.connection,"commitDefaultAction",std.json.encode(choice.id())) {
+                s.prefs.failed=true
+            }
+        }
         .Commit => {
             if !s.git.visible || s.git.files || s.git.dialog!=.Closed || !can_commit(s) {return}
+            let choice=primary_commit(s)
+            if choice!=.Commit {
+                let add_all=c.status.staged.is_empty()
+                s.git.invalid=!s.git_flow_commit_action(choice,add_all)
+                return
+            }
             if s.git.commit_doc.value().trim_view().is_empty() { s.generate_commit(true); return }
             let message = s.git.commit_doc.value().to_owned()
             let add_all = c.status.staged.is_empty()

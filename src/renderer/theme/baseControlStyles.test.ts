@@ -444,6 +444,14 @@ describe("base control styles", () => {
     expect(mainRule).toContain("z-index: var(--z-index-overlay, 100000)");
   });
 
+  it("keeps menu search off the rows and shares the sidebar field surface", () => {
+    const field = ruleFor(".poracode-search-field");
+    expect(field).toContain("background: var(--field-background)");
+    expect(field).toContain("border-radius: var(--content-surface-radius)");
+    expect(field).toContain("border: 0");
+    expect(ruleFor(".poracode-menu-search")).toContain("margin: 0.375rem 0.375rem 0.5rem");
+  });
+
   it("styles mobile drawer separators, split active rows, and search capsule cleanly", () => {
     const separatorRule = styles.match(
       /\.m-sheet-list \[role="separator"\],\s*\.m-sheet-list hr\s*\{([^}]*)\}/,
