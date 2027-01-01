@@ -20,21 +20,25 @@
 //! Every part is verified against its header SHA-256 while it is read, and the
 //! part layout must end exactly at the end of the file.
 
+mod triggers;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use triggers::has_standard_import_triggers;
 
-use flate2::read::MultiGzDecoder;
+use flate2::bufread::MultiGzDecoder;
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::js_json::json_string;
+use crate::js_json::{json_string, write_json};
 use crate::migrations::{LATEST_SCHEMA_VERSION, configure_connection, read_stored_schema_version};
 use crate::writer::cluster2::{externalize_payload, sync_item_refs, write_item_streams};
 use crate::writer::{Cached, OpError, ThreadUpsertOptions, run_thread_upsert, sql_failed};
 
+const BUFFER_BYTES: usize = 64 * 1024;
 const MAGIC: &[u8; 8] = b"PCTXFR01";
 const PREFIX_BYTES: u64 = 12;
 const FORMAT_VERSION: u64 = 1;
@@ -219,36 +223,29 @@ pub(crate) fn import_transfer_with_limits(
     match mode {
         ImportMode::ParseOnly { items_out } => {
             let mut ndjson = match items_out {
-                Some(path) => Some(BufWriter::new(File::create(path).map_err(io_invalid)?)),
+                Some(path) => Some(buffered_output(File::create(path).map_err(io_invalid)?)),
                 None => None,
             };
-            let mut items_out_bytes = 0u64;
-            let stream = stream_items(
-                &package,
-                items_part,
-                &through_item_id,
-                limits,
-                |item, _id| {
-                    if let Some(writer) = ndjson.as_mut() {
-                        let line = json_string(&item);
-                        items_out_bytes += line.len() as u64 + 1;
-                        writer
-                            .write_all(line.as_bytes())
-                            .and_then(|()| writer.write_all(b"\n"))
-                            .map_err(io_invalid)?;
-                    }
-                    Ok(())
-                },
-            )?;
-            if let Some(mut writer) = ndjson {
+            let stream = stream_items(&package, items_part, &through_item_id, limits, |item| {
+                if let Some(writer) = ndjson.as_mut() {
+                    write_json(&mut *writer, &item)
+                        .and_then(|()| writer.write_all(b"\n"))
+                        .map_err(io_invalid)?;
+                }
+                Ok(())
+            })?;
+            let items_out_bytes = if let Some(mut writer) = ndjson {
                 writer.flush().map_err(io_invalid)?;
-            }
+                Some(writer.get_ref().bytes)
+            } else {
+                None
+            };
             let summary = ImportSummary {
                 item_count: stream.item_count,
                 decompressed_bytes: stream.decompressed_bytes,
                 through_item_id,
                 peak_rss_bytes: peak_rss_bytes(),
-                items_out_bytes: items_out.is_some().then_some(items_out_bytes),
+                items_out_bytes,
             };
             write_summary(out, &summary)?;
             Ok(summary)
@@ -492,7 +489,7 @@ impl<'a> ItemScanner<'a> {
     fn new(reader: &'a mut dyn Read, max_item_bytes: usize) -> Self {
         Self {
             reader,
-            buffer: vec![0u8; 64 * 1024],
+            buffer: vec![0u8; BUFFER_BYTES],
             position: 0,
             filled: 0,
             state: ScanState::Start,
@@ -674,7 +671,7 @@ fn stream_items(
     part: &PackagePart,
     through_item_id: &str,
     limits: ImportLimits,
-    mut visit: impl FnMut(Value, &str) -> Result<(), ImportError>,
+    mut visit: impl FnMut(Value) -> Result<(), ImportError>,
 ) -> Result<ItemStreamResult, ImportError> {
     let mut file = File::open(&package.path)
         .map_err(|error| ImportError::invalid(format!("cannot open package: {error}")))?;
@@ -685,8 +682,8 @@ fn stream_items(
         inner: limited,
         hash: Sha256::new(),
     };
-    let mut decoder = MultiGzDecoder::new(&mut hashing);
-    let mut raw = Vec::with_capacity(64 * 1024);
+    let mut decoder = MultiGzDecoder::new(BufReader::with_capacity(BUFFER_BYTES, &mut hashing));
+    let mut raw = Vec::with_capacity(BUFFER_BYTES);
     let mut item_count = 0u64;
     let mut ids: HashSet<String> = HashSet::new();
     let decompressed_bytes;
@@ -705,10 +702,10 @@ fn stream_items(
                 return Err(ImportError::invalid("transcript exceeds the item cap"));
             }
             let (item, id) = normalize_item(&raw, item_count)?;
-            if !ids.insert(id.clone()) {
+            if !ids.insert(id) {
                 return Err(ImportError::invalid("inconsistent transcript"));
             }
-            visit(item, &id)?;
+            visit(item)?;
         }
         decompressed_bytes = capped.seen();
     }
@@ -778,9 +775,14 @@ fn normalize_item(raw: &[u8], ordinal: u64) -> Result<(Value, String), ImportErr
             "item {ordinal} has an invalid parentItemId"
         )));
     }
+    const FIELDS: [&str; 6] = ["id", "type", "state", "payload", "streams", "parentItemId"];
+    let mut order = FIELDS.into_iter();
+    if map.keys().all(|key| order.any(|field| field == key)) {
+        return Ok((value, id));
+    }
     // Move the validated fields in schema order, including potentially large payloads.
-    let mut normalized = Map::with_capacity(6);
-    for field in ["id", "type", "state", "payload", "streams", "parentItemId"] {
+    let mut normalized = Map::with_capacity(FIELDS.len());
+    for field in FIELDS {
         if let Some((key, value)) = map.swap_remove_entry(field) {
             normalized.insert(key, value);
         }
@@ -953,12 +955,33 @@ fn read_thread_request(path: &Path) -> Result<ThreadRequest, ImportError> {
     })
 }
 
+// Count flushed bytes below the buffer so JSON fragments need no temporary string.
+struct CountedFile {
+    file: File,
+    bytes: u64,
+}
+
+impl Write for CountedFile {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(data)?;
+        self.bytes += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn buffered_output(file: File) -> BufWriter<CountedFile> {
+    BufWriter::with_capacity(BUFFER_BYTES, CountedFile { file, bytes: 0 })
+}
+
 /// Writes the fork-context JSON array (`JSON.stringify(items)`) to a scratch
 /// file so the row can be filled with incremental blob I/O.
 struct ForkContextWriter {
     path: PathBuf,
-    file: BufWriter<File>,
-    bytes: u64,
+    file: BufWriter<CountedFile>,
     empty: bool,
     finished: bool,
 }
@@ -970,39 +993,33 @@ impl ForkContextWriter {
         })?;
         let mut writer = Self {
             path,
-            file: BufWriter::new(file),
-            bytes: 0,
+            file: buffered_output(file),
             empty: true,
             finished: false,
         };
-        writer.write(b"[")?;
+        writer.file.write_all(b"[").map_err(Self::write_error)?;
         Ok(writer)
     }
 
-    fn write(&mut self, bytes: &[u8]) -> Result<(), ImportError> {
-        self.file.write_all(bytes).map_err(|error| {
-            ImportError::database(format!("cannot write fork context scratch file: {error}"))
-        })?;
-        self.bytes += bytes.len() as u64;
-        Ok(())
+    fn write_error(error: io::Error) -> ImportError {
+        ImportError::database(format!("cannot write fork context scratch file: {error}"))
     }
 
     fn push(&mut self, item: &Value) -> Result<(), ImportError> {
         if !self.empty {
-            self.write(b",")?;
+            self.file.write_all(b",").map_err(Self::write_error)?;
         }
         self.empty = false;
-        let text = json_string(item);
-        self.write(text.as_bytes())
+        write_json(&mut self.file, item).map_err(Self::write_error)
     }
 
     fn finish(mut self) -> Result<(PathBuf, u64), ImportError> {
-        self.write(b"]")?;
+        self.file.write_all(b"]").map_err(Self::write_error)?;
         self.file.flush().map_err(|error| {
             ImportError::database(format!("cannot flush fork context scratch file: {error}"))
         })?;
         self.finished = true;
-        Ok((self.path.clone(), self.bytes))
+        Ok((self.path.clone(), self.file.get_ref().bytes))
     }
 }
 
@@ -1081,35 +1098,25 @@ fn write_database_import(
     let standard_triggers = has_standard_import_triggers(&tx);
     let mut skipped_resets = 0i64;
     let mut position = 0i64;
-    let stream = stream_items(
-        package,
-        items_part,
-        through_item_id,
-        limits,
-        |mut item, id| {
-            rewrite_attachment_paths(&mut item, &request.attachment_paths);
-            if let Some(map) = item.as_object() {
-                insert_item_row(&tx, &thread_id, id, position, map)?;
-                if let Some(streams) = map.get("streams").and_then(Value::as_object) {
-                    // The thread was cleared and stream_items rejects duplicate ids before
-                    // visiting. Only searchable messages need the UPDATE's search revision.
-                    let searchable = !map.contains_key("parentItemId")
-                        && matches!(
-                            map["type"].as_str(),
-                            Some("user_message" | "assistant_message")
-                        );
-                    if standard_triggers && streams.is_empty() && !searchable {
-                        skipped_resets += 1;
-                    } else {
-                        write_item_streams(&tx, &thread_id, id, streams).map_err(op_error)?;
-                    }
-                }
+    let stream = stream_items(package, items_part, through_item_id, limits, |mut item| {
+        rewrite_attachment_paths(&mut item, &request.attachment_paths);
+        if let Some(map) = item.as_object()
+            && let Some(id) = map.get("id").and_then(Value::as_str)
+            && let Some(streams) = map.get("streams").and_then(Value::as_object)
+        {
+            insert_item_row(&tx, &thread_id, id, position, map)?;
+            // The thread was cleared and stream_items rejects duplicate ids before
+            // visiting. Only searchable messages need the UPDATE's search revision.
+            if standard_triggers && streams.is_empty() && !is_searchable_message(map) {
+                skipped_resets += 1;
+            } else {
+                write_item_streams(&tx, &thread_id, id, streams).map_err(op_error)?;
             }
-            fork.push(&item)?;
-            position += 1;
-            Ok(())
-        },
-    )?;
+        }
+        fork.push(&item)?;
+        position += 1;
+        Ok(())
+    })?;
 
     // Each omitted UPDATE would also fire history_revision_thread_runtime_items_update.
     // The INSERT trigger already created the revision row. Keep its incarnation.
@@ -1137,17 +1144,12 @@ fn write_database_import(
     })
 }
 
-/// Only batch history revisions for the audited triggers. Additional or modified
-/// triggers can observe (or abort) even a same-value UPDATE. Check once under
-/// the write lock and fall back to the original statements on any difference.
-fn has_standard_import_triggers(connection: &Connection) -> bool {
-    const TRIGGERS_SHA256: &str =
-        "5771c97eccceadc6c5d4b1076fdb37b760a6a5b33ab4a0d84bd547ee6754b9fb";
-    connection.query_row(
-        "SELECT group_concat(sql, char(0) ORDER BY name) FROM sqlite_schema WHERE type = 'trigger'",
-        [],
-        |row| Ok(crate::migrations::transforms::sha256_hex(row.get_ref(0)?.as_bytes()?)),
-    ).is_ok_and(|hash| hash == TRIGGERS_SHA256)
+fn is_searchable_message(map: &Map<String, Value>) -> bool {
+    !map.contains_key("parentItemId")
+        && matches!(
+            map.get("type").and_then(Value::as_str),
+            Some("user_message" | "assistant_message")
+        )
 }
 
 fn insert_item_row(
@@ -1575,6 +1577,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(summary.item_count, 2);
+        assert_eq!(
+            summary.items_out_bytes,
+            Some(std::fs::metadata(&items_out).unwrap().len())
+        );
         let lines: Vec<String> = std::fs::read_to_string(&items_out)
             .unwrap()
             .lines()
@@ -1691,6 +1697,37 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "invalid-package");
         assert!(error.message.contains("byte cap"), "{}", error.message);
+
+        let scan = |input: &[u8], cap| {
+            let mut reader = input;
+            let mut scanner = super::ItemScanner::new(&mut reader, cap);
+            let mut raw = Vec::new();
+            scanner.next_value(&mut raw)?;
+            assert!(scanner.next_value(&mut raw)?.is_none());
+            Ok::<_, std::io::Error>(raw)
+        };
+        let exact = br#"[{"x":"abcdef"}]"#;
+        let n = exact.len() - 2;
+        assert_eq!(scan(exact, n).unwrap(), &exact[1..=n]);
+        // 'a' consumes the last allowed byte before the scanner copies the run.
+        for (input, cap) in [
+            (br#"[{"x":"abcdefg"}]"#.as_slice(), n),
+            (exact.as_slice(), 7),
+        ] {
+            let error = scan(input, cap).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "a transcript item exceeds the per-item byte cap"
+            );
+        }
+        for escape in [br#"\""#, br#"\\"#] {
+            let mut input = br#"[{"x":""#.to_vec();
+            input.resize(super::BUFFER_BYTES - 1, b'a');
+            input.extend_from_slice(escape);
+            input.extend_from_slice(br#""}]"#);
+            let raw = scan(&input, input.len() - 2).unwrap();
+            assert_eq!(raw, &input[1..input.len() - 1]);
+        }
     }
 
     #[test]
@@ -1715,6 +1752,40 @@ mod tests {
         let database = dir.path().join("state.sqlite");
         migrated_database(&database);
         let db = Connection::open(&database).unwrap();
+        assert!(super::has_standard_import_triggers(&db));
+        // A formatting-only change is harmless, but a different body under the
+        // same name must not suppress the UPDATE or its side effects.
+        let reset: String = db
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name = 'runtime_stream_head_seed_reset'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        db.execute_batch("DROP TRIGGER runtime_stream_head_seed_reset;
+            CREATE TRIGGER runtime_stream_head_seed_reset BEFORE UPDATE OF streams ON thread_runtime_items
+            BEGIN SELECT RAISE(ABORT, 'changed'); END;").unwrap();
+        assert!(!super::has_standard_import_triggers(&db));
+        db.execute_batch("DROP TRIGGER runtime_stream_head_seed_reset")
+            .unwrap();
+        db.execute_batch(&reset.replace("BEFORE UPDATE", "BEFORE   UPDATE"))
+            .unwrap();
+        assert!(super::has_standard_import_triggers(&db));
+        db.execute_batch("CREATE TRIGGER unrelated AFTER INSERT ON projects BEGIN SELECT 1; END;")
+            .unwrap();
+        assert!(super::has_standard_import_triggers(&db));
+        db.execute_batch(
+            "CREATE TRIGGER observe AFTER UPDATE ON thread_history_revisions BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+        assert!(!super::has_standard_import_triggers(&db));
+        db.execute_batch(
+            "DROP TRIGGER observe;
+            CREATE TEMP TRIGGER local AFTER INSERT ON projects BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+        assert!(!super::has_standard_import_triggers(&db));
+        db.execute_batch("DROP TRIGGER temp.local").unwrap();
         assert!(super::has_standard_import_triggers(&db));
         db.execute_batch(
             "CREATE TRIGGER deny BEFORE UPDATE OF streams ON thread_runtime_items

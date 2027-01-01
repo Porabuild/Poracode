@@ -23,6 +23,7 @@ use super::{
     Cached, OpError, OpResult, error_json, failed, json_string, opt_str_value, req_str, req_value,
     sql_failed, str_field,
 };
+use crate::js_json::json_string_of;
 use crate::migrations::transforms::{
     collect_deep_locations, extract_canonical_inline_image, is_persisted_stub, is_valid_owner_key,
     parse_stored_path, read_at_path, read_item_refs, read_runtime_payload_origin, set_at_path,
@@ -229,7 +230,7 @@ fn insert_head(
     seed: &str,
 ) -> OpResult<i64> {
     let counters = counters_for(&utf16_units(seed));
-    let stream_key = json_string(&Value::String(stream.to_string()));
+    let stream_key = json_string_of(stream);
     conn.execute_cached(
         "INSERT INTO thread_runtime_item_stream_heads \
          (thread_id, item_id, stream_key, stream_order, seed_chars, head_chars, next_seq, \
@@ -282,6 +283,9 @@ fn prepare_head(
         return Ok(None);
     };
     if indexed == 0 {
+        if seed_raw == "{}" {
+            return insert_head(conn, thread_id, item_id, stream, 0, "").map(Some);
+        }
         let seed: Value = serde_json::from_str(&seed_raw).unwrap_or(Value::Object(Map::new()));
         let mut ordinal: i64 = 0;
         if let Some(seed_map) = seed.as_object() {
@@ -293,7 +297,7 @@ fn prepare_head(
             }
         }
     }
-    let stream_key = json_string(&Value::String(stream.to_string()));
+    let stream_key = json_string_of(stream);
     let existing: Option<i64> = conn
         .query_row_cached(
             "SELECT head_id FROM thread_runtime_item_stream_heads \
@@ -633,11 +637,10 @@ pub(crate) fn write_item_streams(
         conn.execute_cached(sql, params![thread_id, item_id])
             .map_err(sql_failed)?;
     }
-    let entries: Vec<(&String, &str)> = streams
+    let entries = streams
         .iter()
-        .filter_map(|(key, value)| value.as_str().map(|text| (key, text)))
-        .collect();
-    if entries.iter().all(|(key, _)| is_head_key_eligible(key)) {
+        .filter_map(|(key, value)| value.as_str().map(|text| (key, text)));
+    if entries.clone().all(|(key, _)| is_head_key_eligible(key)) {
         for (stream, text) in entries {
             let Some(head_id) = prepare_head(conn, thread_id, item_id, stream)? else {
                 return Ok(());
@@ -1283,13 +1286,7 @@ pub(crate) fn externalize_payload(
             }
         }
     }
-    let mut locations: Vec<(
-        Vec<Value>,
-        String,
-        crate::migrations::transforms::ImageClassification,
-    )> = Vec::new();
-    collect_deep_locations(&next_payload, &mut Vec::new(), 0, &mut locations);
-    for (path, value, classification) in locations {
+    for (path, value, classification) in collect_deep_locations(&next_payload) {
         if path.is_empty() {
             continue;
         }
