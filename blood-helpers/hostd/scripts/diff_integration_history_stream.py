@@ -10,7 +10,7 @@ import subprocess
 import time
 import uuid
 
-from diff_common import ROOT, start_hostd, stop_hostd
+from diff_common import ROOT, http_req, start_hostd, stop_hostd
 from diff_integration_phase6_live import Client, host
 
 
@@ -55,14 +55,32 @@ def perf(binary):
         assert len(page["runtimeItems"]) == 2000, len(page["runtimeItems"])
 
 
-def history(binary):
+def history(binary, *, rust_reference=False):
     with host(binary) as (c, project, root):
         assert any(p["id"] == "__lightcode_home__" for p in c.call("/api/projects?reads=bounded-v1")["projects"])
         api, body = imported(c, project, root, 30)
         c.call(api + "/command", body)
         path = api + "/history?runtimePage=1&notices=v1"
         bounded = path + "&reads=bounded-v1&projection=details-v1&deferBodies=file_change&historyCache=v1&targetTimelineEntryCount=10"
-        plain, page = c.call(path), c.call(bounded)
+        def conditional(route):
+            status, headers, raw = http_req(c.host, c.port, "GET", route, headers=c.headers)
+            assert status == 200 and headers.get("etag"), (route, status)
+            time.sleep(.015)  # Ensure the second request cannot reuse the same clock tick.
+            request = {**c.headers, "If-None-Match": headers["etag"]}
+            status, again, data = http_req(c.host, c.port, "GET", route, headers=request)
+            assert status == 304 and data == b"" and again.get("etag") == headers["etag"], (route, status)
+            return json.loads(raw)
+
+        plain, page = conditional(path), conditional(bounded)
+        assert page["historyProjection"] == "details-v1" and page["reads"] == "bounded-v1"
+        assert not page["historyCache"]["unchanged"]
+        assert [i["id"] for i in plain["runtimeItems"][-len(page["runtimeItems"]):]] == [i["id"] for i in page["runtimeItems"]]
+        for field in ("beforePosition", "beforeSeq"):
+            error = c.call(api + "/history/items?reads=bounded-v1&limit=5&" + field + "=-5", expected=400)
+            # Rust validates the legacy alias inside the writer. Blood rejects
+            # both spellings at the public route with the more specific code.
+            expected = "error" if rust_reference and field == "beforeSeq" else "invalid_request"
+            assert error["error"]["code"] == expected, error
         assert plain["thread"]["id"] == page["thread"]["id"] == api.split("/")[-1]
         assert page["runtimeNextCursor"] is not None
         older = c.call(api + "/history/items?reads=bounded-v1&limit=5&beforePosition=" + str(page["runtimeNextCursor"]))
@@ -72,7 +90,7 @@ def history(binary):
         c.call(api + "/turns?reads=bounded-v1&cursor=invalid", expected=400)
         assert page["runtimeItems"][-1]["id"] == plain["runtimeItems"][-1]["id"]
         assert not {"projectedDesc", "keptMeta", "turnsMeta", "latestGoal", "runtimePage"}.intersection(plain.keys() | page.keys())
-        cached = c.call(bounded + "&historyRevision=" + page["historyCache"]["revision"])
+        cached = conditional(bounded + "&historyRevision=" + page["historyCache"]["revision"])
         assert cached["historyCache"]["unchanged"] and cached["runtimeItems"] == []
         c.call(path + "&reads=invalid", expected=400)
         c.call(bounded + "&maxBytes=100", expected=(422, 503))
@@ -120,7 +138,10 @@ if __name__ == "__main__":
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--perf", action="store_true")
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--rust-reference", type=Path, help="Also test the Rust writer’s legacy cursor error code")
     args = parser.parse_args()
+    if args.rust_reference:
+        history(args.rust_reference, rust_reference=True)
     for binary in args.binaries:
         (perf if args.perf else history)(binary)
         if args.previous:

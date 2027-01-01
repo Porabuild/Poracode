@@ -93,11 +93,10 @@ priv fn push_header_if_absent(mut headers: Vec<(str, str)>, name: str, value: st
 pub fn evaluate_cors_origin(
     ctx: ServerContext,
     req: hostd_transport.HttpRequest,
-    is_loopback: bool
+    direct_loopback: bool
 ) -> (bool, Option<str>) needs { oscrypto.Native } {
     let raw_origin = (req.header("origin") ?? "").trim()
     if raw_origin.is_empty() { return (true, .None) }
-    let direct_loopback = is_loopback && !is_relay_hop(ctx, req, is_loopback)
     if direct_loopback && std.text.eq_ignore_ascii_case(raw_origin, "file://") {
         return (true, .Some("file://"))
     }

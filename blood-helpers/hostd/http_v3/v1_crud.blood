@@ -337,6 +337,7 @@ priv fn handle_v1_thread_runtime_events(ctx: ServerContext, req: hostd_transport
     }
     let count = events.len().to_i64()
     let events_val = body.copy_at("events")
+    hostd_ws.bind_runtime_thread(mut events_val, tid)
     let res: Result<bool, str> = ctx.db.with_mutex { mut db => {
         let chk = hostdb.J.object()
         chk.set_text("id", tid)

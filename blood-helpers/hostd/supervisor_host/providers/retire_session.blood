@@ -132,8 +132,50 @@ pub fn ThreadSessionService.close_thread_confirmed(
     .Ok(confirmed)
 }
 
-// A transport can end without a final wire frame (even with exit code zero).
-// Close only the item this live generation actually began streaming.
+// The owner starts a turn after admission and records item identities only
+// after their runtime batch commits. Retirement never guesses from older rows.
+pub fn ThreadSessionService.note_live_turn(mut svc: ThreadSessionService, thread: str, turn: str) {
+    let .Some(idx) = find_entry_index(svc, thread) else { return }
+    svc.entries[idx].live_turn = .Some(turn.clone())
+    svc.entries[idx].open_items.clear()
+    svc.entries[idx].open_bytes = 0
+}
+
+pub fn ThreadSessionService.note_live_streaming(mut svc: ThreadSessionService, thread: str, event: hostdb.J) {
+    let .Some(idx) = find_entry_index(svc, thread) else { return }
+    if svc.entries[idx].live_turn.is_none() { return }
+    if !event.is_text("type", "item.started") && !event.is_text("type", "item.completed") { return }
+    let .Some(item) = event.str_at("itemId") else { return }
+    for i in 0..svc.entries[idx].open_items.len() {
+        if svc.entries[idx].open_items[i].0 == item {
+            if (try svc.entries[idx].open_items.remove(i)).is_ok() { svc.entries[idx].open_bytes -= item.len() }
+            break
+        }
+    }
+    if event.is_text("type", "item.completed") { return }
+    // Like the reference sidecar bridge, retain the most recent 4096
+    // starts. Bound retained identifiers independently of the frame limit.
+    if item.len() > 4194304 { return }
+    let first: u64 = 0
+    let size = svc.entries[idx].open_items.len()
+    while size - first >= 4096 || svc.entries[idx].open_bytes + item.len() > 4194304 {
+        svc.entries[idx].open_bytes -= svc.entries[idx].open_items[first].0.len()
+        first += 1
+    }
+    if first != 0 { svc.entries[idx].open_items = svc.entries[idx].open_items[first..size].to_vec() }
+    let status = event.get("payload") is .Some(payload) && payload.present("status").is_some()
+    svc.entries[idx].open_items.push((item.to_owned(), status))
+    svc.entries[idx].open_bytes += item.len()
+}
+
+pub fn ThreadSessionService.clear_live_turn(mut svc: ThreadSessionService, thread: str) {
+    let .Some(idx) = find_entry_index(svc, thread) else { return }
+    svc.entries[idx].live_turn = .None
+    svc.entries[idx].open_items.clear()
+    svc.entries[idx].open_bytes = 0
+}
+
+// A transport can end without a final wire frame, even on a clean exit.
 priv fn finish_abandoned_turn(entry: LiveSessionEntry, mut db: hostd_db.EmbeddedDb,
     mut bus: hostd_transport.EventBusData) -> bool needs { hostdb.Engine } {
     let .Some(turn) = entry.live_turn else { return true }
@@ -141,11 +183,11 @@ priv fn finish_abandoned_turn(entry: LiveSessionEntry, mut db: hostd_db.Embedded
     let events = hostdb.J.array()
     events.push(hostdb.record([("type", .Str("error")), ("threadId", .string(thread)),
         ("message", .Str("The provider closed before completing the turn."))]))
-    if entry.streaming {
-        let found = try db.conn_handle().find_text("SELECT item_id FROM (SELECT item_id, state FROM thread_runtime_items WHERE thread_id=? AND type='assistant_message' ORDER BY position DESC LIMIT 1) WHERE state <> 'completed'", [.Text(thread)])
-        if found is .Ok(.Some(item)) {
-            events.push(hostdb.record([("type", .Str("item.completed")), ("threadId", .string(thread)), ("itemId", .string(item))]))
-        }
+    for i in 0..entry.open_items.len() {
+        let (item, status) = entry.open_items[entry.open_items.len()-1-i]
+        let end = hostdb.record([("type", .Str("item.completed")), ("threadId", .string(thread)), ("itemId", .string(item))])
+        if status { end.set("payload", hostdb.record([("status", .Str("error"))])) }
+        events.push(move end)
     }
     events.push(hostdb.record([("type", .Str("turn.completed")), ("threadId", .string(thread)),
         ("turnId", .Str(entry.adapter.active_turn_id.clone() ?? turn.clone())), ("state", .Str("failed"))]))

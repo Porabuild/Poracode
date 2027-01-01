@@ -28,7 +28,8 @@ pub struct LiveSessionEntry {
     pub adapter: LiveProviderAdapter
     pub active: bool = true
     live_turn: Option<str> = .None
-    streaming: bool = false
+    open_items: Vec<(str, bool)> = []
+    open_bytes: u64 = 0
 }
 
 pub linear struct ThreadSessionService {
@@ -190,8 +191,7 @@ pub fn ThreadSessionService.begin_prompt(
         .Err(msg) => return .Err(supervisor_host_core.sup_err(409, "prompt_rejected", msg)),
     }
     let _ = svc.runtime.transition_session(thread_id, expected, .Working, .None, now_ms)?
-    svc.entries[idx].live_turn = .Some("${std.enc.hex_str(expected.bytes)}:$now_ms")
-    svc.entries[idx].streaming = false
+    svc.note_live_turn(thread_id, "${std.enc.hex_str(expected.bytes)}:$now_ms")
     .Ok(frame)
 }
 
@@ -221,13 +221,6 @@ pub fn ThreadSessionService.feed_inbound_line(
     }
     for ev in events {
         let _ = svc.runtime.record_runtime_event(thread_id, ev)?
-        if svc.entries[idx].live_turn.is_some() && hostdb.read_json(ev) is .Some(event) {
-            match event.text_at("type") {
-                "text_delta" | "reasoning_delta" => { svc.entries[idx].streaming = true },
-                "turn_completed" | "turn_error" => { svc.entries[idx].live_turn = .None },
-                _ => (),
-            }
-        }
     }
     .Ok(events)
 }

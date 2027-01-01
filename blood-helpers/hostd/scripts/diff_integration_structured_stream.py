@@ -3,7 +3,9 @@ import argparse
 from contextlib import closing
 import json
 from pathlib import Path
+import shutil
 import sys
+import tempfile
 import uuid
 
 from diff_integration_phase6_live import host
@@ -35,10 +37,12 @@ for line in sys.stdin:
         initialized = True
         continue
     elif op == "model/list":
+        notify("session/modelChanged", modelId="default")
         listed = True
         result = dict(models=[], providerId="")
     elif op == "session/start":
         assert initialized and listed and "--trust-workspace" in sys.argv
+        notify("session/modelChanged", modelId="default")
         result = dict(session=dict(sessionId="s1"))
     elif op == "config/read":
         result = dict(config={}, origins={})
@@ -112,11 +116,73 @@ def run(binary, provider, exit_code=0):
         print(binary.name, provider, exit_code, "OK")
 
 
+def sidecar(binary, code, *, rust_reference):
+    node = shutil.which("node")
+    assert node, "The sidecar fixture requires Node"
+    with tempfile.TemporaryDirectory(prefix="poracode-sidecar-") as home:
+        entry = Path(home) / "fixture.cjs"
+        entry.write_text(f"const exitCode = {json.dumps(code)};\n" + r"""
+const send = msg => console.log(JSON.stringify(msg));
+require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+  const {type, sessionId, turnId} = JSON.parse(line);
+  if (type === "hello") send({type, protocolVersion:6, sidecarVersion:"test"});
+  if (type === "start_session") send({type:"session_started", sessionId});
+  if (type !== "send_prompt") return;
+  const event = data => send({type:"runtime_event", sessionId, event:{...data, threadId:"foreign", turnId}});
+  event({type:"item.started", itemId:"partial", itemType:"assistant_message"});
+  event({type:"content.delta", itemId:"partial", stream:"assistant_text", delta:"hello"});
+  if (exitCode === null) {
+    event({type:"item.completed", itemId:"partial"});
+    event({type:"turn.completed", state:"completed"});
+    send({type:"turn_completed", sessionId, turnId, stopReason:"end_turn"});
+  }
+  process.stdout.write("", () => process.exit(exitCode ?? 0));
+});
+""")
+        flags = ["--supervisor-executable", node, "--supervisor-entry", str(entry)]
+        env = {"PORACODE_NODE_PATH": node, "PORACODE_SIDECAR_PATH": str(entry)}
+        with host(binary, flags=flags, extra_env=env) as (c, project, _), closing(c.ws()) as ws:
+            tid = str(uuid.uuid4())
+            path = f"/api/threads/{tid}"
+            base = dict(agentKind="grok", projectId=project["id"], config=dict(model="default", runtimeVariant="sdk"),
+                        presentationMode="gui", title="Exit")
+            c.call(path + "/command", dict(base, kind="create"))
+            c.call("/api/v1/thread-runtime/start", dict(base, threadId=tid, prompt="start",
+                   projectLocation=project["location"], initialSize={"cols": 90, "rows": 24}))
+            events = []
+            while True:
+                frame = json.loads(ws.recv_frame()[1])
+                envelope = frame.get("event", frame)
+                if envelope.get("threadId") != tid:
+                    continue
+                if envelope["type"] == "thread-exited":
+                    break
+                if envelope["type"] in ("thread-runtime-event", "thread-runtime-events"):
+                    events.extend(envelope.get("events", [envelope.get("event")]))
+            assert all(e.get("threadId") == tid for e in events), events
+            endings = [e for e in events if e["type"] == "turn.completed"]
+            # Rust's fatal SDK bridge closes the item and emits a transport error,
+            # without a failed turn frame. Blood must additionally settle the turn.
+            if rust_reference and code is not None:
+                assert not endings, events
+            else:
+                assert len(endings) == 1 and endings[0]["state"] == ("completed" if code is None else "failed"), events
+            errors = [e for e in events if e["type"] == "error"]
+            assert len(errors) == int(rust_reference or code is not None), events
+            assert len([e for e in events if e["type"] == "item.completed" and e["itemId"] == "partial"]) == 1, events
+            items = c.call(path + "/history?runtimePage=1&notices=v1")["runtimeItems"]
+            assert any(item["id"] == "partial" and item["state"] == "completed" for item in items), items
+            print(binary.name, "sidecar", code, "OK")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path, nargs="+")
+    parser.add_argument("--rust-reference", type=Path, help="Also test the Rust bridge's fatal SDK exit contract")
     args = parser.parse_args()
-    for binary in args.binaries:
+    for binary in ([args.rust_reference] if args.rust_reference else []) + args.binaries:
         run(binary, "muse")
+        for code in (0, 23, None):
+            sidecar(binary, code, rust_reference=binary == args.rust_reference)
         for code in (0, 23):
             run(binary, "codex", code)

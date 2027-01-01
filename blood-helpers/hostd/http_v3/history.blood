@@ -58,10 +58,10 @@ pub fn handle_thread_history(ctx: ServerContext, req: hostd_transport.HttpReques
     let is_term = (thread.str_at("presentationMode") ?? "gui") != "gui"
     let omit = match req.query_param("omitScrollback") { .Some("1") | .Some("true") => true, _ => false }
     let out = hostdb.record([("thread", hostd_repositories.strip_null_keys(thread)), ("snapshotSeq", .Int(seq.to_i64())),
-        ("backgroundTasks", .Arr([])), ("contextUsage", .Null), ("updatedAt", .Str(hostd_core.now_iso(now_ms)))])
+        ("backgroundTasks", .Arr([])), ("contextUsage", .Null)])
     if is_term { out.set("followUpQueue", .Null) }
     if notice is .Some(n) { out.set("runtimeNotice", n.clone()) }
-    if req.query_param("reads").is_some() { return bounded_history(ctx, req, thread_id, move out, is_term, omit) }
+    if req.query_param("reads").is_some() { return bounded_history(ctx, req, thread_id, move out, is_term, omit, hostd_core.now_iso(now_ms)) }
     let opts = hostdb.J.object()
     let rp = req.query_param("runtimePage") ?? ""
     opts.set("runtimePage", .Bool(rp == "1" || rp == "true"))
@@ -98,7 +98,7 @@ pub fn handle_thread_history(ctx: ServerContext, req: hostd_transport.HttpReques
     out.set("completedTurns", data.lift("completedTurns"))
     out.set("contextUsage", data.lift("contextUsage"))
     if !data.text_at("terminalScrollback").is_empty() { out.set("terminalScrollback", data.lift("terminalScrollback")) }
-    hostd_transport.json_response(200, out.serde(), req.keep_alive)
+    plain_history(ctx, thread_id, out, req.keep_alive, hostd_core.now_iso(now_ms))
 }
 
 pub fn handle_history_items(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, conversation_only: bool, now_ms: u64) -> hostd_transport.HttpResponse
@@ -118,13 +118,14 @@ pub fn handle_history_items(ctx: ServerContext, req: hostd_transport.HttpRequest
     if lim < 1 || lim > 500 {
         return hostd_transport.error_response(400, if bounded { "invalid_thread_limit" } else { "invalid_request" }, "limit must be an integer between 1 and 500.", req.keep_alive)
     }
-    let before = req_query_i64(req, "beforePosition") ?? (req_query_i64(req, "beforeSeq") ?? -1)
+    let cursor = if req.query_param("beforePosition").is_some() { "beforePosition" } else { "beforeSeq" }
+    let before = req_query_i64(req, cursor)
     let target = req_query_i64(req, "targetTimelineEntryCount") ?? 0
-    if (req.query_param("beforePosition").is_some() && before < 0) || (req.query_param("targetTimelineEntryCount").is_some() && (target < 1 || target > 100)) {
+    if (req.query_param(cursor).is_some() && (before ?? -1) < 0) || (req.query_param("targetTimelineEntryCount").is_some() && (target < 1 || target > 100)) {
         return hostd_transport.error_response(400, "invalid_request", "Invalid history page bounds.", req.keep_alive)
     }
     let input = hostdb.record([("threadId", .string(thread_id)), ("limit", .Int(lim)), ("conversationOnly", .Bool(conversation_only))])
-    if before >= 0 { input.set("beforePosition", .Int(before)) }
+    if before is .Some(pos) { input.set("beforePosition", .Int(pos)) }
     if req_query_i64(req, "targetTimelineEntryCount") is .Some(cnt) { input.set("targetTimelineEntryCount", .Int(cnt)) }
     let res = if bounded {
         let params = hostdb.record([("input", move input), ("caps", resolve_catalog_caps(req)),

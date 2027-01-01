@@ -7,10 +7,17 @@ priv fn has_all_operator_scopes(scopes: Vec<str>) -> bool {
     true
 }
 
+pub fn has_forwarding_headers(req: hostd_transport.HttpRequest) -> bool {
+    for name in ["x-poracode-relay-request", "x-forwarded-for", "forwarded", "x-real-ip"] {
+        if req.header(name).is_some() { return true }
+    }
+    false
+}
+
 priv fn is_local_admin_ws(conn: hostd_transport.Conn, req: hostd_transport.HttpRequest, scopes: Vec<str>) -> bool
     needs { hostd_transport.NetNative } {
     if req.header("x-poracode-local-events") != .Some("v1") { return false }
-    if !conn.is_loopback() || req.header("origin").is_some() || req.header("x-poracode-relay-request").is_some() { return false }
+    if !conn.is_loopback() || req.header("origin").is_some() || has_forwarding_headers(req) { return false }
     if !has_all_operator_scopes(scopes) { return false }
     for key in ["desktopInternal", "eventEpoch", "catalogChanges", "threadItemInterests", "notices", "crossHostReadRelay"] {
         if req.query_param(key).is_some() { return false }
@@ -131,7 +138,7 @@ pub fn serve_ws_with_terminals(
     if !conn.write_all(encode_text(ready)) { return }
     match replay {
         .Replay(events) => {
-            for ev in events { if !conn.write_all(encode_text(client_event_frame(ev))) { return } }
+            for ev in events { if !conn.write_all(encode_text(ev.to_ws_frame_json())) { return } }
         },
         .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
             if !conn.write_all(encode_text(resync_frame_json(current_seq, cur_epoch, reason))) { return }
@@ -177,7 +184,7 @@ pub fn serve_ws_with_terminals(
         match updates {
             .Replay(events) => {
                 for ev in events {
-                    pending.push(client_event_frame(ev))
+                    pending.push(ev.to_ws_frame_json())
                     last_seq = ev.seq
                 }
             },
@@ -314,21 +321,10 @@ priv fn handle_client_text(
     true
 }
 
-// Both replay and live delivery use the local thread identity. A provider's
-// private session id cannot address an event in the remote client's store.
-priv fn client_event_frame(entry: hostd_transport.BusEvent) -> str {
-    if entry.event_type != "thread-runtime-event" && entry.event_type != "thread-runtime-events" {
-        return entry.to_ws_frame_json()
+// Bind the owner's identity before persistence and publication. Replay and
+// every live subscriber can send the same immutable serialized payload.
+pub fn bind_runtime_thread(mut events: hostdb.J, thread: str) {
+    for i in 0..events.len() {
+        events.edit_item(i) { mut event => { if event.is_object() { event.set_text("threadId", thread) } } }
     }
-    let .Some(payload) = hostdb.read_json(entry.payload_json) else { return entry.to_ws_frame_json() }
-    let .Some(thread) = payload.owned_at("threadId") else { return entry.to_ws_frame_json() }
-    if payload.has("event") {
-        payload.edit("event") { mut event => { if event.is_object() { event.set_text("threadId", thread) } } }
-    }
-    if payload.has("events") { payload.edit("events") { mut events => {
-        for i in 0..events.len() {
-            events.edit_item(i) { mut event => { if event.is_object() { event.set_text("threadId", thread) } } }
-        }
-    } } }
-    hostd_transport.BusEvent { seq: entry.seq, event_type: entry.event_type.clone(), payload_json: payload.serde() }.to_ws_frame_json()
 }

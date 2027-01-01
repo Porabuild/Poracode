@@ -51,7 +51,7 @@ priv fn experiment_refusal(req: hostd_transport.HttpRequest, status: str) -> hos
 }
 
 priv fn experiment_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, move input: hostdb.J,
-    sid: str, now_ms: u64, is_loopback: bool) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
+    sid: str, now_ms: u64, direct_loopback: bool) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
     let keep = req.keep_alive
     if id == "experiment-state" {
         return match domain_db(ctx, "experiment_snapshot", hostdb.J.object()) {
@@ -59,7 +59,7 @@ priv fn experiment_route(ctx: ServerContext, req: hostd_transport.HttpRequest, i
             .Err((code, _)) => hostd_transport.error_response(500, code, "The host database operation failed.", keep),
         }
     }
-    if !is_loopback || is_relay_hop(ctx, req, is_loopback) {
+    if !direct_loopback {
         return hostd_transport.error_response(403, "experiments_desktop_local", "Experiment mutations are only accepted from a local client.", keep)
     }
     let cmd = match parse_command_id(req) { .Ok(v) => v, .Err(r) => return r }

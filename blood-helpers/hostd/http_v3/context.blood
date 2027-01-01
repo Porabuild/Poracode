@@ -17,7 +17,7 @@ pub struct ServerContext {
     pub host_root_id: str = ""
     pub fencing_epoch: u64 = 0
     pub web: Option<hostd_media.StaticWeb> = .None
-    pub trusted_proxies: str = ""
+    pub trusted_proxies: Vec<ProxyNetwork> = []
     pub relay_hop: Option<str> = .None
     pub relay_binding: Option<hostd_transport.RelayBinding> = .None
     pub secret_storage_key: Option<str> = .None
@@ -26,6 +26,7 @@ pub struct ServerContext {
     pub requests_total: std.sync.Shared<std.sync.Mutex<u64>>
     pub ws_active: std.sync.Shared<std.sync.Mutex<u64>>
     pub shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    pub history_stamps: std.sync.Shared<std.sync.Mutex<Vec<(str, str, str)>>> = std.sync.Shared.new_mutex<Vec<(str, str, str)>>([])
     pub oauth_rate: std.sync.Shared<std.sync.Mutex<Vec<(str, u64)>>>
     pub auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>
     pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
@@ -88,6 +89,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         requests_total: ctx.requests_total.share(),
         ws_active: ctx.ws_active.share(),
         shutdown: ctx.shutdown.share(),
+        history_stamps: ctx.history_stamps.share(),
         oauth_rate: ctx.oauth_rate.share(),
         auth: ctx.auth.share(),
         bus: ctx.bus.share(),
@@ -122,6 +124,7 @@ pub fn ServerContext.release(move ctx: ServerContext) needs { hostd_device_works
     std.sync.Shared.release_mutex(move ctx.requests_total)
     std.sync.Shared.release_mutex(move ctx.ws_active)
     std.sync.Shared.release_mutex(move ctx.shutdown)
+    std.sync.Shared.release_mutex(move ctx.history_stamps)
     std.sync.Shared.release_mutex(move ctx.oauth_rate)
     std.sync.Shared.release_mutex(move ctx.auth)
     std.sync.Shared.release_mutex(move ctx.bus)
@@ -243,6 +246,10 @@ priv fn oauth_rate_key(ctx: ServerContext, req: hostd_transport.HttpRequest, is_
     if is_relay_hop(ctx, req, is_loopback) {
         let fwd = (req.header("x-forwarded-for") ?? "").trim()
         return if !fwd.is_empty() { fwd } else { "relay:legacy" }
+    }
+    if trusted_peer(ctx.trusted_proxies, peer_ip) {
+        let raw = req.header("x-forwarded-for") ?? ""
+        if forwarded_client(ctx.trusted_proxies, raw) is .Some(client) { return client.clone() }
     }
     if is_loopback { return "direct:loopback" }
     if !peer_ip.is_empty() { return peer_ip.clone() }

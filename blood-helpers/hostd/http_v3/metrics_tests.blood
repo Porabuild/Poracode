@@ -3,12 +3,40 @@ namespace hostd_http_v3
 test "trusted proxies match canonical addresses and only same-family CIDR prefixes" {
     let .Some(v4) = proxy_address("127.0.0.1", true) else { assert false; return }
     for ip in ["127.0.0.1", "::ffff:7f00:1", "127.0.0.0/8", "127.0.0.0/31", "127.0.0.1/32", "0.0.0.0/0"] {
-        assert proxy_matches(ip, v4)
+        assert matches_networks(parse_trusted_proxies(ip), v4)
     }
     for ip in ["127.0.0.2/31", "127.0.0.1/", "127.0.0.1/33", "127.0.0.1/-1", "127.0.0.1/8/8", "::/0", "127.1"] {
-        assert !proxy_matches(ip, v4)
+        assert !matches_networks(parse_trusted_proxies(ip), v4)
     }
     let .Some(v6) = proxy_address("::1", true) else { assert false; return }
-    assert proxy_matches("::/127", v6) && proxy_matches("::1/128", v6)
-    assert !proxy_matches("::2/127", v6) && !proxy_matches("0.0.0.0/0", v6)
+    assert matches_networks(parse_trusted_proxies("::/127"), v6) && matches_networks(parse_trusted_proxies("::1/128"), v6)
+    assert !matches_networks(parse_trusted_proxies("::2/127"), v6) && !matches_networks(parse_trusted_proxies("0.0.0.0/0"), v6)
+}
+
+test "direct peer policy rejects both relay markers and covers IPv6 loopback" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative,
+        hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("metrics-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let req = mk_test_req("GET", "/metrics", "/metrics", "", Map.new(), [])
+        assert route_request_with_peer(ctx, req.clone(), true, "::1", 1).status == 200
+        assert route_request_with_peer(ctx, req.clone(), false, "2001:db8::1", 1).status == 403
+        for marker in ["rh-secret", "wrong"] {
+            let relay = req.clone()
+            relay.headers.insert("x-poracode-relay-request", marker.clone())
+            assert is_relay_hop(ctx, relay, true) == (marker == "rh-secret")
+            assert route_request_with_peer(ctx, relay, true, "::1", 1).status == 403
+        }
+        ctx.trusted_proxies = parse_trusted_proxies("::1/128, ::ffff:127.0.0.1")
+        assert route_request_with_peer(ctx, req.clone(), true, "::1", 1).status == 403
+        assert route_request_with_peer(ctx, req, true, "127.0.0.1", 1).status == 403
+        let first = forwarded_client(ctx.trusted_proxies, "203.0.113.1, [2001:db8::1]:80, ::1")
+        assert first.is_some() && first == forwarded_client(ctx.trusted_proxies, "2001:db8::1")
+    }
 }

@@ -7,7 +7,9 @@ test "history snapshot maps writer order, turn indices and goal outside the wind
         "turnsMeta":[{"idx":7,"anchorItemId":"new"},{"idx":6,"anchorItemId":"old"}],"turnsOmitted":true
     }"#) else { assert false; return }
     let out = hostdb.record([("snapshotSeq", .Int(5)), ("reads", .Str("bounded-v1"))])
-    let .Some(page) = hostdb.read_json(history_page(out, data, 2, 2)) else { assert false; return }
+    let response = fit_history(out, data, hostdb.reads.Caps { wire: 4096, decode: 8192, pack: 4096 }, true, "now")
+    assert response.status == 200
+    let .Some(page) = hostdb.read_json(std.text.from_utf8_lossy(response.body)) else { assert false; return }
     assert page.int_at("snapshotSeq") == .Some(5) && !page.has("keptMeta")
     let .Some(items) = page.array_at("runtimeItems") else { assert false; return }
     assert items.len() == 3 && items[0].is_text("id", "goal") && items[1].is_text("id", "old") && items[2].is_text("id", "new")
@@ -22,12 +24,44 @@ test "history bounds include the envelope and UTF-16 decode cost" {
     let .Some(data) = hostdb.read_json(r#"{"projectedDesc":[{"id":"1","text":"🌍"},{"id":"0","text":"older"}],"keptMeta":[{"position":1},{"position":0}]}"#)
         else { assert false; return }
     let out = hostdb.record([("snapshotSeq", .Int(11))])
-    let one = history_page(out, data, 1, 0)
+    let one = r#"{"snapshotSeq":11,"runtimeItems":[{"id":"1","text":"🌍"}],"runtimeNextCursor":1,"completedTurns":[],"completedTurnsNextCursor":null,"updatedAt":"now"}"#
+    one.push("\n")
     let caps = hostdb.reads.Caps { wire: 4096, decode: hostdb.js_len(one).to_i64() * 2, pack: 4096 }
-    let reply = fit_history(out, data, caps, true)
+    let reply = fit_history(out, data, caps, true, "now")
     assert reply.status == 200 && std.text.from_utf8_lossy(reply.body) == one
+    caps.wire = one.len().to_i64()
+    assert fit_history(out, data, caps, true, "now").status == 200
+    caps.wire -= 1
+    assert fit_history(out, data, caps, true, "now").status == 422
+    caps.wire += 1
     caps.decode -= 2
-    assert fit_history(out, data, caps, true).status == 422
+    assert fit_history(out, data, caps, true, "now").status == 422
     caps.wire = 1
-    assert fit_history(out, data, caps, true).status == 503
+    assert fit_history(out, data, caps, true, "now").status == 503
+}
+
+test "bounded history counts escaped shell, goal and turn cursor bytes exactly" {
+    let .Some(out) = hostdb.read_json(r#"{"thread":{"id":"a"},"terminalScrollback":"old\n\"🙂\""}"#) else { assert false; return }
+    let .Some(data) = hostdb.read_json(r#"{
+        "projectedDesc":[{"id":"latest"}],"keptMeta":[{"position":9}],"goal":{"id":"goal"},
+        "turnsMeta":[{"idx":10,"startedAt":"s","endedAt":"e","anchorItemId":"latest"},
+                     {"idx":9,"startedAt":"prior","endedAt":"earlier","anchorItemId":"older"}]
+    }"#) else { assert false; return }
+    let caps = hostdb.reads.Caps { wire: 4096, decode: 8192, pack: 4096 }
+    let full = fit_history(out, data, caps, true, "now")
+    assert full.status == 200
+    caps.wire = full.body.len().to_i64() - 1
+    let smaller = fit_history(out, data, caps, true, "now")
+    assert smaller.status == 200 && smaller.body.len().to_i64() <= caps.wire
+    let .Some(page) = hostdb.read_json(std.text.from_utf8_lossy(smaller.body)) else { assert false; return }
+    assert page.copy_at("runtimeItems").len() == 2 && page.copy_at("completedTurns").len() == 1
+    let .Some(cursor) = hostdb.reads.decode_cursor(page.text_at("completedTurnsNextCursor"), "ct1.") else { assert false; return }
+    assert cursor.int_at("i") == .Some(10)
+    caps.wire = smaller.body.len().to_i64()
+    caps.decode = 2 * hostdb.js_len(std.text.from_utf8_lossy(smaller.body)).to_i64()
+    assert fit_history(out, data, caps, true, "now").body == smaller.body
+    caps.decode -= 1
+    let reduced = fit_history(out, data, caps, true, "now")
+    let .Some(minimal) = hostdb.read_json(std.text.from_utf8_lossy(reduced.body)) else { assert false; return }
+    assert minimal.copy_at("completedTurns").len() == 0 && minimal.copy_at("runtimeItems").len() == 2
 }

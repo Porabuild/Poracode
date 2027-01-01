@@ -1,0 +1,113 @@
+namespace supervisor_host_providers
+
+test "MSP drains deferred discovery and session notifications before the next prompt" {
+    provide { oscrypto.Native, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        for resume in [false, true] {
+            let adapter = LiveProviderAdapter { lane: .MuseMsp }
+            let spec = AdapterLaunchSpec { provider_id: "muse", cwd: "/tmp" }
+            assert adapter.begin_initialize(spec, 0) is .Ok(.Some(_))
+            let init = r#"{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"muse","version":"1"},"schema":{"version":1}}}"#
+            assert adapter.feed_inbound_line(init, 1).is_ok()
+            assert (adapter.outbound ?? "").contains("model/list")
+            adapter.outbound = .None
+            let note = r#"{"jsonrpc":"2.0","method":"session/modelChanged","params":{"sessionId":"s","modelId":"late"}}"#
+            assert adapter.feed_inbound_line(note, 2).is_ok()
+            let .Ok(model) = adapter.feed_inbound_line(r#"{"jsonrpc":"2.0","id":2,"result":{"models":[]}}"#, 3)
+                else { assert false; return }
+            assert model.len() == 1 && model[0].contains("initialized")
+            assert !adapter.muse_client.has_buffered_input()
+            if resume {
+                let _ = adapter.muse_client.resume_session(muse.MuseResumeSession { session_id: "s" })?
+            } else {
+                let _ = adapter.muse_client.start_session(muse.MuseStartSession { workspace_root: "/tmp", model: "default" })?
+            }
+            assert adapter.feed_inbound_line(note, 4).is_ok()
+            let reply = r#"{"jsonrpc":"2.0","id":3,"result":{"session":{"sessionId":"s"}}}"#
+            let .Ok(opened) = adapter.feed_inbound_line(reply, 5) else { assert false; return }
+            assert opened.len() == 1 && opened[0].contains("session_ready")
+            assert !adapter.muse_client.has_buffered_input()
+            assert adapter.begin_prompt("hello", 6).is_ok()
+            let ack = r#"{"jsonrpc":"2.0","id":4,"result":{"turnId":"t","disposition":"started"}}"#
+            let delta = r#"{"jsonrpc":"2.0","method":"item/delta","params":{"sessionId":"s","itemId":"m","delta":"hi"}}"#
+            let .Ok(batch) = adapter.feed_inbound_line("$ack\n$delta", 7) else { assert false; return }
+            assert adapter.active_turn_id == .Some("t") && batch.len() == 1 && batch[0].contains("hi")
+        }
+    }
+}
+
+test "MSP cancellation before or after the interrupt reply leaves no deferred completion" {
+    provide { oscrypto.Native, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        for early in [true, false] {
+            let adapter = LiveProviderAdapter { lane: .MuseMsp, remote_session_id: .Some("s") }
+            assert adapter.begin_prompt("test", 0).is_ok()
+            let ack = r#"{"jsonrpc":"2.0","id":1,"result":{"turnId":"t","disposition":"started"}}"#
+            assert adapter.feed_inbound_line(ack, 1).is_ok()
+            let .Ok(.Some(frame)) = adapter.begin_interrupt() else { assert false; return }
+            let .Some(msg) = hostdb.read_json(frame) else { assert false; return }
+            let reply = hostdb.record([("jsonrpc", .Str("2.0")), ("id", msg.copy_at("id")), ("result", hostdb.J.object())]).serde()
+            let done = r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"s","turnId":"t","terminal":"cancelled"}}"#
+            let pair = if early { "$done\n$reply" } else { "$reply\n$done" }
+            let .Ok(events) = adapter.feed_inbound_line(pair, 2) else { assert false; return }
+            assert events.len() == 1
+            let .Some(event) = hostdb.read_json(events[0]) else { assert false; return }
+            assert event.is_text("type", "turn_completed") && event.is_text("state", "cancelled") && event.is_text("turnId", "t")
+            assert !adapter.muse_client.has_buffered_input() && !adapter.is_busy()
+            assert adapter.begin_prompt("again", 3).is_ok()
+        }
+    }
+}
+
+test "sidecar retirement settles only the active turn and its open assistant once" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native,
+        provider_child.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("sidecar-retirement-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        defer db.clean_shutdown()
+        let project = hostdb.record([("id", .Str("p1")), ("name", .Str("project")),
+            ("location", hostdb.record([("kind", .Str("posix")), ("path", .Str("/tmp"))])),
+            ("createdAt", .Str("2026-01-01T00:00:00.000Z"))])
+        assert db.exec_op_code("upsert_project", hostdb.record([("project", project)])).is_ok()
+        let cfg = supervisor_host_core.SupervisorConfig.new(tmp.path(), "11111111-2222-4333-8444-555555555555", 1)
+        let .Ok(svc) = ThreadSessionService.new(move cfg, false, "ep") else { assert false; return }
+        defer ThreadSessionService.dispose(move svc)
+        // The owner retires identically on clean EOF and nonzero child exit.
+        for (exit, completed) in [(0i64, false), (23i64, false), (0i64, true)] {
+            let thread = "sdk-$exit-$completed"
+            let bus = hostd_transport.EventBusData.new()
+            assert insert_test_thread(mut db, thread, "working", "none", .None)
+            assert svc.open_session(LiveSessionRequest { thread_id: thread.clone(), agent_kind: "cursor", sidecar: true,
+                worktree_path: tmp.path().clone(), command: "node", now_ms: 10 }).is_ok()
+            svc.note_live_turn(thread, "owned")
+            let start = hostdb.record([("type", .Str("item.started")), ("itemType", .Str("assistant_message")), ("itemId", .Str("partial"))])
+            let batch = hostdb.record([("threadId", .string(thread)), ("events", .Arr([start.clone()]))])
+            assert db.exec_op_code("apply_thread_runtime_events", batch) is .Ok(v) && v.is_text("outcome", "committed")
+            svc.note_live_streaming(thread, start)
+            let tool = hostdb.record([("type", .Str("item.started")), ("itemType", .Str("command_execution")),
+                ("itemId", .Str("child")), ("payload", hostdb.record([("status", .Str("running"))]))])
+            svc.note_live_streaming(thread, tool)
+            if completed {
+                svc.note_live_streaming(thread, hostdb.record([("type", .Str("item.completed")), ("itemId", .Str("partial"))]))
+                svc.clear_live_turn(thread)
+            }
+            assert svc.retire_thread_runtime(mut db, mut bus, thread, 20).is_ok()
+            assert svc.retire_thread_runtime(mut db, mut bus, thread, 21).is_ok()
+            let .Replay(frames) = bus.remote_replay_after(0, bus.remote_epoch) else { assert false; return }
+            let kinds: Vec<str> = []
+            for frame in frames {
+                if frame.event_type != "thread-runtime-event" { continue }
+                let .Some(raw) = hostdb.read_json(frame.payload_json) else { assert false; return }
+                let ev = raw.copy_at("event")
+                assert ev.is_text("threadId", thread)
+                if ev.is_text("type", "item.completed") {
+                    if kinds.len() == 1 { assert ev.is_text("itemId", "child") && ev.copy_at("payload").is_text("status", "error") }
+                    else { assert ev.is_text("itemId", "partial") && !ev.has("payload") }
+                }
+                if ev.is_text("type", "turn.completed") { assert ev.is_text("turnId", "owned") && ev.is_text("state", "failed") }
+                kinds.push(ev.text_at("type"))
+            }
+            if completed { assert kinds.is_empty() }
+            else { assert kinds == ["error", "item.completed", "item.completed", "turn.completed"] }
+        }
+    }
+}

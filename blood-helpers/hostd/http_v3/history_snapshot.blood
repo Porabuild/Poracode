@@ -1,79 +1,43 @@
 namespace hostd_http_v3
 
-// Keep the writer's newest-first metadata private. The public page is oldest
-// first, with continuation cursors pointing just before its oldest row.
-priv fn history_page(out: hostdb.J, data: hostdb.J, count: u64, turns: u64) -> str {
-    let page = out.clone()
-    let items = hostdb.J.array()
-    let goal = data.copy_at("goal")
-    let rows = data.array_at("projectedDesc") ?? []
-    let extra = !goal.is_null()
-    for row in rows {
-        if row.str_at("id") == goal.str_at("id") { extra = false; break }
-    }
-    if extra { items.push(move goal) }
-    for i in 0..count { items.push(rows[count - i - 1].clone()) }
-    page.set("runtimeItems", move items)
-    let next: hostdb.J = .Null
-    if data.is_true("itemsOmitted") || count < rows.len() {
-        if count == 0 {
-            if data.int_at("newestCandidatePosition") is .Some(pos) { next = .Int(pos + 1) }
-        } else if data.array_at("keptMeta") is .Some(meta) && count <= meta.len() {
-            next = meta[count - 1].copy_at("position")
+// Keep only hashes and timestamps. The final field is a fixed-width ISO
+// timestamp, so stamping in place cannot change the measured page size.
+priv fn stable_history(ctx: ServerContext, key: str, now: str, move reply: hostd_transport.HttpResponse)
+    -> hostd_transport.HttpResponse needs { oscrypto.Native } {
+    if reply.status != 200 { return reply }
+    let at = reply.body.len() - STAMP_END.len() - now.len()
+    let digest = hostdb.sha256_hex(reply.body.view_of()[0..at])
+    let stamp = ctx.history_stamps.with_mutex { mut seen => {
+        let value = now.clone()
+        for i in 0..seen.len() {
+            if seen[i].0 != key { continue }
+            if (try seen.remove(i)) is .Ok((_, hash, prior)) && hash == digest { value = prior.clone() }
+            break
         }
+        if seen.len() >= 128 && (try seen.remove(0)).is_err() { return value }
+        seen.push((key.clone(), digest.clone(), value.clone()))
+        value
+    } }
+    if stamp.len() == now.len() {
+        for i in 0..stamp.len() { reply.body[at+i] = stamp.byte(i) }
     }
-    page.set("runtimeNextCursor", move next)
-    let completed = hostdb.J.array()
-    let meta = data.array_at("turnsMeta") ?? []
-    for i in 0..turns {
-        let turn = meta[turns - i - 1].clone()
-        turn.drop("idx")
-        completed.push(move turn)
-    }
-    page.set("completedTurns", move completed)
-    let cursor: hostdb.J = .Null
-    if (data.is_true("turnsOmitted") || turns < meta.len()) && !meta.is_empty() {
-        let idx = meta[turns.saturating_sub(1)].int_at("idx") ?? 0
-        if turns == 0 { idx += 1 }
-        cursor = .Str(hostdb.reads.encode_cursor("ct1.", hostdb.record([("i", .Int(idx))])))
-    }
-    page.set("completedTurnsNextCursor", move cursor)
-    "${page.serde()}\n"
+    reply
 }
 
-priv fn fit_history(out: hostdb.J, data: hostdb.J, caps: hostdb.reads.Caps, keep: bool) -> hostd_transport.HttpResponse {
-    let rows = data.array_at("projectedDesc") ?? []
-    let turns = data.array_at("turnsMeta") ?? []
-    let full = history_page(out, data, rows.len(), turns.len())
-    if caps.fits(full) { return hostd_transport.json_response(200, full, keep) }
-    let empty = history_page(out, data, 0, 0)
-    if !caps.fits(empty) {
-        return map_catalog_read_result(hostdb.reads.exact_refusal("history", .None, empty, caps), false, 0, keep)
-    }
-    let count: u64 = 0
-    let high = rows.len()
-    while count < high {
-        let mid = (count + high + 1) / 2
-        if caps.fits(history_page(out, data, mid, 0)) { count = mid } else { high = mid - 1 }
-    }
-    if count == 0 && !rows.is_empty() {
-        let one = history_page(out, data, 1, 0)
-        return map_catalog_read_result(hostdb.reads.exact_refusal("runtime_item", rows[0].owned_at("id"), one, caps), false, 0, keep)
-    }
-    if data.array_at("keptMeta") is .Some(meta) && count < meta.len() && meta[count].is_text("kind", "group") {
-        while count > 1 && meta[count - 1].is_text("kind", "group") { count -= 1 }
-    }
-    let low: u64 = 0
-    high = turns.len()
-    while low < high {
-        let mid = (low + high + 1) / 2
-        if caps.fits(history_page(out, data, count, mid)) { low = mid } else { high = mid - 1 }
-    }
-    hostd_transport.json_response(200, history_page(out, data, count, low), keep)
+priv fn plain_history(ctx: ServerContext, id: str, out: hostdb.J, keep: bool, now: str)
+    -> hostd_transport.HttpResponse needs { oscrypto.Native } {
+    let json = out.serde()
+    let body = std.bytes.Bytes.with_capacity(json.len() + STAMP_START.len() + now.len() + STAMP_END.len())
+    body.push_str(json[0..json.len()-1])
+    body.push_str(STAMP_START)
+    body.push_str(now)
+    body.push_str(STAMP_END)
+    stable_history(ctx, "thread:$id", now, hostd_transport.HttpResponse { status: 200, keep_alive: keep,
+        content_type: "application/json; charset=utf-8", body: std.bytes.Bytes.into_vec(move body) })
 }
 
 priv fn bounded_history(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, move out: hostdb.J,
-    terminal: bool, omit: bool) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    terminal: bool, omit: bool, now: str) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
     let cache = req.query_param("historyCache")
     let rev = req.query_param("historyRevision")
     if (cache.is_some() && cache != .Some("v1")) || (rev.is_some() && (cache.is_none() || (rev ?? "").is_empty() || (rev ?? "").len() > 160)) {
@@ -95,25 +59,32 @@ priv fn bounded_history(ctx: ServerContext, req: hostd_transport.HttpRequest, id
     }
     out.set_text("reads", REMOTE_BOUNDED_READS)
     if compact { out.set_text("historyProjection", "details-v1") }
-    if !terminal && cache.is_some() {
-        let key = hostdb.record([("threadId", .string(id))])
-        let result = ctx.db.with_mutex { mut db => db.exec_op_code("read_history_revision", move key) }
-        if result is .Ok(.Str(stamp)) {
-            let tag = "hc2.$stamp.${hostdb.custody.request_digest(input)}"
-            let same = rev == .Some(tag.clone())
-            out.set("historyCache", hostdb.record([("revision", .Str(tag)), ("unchanged", .Bool(same))]))
-            if same { return fit_history(out, hostdb.J.object(), caps, req.keep_alive) }
-        }
-    }
+    let digest = if !terminal && cache.is_some() { hostdb.custody.request_digest(input) } else { "" }
     let params = hostdb.record([("threadId", .string(id)), ("input", move input)])
-    let data = match (ctx.db.with_mutex { mut db => db.exec_op_code("read_bounded_snapshot", move params) }) {
+    let same = false
+    // Keep the revision and the snapshot on the same side of each write.
+    // Hashing request options and packing the response stay outside the lock.
+    let result = ctx.db.with_mutex { mut db => {
+        if !digest.is_empty() {
+            let key = hostdb.record([("threadId", .string(id))])
+            if db.exec_op_code("read_history_revision", move key) is .Ok(.Str(stamp)) {
+                let tag = "hc2.$stamp.$digest"
+                same = rev == .Some(tag.clone())
+                out.set("historyCache", hostdb.record([("revision", .Str(tag)), ("unchanged", .Bool(same))]))
+            }
+        }
+        if same { Result<hostdb.J, (str, str)>.Ok(hostdb.J.object()) }
+        else { db.exec_op_code("read_bounded_snapshot", move params) }
+    } }
+    let data = match result {
         .Ok(v) => v,
         .Err((code, msg)) => return hostd_transport.error_response(400, code, msg, req.keep_alive)
     }
     if data.has("$$poracodeReadFailure") { return map_catalog_read_result(data, false, 0, req.keep_alive) }
     if !data.text_at("terminalScrollback").is_empty() { out.set("terminalScrollback", data.lift("terminalScrollback")) }
     out.set("contextUsage", data.lift("contextUsage"))
-    fit_history(out, data, caps, req.keep_alive)
+    let key = if same { "thread-unchanged:$id" } else { "thread-bounded:$id" }
+    stable_history(ctx, key, now, fit_history(out, data, caps, req.keep_alive, now))
 }
 
 priv fn history_options(req: hostd_transport.HttpRequest) -> Result<(), hostd_transport.HttpResponse> {

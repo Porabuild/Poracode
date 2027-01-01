@@ -118,6 +118,7 @@ pub fn build_server_context(
         host_root_id: inp.host_root_id.clone(),
         fencing_epoch: inp.fencing_epoch,
         web: inp.web_opt,
+        trusted_proxies: hostd_http_v3.parse_trusted_proxies(inp.opts.trusted_proxies ?? (non_empty_env("PORACODE_REMOTE_TRUSTED_PROXIES") ?? "")),
         relay_hop: .Some(inp.relay_hop),
         relay_binding: inp.relay_binding,
         secret_storage_key: inp.secret_storage_key,
