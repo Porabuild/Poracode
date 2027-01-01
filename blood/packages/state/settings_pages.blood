@@ -28,6 +28,7 @@ pub struct Directory {
     pub limit:u64 = 4
     pub generation:u64 = 0
     pub expanded:bool = true
+    pub windows:bool = false
     pub local:bool = false
     pub paired:bool = false
     pub device_pages:Vec<PhonePage> = []
@@ -114,6 +115,10 @@ pub fn settings_native_remote_shortcut_visible(id:str, manage_remote_environment
     }
 }
 
+priv fn Directory.search_options(d:Directory) -> SettingsSearchOptions {
+    SettingsSearchOptions {remote_session:!d.local,windows:d.windows}
+}
+
 /// Settings sidebar search over the visible destination catalog and indexed
 /// setting rows. Hidden sections never enter the directory, so search never
 /// offers a page the sidebar hides.
@@ -124,8 +129,7 @@ pub fn settings_search_ids(d:Directory, query:str) -> Vec<str> {
     for page in d.pages {
         if page.search.contains(needle) {out.push(page.id.clone())}
     }
-    let opts = SettingsSearchOptions { remote_session: !d.local }
-    for hit in search_settings(query, Catalog.source(), opts) {
+    for hit in search_settings(query, Catalog.source(), d.search_options()) {
         if d.index(hit.section).is_some() && !out.contains(hit.section.clone()) {
             out.push(hit.section.clone())
         }
@@ -139,9 +143,10 @@ pub fn Directory.entries(d:Directory) -> Vec<str> {
     move ids
 }
 
-pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool) {
+pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool,windows:Option<bool> = .None) {
+    let platform_windows=windows ?? d.windows
     if !d.pages.is_empty() && c.host_id==d.host && c.model_revision==d.revision &&
-        locale.locale==d.language && d.local==local { return }
+        locale.locale==d.language && d.local==local && d.windows==platform_windows { return }
     d.pages.clear()
     d.heading=std.text.upper(locale.text("Settings").to_owned())
     d.generation+=1
@@ -149,6 +154,7 @@ pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool)
     d.host=c.host_id.clone()
     d.language=locale.locale.clone()
     d.local=local
+    d.windows=platform_windows
     for (group,id,label) in [
         ("Personal","profile","Profile"),("Personal","workspaces","Workspaces"),
         ("Personal","general","General"),("Personal","appearance","Appearance"),
@@ -182,7 +188,7 @@ pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool)
     }
     if runtime_choices(c.settings).offered {d.add("experimental",locale.text("About").to_owned(),locale.text("Experimental").to_owned(),.None)}
     d.phone_pages(locale)
-    d.matches=search_settings(d.query,locale,SettingsSearchOptions {remote_session:!local})
+    d.matches=search_settings(d.query,locale,d.search_options())
     if d.index(d.active).is_none() { d.active="general";d.detail=false }
 }
 

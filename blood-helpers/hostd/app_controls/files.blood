@@ -6,13 +6,13 @@ pub fn dispatch_file_tool(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     let method = match name {
         "list_project_files" => "listProjectTree",
         "read_project_file" => "readProjectFile",
-        "find_files" => "searchProjectFiles",
+        "find_files" => "searchProjectTree",
         "manage_project_file" => "manageProjectFile",
-        "manage_terminal" => "manageTerminal",
+        "manage_terminal" => return .Some(.Err("Terminal management is unavailable on this host.")),
         _ => return .None,
     }
     let chk = match resolve_checkout(env, args, identity) {
@@ -22,6 +22,7 @@ pub fn dispatch_file_tool(
     let extra = args.clone()
     extra.drop("projectId")
     extra.drop("worktreePath")
+    if name == "find_files" { extra.set_text("query", args.text_at("query").trim()) }
     if name == "manage_project_file" {
         let act = arg_str(args, "action")
         if act == "write" && !args.has("baseModifiedAtMs") {
@@ -32,7 +33,10 @@ pub fn dispatch_file_tool(
         }
     }
     match call_supervisor(env, method, chk.request(extra)) {
-        .Ok(r) => .Some(.Ok(chk.answer(r))),
+        .Ok(r) => {
+            if name == "find_files" { r.set_text("query", extra.text_at("query")) }
+            .Some(.Ok(chk.answer(r)))
+        },
         .Err(e) => .Some(.Err(e)),
     }
 }

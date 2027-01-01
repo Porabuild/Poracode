@@ -73,6 +73,7 @@ priv fn disconnect_browser(ctx: hostd_http_v3.ServerContext, mut router: Desktop
             let _ = state.supervisor.replies.remove(id)
         }
     } }
+    for ticket in router.thread_locks.keys() { release_thread_lock(ctx, mut router, ticket) }
     router.calls = Map.new()
 }
 
@@ -91,6 +92,11 @@ priv fn drain_supervisor(ctx: hostd_http_v3.ServerContext, conn: hostd_transport
             reply
         } }
         let .Some(result) = answer else { router.calls.insert(ticket, (id, deadline)); continue }
+        release_thread_lock(ctx, mut router, ticket)
+        if router.restart_tickets.remove(ticket) && result.is_ok() {
+            let .Some(reset) = encode_json_frame(format_supervisor_reset()) else { return false }
+            if !conn.write_all(reset) { return false }
+        }
         let text = match result {
             .Ok(value) => format_reply_ok(id, value.serde()),
             .Err(err) => format_reply_err(id, err.message),
@@ -99,4 +105,54 @@ priv fn drain_supervisor(ctx: hostd_http_v3.ServerContext, conn: hostd_transport
         if !conn.write_all(frame) { return false }
     }
     true
+}
+
+priv fn release_thread_lock(ctx: hostd_http_v3.ServerContext, mut router: DesktopHostRouter, ticket: u64) {
+    if router.thread_locks.remove(ticket) is .Some(guard) {
+        ctx.checkpoint_writers.with_mutex { mut writers => { let _ = writers.remove(guard) } }
+    }
+}
+
+priv fn publish_summaries(ctx: hostd_http_v3.ServerContext, summaries: hostdb.J) needs { hostd_transport.NetNative } {
+    let raw = summaries.serde()
+    ctx.bus.with_mutex { mut bus => {
+        if bus.git_summaries_json == raw { return }
+        bus.git_summaries_json = raw.clone()
+        let _ = bus.publish("remote-git-summaries", "{\"type\":\"remote-git-summaries\",\"summaries\":$raw}")
+    } }
+}
+
+priv const BROWSER_FRAME_LIMIT: u64 = 1048576
+
+priv fn publish_browser_event(mut bus: hostd_transport.EventBusData, payload: hostdb.J) needs { hostd_transport.NetNative } {
+    let kind = match payload.text_at("type") {
+        "frame" => "browser-frame", "state" => "browser-state", "status" => "browser-mirror-status", _ => return,
+    }
+    let event = hostdb.record([("type", .string(kind))])
+    if kind == "browser-frame" {
+        if payload.str_at("data") is .Some(data) && data.len() > BROWSER_FRAME_LIMIT { return }
+        for key in ["tabId", "data", "metadata"] { event.set(key, payload.copy_at(key)) }
+    } else {
+        let key = payload.text_at("type")
+        event.set(key, payload.copy_at(key))
+    }
+    let raw = event.serde()
+    if raw.len() > BROWSER_FRAME_LIMIT { return }
+    let _ = bus.publish(kind, raw)
+}
+
+priv fn supervisor_control(ctx: hostd_http_v3.ServerContext, mut router: DesktopHostRouter, id: str, env: hostdb.J,
+    restart: bool, now: u64) -> RouteResult {
+    if !router.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
+    let method = if restart { "restartSupervisor" } else { "startSupervisor" }
+    let deadline = hostd_repositories.request_deadline(method, now)
+    let request = hostdb.record([("extraEnv", env.clone())])
+    match hostd_repositories.enqueue_owner(ctx.removals, method, request, deadline) {
+        .Ok(ticket) => {
+            if restart { let _ = router.restart_tickets.insert(ticket) }
+            router.calls.insert(ticket, (id.clone(), deadline))
+            RouteResult {}
+        },
+        .Err(err) => RouteResult { frames: [format_reply_err(id, err.message)] },
+    }
 }

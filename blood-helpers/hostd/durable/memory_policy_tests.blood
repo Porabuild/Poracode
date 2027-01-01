@@ -1,0 +1,55 @@
+namespace hostd_durable
+
+priv fn memory_fixture(root: str, move db: hostd_db.EmbeddedDb) -> DurableServices needs { oscrypto.Native } {
+    let config = DurableConfig { base_dir: root.clone(), database_path: db.path.clone(), host_id: "host", owner_generation: "g",
+        profile_namespace: "profile", mode: "cli", app_version: "test" }
+    let guard = hostd_db.CustodyGuard { host_root_id_hex: "owner" }
+    DurableServices.new(move config, guard, move std.sync.Shared.new_mutex(db),
+        move std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
+        move std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(root)),
+        move std.sync.Shared.new_mutex(ScheduleLoopState.new()), move std.sync.Shared.new_mutex<bool>(false), .Live)
+}
+
+priv fn publish_memory_policy(svc: DurableServices, enabled: bool) -> bool
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let memory = hostdb.record([("enabled", .Bool(enabled)), ("dreamCadence", .Str("manual"))])
+    let next = hostdb.record([("memory", memory)])
+    svc.settings.with_mutex { mut sa => svc.db.with_mutex { mut db => sa.write_full(mut db, next, .None, false).is_ok() } }
+}
+
+test "capture scopes recheck opt-in between spool reads and commits" {
+    provide { hostd_core.FsNative, hostd_core.SignalNative, std.sys.SystemEnv, std.sys.SystemFs,
+        std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-capture-policy-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = hostd_db.EmbeddedDb.open(hostd_core.join_host(tmp.path(), "state.sqlite"))?
+        let svc = memory_fixture(tmp.path(), move db)
+        defer DurableServices.release(move svc)
+        defer svc.db.with_mutex { mut d => d.clean_shutdown() }
+        assert publish_memory_policy(svc, true)
+        let .Ok(policy) = capture_policy(svc) else { assert false; return }
+        assert memory_op(svc, policy, "read_memory_spool", hostdb.J.object()).is_ok()
+        assert publish_memory_policy(svc, false)
+        let stale = hostdb.record([("key", .Str("captureCutoffAt")), ("value", .Str("stale"))])
+        assert memory_op(svc, policy, "set_memory_meta", stale.clone()) is .Err(message) && message == MEMORY_POLICY_CHANGED
+        // Model the narrower race where the version check already passed
+        // before a concurrent writer committed its mirror under the DB lock.
+        let .Ok(inactive) = capture_policy(svc) else { assert false; return }
+        let raced = CapturePolicy { version: inactive.version, mirrored: policy.mirrored.clone(), settings: policy.settings.clone() }
+        assert memory_op(svc, raced, "set_memory_meta", move stale) is .Err(message) && message == MEMORY_POLICY_CHANGED
+        assert svc.capture(1767225600000).is_ok()
+        assert !(svc.memory_state.with_mutex { mut state => state.admitted })
+        let cutoff = svc.db.with_mutex { mut d => try d.conn_handle().find_text("SELECT value FROM memory_meta WHERE key='captureCutoffAt'", []) }
+        assert cutoff is .Ok(.None)
+        svc.shutdown.with_mutex { mut stop => { stop = true } }
+        assert memory_op(svc, inactive, "read_memory_spool", hostdb.J.object()).is_err()
+    }
+}
+
+test "observer skips delta-only traffic while retaining mixed batch lifecycle events" {
+    assert only_unrelated_deltas(r#"{"type":"thread-runtime-event","event":{"type":"content.delta","delta":"text"}}"#)
+    assert !only_unrelated_deltas(r#"{"events":[{"type":"content.delta"},{"type":"item.completed"}]}"#)
+    assert !only_unrelated_deltas(r#"{"batches":[{"events":[{"type":"content.delta"},{"type":"turn.completed"}]}]}"#)
+    assert !only_unrelated_deltas(r#"{"event":{"type":"item.started","payload":{"command":"echo content.delta"}}}"#)
+    assert !only_unrelated_deltas(r#"{"events":[{"type":"content.delta"},{"type":"item.\u0075pdated"}]}"#)
+}

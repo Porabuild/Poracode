@@ -1,0 +1,70 @@
+namespace hostd_bin
+
+priv fn release_agent_resources(ctx: hostd_http_v3.ServerContext, session: Session)
+    needs { std.sys.Fs, std.sys.Clock } {
+    if !session.agent { return }
+    revoke_controls(ctx, session.thread)
+    revoke_cu(ctx, session.thread, hostd_core.now_unix_ms())
+    for path in session.launch_relays { supervisor_host_providers.remove_launch_file(path) }
+    if session.launch_file is .Some(path) { supervisor_host_providers.remove_launch_file(path) }
+}
+
+priv fn updated_environment(search: supervisor_host_core.BinarySearchSnapshot, body: hostdb.J)
+    -> Result<supervisor_host_core.BinarySearchSnapshot, hostd_repositories.DomainError> {
+    let extra = if body.has("extraEnv") { body.copy_at("extraEnv") } else { body.clone() }
+    let next = search.clone()
+    if extra.is_null() { return .Ok(next) }
+    if !extra.is_object() || extra.len() > 1024 || extra.serde().len() > 1048576 { return .Err(invalid("Invalid supervisor environment.")) }
+    for key in extra.keys() {
+        let .Some(value) = extra.owned_at(key) else { return .Err(invalid("Expected a string environment value.")) }
+        if key.is_empty() || key.contains("=") || key.contains("\0") || value.contains("\0") {
+            return .Err(invalid("Invalid supervisor environment entry."))
+        }
+        // Host credentials must never enter the common environment of subprocesses.
+        if supervisor_host_core.is_host_only_env(key) { continue }
+        let env: Vec<(str, str)> = []
+        for (old, v) in next.inherited_env {
+            if old == key || (search.is_windows && std.text.eq_ignore_ascii_case(old, key)) { continue }
+            env.push((old.clone(), v.clone()))
+        }
+        env.push((key.clone(), value.clone()))
+        next.inherited_env = env
+        if key == "PATH" || (search.is_windows && std.text.eq_ignore_ascii_case(key, "PATH")) { next.path_var = .Some(value) }
+    }
+    .Ok(next)
+}
+
+priv fn configure_supervisor(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
+    mut svc: supervisor_host_providers.ThreadSessionService, job: hostd_repositories.SupervisorRequest)
+    -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { hostd_transport.NetNative, std.sys.Random, oscrypto.Native, std.sys.Clock, hostdb.Engine, std.sys.Fs } {
+    let next = updated_environment(owner.search, job.payload)?
+    let incomplete = false
+    if job.procedure == "restartSupervisor" {
+        for key in owner.sessions.keys() {
+            if !key.starts_with("session:") { continue }
+            let .Some(s) = owner.sessions.get_view(key) else { continue }
+            if !s.agent { continue }
+            let close = job.clone()
+            close.id = 0
+            close.procedure = "closeThread"
+            close.payload = hostdb.record([("threadId", .Str(s.thread.clone())), ("terminalInstanceId", .Str(s.instance.clone()))])
+            release_agent_resources(ctx, s)
+            if control_session(ctx, mut owner, mut svc, close).is_err() { incomplete = true }
+        }
+        ctx.bus.with_mutex { mut bus => { let _ = bus.publish("supervisor-reset", "{\"type\":\"supervisor-reset\"}") } }
+    }
+    owner.search = next
+    owner.refresh_after = 0
+    svc.runtime.config.sidecar_base_env = owner.search.inherited_env.clone()
+    if incomplete { return .Err(failed("Supervisor reset, but some sessions could not be retired.")) }
+    .Ok(.Some(.Null))
+}
+
+priv fn settle_lost_executor(ctx: hostd_http_v3.ServerContext, s: Session) {
+    if s.goal is .Some(goal) { reply(ctx, goal.ticket, .Err(failed("Goal command interrupted."))) }
+    reply(ctx, s.retirement, .Ok(.Bool(false)))
+    if s.ticket != 0 {
+        reply(ctx, s.ticket, .Err(hostd_repositories.domain_err(503, "command_outcome_uncertain", "Execution could not be confirmed.")))
+    }
+}

@@ -4712,3 +4712,20 @@ fn saved_output_never_claims_an_unfinished_character() {
         .collect();
     assert_eq!(committed, [1, 5, 6]);
 }
+
+#[test]
+fn launch_clamps_only_the_builtin_before_gui_terminal_or_wsl_delivery() {
+    let mut mcp = LaunchMcp::default();
+    for name in ["browser", "poracode"] {
+        mcp.builtins.push(McpServer::Http {
+            name: name.into(),
+            url: "http://localhost/mcp".into(),
+            headers: vec![],
+        });
+    }
+    mcp.limit_app_controls(270_000);
+    assert_eq!(mcp.users.len(), 1);
+    assert_eq!(mcp.users[0].name, "poracode");
+    assert_eq!(mcp.users[0].timeout_ms, 270_000);
+    assert!(matches!(&mcp.builtins[..],[McpServer::Http { name, .. }] if name=="browser"));
+}

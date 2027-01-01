@@ -1,0 +1,115 @@
+namespace ui_app
+
+test "desktop updater renders and dispatches install in expanded and collapsed sidebars" {
+    for width in [820.0f32,1190.0f32] {
+        let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+        model.updates=state.UpdateState {phase:"downloading",total:100,download_percent:55.0}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        h.redraw()
+        let base="surface/workspace/sidebar"
+        assert h.find("$base/update-progress").is_some()
+        h.model.updates.phase="downloaded"
+        h.model.updates.version="2.2.0"
+        h.redraw()
+        assert h.speak("$base/install-update/action").contains("Install v2.2.0")
+        if width>890.0 {
+            let id=poraui.scene.id("$base/install-update/content/value")
+            let tree=h.scene.slab.v.decl
+            let .Some(index)=tree.find(id) else {assert false;return}
+            let i=index.to_u64()
+            let start=tree.text_at[i].to_u64()
+            let end=start+tree.text_len[i].to_u64()
+            assert std.text.from_utf8_slice(tree.bytes.view_of()[start..end])?=="Install v2.2.0"
+        }
+        assert h.click("$base/install-update/action")
+        assert h.model.updates.pending=="install"
+    }
+}
+
+test "desktop updater About displays real build and live progress" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.managed=true
+    model.open_options("about",true)
+    model.updates=state.UpdateState {app_version:"2.2.0",channel:"nightly"}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1190.0,844.0,true)
+    h.redraw()
+    let base="surface/settings/detail/page/about"
+    assert h.find("$base/details/version").is_some() && h.find("$base/details/channel").is_some()
+    assert h.click("$base/actions/act-0/action")
+    assert h.model.updates.pending=="check"
+    h.model.updates=state.UpdateState {phase:"downloading",total:100,transferred:.Some(15),download_percent:15.0}
+    h.redraw()
+    assert h.find("$base/actions/download/update-progress/bytes").is_some()
+    assert h.find("$base/actions/download/update-progress/status/percent").is_some()
+}
+
+test "desktop updater reserves a compact icon in short and collapsed expanded footers" {
+    for height in [470.0f32,844.0f32] {
+        let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+        model.workspaces_ui.footer_compact=height>500.0
+        model.updates=state.UpdateState {phase:"downloaded"}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1190.0,height,true)
+        h.redraw()
+        let root="surface/workspace/sidebar"
+        let path="$root/footer/install-update/action"
+        assert h.find("$root/install-update/action").is_none()
+        let .Some(box)=h.find(path) else {assert false;return}
+        let .Some(settings)=h.find("$root/footer/settings/action") else {assert false;return}
+        assert box.w==settings.w && box.y==settings.y && box.x+box.w<=settings.x
+        assert h.speak(path).contains("Install update")
+        assert h.click(path) && h.model.updates.pending=="install"
+    }
+}
+
+test "desktop updater never exposes update controls or accepts update messages in browsers" {
+    for width in [820.0f32,1190.0f32] {
+        let model=provide {std.sys.Host} {ready_model(.Browser)?}
+        model.updates=state.UpdateState {phase:"downloaded",version:"2.2.0"}
+        let cmds=ui.Cmds.new<Msg>()
+        ui.App.on(mut model,.DesktopUpdate("install"),mut cmds)
+        assert model.updates.pending.is_empty()
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        h.redraw()
+        assert h.find("surface/workspace/sidebar/install-update/action").is_none()
+        h.model.updates.phase="downloading"
+        h.redraw()
+        assert h.find("surface/workspace/sidebar/update-progress").is_none()
+    }
+}
+
+test "desktop updater About offers retry after errors and up-to-date checks" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.managed=true
+    model.open_options("about",true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1190.0,844.0,true)
+    for phase in ["error","not_available"] {
+        h.model.updates=state.UpdateState {phase:phase.clone(),error_key:"update.operationFailed"}
+        h.redraw()
+        let base="surface/settings/detail/page/about"
+        let key=if phase=="error" {"error"} else {"latest"}
+        assert h.find("$base/$key").is_some()
+        assert h.click("$base/actions/act-0/action")
+        assert h.model.updates.pending=="check"
+    }
+}
+
+test "desktop updater rail exposes the current progress tooltip without empty parts" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.updates=state.UpdateState {phase:"downloading"}
+    assert rail_label(model,.InstallUpdate)=="Downloading update"
+    model.updates.transferred=.Some(1024)
+    model.updates.bytes_per_second=1024
+    assert rail_label(model,.InstallUpdate)=="Downloading update 1.0 KB 1.0 KB/s"
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,820.0,844.0,true)
+    h.redraw()
+    let _=h.settle(90)
+    let .Some(box)=h.find("surface/workspace/sidebar/update-progress") else {assert false;return}
+    h.input(.Move {x:box.x+8.0,y:box.y+8.0})
+    h.redraw()
+    assert h.model.rail_caption.item==.InstallUpdate && !h.model.rail_caption.owner.is_none()
+    let _=h.frame(160000000)
+    h.redraw()
+    let _=h.settle(90)
+    assert h.model.rail_caption.visible
+    assert h.find("surface/rail-tip/place/panel").is_some()
+}

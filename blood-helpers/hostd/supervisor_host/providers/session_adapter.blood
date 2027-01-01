@@ -38,6 +38,7 @@ pub struct AdapterLaunchSpec {
     pub client_name: str = "poracode-hostd"
     pub client_version: str = "0.1.0"
     pub model: str = "default"
+    pub read_only: bool = false
     pub remote_session_id: Option<str> = .None
     pub opencode_addr: Option<str> = .None
     pub opencode_auth: Option<str> = .None
@@ -118,10 +119,19 @@ pub struct LiveProviderAdapter {
     pub pending_interrupt: bool = false
     pub active_turn_id: Option<str> = .None
     pub opencode_addr: str = ""
+    pub acp_calls: Map<str, hostdb.J> = Map.new()
     pub acp_client: acp.Client = acp.Client.new()
+    pub usage_state: UsageState = UsageState {}
+    pub codex_events: CodexEvents = CodexEvents {}
+    pub opencode_turn: StreamTurn = StreamTurn {}
     pub codex_client: codex.Client = codex.Client.new()
     pub claude_client: claude_stream.ClaudeStreamClient = claude_stream.ClaudeStreamClient.new()
     pub devin_client: devin.DevinClient = devin.DevinClient.new()
+    muse_streamed: Set<str> = Set.new()
+    pub muse_mcp: bool = false
+    muse_access: MuseAccess = MuseAccess {}
+    muse_model: str = "default"
+    muse_provider: Option<str> = .None
     pub muse_client: muse.MuseClient = muse.MuseClient.new(.Standard)
     pub opencode_client: Option<opencode.OpenCodeClient> = .None
     pub opencode_sse: opencode.SseReader = opencode.SseReader.new()
@@ -136,6 +146,7 @@ pub fn open_adapter_for_plan(
     let adapter = LiveProviderAdapter {
         lane,
         remote_session_id: spec.remote_session_id.clone(),
+        usage_state: UsageState { provider: base_provider(spec.provider_id), fresh: spec.remote_session_id.is_none(), model: spec.model.clone() },
     }
     match lane {
         .AntigravityAcp => {
@@ -150,10 +161,12 @@ pub fn open_adapter_for_plan(
             adapter.acp_client = launch.client()
         },
         .MuseMsp => {
+            adapter.muse_access.read_only = spec.read_only
+            adapter.muse_model = spec.model.clone()
             adapter.muse_client = muse.MuseClient.new(spec.muse_mode)
         },
         .OpencodeHttpSse => {
-            let raw_addr = spec.opencode_addr ?? "127.0.0.1:4096"
+            let .Some(raw_addr) = spec.opencode_addr else { return .Ok(adapter) }
             let addr = parse_loopback_socket_addr(raw_addr)?
             let client = opencode.OpenCodeClient.new(addr)
             if spec.opencode_auth is .Some(tok) && !tok.is_empty() {
@@ -182,7 +195,8 @@ pub fn LiveProviderAdapter.is_busy(adapter: LiveProviderAdapter) -> bool {
         .DevinAcp => adapter.devin_client.waiting(),
         .MuseMsp => adapter.muse_client.busy(),
         .PiJsonl => !adapter.pi_client.idle(),
-        .ClaudeStreamJson | .OpencodeHttpSse | .NodeSidecar => false,
+        .OpencodeHttpSse => adapter.opencode_turn.active,
+        .ClaudeStreamJson | .NodeSidecar => false,
     }
 }
 

@@ -1,0 +1,29 @@
+namespace hostd_admin
+
+priv fn named_choices(values: Vec<(str, str)>) -> hostdb.J {
+    let choices = hostdb.J.array()
+    for (id, label) in values {
+        choices.push(hostdb.record([("id", .string(id)), ("label", .string(label))]))
+    }
+    choices
+}
+
+// Discovery can precede the first saved capability probe. Use the adapter's
+// built-in choices only for absent fields, never over a probed restriction.
+priv fn adapter_choices(kind: str) -> hostdb.J {
+    let caps = hostdb.J.object()
+    caps.set("models", named_choices([("default", "Default")]))
+    if supervisor_host_providers.find_capability(kind) is .Some(spec) && spec.kind == "codex" {
+        caps.set("efforts", .strings(["low", "medium", "high", "xhigh"]))
+        caps.set("approvalPolicies", named_choices([("on-request", "On Request"), ("never", "Trusted"), ("untrusted", "Untrusted")]))
+        caps.set("sandboxModes", named_choices([("workspace-write", "Workspace Write"), ("read-only", "Read Only"),
+            ("danger-full-access", "Full Access")]))
+    }
+    caps
+}
+
+test "instance kinds inherit the base adapter choices" {
+    let base = adapter_choices("codex")
+    assert base.has("sandboxModes")
+    assert adapter_choices("codex:work").serde() == base.serde()
+}

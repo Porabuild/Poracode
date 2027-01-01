@@ -15,7 +15,7 @@ priv fn forwardable_port_list() -> Vec<u16> {
     [5173, 5174, 3000, 3001, 8081, 4200, 8000, 8080, 4321, 1420, 6006, 5000, 5001, 9000, 8888]
 }
 
-priv fn port_label(port: u16) -> Option<str> {
+pub fn port_label(port: u16) -> Option<str> {
     match port {
         5173 | 5174 => .Some("Vite"),
         3000 | 3001 => .Some("Next.js / Node"),

@@ -1,25 +1,14 @@
 namespace hostd_http_v3
 
-priv fn watch_wire(raw: hostdb.J) -> hostdb.J {
-    let row = normalize_pr_watch_row(raw)
-    if row.is_null() { return .Null }
-    for key in ["worktreePath", "agentKind", "config", "reviewScope"] {
-        if row.present(key).is_none() { row.drop(key) }
-    }
-    if raw.present("review_scope").is_some() && row.copy_at("reviewScope").int_at("version") != .Some(1) {
-        row.drop("reviewScope")
-        row.set("reviewScopeUnsupported", .Bool(true))
-    }
-    row
-}
+priv fn watch_wire(raw: hostdb.J) -> hostdb.J { hostd_durable.watch_wire(raw) }
 
-priv fn publish_watch(ctx: ServerContext, row: hostdb.J) {
+priv fn publish_watch(ctx: ServerContext, row: hostdb.J) needs { hostd_transport.NetNative } {
     let event = hostdb.record([("watch", row.clone())])
     publish_v1_event(ctx, "pr-watch-upserted", mut event)
 }
 
 priv fn sync_watch_agents(ctx: ServerContext, conn: hostdb.Db, project: str, kind: str, config: hostdb.J)
-    needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    needs { hostd_transport.NetNative, hostdb.Sqlite } fails { hostdb.Fault } {
     let numbers: Vec<i64> = []
     {
         let rows = conn.query("SELECT pr_number FROM pr_watches WHERE project_id=? ORDER BY pr_number", [.Text(project)])?
@@ -44,7 +33,7 @@ priv fn sync_watch_agents(ctx: ServerContext, conn: hostdb.Db, project: str, kin
 }
 
 priv fn watch_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, body: hostdb.J) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
     let project = body.text_at("projectId")
     let n = body.int_at("prNumber") ?? 0
     let ok = hostd_transport.json_response(200, r#"{"ok":true}"#, req.keep_alive)
@@ -69,7 +58,7 @@ priv fn watch_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: st
     let query = hostdb.record([("id", .string(project))])
     let .Ok(before) = domain_db(ctx, "read_project", query.clone()) else { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }
     if hostd_durable.reviewed_source(ctx.removals, before, body, true) is .Err(msg) { return domain_error(req, 400, "invalid_pr_watch", msg) }
-    ctx.db.with_mutex { mut db => {
+    let response = ctx.db.with_mutex { mut db => {
         let .Ok(after) = db.exec_op_code("read_project", move query) else { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }
         if !after.same_at(before, "location") { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }
         let .Ok(raw) = try hostdb.reads.committed_watch(db.conn_handle(), project, n) else { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }
@@ -85,6 +74,8 @@ priv fn watch_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: st
         publish_watch(ctx, stored)
         domain_ok(req, hostdb.record([("watch", stored)]))
     } }
+    if response.status == 200 { request_watch(ctx, project, n) }
+    response
 }
 
 priv fn request_watch(ctx: ServerContext, project: str, n: i64) {

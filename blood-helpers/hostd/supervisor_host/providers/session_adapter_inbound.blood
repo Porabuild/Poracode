@@ -25,13 +25,32 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                 .Update(u) => match u.kind {
                     .AgentMessageChunk(.Text(text)) => events.push(event_json("text_delta", text)),
                     .AgentThoughtChunk(.Text(text)) => events.push(event_json("reasoning_delta", text)),
+                    .ToolCall(_) | .ToolCallUpdate(_) => {
+                        if acp_update(mut adapter, u.session_id, u.payload)? is .Some(event) { events.push(event) }
+                    },
+                    .Other("usage_update") => {
+                        if adapter.remote_session_id == .Some(u.session_id.clone()) && hostdb.read_json(u.payload.encode()) is .Some(doc) {
+                            emit_context(mut events, usage_counter(doc, ["used"]), usage_counter(doc, ["size"]))
+                        }
+                    },
                     _ => events.push(event_json("session_update", u.session_id)),
                 },
                 .Prompt(p) => {
+                    if !p.usage.is_null() && adapter.remote_session_id is .Some(sid) && hostdb.read_json(p.usage.encode()) is .Some(doc) {
+                        acp_spending(mut adapter.usage_state, sid, doc, now_ms, mut events)
+                    }
+                    adapter.acp_calls.clear()
                     let state = if p.stop_reason == "cancelled" { "cancelled" } else { "completed" }
                     events.push(hostdb.record([("type", .Str("turn_completed")), ("state", .Str(state))]).serde())
                 },
-                .Request(req) => { adapter.outbound = .Some(encode_json_line(req.default_reply())) },
+                .Request(req) => {
+                    handle_acp_request(mut adapter, mut events, line, req.name, req.id)
+                },
+                .ExtensionNotification { method, params } => {
+                    if method == r#"$/cancelRequest"# && params.get_view("id") is .Some(id) {
+                        events.push(withdraw_event(id))
+                    }
+                },
                 .Write(value) => { adapter.outbound = .Some(encode_json_line(move value)) },
                 .Result(_) => events.push(event_json("rpc_completed", "")),
                 _ => (),
@@ -42,13 +61,11 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                 err => return .Err(err.message)
             }
             if move decoded is .Some(val) {
-                let handler = SessionNotifications {}
+                let handler = take_notifications(mut adapter, now_ms)
                 let time = codex.Time { now_ms, unix_seconds: now_ms / 1000 }
                 let step = adapter.codex_client.receive(move val, time, mut handler) catch {
                     err => return .Err(err.describe())
                 }
-                if handler.active is .Some(id) { adapter.active_turn_id = .Some(id.clone()) }
-                for delta in handler.text { events.push(event_json("text_delta", delta)) }
                 if move step.write is .Some(bytes) {
                     adapter.append_outbound(std.bytes.Bytes.into_str_lossy(move bytes))
                 }
@@ -56,25 +73,26 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                     match done {
                         .Initialized(_) => events.push(event_json("initialized", "")),
                         .Thread(t) => {
+                            handler.state.fresh = adapter.remote_session_id.is_none()
+                            if t.model.is_some() { handler.state.model = t.model.clone() }
                             adapter.remote_session_id = .Some(t.thread_id.clone())
                             events.push(event_json("session_ready", t.thread_id))
                         },
                         .Turn { turn, .. } => {
-                            adapter.active_turn_id = .None
                             adapter.pending_interrupt = false
-                            let state = match turn.status {
-                                "interrupted" | "cancelled" | "failed" => turn.status.clone(),
-                                _ => "completed",
-                            }
-                            let kind = if state == "failed" { "turn_error" } else { "turn_completed" }
-                            events.push(hostdb.record([("type", .Str(kind)), ("state", .Str(state))]).serde())
+                            finish_rpc_turn(mut handler, turn)
                         },
                         _ => events.push(event_json("rpc_completed", "")),
                     }
                 }
+                if handler.state.overflow { return .Err("Invalid or excessive provider item state.") }
+                adapter.active_turn_id = move handler.active
+                adapter.codex_events = move handler.state
+                events.append_move(move handler.normalized)
                 if adapter.pending_interrupt && adapter.active_turn_id is .Some(turn)
                     && adapter.remote_session_id is .Some(thread) {
                     let frame = interrupt_frame(thread, turn)
+                    adapter.codex_events.interrupted = .Some(turn.clone())
                     adapter.pending_interrupt = false
                     adapter.append_outbound(move frame)
                 }
@@ -88,14 +106,24 @@ pub fn LiveProviderAdapter.feed_inbound_line(
             if frame_opt is .Some(frame) {
                 match frame {
                     .System(sys) => events.push(event_json("system", sys.subtype)),
-                    .Assistant(msg) => {
-                        let text = msg.text()
-                        if !text.is_empty() { events.push(event_json("text_delta", text)) }
-                    },
+                    .Assistant(msg) => assistant_events(mut events, mut adapter.usage_state, msg, now_ms),
                     .Result(res) => events.push(event_json(if res.is_error { "turn_error" } else { "turn_completed" }, res.subtype)),
-                    .ControlRequest(req) => events.push(event_json("control_request", req.subtype)),
+                    .ControlRequest(req) => {
+                        if req.permission is .Some(permission) {
+                            events.push(stream_permission(permission)?)
+                        } else {
+                            // The stream codec returns an explicit unsupported subtype error.
+                            let handler = claude_stream.DenyTools {}
+                            adapter.append_outbound(std.bytes.Bytes.into_str_lossy(claude_stream.answer_control_request(req, mut handler)))
+                        }
+                    },
                     .ControlResponse(_) => events.push(event_json("control_response", "")),
-                    .Other { frame_type, .. } => events.push(event_json("other", frame_type)),
+                    .Other { frame_type, raw } => {
+                        if frame_type == "control_cancel_request" && raw.get_view("request_id") is .Some(id) {
+                            events.push(withdraw_event(id))
+                        } else if frame_type == "user" { stream_results(mut events, raw) }
+                        else { events.push(event_json("other", frame_type)) }
+                    },
                 }
             }
         },
@@ -104,7 +132,16 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                 match ev {
                     .TextDelta { text, .. } => events.push(event_json("text_delta", text.to_owned())),
                     .ReasoningDelta { text, .. } => events.push(event_json("reasoning_delta", text.to_owned())),
-                    .ToolCall(_) => events.push(event_json("tool_call", "")),
+                    .ToolCall(tool) => {
+                        let name = if tool.title is .Some(title) { title.to_owned() }
+                            else if tool.kind is .Some(kind) { kind.to_owned() } else { "tool" }
+                        let payload = hostdb.tagged("name", name)
+                        if tool.raw_input is .Some(input) && hostdb.read_json(input.encode()) is .Some(args) { payload.set("args", args) }
+                        payload.set_some("result", tool.content_text)
+                        let status = if !tool.is_terminal() { "running" } else if tool.status == .Some("completed") { "success" } else { "error" }
+                        payload.set_text("status", status)
+                        events.push(hostdb.record([("type", .Str("tool_call")), ("itemId", .Str(tool.tool_call_id.to_owned())), ("payload", payload)]).serde())
+                    },
                     .TurnCompleted(_) => events.push(event_json("turn_completed", "")),
                     .Error { .. } => events.push(event_json("error", "")),
                     _ => (),
@@ -120,61 +157,141 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                     events.push(event_json("session_ready", s.session_id))
                 },
                 .SessionClosed => events.push(event_json("session_closed", "")),
+                .Request(req) => handle_acp_request(mut adapter, mut events, line, req.method, req.id),
                 _ => (),
             }
         },
         .MuseMsp => {
+            if line.contains("poracode-approval-") && decision_receipt(mut adapter.muse_access, line, mut events) { return .Ok(events) }
             let payload = if line.ends_with("\n") { line.clone() } else { "$line\n" }
             let at: u64 = 0
-            let step = adapter.muse_client.next_event(std.bytes.of_str(payload), mut at, false) catch {
-                err => return .Err(err.describe())
-            }
-            if step.reply is .Some(reply) {
-                match reply {
-                    .Initialized(_) => events.push(event_json("initialized", "")),
-                    .Session(s) => {
-                        adapter.can_load_session = true
-                        adapter.remote_session_id = .Some(s.session_id.clone())
-                        events.push(event_json("session_ready", s.session_id))
-                    },
-                    _ => events.push(event_json("rpc_completed", "")),
+            let bytes = std.bytes.of_str(payload)
+            // A step may consume a deferred notification without advancing
+            // the wire cursor. Keep the current line until it too is read.
+            while at < bytes.len() || adapter.muse_client.deferred_len() > 0 {
+                let previous = at
+                let prev_deferred = adapter.muse_client.deferred_len()
+                let step = adapter.muse_client.next_event(bytes, mut at, false) catch {
+                    err => return .Err(err.describe())
                 }
-            }
-            for event in step.events {
-                match event {
-                    .TurnStarted { turn_id, .. } => { adapter.active_turn_id = .Some(turn_id.clone()) },
-                    .TurnCompleted(done) => {
-                        adapter.active_turn_id = .None
-                        events.push(event_json(if done.status == .Failed { "turn_error" } else { "turn_completed" }, done.turn_id))
-                    },
-                    .ContentDelta(delta) => {
-                        if delta.stream == .AssistantText { events.push(event_json("text_delta", delta.delta)) }
-                    },
-                    _ => (),
+                if move step.outbound is .Some(frame) { adapter.append_outbound(encode_json_line(move frame)) }
+                if step.reply is .Some(reply) {
+                    match reply {
+                        .Initialized(info) => {
+                            adapter.muse_mcp = info.granted_capabilities.contains("sessionMcp")
+                            let query = adapter.muse_client.resolve_provider_id(adapter.muse_model) catch {
+                                err => return .Err(err.describe())
+                            }
+                            adapter.append_outbound(encode_json_line(move query))
+                        },
+                        .Provider(id) => {
+                            adapter.muse_provider = id.clone()
+                            if adapter.muse_access.read_only {
+                                let query = adapter.muse_client.read_only_profile() catch { err => return .Err(err.describe()) }
+                                adapter.append_outbound(encode_json_line(move query))
+                            } else { events.push(event_json("initialized", "")) }
+                        },
+                        .Profile(profile) => {
+                            if profile.is_none() { return .Err("No read-only profile is available. Update Muse to use read-only mode.") }
+                            adapter.muse_access.profile = profile.clone()
+                            events.push(event_json("initialized", ""))
+                        },
+                        .Session(s) => {
+                            adapter.can_load_session = true
+                            adapter.remote_session_id = .Some(s.session_id.clone())
+                            events.push(event_json("session_ready", s.session_id))
+                            if adapter.muse_access.missing_servers {
+                                events.push(hostdb.record([("type", .Str("warning")), ("message", .Str("Muse did not grant sessionMcp. Update Muse and reopen the thread to connect MCP servers."))]).serde())
+                            }
+                        },
+                        _ => events.push(event_json("rpc_completed", "")),
+                    }
                 }
+                for event in step.events {
+                    match event {
+                        .TurnStarted { turn_id, .. } => { adapter.active_turn_id = .Some(turn_id.clone()) },
+                        .TurnCompleted(done) => {
+                            adapter.muse_streamed = Set.new()
+                            adapter.muse_access.open = Map.new()
+                            adapter.active_turn_id = .None
+                            let state = match done.status {
+                                .Completed => "completed", .Cancelled => "cancelled", _ => "failed",
+                            }
+                            let kind = if state == "failed" { "turn_error" } else { "turn_completed" }
+                            events.push(hostdb.record([("type", .Str(kind)), ("state", .Str(state)), ("turnId", .string(done.turn_id))]).serde())
+                        },
+                        .Item(item) => {
+                            if item.phase == .Completed && !adapter.muse_streamed.contains(item.item_id)
+                                && item.text is .Some(text) && !text.is_empty() {
+                                if item.kind == "agentMessage" { events.push(event_json("text_delta", text)) }
+                                if item.kind == "reasoning" { events.push(event_json("reasoning_delta", text)) }
+                            }
+                        },
+                        .Request(req) if req.method.starts_with("approval/") => {
+                            if adapter.remote_session_id is .Some(sid) {
+                                approval_request(mut adapter.muse_access, sid, req.params, mut events)?
+                            }
+                        },
+                        .Notification { method, params } if method == "approval/resolved" => {
+                            if adapter.remote_session_id is .Some(sid) {
+                                resolve_approval(mut adapter.muse_access, sid, params, mut events)
+                            }
+                        },
+                        .ToolCall(tool) if adapter.active_turn_id.is_some() => {
+                            let payload = hostdb.tagged("name", tool.name)
+                            payload.set_some("title", tool.title)
+                            payload.set_some("result", tool.result)
+                            if tool.args is .Some(input) && hostdb.read_json(input.encode()) is .Some(args) { payload.set("args", args) }
+                            payload.set_text("status", match tool.status { .Success => "success", .Error => "error", .Running => "running" })
+                            events.push(hostdb.record([("type", .Str("tool_call")), ("itemId", .string(tool.item_id)), ("payload", payload)]).serde())
+                        },
+                        .Notification { method, params } if method == "session/contextUsage" || method == "session/tokenUsage" => {
+                            if adapter.remote_session_id is .Some(sid) && hostdb.read_json(params.encode()) is .Some(doc) {
+                                if method == "session/contextUsage" {
+                                    emit_context(mut events, usage_counter(doc, ["usedTokens"]), usage_counter(doc, ["windowTokens"]))
+                                } else { muse_spending(mut adapter.usage_state, sid, doc, now_ms, mut events) }
+                            }
+                        },
+                        .ContentDelta(delta) => {
+                            if !adapter.muse_streamed.contains(delta.item_id) {
+                                if adapter.muse_streamed.len() >= 4096 || delta.item_id.len() > 1024 { return .Err("Too many streamed items.") }
+                                let _ = adapter.muse_streamed.insert(delta.item_id.clone())
+                            }
+                            if delta.stream == .AssistantText { events.push(event_json("text_delta", delta.delta)) }
+                            if delta.stream == .ReasoningText { events.push(event_json("reasoning_delta", delta.delta)) }
+                        },
+                        _ => (),
+                    }
+                }
+                // Replaying an item can queue its tool view, keeping the count
+                // level even though next_event delivered the item.
+                if !step.events.is_empty() { continue }
+                if at == previous && adapter.muse_client.deferred_len() >= prev_deferred { break }
             }
         },
-        .OpencodeHttpSse => {
-            let payload = "$line\n\n"
-            let at: u64 = 0
-            let ev_opt = adapter.opencode_sse.next_event(std.bytes.of_str(payload), mut at, true) catch {
-                err => return .Err(err.describe())
-            }
-            if ev_opt is .Some(ev) {
-                events.push(event_json(ev.event ?? "sse_event", ev.data))
-            }
-        },
+        .OpencodeHttpSse => return opencode_inbound(mut adapter, line),
         .PiJsonl => {
+            adapter.pi_client.extensions = true
             let out = adapter.pi_client.receive_line(std.bytes.of_str(line), now_ms) { ev =>
                 if ev is .MessageUpdate(update) && update.delta() is .Some(delta) {
                     let kind = if update.assistant_message_event is .ThinkingDelta { "reasoning_delta" } else { "text_delta" }
                     events.push(event_json(kind, delta))
+                } else if ev is .ToolExecutionStart(tool) {
+                    let payload = hostdb.record([("name", .string(tool.tool_name)), ("status", .Str("running"))])
+                    if tool.args() is .Some(input) && hostdb.read_json(input.encode()) is .Some(args) { payload.set("args", args) }
+                    events.push(hostdb.record([("type", .Str("tool_call")), ("itemId", .string(tool.tool_call_id)), ("payload", payload)]).serde())
+                } else if ev is .ToolExecutionEnd(tool) {
+                    let payload = hostdb.record([("name", .string(tool.tool_name)), ("status", .Str(if tool.is_error { "error" } else { "success" }))])
+                    if tool.result() is .Some(raw) && hostdb.read_json(raw.encode()) is .Some(result) { payload.set("result", result) }
+                    events.push(hostdb.record([("type", .Str("tool_call")), ("itemId", .string(tool.tool_call_id)), ("payload", payload)]).serde())
                 }
             } catch { err => return .Err(err.describe()) }
             match out {
                 .Prompt(_) => events.push(event_json("turn_completed", "")),
                 .Command(_) => events.push(event_json("rpc_completed", "")),
-                .Extension(_) => events.push(event_json("control_request", "")),
+                .Extension(request) => {
+                    if extension_dialog(request, now_ms)? is .Some(event) { events.push(event) }
+                },
                 .Closed => events.push(event_json("session_closed", "")),
                 .Waiting => (),
             }

@@ -42,35 +42,29 @@ pub fn handle_thread_history(ctx: ServerContext, req: hostd_transport.HttpReques
     needs { hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
     let notices_declared = match parse_notices_declaration(req) { .Ok(v) => v, .Err(r) => return r }
+    if history_options(req) is .Err(r) { return r }
+    let seq = ctx.bus.with_mutex { mut b => b.remote_current_seq() }
     let p = hostdb.J.object()
     p.set_text("id", thread_id)
     let t_res = ctx.db.with_mutex { mut db => db.exec_op_code("read_thread", move p) }
     let thread = match t_res {
         .Ok(v) => {
             if v.is_null() { return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive) }
-            v
+            ctx.removals.with_mutex { mut removals => removals.overlay_thread(v) }
         },
         .Err((_, msg)) => return hostd_transport.error_response(500, "database_error", msg, req.keep_alive)
     }
     let notice = match check_runtime_notice_gate(ctx, thread_id, notices_declared, req.keep_alive) { .Ok(n) => n, .Err(r) => return r }
-    if req.query_param("reads") == .Some(REMOTE_BOUNDED_READS) {
-        let input = hostdb.J.object()
-        input.set("caps", resolve_catalog_caps(req))
-        if req_query_i64(req, "completedTurnsLimit") is .Some(lim) { input.set("completedTurnsLimit", .Int(lim)) }
-        let params = hostdb.J.object()
-        params.set_text("threadId", thread_id)
-        params.set("input", move input)
-        let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_bounded_snapshot", move params) }
-        return match res {
-            .Ok(val) => map_catalog_read_result_with_notice(val, false, notice, now_ms, req.keep_alive),
-            .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
-        }
-    }
+    let is_term = (thread.str_at("presentationMode") ?? "gui") != "gui"
+    let omit = match req.query_param("omitScrollback") { .Some("1") | .Some("true") => true, _ => false }
+    let out = hostdb.record([("thread", hostd_repositories.strip_null_keys(thread)), ("snapshotSeq", .Int(seq.to_i64())),
+        ("backgroundTasks", .Arr([])), ("contextUsage", .Null)])
+    if is_term { out.set("followUpQueue", .Null) }
+    if notice is .Some(n) { out.set("runtimeNotice", n.clone()) }
+    if req.query_param("reads").is_some() { return bounded_history(ctx, req, thread_id, move out, is_term, omit, hostd_core.now_iso(now_ms)) }
     let opts = hostdb.J.object()
     let rp = req.query_param("runtimePage") ?? ""
     opts.set("runtimePage", .Bool(rp == "1" || rp == "true"))
-    let is_term = (thread.str_at("presentationMode") ?? thread.str_at("presentation") ?? "") == "terminal"
-    let omit = (req.query_param("omitScrollback") ?? "") == "1"
     opts.set("terminalScrollback", .Bool(is_term && !omit))
     opts.set("omitScrollback", .Bool(omit))
     if req_query_i64(req, "targetTimelineEntryCount") is .Some(cnt) { opts.set("targetTimelineEntryCount", .Int(cnt)) }
@@ -78,10 +72,33 @@ pub fn handle_thread_history(ctx: ServerContext, req: hostd_transport.HttpReques
     params.set_text("threadId", thread_id)
     params.set("options", move opts)
     let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_committed_runtime_snapshot", move params) }
-    match res {
-        .Ok(val) => map_catalog_read_result_with_notice(val, false, notice, now_ms, req.keep_alive),
-        .Err((_, msg)) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive)
+    let data = match res {
+        .Ok(v) => v,
+        .Err((_, msg)) => return hostd_transport.error_response(500, "database_error", msg, req.keep_alive)
     }
+    if data.has("$$poracodeReadFailure") { return map_catalog_read_result(data, false, now_ms, req.keep_alive) }
+    let items = data.lift("runtimeItems")
+    if rp == "1" || rp == "true" {
+        let page = data.lift("runtimePage")
+        out.set("runtimeNextCursor", page.lift("nextCursor"))
+        let goal = data.lift("latestGoal")
+        if !goal.is_null() && items is .Arr(rows) {
+            let found = for row in rows {
+                if row.str_at("id") == goal.str_at("id") { break true }
+            } else { false }
+            if !found {
+                let merged = hostdb.J.array()
+                merged.push(move goal)
+                for row in rows { merged.push(row.clone()) }
+                items = move merged
+            }
+        }
+    }
+    out.set("runtimeItems", move items)
+    out.set("completedTurns", data.lift("completedTurns"))
+    out.set("contextUsage", data.lift("contextUsage"))
+    if !data.text_at("terminalScrollback").is_empty() { out.set("terminalScrollback", data.lift("terminalScrollback")) }
+    plain_history(ctx, thread_id, out, req.keep_alive, hostd_core.now_iso(now_ms))
 }
 
 pub fn handle_history_items(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, conversation_only: bool, now_ms: u64) -> hostd_transport.HttpResponse
@@ -92,16 +109,35 @@ pub fn handle_history_items(ctx: ServerContext, req: hostd_transport.HttpRequest
         return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive)
     }
     let notice = match check_runtime_notice_gate(ctx, thread_id, notices_declared, req.keep_alive) { .Ok(n) => n, .Err(r) => return r }
-    let lim = std.num.clamp(req_query_i64(req, "limit") ?? 100i64, 1i64, 500i64)
-    let params = hostdb.J.object()
-    params.set_text("threadId", thread_id)
-    params.set("limit", .Int(lim))
-    params.set("conversationOnly", .Bool(conversation_only))
-    params.set("caps", resolve_catalog_caps(req))
-    if req.query_param("cursor") is .Some(c) { params.set_text("cursor", c) }
-    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_bounded_history_items", move params) }
+    if history_options(req) is .Err(r) { return r }
+    let bounded = req.query_param("reads").is_some()
+    if conversation_only && !bounded {
+        return hostd_transport.error_response(400, "invalid_reads_capability", "Conversation history requires bounded reads.", req.keep_alive)
+    }
+    let lim = history_limit(req, bounded)
+    if lim < 1 || lim > 500 {
+        return hostd_transport.error_response(400, if bounded { "invalid_thread_limit" } else { "invalid_request" }, "limit must be an integer between 1 and 500.", req.keep_alive)
+    }
+    let cursor = if req.query_param("beforePosition").is_some() { "beforePosition" } else { "beforeSeq" }
+    let before = req_query_i64(req, cursor)
+    let target = req_query_i64(req, "targetTimelineEntryCount") ?? 0
+    if (req.query_param(cursor).is_some() && (before ?? -1) < 0) || (req.query_param("targetTimelineEntryCount").is_some() && (target < 1 || target > 100)) {
+        return hostd_transport.error_response(400, "invalid_request", "Invalid history page bounds.", req.keep_alive)
+    }
+    let input = hostdb.record([("threadId", .string(thread_id)), ("limit", .Int(lim)), ("conversationOnly", .Bool(conversation_only))])
+    if before is .Some(pos) { input.set("beforePosition", .Int(pos)) }
+    if req_query_i64(req, "targetTimelineEntryCount") is .Some(cnt) { input.set("targetTimelineEntryCount", .Int(cnt)) }
+    let res = if bounded {
+        let params = hostdb.record([("input", move input), ("caps", resolve_catalog_caps(req)),
+            ("compactDetails", .Bool(req.query_param("projection").is_some())),
+            ("deferFileChangeBodies", .Bool(req.query_param("deferBodies").is_some()))])
+        if notice is .Some(n) { params.set("runtimeNotice", n.clone()) }
+        ctx.db.with_mutex { mut db => db.exec_op_code("read_bounded_history_items", move params) }
+    } else {
+        ctx.db.with_mutex { mut db => db.exec_op_code("read_thread_runtime_page", move input) }
+    }
     match res {
-        .Ok(val) => map_catalog_read_result_with_notice(val, false, notice, now_ms, req.keep_alive),
+        .Ok(val) => map_catalog_read_result_with_notice(val, false, if bounded { .None } else { notice }, now_ms, req.keep_alive),
         .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
     }
 }
@@ -184,7 +220,14 @@ pub fn handle_thread_turns(ctx: ServerContext, req: hostd_transport.HttpRequest,
     let notice = match check_runtime_notice_gate(ctx, thread_id, notices_declared, req.keep_alive) { .Ok(n) => n, .Err(r) => return r }
     let input = hostdb.J.object()
     input.set_text("threadId", thread_id)
-    input.set("limit", .Int(req_query_i64(req, "completedTurnsLimit") ?? 200))
+    let limit = if req.query_param("limit").is_some() { history_limit(req, true) } else { req_query_i64(req, "completedTurnsLimit") ?? 200 }
+    if limit < 1 || limit > 500 { return hostd_transport.error_response(400, "invalid_completed_turns_limit", "Invalid completed-turn limit.", req.keep_alive) }
+    input.set("limit", .Int(limit))
+    if req.query_param("cursor") is .Some(raw) {
+        let idx = if raw.len() <= 4096 && hostdb.reads.decode_cursor(raw, "ct1.") is .Some(v) { v.int_at("i") ?? -1 } else { -1 }
+        if idx < 0 || idx > hostdb.MAX_SAFE { return hostd_transport.error_response(400, "invalid_thread_cursor", "Invalid completed-turn cursor.", req.keep_alive) }
+        input.set("cursorIdx", .Int(idx))
+    }
     input.set("caps", resolve_catalog_caps(req))
     let params = hostdb.J.object()
     params.set("input", move input)
@@ -365,7 +408,7 @@ pub fn handle_runtime_gap_ack(ctx: ServerContext, req: hostd_transport.HttpReque
 }
 
 pub fn handle_runtime_truncate(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     if require_protocol_version(req) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }

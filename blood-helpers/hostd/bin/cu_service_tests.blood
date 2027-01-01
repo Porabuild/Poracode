@@ -1,0 +1,128 @@
+namespace hostd_bin
+
+priv fn cu_test_call(port: u16, token: str) -> u64 needs { hostd_transport.NetNative } {
+    let .Ok(conn) = hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+        host: "127.0.0.1", port, tls: false, timeout_ms: 5000,
+    }) else { return 0 }
+    defer conn.close()
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"get_window_state\",\"arguments\":{\"window\":{\"app\":\"Notes\",\"id\":7}}}}"
+    let wire = "POST /mcp?thread=other HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAuthorization: Bearer $token\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+    if !conn.write_all(std.bytes.of_str(wire)) { return 0 }
+    let .Ok(r) = hostd_transport.read_http_response(conn, hostd_transport.HttpResponseReadOpts {}) else { return 0 }
+    r.status
+}
+
+test "serve loopback Computer Use binds grants and live Agent Vision to the same owner" {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostd_core.CryptoNative,
+        oscrypto.Digests, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative,
+        hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative, provider_child.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-cu-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = test_owner_context(tmp.path())?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            hostd_http_v3.ServerContext.release(move ctx)
+        }
+        ctx.db.with_mutex { mut db => {
+            try db.conn.batch("INSERT INTO projects(id,name,location_kind,location_path,created_at) VALUES('p','P','posix','/p','2026-01-01'); INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,created_at,updated_at) VALUES('t','p','T','generic','{}','inactive','none',0,'2026-01-01','2026-01-01');")
+        } }?
+        ctx.settings.with_mutex { mut sa => { sa.initialized = true } }
+        let mock = hostd_computer_use.MockDriver.new()
+        mock.push_ok("get_window_state", hostdb.parse_json("{\"window\":{\"app\":\"Notes\",\"id\":7}}")?)
+        mock.push_ok("get_window_state", hostdb.parse_json("{\"screenshots\":[{\"mimeType\":\"image/jpeg\",\"data\":\"AAAA\"}]}")?)
+        let .Some(svc) = hostd_computer_use.ComputerUseService.new(hostd_computer_use.ComputerUseEnvSnapshot {},
+            hostd_computer_use.ComputerUseConfig {}, move hostd_computer_use.DriverClient.new_mock(mock)) else { assert false; return }
+        let .Ok(listener) = hostd_computer_use.McpHttpListener.bind() else {
+            hostd_computer_use.ComputerUseService.release(move svc)
+            assert false
+            return
+        }
+        svc.mcp.with_mutex { mut m => { m.bound_port = listener.port } }
+        svc.locked_use.with_mutex { mut lu => {
+            lu.is_macos = true
+            lu.probe_override = .Some(hostd_computer_use.LockedUseProbeData { is_macos: true, uid: .Some(501) })
+        } }
+        if move std.mem.replace(mut ctx.computer_use, .Some(svc.handle())) is .Some(prev) {
+            hostd_computer_use.ComputerUseHandle.release(move prev)
+        }
+        let runtime = Option.Some(CuRuntime { listener, service: move svc })
+        defer stop_cu(move runtime)
+        let launch = hostdb.parse_json("{\"config\":{\"computerUse\":true}}")?
+        assert cu_session(ctx, "t", .Null, .Null).is_none()
+        assert cu_session(ctx, "t", launch, hostdb.parse_json("{\"projectLocation\":{\"kind\":\"wsl\"}}")?).is_none()
+        let .Some(grant) = cu_session(ctx, "t", launch, .Null) else { assert false; return }
+        let now = hostd_core.now_unix_ms()
+        let auth = ctx.auth.with_mutex { mut a => {
+            let .Some(pair) = a.mint_pairing(["session:read"], .None, now, .None) else {
+                return Result.Err(hostd_transport.auth_err(500, "mint_failed", "mint failed"))
+            }
+            try a.exchange_pairing(pair, now)
+        } }?
+        let req = hostd_transport.HttpRequest {
+            method: "GET", target: "/api/threads/t/agent-vision", path: "/api/threads/t/agent-vision",
+            query: "preview=0", version: "HTTP/1.1", headers: Map.new(), body: [], keep_alive: false,
+        }
+        assert hostd_http_v3.handle_agent_vision(ctx, req, "t", now).status == 401
+        req.headers.insert("authorization", "Bearer ${auth.access_token}")
+        scope {
+            let task = fork { serve_cu(ctx, runtime) }
+            defer {
+                ctx.shutdown.with_mutex { mut stop => { stop = true } }
+                std.tasks.Task.join_ok(move task)
+            }
+            assert cu_test_call(grant.port, grant.token) == 200
+            let meta = hostd_http_v3.handle_agent_vision(ctx, req, "t", hostd_core.now_unix_ms())
+            let state = hostdb.parse_json(std.text.from_utf8_lossy(meta.body))?
+            assert state.is_text("target", "Notes") && !state.has("image")
+            req.query = "streaming=1"
+            let image = hostd_http_v3.handle_agent_vision(ctx, req, "t", hostd_core.now_unix_ms())
+            assert std.text.from_utf8_lossy(image.body).contains("data:image/jpeg;base64,AAAA")
+            let presence = hostd_desktop_ipc.DesktopPresenceState {}
+            let ra = hostd_desktop_ipc.DesktopRemoteAccessController {}
+            let .Some(h) = ctx.computer_use else { assert false; return }
+            // Seed a cached result that differs from the live probe, independent of wall time.
+            h.locked_use.with_mutex { mut lu => {
+                lu.cached_status = .Some((u64.MAX, hostd_computer_use.LockedComputerUseStatus {
+                    platform_supported: true, installed: true,
+                }))
+            } }
+            let .Ok(status) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "getLockedComputerUseStatus", .Null, now) else { assert false; return }
+            let cached = hostdb.parse_json(status)?
+            assert cached.is_true("platformSupported") && cached.is_true("installed") && cached.bool_at("active") == .Some(false)
+            let .Ok(updated) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "refreshLockedComputerUseStatus", .Null, now) else { assert false; return }
+            let refreshed = hostdb.parse_json(updated)?
+            assert refreshed.is_true("platformSupported") && refreshed.bool_at("installed") == .Some(false)
+
+            let revision = h.locked_use.with_mutex { mut lu => {
+                lu.set_flags(hostd_computer_use.LockedUseFlags { enabled: true })
+                lu.set_turn_active("t", true)
+                lu.thread_rev("t")
+            } }
+            assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "prepareLockedComputerUseUninstall", .Null, now) == .Ok(updated)
+            assert (h.locked_use.with_mutex { mut lu => !lu.flags.enabled && lu.thread_rev("t") > revision })
+
+            let generation = h.dispatcher.with_mutex { mut d => d.generation }
+            let invalid = hostdb.parse_json(r#"{"threadIds":["t",""]}"#)?
+            assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "interruptComputerUse", invalid, now) == .Err("interruptComputerUse threadIds entries must be non-empty strings.")
+            let other = hostdb.parse_json(r#"{"threadIds":[" t "]}"#)?
+            assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "interruptComputerUse", other, now) == .Ok("null")
+            assert (h.dispatcher.with_mutex { mut d => d.generation == generation })
+            let selected = hostdb.parse_json(r#"{"threadIds":["t"]}"#)?
+            assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, mut ra,
+                "interruptComputerUse", selected, now) == .Ok("null")
+            assert (h.dispatcher.with_mutex { mut d => d.generation > generation && d.exited_threads.contains("t") })
+            ctx.settings.with_mutex { mut sa => {
+                sa.version += 1
+                sa.doc_json = "{\"disabledBuiltInMcpServers\":{\"computer-use\":true}}"
+            } }
+            assert cu_test_call(grant.port, grant.token) == 401
+            assert cu_session(ctx, "t", launch, .Null).is_none()
+        }
+    }
+}

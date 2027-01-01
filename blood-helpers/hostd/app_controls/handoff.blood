@@ -10,7 +10,7 @@ pub fn dispatch_handoff_tool(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     if name != "handoff_thread" { return .None }
     let tid = arg_str(args, "threadId")
     if refuse_self(identity, tid, "hand off") is .Err(e) {
@@ -19,5 +19,5 @@ pub fn dispatch_handoff_tool(
     if require_thread(env, tid) is .Err(e) {
         return .Some(.Err(e))
     }
-    .Some(call_supervisor(env, "handoffThread", args))
+    .Some(.Err("Thread handoff is unavailable on this host."))
 }

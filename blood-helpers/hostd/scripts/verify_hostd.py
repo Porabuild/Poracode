@@ -200,6 +200,12 @@ def check_ledger() -> dict:
     return counts
 
 
+def run_live_checks(hostd: Path, env: dict[str, str]) -> None:
+    for fixture in ("desktop_ipc/desktop_test.py", "desktop_ipc/loopback_test.py", "media/managed_listener_test.py"):
+        sp.run([sys.executable, "-B", str(HOSTD / fixture), str(hostd)], env=env, check=True, timeout=120)
+        print(f"OK: {fixture}")
+
+
 def run_blood_checks(
     *, skip_tests: bool = False, build_out: Path | None = None, extra_test_pkgs: list[str] | None = None
 ) -> None:
@@ -312,11 +318,12 @@ def run_blood_checks(
             print(f"OK: blood test --guard ({len(test_pkgs)} packages, {passed} tests passed)")
 
 
-        if build_out is not None:
-            build_out = build_out.resolve()
+        if build_out is not None or not skip_tests:
+            flags = ["--release"] if build_out is not None else []
+            build_out = build_out.resolve() if build_out is not None else work / ("hostd.exe" if sys.platform == "win32" else "hostd")
             build_out.parent.mkdir(parents=True, exist_ok=True)
             proc = sp.run(
-                [binary, "build", "hostd_bin.main", "--release", "-o", str(build_out)],
+                [binary, "build", "hostd_bin.main", *flags, "-o", str(build_out)],
                 cwd=ws,
                 env=env,
                 capture_output=True,
@@ -325,7 +332,9 @@ def run_blood_checks(
             out = proc.stdout + proc.stderr
             if proc.returncode != 0:
                 raise RuntimeError(f"blood build hostd_bin.main failed:\n{out[:16000]}")
-            print(f"OK: blood build --release -> {build_out} ({build_out.stat().st_size} bytes)")
+            print(f"OK: blood build -> {build_out} ({build_out.stat().st_size} bytes)")
+            if not skip_tests:
+                run_live_checks(build_out, env)
 
 
 def main() -> int:

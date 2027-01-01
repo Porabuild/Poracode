@@ -10,7 +10,16 @@ priv fn choices_shape() -> Shape {
 
 pub fn directory_parts() -> Vec<Part> { [part("formatVersion", .Number(1)), part("scope", exactly("controlled-directory-run")), part("project", project_shape()), part("created", .Flag)] }
 
-priv fn plain_place(path: str) -> str {
+pub fn project_path(path: str) -> str needs { Os } {
+    if macos() && absolute(path) && parent(path) is .Some(dir) && file_name(path) is .Some(name) {
+        let resolved: Option<str> = try canonical_plain(dir)
+        if resolved is .Some(real) { return join(real, name) }
+    }
+    path.clone()
+}
+
+priv fn plain_place(raw: str) -> str needs { Os } {
+    let path = project_path(raw)
     let out = path.replace("\\", "/")
     if !windows() { out = path.clone() }
     while out.contains("//") { out = out.replace("//", "/") }
@@ -19,13 +28,13 @@ priv fn plain_place(path: str) -> str {
 }
 
 // The project that the host found must be the folder that the user named.
-pub fn same_directory(directory: str, project: Json) fails { Failure } {
+pub fn same_directory(directory: str, project: Json) needs { Os } fails { Failure } {
     let place = project.at("location")
     let right = !project.is_true("disabled") && place.is("kind", if windows() { "windows" } else { "posix" }) && !place.has("remoteServerId") && plain_place(place.text("path") ?? "") == plain_place(directory)
     if !right { fail Failure { text: "The owner returned a different or disabled directory project. No run was started." } }
 }
 
-pub fn run_choices(command: Json, reply: Json) -> Json fails { Failure } {
+pub fn run_choices(command: Json, reply: Json) -> Json needs { Os } fails { Failure } {
     let found = reply.clone()
     let other = "The owner returned options for a different execution target."
     let project = command.text("projectId") ?? ""

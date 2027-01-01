@@ -5,88 +5,72 @@
 //! `serde_json::to_string` and JS produce shortest round-trip decimals, but
 //! they disagree on exponent thresholds and exponent spelling: JS prints
 //! `0.000003` where serde prints `3e-6`, and `1e+21` where serde prints
-//! `1e21`. Rebuilding an already formatted string inside `Value` does not
-//! help because `Value` serializes its stored `f64` again, so the value tree
-//! is walked here and floats are emitted with `ryu-js` (ECMAScript
-//! Number-to-String).
-//!
-//! Object insertion order comes from `serde_json`'s `preserve_order` map.
-//! String and key escaping reuse serde_json, whose JSON escapes match
-//! `JSON.stringify`.
+//! `1e21`. Keep serde_json's compact integer, string and preserve_order map
+//! encoding, and use ryu-js for the finite floats passed to the formatter.
 
-use serde_json::{Map, Number, Value};
+use std::io::{self, Write};
 
-/// Serialize `value` the way `JSON.stringify(value)` does.
-pub fn json_string(value: &Value) -> String {
+use serde::Serialize;
+use serde_json::{Map, Serializer, Value, ser::Formatter};
+
+struct JsFormatter;
+
+impl Formatter for JsFormatter {
+    fn write_f32<W: ?Sized + Write>(&mut self, writer: &mut W, value: f32) -> io::Result<()> {
+        writer.write_all(ryu_js::Buffer::new().format_finite(value).as_bytes())
+    }
+
+    fn write_f64<W: ?Sized + Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
+        writer.write_all(ryu_js::Buffer::new().format_finite(value).as_bytes())
+    }
+}
+
+pub(crate) fn write_json<W: Write, T: ?Sized + Serialize>(writer: W, value: &T) -> io::Result<()> {
+    value
+        .serialize(&mut Serializer::with_formatter(writer, JsFormatter))
+        .map_err(io::Error::from)
+}
+
+// serde_json emits complete UTF-8 fragments. Append without copying or
+// revalidating the existing prefix when building a history page.
+struct StringWriter<'a>(&'a mut String);
+
+impl Write for StringWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .push_str(std::str::from_utf8(bytes).map_err(io::Error::other)?);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn append_json<T: ?Sized + Serialize>(value: &T, out: &mut String) {
+    let start = out.len();
+    if write_json(StringWriter(out), value).is_err() {
+        out.truncate(start);
+        out.push_str("null");
+    }
+}
+
+pub(crate) fn json_string_of<T: ?Sized + Serialize>(value: &T) -> String {
     let mut out = String::new();
-    write_value(value, &mut out);
+    append_json(value, &mut out);
     out
 }
 
+pub fn json_string(value: &Value) -> String {
+    json_string_of(value)
+}
+
 pub(crate) fn write_value(value: &Value, out: &mut String) {
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
-        Value::Number(number) => write_number(number, out),
-        Value::String(text) => write_string(text, out),
-        Value::Array(items) => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                write_value(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => write_object(map, out),
-    }
+    append_json(value, out);
 }
 
 pub(crate) fn write_object(map: &Map<String, Value>, out: &mut String) {
-    out.push('{');
-    for (index, (key, item)) in map.iter().enumerate() {
-        if index > 0 {
-            out.push(',');
-        }
-        write_string(key, out);
-        out.push(':');
-        write_value(item, out);
-    }
-    out.push('}');
-}
-
-fn write_string(text: &str, out: &mut String) {
-    // serde_json's string encoder emits the same escapes JSON.stringify uses
-    // (\b \t \n \f \r, \" \\, and \u00XX for other controls) and leaves
-    // non-ASCII characters unescaped. Serializing a &str cannot fail.
-    match serde_json::to_string(text) {
-        Ok(escaped) => out.push_str(&escaped),
-        Err(_) => out.push_str("\"\""),
-    }
-}
-
-fn write_number(number: &Number, out: &mut String) {
-    if let Some(value) = number.as_i64() {
-        out.push_str(&value.to_string());
-    } else if let Some(value) = number.as_u64() {
-        out.push_str(&value.to_string());
-    } else if let Some(value) = number.as_f64() {
-        write_float(value, out);
-    } else {
-        // serde_json numbers always map to one of the representations above.
-        out.push_str("null");
-    }
-}
-
-fn write_float(value: f64, out: &mut String) {
-    if !value.is_finite() {
-        // `JSON.stringify(NaN)` and `JSON.stringify(Infinity)` are `null`.
-        out.push_str("null");
-        return;
-    }
-    let mut buffer = ryu_js::Buffer::new();
-    out.push_str(buffer.format(value));
+    append_json(map, out);
 }
 
 #[cfg(test)]
@@ -117,6 +101,14 @@ mod tests {
 
     #[test]
     fn negative_zero_serializes_as_zero() {
+        assert_eq!(
+            super::json_string_of(&[-0.0_f32, f32::NAN, f32::INFINITY]),
+            "[0,null,null]"
+        );
+        assert_eq!(
+            super::json_string_of(&[f64::NEG_INFINITY, f64::NAN]),
+            "[null,null]"
+        );
         let negative_zero = Number::from_f64(-0.0).expect("-0.0 is finite");
         assert_eq!(json_string(&Value::Number(negative_zero)), "0");
         assert_eq!(json_string(&json!({ "amount": -0.0 })), "{\"amount\":0}");
@@ -138,6 +130,9 @@ mod tests {
 
     #[test]
     fn strings_and_control_escapes_match_json_stringify() {
+        let all: String = (0..=127u8).map(char::from).collect();
+        let value = json!({ (format!("😀{all}")): [all, "", "é\u{2028}\u{2029}"] });
+        assert_eq!(json_string(&value), serde_json::to_string(&value).unwrap());
         let text = "quote:\" slash:\\ newline:\n tab:\t backspace:\u{8} form:\u{c} cr:\r \
                     ctrl:\u{1} unicode:é →";
         assert_eq!(

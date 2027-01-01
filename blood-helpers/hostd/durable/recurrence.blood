@@ -50,7 +50,7 @@ pub fn resolve_time_zone(name: str) -> Result<TimeZone, str> needs { std.sys.Fs 
 }
 
 pub fn normalize_cron(expression: str) -> str {
-    join_strs(hostd_core.split_ascii_ws(expression).view_of(), " ")
+    std.text.join(hostd_core.split_ascii_ws(expression), " ")
 }
 
 priv fn has_bit(mask: u64, value: i64) -> bool {

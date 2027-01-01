@@ -167,12 +167,13 @@ pub fn handle_jsonrpc_message(
     message: hostdb.J,
     identity: McpThreadIdentity
 ) -> Option<hostdb.J>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     if !message.is_object() { return .None }
     if message.str_at("jsonrpc") != .Some("2.0") { return .None }
     let .Some(mv) = message.str_at("method") else { return .None }
     let method = mv.to_owned()
-    let id = if message.has("id") { message.copy_at("id") } else { hostdb.J.Null }
+    if !message.has("id") { return .None }
+    let id = message.copy_at("id")
     let params = if message.has("params") { message.copy_at("params") } else { hostdb.J.object() }
     match method {
         "initialize" => {
@@ -227,13 +228,10 @@ pub fn handle_jsonrpc_message(
             let name = (params.str_at("name") ?? "").to_owned().trim()
             let args = if params.has("arguments") { params.copy_at("arguments") } else { hostdb.J.object() }
             if identity.is_disabled(name) {
-                return .Some(tool_error_reply(id, "Tool disabled by Poracode: $name"))
+                return .Some(tool_error_reply(id, "Tool disabled by Poracode: $name. Ask the user to enable it in App Controls settings."))
             }
-            let .Some(s) = state.find_tool(name) else {
-                return .Some(tool_error_reply(id, "Unknown tool: $name"))
-            }
-            if !s.direct {
-                return .Some(tool_error_reply(id, "Unknown tool: $name"))
+            if !(state.find_tool(name) is .Some(s) && s.direct) {
+                return .Some(tool_error_reply(id, "Unknown tool: $name. Use poracode_discover to find the operation and its schema."))
             }
             match dispatch_tool(state, env, name, args, identity) {
                 .Ok(result) => {
@@ -268,10 +266,20 @@ priv fn eval_http_item(
     state: AppControlsState,
     env: AppControlsEnv,
     auth: AuthResult,
+    session: str,
     raw_query: str,
     item: hostdb.J
 ) -> Option<hostdb.J>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
+    if !item.has("id") {
+        if item.is_text("jsonrpc", "2.0") && item.is_text("method", "notifications/cancelled")
+            && env.access is .Some(access) {
+            let grant = if auth is .Scoped(sid, _, _) { sid.grant.clone() } else { "" }
+            let key = wait_key(grant, session, item.copy_at("params").copy_at("requestId"))
+            if !key.is_empty() { access.with_mutex { mut current => { let _ = current.waits.remove(key) } } }
+        }
+        return .None
+    }
     let identity = match auth {
         .Master => McpThreadIdentity.from_query(raw_query),
         .Scoped(sid, _, revoked) => {
@@ -281,7 +289,7 @@ priv fn eval_http_item(
                 err_obj.set_text("message", "App-controls session was revoked.")
                 let rep = hostdb.J.object()
                 rep.set_text("jsonrpc", "2.0")
-                rep.set("id", if item.has("id") { item.copy_at("id") } else { hostdb.J.Null })
+                rep.set("id", item.copy_at("id"))
                 rep.set("error", move err_obj)
                 return .Some(rep)
             }
@@ -289,16 +297,20 @@ priv fn eval_http_item(
         },
         .Unauthorized => return .None,
     }
-    if auth is .Scoped(_, .Crossagents, _) {
-        let err_obj = hostdb.J.object()
-        err_obj.set("code", .Int(-32000))
-        err_obj.set_text("message", "Crossagent session is unavailable.")
-        let rep = hostdb.J.object()
-        rep.set_text("jsonrpc", "2.0")
-        rep.set("id", if item.has("id") { item.copy_at("id") } else { hostdb.J.Null })
-        rep.set("error", move err_obj)
-        return .Some(rep)
+    if auth is .Scoped(_, role, _) && env.access is .Some(access) {
+        let active: Option<McpThreadIdentity> = access.with_mutex { mut current => {
+            for scope in current.scopes.scopes {
+                if scope.grant_id == identity.grant && scope.role == role && !scope.revoked && !current.stopped {
+                    return .Some(scope.identity.clone_id())
+                }
+            }
+            .None
+        } }
+        let .Some(updated) = active else { return .Some(tool_error_reply(item.copy_at("id"), "MCP session expired.")) }
+        identity = updated
     }
+    if auth is .Scoped(_, .Crossagents, _) { return crossagent_message(state, env, item, identity) }
+    identity.wait_key = wait_key(identity.grant, session, item.copy_at("id"))
     handle_jsonrpc_message(state, env, item, identity)
 }
 
@@ -313,7 +325,7 @@ pub fn handle_http_request_with_scope(
     allow_scope: bool,
     bound_port: Option<u16>
 ) -> AppControlsHttpResponse
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     if state.stopped {
         return mcp_json_resp(503, "{\"error\":\"MCP ingress is shutting down.\"}", [])
     }
@@ -346,6 +358,7 @@ pub fn handle_http_request_with_scope(
             break
         }
     }
+    let session = session_id.clone()
     if session_id.is_empty() {
         let .Some(gen_id) = oscrypto.uuid() else {
             return mcp_json_resp(500, "{\"error\":\"failed to generate session id\"}", [])
@@ -370,14 +383,15 @@ pub fn handle_http_request_with_scope(
         let replies = hostdb.J.array()
         for i in 0..parsed.len() {
             if parsed.at(i) is .Some(it) {
-                if eval_http_item(state, env, auth, raw_query, it.to_owned()) is .Some(rep) {
+                if eval_http_item(state, env, auth, session, raw_query, it.to_owned()) is .Some(rep) {
                     replies.push(move rep)
                 }
             }
         }
+        if replies.len() == 0 { return mcp_empty_resp(202, resp_hdrs) }
         return mcp_json_resp(200, replies.serde(), resp_hdrs)
     }
-    match eval_http_item(state, env, auth, raw_query, parsed) {
+    match eval_http_item(state, env, auth, session, raw_query, parsed) {
         .Some(rep) => mcp_json_resp(200, rep.serde(), resp_hdrs),
         .None => mcp_empty_resp(202, resp_hdrs),
     }

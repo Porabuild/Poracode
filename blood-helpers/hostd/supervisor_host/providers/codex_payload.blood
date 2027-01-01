@@ -1,0 +1,128 @@
+namespace supervisor_host_providers
+
+priv fn rpc_strings(source: hostdb.J, field: str, separator: str) -> str {
+    let parts: Vec<str> = []
+    for part in source.array_at(field) ?? [] {
+        if part.as_str() is .Some(text) { parts.push(text.to_owned()) }
+    }
+    std.text.join(parts, separator)
+}
+
+priv fn rpc_file_change(mut out: hostdb.J, source: hostdb.J, done: bool) {
+    let path = source.text_at("path")
+    let kind = ""
+    let added: u64 = 0
+    let removed: u64 = 0
+    let counted = false
+    for change in source.array_at("changes") ?? [] {
+        let detail = change.copy_at("kind")
+        if path.is_empty() { path = detail.owned_at("move_path") ?? change.text_at("path") }
+        let action = change.owned_at("kind") ?? detail.text_at("type")
+        let current = match action {
+            "add" | "create" => "create", "delete" => "delete", _ => "edit",
+        }
+        kind = if kind.is_empty() || kind == current { current.clone() } else { "edit" }
+        let diff = change.text_at("diff")
+        if diff.is_empty() { continue }
+        counted = true
+        if action == "add" {
+            if !diff.ends_with("\n") { added += 1 }
+            for i in 0..diff.len() { if diff.byte(i) == 10 { added += 1 } }
+        } else {
+            for line in diff.split("\n") {
+                if line.starts_with("+") && !line.starts_with("+++") { added += 1 }
+                if line.starts_with("-") && !line.starts_with("---") { removed += 1 }
+            }
+        }
+    }
+    out.set_text("path", path)
+    out.set_text("changeKind", if kind.is_empty() { "edit" } else { kind.clone() })
+    if counted { out.set("diffSummary", hostdb.record([("added", .unsigned(added)), ("removed", .unsigned(removed))])) }
+    if source.array_at("changes").is_some() {
+        out.set(if done { "result" } else { "args" }, hostdb.record([("changes", source.copy_at("changes"))]))
+    }
+}
+
+priv fn rpc_tool(mut out: hostdb.J, kind: str, source: hostdb.J, done: bool) {
+    if source.is_text("type", "contextCompaction") { out.set_text("name", "ContextCompaction"); return }
+    let name = source.owned_at("title") ?? source.owned_at("name") ?? source.owned_at("tool") ?? source.owned_at("type") ?? "tool"
+    if kind == "mcp_tool_call" && (source.owned_at("server") ?? source.text_at("serverId")) != "" {
+        let server = source.owned_at("server") ?? source.text_at("serverId")
+        let tool = source.owned_at("tool") ?? "tool"
+        if server == "codex_apps" && (try tool.find(".")) is .Ok(at) {
+            server = tool[0..at].clone()
+            tool = tool[at + 1..tool.len()].clone()
+        }
+        out.set_text("serverId", server)
+        name = "mcp__${server}__${tool}"
+    }
+    out.set_text("name", name)
+    for field in ["args", "input", "arguments"] {
+        if source.present(field).is_some() { out.set("args", source.copy_at(field)); break }
+    }
+    if kind == "image_view" {
+        let args = hostdb.J.object()
+        for field in ["path", "savedPath", "fileId", "generationId"] { args.set_some(field, source.owned_at(field)) }
+        args.set_some("path", source.owned_at("savedPath"))
+        args.set_some("prompt", source.owned_at("revisedPrompt"))
+        if args.len() > 0 { out.set("args", args) }
+    }
+    if !done { return }
+    if source.present("result").is_some() { out.set("result", source.copy_at("result")) }
+    else if source.present("output").is_some() { out.set("result", source.copy_at("output")) }
+    else if source.copy_at("error").owned_at("message") is .Some(message) {
+        let text = hostdb.record([("type", .Str("text")), ("text", .Str(message))])
+        out.set("result", hostdb.record([("isError", .Bool(true)), ("content", .Arr([text]))]))
+    }
+}
+
+priv fn rpc_payload(kind: str, source: hostdb.J, done: bool) -> hostdb.J {
+    let failed = source.present("failure").is_some() || (source.int_at("exitCode") ?? 0) != 0 ||
+        source.str_at("status") is .Some("failed" | "error" | "declined" | "interrupted" | "incomplete" | "cancelled")
+    let payload = hostdb.tagged("status", if failed { "error" } else if done { "success" } else { "running" })
+    match kind {
+        "reasoning" => return if done { .Null } else { .object() },
+        "assistant_message" => return rpc_message(source, done),
+        "plan" => return if done { .Null } else { hostdb.record([("steps", .Arr([]))]) },
+        "file_change" => rpc_file_change(mut payload, source, done),
+        "command_execution" => {
+            for field in ["command", "cwd", "actions", "durationMs", "exitCode"] {
+                if source.present(field).is_some() { payload.set(field, source.copy_at(field)) }
+            }
+            let actions = hostdb.J.array()
+            for entry in source.array_at("commandActions") ?? [] {
+                let action = match entry.text_at("type") {
+                    "read" if entry.has("path") => "read", "listFiles" => "list", "search" => "search",
+                    _ => { actions = hostdb.J.array(); break },
+                }
+                let row = hostdb.tagged("kind", action)
+                for field in ["path", "name", "query"] { row.set_some(field, entry.owned_at(field)) }
+                actions.push(move row)
+            }
+            if actions.len() > 0 { payload.set("actions", actions) }
+        },
+        "web_search" => {
+            let action = source.copy_at("action")
+            let queries = rpc_strings(action, "queries", " · ")
+            let query = if !queries.is_empty() { queries } else { action.owned_at("query") ?? action.owned_at("url") ?? source.text_at("query") }
+            payload.set_text("query", query)
+            if action.is_object() {
+                for key in ["url", "pattern", "queries"] { if action.has(key) { payload.set(key, action.copy_at(key)) } }
+                payload.set_text("action", match action.text_at("type") { "openPage" => "open_page", "findInPage" => "find_in_page", _ => action.text_at("type") })
+                payload.set("args", action)
+            }
+            if done && source.array_at("results") is .Some(rows) {
+                payload.set("resultCount", .unsigned(rows.len()))
+                let contents = hostdb.J.array()
+                for row in rows {
+                    if contents.len() >= 50 { break }
+                    let message = std.text.join([row.text_at("title"), row.text_at("url")], "\n")
+                    if !message.trim().is_empty() { contents.push(hostdb.record([("type", .Str("text")), ("text", .Str(message.trim()))])) }
+                }
+                if contents.len() > 0 { payload.set("result", hostdb.record([("contents", contents)])) }
+            }
+        },
+        _ => rpc_tool(mut payload, kind, source, done),
+    }
+    payload
+}

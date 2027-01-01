@@ -59,11 +59,12 @@ test "experiment view renders desktop header vs compact touch toolbar, running d
     assert h.find("$root/desktop-header/saved-results").is_some()
 
     // Candidate cards show model-first primary label, provider secondary, PR progress vs PR status,
-    // stale-while-revalidating stats, and enabled Discard even while running.
+    // stale-while-revalidating stats, and a single experiment-wide Discard.
     let p0 = h.speak("$root/cards/card/#0/top/identity/primary")
     assert p0.contains("Model 5") && p0.contains("High")
     assert h.speak("$root/cards/card/#0/top/identity/secondary").contains("Alpha")
-    assert h.find("$root/cards/card/#0/top/discard").is_some()
+    assert h.find("$root/cards/card/#0/top/discard").is_none()
+    assert h.speak("$root/desktop-header/discard/action").contains("Discard experiment")
     let st0 = h.speak("$root/cards/card/#0/stats")
     assert st0.contains("+42 -7") && st0.contains("3 files")
     assert h.speak("$root/cards/card/#1/top/pr-progress").contains("Creating PR")

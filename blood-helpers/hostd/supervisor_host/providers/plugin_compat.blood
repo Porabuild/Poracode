@@ -1,0 +1,20 @@
+namespace supervisor_host_providers
+
+// Only package-owned substitutions are portable. A foreign variable can
+// change either the executable or which credentials a server receives.
+pub fn portable_plugin_entry(entry: hostdb.J) -> Option<hostdb.J> {
+    if !entry.is_object() { return .None }
+    let text = entry.serde()
+    for client in ["CLAUDE", "CODEX", "CURSOR", "ZCODE"] {
+        for suffix in ["ROOT", "DATA"] {
+            text = text.replace("\u{24}{${client}_PLUGIN_$suffix}", "\u{24}{PLUGIN_$suffix}")
+        }
+    }
+    let body = text.replace("\u{24}{PLUGIN_ROOT}", "").replace("\u{24}{PLUGIN_DATA}", "")
+    if body.contains("\u{24}{") { return .None }
+    let value = hostdb.read_json(text)?
+    if value.is_text("type", "http") { value.set_text("type", "streamable-http") }
+    if !value.has("type") && value.str_at("command").is_some() { value.set_text("type", "stdio") }
+    if value.has("oauth_resource") && value.same_as("oauth_resource", value, "url") { value.drop("oauth_resource") }
+    .Some(value)
+}

@@ -148,7 +148,7 @@ pub fn run_extended_thread_command(
     thread_id: str,
     body: hostdb.J,
     now_ms: u64
-) -> Result<hostdb.J, DomainError> needs { hostdb.Engine } {
+) -> Result<hostdb.J, DomainError> needs { hostd_transport.NetNative, hostdb.Engine } {
     let kind = body.str_at("kind") ?? ""
     let ok_reply = hostdb.J.object()
     ok_reply.set("ok", .Bool(true))

@@ -327,6 +327,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ExpandTool { position, revision } => s.feed_expand_tool(position,revision)
         .ToolRows { position, revision, row } => s.feed_reveal_tool(position,revision,row)
+        .DesktopUpdate(action)=>if s.surface==.Desktop {s.updates.request(action)}
         .Options(action) => {
             if action is .Jump {hit,generation} && generation==s.directory.generation &&
                 hit<s.directory.matches.len() && s.page==.Settings && !s.pin_selector.open {

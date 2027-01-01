@@ -126,7 +126,7 @@ priv fn plugin_catalog(ctx: hostd_http_v3.ServerContext, bundled: str, body: hos
     if action == "list" { return .Ok(catalog_result(root, catalogs)) }
     let idx = for i in 0..catalogs.len() { if catalogs[i].is_text("id", id) { break i } } else { catalogs.len() }
     if action == "remove-package" {
-        replace_plugin(root, query.text_at("pluginName"), action, .Null, "")?
+        replace_plugin(ctx, query.text_at("pluginName"), action, .Null, "")?
         return .Ok(catalog_result(root, catalogs))
     }
     let cleanup = ""
@@ -202,7 +202,7 @@ priv fn plugin_catalog(ctx: hostd_http_v3.ServerContext, bundled: str, body: hos
                 ("catalogId", .Str(id)), ("catalogName", cat.copy_at("name")), ("catalogSource", source.clone()),
                 ("packageSource", src), ("entryName", .Str(name.clone())), ("revision", cat.copy_at("revision")),
                 ("digest", .Str(hash)), ("installedAt", .Int((hostd_core.now_unix_ms() / 1000 * 1000).to_i64()))])
-            replace_plugin(root, name, action, receipt, dir)?
+            replace_plugin(ctx, name, action, receipt, dir)?
             return .Ok(catalog_result(root, catalogs))
         }
         if action == "artwork" { return .Ok(package_artwork("")) }

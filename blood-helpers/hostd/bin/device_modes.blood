@@ -1,0 +1,192 @@
+namespace hostd_bin
+
+priv const DEVICE_HUB_LIMIT: u64 = 131072
+priv const DEVICE_PREVIEW_LIMIT: u64 = 2097152
+
+priv struct DeviceTarget {
+    host: str
+    authority: str
+    port: u16
+    path: str
+    token: str
+    timeout: i32
+    angle: Option<u64> = .None
+    body: Option<str> = .None
+}
+
+priv fn device_identifier(id: str, allow_dot: bool) -> bool {
+    if id.is_empty() || id.len() > (if allow_dot { 128 } else { 256 }) { return false }
+    if id == "." || id == ".." { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !hostd_core.is_ascii_alnum(b) && b != 95 && b != 45 && !(allow_dot && b == 46) { return false }
+    }
+    true
+}
+
+priv fn device_ws_path(path: str, hinge: bool) -> bool {
+    let parts = path.split("?")
+    if parts.len() != 2 { return false }
+    let params = parts[1].split("&")
+    let sim = parts[0] == "/vendor/serve-sim/helper/ws"
+    if !sim && (hinge || parts[0] != "/vendor/serve-emu/ws") { return false }
+    if params.len() != (if sim { 1 } else { 2 }) { return false }
+    let index: u64 = if !sim && params[0] == "frame-meta=1" { 1 } else { 0 }
+    if !sim && params[1-index] != "frame-meta=1" { return false }
+    let pair = params[index]
+    pair.starts_with("device=") && device_identifier(pair[7..pair.len()].clone(), true)
+}
+
+priv fn device_target(doc: hostdb.J, preview: bool) -> Option<DeviceTarget> {
+    let raw = doc.owned_at("url")?
+    let token = doc.owned_at("token")?
+    let ms = doc.unsigned_at("timeoutMs")?
+    if raw.len() > 4096 || !device_identifier(token, false) || ms == 0 || ms > 30000 { return .None }
+    let url = hostd_device_workspace.parse_url_parts(raw)?
+    if url.has_fragment || url.has_userinfo || !hostd_device_workspace.is_loopback_host(url.host) { return .None }
+    // Never use a resolver for a name, or allow leading-zero components
+    // which a platform may interpret as an octal address.
+    let host = url.host.clone()
+    if host.starts_with("[") && host.ends_with("]") {
+        host = host[1..host.len()-1].clone()
+        if host != "::1" && host != "0:0:0:0:0:0:0:1" { return .None }
+    } else {
+        for part in host.split(".") {
+            if part.len() > 1 && part.starts_with("0") { return .None }
+            for i in 0..part.len() { if part.byte(i) < 48 || part.byte(i) > 57 { return .None } }
+        }
+    }
+    let target = DeviceTarget {
+        host, port: url.port, path: url.path.clone(), authority: "${url.host}:${url.port}", token, timeout: ms.to_i32(),
+    }
+    if preview || doc.has("operation") {
+        if url.scheme != "ws" || !device_ws_path(url.path, !preview) { return .None }
+        if preview {
+            if doc.len() != 3 { return .None }
+        } else {
+            if doc.len() != 5 || !doc.is_text("operation", "hinge") { return .None }
+            let angle = doc.unsigned_at("angle")?
+            if angle > 180 { return .None }
+            target.angle = .Some(angle)
+        }
+    } else {
+        if url.scheme != "http" || url.has_query || doc.len() != (if doc.has("body") { 5 } else { 4 }) { return .None }
+        if doc.is_text("method", "POST") {
+            let body = doc.owned_at("body")?
+            if body.len() > 4096 || url.path != "/vendor/serve-sim/grid/api/start" { return .None }
+            target.body = .Some(body)
+        } else {
+            if !doc.is_text("method", "GET") || doc.present("body").is_some() { return .None }
+            let parts = url.path.split("/")
+            if parts.len() != 6 || !url.path.starts_with("/vendor/serve-sim/helper/") ||
+                parts[5] != "config" || !device_identifier(parts[4], true) { return .None }
+        }
+    }
+    .Some(target)
+}
+
+priv fn device_connect(target: DeviceTarget) -> Result<hostd_transport.Conn, str> needs { hostd_transport.NetNative } {
+    let .Ok(conn) = hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+        host: target.host.clone(), port: target.port, tls: false, timeout_ms: target.timeout,
+    }) else { return .Err("connect-failed") }
+    if !conn.is_loopback() {
+        conn.close()
+        return .Err("connect-failed")
+    }
+    let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, target.timeout)
+    .Ok(conn)
+}
+
+priv fn device_http(target: DeviceTarget, conn: hostd_transport.Conn) -> Result<hostdb.J, str> needs { hostd_transport.NetNative } {
+    let method = if target.body.is_some() { "POST" } else { "GET" }
+    let request = std.bytes.Bytes.new()
+    request.push_str("$method ${target.path} HTTP/1.1\r\nHost: ${target.authority}\r\nAuthorization: Bearer ${target.token}\r\nConnection: close\r\n")
+    if target.body is .Some(body) {
+        request.push_str("Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body")
+    } else { request.push_str("\r\n") }
+    if !conn.write_all(request) { return .Err("request-failed") }
+    let result = match hostd_transport.read_http_response(conn, hostd_transport.HttpResponseReadOpts {
+        max_head_bytes: 16384, max_body_bytes: DEVICE_HUB_LIMIT,
+    }) {
+        .Ok(v) => v,
+        .Err(err) => return .Err(if err.kind == .TooLarge { "response-too-large" } else { "request-failed" }),
+    }
+    let reply = hostdb.record([("ok", .Bool(true)), ("status", .unsigned(result.status))])
+    if method == "GET" && result.status >= 200 && result.status < 300 {
+        reply.set_text("bodyBase64", std.enc.base64_str(result.body, .Standard))
+    }
+    .Ok(reply)
+}
+
+
+// Stdio modes are separate short-lived processes. An I/O timeout alone
+// cannot stop a peer sending one byte per interval. Shut down the socket
+// at the caller's deadline, joining the timer before closing or reusing it.
+priv fn device_deadline(fd: i64, deadline: u64, done: std.sync.Shared<std.sync.Mutex<bool>>)
+    needs { std.sys.Clock, hostd_transport.NetNative } {
+    while !(done.with_mutex { mut completed => completed }) {
+        let now = wire.milliseconds()
+        if now >= deadline { hostd_transport.NetNative.tcp_shutdown(fd); return }
+        std.sys.Clock.sleep(std.time.millis(std.num.min(deadline-now, 5u64).to_i64()))
+    }
+}
+
+priv fn device_http_bounded(target: DeviceTarget) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_transport.NetNative, std.tasks.Tasks } {
+    let deadline = wire.milliseconds() + target.timeout.to_u64()
+    let .Ok(conn) = device_connect(target) else { return .Err("request-failed") }
+    defer conn.close()
+    let done = std.sync.Shared.new_mutex(false)
+    defer std.sync.Shared.release_mutex(move done)
+    scope {
+        let timer = fork { device_deadline(conn.fd, deadline, done) }
+        let reply = device_http(target, conn)
+        done.with_mutex { mut completed => { completed = true } }
+        std.tasks.Task.join_ok(move timer)
+        reply
+    }
+}
+
+priv fn device_parse(raw: [u8], preview: bool) -> Option<DeviceTarget> {
+    if (try wire.document(raw, .Unique)) is .Err(_) { return .None }
+    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return .None }
+    let doc = hostdb.read_json(text)?
+    device_target(doc, preview)
+}
+
+priv fn device_hub() -> Result<hostdb.J, str>
+    needs { std.tasks.Tasks, std.sys.Stdio, oscrypto.Native, std.sys.Clock, hostd_transport.NetNative, childio.Input } {
+    let raw = std.sys.Stdio.read_all_bytes(65536) catch { _ => return .Err("invalid-request") }
+    let .Some(target) = device_parse(raw, false) else { return .Err("invalid-request") }
+    if target.angle.is_none() { return device_http_bounded(target) }
+    let msg = device_socket(target)?
+    .Ok(hostdb.record([("ok", .Bool(true)), ("messageBase64", .Str(std.enc.base64_str(msg, .Standard)))]))
+}
+
+priv fn device_stdio(flag: str) -> u8
+    needs { std.tasks.Tasks, std.sys.Stdio, oscrypto.Native, std.sys.Clock, hostd_transport.NetNative, childio.Input,
+        hostd_core.SignalNative, std.sys.Env, hostd_device_workspace.DeviceNative, DeviceStatus } {
+    if flag == "--device-launch-stdio" {
+        return match device_launch() {
+            .Ok(()) => 0,
+            .Err(msg) => { hostd_core.log_stderr(msg); 1 },
+        }
+    }
+    if flag == "--device-preview-stdio" {
+        let .Ok(.Some(size)) = read_spill(4) else { return 0 }
+        let count = std.bytes.load_u32_be(size, 0).to_u64()
+        if count == 0 || count > 8192 { return 0 }
+        let .Ok(.Some(raw)) = read_spill(count) else { return 0 }
+        let .Some(target) = device_parse(raw, true) else {
+            return if device_output(4, std.bytes.of_str("invalid-request")) { 0 } else { 1 }
+        }
+        if device_socket(target) is .Err(code) {
+            let _ = device_output(4, std.bytes.of_str(code))
+        }
+        return 0
+    }
+    match device_hub() {
+        .Ok(doc) => println_safe(doc.serde()),
+        .Err(code) => println_safe(hostdb.record([("ok", .Bool(false)), ("error", .Str(code))]).serde()),
+    }
+}

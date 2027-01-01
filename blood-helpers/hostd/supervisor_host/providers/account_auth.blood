@@ -1,0 +1,75 @@
+namespace supervisor_host_providers
+
+pub fn account_logout_supported(kind: str) -> bool {
+    auth_arguments(kind, true).is_ok()
+}
+
+// The account operation never accepts a command or CLI arguments from the
+// request. Unsupported profiles must never fall back to the base identity.
+pub fn auth_arguments(kind: str, logout: bool) -> Result<(Vec<str>, bool), str> {
+    if logout {
+        match kind {
+            "claude" | "devin" => return .Ok((["auth", "logout"], true)),
+            "codex" | "fx" | "grok" | "muse" => return .Ok((["logout"], true)),
+            _ => (),
+        }
+    }
+    let args: Vec<str> = match kind {
+        "copilot" => ["--acp", "--stdio"],
+        "devin" | "kimi" => ["acp"],
+        "factory" => ["exec", "--output-format", "acp"],
+        "gemini" => ["--acp", "--skip-trust"],
+        "grok" => ["--no-auto-update", "agent", "stdio"],
+        "qoder" | "qwen" => ["--acp"],
+        _ => return .Err("This account does not support in-app authentication. Use its own CLI."),
+    }
+    .Ok((args, false))
+}
+
+test "account commands separate CLI logout from ACP authentication" {
+    assert auth_arguments("copilot", false) is .Ok((_, false))
+    assert auth_arguments("codex", true) is .Ok((_, true))
+    assert auth_arguments("codex:profile", true).is_err()
+    assert auth_arguments("codex", false).is_err()
+}
+
+pub fn registry_account(kind: str) -> bool {
+    base_provider(kind) == "acp-generic" && launch_instance(kind).is_some()
+}
+
+pub fn ThreadSessionService.account_profile(svc: ThreadSessionService, root: str, kind: str, instance: hostdb.J,
+    distro: Option<str>, logout: bool) -> Result<(LaunchProfile, bool), str> {
+    let base = base_provider(kind)
+    let generic = registry_account(kind)
+    let spec = find_capability(base)
+    let result = LaunchProfile {}
+    if spec is .Some(entry) {
+        for (name, value) in entry.base_spawn_env { result.env.insert(name.clone(), value.clone()) }
+    }
+    if launch_instance(kind).is_some() {
+        if !generic && !matches_account_profile(base, distro) { return .Err("This profile does not support in-app sign-in.") }
+        let config = hostdb.J.object()
+        let p = svc.launch_profile(root, kind, instance, distro, if generic { LaunchSurface.Structured } else { LaunchSurface.Terminal }, mut config)?
+        if generic { return .Ok((p, false)) }
+        for (name, value) in p.env.entries() { result.env.insert(name.clone(), value.clone()) }
+        if base == "gemini" {
+            let home = instance.copy_at("config").text_at("homeDir")
+            if !std.path.is_abs_in(std.path.host_flavor(), home) || home.contains("\0") || hostd_core.has_parent_segment(home) {
+                return .Err("Invalid account directory.")
+            }
+            set_env_ci(mut result.env, "GEMINI_CLI_HOME", home)
+        }
+    }
+    let (args, cli) = auth_arguments(base, logout)?
+    result.args = args
+    if distro.is_some() && spec is .Some(entry) { result.binary = entry.binaries.get_cloned(0) }
+    .Ok((result, cli))
+}
+
+priv fn matches_account_profile(base: str, distro: Option<str>) -> bool {
+    match base {
+        "claude" | "gemini" => distro.is_none(),
+        "codex" => true,
+        _ => false,
+    }
+}

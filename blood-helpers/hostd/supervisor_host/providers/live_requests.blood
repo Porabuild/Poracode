@@ -1,0 +1,187 @@
+namespace supervisor_host_providers
+
+// Keep wire ids and provider decisions out of public events. The owner
+// mints a fresh public request id and a private single-use CLI token.
+priv fn permission_event(line: str, adapter: LiveProviderAdapter) -> Option<str> {
+    let rpc = hostdb.read_json(line)?
+    let params = rpc.copy_at("params")
+    if !params.is_object() || (adapter.remote_session_id is .Some(sid) && params.has("sessionId") && !params.is_text("sessionId", sid)) { return .None }
+    let question = rpc.is_text("method", "elicitation/create")
+    let tool = params.copy_at("toolCall")
+    let kind = "tool_user_input"
+    let payload = hostdb.J.object()
+    if question {
+        payload.set_text("summary", params.owned_at("message") ?? "Input requested")
+        payload.set("details", hostdb.record([("acpElicitation", params.clone())]))
+    } else {
+        let options = hostdb.J.array()
+        let seen: Set<str> = Set.new()
+        for option in params.array_at("options") ?? [] {
+            let id = option.owned_at("optionId")?
+            if id.is_empty() || options.len() >= 128 || !seen.insert(id.clone()) { return .None }
+            options.push(hostdb.record([("optionId", .string(id)), ("label", .Str(option.owned_at("name") ?? id))]))
+        }
+        if options.len() == 0 { return .None }
+        let input = approval_input(adapter, tool)
+        kind = acp_approval(tool, input, mut payload)
+        if kind == "tool_call_approval" && acp_questions(rpc, params) is .Some(form) { return .Some(form) }
+        payload.set("options", options)
+    }
+    let wire = hostdb.record([("method", rpc.copy_at("method")), ("id", rpc.copy_at("id")), ("options", params.copy_at("options"))])
+    if question && params.is_text("mode", "form") { wire.set("properties", params.copy_at("requestedSchema").copy_at("properties")) }
+    .Some(hostdb.record([("type", .Str("request.opened")), ("requestType", .Str(kind)), ("payload", payload), ("wire", wire)]).serde())
+}
+
+pub fn request_answer(wire: hostdb.J, response: hostdb.J) -> Option<(str, str)> {
+    if wire.is_text("method", "approval/decide") { return approval_answer(wire, response) }
+    if wire.is_text("transport", "opencode") { return opencode_answer(wire, response) }
+    if wire.is_text("method", "item/permissions/requestApproval") { return permission_answer(wire, response) }
+    if wire.is_text("method", "can_use_tool") { return stream_answer(wire, response) }
+    if wire.is_text("method", "extension_ui_request") { return dialog_answer(wire, response) }
+    if wire.is_text("method", "session/request_permission") && wire.has("questions") { return question_reply(wire, response) }
+    let result = hostdb.J.object()
+    let outcome = if response.has("answers") || response.has("content") { "answered" } else { "accepted" }
+    if response.is_true("cancelled") || (wire.is_text("method", "session/request_permission") &&
+        (response.is_text("action", "cancel") || response.is_text("action", "decline") || response.copy_at("outcome").is_text("outcome", "cancelled"))) {
+        outcome = "cancelled"
+        match wire.text_at("method") {
+            "session/request_permission" => result.set("outcome", hostdb.record([("outcome", .Str("cancelled"))])),
+            "elicitation/create" => result.set_text("action", "cancel"),
+            "item/tool/requestUserInput" => result.set("answers", .object()),
+            _ => if wire.has("options") { result.set_text("decision", "cancel") } else { return .None },
+        }
+    } else if wire.is_text("method", "session/request_permission") {
+        let id = response.owned_at("optionId") ?? response.copy_at("outcome").owned_at("optionId") ??
+            if response.as_str() is .Some(text) { text.to_owned() } else { "" }
+        let chosen = false
+        for option in wire.array_at("options") ?? [] {
+            if option.is_text("optionId", id) {
+                chosen = true
+                if option.text_at("kind").starts_with("reject") { outcome = "declined" }
+                break
+            }
+        }
+        if !chosen { return .None }
+        let selection = hostdb.record([("outcome", .Str("selected")), ("optionId", .Str(id))])
+        result = hostdb.record([("outcome", selection)])
+    } else if wire.is_text("method", "elicitation/create") {
+        result = hostdb.record([("action", response.copy_at("action"))])
+        if response.has("_meta") && (response.copy_at("_meta").is_object() || response.copy_at("_meta").is_null()) {
+            result.set("_meta", response.copy_at("_meta"))
+        }
+        if response.is_text("action", "accept") && wire.has("properties") && response.copy_at("content").is_object() {
+            result.set("content", form_answer(wire.copy_at("properties"), response.copy_at("content")))
+        }
+        match response.text_at("action") {
+            "accept" => (),
+            "cancel" => outcome = "cancelled",
+            "decline" => outcome = "declined",
+            _ => return .None,
+        }
+    } else if wire.is_text("method", "item/tool/requestUserInput") {
+        if response.object_at("answers").is_none() { return .None }
+        result.set("answers", response.copy_at("answers"))
+    } else if wire.has("options") {
+        let id = response.owned_at("decision") ?? response.owned_at("optionId")?
+        let offered = for option in wire.array_at("options") ?? [] {
+            if option.is_text("optionId", id) { break true }
+        } else { false }
+        if !offered { return .None }
+        if id == "decline" { outcome = "declined" }
+        if id == "cancel" { outcome = "cancelled" }
+        result = hostdb.record([("decision", .Str(id))])
+    } else { return .None }
+    let reply = hostdb.record([("jsonrpc", .Str("2.0")), ("id", wire.copy_at("id")), ("result", result)])
+    .Some((reply.serde(), outcome))
+}
+
+priv fn attachment_uri(path: str) -> str {
+    let uri = "file://"
+    let first = true
+    for component in path.replace("\\", "/").split("/") {
+        let drive = first && component.len() == 2 && component.ends_with(":") && std.text.is_ascii_alpha(component.byte(0))
+        if !first || drive { uri.push("/") }
+        uri.push(if drive { component.clone() } else { hostd_transport.percent_encode_component(component) })
+        first = false
+    }
+    uri
+}
+
+priv fn prompt_files(mut adapter: LiveProviderAdapter, prompt: str, parts: hostdb.J, now: u64)
+    -> Result<str, str> needs { std.sys.Random, std.sys.Clock } {
+    let blocks: Vec<acp.ContentBlock> = []
+    let fallback = prompt.clone()
+    for part in parts.as_array() ?? [] {
+        if !part.is_text("kind", "attachment") { continue }
+        let path = part.text_at("path")
+        let name = std.path.file_name_in(std.path.host_flavor(), path) ?? "attachment"
+        let uri = attachment_uri(path)
+        blocks.push(.ResourceLink(acp.ResourceLink { uri, name, mime_type: part.owned_at("mimeType") }))
+        fallback.push(" @$path")
+    }
+    if !blocks.is_empty() && (adapter.lane is .AcpGeneric | .AntigravityAcp | .GrokAcp) {
+        let .Some(sid) = adapter.remote_session_id else { return .Err("Session is not open.") }
+        blocks.push(.Text(fallback.clone()))
+        let msg = adapter.acp_client.session_prompt(sid, blocks) catch { err => return .Err(err.describe()) }
+        return .Ok(encode_json_line(move msg))
+    }
+    adapter.begin_prompt(fallback, now)
+}
+
+priv fn form_answer(properties: hostdb.J, content: hostdb.J) -> hostdb.J {
+    let typed = hostdb.J.object()
+    for key in properties.keys() {
+        let value = content.copy_at(key)
+        let matches = match properties.copy_at(key).text_at("type") {
+            "string" => value.as_str().is_some(),
+            "integer" | "number" => value.is_number(),
+            "boolean" => value is .Bool(_),
+            "array" => if value.as_array() is .Some(items) {
+                for item in items { if item.as_str().is_none() { break false } } else { true }
+            } else { false },
+            _ => false,
+        }
+        if matches { typed.set(key, value) }
+    }
+    typed
+}
+
+pub fn form_history(wire: hostdb.J, response: hostdb.J) -> Option<hostdb.J> {
+    if response.is_true("cancelled") || response.is_text("action", "cancel") { return .None }
+    if wire.is_text("method", "item/tool/requestUserInput") { return rpc_form_history(wire, response) }
+    if wire.is_text("method", "extension_ui_request") { return dialog_history(wire, response) }
+    if wire.is_text("method", "session/request_permission") && wire.has("questions") { return question_history(wire, response) }
+    if !wire.is_text("method", "elicitation/create") || !response.is_text("action", "accept") { return .None }
+    let properties = wire.copy_at("properties")
+    let content = form_answer(properties, response.copy_at("content"))
+    let questions = hostdb.J.array()
+    for key in content.keys() {
+        let spec = properties.copy_at(key)
+        let value = content.copy_at(key)
+        let header = spec.owned_at("title") ?? key.clone()
+        let row = hostdb.record([("header", .Str(header)), ("question", .Str(spec.text_at("description")))])
+        let selected = hostdb.J.array()
+        let custom: Vec<str> = []
+        let values = if value.as_array().is_some() { value.clone() } else { hostdb.J.Arr([value.clone()]) }
+        let choices = if spec.has("items") { spec.copy_at("items") } else { spec }
+        for item in values.as_array() ?? [] {
+            let text = match item {
+                .Bool(yes) => if yes { "Yes" } else { "No" },
+                .Str(s) => s.clone(),
+                _ => item.serde(),
+            }
+            if text.is_empty() { continue }
+            let found = for option in choices.array_at("enum") ?? [] {
+                if option.as_str() == .Some(text.clone()) { break true }
+            } else { false }
+            if found { selected.push(hostdb.record([("label", .Str(text))])) }
+            else { custom.push(text) }
+        }
+        if selected.len() == 0 && custom.is_empty() { continue }
+        row.set("selected", selected)
+        if !custom.is_empty() { row.set_text("customAnswer", std.text.join(custom, "\n")) }
+        questions.push(row)
+    }
+    if questions.len() == 0 { return .None }
+    .Some(hostdb.record([("questions", questions)]))
+}

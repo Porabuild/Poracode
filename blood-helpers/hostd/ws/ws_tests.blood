@@ -332,3 +332,32 @@ test "serve_ws_connection replays lastSeenSeq/lastSeenEpoch, emits resync reason
     std.sync.Shared.release_mutex(move bus)
     }
 }
+
+test "live and replay runtime frames carry the owning thread on nested events" {
+    provide { hostd_transport.NetNative } {
+    let .Some(events) = hostdb.read_json(r#"[{"type":"content.delta","delta":"hi"},{"type":"item.completed","threadId":"foreign"}]"#)
+        else { assert false; return }
+    bind_runtime_thread(mut events, "local")
+    let .Some(rows) = events.as_array() else { assert false; return }
+    assert rows[0].is_text("threadId", "local") && rows[0].is_text("delta", "hi")
+    assert rows[1].is_text("threadId", "local")
+    let single = hostdb.record([("threadId", .Str("local")), ("event", rows[0].clone())])
+    let batch = hostdb.record([("threadId", .Str("local")), ("events", events)])
+    let bus = hostd_transport.EventBusData { epoch: "local", remote_epoch: "remote" }
+    let first = bus.publish("thread-runtime-event", single.serde())
+    let second = bus.publish("thread-runtime-events", batch.serde())
+    let .Replay(replay) = bus.remote_replay_after(0, "remote") else { assert false; return }
+    assert replay.len() == 2 && replay[0].to_ws_frame_json() == first.to_ws_frame_json()
+    assert replay[1].to_ws_frame_json() == second.to_ws_frame_json()
+}
+}
+
+test "terminal input requires operate scope and uses the UTF-16 wire limit" {
+    let input = hostdb.record([("id", .Str("shell")), ("data", .Str(std.text.repeat("🌍", 32768)))])
+    assert !valid_terminal_input(hostd_transport.viewer_scopes(), input)
+    assert valid_terminal_input(["terminal:operate"], input)
+    input.set_text("data", std.text.repeat("🌍", 32769))
+    assert !valid_terminal_input(["terminal:operate"], input)
+    input.set_text("data", "")
+    assert !valid_terminal_input(["terminal:operate"], input)
+}

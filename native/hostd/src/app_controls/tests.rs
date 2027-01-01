@@ -78,6 +78,7 @@ fn session_grants_bind_identity_restrict_tools_and_revoke() {
             .status,
         401
     );
+    access.limit_blocking_call(270_000);
     let scope = server
         .authorized_scope(&headers, true)
         .expect("authorized")
@@ -86,6 +87,7 @@ fn session_grants_bind_identity_restrict_tools_and_revoke() {
         let identity = scope.identity.lock().expect("identity");
         assert_eq!(identity.thread_id.as_deref(), Some("thread-a"));
         assert_eq!(identity.title.as_deref(), Some("Title"));
+        assert_eq!(identity.wait_seconds, Some(240));
     }
     let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
         "params":{"name":"poracode_read","arguments":{"operation":"get_settings"}}})

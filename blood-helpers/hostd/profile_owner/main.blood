@@ -76,7 +76,7 @@ pub fn run_with_args(args: Vec<str>) -> Result<(), str>
     validate_registry(args[2], args[3])?
     let lease = hostd_db.DesktopNamespace.acquire(root) catch {
         e => {
-            let msg = match e { .Busy { message } | .Io { message } | .Sqlite { message } => message }
+            let msg = e.message()
             let code = classify_acquire_error(msg)
             let _ = write_line("{\"code\":${hostd_core.json_escape(code)},\"message\":${hostd_core.json_escape(msg)}}")
             return .Err(msg)

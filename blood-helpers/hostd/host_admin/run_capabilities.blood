@@ -1,0 +1,101 @@
+namespace hostd_admin
+
+priv const NO_GUI: str = "This provider has no installed structured runtime. Terminal runs are not supported by this command."
+priv const AMBIGUOUS_GUI: str = "This provider has no unique structured runtime. Select a supported provider profile."
+
+priv fn gui_variant(status: hostdb.J, requested: Option<str>, session: str) -> Result<Option<str>, str> {
+    let variants = status.copy_at("runtimeVariants")
+    if !variants.is_object() {
+        if requested.is_some() { return .Err(AMBIGUOUS_GUI) }
+        return .Ok(.None)
+    }
+    let routing = status.copy_at("sessionRuntimeRouting")
+    let fallback = routing.owned_at("fallbackRuntime")
+    let prefixes = routing.copy_at("prefixes")
+    if !session.is_empty() && prefixes.is_object() {
+        let longest: u64 = 0
+        let matched: Option<str> = .None
+        for prefix in prefixes.keys() {
+            if !session.starts_with(prefix) || prefix.len() < longest { continue }
+            let .Some(name) = prefixes.owned_at(prefix) else { continue }
+            if !variants.copy_at(name).is_text("presentationMode", "gui") { continue }
+            matched = .Some(name)
+            longest = prefix.len()
+        }
+        if matched.is_some() && requested.is_some() && matched != requested { return .Err(AMBIGUOUS_GUI) }
+        let name = matched ?? requested ?? fallback ?? ""
+        if variants.copy_at(name).is_text("presentationMode", "gui") { return .Ok(.Some(name.clone())) }
+        return .Err(AMBIGUOUS_GUI)
+    }
+    if requested is .Some(name) {
+        if variants.copy_at(name).is_text("presentationMode", "gui") { return .Ok(requested.clone()) }
+        return .Err(AMBIGUOUS_GUI)
+    }
+    let gui: Vec<str> = []
+    let installed: Vec<str> = []
+    for key in variants.keys() {
+        let variant = variants.copy_at(key)
+        if !variant.is_text("presentationMode", "gui") { continue }
+        gui.push(key.clone())
+        if variant.is_true("installed") { installed.push(key.clone()) }
+    }
+    if fallback is .Some(name) && gui.contains(name) {
+        if !installed.contains(name) && installed.len() == 1 { return .Ok(.Some(installed[0].clone())) }
+        return .Ok(fallback)
+    }
+    if gui.len() != 1 { return .Err(AMBIGUOUS_GUI) }
+    .Ok(.Some(gui[0].clone()))
+}
+
+// An explicit presentation override replaces the model family, including
+// default efforts and the per-model maps, even when it supplies no models.
+priv fn gui_capabilities(source: hostdb.J) -> hostdb.J {
+    let gui = source.copy_at("presentationCapabilities").copy_at("gui")
+    let caps = source.clone()
+    if !gui.is_object() { return caps }
+    for key in ["defaultEffort", "modelDefaultEfforts", "defaultHiddenModels", "contextSizes",
+        "modelContextSizes", "defaultContextSize", "fastModels", "thinkingModels", "workflowModels",
+        "workflowLabel", "subProviders", "modelSubProvider", "modelFamilies"] { caps.drop(key) }
+    caps.set("models", hostdb.J.array())
+    caps.set("efforts", hostdb.J.array())
+    caps.set("modelEfforts", hostdb.J.object())
+    for key in gui.keys() {
+        let value = gui.copy_at(key)
+        if !value.is_null() { caps.set(key, value) }
+    }
+    caps
+}
+
+priv fn select_gui(status: hostdb.J, requested: Option<str>, session: str)
+    -> Result<(hostdb.J, Option<str>), str> {
+    let variant = gui_variant(status, requested, session)?
+    let source = status.copy_at("capabilities")
+    let supported = if source.array_at("presentationModes") is .Some(modes) {
+        for mode in modes { if mode.as_str() == .Some("gui") { break true } } else { false }
+    } else { source.is_text("presentationMode", "gui") }
+    if !supported { return .Err(NO_GUI) }
+    let runtime = if variant is .Some(key) { status.copy_at("runtimeVariants").copy_at(key) } else { status.clone() }
+    if !runtime.is_true("installed") { return .Err(NO_GUI) }
+    let gui_auth = runtime.copy_at("presentationAuthStates").copy_at("gui")
+    let auth = if gui_auth.is_null() { runtime.copy_at("authState") } else { gui_auth }
+    if auth.as_str() == .Some("missing") {
+        return .Err("The selected structured runtime requires authentication. Run auth methods for this exact provider or configure its profile credentials.")
+    }
+    .Ok((gui_capabilities(runtime.copy_at("capabilities")), variant))
+}
+
+priv fn run_capabilities(svc: HostAdminService, kind: str, config: hostdb.J, session: str)
+    -> Result<(hostdb.J, Option<str>), str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let status = for row in refresh_rows(svc, hostdb.J.object())? {
+        if row.is_text("kind", kind) { break row.clone() }
+    } else { return .Err("The exact provider is unavailable or ambiguous on this host. Run providers list.") }
+    // A cold Blood inventory has an empty capability object. Only a
+    // registered structured adapter can supply that missing declaration.
+    let caps = status.copy_at("capabilities")
+    if caps.is_object() && caps.keys().is_empty() && supervisor_host_providers.structured_args(kind).is_some() {
+        let defaults = adapter_choices(kind)
+        defaults.set_text("presentationMode", "gui")
+        status.set("capabilities", defaults)
+    }
+    select_gui(status, opt_str(config, "runtimeVariant"), session)
+}

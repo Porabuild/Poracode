@@ -65,6 +65,7 @@ pub fn capability_registry() -> Vec<supervisor_host_core.ProviderCapabilityEntry
         },
         supervisor_host_core.ProviderCapabilityEntry {
             kind: "codex", label: "Codex", binaries: ["codex"], version_args: ["--version"],
+            private_mcp_launch: true,
             supports_steering: true, hook_supported: true, mcp_max_blocking_call_ms: 1860000,
         },
         supervisor_host_core.ProviderCapabilityEntry {
@@ -78,6 +79,8 @@ pub fn capability_registry() -> Vec<supervisor_host_core.ProviderCapabilityEntry
         supervisor_host_core.ProviderCapabilityEntry {
             kind: "muse", label: "Muse", binaries: ["muse"], version_args: ["--version"],
             supports_steering: true, hook_supported: false,
+            // Measured client timeout is 300 seconds. Leave 30s for delivery.
+            app_controls_timeout_ms: .Some(270000), max_schema_depth: .Some(9), relay_sse: true,
         },
         supervisor_host_core.ProviderCapabilityEntry {
             kind: "pi", label: "Pi", binaries: ["pi"], version_args: ["--version"],

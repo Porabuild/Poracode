@@ -1,0 +1,273 @@
+namespace supervisor_host_providers
+
+pub shareable extern service StreamSocket {
+    fn connect_local(port: u16) -> i64 = "pc_hd_stream_connect"
+    fn send_some(fd: i64, data: [u8]) -> i64 = "pc_hd_stream_send"
+}
+
+// The process and its two connections have the same owner. No SSE reader
+// task occupies a carrier, and an idle subscription never blocks another
+// provider's stdin, cancellation or output.
+pub struct ProviderStream {
+    priv cwd: str
+    priv password: str
+    priv session: Option<str>
+    priv config: hostdb.J
+    priv servers: Vec<hostdb.J>
+    priv port: u16 = 0
+    priv events: Exchange = Exchange {}
+    priv command: Exchange = Exchange {}
+    priv recovery: Option<StreamRepair> = .None
+    priv reader: opencode.SseReader = opencode.SseReader.new()
+    priv pending: Vec<StreamRequest> = []
+    priv opened: bool = false
+    priv configured: bool = false
+    priv ready: bool = false
+}
+
+priv struct StreamRequest {
+    method: str
+    path: str
+    ticket: Option<str> = .None
+    body: str = ""
+}
+
+priv fn begins_turn(req: StreamRequest) -> bool {
+    req.method == "POST" && req.ticket.is_none() && req.path.ends_with("/prompt")
+}
+
+priv struct Exchange {
+    begins_turn: bool = false
+    ticket: Option<str> = .None
+    fd: i64 = -1
+    deadline: u64 = 0
+    output: Vec<u8> = []
+    sent: u64 = 0
+    head: opencode.ResponseHead = opencode.ResponseHead.new()
+    body: Option<opencode.ResponseBody> = .None
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    done: bool = false
+}
+
+pub fn inject_stream_password(kind: str, password: str, mut env: Map<str, str>) {
+    if base_provider(kind) == "opencode" {
+        env.insert("OPENCODE_SERVER_PASSWORD", password.clone())
+        env.insert("OPENCODE_SERVER_USERNAME", "opencode")
+    }
+}
+
+pub fn ThreadSessionService.provider_stream(svc: ThreadSessionService, thread: str, password: str,
+    servers: Vec<hostdb.J>, config: hostdb.J) -> Option<ProviderStream> {
+    let i = find_entry_index(svc, thread)?
+    let entry = svc.entries[i]
+    if entry.adapter.lane != .OpencodeHttpSse { return .None }
+    .Some(ProviderStream { cwd: entry.worktree_path.clone(), password: password.clone(),
+        session: entry.adapter.remote_session_id.clone(), servers: servers.clone(), config: config.clone() })
+}
+
+pub fn ProviderStream.close(move stream: ProviderStream) needs { hostd_transport.NetNative } {
+    if stream.recovery is .Some(repair) && repair.read.fd >= 0 { hostd_transport.NetNative.tcp_close(repair.read.fd) }
+    if stream.events.fd >= 0 { hostd_transport.NetNative.tcp_close(stream.events.fd) }
+    if stream.command.fd >= 0 { hostd_transport.NetNative.tcp_close(stream.command.fd) }
+}
+
+priv fn ready_port(line: str) -> Option<u16> {
+    let prefix = "http://127.0.0.1:"
+    let at = (try line.find(prefix)).ok()?
+    let suffix = line[at + prefix.len()..line.len()]
+    let end: u64 = 0
+    while end < suffix.len() && suffix.byte(end) >= 48 && suffix.byte(end) <= 57 { end += 1 }
+    let rest = suffix[end..suffix.len()].trim()
+    if !rest.is_empty() && rest != "/" { return .None }
+    parse_port(suffix[0..end])
+}
+
+priv fn stream_request_bytes(port: u16, password: str, req: StreamRequest) -> Vec<u8> {
+    let auth = std.enc.base64_str(std.bytes.of_str("opencode:$password"), .Standard)
+    let accept = if req.path == "/api/event" { "text/event-stream" } else { "application/json" }
+    let header = "${req.method} ${req.path} HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\nAccept: $accept\r\nAuthorization: Basic $auth\r\n"
+    if !req.body.is_empty() { header.push("Content-Type: application/json\r\nContent-Length: ${req.body.len()}\r\n") }
+    header.push("\r\n")
+    header.push(req.body)
+    std.bytes.of_str(header)
+}
+
+priv fn start_exchange(port: u16, password: str, now: u64, req: StreamRequest) -> Result<Exchange, str>
+    needs { StreamSocket } {
+    let fd = StreamSocket.connect_local(port)
+    if fd < 0 { return .Err("Cannot connect to the local provider server.") }
+    .Ok(Exchange { fd, begins_turn: begins_turn(req), ticket: req.ticket.clone(), output: stream_request_bytes(port, password, req), deadline: now + 15000 })
+}
+
+priv fn consume_exchange(mut ex: Exchange, input: [u8], events: bool) -> Result<(), str> {
+    let at: u64 = 0
+    let eof = input.is_empty()
+    if ex.body.is_none() {
+        let complete = ex.head.read(input, mut at, eof) catch { _ => return .Err("Invalid HTTP response.") }
+        if !complete { return .Ok(()) }
+        if !ex.head.success() && ex.ticket.is_none() { return .Err("Provider HTTP request failed.") }
+        let body = opencode.ResponseBody.new(ex.head, events) catch { _ => return .Err("Invalid HTTP framing.") }
+        ex.body = .Some(move body)
+    }
+    let .Some(body) = std.mem.replace(mut ex.body, .None) else { return .Err("Missing HTTP body.") }
+    defer { ex.body = .Some(move body) }
+    loop {
+        let previous = at
+        body.read(input, mut at, eof, mut ex.bytes) catch { _ => return .Err("Invalid HTTP body.") }
+        if body.finished() { ex.done = true; break }
+        if at == input.len() { break }
+        if at == previous { return .Err("Invalid HTTP chunk.") }
+    }
+    .Ok(())
+}
+
+priv fn poll_exchange(mut ex: Exchange, mut scratch: Vec<u8>, now: u64, events: bool)
+    -> Result<(), str> needs { StreamSocket, hostd_transport.NetNative } {
+    if now >= ex.deadline && (!events || ex.body.is_none()) { return .Err("Local provider request timed out.") }
+    if ex.sent < ex.output.len() {
+        let n = StreamSocket.send_some(ex.fd, ex.output[ex.sent..ex.output.len()])
+        if n < 0 { return .Err("Local provider write failed.") }
+        ex.sent += n.to_u64()
+        if ex.sent < ex.output.len() { return .Ok(()) }
+        ex.output = []
+        ex.sent = 0
+    }
+    let n = hostd_transport.NetNative.tcp_read(ex.fd, mut scratch[0..8192])
+    if n == -2 { return .Ok(()) }
+    if n < 0 { return .Err("Local provider read failed.") }
+    consume_exchange(mut ex, scratch[0..n.to_u64()], events)
+}
+
+priv fn session_identity(body: [u8], expected: Option<str>) -> Option<str> {
+    let doc = hostdb.read_json(std.text.from_utf8_lossy(body))?
+    let id = if doc.has("data") { doc.copy_at("data").owned_at("id")? } else { doc.owned_at("id")? }
+    if !stream_id(id) || (expected is .Some(saved) && saved != id) { return .None }
+    .Some(id)
+}
+
+priv fn ProviderStream.admit(mut stream: ProviderStream, frames: [u8]) -> Result<(), str> {
+    if frames.is_empty() { return .Ok(()) }
+    let .Some(id) = stream.session else { return .Err("Session has not opened.") }
+    let size: u64 = 0
+    for request in stream.pending { size += request.body.len() + request.path.len() }
+    if size + frames.len() > 4194304 { return .Err("Provider command queue full.") }
+    let raw = std.text.from_utf8_slice(frames) catch { _ => return .Err("Invalid provider command.") }
+    for line in raw.split("\n") {
+        if line.is_empty() { continue }
+        let .Some(request) = stream_request(id, line) else { return .Err("Invalid provider command.") }
+        if stream.pending.len() >= 64 { return .Err("Provider command queue full.") }
+        stream.pending.push(move request)
+    }
+    .Ok(())
+}
+
+pub fn ProviderStream.pump(mut stream: ProviderStream, lines: Vec<str>, frames: [u8], mut scratch: Vec<u8>, now: u64)
+    -> Result<Vec<str>, str> needs { StreamSocket, hostd_transport.NetNative } {
+    if !stream.ready && !frames.is_empty() { return .Err("Provider session is opening.") }
+    if stream.password.is_empty() { return .Err("Missing server credential.") }
+    if stream.port == 0 {
+        for line in lines {
+            if ready_port(line) is .Some(port) {
+                stream.port = port
+                stream.events = start_exchange(port, stream.password, now, StreamRequest { method: "GET", path: "/api/event" })?
+                break
+            }
+        }
+        if stream.port == 0 { return .Ok([]) }
+    }
+    stream.admit(frames)?
+    if std.mem.replace(mut stream.recovery, .None) is .Some(repair) {
+        let finished = false
+        defer {
+            if finished {
+                // A new turn can supersede an in-flight snapshot read.
+                if repair.read.fd >= 0 { hostd_transport.NetNative.tcp_close(repair.read.fd) }
+            } else { stream.recovery = .Some(move repair) }
+        }
+        if now >= repair.until { return .Err("Provider event recovery timed out.") }
+        if now < repair.after { return .Ok([]) }
+        if stream.events.fd < 0 {
+            stream.events = start_exchange(stream.port, stream.password, now, StreamRequest { method: "GET", path: "/api/event" })?
+        }
+        if stream.events.body.is_none() {
+            if poll_exchange(mut stream.events, mut scratch, now, true) is .Err(_) || stream.events.done {
+                hostd_transport.NetNative.tcp_close(stream.events.fd)
+                stream.events = Exchange {}
+                repair.after = now + 250
+                return .Ok([])
+            }
+            if stream.events.body.is_none() { return .Ok([]) }
+        }
+        // The previous answer is still the latest snapshot until the new
+        // prompt has been accepted. A steer stays on the current turn.
+        let queued = for request in stream.pending {
+            if begins_turn(request) { break true }
+        } else { false }
+        if queued || stream.command.begins_turn {
+            finished = true
+            return .Ok([])
+        }
+        let .Some(sid) = stream.session else { return .Err("Missing provider session.") }
+        let snapshot = repair_stream(mut repair, stream.port, stream.password, sid, mut scratch, now)?
+        if snapshot is .Some(items) { finished = true; return .Ok(items) }
+        return .Ok([])
+    }
+    if poll_exchange(mut stream.events, mut scratch, now, true) is .Err(_) || stream.events.done {
+        if !stream.ready { return .Err("Provider event stream closed during startup.") }
+        hostd_transport.NetNative.tcp_close(stream.events.fd)
+        stream.events = Exchange {}
+        stream.reader = opencode.SseReader.new()
+        stream.recovery = .Some(StreamRepair { after: now + 250, until: now + 15000 })
+        return .Ok([])
+    }
+    if stream.events.body.is_none() { return .Ok([]) }
+    let output: Vec<str> = []
+    let at: u64 = 0
+    while at < stream.events.bytes.len() {
+        let event = stream.reader.next_event(stream.events.bytes, mut at, false) catch { _ => return .Err("Invalid provider event.") }
+        let .Some(ev) = event else { break }
+        if stream.ready {
+            output.push(hostdb.record([("event", .Str(ev.event ?? "")), ("data", .Str(ev.data.clone()))]).serde())
+        }
+    }
+    stream.events.bytes.clear()
+    if !stream.opened {
+        stream.opened = true
+        let request = if stream.session is .Some(id) {
+            if !stream_id(id) { return .Err("Invalid saved session.") }
+            StreamRequest { method: "GET", path: "/api/session/${opencode.encode_path_segment(id)}" }
+        } else {
+            let location = hostdb.record([("directory", .Str(stream.cwd.clone()))])
+            StreamRequest { method: "POST", path: "/api/session", body: hostdb.record([("location", location)]).serde() }
+        }
+        stream.pending.push(move request)
+    }
+    if stream.command.fd < 0 && !stream.pending.is_empty() {
+        let request = stream.pending.remove(0) catch { _ => return .Err("Provider command queue empty.") }
+        stream.command = start_exchange(stream.port, stream.password, now, request)?
+    }
+    if stream.command.fd >= 0 {
+        poll_exchange(mut stream.command, mut scratch, now, false)?
+        if stream.command.done {
+            hostd_transport.NetNative.tcp_close(stream.command.fd)
+            stream.command.fd = -1
+            if stream.command.ticket is .Some(id) {
+                output.push(hostdb.record([("ack", .string(id)), ("accepted", .Bool(stream.command.head.success()))]).serde())
+            }
+            if !stream.configured {
+                let .Some(id) = session_identity(stream.command.bytes, stream.session) else { return .Err("Invalid provider session identity.") }
+                stream.session = .Some(id.clone())
+                stream.pending = session_setup(id, stream.cwd, stream.config, stream.servers)?
+                stream.configured = true
+                stream.servers = []
+                stream.config = .Null
+            }
+            if !stream.ready && stream.pending.is_empty() && stream.session is .Some(id) {
+                stream.ready = true
+                output.push(hostdb.record([("opened", .Str(id.clone()))]).serde())
+            }
+            stream.command = Exchange {}
+        }
+    }
+    .Ok(output)
+}

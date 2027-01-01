@@ -97,7 +97,7 @@ pub fn command_output(raw: str, marker: str, from_cursor: u64) -> str {
     for line in lines {
         out.push(collapse_cr_line(line))
     }
-    utf16_tail(join_strs(out.view_of(), "\n").trim(), SHELL_MAX_OUTPUT_UNITS)
+    utf16_tail(std.text.join(out, "\n").trim(), SHELL_MAX_OUTPUT_UNITS)
 }
 
 pub struct ShellOutcome {

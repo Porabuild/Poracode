@@ -1,0 +1,110 @@
+namespace hostd_computer_use
+
+// At most one request per vision entry. Concurrent viewers wait for the same
+// frame and may fall back to the last good frame when the helper is busy.
+priv struct Capture {
+    tid: str
+    entry_id: u64
+    revision: u64
+    window: hostdb.J
+}
+
+pub fn ComputerUseVisionStore.bind_window(mut v: ComputerUseVisionStore, tid: str, id: u64, window: Option<hostdb.J>) {
+    let .Some(win) = window else { return }
+    let .Some(i) = find_entry_idx(v.entries, tid) else { return }
+    if v.entries[i].entry_id != id || win.serde().len() > 32768 { return }
+    if win.owned_at("app") is .Some(app) { v.entries[i].target = leaf_app_name(app) }
+    v.entries[i].window = .Some(win.clone())
+}
+
+pub fn ComputerUseVisionStore.queue_capture(mut v: ComputerUseVisionStore, tid: str, streaming: bool, now: u64) -> Option<u64> {
+    let i = find_entry_idx(v.entries, tid)?
+    if v.entries[i].window.is_none() { return .None }
+    if !v.entries[i].pending {
+        if !v.can_capture(tid, streaming, now) { return .None }
+        v.entries[i].last_capture_ms = now
+        v.entries[i].pending = true
+    }
+    .Some(v.entries[i].entry_id)
+}
+
+@derive(Copy, Eq)
+pub enum VisionMode { Metadata, Preview, Streaming }
+
+pub fn ComputerUseHandle.read_vision(h: ComputerUseHandle, tid: str, mode: VisionMode, now: u64)
+    -> Option<hostdb.J> needs { std.sys.Clock } {
+    let preview = mode != .Metadata
+    if preview && (h.mcp.with_mutex { mut m => m.has_thread(tid) }) {
+        let queued = h.dispatcher.with_mutex { mut d => d.vision.queue_capture(tid, mode == .Streaming, now) }
+        if queued is .Some(id) {
+            for _ in 0..50 {
+                let pending = h.dispatcher.with_mutex { mut d => {
+                    let .Some(i) = find_entry_idx(d.vision.entries, tid) else { return false }
+                    d.vision.entries[i].entry_id == id && d.vision.entries[i].pending
+                } }
+                if !pending { break }
+                std.sys.Clock.sleep(std.time.millis(5))
+            }
+        }
+    }
+    h.dispatcher.with_mutex { mut d => d.vision.read(tid, preview, now) }
+}
+
+priv fn ComputerUseVisionStore.next_capture(mut v: ComputerUseVisionStore, now: u64) -> Option<Capture> {
+    for i in 0..v.entries.len() {
+        let e = v.entries[i]
+        if !e.pending { continue }
+        if now.saturating_sub(e.last_capture_ms) > 1000 {
+            v.entries[i].pending = false
+            continue
+        }
+        if e.window is .Some(win) {
+            return .Some(Capture { tid: e.thread_id.clone(), entry_id: e.entry_id, revision: e.state_rev, window: win.clone() })
+        }
+    }
+    .None
+}
+
+priv fn capture_frame(driver: DriverClient, window: hostdb.J) -> Option<str>
+    needs { provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let input = hostdb.record([("window", window.clone()), ("include_screenshot", .Bool(true)),
+        ("include_text", .Bool(false)), ("format", .Str("jpeg")), ("max_dimension", .unsigned(VISION_CAPTURE_MAX_DIMENSION))])
+    let .Ok(result) = driver.call("get_window_state", input, false) else { return .None }
+    let shot = result.get("screenshots")?.at(0)?
+    let mime = shot.str_at("mimeType")?
+    let data = shot.str_at("data")?
+    if data.len() > VISION_MAX_IMAGE_BYTES || (mime != "image/jpeg" && mime != "image/png") { return .None }
+    .Some("data:$mime;base64,$data")
+}
+
+pub fn ComputerUseService.capture_next(s: ComputerUseService, now: u64)
+    needs { provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let .Some(req) = s.dispatcher.with_mutex { mut d => d.vision.next_capture(now) } else { return }
+    let image: Option<str> = if (s.mcp.with_mutex { mut m => m.has_thread(req.tid) }) {
+        capture_frame(s.driver, req.window)
+    } else { .None }
+    let at = hostd_core.now_unix_ms()
+    s.dispatcher.with_mutex { mut d => {
+        let .Some(i) = find_entry_idx(d.vision.entries, req.tid) else { return }
+        if d.vision.entries[i].entry_id != req.entry_id || d.vision.entries[i].state_rev != req.revision { return }
+        d.vision.entries[i].pending = false
+        if image is .Some(url) {
+            d.vision.record_frame(req.tid, req.entry_id, req.revision, url, .None, at)
+        }
+    } }
+}
+
+pub fn ComputerUseService.maintain(s: ComputerUseService, now: u64, stopping: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native, hostd_core.FsNative } {
+    let end = s.locked_use.with_mutex { mut lu => {
+        if lu.active_thread is .Some(tid) && (stopping || !lu.is_eligible(tid)) { return Option.Some(tid.clone()) }
+        Option.None
+    } }
+    if end is .Some(tid) {
+        if !locked_use_end(s.locked_use, s.driver, tid, if stopping { "shutdown" } else { "turn_ended" }, now) {
+            s.driver.dispose()
+        }
+    } else {
+        let _ = locked_use_idle_tick(s.locked_use, s.driver, now)
+    }
+}

@@ -110,7 +110,15 @@ priv fn is_key_mat_char(b: u8) -> bool {
 
 priv fn match_ci(s: str, pos: u64, lit: str) -> bool {
     if pos + lit.len() > s.len() { return false }
-    std.text.eq_ignore_ascii_case(s[pos..pos + lit.len()].clone(), lit)
+    // The scrubbers advance one byte at a time, including through UTF-8.
+    // The ASCII labels can be compared without slicing the input string.
+    for i in 0..lit.len() {
+        let a = s.byte(pos + i)
+        let b = lit.byte(i)
+        if a == b { continue }
+        if !std.text.is_ascii_alpha(a) || (a | 32) != (b | 32) { return false }
+    }
+    true
 }
 
 priv fn scrub_prefix_nonws(s: str, prefix: str, keep_prefix: bool) -> str {

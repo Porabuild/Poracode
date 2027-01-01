@@ -1,0 +1,82 @@
+namespace hostd_bin
+
+// Matches Rust review_store.rs. Keep version 1 and the JSON tuple key so a
+// runtime switch retains the viewer's marks, isolated by account and host.
+priv fn saved_marks(raw: str) -> Option<hostdb.J> {
+    let doc = hostdb.read_json(raw)?
+    if !doc.is_object() { return .None }
+    if !doc.has("version") { return .Some(hostdb.J.object()) }
+    if doc.unsigned_at("version") != .Some(1) { return .None }
+    .Some(doc.object_at("reviews")?.to_owned())
+}
+
+priv fn scoped_marks(mut reviews: hostdb.J, source: hostdb.J, request: hostdb.J) -> Option<hostdb.J> {
+    let viewer = request.text_at("viewer")
+    if viewer.is_empty() || (request.unsigned_at("prNumber") ?? 0) == 0 { return .None }
+    let key = hostdb.J.Arr([source.copy_at("forge"), source.copy_at("host"), .Str(viewer), source.copy_at("repository"), request.copy_at("prNumber")]).serde()
+    let editing = request.is_text("operation", "saveMarks")
+    let path = request.text_at("filePath")
+    if editing && (path.is_empty() || path.len() > 32768 || path.contains("\0")) { return .None }
+    let existing = reviews.remove(key) ?? hostdb.J.array()
+    let files = hostdb.J.array()
+    let marks = hostdb.J.array()
+    for mark in existing.as_array()? {
+        let row = mark.as_array()?
+        if row.len() != 2 || !row[0].is_str() || !row[1].is_str() { return .None }
+        if editing && row[0].as_str() == .Some(path) { continue }
+        marks.push(mark.clone())
+    }
+    if editing && request.present("fingerprint").is_some() {
+        let fingerprint = request.owned_at("fingerprint")?
+        if fingerprint.len() > 4096 { return .None }
+        marks.push(.Arr([.Str(path), .Str(fingerprint)]))
+    }
+    for mark in marks.as_array()? {
+        files.push(hostdb.record([("path", mark.at(0)?.to_owned()), ("fingerprint", mark.at(1)?.to_owned())]))
+    }
+    if marks.len() > 0 { reviews.set(key, marks) }
+    .Some(hostdb.record([("storage", .Str("host")), ("files", files)]))
+}
+
+// Owner dispatch serializes every read/modify/write. The path never comes from
+// the request. A failed parse, oversized document or link refuses the update.
+priv fn forge_marks(root: str, source: hostdb.J, req: hostdb.J) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let path = hostd_core.join_host(root, "review-viewed-files.json")
+    let error = failed("Could not read review marks.")
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 8388608) catch {
+        std.sys.IoError { kind: .NotFound, .. } => std.bytes.Bytes.new(),
+        _ => return .Err(error),
+    }
+    let reviews = if bytes.is_empty() && ((try std.sys.Fs.lstat(path)) is .Err(std.sys.IoError { kind: .NotFound, .. })) {
+        hostdb.J.object()
+    } else {
+        let text = std.bytes.Bytes.into_str(move bytes) catch { _ => return .Err(error) }
+        let .Some(entries) = saved_marks(text) else { return .Err(error) }
+        entries
+    }
+    let .Some(response) = scoped_marks(mut reviews, source, req) else { return .Err(invalid("Invalid review marks.")) }
+    if req.is_text("operation", "saveMarks") {
+        let raw = hostdb.record([("version", .Int(1)), ("reviews", reviews)]).serde()
+        if raw.len() > 8388608 { return .Err(failed("Review marks storage is full.")) }
+        hostd_core.replace_private_text(path, raw) catch { _ => return .Err(failed("Could not save review marks.")) }
+    }
+    .Ok(.Some(response))
+}
+
+test "host review marks read version one and isolate accounts" {
+    let .Some(reviews) = saved_marks(r#"{"version":1,"reviews":{"[\"gitlab\",\"https://gitlab.com\",\"reader\",\"org/repo\",1]":[["a","fingerprint"]]}}"#) else { assert false; return }
+    let source = hostdb.parse_json(r#"{"forge":"gitlab","host":"https://gitlab.com","repository":"org/repo"}"#)?
+    let req = hostdb.parse_json(r#"{"viewer":"reader","prNumber":1,"operation":"readMarks"}"#)?
+    let .Some(first) = scoped_marks(mut reviews, source, req) else { assert false; return }
+    assert first.copy_at("files").len() == 1
+    req.set_text("viewer", "another")
+    let .Some(second) = scoped_marks(mut reviews, source, req) else { assert false; return }
+    assert second.copy_at("files").len() == 0
+    req.set_text("viewer", "reader")
+    req.set_text("operation", "saveMarks")
+    req.set_text("filePath", "a")
+    let .Some(last) = scoped_marks(mut reviews, source, req) else { assert false; return }
+    assert last.copy_at("files").len() == 0 && reviews.len() == 0
+    assert saved_marks(r#"{"version":2,"reviews":{}}"#).is_none()
+}

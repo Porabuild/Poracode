@@ -7,10 +7,17 @@ priv fn has_all_operator_scopes(scopes: Vec<str>) -> bool {
     true
 }
 
+pub fn has_forwarding_headers(req: hostd_transport.HttpRequest) -> bool {
+    for name in ["x-poracode-relay-request", "x-forwarded-for", "forwarded", "x-real-ip"] {
+        if req.header(name).is_some() { return true }
+    }
+    false
+}
+
 priv fn is_local_admin_ws(conn: hostd_transport.Conn, req: hostd_transport.HttpRequest, scopes: Vec<str>) -> bool
     needs { hostd_transport.NetNative } {
     if req.header("x-poracode-local-events") != .Some("v1") { return false }
-    if !conn.is_loopback() || req.header("origin").is_some() || req.header("x-poracode-relay-request").is_some() { return false }
+    if !conn.is_loopback() || req.header("origin").is_some() || has_forwarding_headers(req) { return false }
     if !has_all_operator_scopes(scopes) { return false }
     for key in ["desktopInternal", "eventEpoch", "catalogChanges", "threadItemInterests", "notices", "crossHostReadRelay"] {
         if req.query_param(key).is_some() { return false }
@@ -121,23 +128,29 @@ pub fn serve_ws_with_terminals(
     let raw_epoch = parse_ws_declared_epoch(req)
     let epoch = ""
     let last_seq: u64 = 0
-    let replay_frames: Vec<str> = []
-    bus.with_mutex { mut b => {
+    let pair = Vec.filled<i64>(2, -1)
+    if hostd_transport.NetNative.event_pair(mut pair.items.slice_mut(0, 2)) != 1 { return }
+    defer {
+        bus.with_mutex { mut b => b.unsubscribe(pair[1]) }
+        hostd_transport.NetNative.tcp_close(pair[0])
+        hostd_transport.NetNative.tcp_close(pair[1])
+    }
+    let replay = bus.with_mutex { mut b => {
+        b.subscribers.push((pair[1], false))
         let declared = if strict_epoch { raw_epoch } else { b.claim_stream_epoch(session_id, raw_epoch, paired) }
         epoch = if paired { b.remote_epoch.clone() } else { b.epoch.clone() }
         last_seq = if paired { b.remote_current_seq() } else { b.current_seq() }
-        replay_frames.push("{\"type\":\"ready\",\"seq\":$last_seq,\"epoch\":${hostd_core.json_escape(epoch)}}")
-        match b.replay_plan(paired, after_seq, declared) {
-            .Replay(events) => {
-                for ev in events { replay_frames.push(ev.to_ws_frame_json()) }
-            },
-            .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
-                replay_frames.push(resync_frame_json(current_seq, cur_epoch, reason))
-            }
-        }
+        b.replay_plan(paired, after_seq, declared)
     } }
-    for frame in replay_frames {
-        if !conn.write_all(encode_text(frame)) { return }
+    let ready = "{\"type\":\"ready\",\"seq\":$last_seq,\"epoch\":${hostd_core.json_escape(epoch)}}"
+    if !conn.write_all(encode_text(ready)) { return }
+    match replay {
+        .Replay(events) => {
+            for ev in events { if !conn.write_all(encode_text(ev.to_ws_frame_json())) { return } }
+        },
+        .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
+            if !conn.write_all(encode_text(resync_frame_json(current_seq, cur_epoch, reason))) { return }
+        }
     }
 
     let recv_buf = std.bytes.Bytes.new()
@@ -171,24 +184,24 @@ pub fn serve_ws_with_terminals(
             return
         }
         let pending: Vec<str> = []
-        bus.with_mutex { mut b => {
+        let updates = bus.with_mutex { mut b => {
             let cur_seq = if paired { b.remote_current_seq() } else { b.current_seq() }
-            if cur_seq > last_seq {
-                match b.replay_plan(paired, .Some(last_seq), .Some(epoch.clone())) {
-                    .Replay(events) => {
-                        for ev in events {
-                            pending.push(ev.to_ws_frame_json())
-                            last_seq = ev.seq
-                        }
-                    },
-                    .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
-                        pending.push(resync_frame_json(current_seq, cur_epoch, reason))
-                        last_seq = current_seq
-                        epoch = cur_epoch
-                    }
-                }
-            }
+            if cur_seq > last_seq { b.replay_plan(paired, .Some(last_seq), .Some(epoch.clone())) }
+            else { hostd_transport.ReplayPlan.Replay([]) }
         } }
+        match updates {
+            .Replay(events) => {
+                for ev in events {
+                    pending.push(ev.to_ws_frame_json())
+                    last_seq = ev.seq
+                }
+            },
+            .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
+                pending.push(resync_frame_json(current_seq, cur_epoch, reason))
+                last_seq = current_seq
+                epoch = cur_epoch
+            }
+        }
         if can_watch && !terminal(.None) { return }
         if registered_relay {
             let relay_out = relay.with_mutex { mut r => r.take_outbound_frames(conn_id) }
@@ -198,13 +211,19 @@ pub fn serve_ws_with_terminals(
             if !conn.write_all(encode_text(frame)) { return }
         }
         if need_read || recv_buf.is_empty() {
-            let wr = if conn.has_pending() { 1 } else { conn.wait_readable_wake(wake_fd, 50) }
-            if wr == -2 {
+            // The timeout covers revocation and relay housekeeping. Events
+            // and shutdown have distinct descriptors and may arrive together.
+            let wr = if conn.has_pending() { 1 } else {
+                hostd_transport.NetNative.tcp_poll2_wake(conn.fd, pair[0], wake_fd, 50)
+            }
+            if wr < 0 || (wr & 8) != 0 { return }
+            if (wr & 16) != 0 {
                 let _ = conn.write_all(encode_close(CLOSE_GOING_AWAY, "shutdown"))
                 return
             }
-            if wr < 0 { return }
-            if wr == 1 {
+            if (wr & 2) != 0 { bus.with_mutex { mut b => b.rearm(pair[0], pair[1]) } }
+            if (wr & 5) == 4 { return }
+            if (wr & 1) != 0 {
                 let n = conn.read(mut scratch.items.slice_mut(0, 4096))
                 if n == 0 || n == -1 { return }
                 if n > 0 {
@@ -295,7 +314,10 @@ priv fn handle_client_text(
     let doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return true }
     if !doc.is_object() { return true }
     let kind = doc.str_at("type") ?? ""
-    if can_watch && (kind == "terminal-watch" || kind == "terminal-unwatch") {
+    if kind == "terminal-input" && valid_terminal_input(scopes, doc) {
+        return terminal(.Some(move doc))
+    }
+    if can_watch && (kind == "terminal-watch" || kind == "terminal-unwatch" || kind == "terminal-watch-baseline-ack") {
         return terminal(.Some(move doc))
     }
     if kind == "ping" {
@@ -314,4 +336,17 @@ priv fn handle_client_text(
         relay.with_mutex { mut r => r.respond(conn_id, doc) }
     }
     true
+}
+
+// Bind the owner's identity before persistence and publication. Replay and
+// every live subscriber can send the same immutable serialized payload.
+pub fn bind_runtime_thread(mut events: hostdb.J, thread: str) {
+    for i in 0..events.len() {
+        events.edit_item(i) { mut event => { if event.is_object() { event.set_text("threadId", thread) } } }
+    }
+}
+
+priv fn valid_terminal_input(scopes: Vec<str>, doc: hostdb.J) -> bool {
+    hostd_transport.has_scope(scopes, "terminal:operate") && !doc.text_at("id").is_empty()
+        && hostd_core.valid_utf16_bounded(doc.text_at("data"), 65536)
 }

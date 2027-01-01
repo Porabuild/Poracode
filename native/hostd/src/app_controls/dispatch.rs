@@ -133,7 +133,9 @@ impl AppControlsMcpServer {
             ));
         };
         if identity.disabled_tools.iter().any(|d| d == operation) {
-            return Err(format!("Tool disabled by Poracode: {operation}"));
+            return Err(format!(
+                "Tool disabled by Poracode: {operation}. Ask the user to enable it in App Controls settings."
+            ));
         }
         let spec = &self.tools[idx];
         if read_only_required && !spec.read_only {

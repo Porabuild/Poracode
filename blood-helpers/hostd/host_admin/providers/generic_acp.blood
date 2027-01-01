@@ -107,3 +107,49 @@ pub fn build_custom_config(defn_opt: Option<hostdb.J>) -> Result<hostdb.J, str> 
     cfg.set("environmentCommands", move env_cmds)
     .Ok(cfg)
 }
+
+priv fn retired_agent(id: str) -> bool {
+    id == "antigravity-acp" || id == "cursor" || id == "acp-generic:cursor" || id == "acp-generic:antigravity-acp"
+}
+
+priv fn registry_summary(manifest: hostdb.J) -> hostdb.J {
+    let agents = hostdb.J.array()
+    for entry in manifest.array_at("agents") ?? [] {
+        let .Some(id) = entry.owned_at("id") else { continue }
+        if retired_agent(id) { continue }
+        let .Some(name) = entry.owned_at("name") else { continue }
+        agents.push(hostdb.record([("id", .Str(id)), ("name", .Str(name)), ("description", .Str(entry.text_at("description")))]))
+    }
+    hostdb.record([("agents", agents)])
+}
+
+priv fn provider_catalog(svc: HostAdminService) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+    .Ok(registry_summary(registry_manifest(svc)?))
+}
+
+priv fn registry_manifest(svc: HostAdminService) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+    let path = supervisor_host_core.acp_registry_cache_path(svc.base_dir)
+    let reply = call_supervisor(svc, "listAcpRegistry", hostdb.J.object())
+    registry_result(path, reply)
+}
+
+priv fn registry_result(path: str, reply: Result<hostdb.J, str>) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    if reply is .Ok(response) && response.is_true("ok") {
+        let status = response.int_at("status") ?? 0
+        if status >= 200 && status < 300 {
+            let bytes = (try std.enc.base64_decode_vec(response.str_at("bodyBase64") ?? "", .Standard)).ok()
+            if bytes is .Some(raw) && supervisor_host_core.validate_registry_manifest_bytes(raw) is .Ok(manifest) {
+                // A cache write failure cannot invalidate a valid live response.
+                if (try hostd_core.replace_private_file(path, raw)).is_err() { return .Ok(manifest) }
+                return .Ok(manifest)
+            }
+        }
+    }
+    let .Some(raw) = hostd_core.read_regular_bounded(path, supervisor_host_core.MAX_REGISTRY_BYTES) else {
+        return .Err("Could not retrieve the ACP registry.")
+    }
+    supervisor_host_core.validate_registry_manifest_bytes(raw)
+}

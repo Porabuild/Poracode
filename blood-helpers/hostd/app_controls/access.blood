@@ -90,6 +90,13 @@ pub fn AppControlsState.mint_session_scope(
     disabled_tools: [str],
     role: ScopeRole
 ) -> Result<(str, str), str> needs { oscrypto.Native } {
+    state.mint_with_budget(thread_id, title, disabled_tools, role, WAIT_MAX_SECONDS)
+}
+
+priv fn AppControlsState.mint_with_budget(
+    mut state: AppControlsState, thread_id: str, title: Option<str>,
+    disabled_tools: [str], role: ScopeRole, seconds: u64
+) -> Result<(str, str), str> needs { oscrypto.Native } {
     if thread_id.is_empty() || state.stopped {
         return .Err("App-controls session access is unavailable.")
     }
@@ -110,6 +117,8 @@ pub fn AppControlsState.mint_session_scope(
         }
     }
     let id = McpThreadIdentity {
+        grant: key_hex.clone(),
+        wait_seconds: std.num.max(1u64, std.num.min(WAIT_MAX_SECONDS, seconds)),
         thread_id: .Some(thread_id.clone()),
         title: title.clone(),
         disabled_tools: [],
@@ -169,6 +178,7 @@ pub fn AppControlsState.mark_scope_revoked(mut state: AppControlsState, grant_id
 
 pub fn AppControlsState.revoke_all_scopes(mut state: AppControlsState) {
     state.scopes.scopes = []
+    state.runs = []
 }
 
 pub enum AuthResult {
@@ -216,4 +226,38 @@ pub fn AppControlsState.authorize(
         }
     }
     .Unauthorized
+}
+
+pub fn AppControlsState.revoke_thread_scopes(mut state: AppControlsState, thread_id: str) {
+    let grants: Vec<str> = []
+    for grant in state.scopes.scopes {
+        if grant.identity.thread_id == .Some(thread_id.clone()) { grants.push(grant.grant_id.clone()) }
+    }
+    for id in grants { state.revoke_scope(id) }
+}
+
+pub fn AppControlsState.issue_endpoints(mut state: AppControlsState, thread_id: str, title: Option<str>,
+    settings: hostdb.J, crossagents: bool, url: str) -> Result<Vec<hostdb.J>, str> needs { oscrypto.Native } {
+    state.revoke_thread_scopes(thread_id)
+    if state.scopes.sequence.is_none() { state.scopes.sequence = .Some(0) }
+    let servers: Vec<hostdb.J> = []
+    let disabled = settings.copy_at("disabledBuiltInMcpServers")
+    for (role, key, name) in [(ScopeRole.AppControls, "app-controls", "poracode"), (ScopeRole.Crossagents, "crossagents", "crossagents")] {
+        if disabled.is_true(key) || (role is .Crossagents && !crossagents) { continue }
+        let policy = read_str_list(settings, "disabledBuiltInMcpTools", key)
+        if settings.is_true("readOnly") {
+            if role == .Crossagents { continue }
+            for tool in state.tools {
+                if !tool.read_only && !policy.contains(tool.name) { policy.push(tool.name.clone()) }
+            }
+        }
+        let seconds = settings.unsigned_at("maxWaitSeconds") ?? WAIT_MAX_SECONDS
+        let token = match state.mint_with_budget(thread_id, title, policy, role, seconds) {
+            .Ok((t, _)) => t,
+            .Err(msg) => { state.revoke_thread_scopes(thread_id); return .Err(msg) },
+        }
+        let headers = hostdb.record([("Authorization", .Str("Bearer $token"))])
+        servers.push(hostdb.record([("name", .string(name)), ("type", .Str("http")), ("url", .string(url)), ("headers", headers)]))
+    }
+    .Ok(servers)
 }

@@ -1,0 +1,93 @@
+namespace hostd_http_v3
+
+pub struct ProxyNetwork { net: Vec<u8>, bits: u64 }
+
+pub fn parse_trusted_proxies(raw: str) -> Vec<ProxyNetwork> {
+    let networks: Vec<ProxyNetwork> = []
+    for entry in raw.split(",") {
+        if parse_proxy(entry.trim()) is .Some(network) { networks.push(network.clone()) }
+    }
+    networks
+}
+
+priv fn trusted_peer(networks: Vec<ProxyNetwork>, ip: str) -> bool {
+    if networks.is_empty() { return false }
+    let .Some(peer) = proxy_address(ip, true) else { return false }
+    matches_networks(networks, peer)
+}
+
+priv fn matches_networks(networks: Vec<ProxyNetwork>, peer: [u8]) -> bool {
+    for network in networks { if network.matches(peer) { return true } }
+    false
+}
+
+// A forwarding header can only remove direct privileges. A trusted proxy
+// remains a proxy even if it did not supply a client address.
+priv fn is_direct_loopback(networks: Vec<ProxyNetwork>, peer_ip: str, req: hostd_transport.HttpRequest) -> bool {
+    if hostd_ws.has_forwarding_headers(req) { return false }
+    let .Some(peer) = proxy_address(peer_ip, true) else { return false }
+    let local = if peer.len() == 4 { peer[0] == 127 } else { peer == [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1] }
+    local && !matches_networks(networks, peer)
+}
+
+// Only a configured socket peer may supply this chain.
+// Walk towards the caller and stop at the first untrusted hop.
+priv fn forwarded_client(networks: Vec<ProxyNetwork>, raw: str) -> Option<str> {
+    let hops = raw.split(",")
+    let last: Option<str> = .None
+    for i in 0..hops.len() {
+        let hop = hops[hops.len() - 1 - i].trim()
+        if hop.is_empty() { continue }
+        if hop.starts_with("[") && (try hop.find("]")).ok() is .Some(end) {
+            hop = hop[1..end].clone()
+        }
+        let .Some(addr) = proxy_address(hop, true) else { return .None }
+        let key = "forwarded:${std.enc.hex_str(addr)}"
+        if !matches_networks(networks, addr) { return .Some(key) }
+        if last.is_none() { last = .Some(key) }
+    }
+    last
+}
+
+// Like IpAddr::to_canonical, collapse IPv4-mapped peers and literal proxy
+// addresses. An explicit CIDR keeps the family and width of its network.
+priv fn proxy_address(raw: str, canonical: bool) -> Option<Vec<u8>> {
+    let addr = (try std.sys.IpAddr.parse(raw)).ok()?
+    match addr {
+        .V4(ip) => {
+            let bytes = ip.octets()
+            .Some([bytes[0], bytes[1], bytes[2], bytes[3]])
+        },
+        .V6(ip) => {
+            let bytes = ip.octets()
+            if canonical && bytes[10] == 255 && bytes[11] == 255 {
+                let mapped = for i in 0..10 { if bytes[i] != 0 { break false } } else { true }
+                if mapped { return .Some([bytes[12], bytes[13], bytes[14], bytes[15]]) }
+            }
+            .Some([bytes[i] for i in 0..16])
+        },
+    }
+}
+
+priv fn parse_proxy(entry: str) -> Option<ProxyNetwork> {
+    let parts = entry.split("/")
+    if parts.is_empty() || parts.len() > 2 { return .None }
+    let .Some(net) = proxy_address(parts[0], parts.len() == 1) else { return .None }
+    let bits = net.len() * 8
+    if parts.len() == 2 {
+        let raw = parts[1]
+        for i in 0..raw.len() { if raw.byte(i) < 48 || raw.byte(i) > 57 { return .None } }
+        let .Some(prefix) = (try std.num.parse_u64(raw)).ok() else { return .None }
+        if raw.is_empty() || prefix > bits { return .None }
+        bits = prefix
+    }
+    .Some(ProxyNetwork { net, bits })
+}
+
+priv fn ProxyNetwork.matches(network: ProxyNetwork, peer: [u8]) -> bool {
+    if network.net.len() != peer.len() { return false }
+    let bits = network.bits
+    for i in 0..bits / 8 { if network.net[i] != peer[i] { return false } }
+    let tail = bits % 8
+    tail == 0 || ((network.net[bits / 8] ^ peer[bits / 8]).to_u64() >> (8 - tail)) == 0
+}

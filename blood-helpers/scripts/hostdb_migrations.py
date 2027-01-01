@@ -6,7 +6,6 @@ import shutil
 import signal
 import sqlite3
 import subprocess as sp
-import threading
 import time
 
 import hostdb_seed
@@ -299,45 +298,81 @@ class Upgrades:
         In WAL mode a transaction that reads before it writes fails at once when a
         commit lands in between, so every startup transaction must begin with the lock.
         """
-        def compete(path, stop, count):
-            db = sqlite3.connect(path, isolation_level=None, timeout=0)
-            while not stop.is_set():
+        write = "INSERT INTO app_state(key,value) VALUES('competitor','1') ON CONFLICT(key) DO UPDATE SET value=value+1"
+
+        def probe(db):
+            try:
+                with db:
+                    db.execute(write)
+                return True
+            except sqlite3.OperationalError as error:
+                if (error.sqlite_errorcode & 0xFF) != sqlite3.SQLITE_BUSY:
+                    raise
+                return False
+
+        def compete(db, binary, path):
+            # Hold the first write lock across spawn. Even if the rival is
+            # descheduled, startup cannot finish before its first commit.
+            db.execute("BEGIN IMMEDIATE")
+            committed = refused = 0
+            with Talk(binary, ["--batch", "--database", str(path)]) as talk, ThreadPoolExecutor(max_workers=1) as pool:
                 try:
-                    db.execute("INSERT INTO app_state(key,value) VALUES('competitor','1') ON CONFLICT(key) DO UPDATE SET value=value+1")
-                    count[0] += 1
-                except sqlite3.OperationalError:
-                    count[1] += 1
-                # Without a pause the lock is never free when the other side retries.
-                time.sleep(.0003)
-            db.close()
+                    writer = pool.submit(talk.close)
+                    while not writer.done():
+                        if probe(db):
+                            committed += 1
+                        else:
+                            refused += 1
+                        time.sleep(.0003)  # Leave the lock free for SQLite's retries.
+                finally:
+                    # Release the lock before joining a child that may be waiting for it.
+                    if db.in_transaction:
+                        db.rollback()
+                _, _, err = writer.result()
+            return committed, refused, err
+
+        def snapshot(db, binary, path):
+            # Even the latest fixture needs its search generation rebuilt.
+            # Pin a read across the child's first commit. A write now hits
+            # either a live lock or SQLITE_BUSY_SNAPSHOT, even if the rival
+            # was descheduled for the entire migration.
+            db.execute("BEGIN")
+            db.execute("SELECT value FROM app_state WHERE key='schema_version'").fetchone()
+            with database(path) as observer, ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    before = observer.execute("PRAGMA data_version").fetchone()
+                    writer = pool.submit(launch, binary, ["--batch", "--database", str(path)])
+                    while not writer.done() and observer.execute("PRAGMA data_version").fetchone() == before:
+                        time.sleep(.0003)
+                    committed = probe(db)
+                finally:
+                    if db.in_transaction:
+                        db.rollback()
+                _, _, err = writer.result()
+            return int(committed), int(not committed), err
 
         total = 0
         for version, setup in ((LATEST, ""), (LATEST, "UPDATE conversation_search_meta SET generation='3.visual2'"), (68, ""), (79, ""), (84, "")):
             for name, binary in self.arms.items():
                 committed = refused = 0
-                for turn in range(rounds):
+                for turn, race in enumerate([compete] * rounds + [snapshot]):
                     path = self.folder / f"busy-{name}-{turn}.db"
                     for old in path.parent.glob(path.name + "*"):
                         old.unlink()
                     path.write_bytes(self.old(version))
-                    db = sqlite3.connect(path)
-                    db.execute("PRAGMA journal_mode=WAL")
-                    db.execute(setup or "SELECT 1")
-                    db.commit()
-                    stop, count = threading.Event(), [0, 0]
-                    rival = threading.Thread(target=compete, args=(path, stop, count))
-                    rival.start()
-                    try:
-                        # A server start uses WAL. It ends when the input does.
-                        _, _, err = launch(binary, ["--batch", "--database", str(path)])
-                    finally:
-                        stop.set()
-                        rival.join()
-                    assert err == b"", f"{name} from schema {version}: {err[:300]!r}"
-                    stored = db.execute("SELECT value,(SELECT generation FROM conversation_search_meta) FROM app_state WHERE key='schema_version'").fetchone()
-                    assert stored == (str(LATEST), "4.visual2"), stored
-                    db.close()
-                    committed, refused = committed + count[0], refused + count[1]
+                    with database(path, isolation_level=None, timeout=0) as db:
+                        mode = db.execute("PRAGMA journal_mode=WAL").fetchone()
+                        assert mode == ("wal",), mode
+                        db.execute("PRAGMA synchronous=NORMAL")
+                        if setup:
+                            db.execute(setup)
+                        db.execute(write)  # Setup does not count as a competing commit.
+                        writes, busy, err = race(db, binary, path)
+                        assert err == b"", f"{name} from schema {version}: {err[:300]!r}"
+                        stored = db.execute("SELECT value,(SELECT generation FROM conversation_search_meta) FROM app_state WHERE key='schema_version'").fetchone()
+                        assert stored == (str(LATEST), "4.visual2"), stored
+                        committed += writes
+                        refused += busy
                 assert committed and refused, f"the rival never met {name}: {committed} {refused}"
             total += 1
         return total

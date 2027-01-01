@@ -355,3 +355,40 @@ test "desktop tray device shutdown drains accepted local writes after the reply 
         assert jobs.len()==0
     }
 }
+
+test "desktop tray routes only the current update action and rejects stale versions" {
+    let m=ui_app.new(.Desktop,true)
+    let t=Tray {owned:true,generation:2}
+    let label=tray_update_label(m)
+    assert label=="Check for Updates…"
+    t.menu=tray_model(m.connection.workspace,false,"",false,label)
+    assert tray_activate(t,mut m,2,4)==TRAY_SHOW && m.updates.pending=="check"
+    m.updates=state.UpdateState {phase:"downloaded",version:"2.1.1"}
+    assert tray_activate(t,mut m,2,4)==0 && m.updates.pending.is_empty()
+    assert tray_update_label(m)=="Install Update v2.1.1"
+    t.menu=tray_model(m.connection.workspace,false,"",false,tray_update_label(m),true)
+    assert tray_activate(t,mut m,2,4)==TRAY_SHOW && m.updates.pending=="install"
+}
+
+test "desktop tray caches labels by phase version and locale and disables automatic downloads" {
+    let m=ui_app.new(.Desktop,true)
+    let t=Tray {owned:true,generation:1}
+    assert tray_update_changed(mut t,m) && !tray_update_changed(mut t,m)
+    for phase in ["checking","update_available","downloading"] {
+        m.updates.phase=phase.clone()
+        assert tray_update_changed(mut t,m)
+        assert t.update_label==(if phase=="checking" {"Checking…"} else {"Downloading update"})
+        t.menu=tray_model(m.connection.workspace,false,"",false,t.update_label,false,true)
+        assert t.menu.rows[2].action==TRAY_SHOW && t.menu.rows[3].kind==2 && t.menu.rows[5].action==TRAY_EXIT
+        assert tray_activate(t,mut m,1,4)==0 && m.updates.pending.is_empty()
+    }
+    m.updates.download_percent=42.0
+    assert !tray_update_changed(mut t,m)
+    m.updates.phase="downloaded"
+    m.updates.version="2.1.0"
+    assert tray_update_changed(mut t,m)
+    m.updates.version="2.1.1"
+    assert tray_update_changed(mut t,m) && t.update_label.contains("2.1.1")
+    m.catalog.locale="de"
+    assert tray_update_changed(mut t,m) && !tray_update_changed(mut t,m)
+}

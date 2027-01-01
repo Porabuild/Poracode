@@ -1,0 +1,241 @@
+namespace supervisor_host_providers
+
+priv fn named_headers(values: hostdb.J) -> Vec<acp.NamedValue> {
+    let out: Vec<acp.NamedValue> = []
+    for key in values.keys() { out.push(acp.NamedValue { name: key.clone(), value: values.text_at(key) }) }
+    out
+}
+
+priv fn launch_acp_servers(config: hostdb.J) -> Result<Vec<acp.McpServer>, str> {
+    let out: Vec<acp.McpServer> = []
+    let .Some(rows) = config.array_at("_sessionMcp") else { return .Ok(out) }
+    for server in rows {
+        let tr = server.copy_at("transport")
+        let name = server.text_at("name")
+        let headers = named_headers(tr.copy_at("headers"))
+        match tr.text_at("type") {
+            "http" => out.push(.Http { name, url: tr.text_at("url"), headers }),
+            "sse" => out.push(.Sse { name, url: tr.text_at("url"), headers }),
+            "stdio" => {
+                if tr.present("cwd").is_some() { return .Err("ACP does not support MCP working directories.") }
+                out.push(.Stdio { name, command: tr.text_at("command"), args: launch_arguments(tr.copy_at("args"))?, env: named_headers(tr.copy_at("env")) })
+            },
+            _ => return .Err("Unsupported ACP transport."),
+        }
+    }
+    .Ok(out)
+}
+
+priv fn launch_codex_config(config: hostdb.J) -> Result<Option<std.json.Value>, str> {
+    let .Some(overrides) = config.object_at("_sessionOverrides") else { return .Ok(.None) }
+    let raw = wire.parse(std.bytes.of_str(overrides.serde())) catch { _ => return .Err("Invalid session overrides.") }
+    .Ok(.Some(raw))
+}
+
+priv fn launch_string_map(values: hostdb.J) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for key in values.keys() { out.insert(key.clone(), values.text_at(key)) }
+    out
+}
+
+priv fn stage_mcp_file(mut profile: LaunchProfile, root: str) -> Result<(), str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    let users: Vec<UserMcpServerSpec> = []
+    for row in profile.servers {
+        let tr = row.copy_at("transport")
+        users.push(UserMcpServerSpec {
+            id: row.text_at("id"), name: row.text_at("name"), timeout_ms: row.unsigned_at("timeoutMs") ?? 30000,
+            disabled_tools: [], kind: tr.text_at("type"), command: tr.text_at("command"),
+            args: launch_arguments(tr.copy_at("args"))?, env: launch_string_map(tr.copy_at("env")),
+            cwd: tr.owned_at("cwd"), url: tr.text_at("url"), headers: launch_string_map(tr.copy_at("headers")),
+        })
+    }
+    profile.launch_file = stage_claude_mcp_config(root, [], users)?
+    if profile.launch_file is .Some(path) {
+        profile.args.push("--mcp-config")
+        profile.args.push(path.clone())
+    }
+    .Ok(())
+}
+
+pub fn discard_launch_files(p: LaunchProfile) needs { std.sys.Fs } {
+    for path in p.relays { remove_launch_file(path) }
+    if p.launch_file is .Some(file) { remove_launch_file(file) }
+}
+
+pub fn remove_launch_file(path: str) needs { std.sys.Fs } {
+    remove_staged_claude_mcp_config(path)
+}
+
+priv fn bundled_config(profile: LaunchProfile, home: Option<str>, cwd: str) -> hostdb.J needs { std.sys.Fs } {
+    let texts: Vec<str> = []
+    let user: Option<str> = if profile.env.get_view("CODEX_HOME") is .Some(dir) { .Some(dir.to_owned()) }
+        else if home is .Some(base) { .Some(hostd_core.join_host(base, ".codex")) }
+        else { Option<str>.None }
+    if user is .Some(path) && hostd_core.read_private_text(hostd_core.join_host(path, "config.toml"), MAX_TOML_CONFIG_BYTES) is .Some(text) {
+        texts.push(text)
+    }
+    let path = hostd_core.join_host(hostd_core.join_host(cwd, ".codex"), "config.toml")
+    if hostd_core.read_private_text(path, MAX_TOML_CONFIG_BYTES) is .Some(text) { texts.push(text) }
+    let user_node = false
+    for item in profile.servers { if item.is_text("name", "node_repl") { user_node = true } }
+    detect_codex_bundled_overrides_from_texts(texts, user_node) ?? hostdb.J.object()
+}
+
+// HTTP secrets are scoped to this process. Neither a thread config nor an
+// argument vector may carry bearer tokens or private headers.
+priv fn configure_rpc(mut profile: LaunchProfile, home: Option<str>, cwd: str, gui: bool, mut config: hostdb.J)
+    -> Result<(), str> needs { std.sys.Fs, oscrypto.Native } {
+    let overrides = bundled_config(profile, home, cwd)
+    if !gui { profile.args.append_move(codex_override_args(overrides)) }
+    let .Some(id) = oscrypto.uuid() else { return .Err("Cannot scope launch environment.") }
+    let scope = hostd_core.uuid_compact_lower(id)
+    for i in 0..profile.servers.len() {
+        let server = profile.servers[i]
+        let name = std.text.replace(server.text_at("name"), ".", "_")
+        let key = "mcp_servers.poracode_${name}_${scope}_$i"
+        let tr = server.copy_at("transport")
+        let timeout = (server.unsigned_at("timeoutMs") ?? 30000).saturating_add(999) / 1000
+        let entry = hostdb.record([("tool_timeout_sec", .unsigned(timeout)), ("startup_timeout_sec", .Int(30))])
+        if tr.is_text("type", "stdio") {
+            if !gui && (tr.array_at("args") is .Some(args) && args.len() == 2 && args[0].as_str() == .Some("--launch-file")) {
+                profile.args.push("-c")
+                profile.args.push("$key.command=${tr.copy_at("command").serde()}")
+                profile.args.push("-c")
+                profile.args.push("$key.args=${tr.copy_at("args").serde()}")
+            } else if !gui { return .Err("Terminal MCP commands require a private relay.") }
+            for field in ["command", "args", "cwd", "env"] { if tr.has(field) { entry.set(field, tr.copy_at(field)) } }
+        } else {
+            let url = tr.text_at("url")
+            if !gui && url.contains("?") { return .Err("Private MCP URLs require a relay.") }
+            entry.set_text("url", url)
+            let headers = tr.copy_at("headers")
+            let variables = hostdb.J.object()
+            let n: u64 = 0
+            for header in headers.keys() {
+                let value = headers.text_at(header)
+                let variable = "PORACODE_MCP_${scope}_${i}_${n}_TOKEN"
+                if std.text.eq_ignore_ascii_case(header, "Authorization") && value.starts_with("Bearer ") && value.len() > 7 {
+                    entry.set_text("bearer_token_env_var", variable)
+                    profile.env.insert(variable, value[7..value.len()].clone())
+                } else {
+                    variables.set_text(header, variable)
+                    profile.env.insert(variable, value)
+                }
+                n += 1
+            }
+            if !variables.keys().is_empty() { entry.set("env_http_headers", move variables) }
+        }
+        if gui { overrides.set(key, move entry) }
+        else {
+            for field in entry.keys() {
+                if field == "command" || field == "args" || field == "env" || field == "cwd" { continue }
+                let value = entry.copy_at(field)
+                if value.is_object() {
+                    for header in value.keys() {
+                        profile.args.push("-c")
+                        profile.args.push("$key.$field.${hostd_core.json_escape(header)}=${value.copy_at(header).serde()}")
+                    }
+                } else {
+                    profile.args.push("-c")
+                    profile.args.push("$key.$field=${value.serde()}")
+                }
+            }
+        }
+    }
+    if gui && !overrides.keys().is_empty() { config.set("_sessionOverrides", move overrides) }
+    .Ok(())
+}
+
+pub fn prepare_launch(mut p: LaunchProfile, root: str, home: Option<str>, cwd: str, kind: str,
+    surface: LaunchSurface, wsl: bool, mut config: hostdb.J)
+    -> Result<(), str> needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    // Drop any client-supplied values before populating this ephemeral copy.
+    config.drop("_sessionMcp")
+    config.drop("_sessionOverrides")
+    if surface == .Sidecar { return .Ok(()) }
+    let gui = surface == .Structured
+    match base_provider(kind) {
+        "claude" => {
+            if wsl && !p.servers.is_empty() {
+                stage_mcp_file(mut p, root)?
+                if p.launch_file is .Some(file) {
+                    let linux = relay_linux_path(file)?
+                    let n = p.args.len()
+                    p.args[n - 1] = linux
+                }
+                return .Ok(())
+            }
+            stage_mcp_file(mut p, root)
+        },
+        "codex" => configure_rpc(mut p, if wsl { .None } else { home.clone() }, cwd, gui, mut config),
+        "opencode" | "pi" => .Ok(()),
+        _ => {
+            if gui && !p.servers.is_empty() { config.set("_sessionMcp", .Arr(p.servers.clone())) }
+            .Ok(())
+        }
+    }
+}
+
+pub fn profile_sidecar_open(p: LaunchProfile, id: str, thread: str, config: hostdb.J, kind: str, cwd: str,
+    resume: Option<str>, distro: Option<str>) -> Result<str, str> {
+    let base = base_provider(kind)
+    let provider = if base == "grok" { "cursor" } else { base }
+    let servers: Vec<std.json.Value> = []
+    for server in p.servers {
+        if provider == "claude" && server.copy_at("transport").present("cwd").is_some() {
+            return .Err("MCP working directories are unsupported by this provider.")
+        }
+        let value = wire.parse(std.bytes.of_str(server.serde())) catch { _ => return .Err("Invalid MCP configuration.") }
+        servers.push(value)
+    }
+    let req = sidecar.Request.StartSession(sidecar.StartSession {
+        session_id: id.clone(), thread_id: thread.clone(), provider_id: provider, resume_session_id: resume.clone(),
+        cwd: cwd.clone(), model: config.owned_at("model"), mcp_servers: servers, profile_env: p.account.clone(),
+        context_size: config.owned_at("contextSize"),
+        wsl_location: if distro is .Some(name) { .Some(sidecar.WslLocation { distro: name.clone(), linux_path: cwd.clone() }) } else { .None },
+    })
+    .Ok(req.to_line())
+}
+
+priv fn negotiated_mcp(config: hostdb.J, granted: bool) -> Result<Option<std.json.Value>, str> {
+    let .Some(rows) = config.array_at("_sessionMcp") else { return .Ok(.None) }
+    if rows.is_empty() || !granted { return .Ok(.None) }
+    let servers = hostdb.J.object()
+    for server in rows {
+        let tr = server.copy_at("transport")
+        let name = server.text_at("name")
+        let mode = match tr.text_at("type") {
+            "http" => "streamableHttp",
+            "stdio" => "stdio",
+            _ => return .Err("MCP transport requires a relay."),
+        }
+        tr.drop("type")
+        tr.set_text("transport", mode)
+        tr.set_text("mode", "optional")
+        servers.set(name, move tr)
+    }
+    let wire_config = wire.parse(std.bytes.of_str(servers.serde())) catch { _ => return .Err("Invalid negotiated MCP servers.") }
+    .Ok(.Some(wire_config))
+}
+
+// Called under the admitted root lease only after inventory proves no
+// surviving session could still need these launch files. Never recursively
+// delete a directory or follow a replaced session path.
+pub fn cleanup_stale_launch_files(root: str) needs { std.sys.Fs, hostd_core.FsNative } {
+    let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return }
+    let prefix = "poracode-session-"
+    for entry in entries {
+        let name = entry.name.clone()
+        if !name.starts_with(prefix) || !hostd_core.valid_uuid_v4(name[prefix.len()..name.len()].clone()) { continue }
+        let dir = hostd_core.join_host(root, name)
+        let .Ok(.Some(meta)) = hostd_core.lstat_info(dir) else { continue }
+        if !meta.is_dir() { continue }
+        let file = hostd_core.join_host(dir, "mcp.json")
+        match hostd_core.lstat_info(file) {
+            .Ok(.Some(st)) => if st.is_file() && st.nlink == 1 { remove_launch_file(file) },
+            .Ok(.None) => remove_quiet(dir),
+            .Err(_) => (),
+        }
+    }
+}

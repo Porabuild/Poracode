@@ -90,7 +90,7 @@ pub fn handle_export_start(
     out.set_text("exportId", eid)
     out.set_text("format", "poracode-session-json")
     out.set("chunkBytes", .Int(SESSION_EXPORT_CHUNK_BYTES.to_i64()))
-    out.set_text("expiresAt", hostd_core.now_iso(now_ms + SESSION_EXPORT_MAX_AGE_MS))
+    out.set("expiresAt", .Int((now_ms + SESSION_EXPORT_MAX_AGE_MS).to_i64()))
     .Ok(out)
 }
 
@@ -98,14 +98,22 @@ pub fn handle_export_read(mut reg: ExportRegistry, command: hostdb.J, now_ms: u6
     reg.sweep(now_ms)
     let tid = req_nonempty_str(command, "threadId", 200)?
     let eid = validate_uuid(req_nonempty_str(command, "exportId", 64)?, "exportId")?
-    let .Some(req_off) = command.unsigned_at("offset") else { return .Err("Invalid offset.") }
     let .Some(entry) = reg.active else { return .Err(EXPORT_UNKNOWN_ERR) }
     if entry.export_id != eid || entry.thread_id != tid { return .Err(EXPORT_UNKNOWN_ERR) }
-    if req_off != entry.offset { return .Err("Export offset mismatch.") }
+    // Only the holder of this exact export can abort it with a bad read.
+    let .Some(req_off) = command.unsigned_at("offset") else {
+        reg.retire(eid, tid)
+        return .Err("Missing non-negative export offset.")
+    }
+    if req_off != entry.offset {
+        reg.retire(eid, tid)
+        return .Err("Export offset mismatch; restart the export.")
+    }
     let total = entry.bytes.len()
     let next_off = std.num.min(req_off + SESSION_EXPORT_CHUNK_BYTES, total)
     let chunk_b64 = std.enc.base64_str(entry.bytes.view_of()[req_off..next_off], .Standard)
-    let finished = next_off >= total
+    // Version 13 terminates with a separate empty digest frame.
+    let finished = req_off == total
     let sha = entry.sha256.clone()
     if finished {
         reg.retire(eid, tid)

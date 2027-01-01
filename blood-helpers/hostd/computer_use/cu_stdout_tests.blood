@@ -117,21 +117,29 @@ test "HelperProcess exchanges NDJSON hello, input, top-level errors, multi-line 
     provide { provider_child.Native, std.sys.Host, std.sys.ProcSys } {
         assert is_retryable_io(.WouldBlock) && is_retryable_io(.TimedOut) && is_retryable_io(.Other { code: 4 })
         assert !is_retryable_io(.BrokenPipe)
-        let dir = "/tmp/poracode-cu-stub-test"
-        let _ = try std.sys.Fs.make_dir_all(dir)
-        let script = "$dir/stub-helper.sh"
+        let tmp = std.r#test.TempDir.with_prefix("poracode-cu-stub-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let script = hostd_core.join_host(dir, "stub-helper.sh")
         // Verifies "input" (not "params"), hello protocolVersion+clientVersion, non-empty helperVersion,
         // top-level {"ok":false,"error":...,"code":...}, multi-line single-chunk replies, and immediate EOF exit.
         let body = "#!/bin/sh\nwhile IFS= read -r line; do\n  case \"$$line\" in\n    *\"\\\"action\\\":\\\"hello\\\"\"*\"\\\"input\\\":\"*\"\\\"clientVersion\\\":\\\"poracode\\\"\"*) printf '{\"id\":1,\"ok\":true,\"result\":{\"protocolVersion\":4,\"helperVersion\":\"0.5.1\",\"notes\":[\"stub-note\"],\"capabilities\":{\"background\":true}}}\\n' ;;\n    *\"\\\"action\\\":\\\"batch_first\\\"\"*) printf '{\"id\":2,\"ok\":true,\"result\":{\"seq\":1}}\\n{\"id\":3,\"ok\":true,\"result\":{\"seq\":2}}\\n' ;;\n    *\"\\\"action\\\":\\\"batch_second\\\"\"*) ;;\n    *\"\\\"action\\\":\\\"fail_internal\\\"\"*) printf '{\"id\":4,\"ok\":false,\"error\":\"relock broke\",\"code\":\"internal\"}\\n' ;;\n    *\"\\\"action\\\":\\\"crash\\\"\"*) printf 'fatal boom\\n' >&2; exit 42 ;;\n  esac\ndone\n"
-        let _ = try std.sys.Fs.write(script, std.bytes.of_str(body))
+        let windows = std.os.target() is .Windows
         let cfg = HelperChildConfig {
-            binary_path: "/bin/sh",
+            binary_path: if windows { test_powershell() } else { "/bin/sh" },
             state_dir: dir.clone(),
             standard_timeout_ms: 5000,
         }
-        let cmd = std.sys.command("/bin/sh")
-        cmd.args = [script]
-        cmd.env = .Some(["PATH=/usr/bin:/bin"])
+        let cmd = std.sys.command(cfg.binary_path)
+        if windows {
+            cmd.args = ["-NoProfile", "-NonInteractive", "-Command", windows_driver_script()]
+            let root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+            cmd.env = .Some(["SystemRoot=$root", "WINDIR=$root", "TEMP=$dir", "TMP=$dir"])
+        } else {
+            std.sys.Fs.write(script, std.bytes.of_str(body))?
+            cmd.args = [script]
+            cmd.env = .Some(["PATH=/usr/bin:/bin"])
+        }
         match try provider_child.StreamChild.spawn(cmd) {
             .Ok(child) => {
                 let proc = HelperProcess {
@@ -171,6 +179,22 @@ test "HelperProcess exchanges NDJSON hello, input, top-level errors, multi-line 
             },
             .Err(_) => { assert false }
         }
-        let _ = try std.sys.Fs.remove_tree(dir)
     }
+}
+
+priv fn test_powershell() -> str needs { std.sys.Env } {
+    let root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+    hostd_core.join_host(root, "System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+}
+
+priv fn windows_driver_script() -> str {
+    let code = std.bytes.Bytes.new()
+    code.push_str("while (($$line = [Console]::ReadLine()) -ne $$null) { ")
+    code.push_str("$$req = ConvertFrom-Json -InputObject $$line; switch ($$req.action) { ")
+    code.push_str("'hello' { if ($$req.input.clientVersion -ne 'poracode' -or $$req.input.protocolVersion -ne 4) { exit 1 }; ")
+    code.push_str("[Console]::WriteLine('{\"id\":1,\"ok\":true,\"result\":{\"protocolVersion\":4,\"helperVersion\":\"0.5.1\",\"notes\":[\"stub-note\"],\"capabilities\":{\"background\":true}}}') } ")
+    code.push_str("'batch_first' { [Console]::WriteLine('{\"id\":2,\"ok\":true,\"result\":{\"seq\":1}}'); [Console]::WriteLine('{\"id\":3,\"ok\":true,\"result\":{\"seq\":2}}') } ")
+    code.push_str("'fail_internal' { [Console]::WriteLine('{\"id\":4,\"ok\":false,\"error\":\"relock broke\",\"code\":\"internal\"}') } ")
+    code.push_str("'crash' { [Console]::Error.WriteLine('fatal boom'); exit 42 } } }")
+    std.bytes.Bytes.into_str_lossy(move code)
 }

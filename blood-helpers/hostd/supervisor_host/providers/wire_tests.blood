@@ -226,7 +226,7 @@ priv fn read_test_thread(mut db: hostd_db.EmbeddedDb, thread_id: str) -> hostdb.
 }
 
 test "retire_thread_runtime_settles_orphaned_launching_and_preserves_error" {
-    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, provider_child.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, provider_child.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp_base = std.sys.Env.var("TMPDIR") ?? "/tmp"
         let db_dir = "$tmp_base/pc-retire-test-${std.sys.Clock.now()}"
         let _ = try std.sys.Fs.make_dir_all(db_dir)

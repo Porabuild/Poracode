@@ -1,0 +1,217 @@
+namespace supervisor_host_providers
+
+priv struct ApprovalStage { stage: str, receipt: str }
+
+priv struct MuseAccess {
+    read_only: bool = false
+    profile: Option<str> = .None
+    missing_servers: bool = false
+    bypass: bool = false
+    sequence: u64 = 0
+    open: Map<str, ApprovalStage> = Map.new()
+}
+
+priv fn bypass_approvals(config: hostdb.J) -> bool {
+    match config.text_at("approvalPolicy") {
+        "never" | "yolo" | "bypassPermissions" => true,
+        _ => false,
+    }
+}
+
+priv fn approval_mode_for_session(config: hostdb.J) -> muse.MuseApprovalMode {
+    match config.text_at("approvalPolicy") {
+        "read-only" | "untrusted" | "promptUnmatched" => .PromptUnmatched,
+        "never" | "yolo" | "bypassPermissions" | "allowAll" => .AllowAll,
+        _ => .OnRequest,
+    }
+}
+
+// The initial receipt acknowledges delivery only. The decision is a separate
+// command, bound to the exact session, stage and set of offered choices.
+priv fn approval_request(mut access: MuseAccess, sid: str, params: std.json.Value, mut events: Vec<str>) -> Result<(), str> {
+    let bad = "Invalid approval request. Reopen the session to retry."
+    let .Some(doc) = hostdb.read_json(params.encode()) else { return .Err(bad) }
+    if doc.has("sessionId") && !doc.is_text("sessionId", sid) { return .Ok(()) }
+    let id = doc.text_at("approvalId")
+    let requirement = doc.copy_at("currentRequirementId")
+    if id.is_empty() || id.len() > 1024 || !requirement.is_object() { return .Err(bad) }
+    let stage = requirement.serde()
+    if access.open.get_view(id) is .Some(previous) {
+        if previous.stage == stage { return .Ok(()) }
+        events.push(withdraw_event(.Str(id.clone())))
+    }
+    if !access.open.contains(id) && access.open.len() >= 32 { return .Err("Too many pending approvals.") }
+    let options = hostdb.J.array()
+    let decisions = hostdb.J.object()
+    for offer in doc.array_at("availableChoices") ?? [] {
+        let key = offer.text_at("choiceId")
+        let label = offer.text_at("label")
+        if key.is_empty() || label.is_empty() || decisions.has(key) || options.len() >= 128 { return .Err(bad) }
+        decisions.set_text(key, offer.text_at("decision"))
+        let option = choice(key, label)
+        option.set_some("description", offer.owned_at("rulePreview"))
+        options.push(move option)
+    }
+    if options.len() == 0 { return .Err(bad) }
+    let subject = doc.copy_at("subject")
+    let tool = doc.owned_at("toolName") ?? subject.owned_at("toolName") ?? "Tool"
+    let details = hostdb.record([("toolName", .string(tool)), ("displayName", .string(tool)),
+        ("input", if subject.is_object() { subject.clone() } else { doc.copy_at("rawArgs") })])
+    details.set_some("toolUseID", doc.owned_at("toolCallId"))
+    let kind = match subject.text_at("kind") {
+        "shell" => "command_execution_approval",
+        "fileAccess" => if subject.is_text("access", "read") { "file_read_approval" } else { "file_change_approval" },
+        _ => "tool_call_approval",
+    }
+    let summary = subject.owned_at("command") ?? subject.owned_at("path") ?? tool.clone()
+    let payload = hostdb.record([("summary", .Str(summary)), ("options", options), ("details", details)])
+    let route = hostdb.record([("method", .Str("approval/decide")), ("sessionId", .string(sid)),
+        ("id", .string(id)), ("requirement", requirement), ("decisions", decisions)])
+    // A reply to a superseded stage must never retire its replacement.
+    access.sequence += 1
+    let receipt = "poracode-approval-${access.sequence}"
+    route.set_text("receipt", receipt)
+    access.open.insert(id, ApprovalStage { stage, receipt })
+    events.push(interactive_event(kind, move payload, move route))
+    .Ok(())
+}
+
+priv fn choice_for(choices: hostdb.J, decision: str) -> Option<str> {
+    for option in choices.keys() {
+        if choices.is_text(option, decision) { return .Some(option.clone()) }
+    }
+    .None
+}
+
+priv fn bypass_answer(choices: hostdb.J) -> Option<hostdb.J> {
+    let choice = choice_for(choices, "approvedForSession") ?? choice_for(choices, "approved")?
+    .Some(hostdb.tagged("optionId", choice))
+}
+
+// Only an adapter with explicit full bypass may choose an offered approval.
+pub fn ThreadSessionService.automatic_response(svc: ThreadSessionService, thread: str, route: hostdb.J) -> Option<hostdb.J> {
+    let idx = find_entry_index(svc, thread)?
+    if svc.entries[idx].adapter.lane != .MuseMsp || !svc.entries[idx].adapter.muse_access.bypass ||
+        !route.is_text("method", "approval/decide") { return .None }
+    bypass_answer(route.copy_at("decisions"))
+}
+
+priv fn approval_answer(route: hostdb.J, response: hostdb.J) -> Option<(str, str)> {
+    let choices = route.copy_at("decisions")
+    let key = response.owned_at("optionId") ?? response.text_at("decision")
+    let cancelled = response.is_true("cancelled") || response.is_text("action", "cancel") || key == "cancel" || key == "abort"
+    if response.is_text("action", "decline") {
+        key = choice_for(choices, "denied")?
+    } else if cancelled {
+        key = choice_for(choices, "abort") ?? choice_for(choices, "denied")?
+    } else if !choices.has(key) {
+        let wanted = match key {
+            "acceptForSession" | "approvedForSession" | "allowForSession" => "approvedForSession",
+            "decline" | "deny" | "denied" | "reject" => "denied",
+            "accept" | "allow" | "approved" => "approved",
+            _ => return .None,
+        }
+        key = choice_for(choices, wanted)?
+    }
+    if !choices.has(key) { return .None }
+    let outcome = if cancelled || choices.is_text(key, "abort") { "cancelled" }
+        else if choices.is_text(key, "denied") { "declined" } else { "accepted" }
+    let command = route.owned_at("replyId")?
+    let params = hostdb.record([("commandId", .string(command)), ("sessionId", route.copy_at("sessionId")),
+        ("approvalId", route.copy_at("id")), ("requirementId", route.copy_at("requirement")), ("choiceId", .Str(key))])
+    let frame = hostdb.record([("jsonrpc", .Str("2.0")), ("id", route.copy_at("receipt")),
+        ("method", .Str("approval/decide")), ("params", params)])
+    .Some((frame.serde(), outcome))
+}
+
+priv fn resolve_approval(mut access: MuseAccess, sid: str, params: std.json.Value, mut events: Vec<str>) {
+    if params.get_view("sessionId").is_some() && wire.string(params, "sessionId") != sid { return }
+    let id = wire.string(params, "approvalId")
+    if access.open.remove(id).is_some() { events.push(withdraw_event(.Str(id))) }
+}
+
+priv fn decision_receipt(mut access: MuseAccess, line: str, mut events: Vec<str>) -> bool {
+    let .Some(frame) = hostdb.read_json(line) else { return false }
+    let receipt = frame.text_at("id")
+    if frame.has("method") || !receipt.starts_with("poracode-approval-") { return false }
+    if frame.has("error") {
+        let id = for key in access.open.keys_view() {
+            if access.open.get_view(key) is .Some(entry) && entry.receipt == receipt { break key.clone() }
+        } else { "" }
+        if id.is_empty() { return true }
+        let _ = access.open.remove(id)
+        if frame.copy_at("error").copy_at("data").is_text("kind", "approvalAlreadyResolved") { return true }
+        events.push(hostdb.record([("type", .Str("error")), ("message", .Str("Muse refused the approval response. Check the pending request before retrying."))]).serde())
+    }
+    true
+}
+
+test "MCP approvals bind the current requirement and reject stale answers" {
+    let events: Vec<str> = []
+    let access = MuseAccess {}
+    let params = wire.parse(r#"{"sessionId":"s","approvalId":"approval","toolName":"list_threads","currentRequirementId":{"sourceIndex":1},"availableChoices":[{"choiceId":"ok","label":"Allow","decision":"approved"},{"choiceId":"no","label":"Deny","decision":"denied"}]}"#)?
+    assert approval_request(mut access, "other", params, mut events).is_ok()
+    assert events.is_empty()
+    for _ in 0..2 { assert approval_request(mut access, "s", params, mut events).is_ok() }
+    assert events.len() == 1
+    let route = hostdb.parse_json(events[0])?.copy_at("wire")
+    route.set_text("replyId", "cmd")
+    assert request_answer(route, hostdb.tagged("optionId", "unknown")).is_none()
+    let cancel = hostdb.record([("cancelled", .Bool(true)), ("optionId", .Str("ok"))])
+    let .Some((frame, outcome)) = request_answer(route, cancel) else { assert false; return }
+    let reply = hostdb.parse_json(frame)?
+    let body = reply.copy_at("params")
+    assert outcome == "cancelled" && reply.is_text("method", "approval/decide")
+    assert body.is_text("choiceId", "no") && body.is_text("sessionId", "s")
+    assert body.copy_at("requirementId").int_at("sourceIndex") == .Some(1)
+    assert decision_receipt(mut access, r#"{"jsonrpc":"2.0","id":"poracode-approval-1","error":{"code":-32053}}"#, mut events)
+    assert hostdb.parse_json(events[1])?.is_text("type", "error")
+}
+
+test "abort takes precedence and decline uses the offered denial" {
+    let route = hostdb.parse_json(r#"{"method":"approval/decide","id":"a","replyId":"c","receipt":"poracode-approval-1","decisions":{"no":"denied","stop":"abort","once":"approved","session":"approvedForSession"}}"#)?
+    for field in ["decision","optionId"] {
+        for value in ["cancel","abort"] {
+            let .Some((frame, outcome)) = approval_answer(route, hostdb.tagged(field, value)) else { assert false; return }
+            assert outcome == "cancelled" && hostdb.parse_json(frame)?.copy_at("params").is_text("choiceId","stop")
+        }
+    }
+    let .Some((frame, outcome)) = approval_answer(route, hostdb.tagged("action","decline")) else { assert false; return }
+    assert outcome == "declined" && hostdb.parse_json(frame)?.copy_at("params").is_text("choiceId","no")
+    for policy in ["never","yolo","bypassPermissions"] { assert bypass_approvals(hostdb.tagged("approvalPolicy", policy)) }
+    assert !bypass_approvals(hostdb.tagged("approvalPolicy", "on-request"))
+    let .Some(auto) = bypass_answer(route.copy_at("decisions")) else { assert false; return }
+    assert auto.is_text("optionId","session")
+    assert bypass_answer(hostdb.tagged("no", "denied")).is_none()
+}
+
+test "approval updates at capacity bind session and stage and allow retry after a refused decision" {
+    let access = MuseAccess {}
+    let events: Vec<str> = []
+    let doc = hostdb.parse_json(r#"{"approvalId":"a","toolName":"read","toolCallId":"call","currentRequirementId":{"sourceIndex":0},"availableChoices":[{"choiceId":"ok","label":"Allow","decision":"approved"}]}"#)?
+    for (kind, mode, expected) in [("shell","","command_execution_approval"), ("fileAccess","read","file_read_approval"),
+            ("fileAccess","write","file_change_approval"), ("tool","","tool_call_approval")] {
+        doc.set("subject", hostdb.record([("kind", .string(kind)), ("access", .string(mode))]))
+        doc.set("currentRequirementId", hostdb.record([("sourceIndex", .unsigned(access.sequence))]))
+        assert approval_request(mut access, "s", wire.parse(doc.serde())?, mut events).is_ok()
+        let card = hostdb.parse_json(events[events.len() - 1])?
+        assert card.is_text("requestType", expected)
+        let details = card.copy_at("payload").copy_at("details")
+        assert details.is_text("displayName","read") && details.is_text("toolUseID","call")
+        if access.sequence == 1 {
+            for i in 1u64..32u64 { access.open.insert("other-$i", ApprovalStage { stage:"", receipt:"" }) }
+        }
+    }
+    let n = events.len()
+    resolve_approval(mut access,"s",wire.parse(r#"{"sessionId":"other","approvalId":"a"}"#)?,mut events)
+    assert events.len() == n && access.open.len() == 32
+    assert decision_receipt(mut access, r#"{"id":"poracode-approval-1","error":{}}"#,mut events)
+    assert access.open.contains("a")
+    assert decision_receipt(mut access, r#"{"id":"poracode-approval-4","error":{"data":{"kind":"approvalAlreadyResolved"}}}"#,mut events)
+    assert !access.open.contains("a") && events.len() == n
+    assert approval_request(mut access,"s",wire.parse(doc.serde())?,mut events).is_ok()
+    assert decision_receipt(mut access, r#"{"id":"poracode-approval-5","error":{"code":-32053}}"#,mut events)
+    assert !access.open.contains("a") && events.len() == n + 2
+    assert approval_request(mut access,"s",wire.parse(doc.serde())?,mut events).is_ok()
+    assert events.len() == n + 3
+}

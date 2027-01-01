@@ -5,7 +5,7 @@ priv fn repository_error(msg: str) -> hostd_repositories.DomainError {
 }
 
 priv fn launch_owner(ctx: ServerContext, method: str, payload: hostdb.J)
-    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
     if method != "startScheduledThread" && (method != "startThread" || !payload.is_true("createIfMissing")) {
         return hostd_repositories.call_owner(ctx.removals, method, payload)
     }
@@ -56,7 +56,7 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
     let location = project.copy_at("location")
     let root = location.text_at("path")
     let .Some(uid) = oscrypto.uuid() else { return .Err(repository_error("Cannot allocate repository folder.")) }
-    let folder = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees"), uid)
+    let folder = hostd_core.join_host(hostd_core.join_host(ctx.root, "worktrees"), uid)
     let branch = body.owned_at("worktreeBranch") ?? "work-$uid"
     let rows = hostdb.J.array()
     let seen: Set<str> = Set.new()
@@ -82,7 +82,7 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
         if request.present("baseBranch").is_some() && request.text_at("baseBranch").is_empty() {
             return .Err(repository_error("baseBranch must name a branch."))
         }
-        let source = if id.is_empty() { root.clone() } else { std.path.join_in(std.path.host_flavor(), root, id) }
+        let source = if id.is_empty() { root.clone() } else { hostd_core.join_host(root, id) }
         let name = id.clone()
         let added = added_ids.contains(id)
         let base = request.owned_at("baseBranch") ?? "HEAD"
@@ -117,7 +117,7 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
             if !names.insert(lower.clone()) { return .Err(repository_error("Duplicate checkout path.")) }
             let _ = taken.insert(lower.split("/")[0].clone())
         }
-        let path = if id.is_empty() { folder.clone() } else { std.path.join_in(std.path.host_flavor(), folder, name) }
+        let path = if id.is_empty() { folder.clone() } else { hostd_core.join_host(folder, name) }
         let row = hostdb.record([("projectId", .string(pid)), ("repositoryId", .Str(id)), ("sourcePath", .Str(source)),
             ("name", .Str(name)), ("locationKind", location.copy_at("kind")), ("checkoutPath", .Str(path)),
             ("worktreePath", .string(folder)), ("baseRef", .Str(base)), ("branch", .string(branch)), ("createdByUs", .Bool(true)),
@@ -164,7 +164,7 @@ pub fn apply_unattended(mut payload: hostdb.J, statuses: hostdb.J) -> Result<(),
 }
 
 priv fn launch_pr_fix(ctx: ServerContext, watch: hostdb.J, path: str, prompt: str, tid: str)
-    -> Result<(), str> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    -> Result<(), str> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
     let payload = hostd_durable.pr_fix_payload(watch, path, prompt, tid)
     let .Ok(statuses) = hostd_repositories.call_owner(ctx.removals, "getAgentStatuses", hostdb.J.object())
         else { return .Err(hostd_durable.AUTO_FIX_UNAVAILABLE) }
@@ -176,7 +176,7 @@ priv fn launch_pr_fix(ctx: ServerContext, watch: hostdb.J, path: str, prompt: st
 
 // Git calls wait on the owner, so folder construction belongs on a worker.
 priv fn run_scheduled_folder(ctx: ServerContext, body: hostdb.J)
-    needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
     let id = body.text_at("scheduleRunId")
     if !schedule_active(ctx, id) { return }
     if launch_owner(ctx, "startScheduledThread", body) is .Err(err) {
@@ -184,7 +184,7 @@ priv fn run_scheduled_folder(ctx: ServerContext, body: hostdb.J)
     }
 }
 
-pub fn discard_new_thread(ctx: ServerContext, tid: str, project: str, folder: str) needs { hostdb.Engine } {
+pub fn discard_new_thread(ctx: ServerContext, tid: str, project: str, folder: str) needs { hostd_transport.NetNative, hostdb.Engine } {
     ctx.db.with_mutex { mut db => {
         let query = hostdb.record([("id", .string(tid))])
         let .Ok(row) = db.exec_op_code("read_thread", query) else { return }

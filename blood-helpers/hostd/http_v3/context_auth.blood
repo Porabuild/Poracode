@@ -1,0 +1,237 @@
+namespace hostd_http_v3
+
+// Keep interactive and controlled logins on the same store writer. Each
+// controlled grant additionally binds the operator's operation ID to its
+// server (and exact account), including after the browser has returned.
+priv struct OwnerLogin {
+    target: hostdb.J
+    flow: str
+    expires: u64
+    outcome: hostdb.J = .Null
+    waiting: u64 = 0
+    cancelled: bool = false
+}
+
+priv struct LoginWait {
+    ticket: u64
+    flow: str
+    deadline: u64
+}
+
+priv struct AuthWorker {
+    waits: Vec<LoginWait> = []
+    grants: Map<str, Grant> = Map.new()
+    operations: Map<str, OwnerLogin> = Map.new()
+}
+
+priv fn auth_envelope(id: str, step: str, target: hostdb.J, outcome: hostdb.J) -> hostdb.J {
+    hostdb.record([("version", .Int(1)), ("operationId", .string(id)), ("action", .string(step)),
+        ("target", target.clone()), ("authorization", outcome.clone())])
+}
+
+priv fn cancel_owner_grant(ctx: ServerContext, mut worker: AuthWorker, flow: str) needs { hostd_transport.NetNative } {
+    if worker.grants.remove(flow) is .Some(grant) {
+        if grant.socket >= 0 { hostd_transport.NetNative.tcp_close(grant.socket) }
+        if grant.waiting != 0 { auth_reply(ctx, grant.waiting, auth_error("Sign-in cancelled.")) }
+    }
+}
+
+priv fn revoke_grants_for(ctx: ServerContext, mut worker: AuthWorker, key: str) needs { hostd_transport.NetNative } {
+    for id in worker.grants.keys() {
+        let matches = worker.grants.get_view(id) is .Some(grant) && grant.server == key
+        if matches { cancel_owner_grant(ctx, mut worker, id) }
+    }
+}
+
+priv fn start_owner_grant(ctx: ServerContext, mut worker: AuthWorker, url: str, key: str, now: u64)
+    -> hostdb.J needs { hostd_transport.NetNative, oscrypto.Native } {
+    revoke_grants_for(ctx, mut worker, key)
+    if worker.grants.len() >= 8 { return auth_error("Too many sign-in requests.") }
+    match begin_grant(url, now) {
+        .Err(reason) => auth_error(reason),
+        .Ok((grant, response)) => {
+            // The token exchange uses the original issuer, resource and
+            // redirect. Only its persistent lookup key changes for plugins.
+            grant.server = key.clone()
+            worker.grants.insert(grant.id.clone(), move grant)
+            response
+        },
+    }
+}
+
+priv fn control_sign_in(ctx: ServerContext, mut worker: AuthWorker, req: hostdb.J, ticket: u64, now: u64)
+    -> Result<Option<hostdb.J>, str>
+    needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
+    let id = req.text_at("operationId")
+    if req.int_at("version") != .Some(1) || id.is_empty() || id.len() > 64 { return .Err("Invalid authentication operation.") }
+    let step = req.text_at("action")
+    let target = req.copy_at("target")
+    if step == "wait" {
+        let .Some(login) = worker.operations.remove(id) else { return .Err("Authentication operation not found.") }
+        defer worker.operations.insert(id.clone(), move login)
+        if !login.cancelled && !login.target.same(target) { return .Err("Authentication operation target did not match.") }
+        if !login.outcome.is_null() { return .Ok(.Some(auth_envelope(id, step, login.target, login.outcome))) }
+        if login.waiting != 0 && (ctx.removals.with_mutex { mut state => state.supervisor.waiting.contains(login.waiting) }) {
+            return .Err("Sign-in already pending.")
+        }
+        login.waiting = ticket
+        return .Ok(.None)
+    }
+    if worker.operations.len() >= 128 && !worker.operations.contains(id) { return .Err("Too many authentication operations.") }
+    if step == "cancel" {
+        let login = worker.operations.remove(id) ?? OwnerLogin { target: .Null, flow: "", expires: now + 300000 }
+        cancel_owner_grant(ctx, mut worker, login.flow)
+        login.cancelled = true
+        login.outcome = auth_error("Sign-in was canceled.")
+        if login.waiting != 0 { auth_reply(ctx, login.waiting, auth_envelope(id, "wait", login.target, login.outcome)) }
+        login.waiting = 0
+        worker.operations.insert(id.clone(), move login)
+        return .Ok(.Some(hostdb.record([("version", .Int(1)), ("operationId", .Str(id)), ("action", .Str("cancel")), ("cancelled", .Bool(true))])))
+    }
+    if step != "start" || worker.operations.contains(id) { return .Err("Invalid or reused authentication operation.") }
+    ctx.load_keyring()?.assert_can_persist_secrets()?
+    let identity = hostdb.record([("scope", target.copy_at("scope"))])
+    let auth = match target.text_at("scope") {
+        "saved-user" => {
+            let server = target.copy_at("server")
+            let url = endpoint(server)
+            if server.text_at("id").is_empty() || server.text_at("id").len() > 1024 || !hostd_repositories.valid_mcp_url(url) { return .Err("Invalid saved server.") }
+            identity.set("serverId", server.copy_at("id"))
+            let headers = server.copy_at("transport").copy_at("headers")
+            for key in headers.keys() {
+                if std.text.eq_ignore_ascii_case(key, "authorization") { return .Err("The configured Authorization header takes precedence.") }
+            }
+            if includes_string(read_sign_ins(ctx, now, false)?.copy_at("authenticatedUrls"), url) {
+                hostdb.record([("status", .Str("authorized"))])
+            } else { start_owner_grant(ctx, mut worker, url, url, now) }
+        },
+        "plugin-service" => {
+            for field in ["pluginName", "serverName"] { identity.set(field, target.copy_at(field)) }
+            let plugin = target.clone()
+            plugin.set_text("action", "begin")
+            let response = plugin_request(ctx, mut worker, plugin, req.copy_at("declarations"), now)?
+            identity.set_some("accountId", response.owned_at("accountId"))
+            response.copy_at("authorization")
+        },
+        _ => return .Err("Invalid sign-in target."),
+    }
+    let flow = auth.text_at("flowId")
+    let login = OwnerLogin { target: identity.clone(), expires: now + 300000,
+        outcome: if flow.is_empty() { auth.clone() } else { .Null }, flow }
+    worker.operations.insert(id.clone(), move login)
+    .Ok(.Some(auth_envelope(id, step, identity, auth)))
+}
+
+priv fn complete_sign_ins(ctx: ServerContext, mut worker: AuthWorker, now: u64) {
+    let keep: Vec<LoginWait> = []
+    for waiter in worker.waits {
+        let .Some(grant) = worker.grants.get_view(waiter.flow) else {
+            auth_reply(ctx, waiter.ticket, auth_error("Sign-in expired or was cancelled."))
+            continue
+        }
+        if !grant.outcome.is_null() { auth_reply(ctx, waiter.ticket, grant.outcome.clone()) }
+        else if now >= waiter.deadline { auth_reply(ctx, waiter.ticket, hostdb.record([("status", .Str("pending"))])) }
+        else { keep.push(waiter.clone()) }
+    }
+    worker.waits = move keep
+    for id in worker.operations.keys() {
+        let .Some(login) = worker.operations.remove(id) else { continue }
+        if login.outcome.is_null() {
+            if worker.grants.get_view(login.flow) is .Some(grant) {
+                login.outcome = grant.outcome.clone()
+            } else { login.outcome = auth_error("Sign-in expired or was cancelled.") }
+            if !login.outcome.is_null() {
+                let _ = worker.grants.remove(login.flow)
+                if login.waiting != 0 { auth_reply(ctx, login.waiting, auth_envelope(id, "wait", login.target, login.outcome)) }
+                login.waiting = 0
+            }
+        }
+        if now < login.expires { worker.operations.insert(id.clone(), move login) }
+    }
+}
+
+priv fn run_auth_job(ctx: ServerContext, mut worker: AuthWorker, job: hostd_repositories.SupervisorRequest, now: u64)
+    needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
+    let result: Result<Option<hostdb.J>, str> = match job.procedure {
+        "retirePluginAccounts" => match retire_plugin_accounts(ctx, mut worker, job.payload.text_at("pluginName")) {
+            .Ok(()) => .Ok(.Some(.Null)), .Err(msg) => .Err(msg),
+        },
+        "pluginAccounts" => match plugin_request(ctx, mut worker, job.payload, job.payload.copy_at("declarations"), now) {
+            .Ok(accounts) => .Ok(.Some(accounts)), .Err(msg) => .Err(msg),
+        },
+        "controlMcpAuthentication" => control_sign_in(ctx, mut worker, job.payload, job.id, now),
+        _ => {
+            if job.procedure == "waitMcpServerOauth" {
+                let flow = job.payload.text_at("flowId")
+                for id in worker.operations.keys() {
+                    if worker.operations.get_view(id) is .Some(login) && login.flow == flow {
+                        auth_reply(ctx, job.id, auth_error("This sign-in belongs to an authentication operation."))
+                        return
+                    }
+                }
+                if job.payload.unsigned_at("waitSeconds") is .Some(seconds) {
+                    if worker.waits.len() >= 64 || seconds < 1 || seconds > 280 {
+                        auth_reply(ctx, job.id, auth_error("Cannot wait for this sign-in."))
+                        return
+                    }
+                    worker.waits.push(LoginWait { ticket: job.id, flow, deadline: now + seconds * 1000 })
+                    return
+                }
+            }
+            handle_grant(ctx, mut worker.grants, job, now)
+            return
+        },
+    }
+    match result {
+        .Ok(.Some(out)) => auth_reply(ctx, job.id, move out),
+        .Ok(.None) => (),
+        .Err(msg) => ctx.removals.with_mutex { mut state => state.supervisor.respond(job.id,
+            .Err(hostd_repositories.domain_err(502, "supervisor_bridge_error", msg))) },
+    }
+}
+
+pub fn owner_oauth_loop(move ctx: ServerContext)
+    needs { hostd_transport.NetNative, std.sys.Fs, hostd_device_workspace.DeviceNative, std.sys.Clock,
+        hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
+    defer ServerContext.release(move ctx)
+    let worker = AuthWorker {}
+    while !(ctx.shutdown.with_mutex { mut s => s }) {
+        let now = hostd_core.now_unix_ms()
+        let next: Option<hostd_repositories.SupervisorRequest> = ctx.removals.with_mutex { mut state => {
+            while state.supervisor.oauth.pop_front() is .Some(job) {
+                state.supervisor.bytes = state.supervisor.bytes.saturating_sub(job.size)
+                if job.deadline > now && state.supervisor.waiting.contains(job.id) { return .Some(move job) }
+            }
+            .None
+        } }
+        if next is .Some(job) { run_auth_job(ctx, mut worker, job, now) }
+        for id in worker.grants.keys() {
+            let .Some(grant) = worker.grants.remove(id) else { continue }
+            if now >= grant.expires {
+                if grant.socket >= 0 { hostd_transport.NetNative.tcp_close(grant.socket) }
+                if grant.waiting != 0 { auth_reply(ctx, grant.waiting, auth_error("Sign-in timed out.")) }
+                continue
+            }
+            if grant.socket >= 0 {
+                let fd = hostd_transport.NetNative.tcp_accept(grant.socket, 0)
+                if fd >= 0 {
+                    let conn = hostd_transport.Conn { fd }
+                    defer conn.close()
+                    let _ = hostd_transport.NetNative.tcp_set_timeout(fd, 1000)
+                    let buf = std.bytes.Bytes.new()
+                    if hostd_transport.read_http_request(conn, mut buf) is .Some(req) &&
+                        req.method == "GET" && req.path == "/callback" && finish_grant(ctx, mut grant, req.query, now) {
+                        let _ = conn.write_all(std.bytes.of_str("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
+                    }
+                }
+            }
+            if grant.waiting != 0 && !grant.outcome.is_null() { auth_reply(ctx, grant.waiting, grant.outcome) }
+            else { worker.grants.insert(id.clone(), move grant) }
+        }
+        complete_sign_ins(ctx, mut worker, now)
+        if next.is_none() { let _ = hostd_core.SignalNative.wait(50) }
+    }
+    for id in worker.grants.keys() {
+        if worker.grants.get_view(id) is .Some(g) && g.socket >= 0 { hostd_transport.NetNative.tcp_close(g.socket) }
+    }
+}

@@ -1,0 +1,67 @@
+namespace supervisor_host_providers
+
+pub struct RegistryEndpoint {
+    pub url: str
+    pub accept: str = "application/json"
+    pub limit: u64 = 8388608
+}
+
+priv fn version_source(url: str) -> bool {
+    match url {
+        "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json" |
+        "https://static.devin.ai/cli/current/manifest.json" | "https://releases.fx.sh/latest.txt" |
+        "https://x.ai/cli/stable" | "https://x.ai/cli/unified/latest" |
+        "https://storage.googleapis.com/grok-build-public-artifacts/cli/stable" |
+        "https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest" |
+        "https://code.kimi.com/kimi-code/latest" | "https://registry.npmjs.org/@opencode%2Fcli/latest" => true,
+        _ => false,
+    }
+}
+
+priv fn valid_component(value: str, package: bool) -> bool {
+    if value.is_empty() || value == "." || value == ".." { return false }
+    if package {
+        if value.len() > 214 || value.starts_with(".") || value.ends_with(".") || value.contains("..") { return false }
+        if value.starts_with("@") {
+            let .Ok(pos) = try value.find("/") else { return false }
+            if pos <= 1 || pos + 1 == value.len() || value[pos+1..value.len()].contains("/") { return false }
+        } else if value.contains("@") || value.contains("/") { return false }
+    } else if value.len() > 128 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == 64 || c == 45 || c == 95 || c == 46 || c == (if package { 47 } else { 43 })) { return false }
+    }
+    true
+}
+
+pub fn registry_endpoint(doc: hostdb.J) -> Option<RegistryEndpoint> {
+    let source = doc.text_at("source")
+    let target = doc.text_at("target")
+    let encoded = hostd_transport.percent_encode_component(target)
+    if source == "agent-version" && doc.present("target").is_none() {
+        let url = doc.text_at("url")
+        if !version_source(url) { return .None }
+        return .Some(RegistryEndpoint { url, limit: 262144, accept: "text/plain" })
+    }
+    if doc.present("url").is_some() { return .None }
+    match source {
+        "acp-registry" => {
+            if doc.present("target").is_some() { return .None }
+            .Some(RegistryEndpoint { url: "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json" })
+        },
+        "npm-latest" | "npm-versions" => {
+            if !valid_component(target, true) { return .None }
+            let url = "https://registry.npmjs.org/$encoded"
+            if source == "npm-latest" { return .Some(RegistryEndpoint { url: "$url/latest" }) }
+            .Some(RegistryEndpoint { url, accept: "application/vnd.npm.install-v1+json" })
+        },
+        "homebrew-formula" | "homebrew-cask" => {
+            if !valid_component(target, false) { return .None }
+            if source == "homebrew-formula" { return .Some(RegistryEndpoint { url: "https://formulae.brew.sh/api/formula/$encoded.json" }) }
+            let first = std.text.ascii_lower_str(target[0..1].clone())
+            .Some(RegistryEndpoint { url: "https://raw.githubusercontent.com/Homebrew/homebrew-cask/HEAD/Casks/$first/$encoded.rb",
+                limit: 262144, accept: "text/plain" })
+        },
+        _ => .None,
+    }
+}

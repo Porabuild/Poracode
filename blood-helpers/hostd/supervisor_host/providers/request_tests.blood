@@ -1,0 +1,65 @@
+namespace supervisor_host_providers
+
+test "permission resolution is restricted to offered ids and preserves numeric RPC identity" {
+    let wire = hostdb.read_json(r#"{"method":"session/request_permission","id":9,"options":[{"optionId":"no","kind":"reject_once"}]}"#) ?? .Null
+    assert request_answer(wire, hostdb.record([("optionId", .Str("allow"))])).is_none()
+    let .Some((frame, outcome)) = request_answer(wire, hostdb.record([("optionId", .Str("no"))])) else { assert false; return }
+    let reply = hostdb.read_json(frame) ?? .Null
+    assert outcome == "declined" && reply.int_at("id") == .Some(9)
+    assert reply.copy_at("result").copy_at("outcome").is_text("optionId", "no")
+}
+
+test "credential output excludes unknown providers and private fields" {
+    let status = hostdb.read_json(r#"{"kind":"status","connected_providers":["other","google"],"private":"fixture"}"#) ?? .Null
+    let .Some(rows) = account_rows(status) else { assert false; return }
+    assert rows.serde() == r#"{"providers":[{"id":"google","label":"Google"}]}"#
+    assert account_rows(hostdb.J.object()).is_none()
+}
+
+test "deferred RPC approvals use the offered decision set and never auto-approve unknown options" {
+    let params = wire.parse(r#"{"command":"echo ok","availableDecisions":["accept","decline","cancel"]}"#)?
+    let .Some(raw) = rpc_request("item/commandExecution/requestApproval", .Str("remote-1"), params) else { assert false; return }
+    let event = hostdb.read_json(raw) ?? .Null
+    assert event.copy_at("payload").copy_at("options").len() == 2
+    let route = event.copy_at("wire")
+    assert request_answer(route, hostdb.record([("optionId", .Str("acceptForSession"))])).is_none()
+    let .Some((line, _)) = request_answer(route, hostdb.record([("optionId", .Str("accept"))])) else { assert false; return }
+    let result = hostdb.read_json(line) ?? .Null
+    assert result.is_text("id", "remote-1") && result.copy_at("result").is_text("decision", "accept")
+}
+
+test "quota reports do not forward private account or provider diagnostic data" {
+    let body = hostdb.read_json(r#"{"kind":"usage","status":"ready","source":"ai_gateway","account":"private","budget":{"period":"weekly","spent":70,"limit":50}}"#) ?? .Null
+    let report = parse_quota(body, 200)
+    assert report.is_text("status", "ok") && report.unsigned_at("fetchedAt") == .Some(200)
+    assert !report.serde().contains("private")
+    assert report.copy_at("windows").len() == 1
+}
+
+test "cancelled requests preserve RPC ids and project only answer fields" {
+    let cancel = hostdb.record([("cancelled", .Bool(true))])
+    let wire = hostdb.record([("id", .Int(5)), ("method", .Str("session/request_permission"))])
+    let .Some((permission, status)) = request_answer(wire, cancel) else { assert false; return }
+    assert status == "cancelled" && permission.contains(r#""outcome":{"outcome":"cancelled"}"#)
+    wire.set_text("method", "item/tool/requestUserInput")
+    let .Some((question, outcome)) = request_answer(wire, cancel) else { assert false; return }
+    assert outcome == "cancelled" && question.contains(r#""answers":{}"#)
+    let data = hostdb.read_json(r#"{"answers":{"q":"yes"},"private":"leak"}"#) ?? .Null
+    let .Some((answer, _)) = request_answer(wire, data) else { assert false; return }
+    assert answer.contains(r#""answers":{"q":"yes"}"#) && !answer.contains("leak")
+}
+
+test "local attachment URIs escape path components and keep drives out of the authority" {
+    assert attachment_uri("C:\\Users\\a b.txt") == "file:///C:/Users/a%20b.txt"
+    assert attachment_uri("/home/user/notes #1.md") == "file:///home/user/notes%20%231.md"
+}
+
+test "sidecar cancellation replaces conflicting answers with explicit permission and question cancellation" {
+    let cancel = hostdb.record([("cancelled", .Bool(true)), ("optionId", .Str("allow")), ("decision", .Str("accept")),
+        ("action", .Str("accept")), ("answers", .object())])
+    let .Some(line) = sidecar_resolve_request("s", "rpc", "req", cancel) else { assert false; return }
+    let frame = hostdb.read_json(line) ?? .Null
+    assert frame.is_text("type", "resolve_server_request") && frame.is_text("requestId", "req")
+    let body = frame.copy_at("response")
+    assert body.len() == 3 && body.is_true("cancelled") && body.is_text("decision", "cancel") && body.is_text("action", "cancel")
+}

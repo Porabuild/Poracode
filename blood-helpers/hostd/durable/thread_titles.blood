@@ -26,7 +26,7 @@ pub fn generate_and_apply_title(
     mode: str,
     candidates: Vec<str>,
     now_ms: u64
-) -> Result<Option<str>, str> needs { hostdb.Engine } {
+) -> Result<Option<str>, str> needs { hostd_transport.NetNative, hostdb.Engine } {
     if mode == "disabled" { return .Ok(.None) }
     let cleaned = strip_title_command(job.prompt)
     if cleaned.is_empty() { return .Ok(.None) }
@@ -37,7 +37,7 @@ pub fn generate_and_apply_title(
         req.set_text("agentKind", candidate)
         req.set_text("prompt", cleaned)
         if job.locale is .Some(loc) { req.set_text("locale", loc) }
-        match supervisor.call(.GenerateTitle { payload: req }) {
+        match supervisor.call_locked(.GenerateTitle { payload: req }) {
             .Ok { data } => {
                 let raw_t = (data.str_at("title") ?? "").trim()
                 if !raw_t.is_empty() {

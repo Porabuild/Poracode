@@ -1,0 +1,81 @@
+namespace supervisor_host_providers
+
+priv fn packaged_file(path: str) -> bool needs { hostd_core.FsNative } {
+    std.path.is_abs_in(std.path.host_flavor(), path) && !hostd_core.has_parent_segment(path) &&
+        hostd_core.lstat_info(path) is .Ok(.Some(file)) && file.is_file()
+}
+
+priv fn hook_word(path: str) -> Option<str> {
+    if has_control_chars(path) { return .None }
+    if std.os.target() is .Windows {
+        if path.contains("\"") || path.contains("%") || path.contains("!") { return .None }
+        return .Some("\"$path\"")
+    }
+    let quoted = std.text.replace(path, "'", "'\\''")
+    .Some("'$quoted'")
+}
+
+priv fn hook_command(helpers: str, selected: Option<str>, provider: str) -> Option<str> needs { hostd_core.FsNative } {
+    let resources = std.path.parent_view_in(std.path.host_flavor(), helpers)?.to_owned()
+    let plugin = hostd_core.join_host(hostd_core.join_host(resources, "agent-plugins"), provider)
+    let spec = hostd_core.join_host(plugin, "hook-spec.json")
+    let target = if std.os.target() is .MacOs { "darwin-universal" } else { "${wire.platform()}-${wire.arch()}" }
+    let directory = hostd_core.join_host(hostd_core.join_host(helpers, "hook"), target)
+    let binary = selected.clone() ?? hostd_core.join_host(directory, if std.os.target() is .Windows { "poracode-hook.exe" } else { "poracode-hook" })
+    if !packaged_file(binary) || !packaged_file(spec) { return .None }
+    let exe = hook_word(binary)?
+    let config = hook_word(spec)?
+    .Some("$exe --config $config")
+}
+
+priv fn event_settings(command: str) -> str {
+    let hooks = hostdb.J.object()
+    for event in ["SessionStart", "UserPromptSubmit", "PermissionRequest", "PermissionDenied", "PostToolUse", "PostToolUseFailure",
+        "ElicitationResult", "Notification", "TaskCreated", "TaskCompleted", "Stop", "StopFailure"] {
+        let run = hostdb.record([("type", .Str("command")), ("command", .Str("$command $event"))])
+        let item = hostdb.record([("hooks", .Arr([run]))])
+        match event {
+            "PermissionDenied" | "PostToolUse" | "PostToolUseFailure" | "ElicitationResult" => item.set_text("matcher", "*"),
+            _ => (),
+        }
+        hooks.set(event, .Arr([item]))
+    }
+    hostdb.record([("hooks", hooks), ("preferredNotifChannel", .Str("iterm2"))]).serde()
+}
+
+pub fn attach_launch_assets(mut p: LaunchProfile, root: str, kind: str, helpers: Option<str>, selected: Option<str>, gui: bool)
+    -> Result<(), str> needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    let base = base_provider(kind)
+    if base == "pi" && !p.servers.is_empty() {
+        let .Some(dir) = helpers else { return .Err("Packaged MCP extension unavailable.") }
+        let extension = hostd_core.join_host(dir, "pi-mcp-extension.mjs")
+        if !packaged_file(extension) { return .Err("Packaged MCP extension unavailable.") }
+        let payload = hostdb.record([("version", .Int(1)), ("servers", .Arr(p.servers.clone()))])
+        let encoded = std.enc.base64_str(std.bytes.of_str(payload.serde()), .UrlNoPad)
+        if encoded.len() > 4194304 { return .Err("MCP configuration exceeds 4 MiB.") }
+        let file = stage_launch_contents(root, encoded)?
+        p.relays.push(file.clone())
+        p.args.push("--extension")
+        p.args.push(extension)
+        p.env.insert("PORACODE_PI_MCP_FILE", file)
+    }
+    if base == "claude" && !gui && p.env.contains("PORACODE_HOOK_SECRET") {
+        let .Some(dir) = helpers else { return .Err("Packaged status hooks unavailable.") }
+        let .Some(command) = hook_command(dir, selected, base) else { return .Err("Packaged status hooks unavailable.") }
+        let file = stage_launch_contents(root, event_settings(command))?
+        p.relays.push(file.clone())
+        p.args.push("--settings")
+        p.args.push(file)
+    }
+    .Ok(())
+}
+
+test "terminal hook settings bind tool events without embedding credentials" {
+    let settings = hostdb.parse_json(event_settings("forward --config spec"))?
+    let hooks = settings.copy_at("hooks")
+    let .Some(entries) = hooks.array_at("PostToolUse") else { assert false; return }
+    assert entries[0].is_text("matcher", "*")
+    assert entries[0].serde().contains("forward --config spec PostToolUse")
+    assert !hooks.copy_at("Stop").serde().contains("matcher")
+    assert hook_word("bad\npath").is_none()
+}

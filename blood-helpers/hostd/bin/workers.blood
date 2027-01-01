@@ -201,11 +201,6 @@ priv fn drain_accept(
     }
 }
 
-priv fn compute_worker_count(carrier_limit: u64, reserve: u64) -> u64 {
-    let avail = if carrier_limit > reserve { carrier_limit - reserve } else { 4 }
-    std.num.min(20u64, std.num.max(4u64, avail))
-}
-
 priv fn join_workers(move ws: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
     while (try ws.pop()) is .Ok(t) {
         std.tasks.Task.join_ok(move t)
@@ -216,6 +211,9 @@ priv fn join_workers(move ws: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs 
 }
 
 priv struct WorkerLoopParams {
+    pools: WorkerPools
+    open_browser: bool
+    browser: Option<str>
     listen_fd: i64
     ipc_fd: i64
     tls_ctx: i64
@@ -233,23 +231,24 @@ priv struct WorkerLoopParams {
 priv fn serve_with_supervisor(
     params: WorkerLoopParams,
     ctx: hostd_http_v3.ServerContext,
-    shutdown: std.sync.Shared<std.sync.Mutex<bool>>, supervisor: SupervisorOptions, cfg: hostd_execd_recovery.ExecdClientConfig
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>, supervisor: SupervisorOptions, cfg: hostd_execd_recovery.ExecdClientConfig,
+    cu: Option<CuRuntime>, durable: hostd_durable.DurableServices
 ) needs {
-    hostdb.custody.Files, Endpoint,
+    supervisor_host_providers.StreamSocket, MdnsSocket, ProcessMemory, hostdb.custody.Files, Endpoint,
     std.sys.Host, std.tasks.Tasks, std.sys.ProcSys, provider_child.Native, paths.Native,
     hostdb.Engine, hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
     hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
     hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative
 } {
-    if hostd_http_v3.recover_automations(ctx, hostd_core.now_unix_ms()) is .Err(msg) {
-        hostd_core.log_stderr("Schedule recovery failed: $msg")
-        return
-    }
     let bundled = std.sys.Env.var_non_empty("PORACODE_BUNDLED_PLUGINS_DIR") ?? ""
     let job_ch: std.sync.Channel<WorkerJob> = std.sync.Channel.new(MAX_CONN_QUEUE)
-    // Fit workers strictly within PoolTasks carrier_limit so low-core Windows runners never starve accept/IPC.
-    let worker_count = compute_worker_count(std.tasks.Tasks.carrier_limit(), 8)
-    let idle_limit = std.num.min(MAX_IDLE_HTTP, if worker_count > 2 { worker_count - 2 } else { 1 })
+    let worker_count = params.pools.http
+    // A long wait must leave a worker for cancellation and follow-up calls.
+    let wait_limit = std.num.max(1u64, worker_count / 2)
+    if ctx.app_controls is .Some(access) {
+        access.with_mutex { mut state => state.wait_limit = wait_limit }
+    }
+    let idle_limit = std.num.min(MAX_IDLE_HTTP, worker_count.saturating_sub(wait_limit + 1))
     let idle_slots = std.sync.Shared.new_mutex(IdleHttpSlots { active: 0, limit: idle_limit })
     scope {
         let tls_ctx = params.tls_ctx
@@ -266,7 +265,7 @@ priv fn serve_with_supervisor(
                 if params.relay_cfg is .Some(rcfg) && params.relay_link is .Some(link) {
                     let target = hostd_relay_client.RelayLocalTarget { port: params.bound_port, tls_fingerprint: params.local_tls_fp.clone(), hop: params.relay_hop.clone() }
                     let mlink = hostd_relay_client.RelayLink { conn: link.conn, registration: link.registration.clone(), reader: link.reader.clone() }
-                    hostd_relay_client.run_relay_loop(rcfg, mut mlink, target, r_fwd, r_stop)
+                    hostd_relay_client.run_relay_loop(rcfg, mut mlink, target, r_fwd, r_stop, params.pools.relay)
                 }
             })
         } else { .None }
@@ -295,11 +294,18 @@ priv fn serve_with_supervisor(
             })
         } else { .None }
 
-        ctx.removals.with_mutex { mut state => { state.supervisor.online = true } }
+        ctx.removals.with_mutex { mut state => {
+            state.supervisor.started = true
+            state.supervisor.online = true
+        } }
         let home = supervisor.home.clone()
+        let cu_task: Option<std.tasks.Task<(), std.tasks.NoError>> = if cu.is_some() {
+            .Some(fork { serve_cu(ctx, cu) })
+        } else { .None }
         let controller = fork {
             if params.desktop_ipc_mode {
                 let router = hostd_desktop_ipc.DesktopHostRouter.new(ctx.http_base_url, ctx.ws_base_url)
+                router.cu_hook = cu_hook(cu)
                 router.presence.home_dir = home.clone()
                 if params.desktop_fd3 {
                     if !(std.os.target() is .Windows) {
@@ -324,13 +330,27 @@ priv fn serve_with_supervisor(
             }
             shutdown.with_mutex { mut s => { s = true } }
         }
+        let browser_task: Option<std.tasks.Task<(), std.tasks.NoError>> = if params.open_browser {
+            .Some(fork {
+                if !launch_browser(ctx, params.browser, params.local_tls_fp, supervisor.search) {
+                    hostd_core.log_stderr("Could not open the web app. Run poracode pair for a one-time link.")
+                }
+            })
+        } else { .None }
         let plugins = fork { plugin_loop(move ctx.share(), bundled) }
-        let oauth = fork { hostd_http_v3.oauth_loop(move ctx.share()) }
+        let oauth = fork { hostd_http_v3.owner_oauth_loop(move ctx.share()) }
+        let background = fork { durable_loop(durable, ctx) }
         let watches = fork { hostd_http_v3.watch_loop(move ctx.share()) }
-        run_supervisor(move ctx.share(), supervisor, cfg)
+        let mdns = mdns_start(ctx, params.listen_fd, params.bound_port, params.local_tls_fp)
+        run_supervisor(move ctx.share(), supervisor, cfg, mut mdns)
+        mdns.close()
+        if ctx.computer_use is .Some(h) { h.begin_shutdown(hostd_core.now_unix_ms()) }
         shutdown.with_mutex { mut s => { s = true } }
         hostd_core.SignalNative.wake()
         std.tasks.Task.join_ok(move controller)
+        match move browser_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
+        match move cu_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
+        std.tasks.Task.join_ok(move background)
         std.tasks.Task.join_ok(move watches)
         std.tasks.Task.join_ok(move plugins)
         std.tasks.Task.join_ok(move oauth)
@@ -338,6 +358,7 @@ priv fn serve_with_supervisor(
         match move bg_accept { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
         match move relay_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
         join_workers(move workers)
+        durable.shutdown_now(hostd_core.now_unix_ms())
         hostd_http_v3.discard_transfers(ctx)
     }
     std.sync.Channel.release(move job_ch)

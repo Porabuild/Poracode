@@ -1,0 +1,73 @@
+namespace hostd_computer_use
+
+test "interrupt, disable, uninstall and turn retirement fence an in-flight locked use begin" {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks, oscrypto.Native, hostd_core.FsNative, provider_child.Native } {
+        for reason in ["interrupt", "disable", "uninstall", "turn", "generation"] {
+            let mock = MockDriver.new()
+            mock.push_ok("locked_use_status", hostdb.record([("screenLocked", .Bool(true))]))
+            mock.push_ok("locked_use_begin", hostdb.tagged("outcome", if reason == "turn" { "already_active" } else { "unlocked" }))
+            mock.push_ok("locked_use_end", hostdb.tagged("outcome", "relocked"))
+            let gate = std.sync.Shared.new(MockReplyGate { action: "locked_use_begin" })
+            defer std.sync.Shared.release(move gate)
+            gate.with { g => {
+                g.entered.acquire(1)
+                g.resume.acquire(1)
+            } }
+            let driver = DriverClient.new_mock(mock)
+            if move std.mem.replace(mut driver.mock_gate, .Some(gate.share())) is .Some(old) {
+                std.sync.Shared.release(move old)
+            }
+            let .Some(svc) = ComputerUseService.new(ComputerUseEnvSnapshot {}, ComputerUseConfig {}, move driver) else {
+                assert false
+                return
+            }
+            defer ComputerUseService.release(move svc)
+            let h = svc.handle()
+            defer ComputerUseHandle.release(move h)
+            let flags = LockedUseFlags { enabled: true }
+            let _ = h.apply_policy(SessionPolicy { sequence: 1 }, flags, 100)
+            h.mcp.with_mutex { mut m => { m.bound_port = 9231 } }
+            let launch = hostdb.parse_json("{\"config\":{\"computerUse\":true}}")?
+            assert h.session("t", launch, .Null).is_some()
+            h.locked_use.with_mutex { mut s => {
+                s.is_macos = true
+                s.cached_status = .Some((100, LockedComputerUseStatus { platform_supported: true, installed: true }))
+                s.set_turn_active("t", true)
+                s.set_session_enabled("t", true)
+            } }
+            let args = hostdb.parse_json("{\"window\":{\"app\":\"Notes\",\"id\":7},\"x\":1,\"y\":2}")?
+            let result = scope {
+                let task = fork {
+                    // Also release the waiter if a regression skips begin.
+                    defer gate.with { g => g.entered.release(1) }
+                    dispatch_tool_call(h.dispatcher, svc.driver, h.locked_use, "click", args, .Some("t"), 101)
+                }
+                gate.with { g => g.entered.acquire(1) }
+                let revision = h.locked_use.with_mutex { mut s => s.thread_rev("t") }
+                match reason {
+                    "interrupt" => h.interrupt(["t"], 102),
+                    "disable" => {
+                        let _ = h.apply_policy(SessionPolicy { sequence: 2 }, LockedUseFlags {}, 102)
+                        // A quick re-enable must not resurrect the cancelled action.
+                        let _ = h.apply_policy(SessionPolicy { sequence: 3 }, flags, 103)
+                    },
+                    "uninstall" => { let _ = h.queue_status(.Uninstall) },
+                    "turn" => h.set_turn("t", false),
+                    _ => h.dispatcher.with_mutex { mut d => d.interrupt_threads([], 102) },
+                }
+                let after = h.locked_use.with_mutex { mut s => s.thread_rev("t") }
+                gate.with { g => g.resume.release(1) }
+                let outcome = std.tasks.Task.join_ok(move task)
+                if reason != "generation" { assert after > revision }
+                outcome
+            }
+            assert result.is_error && result.payload.as_str() == .Some("Computer Use interrupted.")
+            assert (h.dispatcher.with_mutex { mut d => d.vision.entries.is_empty() && d.activities.is_empty() })
+            let calls = svc.driver.slot.with_mutex { mut slot => slot.mock.calls.clone() }
+            assert calls.len() == 3
+            assert calls[0].action == "locked_use_status" && calls[1].action == "locked_use_begin"
+            assert calls[2].action == "locked_use_end" && calls[2].params.is_text("reason", "cancelled")
+            assert (h.locked_use.with_mutex { mut s => s.active_thread.is_none() })
+        }
+    }
+}

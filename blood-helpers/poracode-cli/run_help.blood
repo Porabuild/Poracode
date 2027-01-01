@@ -1,0 +1,42 @@
+namespace poracode_cli
+
+pub const RUN_HELP: str = r#"  run --options (--project PROJECT_ID | --directory PATH) --provider PROVIDER [--format text|json]
+    Inspect the exact structured runtime's model, effort, approval and sandbox choices before running.
+  run [--project PROJECT_ID | --directory PATH] [--provider PROVIDER] [--model MODEL] [flags] PROMPT
+    When provider or model is omitted, use a matching last TUI selection; if no saved model applies, use the first model from run --options.
+    --directory registers an existing native directory, including for --options (local-admin v20). Relative paths resolve from this CLI's cwd.
+    Existing project IDs/settings remain; a new registration can remain if the subsequent run refuses. Inspect projects list before retrying.
+    Do not combine --directory with --project, --session or --wsl. The same owner/generation handles registration and preparation.
+    [--effort EFFORT] [--approval-policy POLICY] [--sandbox MODE] [--format text|json]
+    Defaulted runs use saved approval/sandbox values only for the same TUI provider/model; otherwise specify advertised values explicitly.
+    Use --prompt-stdin instead of PROMPT for scripts (UTF-8, maximum 16,384 characters/64 KiB).
+    Add --file PATH repeatedly to a new or saved-session task (local-admin v21): at most 16 native regular files, 20 MiB combined.
+    File paths resolve from this CLI's cwd; symlinks, directories, WSL files and --options with files refuse. A prompt is still required.
+    The owner checks files during preparation and copies them at start; changed files refuse. Copies stay with retained history.
+    Existing provider/model attachment support applies; some formats use file references rather than inline content.
+    Supply a plain prompt; slash commands require an interactive client.
+    --repo NAME_OR_ID[@BASE_BRANCH] starts in a new thread folder with these repositories of a multi-repo project; repeat it for more.
+    The branch starts after the longest known name or id followed by @, so names, ids and branches may contain @. Without a branch the saved base branch is used.
+    ./FOLDER always means the id of a repository inside the project; . is the repository at the project folder, which is always included.
+    --repo requires local-admin v25; it cannot be combined with --session or --options.
+  run --session SESSION_ID [--prompt-stdin] [--format text|json] [PROMPT]
+    Continue an exact saved structured session using its provider/profile, worktree and configuration. Requires local-admin v19.
+    No project/provider/model/environment overrides or --options are accepted with --session. Reopen/unarchive explicitly first.
+    An already running session refuses; use sessions stop explicitly before retrying. No latest-session or account fallback is selected.
+    Explicit provider/model runs require a running owner; defaulted runs and -p start a background owner if none is running.
+    Runs require local-admin v15 and an installed structured provider runtime.
+    Add --standalone to own this profile for the task, then join host shutdown. An existing desktop/server owner refuses; none is stopped or upgraded.
+    Standalone uses the same saved projects/providers/credentials/history, without a paired listener, relay, environment reconnects or saved background jobs.
+    It ignores deployment listener/TLS/relay config, does not open a browser or register its native host, and keeps diagnostics on stderr.
+    Select explicit advertised approval/sandbox values when that runtime exposes them; no permission is automatically approved.
+    Permission/questions stop noninteractive runs with a nonzero exit. Terminal/WSL runs are not supported by this command.
+    Add --interactive with a quoted prompt to review pending task requests (local-admin v23). Terminal stdin and stderr are required.
+    Choose advertised option numbers (comma-separated for multi-select); empty input never approves. Ctrl+C cancels this run.
+    Choose j for an advanced, hidden JSON response (24 KiB maximum). Complex forms need the adapter's response shape; use a client for guided forms.
+    Requests/details appear on stderr; text/NDJSON stdout formats stay unchanged. --options and --prompt-stdin cannot be interactive.
+    Resolved/replaced requests close their prompt; stale answers refuse. Provider authentication remains a separate auth command.
+    text prints the final assistant output (maximum 1 MiB/4,096 items); task JSON uses format 2 with admin24 tool records, or legacy format 1 with older owners. Options JSON remains format 1.
+    Success requires a completed turn, settled provider background work, committed history and confirmed runtime retirement.
+    Ctrl+C, caller/pipe loss, the existing 10-minute local-control deadline or a 1 MiB unread-output overflow cancels this exact run.
+    History remains under sessions list/inspect/export. Up to four runs may be reserved; unused preparations/results expire after 2 minutes idle.
+"#

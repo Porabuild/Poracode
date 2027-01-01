@@ -1,11 +1,5 @@
 namespace hostd_device_workspace
 
-// ios_hub (expo-device-hub Node launcher) is intentionally deferred outside Phase 2D-2c;
-// until ported, live_preview_available() stays false and fold requests return 501.
-pub fn live_preview_available() -> bool {
-    false
-}
-
 pub fn ios_boot_id(
     boots: std.sync.Shared<std.sync.Mutex<Vec<IosBootEntry>>>,
     udid: str,
@@ -75,6 +69,7 @@ pub fn ios_fold_pose(angle: Option<u16>, display: IosDisplay) -> hostdb.J {
 
 pub fn ios_fold_advertise(
     boots: std.sync.Shared<std.sync.Mutex<Vec<IosBootEntry>>>,
+    available: bool,
     mut device: hostdb.J
 ) needs { oscrypto.Native } {
     if !(std.os.target() is .MacOs) { return }
@@ -84,7 +79,7 @@ pub fn ios_fold_advertise(
     let running = device.str_at("state") == .Some("running")
     let boot = ios_boot_id(boots, udid, running)
     if boot is .Some(bid) {
-        if device.bool_at("foldable") == .Some(true) && live_preview_available() {
+        if device.bool_at("foldable") == .Some(true) && available {
             let controls = hostdb.J.object()
             controls.set("version", .Int(1))
             controls.set_text("bootId", bid)
@@ -97,14 +92,14 @@ pub fn ios_fold_advertise(
     }
 }
 
-pub fn ios_fold_respond(device_id: str, controls: hostdb.J, body: hostdb.J) -> DeviceHttpReply {
+priv fn validate_fold(device_id: str, controls: hostdb.J, body: hostdb.J) -> Result<Option<u16>, DeviceHttpReply> {
     if body.str_at("kind") == .Some("control") {
         if body.unsigned_at("version") != .Some(1) || !body.is_object() || body.len() != 3 {
-            return err_reply(400, "invalid_request", "Invalid device control.")
+            return .Err(err_reply(400, "invalid_request", "Invalid device control."))
         }
     }
-    if !live_preview_available() || !device_id.starts_with("ios:") {
-        return err_reply(501, "device_control_unavailable", "iOS fold control requires expo-device-hub live preview (not yet available in this host build).")
+    if !device_id.starts_with("ios:") {
+        return .Err(err_reply(501, "device_control_unavailable", "iOS fold control requires live preview."))
     }
     let kind_opt: Option<str> = if body.str_at("kind") == .Some("fold") {
         .Some("fold")
@@ -112,15 +107,48 @@ pub fn ios_fold_respond(device_id: str, controls: hostdb.J, body: hostdb.J) -> D
         c.owned_at("type")
     } else { .None }
     let .Some(kind) = kind_opt else {
-        return err_reply(501, "device_control_unavailable", "Refresh and attach to a host that supports this control.")
+        return .Err(err_reply(501, "device_control_unavailable", "Refresh and attach to a host that supports this control."))
     }
     let bid_ok = if controls.str_at("bootId") is .Some(bid) { is_valid_ir_uuid(bid) } else { false }
     let act_ok = if controls.get("actions") is .Some(a) { is_advertised(a, kind) } else { false }
     if !bid_ok || !act_ok {
-        return err_reply(501, "device_control_unavailable", "Refresh and attach to a host that supports this control.")
+        return .Err(err_reply(501, "device_control_unavailable", "Refresh and attach to a host that supports this control."))
     }
-    if ios_fold_requested(body) is .Err(()) {
-        return err_reply(400, "invalid_request", "Invalid device control.")
+    match ios_fold_requested(body) {
+        .Ok(angle) => .Ok(angle),
+        .Err(_) => .Err(err_reply(400, "invalid_request", "Invalid device control.")),
     }
-    err_reply(501, "device_control_unavailable", "iOS fold control requires expo-device-hub live preview (not yet available in this host build).")
+}
+
+priv fn ios_fold_respond(st: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>, op: OpContext, req: DeviceRouteReq, body: hostdb.J)
+    -> DeviceHttpReply needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, DeviceNative, hostd_transport.NetNative } {
+    let request = match validate_fold(op.device_id, op.controls, body) { .Ok(v) => v, .Err(reply) => return reply }
+    let udid = op.device_id[4..op.device_id.len()].clone()
+    if !(std.os.target() is .MacOs) || !op.foldable || !is_valid_ir_uuid(udid) || !live_preview_available(op.env) {
+        return err_reply(501, "device_control_unavailable", "iOS fold control requires live preview.")
+    }
+    let boot = op.controls.text_at("bootId")
+    let cancel = cancel_flag_ptr(op.cancel)
+    let .Ok(raw) = run_device_cmd("/usr/bin/xcrun", ["simctl", "list", "devices", "available", "-j"],
+        DeviceCmdOpts { timeout_ms: 15000, max_stdout: 4194304, cancel_ptr: cancel })
+        else { return err_reply(503, "device_fold_failed", "Could not check the simulator.") }
+    let devices = hostdb.read_json(std.text.from_utf8_lossy(raw)) ?? .Null
+    let running = ios_simulator_state(devices, op.device_id) == .Ok("running")
+    let current = st.with_mutex { mut state => ios_boot_id(state.ios_boots, udid, running) }
+    if !running { return err_reply(409, "device_not_running", "Start the simulator, then refresh and attach.") }
+    if current != .Some(boot.clone()) { return err_reply(409, "device_identity_changed", "The simulator restarted. Refresh and attach again.") }
+    let now = hostd_core.now_unix_ms()
+    if check_device_auth(auth, req.caller.principal, true, now) is .Err(reply) { return reply }
+    let lease = st.with_mutex { mut state => state.checked_lease(req.thread_id, req.session_id, req.caller.principal,
+        LeaseCheckOpts { require_control: true, renew: req.caller.renews }, now) }
+    if lease is .Err(reply) { return reply }
+    let result = match request {
+        .Some(angle) => fold_hub(op, udid, angle),
+        .None => ios_active_display(op.device_id, cancel),
+    }
+    let display = match result { .Ok(d) => d, .Err(reason) => return err_reply(503, "device_fold_failed", reason) }
+    let angle = st.with_mutex { mut state => ios_known_angle(state.ios_boots, udid, boot, request) }
+    let response = hostdb.record([("version", .Int(1)), ("delivered", .Bool(true)), ("controls", ios_fold_pose(angle, display))])
+    json_reply(200, response.serde())
 }

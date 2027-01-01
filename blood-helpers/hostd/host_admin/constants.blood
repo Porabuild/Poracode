@@ -34,14 +34,10 @@ pub const HOST_ADMIN_PAIRING_DEFAULT_TTL_MS: u64 = 600000
 pub const HOST_ADMIN_PAIRING_MAX_TTL_MS: u64 = 86400000
 pub const REDACTED_MARKER: str = "\u{ab}redacted\u{bb}"
 pub const EXPORT_UNKNOWN_ERR: str = "Export session not found or expired."
-pub const UNKNOWN_RUN_ERR: str = "Run session not found or expired."
-pub const UNKNOWN_INTERACTIVE_ERR: str = "Interactive request not found or expired."
+pub const UNKNOWN_RUN_ERR: str = "Unknown or expired CLI run. No other session was changed."
+pub const UNKNOWN_INTERACTIVE_ERR: str = "Unknown interactive CLI run. No other session was changed."
 pub const ADMIN_FALLBACK_ERR: str = "Administration failed. Run doctor for diagnostics."
 
 pub fn has_encrypted_secret_prefix(value: str) -> bool {
     value.starts_with("safe:") || value.starts_with("lc-safe:v1:") || value.starts_with("plaintext:")
-}
-
-pub fn supervisor_unavailable(method: str) -> str {
-    "Supervisor runtime is unavailable for '$method' on this owner."
 }

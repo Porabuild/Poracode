@@ -70,30 +70,88 @@ pub fn PrivacySettingsState.hard_disabled_notice(s: PrivacySettingsState, catalo
     .Some(catalog.text("An environment variable on this machine keeps telemetry off.").to_owned())
 }
 
-/// About page version and update download progress projection.
-pub struct AboutUpdateView {
-    pub app_version: str = "1.0.0"
-    pub phase: str = "idle"
-    pub version: str = ""
-    pub download_percent: f64 = 0.0
-    pub has_total: bool = false
+/// Device-local projection. Never read update actions from a host snapshot.
+pub struct UpdateState {
+    pub app_version:str=""
+    pub electron_version:str=""
+    pub channel:str="stable"
+    pub phase:str="idle"
+    pub version:str=""
+    pub download_percent:f64=0.0
+    pub transferred:Option<u64>=.None
+    pub total:u64=0
+    pub bytes_per_second:u64=0
+    pub error_key:str=""
+    pub pending:str=""
 }
 
-/// Rounded percentage once a real download total has arrived; `.None` before
-/// the first progress event so the bar stays indeterminate without a stuck 0%.
-pub fn AboutUpdateView.progress_percent(a: AboutUpdateView) -> Option<u64> {
-    if a.phase != "downloading" || !a.has_total { return .None }
-    let clamped = if a.download_percent < 0.0 { 0.0 }
-        else if a.download_percent > 100.0 { 100.0 }
-        else { a.download_percent }
-    .Some((clamped + 0.5).to_u64())
+pub fn UpdateState.visible(a:UpdateState)->bool {
+    a.phase=="downloading" || a.phase=="downloaded"
 }
 
-pub fn AboutUpdateView.progress_label(a: AboutUpdateView) -> str {
-    if a.progress_percent() is .Some(pct) { return "$pct%" }
+pub fn UpdateState.progress_percent(a:UpdateState)->Option<u64> {
+    let display=update_download_display(a.download_percent,.Some(a.total))
+    if a.phase=="downloading" && display.determinate {.Some(display.percent)} else {.None}
+}
+
+pub fn UpdateState.progress_label(a:UpdateState)->str {
+    if a.progress_percent() is .Some(pct) {return "$pct%"}
     ""
 }
 
-pub fn AboutUpdateView.visible_actions(catalog: Catalog) -> Vec<str> {
-    [catalog.text("Check for updates").to_owned(), catalog.text("Website").to_owned()]
+priv fn update_bytes(n:u64)->str {
+    if n<1024 {return "$n B"}
+    let unit=if n<1048576 {1024u64} else if n<1073741824 {1048576u64} else {1073741824u64}
+    let suffix=if unit==1024 {"KB"} else if unit==1048576 {"MB"} else {"GB"}
+    let tenths=(n/unit)*10+((n%unit)*10+unit/2)/unit
+    "${tenths/10}.${tenths%10} $suffix"
+}
+
+pub fn UpdateState.byte_line(a:UpdateState)->str {
+    let .Some(n)=a.transferred else {return ""}
+    if a.total>0 {return "${update_bytes(n)} / ${update_bytes(a.total)}"}
+    if n>0 {update_bytes(n)} else {""}
+}
+
+pub fn UpdateState.progress_description(a:UpdateState,c:Catalog)->str {
+    let description=a.button(c)
+    for value in [a.progress_label(),a.byte_line()] {
+        if !value.is_empty() {description.push(" $value")}
+    }
+    if a.bytes_per_second>0 {description.push(" ${update_bytes(a.bytes_per_second)}/s")}
+    move description
+}
+
+pub fn UpdateState.action(a:UpdateState)->str {
+    match a.phase {
+        "checking"|"downloading"|"installing"=>""
+        "downloaded"=>"install"
+        "update_available"=>"download"
+        _=>"check"
+    }
+}
+
+pub fn UpdateState.request(mut a:UpdateState,action:str) {
+    if !action.is_empty() && action==a.action() && a.pending.is_empty() {a.pending=action.clone()}
+}
+
+pub fn UpdateState.button(a:UpdateState,c:Catalog)->str {
+    match a.phase {
+        "installing"=>c.text("Install update").to_owned()
+        "checking"=>c.text("Checking…").to_owned()
+        "update_available"=>c.text("Download").to_owned()
+        "downloaded"=>if a.version.is_empty() {c.text("Install update").to_owned()} else {c.text("Install v{version}").to_owned().replace("{version}",a.version)}
+        "downloading"=>c.text("Downloading update").to_owned()
+        _=>c.text("Check for updates").to_owned()
+    }
+}
+
+pub fn UpdateState.feedback(a:UpdateState,c:Catalog)->str {
+    if a.phase=="not_available" {return c.text("You're on the latest version").to_owned()}
+    if a.phase!="error" {return ""}
+    match a.error_key {
+        "update.devUnavailable"=>c.text("Update checks are not available in development mode.").to_owned()
+        "update.serviceUnavailable"=>c.text("The update service is temporarily unavailable.").to_owned()
+        _=>c.text("The update operation failed.").to_owned()
+    }
 }

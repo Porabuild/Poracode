@@ -822,7 +822,7 @@ pub fn workspace_grants_schema56_triggers() -> Vec<(&'static str, String)> {
     ]
 }
 
-pub(super) fn normalize_schema_sql(sql: &str) -> String {
+pub(crate) fn normalize_schema_sql(sql: &str) -> String {
     let without_if_not_exists = regex_replace_if_not_exists(sql);
     let collapsed = without_if_not_exists
         .split_whitespace()

@@ -213,7 +213,10 @@ pub fn catalog(handle: u64, bytes: [u8]) -> bool {
     let parsed: Option<state.Catalog> = try state.Catalog.parse(text, lang)
     let .Some(value) = parsed else { return false }
     s.model.catalog = move value
-    if s.model.page==.Settings {s.model.directory.refresh(s.model.connection,s.model.catalog,false)}
+    if s.model.page==.Settings {
+        let windows=s.model.settings_windows_host()
+        s.model.directory.refresh(s.model.connection,s.model.catalog,false,.Some(windows))
+    }
     if s.model.page==.Settings && s.model.directory.active=="appearance" {s.model.appearance_sync_pickers()}
     invalidate_frame(mut s)
     true

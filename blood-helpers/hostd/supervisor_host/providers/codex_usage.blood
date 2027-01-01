@@ -1,0 +1,73 @@
+namespace supervisor_host_providers
+
+priv fn usage_counter(obj: hostdb.J, keys: [str]) -> Option<u64> {
+    for k in keys {
+        if obj.unsigned_at(k) is .Some(n) && n <= 9007199254740991 { return .Some(n) }
+    }
+    .None
+}
+
+priv fn usage_document(obj: hostdb.J, keys: [str]) -> hostdb.J {
+    for k in keys {
+        if obj.object_at(k) is .Some(doc) { return doc.to_owned() }
+    }
+    .Null
+}
+
+// Last-turn usage measures the context window. Only cumulative usage is
+// billed, with an epoch per reset and a baseline for resumed conversations.
+priv fn rpc_usage(mut h: SessionNotifications, data: hostdb.J) {
+    let .Some(scope) = h.thread else { return }
+    let source = usage_document(data, ["tokenUsage", "token_usage", "info"])
+    let last = usage_document(source, ["last", "lastTokenUsage", "last_token_usage", "total", "totalTokenUsage", "total_token_usage"])
+    if last.is_object() {
+        let context = hostdb.J.object()
+        let parts = hostdb.J.array()
+        let sum: u64 = 0
+        for (id, label, value) in [
+            ("input", "Input", usage_counter(last, ["inputTokens", "input_tokens"])),
+            ("output", "Output", usage_counter(last, ["outputTokens", "output_tokens"])),
+            ("reasoning", "Reasoning", usage_counter(last, ["thoughtTokens", "reasoningTokens", "reasoningOutputTokens", "reasoning_output_tokens", "reasoning_tokens"])),
+            ("cache-read", "Cache read", usage_counter(last, ["cachedInputTokens", "cachedReadTokens", "cacheReadTokens", "cached_input_tokens", "cache_read_tokens"])),
+            ("cache-write", "Cache write", usage_counter(last, ["cachedWriteTokens", "cacheWriteTokens", "cache_write_tokens"])),
+        ] {
+            if value is .Some(n) && n > 0 {
+                sum += n
+                parts.push(hostdb.record([("id", .string(id)), ("label", .string(label)), ("tokens", .unsigned(n))]))
+            }
+        }
+        let max = usage_counter(source, ["modelContextWindow", "model_context_window"]) ??
+            usage_counter(last, ["modelContextWindow", "model_context_window", "maxTokens", "max_tokens", "size"]) ?? 0
+        if max > 0 { context.set("maxTokens", .unsigned(max)) }
+        let used = usage_counter(last, ["totalTokens", "total_tokens", "used"])
+        if used.is_some() || sum > 0 { context.set("usedTokens", .unsigned(used ?? sum)) }
+        if sum > 0 { context.set("breakdown", parts) }
+        if context.len() > 0 {
+            h.normalized.push(hostdb.record([("type", .Str("context.updated")), ("usage", context)]).serde())
+        }
+    }
+    for field in ["tokenUsage", "token_usage", "info"] {
+        let total = usage_document(data.copy_at(field), ["total", "totalTokenUsage", "total_token_usage"])
+        let .Some(counter) = usage_counter(total, ["totalTokens", "total_tokens"]) else { continue }
+        if h.state.last is .Some(prev) && counter < prev {
+            h.state.epoch += 1
+            h.state.fresh = false
+        }
+        h.state.last = .Some(counter)
+        let usage = hostdb.record([("counterKind", .Str("cumulative")), ("counter", .unsigned(counter)),
+            ("scopeId", .string(scope)), ("epoch", .unsigned(h.state.epoch)), ("sampleId", .Str("$scope:${h.state.epoch}:$counter")),
+            ("occurredAt", .unsigned(h.now))])
+        if h.state.fresh { usage.set("fresh", .Bool(true)); h.state.fresh = false }
+        usage.set_some("model", h.state.model)
+        let cached: Option<u64> = if total.present("cachedInputTokens").is_some() || total.present("cached_input_tokens").is_some() {
+            usage_counter(total, ["cachedInputTokens", "cached_input_tokens"])
+        } else { .Some(0u64) }
+        if usage_counter(total, ["inputTokens", "input_tokens"]) is .Some(input) &&
+            usage_counter(total, ["outputTokens", "output_tokens"]) is .Some(output) && cached is .Some(read) && read <= input {
+            usage.set("tokens", hostdb.record([("input", .unsigned(input - read)), ("output", .unsigned(output)),
+                ("cacheRead", .unsigned(read)), ("cacheWrite", .Int(0))]))
+        }
+        h.normalized.push(hostdb.record([("type", .Str("usage.spent")), ("usage", usage)]).serde())
+        return
+    }
+}

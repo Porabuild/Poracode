@@ -38,7 +38,7 @@ pub fn project_request(args: Vec<str>) -> (Json, bool) needs { Os } fails { Fail
         },
         "inspect" => { right = units(given.plain[0]) <= 512; out.push(("projectId", quoted(given.plain[0]))) },
         _ => {
-            out.push(("path", .Str(resolved_path(given.plain[0])?)))
+            out.push(("path", .Str(project_path(resolved_path(given.plain[0])?))))
             if given.text("name") is .Some(name) { let short = script_trim(name); right = !short.is_empty() && units(short) <= 255; out.push(("name", .Str(short))) }
         }
     }

@@ -27,7 +27,7 @@ pub fn Model.provider_theme_state(s:Model) -> state.AppProviderState {
     state.resolve_app_provider(state.AppProviderInput {
         content_ready: s.connection.phase == .Live
         is_browser: s.surface == .Browser
-        is_remote: s.surface == .Browser
+        is_remote: s.surface == .Browser || s.remote_session
         sidebar_translucency: s.appearance.translucent
         theme_mode: s.appearance.mode.clone()
         theme_preset: s.appearance.preset.clone()

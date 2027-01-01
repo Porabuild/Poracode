@@ -7,6 +7,7 @@ import { defaultSharedSettings, type SharedSettings } from "@/shared/settings";
 
 const hoisted = vi.hoisted(() => {
   const state = {
+    tray: { setUpdateLocale: vi.fn<(locale: string) => void>() },
     poracodePaths: {
       baseDir: "/tmp/poracode-shell-test",
       settingsPath: "/tmp/poracode-shell-test/settings.json",
@@ -77,6 +78,11 @@ vi.mock("./desktopAppState", () => ({
   requirePoracodePaths: () => hoisted.state.poracodePaths,
 }));
 
+// These shell tests never launch hostd. Resolve its path independently of
+// another worktree's staged resources or an existing Cargo build.
+vi.mock("@/shared/native/hostdBinary", () => ({
+  tryResolveHostdBinary: () => "/tmp/poracode-shell-test/poracode-hostd",
+}));
 vi.mock("@/shared/host/sharedSettingsFile", () => ({
   readSharedSettingsFile: hoisted.readSharedSettingsFile,
 }));
@@ -522,4 +528,10 @@ describe("desktopAppShell committed settings cache", () => {
       rmSync(dataRoot, { recursive: true, force: true });
     }
   });
+});
+
+it("propagates committed locale changes to the desktop tray", async () => {
+  const shell = await loadShell();
+  shell.handleSharedSettingsChanged(settings({ locale: "de" }));
+  expect(hoisted.state.tray.setUpdateLocale).toHaveBeenLastCalledWith("de");
 });

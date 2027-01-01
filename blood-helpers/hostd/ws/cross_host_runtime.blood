@@ -1,6 +1,6 @@
 namespace hostd_ws
 
-priv const MAX_SAFE_INT: u64 = 9007199254740991
+priv const MAX_SAFE_INT: u64 = hostd_core.MAX_SAFE_INTEGER
 
 priv fn has_exact_fields(obj: hostdb.J, required: [str], optional: [str]) -> bool {
     if !obj.is_object() { return false }
@@ -339,7 +339,7 @@ pub fn retire_thread_grants(
     bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
     thread_id: str
-) -> Result<(), str> needs { hostdb.Engine } {
+) -> Result<(), str> needs { hostd_transport.NetNative, hostdb.Engine } {
     let params = hostdb.J.object()
     params.set_text("action", "retire")
     params.set_text("receivingThreadId", thread_id)

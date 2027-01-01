@@ -1,0 +1,125 @@
+namespace hostd_durable
+
+pub fn DurableServices.op(svc: DurableServices, name: str, move params: hostdb.J)
+    -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    match (svc.db.with_mutex { mut db => db.exec_op_code(name, move params) }) {
+        .Ok(v) => .Ok(v),
+        .Err((_, message)) => .Err(message),
+    }
+}
+
+pub fn DurableServices.capture(svc: DurableServices, now: u64) -> Result<MemoryCaptureStats, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let policy = capture_policy(svc)?
+    let stats = svc.memory_state.with_mutex { mut state => run_memory_capture_pass(svc, policy, mut state, now) }?
+    svc.memory_dream.with_mutex { mut flight => {
+        if flight.running || flight.retry_after > now { return .Ok(stats) }
+        match scheduled_dream(svc, policy, now) {
+            .Ok(.Some(result)) => {
+                flight.finished += 1
+                flight.last_result = .Some(result.serde())
+            },
+            .Ok(.None) => (),
+            .Err(msg) => {
+                if msg != MEMORY_POLICY_CHANGED { flight.retry_after = now + DREAM_RETRY_MS }
+                return .Err(msg)
+            },
+        }
+        .Ok(stats)
+    } }
+}
+
+priv fn publish_changed(svc: DurableServices, ids: hostdb.J, deleted: bool) needs { hostd_transport.NetNative } {
+    if ids.len() == 0 { return }
+    let ev = hostdb.record([("type", .Str("remote-threads-changed")), ("threadIds", ids.clone()), ("deleted", .Bool(deleted))])
+    svc.bus.with_mutex { mut bus => {
+        if deleted {
+            for id in ids.as_array() ?? [] {
+                let item = hostdb.record([("type", .Str("thread-deleted")), ("kind", .Str("thread-deleted")), ("threadId", id.clone())])
+                let _ = bus.publish("thread-deleted", item.serde())
+            }
+        }
+        let _ = bus.publish("remote-threads-changed", ev.serde())
+    } }
+}
+
+// A shared checkout remains registered to the other thread. A sole owner
+// requires evidence of a safe worktree removal before its row can go away.
+priv fn retained_checkout(db: hostd_db.EmbeddedDb, row: hostdb.J) -> bool needs { hostdb.Sqlite } {
+    if !row.is_object() || row.text_at("id").is_empty() { return false }
+    let path = row.text_at("worktreePath")
+    if path.is_empty() { return true }
+    let project = row.text_at("projectId")
+    let id = row.text_at("id")
+    let found = try db.conn_handle().find_int(
+        "SELECT 1 FROM threads WHERE project_id=? AND id<>? AND worktree_path=? LIMIT 1",
+        [.Text(project), .Text(id), .Text(path)])
+    found is .Ok(.Some(1))
+}
+
+priv fn DurableServices.purge_one(svc: DurableServices, queue: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
+    tid: str, cutoff: str, epoch: i64) -> Result<bool, str>
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    let ids: Vec<str> = [tid.clone()]
+    if !(queue.with_mutex { mut q => q.try_remove_threads(ids) }) { return .Ok(false) }
+    defer queue.with_mutex { mut q => q.release_threads(ids) }
+    let query = hostdb.record([("threadId", .string(tid)), ("cutoff", .string(cutoff))])
+    let seen = svc.op("inspect_thread_housekeeping", query.clone())?
+    if seen.str_at("identity").is_none() || seen.str_at("revision").is_none() || is_protected_thread(seen, tid) { return .Ok(false) }
+    let row = svc.op("read_thread", hostdb.record([("id", .string(tid))]))?
+    if !(svc.db.with_mutex { mut db => retained_checkout(db, row) }) { return .Err("Checkout needs review.") }
+    let closed = svc.supervisor.call(queue, .CloseThreadConfirmed { thread_id: tid.clone(), wait_for_start: true })
+    if !(closed is .Ok { data } && data.is_true("confirmed")) { return .Ok(false) }
+    if (svc.shutdown.with_mutex { mut stop => stop }) { return .Ok(false) }
+    // The writer rechecks identity, cutoff, epoch and experiment protection
+    // inside its deletion transaction after the asynchronous retirement.
+    svc.db.with_mutex { mut db => {
+        let .Ok(current) = db.exec_op_code("inspect_thread_housekeeping", query.clone()) else { return .Ok(false) }
+        if !current.same_at(seen, "identity") || !current.same_at(seen, "revision") { return .Ok(false) }
+        let .Ok(after) = db.exec_op_code("read_thread", hostdb.record([("id", .string(tid))])) else { return .Ok(false) }
+        if !after.same_at(row, "worktreePath") || !after.same_at(row, "projectId") || !retained_checkout(db, after) { return .Ok(false) }
+        let guard = hostdb.record([("cutoff", .string(cutoff)), ("currentEpoch", .Int(epoch)),
+            ("revision", seen.copy_at("revision")), ("identity", seen.copy_at("identity"))])
+        let params = hostdb.record([("threadId", .string(tid)), ("housekeeping", guard)])
+        match db.exec_op_code("delete_thread_reviewed", move params) {
+            .Ok(result) => .Ok(list_contains_id(result.array_at("deletedIds") ?? [], tid)),
+            .Err((_, msg)) => .Err(msg),
+        }
+    } }
+}
+
+pub fn DurableServices.housekeeping(svc: DurableServices, queue: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
+    now: u64) -> Result<(), str>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, oscrypto.Native, hostdb.Engine, hostd_core.FsNative,
+        hostd_core.SignalNative, hostd_transport.NetNative } {
+    let .Some(epoch) = svc.epoch.with_mutex { mut v => v } else { return .Err("Runtime owner unavailable.") }
+    let (raw, _) = svc.settings.with_mutex { mut sa => svc.db.with_mutex { mut db => sa.read(mut db) } }?
+    let .Some(settings) = hostdb.read_json(raw) else { return .Err("Unreadable archive settings.") }
+    let owners = svc.op("inspect_thread_housekeeping", hostdb.J.object())?
+    let days = if settings.has("autoArchiveDoneAfterDays") { settings.unsigned_at("autoArchiveDoneAfterDays") ?? 0 } else { DEFAULT_ARCHIVE_AFTER_DAYS }
+    if days > 0 && days <= now / DAY_MS {
+        let params = hostdb.record([("currentEpoch", .Int(epoch)), ("now", .Str(format_iso_ms(now))),
+            ("cutoff", .Str(format_iso_ms(now - days * DAY_MS))), ("revision", owners.copy_at("revision"))])
+        let archived = svc.op("archive_done_threads", move params)?
+        publish_changed(svc, archived, false)
+    }
+    let cutoff = format_iso_ms(now.saturating_sub(PURGE_AFTER_DAYS * DAY_MS))
+    let candidates = svc.op("select_purge_candidate_thread_ids", hostdb.record([("cutoff", .string(cutoff))]))?
+    let deleted = hostdb.J.array()
+    let refused = false
+    for entry in candidates.as_array() ?? [] {
+        if (svc.shutdown.with_mutex { mut stop => stop }) { break }
+        let .Some(id) = entry.as_str() else { continue }
+        match svc.purge_one(queue, id.to_owned(), cutoff, epoch) {
+            .Ok(true) => deleted.push(entry.clone()),
+            .Ok(false) => (),
+            .Err(_) => { refused = true },
+        }
+    }
+    if refused { hostd_core.log_stderr("Archived conversations requiring review were retained.") }
+    if deleted.len() > 0 {
+        publish_changed(svc, deleted, true)
+        let _ = svc.op("reclaim_database_space", hostdb.J.object())?
+    }
+    .Ok(())
+}

@@ -4,10 +4,10 @@ pub fn handle_host_describe(
     ctx: ServerContext,
     req: hostd_transport.HttpRequest,
     now_ms: u64
-) -> hostd_transport.HttpResponse needs { oscrypto.Native, std.sys.Fs } {
+) -> hostd_transport.HttpResponse needs { oscrypto.Native } {
     if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
     let out = hostdb.J.object()
-    out.set("capabilities", hostd_computer_use.host_capabilities_json(ctx.computer_use_env))
+    out.set("capabilities", hostd_computer_use.host_capabilities_for(ctx.computer_use.is_some()))
     hostd_transport.json_response(200, out.serde(), req.keep_alive)
 }
 
@@ -16,22 +16,67 @@ pub fn handle_agent_vision(
     req: hostd_transport.HttpRequest,
     thread_id: str,
     now_ms: u64
-) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Clock } {
     if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
     if !thread_exists(ctx, thread_id) {
         return hostd_transport.error_response(404, "not_found", "Thread not found.", req.keep_alive)
     }
-    let preview = req.query_param("preview") != .Some("0")
-    let streaming = req.query_param("streaming") == .Some("1")
-    let vision_opt: Option<hostdb.J> = if ctx.computer_use_vision is .Some(v_shared) {
-        v_shared.with_mutex { mut v => {
-            let _ = v.can_capture(thread_id, streaming, now_ms)
-            v.read(thread_id, preview, now_ms)
-        } }
+    let mode: hostd_computer_use.VisionMode = if req.query_param("preview") == .Some("0") { .Metadata }
+        else if req.query_param("streaming") == .Some("1") { .Streaming } else { .Preview }
+    let vision_opt: Option<hostdb.J> = if ctx.computer_use is .Some(handle) {
+        handle.read_vision(thread_id, mode, now_ms)
     } else { .None }
     let body = match vision_opt {
         .Some(doc) => doc.serde(),
         .None => "null",
     }
-    hostd_transport.json_response(200, body, req.keep_alive)
+    hostd_transport.json_response_with_headers(200, body, [("Cache-Control", "no-store")], req.keep_alive)
+}
+
+// Desktop v19 compares opaque thread IDs literally. Trimming an ID here
+// could redirect an interrupt to a different live grant.
+pub fn validate_cu_thread_ids(payload: hostdb.J) -> Result<Vec<str>, str> {
+    if !payload.is_object() && !payload.is_null() { return .Err("payload must be an object") }
+    let ids: Vec<str> = []
+    match payload.get("threadIds") {
+        .None | .Some(.Null) => .Ok(ids),
+        .Some(.Arr(arr)) => {
+            for item in arr {
+                let id = item.as_str() ?? ""
+                if id.is_empty() {
+                    return .Err("interruptComputerUse threadIds entries must be non-empty strings.")
+                }
+                ids.push(id.to_owned())
+            }
+            .Ok(ids)
+        },
+        .Some(_) => .Err("interruptComputerUse threadIds must be an array of strings."),
+    }
+}
+
+// Called only by trusted desktop service RPC. This is intentionally not an
+// HTTP route. Paired session readers may observe vision but never enable input.
+pub fn computer_use_rpc(ctx: ServerContext, name: str, payload: hostdb.J, now_ms: u64)
+    -> Result<str, str> needs { std.sys.Clock } {
+    match name {
+        "interruptComputerUse" => {
+            let ids = validate_cu_thread_ids(payload)?
+            if ctx.computer_use is .Some(h) { h.interrupt(ids, now_ms) }
+            .Ok("null")
+        },
+        "getLockedComputerUseStatus" | "prepareLockedComputerUseUninstall" | "refreshLockedComputerUseStatus" => {
+            if ctx.computer_use is .Some(h) {
+                let action: hostd_computer_use.DesktopStatusAction = match name {
+                    "refreshLockedComputerUseStatus" => .Refresh,
+                    "prepareLockedComputerUseUninstall" => .Uninstall,
+                    _ => .Cached,
+                }
+                h.desktop_status(action)
+            } else {
+                let unavailable = hostd_computer_use.LockedComputerUseStatus {}
+                .Ok(unavailable.to_json().serde())
+            }
+        },
+        _ => .Err("Unknown Computer Use procedure."),
+    }
 }

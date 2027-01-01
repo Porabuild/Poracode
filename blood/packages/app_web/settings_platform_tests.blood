@@ -1,0 +1,24 @@
+namespace app_web
+
+test "catalog hydration refreshes shell search from the connected host platform" {
+    let handle = open_surface(390.0, 844.0, false)
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { assert false; return }
+    s.model.platform = "darwin"
+    s.model.page = .Settings
+    s.model.directory.query = "powershell"
+    s.model.connection.descriptor = .Some(protocol.Environment {
+        id: "desktop", label: "Desktop", mode: "desktop", version: "3.0.0",
+        platform: "win32", scopes: [], terminal_input: true, terminal_sync: 1u64, tool_presentation: ""
+    })
+    std.hot.box_put<State>(handle, move s)
+    let source = r#"{"format":1,"locale":"en","messages":{"key-0":"text-0""#
+    for i in 1u64..state.MESSAGE_COUNT { source.push(",\"key-$i\":\"text-$i\"") }
+    source.push("}}")
+    let bytes = std.bytes.of_str(source)
+    assert catalog(handle, bytes.view_of())
+    let .Some(updated) = std.hot.try_box_take<State>(handle) else { assert false; return }
+    assert updated.model.directory.windows
+    assert updated.model.directory.matches.any({ hit => hit.anchor == "terminal.windowsShell" })
+    std.hot.box_put<State>(handle, move updated)
+    assert close_surface(handle)
+}

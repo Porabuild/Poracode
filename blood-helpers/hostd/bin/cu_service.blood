@@ -1,0 +1,177 @@
+namespace hostd_bin
+
+priv struct CuRuntime {
+    listener: hostd_computer_use.McpHttpListener
+    service: hostd_computer_use.ComputerUseService
+}
+
+priv fn start_cu(mut ctx: hostd_http_v3.ServerContext, image: Option<str>) -> Option<CuRuntime>
+    needs { std.sys.Fs, std.sys.Stdio, oscrypto.Native, provider_child.Native, std.sys.Process, hostd_transport.NetNative, std.sys.Clock } {
+    if image is .Some(path) {
+        ctx.computer_use_env.exe_dir = (try std.path.parent_in(std.path.host_flavor(), path)).ok()
+    }
+    let env = ctx.computer_use_env.clone()
+    let binary = hostd_computer_use.resolve_helper_binary(env, .None)?
+    let platform_dir = (try std.path.parent_in(std.path.host_flavor(), binary)).ok()
+    let root: Option<str> = if env.helper_path is .Some(raw) && !raw.trim().is_empty() { platform_dir.clone() }
+        else if platform_dir is .Some(dir) { (try std.path.parent_in(std.path.host_flavor(), dir)).ok() } else { .None }
+    let cfg = hostd_computer_use.ComputerUseConfig {
+        helper_root_dir: root, state_dir: hostd_core.join_host(ctx.root, "computer-use"),
+    }
+    let .Some(svc) = hostd_computer_use.ComputerUseService.new_live(env, cfg) else {
+        hostd_core.log_stderr("Could not initialize Computer Use.")
+        return .None
+    }
+    let handle = svc.handle()
+    if !handle.refresh(ctx.settings, hostd_core.now_unix_ms()) {
+        hostd_core.log_stderr("Computer Use disabled because settings are unavailable.")
+        hostd_computer_use.ComputerUseHandle.release(move handle)
+        hostd_computer_use.ComputerUseService.release(move svc)
+        return .None
+    }
+    let listener = match hostd_computer_use.McpHttpListener.bind() {
+        .Ok(v) => v,
+        .Err(msg) => {
+            hostd_core.log_stderr(msg)
+            hostd_computer_use.ComputerUseHandle.release(move handle)
+            hostd_computer_use.ComputerUseService.release(move svc)
+            return .None
+        }
+    }
+    svc.mcp.with_mutex { mut m => { m.bound_port = listener.port } }
+    if move std.mem.replace(mut ctx.computer_use, .Some(move handle)) is .Some(prev) {
+        hostd_computer_use.ComputerUseHandle.release(move prev)
+    }
+    .Some(CuRuntime { listener, service: move svc })
+}
+
+priv fn stop_cu(move runtime: Option<CuRuntime>)
+    needs { hostd_transport.NetNative, std.sys.Process, provider_child.Native } {
+    match move runtime {
+        .Some(cu) => {
+            let CuRuntime { listener, service } = move cu
+            listener.close()
+            hostd_computer_use.ComputerUseService.release(move service)
+        },
+        .None => (),
+    }
+}
+
+priv fn cu_hook(_runtime: Option<CuRuntime>) -> hostd_desktop_ipc.ComputerUseRpcHook {
+    hostd_desktop_ipc.ComputerUseRpcHook {}
+}
+
+priv fn cu_session(ctx: hostd_http_v3.ServerContext, thread_id: str, launch: hostdb.J, payload: hostdb.J)
+    -> Option<hostd_computer_use.ComputerUseMcpInfo> needs { oscrypto.Native, std.sys.Clock } {
+    let .Some(h) = ctx.computer_use else { return .None }
+    if !h.refresh(ctx.settings, hostd_core.now_unix_ms()) { return .None }
+    h.session(thread_id, launch, payload)
+}
+
+priv fn revoke_cu(ctx: hostd_http_v3.ServerContext, thread_id: str, now_ms: u64) {
+    if ctx.computer_use is .Some(h) { h.revoke(thread_id, now_ms) }
+}
+
+priv fn serve_cu(ctx: hostd_http_v3.ServerContext, runtime: Option<CuRuntime>)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.ProcSys, hostd_core.FsNative,
+        provider_child.Native, hostd_transport.NetNative, oscrypto.Native } {
+    let .Some(cu) = runtime else { return }
+    let .Some(h) = ctx.computer_use else { return }
+    let incoming: Vec<CuPeer> = []
+    let scratch = Vec.filled<u8>(32768, 0)
+    while !(ctx.shutdown.with_mutex { mut stop => stop }) {
+        let now = hostd_core.now_unix_ms()
+        let ready = h.refresh(ctx.settings, now)
+        cu.service.process_desktop(now)
+        cu.service.maintain(now, !ready)
+        if ready { cu.service.capture_next(now) }
+        let fd = hostd_transport.NetNative.tcp_accept(cu.listener.listen_fd, if incoming.is_empty() { 40 } else { 5 })
+        if fd >= 0 {
+            let conn = hostd_transport.Conn { fd }
+            if incoming.len() >= 8 || !conn.is_loopback() { conn.close() }
+            else {
+                let _ = hostd_transport.NetNative.tcp_set_timeout(fd, 1000)
+                incoming.push(CuPeer { conn, deadline: now + hostd_computer_use.MCP_IO_TIMEOUT_MS })
+            }
+        }
+        let pending: Vec<CuPeer> = []
+        while (try incoming.pop()) is .Ok(peer) {
+            let next = read_cu_request(mut peer, mut scratch, hostd_core.now_unix_ms())
+            let resp = match next {
+                .Ok(.None) => { pending.push(move peer); continue },
+                .Err(status) => hostd_transport.error_response(status, "bad_request", "Invalid request.", false),
+                .Ok(.Some(req)) => {
+                    let at = hostd_core.now_unix_ms()
+                    if (ctx.shutdown.with_mutex { mut stop => stop }) || !h.refresh(ctx.settings, at) {
+                        hostd_transport.error_response(503, "unavailable", "Computer Use unavailable.", false)
+                    } else {
+                        hostd_computer_use.handle_mcp_http_request(h.mcp, h.dispatcher, cu.service.driver, h.locked_use, req, at)
+                    }
+                },
+            }
+            let _ = hostd_transport.write_response(peer.conn, resp)
+            peer.conn.close()
+        }
+        incoming = move pending
+    }
+    for peer in incoming { peer.conn.close() }
+    h.mcp.with_mutex { mut m => { m.stopping = true; m.revoke_all_scopes() } }
+    let at = hostd_core.now_unix_ms()
+    h.dispatcher.with_mutex { mut d => { d.desktop.interrupt_pending = false } }
+    cu.service.stop_all_vision(at)
+    cu.service.maintain(at, true)
+}
+
+// Never let an idle client hold the only Computer Use carrier. Each poll
+// admits one bounded read per peer, including before authentication.
+priv struct CuPeer {
+    conn: hostd_transport.Conn
+    deadline: u64
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    request: Option<hostd_transport.HttpRequest> = .None
+    length: u64 = 0
+}
+
+priv fn read_cu_request(mut peer: CuPeer, mut scratch: Vec<u8>, now: u64)
+    -> Result<Option<hostd_transport.HttpRequest>, u64> needs { hostd_transport.NetNative } {
+    if now >= peer.deadline { return .Err(408) }
+    let ready = peer.conn.wait_readable(0)
+    if ready < 0 { return .Err(400) }
+    if ready == 0 { return .Ok(.None) }
+    let n = peer.conn.read(mut scratch[0..32768])
+    if n <= 0 { return .Err(400) }
+    peer.bytes.push_bytes(scratch.view_of()[0..n.to_u64()])
+    if peer.request.is_none() {
+        let .Some(end) = hostd_transport.find_header_end(peer.bytes) else {
+            if peer.bytes.len() >= hostd_computer_use.MAX_MCP_HEAD_BYTES { return .Err(400) }
+            return .Ok(.None)
+        }
+        if end + 4 > hostd_computer_use.MAX_MCP_HEAD_BYTES { return .Err(400) }
+        let .Some((req, count, chunked)) = hostd_transport.parse_request_head(peer.bytes.view_range(0, end)) else {
+            return .Err(400)
+        }
+        if chunked { return .Err(400) }
+        if count > hostd_computer_use.MAX_MCP_BODY_BYTES { return .Err(413) }
+        peer.bytes.consume(end + 4)
+        peer.length = count
+        peer.request = .Some(req)
+    }
+    if peer.bytes.len() < peer.length { return .Ok(.None) }
+    let .Some(req) = std.mem.replace(mut peer.request, .None) else { return .Err(400) }
+    req.body = peer.bytes.view_range(0, peer.length).to_vec()
+    req.keep_alive = false
+    .Ok(.Some(req))
+}
+
+priv fn drain_cu_activity(ctx: hostd_http_v3.ServerContext) needs { hostd_transport.NetNative, std.sys.Clock } {
+    let .Some(h) = ctx.computer_use else { return }
+    // A settings commit can revoke an already-running action, even while
+    // the service carrier is waiting on the native child.
+    let _ = h.refresh(ctx.settings, hostd_core.now_unix_ms())
+    let activities = h.dispatcher.with_mutex { mut d => std.mem.replace(mut d.activities, []) }
+    for event in activities {
+        let data = event.to_json()
+        data.set_text("type", "computer-use-activity")
+        ctx.bus.with_mutex { mut bus => { let _ = bus.publish("computer-use-activity", data.serde()) } }
+    }
+}

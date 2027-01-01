@@ -1,0 +1,182 @@
+namespace supervisor_host_providers
+
+priv fn decision_options(params: hostdb.J) -> hostdb.J {
+    let offered = params.copy_at("availableDecisions")
+    let ids: Vec<str> = []
+    if offered.as_array() is .Some(items) {
+        for item in items { if item.as_str() is .Some(value) { ids.push(value.to_owned()) } }
+    } else { ids = ["accept", "acceptForSession", "decline", "cancel"] }
+    let result = hostdb.J.array()
+    let declines = ids.contains("decline")
+    for id in ids {
+        let label = match id {
+            "accept" => "Allow",
+            "acceptForSession" => "Allow always",
+            "decline" => "Deny",
+            "cancel" => if declines { continue } else { "Deny" },
+            _ => continue,
+        }
+        result.push(hostdb.record([("optionId", .string(id)), ("label", .Str(label))]))
+    }
+    result
+}
+
+priv fn rpc_request(method: str, id: std.json.Value, params: std.json.Value) -> Option<str> {
+    let input = hostdb.read_json(params.encode())?
+    let wire = hostdb.record([("id", hostdb.read_json(id.encode())?), ("method", .string(method))])
+    let kind = "command_execution_approval"
+    let payload = hostdb.J.object()
+    match method {
+        "item/commandExecution/requestApproval" | "execCommandApproval" | "item/fileChange/requestApproval" | "applyPatchApproval" => {
+            let command = method == "item/commandExecution/requestApproval" || method == "execCommandApproval"
+            let write = command && input.is_text("kind", "writeStdin")
+            if !command { kind = "file_change_approval" }
+            let default = if write { "Send terminal input" } else if command { "Run command" } else { "File changes need approval" }
+            payload.set_text("summary", input.owned_at("reason") ?? default)
+            let fields = hostdb.J.object()
+            for key in ["command", "cwd", "grantRoot", "fileChanges"] {
+                if input.present(key).is_some() { fields.set(key, input.copy_at(key)) }
+            }
+            if method == "execCommandApproval" { fields.set_text("command", rpc_strings(input, "command", " ")) }
+            if command && fields.text_at("command").is_empty() { fields.set_text("command", "command") }
+            if write { fields.set_text("kind", "writeStdin") }
+            let details = hostdb.record([("input", fields), ("toolName", .Str(if command { "command_execution" } else { "file_change" })),
+                ("displayName", .Str(if write { "Send terminal input" } else if command { "Run" } else { "Edit files" }))])
+            payload.set("details", details)
+            let options = decision_options(if method == "execCommandApproval" { hostdb.J.Null } else { input.clone() })
+            wire.set("options", options.clone())
+            payload.set("options", options)
+        },
+        "item/fileRead/requestApproval" | "item/tool/requestApproval" | "item/permissions/requestApproval" => {
+            let options = hostdb.J.array()
+            let details = hostdb.J.object()
+            let summary = ""
+            if method == "item/permissions/requestApproval" {
+                for (choice_id, label) in [("turn", "Allow this turn"), ("session", "Allow for session"), ("deny", "Deny")] {
+                    options.push(hostdb.record([("optionId", .string(choice_id)), ("label", .string(label))]))
+                }
+                let permissions = input.copy_at("permissions")
+                if !permissions.is_object() { return .None }
+                wire.set("permissions", permissions.clone())
+                details.set_text("toolName", "permissions")
+                details.set_text("displayName", "Permissions")
+                details.set("input", hostdb.record([("permissions", permissions)]))
+                summary = "Permissions requested"
+            } else if method == "item/fileRead/requestApproval" {
+                kind = "file_read_approval"
+                summary = "Read file"
+                details.set_text("toolName", "file_read")
+                details.set_text("displayName", summary)
+                let fields = hostdb.J.object()
+                for key in ["path", "cwd"] { fields.set_some(key, input.owned_at(key)) }
+                details.set("input", fields)
+                options = decision_options(hostdb.record([("availableDecisions", .strings(["accept", "decline", "cancel"]))]))
+            } else {
+                let name = input.owned_at("name") ?? "tool"
+                details.set_text("toolName", name)
+                details.set_some("displayName", input.owned_at("name"))
+                if input.has("input") { details.set("input", input.copy_at("input")) }
+                summary = if input.has("name") { "$name needs approval" } else { "Tool requested" }
+                options = decision_options(.Null)
+            }
+            payload.set_text("summary", input.owned_at("reason") ?? summary)
+            payload.set("details", details)
+            payload.set("options", options.clone())
+            wire.set("options", options)
+        },
+        "mcpServer/elicitation/request" => {
+            if input.text_at("serverName").is_empty() || input.text_at("message").is_empty() { return .None }
+            if !input.is_text("mode", "form") && !input.is_text("mode", "url") { return .None }
+            kind = "tool_user_input"
+            payload.set_text("summary", input.text_at("message"))
+            payload.set("details", hostdb.record([("mcpElicitation", input.clone())]))
+            wire.set_text("method", "elicitation/create")
+            if input.is_text("mode", "form") { wire.set("properties", input.copy_at("requestedSchema").copy_at("properties")) }
+        },
+        "item/tool/requestUserInput" => {
+            if input.copy_at("questions").len() == 0 { return .None }
+            kind = "tool_user_input"
+            payload.set_text("summary", "Input requested")
+            let questions = hostdb.J.array()
+            for item in input.array_at("questions")? {
+                let question = item.clone()
+                if item.array_at("options") is .Some(entries) {
+                    let choices = hostdb.J.array()
+                    for entry in entries {
+                        let choice = entry.clone()
+                        let label = entry.owned_at("label") ?? entry.text_at("optionId")
+                        if !label.is_empty() {
+                            choice.set_text("label", label)
+                            choice.set_text("optionId", label)
+                        }
+                        choices.push(move choice)
+                    }
+                    question.set("options", choices)
+                }
+                questions.push(move question)
+            }
+            wire.set("questions", questions.clone())
+            let form = hostdb.record([("questions", questions)])
+            payload.set("details", hostdb.record([("codexUserInput", form)]))
+        },
+        _ => return .None,
+    }
+    .Some(hostdb.record([("type", .Str("request.opened")), ("requestType", .Str(kind)), ("payload", payload), ("wire", wire)]).serde())
+}
+
+priv fn permission_answer(wire: hostdb.J, response: hostdb.J) -> Option<(str, str)> {
+    let cancelled = response.is_true("cancelled")
+    let choice = if cancelled { "deny" } else { response.owned_at("optionId")? }
+    let outcome = match choice {
+        "turn" | "session" => "accepted",
+        "deny" | "decline" => if cancelled { "cancelled" } else { "declined" },
+        _ => return .None,
+    }
+    // Never use a client-supplied permission set, even on an affirmative answer.
+    let permissions = if outcome == "accepted" { wire.copy_at("permissions") } else { hostdb.J.object() }
+    let result = hostdb.record([("permissions", permissions), ("scope", .Str(if choice == "session" { "session" } else { "turn" }))])
+    let reply = hostdb.record([("jsonrpc", .Str("2.0")), ("id", wire.copy_at("id")), ("result", result)])
+    .Some((reply.serde(), outcome))
+}
+
+priv fn rpc_form_history(wire: hostdb.J, response: hostdb.J) -> Option<hostdb.J> {
+    if response.is_true("cancelled") { return .None }
+    let questions = wire.array_at("questions")?
+    let answers = response.copy_at("answers")
+    let rows = hostdb.J.array()
+    for i in 0..questions.len() {
+        let q = questions[i]
+        if q.is_true("isSecret") { continue }
+        let id = q.owned_at("id") ?? "q$i"
+        let asked = q.text_at("question")
+        let header = q.owned_at("header") ?? q.owned_at("question") ?? id.clone()
+        let raw = for key in [id.clone(), asked.clone(), header.clone()] {
+            if answers.has(key) { break answers.copy_at(key) }
+        } else { continue }
+        let chosen = if raw.is_array() { raw.clone() } else if raw.has("answers") { raw.copy_at("answers") }
+            else if raw.has("optionIds") { raw.copy_at("optionIds") }
+            else if raw.has("optionId") { hostdb.J.Arr([raw.copy_at("optionId")]) }
+            else { hostdb.J.Arr([raw.clone()]) }
+        let selected = hostdb.J.array()
+        let custom: Vec<str> = []
+        for value in chosen.as_array() ?? [] {
+            let .Some(choice) = value.as_str() else { continue }
+            if choice.is_empty() { continue }
+            let found = for option in q.array_at("options") ?? [] {
+                if option.is_text("label", choice) {
+                    let pick = hostdb.tagged("label", choice)
+                    pick.set_some("description", option.owned_at("description"))
+                    selected.push(move pick)
+                    break true
+                }
+            } else { false }
+            if !found { custom.push(choice.to_owned()) }
+        }
+        if selected.len() == 0 && custom.is_empty() { continue }
+        let row = hostdb.record([("header", .Str(header)), ("question", .Str(asked)), ("selected", selected)])
+        if !custom.is_empty() { row.set_text("customAnswer", std.text.join(custom, "\n")) }
+        rows.push(move row)
+    }
+    if rows.len() == 0 { return .None }
+    .Some(hostdb.record([("questions", rows)]))
+}

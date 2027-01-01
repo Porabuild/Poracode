@@ -66,6 +66,12 @@ pub fn MuseClient.selected_model(c: MuseClient) -> Option<str> { c.selected_mode
 @budget(max_heap_allocs: 0)
 pub fn MuseClient.busy(c: MuseClient) -> bool { c.turn.id != 0 || c.command.is_some() }
 
+// next_event drains these queues. Only the idle pump can deliver pending goals.
+@budget(max_heap_allocs: 0)
+pub fn MuseClient.deferred_len(c: MuseClient) -> u64 {
+    if c.command.is_some() { 0 } else { c.deferred_events.len() + c.deferred.len() }
+}
+
 // Only report input that can make progress before the next read. An
 // unanswered command must await its own reply, even with deferred work.
 @budget(max_heap_allocs: 0)

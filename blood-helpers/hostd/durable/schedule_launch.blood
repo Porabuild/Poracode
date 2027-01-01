@@ -68,7 +68,7 @@ pub fn launch_schedule_run(
             req.set("cols", .Int(SHELL_COLUMNS.to_i64()))
             req.set("rows", .Int(SHELL_ROWS.to_i64()))
             if input.project_id is .Some(pid) { req.set_text("projectId", pid) }
-            match supervisor.call(.StartShell { request: req, command: input.prompt.clone(), marker }) {
+            match supervisor.call_locked(.StartShell { request: req, command: input.prompt.clone(), marker }) {
                 .Ok(_) => .Ok(.Some(sid)),
                 .ReplyError { message } => .Err(LaunchError { stop_reason: "launch-failed", message, unanswered: false }),
                 .Unanswered { message } => .Err(LaunchError { stop_reason: "launch-unanswered", message, unanswered: true }),
@@ -84,7 +84,7 @@ pub fn launch_schedule_run(
                     payload.set_text("prompt", input.prompt)
                     payload.set_text("source", "schedule")
                     payload.set_text("scheduleRunId", run_id)
-                    let reply = supervisor.call(.SendThreadInput { payload })
+                    let reply = supervisor.call_locked(.SendThreadInput { payload })
                     return match reply {
                         .Ok(_) => .Ok(.None),
                         .ReplyError { message } => {
@@ -98,7 +98,7 @@ pub fn launch_schedule_run(
                                 start_p.set("unattended", .Bool(true))
                                 start_p.set_text("scheduleId", schedule.owned_at("id") ?? "")
                                 start_p.set_text("scheduleRunId", run_id)
-                                match supervisor.call(.StartThread { payload: start_p }) {
+                                match supervisor.call_locked(.StartThread { payload: start_p }) {
                                     .Ok(_) => .Ok(.None),
                                     .ReplyError { message: m2 } => .Err(LaunchError { stop_reason: "launch-failed", message: m2, unanswered: false }),
                                     .Unanswered { message: m2 } => .Err(LaunchError { stop_reason: "launch-unanswered", message: m2, unanswered: true }),
@@ -124,7 +124,7 @@ pub fn launch_schedule_run(
             start_p.set("startedAtMs", .Int(now_ms.to_i64()))
             if input.project_id is .Some(pid) { start_p.set_text("projectId", pid) }
             if input.repositories is .Some(repos) { start_p.set("repositories", repos.clone()) }
-            match supervisor.call(.StartThread { payload: start_p }) {
+            match supervisor.call_locked(.StartThread { payload: start_p }) {
                 .Ok(_) => .Ok(.None),
                 .ReplyError { message } => .Err(LaunchError { stop_reason: "launch-failed", message, unanswered: false }),
                 .Unanswered { message } => .Err(LaunchError { stop_reason: "launch-unanswered", message, unanswered: true }),

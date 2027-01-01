@@ -17,17 +17,21 @@ pub struct ServerContext {
     pub host_root_id: str = ""
     pub fencing_epoch: u64 = 0
     pub web: Option<hostd_media.StaticWeb> = .None
+    pub trusted_proxies: Vec<ProxyNetwork> = []
     pub relay_hop: Option<str> = .None
     pub relay_binding: Option<hostd_transport.RelayBinding> = .None
     pub secret_storage_key: Option<str> = .None
     pub checkpoint_writers: std.sync.Shared<std.sync.Mutex<Set<str>>> = std.sync.Shared.new_mutex(Set.new<str>())
     pub editor_lock: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+    pub rss: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
     pub requests_total: std.sync.Shared<std.sync.Mutex<u64>>
     pub ws_active: std.sync.Shared<std.sync.Mutex<u64>>
     pub shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    pub history_stamps: std.sync.Shared<std.sync.Mutex<Vec<(str, str, str)>>> = std.sync.Shared.new_mutex<Vec<(str, str, str)>>([])
     pub oauth_rate: std.sync.Shared<std.sync.Mutex<Vec<(str, u64)>>>
     pub auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>
     pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
+    pub catalog_reader: std.sync.Shared<std.sync.Mutex<Option<hostdb.Db>>> = std.sync.Shared.new_mutex<Option<hostdb.Db>>(.None)
     pub db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
     pub settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>
     pub uploads: std.sync.Shared<std.sync.Mutex<hostd_media.UploadManager>>
@@ -47,7 +51,7 @@ pub struct ServerContext {
     pub supervisor_hook: hostd_repositories.SupervisorHook = .Unavailable
     pub app_controls: Option<std.sync.Shared<std.sync.Mutex<hostd_app_controls.AppControlsState>>> = .None
     pub computer_use_env: hostd_computer_use.ComputerUseEnvSnapshot = hostd_computer_use.ComputerUseEnvSnapshot {}
-    pub computer_use_vision: Option<std.sync.Shared<std.sync.Mutex<hostd_computer_use.ComputerUseVisionStore>>> = .None
+    pub computer_use: Option<hostd_computer_use.ComputerUseHandle> = .None
     pub experimental_runtime_json: Option<str> = .None
 }
 
@@ -78,18 +82,22 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         host_root_id: ctx.host_root_id.clone(),
         fencing_epoch: ctx.fencing_epoch,
         web: ctx.web.clone(),
+        trusted_proxies: ctx.trusted_proxies.clone(),
         relay_hop: ctx.relay_hop.clone(),
         relay_binding: if ctx.relay_binding is .Some(rb) { .Some(rb.clone_binding()) } else { .None },
         secret_storage_key: ctx.secret_storage_key.clone(),
         checkpoint_writers: ctx.checkpoint_writers.share(),
         editor_lock: ctx.editor_lock.share(),
+        rss: ctx.rss.share(),
         requests_total: ctx.requests_total.share(),
         ws_active: ctx.ws_active.share(),
         shutdown: ctx.shutdown.share(),
+        history_stamps: ctx.history_stamps.share(),
         oauth_rate: ctx.oauth_rate.share(),
         auth: ctx.auth.share(),
         bus: ctx.bus.share(),
         db: ctx.db.share(),
+        catalog_reader: ctx.catalog_reader.share(),
         settings: ctx.settings.share(),
         uploads: ctx.uploads.share(),
         file_media: ctx.file_media.share(),
@@ -108,7 +116,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         supervisor_hook: ctx.supervisor_hook,
         app_controls: if ctx.app_controls is .Some(ac) { .Some(ac.share()) } else { .None },
         computer_use_env: ctx.computer_use_env.clone(),
-        computer_use_vision: if ctx.computer_use_vision is .Some(v) { .Some(v.share()) } else { .None },
+        computer_use: if ctx.computer_use is .Some(v) { .Some(v.share()) } else { .None },
         experimental_runtime_json: ctx.experimental_runtime_json.clone(),
     }
 }
@@ -117,12 +125,15 @@ pub fn ServerContext.release(move ctx: ServerContext) needs { hostd_device_works
     std.sync.Shared.release_mutex(move ctx.schedule_state)
     std.sync.Shared.release_mutex(move ctx.checkpoint_writers)
     std.sync.Shared.release_mutex(move ctx.editor_lock)
+    std.sync.Shared.release_mutex(move ctx.rss)
     std.sync.Shared.release_mutex(move ctx.requests_total)
     std.sync.Shared.release_mutex(move ctx.ws_active)
     std.sync.Shared.release_mutex(move ctx.shutdown)
+    std.sync.Shared.release_mutex(move ctx.history_stamps)
     std.sync.Shared.release_mutex(move ctx.oauth_rate)
     std.sync.Shared.release_mutex(move ctx.auth)
     std.sync.Shared.release_mutex(move ctx.bus)
+    std.sync.Shared.release_mutex(move ctx.catalog_reader)
     std.sync.Shared.release_mutex(move ctx.db)
     std.sync.Shared.release_mutex(move ctx.settings)
     std.sync.Shared.release_mutex(move ctx.uploads)
@@ -142,8 +153,8 @@ pub fn ServerContext.release(move ctx: ServerContext) needs { hostd_device_works
         .Some(ac) => std.sync.Shared.release_mutex(move ac),
         .None => (),
     }
-    match move ctx.computer_use_vision {
-        .Some(v) => std.sync.Shared.release_mutex(move v),
+    match move ctx.computer_use {
+        .Some(v) => hostd_computer_use.ComputerUseHandle.release(move v),
         .None => (),
     }
 }
@@ -180,7 +191,18 @@ pub fn environment_descriptor_json(ctx: ServerContext) -> str {
     std.bytes.Bytes.into_str_lossy(move out)
 }
 
-pub fn metrics_json(ctx: ServerContext, now_ms: u64) -> str {
+priv fn metrics_helpers(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed != "{}" && hostdb.read_json(trimmed) is .Some(helpers) {
+        if !helpers.is_object() || helpers.has("hostd") { return trimmed }
+        if helpers.len() > 0 {
+            return "${trimmed[0..trimmed.len() - 1]},\"hostd\":${hostd_core.hello_json()}}"
+        }
+    }
+    "{\"hostd\":${hostd_core.hello_json()}}"
+}
+
+pub fn metrics_json(ctx: ServerContext, now_ms: u64) -> str needs { hostd_transport.NetNative } {
     let uptime_ms = now_ms.saturating_sub(ctx.started_ms)
     let reqs = ctx.requests_total.with_mutex { mut a => a }
     let ws = ctx.ws_active.with_mutex { mut a => a }
@@ -190,8 +212,11 @@ pub fn metrics_json(ctx: ServerContext, now_ms: u64) -> str {
         retained = b.entries.len()
         last_seq = b.current_seq()
     } }
+    let current = hostd_transport.NetNative.process_rss()
+    let rss = if current > 0 { current } else { ctx.rss.with_mutex { mut bytes => bytes } }
+    let helpers = metrics_helpers(ctx.helpers_json)
     let up_sec = uptime_ms / 1000
-    "{\"ok\":true,\"uptimeMs\":$uptime_ms,\"ownerGeneration\":${hostd_core.json_escape(ctx.owner_generation)},\"requestsTotal\":$reqs,\"helpers\":${ctx.helpers_json},\"schemaVersion\":${ctx.schema_version},\"dbSchemaVersion\":${ctx.schema_version},\"activeWebSocketConnections\":$ws,\"websocketConnections\":$ws,\"wsConnections\":$ws,\"process\":{\"uptimeSeconds\":$up_sec,\"rssBytes\":0,\"heapUsedBytes\":0},\"remote\":{\"activeWebSocketClients\":$ws,\"eventBufferEntries\":$retained,\"lastEventSeq\":$last_seq}}"
+    "{\"ok\":true,\"uptimeMs\":$uptime_ms,\"ownerGeneration\":${hostd_core.json_escape(ctx.owner_generation)},\"requestsTotal\":$reqs,\"helpers\":$helpers,\"schemaVersion\":${ctx.schema_version},\"dbSchemaVersion\":${ctx.schema_version},\"activeWebSocketConnections\":$ws,\"websocketConnections\":$ws,\"wsConnections\":$ws,\"process\":{\"uptimeSeconds\":$up_sec,\"rssBytes\":$rss,\"heapUsedBytes\":0},\"remote\":{\"activeWebSocketClients\":$ws,\"eventBufferEntries\":$retained,\"lastEventSeq\":$last_seq}}"
 }
 
 pub fn is_relay_hop(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool) -> bool
@@ -241,6 +266,10 @@ priv fn oauth_rate_key(ctx: ServerContext, req: hostd_transport.HttpRequest, is_
     if is_relay_hop(ctx, req, is_loopback) {
         let fwd = (req.header("x-forwarded-for") ?? "").trim()
         return if !fwd.is_empty() { fwd } else { "relay:legacy" }
+    }
+    if trusted_peer(ctx.trusted_proxies, peer_ip) {
+        let raw = req.header("x-forwarded-for") ?? ""
+        if forwarded_client(ctx.trusted_proxies, raw) is .Some(client) { return client.clone() }
     }
     if is_loopback { return "direct:loopback" }
     if !peer_ip.is_empty() { return peer_ip.clone() }
@@ -385,8 +414,9 @@ pub fn handle_oauth_token(ctx: ServerContext, req: hostd_transport.HttpRequest, 
                 scope_arr.push_str(hostd_core.json_escape(granted[i]))
             }
             let scopes_json = std.bytes.Bytes.into_str_lossy(move scope_arr)
-            let exp_at = hostd_core.json_escape(hostd_core.now_iso(now_ms + ex.expires_in * 1000))
-            let json = "{\"tokenType\":\"Bearer\",\"accessToken\":${hostd_core.json_escape(access_out)},\"refreshToken\":${hostd_core.json_escape(refresh_out)},\"expiresAt\":$exp_at,\"expiresIn\":${ex.expires_in},\"sessionId\":${hostd_core.json_escape(ex.session_id)},\"scopes\":[$scopes_json]}"
+            let exp_at = hostd_core.json_escape(hostd_core.now_iso(ex.expires_at_ms))
+            let refresh_at = hostd_core.json_escape(hostd_core.now_iso(ex.refresh_expires_at_ms))
+            let json = "{\"tokenType\":\"Bearer\",\"accessToken\":${hostd_core.json_escape(access_out)},\"refreshToken\":${hostd_core.json_escape(refresh_out)},\"expiresAt\":$exp_at,\"refreshTokenExpiresAt\":$refresh_at,\"expiresIn\":${ex.expires_in},\"sessionId\":${hostd_core.json_escape(ex.session_id)},\"scopes\":[$scopes_json]}"
             hostd_transport.json_response(200, json, req.keep_alive)
         },
         .Err(err) => hostd_transport.error_response(err.status, err.code, err.message, req.keep_alive)

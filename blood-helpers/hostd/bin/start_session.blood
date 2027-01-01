@@ -26,7 +26,8 @@ priv fn start_session(
     mut svc: supervisor_host_providers.ThreadSessionService, job: hostd_repositories.SupervisorRequest,
     mut ex: Executor, recovery: hostd_execd_recovery.ExecdClientConfig
 ) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
-    needs { hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, hostdb.custody.Files, std.sys.Fs, hostd_core.CryptoNative, hostd_core.SignalNative, std.sys.Clock, std.sys.Process, provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native } {
+    let delegated = job.procedure == "startDelegation"
     let login = job.procedure == "startAdminLogin"
     let agent = !login && job.procedure != "startShell"
     let body = job.payload
@@ -52,6 +53,10 @@ priv fn start_session(
         return .Err(invalid("worktreePath is required."))
     }
     let (launch, create) = if agent { thread_launch(ctx, tid, body)? } else { (body.clone(), false) }
+    if delegated {
+        if !create { return .Err(invalid("Delegations cannot reopen saved threads.")) }
+        bind_delegation(ctx, owner, tid, mut launch)?
+    }
     if agent {
         let saved_config = launch.copy_at("config")
         let requested_config = body.copy_at("config")
@@ -62,7 +67,10 @@ priv fn start_session(
         }
     }
     let loc = launch.copy_at("projectLocation")
-    let cwd = launch.owned_at("worktreePath") ?? loc.owned_at("path") ?? ""
+    let cwd = launch.owned_at("worktreePath") ?? loc.owned_at("path") ?? loc.owned_at("uncPath") ?? ""
+    let config = structured_config(launch, body, create)
+    let target: Option<DistributionLaunch> = if agent { distribution_launch(loc, config, cwd, owner.search.is_windows)? } else { .None }
+    let distro: Option<str> = if target is .Some(t) { cwd = t.host.clone(); .Some(t.distro.clone()) } else { Option<str>.None }
     if !agent && body.is_true("startInHome") { cwd = owner.search.home_dir.clone() ?? "" }
     if !std.path.is_abs_in(std.path.host_flavor(), cwd) || cwd.contains("\0") { return .Err(invalid("Invalid project location.")) }
     let structured = agent && launch.str_at("presentationMode") == .Some("gui")
@@ -87,9 +95,40 @@ priv fn start_session(
         cwd = real_directory(cwd)?
         if !verify_checkout(ctx, mut owner, mut pipes, job, launch, cwd)? { return .Ok(.None) }
     }
+    let settings = if agent { read_launch_settings(ctx)? } else { hostdb.J.Null }
+    let surface: supervisor_host_providers.LaunchSurface = if node { .Sidecar } else if structured { .Structured } else { .Terminal }
+    let profile = if agent { resolve_launch_profile(ctx, svc, tid, kind, launch, settings, distro, surface, mut config)? }
+        else { supervisor_host_providers.LaunchProfile {} }
+    if profile.cwd is .Some(fixed) {
+        if target is .Some(t) {
+            let .Some(selected) = distribution_launch(loc, config, fixed, owner.search.is_windows)? else { return .Err(invalid_tree()) }
+            if selected.distro != t.distro { return .Err(invalid_tree()) }
+            cwd = real_directory(selected.host)?
+            target = .Some(selected)
+        } else { cwd = real_directory(fixed)? }
+    }
+    if delegated {
+        let parent = launch.text_at("parentThreadId")
+        if !(owner.sessions.get_view("session:$parent") is .Some(live) && live.cwd == cwd) {
+            return .Err(invalid("Delegated checkout differs from the active parent."))
+        }
+        profile.hook = false
+        for key in ["PORACODE_HOOK_URL", "PORACODE_HOOK_SECRET", "PORACODE_HOOK_PROTOCOL_VERSION"] { let _ = profile.env.remove(key) }
+    }
+    let runtime_cwd = if target is .Some(t) { t.linux.clone() } else { cwd.clone() }
     let program = if node {
         let .Some(exe) = owner.options.node else { return .Err(failed("Sidecar executable unavailable.")) }
         exe.clone()
+    } else if target.is_some() {
+        if profile.binary is .Some(exe) { exe.clone() }
+        else if supervisor_host_providers.find_capability(kind) is .Some(spec) && spec.binaries.get_cloned(0) is .Some(binary) { binary }
+        else { return .Err(failed("No WSL executable configured.")) }
+    } else if profile.binary is .Some(exe) {
+        if (exe.contains("/") || exe.contains("\\")) && !std.path.is_abs_in(std.path.host_flavor(), exe) {
+            return .Err(invalid("Profile executables must be absolute paths or command names."))
+        }
+        let .Some(binary) = resolve_command(owner.search, exe) else { return .Err(failed("Profile executable unavailable.")) }
+        binary
     } else if agent || login {
         let .Some(binary) = agent_command(owner.search, kind) else { return .Err(failed("Agent is not installed.")) }
         binary
@@ -101,50 +140,86 @@ priv fn start_session(
         } else { resolve_command(owner.search, "bash") ?? "/bin/sh" }
     } else { owner.options.shell.clone() }
     let .Some(instance) = oscrypto.uuid() else { return .Err(failed("Failed to allocate terminal identity.")) }
-    let session = Session { login, login_until: if login { hostd_core.now_unix_ms() + 600000 } else { 0 }, schedule_run: job.schedule_run.clone(), thread: tid.clone(), project: launch.owned_at("projectId") ?? "", cwd: cwd.clone(),
+    let session = Session { agent_kind: kind.clone(), login, login_until: if login { hostd_core.now_unix_ms() + 600000 } else { 0 }, schedule_run: job.schedule_run.clone(), thread: tid.clone(), project: launch.owned_at("projectId") ?? "", cwd: cwd.clone(),
+        delegated, controlled: job.procedure == "startControlledRun",
+        // Only a private run has had its source files copied into thread storage.
+        segments: if job.procedure == "startControlledRun" { body.copy_at("segments") } else { .Null },
+        user_item: body.owned_at("userMessageItemId") ?? "",
         ticket: job.id, deadline: job.deadline, sidecar: node, resumed: resume.is_some(), instance, cols: cols.to_u64(), rows: rows.to_u64(), structured, agent, prompt }
     let cmd = std.sys.command(program)
     cmd.cwd = cwd.clone()
-    cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
+
     // A failed admission must not leave the draft marked as a saved session.
     let saved = false
     let admitted = false
     defer {
+        if agent && !admitted {
+            revoke_controls(ctx, tid)
+            revoke_cu(ctx, tid, hostd_core.now_unix_ms())
+            supervisor_host_providers.discard_launch_files(profile)
+        }
         if saved && !admitted { hostd_http_v3.discard_new_thread(ctx, tid, launch.text_at("projectId"), launch.text_at("worktreePath")) }
     }
+    if agent {
+        if profile.mcp { add_launch_servers(ctx, mut session, launch, body, settings, mut profile, target.is_some())? }
+        if supervisor_host_providers.prepare_launch_relays(mut profile, kind, ctx.root, owner.options.relay, surface,
+            target.is_some()) is .Err(err) { return .Err(failed(err)) }
+        let helpers = owner.options.helpers_dir.clone()
+        if helpers.is_none() && owner.options.image is .Some(image) && hello.resources_dir(image) is .Some(root) {
+            helpers = .Some(hostd_core.join_host(root, "wsl-helpers"))
+        }
+        if supervisor_host_providers.attach_launch_assets(mut profile, ctx.root, kind, helpers,
+            owner.options.hook_binary, structured) is .Err(err) { return .Err(failed(err)) }
+        session.launch_relays = profile.relays.clone()
+        if supervisor_host_providers.prepare_launch(mut profile, ctx.root, owner.options.home, cwd, kind,
+            surface, target.is_some(), mut config) is .Err(msg) { return .Err(invalid(msg)) }
+        session.launch_file = profile.launch_file.clone()
+    }
     if structured {
-        let config = structured_config(launch, body, create)
+        let .Some(stream_password) = oscrypto.uuid() else { return .Err(failed("Cannot initialize provider stream.")) }
         session.before = config.clone()
         if node {
             let .Some(entry) = owner.options.entry else { return .Err(failed("Sidecar entry unavailable.")) }
             cmd.args = [entry.clone()]
-            let env: Map<str, str> = Map.new()
-            if owner.options.electron { env.insert("ELECTRON_RUN_AS_NODE", "1") }
-            cmd.env = .Some(provider_child.environment(env, owner.search.inherited_env, .None))
-            session.opening = supervisor_host_providers.sidecar_open(session.instance, tid, config, kind, cwd, resume)
+            if owner.options.electron { profile.env.insert("ELECTRON_RUN_AS_NODE", "1") }
+            session.opening = match supervisor_host_providers.profile_sidecar_open(profile, session.instance,
+                tid, config, kind, runtime_cwd, resume, distro) {
+                .Ok(open) => open,
+                .Err(msg) => return .Err(invalid(msg)),
+            }
         } else {
-            let .Some(args) = supervisor_host_providers.structured_args(kind) else { return .Err(failed("Structured transport unavailable.")) }
-            cmd.args = args
-            cmd.env = .Some(provider_child.environment(supervisor_host_providers.structured_env(kind), owner.search.inherited_env, .None))
+            cmd.args = profile.args.clone()
+            supervisor_host_providers.inject_stream_password(kind, stream_password, mut profile.env)
         }
-        if create { save_launch(ctx, tid, launch)?; saved = true }
+        if !node && target is .Some(t) { wrap_distribution(t, owner.search, mut cmd, mut profile.env, program)? }
+        else { cmd.env = .Some(provider_child.environment(profile.env, owner.search.inherited_env, .None)) }
+        if create && !delegated { save_launch(ctx, tid, launch)?; saved = true }
         let (_, init) = match svc.open_session(supervisor_host_providers.LiveSessionRequest {
-            thread_id: tid.clone(), worktree_path: cwd.clone(), agent_kind: kind.clone(), command: program.clone(),
+            thread_id: tid.clone(), worktree_path: runtime_cwd.clone(), agent_kind: kind.clone(), command: cmd.program.clone(),
+            read_only: config.is_text("approvalPolicy", "read-only"),
             sidecar: node, remote_session_id: resume.clone(),
             model: config.owned_at("model") ?? "default", now_ms: hostd_core.now_unix_ms(),
         }) {
             .Ok(pair) => pair,
             .Err(e) => return .Err(hostd_repositories.domain_err(e.status, e.code, e.message)),
         }
-        session.immediate = !node && init.is_none()
-        if node { let _ = queue_frame(mut session, supervisor_host_providers.sidecar_hello(svc.runtime.config.client_version)) }
-        if init is .Some(line) { if !queue_frame(mut session, line) { return .Err(failed("Input queue full.")) }; session.ack_until = session.input.len() }
+        session.stream = svc.provider_stream(tid, stream_password, profile.servers, config)
+        session.immediate = !node && init.is_none() && session.stream.is_none()
+        let first: Option<str> = if node { .Some(supervisor_host_providers.sidecar_hello(svc.runtime.config.client_version)) }
+            else { init.clone() }
+        if first is .Some(line) {
+            if !queue_frame(mut session, line) {
+                if svc.active_generation(tid) is .Some(gen) { let _ = svc.stop(tid, gen) }
+                return .Err(failed("Input queue full."))
+            }
+            if !node { session.ack_until = session.input.len() }
+        }
     } else {
+        if agent { session.before = launch.copy_at("config") }
         let .Some(journal) = recovery.recovery else { return .Err(failed("PTY executor unavailable.")) }
-        let env: Map<str, str> = Map.new()
-        for (k,v) in owner.search.inherited_env { env.insert(k.clone(), v.clone()) }
-        env.insert("TERM", "xterm-256color")
-        let args: Vec<str> = []
+        let env = if target.is_some() { terminal_environment(profile.env, [], false) }
+            else { terminal_environment(profile.env, owner.search.inherited_env, owner.search.is_windows) }
+        let args = profile.args.clone()
         if login {
             let .Some(arguments) = supervisor_host_providers.login_args(kind) else { return .Err(invalid("Unsupported login.")) }
             args = arguments
@@ -157,18 +232,34 @@ priv fn start_session(
                 else { ["-e", "-c", "exec </dev/null\n$script"] }
             session.prompt = ""
         }
-        let spec = match svc.runtime.execd.admit_launch(tid, program, cwd, args, env, cols, rows) {
+        cmd.args = args
+        if target is .Some(t) { wrap_distribution(t, owner.search, mut cmd, mut env, program)? }
+        let spec = match svc.runtime.execd.admit_launch(tid, cmd.program, cmd.cwd, cmd.args, env, cols, rows) {
             .Ok(admitted) => admitted,
             .Err(msg) => return .Err(invalid(msg)),
         }
         let .Some(request) = hostdb.read_json(spec.to_exec_json().encode()) else { return .Err(invalid("Invalid launch.")) }
-        if create { save_launch(ctx, tid, launch)?; saved = true }
+        // The general executor filter strips inherited hook secrets. Restore
+        // only the selected host's own ingress grant after admission.
+        if profile.hook && target.is_none() && profile.env.contains("PORACODE_HOOK_URL") && ctx.hook_secret is .Some(secret) {
+            let trusted = request.copy_at("env")
+            trusted.set_text("PORACODE_HOOK_SECRET", secret)
+            request.set("env", move trusted)
+        }
+        if create && !delegated { save_launch(ctx, tid, launch)?; saved = true }
         if agent {
             let query = hostdb.record([("threadId", .Str(tid.clone()))])
             let .Ok(baseline) = ctx.db.with_mutex { mut db => db.exec_op_code("read_terminal_baseline", move query) }
                 else { return .Err(failed("Terminal history unavailable.")) }
             session.tail = saved_tail(baseline)
             session.cursor = baseline.unsigned_at("toCursor") ?? 0
+            let columns = hostdb.writes.requested_changes(baseline.get("columnChanges"))
+            session.widths.record_changes(baseline.int_at("fromCursor") ?? 0, session.cursor.to_i64(), columns)
+            if baseline.array_at("generationBoundaries") is .Some(items) { session.boundaries = items.to_vec() }
+            if session.cursor > 0 {
+                hostdb.writes.append_boundary(mut session.boundaries, hostdb.record([("fromCursor", .unsigned(session.cursor)),
+                    ("generation", .string(session.instance))]))
+            }
         }
         session.root = ex.root.clone()
         if executor_admit(mut ex, journal, mut session, move request) is .Err(_) { return .Err(failed("PTY launch not admitted.")) }
@@ -208,4 +299,48 @@ priv fn scheduled_powershell(script: str) -> str {
     command.push(encoded)
     command.push(r#"'))) } catch { $_ | Out-String | Write-Host -NoNewline; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }; exit $LASTEXITCODE"#)
     command
+}
+
+// The executor takes a map rather than a process environment block. Match
+// provider_child's native merge, including deterministic duplicate spelling.
+priv fn terminal_environment(profile: Map<str, str>, inherited: [(str, str)], windows: bool) -> Map<str, str> {
+    let result: Map<str, str> = Map.new()
+    let original: Map<str, str> = Map.new()
+    for (name, value) in inherited {
+        if name.is_empty() || name.contains("=") { continue }
+        if windows {
+            let key = std.text.upper(name)
+            if original.get_view(key) is .Some(previous) { let _ = result.remove(previous) }
+            original.insert(key, name.clone())
+        }
+        result.insert(name.clone(), value.clone())
+    }
+    let keys = profile.keys()
+    keys.sort()
+    for name in keys {
+        let .Some(value) = profile.get_view(name) else { continue }
+        if windows {
+            let key = std.text.upper(name)
+            if original.get_view(key) is .Some(previous) { let _ = result.remove(previous) }
+            original.insert(key, name.clone())
+        }
+        result.insert(name.clone(), value.to_owned())
+    }
+    if windows && original.get_view("TERM") is .Some(previous) { let _ = result.remove(previous) }
+    result.insert("TERM", "xterm-256color")
+    result
+}
+
+test "Windows terminal environment preserves profile precedence across case variants" {
+    let profile: Map<str, str> = Map.new()
+    profile.insert("PATH", "profile")
+    profile.insert("SERVICE_API_KEY", "")
+    profile.insert("term", "old")
+    let base: [(str, str)] = [("Path", "inherited"), ("Service_API_Key", "ambient"), ("Term", "inherited"), ("other", "ok")]
+    let win = terminal_environment(profile, base, true)
+    assert win.len() == 4 && win.get_view("PATH") == .Some("profile") && !win.contains("Path")
+    assert win.get_view("SERVICE_API_KEY") == .Some("") && !win.contains("Service_API_Key")
+    assert win.get_view("TERM") == .Some("xterm-256color") && !win.contains("term")
+    let posix = terminal_environment(profile, base, false)
+    assert posix.contains("Path") && posix.contains("PATH") && posix.contains("Term") && posix.contains("term")
 }

@@ -1,0 +1,124 @@
+namespace supervisor_host_providers
+
+priv fn pending_event(mut adapter: LiveProviderAdapter, line: str) -> hostdb.J {
+    let .Ok(events) = adapter.feed_inbound_line(line, 100) else { assert false; return .Null }
+    assert adapter.outbound.is_none() && events.len() == 1
+    let event = hostdb.read_json(events[0]) ?? .Null
+    assert event.is_text("type", "request.opened")
+    event
+}
+
+test "stream permissions defer to users and preserve edits without retaining private suggestions" {
+    let adapter = LiveProviderAdapter { lane: .ClaudeStreamJson }
+    let raw = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"path":"a"},"permission_suggestions":[{"secret":"never"}],"blocked_path":"a"}}"#
+    let event = pending_event(mut adapter, raw)
+    let route = event.copy_at("wire")
+    assert !event.serde().contains("never") && event.is_text("requestType", "tool_call_approval")
+    assert event.copy_at("payload").copy_at("details").is_text("blockedPath", "a")
+    assert request_answer(route, hostdb.tagged("optionId", "unknown")).is_none()
+    let answer = hostdb.tagged("optionId", "allow")
+    let .Some((original, _)) = request_answer(route, answer) else { assert false; return }
+    assert original.contains(r#""updatedInput":{"path":"a"}"#)
+    answer.set("updatedInput", hostdb.tagged("path", "b"))
+    let .Some((edited, _)) = request_answer(route, answer) else { assert false; return }
+    let expected = r#"{"type":"control_response","response":{"request_id":"r","subtype":"success","response":{"behavior":"allow","updatedInput":{"path":"b"}}}}"#
+    assert (hostdb.read_json(edited) ?? .Null).same(hostdb.read_json(expected) ?? .Null)
+    answer.set("cancelled", .Bool(true))
+    let .Some((cancel, outcome)) = request_answer(route, answer) else { assert false; return }
+    assert outcome == "cancelled" && cancel.contains(r#""behavior":"deny""#) && !cancel.contains("updatedInput")
+    let .Ok(events) = adapter.feed_inbound_line(r#"{"type":"control_cancel_request","request_id":"r"}"#, 101) else { assert false; return }
+    assert events.len() == 1 && events[0].contains("withdraw_request")
+    assert adapter.feed_inbound_line(r#"{"type":"control_request","request_id":"u","request":{"subtype":"unknown"}}"#, 102).is_ok()
+    assert (adapter.outbound ?? "").contains("Unsupported control request subtype")
+}
+
+test "extension dialogs keep independent ids, input forms, choices, timeout and explicit cancellation" {
+    let adapter = LiveProviderAdapter { lane: .PiJsonl }
+    let event = pending_event(mut adapter, r#"{"type":"extension_ui_request","id":"a","method":"confirm","title":"OK?","timeout":50}"#)
+    let route = event.copy_at("wire")
+    assert route.unsigned_at("expires") == .Some(150)
+    assert event.copy_at("payload").copy_at("options").len() == 2
+    let selection = pending_event(mut adapter, r#"{"type":"extension_ui_request","id":"b","method":"select","options":["blue","red"]}"#)
+    let pick = selection.copy_at("wire")
+    assert request_answer(pick, hostdb.tagged("optionId", "green")).is_none()
+    let .Some((line, _)) = request_answer(pick, hostdb.tagged("optionId", "blue")) else { assert false; return }
+    assert line == r#"{"type":"extension_ui_response","id":"b","value":"blue"}"#
+    for input in [r#"{"answers":{"a":{"answers":["yes"]}}}"#,r#"{"optionIds":["yes"]}"#,r#"{"optionId":"yes"}"#,"true"] {
+        let reply = hostdb.read_json(input) ?? .Null
+        let .Some((response, status)) = request_answer(route, reply) else { assert false; return }
+        assert status == "accepted" && response == r#"{"type":"extension_ui_response","id":"a","confirmed":true}"#
+        assert form_history(route, reply).is_some()
+    }
+    let .Some((no, status)) = request_answer(route, .Bool(false)) else { assert false; return }
+    assert status == "declined" && no.contains(r#""confirmed":false"#)
+    let .Some((cancel, _)) = request_answer(route, hostdb.record([("cancelled", .Bool(true)), ("optionId", .Str("yes"))])) else { assert false; return }
+    assert cancel.contains(r#""cancelled":true"#) && !cancel.contains("confirmed")
+    for method in ["input", "editor"] {
+        let msg = hostdb.record([("id", .Str("q")), ("type", .Str("extension_ui_request")), ("method", .string(method))])
+        let event = pending_event(mut adapter, msg.serde())
+        let reply = hostdb.read_json(r#"{"answers":{"q":["text"]}}"#) ?? .Null
+        let .Some((result, _)) = request_answer(event.copy_at("wire"), reply) else { assert false; return }
+        assert result.contains(r#""value":"text""#)
+    }
+    let .Ok(events) = adapter.feed_inbound_line(r#"{"type":"extension_ui_request","method":"notify","message":"note","notifyType":"error"}"#, 200) else { assert false; return }
+    assert events.len() == 1 && events[0].contains("error") && events[0].contains("note")
+}
+
+test "ACP questions and approvals preserve request identity and reject bad session and option ids" {
+    let adapter = LiveProviderAdapter { lane: .AcpGeneric, remote_session_id: .Some("sid") }
+    let line = r#"{"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"sessionId":"sid","toolCall":{"title":"AskUserQuestion","rawInput":{"questions":[{"question":"Pick","options":[{"optionId":"one","label":"First"}]}]}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]}}"#
+    let ask = pending_event(mut adapter, line)
+    assert ask.is_text("requestType", "tool_user_input")
+    let route = ask.copy_at("wire")
+    let reply = hostdb.read_json(r#"{"answers":{"0":{"answers":["one"]}}}"#) ?? .Null
+    let .Some((result, _)) = request_answer(route, reply) else { assert false; return }
+    assert result.contains(r#""answers":{"0":"First"}"#) && result.contains(r#""optionId":"allow""#)
+    assert (form_history(route, reply) ?? .Null).serde().contains("First")
+    let .Some((cancel, _)) = request_answer(route, hostdb.tagged("action", "cancel")) else { assert false; return }
+    assert cancel.contains("cancelled") && !cancel.contains("allow")
+    let bare = r#"{"jsonrpc":"2.0","id":"9","method":"session/request_permission","params":{"toolCall":{"title":"Pick"},"options":[{"optionId":"a"},{"optionId":"b"}]}}"#
+    let options = pending_event(mut adapter, bare).copy_at("wire")
+    assert request_answer(options, hostdb.tagged("optionId", "unlisted")).is_none()
+    let .Some((selected, _)) = request_answer(options, hostdb.tagged("optionId", "b")) else { assert false; return }
+    assert selected.contains(r#""id":"9""#) && selected.contains(r#""optionId":"b""#)
+    let bad = line.replace("sid", "other")
+    let .Ok(events) = adapter.feed_inbound_line(bad, 101) else { assert false; return }
+    assert events.is_empty() && (adapter.outbound ?? "").contains("-32602")
+    let parsed = text_questions("1. [question] Pick (multi)\n[topic] Test\n[option] A")
+    assert parsed.len() == 1 && parsed.at(0) is .Some(q) && q.is_true("multiSelect") && q.is_text("header", "Test")
+}
+
+test "ACP approval arguments come only from the same active call and prefer the requested command" {
+    let adapter = LiveProviderAdapter { lane: .AcpGeneric, remote_session_id: .Some("sid") }
+    let report = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid","update":{"sessionUpdate":"tool_call","kind":"execute","toolCallId":"a","rawInput":{"command":"ls","cwd":"/work"}}}}"#
+    let .Ok(started) = adapter.feed_inbound_line(report, 1) else { assert false; return }
+    assert started.len() == 1 && started[0].contains("command_update")
+    let line = r#"{"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"sessionId":"sid","toolCall":{"title":"Bash","toolCallId":"a"},"options":[{"optionId":"allow","kind":"allow_once"}]}}"#
+    let ask = pending_event(mut adapter, line)
+    assert ask.is_text("requestType", "command_execution_approval")
+    let input = ask.copy_at("payload").copy_at("details").copy_at("input")
+    assert input.is_text("command", "ls") && input.is_text("cwd", "/work")
+    let other = pending_event(mut adapter, line.replace(r#""a""#, r#""b""#))
+    assert other.is_text("requestType", "tool_call_approval")
+    let changed = line.replace(r#""Bash""#, r#""Run: ls","rawInput":{"command":"git","args":["status"]}"#)
+    let card = pending_event(mut adapter, changed).copy_at("payload")
+    assert card.is_text("summary", "Run command")
+    assert card.copy_at("details").copy_at("input").is_text("command", "git status")
+    let done = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}}}"#
+    assert adapter.feed_inbound_line(done, 2).is_ok() && adapter.acp_calls.is_empty()
+    assert pending_event(mut adapter, line).is_text("requestType", "tool_call_approval")
+}
+
+test "ACP tool updates retain their original item type and terminal state" {
+    let adapter = LiveProviderAdapter { lane: .AcpGeneric }
+    for (name, kind, expected) in [("Edit", "edit", "file_change"), ("mcp__test__hello", "other", "mcp_tool_call"), ("Fetch", "fetch", "tool_call")] {
+        let start = streams.object([("title", .Str(name.clone())), ("kind", .Str(kind.clone())), ("toolCallId", .Str("a"))])
+        let .Ok(.Some(opened)) = acp_update(mut adapter, "sid", start) else { assert false; return }
+        assert (hostdb.read_json(opened) ?? .Null).is_text("type", expected)
+        let done = streams.object([("toolCallId", .Str("a")), ("status", .Str("failed"))])
+        let .Ok(.Some(line)) = acp_update(mut adapter, "sid", done) else { assert false; return }
+        let event = hostdb.read_json(line) ?? .Null
+        assert event.is_text("type", expected) && event.copy_at("payload").is_text("status", "error")
+        assert adapter.acp_calls.is_empty()
+    }
+}

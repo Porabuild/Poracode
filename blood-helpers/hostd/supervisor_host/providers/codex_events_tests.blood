@@ -1,0 +1,157 @@
+namespace supervisor_host_providers
+
+test "session notifications scope streams and avoid duplicate command completion text" {
+    let a = LiveProviderAdapter { lane: .CodexJsonRpc, remote_session_id: .Some("mine") }
+    let foreign = r#"{"method":"item/agentMessage/delta","params":{"threadId":"other","turnId":"t","itemId":"i","delta":"private"}}"#
+    assert a.feed_inbound_line(foreign, 1) is .Ok(events) && events.is_empty()
+    let delta = r#"{"method":"item/commandExecution/outputDelta","params":{"threadId":"mine","itemId":"i","delta":"hello"}}"#
+    let .Ok(first) = a.feed_inbound_line(delta, 2) else { assert false; return }
+    assert first.len() == 2 && first[0].contains("command_execution") && first[1].contains("command_output")
+    let done = r#"{"method":"item/completed","params":{"threadId":"mine","turnId":"t","item":{"id":"i","type":"commandExecution","aggregatedOutput":"hello","exitCode":0}}}"#
+    let .Ok(end) = a.feed_inbound_line(done, 3) else { assert false; return }
+    assert end.len() == 1 && end[0].contains("item.completed") && !end[0].contains("hello")
+    assert (hostdb.read_json(first[0]) ?? .Null).same_at(hostdb.read_json(end[0]) ?? .Null, "itemId")
+    let message = r#"{"method":"item/completed","params":{"threadId":"mine","turnId":"t","item":{"id":"i","type":"agentMessage","text":"done"}}}"#
+    let .Ok(rows) = a.feed_inbound_line(message, 4) else { assert false; return }
+    assert rows.len() == 3 && rows[1].contains("assistant_text") && rows[1].contains("done")
+    assert !(hostdb.read_json(first[0]) ?? .Null).same_at(hostdb.read_json(rows[0]) ?? .Null, "itemId")
+}
+
+test "session notification streams preserve reasoning boundaries, MCP progress and file change counts" {
+    let a = LiveProviderAdapter { lane: .CodexJsonRpc, remote_session_id: .Some("mine") }
+    let note = r#"{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"mine","itemId":"r","summaryIndex":0,"delta":"next"}}"#
+    assert a.feed_inbound_line(note, 0) is .Ok(first) && first.len() == 2
+    let .Ok(next) = a.feed_inbound_line(note.replace(":0", ":1"), 1) else { assert false; return }
+    assert next.len() == 1 && (hostdb.read_json(next[0]) ?? .Null).is_text("delta", "\n\nnext")
+    let tool = r#"{"method":"item/started","params":{"threadId":"mine","turnId":"t","item":{"id":"m","type":"mcpToolCall","server":"codex_apps","tool":"a.b"}}}"#
+    assert a.feed_inbound_line(tool, 2) is .Ok(start) && start[0].contains("mcp__a__b")
+    let progress = r#"{"method":"item/mcpToolCall/progress","params":{"threadId":"mine","itemId":"m","message":"reading"}}"#
+    assert a.feed_inbound_line(progress, 3) is .Ok(update) && update[0].contains("reading") && update[0].contains("item.updated")
+    let change = hostdb.read_json(r#"{"changes":[{"kind":{"type":"add"},"path":"a","diff":"one\ntwo"}]}"#) ?? .Null
+    let payload = rpc_payload("file_change", change, true)
+    assert payload.is_text("changeKind", "create") && payload.copy_at("diffSummary").unsigned_at("added") == .Some(2)
+}
+
+test "usage counters separate context, cached input and resumed reset baselines" {
+    let a = LiveProviderAdapter { lane: .CodexJsonRpc, remote_session_id: .Some("mine") }
+    a.codex_events.fresh = true
+    let note = r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"mine","tokenUsage":{"last":{"totalTokens":20},"modelContextWindow":1000,"total":{"totalTokens":100,"inputTokens":70,"cachedInputTokens":25,"outputTokens":30}}}}"#
+    let .Ok(first) = a.feed_inbound_line(note, 42) else { assert false; return }
+    assert first.len() == 2 && first[0].contains("context.updated") && first[1].contains("usage.spent")
+    let ctx = (hostdb.read_json(first[0]) ?? .Null).copy_at("usage")
+    assert ctx.int_at("usedTokens") == .Some(20) && ctx.int_at("maxTokens") == .Some(1000)
+    let usage = (hostdb.read_json(first[1]) ?? .Null).copy_at("usage")
+    assert usage.is_true("fresh") && usage.is_text("sampleId", "mine:0:100")
+    assert usage.copy_at("tokens").int_at("input") == .Some(45)
+    let reset = r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"mine","info":{"total_token_usage":{"total_tokens":12}}}}"#
+    assert a.feed_inbound_line(reset, 43) is .Ok(events) && events[1].contains("mine:1:12") && !events[1].contains("fresh")
+}
+
+test "only a cancelled active turn can be retargeted after a confirmed start" {
+    provide { oscrypto.Native, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        for interrupted in [true, false] {
+            let a = LiveProviderAdapter { lane: .CodexJsonRpc, remote_session_id: .Some("mine") }
+            assert a.begin_prompt("test", 0).is_ok()
+            assert a.feed_inbound_line(r#"{"id":1,"result":{"turn":{"id":"old"}}}"#, 1).is_ok()
+            if interrupted { assert a.begin_interrupt() is .Ok(.Some(_)) }
+            let error = r#"{"id":"poracode-interrupt-old","error":{"code":-32000,"message":"expected active turn id old but found next"}}"#
+            assert a.feed_inbound_line(error, 2).is_ok()
+            if interrupted {
+                assert a.active_turn_id == .Some("next") && (a.outbound ?? "").contains("poracode-interrupt-retry-next")
+            } else { assert a.active_turn_id == .Some("old") && a.outbound.is_none() }
+        }
+    }
+}
+
+test "deferred permissions use the requested capabilities and deny malformed answers" {
+    let params = wire.parse(r#"{"permissions":{"network":{"enabled":true}}}"#)?
+    let .Some(raw) = rpc_request("item/permissions/requestApproval", .Str("request"), params) else { assert false; return }
+    let route = (hostdb.read_json(raw) ?? .Null).copy_at("wire")
+    assert request_answer(route, hostdb.tagged("optionId", "other")).is_none()
+    let response = hostdb.record([("optionId", .Str("session")), ("permissions", hostdb.tagged("path", "private"))])
+    let .Some((frame, outcome)) = request_answer(route, response) else { assert false; return }
+    assert outcome == "accepted" && frame.contains("network") && !frame.contains("private")
+    let .Some((cancelled, status)) = request_answer(route, hostdb.record([("cancelled", .Bool(true))])) else { assert false; return }
+    assert status == "cancelled" && !cancelled.contains("network")
+    for method in ["item/tool/requestApproval", "execCommandApproval", "item/fileRead/requestApproval", "applyPatchApproval"] {
+        assert rpc_request(method, .Str("id"), params).is_some()
+    }
+    let form = wire.parse(r#"{"serverName":"server","mode":"url","message":"Sign in"}"#)?
+    assert rpc_request("mcpServer/elicitation/request", .Str("id"), form) is .Some(card) && card.contains("mcpElicitation")
+}
+
+test "reply forms keep normalized options and only record non-secret answers" {
+    let source = hostdb.read_json(r#"{"questions":[{"title":"Choose","options":["one","one","two"]}]}"#) ?? .Null
+    let row = rpc_message(source, true)
+    assert row.copy_at("replyForm").copy_at("questions").at(0) is .Some(q) && q.copy_at("options").len() == 2
+    let params = wire.parse(r#"{"questions":[{"id":"q","question":"Choose","options":[{"label":"one"}]},{"id":"secret","isSecret":true}]}"#)?
+    let .Some(raw) = rpc_request("item/tool/requestUserInput", .Str("q"), params) else { assert false; return }
+    let route = (hostdb.read_json(raw) ?? .Null).copy_at("wire")
+    let answers = hostdb.read_json(r#"{"answers":{"q":{"answers":["one","custom"]},"secret":"private"}}"#) ?? .Null
+    let .Some(history) = rpc_form_history(route, answers) else { assert false; return }
+    assert history.serde().contains("one") && history.serde().contains("custom") && !history.serde().contains("private")
+}
+
+test "goal changes keep one identity and warnings are bounded per session" {
+    let a = LiveProviderAdapter { lane: .CodexJsonRpc, remote_session_id: .Some("mine") }
+    let goal = r#"{"method":"thread/goal/updated","params":{"threadId":"mine","goal":{"objective":"fix","status":"active"}}}"#
+    let .Ok(first) = a.feed_inbound_line(goal, 1) else { assert false; return }
+    let .Ok(next) = a.feed_inbound_line(goal.replace("active", "paused"), 2) else { assert false; return }
+    assert first.len() == 2 && next.len() == 2
+    assert first[0].contains("item.started") && next[0].contains("item.updated") && next[0].contains("resume")
+    assert (hostdb.read_json(first[0]) ?? .Null).same_at(hostdb.read_json(next[0]) ?? .Null, "itemId")
+    let note = r#"{"method":"configWarning","params":{"summary":"warning","details":"more"}}"#
+    assert a.feed_inbound_line(note, 3) is .Ok(batch) && batch.len() == 1 && batch[0].contains("more")
+    assert a.feed_inbound_line(note, 4) is .Ok(again) && again.is_empty()
+}
+
+test "prompt usage reconciles cache fields before billing and separates occupancy" {
+    let state = UsageState { fresh: true }
+    let sample = hostdb.read_json(r#"{"totalTokens":15,"inputTokens":12,"outputTokens":3,"cachedReadTokens":4}"#) ?? .Null
+    let events: Vec<str> = []
+    acp_spending(mut state, "session", sample, 9, mut events)
+    assert events.len() == 2 && events[0].contains("context.updated")
+    let usage = (hostdb.read_json(events[1]) ?? .Null).copy_at("usage")
+    assert usage.is_true("fresh") && usage.copy_at("tokens").unsigned_at("input") == .Some(8)
+    assert prompt_tokens(sample, 5).is_none()
+    let resumed = UsageState {}
+    let raw = hostdb.read_json(r#"{"cumulative":{"totalTokens":15,"promptTokens":12,"outputTokens":3,"cacheReadTokens":4},"usage":{"cachedTokens":1}}"#) ?? .Null
+    muse_spending(mut resumed, "session", raw, 10, mut events)
+    let next = (hostdb.read_json(events[2]) ?? .Null).copy_at("usage")
+    assert !next.has("fresh") && !next.has("tokens")
+}
+
+test "stream JSON and line RPC tools produce structured starts and results" {
+    let a = LiveProviderAdapter { lane: .ClaudeStreamJson }
+    let start = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"cmd","name":"Read","input":{"path":"a"}}]}}"#
+    let end = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"cmd","content":"ok"}]}}"#
+    assert a.feed_inbound_line(start, 0) is .Ok(first) && first[0].contains("tool_call") && first[0].contains("path")
+    assert a.feed_inbound_line(end, 1) is .Ok(last) && last[0].contains("result") && last[0].contains("success")
+    let p = LiveProviderAdapter { lane: .PiJsonl }
+    let run = r#"{"type":"tool_execution_start","toolCallId":"1","toolName":"read","args":{"path":"a"}}"#
+    let failed = r#"{"type":"tool_execution_end","toolCallId":"1","toolName":"read","isError":true,"result":"unavailable"}"#
+    assert p.feed_inbound_line(run, 0) is .Ok(first) && first[0].contains("tool_call")
+    assert p.feed_inbound_line(failed, 1) is .Ok(last) && last[0].contains("error") && last[0].contains("unavailable")
+}
+
+test "background commands keep their row and cancelled commands only accept a final replacement" {
+    provide { oscrypto.Native, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        for failed in [false, true] {
+            let a = LiveProviderAdapter { lane: .CodexJsonRpc, remote_session_id: .Some("mine") }
+            assert a.begin_prompt("test", 0).is_ok()
+            assert a.feed_inbound_line(r#"{"id":1,"result":{"turn":{"id":"a"}}}"#, 1).is_ok()
+            let delta = r#"{"method":"item/commandExecution/outputDelta","params":{"threadId":"mine","itemId":"x","delta":"partial"}}"#
+            let .Ok(start) = a.feed_inbound_line(delta, 2) else { assert false; return }
+            let done = r#"{"method":"turn/completed","params":{"threadId":"mine","turn":{"id":"a","status":"completed"}}}"#
+            let state = if failed { done.replace(r#""status":"completed""#, r#""status":"interrupted""#) } else { done.clone() }
+            let .Ok(settled) = a.feed_inbound_line(state, 3) else { assert false; return }
+            assert settled.len() == (if failed { 2 } else { 1 })
+            assert a.feed_inbound_line(delta, 4) is .Ok(late) && late.is_empty() == failed
+            let end = r#"{"method":"item/completed","params":{"threadId":"mine","turnId":"a","item":{"id":"x","type":"commandExecution","aggregatedOutput":"all"}}}"#
+            let .Ok(batch) = a.feed_inbound_line(end, 5) else { assert false; return }
+            assert batch.len() == (if failed { 2 } else { 1 })
+            assert batch[0].contains("replace") == failed
+            assert (hostdb.read_json(start[0]) ?? .Null).same_at(hostdb.read_json(batch[0]) ?? .Null, "itemId")
+        }
+    }
+}

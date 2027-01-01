@@ -220,8 +220,14 @@ pub fn serve_desktop_connection(
         let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 0)
         let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 5000)
     }
+    let scratch = Vec.filled<u8>(65536, 0)
     while true {
-        if (ctx.shutdown.with_mutex { mut s => s }) { return }
+        let now = hostd_core.now_unix_ms()
+        let active = ctx.listeners.with_mutex { mut state => pump_bridges(mut state, now, mut scratch) }
+        if ctx.shutdown.with_mutex({ mut stop => stop }) { return }
+        let ready = hostd_transport.NetNative.ipc_ready(conn.fd, if conn.is_pipe { 1 } else { 0 }, if active { 2 } else { 25 })
+        if ready < 0 { return }
+        if ready == 0 { continue }
         let .Some(msg) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_FRAME_BYTES, .None) else { return }
         let reply = handle_desktop_message(ctx, msg)
         let .Some(frame) = encode_json_frame(reply) else { return }

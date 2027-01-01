@@ -3,12 +3,14 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 from pathlib import Path
 import subprocess as sp
 import sys
 import tempfile
 import time
 
+import hostdb_migrations
 import hostdb_run
 from lab import Pair, NATIVE, join, require
 import verify_hostdb_writer as verify
@@ -35,13 +37,16 @@ def groups(platform):
     ]
 
 
-def compare(parts, seeds):
+def compare(parts, seeds, workers=None):
+    # Each child owns one group. Set the limits before hostdb_run.pool() caches
+    # its first executor. Schema migrations use a separate thread pool.
+    if workers is not None:
+        hostdb_run.WORKERS = min(hostdb_run.WORKERS, workers)
+        hostdb_migrations.WORKERS = min(hostdb_migrations.WORKERS, workers)
     pair = Pair("hostdb-writer", alone=True)
     pair.hello()
-    # This process owns one group. Leave the original refusal checks, edge cases,
-    # worker limits and per-part failure handling in verify.run.
     verify.SEEDS = seeds
-    print(f"Writer parts {parts}, migration seeds {seeds}", flush=True)
+    print(f"Writer parts {parts}, migration seeds {seeds}, workers {hostdb_run.WORKERS}", flush=True)
     verify.run(pair, parts)
     return dict(platform=sys.platform, parts=parts, cases=pair.cases, accepted=hostdb_run.ACCEPTED,
                 operations=sorted(getattr(pair, "operations", ())),
@@ -81,9 +86,12 @@ def check(reports, target):
 
 
 def parallel(plan):
+    # Round up so both groups retain two workers on three-core macOS runners.
+    workers = max(1, math.ceil(hostdb_run.WORKERS / len(plan)))
+
     def group(directory, index):
         start = time.monotonic()
-        sp.run([sys.executable, __file__, directory, "--group", str(index)], check=True)
+        sp.run([sys.executable, __file__, directory, "--group", str(index), "--workers", str(workers)], check=True)
         print(f"writer-{index}: {time.monotonic() - start:.1f} s", flush=True)
 
     with tempfile.TemporaryDirectory(prefix="writer-results-") as directory:
@@ -102,10 +110,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", nargs="?", type=Path)
     parser.add_argument("--platform", choices=("darwin", "linux", "win32"), default=sys.platform)
+    parser.add_argument("--workers", type=int, help="Limit concurrent comparisons in this group")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--group", type=int, choices=range(len(groups(sys.platform))))
     mode.add_argument("--parallel", action="store_true")
     args = parser.parse_args()
+    if args.workers is not None:
+        if args.workers < 1:
+            parser.error("--workers must be a positive integer")
+        if args.group is None:
+            parser.error("--workers requires --group")
     if args.platform != sys.platform and (args.parallel or args.group is not None):
         parser.error("only aggregation can use a foreign platform")
     plan = groups(args.platform)
@@ -118,7 +132,7 @@ def main():
     elif args.group is None:
         check(read_reports(args.directory, plan), args.platform)
     else:
-        result = compare(*plan[args.group])
+        result = compare(*plan[args.group], workers=args.workers)
         args.directory.mkdir(parents=True, exist_ok=True)
         path = args.directory / f"writer-{args.group}.json"
         path.write_text(json.dumps(result), encoding="utf-8")

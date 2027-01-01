@@ -1,5 +1,5 @@
 import { sharedSettingsSchema } from "@/shared/settings";
-import type { ChildProcess } from "node:child_process";
+import { BLOOD_FRONTEND_STDIN_LINE_MAX } from "@/shared/bloodFrontend";
 import { z } from "zod";
 import {
   settingsMutationSchema,
@@ -138,22 +138,20 @@ export async function desktopPickerReply(input: unknown, owner: PrivacyAuthority
 
 // Optional private v1 messages after ready. Old children never request them.
 // The child has one outstanding edit per subject group. Never log pipe data.
-export function listenForDesktopPrivacy(
-  child: ChildProcess,
+export function desktopSettingsReceiver(
+  send: (reply: object) => void,
   owner: PrivacyAuthority,
   env: NodeJS.ProcessEnv,
   active: () => boolean,
 ) {
-  let pending = "",
-    discard = false;
   const busy = new Set<string>();
   const respond = (input: unknown) => {
     if (!active() || !input || typeof input !== "object" || !("type" in input)) return;
     const type = input.type;
     if (type !== "privacy-v1" && type !== "picker-v1") return;
     if (busy.has(type)) {
-      if ("id" in input && Number.isSafeInteger(input.id) && child.stdin?.writable) {
-        child.stdin.write(JSON.stringify({ type, id: input.id, ok: false }) + "\n");
+      if ("id" in input && Number.isSafeInteger(input.id)) {
+        send({ type, id: input.id, ok: false });
       }
       return;
     }
@@ -164,34 +162,17 @@ export function listenForDesktopPrivacy(
         : desktopPickerReply(input, owner);
     void result
       .then((reply) => {
-        if (!reply || !active() || !child.stdin?.writable) return;
-        const line = JSON.stringify(reply);
-        child.stdin.write(
-          (Buffer.byteLength(line) <= 16384
-            ? line
-            : JSON.stringify({ type, id: reply.id, ok: false })) + "\n",
+        if (!reply || !active()) return;
+        send(
+          Buffer.byteLength(JSON.stringify(reply)) <= BLOOD_FRONTEND_STDIN_LINE_MAX
+            ? reply
+            : { type, id: reply.id, ok: false },
         );
       })
       .finally(() => {
         busy.delete(type);
       });
   };
-  child.stdout?.setEncoding("utf8");
-  child.stdout?.on("data", (chunk: string) => {
-    for (const part of chunk.split(/(?<=\n)/u)) {
-      if (pending.length + part.length > 16384) discard = true;
-      if (!discard) pending += part;
-      if (!part.endsWith("\n")) continue;
-      const line = discard ? "" : pending;
-      pending = "";
-      discard = false;
-      if (!line) continue;
-      try {
-        respond(JSON.parse(line));
-      } catch {
-        continue;
-      }
-    }
-  });
   respond({ type: "picker-v1", id: 0, change: null });
+  return respond;
 }

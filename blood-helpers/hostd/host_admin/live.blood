@@ -4,6 +4,16 @@ namespace hostd_admin
 // event bus lock across a call, since the owner may need both to settle it.
 priv fn call_supervisor(svc: HostAdminService, method: str, payload: hostdb.J)
     -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    // Control can be published before the first worker starts. Only
+    // supervisor calls need admission, and the startup budget belongs
+    // to the host, never to an individual request or a later shutdown.
+    let delay: i32 = 1
+    while (svc.owner.with_mutex { mut state =>
+        !state.supervisor.online && !state.supervisor.started && hostd_core.now_unix_ms() < state.supervisor.startup_until
+    }) {
+        let _ = hostd_core.SignalNative.wait(delay)
+        delay = std.num.min(delay * 2, 16i32)
+    }
     match hostd_repositories.call_owner(svc.owner, method, payload) {
         .Ok(v) => .Ok(v),
         .Err(err) => .Err(err.message),

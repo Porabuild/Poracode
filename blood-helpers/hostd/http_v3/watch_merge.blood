@@ -1,0 +1,61 @@
+namespace hostd_http_v3
+
+priv fn merge_query(project: hostdb.J, watch: hostdb.J, head: str, method: str) -> hostdb.J {
+    let scope = watch.copy_at("reviewScope")
+    hostdb.record([("projectLocation", project.copy_at("location")), ("forgeAccount", scope.copy_at("account")),
+        ("forgeRepository", scope.copy_at("repository")), ("branch", watch.copy_at("headBranch")),
+        ("prNumber", watch.copy_at("prNumber")), ("method", .string(method)),
+        ("expectedHeadSha", .string(head)), ("admin", .Bool(false))])
+}
+
+priv fn merge_settled(head: str) -> hostdb.J {
+    hostdb.record([("lastCheckKey", .Str(hostd_durable.merge_receipt(head))),
+        ("activeThreadId", .Null), ("lastError", .Null), ("blockedReason", .Null)])
+}
+
+priv fn save_watch_error(ctx: ServerContext, watch: hostdb.J, project: hostdb.J, reason: Option<str>, message: str)
+    needs { hostd_transport.NetNative, hostdb.Engine } {
+    if watch.is_text("lastError", message) && watch.owned_at("blockedReason") == reason { return }
+    let patch = hostdb.record([("activeThreadId", .Null), ("lastError", .string(message)), ("blockedReason", .maybe(reason))])
+    let _ = watch_current(ctx, watch, project, patch)
+}
+
+priv fn submit_watch_merge(ctx: ServerContext, watch: hostdb.J, project: hostdb.J, head: str, method: str)
+    needs { hostd_transport.NetNative, std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    if (ctx.shutdown.with_mutex { mut s => s }) { return }
+    let query = merge_query(project, watch, head, method)
+    let request = match hostd_durable.prepare_merge_at_head(ctx.removals, query) {
+        .Ok(v) => v,
+        .Err(reason) => {
+            save_watch_error(ctx, watch, project, .None, hostd_durable.redact_git_error(reason))
+            return
+        },
+    }
+    if (ctx.shutdown.with_mutex { mut s => s }) { return }
+    // Reserve this exact head before releasing the DB lock. A lost reply or
+    // restart must never cause a second merge request or queue re-enrolment.
+    let pending = merge_settled(head)
+    pending.set_text("lastError", "Merge submission was not confirmed. Inspect the pull request before retrying.")
+    if !watch_current(ctx, watch, project, pending) { return }
+    let saved = watch.clone()
+    for field in ["lastCheckKey", "activeThreadId", "lastError", "blockedReason"] {
+        saved.set(field, pending.copy_at(field))
+    }
+    if hostd_repositories.call_owner(ctx.removals, "forgeMergePrAtHead", request) is .Err(error) {
+        save_watch_error(ctx, saved, project, .None, hostd_durable.redact_git_error(error.message))
+        return
+    }
+    if !watch_current(ctx, saved, project, merge_settled(head)) { return }
+    request_watch(ctx, watch.text_at("projectId"), watch.int_at("prNumber") ?? 0)
+}
+
+test "watch merge binds the reviewed identity and inspected head, never admin" {
+    let watch = hostdb.parse_json(r#"{"reviewScope":{"repository":"org/r","account":{"login":"viewer"}},"headBranch":"topic","prNumber":7,"admin":true}"#)?
+    let req = merge_query(hostdb.J.object(), watch, "abc", "squash")
+    assert req.is_text("expectedHeadSha", "abc")
+    assert req.bool_at("admin") == .Some(false)
+    assert req.is_text("forgeRepository", "org/r")
+    assert req.copy_at("forgeAccount").is_text("login", "viewer")
+    assert req.is_text("branch", "topic") && req.int_at("prNumber") == .Some(7)
+    assert merge_settled("abc").is_text("lastCheckKey", "forge-merge-v1:abc")
+}

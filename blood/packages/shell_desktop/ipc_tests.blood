@@ -49,3 +49,13 @@ test "standalone Blood desktop points hostd at the verified sibling resources" {
     assert env.contains("PORACODE_HELPER_RESOURCES=/app path/libexec/resources")
     assert env.contains("PORACODE_DESKTOP_HELPER_BACKEND=blood")
 }
+
+test "desktop initialize only opts into nightly for the exact channel" {
+    let paths = Paths { root: "/test", base: "test", bin: "/bin", started: "" }
+    let channels: Vec<Option<str>> = [.None, .Some("nightly"), .Some("stable"), .Some("NIGHTLY"), .Some("unknown")]
+    for value in channels {
+        let data = initialize_payload(paths, "generation", "key", value)
+        let expected = if value == .Some("nightly") { "nightly" } else { "stable" }
+        assert std.json.Cursor.new(data).field("desktop")?.field("channel")?.as_str()? == expected
+    }
+}

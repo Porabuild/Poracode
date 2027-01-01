@@ -57,7 +57,7 @@ priv fn handle_ws_ticket(ctx: ServerContext, req: hostd_transport.HttpRequest, n
 }
 
 priv fn handle_sessions(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
     if req.path == "/api/v1/auth/sessions" && req.method == "GET" {
         if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
         let json = ctx.auth.with_mutex { mut a => a.list_sessions_json_at(now_ms) }
@@ -113,7 +113,13 @@ pub fn dispatch_http_with_loopback(
     }
     let req = unbind_relay_bearer(ctx, move raw_req, is_loopback)
     let norm_path = normalize_non_proxy_path(req.path, false)
+    let peer_ip = if is_loopback || norm_path == "/oauth/token" { conn.peer_ip() } else { "" }
     if norm_path == "/ws" && hostd_ws.is_upgrade_request(req) {
+        // Only a verified direct peer may request the host-internal stream.
+        // Consume this privilege here, before handing off to the terminal socket.
+        if !is_loopback || !is_direct_loopback(ctx.trusted_proxies, peer_ip, req) {
+            let _ = req.headers.remove("x-poracode-local-events")
+        }
         let ticket = req.query_param("ticket") ?? ""
         let sid_opt = ctx.auth.with_mutex { mut a => a.consume_ws_ticket(ticket, now_ms) }
         let .Some(sid) = sid_opt else {
@@ -161,9 +167,8 @@ pub fn dispatch_http_with_loopback(
         }
     }
     if norm_path == "/api/files/media" && req.method == "GET" {
-        return dispatch_file_media_get(ctx, conn, req, is_loopback, now_ms)
+        return dispatch_file_media_get(ctx, conn, req, is_loopback && is_direct_loopback(ctx.trusted_proxies, peer_ip, req), now_ms)
     }
-    let peer_ip = if norm_path == "/oauth/token" { conn.peer_ip() } else if is_loopback { "127.0.0.1" } else { "0.0.0.0" }
     let resp = route_request_checked(ctx, move req, is_loopback, peer_ip, now_ms, true)
     let ok = hostd_transport.write_response(conn, resp)
     if !ok || !resp.keep_alive {
@@ -238,12 +243,13 @@ priv fn route_request_checked(ctx: ServerContext, move raw_req: hostd_transport.
     if path == "/ws" && req.method == "GET" {
         return hostd_transport.error_response(400, "invalid_websocket_upgrade", "Invalid WebSocket upgrade request.", req.keep_alive)
     }
+    let direct = is_loopback && is_direct_loopback(ctx.trusted_proxies, peer_ip, req)
     if path == "/mcp" {
-        if handle_app_controls_mcp_http(ctx, req) is .Some(mresp) {
+        if handle_live_controls(ctx, req, direct) is .Some(mresp) {
             return mresp
         }
     }
-    let (origin_allowed, cors_origin) = evaluate_cors_origin(ctx, req, is_loopback)
+    let (origin_allowed, cors_origin) = evaluate_cors_origin(ctx, req, direct)
     if !origin_allowed {
         let denied = hostd_transport.error_response(403, "origin_not_allowed", "Origin is not allowed.", req.keep_alive)
         apply_cors_headers(mut denied, .None, false)
@@ -252,19 +258,19 @@ priv fn route_request_checked(ctx: ServerContext, move raw_req: hostd_transport.
     if req.method == "OPTIONS" {
         return build_options_preflight(cors_origin, req.keep_alive)
     }
-    let resp = route_request_inner(ctx, req, path, is_loopback, peer_ip, now_ms)
+    let resp = route_request_inner(ctx, req, path, is_loopback, direct, peer_ip, now_ms)
     let out = finalize_conditional_response(req, move resp)
     apply_cors_headers(mut out, cors_origin, false)
     out
 }
 
-priv fn route_request_inner(ctx: ServerContext, req: hostd_transport.HttpRequest, path: str, is_loopback: bool, peer_ip: str, now_ms: u64) -> hostd_transport.HttpResponse
+priv fn route_request_inner(ctx: ServerContext, req: hostd_transport.HttpRequest, path: str, is_loopback: bool, direct: bool, peer_ip: str, now_ms: u64) -> hostd_transport.HttpResponse
     needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostd_transport.NetNative, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
     if path == "/healthz" && req.method == "GET" {
         return hostd_transport.json_response(200, "{\"ok\":true}", req.keep_alive)
     }
     if path == "/metrics" && req.method == "GET" {
-        if !is_loopback || is_relay_hop(ctx, req, is_loopback) {
+        if !direct {
             return hostd_transport.error_response(403, "metrics_loopback_only", "Metrics are available only to loopback clients.", req.keep_alive)
         }
         return hostd_transport.json_response(200, metrics_json(ctx, now_ms), req.keep_alive)
@@ -283,7 +289,7 @@ priv fn route_request_inner(ctx: ServerContext, req: hostd_transport.HttpRequest
     }
     if dispatch_v3_supervisor_routes(ctx, req, path, now_ms) is .Some(live) { return live }
     if dispatch_v1_crud(ctx, req, path, now_ms) is .Some(v1r) { return v1r }
-    if dispatch_v3_domain_routes(ctx, req, path, now_ms, is_loopback) is .Some(r) { return r }
+    if dispatch_v3_domain_routes(ctx, req, path, now_ms, direct) is .Some(r) { return r }
     if dispatch_legacy_reads(ctx, req, path, now_ms) is .Some(lrr) { return lrr }
     if path == "/api/settings" { return handle_settings(ctx, req, now_ms) }
     if path == "/api/settings/mcp-servers" && req.method == "GET" {
@@ -308,10 +314,7 @@ priv fn route_request_inner(ctx: ServerContext, req: hostd_transport.HttpRequest
         if req.method != "POST" {
             return hostd_transport.json_response(405, "{\"error\":\"method_not_allowed\"}", req.keep_alive)
         }
-        if is_relay_hop(ctx, req, is_loopback) {
-            return hostd_transport.json_response(403, "{\"error\":\"forbidden\"}", req.keep_alive)
-        }
-        return handle_hook_event(ctx, req, is_loopback)
+        return handle_live_hook(ctx, req, direct)
     }
     if path == "/api/v1/attachments" && req.method == "POST" { return handle_v1_attachment_post(ctx, req, now_ms) }
     if path.starts_with("/api/v1/attachments/") && (req.method == "GET" || req.method == "HEAD") {

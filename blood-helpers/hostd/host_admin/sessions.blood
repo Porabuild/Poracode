@@ -59,7 +59,7 @@ pub fn retire_thread_runtime_locked(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, str> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, str> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     match sup.close_thread_confirmed(mut db, mut bus, thread_id, now_ms) {
         .Ok(confirmed) => .Ok(confirmed),
         .Err(err) => .Err(err.message),
@@ -72,7 +72,7 @@ pub fn retire_thread_runtime(
     bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, str> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, str> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     db_shared.with_mutex { mut db => {
         bus_shared.with_mutex { mut bus => {
             retire_thread_runtime_locked(mut sup, mut db, mut bus, thread_id, now_ms)
@@ -100,7 +100,7 @@ priv fn apply_session_edit(
     owner: hostdb.J,
     runtime_status: str,
     now_ms: u64
-) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+) -> Result<hostdb.J, str> needs { hostd_transport.NetNative, hostdb.Engine } {
     let edit_ch = hostdb.J.object()
     if kind == "rename" {
         edit_ch.set_text("kind", "rename")
@@ -185,7 +185,7 @@ priv fn validate_session_update_target(
 }
 
 priv fn handle_sessions_update(svc: HostAdminService, command: hostdb.J, now_ms: u64, close: str -> Result<bool, str>)
-    -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    -> Result<hostdb.J, str> needs { hostd_transport.NetNative, hostdb.Engine } {
     let tid = req_nonempty_str(command, "threadId", 200)?
     if !command.has("change") { return .Err("Missing change object.") }
     let change = command.copy_at("change")

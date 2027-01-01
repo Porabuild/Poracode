@@ -1,0 +1,63 @@
+namespace hostd_admin
+
+test "registry updates preserve credentials and other targets and refuse custom profile collisions" {
+    let settings = hostdb.read_json(r#"{"agentInstances":{"demo":{"environment":{"TOKEN":{"value":"kept","sensitive":true}}}}}"#) ?? .Null
+    let agent = hostdb.read_json(r#"{"id":"demo","version":"2","distribution":{"uvx":{"package":"example","env":{"TOKEN":"overwritten"}}}}"#) ?? .Null
+    assert install_package(mut settings, "demo", agent, "today").is_err()
+    let registry = hostdb.read_json(r#"{"demo":{"installations":{"wsl":{"test":{}}}}}"#) ?? .Null
+    settings.set("acpRegistryInstalledAgents", registry)
+    assert install_package(mut settings, "demo", agent, "today").is_ok()
+    let instance = settings.copy_at("agentInstances").copy_at("demo")
+    assert instance.copy_at("environment").copy_at("TOKEN").is_text("value", "kept")
+    assert instance.copy_at("config").is_text("binary", "uvx")
+    assert settings.copy_at("acpRegistryInstalledAgents").copy_at("demo").copy_at("installations").has("wsl")
+}
+
+test "registry refresh preserves the WSL commands and acknowledgement on a package upgrade" {
+    let previous = hostdb.read_json(r#"{"authAcknowledged":{"native":true},"config":{"environmentCommands":{"native":{"binary":"old"},"wsl":{"Test":{"binary":"distro"}}}}}"#) ?? .Null
+    let agent = hostdb.read_json(r#"{"distribution":{"npx":{"package":"fixture@2"}}}"#) ?? .Null
+    let .Ok((_, instance)) = package_instance(agent, "demo", previous) else { assert false; return }
+    assert instance.same_at(previous, "authAcknowledged")
+    let commands = instance.copy_at("config").copy_at("environmentCommands")
+    assert commands.copy_at("native").is_text("binary", "npx")
+    assert commands.copy_at("wsl").copy_at("Test").is_text("binary", "distro")
+    for value in ["bad\0value", "safe:test", "lc-safe:v1:test", "plaintext:not-a-token", REDACTED_MARKER, std.text.repeat("x", 16385)] {
+        let env = hostdb.record([("SETTING", .string(value))])
+        let package = hostdb.record([("package", .Str("fixture")), ("env", env)])
+        let bad = hostdb.record([("distribution", hostdb.record([("uvx", package)]))])
+        assert package_instance(bad, "demo", previous).is_err()
+    }
+    for key in ["constructor", "prototype", "__proto__", "_start", "-flag", ".hidden"] {
+        assert supervisor_host_core.validate_install_component(key).is_err()
+    }
+    assert supervisor_host_core.validate_install_component("plugin-1.0_test").is_ok()
+}
+
+test "registry revalidates a stale cache and retains the last valid manifest on failure" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.FsNative,
+        hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-registry-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
+        defer {
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db)
+            HostAdminService.release(move svc)
+        }
+        let path = supervisor_host_core.acp_registry_cache_path(svc.base_dir)
+        hostd_core.replace_private_text(path, r#"{"agents":[]}"#)?
+        let fresh = r#"{"agents":[{"id":"sample","name":"new"}]}"#
+        let ok = hostdb.record([("ok", .Bool(true)), ("status", .Int(200)), ("bodyBase64", .Str(std.enc.base64_str(fresh, .Standard)))])
+        svc.owner.with_mutex { mut state => {
+            state.supervisor.online = true
+            state.supervisor.replies.insert(1, .Ok(ok.clone()))
+            state.supervisor.replies.insert(2, .Err(hostd_repositories.domain_err(503, "failed", "Offline")))
+            state.supervisor.replies.insert(3, .Ok(hostdb.record([("ok", .Bool(true)), ("status", .Int(200)), ("bodyBase64", .Str("e30="))])))
+        } }
+        for _ in 0..3 {
+            assert registry_manifest(svc) is .Ok(doc) && doc.serde() == fresh
+            assert hostd_core.read_private_text(path, 1024) == .Some(fresh.clone())
+        }
+        assert svc.owner.with_mutex { mut state => state.supervisor.next == 3 }
+    }
+}

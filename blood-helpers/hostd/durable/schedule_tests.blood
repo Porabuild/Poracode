@@ -87,7 +87,7 @@ test "schedule_shell strips ANSI, collapses CR, slices after marker, and trims t
 }
 
 test "schedule_tick_creates_durable_run_before_supervisor_failure" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-sched-rec-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
@@ -126,7 +126,7 @@ test "schedule_tick_creates_durable_run_before_supervisor_failure" {
 }
 
 test "cancel_schedule_run interrupts active run and records cancelled settlement" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-sched-can-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
@@ -149,7 +149,7 @@ test "cancel_schedule_run interrupts active run and records cancelled settlement
 }
 
 test "recover_schedules persists interrupted status, recomputed nextRunAt, and interrupts open runs" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-sched-recov-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
@@ -193,7 +193,7 @@ test "recover_schedules persists interrupted status, recomputed nextRunAt, and i
 }
 
 test "manual schedule admission checks stored config and a detached host never queues an orphan retry" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-manual-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
@@ -220,7 +220,7 @@ test "manual schedule admission checks stored config and a detached host never q
 }
 
 test "live schedule queues after admission, cancels once and keeps private data out of replay" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-schedule-queue-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?

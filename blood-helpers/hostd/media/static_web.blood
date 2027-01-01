@@ -2,7 +2,7 @@ namespace hostd_media
 
 priv const WORKER_TOKEN: str = "__PORACODE_BUILD_VERSION__"
 priv const GZIP_MIN_BYTES: u64 = 1024
-priv const MAX_SAFE_INT: u64 = 9007199254740991
+priv const MAX_SAFE_INT: u64 = hostd_core.MAX_SAFE_INTEGER
 priv const MAX_STATIC_BYTES: u64 = 67108864
 
 pub struct StaticWeb {

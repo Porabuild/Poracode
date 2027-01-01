@@ -1,0 +1,75 @@
+namespace hostd_transport
+
+// A terminal may ask about its environment before anyone attaches.
+// Only one socket should reply, and never after the program has moved on.
+// Instance ids are owner-generated and unique for the process lifetime.
+@derive(Copy)
+pub struct Delivery {
+    pub observed: u64
+    pub delivered: u64
+    pub since: u64 = 0
+}
+
+@derive(Copy)
+pub struct ReplyClaim {
+    pub from: u64
+    through: u64
+    before: u64
+    since: u64
+}
+
+pub fn EventBusData.observe_output(mut bus: EventBusData, generation: str, from: u64, to: u64, now: u64) {
+    if generation.is_empty() || to <= from { return }
+    let entry = bus.deliveries.remove(generation) ?? Delivery { observed: from, delivered: from }
+    if entry.observed != from {
+        entry.observed = std.num.max(to, entry.observed)
+        entry.delivered = entry.observed
+        entry.since = 0
+    } else {
+        entry.observed = to
+        if entry.since == 0 { entry.since = now }
+    }
+    if bus.deliveries.len() >= 1024 {
+        let keys = bus.deliveries.keys()
+        let _ = bus.deliveries.remove(keys[0])
+    }
+    bus.deliveries.insert(generation.clone(), entry)
+}
+
+pub fn EventBusData.streamed(mut bus: EventBusData, generation: str, through: u64) {
+    let .Some(entry) = bus.deliveries.remove(generation) else { return }
+    entry.delivered = std.num.max(entry.delivered, through)
+    if entry.delivered >= entry.observed { entry.since = 0 }
+    bus.deliveries.insert(generation.clone(), entry)
+}
+
+pub fn EventBusData.claim_replies(mut bus: EventBusData, generation: str, from: u64, through: u64, now: u64) -> Option<ReplyClaim> {
+    let entry = bus.deliveries.get_view(generation)?
+    let start = std.num.max(from, entry.delivered)
+    if start >= through || entry.since == 0 || now.saturating_sub(entry.since) > 5000 { return .None }
+    let claim = ReplyClaim { from: start, through, before: entry.delivered, since: entry.since }
+    bus.streamed(generation, through)
+    .Some(claim)
+}
+
+pub fn EventBusData.release_replies(mut bus: EventBusData, generation: str, claim: ReplyClaim) {
+    let .Some(entry) = bus.deliveries.remove(generation) else { return }
+    if entry.delivered == claim.through {
+        entry.delivered = claim.before
+        entry.since = claim.since
+    }
+    bus.deliveries.insert(generation.clone(), entry)
+}
+
+test "terminal reply claims are generation scoped, reversible and expire" {
+    let bus = EventBusData { epoch: "local", remote_epoch: "remote" }
+    bus.observe_output("one", 0, 9, 100)
+    bus.streamed("one", 4)
+    let .Some(claim) = bus.claim_replies("one", 0, 9, 200) else { assert false; return }
+    assert claim.from == 4 && bus.claim_replies("one", 0, 9, 201).is_none()
+    assert bus.claim_replies("two", 0, 9, 201).is_none()
+    bus.release_replies("one", claim)
+    assert bus.claim_replies("one", 6, 9, 210) is .Some(next) && next.from == 6
+    bus.observe_output("one", 9, 12, 300)
+    assert bus.claim_replies("one", 9, 12, 5301).is_none()
+}

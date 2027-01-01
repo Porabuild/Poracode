@@ -24,6 +24,8 @@ pub fn ActivityEvent.to_json(ev: ActivityEvent) -> hostdb.J {
 
 pub struct DispatcherState {
     pub generation: u64 = 1
+    pub active_caller: Option<str> = .None
+    pub desktop: DesktopRequests = DesktopRequests {}
     pub exited_threads: Vec<str> = []
     pub backend_notes: Vec<str> = []
     pub vision: ComputerUseVisionStore = ComputerUseVisionStore.new()
@@ -303,13 +305,25 @@ pub fn dispatch_tool_call(
     // Parse mode & observe BEFORE vision.begin so invalid args never strand vision in "running".
     let mode = match read_mode_arg(args) { .Ok(m) => m, .Err(e) => return DispatchOutcome { payload: .Str(e), is_error: true } }
     let observe = match read_observe_arg(args) { .Ok(o) => o, .Err(e) => return DispatchOutcome { payload: .Str(e), is_error: true } }
-    let lu_note: Option<str> = if thread_id is .Some(tid) {
+    let preparation: LockedUsePreparation = if thread_id is .Some(tid) {
         locked_use_prepare(lu, driver, tid, canonical, now_ms)
-    } else { .None }
+    } else { .Proceed(.None) }
+    let .Proceed(lu_note) = preparation else { return interrupted_action() }
+    if (disp.with_mutex { mut d => d.is_interrupted(thread_id, start_gen) }) {
+        return cancel_prepared_action(lu, driver, thread_id, now_ms)
+    }
     let target = extract_target_name(args)
     let vis_eid: Option<u64> = if should_track_vision(canonical) {
         if thread_id is .Some(tid) {
-            .Some(disp.with_mutex { mut d => d.vision.begin(tid, canonical, target, now_ms) })
+            let initial = (read_window_arg(args)).ok()
+            let id: Option<u64> = disp.with_mutex { mut d => {
+                if d.is_interrupted(thread_id, start_gen) { return Option.None }
+                let eid = d.vision.begin(tid, canonical, target, now_ms)
+                d.vision.bind_window(tid, eid, initial)
+                Option.Some(eid)
+            } }
+            if id.is_none() { return cancel_prepared_action(lu, driver, thread_id, now_ms) }
+            id
         } else { .None }
     } else { .None }
     let delivery_mode = if canonical == "activate_window" || mode == "foreground" { "foreground" } else { "background" }
@@ -325,7 +339,9 @@ pub fn dispatch_tool_call(
             } }
         }
     }
-    let outcome = execute_canonical(disp, driver, canonical, args, observe, thread_id, start_gen)
+    let outcome = if (disp.with_mutex { mut d => d.is_interrupted(thread_id, start_gen) }) {
+        cancel_prepared_action(lu, driver, thread_id, now_ms)
+    } else { execute_canonical(disp, driver, canonical, args, observe, thread_id, start_gen) }
     if lu_note is .Some(ln) { outcome.backend_notes.push(ln) }
     if interactive {
         if thread_id is .Some(tid) {
@@ -341,10 +357,19 @@ pub fn dispatch_tool_call(
     }
     if vis_eid is .Some(eid) {
         if thread_id is .Some(tid) {
-            disp.with_mutex { mut d => d.vision.finish(tid, eid, outcome.is_error, target, now_ms) }
+            let updated = (read_window_arg(outcome.payload)).ok()
+            let failed = outcome.is_error || outcome.payload.bool_at("ok") == .Some(false)
+            disp.with_mutex { mut d => {
+                d.vision.finish(tid, eid, failed, target, now_ms)
+                d.vision.bind_window(tid, eid, updated)
+            } }
         }
     }
     outcome
+}
+
+priv fn interrupted_action() -> DispatchOutcome {
+    DispatchOutcome { payload: .Str("Computer Use interrupted."), is_error: true }
 }
 
 priv fn execute_canonical(

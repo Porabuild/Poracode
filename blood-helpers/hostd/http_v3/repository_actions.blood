@@ -1,0 +1,245 @@
+namespace hostd_http_v3
+
+priv fn native_directory(path: str) -> bool needs { hostd_core.FsNative } {
+    let .Some(real) = hostd_core.canonicalize_path(path) else { return false }
+    let .Ok(.Some(info)) = hostd_core.lstat_info(real) else { return false }
+    info.is_dir()
+}
+
+priv fn browse_directory(ctx: ServerContext, body: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { std.sys.Fs, hostd_core.FsNative } {
+    let home = ctx.computer_use_env.home.clone() ?? ""
+    let path = body.text_at("path").trim()
+    if path.is_empty() { path = home.clone() }
+    let entries: Vec<hostdb.J> = []
+    let truncated = false
+    let parent = hostdb.J.Null
+    let win = std.os.target() is .Windows
+    if path == "::drives::" {
+        if win {
+            let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            for i in 0..alphabet.len() {
+                let root = "${alphabet[i..i+1]}:\\"
+                if native_directory(root) {
+                    entries.push(hostdb.record([("name", .string(root)), ("path", .Str(root)), ("type", .Str("directory"))]))
+                }
+            }
+        }
+    } else {
+        if !std.path.is_abs_in(std.path.host_flavor(), path) || path.contains("\0") {
+            return .Err(bridge_failure("Host directory path must be absolute."))
+        }
+        if !native_directory(path) { return .Err(bridge_failure("Not a directory: $path")) }
+        let names = std.sys.Fs.list(path) catch { _ => return .Err(bridge_failure("Cannot read directory.")) }
+        for item in names {
+            if entries.len() == 5000 { truncated = true; break }
+            let child = std.path.join_in(std.path.host_flavor(), path, item.name)
+            let kind = if native_directory(child) { "directory" } else { "file" }
+            entries.push(hostdb.record([("name", .string(item.name)), ("path", .Str(child)), ("type", .Str(kind))]))
+        }
+        entries.sort_by { a, b =>
+            if a.same_at(b, "type") { std.text.cmp(std.text.ascii_lower_str(a.text_at("name")), std.text.ascii_lower_str(b.text_at("name"))) }
+            else { std.text.cmp(a.text_at("type"), b.text_at("type")) }
+        }
+        if std.path.parent_view_in(std.path.host_flavor(), path) is .Some(up) && up != path { parent = .Str(up.to_owned()) }
+        else if win { parent = .Str("::drives::") }
+    }
+    .Ok(hostdb.record([("homePath", .Str(home)), ("path", .Str(path)), ("parentPath", parent),
+        ("entries", .Arr(entries)), ("truncated", .Bool(truncated))]))
+}
+
+priv fn repo_join(path: str, part: str) -> str { std.path.join_in(std.path.host_flavor(), path, part) }
+
+priv fn repo_head(path: str) -> Option<str> needs { std.sys.Fs, hostd_core.FsNative } {
+    let git = repo_join(path, ".git")
+    let .Ok(.Some(info)) = hostd_core.lstat_info(git) else { return .None }
+    if !info.is_dir() { return .None }
+    hostd_core.read_private_text(repo_join(git, "HEAD"), 8192)
+}
+
+priv fn repo_entry(path: str, id: str, source: str, head: Option<str>, choices: hostdb.J) -> hostdb.J {
+    let name = (std.path.file_name_view_in(std.path.host_flavor(), path) ?? path).to_owned()
+    let entry = hostdb.record([("id", .string(id)), ("name", .string(name)), ("source", .string(source)),
+        ("state", .Str(if head.is_some() { "ready" } else { "missing" })), ("submodule", .Bool(false)),
+        ("hidden", .Bool(false)), ("location", hostd_repositories.derive_location(path, std.os.target() is .Windows))])
+    if head is .Some(raw) && raw.starts_with("ref: refs/heads/") { entry.set_text("currentBranch", raw[16..raw.len()].trim()) }
+    for saved in choices.array_at("repositories") ?? [] {
+        if !saved.is_text("repositoryId", id) { continue }
+        for key in ["description", "setupScript", "copyPatterns", "hidden", "baseBranch"] {
+            if saved.has(key) { entry.set(key, saved.copy_at(key)) }
+        }
+    }
+    entry
+}
+
+priv fn repository_view(ctx: ServerContext, pid: str, root: str)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative, std.sys.Fs } {
+    let q = hostdb.record([("projectId", .string(pid))])
+    let .Ok(choices) = domain_db(ctx, "read_project_repositories", q) else { return .Err(repository_error("Cannot read repositories.")) }
+    let result = hostdb.record([("projectId", .string(pid)), ("layout", .Str("single")), ("repositories", .array()), ("truncated", .Bool(false))])
+    if pid == "__lightcode_home__" { return .Ok(result) }
+    let rows: Vec<hostdb.J> = []
+    let head = repo_head(root)
+    if head.is_some() { rows.push(repo_entry(root, "", "root", head, choices)) }
+    let folders: Vec<str> = [""]
+    let i: u64 = 0
+    let left: u64 = 20000
+    while i < folders.len() && left > 0 && rows.len() < 500 {
+        let rel = folders[i].clone()
+        i += 1
+        let path = repo_join(root, rel)
+        let entries = std.sys.Fs.list(path) catch { _ => {
+            if rel.is_empty() { return .Err(repository_error("Cannot read the project folder.")) }
+            continue
+        } }
+        for child in entries {
+            if left == 0 || rows.len() >= 500 { result.set("truncated", .Bool(true)); break }
+            left -= 1
+            if child.name.starts_with(".") || child.name == "node_modules" || child.name == "target" { continue }
+            let abs = repo_join(path, child.name)
+            let .Ok(.Some(info)) = hostd_core.lstat_info(abs) else { continue }
+            if !info.is_dir() { continue }
+            let id = if rel.is_empty() { child.name.clone() } else { "$rel/${child.name}" }
+            let nested = repo_head(abs)
+            if nested.is_some() { rows.push(repo_entry(abs, id, "found", nested, choices)) }
+            else if rel.is_empty() { folders.push(id) }
+        }
+    }
+    rows.sort_by { a, b => std.text.cmp(a.text_at("id"), b.text_at("id")) }
+    for saved in choices.array_at("repositories") ?? [] {
+        if !saved.is_text("source", "added") { continue }
+        let path = saved.text_at("path")
+        rows.push(repo_entry(path, saved.text_at("repositoryId"), "added", repo_head(path), choices))
+    }
+    let visible = false
+    let found = false
+    let duplicates: Set<str> = Set.new()
+    let names: Set<str> = Set.new()
+    for row in rows {
+        if !row.is_true("hidden") && !row.is_text("source", "root") { visible = true }
+        if row.is_text("source", "found") { found = true }
+        let name = std.text.ascii_lower_str(row.text_at("name"))
+        if !names.insert(name.clone()) { let _ = duplicates.insert(name) }
+    }
+    for index in 0..rows.len() {
+        if rows[index].is_text("source", "found") && duplicates.contains(std.text.ascii_lower_str(rows[index].text_at("name"))) {
+            let name = rows[index].text_at("id")
+            rows[index].set_text("name", name)
+        }
+    }
+    if head.is_some() && visible { result.set_text("layout", "superproject") }
+    else if head.is_none() && !rows.is_empty() { result.set_text("layout", if found { "folder" } else { "separate" }) }
+    if choices.array_at("lastSelection") is .Some(ids) {
+        let selected = hostdb.J.array()
+        let others = false
+        let usable = false
+        for id in ids {
+            let name = id.as_str() ?? ""
+            if !name.is_empty() { others = true }
+            for row in rows {
+                if !row.is_text("id", name) { continue }
+                if !name.is_empty() && !row.is_true("hidden") { usable = true }
+                selected.push(id.clone())
+                break
+            }
+        }
+        if selected.len() > 0 && (!others || usable) { result.set("lastSelection", selected) }
+    }
+    result.set("repositories", .Arr(rows))
+    .Ok(result)
+}
+
+priv fn project_repositories(ctx: ServerContext, method: str, body: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostd_transport.NetNative, hostdb.Engine, hostd_core.FsNative, std.sys.Fs, oscrypto.Native } {
+    let pid = body.text_at("projectId")
+    let q = hostdb.record([("id", .string(pid))])
+    let .Ok(project) = domain_db(ctx, "read_project", q) else { return .Err(repository_error("Cannot read project.")) }
+    if project.is_null() { return .Err(hostd_repositories.domain_err(404, "project_not_found", "Project not found.")) }
+    let location = project.copy_at("location")
+    if location.is_text("kind", "wsl") { return .Err(repository_error("A native project location is required.")) }
+    let root = location.text_at("path")
+    let view = repository_view(ctx, pid, root)?
+    if method == "listProjectRepositories" { return .Ok(view) }
+    if pid == "__lightcode_home__" { return .Err(repository_error("Cannot modify Home repositories.")) }
+    let input = body.clone()
+    let id = body.text_at("repositoryId")
+    let missing = hostd_repositories.domain_err(404, "repository_not_found", "This repository is not in the project.")
+    let op = if method == "addProjectRepository" {
+        let path = body.text_at("path")
+        if !std.path.is_abs_in(std.path.host_flavor(), path) || path.contains("\0") { return .Err(procedure_invalid()) }
+        let .Some(real) = hostd_core.canonicalize_path(path) else {
+            return .Err(hostd_repositories.domain_err(400, "repository_path_missing", "Repository folder not found."))
+        }
+        if repo_head(real).is_none() { return .Err(repository_error("Choose a repository root.")) }
+        for row in view.array_at("repositories") ?? [] {
+            if hostd_core.canonicalize_path(row.copy_at("location").text_at("path")) == .Some(real.clone()) {
+                return .Err(hostd_repositories.domain_err(409, "repository_already_added", "This repository is already in the project."))
+            }
+        }
+        let .Some(uuid) = oscrypto.uuid() else { return .Err(repository_error("Cannot allocate repository ID.")) }
+        input.set_text("path", real)
+        input.set_text("repositoryId", "added:$uuid")
+        "add_project_repository"
+    } else if method == "removeProjectRepository" {
+        if !id.starts_with("added:") { return .Err(repository_error("Only an added repository can be removed.")) }
+        "remove_project_repository"
+    } else {
+        let patch = checked_repository_patch(body.copy_at("patch"))?
+        if id.is_empty() && patch.is_true("hidden") { return .Err(repository_error("The project's own repository cannot be hidden.")) }
+        input.set("patch", patch)
+        for row in view.array_at("repositories") ?? [] {
+            if row.is_text("id", id) {
+                input.set("source", row.copy_at("source"))
+                input.set_text("path", if row.is_text("source", "found") { row.text_at("id") } else { "" })
+            }
+        }
+        if !input.has("source") { return .Err(missing) }
+        "patch_project_repository"
+    }
+    match domain_db(ctx, op, input) {
+        .Err((code, msg)) => return .Err(hostd_repositories.domain_err(409, code, msg)),
+        .Ok(value) => { if op == "remove_project_repository" && value.as_bool() != .Some(true) { return .Err(missing) } },
+    }
+    let _ = ctx.db.with_mutex { mut db => ctx.bus.with_mutex { mut bus => hostd_repositories.publish_projects_changed(mut db, mut bus) } }
+    repository_view(ctx, pid, root)
+}
+
+priv fn checked_repository_patch(patch: hostdb.J) -> Result<hostdb.J, hostd_repositories.DomainError> {
+    let bad = repository_error("Invalid repository setting.")
+    if !patch.is_object() || patch.len() == 0 || patch.serde().len() > 65536 { return .Err(bad) }
+    let out = hostdb.J.object()
+    for key in patch.keys() {
+        let v = patch.copy_at(key)
+        if key == "hidden" {
+            if !v.is_bool() { return .Err(bad) }
+        } else if key == "copyPatterns" {
+            if !v.is_null() && !v.is_array() { return .Err(bad) }
+            for item in v.as_array() ?? [] {
+                let .Some(s) = item.as_str() else { return .Err(bad) }
+                if s.trim().is_empty() || s.contains("\0") { return .Err(bad) }
+            }
+        } else if key == "setupScript" || key == "description" || key == "baseBranch" {
+            if !v.is_null() && !v.is_str() { return .Err(bad) }
+            if v.as_str() is .Some(text) {
+                if text.contains("\0") { return .Err(bad) }
+                if key == "baseBranch" {
+                    let trimmed = text.trim()
+                    if trimmed.starts_with("-") { return .Err(bad) }
+                    for i in 0..text.len() { if text.byte(i) < 32 || text.byte(i) == 127 { return .Err(bad) } }
+                    if trimmed.is_empty() { out.set(key, .Null) } else { out.set_text(key, trimmed) }
+                    continue
+                }
+                if text.trim().is_empty() { out.set(key, .Null); continue }
+            }
+        } else { return .Err(bad) }
+        out.set(key, v)
+    }
+    .Ok(out)
+}
+
+test "repository patches distinguish clearing, omission and malformed launch inputs" {
+    let .Ok(clear) = checked_repository_patch(hostdb.tagged("setupScript", "  ")) else { assert false; return }
+    assert clear.has("setupScript") && clear.copy_at("setupScript").is_null() && !clear.has("description")
+    assert checked_repository_patch(hostdb.tagged("baseBranch", "-b")).is_err()
+    assert checked_repository_patch(hostdb.tagged("setupScript", "echo\0next")).is_err()
+}

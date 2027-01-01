@@ -2,6 +2,10 @@ namespace hostd_http_v3
 
 priv fn procedure_scope(name: str) -> str {
     match name {
+        "gitRevert" | "gitSwitchBranch" | "gitDeleteBranch" | "gitAbortMerge" |
+        "forgeSetPrFileViewed" | "refreshProviderUsage" => "session:operate",
+        "browseHostDirectory" | "addProjectRepository" | "updateProjectRepository" | "removeProjectRepository" => "projects:manage",
+        "listWorktreeRepositories" | "getGitDiffBatch" | "gitWorktreeStatusBatch" | "listProjectRepositories" | "getProviderUsage" | "forgeGetPrViewedFiles" | "forgeGetPrDiff" | "ghGetPrDiff" => "session:read",
         "ghListPrs" | "forgeListPrs" | "ghListPullRequests" | "forgeListPullRequests" | "forgeListPullRequestsInState" |
         "ghGetPrDetails" | "forgeGetPrDetails" | "ghGetPrReviewComments" | "forgeGetPrReviewComments" => "session:read",
         "ghSubmitPrReview" | "forgeSubmitPrReview" | "ghPostPrComment" | "forgePostPrComment" | "forgeSubmitPrReviewDraft" => "session:operate",
@@ -22,11 +26,20 @@ priv fn procedure_scope(name: str) -> str {
 priv fn supervisor_reply(
     ctx: ServerContext, req: hostd_transport.HttpRequest, sid: str, original: hostdb.J,
     method: str, payload: hostdb.J, procedure: bool
-) -> hostd_transport.HttpResponse needs { hostd_core.FsNative, hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
+) -> hostd_transport.HttpResponse needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.FsNative, hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
     let reopen = method == "ensureThreadRunning" || (method == "startThread" && payload.is_true("ensureRunning"))
     let cmd_id: Option<str> = if reopen || procedure_scope(method) == "session:read" || method == "writeTerminal" || method == "resizeTerminal" {
         .None
     } else { match parse_command_id(req) { .Ok(id) => id, .Err(r) => return r } }
+    let tid = payload.text_at("threadId")
+    let exclusive = !tid.is_empty() && thread_exclusive(method)
+    let guard = "thread:$tid"
+    if exclusive && !(ctx.checkpoint_writers.with_mutex { mut writers => writers.insert(guard.clone()) }) {
+        return hostd_transport.error_response(409, "thread_turn_active", "Another thread operation is running.", req.keep_alive)
+    }
+    defer {
+        if exclusive { ctx.checkpoint_writers.with_mutex { mut writers => { let _ = writers.remove(guard) } } }
+    }
     let claim = ctx.db.with_mutex { mut db => {
         ctx.unsaved_settlements.with_mutex { mut us => {
             hostd_db.claim_command_with_unsaved(mut db, mut us, cmd_id, req.path, .Some(sid.clone()), original.clone())
@@ -36,17 +49,29 @@ priv fn supervisor_reply(
         .Ok(value) => value,
         .Err(rej) => return reject_response(rej, req.keep_alive),
     }
-    let answer = match method {
+    let answer: Result<hostdb.J, hostd_repositories.DomainError> = match method {
+        "resolveThreadServerRequest" => hostd_repositories.call_owner(ctx.removals, method, payload),
+        "controlThreadGoal" => match hostd_repositories.call_owner(ctx.removals, method, payload) {
+            .Ok(_) => .Ok(.Null),
+            .Err(err) => if err.message.starts_with("Unknown supervisor procedure") {
+                .Err(bridge_failure("The active runtime does not support goal control."))
+            } else { .Err(err) },
+        },
         "readProjectFile" => if original.has("fileRevisions") { editor_revisions(ctx, payload, original.copy_at("fileRevisions")) }
             else { editor_call(ctx, payload, false) },
         "writeProjectFile" => editor_call(ctx, payload, true),
         "createFileCheckpoint" | "finalizeFileCheckpoint" | "restoreFileCheckpoint" | "listFileCheckpoints" => checkpoint_call(ctx, method, payload),
         "listProjectTree" => tree_call(ctx, payload),
-        _ => if method.starts_with("gh") || method.starts_with("forge") { review_call(ctx, method, payload) }
+        _ => if action_method(method) { workspace_action(ctx, method, payload) }
             else { launch_owner(ctx, method, payload) },
     }
     match answer {
         .Ok(reply) => {
+            if method == "startThread" && payload.is_true("createIfMissing") && payload.array_at("repositories").is_some() {
+                // Setup is asynchronous and must not undo the committed folder.
+                let setup = hostdb.record([("threadId", payload.copy_at("threadId"))])
+                let _ = hostd_repositories.call_owner(ctx.removals, "repositorySetup", setup)
+            }
             let raw = if procedure {
                 if reply.is_null() && method != "getThreadFollowUpQueue" { "{}" } else { "{\"result\":${reply.serde()}}" }
             } else if reply.is_null() { "{\"ok\":true}" } else { reply.serde() }
@@ -64,8 +89,16 @@ priv fn supervisor_reply(
     }
 }
 
+priv fn action_method(method: str) -> bool {
+    method.starts_with("gh") || method.starts_with("forge") || method.ends_with("ProjectRepository") ||
+        method == "getGitDiffBatch" || method == "gitWorktreeStatusBatch" || method == "listWorktreeRepositories" ||
+        method == "listProjectRepositories" || method == "browseHostDirectory" || method.ends_with("ProviderUsage") ||
+        method == "gitRevert" || method == "gitSwitchBranch" || method == "gitDeleteBranch" ||
+        method == "gitAbortMerge" || method == "gitCommit"
+}
+
 priv fn workspace_procedure(method: str) -> bool {
     method.ends_with("FileCheckpoint") || method == "listFileCheckpoints" || method.ends_with("ProjectFile") ||
         method == "listProjectTree" || method.ends_with("Plugins") || method == "pluginCatalog" ||
-        method.contains("FollowUp") || method.starts_with("gh") || method.starts_with("forge")
+        method.contains("FollowUp") || action_method(method)
 }

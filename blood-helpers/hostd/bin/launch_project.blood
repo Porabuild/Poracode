@@ -29,7 +29,7 @@ priv fn thread_launch(ctx: hostd_http_v3.ServerContext, tid: str, body: hostdb.J
 }
 
 priv fn save_launch(ctx: hostd_http_v3.ServerContext, tid: str, launch: hostdb.J)
-    -> Result<(), hostd_repositories.DomainError> needs { hostdb.Engine, std.sys.Clock, oscrypto.Native } {
+    -> Result<(), hostd_repositories.DomainError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, oscrypto.Native } {
     let create = launch.clone()
     create.set_text("kind", "create")
     if !create.has("title") { create.set_text("title", "Untitled") }
@@ -67,7 +67,8 @@ priv fn verify_checkout(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut 
     job: hostd_repositories.SupervisorRequest, launch: hostdb.J, cwd: str)
     -> Result<bool, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative, paths.Native, std.sys.Process, provider_child.Native } {
     let location = launch.copy_at("projectLocation")
-    let root = real_directory(location.str_at("path") ?? "")?
+    let root_path = if location.is_text("kind", "wsl") { location.text_at("uncPath") } else { location.text_at("path") }
+    let root = real_directory(root_path)?
     if inside_project(root, cwd) { return .Ok(true) }
     let project = launch.owned_at("projectId") ?? ""
     if recorded_folder(ctx, project, launch.text_at("worktreePath"), cwd) { return .Ok(true) }

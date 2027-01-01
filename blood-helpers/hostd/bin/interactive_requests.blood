@@ -1,0 +1,64 @@
+namespace hostd_bin
+
+// A provider can send a dialog during session setup or after a turn ends.
+// Give it an explicit cancellation without publishing an unanswerable card.
+priv fn decline_inactive_request(mut s: Session, event: hostdb.J) -> bool needs { oscrypto.Native } {
+    let cancelled = hostdb.record([("cancelled", .Bool(true))])
+    if s.sidecar {
+        let id = event.text_at("requestId")
+        if id.is_empty() || id.len() > 1024 { return false }
+        let .Some(raw) = supervisor_host_providers.sidecar_resolve_request(s.instance, "inactive-$id", id, cancelled)
+            else { return false }
+        return queue_frame(mut s, raw)
+    }
+    let wire = event.copy_at("wire")
+    let .Some(id) = oscrypto.uuid() else { return false }
+    wire.set_text("replyId", id)
+    let .Some((raw, _)) = supervisor_host_providers.request_answer(wire, cancelled) else { return false }
+    queue_frame(mut s, raw)
+}
+
+priv fn withdraw_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, event: hostdb.J) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
+    for i in 0..s.requests.len() {
+        let request = s.requests[i]
+        if !request.copy_at("wire").same_at(event, "id") { continue }
+        let resolved = hostdb.record([("type", .Str("request.resolved")), ("requestId", request.copy_at("requestId")),
+            ("outcome", .Str("cancelled"))])
+        if !persist_event(ctx, mut svc, mut s, resolved) { return false }
+        if (try s.requests.remove(i)).is_err() { return false }
+        return publish_status(ctx, s.thread, pending_status(s), .None)
+    }
+    // A user reply may have already settled this id.
+    true
+}
+
+priv fn expire_requests(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, now: u64) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
+    let expired: Vec<hostdb.J> = []
+    for request in s.requests {
+        if request.get("wire") is .Some(route) && route.unsigned_at("expires") is .Some(until) && now >= until {
+            expired.push(route.to_owned())
+        }
+    }
+    for route in expired {
+        let cancelled = hostdb.record([("cancelled", .Bool(true))])
+        let .Some((frame, _)) = supervisor_host_providers.request_answer(route, cancelled) else { return false }
+        if !queue_frame(mut s, frame) || !withdraw_request(ctx, mut svc, mut s, route) { return false }
+    }
+    true
+}
+
+test "inactive approvals get a fresh command id and a cancellation instead of ending the session" {
+    provide { oscrypto.Native } {
+        let event = hostdb.parse_json(r#"{"wire":{"id":"a","sessionId":"s","method":"approval/decide","receipt":"poracode-approval-7","requirement":{"sourceIndex":1},"decisions":{"yes":"approved","no":"denied","stop":"abort"}}}"#)?
+        let s = Session { ticket: 1, started: true, working: false }
+        assert decline_inactive_request(mut s, event)
+        let frame = hostdb.parse_json(std.text.from_utf8_lossy(s.input))?
+        assert frame.is_text("method", "approval/decide")
+        let params = frame.copy_at("params")
+        assert params.is_text("choiceId", "stop") && params.is_text("approvalId", "a")
+        assert hostd_core.valid_uuid_v4(params.text_at("commandId"))
+        assert s.requests.is_empty() && !s.closing
+    }
+}

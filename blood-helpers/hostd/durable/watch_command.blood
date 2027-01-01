@@ -19,7 +19,12 @@ pub fn reviewed_source(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories
     if project.is_null() { return .Err(REVIEW_CHANGED) }
     let payload = hostdb.record([("projectLocation", project.copy_at("location")), ("forgeAccount", account.clone()),
         ("forgeRepository", scope.copy_at("repository")), ("branch", input.copy_at("headBranch")), ("prNumber", input.copy_at("prNumber"))])
-    let pr = source_read(shared, payload)?
+    let bridge = SupervisorBridge.Live
+    let pr = match bridge.call(shared, .ForgeGetPrForBranch { payload }) {
+        .Ok { data } => data,
+        .ReplyError { message } | .Unanswered { message } => return .Err(message),
+        .Unavailable => return .Err(REVIEW_CHANGED),
+    }
     let source = pr.copy_at("source")
     let reviewed = source.clone()
     reviewed.set("version", .Int(1))
@@ -59,11 +64,13 @@ pub fn reviewed_watch(current: hostdb.J, input: hostdb.J) -> Result<hostdb.J, st
         return .Err("Watching a PR requires an agent and model.")
     }
     if has_model { next.set("config", watch_runtime(current, next.text_at("agentKind"), config)) }
-    if current.is_true("reviewScopeUnsupported") {
+    if current.is_true("reviewScopeUnsupported") || input.is_true("reviewScopeUnsupported") ||
+        (input.present("reviewScope").is_some() && input.copy_at("reviewScope").int_at("version") != .Some(1)) {
         return .Err("This review watch uses an unsupported source-scope version. Update the app before changing it.")
     }
     let reset = !current.same_at(input, "headBranch") || !same_review_scope(current.copy_at("reviewScope"), input.copy_at("reviewScope"))
         || (input.is_true("watchEnabled") && !current.is_true("watchEnabled"))
+        || (input.is_true("autoMerge") && !current.is_true("autoMerge"))
     for key in ["lastCommentCursor", "lastReviewCommentCursor", "lastReviewCursor", "lastCheckKey"] {
         next.set(key, if reset { .Null } else { current.copy_at(key) })
     }

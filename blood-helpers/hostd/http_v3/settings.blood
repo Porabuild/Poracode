@@ -161,7 +161,7 @@ priv fn parse_nonneg_version(obj: hostdb.J, key: str) -> Result<Option<i64>, ()>
 }
 
 priv fn handle_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     if req.method == "GET" {
         if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
         let res = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }

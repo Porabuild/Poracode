@@ -19,7 +19,7 @@ if sys.platform == "linux" and os.environ.get("PORACODE_LINUX_SDK"):
             args[:0] = ["-isystem", f"/usr/local/include/{directory}"]
     elif "-c" not in args and "-o" in args:
         args.extend([f"-L{sdk}/lib", f"-L{sdk}/lib/{multiarch}"])
-if "-lssl" in args or "-lcrypto" in args or any(Path(a).name in ("openssl.c", "attach_control.c") for a in args):
+if "-lssl" in args or "-lcrypto" in args or any(Path(a).name in ("openssl.c", "attach_control.c", "update_files.c") for a in args):
     root = os.environ.get("OPENSSL3_ROOT")
     if sys.platform == "darwin" and not root:
         root = "/opt/homebrew/opt/openssl@3" if Path("/opt/homebrew/opt/openssl@3").exists() else "/usr/local/opt/openssl@3"

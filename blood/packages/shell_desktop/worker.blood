@@ -1,6 +1,6 @@
 namespace shell_desktop
 
-priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str, dry:bool, delegated: bool, watch: transport_native.Watch, device:transport_native.Watch,
+priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str, dry:bool, delegated: bool, watch: transport_native.Watch, device:transport_native.Watch,
     inbox: std.sync.Channel<LinkTask>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>,
     files:std.sync.Mutex<LocalFiles>,feedback_files:std.sync.Mutex<FeedbackFiles>,reports:std.sync.Channel<FeedbackJob>,source:SpeechRequest,speech:std.sync.Channel<SpeechRequest>,
     recorder:std.sync.Mutex<SpeechControl>,sound:str) -> u8
@@ -29,6 +29,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str
     defer {if !dry && !delegated {Notifier.shutdown();Notifier.release()}}
     let trace_frames=std.sys.Env.var("PORACODE_BLOOD_TRACE_FRAMES")==.Some("1")
     let edit_focus=ui.Id.none()
+    let update_due=if poll_updates {std.sys.Clock.now()/1000000+30000} else {0u64}
     let ready_sent = false
     let armed = false
     let reading_notes=false
@@ -196,6 +197,12 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str
                 if reply.status==507 { model.releases.storage_failed=true }
                 reading_notes=false
                 if !reply.data.is_empty() && model.releases.replace(reply.data) { scene.invalidate() }
+                continue
+            }
+            if reply.update is .Some(next) {
+                if !delegated && next.phase=="installing" {return UPDATE_RESTART}
+                project_update(mut model.updates,move next)
+                scene.invalidate()
                 continue
             }
             if reply.managed_command is .Some(cmd) {
@@ -421,6 +428,8 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str
             if (try write_ready_signal(std.os.current_pid())).is_err() { return 1 }
             ready_sent = true
         }
+        let update_changed=update_tick(mut model.updates,mut update_due,std.sys.Clock.now()/1000000,updates,delegated,ready_sent,dry)
+        if update_changed {scene.invalidate()}
         if model.managed && model.connection.phase==.Live && sandbox_epoch!=model.connection.epoch {
             sandbox_epoch=model.connection.epoch
             sandbox_origin=normalize_managed_mcp_sandbox_origin(.Some(model.connection.endpoint.clone()))
@@ -432,7 +441,8 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str
         // frame into one wake, after the last job and before blocking.
         if tray.local && jobs.len()>0 {device.signal()}
         let due=quick_wait(quick_wait(model.deadline(),quick_deadline(quick,model)),tray_deadline(tray))
-        let wait = if changed_news || out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
+        due=quick_wait(due,update_due)
+        let wait = if update_changed || changed_news || out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
             else { due.saturating_sub(std.sys.Clock.now()/1000000) }
         for i in 0..events.len() {events[i].kind=0}
         let alive=sh.poll_inputs(wait, mut events, mut scene, mut model, ui.OutlineText {})

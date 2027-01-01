@@ -1,0 +1,269 @@
+namespace hostd_bin
+
+priv fn read_launch_settings(ctx: hostd_http_v3.ServerContext) -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let reply = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }
+    let .Ok((raw, _)) = reply else { return .Err(failed("Cannot read launch settings.")) }
+    let .Some(settings) = hostdb.read_json(raw) else { return .Err(failed("Invalid launch settings.")) }
+    .Ok(settings)
+}
+
+priv fn open_launch_value(ctx: hostd_http_v3.ServerContext, value: str)
+    -> Result<str, hostd_repositories.DomainError>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative } {
+    if !hostd_agent_profiles.is_redacted_secret(value) && !hostd_agent_profiles.is_sealed_secret(value) {
+        return .Ok(value.clone())
+    }
+    if hostd_agent_profiles.is_lc_safe_secret(value) && ctx.load_keyring() is .Ok(ring) && ring.key is .Some(key) {
+        if hostd_agent_profiles.open_secret_with_key(key, value) is .Ok(text) && !text.contains("\0") { return .Ok(text) }
+    }
+    .Err(failed("A saved launch credential is locked."))
+}
+
+priv fn mcp_launch_name(name: str) -> bool {
+    if name.is_empty() || !hostd_core.is_ascii_alnum(name.byte(0)) { return false }
+    for i in 1..name.len() {
+        let c = name.byte(i)
+        if !hostd_core.is_ascii_alnum(c) && c != 45 && c != 46 && c != 95 { return false }
+    }
+    match std.text.ascii_lower_str(name) {
+        "poracode" | "crossagents" | "computer_use" | "browser" | "chrome" => false,
+        _ => true,
+    }
+}
+
+priv fn saved_launch_servers(global: hostdb.J, project: hostdb.J, overrides: hostdb.J)
+    -> Result<Vec<hostdb.J>, hostd_repositories.DomainError> {
+    if !overrides.is_null() && !overrides.is_object() { return .Err(invalid("Invalid MCP overrides.")) }
+    for k in overrides.keys() {
+        if k.is_empty() || overrides.bool_at(k).is_none() { return .Err(invalid("Invalid MCP override.")) }
+    }
+    let by_name = hostdb.J.object()
+    for collection in [global.clone(), project.clone()] {
+        if collection.as_array() is .Some(items) {
+            for item in items {
+                let name = item.text_at("name")
+                if mcp_launch_name(name) { by_name.set(std.text.ascii_lower_str(name), item.clone()) }
+            }
+        }
+    }
+    let resolved: Vec<hostdb.J> = []
+    for key in by_name.keys() {
+        let server = by_name.copy_at(key)
+        let id = server.text_at("id")
+        let enabled = server.bool_at("enabled")
+        if id.is_empty() || (server.has("enabled") && enabled.is_none()) { return .Err(invalid("Invalid saved MCP server.")) }
+        if !(overrides.bool_at(id) ?? (enabled ?? true)) { continue }
+        let disabled = match supervisor_host_providers.launch_arguments(server.copy_at("disabledTools")) {
+            .Ok(tools) => tools,
+            .Err(_) => return .Err(invalid("Invalid MCP tool restrictions.")),
+        }
+        for tool in disabled { if tool.is_empty() { return .Err(invalid("Invalid disabled tool name.")) } }
+        let tr = server.copy_at("transport")
+        match tr.text_at("type") {
+            "http" | "sse" => if !hostd_repositories.valid_mcp_url(tr.text_at("url")) { return .Err(invalid("Invalid MCP server URL.")) },
+            "stdio" => {
+                if tr.text_at("command").is_empty() || tr.text_at("command").contains("\0") ||
+                    supervisor_host_providers.launch_arguments(tr.copy_at("args")).is_err() { return .Err(invalid("Invalid MCP command.")) }
+            },
+            _ => return .Err(invalid("Unsupported MCP transport.")),
+        }
+        let timeout = server.unsigned_at("timeoutMs") ?? 30000
+        if timeout == 0 { return .Err(invalid("Invalid MCP timeout.")) }
+        resolved.push(hostdb.record([("name", server.copy_at("name")), ("id", .Str(id)), ("enabled", .Bool(true)),
+            ("timeoutMs", .unsigned(timeout)), ("disabledTools", .strings(disabled)), ("transport", tr)]))
+    }
+    .Ok(resolved)
+}
+
+// Effective restrictions are monotone. Neither a child nor a later change
+// to the host defaults can clear the grant's per-thread restrictions.
+priv fn add_restrictions(mut session: Session, source: hostdb.J) {
+    let servers = source.copy_at("disabledBuiltInMcpServers")
+    for server in servers.keys() {
+        if servers.is_true(server) { session.disabled_servers.set(server, .Bool(true)) }
+    }
+    for field in ["disabledBuiltInMcpServerIds", "invariantDisabledBuiltInMcpServerIds"] {
+        for item in source.array_at(field) ?? [] {
+            if item.as_str() is .Some(id) { session.disabled_servers.set(id.to_owned(), .Bool(true)) }
+        }
+    }
+    let tools = source.copy_at("disabledBuiltInMcpTools")
+    for server in tools.keys() {
+        let merged = session.disabled_tools.copy_at(server)
+        if !merged.is_array() { merged = hostdb.J.array() }
+        for item in tools.array_at(server) ?? [] {
+            if !item.is_str() { continue }
+            let present = for prev in merged.as_array() ?? [] { if prev.same(item) { break true } } else { false }
+            if !present { merged.push(item.clone()) }
+        }
+        session.disabled_tools.set(server, move merged)
+    }
+}
+
+priv fn launch_restrictions(mut session: Session, settings: hostdb.J, launch: hostdb.J, payload: hostdb.J) -> hostdb.J {
+    session.disabled_servers = hostdb.J.object()
+    session.disabled_tools = hostdb.J.object()
+    add_restrictions(mut session, settings)
+    // normalizeBuiltInMcpServerDisabled ignores this retired global flag.
+    // Keep tool restrictions, explicit launch exclusions and inherited policy.
+    session.disabled_servers.drop("app-controls")
+    add_restrictions(mut session, launch)
+    add_restrictions(mut session, payload)
+    let config = launch.copy_at("config")
+    add_restrictions(mut session, config)
+    let read_only = session.delegated && launch.is_true("readOnly")
+    if read_only {
+        for server in ["computer-use", "browser", "chrome"] { session.disabled_servers.set(server, .Bool(true)) }
+    }
+    if session.delegated || launch.present("parentThreadId").is_some() ||
+        payload.present("parentThreadId").is_some() || !config.is_true("crossagentMcp") {
+        session.disabled_servers.set("crossagents", .Bool(true))
+    }
+    hostdb.record([("disabledBuiltInMcpServers", session.disabled_servers.clone()),
+        ("disabledBuiltInMcpTools", session.disabled_tools.clone()), ("readOnly", .Bool(read_only))])
+}
+
+priv fn add_launch_servers(ctx: hostd_http_v3.ServerContext, mut session: Session, launch: hostdb.J, payload: hostdb.J,
+    settings: hostdb.J, mut profile: supervisor_host_providers.LaunchProfile, wsl: bool)
+    -> Result<(), hostd_repositories.DomainError>
+    needs { std.sys.Fs, std.sys.Clock, hostdb.Engine, hostd_core.FsNative, oscrypto.Native, hostd_core.SignalNative, hostd_core.CryptoNative } {
+    let query = hostdb.record([("id", launch.copy_at("projectId"))])
+    let .Ok(project) = ctx.db.with_mutex { mut db => db.exec_op_code("read_project", move query) } else {
+        return .Err(failed("Cannot read project MCP servers."))
+    }
+    let policy = launch_restrictions(mut session, settings, launch, payload)
+    let limit: Option<u64> = if supervisor_host_providers.find_capability(launch.text_at("agentKind")) is .Some(spec) {
+        spec.app_controls_timeout_ms
+    } else { .None }
+    if limit is .Some(ms) { policy.set("maxWaitSeconds", .unsigned(std.num.max(1u64, (ms / 1000).saturating_sub(30)))) }
+    let users = saved_launch_servers(settings.copy_at("mcpServers"), project.copy_at("mcpServers"),
+        launch.copy_at("config").copy_at("mcpServerOverrides"))?
+    for entry in users {
+        let server = entry.clone()
+        let tr = server.copy_at("transport")
+        if hostd_http_v3.open_probe(ctx, mut tr, hostd_core.now_unix_ms()).is_err() {
+            return .Err(failed("A saved MCP credential is locked."))
+        }
+        for field in ["headers", "env"] {
+            if !tr.has(field) { continue }
+            let values = tr.copy_at(field)
+            if !values.is_object() { return .Err(invalid("Invalid MCP transport configuration.")) }
+            for key in values.keys() {
+                let .Some(value) = values.owned_at(key) else { return .Err(invalid("Invalid MCP transport value.")) }
+                if hostd_agent_profiles.is_redacted_secret(value) { return .Err(failed("A saved MCP credential is locked.")) }
+                if key.is_empty() || key.contains("\0") || key.contains("\r") || key.contains("\n") || value.contains("\0") ||
+                    (field == "headers" && (key.contains(":") || value.contains("\r") || value.contains("\n"))) ||
+                    (field == "env" && (key.contains("=") || supervisor_host_core.is_host_only_env(key))) {
+                    return .Err(invalid("Invalid MCP credentials."))
+                }
+            }
+        }
+        server.set("transport", move tr)
+        profile.servers.push(move server)
+    }
+    // WSL endpoints are converted to private relay launch files before spawn.
+    let disabled = session.disabled_servers.clone()
+    let builtins = session_controls(ctx, session.thread, launch.owned_at("title"), policy, !disabled.is_true("crossagents"))?
+    if !wsl && !disabled.is_true("computer-use") && cu_session(ctx, session.thread, launch, policy) is .Some(info) {
+        let headers = hostdb.record([("Authorization", .Str("Bearer ${info.token}"))])
+        builtins.push(hostdb.record([("name", .Str("computer_use")), ("type", .Str("http")),
+            ("url", .Str(info.url.clone())), ("headers", headers)]))
+    }
+    for endpoint in builtins {
+        let tr = endpoint.clone()
+        let name = tr.text_at("name")
+        let id = match name { "poracode" => "app-controls", "computer_use" => "computer-use", _ => name.clone() }
+        if disabled.is_true(id) { continue }
+        tr.drop("name")
+        let timeout = supervisor_host_providers.builtin_mcp_timeout_ms(name)
+        if id == "app-controls" && limit is .Some(ms) { timeout = std.num.min(timeout, ms) }
+        profile.servers.push(hostdb.record([("id", .Str(id)), ("name", .string(name)), ("enabled", .Bool(true)),
+            ("timeoutMs", .unsigned(timeout)), ("transport", tr)]))
+    }
+    .Ok(())
+}
+
+test "project MCP definitions shadow global definitions before applying thread policy" {
+    let global = hostdb.parse_json(r#"[{"name":"docs","id":"a"},{"name":"poracode","id":"fake"}]"#)?
+    let local = hostdb.parse_json(r#"[{"name":"Docs","id":"b","transport":{"type":"http","url":"https://docs.test/api"}}]"#)?
+    let .Ok(rows) = saved_launch_servers(global, local, .Null) else { assert false; return }
+    assert rows.len() == 1 && rows[0].is_text("id", "b")
+    let .Ok(off) = saved_launch_servers(global, local, hostdb.record([("b", .Bool(false))])) else { assert false; return }
+    assert off.is_empty()
+    assert saved_launch_servers(global, local, hostdb.record([("b", .Str("false"))])).is_err()
+}
+
+priv fn resolve_launch_profile(ctx: hostd_http_v3.ServerContext, svc: supervisor_host_providers.ThreadSessionService,
+    tid: str, kind: str, launch: hostdb.J, settings: hostdb.J, distro: Option<str>, surface: supervisor_host_providers.LaunchSurface, mut config: hostdb.J)
+    -> Result<supervisor_host_providers.LaunchProfile, hostd_repositories.DomainError>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative } {
+    let instance = if supervisor_host_providers.launch_instance(kind) is .Some(id) {
+        settings.copy_at("agentInstances").copy_at(id)
+    } else { hostdb.J.Null }
+    if launch.owned_at("agentInstanceId") is .Some(id) && !id.is_empty() &&
+        supervisor_host_providers.launch_instance(kind) != .Some(id.clone()) {
+        return .Err(invalid("Provider instance mismatch."))
+    }
+    let profile = match svc.launch_profile(ctx.root, kind, instance, distro, surface, mut config) {
+        .Ok(p) => p,
+        .Err(msg) => return .Err(invalid(msg)),
+    }
+    for key in profile.env.keys() {
+        let .Some(raw) = profile.env.get_view(key) else { continue }
+        let value = open_launch_value(ctx, raw.to_owned())?
+        profile.env.insert(key.clone(), value)
+    }
+    if profile.account.is_some() {
+        profile.account = .Some(profile.env.clone())
+        profile.env = Map.new()
+    }
+    profile.env.insert("PORACODE_THREAD_ID", tid.clone())
+    if profile.hook && distro.is_none() && ctx.hook_secret is .Some(secret) {
+        let parsed = std.url.parse(ctx.http_base_url) catch { _ => return .Err(failed("Invalid hook listener.")) }
+        let .Some(port) = parsed.port else { return .Err(failed("Missing hook port.")) }
+        let host = match parsed.host {
+            "localhost" | "127.0.0.1" | "0.0.0.0" => "127.0.0.1",
+            "::1" | "[::1]" | "[::]" | "::" => "::1",
+            _ => return .Err(failed("A local listener is required for hooks.")),
+        }
+        let base = format_host_endpoint(if ctx.tls_enabled { "https" } else { "http" }, host, port.to_i32())
+        profile.env.insert("PORACODE_HOOK_URL", "$base/v1/agent-event")
+        profile.env.insert("PORACODE_HOOK_SECRET", secret.clone())
+        profile.env.insert("PORACODE_HOOK_PROTOCOL_VERSION", "${hostd_core.AGENT_EVENT_PROTOCOL_VERSION}")
+        profile.env.insert("PORACODE_AGENT_KIND", kind.clone())
+    }
+    .Ok(profile)
+}
+
+test "per-thread MCP restrictions survive delegation and cannot be undone by narrower host settings" {
+    let parent = Session { ticket: 1, agent: true, structured: true, working: true }
+    let settings = hostdb.parse_json(r#"{"disabledBuiltInMcpTools":{"app-controls":["get_settings"]}}"#)?
+    let payload = hostdb.parse_json(r#"{"invariantDisabledBuiltInMcpServerIds":["browser"],"disabledBuiltInMcpServerIds":["app-controls","computer-use"],"disabledBuiltInMcpTools":{"app-controls":["create_thread"],"computer-use":["click"]}}"#)?
+    let launch = hostdb.parse_json(r#"{"config":{"crossagentMcp":true}}"#)?
+    settings.set("disabledBuiltInMcpServers", hostdb.record([("app-controls", .Bool(true))]))
+    let _ = launch_restrictions(mut parent, settings, launch, hostdb.J.object())
+    assert !parent.disabled_servers.is_true("app-controls")
+    assert parent.disabled_tools.copy_at("app-controls").same(hostdb.J.strings(["get_settings"]))
+    let _ = launch_restrictions(mut parent, settings, launch, payload)
+    assert !parent.disabled_servers.is_true("crossagents")
+    let inherited = hostdb.record([("disabledBuiltInMcpServers", parent.disabled_servers.clone()),
+        ("disabledBuiltInMcpTools", parent.disabled_tools.clone()), ("config", launch.copy_at("config"))])
+    let child = Session { ticket: 2, agent: true, structured: true, delegated: true }
+    let current = hostdb.parse_json(r#"{"disabledBuiltInMcpServers":{"app-controls":false},"disabledBuiltInMcpTools":{"computer-use":["type"]}}"#)?
+    let effective = launch_restrictions(mut child, current, inherited, hostdb.J.object())
+    for id in ["browser", "app-controls", "computer-use", "crossagents"] { assert child.disabled_servers.is_true(id) }
+    assert effective.copy_at("disabledBuiltInMcpTools").copy_at("computer-use").same(hostdb.J.strings(["type", "click"]))
+    assert child.disabled_tools.copy_at("app-controls").same(hostdb.J.strings(["get_settings", "create_thread"]))
+    let _ = launch_restrictions(mut parent, settings, hostdb.J.object(), payload)
+    assert parent.disabled_servers.is_true("crossagents")
+    parent.working = false
+    let _ = launch_restrictions(mut parent, settings, launch, payload)
+    assert !parent.disabled_servers.is_true("crossagents")
+    parent.structured = false
+    let _ = launch_restrictions(mut parent, settings, launch, payload)
+    assert !parent.disabled_servers.is_true("crossagents")
+    let readonly = hostdb.record([("readOnly", .Bool(true))])
+    let _ = launch_restrictions(mut child, settings, readonly, hostdb.J.object())
+    assert child.disabled_servers.is_true("computer-use") && child.disabled_servers.is_true("chrome")
+}

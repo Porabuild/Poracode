@@ -1,5 +1,11 @@
 namespace hostd_core
 
+pub const MAX_SAFE_INTEGER: u64 = 9007199254740991
+
+pub fn join_host(parent: str, child: str) -> str {
+    std.path.join_in(std.path.host_flavor(), parent, child)
+}
+
 pub fn is_ascii_alnum(b: u8) -> bool {
     std.text.is_ascii_alnum(b)
 }

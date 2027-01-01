@@ -1,0 +1,37 @@
+namespace supervisor_host_crossagent
+
+pub fn crossagent_catalog() -> Vec<hostdb.J> {
+    let tools: Vec<hostdb.J> = []
+    for (name, description, fields, required, read) in [
+        ("list_agents", "List installed agents.", "tags", "", true),
+        ("get_agent", "Inspect provider capabilities by id.", "id model runtimeVariant tags", "id", true),
+        ("crew_instructions", "Read the calling thread's crew and delegation rules.", "", "", true),
+        ("spawn_agent", "Delegate only with explicit user authorization. Pass prompt or tasks.", "name prompt tags tasks background provider model reasoning fast runtimeVariant role timeout_s", "", false),
+        ("steer_agent", "Send additional guidance to a delegated run.", "run_id prompt", "run_id prompt", false),
+        ("get_status", "Read a delegated run.", "run_id", "run_id", true),
+        ("wait_for_agent", "Wait for one or more runs under this parent.", "run_id run_ids wait_mode timeout_s", "", true),
+        ("cancel", "Stop a delegated run.", "run_id", "run_id", false),
+        ("list_runs", "List this thread's delegated runs.", "", "", true),
+        ("list_routing_preferences", "List saved task tag routes.", "", "", true),
+        ("set_routing_preference", "Save an explicitly requested task tag route.", "tags provider model runtimeVariant fast reasoning fallbacks retry_on", "tags provider", false),
+        ("remove_routing_preference", "Remove an exact task tag route.", "tags", "tags", false),
+    ] {
+        let properties = hostdb.J.object()
+        for field in fields.split(" ") {
+            if field.is_empty() { continue }
+            let kind = match field {
+                "background" | "fast" => "boolean", "timeout_s" => "number",
+                "tags" | "tasks" | "run_ids" | "fallbacks" => "array",
+                _ => "string",
+            }
+            let prop = hostdb.record([("type", .string(kind))])
+            if kind == "array" { prop.set("items", hostdb.record([("type", .Str(if field == "tasks" || field == "fallbacks" { "object" } else { "string" }))])) }
+            properties.set(field, move prop)
+        }
+        let schema = hostdb.record([("type", .Str("object")), ("properties", move properties)])
+        if !required.is_empty() { schema.set("required", .strings(required.split(" "))) }
+        let annotations = hostdb.record([("readOnlyHint", .Bool(read)), ("destructiveHint", .Bool(!read))])
+        tools.push(hostdb.record([("name", .string(name)), ("description", .string(description)), ("inputSchema", schema), ("annotations", annotations)]))
+    }
+    tools
+}

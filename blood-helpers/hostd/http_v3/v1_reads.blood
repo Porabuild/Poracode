@@ -348,12 +348,12 @@ pub fn dispatch_legacy_reads(
 }
 
 priv fn handle_hook_event(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool) -> hostd_transport.HttpResponse
-    needs { oscrypto.Native } {
-    let .Some(secret) = ctx.hook_secret else {
-        return hostd_transport.error_response(404, "not_found", "Hook ingress disabled.", req.keep_alive)
-    }
+    needs { hostd_transport.NetNative, oscrypto.Native } {
     if !is_loopback {
         return hostd_transport.error_response(403, "forbidden", "Hook ingress is loopback-only.", req.keep_alive)
+    }
+    let .Some(secret) = ctx.hook_secret else {
+        return hostd_transport.error_response(404, "not_found", "Hook ingress disabled.", req.keep_alive)
     }
     if req.method != "POST" {
         return hostd_transport.json_response(405, "{\"error\":\"method_not_allowed\"}", req.keep_alive)

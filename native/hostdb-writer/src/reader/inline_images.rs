@@ -56,11 +56,11 @@ pub(crate) fn rehydrate(
     Ok(Some(delta))
 }
 
+use crate::migrations::transforms::INLINE_IMAGE_REF_MIN_BYTES as MIN_REF_BYTES;
 use crate::migrations::transforms::{
     classify_inline_image, collect_deep_locations, read_image_dimensions, stored_image_dimensions,
 };
 use serde_json::{Map, json};
-const MIN_REF_BYTES: usize = 8192;
 
 struct Verified {
     path: Vec<Value>,
@@ -200,12 +200,7 @@ pub(super) fn reference_inline_images(
     payload: &mut Value,
     previews: &mut Previews,
 ) {
-    let mut found = Vec::new();
-    collect_deep_locations(payload, &mut Vec::new(), 0, &mut found);
-    for (path, text, class) in found {
-        if text.len() < MIN_REF_BYTES {
-            continue;
-        }
+    for (path, text, class) in collect_deep_locations(payload) {
         let size = read_image_dimensions(&text, &class);
         let mut value = reference(
             thread,
@@ -227,11 +222,8 @@ pub(super) fn packing_delta(raw: Option<&str>) -> i64 {
     else {
         return 0;
     };
-    let mut found = Vec::new();
-    collect_deep_locations(&payload, &mut Vec::new(), 0, &mut found);
-    found
+    collect_deep_locations(&payload)
         .into_iter()
-        .filter(|(_, text, _)| text.len() >= MIN_REF_BYTES)
         .map(|(path, text, _)| {
             512 + crate::js_json::json_string(&Value::Array(path)).len() as i64 - text.len() as i64
         })

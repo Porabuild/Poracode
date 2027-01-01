@@ -6,7 +6,7 @@ pub fn dispatch_git_remote_tool(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     match name {
         "git_repository" | "git_branch" | "git_sync" => {
             let chk = match resolve_checkout(env, args, identity) {
@@ -17,8 +17,26 @@ pub fn dispatch_git_remote_tool(
             extra.drop("projectId")
             extra.drop("worktreePath")
             let method = if name == "git_repository" { "gitRepository" } else if name == "git_branch" { "gitBranch" } else { "gitSync" }
+            let action = args.text_at("action")
+            if name == "git_branch" && action == "create" {
+                extra.set_text("action", "checkout")
+                extra.set("createNew", .Bool(true))
+            }
+            if name == "git_branch" && action == "rename" { method = "gitRenameBranch" }
+            if name == "git_sync" && action == "sync" {
+                let pull = extra.clone()
+                pull.set_text("action", "pull")
+                if call_supervisor(env, method, chk.request(pull)) is .Err(err) { return .Some(.Err(err)) }
+                extra.set_text("action", "push")
+            }
             match call_supervisor(env, method, chk.request(extra)) {
-                .Ok(r) => .Some(.Ok(chk.answer(r))),
+                .Ok(r) => {
+                    let result = chk.answer(r)
+                    result.set_text("action", action)
+                    if name == "git_sync" { result.set("done", .Bool(true)) }
+                    if name == "git_repository" { result.set(if action == "init" { "initialized" } else { "added" }, .Bool(true)) }
+                    .Some(.Ok(result))
+                },
                 .Err(e) => .Some(.Err(e)),
             }
         },

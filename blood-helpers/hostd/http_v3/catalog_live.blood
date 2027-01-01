@@ -1,0 +1,123 @@
+namespace hostd_http_v3
+
+// Keep the event lock only for copying the bounded source data. The writer
+// applies the same agent identity check before measuring bounded pages.
+priv fn live_catalog(ctx: ServerContext) -> hostdb.J needs { hostdb.Engine } {
+    let (summaries, updates) = ctx.bus.with_mutex { mut bus => {
+        let updates: Vec<str> = []
+        for id in bus.session_configs.keys() {
+            if bus.session_configs.lookup(id) is .Some(raw) { updates.push(raw.clone()) }
+        }
+        (bus.git_summaries_json.clone(), updates)
+    } }
+    let entries = hostdb.J.object()
+    for raw in updates {
+        let .Some(event) = hostdb.read_json(raw) else { continue }
+        let id = event.text_at("threadId")
+        if id.is_empty() { continue }
+        if event.present("sessionConfigOptions").is_none() { entries.drop(id); continue }
+        entries.set(id, hostdb.record([("agentKind", event.copy_at("agentKind")), ("options", event.copy_at("sessionConfigOptions"))]))
+    }
+    let merged = hostdb.read_json(summaries) ?? hostdb.J.object()
+    let owner = owner_summaries(ctx)
+    for id in owner.keys() { merged.set(id, owner.copy_at(id)) }
+    hostdb.record([("sessionConfigEntries", entries), ("gitSummaries", merged)])
+}
+
+priv fn overlay_catalog(ctx: ServerContext, mut threads: hostdb.J) -> hostdb.J needs { hostdb.Engine } {
+    let projection = live_catalog(ctx)
+    let entries = projection.copy_at("sessionConfigEntries")
+    let summaries = projection.copy_at("gitSummaries")
+    let selected = hostdb.J.object()
+    for i in 0..threads.len() {
+        let row = threads.lift_item(i)
+        let id = row.text_at("id")
+        let config = entries.copy_at(id)
+        if config.is_object() && config.same_at(row, "agentKind") { row.set("sessionConfigOptions", config.copy_at("options")) }
+        if summaries.has(id) { selected.set(id, summaries.copy_at(id)) }
+        threads.put_item(i, mut row)
+    }
+    selected
+}
+
+priv fn git_index(section: str, parts: Vec<str>) -> str {
+    let key = section.clone()
+    for part in parts { key.push("\0${hostd_core.utf16_len(part)}:$part") }
+    key
+}
+
+priv fn git_item(model: hostdb.J, section: str, key: str) -> hostdb.J {
+    if model.get(section) is .Some(rows) { return rows.copy_at(key) }
+    .Null
+}
+
+priv fn thread_git_summary(model: hostdb.J, host: str, pid: str, path: str) -> Option<hostdb.J> {
+    let target = git_item(model, "targets", git_index("target", [host.clone(), pid.clone(), path.clone()]))
+    let status = target.copy_at("status")
+    if !status.is_object() && path.is_empty() {
+        status = git_item(model, "projects", git_index("project", [host.clone(), pid.clone()])).copy_at("status")
+    }
+    if !status.is_object() { return .None }
+    let branch = status.text_at("branch")
+    let result = hostdb.record([("isRepo", .Bool(status.is_true("isRepo"))), ("branch", .string(branch)), ("pr", .Null)])
+    for key in ["totalInsertions", "totalDeletions", "ahead", "behind"] {
+        result.set(key, .Int(std.num.max(0i64, status.int_at(key) ?? 0)))
+    }
+    let link = target.copy_at("pullRequestKey")
+    if !target.has("pullRequestKey") && !branch.is_empty() {
+        link = git_item(model, "pullRequestKeyByBranch", git_index("pr-branch", [host.clone(), pid.clone(), branch]))
+    }
+    if link is .Str(key) {
+        let data = git_item(model, "pullRequests", key).copy_at("data")
+        if data.is_object() {
+            let pr = hostdb.J.object()
+            for field in ["number", "state", "title", "url", "isDraft", "checksStatus", "isInMergeQueue", "mergeQueue"] {
+                if data.present(field).is_some() { pr.set(field, data.copy_at(field)) }
+            }
+            result.set("pr", pr)
+        }
+    }
+    if status.object_at("remoteFetchProblem") is .Some(problem) {
+        let info = hostdb.J.object()
+        for field in ["remote", "message", "failedAt"] { info.set(field, problem.copy_at(field)) }
+        result.set("remoteFetchProblem", info)
+    }
+    .Some(result)
+}
+
+priv fn owner_summaries(ctx: ServerContext) -> hostdb.J needs { hostdb.Engine } {
+    let revision = ctx.removals.with_mutex { mut state => state.supervisor.git_state.unsigned_at("revision") ?? 0 }
+    if revision == 0 { return .object() }
+    let (generation, cached) = ctx.bus.with_mutex { mut bus => {
+        let current = bus.git_catalog_revision
+        if bus.cached_git_catalog is .Some((rev, gen, raw)) && rev == revision && gen == current { return (current, raw.clone()) }
+        (current, "")
+    } }
+    if !cached.is_empty() { return hostdb.read_json(cached) ?? .object() }
+    let model = ctx.removals.with_mutex { mut state => state.supervisor.git_state.clone() }
+    let rows: Vec<(str, str, str)> = ctx.db.with_mutex { mut db => {
+        let threads: Vec<(str, str, str)> = []
+        let .Ok(q) = try db.conn_handle().query("SELECT id,project_id,COALESCE(worktree_path,'') FROM threads WHERE archived=0 ORDER BY updated_at DESC LIMIT 20000", []) else { return threads }
+        defer q.end()
+        while (try q.next()) is .Ok(true) {
+            if (try q.text(0)) is .Ok(id) && (try q.text(1)) is .Ok(pid) && (try q.text(2)) is .Ok(path) {
+                threads.push((id, pid, path))
+            }
+        }
+        threads
+    } }
+    let all = hostdb.J.object()
+    let size: u64 = 0
+    for (id, pid, path) in rows {
+        if thread_git_summary(model, ctx.desktop_id, pid, path) is .Some(summary) {
+            size += id.len() + summary.serde().len()
+            if size > 4194304 { break }
+            all.set(id, summary.clone())
+        }
+    }
+    let raw = all.serde()
+    ctx.bus.with_mutex { mut bus => {
+        if generation == bus.git_catalog_revision { bus.cached_git_catalog = .Some((revision, generation, raw.clone())) }
+    } }
+    all
+}

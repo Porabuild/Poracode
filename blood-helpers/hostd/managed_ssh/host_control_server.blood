@@ -35,9 +35,10 @@ pub struct HostControlState {
     pub receipts: Vec<ControlReceipt> = []
 }
 
-pub fn HostControlHandle.set_ready(h: HostControlHandle, ep: str) {
+pub fn HostControlHandle.set_ready(h: HostControlHandle, ep: str, admin: hostd_admin.HostAdminService) needs { std.sys.Clock } {
     h.state.with_mutex { mut st => {
         if st.state != "stopping" {
+            if st.state == "starting" { admin.set_ready() }
             st.state = "ready"
             st.endpoint = .Some(ep.clone())
         }
@@ -218,7 +219,7 @@ priv fn dispatch_control_op(
     op: str,
     payload: hostdb.J,
     now_ms: u64
-) -> (str, bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative } {
+) -> (str, bool) needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative } {
     let admin_parsed: Option<(u64, hostdb.J)> = if op == "admin" {
         match hostd_admin.parse_and_validate_admin_request(payload) {
             .Ok(pair) => .Some(pair),
@@ -389,30 +390,26 @@ priv fn control_worker(
     }
 }
 
+pub const MAX_CONTROL_WORKERS: u64 = 16
+
+priv fn join_control_workers(move workers: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
+    while (try workers.pop()) is .Ok(worker) { std.tasks.Task.join_ok(move worker) }
+    if std.Vec.into_empty(move workers) is .Err(rest) { join_control_workers(move rest) }
+}
+
 pub fn serve_control_loop(
     handle: HostControlHandle,
     auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
     admin: hostd_admin.HostAdminService,
-    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    worker_count: u64 = MAX_CONTROL_WORKERS
 ) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
     let ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(32)
     scope {
-        let w1 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w2 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w3 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w4 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w5 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w6 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w7 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w8 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w9 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w10 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w11 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w12 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w13 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w14 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w15 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
-        let w16 = fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) }
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..std.num.min(MAX_CONTROL_WORKERS, std.num.max(1u64, worker_count)) {
+            workers.push(fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) })
+        }
         while !(shutdown.with_mutex { mut s => s }) {
             let cfd = hostd_transport.NetNative.tcp_accept(handle.listen_fd, 100)
             if cfd < 0 { continue }
@@ -421,14 +418,7 @@ pub fn serve_control_loop(
             }
         }
         ch.close()
-        std.tasks.Task.join_ok(move w1); std.tasks.Task.join_ok(move w2)
-        std.tasks.Task.join_ok(move w3); std.tasks.Task.join_ok(move w4)
-        std.tasks.Task.join_ok(move w5); std.tasks.Task.join_ok(move w6)
-        std.tasks.Task.join_ok(move w7); std.tasks.Task.join_ok(move w8)
-        std.tasks.Task.join_ok(move w9); std.tasks.Task.join_ok(move w10)
-        std.tasks.Task.join_ok(move w11); std.tasks.Task.join_ok(move w12)
-        std.tasks.Task.join_ok(move w13); std.tasks.Task.join_ok(move w14)
-        std.tasks.Task.join_ok(move w15); std.tasks.Task.join_ok(move w16)
+        join_control_workers(move workers)
     }
     std.sync.Channel.release(move ch)
 }

@@ -21,6 +21,7 @@ import {
   checkBlood,
   checkHostSelection,
   checkLinks,
+  inspect as inspectHandshake,
   pinnedManifests,
   publishBlood,
   validateBloodHello,
@@ -128,6 +129,86 @@ function hostdHello(platform, arch) {
     ],
   };
 }
+
+void test("only cross-architecture macOS handshakes allow time for Rosetta translation", () => {
+  const other = process.arch === "arm64" ? "x64" : "arm64";
+  for (const [platform, arch, timeout] of [
+    ["darwin", process.arch, 5_000],
+    ["darwin", other, 30_000],
+    ["linux", other, 5_000],
+    ["win32", "x64", 5_000],
+  ]) {
+    const calls = [];
+    const run = (file, args, options) => {
+      calls.push([file, ...args, options.timeout]);
+      return JSON.stringify(hostdHello(platform, arch));
+    };
+    inspectHandshake("hostd", "hostd", platform, arch, run);
+    const prefix =
+      platform === "darwin" ? ["/usr/bin/arch", arch === "x64" ? "-x86_64" : "-arm64"] : [];
+    assert.deepEqual(calls, [[...prefix, "hostd", "--hello", timeout]]);
+  }
+});
+
+void test("both execd probes use the Rosetta deadline and preserve nested failures", () => {
+  const arch = process.arch === "arm64" ? "x64" : "arm64";
+  const calls = [];
+  const failure = Object.assign(new Error("private stderr"), { code: "ETIMEDOUT" });
+  const run = (_file, args, options) => {
+    calls.push([args.at(-1), options.timeout]);
+    if (args.at(-1) === "--hello-v6") throw failure;
+    return "{}";
+  };
+  assert.throws(
+    () => inspectHandshake("execd", "execd", "darwin", arch, run),
+    (error) => {
+      assert.equal(error.cause.cause, failure);
+      assert.equal(
+        error.message,
+        `Blood execd handshake failed for darwin-${arch}: code=ETIMEDOUT`,
+      );
+      return true;
+    },
+  );
+  assert.deepEqual(calls, [
+    ["--hello", 30_000],
+    ["--hello-v6", 30_000],
+  ]);
+});
+
+void test("handshake errors retain the cause and report only safe failure details", () => {
+  const launchError = (fields) => Object.assign(new Error("private stderr"), fields);
+  for (const [failure, detail] of [
+    [
+      launchError({ code: "ETIMEDOUT", signal: "SIGTERM", status: null }),
+      "code=ETIMEDOUT signal=SIGTERM",
+    ],
+    [launchError({ signal: "SIGKILL" }), "signal=SIGKILL"],
+    [launchError({ status: 7 }), "status=7"],
+    [new assert.AssertionError({ message: "private payload" }), "invalid handshake response"],
+    [null, "invalid handshake response"],
+  ]) {
+    const run = () => {
+      throw failure;
+    };
+    assert.throws(
+      () => inspectHandshake("hostd", "hostd", "darwin", "x64", run),
+      (error) => {
+        assert.equal(error.cause, failure);
+        assert.equal(error.message, `Blood hostd handshake failed for darwin-x64: ${detail}`);
+        return true;
+      },
+    );
+  }
+  assert.throws(
+    () => inspectHandshake("hostd", "hostd", "darwin", "x64", () => "private output"),
+    (error) => {
+      assert.equal(error.message, "Blood hostd handshake failed for darwin-x64: invalid JSON");
+      assert(error.cause instanceof SyntaxError);
+      return true;
+    },
+  );
+});
 
 void test("the hostd handshake produces a separate versioned Blood manifest", () => {
   const hello = hostdHello("darwin", "arm64");

@@ -16,6 +16,7 @@ pub fn structured_env(qualified: str) -> Map<str, str> {
 pub fn structured_args(qualified: str) -> Option<Vec<str>> {
     let kind = base_provider(qualified)
     match kind {
+        "opencode" => return .Some(["serve", "--hostname=127.0.0.1", "--port=0", "--print-logs"]),
         "muse" => return .Some(["serve", "--trust-workspace"]),
         "pi" => return .Some(["--mode", "rpc"]),
         "claude" => return .Some(claude_stream.protocol_args()),
@@ -41,19 +42,27 @@ pub fn ThreadSessionService.open_wire_session(mut svc: ThreadSessionService, thr
     match svc.entries[idx].adapter.lane {
         .AcpGeneric | .GrokAcp | .AntigravityAcp => {
             let resume = svc.entries[idx].adapter.remote_session_id.clone()
+            let servers = launch_acp_servers(config)?
             let frame = try {
-                if resume is .Some(id) { svc.entries[idx].adapter.acp_client.session_load(id, cwd, [])? }
-                else { svc.entries[idx].adapter.acp_client.session_new(cwd, [])? }
+                if resume is .Some(id) { svc.entries[idx].adapter.acp_client.session_load(id, cwd, servers)? }
+                else { svc.entries[idx].adapter.acp_client.session_new(cwd, servers)? }
             } catch { err => return .Err(err.describe()) }
             .Ok(encode_json_line(move frame))
         },
         .MuseMsp => {
+            let granted = svc.entries[idx].adapter.muse_mcp
+            let mcp_servers = negotiated_mcp(config, granted)?
+            svc.entries[idx].adapter.muse_access.missing_servers = !granted && config.has("_sessionMcp")
+            let permission_profile = svc.entries[idx].adapter.muse_access.profile.clone()
+            let approval_mode = approval_mode_for_session(config)
+            svc.entries[idx].adapter.muse_access.bypass = bypass_approvals(config)
             let model = config.owned_at("model") ?? "default"
             let remote = svc.entries[idx].adapter.remote_session_id.clone()
+            let provider_id = svc.entries[idx].adapter.muse_provider.clone()
             let frame = if remote is .Some(id) {
-                    try svc.entries[idx].adapter.muse_client.resume_session(muse.MuseResumeSession { session_id: id.clone(), model: .Some(model) })
+                    try svc.entries[idx].adapter.muse_client.resume_session(muse.MuseResumeSession { permission_profile, mcp_servers, session_id: id.clone(), model: .Some(model) })
                 } else {
-                    try svc.entries[idx].adapter.muse_client.start_session(muse.MuseStartSession { workspace_root: cwd, model })
+                    try svc.entries[idx].adapter.muse_client.start_session(muse.MuseStartSession { approval_mode, permission_profile, mcp_servers, workspace_root: cwd, model, provider_id })
                 }
             match frame {
                 .Ok(msg) => .Ok(encode_json_line(move msg)),
@@ -61,13 +70,16 @@ pub fn ThreadSessionService.open_wire_session(mut svc: ThreadSessionService, thr
             }
         },
         .DevinAcp => {
-            let frame = svc.entries[idx].adapter.devin_client.start_session(devin.DevinStartSession { cwd }) catch {
+            let mcp_servers: Vec<std.json.Value> = []
+            for server in launch_acp_servers(config)? { mcp_servers.push(server.to_value()) }
+            let frame = svc.entries[idx].adapter.devin_client.start_session(devin.DevinStartSession { cwd, mcp_servers }) catch {
                 err => return .Err(err.describe())
             }
             .Ok(encode_json_line(move frame))
         },
         .CodexJsonRpc => {
-            let options = codex.ThreadOptions { model: config.owned_at("model"), sandbox: config.owned_at("sandboxMode"),
+            svc.entries[idx].adapter.codex_events.model = config.owned_at("model")
+            let options = codex.ThreadOptions { config: launch_codex_config(config)?, model: config.owned_at("model"), sandbox: config.owned_at("sandboxMode"),
                 approval_policy: config.owned_at("approvalPolicy") }
             let resume = svc.entries[idx].adapter.remote_session_id.clone()
             let step = try {
@@ -92,25 +104,4 @@ pub fn ThreadSessionService.take_wire_response(mut svc: ThreadSessionService, th
 pub fn native_stream_enabled() -> bool needs { std.sys.Env } {
     let value = std.sys.Env.var("PORACODE_CLAUDE_RUST_SPIKE") ?? ""
     value == "1" || value == "true"
-}
-
-priv struct SessionNotifications {
-    text: Vec<str> = []
-    active: Option<str> = .None
-}
-
-impl codex.Handler for SessionNotifications {
-    fn notify(mut handler: SessionNotifications, move notification: codex.Notification) {
-        match move notification {
-            .AgentMessageDelta { delta, .. } => handler.text.push(delta),
-            _ => (),
-        }
-    }
-    // Only the active call validates the thread identity before invoking started.
-    fn started(mut handler: SessionNotifications, turn_id: str) { handler.active = .Some(turn_id.clone()) }
-    fn can_retarget(mut handler: SessionNotifications, previous: str, replacement: str) -> bool { false }
-    fn answer(mut handler: SessionNotifications, id: std.json.Value, method: str, move params: std.json.Value)
-        -> Option<Result<std.json.Value, codex.RpcError>> {
-        .Some(.Err(codex.RpcError.method_not_found(method)))
-    }
 }

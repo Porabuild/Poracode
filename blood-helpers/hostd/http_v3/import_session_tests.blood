@@ -1,0 +1,21 @@
+namespace hostd_http_v3
+
+test "final import admission returns definite conflicts and always closes the transaction" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-import-admission-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = hostd_db.EmbeddedDb.open(hostd_core.join_host(tmp.path(), "state.sqlite"))?
+        defer db.clean_shutdown()
+        let conn = db.conn_handle()
+        assert conn.int("PRAGMA synchronous", [])? == 1
+        let thread = hostdb.tagged("projectId", "missing")
+        assert commit_import(conn, thread, "new", 1, [])? is .Some(err) && err.status == 404 && err.code == "project_not_found"
+        assert conn.is_autocommit()
+        conn.batch("INSERT INTO projects(id,name,location_kind,location_path,created_at) VALUES('p','P','posix','/p','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,created_at,updated_at)
+            VALUES('existing','p','T','generic','{}','inactive','none',0,'2026-01-01','2026-01-01');")?
+        thread.set_text("projectId", "p")
+        assert commit_import(conn, thread, "existing", 1, [])? is .Some(err) && err.status == 409 && err.code == "thread_already_exists"
+        assert conn.is_autocommit()
+    }
+}

@@ -48,7 +48,7 @@ pub fn ThreadSessionService.settle_orphaned_thread_inactive(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> bool needs { hostdb.Engine, std.sys.Clock } {
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     let active_runtime = svc.has_active_session(thread_id)
         || (svc.pending_starts.contains(thread_id) && !svc.stopped_starts.contains(thread_id))
     if active_runtime { return false }
@@ -76,15 +76,18 @@ pub fn ThreadSessionService.retire_thread_runtime(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     if svc.disposed {
         return .Err(supervisor_host_core.sup_err(503, "supervisor_unavailable", "Native supervisor has shut down."))
     }
     if svc.active_generation(thread_id) is .Some(gen) {
+        let idx = check_session_gen(svc, thread_id, gen)?
+        let settled = finish_abandoned_turn(svc.entries[idx], mut db, mut bus)
         svc.stop(thread_id, gen)?
         let ev = inactive_thread_state_event(thread_id, now_ms)
         let _ = db.exec_op_code("persist_thread_state", ev.clone())
         let _ = bus.publish("thread-state", ev.serde())
+        if !settled { return .Err(supervisor_host_core.sup_err(503, "persistence_unavailable", "Failed to settle the unfinished turn.")) }
         return .Ok(svc.thread_scopes_clear(thread_id))
     }
     if !svc.thread_scopes_clear(thread_id) {
@@ -100,7 +103,7 @@ pub fn ThreadSessionService.retire_for_replacement(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)
 }
 
@@ -110,7 +113,7 @@ pub fn ThreadSessionService.close_thread(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> Result<(), supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<(), supervisor_host_core.SupervisorError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     svc.stop_pending_start(thread_id)
     let _ = svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)?
     .Ok(())
@@ -122,9 +125,79 @@ pub fn ThreadSessionService.close_thread_confirmed(
     mut bus: hostd_transport.EventBusData,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, supervisor_host_core.SupervisorError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     svc.stop_pending_start(thread_id)
     let retired = svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)?
     let confirmed = retired && !svc.pending_starts.contains(thread_id) && !svc.has_active_session(thread_id)
     .Ok(confirmed)
+}
+
+// The owner starts a turn after admission and records item identities only
+// after their runtime batch commits. Retirement never guesses from older rows.
+pub fn ThreadSessionService.note_live_turn(mut svc: ThreadSessionService, thread: str, turn: str) {
+    let .Some(idx) = find_entry_index(svc, thread) else { return }
+    svc.entries[idx].live_turn = .Some(turn.clone())
+    svc.entries[idx].open_items.clear()
+    svc.entries[idx].open_bytes = 0
+}
+
+pub fn ThreadSessionService.note_live_streaming(mut svc: ThreadSessionService, thread: str, event: hostdb.J) {
+    let .Some(idx) = find_entry_index(svc, thread) else { return }
+    if svc.entries[idx].live_turn.is_none() { return }
+    if !event.is_text("type", "item.started") && !event.is_text("type", "item.completed") { return }
+    let .Some(item) = event.str_at("itemId") else { return }
+    for i in 0..svc.entries[idx].open_items.len() {
+        if svc.entries[idx].open_items[i].0 == item {
+            if (try svc.entries[idx].open_items.remove(i)).is_ok() { svc.entries[idx].open_bytes -= item.len() }
+            break
+        }
+    }
+    if event.is_text("type", "item.completed") { return }
+    // Like the reference sidecar bridge, retain the most recent 4096
+    // starts. Bound retained identifiers independently of the frame limit.
+    if item.len() > 4194304 { return }
+    let first: u64 = 0
+    let size = svc.entries[idx].open_items.len()
+    while size - first >= 4096 || svc.entries[idx].open_bytes + item.len() > 4194304 {
+        svc.entries[idx].open_bytes -= svc.entries[idx].open_items[first].0.len()
+        first += 1
+    }
+    if first != 0 { svc.entries[idx].open_items = svc.entries[idx].open_items[first..size].to_vec() }
+    let status = event.get("payload") is .Some(payload) && payload.present("status").is_some()
+    svc.entries[idx].open_items.push((item.to_owned(), status))
+    svc.entries[idx].open_bytes += item.len()
+}
+
+pub fn ThreadSessionService.clear_live_turn(mut svc: ThreadSessionService, thread: str) {
+    let .Some(idx) = find_entry_index(svc, thread) else { return }
+    svc.entries[idx].live_turn = .None
+    svc.entries[idx].open_items.clear()
+    svc.entries[idx].open_bytes = 0
+}
+
+// A transport can end without a final wire frame, even on a clean exit.
+priv fn finish_abandoned_turn(entry: LiveSessionEntry, mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
+    let .Some(turn) = entry.live_turn else { return true }
+    let thread = entry.thread_id.clone()
+    let events = hostdb.J.array()
+    events.push(hostdb.record([("type", .Str("error")), ("threadId", .string(thread)),
+        ("message", .Str("The provider closed before completing the turn."))]))
+    for i in 0..entry.open_items.len() {
+        let (item, status) = entry.open_items[entry.open_items.len()-1-i]
+        let end = hostdb.record([("type", .Str("item.completed")), ("threadId", .string(thread)), ("itemId", .string(item))])
+        if status { end.set("payload", hostdb.record([("status", .Str("error"))])) }
+        events.push(move end)
+    }
+    events.push(hostdb.record([("type", .Str("turn.completed")), ("threadId", .string(thread)),
+        ("turnId", .Str(entry.adapter.active_turn_id.clone() ?? turn.clone())), ("state", .Str("failed"))]))
+    let params = hostdb.record([("threadId", .string(thread)), ("events", events.clone())])
+    if !(db.exec_op_code("apply_thread_runtime_events", move params) is .Ok(v) && v.is_text("outcome", "committed")) { return false }
+    if events.as_array() is .Some(batch) {
+        for ev in batch {
+            let frame = hostdb.record([("type", .Str("thread-runtime-event")), ("threadId", .string(thread)), ("event", ev.clone())])
+            let _ = bus.publish("thread-runtime-event", frame.serde())
+        }
+    }
+    true
 }

@@ -107,19 +107,25 @@ priv fn walk_digests(root: str, target: str, installed: bool) -> Result<(str, st
     let bad = "Cannot hash plugin package."
     if digest == 0 { return .Err(bad) }
     let staged = if dest.is_empty() { 0i64 } else { oscrypto.Digests.open() }
+    if !dest.is_empty() && staged == 0 {
+        let discard: Vec<u8> = []
+        let _ = oscrypto.Digests.end(digest, mut discard.items.slice_mut(0, 0))
+        return .Err(bad)
+    }
     let walk = PackageWalk { digest, staged }
     let result = package_walk(base, "", dest, installed, 0, mut walk)
     let sum = Vec.filled<u8>(32, 0)
     let installed_sum = Vec.filled<u8>(32, 0)
     let ok = oscrypto.Digests.end(digest, mut sum.items.slice_mut(0, 32)) == 1
-    if !dest.is_empty() && (staged == 0 || oscrypto.Digests.end(staged, mut installed_sum.items.slice_mut(0, 32)) != 1) { return .Err(bad) }
+    if staged != 0 && oscrypto.Digests.end(staged, mut installed_sum.items.slice_mut(0, 32)) != 1 { return .Err(bad) }
     if !ok { return .Err(bad) }
     result?
     .Ok((std.enc.hex_str(sum), std.enc.hex_str(installed_sum)))
 }
 
-priv fn replace_plugin(base: str, name: str, action: str, receipt: hostdb.J, source: str)
-    -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative } {
+priv fn replace_plugin(ctx: hostd_http_v3.ServerContext, name: str, action: str, receipt: hostdb.J, source: str)
+    -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative, std.sys.Clock } {
+    let base = ctx.root
     if !hostd_admin.is_valid_plugin_name(name) { return .Err("Invalid plugin name.") }
     let user = plugin_join(base, "plugins")
     ensure_plugin_dir(user)?
@@ -136,6 +142,18 @@ priv fn replace_plugin(base: str, name: str, action: str, receipt: hostdb.J, sou
         }
     } else if !(hostd_core.lstat_info(dest) is .Ok(.None)) { return .Err("Plugin already exists.") }
     if action == "remove-package" {
+        // The metadata must still be readable and every in-flight grant
+        // retired before a replacement can inherit this plugin name.
+        let payload = hostdb.record([("pluginName", .string(name))])
+        if hostd_repositories.call_owner(ctx.removals, "retirePluginAccounts", payload) is .Err(_) {
+            return .Err("Plugin account retirement was not confirmed. The package was kept.")
+        }
+        // A local edit during the round trip is never part of the removal.
+        let .Some(latest) = plugin_doc(dest, ".poracode-install.json") else { return .Err("Installation receipt changed.") }
+        if !latest.is_text("pluginName", name) || latest.int_at("formatVersion") != .Some(1) ||
+            (latest.owned_at("installedDigest") ?? latest.text_at("digest")) != package_digest(dest, true)? {
+            return .Err("Plugin changed during account retirement. The package was kept.")
+        }
         std.sys.Fs.rename(dest, backup) catch { _ => return .Err("Cannot remove plugin.") }
         std.sys.Fs.remove_tree(backup) catch { _ => return .Err("Cannot remove previous directory.") }
         return .Ok(())

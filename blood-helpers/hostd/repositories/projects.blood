@@ -72,7 +72,7 @@ priv fn req_str(obj: hostdb.J, key: str) -> Result<str, DomainError> {
 }
 
 pub fn publish_projects_changed(mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData) -> Result<hostdb.J, DomainError>
-    needs { hostdb.Engine } {
+    needs { hostd_transport.NetNative, hostdb.Engine } {
     let projects = match db.exec_op_code("read_projects", hostdb.J.object()) {
         .Ok(val) => val,
         .Err((_, msg)) => return .Err(domain_err(500, "database_error", msg))
@@ -161,7 +161,7 @@ pub fn run_project_command_tracked(
     now_ms: u64,
     retirement: hostdb.J,
     mut effect_started: bool
-) -> Result<ProjectCommandResult, DomainError> needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock } {
+) -> Result<ProjectCommandResult, DomainError> needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock } {
     let is_windows = std.os.target() is .Windows
     let kind = command.str_at("kind") ?? ""
     match kind {
@@ -322,7 +322,7 @@ pub fn run_project_command(
     mut bus: hostd_transport.EventBusData,
     command: hostdb.J,
     now_ms: u64
-) -> Result<ProjectCommandResult, DomainError> needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock } {
+) -> Result<ProjectCommandResult, DomainError> needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock } {
     let eff = false
     let rem = std.sync.Shared.new_mutex(RemovalsState.new())
     defer std.sync.Shared.release_mutex(move rem)

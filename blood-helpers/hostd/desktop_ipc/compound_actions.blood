@@ -1,0 +1,160 @@
+namespace hostd_desktop_ipc
+
+// One connection owns both channels. The request budget includes work in
+// progress and replies awaiting delivery, so the worker always has room to
+// report a completion. Only the connection loop writes to the IPC stream.
+priv const ACTION_LIMIT: u64 = 8
+priv const ACTION_BYTES: u64 = 8388608
+
+// Only initialization bypasses the action budget and never produces a reply.
+priv fn action_channel() -> std.sync.Channel<ActionJob> {
+    std.sync.Channel.new(ACTION_LIMIT + 1)
+}
+
+@derive(Copy)
+priv struct ActionBudget {
+    count: u64 = 0
+    bytes: u64 = 0
+}
+
+// Retained for the worker startup assignment. The server context owns availability.
+@derive(Copy)
+pub struct ComputerUseRpcHook {}
+
+// Live status requests wait for the service carrier. Keep interruption and
+// the no-runtime replies independent of the action queue.
+priv fn service_needs_worker(name: str, computer_use_available: bool) -> bool {
+    match name {
+        "getLockedComputerUseStatus" | "prepareLockedComputerUseUninstall" | "refreshLockedComputerUseStatus" => computer_use_available,
+        _ => name.starts_with("ssh") || name.contains("RemoteAccess") || name == "startTailscale" ||
+            name == "getManagedLoopbackBootstrap" || name == "upsertForgePrWatch",
+    }
+}
+
+priv fn memory_needs_worker(body: hostdb.J) -> bool {
+    match body.text_at("action") {
+        "dream" | "suggestion" => true,
+        "list" | "status" => body.has("projectId"),
+        "save" => body.copy_at("entry").has("projectId"),
+        _ => false,
+    }
+}
+
+priv enum Action {
+    Configure(str, Option<str>)
+    Service(str, hostdb.J)
+    Memory(hostdb.J)
+    Commit(hostdb.J)
+    Revert(hostd_http_v3.ReservedRevert)
+}
+
+priv struct ActionJob {
+    id: str
+    action: Action
+    size: u64
+    deadline: u64
+}
+
+priv struct ActionReply {
+    json: str
+    size: u64
+}
+
+priv fn release_action(action: Action, writers: std.sync.Shared<std.sync.Mutex<Set<str>>>) {
+    if action is .Revert(target) { target.release(writers) }
+}
+
+// Called after initialization and public-procedure admission. Reserve the
+// thread before yielding to the next IPC request, even with a busy worker.
+priv fn enqueue_action(jobs: std.sync.Channel<ActionJob>, mut budget: ActionBudget,
+    writers: std.sync.Shared<std.sync.Mutex<Set<str>>>, request: HostRequest, size: u64, now: u64) -> RouteResult {
+    let id = request.id
+    let busy = "Desktop action queue is full."
+    if budget.count >= ACTION_LIMIT || size > ACTION_BYTES - budget.bytes {
+        return RouteResult { frames: [format_reply_err(id, busy)] }
+    }
+    let action: Action = match request.op {
+        .RevertCheckpoint { thread_id, checkpoint_item_id, operation_key } => {
+            match hostd_http_v3.reserve_revert(writers, thread_id, checkpoint_item_id, operation_key) {
+                .Ok(target) => .Revert(target),
+                .Err(err) => return RouteResult { frames: [format_reply_err(id, err.message)] },
+            }
+        },
+        .CallDatabase { name, payload } if name == "memoryCommand" => .Memory(payload.clone()),
+        .CallService { name, payload } => .Service(name.clone(), payload.clone()),
+        .CallSupervisor { proc_type, payload, .. } if proc_type == "gitCommit" => .Commit(payload.clone()),
+        _ => return RouteResult { frames: [format_reply_err(id, "Invalid desktop action.")] },
+    }
+    let job = ActionJob { id: id.clone(), action, size, deadline: now + 15000 }
+    if jobs.try_send(job.clone()).is_err() {
+        release_action(job.action, writers)
+        return RouteResult { frames: [format_reply_err(id, busy)] }
+    }
+    budget.count += 1
+    budget.bytes += size
+    RouteResult {}
+}
+
+priv fn run_action(ctx: hostd_http_v3.ServerContext, job: ActionJob) -> str
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if hostd_core.now_unix_ms() >= job.deadline { return format_reply_err(job.id, "Desktop action expired before starting.") }
+    let result = match job.action {
+        .Commit(payload) => hostd_http_v3.workspace_action(ctx, "gitCommit", payload),
+        .Revert(target) => target.run(ctx),
+        _ => return format_reply_err(job.id, "Invalid action."),
+    }
+    match result {
+        .Ok(value) => format_reply_ok(job.id, value.serde()),
+        .Err(err) => format_reply_err(job.id, err.message),
+    }
+}
+
+priv fn action_worker(ctx: hostd_http_v3.ServerContext, jobs: std.sync.Channel<ActionJob>,
+    replies: std.sync.Channel<ActionReply>, move presence: DesktopPresenceState, move ra: DesktopRemoteAccessController)
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative,
+        hostd_device_workspace.DeviceNative, oscrypto.Digests, hostdb.Zlib, hostd_core.CryptoNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
+        if ctx.shutdown.with_mutex({ mut stop => stop }) {
+            release_action(job.action, ctx.checkpoint_writers)
+            continue
+        }
+        if job.action is .Configure(channel, dev) {
+            ra = DesktopRemoteAccessController.new(ra.local_http_base_url, ra.ws_base_url, channel, dev)
+            if ctx.tls_enabled { ra.tls_fingerprint = hostd_transport.primary_fingerprint() }
+            continue
+        }
+        let json = if job.action is .Service(name, payload) {
+            let now = hostd_core.now_unix_ms()
+            if now >= job.deadline { format_reply_err(job.id, "Desktop action expired before starting.") }
+            else {
+                match dispatch_service_rpc(ctx, mut presence, mut ra, name, payload, now) {
+                    .Ok(data) => format_reply_ok(job.id, data),
+                    .Err(reason) => format_reply_err(job.id, reason),
+                }
+            }
+        } else if job.action is .Memory(payload) {
+            let now = hostd_core.now_unix_ms()
+            if now >= job.deadline { format_reply_err(job.id, "Desktop action expired before starting.") }
+            else {
+                match dispatch_memory_command(ctx, payload, now, presence.home_dir) {
+                    .Ok(data) => format_reply_ok(job.id, data.data_json),
+                    .Err(reason) => format_reply_err(job.id, reason.to_message()),
+                }
+            }
+        } else { run_action(ctx, job) }
+        release_action(job.action, ctx.checkpoint_writers)
+        if replies.try_send(ActionReply { json, size: job.size }).is_err() { return }
+    }
+}
+
+priv fn drain_actions(conn: hostd_transport.Conn, replies: std.sync.Channel<ActionReply>,
+    mut budget: ActionBudget) -> bool needs { hostd_transport.NetNative } {
+    while replies.try_recv() is .Ok(reply) {
+        budget.count -= 1
+        budget.bytes -= reply.size
+        let .Some(frame) = encode_json_frame(reply.json) else { return false }
+        if !conn.write_all(frame) { return false }
+    }
+    true
+}

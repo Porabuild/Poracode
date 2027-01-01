@@ -12,6 +12,7 @@ pub const FS_KIND_DIR: u64 = 2
 pub const FS_KIND_SYMLINK: u64 = 3
 
 pub shareable extern service FsNative {
+    fn flock(fd: i64, acquire: i32) -> i32 = "pc_hd_fs_flock"
     fn canonicalize(path: [u8], mut out: [u8]) -> i64 = "pc_hd_fs_canonicalize"
     fn stat(path: [u8], follow: u8, mut out56: [u8]) -> i32 = "pc_hd_fs_stat"
     fn open_nofollow(path: [u8], flags: u32) -> i64 = "pc_hd_fs_open_nofollow"

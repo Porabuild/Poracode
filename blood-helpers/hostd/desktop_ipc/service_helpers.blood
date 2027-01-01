@@ -22,7 +22,7 @@ pub fn handle_set_agent_secret_setting(
     ctx: hostd_http_v3.ServerContext,
     payload: hostdb.J
 ) -> Result<str, str>
-    needs { std.sys.Fs, oscrypto.Native, hostdb.Engine, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, oscrypto.Native, hostdb.Engine, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative } {
     let key = (payload.owned_at("key") ?? (payload.owned_at("field") ?? "")).trim()
     if key.is_empty() { return .Err("setAgentSecretSetting requires key.") }
     if is_privacy_setting_key(key) { return .Err("Privacy settings cannot be modified here.") }

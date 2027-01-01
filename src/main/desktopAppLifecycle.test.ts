@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserWindow } from "electron";
@@ -137,6 +137,20 @@ describe("development sidecar watch", () => {
 });
 
 describe("before-quit", () => {
+  it("prevents a second quit while backend cleanup is pending", async () => {
+    const stop = Promise.withResolvers<void>();
+    desktopApp.bloodFrontend = {
+      dispose: () => stop.promise,
+    } as unknown as typeof desktopApp.bloodFrontend;
+    registerLifecycle();
+    mocks.app.emit("before-quit", quitEvent());
+    const second = quitEvent();
+    mocks.app.emit("before-quit", second);
+    expect(second.preventDefault).toHaveBeenCalledOnce();
+    expect(mocks.app.quit).not.toHaveBeenCalled();
+    stop.resolve();
+    await vi.waitFor(() => expect(mocks.app.quit).toHaveBeenCalledOnce());
+  });
   it("takes the UI off screen first and quits only after the shutdown joined", async () => {
     registerLifecycle();
     const event = quitEvent();
@@ -241,12 +255,45 @@ it("forwards tray Show to the managed frontend and ignores late Show while quitt
   const { createDesktopTray } = await import("./desktopAppLifecycle");
   const focus = vi.fn<() => boolean>(() => true);
   desktopApp.bloodFrontend = { focus } as unknown as typeof desktopApp.bloodFrontend;
-  await createDesktopTray({
-    getProjects: () => [],
-    getThreads: () => [],
-    refresh: async () => undefined,
-  });
+  const updater = {
+    initialize: vi.fn<() => void>(),
+    getStatus: vi.fn<import("./updates/autoUpdater").AutoUpdaterController["getStatus"]>(
+      () => null,
+    ),
+    checkForUpdate: vi.fn<() => Promise<void>>(async () => {}),
+    startUpdateDownload: vi.fn<() => Promise<void>>(async () => {}),
+    installUpdate: vi.fn<() => void>(),
+  };
+  await createDesktopTray(
+    {
+      getProjects: () => [],
+      getThreads: () => [],
+      refresh: async () => undefined,
+    },
+    updater,
+  );
   const tray = vi.mocked(createTray).mock.calls[0]![0];
+  expect(tray.updateItem!().label).toBe("Check for Updates…");
+  tray.updateItem!().click();
+  expect(updater.checkForUpdate).toHaveBeenCalledOnce();
+  updater.getStatus.mockReturnValue({ type: "downloaded", version: "2.2.0" });
+  const install = tray.updateItem!();
+  expect(install.label).toBe("Install Update v2.2.0");
+  install.click();
+  updater.getStatus.mockReturnValue({ type: "checking" });
+  install.click();
+  expect(updater.installUpdate).toHaveBeenCalledOnce();
+  expect(tray.updateItem!()).toMatchObject({ label: "Checking…", enabled: false });
+  updater.getStatus.mockReturnValue({ type: "update-available", version: "2.3.0" });
+  expect(tray.updateItem!()).toMatchObject({ label: "Downloading update", enabled: false });
+  updater.getStatus.mockReturnValue({
+    type: "downloading",
+    percent: 25,
+    transferred: 1,
+    total: 4,
+    bytesPerSecond: 1,
+  });
+  expect(tray.updateItem!()).toMatchObject({ label: "Downloading update", enabled: false });
   tray.onShow();
   tray.onQuit();
   tray.onShow();
@@ -295,4 +342,88 @@ describe("activate", () => {
     expect(dispose).toHaveBeenCalledOnce();
     expect(desktopApp.bloodFrontend).toBeNull();
   });
+});
+
+it("reads the delegated tray labels from the selected Blood catalog and tolerates older packages", async () => {
+  const { trayUpdateLabels } = await import("./desktopAppLifecycle");
+  const dir = mkdtempSync(join(tmpdir(), "poracode-tray-"));
+  try {
+    expect((await trayUpdateLabels(dir, "de")).check).toBe("Suchen Sie nach Updates");
+    const locales = join(dir, "blood-frontend", "assets", "locales");
+    mkdirSync(locales, { recursive: true });
+    writeFileSync(
+      join(locales, "de.json"),
+      JSON.stringify({
+        format: 1,
+        locale: "de",
+        messages: {
+          "Check for updates": "Nach Updates suchen",
+          "Install v{version}": "v{version} installieren",
+        },
+      }),
+    );
+    expect(await trayUpdateLabels(dir, "de")).toEqual({
+      check: "Nach Updates suchen",
+      checking: "Wird überprüft…",
+      download: "Update wird heruntergeladen",
+      install: "v{version} installieren",
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps Electron-only tray text in sync with all non-English renderer catalogs", async () => {
+  const { trayUpdateMessages } = await import("./i18n/trayUpdateMessages");
+  const { parsePoMessages } = await import("../../scripts/generate-main-promotion-messages.mjs");
+  const { readFileSync } = await import("node:fs");
+  for (const [locale, labels] of Object.entries(trayUpdateMessages)) {
+    const messages = parsePoMessages(
+      readFileSync(join("src/renderer/locales", locale, "messages.po"), "utf8"),
+      locale,
+    );
+    expect(labels).toEqual({
+      check: messages.get("Check for updates"),
+      checking: messages.get("Checking…"),
+      download: messages.get("Downloading update"),
+      install: messages.get("Install v{version}"),
+    });
+  }
+});
+
+it("discards obsolete tray catalog completions on a live language switch", async () => {
+  const { createTray } = await import("./tray");
+  const { createDesktopTray } = await import("./desktopAppLifecycle");
+  const refreshMenu = vi.fn<() => void>();
+  const tray: import("./tray").TrayHandle = {
+    available: true,
+    destroy: vi.fn<() => void>(),
+    refreshMenu,
+    setQuickComposerShortcut: vi.fn<() => void>(),
+  };
+  vi.mocked(createTray).mockReturnValue(tray);
+  const updater = {
+    initialize: vi.fn<() => void>(),
+    getStatus: () => null,
+    checkForUpdate: async () => {},
+    startUpdateDownload: async () => {},
+    installUpdate: vi.fn<() => void>(),
+  };
+  const dir = mkdtempSync(join(tmpdir(), "poracode-locale-"));
+  try {
+    await createDesktopTray(
+      { refresh: async () => {}, getProjects: () => [], getThreads: () => [] },
+      updater,
+      { resources: dir, setting: "de" },
+    );
+    const menu = vi.mocked(createTray).mock.calls.at(-1)![0];
+    tray.setUpdateLocale!("en");
+    await vi.waitFor(() => expect(refreshMenu).toHaveBeenCalledOnce());
+    expect(menu.updateItem!().label).toBe("Check for Updates…");
+    tray.setUpdateLocale!("es");
+    await vi.waitFor(() => expect(menu.updateItem!().label).toBe("Buscar actualizaciones"));
+    expect(refreshMenu).toHaveBeenCalledTimes(2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

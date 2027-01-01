@@ -79,6 +79,8 @@ pub struct TokenExchange {
     pub session_id: str
     pub access_token: str
     pub refresh_token: str
+    pub expires_at_ms: u64
+    pub refresh_expires_at_ms: u64
     pub expires_in: u64
     pub scopes: Vec<str>
 }

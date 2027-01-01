@@ -185,7 +185,7 @@ pub fn dispatch_tool(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     if name == "poracode_discover" { return tool_discover(state, args, identity) }
     if name == "poracode_read" { return tool_gateway_invoke(state, env, args, identity, true) }
     if name == "poracode_run" { return tool_gateway_invoke(state, env, args, identity, false) }
@@ -199,7 +199,7 @@ priv fn tool_gateway_invoke(
     identity: McpThreadIdentity,
     read_only_required: bool
 ) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     let op = match args.str_at("operation") {
         .Some(s) => {
             let owned = s.to_owned()
@@ -215,7 +215,7 @@ priv fn tool_gateway_invoke(
         return .Err("Unknown Poracode operation: $op. Call poracode_discover to list available operations.")
     }
     if identity.is_disabled(op) {
-        return .Err("Tool disabled by Poracode: $op")
+        return .Err("Tool disabled by Poracode: $op. Ask the user to enable it in App Controls settings.")
     }
     if read_only_required && !s.read_only {
         return .Err("Operation \"$op\" can mutate state and cannot run via poracode_read. Call poracode_run instead.")
@@ -245,9 +245,12 @@ pub fn dispatch_operation(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     if identity.is_disabled(name) {
-        return .Err("Tool disabled by Poracode: $name")
+        return .Err("Tool disabled by Poracode: $name. Ask the user to enable it in App Controls settings.")
+    }
+    if name == "review_submit" && args.has("event") {
+        return dispatch_operation(state, env, name, legacy_review(args)?, identity)
     }
     if state.find_tool(name) is .Some(s) {
         check_args_json(s.input_schema_json, args)?
@@ -262,6 +265,11 @@ pub fn dispatch_operation(
     if dispatch_file_tool(env, name, args, identity) is .Some(r) { return r }
     if dispatch_project_tool(env, name, args, identity) is .Some(r) { return r }
     if dispatch_experiment_tool(env, name, args, identity) is .Some(r) { return r }
+    match name {
+        "list_plugins" | "list_plugin_catalogs" | "manage_plugin_catalog" | "inspect_plugin_package" |
+        "install_plugin" | "remove_plugin_package" => return plugin_tool(env, name, args, identity),
+        _ => (),
+    }
     if dispatch_mcp_tool(env, name, args, identity) is .Some(r) { return r }
     if dispatch_agent_tool(env, name, args, identity) is .Some(r) { return r }
     if dispatch_provider_hooks_tool(env, name, args) is .Some(r) { return r }
@@ -295,7 +303,7 @@ pub fn dispatch_operation(
                     .None => return .Err("expectedVersion must be a non-negative integer."),
                 }
             } else { .None }
-            let (applied, _) = match update_settings_guarded(env, patch.to_owned(), expected, state.allow_privacy_write) {
+            let (applied, _) = match update_settings_guarded(env, patch.to_owned(), expected, false) {
                 .Ok(pair) => pair,
                 .Err(e) => return .Err(e.to_message()),
             }

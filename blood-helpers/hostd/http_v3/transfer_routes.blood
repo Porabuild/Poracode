@@ -17,7 +17,7 @@ priv fn transfer_mismatch() -> hostd_repositories.DomainError {
 }
 
 pub fn handle_transfer_cmd(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     if require_protocol_version(req) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
@@ -30,7 +30,7 @@ pub fn handle_transfer_cmd(ctx: ServerContext, req: hostd_transport.HttpRequest,
 }
 
 pub fn handle_transfer_pkg(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     if require_protocol_version(req) is .Err(r) { return r }
     match transfer(ctx, req, .Null, "upload", id, now_ms) {
@@ -47,7 +47,7 @@ priv fn remove_stage(ctx: ServerContext, key: str) needs { std.sys.Fs } {
 
 priv fn transfer(ctx: ServerContext, req: hostd_transport.HttpRequest, body: hostdb.J, kind: str, id: str, now: u64)
     -> Result<hostdb.J, hostd_repositories.DomainError>
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
     match kind {
         "describe" => return describe_transfer(ctx, body),
         "plan" => return plan_transfer(ctx, body),

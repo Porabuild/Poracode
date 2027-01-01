@@ -11,7 +11,7 @@ pub fn execute_schedule_attempt(
     attempt_index: u64,
     now_ms: u64,
     is_busy_tick: bool
-) -> str needs { std.sys.Fs, oscrypto.Native, hostdb.Engine } {
+) -> str needs { hostd_transport.NetNative, std.sys.Fs, oscrypto.Native, hostdb.Engine } {
     let sid = schedule.owned_at("id") ?? ""
     if sid.is_empty() || st.is_schedule_busy(sid) { return "skipped" }
     let input = match parse_schedule_input(schedule, .None) {
@@ -22,7 +22,7 @@ pub fn execute_schedule_attempt(
             return "failed"
         },
     }
-    if supervisor is .Deferred {
+    if supervisor.uses_inbox() {
         if st.in_flight.len() >= 64 { return "refused" }
         let admission = hostdb.record([("task", schedule.clone())])
         if trigger == "scheduled" { admission.set("scheduledFor", schedule.copy_at("nextRunAt")) }
@@ -62,7 +62,7 @@ pub fn execute_schedule_attempt(
             return "skipped"
         }
     }
-    if is_scheduled && !(supervisor is .Deferred) {
+    if is_scheduled && !(supervisor.uses_inbox()) {
         let reanchor = input.automation.misfire_policy is .RunLatest && is_missed_run(due_ms, now_ms.to_i64(), is_busy_tick)
         if !advance_schedule_next(mut db, schedule, rec, due_ms, now_ms.to_i64(), input.automation.ends_at_ms, reanchor) {
             return "skipped"
@@ -110,7 +110,7 @@ pub fn execute_schedule_attempt(
         progress: TurnProgress.new(),
         started_at_ms: now_ms,
     }
-    if supervisor is .Deferred {
+    if supervisor.uses_inbox() {
         let running = hostdb.record([("lastRunAt", .string(now_iso)), ("lastCompletedAt", .Null), ("lastStatus", .Str("running")),
             ("lastResult", .Null), ("lastError", .Null), ("iterationCount", .unsigned(iteration)), ("updatedAt", .string(now_iso))])
         if is_scheduled {
@@ -216,7 +216,7 @@ priv fn record_skipped_run(
     due_ms: i64,
     now_ms: u64,
     reason: str
-) needs { oscrypto.Native, hostdb.Engine } {
+) needs { hostd_transport.NetNative, oscrypto.Native, hostdb.Engine } {
     let .Some(run_id) = oscrypto.uuid() else { return }
     let now_iso = format_iso_ms(now_ms)
     let rec = hostdb.J.object()
@@ -256,16 +256,16 @@ pub fn tick_schedules_once(
     mut bus: hostd_transport.EventBusData,
     mut st: ScheduleLoopState,
     now_ms: u64
-) -> ScheduleTickStats needs { std.sys.Fs, oscrypto.Native, hostdb.Engine } {
+) -> ScheduleTickStats needs { hostd_transport.NetNative, std.sys.Fs, oscrypto.Native, hostdb.Engine } {
     let stats = ScheduleTickStats {}
     retry_unsaved_settlements(mut db, mut bus, mut st, now_ms)
     let expired = take_expired_runs(mut st, now_ms)
     for run in expired {
         let summary = "Run exceeded maxRuntimeSeconds."
-        let ok_intr = if supervisor is .Deferred { st.stops.push(run.run_id.clone()); false } else if run.shell_id is .Some(sid) {
-            supervisor.call(.CloseShell { shell_id: sid.clone() }).is_ok()
+        let ok_intr = if supervisor.uses_inbox() { st.stops.push(run.run_id.clone()); false } else if run.shell_id is .Some(sid) {
+            supervisor.call_locked(.CloseShell { shell_id: sid.clone() }).is_ok()
         } else {
-            supervisor.call(.InterruptThread { thread_id: run.thread_id.clone() }).is_ok()
+            supervisor.call_locked(.InterruptThread { thread_id: run.thread_id.clone() }).is_ok()
         }
         let outcome = build_run_settlement(run, "failed", "time-limit", summary, !ok_intr, now_ms)
         let _ = save_schedule_settlement(mut db, mut bus, mut st, move outcome, run.run_id, run.schedule_id, now_ms)

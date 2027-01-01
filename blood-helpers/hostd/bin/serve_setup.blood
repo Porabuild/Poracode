@@ -30,6 +30,9 @@ pub fn cleanup_serve_ctx(
     if listen_fd >= 0 { hostd_transport.NetNative.tcp_close(listen_fd) }
     if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
     if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+    ctx.catalog_reader.with_mutex { mut slot => {
+        if std.mem.replace(mut slot, .None) is .Some(reader) { reader.close() }
+    } }
     ctx.managed_ssh.with_mutex { mut m => m.clean_shutdown() }
     ctx.forwards.with_mutex { mut f => f.shutdown() }
     ctx.listeners.with_mutex { mut l => l.close_all() }
@@ -63,6 +66,7 @@ pub fn cleanup_body(
 
 pub struct ServeCtxInputs {
     pub opts: hostd_core.ServeOptions
+    pub helpers_json: str
     pub root: str
     pub owner_gen: str
     pub host_root_id: str
@@ -97,6 +101,7 @@ pub fn build_server_context(
             ac_token,
             inp.opts.build_version.clone() ?? hostd_core.HELPER_VERSION
         )
+        ac_state.hook_secret = inp.hook_secret.clone()
         .Some(std.sync.Shared.new_mutex(ac_state))
     } else {
         .None
@@ -112,12 +117,13 @@ pub fn build_server_context(
         http_base_url: inp.endpoint.clone(),
         ws_base_url: "${inp.ws_base}/ws",
         hook_secret: inp.hook_secret,
-        helpers_json: "{}",
+        helpers_json: inp.helpers_json,
         desktop_id: inp.identity.desktop_id.clone(),
         label: inp.identity.label.clone(),
         host_root_id: inp.host_root_id.clone(),
         fencing_epoch: inp.fencing_epoch,
         web: inp.web_opt,
+        trusted_proxies: hostd_http_v3.parse_trusted_proxies(inp.opts.trusted_proxies ?? (non_empty_env("PORACODE_REMOTE_TRUSTED_PROXIES") ?? "")),
         relay_hop: .Some(inp.relay_hop),
         relay_binding: inp.relay_binding,
         secret_storage_key: inp.secret_storage_key,
@@ -144,7 +150,6 @@ pub fn build_server_context(
         unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
         app_controls: app_controls_opt,
         computer_use_env: hostd_computer_use.ComputerUseEnvSnapshot.capture(),
-        computer_use_vision: .Some(std.sync.Shared.new_mutex(hostd_computer_use.ComputerUseVisionStore.new())),
         experimental_runtime_json: inp.experimental_runtime_json,
     }
 }

@@ -77,6 +77,9 @@ test "MCP HTTP enforces Host/Origin/CORS/auth/404/405/503, IPv6 loopback, and pr
         assert init_str.contains("\"protocolVersion\":\"2025-03-26\"")
         let r_notif = handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/mcp", "", auth_hdrs, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"), 1000)
         assert r_notif.status == 202
+        let batch = r#"[{"jsonrpc":"2.0","method":"notifications/cancelled"},{"jsonrpc":"2.0","method":"tools/call"}]"#
+        let quiet = handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/mcp", "", auth_hdrs, batch), 1000)
+        assert quiet.status == 202 && quiet.body.is_empty()
         // Stopping -> 503
         mcp.with_mutex { mut s => { s.stopping = true } }
         assert handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/mcp", "", auth_hdrs, init_body), 1000).status == 503

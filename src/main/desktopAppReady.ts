@@ -16,6 +16,7 @@ import { DESKTOP_HOST_CONTROL_VERSION } from "@/shared/desktopHostControl";
 import { isComputerUseBackendAvailable } from "@/shared/computerUseHelperBinary";
 import { IPC_EVENT_CHANNELS } from "@/shared/ipc";
 import { productNameFor } from "@/shared/channel";
+import type { UpdateStatus } from "@/shared/ipc";
 import type { RemoteHostUpdateStatus } from "@/shared/remote";
 import { RemoteHttpBridgeSupervisor } from "./remoteHttp/RemoteHttpBridgeSupervisor";
 import { registerRemoteHttpBridgeIpc } from "./remoteHttp/registerRemoteHttpBridgeIpc";
@@ -36,7 +37,11 @@ import {
   ensureMainWindow,
   toggleQuickComposerWindow,
 } from "./desktopAppWindows";
-import { prepareDesktopNativeShell, updatePowerSaveBlocker } from "./desktopAppShell";
+import {
+  prepareDesktopNativeShell,
+  resolveCommittedSharedSettings,
+  updatePowerSaveBlocker,
+} from "./desktopAppShell";
 import { buildDesktopBackendInitialize } from "./backend/desktopBackendInitialize";
 import {
   createDesktopBackendHost,
@@ -72,7 +77,32 @@ import {
   PROBE_REMOTE_RUNTIME_SCRIPT,
 } from "@/shared/sshRemoteScripts";
 
+export function prepareDesktopUpdate() {
+  desktopApp.isQuitting = true;
+  // dispose closes stdin immediately and joins the same bounded retirement
+  // promise used by before-quit. Do not wait for an arbitrary grace delay.
+  return desktopApp.bloodFrontend?.dispose();
+}
+
+export function restoreDesktopAfterFailedInstall(
+  show = () => showAndFocusWindow(ensureMainWindow(true)),
+) {
+  desktopApp.isQuitting = false;
+  if (desktopApp.bloodFrontend) show();
+}
+
+export function desktopUpdateProjection() {
+  let lastTrayStatusType: UpdateStatus["type"] | undefined;
+  return (status: UpdateStatus) => {
+    desktopApp.bloodFrontend?.sendUpdateStatus(status);
+    if (status.type !== "downloading" || lastTrayStatusType !== "downloading")
+      desktopApp.tray?.refreshMenu();
+    lastTrayStatusType = status.type;
+  };
+}
+
 export interface LaunchManagedBloodFrontendDeps {
+  readonly autoUpdater?: AutoUpdaterController;
   readonly preference?: DesktopFrontendPreference;
   readonly privacy?: LaunchBloodFrontendOptions["privacy"];
   readonly bloodFrontend: Pick<DesktopBloodFrontend, "launch" | "recordFallback">;
@@ -123,6 +153,29 @@ export async function launchManagedBloodFrontend(
     ownerLease: deps.ownerLease,
     rootDir: deps.rootDir,
     channel: deps.channel,
+    appVersion: app.getVersion(),
+    ...(deps.autoUpdater ? { getUpdateStatus: deps.autoUpdater.getStatus } : {}),
+    onUpdateAction: (action) => {
+      const updater = deps.autoUpdater;
+      if (!updater || deps.isQuitting()) return;
+      const phase = updater.getStatus()?.type;
+      if (action === "install") {
+        if (phase === "downloaded") updater.installUpdate();
+        return;
+      }
+      if (action === "download") {
+        // The controller already classified the failure and published its status.
+        if (phase === "update-available") void updater.startUpdateDownload().catch(() => {});
+        return;
+      }
+      void updater.checkForUpdate().catch((error) => {
+        desktopApp.bloodFrontend?.sendUpdateStatus({
+          type: "error",
+          messageKey: "update.operationFailed",
+        });
+        captureMainException(error, { "poracode.feature_area": "updates" });
+      });
+    },
     pairingUrl,
     ...(deps.privacy ? { privacy: deps.privacy } : {}),
     ...(deps.preference ? { preference: deps.preference } : {}),
@@ -256,13 +309,15 @@ export async function startDesktopApp(): Promise<void> {
 
   // M3: `electron-updater` is only imported when the updater is first used
   // (lifecycle initialize or an explicit check), not while main boots.
+  const projectUpdate = desktopUpdateProjection();
   let autoUpdaterController: AutoUpdaterController | null = null;
   let autoUpdaterLoading: Promise<AutoUpdaterController> | null = null;
   const loadAutoUpdater = (): Promise<AutoUpdaterController> => {
-    autoUpdaterLoading ??= import("./updates/autoUpdater").then(
-      ({ createAutoUpdaterController }) => {
+    autoUpdaterLoading ??= import("./updates/autoUpdater")
+      .then(({ createAutoUpdaterController }) => {
         const controller = createAutoUpdaterController(
           (status) => {
+            projectUpdate(status);
             desktopApp.mainWindow?.webContents.send(IPC_EVENT_CHANNELS.updateStatus, status);
             void backendHost.callService("updateStatusChanged", {
               status: status as RemoteHostUpdateStatus,
@@ -271,14 +326,16 @@ export async function startDesktopApp(): Promise<void> {
           channel,
           isDev,
           captureMainException,
-          () => {
-            desktopApp.isQuitting = true;
-          },
+          prepareDesktopUpdate,
+          restoreDesktopAfterFailedInstall,
         );
         autoUpdaterController = controller;
         return controller;
-      },
-    );
+      })
+      .catch((error: unknown) => {
+        autoUpdaterLoading = null;
+        throw error;
+      });
     return autoUpdaterLoading;
   };
   const autoUpdater: AutoUpdaterController = {
@@ -296,8 +353,17 @@ export async function startDesktopApp(): Promise<void> {
     startUpdateDownload: async () => {
       await (await loadAutoUpdater()).startUpdateDownload();
     },
+    onBeforeQuit: () => autoUpdaterController?.onBeforeQuit?.(),
     installUpdate: () => {
-      void loadAutoUpdater().then((controller) => controller.installUpdate());
+      if (desktopApp.isQuitting) return;
+      void loadAutoUpdater()
+        .then((controller) => {
+          if (!desktopApp.isQuitting) controller.installUpdate();
+        })
+        .catch((error: unknown) => {
+          projectUpdate({ type: "error", messageKey: "update.operationFailed" });
+          captureMainException(error, { "poracode.feature_area": "updates" });
+        });
     },
   };
 
@@ -403,7 +469,10 @@ export async function startDesktopApp(): Promise<void> {
     openElectronStartupWindow();
   }
 
-  await createDesktopTray(backend.trayFeed);
+  await createDesktopTray(backend.trayFeed, autoUpdater, {
+    resources: resourcesDir,
+    setting: resolveCommittedSharedSettings().locale,
+  });
 
   const hookDebugOn =
     Boolean(process.env.PORACODE_HOOK_DEBUG) && process.env.PORACODE_HOOK_DEBUG !== "0";
@@ -438,6 +507,7 @@ export async function startDesktopApp(): Promise<void> {
         read: () => backendHost.callService("settingsTransactionSnapshot", {}),
         mutate: (edit) => backendHost.callService("settingsTransactionMutate", edit),
       },
+      autoUpdater,
       bloodFrontend,
       backendHost,
       ownerLease,

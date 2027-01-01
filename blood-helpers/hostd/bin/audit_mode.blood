@@ -1,0 +1,79 @@
+namespace hostd_bin
+
+priv extern service OwnerFile {
+    fn ticks(pid: u32) -> u64 = "pc_hd_process_ticks"
+}
+
+priv fn open_audit(path: str) -> Result<i64, str> needs { hostd_core.FsNative } {
+    let bad = "Invalid audit file."
+    let base = hostd_core.OPEN_READ | hostd_core.OPEN_WRITE | hostd_core.OPEN_CANONICAL
+    let flags = base
+    match hostd_core.lstat_info(path) {
+        .Ok(.None) => flags = flags | hostd_core.OPEN_CREATE_EXCL,
+        .Ok(.Some(st)) => if !st.is_file() || st.nlink != 1 { return .Err(bad) },
+        _ => return .Err(bad),
+    }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), flags)
+    if fd == -2 && flags != base {
+        // Another drain created the lock first. Recheck before opening it.
+        if !(hostd_core.lstat_info(path) is .Ok(.Some(st)) && st.is_file() && st.nlink == 1) { return .Err(bad) }
+        fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), base)
+    }
+    if fd < 0 { return .Err(bad) }
+    if hostd_core.fstat_info(fd) is .Some(st) && st.is_file() && st.nlink == 1
+        && hostd_core.FsNative.chmod_private(std.bytes.of_str(path), 0) == 1 { return .Ok(fd) }
+    let _ = hostd_core.FsNative.close(fd)
+    .Err(bad)
+}
+
+priv fn valid_audit_chunk(chunk: str) -> bool {
+    if !chunk.ends_with("\n") { return false }
+    let body = chunk[0..chunk.len()-1].clone()
+    for line in body.split("\n") {
+        let .Some(event) = hostdb.read_json(line) else { return false }
+        if event.int_at("v") != .Some(1) || event.str_at("at").is_none() || event.str_at("kind").is_none() { return false }
+    }
+    true
+}
+
+priv fn drain_audit(root: str) -> Result<(), str>
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, hostd_core.FsNative } {
+    let doc = read_document(67108864)?
+    let .Some(limit) = doc.unsigned_at("maxBytes") else { return .Err("missing audit limit") }
+    let count = doc.unsigned_at("maxFiles") ?? 0
+    if count < 1 || count > 100 { return .Err("invalid audit retention") }
+    let chunk = doc.text_at("chunk")
+    if !valid_audit_chunk(chunk) { return .Err("invalid audit event") }
+    let bad = "Could not write audit trail."
+    if root.contains("\0") || (try std.sys.Fs.make_dir_all(root)).is_err() { return .Err(bad) }
+    let .Some(dir) = hostd_core.canonicalize_path(root) else { return .Err(bad) }
+    let guard = open_audit(hostd_core.join_host(dir, ".remote-audit.lock"))?
+    defer { let _ = hostd_core.FsNative.close(guard) }
+    for i in 0..51 {
+        if hostd_core.FsNative.flock(guard, 1) == 1 { break }
+        if i == 50 { return .Err("Audit file busy.") }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    defer { let _ = hostd_core.FsNative.flock(guard, 0) }
+    let path = hostd_core.join_host(dir, "remote-audit.jsonl")
+    let fd = open_audit(path)?
+    let stat = hostd_core.fstat_info(fd)
+    let ok = stat is .Some(info) && hostd_core.write_all_at(fd, info.size, std.bytes.of_str(chunk))
+    let _ = hostd_core.FsNative.close(fd)
+    if !ok { return .Err(bad) }
+    if stat is .Some(before) && before.size + chunk.len() > limit {
+        let n = count
+        while n > 1 {
+            let from = "$path.${n - 1}"
+            n -= 1
+            std.sys.Fs.rename(from, "$path.${n+1}") catch {
+                std.sys.IoError { kind: .NotFound, .. } => continue,
+                _ => return .Err(bad),
+            }
+        }
+        std.sys.Fs.rename(path, "$path.1") catch { _ => return .Err(bad) }
+        let fresh = open_audit(path)?
+        let _ = hostd_core.FsNative.close(fresh)
+    }
+    .Ok(())
+}

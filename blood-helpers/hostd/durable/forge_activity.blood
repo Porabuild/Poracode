@@ -11,6 +11,8 @@ pub struct PendingForgeItem {
 
 pub struct ForgeBatch {
     pub key: str
+    pub thread_id: str
+    pub named: bool
     pub project_id: str
     pub worktree_path: str
     pub branch: Option<str> = .None
@@ -55,7 +57,7 @@ pub fn ForgeActivityState.observe_item(
     now_ms: u64
 ) {
     if project_id == hostd_db.HOME_PROJECT_ID || project_id.is_empty() { return }
-    let key = "$thread_id:$item_id"
+    let key = "${thread_id.len()}:$thread_id:$item_id"
     let merged = hostdb.J.object()
     let found_idx: Option<u64> = .None
     for i in 0..st.pending.len() {
@@ -100,13 +102,19 @@ pub fn ForgeActivityState.observe_item(
     for i in 0..st.batches.len() {
         if st.batches[i].key == bkey {
             // Do not extend debounce window; keep the first named branch.
-            if st.batches[i].branch.is_none() && branch.is_some() {
+            st.batches[i].thread_id = thread_id.clone()
+            st.batches[i].action = act.action.clone()
+            if !st.batches[i].named && act.branch.is_some() {
+                st.batches[i].named = true
                 st.batches[i].branch = branch
             }
             return
         }
     }
+    if st.batches.len() >= FORGE_MAX_PENDING_ITEMS { return }
     st.batches.push(ForgeBatch {
+        thread_id: thread_id.clone(),
+        named: act.branch.is_some(),
         key: bkey,
         project_id: project_id.clone(),
         worktree_path: worktree_path.clone(),
@@ -124,7 +132,8 @@ pub fn ForgeActivityState.take_due_events(mut st: ForgeActivityState, now_ms: u6
             let ev = hostdb.J.object()
             ev.set_text("type", "remote-forge-activity")
             ev.set_text("projectId", b.project_id)
-            ev.set_text("worktreePath", b.worktree_path)
+            ev.set_text("threadId", b.thread_id)
+            if !b.worktree_path.is_empty() { ev.set_text("worktreePath", b.worktree_path) }
             ev.set_text("action", b.action)
             if b.branch is .Some(br) { ev.set_text("branch", br) }
             out.push(ev)

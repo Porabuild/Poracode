@@ -1,0 +1,139 @@
+namespace hostd_desktop_ipc
+
+priv fn proxy_response(mut s: hostd_transport.LoopStream) -> bool {
+    let .Some(end) = hostd_transport.find_header_end(s.from_tcp) else { return s.from_tcp.len() <= 131072 }
+    if end > 131072 { return false }
+    let lines = std.text.from_utf8_lossy(s.from_tcp.view_of()[0..end]).split("\r\n")
+    let parts = lines[0].split(" ")
+    if parts.len() < 2 || !parts[0].starts_with("HTTP/1.") { return false }
+    let .Some(code) = (try std.num.parse_u64(parts[1])).ok() else { return false }
+    if code < 100 || code > 599 || (code == 101 && !s.upgrade) { return false }
+    shift_bytes(mut s.from_tcp, end + 4)
+    if code < 200 && code != 101 { return true }
+    let headers = hostdb.J.array()
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let .Some(at) = (try line.find(":")).ok() else { return false }
+        let name = std.text.ascii_lower_str(line[0..at].clone())
+        let value = line[at+1..line.len()].trim()
+        if !wire.header_token(name) || !hostd_transport.is_valid_header_value(value) { return false }
+        if name == "transfer-encoding" {
+            if s.chunked || !std.text.eq_ignore_ascii_case(value, "chunked") { return false }
+            s.chunked = true
+        }
+        if name == "content-length" {
+            if s.remaining.is_some() { return false }
+            s.remaining = (try std.num.parse_u64(value)).ok()
+            if s.remaining.is_none() { return false }
+        }
+        headers.push(hostdb.J.strings([name, value]))
+    }
+    if s.chunked && s.remaining.is_some() { return false }
+    let head = hostdb.record([("status", .Int(code.to_i64())), ("host", .string(s.host)), ("headers", headers)]).serde()
+    if head.len() > 131072 { return false }
+    append_frame(mut s.to_pipe, std.bytes.of_str(head))
+    s.received_head = true
+    if code == 101 && s.upgrade { s.phase = .Duplex }
+    else if code == 204 || code == 304 || s.head.starts_with("HEAD ") || s.remaining == .Some(0) {
+        append_frame(mut s.to_pipe, [])
+        s.phase = .Finish
+    }
+    true
+}
+
+priv fn download(mut s: hostd_transport.LoopStream) -> bool {
+    if !s.received_head { return proxy_response(mut s) }
+    if s.chunked && s.remaining.is_none() {
+        if s.chunk_end {
+            if s.from_tcp.len() < 2 { return true }
+            if s.from_tcp[0] != 13 || s.from_tcp[1] != 10 { return false }
+            shift_bytes(mut s.from_tcp, 2)
+            s.chunk_end = false
+        }
+        let end = std.bytes.find(s.from_tcp, 0, s.from_tcp.len(), "\r\n")
+        if end >= s.from_tcp.len() { return s.from_tcp.len() < 8192 }
+        let line = std.text.from_utf8_lossy(s.from_tcp.view_of()[0..end])
+        let .Some(num) = hostd_core.parse_hex_u64_bounded(line.split(";")[0].trim(), 4294967295) else { return false }
+        shift_bytes(mut s.from_tcp, end + 2)
+        s.remaining = .Some(num)
+        if num == 0 { append_frame(mut s.to_pipe, []); s.phase = .Finish; return true }
+    }
+    let count = std.num.min(s.from_tcp.len(), std.num.min(s.remaining ?? 65536, 65536u64))
+    if count == 0 { return true }
+    append_frame(mut s.to_pipe, s.from_tcp.view_of()[0..count])
+    shift_bytes(mut s.from_tcp, count)
+    if s.remaining is .Some(left) {
+        if left > count { s.remaining = .Some(left - count) }
+        else if s.chunked { s.remaining = .None; s.chunk_end = true }
+        else { append_frame(mut s.to_pipe, []); s.phase = .Finish }
+    }
+    true
+}
+
+// Process at most one bounded transfer in each direction per stream per
+// turn. A stalled upload, event feed or upgrade cannot delay close/cancel.
+priv fn step_stream(mut s: hostd_transport.LoopStream, mut buf: Vec<u8>, now: u64, mut busy: bool)
+    -> bool needs { hostd_transport.NetNative, oscrypto.Native } {
+    if s.deadline == 0 { s.deadline = now + 10000 }
+    let streaming = s.phase is .Duplex || (s.phase is .Exchange && s.received_head && s.uploaded)
+    if now >= s.deadline && (!streaming || !s.to_pipe.is_empty() || !s.to_tcp.is_empty()) { return false }
+    if !s.to_pipe.is_empty() {
+        let n = hostd_transport.NetNative.pipe_write(s.pipe, s.to_pipe)
+        if n > 0 {
+            shift_bytes(mut s.to_pipe, n.to_u64())
+            busy = true
+            if streaming { s.deadline = now + 60000 }
+        } else if n != -2 { return false }
+    }
+    if s.phase is .Finish { return !s.to_pipe.is_empty() }
+    if !s.pipe_eof && s.to_tcp.is_empty() && s.from_pipe.len() < 131076 {
+        let n = hostd_transport.NetNative.pipe_read(s.pipe, mut buf.items.slice_mut(0, 65536))
+        if n > 0 {
+            s.from_pipe.append_move(buf.view_of()[0..n.to_u64()].to_vec())
+            if s.phase is .Exchange || s.phase is .Duplex { s.deadline = now + 60000 }
+            busy = true
+        } else if n == 0 && !s.upgrade && (s.phase is .Exchange || s.phase is .Connecting) {
+            s.pipe_eof = true
+        } else if n != -2 { return false }
+    }
+    if !handshake(mut s, now) { return false }
+    if !(s.phase is .Exchange || s.phase is .Duplex) { return true }
+    if s.to_tcp.is_empty() {
+        if s.phase is .Duplex { s.to_tcp = std.mem.take(mut s.from_pipe) }
+        else if !send_upload(mut s) { return false }
+        if s.pipe_eof && !s.uploaded && s.to_tcp.is_empty() { return false }
+    }
+    if !s.to_tcp.is_empty() {
+        let n = hostd_transport.NetNative.tcp_write(s.fd, s.to_tcp)
+        if n > 0 { shift_bytes(mut s.to_tcp, n.to_u64()); s.deadline = now + 60000; busy = true } else if n != -2 { return false }
+    }
+    if s.to_pipe.is_empty() {
+        if !s.from_tcp.is_empty() {
+            if s.phase is .Duplex { s.to_pipe = std.mem.take(mut s.from_tcp) }
+            else if !download(mut s) { return false }
+        }
+        if !s.to_pipe.is_empty() { busy = true; return true }
+        let n = hostd_transport.NetNative.tcp_read(s.fd, mut buf.items.slice_mut(0, 65536))
+        if n > 0 {
+            s.from_tcp.append_move(buf.view_of()[0..n.to_u64()].to_vec())
+            s.deadline = now + 60000
+            busy = true
+        } else if n == 0 && s.phase is .Exchange && !s.chunked && s.remaining.is_none() {
+            append_frame(mut s.to_pipe, [])
+            s.phase = .Finish
+            s.deadline = now + 60000
+        } else if n != -2 { return false }
+    }
+    true
+}
+
+priv fn pump_streams(mut state: hostd_media.ListenerManager, mut buf: Vec<u8>, now: u64) -> bool
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    let kept: Vec<hostd_transport.LoopStream> = []
+    let busy = false
+    while (try state.streams.pop()) is .Ok(stream) {
+        if step_stream(mut stream, mut buf, now, mut busy) { kept.push(move stream) } else { stream.close() }
+    }
+    state.streams = kept
+    busy
+}

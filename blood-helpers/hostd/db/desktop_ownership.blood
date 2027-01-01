@@ -4,6 +4,7 @@ namespace hostd_db
 // database or owner record in the namespace helper.
 pub struct DesktopNamespace {
     priv owner: hostdb.Db
+    priv writer: Option<hostdb.Db> = .None
     pub generation: str
 }
 
@@ -26,6 +27,11 @@ priv fn desktop_writer(root: str) -> hostdb.Db
 
 pub fn DesktopNamespace.acquire(root: str) -> DesktopNamespace
     needs { std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostdb.Sqlite, oscrypto.Native } fails { OwnershipError } {
+    DesktopNamespace.admit(root, false)?
+}
+
+pub fn DesktopNamespace.admit(root: str, headless: bool) -> DesktopNamespace
+    needs { std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostdb.Sqlite, oscrypto.Native } fails { OwnershipError } {
     if !std.path.is_abs_in(std.path.host_flavor(), root) {
         fail OwnershipError.Busy { message: "expected an absolute host profile" }
     }
@@ -41,11 +47,13 @@ pub fn DesktopNamespace.acquire(root: str) -> DesktopNamespace
     errdefer rollback_and_close(fence)
     if publish_epoch(owner, "owner_epoch", gen) is .Err(e) { fail e }
     if publish_epoch(fence, "fence_epoch", gen) is .Err(e) { fail e }
+    if headless { return DesktopNamespace { owner, writer: .Some(fence), generation: gen } }
     commit_and_close(fence)
     DesktopNamespace { owner, generation: gen }
 }
 
 pub fn DesktopNamespace.release(move lease: DesktopNamespace) needs { hostdb.Sqlite } {
+    if lease.writer is .Some(db) { commit_and_close(db) }
     commit_and_close(lease.owner)
 }
 

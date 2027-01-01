@@ -1,0 +1,108 @@
+namespace hostd_computer_use
+
+// Status probes can take seconds. Coalesce them onto the service carrier,
+// and keep the supervisor's process loop and the HTTP workers off the driver.
+@derive(Copy)
+pub struct DesktopRequests {
+    pub interrupt_pending: bool = false
+    pub requested: u64 = 0
+    pub answered: u64 = 0
+    pub refresh: bool = false
+    pub uninstall: bool = false
+    pub status: LockedComputerUseStatus = LockedComputerUseStatus {}
+}
+
+@derive(Copy, Eq)
+pub enum DesktopStatusAction { Cached, Refresh, Uninstall }
+
+pub fn ComputerUseHandle.queue_status(h: ComputerUseHandle, action: DesktopStatusAction) -> u64 {
+    let uninstall = action == .Uninstall
+    if uninstall {
+        h.locked_use.with_mutex { mut lu => {
+            let flags = LockedUseFlags { dim_display: lu.flags.dim_display }
+            lu.set_flags(flags)
+        } }
+    }
+    h.dispatcher.with_mutex { mut d => {
+        d.desktop.requested += 1
+        d.desktop.refresh = d.desktop.refresh || action == .Refresh
+        d.desktop.uninstall = d.desktop.uninstall || uninstall
+        d.desktop.requested
+    } }
+}
+
+pub fn ComputerUseHandle.desktop_status(h: ComputerUseHandle, action: DesktopStatusAction)
+    -> Result<str, str> needs { std.sys.Clock } {
+    let id = h.queue_status(action)
+    let until = std.sys.Clock.now().saturating_add(10000000000)
+    while std.sys.Clock.now() < until {
+        let reply: Option<LockedComputerUseStatus> = h.dispatcher.with_mutex { mut d => {
+            if d.desktop.answered >= id { Option.Some(d.desktop.status) } else { Option.None }
+        } }
+        if reply is .Some(st) { return .Ok(st.to_json().serde()) }
+        if (h.mcp.with_mutex { mut m => m.stopping }) { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    .Err("Computer Use did not confirm the status request.")
+}
+
+pub fn ComputerUseService.process_desktop(s: ComputerUseService, now: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native, hostd_core.FsNative } {
+    let interrupted = s.dispatcher.with_mutex { mut d => std.mem.replace(mut d.desktop.interrupt_pending, false) }
+    if interrupted {
+        let active = s.locked_use.with_mutex { mut lu => lu.active_thread.clone() }
+        if active is .Some(tid) {
+            let _ = locked_use_end(s.locked_use, s.driver, tid, "interrupted", now)
+        }
+        s.driver.dispose()
+    }
+    let (id, refresh, uninstall) = s.dispatcher.with_mutex { mut d => {
+        if d.desktop.requested == d.desktop.answered { return (0u64, false, false) }
+        (d.desktop.requested, std.mem.replace(mut d.desktop.refresh, false), std.mem.replace(mut d.desktop.uninstall, false))
+    } }
+    if id == 0 { return }
+    if uninstall {
+        let active = s.locked_use.with_mutex { mut lu => lu.active_thread.clone() }
+        if active is .Some(tid) && !locked_use_end(s.locked_use, s.driver, tid, "uninstall", now) {
+            s.driver.dispose()
+        }
+    }
+    let status = locked_use_status(s.locked_use, refresh || uninstall, now)
+    s.dispatcher.with_mutex { mut d => {
+        d.desktop.status = status
+        d.desktop.answered = id
+    } }
+}
+
+pub fn ComputerUseHandle.interrupt(h: ComputerUseHandle, thread_ids: Vec<str>, now: u64) {
+    // Restrict the persistent exit list to live grants. The generation fence
+    // also interrupts in-flight actions for an all-threads request.
+    let live: Vec<str> = h.mcp.with_mutex { mut m => {
+        let ids: Vec<str> = []
+        for entry in m.scopes {
+            if entry.identity.thread_id is .Some(id) && !entry.revoked && (thread_ids.is_empty() || thread_ids.contains(id)) {
+                ids.push(id.clone())
+            }
+        }
+        ids
+    } }
+    if live.is_empty() && !thread_ids.is_empty() { return }
+    h.dispatcher.with_mutex { mut d => {
+        d.desktop.interrupt_pending = true
+        d.interrupt_threads(live, now)
+    } }
+    h.locked_use.with_mutex { mut lu => {
+        for id in live { lu.set_session_enabled(id, false) }
+    } }
+}
+
+pub fn ComputerUseHandle.begin_shutdown(h: ComputerUseHandle, now: u64) {
+    h.mcp.with_mutex { mut m => {
+        m.stopping = true
+        m.revoke_all_scopes()
+    } }
+    h.dispatcher.with_mutex { mut d => {
+        d.desktop.interrupt_pending = true
+        d.interrupt_threads([], now)
+    } }
+}

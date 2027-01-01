@@ -66,7 +66,7 @@ let committedSharedSettings: SharedSettings | null = null;
 let lastAppliedPreventSleep: boolean | null = null;
 let lastAppliedPreventScreenLock: boolean | null = null;
 
-function resolveCommittedSharedSettings(): SharedSettings {
+export function resolveCommittedSharedSettings(): SharedSettings {
   if (committedSharedSettings) return committedSharedSettings;
   if (!desktopApp.poracodePaths) return defaultSharedSettings;
   // Startup order: no committed event has arrived yet, so read once and adopt
@@ -155,6 +155,7 @@ export function handleSharedSettingsChanged(settings: SharedSettings): void {
   // announces a commit after the authority wrote it, and its preceding
   // `updatePowerSaveBlocker()` call still saw the previous cache.
   committedSharedSettings = settings;
+  desktopApp.tray?.setUpdateLocale?.(settings.locale);
   updatePowerSaveBlocker();
   // Browser allow gates live on the composed host services (embedded browser
   // + external Chrome bridge share the same settings gates).

@@ -13,6 +13,7 @@ pub struct LiveSessionRequest {
     pub agent_kind: str
     pub command: str
     pub model: str = "default"
+    pub read_only: bool = false
     pub sidecar: bool = false
     pub remote_session_id: Option<str> = .None
     pub opencode_addr: Option<str> = .None
@@ -27,6 +28,9 @@ pub struct LiveSessionEntry {
     pub generation: custody.ExecutionGeneration
     pub adapter: LiveProviderAdapter
     pub active: bool = true
+    live_turn: Option<str> = .None
+    open_items: Vec<(str, bool)> = []
+    open_bytes: u64 = 0
 }
 
 pub linear struct ThreadSessionService {
@@ -42,7 +46,18 @@ pub fn ThreadSessionService.new(
     claude_stream_enabled: bool,
     transcript_epoch: str
 ) -> Result<ThreadSessionService, str> {
-    let disp = build_dispatcher(claude_stream_enabled)?
+    ThreadSessionService.with_manifests(move config, claude_stream_enabled, transcript_epoch, .None)
+}
+
+pub fn ThreadSessionService.with_manifests(
+    move config: supervisor_host_core.SupervisorConfig,
+    native_stream: bool,
+    transcript_epoch: str,
+    manifests: Option<str>
+) -> Result<ThreadSessionService, str> {
+    let disp = if manifests is .Some(raw) {
+        provider_registry.dispatcher(raw, native_stream) catch { err => return .Err(err.message()) }
+    } else { build_dispatcher(native_stream)? }
     let caps = capability_registry()
     .Ok(ThreadSessionService {
         runtime: supervisor_host_core.SupervisorRuntime.new(move config, move disp, move caps, transcript_epoch),
@@ -111,6 +126,7 @@ pub fn ThreadSessionService.open_session(
         cwd: req.worktree_path.clone(),
         client_version: svc.runtime.config.client_version.clone(),
         model: req.model.clone(),
+        read_only: req.read_only,
         remote_session_id: req.remote_session_id.clone(),
         opencode_addr: req.opencode_addr.clone(),
         opencode_auth: req.opencode_auth.clone(),
@@ -180,14 +196,16 @@ pub fn ThreadSessionService.begin_prompt(
     thread_id: str,
     expected: custody.ExecutionGeneration,
     prompt: str,
+    segments: hostdb.J,
     now_ms: u64
 ) -> Result<str, supervisor_host_core.SupervisorError> needs { std.sys.Random, std.sys.Clock } {
     let idx = check_session_gen(svc, thread_id, expected)?
-    let frame = match svc.entries[idx].adapter.begin_prompt(prompt, now_ms) {
+    let frame = match prompt_files(mut svc.entries[idx].adapter, prompt, segments, now_ms) {
         .Ok(f) => f,
         .Err(msg) => return .Err(supervisor_host_core.sup_err(409, "prompt_rejected", msg)),
     }
     let _ = svc.runtime.transition_session(thread_id, expected, .Working, .None, now_ms)?
+    svc.note_live_turn(thread_id, "${std.enc.hex_str(expected.bytes)}:$now_ms")
     .Ok(frame)
 }
 
@@ -216,6 +234,11 @@ pub fn ThreadSessionService.feed_inbound_line(
         .Err(msg) => return .Err(supervisor_host_core.sup_err(422, "wire_parse_error", msg)),
     }
     for ev in events {
+        // Only the owner may bind the private request route to a public id.
+        if (ev.contains("\"request.opened\"") || ev.contains("\"withdraw_request\"")) &&
+            hostdb.read_json(ev) is .Some(doc) && (doc.is_text("type", "request.opened") || doc.is_text("type", "withdraw_request")) {
+            continue
+        }
         let _ = svc.runtime.record_runtime_event(thread_id, ev)?
     }
     .Ok(events)

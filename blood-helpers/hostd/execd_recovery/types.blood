@@ -7,7 +7,7 @@ pub const WRITER_FILE: str = "execution-custody.sqlite"
 pub const STORE_FILE: str = "custody.sqlite3"
 pub const LEGACY_APP_ID: i64 = 1346721860
 pub const LEGACY_USER_VERSION: i64 = 5
-pub const MAX_SAFE_INT_U64: u64 = 9007199254740991
+pub const MAX_SAFE_INT_U64: u64 = hostd_core.MAX_SAFE_INTEGER
 pub const NIL_UUID: str = "00000000-0000-0000-0000-000000000000"
 
 pub struct ExpectedExecdIdentity {

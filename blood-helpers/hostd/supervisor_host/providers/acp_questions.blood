@@ -1,0 +1,225 @@
+namespace supervisor_host_providers
+
+priv fn acp_question(index: u64, header: str, text: str, multi: bool, move options: hostdb.J) -> hostdb.J {
+    hostdb.record([("id", .Str("$index")), ("header", .string(if header.is_empty() { text.clone() } else { header.clone() })),
+        ("question", .string(text)), ("multiSelect", .Bool(multi)), ("options", options)])
+}
+
+priv fn structured_questions(input: hostdb.J) -> hostdb.J {
+    let list = hostdb.J.array()
+    let items = input.array_at("questions") ?? []
+    for i in 0..items.len() {
+        let q = items[i]
+        let text = q.text_at("question")
+        if text.is_empty() { continue }
+        let choices = hostdb.J.array()
+        for opt in q.array_at("options") ?? [] {
+            if !opt.is_object() { continue }
+            let label = opt.owned_at("label") ?? opt.owned_at("optionId") ?? "Option ${choices.len() + 1}"
+            let value = choice(opt.owned_at("optionId") ?? label.clone(), label)
+            if opt.str_at("description") is .Some(detail) { value.set_text("description", detail) }
+            choices.push(value)
+        }
+        list.push(acp_question(i, q.text_at("header"), text, q.is_true("multiSelect"), move choices))
+    }
+    list
+}
+
+priv fn text_questions(raw: str) -> hostdb.J {
+    let list = hostdb.J.array()
+    let title = ""
+    let text = ""
+    let multi = false
+    let options = hostdb.J.array()
+    for line in raw.split("\n") {
+        let trimmed = line.trim()
+        let lower = std.text.ascii_lower_str(trimmed)
+        let at: u64 = 0
+        while at < lower.len() && lower.byte(at) >= 48 && lower.byte(at) <= 57 { at += 1 }
+        if at > 0 && at < lower.len() && (lower.byte(at) == 46 || lower.byte(at) == 41) { at += 1 }
+        let part = trimmed[at..trimmed.len()].clone().trim()
+        if std.text.ascii_lower_str(part).starts_with("[question]") {
+            if !text.is_empty() { list.push(acp_question(list.len(), title, text, multi, options.clone())) }
+            options = hostdb.J.array()
+            text = part[10..part.len()].clone().trim()
+            title = ""
+            multi = false
+            for suffix in ["(multi)", "(multiple)", "(multi-select)", "(multi_select)", "(multi select)", "(multiple-select)", "(multiple_select)", "(multiple select)"] {
+                if std.text.ascii_lower_str(text).ends_with(suffix) {
+                    multi = true
+                    text = text[0..text.len() - suffix.len()].clone().trim()
+                    break
+                }
+            }
+        } else if lower.starts_with("[topic]") {
+            title = trimmed[7..trimmed.len()].clone().trim()
+        } else if lower.starts_with("[option]") {
+            let label = trimmed[8..trimmed.len()].clone().trim()
+            if !label.is_empty() { options.push(choice(label, label)) }
+        }
+    }
+    if !text.is_empty() { list.push(acp_question(list.len(), title, text, multi, move options)) }
+    list
+}
+
+priv fn option_question(tool: hostdb.J, params: hostdb.J) -> hostdb.J {
+    let choices = hostdb.J.array()
+    let approval = false
+    for opt in params.array_at("options") ?? [] {
+        if opt.text_at("kind").starts_with("reject") { approval = true; continue }
+        let id = opt.text_at("optionId")
+        let name = opt.owned_at("name") ?? id.clone()
+        for label in [std.text.ascii_lower_str(id), std.text.ascii_lower_str(name)] {
+            for word in ["allow", "approve", "accept", "continue", "proceed", "deny", "decline", "reject", "cancel", "abort"] {
+                if label.starts_with(word) && (label.len() == word.len() || !std.text.is_ascii_alpha(label.byte(word.len()))) {
+                    approval = true
+                }
+            }
+        }
+        choices.push(choice(id, name))
+    }
+    let parts: Vec<str> = []
+    for item in tool.array_at("content") ?? [] {
+        let content = item.copy_at("content")
+        if item.is_text("type", "content") && content.is_text("type", "text") && content.owned_at("text") is .Some(text) {
+            parts.push(text)
+        }
+    }
+    let title = tool.text_at("title").trim()
+    let text = std.text.join(parts, "\n").trim()
+    if !text.is_empty() {
+        if asks_user(tool) && choices.len() > 0 {
+            return .Arr([acp_question(0, text, text, false, move choices)])
+        }
+    } else if !title.is_empty() && !approval && tool.copy_at("rawInput").len() == 0 && choices.len() >= 2 {
+        return .Arr([acp_question(0, title, title, false, move choices)])
+    }
+    hostdb.J.array()
+}
+
+priv fn acp_questions(rpc: hostdb.J, params: hostdb.J) -> Option<str> {
+    let tool = params.copy_at("toolCall")
+    let input = tool.copy_at("rawInput")
+    let explicit = input.array_at("questions").is_some() || input.str_at("questionnaire").is_some()
+    let questions = if input.array_at("questions").is_some() { structured_questions(input) }
+        else if input.str_at("questionnaire") is .Some(raw) { text_questions(raw) }
+        else { option_question(tool, params) }
+    if questions.len() > 128 { return .None }
+    let first = questions.at(0)?
+    let form = hostdb.record([("questions", questions.clone())])
+    let payload = hostdb.record([("summary", first.copy_at("question")), ("details", hostdb.record([("userInputForm", form)]))])
+    if questions.len() == 1 {
+        payload.set("options", first.copy_at("options"))
+        payload.set("multiSelect", first.copy_at("multiSelect"))
+    }
+    let route = hostdb.record([("id", rpc.copy_at("id")), ("method", rpc.copy_at("method")), ("options", params.copy_at("options")),
+        ("questions", questions), ("answersAreOptions", .Bool(!explicit))])
+    .Some(interactive_event("tool_user_input", move payload, move route))
+}
+
+priv fn chosen_values(question: hostdb.J, response: hostdb.J) -> Vec<str> {
+    let data = if response.object_at("answers") is .Some(answers) {
+        for key in ["id", "question", "header"] {
+            if answers.get(question.text_at(key)) is .Some(value) { break value.to_owned() }
+        } else { return [] }
+    } else { response.clone() }
+    if data.as_str() is .Some(text) { return [text.to_owned()] }
+    if data.owned_at("optionId") is .Some(id) { return [id] }
+    let values = data.as_array() ?? data.array_at("answers") ?? data.array_at("optionIds") ?? []
+    let ids: Vec<str> = []
+    for value in values {
+        if value.as_str() is .Some(id) && !id.is_empty() { ids.push(id.to_owned()) }
+    }
+    ids
+}
+
+priv fn question_answers(route: hostdb.J, response: hostdb.J) -> (hostdb.J, hostdb.J, Option<str>) {
+    let answers = hostdb.J.object()
+    let rows = hostdb.J.array()
+    let choice_id: Option<str> = .None
+    if question_dismissed(response) {
+        return (answers, rows, .None)
+    }
+    let budget: u64 = 65536
+    for q in route.array_at("questions") ?? [] {
+        let selected = hostdb.J.array()
+        let custom: Vec<str> = []
+        let labels: Vec<str> = []
+        let values = chosen_values(q, response)
+        if values.len() > 128 || (values.len() > 1 && !q.is_true("multiSelect")) { return (.object(), .array(), .None) }
+        for id in values {
+            if id.is_empty() { continue }
+            let known = for opt in q.array_at("options") ?? [] {
+                if !opt.is_text("optionId", id) { continue }
+                if choice_id.is_none() { choice_id = .Some(id.clone()) }
+                let item = hostdb.tagged("label", opt.text_at("label"))
+                if opt.has("description") { item.set("description", opt.copy_at("description")) }
+                let size = item.serde().len()
+                if size > budget { return (.object(), .array(), .None) }
+                budget -= size
+                labels.push(opt.text_at("label"))
+                selected.push(item)
+                break true
+            } else { false }
+            if !known {
+                if id.len() > budget { return (.object(), .array(), .None) }
+                budget -= id.len()
+                custom.push(id.clone())
+                labels.push(id.clone())
+            }
+        }
+        if labels.is_empty() { continue }
+        let entry = hostdb.record([("header", q.copy_at("header")), ("question", q.copy_at("question")), ("selected", selected)])
+        if !custom.is_empty() { entry.set_text("customAnswer", std.text.join(custom, "\n")) }
+        rows.push(entry)
+        answers.set_text(q.text_at("id"), std.text.join(labels, ", "))
+    }
+    (answers, rows, choice_id)
+}
+
+priv fn question_dismissed(response: hostdb.J) -> bool {
+    if response.is_true("cancelled") || response.is_text("action", "cancel") || response.is_text("action", "decline") { return true }
+    let id = std.text.ascii_lower_str(response.text_at("optionId"))
+    for word in ["cancel", "deny", "decline", "reject", "abort"] {
+        if id.contains(word) { return true }
+    }
+    false
+}
+
+priv fn question_reply(route: hostdb.J, response: hostdb.J) -> Option<(str, str)> {
+    if response.serde().len() > 65536 { return .None }
+    let (answers, _, choice_id) = question_answers(route, response)
+    let selected = hostdb.tagged("outcome", "cancelled")
+    let outcome = "cancelled"
+    if answers.len() > 0 {
+        let id = if route.is_true("answersAreOptions") {
+            if choice_id is .Some(found) { found.clone() } else {
+                // A custom answer cannot stand in for any offered choice.
+                for option in route.array_at("options")? {
+                    if option.text_at("kind").starts_with("reject") { break option.owned_at("optionId")? }
+                } else { return .None }
+            }
+        } else {
+            // Structured questions carry answers separately from the permission
+            // option. Never infer a session-wide grant from a form response.
+            for option in route.array_at("options")? {
+                if option.is_text("kind", "allow_once") { break option.owned_at("optionId")? }
+            } else { return .None }
+        }
+        selected.set_text("outcome", "selected")
+        selected.set_text("optionId", id)
+        outcome = if response.has("answers") { "answered" } else { "accepted" }
+    } else if !question_dismissed(response) {
+        return .None
+    }
+    let result = hostdb.record([("outcome", selected)])
+    if answers.len() > 0 { result.set("answers", answers) }
+    let reply = hostdb.record([("jsonrpc", .Str("2.0")), ("id", route.copy_at("id")), ("result", result)])
+    .Some((reply.serde(), outcome))
+}
+
+priv fn question_history(route: hostdb.J, response: hostdb.J) -> Option<hostdb.J> {
+    let (_, rows, _) = question_answers(route, response)
+    if rows.len() == 0 { return .None }
+    .Some(hostdb.record([("questions", rows)]))
+}

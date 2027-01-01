@@ -1,0 +1,197 @@
+namespace hostd_bin
+
+priv fn retire_auth(mut owner: Owner, id: str) {
+    if owner.retired_auth.contains(id) { return }
+    if owner.retired_auth.len() >= 128 { owner.retired_auth = owner.retired_auth.slice(1, owner.retired_auth.len()) }
+    owner.retired_auth.push(id.clone())
+}
+
+priv fn auth_request(id: i64, method: str, move params: hostdb.J) -> str {
+    hostdb.record([("jsonrpc", .Str("2.0")), ("id", .Int(id)), ("method", .string(method)), ("params", params)]).serde()
+}
+
+priv fn valid_account_program(binary: str, wsl: bool) -> bool {
+    if binary.is_empty() || binary.starts_with("-") || binary.contains("\0") { return false }
+    if !binary.contains("/") && !binary.contains("\\") { return true }
+    if wsl { return binary.starts_with("/") && !binary.contains("\\") }
+    std.path.is_abs_in(std.path.host_flavor(), binary)
+}
+
+priv fn acp_account(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>, job: hostd_repositories.SupervisorRequest,
+    svc: supervisor_host_providers.ThreadSessionService)
+    -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { std.sys.Process, provider_child.Native, hostd_core.FsNative, paths.Native, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.CryptoNative } {
+    let logout = job.procedure == "logoutAcpAgent"
+    let req = job.payload
+    let kind = req.text_at("agentKind")
+    let id = req.text_at("operationId")
+    let key = if logout { "sign-out:${job.id}" } else { "sign-in:$id" }
+    let wsl = req.is_text("envKind", "wsl")
+    if !logout {
+        if req.int_at("version") != .Some(1) || id.is_empty() || id.len() > 64 { return .Err(invalid("Invalid authentication operation.")) }
+        if req.is_text("action", "cancel") {
+            if owner.sessions.remove(key) is .Some(active) {
+                reply(ctx, active.ticket, .Err(invalid("Provider login cancelled.")))
+            }
+            retire_auth(mut owner, id)
+            return .Ok(.Some(.Null))
+        }
+        if !req.is_text("action", "start") || req.text_at("methodId").is_empty() { return .Err(invalid("A login method is required.")) }
+        if wsl || req.present("wslDistro").is_some() { return .Err(invalid("Cancellable ACP login is unavailable in WSL.")) }
+        if owner.retired_auth.contains(id) || owner.sessions.contains(key) { return .Err(invalid("Authentication operation ID was already used.")) }
+        let count: u64 = 0
+        for name in owner.sessions.keys() { if name.starts_with("sign-in:") { count += 1 } }
+        if count >= 8 { return .Err(failed("Too many active provider logins.")) }
+    }
+    if owner.options.guard.refuses() { return .Err(invalid("Sign-in changes are unavailable while mock agents are enabled.")) }
+    let distro = req.owned_at("wslDistro")
+    if wsl != distro.is_some() || (wsl && (!owner.search.is_windows || !supervisor_host_core.is_valid_wsl_distro_name(req.text_at("wslDistro")))) {
+        return .Err(invalid("Invalid WSL environment."))
+    }
+    let instance = if supervisor_host_providers.launch_instance(kind) is .Some(profile) {
+        read_launch_settings(ctx)?.copy_at("agentInstances").copy_at(profile)
+    } else { hostdb.J.Null }
+    let (plan, cli) = match svc.account_profile(ctx.root, kind, instance, distro, logout) {
+        .Ok(v) => v, .Err(msg) => return .Err(invalid(msg)),
+    }
+    if plan.binary is .Some(binary) && !valid_account_program(binary, wsl) {
+        return .Err(invalid("Profile executables must be absolute paths or command names."))
+    }
+    let env: Map<str, str> = Map.new()
+    for (name, raw) in plan.env.entries() { env.insert(name.clone(), open_launch_value(ctx, raw)?) }
+    if !cli && !env.contains("TERM") { env.insert("TERM", "xterm-256color") }
+    let home = owner.search.home_dir.clone() ?? ctx.root.clone()
+    let command = if distro is .Some(d) {
+        let .Some(binary) = plan.binary else { return .Err(failed("Provider unavailable in this distribution.")) }
+        let target = DistributionLaunch { distro: d.clone(), linux: "~", host: home.clone() }
+        let cmd = std.sys.command(binary)
+        cmd.args = plan.args.clone()
+        wrap_distribution(target, owner.search, mut cmd, mut env, binary)?
+        cmd
+    } else {
+        let path = if plan.binary is .Some(binary) { resolve_command(owner.search, binary) } else { agent_command(owner.search, kind) }
+        let .Some(exe) = path else { return .Err(failed("Provider unavailable.")) }
+        let cmd = std.sys.command(exe)
+        cmd.args = plan.args.clone()
+        cmd.cwd = home.clone()
+        cmd.env = .Some(provider_child.environment(env, owner.search.inherited_env, .None))
+        cmd
+    }
+    let state = Session { method: job.procedure.clone(), ticket: job.id, deadline: job.deadline.saturating_sub(100),
+        one_shot: cli, project: id, before: req.clone(), identity: instance, cwd: home }
+    if !cli {
+        let client = hostdb.record([("name", .Str("poracode-auth")), ("version", .Str(hostd_core.HELPER_VERSION))])
+        if !queue_frame(mut state, auth_request(1, "initialize", hostdb.record([("protocolVersion", .Int(1)), ("clientInfo", client)]))) {
+            return .Err(failed("Authentication initialization failed."))
+        }
+    }
+    spawn_pipe(mut owner, mut pipes, key, command, move state)?
+    .Ok(.None)
+}
+
+priv fn auth_next(mut s: Session, frame: hostdb.J) -> Result<bool, str> {
+    if frame.has("method") {
+        if frame.present("id").is_some() {
+            let error = hostdb.record([("code", .Int(-32601)), ("message", .Str("Method not found"))])
+            let refusal = hostdb.record([("jsonrpc", .Str("2.0")), ("id", frame.copy_at("id")), ("error", error)])
+            if !queue_frame(mut s, refusal.serde()) { return .Err("Authentication output limit exceeded.") }
+        }
+        return .Ok(false)
+    }
+    if frame.unsigned_at("id") != .Some(s.turn + 1) { return .Ok(false) }
+    if frame.present("error").is_some() || !frame.has("result") { return .Err("Provider authentication failed.") }
+    let registry = supervisor_host_providers.registry_account(s.before.text_at("agentKind"))
+    if s.turn == 2 {
+        if frame.copy_at("result").text_at("sessionId").is_empty() { return .Err("The agent did not confirm sign-in.") }
+        return .Ok(true)
+    }
+    if s.turn == 1 {
+        if registry && s.method == "controlAcpAuthentication" {
+            let probe = hostdb.record([("cwd", .string(s.cwd)), ("mcpServers", .array())])
+            if !queue_frame(mut s, auth_request(3, "session/new", probe)) { return .Err("Authentication output limit exceeded.") }
+            s.turn = 2
+            return .Ok(false)
+        }
+        return .Ok(true)
+    }
+    let result = frame.copy_at("result")
+    let request = if s.method == "logoutAcpAgent" {
+        let cap = result.copy_at("agentCapabilities").copy_at("auth").copy_at("logout")
+        if !cap.is_object() && cap.as_bool() != .Some(true) {
+            if registry { return .Ok(true) }
+            return .Err("ACP logout is not supported by this agent.")
+        }
+        auth_request(2, "logout", .object())
+    } else {
+        let method = s.before.text_at("methodId")
+        let found = for item in result.array_at("authMethods") ?? [] {
+            if item.is_text("id", method) && !item.is_text("type", "env_var") && !item.is_text("type", "terminal") { break true }
+        } else { false }
+        if !found { return .Err("ACP authentication method was not advertised.") }
+        auth_request(2, "authenticate", hostdb.record([("methodId", .Str(method))]))
+    }
+    if !queue_frame(mut s, request) { return .Err("Authentication output limit exceeded.") }
+    s.turn = 1
+    .Ok(false)
+}
+
+priv fn auth_line(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut s: Session, line: str) -> bool
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
+    let next: Result<bool, str> = if s.one_shot { .Ok(true) }
+        else if hostdb.read_json(line) is .Some(frame) { auth_next(mut s, frame) }
+        else { return true }
+    match next {
+        .Ok(false) => return true,
+        .Ok(true) => {
+            owner.refresh_after = 0
+            owner.detection.fresh_until.clear()
+            let result = record_account_change(ctx, s)
+            reply(ctx, s.ticket, result)
+        },
+        .Err(reason) => reply(ctx, s.ticket, .Err(invalid(reason))),
+    }
+    s.ticket = 0
+    false
+}
+
+// An instance may have been replaced during a browser login. Never sign a
+// new definition in from an old process, or overwrite concurrent settings.
+priv fn record_account_change(ctx: hostd_http_v3.ServerContext, s: Session)
+    -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
+    let kind = s.before.text_at("agentKind")
+    if !supervisor_host_providers.registry_account(kind) { return .Ok(.Null) }
+    let .Some(id) = supervisor_host_providers.launch_instance(kind) else { return .Err(invalid("Unknown provider instance.")) }
+    let written = ctx.settings.with_mutex { mut authority => ctx.db.with_mutex { mut db => {
+        let .Ok((raw, version)) = authority.read(mut db) else { return false }
+        let .Some(doc) = hostdb.read_json(raw) else { return false }
+        let instances = doc.lift("agentInstances")
+        let instance = instances.lift(id)
+        if !instance.same(s.identity) { return false }
+        let record = instance.lift("authAcknowledged")
+        if !record.is_object() { record = hostdb.J.object() }
+        if s.before.str_at("wslDistro") is .Some(distro) {
+            let distros = record.lift("wsl")
+            distros.drop(distro)
+            if distros.len() > 0 { record.set("wsl", distros) } else { record.drop("wsl") }
+        } else if s.method == "controlAcpAuthentication" { record.set("native", .Bool(true)) }
+        else { record.drop("native") }
+        if record.len() == 0 { instance.drop("authAcknowledged") } else { instance.set("authAcknowledged", record) }
+        instances.set(id, instance)
+        doc.set("agentInstances", instances)
+        authority.write_full(mut db, doc, .Some(version), false).is_ok()
+    } } }
+    if !written { return .Err(failed("Could not confirm the provider profile change.")) }
+    ctx.bus.with_mutex { mut bus => { let _ = bus.publish("settings-updated", "{\"type\":\"settings-updated\"}") } }
+    .Ok(.Null)
+}
+
+test "profile account executables must be names or absolute paths in the selected environment" {
+    assert valid_account_program("agent", false)
+    assert valid_account_program(if std.os.target() is .Windows { "C:\\tools\\agent.exe" } else { "/usr/bin/agent" }, false)
+    assert valid_account_program("/opt/test/agent", true)
+    for value in ["../agent", ".\\agent", "sub/agent", "sub\\agent", "agent\0other", "-option"] {
+        assert !valid_account_program(value, false)
+        assert !valid_account_program(value, true)
+    }
+}

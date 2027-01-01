@@ -76,7 +76,7 @@ pub fn save_schedule_settlement(
     run_id: str,
     schedule_id: str,
     now_ms: u64
-) -> bool needs { hostdb.Engine } {
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
     let saved = persist_settlement(mut db, outcome.payload, outcome.schedule_patch)
     if saved {
         publish_schedule_signal(mut bus, "schedule-run-updated", .string(schedule_id))
@@ -96,7 +96,7 @@ pub fn retry_unsaved_settlements(
     mut bus: hostd_transport.EventBusData,
     mut st: ScheduleLoopState,
     now_ms: u64
-) needs { hostdb.Engine } {
+) needs { hostd_transport.NetNative, hostdb.Engine } {
     let pending = std.mem.take(mut st.unsaved)
     let remaining: Vec<UnsavedSettlement> = []
     for item in pending {
@@ -122,7 +122,7 @@ pub fn cancel_schedule_run(
     mut st: ScheduleLoopState,
     run_id: str,
     now_ms: u64
-) -> bool needs { hostdb.Engine } {
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
     let .Some(run) = st.take_active_by_run(run_id) else {
         let .Ok(stored) = db.exec_op_code("read_schedule_run", hostdb.record([("id", .string(run_id))])) else { return false }
         let sid = stored.text_at("scheduleId")
@@ -139,14 +139,14 @@ pub fn cancel_schedule_run(
         } else { .None }
         return save_schedule_settlement(mut db, mut bus, mut st, SettlementOutcome { payload, schedule_patch }, run_id, sid, now_ms)
     }
-    if supervisor is .Deferred { st.stops.push(run.run_id.clone()) } else if run.evaluating {
+    if supervisor.uses_inbox() { st.stops.push(run.run_id.clone()) } else if run.evaluating {
         if run.evaluation_id is .Some(eid) {
-            let _ = supervisor.call(.CancelScheduleCompletionEvaluation { id: eid.clone() })
+            let _ = supervisor.call_locked(.CancelScheduleCompletionEvaluation { id: eid.clone() })
         }
     } else if run.shell_id is .Some(sid) {
-        let _ = supervisor.call(.CloseShell { shell_id: sid.clone() })
+        let _ = supervisor.call_locked(.CloseShell { shell_id: sid.clone() })
     } else {
-        let _ = supervisor.call(.InterruptThread { thread_id: run.thread_id.clone() })
+        let _ = supervisor.call_locked(.InterruptThread { thread_id: run.thread_id.clone() })
     }
     let outcome = build_run_settlement(run, "cancelled", "cancelled", "", false, now_ms)
     let _ = save_schedule_settlement(mut db, mut bus, mut st, move outcome, run.run_id, run.schedule_id, now_ms)

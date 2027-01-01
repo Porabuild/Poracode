@@ -93,3 +93,24 @@ test "depth includes containers and local pointers but pattern removal skips dat
     assert !visible(json(r#"{"_meta":{"ui":{"visibility":["model",false]}}}"#))
     assert visible(json(r#"{"_meta":{"ui":{"visibility":["app","model"]}}}"#))
 }
+
+test "schema HTTP errors retire only their own request and never forward null ids" {
+    let schema = Schema {}
+    for token in 1u64..4u64 {
+        let key = message_key(json("{\"id\":$token}"))
+        schema.current.insert(key.clone(), token)
+        schema.posts.insert(token, HttpCall { key, id: "$token", tool: true })
+    }
+    let null_key = message_key(json(r#"{"id":null,"error":{"code":-32601}}"#))
+    assert !accept_post_reply(mut schema, null_key, 1) && schema.posts.len() == 3
+    let .Some((error, cancel)) = failed_post(mut schema, 1, "timeout: global") else { assert false; return }
+    assert error.contains("-32603") && error.contains("timed out") && cancel == .Some(cancel_json("1"))
+    let notification = json(cancel_json("1"))
+    assert wire.string(notification, "method") == "notifications/cancelled"
+    assert wire.field(wire.field(notification, "params"), "requestId").as_u64() == .Some(1)
+    let .Some((denied, retry)) = failed_post(mut schema, 2, "MCP HTTP error: status 403") else { assert false; return }
+    assert denied.contains("403") && retry.is_none()
+    assert accept_post_reply(mut schema, message_key(json(r#"{"id":3}"#)), 3)
+    assert schema.current.is_empty() && schema.posts.is_empty()
+    assert failed_post(mut schema, 1, "late").is_none()
+}

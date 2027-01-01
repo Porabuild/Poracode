@@ -1,0 +1,201 @@
+namespace hostd_bin
+
+priv struct DiagnosticKind { severity: str, scope: str, code: str }
+
+priv fn diagnostic(mut list: hostdb.J, kind: DiagnosticKind, message: str, target: str) {
+    let DiagnosticKind { severity, scope, code } = kind.clone()
+    list.push(hostdb.record([("severity", .string(severity)), ("scope", .string(scope)), ("code", .string(code)),
+        ("message", .string(message)), ("target", .string(target))]))
+}
+
+priv fn unsupported_plugin_field(mut list: hostdb.J, target: str) {
+    diagnostic(mut list, DiagnosticKind { severity: "warning", scope: "component-type", code: "package-capability-unsupported" },
+        "Poracode does not import '$target'.", target)
+}
+
+priv fn plugin_relative(raw: str) -> Option<str> {
+    let path = raw.clone()
+    if path.len() > 1024 { return .None }
+    while path.starts_with("./") { path = path[2..path.len()].clone() }
+    while path.ends_with("/") { path = path[0..path.len()-1].clone() }
+    if path.is_empty() || path.starts_with("/") { return .None }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part.ends_with(".") || part.ends_with(" ") { return .None }
+        for ch in part.chars() {
+            if ch.to_u64() < 32 || (ch.to_u64() >= 127 && ch.to_u64() <= 159) || "\\:<>\"|?*".contains(std.text.from_scalar(ch)) { return .None }
+        }
+        let stem = std.text.ascii_lower_str(part.split(".")[0])
+        if stem == "con" || stem == "aux" || stem == "prn" || stem == "nul" { return .None }
+        if stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.byte(3) >= 49 && stem.byte(3) <= 57 { return .None }
+    }
+    .Some(path)
+}
+
+priv fn plugin_paths(declared: hostdb.J, mut paths: Vec<str>) -> bool {
+    if declared.is_null() { return true }
+    let items = if declared.is_str() { hostdb.J.Arr([declared.clone()]) } else { declared.clone() }
+    let .Some(values) = items.as_array() else { return false }
+    if values.len() > 128 { return false }
+    for value in values { if !value.is_str() { return false } }
+    for value in values {
+        if value.as_str() is .Some(text) && plugin_relative(text.to_owned()) is .Some(path) && !paths.contains(path) { paths.push(path) }
+    }
+    true
+}
+
+priv fn discover_plugin_skills(root: str, relative: str, mut skills: hostdb.J, mut notes: hostdb.J, mut seen: Set<str>)
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let .Some(folder) = hostd_core.canonicalize_path(plugin_join(root, relative)) else { return }
+    if !hostd_core.is_contained_path(root, folder) {
+        diagnostic(mut notes, DiagnosticKind { severity: "error", scope: "component-type", code: "path-escapes-root" }, "$relative resolves outside the package boundary.", relative)
+        return
+    }
+    let candidates: Vec<str> = []
+    if hostd_core.lstat_info(plugin_join(folder, "SKILL.md")) is .Ok(.Some(_)) { candidates.push(folder.clone()) }
+    else { for name in plugin_names(folder) { candidates.push(plugin_join(folder, name)) } }
+    for candidate in candidates {
+        let .Some(real) = hostd_core.canonicalize_path(candidate) else { continue }
+        if !hostd_core.is_contained_path(root, real) {
+            diagnostic(mut notes, DiagnosticKind { severity: "warning", scope: "skill", code: "path-escapes-root" }, "Skill directory escapes plugin root.", relative)
+            continue
+        }
+        let .Some(file) = hostd_core.canonicalize_path(plugin_join(real, "SKILL.md")) else { continue }
+        if !hostd_core.is_contained_path(root, file) {
+            diagnostic(mut notes, DiagnosticKind { severity: "warning", scope: "skill", code: "path-escapes-root" }, "Skill directory escapes plugin root.", relative)
+            continue
+        }
+        if !skill_present(real) || !seen.insert(real.clone()) { continue }
+        skills.push(hostdb.record([("folder", .Str(hostd_media.basename_of(real))), ("path", .Str(real))]))
+    }
+}
+
+priv fn plugin_transport(entry: hostdb.J) -> bool {
+    let local = entry.is_text("type", "stdio")
+    if local {
+        if entry.text_at("command").is_empty() || (entry.present("cwd").is_some() && entry.text_at("cwd").is_empty()) { return false }
+        if entry.has("args") {
+            let .Some(args) = entry.array_at("args") else { return false }
+            for arg in args { if !arg.is_str() { return false } }
+        }
+    } else {
+        if !entry.is_text("type", "streamable-http") && !entry.is_text("type", "sse") { return false }
+        let url = entry.text_at("url").trim()
+        if !hostd_repositories.valid_mcp_url(url) { return false }
+        let parsed = std.url.parse(url) catch { std.Malformed { .. } => return false }
+        let host = std.text.ascii_lower_str(parsed.host)
+        if parsed.scheme != "https" && host != "localhost" && !host.ends_with(".localhost") &&
+            host != "::1" && host != "[::1]" && !(parse_ipv4_octets(host) is .Some((127, _, _, _))) { return false }
+    }
+    for key in entry.keys() {
+        if local {
+            if key != "type" && key != "command" && key != "cwd" && key != "args" && key != "env" { return false }
+        } else if key != "type" && key != "url" && key != "headers" { return false }
+    }
+    let field = if local { "env" } else { "headers" }
+    if entry.has(field) {
+        let .Some(fields) = entry.object_at(field) else { return false }
+        let names: Set<str> = Set.new()
+        for key in fields.keys() {
+            let .Some(value) = fields.str_at(key) else { return false }
+            if key.is_empty() { return false }
+            if !local && (!wire.header_token(key) || !names.insert(std.text.ascii_lower_str(key)) ||
+                !hostd_transport.is_valid_header_value(value)) { return false }
+        }
+    }
+    true
+}
+
+priv fn import_servers(doc: hostdb.J, foreign: bool, mut seen: Set<str>, mut servers: hostdb.J, mut notes: hostdb.J) {
+    let records = if doc.object_at("mcpServers").is_some() { doc.copy_at("mcpServers") } else { doc.clone() }
+    if !records.is_object() { unsupported_plugin_field(mut notes, "mcpServers"); return }
+    for key in records.keys() {
+        if key == "$$schema" { continue }
+        if key.is_empty() || key.len() > 1024 {
+            diagnostic(mut notes, DiagnosticKind { severity: "error", scope: "mcp-server", code: "mcp-entry-invalid" }, "Invalid MCP server name.", "mcpServers")
+            continue
+        }
+        if seen.len() >= 4096 {
+            diagnostic(mut notes, DiagnosticKind { severity: "error", scope: "component-type", code: "mcp-entry-limit" }, "Too many MCP declarations.", "mcpServers")
+            return
+        }
+        let value = records.copy_at(key)
+        let normalized: Option<hostdb.J> = if foreign { supervisor_host_providers.portable_plugin_entry(value) } else { .Some(value) }
+        if !seen.insert(key.clone()) || normalized.is_none() {
+            unsupported_plugin_field(mut notes, "mcp:$key")
+            continue
+        }
+        let entry = normalized ?? .Null
+        if !entry.is_object() || (foreign && !plugin_transport(entry)) {
+            diagnostic(mut notes, DiagnosticKind { severity: "error", scope: "mcp-server", code: "mcp-entry-invalid" }, "Unsupported MCP declaration '$key'.", key)
+            continue
+        }
+        servers.push(hostdb.record([("name", .string(key)), ("entry", entry)]))
+    }
+}
+
+priv fn adapt_manifest(raw: hostdb.J) -> hostdb.J {
+    let ext = hostdb.record([("defaultEnabled", .Bool(false))])
+    if raw.str_at("displayName") is .Some(title) { ext.set_text("title", title) }
+    else { ext.set_some("title", raw.copy_at("interface").owned_at("displayName")) }
+    let doc = hostdb.record([("$$schema", .Str("https://agent-plugins.org/schemas/1.0.0/plugin.schema.json")),
+        ("name", raw.copy_at("name")), ("extensions", hostdb.record([("com.poracode.client", ext)]))])
+    for key in ["version", "description", "homepage", "repository", "license"] {
+        if raw.str_at(key) is .Some(value) && !value.is_empty() { doc.set_text(key, value) }
+    }
+    let author = hostdb.J.object()
+    let info = raw.copy_at("author")
+    for key in ["name", "email", "url"] { author.set_some(key, info.owned_at(key)) }
+    if author.len() > 0 { doc.set("author", author) }
+    if raw.array_at("keywords") is .Some(words) {
+        let keywords = hostdb.J.array()
+        for word in words { if word.is_str() { keywords.push(word.clone()) } }
+        doc.set("keywords", keywords)
+    }
+    doc
+}
+
+priv fn import_package_parts(root: str, manifest: hostdb.J, foreign: bool)
+    -> Option<(hostdb.J, hostdb.J, hostdb.J)> needs { std.sys.Fs, hostd_core.FsNative } {
+    let notes = hostdb.J.array()
+    let skills = hostdb.J.array()
+    let servers = hostdb.J.array()
+    let dirs: Vec<str> = ["skills"]
+    let files: Vec<str> = if foreign { [".mcp.json", "mcp.json"] } else { ["mcp.json"] }
+    if foreign {
+        for (field, path) in [("commands", "commands"), ("agents", "agents"), ("hooks", "hooks"), ("rules", "rules"),
+            ("apps", ".app.json"), ("lspServers", ".lsp.json")] {
+            if manifest.present(field).is_some() || hostd_core.lstat_info(plugin_join(root, path)) is .Ok(.Some(_)) {
+                unsupported_plugin_field(mut notes, field)
+            }
+        }
+        for field in ["ui", "userConfig", "variables", "settings", "channels", "outputStyles", "experimental"] {
+            if manifest.present(field).is_some() { unsupported_plugin_field(mut notes, field) }
+        }
+        if manifest.present("dependencies") is .Some(deps) && (!deps.is_array() || deps.len() > 0) { unsupported_plugin_field(mut notes, "dependencies") }
+        if !plugin_paths(manifest.copy_at("skills"), mut dirs) { unsupported_plugin_field(mut notes, "skills") }
+        if manifest.object_at("mcpServers").is_none() && !plugin_paths(manifest.copy_at("mcpServers"), mut files) {
+            unsupported_plugin_field(mut notes, "mcpServers")
+        }
+    }
+    let seen: Set<str> = Set.new()
+    let bytes: u64 = 0
+    for path in files {
+        if hostd_core.lstat_info(plugin_join(root, path)) is .Ok(.None) { continue }
+        if plugin_doc(root, path) is .Some(doc) {
+            bytes += doc.serde().len()
+            if bytes > 8388608 { return .None }
+            import_servers(doc, foreign, mut seen, mut servers, mut notes)
+        } else {
+            diagnostic(mut notes, DiagnosticKind { severity: "error", scope: "component-type", code: "mcp-unreadable" }, "Cannot read package MCP definitions.", path)
+        }
+    }
+    if foreign && manifest.object_at("mcpServers") is .Some(inline) {
+        import_servers(inline, true, mut seen, mut servers, mut notes)
+    }
+    let paths: Set<str> = Set.new()
+    for dir in dirs {
+        discover_plugin_skills(root, dir, mut skills, mut notes, mut paths)
+        if skills.len() + notes.len() > 8192 { return .None }
+    }
+    .Some((skills, servers, notes))
+}

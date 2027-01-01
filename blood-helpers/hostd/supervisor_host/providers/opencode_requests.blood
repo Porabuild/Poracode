@@ -1,0 +1,116 @@
+namespace supervisor_host_providers
+
+priv fn opencode_option(id: str, label: str) -> hostdb.J {
+    hostdb.record([("optionId", .string(id)), ("label", .string(label))])
+}
+
+priv fn opencode_form(form: hostdb.J) -> Option<hostdb.J> {
+    let properties = hostdb.J.object()
+    let required = hostdb.J.array()
+    let links = hostdb.J.array()
+    for field in form.array_at("fields")? {
+        let key = field.owned_at("key")?
+        let kind = field.str_at("type")?
+        if kind == "external" {
+            let url = field.owned_at("url")?
+            if url.starts_with("https://") {
+                links.push(hostdb.record([("url", .string(url)), ("title", .Str(field.owned_at("title") ?? url.clone()))]))
+            }
+            continue
+        }
+        let property = hostdb.record([("type", .Str(if kind == "multiselect" { "array" } else { kind.to_owned() }))])
+        for attr in ["title", "description", "default", "minimum", "maximum", "minLength", "maxLength",
+            "pattern", "format", "placeholder", "minItems", "maxItems"] {
+            if field.has(attr) { property.set(attr, field.copy_at(attr)) }
+        }
+        if field.bool_at("required") != .Some(false) { required.push(.string(key)) }
+        if field.array_at("when") is .Some(conditions) {
+            let visible = hostdb.J.array()
+            for condition in conditions {
+                let item = hostdb.record([("field", condition.copy_at("key"))])
+                let attr = match condition.text_at("op") { "eq" => "equals", "neq" => "notEquals", _ => continue }
+                item.set(attr, condition.copy_at("value"))
+                visible.push(move item)
+            }
+            property.set("visibleWhen", move visible)
+        }
+        if kind == "string" || kind == "multiselect" {
+            property.set("allowCustom", .Bool(field.is_true("custom")))
+            if field.array_at("options") is .Some(options) {
+                let choices = hostdb.J.array()
+                for opt in options { choices.push(hostdb.record([("const", opt.copy_at("value")), ("title", opt.copy_at("label"))])) }
+                if kind == "multiselect" { property.set("items", hostdb.record([("oneOf", choices)])) }
+                else { property.set("oneOf", move choices) }
+            }
+        }
+        properties.set(key, move property)
+    }
+    let schema = hostdb.record([("type", .Str("object")), ("properties", properties), ("required", required)])
+    let title = form.owned_at("title") ?? "Input requested"
+    let question = hostdb.record([("mode", .Str("form")), ("message", .string(title)), ("sourceText", .Str("OpenCode")),
+        ("links", links), ("requestedSchema", schema)])
+    .Some(hostdb.record([("summary", .Str(title)), ("details", hostdb.record([("structuredElicitation", question)]))]))
+}
+
+priv fn opencode_request(kind: str, data: hostdb.J, sid: str) -> Option<str> {
+    let form = kind == "form.created"
+    let source = if form { data.copy_at("form") } else { data.clone() }
+    if !source.is_text("sessionID", sid) { return .None }
+    let id = source.owned_at("id")?
+    if !stream_id(id) { return .None }
+    let save = source.array_at("save") is .Some(entries) && !entries.is_empty()
+    let route = hostdb.record([("id", .string(id)), ("transport", .Str("opencode")), ("form", .Bool(form)), ("save", .Bool(save))])
+    let action = source.text_at("action")
+    let category = if form { "tool_user_input" } else {
+        match action {
+            "bash" | "shell" => "command_execution_approval",
+            "read" => "file_read_approval",
+            "edit" => "file_change_approval",
+            _ => "tool_call_approval",
+        }
+    }
+    let payload = if form { opencode_form(source)? } else {
+        let path = action == "read" || action == "edit"
+        let target = source.copy_at("metadata").owned_at("target")
+        let resources = source.array_at("resources") ?? []
+        for resource in resources {
+            if resource.as_str() is .Some(text) && !text.is_empty() { target = .Some(text.to_owned()); break }
+        }
+        let input = hostdb.J.object()
+        if target is .Some(text) { input.set_text(if path { "path" } else { "command" }, text) }
+        if resources.len() > 1 { input.set(if path { "paths" } else { "commands" }, source.copy_at("resources")) }
+        let details = hostdb.record([("toolName", .string(action)), ("input", input),
+            ("displayName", .Str(if category == "command_execution_approval" { "command" } else { action.clone() }))])
+        let options = hostdb.J.Arr([opencode_option("reject", "Deny"), opencode_option("once", "Allow")])
+        if save { options.push(opencode_option("always", "Allow always")) }
+        hostdb.record([("summary", .Str("Permission required")), ("details", details), ("options", options)])
+    }
+    .Some(hostdb.record([("type", .Str("request.opened")), ("requestType", .Str(category)), ("payload", payload), ("wire", route)]).serde())
+}
+
+priv fn opencode_answer(route: hostdb.J, response: hostdb.J) -> Option<(str, str)> {
+    let id = route.str_at("id")?
+    let cancel = response.is_true("cancelled") || response.str_at("action") is .Some("cancel" | "decline")
+    if route.is_true("form") {
+        if cancel { return .Some((stream_frame("cancel", id, .Null), "cancelled")) }
+        let content = if response.has("content") { response.copy_at("content") } else { response.copy_at("answers") }
+        if !content.is_object() { return .None }
+        for key in content.keys() {
+            let value = content.copy_at(key)
+            if value.as_array() is .Some(items) {
+                for item in items { if item.as_str().is_none() { return .None } }
+            } else if value.as_str().is_none() && value.as_bool().is_none() && value.as_real().is_none() { return .None }
+        }
+        return .Some((stream_frame("form", id, hostdb.record([("answer", content)])), "answered"))
+    }
+    let answer = if cancel { "reject" } else {
+        match response.owned_at("decision") ?? response.owned_at("optionId")? {
+            "accept" | "approve" | "allow" | "once" => "once",
+            "acceptForSession" | "always" => if route.is_true("save") { "always" } else { return .None },
+            "decline" | "reject" => "reject",
+            _ => return .None,
+        }
+    }
+    let status = if cancel { "cancelled" } else if answer == "reject" { "declined" } else { "accepted" }
+    .Some((stream_frame("permission", id, hostdb.record([("decision", .Str(answer))])), status))
+}

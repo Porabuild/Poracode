@@ -11,9 +11,8 @@ priv fn has_auth_header(server: hostdb.J) -> bool {
     false
 }
 
-priv fn validate_mcp_auth_target(svc: HostAdminService, command: hostdb.J, check_rev: bool) -> Result<hostdb.J, str>
+priv fn validate_mcp_auth_target(svc: HostAdminService, sid: str, expected: Option<str>) -> Result<hostdb.J, str>
     needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
-    let sid = req_nonempty_str(command, "serverId", 200)?
     let settings = read_settings_doc(svc.settings, svc.db)?
     let matches: Vec<hostdb.J> = []
     for s in read_mcp_servers(settings)? {
@@ -35,12 +34,8 @@ priv fn validate_mcp_auth_target(svc: HostAdminService, command: hostdb.J, check
     ids.sort()
     let target = hostdb.record([("server", srv.clone()), ("sharedServerIds", .strings(ids))])
     let cur = mcp_auth_revision(svc.hmac_secret, target)?
-    if check_rev {
-        let exp = req_sha256_hex(command, "expectedServerRevision")?
-
-        if !oscrypto.same(std.bytes.of_str(cur), std.bytes.of_str(exp)) {
-            return .Err("MCP server configuration changed. Check status again.")
-        }
+    if expected is .Some(exp) && !oscrypto.same(std.bytes.of_str(cur), std.bytes.of_str(exp)) {
+        return .Err("MCP server configuration changed. Check status again.")
     }
     srv.set("sharedServerIds", target.copy_at("sharedServerIds"))
     srv.set_text("serverRevision", cur)
@@ -50,35 +45,28 @@ priv fn validate_mcp_auth_target(svc: HostAdminService, command: hostdb.J, check
 pub fn handle_integrations(svc: HostAdminService, action: str, command: hostdb.J) -> Result<hostdb.J, str>
     needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     match action {
-        "plugin-accounts-list" => {
-            let pname = req_nonempty_str(command, "pluginName", 64)?
-            if !is_valid_plugin_name(pname) { return .Err("Invalid plugin name.") }
-            .Err(supervisor_unavailable("pluginAccounts"))
-        },
-        "plugin-account-select" | "plugin-account-logout" => {
-            load_keyring(svc)?.assert_can_persist_secrets()?
-            let pname = req_nonempty_str(command, "pluginName", 64)?
-            if !is_valid_plugin_name(pname) { return .Err("Invalid plugin name.") }
-            let _ = validate_uuid(req_nonempty_str(command, "accountId", 64)?, "accountId")?
-            .Err(supervisor_unavailable("pluginAccounts"))
-        },
-        "plugin-account-start" | "plugin-account-wait" => {
-            load_keyring(svc)?.assert_can_persist_secrets()?
-            let pname = req_nonempty_str(command, "pluginName", 64)?
-            if !is_valid_plugin_name(pname) { return .Err("Invalid plugin name.") }
-            if action == "plugin-account-wait" {
-                let _ = validate_uuid(req_nonempty_str(command, "operationId", 64)?, "operationId")?
+        "plugin-accounts-list" | "plugin-account-select" | "plugin-account-logout" => {
+            let name = plugin_name(command)?
+            let op = if action == "plugin-accounts-list" { "list" } else if action == "plugin-account-select" { "select" } else { "logout" }
+            let request = hostdb.record([("action", .Str(op.clone())), ("pluginName", .Str(name.clone()))])
+            if op != "list" {
+                request.set_text("serverName", req_nonempty_str(command, "serverName", 200)?)
+                request.set_text("accountId", validate_uuid(req_nonempty_str(command, "accountId", 64)?, "accountId")?)
+                load_keyring(svc)?.assert_can_persist_secrets()?
             }
-            .Err(supervisor_unavailable("pluginAccounts"))
+            let accounts = plugin_accounts(svc, request)?
+            .Ok(hostdb.record([("formatVersion", .Int(1)), ("scope", .Str("plugin-service-accounts")),
+                ("pluginName", .Str(name)), ("operation", .Str(op)), ("accounts", accounts)]))
         },
         "mcp-auth-status" => {
-            let server = validate_mcp_auth_target(svc, command, false)?
+            let sid = req_nonempty_str(command, "serverId", 256)?
+            let server = validate_mcp_auth_target(svc, sid, .None)?
             let status = call_supervisor(svc, "getMcpOauthStatus", hostdb.J.object())?
             let .Some(urls) = status.array_at("authenticatedUrls") else { return .Err("The supervisor returned no MCP credential status.") }
             let url = server.copy_at("transport").text_at("url")
             let usable = false
             for entry in urls { if entry.as_str() == .Some(url) { usable = true } }
-            let fresh = validate_mcp_auth_target(svc, command, false)?
+            let fresh = validate_mcp_auth_target(svc, sid, .None)?
             if fresh.str_at("serverRevision") != server.str_at("serverRevision") { return .Err("MCP server configuration changed. Check status again.") }
             let result = oauth_summary(server)
             result.set("server", summarize_mcp_server(server)?)
@@ -87,29 +75,151 @@ pub fn handle_integrations(svc: HostAdminService, action: str, command: hostdb.J
             .Ok(result)
         },
         "mcp-auth-logout" => {
+            let sid = req_nonempty_str(command, "serverId", 256)?
+            let revision = req_sha256_hex(command, "expectedServerRevision")?
             load_keyring(svc)?.assert_can_persist_secrets()?
-            let server = validate_mcp_auth_target(svc, command, true)?
+            let server = validate_mcp_auth_target(svc, sid, .Some(revision))?
             let _ = call_supervisor(svc, "clearMcpServerOauth", hostdb.record([("url", server.copy_at("transport").copy_at("url"))]))?
             let result = oauth_summary(server)
             result.set("serverId", server.copy_at("id"))
             result.set("loggedOut", .Bool(true))
             .Ok(result)
         },
-        "mcp-auth-start" | "mcp-auth-wait" => {
-            load_keyring(svc)?.assert_can_persist_secrets()?
-            let srv = validate_mcp_auth_target(svc, command, true)?
-            if has_auth_header(srv) {
-                return .Err("MCP server uses a static Authorization header and cannot start OAuth login.")
+        "plugin-account-start" | "plugin-account-wait" | "mcp-auth-start" | "mcp-auth-wait" => {
+            let id = validate_uuid(req_nonempty_str(command, "operationId", 64)?, "operationId")?
+            let step = if action.ends_with("-start") { "start" } else { "wait" }
+            let pending = false
+            let outcome = login_step(svc, command, id, step, action.starts_with("plugin-"), mut pending)
+            if outcome is .Err(reason) && pending && cancel_login(svc, id).is_err() {
+                return .Err("$reason Integration authentication retirement was not confirmed.")
             }
-            if action == "mcp-auth-wait" {
-                let _ = validate_uuid(req_nonempty_str(command, "operationId", 64)?, "operationId")?
-            }
-            .Err(supervisor_unavailable("controlMcpAuthentication"))
+            outcome
         },
-        "integration-auth-cancel" => {
-            let _ = validate_uuid(req_nonempty_str(command, "operationId", 64)?, "operationId")?
-            .Err(supervisor_unavailable("controlMcpAuthentication"))
-        },
+        "integration-auth-cancel" => cancel_login(svc, validate_uuid(req_nonempty_str(command, "operationId", 64)?, "operationId")?),
         _ => .Err("Unsupported integration action '$action'."),
     }
+}
+
+priv fn plugin_name(command: hostdb.J) -> Result<str, str> {
+    let name = req_nonempty_str(command, "pluginName", 64)?
+    if !is_valid_plugin_name(name) { return .Err("Invalid plugin name.") }
+    .Ok(name)
+}
+
+priv fn plugin_accounts(svc: HostAdminService, request: hostdb.J)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let response = call_supervisor(svc, "pluginAccounts", request)?
+    let invalid = "The owner returned a different plugin account inventory; no accounts were printed."
+    let .Some(rows) = response.array_at("accounts") else { return .Err(invalid) }
+    let out = hostdb.J.array()
+    for row in rows {
+        if !row.same_as("pluginName", request, "pluginName") { return .Err(invalid) }
+        let public = hostdb.J.object()
+        for field in ["id", "pluginName", "serverName", "label", "scopes", "status", "selected"] {
+            if !row.has(field) { return .Err(invalid) }
+            public.set(field, row.copy_at(field))
+        }
+        out.push(move public)
+    }
+    .Ok(out)
+}
+
+priv fn cancel_login(svc: HostAdminService, id: str)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let request = hostdb.record([("version", .Int(1)), ("operationId", .string(id)), ("action", .Str("cancel"))])
+    let reply = call_supervisor(svc, "controlMcpAuthentication", request)?
+    if !reply.is_text("action", "cancel") || !reply.is_text("operationId", id) || !reply.is_true("cancelled") {
+        return .Err("Integration cancellation was not confirmed.")
+    }
+    request.set("cancelled", .Bool(true))
+    .Ok(request)
+}
+
+priv fn login_error(message: str) -> str {
+    let text = redact_diagnostic_line(message).trim()
+    if text.is_empty() { return "Sign-in failed." }
+    let units: u64 = 0
+    let out = ""
+    for ch in text.chars() {
+        units += if ch.to_u64() > 65535 { 2 } else { 1 }
+        if units > 200 { break }
+        out.push(std.text.from_scalar(ch))
+    }
+    out
+}
+
+priv fn login_step(svc: HostAdminService, command: hostdb.J, id: str, step: str, plugin: bool, mut pending: bool) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let target = hostdb.J.object()
+    let sent = hostdb.J.object()
+    let revision: Option<str> = .None
+    if plugin {
+        target.set_text("scope", "plugin-service")
+        target.set_text("pluginName", plugin_name(command)?)
+        target.set_text("serverName", req_nonempty_str(command, "serverName", 200)?)
+        if step == "wait" || command.has("accountId") {
+            target.set_text("accountId", validate_uuid(req_nonempty_str(command, "accountId", 64)?, "accountId")?)
+        }
+        sent = target.clone()
+        if step == "start" { sent.set_text("label", req_nonempty_str(command, "label", 120)?) }
+        load_keyring(svc)?.assert_can_persist_secrets()?
+    } else {
+        let sid = req_nonempty_str(command, "serverId", 256)?
+        revision = .Some(req_sha256_hex(command, "expectedServerRevision")?)
+        load_keyring(svc)?.assert_can_persist_secrets()?
+        // Only a valid wait owns cleanup if the saved definition drifted.
+        pending = step == "wait"
+        let server = validate_mcp_auth_target(svc, sid, revision)?
+        if has_auth_header(server) {
+            return .Err("The configured Authorization header takes precedence. Remove it with mcp configure before OAuth login.")
+        }
+        target.set_text("scope", "saved-user")
+        target.set("serverId", server.copy_at("id"))
+        server.drop("serverRevision")
+        server.drop("sharedServerIds")
+        sent = if step == "start" { hostdb.record([("scope", .Str("saved-user")), ("server", server)]) } else { target.clone() }
+    }
+    let request = hostdb.record([("version", .Int(1)), ("operationId", .string(id)), ("action", .string(step)), ("target", sent)])
+    pending = true
+    let reply = call_supervisor(svc, "controlMcpAuthentication", request)?
+    let invalid = "The owner returned a different integration login operation."
+    if !reply.is_text("action", step) || !reply.is_text("operationId", id) { return .Err(invalid) }
+    let actual = reply.copy_at("target")
+    let auth = reply.copy_at("authorization")
+    if plugin && !target.has("accountId") && (actual.has("accountId") || !auth.is_text("status", "error")) {
+        target.set_text("accountId", validate_uuid(req_nonempty_str(actual, "accountId", 64)?, "accountId")?)
+    }
+    if hostd_db.canonical_json(actual).serde() != hostd_db.canonical_json(target).serde() { return .Err(invalid) }
+    let public = hostdb.record([("status", auth.copy_at("status"))])
+    match auth.text_at("status") {
+        "redirect" => {
+            if step != "start" { return .Err(invalid) }
+            public.set("flowId", auth.copy_at("flowId"))
+            public.set("authorizationUrl", auth.copy_at("authorizationUrl"))
+        },
+        "error" => public.set_text("message", login_error(auth.text_at("message"))),
+        "authorized" => {
+            if plugin {
+                let query = hostdb.record([("action", .Str("list")), ("pluginName", target.copy_at("pluginName"))])
+                let rows = plugin_accounts(svc, query)?
+                let connected = for row in rows.as_array() ?? [] {
+                    if row.same_as("id", target, "accountId") && row.same_as("serverName", target, "serverName") &&
+                        row.is_text("status", "connected") { break true }
+                } else { false }
+                if !connected { return .Err("The selected plugin account is no longer connected; no authentication was confirmed.") }
+            } else {
+                let status = call_supervisor(svc, "getMcpOauthStatus", hostdb.J.object())?
+                let url = validate_mcp_auth_target(svc, target.text_at("serverId"), revision)?.copy_at("transport").text_at("url")
+                let found = for entry in status.array_at("authenticatedUrls") ?? [] {
+                    if entry.as_str() == .Some(url) { break true }
+                } else { false }
+                if !found { return .Err("The saved MCP credentials are no longer usable; no authentication was confirmed.") }
+            }
+        },
+        _ => return .Err(invalid),
+    }
+    if !plugin && !auth.is_text("status", "authorized") { let _ = validate_mcp_auth_target(svc, target.text_at("serverId"), revision)? }
+    request.set("target", move target)
+    request.set("authorization", move public)
+    .Ok(request)
 }

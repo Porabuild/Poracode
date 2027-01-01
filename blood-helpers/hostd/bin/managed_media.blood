@@ -1,0 +1,136 @@
+namespace hostd_bin
+
+priv struct ManagedMedia {
+    store: hostd_media.ImagePreviewVariantStore = hostd_media.ImagePreviewVariantStore.new()
+    local: ManagedLocal = ManagedLocal {}
+    writes: Map<str, str> = Map.new()
+}
+
+priv fn managed_media_dir(root: str, op: str, params: hostdb.J) -> Result<str, str> {
+    let store = match op {
+        "host.imagePreview.list" | "host.imagePreview.write" => "image-previews-v1",
+        "host.imageVariant.list" | "host.imageVariant.readChunk" | "host.imageVariant.writeBegin" |
+        "host.imageVariant.writeChunk" | "host.imageVariant.writeCommit" | "host.imageVariant.writeCancel" |
+        "host.imageVariant.remove" => "image-card-variants-v1",
+        _ => return .Err("unsupported image store operation: $op"),
+    }
+    let dir = params.text_at("dir")
+    if dir.is_empty() || dir.len() > 4096 { return .Err("invalid image store request") }
+    if !std.path.is_abs_in(std.path.host_flavor(), dir) || dir != hostd_core.join_host(hostd_core.join_host(root, "cache"), store) {
+        return .Err("invalid image store path")
+    }
+    .Ok(dir)
+}
+
+// Read from one pinned descriptor. The managed wire returns totalBytes even
+// at EOF, and treats malformed or oversized cache files as cache misses.
+priv fn managed_variant(root: str, dir: str, params: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostd_core.FsNative, oscrypto.Native } {
+    let key = params.text_at("key")
+    if key.is_empty() || key.len() > 4096 { return .Err("invalid image variant key") }
+    let .Some(offset) = params.unsigned_at("offset") else { return .Err("invalid image variant offset") }
+    let .Some(base) = hostd_core.canonicalize_path(root) else { return .Err("image store unavailable") }
+    let .Some(real) = hostd_core.canonicalize_path(dir) else { return .Ok(.Null) }
+    if real != hostd_core.join_host(hostd_core.join_host(base, "cache"), "image-card-variants-v1") {
+        return .Err("image store path is unsafe")
+    }
+    let .Some(hash) = hostd_transport.sha256_hex_opt(key) else { return .Err("image variant hash failed") }
+    let path = hostd_core.join_host(real, "$hash.bin")
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ | hostd_core.OPEN_CANONICAL)
+    if fd < 0 { return .Ok(.Null) }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(st) = hostd_core.fstat_info(fd) else { return .Ok(.Null) }
+    if !st.is_file() || st.nlink != 1 || st.size < 7 || st.size > 134217728 { return .Ok(.Null) }
+    let .Some(header) = hostd_core.read_exact_at(fd, 0, std.num.min(st.size, 69u64)) else { return .Ok(.Null) }
+    let length = header[4].to_u64()
+    if header[0] != 80 || header[1] != 67 || header[2] != 86 || header[3] != 49 || length > 64 ||
+        st.size <= 5 + length || !hostd_media.valid_image_mime(header[5..5 + length]) { return .Ok(.Null) }
+    let want = std.num.min(2097152u64, st.size.saturating_sub(offset))
+    let .Some(bytes) = hostd_core.read_exact_at(fd, offset, want) else { return .Err("image variant store read failed") }
+    let .Ok(.Some(after)) = hostd_core.lstat_info(path) else { return .Ok(.Null) }
+    if !st.same_version(after) { return .Ok(.Null) }
+    .Ok(hostdb.record([("totalBytes", .unsigned(st.size)), ("dataBase64", .Str(std.enc.base64_str(bytes, .Standard)))]))
+}
+
+priv fn ManagedMedia.dispatch(mut m: ManagedMedia, root: str, op: str, params: hostdb.J, now: u64)
+    -> Result<hostdb.J, str> needs { std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+    if op.starts_with("host.localImage.") { return dispatch_local_image(mut m.local, op, params, now) }
+    let dir = managed_media_dir(root, op, params)?
+    if op == "host.imageVariant.readChunk" { return managed_variant(root, dir, params) }
+    let id = params.text_at("writeId")
+    if op == "host.imageVariant.writeChunk" || op == "host.imageVariant.writeCommit" || op == "host.imageVariant.writeCancel" {
+        if id.len() != 32 || !std.enc.is_lower_hex(id) { return .Err("invalid image variant write id") }
+    }
+    if op == "host.imageVariant.writeChunk" || op == "host.imageVariant.writeCommit" {
+        if op == "host.imageVariant.writeChunk" && (params.str_at("dataBase64") ?? "").len() > 2796204 {
+            return .Err("invalid image variant chunk")
+        }
+        let tmp = hostd_core.join_host(dir, ".variant-write-$id.tmp")
+        if hostd_core.lstat_info(tmp) is .Ok(.Some(st)) && (!st.is_file() || st.nlink != 1) {
+            return .Err("image variant store path is unsafe")
+        }
+    }
+    let result = m.store.dispatch(root, op, params)
+    if op == "host.imageVariant.writeCommit" && result is .Err(message) && message != "incomplete image variant write" {
+        if m.writes.contains(id) {
+            let _ = m.store.dispatch(root, "host.imageVariant.writeCancel", params)
+            let _ = m.writes.remove(id)
+        }
+    }
+    let reply = result?
+    if op == "host.imageVariant.writeBegin" {
+        m.writes.insert(reply.text_at("writeId"), dir)
+    } else if op == "host.imageVariant.writeCommit" || op == "host.imageVariant.writeCancel" {
+        let _ = m.writes.remove(id)
+    } else if op == "host.imagePreview.list" && reply.array_at("entries") is .Some(items) {
+        let entries = hostdb.J.array()
+        let n = items.len()
+        while n > 0 { n -= 1; entries.push(items[n].clone()) }
+        return .Ok(hostdb.record([("entries", entries)]))
+    }
+    .Ok(reply)
+}
+
+priv fn ManagedMedia.close(mut m: ManagedMedia, root: str)
+    needs { std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+    expire_local_reads(mut m.local, std.u64.MAX)
+    for (id, dir) in m.writes.entries() {
+        let params = hostdb.record([("writeId", .string(id)), ("dir", .string(dir))])
+        let _ = m.store.dispatch(root, "host.imageVariant.writeCancel", params)
+    }
+}
+
+// One worker owns all media handles and ordered variant writes. A slow disk
+// does not stall the database loop or transcript exports. Idle handles expire
+// even when the parent leaves stdin open without sending another request.
+priv fn managed_image_worker(pipe: ManagedPipe, root: str)
+    needs { std.sys.Stdio, hostdb.Os, std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+    let m = ManagedMedia {}
+    defer m.close(root)
+    loop {
+        let request = if !m.local.reads.is_empty() && !pipe.images.is_closed() {
+            if pipe.images.try_recv() is .Ok(next) { move next }
+            else {
+                std.sys.Clock.sleep(std.time.Duration { ns: 25000000 })
+                expire_local_reads(mut m.local, std.sys.Clock.now() / 1000000)
+                continue
+            }
+        } else { pipe.images.recv() catch { std.sync.ChannelClosed { .. } => return } }
+        let now = std.sys.Clock.now() / 1000000
+        expire_local_reads(mut m.local, now)
+        let reply = match m.dispatch(root, request.op, request.params, now) {
+            .Ok(result) => hostdb.server.answer(request.id, move result),
+            .Err(msg) => managed_refusal(request.id, msg),
+        }
+        write_managed_frame(pipe, reply) catch { hostdb.Fault { .. } => continue }
+    }
+}
+
+test "managed media validates owner directory and operation before opening storage" {
+    let root = if std.os.target() is .Windows { "C:\\profile" } else { "/profile" }
+    let path = hostd_core.join_host(hostd_core.join_host(root, "cache"), "image-previews-v1")
+    let params = hostdb.tagged("dir", path)
+    assert managed_media_dir(root, "host.imagePreview.list", params).is_ok()
+    assert managed_media_dir(root, "host.imageVariant.list", params).is_err()
+    assert managed_media_dir(root, "host.imagePreview.delete", params).is_err()
+}

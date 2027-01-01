@@ -12,6 +12,7 @@ pub struct HostAdminService {
     pub db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
     pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
     pub settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>
+    pub runs: std.sync.Shared<std.sync.Mutex<RunRegistry>>
     pub exports: std.sync.Shared<std.sync.Mutex<ExportRegistry>>
 }
 
@@ -44,8 +45,19 @@ pub fn HostAdminService.new(
         db,
         bus,
         settings,
+        runs: std.sync.Shared.new_mutex(RunRegistry {}),
         exports: std.sync.Shared.new_mutex(ExportRegistry.new()),
     })
+}
+
+// Arm the shared inbox just before the channel publishes readiness.
+// Staging admission and relay registration can take minutes before this.
+pub fn HostAdminService.set_ready(svc: HostAdminService) needs { std.sys.Clock } {
+    svc.owner.with_mutex { mut state => {
+        if !state.supervisor.started && state.supervisor.startup_until == 0 {
+            state.supervisor.startup_until = hostd_core.now_unix_ms() + 5000
+        }
+    } }
 }
 
 pub fn HostAdminService.share(svc: HostAdminService) -> HostAdminService {
@@ -61,6 +73,7 @@ pub fn HostAdminService.share(svc: HostAdminService) -> HostAdminService {
         db: svc.db.share(),
         bus: svc.bus.share(),
         settings: svc.settings.share(),
+        runs: svc.runs.share(),
         exports: svc.exports.share(),
     }
 }
@@ -71,6 +84,7 @@ pub fn HostAdminService.release(move svc: HostAdminService) {
     std.sync.Shared.release_mutex(move svc.db)
     std.sync.Shared.release_mutex(move svc.bus)
     std.sync.Shared.release_mutex(move svc.settings)
+    std.sync.Shared.release_mutex(move svc.runs)
     std.sync.Shared.release_mutex(move svc.exports)
 }
 
@@ -80,7 +94,7 @@ pub fn HostAdminService.execute_command(
     endpoint_override: Option<str>,
     now_ms: u64
 ) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     if !svc.enabled {
         return .Err("Host administration is unavailable on this owner.")
     }
@@ -108,8 +122,8 @@ pub fn HostAdminService.execute_command(
 
         "providers-inventory" => handle_providers_inventory(svc, command),
         "providers-list" => live_providers(svc, command),
-        "providers-catalog" => .Err(supervisor_unavailable("listAcpRegistry")),
-        "providers-install" => handle_providers_install(command),
+        "providers-catalog" => provider_catalog(svc),
+        "providers-install" => handle_providers_install(svc, command),
         "providers-drivers" => handle_providers_drivers(),
         "providers-check-add" => handle_providers_check_add(svc, command),
         "providers-add" => handle_providers_add(svc, command),
@@ -144,7 +158,7 @@ pub fn HostAdminService.execute_command(
         "auth-read" | "auth-write" | "auth-close" => handle_auth(svc, action, command),
 
         _ => if action.starts_with("run-") {
-            handle_runs_stub(action, command)
+            handle_runs(svc, action, command, now_ms)
         } else {
             .Err("Unsupported admin action '$action'.")
         }
@@ -156,7 +170,7 @@ pub fn HostAdminService.retire_thread_runtime(
     mut sup: supervisor_host_providers.ThreadSessionService,
     thread_id: str,
     now_ms: u64
-) -> Result<bool, str> needs { hostdb.Engine, std.sys.Clock } {
+) -> Result<bool, str> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     retire_thread_runtime(mut sup, svc.db, svc.bus, thread_id, now_ms)
 }
 
@@ -167,7 +181,7 @@ pub fn HostAdminService.execute_command_live(
     endpoint_override: Option<str>,
     now_ms: u64
 ) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     if !svc.enabled {
         return .Err("Host administration is unavailable on this owner.")
     }
@@ -186,7 +200,7 @@ pub fn HostAdminService.execute_validated(
     endpoint_override: Option<str>,
     now_ms: u64
 ) -> hostdb.J
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     match svc.execute_command(command, endpoint_override, now_ms) {
         .Ok(data) => admin_ok_result(admin_version, move data),
         .Err(msg) => admin_error_result(admin_version, msg),

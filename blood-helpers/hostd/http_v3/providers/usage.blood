@@ -88,3 +88,5 @@ test "account changes withhold unscoped snapshots" {
     cache.set("claudeProfileScopes", hostdb.record([("codex", .Str("old"))]))
     assert scoped_cache(cache, "codex", [])
 }
+
+pub fn live_quota_id() -> str { "fx" }

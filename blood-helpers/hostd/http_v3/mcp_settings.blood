@@ -65,7 +65,7 @@ priv fn read_mcp_scope_list(ctx: ServerContext, project_id: Option<str>, keep_al
 }
 
 priv fn write_mcp_scope_list(ctx: ServerContext, project_id: Option<str>, servers: [hostdb.J], keep_alive: bool) -> Result<(), hostd_transport.HttpResponse>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let arr = hostdb.J.array()
     for s in servers { arr.push(s.clone()) }
     match project_id {
@@ -191,7 +191,7 @@ pub fn handle_mcp_settings_read(ctx: ServerContext, req: hostd_transport.HttpReq
 }
 
 pub fn handle_mcp_settings_command(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     if require_auth(ctx, req, "projects:manage", now_ms) is .Err(r) { return r }
     if require_protocol_version(req) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
@@ -317,7 +317,7 @@ pub fn handle_app_controls_mcp_http(
     ctx: ServerContext,
     req: hostd_transport.HttpRequest
 ) -> Option<hostd_transport.HttpResponse>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
     let .Some(ac_shared) = ctx.app_controls else { return .None }
     let hdrs: Vec<(str, str)> = []
     for (k, v) in req.headers.entries() {

@@ -1,0 +1,140 @@
+namespace supervisor_host_providers
+
+pub struct UsageState {
+    pub provider: str = ""
+    pub fresh: bool = false
+    pub model: str = ""
+    priv calls: u64 = 0
+    priv unsplit_cache: bool = false
+}
+
+priv fn emit_context(mut events: Vec<str>, used: Option<u64>, size: Option<u64>) {
+    let usage = hostdb.J.object()
+    if used is .Some(value) { usage.set("usedTokens", .unsigned(value)) }
+    if size is .Some(max) && max > 0 { usage.set("maxTokens", .unsigned(max)) }
+    if usage.len() > 0 { events.push(hostdb.record([("type", .Str("context.updated")), ("usage", usage)]).serde()) }
+}
+
+priv fn usage_cost(mut usage: hostdb.J, usd: Option<f64>) {
+    if usd is .Some(amount) && amount >= 0.0 {
+        usage.set("cost", hostdb.record([("currency", .Str("USD")), ("amount", .real(amount))]))
+    }
+}
+
+priv fn usage_row(mut state: UsageState, scope: str, now: u64, total: u64, key: Option<str>, model: Option<str>) -> hostdb.J {
+    let sample = if key is .Some(id) { "${state.provider}:$scope:0:$id" } else { "$scope:0:$total" }
+    let usage = hostdb.record([("counterKind", .Str(if key.is_some() { "per-call" } else { "cumulative" })),
+        ("scopeId", .string(scope)), ("epoch", .Int(0)), ("counter", .unsigned(total)),
+        ("sampleId", .Str(sample)), ("occurredAt", .unsigned(now))])
+    if state.fresh { usage.set("fresh", .Bool(true)); state.fresh = false }
+    let name = model.clone() ?? state.model.clone()
+    if !name.is_empty() && name != "default" { usage.set_text("model", name) }
+    usage
+}
+
+priv fn emit_spent(mut events: Vec<str>, move usage: hostdb.J) {
+    events.push(hostdb.record([("type", .Str("usage.spent")), ("usage", usage)]).serde())
+}
+
+priv fn usage_tokens(input: u64, output: u64, read: u64, write: u64) -> hostdb.J {
+    hostdb.record([("input", .unsigned(input)), ("output", .unsigned(output)),
+        ("cacheRead", .unsigned(read)), ("cacheWrite", .unsigned(write))])
+}
+
+priv fn prompt_tokens(sample: hostdb.J, total: u64) -> Option<hostdb.J> {
+    let input = usage_counter(sample, ["inputTokens"])?
+    let output = usage_counter(sample, ["outputTokens"])?
+    let read = usage_counter(sample, ["cachedReadTokens", "cacheReadTokens"]) ?? 0
+    let write = usage_counter(sample, ["cachedWriteTokens", "cacheWriteTokens"]) ?? 0
+    let thought = usage_counter(sample, ["thoughtTokens", "reasoningTokens"]) ?? 0
+    // Different bridges fold different cache categories into input.
+    for subtract in [0u64, read + write, read] {
+        if subtract > input { continue }
+        let plain = input - subtract
+        let sum = plain + output + read + write
+        if sum == total && thought <= output { return .Some(usage_tokens(plain, output, read, write)) }
+        if sum + thought == total { return .Some(usage_tokens(plain, output + thought, read, write)) }
+    }
+    .None
+}
+
+priv fn acp_spending(mut state: UsageState, scope: str, sample: hostdb.J, now: u64, mut events: Vec<str>) {
+    let .Some(total) = usage_counter(sample, ["totalTokens"]) else { return }
+    let key: Option<str> = match state.provider {
+        "antigravity" | "fx" | "gemini" => {
+            state.calls += 1
+            .Some("$now:${state.calls}")
+        },
+        "commandcode" => .None,
+        _ => { emit_context(mut events, .Some(total), .None); .None },
+    }
+    let model = sample.owned_at("model") ?? sample.owned_at("modelId") ?? sample.owned_at("model_id") ?? state.model.clone()
+    let usage = usage_row(mut state, scope, now, total, key, .Some(model))
+    if prompt_tokens(sample, total) is .Some(tokens) { usage.set("tokens", tokens) }
+    let cost = sample.copy_at("cost")
+    if cost.real_at("amount") is .Some(amount) && amount >= 0.0 && cost.str_at("currency") is .Some(code) && code.len() == 3 {
+        usage.set("cost", hostdb.record([("amount", .real(amount)), ("currency", .Str(code.to_owned()))]))
+    } else if sample.has("costUsd") { usage_cost(mut usage, sample.real_at("costUsd")) }
+    else { usage_cost(mut usage, sample.real_at("cost_usd")) }
+    emit_spent(mut events, move usage)
+}
+
+priv fn muse_spending(mut state: UsageState, scope: str, sample: hostdb.J, now: u64, mut events: Vec<str>) {
+    let sum = sample.copy_at("cumulative")
+    let .Some(total) = usage_counter(sum, ["totalTokens"]) else { return }
+    let usage = usage_row(mut state, scope, now, total, .None, sample.owned_at("modelId"))
+    usage.set_some("turnId", sample.owned_at("turnId"))
+    let delta = sample.copy_at("usage")
+    if (delta.unsigned_at("cachedTokens") ?? 0) > 0 && !delta.has("cacheReadTokens") && !delta.has("cacheWriteTokens") {
+        state.unsplit_cache = true
+    }
+    let read = usage_counter(sum, ["cacheReadTokens"]) ?? 0
+    let write = usage_counter(sum, ["cacheWriteTokens"]) ?? 0
+    if !state.unsplit_cache && usage_counter(sum, ["promptTokens"]) is .Some(prompt) &&
+        usage_counter(sum, ["outputTokens"]) is .Some(output) && read + write <= prompt && prompt + output == total {
+        usage.set("tokens", usage_tokens(prompt - read - write, output, read, write))
+    }
+    let cost = sum.copy_at("cost")
+    if cost.bool_at("partial") == .Some(false) { usage_cost(mut usage, cost.real_at("usd")) }
+    emit_spent(mut events, move usage)
+}
+
+priv fn assistant_events(mut events: Vec<str>, mut state: UsageState, message: claude_stream.ClaudeAssistant, now: u64) {
+    for block in message.blocks {
+        match block {
+            .Text(text) => if !text.is_empty() { events.push(event_json("text_delta", text)) },
+            .Thinking(text) => if !text.is_empty() { events.push(event_json("reasoning_delta", text)) },
+            .ToolUse { id, name, input } => {
+                let payload = hostdb.record([("name", .string(name)), ("status", .Str("running")),
+                    ("args", hostdb.read_json(input.encode()) ?? .Null)])
+                let kind = if name.starts_with("mcp__") { "mcp_tool_call" }
+                    else if name == "Edit" || name == "Write" || name == "MultiEdit" { "file_change" } else { "tool_call" }
+                events.push(hostdb.record([("type", .Str(kind)), ("itemId", .string(id)), ("payload", payload)]).serde())
+            },
+            _ => (),
+        }
+    }
+    let .Some(raw) = message.usage else { return }
+    let .Some(id) = message.message_id else { return }
+    let .Some(scope) = message.session_id else { return }
+    let input = raw.input_tokens ?? 0
+    let output = raw.output_tokens ?? 0
+    let read = raw.cache_read_input_tokens ?? 0
+    let write = raw.cache_creation_input_tokens ?? 0
+    let total = input.saturating_add(output).saturating_add(read).saturating_add(write)
+    if total == 0 || total > 9007199254740991 || id.is_empty() || scope.is_empty() { return }
+    let usage = usage_row(mut state, scope, now, total, .Some(id.clone()), message.model)
+    usage.set("tokens", usage_tokens(input, output, read, write))
+    emit_spent(mut events, move usage)
+}
+
+priv fn stream_results(mut events: Vec<str>, raw: std.json.Value) {
+    let .Some(msg) = hostdb.read_json(raw.encode()) else { return }
+    let data = msg.copy_at("message")
+    for block in data.array_at("content") ?? [] {
+        if !block.is_text("type", "tool_result") || block.text_at("tool_use_id").is_empty() { continue }
+        let payload = hostdb.record([("status", .Str(if block.is_true("is_error") { "error" } else { "success" })),
+            ("result", block.copy_at("content"))])
+        events.push(hostdb.record([("type", .Str("tool_call")), ("itemId", block.copy_at("tool_use_id")), ("payload", payload)]).serde())
+    }
+}

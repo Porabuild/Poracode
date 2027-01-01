@@ -59,7 +59,7 @@ pub extern service Os {
     fn supported() -> i64 = "pc_cli_supported"
     fn emulated() -> i64 = "pc_cli_emulated"
     fn elevated() -> i64 = "pc_cli_elevated"
-    fn exchange(port: u16, request: [u8], mut out: [u8], wait_ms: u32) -> i64 = "pc_cli_exchange"
+    fn exchange(port: u16, request: [u8], mut out: [u8], wait_ms: u32, reservation: u8) -> i64 = "pc_cli_exchange"
     fn watch_stop(on: u8) -> i64 = "pc_cli_watch_stop"
     fn stop_requested() -> i64 = "pc_cli_stop_requested"
     fn answer_open(hidden: u8) -> i64 = "pc_cli_answer_open"

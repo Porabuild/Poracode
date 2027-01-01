@@ -1,0 +1,89 @@
+namespace hostd_http_v3
+
+priv fn discard_notes(ctx: ServerContext, request: hostdb.J, notes: [u64]) needs { std.sys.Clock, hostd_core.SignalNative } {
+    let cleanup = request.clone()
+    for id in notes {
+        cleanup.set("draftId", .unsigned(id))
+        let _ = review_step(ctx, cleanup, "discardDraft")
+    }
+}
+
+// Publish only notes created for this submission. Bulk publication can send
+// another pending draft, including one created concurrently by the user.
+priv fn submit_notes(ctx: ServerContext, mut request: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { std.sys.Clock, hostd_core.SignalNative } {
+    if request.is_text("decision", "request-changes") { return .Err(bridge_failure("This source host does not support requesting changes.")) }
+    let .Some(refs) = hostdb.read_json(review_step(ctx, request, "draftRefs")?) else { return .Err(bridge_failure("Invalid draft references.")) }
+    if !refs.same_as("head_sha", request, "expectedHeadSha") { return .Err(bridge_failure("The pull request changed.")) }
+    request.set("refs", refs)
+    let notes: Vec<u64> = []
+    let rows = request.copy_at("comments")
+    let comments = rows.as_array() ?? []
+    for i in 0..=comments.len() {
+        let summary = i == comments.len()
+        if summary && request.text_at("reviewBody").trim().is_empty() { continue }
+        if !summary { request.set("comment", comments[i].clone()) }
+        let result = review_step(ctx, request, if summary { "summaryDraft" } else { "inlineDraft" })
+        let number: Option<u64> = try std.num.parse_u64(result.ok() ?? "")
+        if number is .Some(value) {
+            notes.push(value)
+        } else {
+            discard_notes(ctx, request, notes)
+            return .Err(bridge_failure("Could not save the review notes. Check pending drafts before retrying."))
+        }
+    }
+    if request.is_text("decision", "approve") && review_step(ctx, request, "review").is_err() {
+        discard_notes(ctx, request, notes)
+        return .Err(bridge_failure("Approval was not confirmed. Check the review before retrying."))
+    }
+    for i in 0..notes.len() {
+        request.set("draftId", .unsigned(notes[i]))
+        if review_step(ctx, request, "publishDraft").is_err() {
+            discard_notes(ctx, request, notes[i..notes.len()])
+            return .Err(bridge_failure("Some review changes may have been posted. Refresh before retrying."))
+        }
+    }
+    .Ok(.Null)
+}
+
+priv fn submit_inline(ctx: ServerContext, payload: hostdb.J, mut request: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let source = request.copy_at("source")
+    let head = review_step(ctx, request, "head")?
+    if head.is_empty() || !payload.is_text("expectedHeadSha", head) { return .Err(bridge_failure("The pull request changed.")) }
+    let decision = payload.text_at("decision")
+    if decision != "comment" && decision != "approve" && decision != "request-changes" {
+        return .Err(bridge_failure("Invalid review decision."))
+    }
+    let .Some(rows) = payload.array_at("comments") else { return .Err(bridge_failure("Missing draft comments.")) }
+    if rows.is_empty() || rows.len() > 100 { return .Err(bridge_failure("Invalid number of draft comments.")) }
+    for row in rows {
+        if row.text_at("path").is_empty() || (row.unsigned_at("line") ?? 0) == 0 || row.text_at("body").trim().is_empty() {
+            return .Err(bridge_failure("Invalid line comment."))
+        }
+    }
+    request.set_text("expectedHeadSha", head)
+    request.set_text("decision", decision)
+    request.set_text("reviewBody", payload.text_at("body"))
+    request.set("comments", payload.copy_at("comments"))
+    if source.is_text("forge", "gitlab") { return submit_notes(ctx, mut request) }
+    if source.is_text("forge", "gitea") || source.is_text("forge", "forgejo") {
+        if review_step(ctx, request, "pendingDraft")? != "clear" {
+            return .Err(bridge_failure("Finish the pending review before submitting these comments."))
+        }
+        let _ = review_step(ctx, request, "inlineDraft")?
+        return .Ok(.Null)
+    }
+    let partial = bridge_failure("Some review changes may have been posted. Refresh before retrying.")
+    for row in rows {
+        request.set("comment", row.clone())
+        if review_step(ctx, request, "inlineDraft").is_err() { return .Err(partial) }
+    }
+    if decision != "comment" && review_step(ctx, request, "review").is_err() { return .Err(partial) }
+    let body = payload.text_at("body")
+    if !body.trim().is_empty() {
+        request.set_text("reviewBody", hostdb.tagged("body", body).serde())
+        if review_step(ctx, request, "comment").is_err() { return .Err(partial) }
+    }
+    .Ok(.Null)
+}

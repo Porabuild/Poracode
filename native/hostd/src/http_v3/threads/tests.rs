@@ -1747,3 +1747,37 @@ fn older_items_requests_keep_tool_runs_whole_and_a_group_can_be_cleared() {
     assert!(thread.to_string().contains("\"title\":\"t\""), "{thread}");
     assert!(!thread.to_string().contains("groupId"), "{thread}");
 }
+
+#[test]
+fn new_and_reopened_threads_apply_launch_restrictions_without_persisting_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap();
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = EventBus::new();
+    let ctx = context(&db, &auth, &events);
+    db.upsert_project(
+        &json!({"id":"p","name":"P","createdAt":"2026-01-01T00:00:00.000Z",
+        "location":{"kind":"posix","path":"/repo"}}),
+        0,
+        &events,
+    )
+    .unwrap();
+    let limits = json!({
+        "disabledBuiltInMcpServerIds":["browser"],
+        "invariantDisabledBuiltInMcpServerIds":["chrome"],
+        "disabledBuiltInMcpTools":{"app-controls":["send_to_thread"]}
+    });
+    let mut body = limits.clone();
+    body["projectId"] = json!("p");
+    body["agentKind"] = json!("sample");
+    body["config"] = json!({"model":"default"});
+    let launched = persist_and_prepare_thread_start(&ctx, &db, "t", &body).unwrap();
+    let reopened = build_reopen_launch_payload(&db, "t", &limits).unwrap();
+    let ordinary = build_reopen_launch_payload(&db, "t", &json!({})).unwrap();
+    assert_eq!(LAUNCH_RESTRICTIONS.len(), limits.as_object().unwrap().len());
+    for key in LAUNCH_RESTRICTIONS {
+        assert_eq!(launched[key], limits[key]);
+        assert_eq!(reopened[key], limits[key]);
+        assert!(ordinary.get(key).is_none());
+    }
+}
