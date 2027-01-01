@@ -1,0 +1,193 @@
+namespace ui_app
+
+test "paired compact settings open Automations and welcome connects to Remote Environments" {
+    let m = provide { std.sys.Host } { ready_model(.Browser)? }
+    m.open_options("general", false)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/settings/sidebar/device/option/#6/open/action")
+    h.redraw()
+    let .Some(index) = h.model.directory.host_pages.find_index { page => page.id == "schedules" } else { assert false; return }
+    assert h.click("surface/settings/sidebar/host/option/#$index/open/action")
+    assert h.model.automations.open
+    let desktop = provide { std.sys.Host } { ready_model(.Desktop)? }
+    desktop.managed = true
+    desktop.welcome_gate_action(.StartFirstLaunch { local_backend: true })
+    desktop.welcome_gate_action(.ConnectRemote)
+    assert desktop.page == .Settings && desktop.directory.active == "remoteServers"
+}
+
+test "compact home observes home visibility and live background activity independently of workspace revisions" {
+    let rows: Vec<state.Thread> = []
+    for i in 0..state.SIDEBAR_ROWS_FLAT_PAGE_SIZE { rows.push(mht_thread("row-$i","p","2026-03-01")) }
+    rows.push(mht_thread("old","p","2025-01-01"))
+    rows.push(mht_thread("home","__lightcode_home__","2026-04-01"))
+    let m = provide { std.sys.Host } { mht_model([
+        mht_project("__lightcode_home__","Home",""), mht_project("p","Repo","")
+    ], rows)? }
+    assert m.mobile_home.rows.any({ row => row.thread_id == "home" })
+    assert m.prefs.accept_local(r#"{"homeScopeEnabled":false}"#)
+    m.sync_mobile()
+    assert !m.mobile_home.rows.any({ row => row.thread_id == "home" || row.thread_id == "old" })
+    m.connection.progress.active = [state.TaskProgressActive { thread: "old", tasks: [protocol.Task {}] }]
+    m.sync_mobile()
+    assert m.mobile_home.rows.any({ row => row.thread_id == "old" })
+    m.connection.progress.active.clear()
+    m.sync_mobile()
+    assert !m.mobile_home.rows.any({ row => row.thread_id == "old" })
+}
+
+test "thread reveal closes browser and conversation search binds remote owner and disabled project exclusions" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.browser.requested = true
+    m.browser.address = "https://example.test/"
+    m.open_chat(0)
+    assert !m.browser.requested && m.browser.address.is_empty()
+    m.remote_session = true
+    m.connection.workspace.projects.push(state.project(std.json.Cursor.new(
+        r#"{"id":"disabled","name":"Secret","disabled":true,"remoteId":"upstream"}"#))?)
+    m.open_search_palette("keyboard")
+    let host = m.navigation.conversation_search.hosts[0]
+    let owner = std.json.Cursor.new(host.token_fingerprint).decode<Vec<str>>()?
+    assert owner == [m.connection.host_id.clone(), "${m.connection.epoch}", m.connection.nonce.clone()]
+    assert host.excluded_projects.contains("disabled") && host.excluded_projects.contains("upstream")
+    for change in ["nonce", "epoch", "host"] {
+        m.navigation.conversation_search.hosts[0].entries = [state.ConversationSearchHit { title: "stale" }]
+        if change == "nonce" { m.connection.nonce = "new-owner" }
+        else if change == "epoch" { m.connection.epoch += 1 }
+        else { m.connection.host_id = "other" }
+        m.open_search_palette("keyboard")
+        assert m.navigation.conversation_search.hosts[0].entries.is_empty()
+    }
+}
+
+test "home machine badge toggles a breakdown and scope follows the current remote on both layouts" {
+    for width in [390.0f32, 1280.0f32] {
+        let m = provide { std.sys.Host } { ready_model(.Browser)? }
+        m.page = .Home
+        m.connection.label = "Build host"
+        m.machine_scope_visible = true
+        m.workspaces.server_labels.insert("mac", "Poracode on Studio")
+        m.workspaces.server_runtime.insert("mac", "connecting")
+        m.archive_machines = [state.ArchiveMachine { id: "other", label: "Other", status: "offline" }]
+        {
+            let ops = m.host_remote_ops.view_of_mut()
+            ops[0].env_ops.sessions.servers = [state.EnvironmentScopeServer { connection_id: "vm", label: "Guest" }]
+            ops[0].env_ops.sessions.children = [state.EnvironmentScopeChildSession { connection_key: "vm" }]
+        }
+        let items = home_machine_items(m)
+        assert items.len() == 4 && items[0].remote && items[0].id == m.connection.host_id
+        assert items[1].id == "mac" && items[1].label == "Studio" && items[1].status == "connecting"
+        assert items[2].id == "other" && machine_select_option_disabled(items[2])
+        assert items[3].id == "vm" && items[3].status == "online"
+        let h = poraui.scene.Harness.open<Model, Msg>(move m, width, 844.0, true)
+        h.redraw()
+        let root = if width < 768.0 { "surface/workspace/body" } else { "surface/workspace/body/overview" }
+        assert h.speak("$root/machine-scope/trigger").contains("Build host")
+        if width < 768.0 { continue }
+        h.model.overview.sections[0].entries[0].machines = "Local, Build host"
+        h.model.overview.sections[0].entries[0].details = [state.OverviewMachineDetail { label: "Build host", path: "/repo" }]
+        h.redraw()
+        let section = "$root/columns/projects/items/section/#0"
+        let button = "$section/entry/#0/machines/marker"
+        assert h.click(button)
+        h.redraw()
+        assert h.speak("$section/detail-tooltip/#0/item/#0/path").contains("/repo")
+        assert h.click(button)
+        assert h.model.overview.detail_row.is_empty()
+        h.redraw()
+        h.input(.Focus(poraui.scene.id(button)))
+        h.input(.Key {key:.Enter,mods:ui.Mods {}})
+        assert !h.model.overview.detail_row.is_empty()
+    }
+}
+
+test "startup recovery paints the determinate and pending foreground fills" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.startup_recovery_action(.Show)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let track = "surface/startup-recovery/center/card/progress/track"
+    for pct in [0.0f64, 75.0] {
+        h.model.startup_recovery_action(.SetUpdate {
+            phase: .Downloading, version: "1.5.5", percent: pct,
+            transferred: if pct == 0.0 { .None } else { .Some(75u64) }, total: .Some(100u64), error: ""
+        })
+        h.redraw()
+        let .Some(fill) = h.find("$track/fill") else { assert false; return }
+        let .Some(bar) = h.find(track) else { assert false; return }
+        assert fill.h > 0.0 && fill.w > 0.0 && fill.w < bar.w
+        let .Some(node) = h.scene.slab.v.decl.find(poraui.scene.id("$track/fill")) else { assert false; return }
+        let style = h.scene.slab.v.decl.styles[h.scene.slab.v.decl.style[node.to_u64()].to_u64()]
+        assert style.bg.is_some()
+    }
+}
+
+test "Windows provider sign-in selects a native Windows login project" {
+    let m = provide { std.sys.Host } { m4c_lh_model()? }
+    m.platform = "win32"
+    let cmds = ui.Cmds.new<Msg>()
+    m.login_flow_action(.StartProvider { target: state.LoginFlowTarget {
+        agent_kind: "fixture", env_kind: "native", distro: "", runtime: "", method_id: "terminal", terminal: true
+    } }, mut cmds)
+    let .Some(req) = m4c_lh_call(mut m, "refreshAgentStatuses")? else { assert false; return }
+    assert m.connection.accept(req, 200, m4c_lh_provider_envelope("missing"), "")
+    m.update_login_flow()
+    assert m.login_flow.view().provider.project is .Some(project) && project.kind == "windows"
+}
+
+test "native frost follows host support and remote desktop sessions use the remote provider theme" {
+    for surface in [Surface.Desktop, Surface.Browser] {
+        let m = provide { std.sys.Host } { ready_model(surface)? }
+        m.platform = "win32"
+        m.native_material = true
+        m.appearance.translucent = true
+        m.remote_session = true
+        assert m.provider_theme_state().native_material == "off"
+        let h = poraui.scene.Harness.open<Model, Msg>(move m, 820.0, 800.0, true)
+        h.redraw()
+        let _ = h.settle(90)
+        let .Some(search) = h.find("surface/workspace/sidebar/search/action") else { assert false; return }
+        h.input(.Move { x: search.x + 8.0, y: search.y + 8.0 })
+        h.redraw()
+        let _ = h.frame(150000000)
+        h.redraw()
+        let _ = h.settle(90)
+        let .Some(node) = h.scene.slab.v.decl.find(poraui.scene.id("surface/rail-tip/place/panel")) else { assert false; return }
+        let style = h.scene.slab.v.decl.styles[h.scene.slab.v.decl.style[node.to_u64()].to_u64()]
+        assert (style.frost == 0.0) == (surface == .Desktop)
+    }
+}
+
+test "feedback prefers its hydrated version, then the current release, then the unknown fallback" {
+    for (hydrated, current, expected) in [("2.0","1.0","2.0"), ("","1.0","1.0"), ("","","0.0.0")] {
+        let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+        m.feedback_ui.app_version = hydrated.clone()
+        m.releases.current = current.clone()
+        m.feedback_action(.Open)
+        assert m.feedback.diagnostics == protocol.feedback_diagnostics(expected, m.platform)
+    }
+}
+
+test "thread menu and PR sidebar honor merge preferences and strip the named remote from targets" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.connection.workspace.projects = [mht_project("p","Repo","")]
+    m.connection.workspace.projects[0].raw = r#"{"repository":"example/repo"}"#
+    m.connection.workspace.threads = [mht_thread("t","p","2026-03-01")]
+    m.connection.workspace.threads[0].raw = r#"{"pullRequests":[{"projectId":"p","repository":"example/repo","number":12,"url":"https://example.test/12","state":"open"}]}"#
+    m.connection.workspace.index_threads()
+    for setting in ["", "merge", "squash", "rebase"] {
+        m.connection.settings = if setting.is_empty() { "{}" } else { "{\"prMergeMethod\":\"$setting\"}" }
+        let menu = pr_flow_thread_menu_entries(m, "t")
+        assert !menu.is_empty()
+        let .Some(index) = menu[0].items.find_index { item => item.id == "pf:0:12:merge" } else { assert false; return }
+        let expected = if setting.is_empty() { "squash" } else { setting.clone() }
+        assert menu[0].items[index].items[0].id == "pf:0:12:merge:$expected"
+        let ready = pr_sidebar_readiness(m, protocol.PrData {})
+        assert ready.preferred == if setting.is_empty() { "merge" } else { setting.clone() }
+    }
+    m.git.repo.snapshot.branches = [
+        protocol.Branch { name: "fork/team/main", selected: false, commit: "", remote: true, origin: "fork" },
+        protocol.Branch { name: "foo/bar", selected: false, commit: "", remote: true, origin: "" }
+    ]
+    assert protocol.pr_flow_create_target_branches(pr_sidebar_branches(m), "topic", "") == ["team/main", "foo/bar"]
+}

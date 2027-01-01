@@ -484,6 +484,7 @@ pub fn pr_flow_thread_menu_entries(s: Model, thread_id: str) -> Vec<MenuEntry> {
     let list = protocol.pr_flow_thread_list_model(links, project_id, current_repo, active_pr,
         protocol.PrFlowThreadListOptions { expanded: true, has_link_pr: true })
     let busy = s.pr_flow.view().control.busy
+    let preferred = preferred_pr_merge_method(s) ?? protocol.PrMergeMethod.Squash
     for idx in 0..list.rows.len() {
         let row = list.rows[idx]
         let source = pr_flow_detail_source_for_link(s, row.link)
@@ -511,7 +512,7 @@ pub fn pr_flow_thread_menu_entries(s: Model, thread_id: str) -> Vec<MenuEntry> {
             has_on_unlink: s.connection.permits("thread-command"),
             supports_merge_queue: supports_queue,
             merge_methods: move methods, merge_methods_set: methods_set,
-            preferred_merge_method: .Some(.Squash),
+            preferred_merge_method: .Some(preferred),
             pending: busy
         }
         let items = protocol.pr_flow_thread_row_menu(row.link, ctx)

@@ -1,0 +1,136 @@
+namespace ui_app
+
+priv fn hub_test_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.connection.descriptor = .Some(protocol.Environment {
+        id: m.connection.host_id.clone(), label: "Host", mode: "desktop", version: "3.0.0",
+        platform: "darwin", scopes: [], terminal_input: true, terminal_sync: 1u64,
+        tool_presentation: "", experiments: true
+    })
+    m.connection.settings = "{}"
+    m.connection.providers = [state.agent(std.json.Cursor.new(
+        r#"{"kind":"sample","label":"Agent","installed":true,"authState":"authenticated","capabilities":{"models":[{"id":"basic","label":"Model"}],"supportsOneShot":true,"supportsTextOnlyOneShot":true,"presentationMode":"gui"}}"#))?]
+    m.connection.refresh_picker()?
+    m.connection.workspace.projects = [mht_project("p","Project","")]
+    let record = protocol.Experiment {
+        id: "exp", project_id: "p", title: "Test", prompt: "Compare", status: .Running,
+        base_branch: "main", base_commit: std.text.repeat("a",40), candidates: [],
+        crown: .Some(protocol.ExperimentCrown {
+            thread_id: "one", source: .User, rationale: "First solution", created_at: "2026-07-14T00:00:00.000Z"
+        }),
+        created_at: "2026-07-13T00:00:00.000Z", updated_at: "2026-07-14T00:00:00.000Z"
+    }
+    let hub = ExperimentHubUi { experiment_id: "exp", title: "Test" }
+    for id in ["one","two"] {
+        record.candidates.push(protocol.ExperimentCandidate {
+            thread_id: id.clone(), agent_kind: "sample", model: "basic",
+            worktree_path: "/repo/$id", worktree_branch: "exp/$id",
+            worktree_owner_token: "exp:$id", worktree_state: .Owned
+        })
+        hub.cards.push(ExperimentCardRow { thread_id: id.clone(), model_label: id.clone(), status: "done" })
+    }
+    m.trials.bind(mut m.connection)
+    m.trials.install_host_state(protocol.ExperimentState { revision: "r1", experiments: [record] })
+    m.trials.status = .Ready
+    m.page = .Conversation
+    m.experiment_hub_open(hub)
+    move m
+}
+
+test "desktop and compact experiment toolbars reopen the saved crown and start a judge without opening a draft" {
+    for surface in [Surface.Desktop, Surface.Browser] {
+        let m = provide { std.sys.Host } { hub_test_model(surface)? }
+        let small = surface == .Browser
+        let width = if small { 390.0f32 } else { 1280.0f32 }
+        let h = poraui.scene.Harness.open<Model, Msg>(move m, width, 844.0, true)
+        h.redraw()
+        let root = "surface/workspace/body/stage/experiment-view"
+        let header = if small { "touch-toolbar" } else { "desktop-header" }
+        assert h.click("$root/$header/saved-results/action")
+        h.redraw()
+        assert h.speak("$root/judge/winner-results/rationale").contains("First solution")
+        assert h.click("$root/$header/ai-judge/action")
+        assert !h.model.trials_ops.view().draft_active
+        assert h.model.trials_ops.view().judge.active
+        let .Some(req) = h.model.trials_take_judge_desktop_request() else { assert false; return }
+        assert req.experiment_id == "exp"
+        h.model.trials_draft_action(.Hub { id: "exp", revision: "r1", event: .AskDiscard })
+        assert h.model.trials_ops.view().hub.discard_revision.is_empty()
+        assert h.model.trials_take_judge_desktop_request().is_none()
+    }
+}
+
+test "candidate PR and merge start separate host operations for the selected candidate and crowned winner" {
+    for merge in [false,true] {
+        let m = provide { std.sys.Host } { hub_test_model(.Desktop)? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 900.0, true)
+        h.redraw()
+        let cards = "surface/workspace/body/stage/experiment-view/cards/card"
+        assert h.find("$cards/#1/merge-winner").is_none()
+        let path = if merge { "$cards/#0/merge-winner/action" } else { "$cards/#1/top/create-pr/action" }
+        assert h.click(path)
+        let winner = h.model.trials_ops.view().winner
+        assert winner.active && winner.phase == .ListingWorktrees && winner.experiment_id == "exp"
+        if merge { assert winner.kind == .Merge && winner.winner_thread_id == "one" }
+        else { assert winner.kind == .CreatePr && winner.thread_id == "two" }
+        assert m4c_lh_call(mut h.model, "gitListWorktrees")?.is_some()
+    }
+}
+
+test "discard requires explicit confirmation of the displayed experiment revision and leaves the draft alone" {
+    let m = provide { std.sys.Host } { hub_test_model(.Desktop)? }
+    m.trials_draft_action(.AddCandidate { candidate: TrialDraftCandidate { id: "one" } })
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 900.0, true)
+    h.redraw()
+    let button = "surface/workspace/body/stage/experiment-view/cards/card/#0/top/discard/action"
+    assert h.click(button)
+    assert !h.model.trials_ops.view().retire.busy()
+    let stale = experiment_message(h.model, .Discard)
+    h.model.trials.revision = "r2"
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.on(stale, mut cmds)
+    assert !h.model.trials_ops.view().retire.busy()
+    h.redraw()
+    assert h.click(button)
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.model.trials_ops.view().hub.discard_revision == "r2"
+    assert h.click("surface/workspace/body/stage/discard-experiment/place/panel/actions/confirm/action")
+    assert h.model.trials_ops.view().retire.operation_active("exp")
+    assert h.model.trials_ops.view().draft_candidates.len() == 1
+}
+
+test "draft picker uses current model slots, rejects stale choices and localizes candidate counts and removal" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.page = .Draft
+    m.trials_draft_action(.Open)
+    let source = r#"{"format":1,"locale":"fr","messages":{"Remove candidate {0}":"Retirer {0}","{0, plural, one {# candidate} other {# candidates}}":"{0, plural, one {# candidat} other {# candidats}}","{agentCount, plural, one {up to # agent} other {up to # agents}}":"{agentCount, plural, other {max # agents}}""#
+    for i in 3u64..state.MESSAGE_COUNT { source.push(",\"key-$i\":\"text-$i\"") }
+    source.push("}}")
+    m.catalog = state.Catalog.parse(source,"fr")?
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 900.0, true)
+    let dock = "surface/workspace/body/stage/experiment-dock"
+    h.redraw()
+    assert h.click("$dock/header/add/action")
+    h.redraw()
+    let slot = h.model.connection.picker[0]
+    h.model.connection.refresh_picker()?
+    h.model.trials_draft_action(.Pick { slot })
+    assert h.model.trials_ops.view().draft_candidates.is_empty()
+    h.redraw()
+    assert h.click("$dock/header/add/action")
+    h.redraw()
+    let .Some(choice) = h.model.connection.selection(h.model.connection.picker[0]) else { assert false; return }
+    assert h.click("$dock/picker/model-0/action")
+    h.redraw()
+    assert h.model.trials_ops.view().draft_candidates[0].model_id == choice.model
+    assert h.find("$dock/picker").is_none()
+    assert h.speak("$dock/header/summary").contains("1 candidat")
+    assert h.speak("$dock/rows/candidate/#0/remove/action").contains("Retirer 1")
+    h.model.trials_draft_action(.AddCandidate { candidate: TrialDraftCandidate { id: "crew", crew_helpers: 9 } })
+    h.redraw()
+    // Harness.speak replaces non-ASCII bytes, including the middle dot.
+    assert pr_b8_decl_text(h, "$dock/header/summary") == "2 candidats · max 11 agents"
+}

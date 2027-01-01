@@ -8,6 +8,8 @@ struct MobileListInputs {
     phase:state.Phase=.Disconnected
     scopes:u64=0
     revision:u64=0
+    prefs:u64=0
+    background:Vec<str>=[]
     links:u64=0
     workspaces:u64=0
     active:str=""
@@ -24,10 +26,23 @@ priv fn mobile_limit(s:Model) -> u64 {
     state.sidebar_rows_ui_limit(s.mobile_ui,scope,state.SIDEBAR_ROWS_FLAT_PAGE_SIZE)
 }
 
+// Task events can arrive without a workspace revision. Compare the live
+// set without cloning task payloads or allocating on steady frames.
+priv fn mobile_background_matches(ids: Vec<str>, progress: state.TaskProgress) -> bool {
+    let i = 0u64
+    for row in progress.active {
+        if row.tasks.is_empty() { continue }
+        if i >= ids.len() || ids[i] != row.thread { return false }
+        i += 1
+    }
+    i == ids.len()
+}
+
 fn Model.sync_mobile(mut s:Model) {
     if s.surface!=.Browser && !s.mobile_new_thread_menu {return}
     let current=s.mobile_inputs
     if current.bound && state.tree_authority_matches(current.owner,s.connection) &&
+        current.prefs==s.prefs.revision && mobile_background_matches(current.background,s.connection.progress) &&
         current.revision==s.connection.revision && current.label==s.connection.label &&
         current.phase==s.connection.phase && current.scopes==s.connection.scopes &&
         current.active==s.selected_project && current.links==s.links.generation &&
@@ -47,7 +62,12 @@ pub fn Model.refresh_mobile(mut s: Model) {
         s.mobile_notes_picker=false
         s.mobile_new_thread_menu=false
     }
+    let background: Vec<str> = []
+    for row in s.connection.progress.active {
+        if !row.tasks.is_empty() { background.push(row.thread.clone()) }
+    }
     s.mobile_inputs=MobileListInputs {
+        prefs:s.prefs.revision,background:background.clone(),
         bound:true,owner:state.tree_authority_capture(s.connection),phase:s.connection.phase,
         scopes:s.connection.scopes,revision:s.connection.revision,links:s.links.generation,
         workspaces:s.workspaces.filter.revision,sort:s.mobile_sort,label:s.connection.label.clone(),
@@ -86,12 +106,12 @@ pub fn Model.refresh_mobile(mut s: Model) {
         projects: projects.clone(),
         threads,
         workspaces:move spaces,
-        home_scope_enabled:true,
+        home_scope_enabled:std.json.Cursor.new(s.prefs.local).bool_or("homeScopeEnabled",true) ?? true,
         compact_workspace_filter:if space.is_empty() {.None} else {.Some(space.to_owned())},
         runtime,
         server_labels,
         sort_mode: s.mobile_sort,
-        live_background_thread_ids: [],
+        live_background_thread_ids: move background,
         now_ms: s.connection.wall_ms,
     }
     s.mobile_home = state.mobile_home_model(input, s.mobile_ui)

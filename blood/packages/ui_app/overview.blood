@@ -28,9 +28,20 @@ priv fn overview_project(s:Model,mut v:ui.View<Msg>,entry:state.OverviewEntry,gr
             icon:.Some(if entry.home {.House} else {.Folder}),active:entry.active,toggle:.Some(entry.active)
         },.Overview {generation,group,row:at,draft:false})
         if !entry.machines.is_empty() {
-            v.row("machines",ui.Box {w:.Hug,h:.Fixed(22.0),align:.Center,justify:.Center}) {mut v=>
-                draw_icon(mut v,"marker",.FolderOpen,13.0,t.muted,entry.machines)
-                v.key(.Escape,ui.Mods {},.OverviewDetail {id:""})
+            let expanded=s.overview.detail_row==entry.id
+            v.stack("machines",ui.Box {w:.Fixed(22.0),h:.Fixed(22.0)}) {mut v=>
+                let style=v.style(ui.Style {
+                    color:.Some(ui.Color.clear()),pad:ui.Insets.zero(),radius:t.radius
+                    hover_bg:.Some(poraui.ink(t.default_hover ?? t.default))
+                    pressed_bg:.Some(poraui.ink(t.surface_secondary))
+                })
+                v.button_box("marker",entry.machines,.Fill,.Fill,style,
+                    .OverviewDetail {id:if expanded {""} else {entry.id.clone()}})
+                v.describe(if expanded {ui.EXPANDED} else {0u8},"")
+                v.row("mark",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
+                    v.decorative()
+                    draw_icon(mut v,"icon",.FolderOpen,13.0,t.muted,"")
+                }
             }
         } else if !entry.env_tag.is_empty() {
             poraui.text(mut v,"env-tag",entry.env_tag,t,poraui.Text {size:11.0,muted:true})
@@ -122,6 +133,59 @@ priv fn overview_recents(s:Model,mut v:ui.View<Msg>,width:f32) {
     }
 }
 
+fn home_machine_items(s: Model) -> Vec<MachineSelectItem> {
+    let items: Vec<MachineSelectItem> = []
+    let remote = s.surface == .Browser || s.remote_session
+    let current = if remote { s.connection.host_id.clone() } else { "local" }
+    if !current.is_empty() {
+        let label = if !remote { s.catalog.text("Local").to_owned() }
+            else if !s.connection.label.is_empty() { s.connection.label.clone() }
+            else { s.catalog.text("Remote").to_owned() }
+        let status = match s.connection.phase {
+            .Live => "online"
+            .Disconnected | .Refused => "offline"
+            _ => "connecting"
+        }
+        items.push(MachineSelectItem { id: current.clone(), label, status, remote })
+    }
+    for key in s.workspaces.server_labels.keys() {
+        if key.is_empty() || key == current { continue }
+        let .Some(label) = s.workspaces.server_labels.get_cloned(key) else { continue }
+        let status = s.workspaces.server_runtime.get_cloned(key) ?? "offline"
+        items.push(MachineSelectItem {
+            id: key.clone(), label: state.sidebar_rows_machine_label(label),
+            status: if status == "error" { "offline" } else { status }, remote: true
+        })
+    }
+    for machine in s.archive_machines {
+        if machine.id.is_empty() || (remote && !machine.host_id.is_empty() && machine.host_id == current) ||
+            items.any({ item => item.id == machine.id }) { continue }
+        items.push(MachineSelectItem {
+            id: machine.id.clone(), label: machine.label.clone(), remote: machine.remote, status: machine.status.clone()
+        })
+    }
+    let sessions = s.host_remote_ops.view().env_ops.sessions
+    for server in sessions.servers {
+        let key = state.environment_scope_server_key(server)
+        if key.is_empty() || (!server.desktop_id.is_empty() && server.desktop_id == s.connection.host_id) ||
+            items.any({ item => item.id == key }) { continue }
+        let online = sessions.parents.any({ p => p.connection_key == key && p.active && !p.disposed }) ||
+            sessions.children.any({ c => c.connection_key == key && c.active && !c.disposed })
+        items.push(MachineSelectItem {
+            id: key, label: server.label.clone(), remote: true, status: if online { "online" } else { "offline" }
+        })
+    }
+    move items
+}
+
+fn home_machine_scope(s: Model, mut v: ui.View<Msg>, small: bool) {
+    let items = home_machine_items(s)
+    if items.is_empty() { return }
+    let selected = if items.any({ item => item.id == s.machine_scope_selected }) { s.machine_scope_selected.clone() }
+        else { items[0].id.clone() }
+    machine_select_trigger(s,mut v,"machine-scope",items,selected,small,.Mobile(.OpenConnections))
+}
+
 /// Hub for the desktop browser and the desktop Home destination. The phone
 /// has its own dock and workspace scope.
 pub fn web_overview(s:Model,mut v:ui.View<Msg>,width:f32) {
@@ -135,12 +199,8 @@ pub fn web_overview(s:Model,mut v:ui.View<Msg>,width:f32) {
     let stack=cap<480.0
     v.col("overview",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
         if s.machine_scope_visible {
-            let small_scope=compact(s.surface,v.width())
-            let items:Vec<MachineSelectItem>=[
-                MachineSelectItem {id:"local",label:s.catalog.text("Local").to_owned(),status:"online",remote:false}
-            ]
-            machine_select_trigger(s,mut v,"machine-scope",items,s.machine_scope_selected,
-                small_scope,.OverviewDetail {id:""})
+            let small=compact(s.surface,v.width())
+            home_machine_scope(s,mut v,small)
         }
         if stack {
             v.col("columns",ui.Box {w:.Fixed(cap),h:.Fill,pad:ui.Insets.xy(0.0,16.0),gap:16.0}) {mut v=>

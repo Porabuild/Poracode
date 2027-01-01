@@ -1,18 +1,19 @@
 namespace ui_app
 
 priv fn mobile_option(s:Model,mut v:ui.View<Msg>,row:state.PhonePage,i:u64,t:poraui.theme.Theme) {
-    let pick:OptionsAction=if row.index is .Some(index) {OptionsAction.Select {index,generation:s.directory.generation}}
-        else if row.id=="desktop" {.Host}
-        else if row.id=="policy" {.PrivacyPolicy}
-        else if row.id=="support" {.Support}
-        else {.Cancel}
-    let disabled=row.id=="schedules" || (row.id=="desktop" && s.connection.host_id.is_empty())
+    let pick:Msg=if row.id=="schedules" {.Mobile(.Open {page:.Schedules})}
+        else if row.index is .Some(index) {.Options(.Select {index,generation:s.directory.generation})}
+        else if row.id=="desktop" {.Options(.Host)}
+        else if row.id=="policy" {.Options(.PrivacyPolicy)}
+        else if row.id=="support" {.Options(.Support)}
+        else {.Options(.Cancel)}
+    let disabled=row.id=="desktop" && s.connection.host_id.is_empty()
     v.stack_at("option",i,ui.Box {h:.Fixed(44.0),style:v.style(ui.Style {
         bg:.Some(poraui.ink(t.surface)),radius:8.0
     })}) {mut v=>
         action(mut v,"open",row.label,row.label,t,ActionStyle {
             height:44.0,label:false,disabled
-        },.Options(move pick))
+        },move pick)
         v.row("line",ui.Box {h:.Fill,align:.Center,gap:10.0,pad:ui.Insets.xy(10.0,0.0)}) {mut v=>
             v.decorative()
             v.row("symbol",ui.Box {w:.Fixed(28.0),h:.Fixed(28.0),align:.Center,justify:.Center,

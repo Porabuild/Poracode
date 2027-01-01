@@ -20,7 +20,20 @@ pub struct TrialDraftCandidate {
     pub crew_helpers: u64 = 0
 }
 
+pub enum ExperimentHubAction {
+    Judge
+    Results
+    CreatePr { thread: str }
+    MergeWinner { thread: str }
+    AskDiscard
+    CancelDiscard
+    Discard
+}
+
 pub enum TrialsDraftAction {
+    Hub { id: str, revision: str, event: ExperimentHubAction }
+    TogglePicker
+    Pick { slot: state.Slot }
     Open
     AddCandidate { candidate: TrialDraftCandidate }
     RemoveCandidate { id: str }
@@ -39,6 +52,8 @@ pub struct TrialsOpsUi {
     pub hub_stats_active: bool = false
     pub hub: ExperimentHubUi = experiment_hub_ui_new()
     pub response_read: Option<state.JudgeReviewRead> = .None
+    pub picker_owner: Option<state.CatalogAuthority> = .None
+    pub next_candidate: u64 = 1
     pub draft_active: bool = false
     pub draft_submitting: bool = false
     pub draft_candidates: Vec<TrialDraftCandidate> = []
@@ -56,24 +71,103 @@ pub fn trial_draft_total_agents(candidates: [TrialDraftCandidate]) -> u64 {
 }
 
 pub fn Model.trials_draft_action(mut s: Model, action: TrialsDraftAction) {
-    let ops = s.trials_ops.view_of_mut()
+    if s.trials_ops.view().draft_submitting && !(action is .Hub { .. }) { return }
     match action {
+        .Hub { id, revision, event } => s.experiment_action(id, revision, event)
+        .TogglePicker => {
+            let ops = s.trials_ops.view_of_mut()
+            if !ops[0].draft_active { return }
+            ops[0].draft_add_clicks += 1
+            if ops[0].picker_owner is .Some(owner) && owner.matches(s.connection) { ops[0].picker_owner = .None }
+            else { ops[0].picker_owner = .Some(state.CatalogAuthority.capture(s.connection)) }
+        }
+        .Pick { slot } => {
+            let ops = s.trials_ops.view_of_mut()
+            let .Some(owner) = std.mem.replace(mut ops[0].picker_owner, .None) else { return }
+            if !ops[0].draft_active || !owner.matches(s.connection) || s.connection.phase != .Live ||
+                trial_draft_total_agents(ops[0].draft_candidates.view_of()) >= TRIAL_DRAFT_AGENT_LIMIT { return }
+            let .Some(choice) = s.connection.selection(slot) else { return }
+            let agent = s.connection.providers[slot.provider]
+            let model = agent.surfaces[slot.surface].choices[slot.choice]
+            let id = "pick-${ops[0].next_candidate}"
+            ops[0].next_candidate += 1
+            ops[0].draft_candidates.push(TrialDraftCandidate {
+                id, agent_kind: choice.provider, agent_label: agent.name.clone(),
+                model_id: choice.model, model_label: model.label.clone(), effort: choice.effort,
+                presentation: choice.presentation, fast: choice.fast ?? false
+            })
+        }
         .Open => {
+            let ops = s.trials_ops.view_of_mut()
             ops[0].draft_active = true
             ops[0].draft_add_clicks += 1u64
         }
         .AddCandidate { candidate } => {
+            let ops = s.trials_ops.view_of_mut()
             ops[0].draft_active = true
             ops[0].draft_candidates.push(candidate.clone())
         }
         .RemoveCandidate { id } => {
+            let ops = s.trials_ops.view_of_mut()
+            ops[0].picker_owner = .None
             ops[0].draft_candidates.retain { row => row.id != id }
         }
         .Cancel => {
+            let ops = s.trials_ops.view_of_mut()
+            ops[0].picker_owner = .None
             ops[0].draft_active = false
             ops[0].draft_submitting = false
             ops[0].draft_candidates.clear()
         }
+    }
+}
+
+fn experiment_blocked(s: Model) -> bool {
+    let ops = s.trials_ops.view()
+    !s.trials.ready(s.connection) || s.trials.busy() || s.trials.loading || s.trials.queued() ||
+        ops.hub.judge_running || state.trial_winner_busy(ops.winner) || state.trial_winner_admission_busy(ops.admission) ||
+        state.trial_winner_compare_busy(ops.compare) || ops.retire.busy() || state.judge_review_busy(ops.judge)
+}
+
+priv fn Model.experiment_action(mut s: Model, id: str, revision: str, action: ExperimentHubAction) {
+    let hub = s.trials_ops.view().hub
+    if !hub.open || hub.experiment_id != id || !(hub.owner is .Some(owner) && owner.matches(s.connection)) { return }
+    if action is .Results {
+        let _ = s.experiment_hub_reopen_results()
+        return
+    }
+    if action is .CancelDiscard {
+        let ops = s.trials_ops.view_of_mut()
+        ops[0].hub.discard_revision = ""
+        return
+    }
+    if revision != s.trials.revision || experiment_blocked(s) { return }
+    let .Some(record) = s.trials.record(id) else { return }
+    if record.status != .Running { return }
+    match action {
+        .Judge => { let _ = s.trials_start_judge(id, .None) }
+        .CreatePr { thread } => {
+            if record.candidate_index(thread).is_none() { return }
+            let language = s.catalog.locale.clone()
+            let _ = s.trials_start_pr(id, thread, language)
+        }
+        .MergeWinner { thread } => {
+            if !(record.crown is .Some(crown) && crown.thread_id == thread) { return }
+            let _ = s.trials_start_merge(id)
+        }
+        .AskDiscard => {
+            let ops = s.trials_ops.view_of_mut()
+            ops[0].hub.discard_revision = revision.clone()
+        }
+        .Discard => {
+            if hub.discard_revision != revision || revision.is_empty() { return }
+            let ops = s.trials_ops.view_of_mut()
+            ops[0].hub.discard_revision = ""
+            let op = s.trials_discard(id)
+            let updated = s.trials_ops.view_of_mut()
+            updated[0].hub.discard_op = op
+        }
+        .CancelDiscard | .Results => ()
     }
 }
 
@@ -85,7 +179,10 @@ pub fn Model.reset_trials_ops(mut s: Model) {
             state.trial_winner_compare_busy(ops.compare) || ops.retire.busy() ||
             state.judge_review_busy(ops.judge) || ops.response_read.is_some() || ops.hub_stats_active
     }
-    if !any_active { return }
+    if !any_active {
+        if s.trials_ops.view().hub.owner is .Some(owner) && !owner.matches(s.connection) { s.experiment_hub_close() }
+        return
+    }
     let ops = s.trials_ops.view_of_mut()
     ops[0].launch.release(mut s.connection)
     ops[0].launch_app.release(mut s.connection)
@@ -106,6 +203,7 @@ pub fn Model.reset_trials_ops(mut s: Model) {
 }
 
 pub fn Model.update_trials_ops(mut s: Model) {
+    if s.trials_ops.view().hub.owner is .Some(owner) && !owner.matches(s.connection) { s.experiment_hub_close() }
     let any_active = {
         let ops = s.trials_ops.view()
         ops.launch.busy() || ops.launch_app.phase != .Idle ||
@@ -143,6 +241,9 @@ pub fn Model.update_trials_ops(mut s: Model) {
     ops[0].winner = move winner
     if ops[0].retire.busy() {
         ops[0].retire.update(mut s.connection, mut s.trials)
+        if ops[0].retire.outcome(ops[0].hub.discard_op) is .Some(result) && result.record_confirmed {
+            ops[0].hub = experiment_hub_ui_new()
+        }
     }
     if std.mem.replace(mut ops[0].response_read, .None) is .Some(reader) {
         let r = reader
