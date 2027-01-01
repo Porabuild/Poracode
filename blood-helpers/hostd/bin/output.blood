@@ -176,7 +176,11 @@ priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     }
     if session.goal is .Some(goal) { reply(ctx, goal.ticket, .Err(failed("Goal command interrupted."))) }
     if session.steer_ticket != 0 { uncertain_steer(ctx, session.steer_ticket) }
-    if session.ticket != 0 { reply(ctx, session.ticket, .Err(failed("Process closed before confirming the request."))) }
+    if session.ticket != 0 {
+        if session.method == "readLiveQuota" {
+            reply(ctx, session.ticket, .Ok(supervisor_host_providers.quota_snapshot("error", hostd_core.now_unix_ms())))
+        } else { reply(ctx, session.ticket, .Err(failed("Process closed before confirming the request."))) }
+    }
     if session.login { finish_login(ctx, mut owner, session); return }
     if session.one_shot { return }
     if session.waiting_launch is .Some(waiting) {

@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import signal
 import sqlite3
 import subprocess as sp
 import sys
@@ -53,7 +54,10 @@ def admission(binary, mode):
                     proc.stdin.flush()
                     reply = read()
                     assert reply["id"] == i and "error" not in reply, reply
+            if mode == "--own-desktop-v1" and os.name == "posix":
+                proc.send_signal(signal.SIGTERM)
             other = sp.run(args, input="", text=True, capture_output=True, timeout=5, env=env, check=False)
+            assert proc.poll() is None, "namespace released before stdin EOF"
             assert other.returncode and json.loads(other.stdout)["code"] == "owner-busy", other
         finally:
             stop_hostd(proc)
@@ -224,6 +228,8 @@ def writer_lease(binary):
             try:
                 writer_id = json.loads(read_line_with_timeout(writer.stdout, 2))["generation"]
                 assert writer_id and writer_id != generation
+                if os.name == "posix":
+                    writer.send_signal(signal.SIGTERM)
                 writer.stdin.write(writer_id + '\n{"id":1,"op":"shutdown","params":{}}\n')
                 writer.stdin.flush()
                 reply = json.loads(read_line_with_timeout(writer.stdout, 5))

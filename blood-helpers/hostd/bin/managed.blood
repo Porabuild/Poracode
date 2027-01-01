@@ -45,7 +45,6 @@ priv fn serve_storage(root: str, gen: str, desktop: bool, headless: bool) -> Res
         e => return .Err(e.message())
     }
     defer lease.release()
-    let _ = hostd_core.SignalNative.init()
     if desktop && !confirm_owner(lease.owner_generation, .Null)? { return .Ok(()) }
     hostdb.server.serve(hostd_core.join_host(root, "state.sqlite")) catch { f => return .Err(f.message.clone()) }
     if headless || desktop { return wait_owner_close() }
@@ -57,6 +56,7 @@ priv fn managed_mode(mode: str, args: Vec<str>) -> Result<(), str>
     let delegated = mode == "--managed-stdio-v2" || mode == "--own-writer-v1"
     if args.len() != (if delegated { 4u64 } else { 3u64 }) { return .Err("invalid managed owner arguments") }
     hostd_profile_owner.validate_registry(args[args.len() - 2], args[args.len() - 1])?
+    let _ = hostd_core.SignalNative.init()
     let root = args[0]
     if delegated { return serve_storage(root, args[1], mode == "--own-writer-v1", false) }
     let headless = mode == "--own-headless-v1"

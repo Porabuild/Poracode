@@ -104,21 +104,25 @@ priv fn sibling_ts_owner_candidates(root: str) -> Vec<str> {
     let fname = std.path.file_name_in(flavor, root) ?? ""
     if fname.ends_with(HOST_V1_SUFFIX) && !parent.is_empty() {
         let stem = fname[0..fname.len() - HOST_V1_SUFFIX.len()].clone()
-        let p = std.path.join(parent, "$stem$OWNER_DB_FILE")
+        let p = hostd_core.join_host(parent, "$stem$OWNER_DB_FILE")
         if !out.contains(p) { out.push(p) }
     }
     let literal = "$root$OWNER_DB_FILE"
     if !out.contains(literal) { out.push(literal) }
     if !parent.is_empty() {
-        let beside = std.path.join(parent, OWNER_DB_FILE)
+        let beside = hostd_core.join_host(parent, OWNER_DB_FILE)
         if !out.contains(beside) { out.push(beside) }
     }
     out
 }
 
+priv fn same_lease_path(flavor: std.path.PathFlavor, candidate: str, skip: str) -> bool {
+    !skip.is_empty() && std.path.normalize_in(flavor, candidate) == std.path.normalize_in(flavor, skip)
+}
+
 priv fn assert_no_ts_sibling_lease(root: str, skip: str) needs { std.sys.Fs, hostdb.Sqlite } fails { OwnershipError } {
     for candidate in sibling_ts_owner_candidates(root) {
-        if candidate == skip { continue }
+        if same_lease_path(std.path.host_flavor(), candidate, skip) { continue }
         let st = try std.sys.Fs.lstat(candidate)
         let meta = match st {
             .Ok(m) => m,

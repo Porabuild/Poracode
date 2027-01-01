@@ -21,7 +21,7 @@ priv fn open_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_
         event.set_text("requestId", "req-$id")
         event.copy_at("wire")
     }
-    for field in ["wire", "requestToken", "replyTicket", "rpc"] { event.drop(field) }
+    for field in ["wire", "requestToken", "replyTicket", "rpc", "cancelReply"] { event.drop(field) }
     for pending in s.requests {
         if pending.copy_at("wire").same_at(wire, "id") { return false }
     }
@@ -47,6 +47,7 @@ priv fn resolve_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_ho
             let .Some(frame) = supervisor_host_providers.sidecar_resolve_request(s.instance, rpc,
                 request.text_at("requestId"), payload.copy_at("response")) else { return .Err(invalid("Invalid sidecar reply.")) }
             if !queue_frame(mut s, frame) { return .Err(failed("Provider input queue full.")) }
+            if payload.copy_at("response").is_true("cancelled") { s.requests[i].set("cancelReply", .Bool(true)) }
             s.requests[i].set_text("rpc", rpc)
             s.requests[i].set("replyTicket", .unsigned(job.id))
             return .Ok(.None)
@@ -145,12 +146,12 @@ priv fn settle_sidecar_request(ctx: hostd_http_v3.ServerContext, mut svc: superv
         } else if !request.is_text("requestId", event.text_at("requestId")) { continue }
         let ticket = request.unsigned_at("replyTicket") ?? 0
         if ack && !event.is_true("accepted") {
-            for field in ["rpc", "replyTicket", "replyDeadline"] { s.requests[i].drop(field) }
+            for field in ["rpc", "replyTicket", "cancelReply"] { s.requests[i].drop(field) }
             reply(ctx, ticket, .Err(invalid("Provider rejected the reply.")))
             return true
         }
         let resolved = hostdb.record([("type", .Str("request.resolved")), ("requestId", request.copy_at("requestId")),
-            ("outcome", .Str(event.owned_at("outcome") ?? "accepted"))])
+            ("outcome", .Str(if request.is_true("cancelReply") { "cancelled" } else { event.owned_at("outcome") ?? "accepted" }))])
         if !persist_event(ctx, mut svc, mut s, resolved) { return false }
         if (try s.requests.remove(i)).is_err() { return false }
         reply(ctx, ticket, .Ok(.Null))
@@ -183,9 +184,14 @@ priv fn cancel_pending_requests(ctx: hostd_http_v3.ServerContext, mut svc: super
         }
         batch.push(hostdb.record([("type", .Str("request.resolved")), ("requestId", .Str(id)), ("outcome", .Str("cancelled"))]))
     }
-    if s.input.len() + frames.len() > 4194304 { return false }
-    if !persist_batch(ctx, mut svc, s, move batch) { return false }
-    s.input.append_move(move frames)
+    if send_wire && s.input.len() + frames.len() > 4194304 { return false }
+    let persisted = persist_batch(ctx, mut svc, s, move batch)
+    if send_wire {
+        if !persisted { return false }
+        s.input.append_move(move frames)
+    }
+    // A retiring session cannot retry or receive an acknowledgement.
+    // Return its tickets even if SQLite refused the cancellation batch.
     for request in s.requests {
         if request.unsigned_at("replyTicket") is .Some(ticket) {
             reply(ctx, ticket, .Err(hostd_repositories.domain_err(503, "command_outcome_uncertain", "Provider reply was not confirmed.")))
@@ -193,5 +199,5 @@ priv fn cancel_pending_requests(ctx: hostd_http_v3.ServerContext, mut svc: super
     }
     s.requests.clear()
     if send_wire { let _ = publish_status(ctx, s.thread, "working", .None) }
-    true
+    persisted
 }

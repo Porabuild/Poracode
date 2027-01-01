@@ -133,7 +133,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line 
             c.call(path + "/close", {})
 
 
-def sidecar_request_case(binary):
+def sidecar_request_case(binary, action="allow"):
     from diff_integration_requests import runtime_until
 
     node = shutil.which("node")
@@ -142,18 +142,27 @@ def sidecar_request_case(binary):
         entry = Path(home) / "fixture.cjs"
         entry.write_text(r"""
 const send = msg => console.log(JSON.stringify(msg));
-let active;
+let active, mode, cancelled;
 require("node:readline").createInterface({input:process.stdin}).on("line", line => {
-  const {type,sessionId,rpcId,turnId,requestId,response} = JSON.parse(line);
+  const {type,sessionId,rpcId,turnId,requestId,response,prompt} = JSON.parse(line);
   const event = data => send({type:"runtime_event",sessionId,event:{threadId:"foreign",turnId:active,...data}});
   if (type === "hello") send({type,protocolVersion:6,sidecarVersion:"test"});
   if (type === "start_session") send({type:"session_started",sessionId});
   if (type === "send_prompt") {
     active=turnId;
+    mode=prompt;
     event({type:"request.opened",requestId:"req-9",requestType:"tool_call_approval",payload:{summary:"Allow?"}});
   }
   if (type === "resolve_server_request") {
     if (requestId !== "req-9" || !rpcId) process.exit(3);
+    if (mode === "cancel" || mode === "interrupt") {
+      if (response.decision !== "cancel" || response.action !== "cancel" ||
+          response.cancelled !== true || "optionId" in response) process.exit(4);
+      cancelled=true;
+      send({type:"rpc_result",rpcId,sessionId,ok:true});
+      if (mode === "cancel") send({type:"turn_completed",sessionId,turnId:active,stopReason:"cancelled"});
+      return;
+    }
     const ok = response.optionId === "allow";
     send({type:"rpc_result",rpcId,sessionId,ok});
     if (ok) {
@@ -162,6 +171,10 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line 
       event({type:"request.resolved",requestId:"req-10",outcome:"cancelled"});
       send({type:"turn_completed",sessionId,turnId:active,stopReason:"end_turn"});
     }
+  }
+  if (type === "cancel") {
+    if (!cancelled) process.exit(5);
+    send({type:"turn_completed",sessionId,turnId:active,stopReason:"cancelled"});
   }
   if (type === "end_session") process.exit(0);
 });
@@ -187,12 +200,31 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line 
                     "presentationMode": "gui",
                     "config": {"model": "default", "runtimeVariant": "sdk"},
                     "title": "Request",
-                    "prompt": "start",
+                    "prompt": action,
                 },
             )
             opened = runtime_until(ws, tid, "request.opened")[-1]
             assert opened["requestId"] == "req-9" and "requestToken" not in opened
             assert runtime_until(ws, tid, "thread-state")[-1]["status"] == "needs_approval"
+            if action != "allow":
+                if action == "interrupt":
+                    c.call(path + "/interrupt", {})
+                else:
+                    c.call(
+                        path + "/requests/resolve",
+                        {
+                            "requestId": "req-9",
+                            "method": "approval",
+                            "response": {"cancelled": True, "optionId": "allow"},
+                        },
+                    )
+                events = runtime_until(ws, tid, "turn.completed")
+                assert events[-1]["state"] == "cancelled", events
+                assert [e["outcome"] for e in events if e["type"] == "request.resolved"] == ["cancelled"], (
+                    events
+                )
+                c.call(path + "/close", {})
+                return
             for option, status in (("bad", 400), ("allow", 200)):
                 c.call(
                     path + "/requests/resolve",
@@ -217,3 +249,6 @@ if __name__ == "__main__":
     for case in (login_case, sidecar_steer_case, sidecar_request_case):
         case(args.blood)
         print("OK", case.__name__)
+    for action in ("cancel", "interrupt"):
+        sidecar_request_case(args.blood, action)
+        print("OK sidecar", action)

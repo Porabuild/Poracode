@@ -147,8 +147,13 @@ priv fn quota_request(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pi
     cmd.cwd = ctx.root.clone()
     cmd.args = spec.args.clone()
     cmd.env = .Some(provider_child.environment(spec.env, owner.search.inherited_env, .None))
-    let state = Session { ticket: job.id, method: job.procedure.clone(), one_shot: true, deadline: job.deadline }
-    spawn_pipe(mut owner, mut pipes, "quota:${job.id}", cmd, move state)?
+    // Leave time to reap the helper and deliver a per-provider error
+    // before call_owner reaches the request deadline.
+    let deadline = job.deadline.saturating_sub(1000)
+    let state = Session { ticket: job.id, method: job.procedure.clone(), one_shot: true, deadline }
+    if deadline <= now || spawn_pipe(mut owner, mut pipes, "quota:${job.id}", cmd, move state).is_err() {
+        return .Ok(.Some(supervisor_host_providers.quota_snapshot("error", now)))
+    }
     .Ok(.None)
 }
 

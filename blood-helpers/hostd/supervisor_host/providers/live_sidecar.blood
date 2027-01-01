@@ -47,7 +47,11 @@ pub fn sidecar_prompt(id: str, prompt: str, turn: str, parts: hostdb.J) -> str {
 }
 
 pub fn sidecar_resolve_request(session: str, rpc: str, id: str, response: hostdb.J) -> Option<str> {
-    let value = (try wire.parse(std.bytes.of_str(response.serde()))).ok()?
+    // Permission and question handlers inspect different fields. Discard
+    // conflicting option IDs and answers whenever cancellation wins.
+    let value = if response.is_true("cancelled") {
+        streams.object([("decision", .Str("cancel")), ("action", .Str("cancel")), ("cancelled", .Bool(true))])
+    } else { (try wire.parse(std.bytes.of_str(response.serde()))).ok()? }
     let request = sidecar.Request.ResolveServerRequest { session_id: session.clone(), rpc_id: rpc.clone(),
         request_id: id.clone(), response: value }
     .Some(request.to_line())

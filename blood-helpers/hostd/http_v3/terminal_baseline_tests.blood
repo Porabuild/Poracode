@@ -59,7 +59,11 @@ test "v2 replay overflow signals a fresh watch without reinstalling a stale base
         let socket = TerminalSocket {}
         let options = hostdb.read_json(r#"{"version":2,"watchId":"old","resume":{"generation":"stale"}}"#) ?? .Null
         socket.watches.insert("ready", Watch { token: "old", options: options.clone() })
-        socket.watches.insert("busy", Watch { token: "old", options, baseline: .Some(Baseline { window: 1234 }) })
+        let last = r#"{"type":"terminal-watch-baseline-chunk","id":"busy"}"#
+        let pending = Baseline { window: 1234, flight: 1234, retained: last.len(), frames: [(42, last.clone())] }
+        pending.sent.push_back((21, 1234))
+        socket.retained = last.len()
+        socket.watches.insert("busy", Watch { token: "old", options, baseline: .Some(pending) })
         ctx.bus.with_mutex { mut bus => {
             for _ in 0..1025 { let _ = bus.publish("thread-output", "{}") }
         } }
@@ -70,7 +74,27 @@ test "v2 replay overflow signals a fresh watch without reinstalling a stale base
         let n = peer.read(mut buf.items.slice_mut(0, 1024))
         let expected = hostd_ws.encode_text(r#"{"type":"terminal-output","id":"ready","data":""}"#)
         assert n == expected.len().to_i64() && buf[0..expected.len()].to_vec() == expected
+        // A second eviction must not queue a second hint for the same
+        // blocked watch. No fresh terminal output arrives to wake it.
+        let _ = socket.watches.remove("ready")
+        ctx.bus.with_mutex { mut bus => {
+            for _ in 0..1025 { let _ = bus.publish("thread-output", "{}") }
+        } }
         assert drain_terminal_output(ctx, conn, mut socket)
+        assert peer.wait_readable(0) == 0
+        let hint = r#"{"type":"terminal-output","id":"busy","data":""}"#
+        assert socket.retained == last.len() + hint.len()
+        let ack = hostdb.read_json(r#"{"type":"terminal-watch-baseline-ack","id":"busy","cursorSync":{"version":2,"watchId":"old","throughCursor":21}}"#) ?? .Null
+        assert install_watch(ctx, conn, mut socket, ack)
+        assert socket.retained == 0
+        assert socket.watches.get_view("busy") is .Some(w) && w.baseline.is_none()
+        assert peer.wait_readable(50) == 1
+        let first = peer.read(mut buf.items.slice_mut(0, 1024))
+        assert first > 0 && buf[0..first.to_u64()].to_vec() == hostd_ws.encode_text(last)
+        assert peer.wait_readable(50) == 1
+        let size = peer.read(mut buf.items.slice_mut(0, 1024))
+        let trailing = hostd_ws.encode_text(hint)
+        assert size == trailing.len().to_i64() && buf[0..trailing.len()].to_vec() == trailing
         assert peer.wait_readable(0) == 0
     }
 }

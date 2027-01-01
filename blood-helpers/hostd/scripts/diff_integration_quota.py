@@ -1,7 +1,9 @@
 """Use an isolated CLI fixture to refresh account quota without any sign-in."""
 
+import http.client
 import json
 import sys
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -18,6 +20,14 @@ if sys.argv[1:] == ["usage","--json","--period","month"]:
     assert os.environ["FX_AUTO_UPGRADE"] == "0" and os.environ["FX_NO_OPEN_BROWSER"] == "1"
     import time
     from pathlib import Path
+    if (Path.home()/"timeout").exists():
+        time.sleep(60)
+    if (Path.home()/"invalid").exists():
+        print("not JSON")
+        sys.exit(0)
+    if (Path.home()/"overflow").exists():
+        print("x" * (2 * 1024 * 1024 + 1))
+        sys.exit(0)
     if (Path.home()/"fail").exists():
         print('{"kind":"usage","status":"ready"}')
         sys.exit(17)
@@ -53,9 +63,35 @@ else:
             with ThreadPoolExecutor(2) as pool:
                 results = list(pool.map(refresh, [{}, {"providerIds": [program[0]]}]))
             assert all(item["windows"][0]["usedPercent"] == 42 for item in results)
-            (root.parent / "fail").touch()
-            failed = refresh({})
-            assert failed["status"] == "error" and failed["windows"] == [], failed
+            for condition in ("fail", "invalid", "overflow"):
+                marker = root.parent / condition
+                marker.touch()
+                failed = refresh({})
+                assert failed["status"] == "error" and failed["windows"] == [], (condition, failed)
+                marker.unlink()
+            # Exercise the actual owner deadline. The normal fixture client
+            # times out at 10s, before the 15s owner deadline.
+            marker = root.parent / "timeout"
+            marker.touch()
+            conn = http.client.HTTPConnection(c.host, c.port, timeout=20)
+            try:
+                conn.request(
+                    "POST",
+                    "/api/git/call",
+                    json.dumps({"procedure": "refreshProviderUsage", "payload": {}}),
+                    {**c.headers, "x-poracode-command-id": str(uuid.uuid4())},
+                )
+                reply = conn.getresponse()
+                assert reply.status == 200
+                cards = json.loads(reply.read())["result"]["snapshots"]
+                assert any(row["providerId"] == program[0] and row["status"] == "error" for row in cards)
+            finally:
+                conn.close()
+                marker.unlink()
+            assert refresh({})["status"] == "ok"
+            # The executable still resolves, but its interpreter cannot launch.
+            (root.parent / program[0]).write_text(f"#!{root.parent}/missing-interpreter\n")
+            assert refresh({})["status"] == "error"
         print(binary.name, "live quota OK")
 
 

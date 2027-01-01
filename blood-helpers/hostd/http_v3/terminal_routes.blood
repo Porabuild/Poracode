@@ -281,6 +281,28 @@ priv fn install_watch(ctx: ServerContext, conn: hostd_transport.Conn, mut socket
     true
 }
 
+priv fn queue_baseline_live(mut p: Baseline, other_bytes: u64, move raw: str) -> bool {
+    if other_bytes + p.retained + raw.len() > 4194304 || p.live.len() >= 4096 { return false }
+    p.retained += raw.len()
+    p.live.push(raw)
+    true
+}
+
+priv fn resync_v2(conn: hostd_transport.Conn, mut socket: TerminalSocket, id: str)
+    -> bool needs { hostd_transport.NetNative } {
+    let hint = hostdb.record([("type", .Str("terminal-output")), ("id", .string(id)), ("data", .Str(""))]).serde()
+    let .Some(watch) = socket.take_watch(id) else { return true }
+    defer socket.put_watch(id, move watch)
+    if std.mem.replace(mut watch.baseline, .None) is .Some(p) {
+        // A quiet PTY may send nothing after the gap. Queue one hint in
+        // delivery order so the final baseline ACK also exposes the gap.
+        let ok = p.live.contains(hint) || queue_baseline_live(mut p, socket.retained, move hint)
+        watch.baseline = .Some(move p)
+        return ok
+    }
+    conn.write_all(hostd_ws.encode_text(hint))
+}
+
 priv fn send_output(ctx: ServerContext, conn: hostd_transport.Conn, mut socket: TerminalSocket, entry: hostd_transport.BusEvent)
     -> bool needs { hostd_transport.NetNative } {
     if entry.event_type != "thread-output" { return true }
@@ -310,11 +332,9 @@ priv fn send_output(ctx: ServerContext, conn: hostd_transport.Conn, mut socket: 
     let instance = event.text_at("terminalInstanceId")
     let through = event.unsigned_at("outputLength") ?? 0
     if std.mem.replace(mut watch.baseline, .None) is .Some(p) {
-        p.retained += raw.len()
-        if socket.retained + p.retained > 4194304 || p.live.len() >= 4096 { return false }
-        p.live.push(raw)
+        let ok = queue_baseline_live(mut p, socket.retained, move raw)
         watch.baseline = .Some(move p)
-        return true
+        return ok
     }
     if !conn.write_all(hostd_ws.encode_text(raw)) { return false }
     ctx.bus.with_mutex { mut bus => bus.streamed(instance, through) }
@@ -340,9 +360,7 @@ priv fn drain_terminal_output(ctx: ServerContext, conn: hostd_transport.Conn, mu
                 let .Some(watch) = socket.watches.get_view(id) else { continue }
                 if watch.token.is_empty() { continue }
                 if watch.options.unsigned_at("version") == .Some(2) {
-                    if watch.baseline.is_some() { continue }
-                    let hint = hostdb.record([("type", .Str("terminal-output")), ("id", .string(id)), ("data", .Str(""))])
-                    if !conn.write_all(hostd_ws.encode_text(hint.serde())) { return false }
+                    if !resync_v2(conn, mut socket, id) { return false }
                     continue
                 }
                 let sync = watch.options.clone()
