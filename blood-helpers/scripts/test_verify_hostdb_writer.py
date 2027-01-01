@@ -7,6 +7,7 @@ import contextlib
 import io
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import tempfile
 import time
@@ -14,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import hostdb_run
-from hostdb_fixtures import empty
+from hostdb_fixtures import database, empty
 from hostdb_migrations import Upgrades
 from hostdb_run import ANY, Dead, ended
 from lab import WINDOWS, Pair
@@ -87,6 +88,32 @@ class Liveness(unittest.TestCase):
             upgrades = Upgrades(self.pair.rust, self.pair.blood, {}, folder)
             with self.assertRaisesRegex(AssertionError, r"the rival never met rust: [1-9]\d* 0$"):
                 upgrades.contended()
+
+    def test_contention_propagates_non_busy_errors_and_closes_the_rival(self):
+        rival = None
+
+        @contextlib.contextmanager
+        def capture(*args, **kwargs):
+            nonlocal rival
+            with database(*args, **kwargs) as rival:
+                yield rival
+
+        def running():
+            # Fail only the probe after the setup commit, independent of process timing.
+            self.assertEqual(rival.execute("PRAGMA synchronous").fetchone(), (1,))  # NORMAL
+            rival.execute("PRAGMA query_only=ON")
+            yield False
+            yield True
+
+        with (self.broken("reader") as folder, patch("hostdb_migrations.database", capture),
+              patch("hostdb_migrations.ThreadPoolExecutor.submit") as submit):
+            submit.return_value.done.side_effect = running()
+            upgrades = Upgrades(self.pair.rust, self.pair.blood, {}, folder)
+            with self.assertRaises(sqlite3.OperationalError) as raised:
+                upgrades.contended()
+            self.assertEqual(raised.exception.sqlite_errorcode, sqlite3.SQLITE_READONLY)
+            with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
+                rival.execute("SELECT 1")
 
     def test_the_other_parts_need_a_result(self):
         with self.assertRaisesRegex(AssertionError, "listed 0 characters"):

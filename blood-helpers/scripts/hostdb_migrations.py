@@ -6,6 +6,7 @@ import shutil
 import signal
 import sqlite3
 import subprocess as sp
+import sys
 import time
 
 import hostdb_seed
@@ -313,11 +314,14 @@ class Upgrades:
                         if (error.sqlite_errorcode & 0xFF) != sqlite3.SQLITE_BUSY:
                             raise
                         refused += 1
-                    # Leave the lock free for SQLite's retries. One timed sleep can
-                    # coalesce past the entire repair on macOS, so yield until due.
-                    resume = time.monotonic() + .0003
-                    while time.monotonic() < resume:
-                        time.sleep(0)
+                    # Leave the lock free for SQLite's retries. On macOS a timed
+                    # sleep can coalesce past the entire repair.
+                    if sys.platform == "darwin":
+                        resume = time.perf_counter() + .0003
+                        while not writer.done() and time.perf_counter() < resume:
+                            os.sched_yield()
+                    else:
+                        time.sleep(.0003)
                 _, _, err = writer.result()
             return committed, refused, err
 
@@ -333,6 +337,7 @@ class Upgrades:
                     with database(path, isolation_level=None, timeout=0) as db:
                         mode = db.execute("PRAGMA journal_mode=WAL").fetchone()
                         assert mode == ("wal",), mode
+                        db.execute("PRAGMA synchronous=NORMAL")
                         db.execute(setup or "SELECT 1")
                         writes, busy, err = compete(db, binary, path)
                         assert err == b"", f"{name} from schema {version}: {err[:300]!r}"
