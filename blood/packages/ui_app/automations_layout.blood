@@ -44,8 +44,8 @@ priv fn style_automation_split(s:Model,mut v:ui.View<Msg>,key:str,t:poraui.theme
 
 fn automation_list_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let data = s.automations.data.view()
-    v.col("controls", ui.Box { gap: 0.0 }) { mut v =>
-        v.row("row",ui.Box {gap:0.0,h:.Fixed(40.0),align:.Center}) {mut v=>
+    v.col("controls", ui.Box { gap:if small {0.0} else {4.0},pad:ui.Insets {bottom:if small {0.0} else {6.0}} }) { mut v =>
+        v.row("row",ui.Box {gap:0.0,h:.Fixed(if small {40.0} else {32.0}),align:.Center}) {mut v=>
             automation_section_tabs(s,mut v,t)
             v.spacer("gap",.Fill,.Hug)
             if !small || !s.automations.machine_toolbar {
@@ -91,17 +91,16 @@ fn automation_list_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, 
 fn automation_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let data = s.automations.data.view()
     v.col("sidebar",ui.Box {h:.Fill,gap:0.0,pad:ui.Insets {left:8.0,right:9.0,bottom:8.0},style:v.style(sidebar_style(s))}) {mut v=>
-        v.row("head",ui.Box {h:.Fixed(28.0),align:.Center,pad:ui.Insets {
-            left:if s.surface==.Desktop {78.0} else {0.0},top:if s.surface==.Desktop {9.0} else {4.0}
-        }}) {mut v=>
-            poraui.text(mut v,"title",s.automations.title,t,poraui.Text {size:12.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill})
+        let header=sidebar_header(s,false)
+        v.row("head",header) {mut v=>
+            overlay_title(s,mut v,s.automations.title,t,350.0-2.0*SIDE_PAD-SIDE_EDGE-header.pad.left)
         }
         automation_list_header(s, mut v, t, false)
         v.scroll("list", ui.Box { h: .Fill }) { mut v =>
             if data.section == "results" { automation_results(s, mut v, t, false) }
             else { automation_list(s, mut v, t, false) }
         }
-        v.col("footer", ui.Box { gap: 4.0 }) { mut v =>
+        v.col("footer", ui.Box { gap:4.0,pad:ui.Insets {top:SIDE_SECTION_GAP} }) { mut v =>
             sidebar_footer_edge(s, mut v, t, 4.0)
             automation_action_button(mut v, "return", s.catalog.text("Return to app"), s.catalog.text("Return to app"), t, ActionStyle {
                 icon: .Some(.ArrowLeft), height: 32.0, size: 14.0, inset: 8.0, muted: true
@@ -115,8 +114,8 @@ fn automation_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
 
 fn automation_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let data = s.automations.data.view()
-    v.col("rail", ui.Box { w: .Fixed(48.0), h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { top:if s.surface==.Desktop {32.0} else {8.0},bottom:8.0,left:8.0,right:8.0 },style:v.style(ui.Style {bg:.Some(poraui.ink(t.background))}) }) { mut v =>
-        v.scroll("tasks", ui.Box { h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+    v.col("rail", ui.Box { w: .Fixed(48.0), h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { top:rail_top(s),bottom:8.0,left:8.0,right:8.0 },style:v.style(ui.Style {bg:.Some(poraui.ink(t.background))}) }) { mut v =>
+        v.scroll("tasks", ui.Box { h: .Fill, align: .Center, gap: 2.0 }) { mut v =>
             if data.schedules.is_empty() {
                 automation_action_button(mut v, "automations", s.catalog.text("Automations"), "", t, ActionStyle {
                     icon:.Some(.CalendarClock),width:32.0,height:32.0, center: true, label: false, inset: 0.0, active: true
@@ -140,6 +139,7 @@ fn automation_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
                 }
             }
         }
+        overlay_rail_edge(s,mut v,t)
         v.col("footer", ui.Box { gap: 4.0, align: .Center }) { mut v =>
             compact_action(mut v, "return", s.catalog.text("Return to app"), .ArrowLeft, t, 32.0, .Automations(.Close))
             rail_glyph(s,mut v, "show_sidebar", s.catalog.text("Show sidebar"), .PanelLeftOpen, t, 32.0, .Automations(.ShowSidebar))
@@ -250,5 +250,6 @@ pub fn automations_view(s: Model, mut v: ui.View<Msg>) {
             }
         }
     }
+    if !small {sidebar_divider(s,mut v,if collapsed {48.0} else {350.0})}
     automation_modals(s, mut v, t)
 }
