@@ -154,7 +154,7 @@ export function createThreads(ctx: RouterContext) {
         agent: value.config.mode === "plan" ? "plan" : "build",
         providerID: model.providerID,
         model: model.id,
-        location: { directory: ctx.input.bootstrap.directory },
+        location: { directory: value.worktreePath ?? ctx.input.bootstrap.directory },
       });
     }
   };

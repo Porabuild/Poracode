@@ -73,10 +73,10 @@ export function createProjects(ctx: RouterContext) {
     const projects = [...(await projectInventory()).values()];
     const exact = projects.find((value) => samePath(locationDirectory(value.location), directory));
     if (exact) return exact;
-    const worktree = [...ctx.threadCache.values()].find(
+    const worktree = [...ctx.threadCache.values(), ...ctx.sessions.values()].find(
       (value) => value.worktreePath && pathContains(value.worktreePath, directory),
     );
-    if (worktree) return projectOfThread(worktree);
+    if (worktree) return (await projectById(worktree.projectId)) ?? current;
     const parent = projects
       .filter(
         (value) =>

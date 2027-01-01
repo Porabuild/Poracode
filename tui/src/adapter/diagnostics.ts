@@ -21,6 +21,9 @@ export function logAdapterError(input: {
   error: unknown;
 }) {
   const error = input.error;
+  // Host failures can echo the failed command or prompt in their message,
+  // stack and response evidence. Keep only status and shape on those routes.
+  const sensitive = /\/(?:prompt|command|shell)$/u.test(input.route);
   const remote =
     error instanceof RemoteClientError
       ? {
@@ -28,9 +31,11 @@ export function logAdapterError(input: {
           code: error.code,
           requestPhase: error.requestPhase,
           requestMayHaveCommitted: error.requestMayHaveCommitted,
-          details: summarize(
-            "details" in error ? error.details : (error.responseEvidence ?? error.cause),
-          ),
+          details: sensitive
+            ? "[redacted]"
+            : summarize(
+                "details" in error ? error.details : (error.responseEvidence ?? error.cause),
+              ),
         }
       : undefined;
   const entry = {
@@ -41,8 +46,12 @@ export function logAdapterError(input: {
     input: summarize(input.input),
     error: {
       name: error instanceof Error ? error.name : typeof error,
-      message: safeText(error instanceof Error ? error.message : String(error)).slice(0, 1000),
-      stack: safeText(error instanceof Error ? (error.stack ?? "") : "").slice(0, 6000),
+      message: sensitive
+        ? "[redacted]"
+        : safeText(error instanceof Error ? error.message : String(error)).slice(0, 1000),
+      stack: sensitive
+        ? ""
+        : safeText(error instanceof Error ? (error.stack ?? "") : "").slice(0, 6000),
       ...(remote ? { remote } : {}),
     },
   };
@@ -109,10 +118,8 @@ function summarize(value: unknown, key = "", depth = 0): unknown {
   if (secretKey.test(key)) return "[redacted]";
   if (value === null || typeof value === "boolean" || typeof value === "number") return value;
   if (typeof value === "string") {
-    const safe = safeText(value);
-    if (promptKey.test(key)) return { length: value.length, preview: safe.slice(0, 200) };
     if (bodyKey.test(key)) return { length: value.length };
-    return safe.slice(0, 200);
+    return safeText(value).slice(0, 200);
   }
   if (depth >= 4) return { type: Array.isArray(value) ? "array" : typeof value };
   if (Array.isArray(value)) {
@@ -131,8 +138,7 @@ function summarize(value: unknown, key = "", depth = 0): unknown {
 }
 
 const secretKey = /(?:token|password|credential|secret|authorization|cookie|pairing|api[_-]?key)/iu;
-const promptKey = /^(?:prompt|text|command)$/iu;
-const bodyKey = /^(?:data|content|image|payload|files)$/iu;
+const bodyKey = /^(?:prompt|text|command|input|output|data|content|image|payload|files)$/iu;
 
 function safeText(value: string) {
   return value

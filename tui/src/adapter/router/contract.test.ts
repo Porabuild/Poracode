@@ -252,6 +252,13 @@ test("generated client request table: supported ops answer the declared contract
   const home = await mkdtemp(join(tmpdir(), "poracode-tui-contract-"));
   onTestFinished(() => rm(home, { recursive: true, force: true }));
   const { value } = S.router(client, home);
+  // The cancel route requires a real pending ID. A stale ID is a conflict.
+  value.handleRemoteEvent({
+    type: "thread-follow-up-queue",
+    threadId: "thread-1",
+    queue: { items: [{ id: "x", prompt: "later", stagedAt: 1 }] },
+  });
+
   // Top-level body shape per startup GET the vendored UI reads — "map" = a
   // server-keyed record, "array" = a JSON array, a list = required object keys.
   const shapes = new Map<string, "array" | "map" | string[]>([

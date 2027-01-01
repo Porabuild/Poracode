@@ -1,0 +1,28 @@
+diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
+index d6dac8a..300f719 100644
+--- a/packages/client/src/solid/data.ts
++++ b/packages/client/src/solid/data.ts
+@@ -2243,7 +2243,8 @@ export function createData(config: CreateDataInput) {
+         const fresh =
+           !messageIndex.get(request.sessionID)?.has(id) &&
+           !store.session.pending[request.sessionID]?.some((item) => item.id === id)
+-        if (fresh) {
++        // poracode: do not offer undo on a provisional follow-up ID.
++        if (fresh && request.delivery !== "queue" && store.session.active[request.sessionID] !== "running") {
+           const files = optimisticFiles(request.files)
+           const payload: Extract<SessionInboxInfo, { type: "user" }>["payload"] = {
+             text: request.text,
+@@ -2269,7 +2270,12 @@ export function createData(config: CreateDataInput) {
+           request.sessionID,
+           async () => {
+             await prepare?.()
+-            return api().session.prompt({ ...request, id })
++            const admitted = await api().session.prompt({ ...request, id })
++            // poracode: the host allocates its own queue/steer ID. Only
++            // the host event can supply the cancellable row.
++            if (admitted.payload.metadata?.hostFollowUp === true && outbox.delete(id))
++              retractLocal(request.sessionID, id)
++            return admitted
+           },
+           gate,
+         ).catch((error) => {

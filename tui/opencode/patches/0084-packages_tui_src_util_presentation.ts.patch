@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/util/presentation.ts b/packages/tui/src/util/presentation.ts
-index d6416a0..be1a4a7 100644
+index d6416a0..9c705a5 100644
 --- a/packages/tui/src/util/presentation.ts
 +++ b/packages/tui/src/util/presentation.ts
 @@ -1,42 +1,55 @@
@@ -40,7 +40,8 @@ index d6416a0..be1a4a7 100644
 -export type SessionEpilogue = { readonly title: string; readonly sessionID?: string }
 -
  // Printed after the TUI closes.
- export function epilogue(input: { readonly session?: SessionEpilogue; readonly updatedVersion?: string }) {
+-export function epilogue(input: { readonly session?: SessionEpilogue; readonly updatedVersion?: string }) {
++export function epilogue(input: { readonly server?: string; readonly session?: SessionEpilogue; readonly updatedVersion?: string }) {
    if (!input.session && !input.updatedVersion) return
 +  // poracode: strokes stay bold on the terminal's own foreground so the art
 +  // remains legible after the TUI exits; shadow and the Pora dot are truecolor
@@ -74,7 +75,7 @@ index d6416a0..be1a4a7 100644
 -      ? [row("Session", input.session.title), row("Continue", `opencode -s ${input.session.sessionID}`), ""]
 +      ? [
 +          row("Session", input.session.title),
-+          row("Continue", `poracode tui --session ${input.session.sessionID}`),
++          row("Continue", `poracode tui${input.server ? ` --server ${input.server}` : ""} --session ${input.session.sessionID}`),
 +          "",
 +        ]
        : []),

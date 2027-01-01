@@ -1,4 +1,4 @@
-import { json, record } from "./helpers";
+import { failure, json, record } from "./helpers";
 import { openCodeEvent } from "../events";
 import {
   ELICITATION_PERMISSION_OPTIONS,
@@ -77,6 +77,8 @@ export function createRequests(ctx: RouterContext) {
       message: elicitation?.message || pendingRequest.payload.summary,
       metadata: {
         requestType: pendingRequest.requestType,
+        summary: pendingRequest.payload.summary,
+        details: z.json().safeParse(pendingRequest.payload.details).data ?? null,
         options: elicitation
           ? [...ELICITATION_PERMISSION_OPTIONS]
           : pendingRequest.payload.options?.length
@@ -289,7 +291,12 @@ export async function handleRequestRoutes({
     const pendingRequest = pending.get(key);
     if (!pendingRequest) throw new Error("Permission request is no longer available");
     const decisionResult = z.enum(["once", "always", "reject"]).safeParse(body.decision);
-    const decision = decisionResult.success ? decisionResult.data : "once";
+    if (!decisionResult.success)
+      return failure(
+        { code: "invalid_request", message: "A permission decision is required." },
+        400,
+      );
+    const decision = decisionResult.data;
     if (pendingRequest.elicitation) {
       // Binary accept/decline: "always" collapses to accept because there
       // is no persistent grant to record.
@@ -332,7 +339,7 @@ export async function handleRequestRoutes({
           pendingRequest.requestType !== "tool_user_input" || pendingRequest.elicitation === true,
       )
       .map((pendingRequest) => permissionItemFor(session, pendingRequest));
-    return json(output);
+    return json({ data: output });
   }
   const permissionGetMatch = path.match(/^\/api\/session\/([^/]+)\/permission\/([^/]+)$/u);
   if (permissionGetMatch && method === "GET") {

@@ -92,6 +92,7 @@ const needsBase = (mode: DiffMode) => mode === "branch" || mode === "committed"
 function DiffViewer(props: {
   context: Plugin.Context
   sessionID?: string
+  homeLocation?: LocationRef
   initialMode?: DiffMode
   panel?: PanelInput
   onClose: () => void
@@ -110,7 +111,7 @@ function DiffViewer(props: {
       const id = sessionID()
       return id
         ? (props.context.data.session.get(id)?.location ?? props.context.data.location.default())
-        : props.context.data.location.default()
+        : (props.homeLocation ?? props.context.data.location.default())
     },
     undefined,
     { equals: (a, b) => a.directory === b.directory },
@@ -250,6 +251,7 @@ function DiffRoute(props: {
       <DiffViewer
         context={props.context}
         sessionID={props.data?.sessionID}
+        homeLocation={props.data?.returnRoute?.type === "home" ? props.data.returnRoute.location : undefined}
         initialMode={props.data?.mode}
         onClose={() => props.context.ui.router.navigate(props.data?.returnRoute ?? { type: "home" })}
       />
@@ -1337,7 +1339,7 @@ function Commands(props: { context: Plugin.Context }) {
             return
           const returnRoute: Route =
             route.type === "home"
-              ? { type: "home" }
+              ? { type: "home", location: route.location }
               : route.type === "session"
                 ? { type: "session", sessionID: route.sessionID }
                 : {

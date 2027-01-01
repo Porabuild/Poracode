@@ -32,6 +32,7 @@ export function tuiThreadModel(thread: Thread) {
   return {
     providerID: normalized.agentKind,
     id: tuiModelKey(normalized.config.model, normalized.config.runtimeVariant),
+    ...(normalized.config.effort ? { variant: normalized.config.effort } : {}),
   };
 }
 

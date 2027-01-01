@@ -252,7 +252,11 @@ export async function handleSessionRoutes({
   }
   if (path === "/api/session/active" && method === "GET") {
     const output: SessionActiveOutput = {};
-    return json(output);
+    for (const thread of await ctx.guiThreads()) {
+      if (isThreadTurnActive(states.get(thread.id) ?? thread.status))
+        output[sessionId(thread.id)] = { type: "running" };
+    }
+    return json({ data: output });
   }
   const exportMatch = path.match(/^\/api\/experimental\/session\/([^/]+)\/export$/u);
   if (exportMatch && method === "GET") {
@@ -535,9 +539,17 @@ export async function handleSessionRoutes({
       // Subagent child items render inside their virtual subsession only.
       {
         includeItem: (item) => !item.parentItemId,
+        onLatest: (items, messages) => {
+          if (!isThreadTurnActive(states.get(remoteThread.id) ?? remoteThread.status)) return;
+          for (const event of input.resumeTurn?.(remoteThread.id, items, messages) ?? [])
+            input.events.emit(event);
+        },
         ...(completedTurns ? { completedTurns } : {}),
       },
     );
+    // Reloading the tab must not hide shell output that is still destined
+    // for the next prompt. This preview is local and excluded from export.
+    if (cursor === undefined) output.data.unshift(...(ctx.shellStash.get(id)?.toReversed() ?? []));
     // Keep at most one continuation per router. A different cursor reloads turn metadata.
     if (completedTurns && output.cursor.next) {
       ctx.historyContinuation = {
@@ -618,7 +630,15 @@ export async function handleSessionRoutes({
         input: inputSummary(),
         error: new Error("Session not found"),
       });
-      return json({ error: { code: "not_found", message: "Session not found" } }, 404);
+      return json(
+        {
+          _tag: "SessionNotFoundError",
+          sessionID,
+          message: "Session not found",
+          error: { code: "not_found", message: "Session not found" },
+        },
+        404,
+      );
     }
     ctx.activeProviderID = remoteThread.agentKind;
     const output: SessionGetOutput = toSession(remoteThread, await projectOfThread(remoteThread));

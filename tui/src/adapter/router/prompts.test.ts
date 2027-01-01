@@ -991,6 +991,7 @@ test("a stashed shell output survives an @file mention exactly once", async () =
   expect(request.prompt).toContain("look");
   expect(request.segments?.[0]?.kind).toBe("text");
   expect(request.segments?.[0]?.content).toContain("Shell output the user ran");
+  expect(request.segments?.map((segment) => segment.content).join("")).toContain("look");
 });
 test("a pending mcp toggle survives a provider switch into startThread", async () => {
   const thread = {

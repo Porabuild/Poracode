@@ -437,10 +437,12 @@ export function createFacade(ctx: RouterContext) {
       return undefined;
     }
   };
-  // this project's archived GUI threads — pages through the host list the
+  // Project-scoped command pickers page through the host list the
   // same way the session list does (archived threads age off the first page).
-  const archivedThreads = async () => {
-    const currentProject = await resolveProject();
+  const pickerThreads = async (archived: boolean, directory?: string) => {
+    const currentProject = directory
+      ? await ctx.projectForDirectory(directory)
+      : await resolveProject();
     const statusList = await statusListNow();
     const output: Thread[] = [];
     await walkThreadPages((threads) => {
@@ -448,7 +450,7 @@ export function createFacade(ctx: RouterContext) {
         if (
           isGuiThread(thread, statusList) &&
           thread.projectId === currentProject.id &&
-          thread.archived
+          Boolean(thread.archived) === archived
         )
           output.push(thread);
       return false;
@@ -555,7 +557,8 @@ export function createFacade(ctx: RouterContext) {
     startSideChat,
     loginCandidates,
     providerUsage,
-    archivedThreads,
+    pickerThreads,
+    archivedThreads: () => pickerThreads(true),
     sessionActions,
     invokeSessionAction,
   };

@@ -1018,6 +1018,7 @@ function DialogSelectRow(props: {
         attributes={props.active && !newDesigns() ? TextAttributes.BOLD : undefined}
         overflow="hidden"
         wrapMode="none"
+        truncate
       >
         {props.titleView ?? formatRowTitle(props)}
         <Show when={props.description}>

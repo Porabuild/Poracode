@@ -27,7 +27,8 @@ import { handleFallbackRoutes } from "./router/routes/fallback";
 import { createRemoteEvents } from "./router/remoteEvents";
 import { createFacade } from "./router/facade";
 import { createCrews } from "./router/crewFacade";
-import { json, record } from "./router/helpers";
+import { RemoteClientError } from "@/shared/remote/clientErrors";
+import { failure, json, record } from "./router/helpers";
 import { logAdapterDebug, logAdapterError, summarizeAdapterInput } from "./diagnostics";
 
 // Version 1 stays additive; unknown future versions must not be overwritten.
@@ -48,7 +49,9 @@ export function createRouter(input: {
   recordFormRequest: (threadId: string, requestId: string) => string;
   forgetFormRequest: (threadId: string, requestId: string) => void;
   resetThread: (threadId: string) => void;
+  resetRuntime?: () => void;
   hasActiveRun: (sessionID: string) => boolean;
+  resumeTurn?: ReturnType<typeof import("./events").createEventTranslator>["resumeTurn"];
   registerThreadContext: (threadId: string, context: ThreadEventContext) => void;
   launchRepositories?: LaunchRepositoryChoice;
 }) {
@@ -141,22 +144,22 @@ export function createRouter(input: {
       );
       if (response !== undefined) return response;
     } catch (error) {
+      const remote = error instanceof RemoteClientError ? error : undefined;
+      const status = remote && remote.status >= 400 && remote.status < 600 ? remote.status : 500;
       await logAdapterError({
         home: input.bootstrap.home,
         method,
         route: path,
-        responseStatus: 500,
+        responseStatus: status,
         input: inputSummary,
         error,
       }).catch(() => undefined);
-      return json(
+      return failure(
         {
-          error: {
-            code: "adapter_error",
-            message: error instanceof Error ? error.message : String(error),
-          },
+          code: remote?.code ?? "adapter_error",
+          message: error instanceof Error ? error.message : String(error),
         },
-        500,
+        status,
       );
     }
     await logAdapterError({
@@ -194,6 +197,15 @@ export function createRouter(input: {
     ...publicFacade,
     handle,
     handleRemoteEvent,
+    reconnect() {
+      // Events missed during the outage may have ended turns, replaced
+      // approvals or drained queued work. Rebuild projections on resync.
+      ctx.states.clear();
+      ctx.inbox.clear();
+      ctx.pending.clear();
+      input.resetRuntime?.();
+      input.events.resync();
+    },
     // Plugin calls bypass `handle`; run them in their session's project.
     composerState: (...args: Parameters<typeof composerState>) =>
       ctx.runInSessionScope(args[0], () => composerState(...args)),

@@ -1,0 +1,33 @@
+diff --git a/packages/tui/src/util/permission.ts b/packages/tui/src/util/permission.ts
+index 8f626e8..554ec78 100644
+--- a/packages/tui/src/util/permission.ts
++++ b/packages/tui/src/util/permission.ts
+@@ -29,6 +29,28 @@ export function permissionPresentation(
+   const metadata = { ...dict(source.toolMetadata), ...dict(source.metadata) }
+   const resources = source.resources.filter((item): item is string => typeof item === "string")
+ 
++  // poracode: live and restored requests carry the canonical tool input
++  // even when there is no corresponding OpenCode tool row.
++  if (metadata.requestType && metadata.summary !== undefined) {
++    const details = dict(metadata.details)
++    const args = dict(details.input)
++    const command = args.command ?? details.command
++    const cwd = text(args.cwd) || text(details.cwd)
++    const reason = text(details.decisionReason) || text(details.reason) || text(args.reason)
++    const summary = text(metadata.summary)
++    return {
++      icon: command ? "$" : "→",
++      title: text(details.displayName) || text(details.toolName) || source.action,
++      lines: [
++        ...(command ? [`Command: ${text(command) || JSON.stringify(command)}`] : []),
++        ...(cwd ? [`Directory: ${cwd}`] : []),
++        ...(reason ? [`Reason: ${reason}`] : []),
++        ...(summary && summary !== reason ? [summary] : []),
++        ...(!command && details.input !== undefined ? [JSON.stringify(details.input)] : []),
++      ],
++    }
++  }
++
+   if (action === "edit") {
+     const file = text(input.path) || resources[0] || ""
+     const first = dict(Array.isArray(metadata.files) ? metadata.files[0] : undefined)

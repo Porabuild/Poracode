@@ -18,6 +18,7 @@ import {
   pinnedFetch,
   probePinnedCertificate,
   RemoteTlsPinError,
+  TuiReauthRequiredError,
   verifyCertificateSan,
   verifyPinnedCertificate,
 } from "./connection";
@@ -131,6 +132,41 @@ describe("TUI session refresh lock", () => {
     writeFileSync(join(home, TUI_SESSION_FILE_NAME), JSON.stringify(session));
   const readSession = (home: string) =>
     tuiSessionSchema.parse(JSON.parse(readFileSync(join(home, TUI_SESSION_FILE_NAME), "utf8")));
+
+  for (const status of [401, 403, 503])
+    it(`only requests repair after an authentication rejection (${status})`, async () => {
+      const home = mkdtempSync(join(tmpdir(), "tui-session-"));
+      const original = globalThis.fetch;
+      try {
+        writeSession(home, {
+          version: TUI_SESSION_VERSION,
+          endpoint: "http://127.0.0.1:38987",
+          accessToken: "access",
+          refreshToken: "refresh",
+          refreshExpiresAtMs: Date.now() + 860000,
+        });
+        globalThis.fetch = Object.assign(
+          async () =>
+            Response.json(
+              {
+                error: {
+                  message: "offline",
+                  code: status === 401 ? "invalid_refresh_token" : "unavailable",
+                },
+              },
+              { status },
+            ),
+          { preconnect: original.preconnect },
+        );
+        const error = await connectRemoteSession(home).catch((cause: unknown) => cause);
+        expect(error).toBeInstanceOf(Error);
+        expect(error instanceof TuiReauthRequiredError).toBe(status === 401);
+        expect(readSession(home).refreshToken).toBe("refresh");
+      } finally {
+        globalThis.fetch = original;
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
 
   it("serializes concurrent refresh across clients sharing one session file", async () => {
     const home = mkdtempSync(join(tmpdir(), "tui-session-"));

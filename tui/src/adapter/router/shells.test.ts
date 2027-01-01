@@ -167,14 +167,24 @@ test("session.shell runs a host dev shell and stashes output for the next prompt
       return {};
     },
   });
-  const { value } = S.router(client, S.bootstrap.home, () => undefined, S.bootstrap.directory, {
-    watchTerminal: (id: string, onOutput: (data: string) => void) => {
-      watches.set(id, onOutput);
+  const { value, events } = S.router(
+    client,
+    S.bootstrap.home,
+    () => undefined,
+    S.bootstrap.directory,
+    {
+      watchTerminal: (id: string, onOutput: (data: string) => void) => {
+        watches.set(id, onOutput);
+      },
+      unwatchTerminal: (id: string) => {
+        watches.delete(id);
+      },
     },
-    unwatchTerminal: (id: string) => {
-      watches.delete(id);
-    },
-  });
+  );
+  const preview: unknown[] = [];
+  events.emit = (event) => {
+    preview.push(event);
+  };
   const pending = value.handle(
     new Request("http://poracode.invalid/api/session/ses_thread-1/shell", {
       method: "POST",
@@ -192,6 +202,16 @@ test("session.shell runs a host dev shell and stashes output for the next prompt
   const response = await pending;
   expect(response.status).toBe(204);
 
+  expect(preview).toMatchObject([
+    { type: "session.shell.started", data: { shell: { command: "ls -la" } } },
+    { type: "session.shell.ended", data: { output: { output: "file1\nfile2\ndone\n" } } },
+  ]);
+  const reload = await value.handle(
+    new Request("http://poracode.invalid/api/session/ses_thread-1/message"),
+  );
+  expect(await reload.json()).toMatchObject({
+    data: [{ type: "shell", output: { output: "file1\nfile2\ndone\n" } }],
+  });
   // The next real prompt carries the stashed output once.
   await value.handle(
     new Request("http://poracode.invalid/api/session/ses_thread-1/prompt", {

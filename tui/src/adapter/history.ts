@@ -51,9 +51,10 @@ export function historyMessages(
   const lastTurnStarted = includeLatestIdle
     ? timestampOrUndefined(thread.lastTurnStartedAt)
     : undefined;
-  const lastTurnEnded = includeLatestIdle
-    ? timestampOrUndefined(thread.lastTurnEndedAt)
-    : undefined;
+  const lastTurnEnded =
+    includeLatestIdle && !isThreadTurnActive(thread.status)
+      ? timestampOrUndefined(thread.lastTurnEndedAt)
+      : undefined;
   // A non-completed tool item is live only while its turn is still running and
   // it sits after the last user message; anything older (an interrupted or
   // ended turn) projects as a terminal row like the desktop's plain items.
@@ -178,8 +179,12 @@ export function historyMessages(
               .map((block) => block.text)
               .join("")
           : (streamed ?? "");
-      if (text || (payload.success && payload.data.displayAuthoritative))
-        currentAssistant(item).content.push({ type: "text", text: bounded(text) });
+      if (
+        text ||
+        (payload.success && payload.data.displayAuthoritative) ||
+        (turnLive && item.state !== "completed" && index > lastUserIndex)
+      )
+        currentAssistant(item).content.push({ type: "text", text });
       continue;
     }
 
@@ -187,9 +192,7 @@ export function historyMessages(
       const payload = reasoningItemPayloadSchema.safeParse(item.payload);
       const part: SessionMessageAssistantReasoning = {
         type: "reasoning",
-        text: bounded(
-          item.streams.reasoning_text || (payload.success ? payload.data.summary : "") || "",
-        ),
+        text: item.streams.reasoning_text || (payload.success ? payload.data.summary : "") || "",
         ...(item.state === "completed" && lastTurnEnded !== undefined
           ? { time: { created: lastTurnStarted ?? fallbackTime, completed: lastTurnEnded } }
           : {}),
@@ -389,6 +392,10 @@ export async function historyMessagePage(
   fetchPage: (beforePosition: number | undefined, pageSize: number) => Promise<RuntimeItemsPage>,
   options?: {
     includeItem?: (item: PersistedRuntimeItem) => boolean;
+    onLatest?: (
+      items: readonly PersistedRuntimeItem[],
+      messages: readonly SessionMessageInfo[],
+    ) => void;
     completedTurns?: readonly PersistedCompletedTurn[];
   },
 ): Promise<MessageListOutput> {
@@ -422,7 +429,8 @@ export async function historyMessagePage(
         cursor === undefined,
         options?.completedTurns,
       );
-      if (nextCursor === null || data.length >= limit)
+      if (nextCursor === null || data.length >= limit) {
+        if (cursor === undefined) options?.onLatest?.(newestFirst, data);
         return {
           data,
           cursor: {
@@ -430,6 +438,7 @@ export async function historyMessagePage(
             next: nextCursor === null ? null : encodeHistoryCursor(thread.id, nextCursor),
           },
         };
+      }
       newestFirst.reverse();
     }
     beforePosition = nextCursor;

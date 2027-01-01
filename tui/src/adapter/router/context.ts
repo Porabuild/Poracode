@@ -46,6 +46,7 @@ export interface RouterInput {
   forgetFormRequest: (threadId: string, requestId: string) => void;
   resetThread: (threadId: string) => void;
   hasActiveRun: (sessionID: string) => boolean;
+  resumeTurn?: ReturnType<typeof import("../events").createEventTranslator>["resumeTurn"];
   registerThreadContext: (threadId: string, context: ThreadEventContext) => void;
   /** `--repo`: the host makes a folder for every new thread of this project. */
   launchRepositories?: LaunchRepositoryChoice;
@@ -104,7 +105,6 @@ export interface RouterContext {
   pendingReverts: Map<string, { messageID: string; checkpointItemId: string }>;
   pending: Map<string, PendingRequest>;
   inbox: Map<string, InboxEntry>;
-  cancelledInboxIds: Set<string>;
   goals: Map<string, GoalItemPayload>;
   goalListeners: Set<(rawThreadId: string) => void>;
   createdWorktrees: Map<string, string>;
@@ -116,7 +116,7 @@ export interface RouterContext {
   reconciling: Set<string>;
   pendingShellExits: Map<string, () => void>;
   pendingShellTimeouts: Set<string>;
-  shellStash: Map<string, { command: string; output: string }[]>;
+  shellStash: Map<string, import("@opencode/client").SessionMessageShell[]>;
   sessionMcpPending: Map<string, Map<string, boolean>>;
   backgroundTasks: Map<string, Record<string, unknown>[]>;
   subagentSubscriptions: Set<string>;
@@ -417,7 +417,6 @@ export interface RouterContext {
   ) => Promise<{ status: number; error: { code: string; message: string } } | undefined>;
 
   // inbox.ts
-  inboxKey: (rawThreadId: string, id: string) => string;
   inboxEntry: (rawThreadId: string) => InboxEntry;
   inboxUserItem: (
     rawThreadId: string,

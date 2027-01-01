@@ -6,6 +6,7 @@ import type {
   PermissionReply,
   PromptFileAttachment,
   SessionInboxUser,
+  SessionMessageInfo,
   SessionStructuredError,
   TokenUsageInfo,
 } from "@opencode/client";
@@ -15,6 +16,7 @@ import {
   runtimeEventSchema,
 } from "@/shared/contracts/runtimeEvent";
 import { z } from "zod";
+import type { PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import { formId, messageId, permissionId, sessionId, subSessionId } from "./ids";
 import {
   bounded,
@@ -50,6 +52,7 @@ type StreamPart<Kind extends "text" | "reasoning"> = {
   ordinal: number;
   text: string;
   ended: boolean;
+  resumedEmpty?: boolean;
 };
 type TextPart = StreamPart<"text"> | StreamPart<"reasoning">;
 type ToolPart = {
@@ -520,6 +523,8 @@ export function createEventTranslator(
             message: event.payload.summary,
             metadata: {
               requestType: event.requestType,
+              summary: event.payload.summary,
+              details: event.payload.details,
               options: permissionOptions,
             },
           },
@@ -699,8 +704,11 @@ export function createEventTranslator(
       const part = run?.parts.get(event.itemId);
       if (!run || !part) return [];
       if (part.kind === "text" && event.stream === "assistant_text") {
-        part.text = event.replace ? bounded(event.delta) : bounded(part.text + event.delta);
-        if (event.replace) {
+        part.text = event.replace ? event.delta : part.text + event.delta;
+        // OpenCode ignores append deltas on an empty reloaded part until
+        // it sees a full value. Supply that first value as a snapshot.
+        if (event.replace || part.resumedEmpty) {
+          part.resumedEmpty = !part.text;
           part.ended = true;
           return [
             openCodeEvent(
@@ -715,6 +723,7 @@ export function createEventTranslator(
             ),
           ];
         }
+        part.ended = false;
         return [
           openCodeEvent(
             "session.text.delta",
@@ -729,7 +738,7 @@ export function createEventTranslator(
         ];
       }
       if (part.kind === "reasoning" && event.stream === "reasoning_text") {
-        part.text = event.replace ? bounded(event.delta) : bounded(part.text + event.delta);
+        part.text = event.replace ? event.delta : part.text + event.delta;
         if (event.replace) {
           part.ended = true;
           return [
@@ -780,7 +789,7 @@ export function createEventTranslator(
               sessionID,
               assistantMessageID: run.assistantMessageID,
               ordinal: part.ordinal,
-              text: bounded(fullText),
+              text: fullText,
             },
             { durable: durable(sessionID), location: run.context.location },
           ),
@@ -795,7 +804,7 @@ export function createEventTranslator(
               sessionID,
               assistantMessageID: run.assistantMessageID,
               ordinal: part.ordinal,
-              text: bounded(fullText),
+              text: fullText,
             },
             { durable: durable(sessionID), location: run.context.location },
           ),
@@ -842,7 +851,85 @@ export function createEventTranslator(
     sessions.get(sessionId(threadId))?.forms.delete(requestId);
   };
 
+  // The host sends only subsequent deltas when attaching mid-turn. Bind
+  // them to the IDs, content and per-kind ordinals already in the read.
+  const resumeTurn = (
+    threadId: string,
+    items: readonly PersistedRuntimeItem[],
+    messages: readonly SessionMessageInfo[],
+  ) => {
+    const sessionID = sessionId(threadId);
+    const context = contexts.get(threadId);
+    const state = stateFor(sessionID);
+    if (!context || state.run || state.turnOpen === false) return [];
+    const output: OpenCodeEvent[] = [];
+    if (!state.turnOpen) {
+      state.turnOpen = true;
+      output.push(
+        openCodeEvent(
+          "session.execution.started",
+          { sessionID },
+          { durable: durable(sessionID), ...location(context) },
+        ),
+      );
+    }
+    const assistant = messages[0];
+    if (assistant?.type !== "assistant" || assistant.time.completed !== undefined) return output;
+    const start = items.findIndex((item) => messageId(item.id) === assistant.id);
+    if (start < 0) return output;
+    const run: Run = {
+      assistantMessageID: assistant.id,
+      context,
+      parts: new Map(),
+      ordinals: { text: 0, reasoning: 0 },
+    };
+    state.run = run;
+    for (const item of items.slice(start)) {
+      state.seenItemIds.add(item.id);
+      if (item.type === "assistant_message" || item.type === "reasoning") {
+        const kind = item.type === "assistant_message" ? "text" : "reasoning";
+        const text =
+          kind === "text"
+            ? (authoritativeText(item.payload) ?? item.streams.assistant_text ?? "")
+            : (item.streams.reasoning_text ?? summaryText(item.payload));
+        if (
+          kind === "text" &&
+          !text &&
+          item.state === "completed" &&
+          authoritativeText(item.payload) === undefined
+        )
+          continue;
+        const ordinal = run.ordinals[kind]++;
+        if (item.state !== "completed")
+          run.parts.set(item.id, { kind, text, ordinal, ended: false, resumedEmpty: !text });
+      } else if (item.state !== "completed") {
+        const definition = mapToolItem(item.type, item.payload, { threadId, itemId: item.id });
+        if (definition)
+          run.parts.set(item.id, {
+            kind: "tool",
+            id: item.id,
+            itemType: item.type,
+            payload: item.payload,
+            definition: {
+              ...definition,
+              output: bounded(
+                item.streams.command_output || item.streams.file_change_output || definition.output,
+              ),
+            },
+            lastProgressAt: 0,
+          });
+      }
+    }
+    return output;
+  };
+
   return {
+    resumeTurn,
+    resetRuntime() {
+      sessions.clear();
+      itemParents.clear();
+      permissionReplies.clear();
+    },
     translate,
     recordPermissionReply,
     recordFormRequest,

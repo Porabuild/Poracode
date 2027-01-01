@@ -17,6 +17,8 @@ export async function handleFallbackRoutes({
   path,
 }: RouteArgs): Promise<Response | undefined> {
   const { input, sessions, requestLocation } = ctx;
+  // OpenCode's goal reviewer is absent. Host-native goals use the Poracode plugin.
+  if (method === "POST" && path === "/api/rpc/opencode.goal/get") return json({ output: null });
 
   if (path === "/api/command" && method === "GET") {
     const providerID =

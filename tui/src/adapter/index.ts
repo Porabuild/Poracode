@@ -4,6 +4,7 @@ import {
   writeTuiServerSwitch,
   type TuiServerSwitchTarget,
 } from "@/shared/tuiServers";
+import { connectWithProgress } from "./startup";
 import type { TuiBootstrap } from "../bootstrap";
 import {
   connectRemoteSession,
@@ -29,9 +30,11 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
     client,
     dispose: disposeClient,
     socketTls,
-  } = launchBootstrap.auth === "session"
-    ? await connectRemoteSession(sessionDirectory)
-    : await createRemoteClient(launchBootstrap.pairingUrl, sessionDirectory);
+  } = await connectWithProgress(() =>
+    launchBootstrap.auth === "session"
+      ? connectRemoteSession(sessionDirectory)
+      : createRemoteClient(launchBootstrap.pairingUrl, sessionDirectory),
+  );
   let launch: Awaited<ReturnType<typeof resolveLaunchProject>>;
   let launchRepositories: Awaited<ReturnType<typeof resolveLaunchRepositories>> | undefined;
   try {
@@ -108,8 +111,10 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
     recordPermissionReply: translator.recordPermissionReply,
     recordFormRequest: translator.recordFormRequest,
     forgetFormRequest: translator.forgetFormRequest,
+    resetRuntime: translator.resetRuntime,
     resetThread: translator.resetThread,
     hasActiveRun: translator.hasActiveRun,
+    resumeTurn: translator.resumeTurn,
     registerThreadContext: (threadId, context) => contexts.set(threadId, context),
     ...(launchRepositories ? { launchRepositories } : {}),
   });
@@ -118,7 +123,7 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
     (event) => router.handleRemoteEvent(event),
     () => {
       if (debug) counters.resyncs += 1;
-      events.resync();
+      router.reconnect();
     },
     debug
       ? (frame) => {
@@ -191,7 +196,7 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
     sendPrompt: router.sendPrompt,
     sessionActions: router.sessionActions,
     invokeSessionAction: router.invokeSessionAction,
-    archivedThreads: router.archivedThreads,
+    pickerThreads: router.pickerThreads,
     providerUsage: router.providerUsage,
     startSideChat: router.startSideChat,
     loginCandidates: router.loginCandidates,

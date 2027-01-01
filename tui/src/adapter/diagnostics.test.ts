@@ -18,7 +18,7 @@ describe("adapter diagnostics", () => {
           access_token: "access-secret",
           prompt: "x".repeat(250),
         },
-        error: new RemoteClientError("host failed with token=error-secret", 500, "host_error", {
+        error: new RemoteClientError("echoed-prompt token=error-secret", 500, "host_error", {
           responseEvidence: { authorization: "Bearer response-secret" },
         }),
       });
@@ -27,10 +27,12 @@ describe("adapter diagnostics", () => {
       expect(log).toContain('"status":500');
       expect(log).toContain('"code":"host_error"');
       expect(log).toContain('"length":250');
-      expect(log).toContain(`"preview":"${"x".repeat(200)}"`);
+      expect(log).not.toContain("preview");
+      expect(log).not.toContain("xxxxxxxx");
       expect(log).not.toContain("pairing-secret");
       expect(log).not.toContain("access-secret");
       expect(log).not.toContain("error-secret");
+      expect(log).not.toContain("echoed-prompt");
       expect(log).not.toContain("response-secret");
     } finally {
       await rm(home, { recursive: true, force: true });

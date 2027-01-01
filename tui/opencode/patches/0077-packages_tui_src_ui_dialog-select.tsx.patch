@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
-index a789f60..4d815f0 100644
+index a789f60..bd5e195 100644
 --- a/packages/tui/src/ui/dialog-select.tsx
 +++ b/packages/tui/src/ui/dialog-select.tsx
 @@ -1,12 +1,13 @@
@@ -190,3 +190,11 @@ index a789f60..4d815f0 100644
            {newDesigns() ? "▪" : "●"}
          </text>
        </Show>
+@@ -998,6 +1018,7 @@ function DialogSelectRow(props: {
+         attributes={props.active && !newDesigns() ? TextAttributes.BOLD : undefined}
+         overflow="hidden"
+         wrapMode="none"
++        truncate
+       >
+         {props.titleView ?? formatRowTitle(props)}
+         <Show when={props.description}>

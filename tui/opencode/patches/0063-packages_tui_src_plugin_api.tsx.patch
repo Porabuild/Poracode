@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/plugin/api.tsx b/packages/tui/src/plugin/api.tsx
-index 4383e0b..b01794d 100644
+index 4383e0b..0fca363 100644
 --- a/packages/tui/src/plugin/api.tsx
 +++ b/packages/tui/src/plugin/api.tsx
 @@ -47,6 +47,7 @@ import { useOptionalPanel } from "../context/panel"
@@ -56,3 +56,11 @@ index 4383e0b..b01794d 100644
          variant: {
            list: () => host.local.model.variant.list(),
            set(variant) {
+@@ -422,6 +441,7 @@ export function createDialogApi(
+         api.show(
+           () => (
+             <DialogSelect<Value>
++              clippedDescriptionDetail
+               title={options.title}
+               placeholder={options.placeholder}
+               options={options.options.map((option) => ({ ...option }))}

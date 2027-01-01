@@ -94,3 +94,57 @@ test("dispose cancels the handshake timer before a pending upgrade completes", a
     await server.stop(true);
   }
 });
+
+test("a host outage preserves the tab until reconnect can refresh it", async () => {
+  const disconnected = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const synced = Promise.withResolvers<void>();
+  let connections = 0;
+  let refreshes = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, listener) {
+      if (!listener.upgrade(request)) return new Response(null, { status: 400 });
+    },
+    websocket: {
+      open() {
+        connections++;
+      },
+      message(peer) {
+        if (connections === 1) peer.close();
+      },
+    },
+  });
+  const client = {
+    websocketTicket: async () => {
+      if (connections) {
+        disconnected.resolve();
+        await resume.promise;
+      }
+      return "ticket";
+    },
+    websocketUrl: () => `ws://127.0.0.1:${server.port}/`,
+  } as unknown as RemoteDesktopClient;
+  const socket = connectRemoteSocket(
+    client,
+    () => {},
+    () => {
+      refreshes++;
+      synced.resolve();
+    },
+  );
+  try {
+    await socket.setThreadInterests(["thread"]);
+    await disconnected.promise;
+    expect(refreshes).toBe(0);
+    resume.resolve();
+    await synced.promise;
+    expect(connections).toBe(2);
+    expect(refreshes).toBe(1);
+  } finally {
+    resume.resolve();
+    socket.dispose();
+    await server.stop(true);
+  }
+});

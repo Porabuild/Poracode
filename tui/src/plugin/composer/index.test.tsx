@@ -55,8 +55,20 @@ async function mountHomeDraft(options: HomeDraftMountOptions) {
     cost: [],
     time: { released: 0 },
   };
+  const diffs: string[] = [];
+  let plugin: Plugin.Context | undefined;
   const api = createFetch((url) => {
-    if (url.pathname === "/api/location") return json(location);
+    const requestedDirectory =
+      url.searchParams.get("location[directory]") ??
+      url.searchParams.get("location.directory") ??
+      location.directory;
+    const target = { ...location, directory: requestedDirectory };
+    if (url.pathname === "/api/location") return json(target);
+    if (url.pathname === "/api/vcs/base") return json({ location: target, data: null });
+    if (url.pathname === "/api/vcs/diff") {
+      diffs.push(requestedDirectory);
+      return json({ location: target, data: [] });
+    }
     if (url.pathname === "/api/agent")
       return json({
         location,
@@ -116,6 +128,7 @@ async function mountHomeDraft(options: HomeDraftMountOptions) {
           Plugin.define({
             id: "poracode.composer-test",
             setup(context) {
+              plugin = context;
               registerComposerUi(context, options.adapter);
               registerDraftUi(context, options.adapter);
               registerServerUi(context, options.adapter);
@@ -131,6 +144,8 @@ async function mountHomeDraft(options: HomeDraftMountOptions) {
   );
   return {
     output,
+    diffs,
+    plugin: () => plugin!,
     async dispose() {
       output.renderer.destroy();
       fetch.mockRestore();
@@ -139,6 +154,66 @@ async function mountHomeDraft(options: HomeDraftMountOptions) {
     },
   };
 }
+
+test("model picker shares resize subscriptions, restores focus and preserves the Home diff location", async () => {
+  const project = { id: "project", name: "Example", directory };
+  const { output, plugin, diffs, dispose } = await mountHomeDraft({
+    width: 120,
+    height: 36,
+    adapter: {
+      modelReasoning: async () => undefined,
+      draftApprovalState: async () => ({ options: [] }),
+      draftProject: async () => project,
+      draftWorktreeStartPoint: () => undefined,
+      newsLineSettings: async () => ({ enabled: false }),
+      savedServers: () => [
+        {
+          id: "s-0123456789ab",
+          name: "Remote",
+          signedIn: false,
+          endpoint: "https://server-with-a-very-long-hostname-for-testing.example.com:49500",
+        },
+      ],
+    } as unknown as Adapter,
+  });
+  const frame = (text: string) => output.waitForFrame((screen) => screen.includes(text));
+  try {
+    await frame("Example ▾");
+    const count = () => output.renderer.listenerCount("resize");
+    const initial = count();
+    for (const width of [80, 120, 160]) {
+      output.mockInput.pressKey("x", { ctrl: true });
+      output.mockInput.pressKey("m");
+      await frame("Select model");
+      expect(count()).toBeLessThanOrEqual(15);
+      output.resize(width, 36);
+      output.mockInput.pressEscape();
+      await output.waitForFrame((screen) => !screen.includes("Select model"));
+      await output.waitForVisualIdle({ quietFrames: 2 });
+      expect(count()).toBe(initial);
+    }
+    plugin().keymap.dispatch("poracode.server.switch");
+    await frame("pair again");
+    output.mockInput.pressKey("down");
+    await frame("example.com:49500");
+    output.mockInput.pressEscape();
+    await output.waitForFrame((screen) => !screen.includes("Pair a new server"));
+    await output.mockInput.typeText("focus-ok");
+    await frame("focus-ok");
+    plugin().ui.router.navigate({ type: "home", location: { directory: "/other" } });
+    plugin().keymap.dispatch("diff.open");
+    await frame("No changes to show");
+    expect(diffs.at(-1)).toBe("/other");
+    output.mockInput.pressKey("q");
+    await frame("Example ▾");
+    expect(plugin().ui.router.current()).toMatchObject({
+      type: "home",
+      location: { directory: "/other" },
+    });
+  } finally {
+    await dispose();
+  }
+}, 30000);
 
 test("draft surface renders rounded controls and opens the real pickers before sending", async () => {
   const project = { id: "project", name: "Example project", directory };
