@@ -103,11 +103,11 @@ pub struct SleepInhibitorState {
     pub logs: Vec<str> = []
 }
 
-pub fn SleepInhibitorState.new(platform: str, channel: InhibitorChannel) -> SleepInhibitorState {
+priv fn sleep_inhibitor_new(platform: str, channel: InhibitorChannel) -> SleepInhibitorState {
     SleepInhibitorState { platform: platform.clone(), channel }
 }
 
-pub fn SleepInhibitorState.set_active(mut s: SleepInhibitorState, active: bool) -> InhibitorAction {
+priv fn sleep_inhibitor_set_active(mut s: SleepInhibitorState, active: bool) -> InhibitorAction {
     if s.platform == "linux" {
         s.active = active
         if active {
@@ -173,8 +173,8 @@ priv fn sleep_inhibitor_on_linux_failure(
     if s.active { s.next_linux_spawn() } else { .None }
 }
 
-pub fn SleepInhibitorState.dispose(mut s: SleepInhibitorState) -> InhibitorAction {
-    let action = s.set_active(false)
+priv fn sleep_inhibitor_dispose(mut s: SleepInhibitorState) -> InhibitorAction {
+    let action = sleep_inhibitor_set_active(mut s,false)
     if s.platform == "linux" { s.disabled = true }
     action
 }
@@ -191,8 +191,8 @@ pub struct SleepPolicyGuard {
 
 pub fn SleepPolicyGuard.new(platform: str) -> SleepPolicyGuard {
     SleepPolicyGuard {
-        sleep: SleepInhibitorState.new(platform, .SystemSleep)
-        screen_lock: SleepInhibitorState.new(platform, .ScreenLock)
+        sleep: sleep_inhibitor_new(platform, .SystemSleep)
+        screen_lock: sleep_inhibitor_new(platform, .ScreenLock)
     }
 }
 

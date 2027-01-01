@@ -16,6 +16,41 @@ import visual_fixture
 
 
 class FixtureTest(unittest.TestCase):
+    def test_failed_group_cannot_replay_an_earlier_capture_log(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import visual_parity
+        TMP.mkdir(parents=True, exist_ok=True)
+        args = SimpleNamespace(theme=["dark"], size=["1280x800"], update_budget=False)
+        with tempfile.TemporaryDirectory(dir=TMP) as temp:
+            path = Path(temp) / "visual-capture.log"
+            path.write_text("stale diagnostic")
+            def launch(cmd, cwd):
+                self.assertFalse(path.exists())
+                if "editor" in cmd:
+                    path.write_text("first group")
+                    return SimpleNamespace(returncode=2)
+                return SimpleNamespace(returncode=1)
+            with patch.object(visual_parity, "TMP", Path(temp)), \
+                    patch.object(visual_parity, "full_app_groups", return_value=[("editor",), ("thread",)]), \
+                    patch.object(visual_parity.subprocess, "run", side_effect=launch) as run, \
+                    patch("builtins.print") as output:
+                self.assertEqual(visual_parity.full_app(args), 1)
+                self.assertEqual(run.call_count, 2)
+                self.assertNotIn("first group", str(output.call_args_list))
+
+    def test_capture_entry_preserves_desktop_launch_and_update_teardown(self):
+        import kit_build
+        TMP.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TMP) as temp:
+            root = Path(temp)
+            kit_build.fixture(root)
+            kit_build.stage_deep(root)
+            entry = (root / "packages/shell_desktop/main.blood").read_text()
+            self.assertEqual(entry.count("return kit_main()"), 1)
+            self.assertLess(entry.index("return kit_main()"), entry.index("let status=launch()"))
+            self.assertLess(entry.index("let status=launch()"), entry.index("UpdateFiles.finish("))
+
     def test_deep_build_uses_independent_binary_and_reuses_the_matching_stamp(self):
         from unittest.mock import patch
         import kit_build

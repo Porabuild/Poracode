@@ -227,7 +227,10 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         let title_width=s.appearance_ui.css.view().metrics.chrome_wordmark_width
         let (header,title_space)=sidebar_header(s,width,count)
         v.row("actions",header) {mut v=>
-            if title_space<title_width {
+            // The native toolbar must still fit a channel suffix beside
+            // the wordmark. Reserve one control slot for that label.
+            let minimum=if has_inset_chrome(s) {title_width+HEADER_ACTION} else {title_width}
+            if title_space<minimum {
                 header_action(s,mut v,"brand",s.catalog.text("Poracode"),.Builtin(.House),t,false,.Home)
             } else {brand_control(s,mut v,t,false,.Home)}
             header_action(s,mut v,"search",s.catalog.text("Search"),.Builtin(.Search),t,false,.Navigate(.Search))

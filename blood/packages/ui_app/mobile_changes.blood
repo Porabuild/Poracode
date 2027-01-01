@@ -2,7 +2,7 @@ namespace ui_app
 
 pub fn can_commit(s: Model) -> bool {
     let current = s.git.repo.snapshot.status
-    !s.git.repo.loading && current.conflicts.is_empty() && (!current.staged.is_empty() || !current.unstaged.is_empty()) &&
+    !review_busy(s) && current.conflicts.is_empty() && (!current.staged.is_empty() || !current.unstaged.is_empty()) &&
         (!s.git.commit_doc.value().trim_view().is_empty() || s.can_generate_commit()) && s.connection.can_call("gitCommit")
 }
 
@@ -19,8 +19,8 @@ priv fn change_card(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, file: 
             let clear = ui.Color.clear()
             let style = ui.Style { bg: .Some(clear), color: .Some(clear), pad: ui.Insets.zero() }
             v.button_box("target", file.path, .Fill, .Fill, v.style(style), Msg.Git(.Review(slot)))
-            v.describe((if open { ui.EXPANDED } else { 0u8 }) | (if s.git.repo.loading { ui.DISABLED } else { 0u8 }), file.counts)
-            v.on_key(.Enter, ui.Mods { shift: true }, .Git(.FileActions(slot)))
+            v.describe((if open { ui.EXPANDED } else { 0u8 }) | (if review_busy(s) { ui.DISABLED } else { 0u8 }), file.counts)
+            if !review_busy(s) {v.on_key(.Enter, ui.Mods { shift: true }, .Git(.FileActions(slot)))}
             v.row("label", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                 v.decorative()
                 file_mark(s,mut v,"icon",file.path,false,16.0,t)
@@ -51,7 +51,7 @@ priv fn mobile_group(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, stage
             let style = ui.Style { bg: .Some(clear), color: .Some(clear), pad: ui.Insets.zero() }
             v.button_box("target", title, .Fill, .Fill, v.style(style), Msg.Git(.Group(staged)))
             v.describe(if collapsed { 0u8 } else { ui.EXPANDED }, "")
-            v.on_key(.Enter, ui.Mods { shift: true }, .Git(.GroupActions(staged)))
+            if !review_busy(s) {v.on_key(.Enter, ui.Mods { shift: true }, .Git(.GroupActions(staged)))}
             v.row("text", ui.Box { h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
                 v.decorative()
                 draw_icon(mut v, "fold", if collapsed { .ChevronRight } else { .ChevronDown }, 12.0, t.muted, "")

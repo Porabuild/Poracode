@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pin the TLS implementation at link time, even with multiple SDKs installed."""
+"""Apply platform-specific build settings for the Blood clients."""
 import os
 from pathlib import Path
 import subprocess
@@ -36,6 +36,14 @@ if "-lssl" in args or "-lcrypto" in args or any(Path(a).name in ("openssl.c", "a
     else:
         args = [str(lib / "libcrypto.a") if a == "-lcrypto" else a for a in args]
     args.insert(0, f"-I{include}")
+# UPSTREAM(blood/metal-text): Restore system smoothing on the pinned Metal atlas, leaving the package cache untouched.
+if sys.platform == "darwin" and "-c" in args and any(a.endswith("/mac/metal_mac.m") for a in args):
+    args.insert(0, "-DCGContextSetAllowsFontSmoothing=pc_metal_font_smoothing")
+if sys.platform == "darwin" and "-c" not in args and "-o" in args and "Metal" in args:
+    # The system framework directory has no headers. Keep that search
+    # path on the linker only so Clang reads the SDK when building the adapter.
+    args = ["-Wl,-F,/System/Library/Frameworks" if a == "-F/System/Library/Frameworks" else a for a in args]
+    args.insert(0, str(Path(__file__).resolve().parents[1] / "packages/shell_desktop/metal_text.c"))
 # Standalone macOS binaries also need the microphone purpose string.
 if sys.platform == "darwin" and "-c" not in args and "-o" in args and "AVFoundation" in args:
     info = Path(__file__).with_name("desktop-info.plist")

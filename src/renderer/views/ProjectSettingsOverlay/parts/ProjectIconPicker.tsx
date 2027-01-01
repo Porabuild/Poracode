@@ -156,12 +156,12 @@ export function ProjectIconPicker(props: { project: Project }) {
         </Button>
       }
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <Search className="size-3.5 shrink-0 text-muted" />
+      <div className="poracode-search-field poracode-menu-search">
+        <Search aria-hidden="true" />
         <input
           ref={searchRef}
           aria-label={t`Search icons`}
-          className="flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted"
+          className="poracode-borderless-field"
           placeholder={t`Search icons...`}
           value={search}
           onChange={(e) => setSearch(e.target.value)}

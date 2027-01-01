@@ -22,6 +22,7 @@ pub struct PrivacyPromptContext {
 }
 
 pub struct PrivacyConsentState {
+    pub owner:PrivacyOwner=PrivacyOwner {}
     pub enabled_surface: bool = false
     pub settings: PrivacySettings = PrivacySettings {}
     pub draft_analytics: bool = false

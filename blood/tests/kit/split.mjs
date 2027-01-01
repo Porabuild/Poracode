@@ -17,6 +17,12 @@ export async function exerciseSplit(page, source) {
   assert.ok(rect && rect.width > 0 && rect.height === 10);
   const x = rect.x + rect.width / 2,
     y = rect.y + rect.height / 2;
+  // Both panels reserve the 40px header, 4px gap and 8px bottom inset.
+  // The split uses the full remaining height, including the separator.
+  const extent = (await page.evaluate(() => innerHeight)) - 52;
+  assert.ok(Math.abs(rect.y - (44 + extent / 2)) <= 0.5, source + " split extent");
+  const dragged = 50 + (54 / extent) * 100;
+  const percent = Math.round(dragged);
   const original = source !== "wasm";
   const deviceKey = original ? key : splitKey;
   const stored = () => page.evaluate((k) => localStorage.getItem(k), deviceKey);
@@ -55,20 +61,21 @@ export async function exerciseSplit(page, source) {
     );
     assert.equal(await attr("valuenow"), String(n));
   };
-  await read(57);
-  await expectSaved(57);
+  await read(percent);
+  await expectSaved(percent);
+  assert.ok(Math.abs(Number(await stored()) - dragged) < 1e-6, source + " saved drag fraction");
   assert.equal(await grip.getAttribute("data-dragging"), null);
   const committed = await stored();
   await page.reload({ waitUntil: "load" });
-  await read(57);
+  await read(percent);
   assert.equal(await stored(), committed);
   const again = await grip.boundingBox();
   assert.ok(again && Math.abs(again.y - rect.y - 54) <= 1, source + " lost its split after reload");
   await grip.focus();
   for (const [button, percentage] of [
-    ["ArrowRight", 57],
-    ["ArrowDown", 59],
-    ["ArrowUp", 57],
+    ["ArrowRight", percent],
+    ["ArrowDown", percent + 2],
+    ["ArrowUp", percent],
     ["End", 80],
     ["Home", 20],
   ]) {

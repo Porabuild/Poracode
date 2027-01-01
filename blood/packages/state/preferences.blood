@@ -4,6 +4,8 @@ namespace state
 /// Never serialize an entire preferences store in response to a field edit.
 pub struct Preferences {
     pub local:str = "{}"
+    pub favorites:Vec<ModelFavorite>=[]
+    pub favorites_invalid:bool=false
     pub outgoing:str = ""
     pub revision:u64 = 0
     pub failed:bool = false
@@ -44,7 +46,7 @@ pub fn host_field(key:str) -> bool {
 pub fn device_field(key:str) -> bool {
     if system_field(key) {return true}
     match key {
-        "newsLineEnabled" | "newsLineActivity" | "dismissedPromotions" |
+        "favoriteModels" | "commitDefaultAction" | "newsLineEnabled" | "newsLineActivity" | "dismissedPromotions" |
         "lastUsedProjectDirs" | "audio" | "themeMode" | "themePreset" | "customThemes" | "codeWordWrap" | "guiChatFontSize" |
         "chatWidth" | "uiDensity" | "interfaceContrast" | "uiFontFamily" | "codeFontFamily" |
         "colorfulProjectBadges" | "sidebarTranslucency" | "sidebarGlassTint" |
@@ -89,7 +91,9 @@ pub fn device_fields(raw:str) -> str fails { std.json.Bad,protocol.Rejection } {
 pub fn Preferences.bind(mut p:Preferences,s:Connection) {
     if p.host==s.host_id {return}
     let local=std.mem.replace(mut p.local,"{}")
-    p=Preferences { local:move local,host:s.host_id.clone(),revision:p.revision+1 }
+    let favorites=std.mem.replace(mut p.favorites,[])
+    p=Preferences {local:move local,favorites:move favorites,favorites_invalid:p.favorites_invalid,
+        host:s.host_id.clone(),revision:p.revision+1}
 }
 
 pub fn Preferences.accept_local(mut p:Preferences, raw:str) -> bool {
@@ -100,6 +104,9 @@ pub fn Preferences.accept_local(mut p:Preferences, raw:str) -> bool {
         p.pending=false
         p.failed=true
     }
+    let favorites:Option<Vec<ModelFavorite>>=try read_favorites(safe)
+    p.favorites_invalid=favorites.is_none()
+    p.favorites=favorites??[]
     p.local=move safe
     p.revision+=1
     true
@@ -186,7 +193,8 @@ pub fn Preferences.commit_local(mut p:Preferences, revision:u64,ok:bool,raw:str)
     if !p.pending || revision!=p.revision || p.ticket!=0 || !device_field(p.key) {return false}
     let accepted=if !raw.is_empty() { p.accept_local(raw) } else {false}
     p.pending=false
-    p.failed=!ok || !accepted || (protocol.field_json(std.json.Cursor.new(p.local),p.key)??"")!=p.value
+    let stored=protocol.field_json(std.json.Cursor.new(p.local),p.key)??""
+    p.failed=!ok || !accepted || (if p.key=="favoriteModels" {!protocol.model_choice_json_same(stored,p.value)} else {stored!=p.value})
     if !p.pins.is_empty() && (protocol.field_json(std.json.Cursor.new(p.local),"sidebarHiddenShortcuts")??"")!=p.pins {p.failed=true}
     p.pins=""
     p.hidden_base=""

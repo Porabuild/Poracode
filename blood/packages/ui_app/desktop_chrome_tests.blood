@@ -15,10 +15,11 @@ test "desktop chrome centers the thread header after reserving the native window
         h.redraw()
         assert h.model.browser.available(h.model.connection)
         assert h.find("$side/actions/browser/action").is_some()
-        let .Some(brand)=h.find("$side/actions/brand/home") else {assert false;return}
+        let brand_id=if mac {"$side/actions/brand/action"} else {"$side/actions/brand/home"}
+        let .Some(brand)=h.find(brand_id) else {assert false;return}
         let .Some(search)=h.find("$side/actions/search/action") else {assert false;return}
         let .Some(column)=h.find(side) else {assert false;return}
-        assert column.w==350.0 && brand.w==h.model.appearance_ui.css.view().metrics.chrome_wordmark_width
+        assert column.w==350.0 && brand.w==if mac {24.0} else {h.model.appearance_ui.css.view().metrics.chrome_wordmark_width}
         assert brand.x-column.x==if mac {12.0+68.0+6.0} else {8.0}
         assert search.x==brand.x+brand.w+6.0 && search.w==24.0 && search.h==24.0
         assert search.y==if mac {7.0} else {4.0}

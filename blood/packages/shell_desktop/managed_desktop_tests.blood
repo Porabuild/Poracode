@@ -273,3 +273,59 @@ test "managed updates project v1 bootstrap and live status without leaking the p
     }
     assert managed_action("quit").is_empty()
 }
+
+test "managed settings stay queued until ready and dispatch once even with a full device queue" {
+    provide {std.sys.Host} {
+        let jobs=std.sync.Channel.new<DeviceJob>(16)
+        defer {jobs.close();std.sync.Channel.release(move jobs)}
+        for _i in 0..16 {assert jobs.try_send(.ReadNews).is_ok()}
+        let m=ui_app.new(.Desktop,true)
+        m.managed=true
+        m.remote_session=false
+        let p=m.privacy_consent.view_of_mut()
+        p[0].read_owner()
+        let early=privacy_request(mut m,true,false,jobs) {_,_=>assert false;false}
+        assert !early && m.privacy_consent.view().owner.outgoing=="null"
+        let dispatched=privacy_request(mut m,true,true,jobs) {ready,line=>
+            assert ready && line=="{\"type\":\"privacy-v1\",\"id\":1,\"mutation\":null}\n"
+            true
+        }
+        assert !dispatched && m.privacy_consent.view().owner.outgoing.is_empty()
+        assert m.privacy_consent.view().owner.pending
+        let repeat=privacy_request(mut m,true,true,jobs) {_,_=>assert false;false}
+        assert !repeat
+        assert !send_managed_settings_line(false,"")
+    }
+}
+
+test "managed settings and update replies share one stream and reject malformed ids" {
+    provide {std.sys.Host,Wake} {
+        let out=std.sync.Channel.new<Delivery>(4)
+        defer {out.close();std.sync.Channel.release(move out)}
+        let buffer:Vec<u8>=[]
+        let discarding=false
+        for line in [
+            r#"{"type":"privacy-v1","id":9,"ok":true,"snapshot":{"privacy":{}}}"#
+            r#"{"type":"updateStatus","status":{"type":"checking"}}"#
+            r#"{"type":"picker-v1","id":0,"ok":true,"snapshot":{"favoriteModels":[]}}"#
+            r#"{"type":"picker-v1","id":11,"ok":false}"#
+        ] {
+            for i in 0..line.len() {buffer.push(line.byte(i))}
+            buffer.push(10u8)
+        }
+        assert drain_managed_stdin_lines(mut buffer,mut discarding,0,out)
+        assert buffer.is_empty() && !discarding && out.len()==4
+        let .Ok(a)=out.try_recv() else {assert false;return}
+        assert a.privacy && !a.picker && a.serial==9 && a.status==200
+        let .Ok(b)=out.try_recv() else {assert false;return}
+        assert b.update.is_some()
+        let .Ok(c)=out.try_recv() else {assert false;return}
+        assert c.picker && !c.privacy && c.serial==0 && c.data.contains("favoriteModels")
+        let .Ok(d)=out.try_recv() else {assert false;return}
+        assert d.picker && d.serial==11 && d.status==409
+        for id in ["-1","false","null","1.5","\"3\""] {
+            assert managed_privacy_reply("{\"type\":\"picker-v1\",\"id\":$id}").is_none()
+        }
+        assert managed_privacy_reply(r#"{"type":"privacy-v1","id":0}"#).is_none()
+    }
+}

@@ -15,22 +15,28 @@ pub fn device_transaction(change:str,snapshot:str) -> str fails { std.json.Bad }
     if protocol.field_json(settings,key)?!=edit.field("base")?.as_str()? {return ""}
     let authority=source.field("authorityId")?.as_str()?
     if authority.is_empty() {return ""}
-    let actions=transaction_field(source,key,value)?
+    let actions=field_set_edit(key,field_revision(source,key)?,value)
     if edit.get_field("hiddenBase")? is .Some(previous) {
         let hidden="sidebarHiddenShortcuts"
         if key!="sidebarShortcutOrder" || protocol.field_json(settings,hidden)?!=previous.as_str()? {return ""}
         let other=protocol.field_json(patch,hidden)?
         if other.is_empty() || other=="null" {return ""}
         actions.push(",")
-        actions.push(transaction_field(source,hidden,other)?)
+        actions.push(field_set_edit(hidden,field_revision(source,hidden)?,other))
     }
+    settings_transaction(authority,actions)
+}
+
+priv fn settings_transaction(authority:str,actions:str) -> str {
     "{\"version\":1,\"authorityId\":${std.json.encode(authority)},\"edits\":[$actions]}"
 }
 
-priv fn transaction_field(source:std.json.Cursor,key:str,value:str) -> str fails {std.json.Bad} {
-    let name=std.json.encode(key)
-    let id="[\"field\",$name]"
-    let revision=source.field("revisions")?.str_or(id,"missing")?
-    let subject="{\"kind\":\"field\",\"field\":$name}"
+priv fn field_revision(source:std.json.Cursor,key:str) -> str fails {std.json.Bad} {
+    let id="[\"field\",${std.json.encode(key)}]"
+    source.field("revisions")?.str_or(id,"missing")?
+}
+
+priv fn field_set_edit(key:str,revision:str,value:str) -> str {
+    let subject="{\"kind\":\"field\",\"field\":${std.json.encode(key)}}"
     "{\"subject\":$subject,\"operation\":\"set\",\"expectedRevision\":${std.json.encode(revision)},\"value\":$value}"
 }

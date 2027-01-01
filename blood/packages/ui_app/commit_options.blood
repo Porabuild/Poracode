@@ -1,0 +1,121 @@
+namespace ui_app
+
+fn commit_availability(s:Model) -> protocol.GitFlowCommitAvailability {
+    let snap=s.git.repo.snapshot
+    let remote=snap.status.has_remote && s.connection.can_call("gitPush")
+    protocol.GitFlowCommitAvailability {
+        has_remote:remote
+        can_create_pr:remote && !snap.main.is_empty() && !snap.status.branch.is_empty() &&
+            snap.main!=snap.status.branch && snap.forge_available!=.Some(false) &&
+            s.pr_flow.view().sidebar.view().pr.is_none() && s.connection.can_call("ghCreatePr")
+    }
+}
+
+fn primary_commit(s:Model,availability:protocol.GitFlowCommitAvailability) -> protocol.GitFlowCommitAction {
+    let preferred=s.git.flow.view().sticky_action
+    if preferred==.Commit {return .Commit}
+    protocol.git_flow_primary_commit_action(preferred,availability)
+}
+
+priv fn commit_icon(choice:protocol.GitFlowCommitAction) -> poraui.theme.IconName {
+    match choice {
+        .Commit=>.Lock
+        .CommitPush=>.ArrowUp
+        .CommitPushPr=>.GitPullRequest
+    }
+}
+
+fn commit_buttons(s:Model,mut v:ui.View<Msg>,tone:poraui.theme.Theme,small:bool,narrow:bool,available:bool) {
+    let availability=commit_availability(s)
+    let primary=primary_commit(s,availability)
+    let name=s.catalog.text(primary.msgid())
+    let split=availability.has_remote
+    let height=if small {44.0f32} else if narrow {40.0f32} else {36.0f32}
+    let radius=if narrow {6.0f32} else {4.0f32}
+    let style=ActionStyle {
+        active:true,center:true,height,radius,icon:.Some(commit_icon(primary)),glyph:if narrow {16.0} else {14.0}
+        size:14.0,face:ui.FACE_MEDIUM,gap:if small {8.0} else {6.0},disabled:!available
+    }
+    if !split {
+        action(mut v,"commit",name,name,tone,style,.Git(.Commit))
+        return
+    }
+    v.row("commit-group",ui.Box {w:.Fill,h:.Fixed(height),gap:1.0}) {mut v=>
+        action(mut v,"commit",name,name,tone,style,.Git(.Commit))
+        action(mut v,"more",s.catalog.text("More commit options"),"",tone,ActionStyle {
+            active:true,center:true,label:false,inset:0.0,width:height,height,radius,
+            icon:.Some(.ChevronDown),glyph:14.0,disabled:!available,expanded:s.git.dialog==.CommitOptions
+        },.Git(.MoreCommit {revision:s.git.repo.revision}))
+    }
+}
+
+fn Model.track_commit(mut s:Model,scene:ui.Scene<Msg>) {
+    let root=ui.Id.root().child("surface")
+    for parent in [root.child("workspace").child("git").child("review"),
+        root.child("review-panel").child("place").child("panel").child("git").child("review"),
+        root.child("workspace-page").child("changes")] {
+        if scene.rect_of(parent.child("commit-group").child("more").child("action")) is .Some(rect) {
+            s.git.commit_anchor=rect
+            return
+        }
+    }
+}
+
+priv fn commit_items(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,phone:bool,
+    choices:Vec<protocol.GitFlowCommitAction>) {
+    let row=menu_row_style(s,phone)
+    let disabled=!can_commit(s)
+    for choice in choices {
+        let name=s.catalog.text(choice.msgid())
+        action(mut v,choice.id(),name,name,t,ActionStyle {icon:.Some(commit_icon(choice)),disabled,..row},
+            .Git(.ChooseCommit {choice,revision:s.git.commit_revision}))
+    }
+}
+
+fn commit_options(s:Model,mut v:ui.View<Msg>) {
+    let phone=compact(s.surface,v.width())
+    let t=menu_choice_theme(s,page_theme(s),phone)
+    let m=control_metrics(s,v.width())
+    let availability=commit_availability(s)
+    let primary=primary_commit(s,availability)
+    let choices=protocol.git_flow_available_commit_actions(availability)
+    choices.retain {choice=>choice!=primary}
+    let count=choices.len().to_f32()
+    let rows=count*menu_row_style(s,phone).height
+    if phone {
+        compact_layer(s,mut v,"git-dialog",s.catalog.text("Commit options"),t,
+            poraui.Panel {height:compact_sheet_insets(m)+rows+44.0,dismiss_outside:true},true,.Dismiss) {mut v=>
+            commit_items(s,mut v,t,true,choices)
+        }
+    } else {
+        app_popover(s,mut v,"git-dialog",t,poraui.Popover {
+            anchor:s.git.commit_anchor,placement:.TopEnd,width:224.0,height:rows+(count-1.0)*8.0+2.0*m.menu_inset,padding:m.menu_inset
+        },.Dismiss) {mut v=>commit_items(s,mut v,t,false,choices)}
+    }
+}
+
+/// The flow holds one slot through generation, commit, push and PR creation.
+/// Release the draft only on an acknowledged commit, even if a later push fails.
+fn finish_commit_steps(mut flow:GitFlowUi,mut c:state.Connection) {
+    if flow.creating_id!=0 {
+        flow.creating.update(mut c)
+        if flow.creating.pr_loading {return}
+        let number=if flow.creating.created is .Some(pr) {pr.number} else {0u64}
+        let _=flow.review.complete_pr_handoff(flow.creating_key,flow.creating_id,number!=0,number,flow.creating.error)
+        flow.creating_id=0
+        flow.creating_key=""
+        flow.creating.close(mut c)
+    }
+    if flow.review.handoffs.is_empty() {return}
+    let handoff=flow.review.handoffs[0].clone()
+    flow.creating.open(mut c,handoff.project_id,handoff.location,.None,handoff.branch,handoff.base_branch,handoff.base_branch,false)
+    flow.creating.set_title(handoff.title)
+    flow.creating.set_body(handoff.body)
+    if flow.creating.submit(mut c,handoff.is_draft,"","","") {
+        flow.creating_id=handoff.id
+        flow.creating_key=handoff.key.clone()
+    } else {
+        let _=flow.review.complete_pr_handoff(handoff.key,handoff.id,false,0,flow.creating.error)
+        flow.creating.close(mut c)
+    }
+}

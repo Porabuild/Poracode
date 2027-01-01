@@ -53,7 +53,7 @@ pub fn theme_section(s:Model,mut v:ui.View<Msg>,width:f32) {
         let cols:u64=if narrow {2} else {4}
         let gap=10.0f32
         let cell_w=std.f32.max(80.0,(width-gap*(cols-1).to_f32())/cols.to_f32())
-        let cell_h:f32=if compact(s.surface,v.width()) {99.0} else {100.0}
+        let cell_h=100.0f32
         let tracks:[ui.GridTrack;4]=[ui.GridTrack.fixed(cell_w),ui.GridTrack.fixed(cell_w),ui.GridTrack.fixed(cell_w),ui.GridTrack.fixed(cell_w)]
         v.grid("grid",ui.Box {gap},tracks[0..cols]) { mut v =>
             for i in 0..visible.len() {

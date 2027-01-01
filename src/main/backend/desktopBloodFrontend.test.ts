@@ -1271,6 +1271,103 @@ setTimeout(() => process.exit(2), 40);
     });
   });
 
+  it("multiplexes same-chunk ready, update actions and bounded settings until host loss", async () => {
+    const dir = createTempDir("poracode-bf-settings-");
+    stageBundle(dir);
+    const input = join(dir, "input.log");
+    const stub = join(dir, "client.cjs");
+    writeFileSync(
+      stub,
+      `
+const fs=require("node:fs");
+const rl=require("node:readline").createInterface({input:process.stdin});
+const log=${JSON.stringify(input)};
+const json=JSON.stringify;
+const action=json({type:"updateAction",action:"check"});
+const read=json({type:"privacy-v1",id:12,mutation:null});
+const picker=json({type:"picker-v1",id:14,change:null});
+rl.on("line",line=>{
+ const msg=JSON.parse(line);
+ if(msg.type==="bootstrap"){
+  process.stdout.write([
+   json({type:"ready",protocolVersion:1,pid:process.pid}),
+   action.padEnd(1025),action,
+   read.replace("12","11").padEnd(16385), read.padEnd(16384),
+   json({type:"picker-v1",id:13,change:null})
+  ].join("\\n")+"\\n");
+  return;
+ }
+ fs.appendFileSync(log,line+"\\n");
+ if(msg.type==="picker-v1"&&msg.id===0)process.stdout.write(picker.padEnd(2048)+"\\n");
+});
+rl.on("close",()=>process.exit(0));
+`,
+    );
+    const { spawner, calls, children } = createNodeStubSpawner(stub);
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+    const snapshot = { authorityId: "owner", revisions: {}, settings: { favoriteModels: [] } };
+    const first = Promise.withResolvers<typeof snapshot>();
+    const late = Promise.withResolvers<typeof snapshot>();
+    const read = vi
+      .fn<() => Promise<typeof snapshot>>()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(snapshot)
+      .mockReturnValue(late.promise);
+    const actions: string[] = [];
+    const replies = () =>
+      readFileSync(input, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { type: string; id: number; ok: boolean });
+    try {
+      const started = await controller.launch({
+        ownerLease: createFakeLease(),
+        rootDir: dir,
+        channel: "stable",
+        pairingUrl: "http://127.0.0.1:43210/#token=mock",
+        onUpdateAction: (action) => actions.push(action),
+        privacy: {
+          read,
+          mutate: async () => {
+            throw new Error("unexpected write");
+          },
+        },
+      });
+      expect(started.launched).toBe(true);
+      expect(calls[0]?.env?.PORACODE_BLOOD_PRIVACY_V1).toBe("1");
+      await vi.waitFor(() => expect(replies().map((r) => r.id)).toEqual([13, 12]));
+      expect(replies()[0]).toEqual({ type: "picker-v1", id: 13, ok: false });
+      expect(replies()[1]).toMatchObject({ type: "privacy-v1", id: 12, ok: true });
+      first.resolve(snapshot);
+      await vi.waitFor(() => expect(replies().map((r) => r.id)).toEqual([13, 12, 0, 14]));
+      expect(actions).toEqual(["check"]);
+      const pipe = children[0]!.stdout!;
+      pipe.emit("data", '{"type":"privacy-v1","id":15,"mutation":null}\n');
+      expect(read).toHaveBeenCalledTimes(4);
+      controller.hostExited();
+      pipe.emit(
+        "data",
+        '{"type":"privacy-v1","id":16,"mutation":null}\n{"type":"updateAction","action":"download"}\n',
+      );
+      late.resolve(snapshot);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(read).toHaveBeenCalledTimes(4);
+      expect(actions).toEqual(["check"]);
+      expect(replies().map((r) => r.id)).toEqual([13, 12, 0, 14]);
+    } finally {
+      first.resolve(snapshot);
+      late.resolve(snapshot);
+      await controller.dispose();
+    }
+  });
+
   it.each([false, true])(
     "delivers private bootstrap and ignores invalid optional status (invalid=%s)",
     async (invalid) => {
@@ -1339,6 +1436,7 @@ setInterval(() => {}, 10000);
       expect(result.launched).toBe(true);
       expect(controller.isActive).toBe(true);
 
+      expect(calls[0]?.env?.PORACODE_BLOOD_PRIVACY_V1).toBe("0");
       // pairingUrl must NEVER leak into argv or environment variables.
       expect(calls).toHaveLength(1);
       expect(calls[0]!.args.join(" ")).not.toContain("private-single-use-secret");

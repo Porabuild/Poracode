@@ -109,6 +109,7 @@ pub struct SideList {
     pub tip: SideTip = SideTip {}
     /// The control under the pointer or the focus, for what opens beside it.
     pub hot: ui.Id = ui.Id.none()
+    pub list_anchor:ui.Rect=ui.Rect.zero()
     pub hot_rect: ui.Rect = ui.Rect.zero()
     /// How tall the whole list is, since Done takes at most half of it.
     pub room: f32 = 0.0

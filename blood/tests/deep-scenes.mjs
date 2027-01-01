@@ -71,6 +71,10 @@ async function reference(page, scene, readyPR, thread, newsTip) {
       await click("Hide sidebar");
       await button(page, "Show sidebar").waitFor({ timeout });
     } else if (scene.startsWith("cmdk")) {
+      // The previous renderer can retain a fading dialog after Escape.
+      await page
+        .getByPlaceholder(/Search threads, commands/u)
+        .waitFor({ state: "detached", timeout });
       await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
       const query = page.getByPlaceholder(/Search threads, commands/u);
       await query.waitFor({ timeout });
@@ -186,9 +190,34 @@ async function captureReference(job, p, probe) {
       await page.mouse.move(x, y);
       await page.waitForTimeout(180);
     }
+    if (scene.startsWith("cmdk")) {
+      // Playwright's visible state includes opacity-zero elements. Wait for
+      // the actual dialog to paint before capturing the frame and its tree.
+      await page.waitForFunction(
+        () => {
+          const dialog = document.querySelector('[role="dialog"][aria-label="Search"]');
+          const result = dialog?.querySelector('[role="option"]');
+          return (
+            result?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+            !result.closest('[inert], [aria-hidden="true"]')
+          );
+        },
+        undefined,
+        { timeout },
+      );
+    }
     await page.screenshot({ path: ref });
     p.hints = await captureLayout(page);
     await captureControls(page, ref, true);
+    if (scene.startsWith("cmdk")) {
+      const field = page.getByPlaceholder(/Search threads, commands/u);
+      assert.ok(await field.isVisible(), "Command palette closed during capture");
+      assert.equal(await field.inputValue(), scene === "cmdk-query" ? "settings" : "");
+      assert.ok(
+        (await readTree(ref)).some((control) => control.role === "option"),
+        "Missing palette results",
+      );
+    }
     if (scene.startsWith("mcp-editor-") && scene !== "mcp-editor-env") {
       // The Scope menu makes the rest of the modal inert. Retain the
       // visible bounds of the two painted footer actions separately.
@@ -211,16 +240,23 @@ async function captureReference(job, p, probe) {
     await page.screenshot({ path: join(dir, "reference-failure.png") });
     throw error;
   } finally {
-    await page.keyboard.press("Escape");
     if (scene.startsWith("mcp-editor-")) {
-      const field = page.getByRole("textbox", { name: "MCP server name", exact: true });
+      // The Scope menu makes the editor inert. Escape it first and wait
+      // for its portal to unmount before cancelling the parent dialog.
+      const option = page.getByRole("menuitemradio", { name: "Global", includeHidden: true });
+      if (await option.isVisible()) {
+        await page.keyboard.press("Escape");
+        await option.waitFor({ state: "detached", timeout });
+      }
+      const title = page.getByText("New MCP server", { exact: true });
+      if (await title.isVisible()) await button(page, "Cancel").click({ timeout });
+      await title.waitFor({ state: "detached", timeout });
+    } else {
       await page.keyboard.press("Escape");
-      await field.waitFor({ state: "hidden", timeout });
-    }
-    if (scene.startsWith("cmdk")) {
-      const search = page.getByPlaceholder(/Search threads, commands/u);
-      if (await search.isVisible()) await page.keyboard.press("Escape");
-      await search.waitFor({ state: "hidden", timeout });
+      if (scene.startsWith("cmdk")) {
+        const search = page.getByPlaceholder(/Search threads, commands/u);
+        await search.waitFor({ state: "detached", timeout });
+      }
     }
     if (scene === "sidebar-collapsed" && (await button(page, "Show sidebar").isVisible()))
       await button(page, "Show sidebar").click({ timeout });

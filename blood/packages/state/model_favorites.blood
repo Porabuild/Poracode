@@ -1,0 +1,58 @@
+namespace state
+
+/// Favorites are device preferences. Keep unknown fields on every other
+/// entry, including selections for runtimes absent from this host.
+pub struct ModelFavorite {
+    pub provider:str
+    pub model:str
+    pub presentation:str
+    pub runtime:str
+    raw:str
+}
+
+pub fn read_favorites(settings:str) -> Vec<ModelFavorite> fails {std.json.Bad} {
+    let list:Vec<ModelFavorite>=[]
+    let row=std.json.Cursor.new(settings)
+    let .Some(entries)=row.opt_field("favoriteModels")? else {return move list}
+    while entries.next_elem()? is .Some(entry) {
+        list.push(ModelFavorite {
+            provider:entry.field("agentKind")?.as_str()?
+            model:entry.field("modelId")?.as_str()?
+            presentation:entry.str_or("presentationMode","terminal")?
+            runtime:entry.str_or("runtimeVariant","")?
+            raw:std.text.from_utf8_slice(entry.raw()?)??""
+        })
+    }
+    move list
+}
+
+@budget(max_heap_allocs:0)
+pub fn Preferences.favorite(p:Preferences,provider:str,model:str,presentation:str,runtime:str) -> bool {
+    for entry in p.favorites {
+        if entry.provider==provider && entry.model==model && entry.presentation==presentation && entry.runtime==runtime {return true}
+    }
+    false
+}
+
+pub fn Preferences.toggle_favorite(mut p:Preferences,mut c:Connection,slot:Slot,revision:u64,epoch:u64) -> bool {
+    if revision!=p.revision || c.epoch!=epoch || p.pending || p.favorites_invalid || c.awaiting_baseline() {return false}
+    let .Some(choice)=c.selection(slot) else {return false}
+    let value="["
+    let remove=false
+    for entry in p.favorites {
+        if entry.provider==choice.provider && entry.model==choice.model &&
+            entry.presentation==choice.presentation && entry.runtime==choice.runtime {
+            remove=true
+            continue
+        }
+        if value.len()>1 {value.push(",")}
+        value.push(entry.raw)
+    }
+    if !remove {
+        if value.len()>1 {value.push(",")}
+        let variant=if choice.runtime.is_empty() {""} else {",\"runtimeVariant\":${std.json.encode(choice.runtime)}"}
+        value.push("{\"agentKind\":${std.json.encode(choice.provider)},\"modelId\":${std.json.encode(choice.model)},\"presentationMode\":${std.json.encode(choice.presentation)}$variant}")
+    }
+    value.push("]")
+    p.start(mut c,"favoriteModels",value)
+}

@@ -192,3 +192,17 @@ test "isolated kit routes only current textarea revisions to its typed form owne
     assert model.kit_open(KitSpec {scene:"kit-inputs",disabled:true},1280.0)
     assert !model.edit_document(id,edit) && model.kit.area.value().is_empty()
 }
+
+test "isolated kit multiline Geist fields center the first line without shrinking three rows" {
+    let model=for_platform(.Desktop,true,"darwin")
+    model.appearance_ui.faces=1u16<<ui.FACE_REGULAR
+    assert model.kit_open(KitSpec {scene:"kit-inputs",dark:true},1280.0)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let path="kit/inputs/form/description/field"
+    let .Some(area)=h.find(path) else {assert false;return}
+    let d=h.scene.slab.v.decl
+    let .Some(index)=d.find(poraui.scene.id(path)) else {assert false;return}
+    let pad=d.pad[index.to_u64()]
+    assert pad.top==9.0 && pad.bottom==7.0 && area.h-pad.top-pad.bottom==60.0
+}

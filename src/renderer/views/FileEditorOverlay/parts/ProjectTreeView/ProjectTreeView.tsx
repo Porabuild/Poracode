@@ -225,14 +225,11 @@ export function ProjectTreeView(props: {
               props.compact ? "pt-1" : "pt-0"
             }`}
           >
-            <div
-              data-poracode-find-scope="tree"
-              className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-3xl bg-[color-mix(in_oklab,var(--foreground)_4%,transparent)] px-2.5 text-muted transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] hover:text-foreground focus-within:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)] focus-within:text-foreground"
-            >
-              <Search className="size-3.5 shrink-0 text-muted/80" />
+            <div data-poracode-find-scope="tree" className="poracode-search-field flex-1">
+              <Search aria-hidden="true" />
               <input
                 ref={searchInputRef}
-                className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted/80"
+                className="poracode-borderless-field"
                 placeholder={t`Search files`}
                 value={tree.searchQuery}
                 onChange={(event) => tree.setSearchQuery(event.target.value)}
@@ -483,12 +480,12 @@ function SearchResultRow(props: { entry: ProjectTreeEntry; onOpen: () => void })
     <button
       data-selected={isSelected ? "true" : undefined}
       data-open={isOpenInTab ? "true" : undefined}
-      className={`poracode-project-tree-search-row flex w-full items-center gap-1.5 rounded-3xl px-2 py-0.5 text-left text-sm text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground ${
+      className={`poracode-project-tree-search-row flex w-full items-center gap-1.5 rounded-3xl px-2 py-0.5 text-left text-sm transition-colors ${
         isSelected
           ? "bg-[var(--row-active)] text-foreground"
           : isOpenInTab
             ? "bg-[var(--row-hover)] text-foreground"
-            : ""
+            : "text-muted hover:bg-[var(--row-hover)] hover:text-foreground"
       }`}
       onClick={props.onOpen}
       title={entry.path}

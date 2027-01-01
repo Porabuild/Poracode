@@ -187,7 +187,13 @@ fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,description:view str
             dialog_title(mut v,title,t,text,lift+center)
         }
         if spec.close_button {
-            let close=poraui.theme.Theme {muted:poraui.core.rgba32(s.appearance_ui.css.view().paint.modal_close),..t}
+            let paint=s.appearance_ui.css.view().paint
+            let hovered=!locked && v.is_hovered(v.scope_id().child("close").child("action"))
+            let close=poraui.theme.Theme {
+                muted:if hovered {t.foreground} else {poraui.core.rgba32(paint.modal_close)},
+                default_hover:.Some(css_over(t.overlay,poraui.core.rgba32(paint.row_hover))),
+                surface_secondary:css_over(t.overlay,poraui.core.rgba32(paint.ghost_button_bg_pressed)),..t
+            }
             action(mut v,"close",s.catalog.text("Close"),"",close,ActionStyle {
                 icon:.Some(.X),height:side,width:side,center:true,label:false,inset:0.0,muted:true,
                 glyph:m.modal_close_glyph,radius:std.f32.min(side*0.5,m.modal_close_radius),disabled:locked

@@ -38,7 +38,27 @@ priv fn bundled_figures(root:str,face:u8) -> str {
     local_path(local_path(root,"fonts"),file)
 }
 
-priv const BUNDLED_FACES:u16=127u16 | (47u16<<ui_app.TABULAR_OFFSET)
+fn editor_family() -> str {
+    match std.os.target() {.MacOs=>"Menlo",.Windows=>"Consolas",_=>"monospace"}
+}
+
+fn heading_font(root:str) -> str {
+    local_path(local_path(root,"fonts"),"TrackedHeading.ttf")
+}
+
+fn preview_font(root:str) -> str {
+    local_path(local_path(root,"fonts"),"PreviewOblique.ttf")
+}
+
+priv const BUNDLED_FIGURES:u16=47u16<<ui_app.TABULAR_OFFSET
+priv const BUNDLED_FACES:u16=127u16 | BUNDLED_FIGURES | ui_app.HEADING_MASK | ui_app.EDITOR_PREVIEW_MASK | ui_app.EDITOR_SOURCE_MASK
+
+// Only an unavailable requested family falls back to the packaged cuts.
+// An explicit system preference uses the renderer's unregistered slots.
+priv fn bundled_fallback(root:str,face:u8,name:str,installed:bool) -> str {
+    if installed || name==protocol.SYSTEM_UI_FONT {return ""}
+    bundled_face(root,face)
+}
 
 priv fn install_families(mut window:ui.Window,settings:state.Appearance,root:str) -> u16 needs {ui.WindowHost} {
     let mask=0u16
@@ -46,20 +66,27 @@ priv fn install_families(mut window:ui.Window,settings:state.Appearance,root:str
         let face=i.to_u8()
         let mono=face==ui.FACE_MONO || face==ui.FACE_TABULAR_MONO
         let name=if mono {settings.code_font.trim()} else {settings.ui_font.trim()}
-        if name==protocol.SYSTEM_UI_FONT {continue}
         let weight=if face<=ui.FACE_BOLD {face} else {0u8}
         let slot=ui.FACE_USER+face
-        if safe_family(name) && window.font(slot,name,weight) {
-            mask=mask | (1u16<<face)
-            continue
-        }
-        let path=bundled_face(root,face)
+        let installed=safe_family(name) && window.font(slot,name,weight)
+        if installed {mask=mask | (1u16<<face)}
+        let path=bundled_fallback(root,face,name,installed)
         if path.is_empty() || !window.font(slot,path,0) {continue}
         mask=mask | (1u16<<face)
+        // Alternate cuts must follow their bundled base, never a system or custom family.
+        if face==ui.FACE_MEDIUM && window.font(ui_app.EDITOR_PREVIEW_FACE,preview_font(root),0) {
+            mask=mask | ui_app.EDITOR_PREVIEW_MASK
+        }
+        if face==ui.FACE_SEMIBOLD && window.font(ui_app.HEADING_FACE,heading_font(root),0) {
+            mask=mask | ui_app.HEADING_MASK
+        }
         let figures=bundled_figures(root,face)
         if !figures.is_empty() && window.font(slot+ui_app.TABULAR_OFFSET,figures,0) {
             mask=mask | (1u16<<(face+ui_app.TABULAR_OFFSET))
         }
+    }
+    if settings.code_font.trim_view().is_empty() && window.font(ui_app.EDITOR_SOURCE_FACE,editor_family(),0) {
+        mask=mask | ui_app.EDITOR_SOURCE_MASK
     }
     mask
 }
@@ -74,12 +101,21 @@ test "only packaged faces use file paths and each UI weight selects its own stat
         assert !safe_family(path)
         assert !safe_family(paths[i])
         let digits=bundled_figures(root,i.to_u8())
-        assert !digits.is_empty()==((BUNDLED_FACES & (1u16<<(i.to_u8()+ui_app.TABULAR_OFFSET)))!=0)
+        assert !digits.is_empty()==((BUNDLED_FIGURES & (1u16<<(i.to_u8()+ui_app.TABULAR_OFFSET)))!=0)
         if !digits.is_empty() {
             assert digits==path.replace("Geist","TableFigures")
             assert !safe_family(digits)
         }
     }
+    assert (BUNDLED_FIGURES & (ui_app.HEADING_MASK | ui_app.EDITOR_PREVIEW_MASK | ui_app.EDITOR_SOURCE_MASK))==0
+    assert (BUNDLED_FACES & ui_app.EDITOR_PREVIEW_MASK)!=0
+    for face in [ui.FACE_MEDIUM,ui.FACE_SEMIBOLD] {
+        assert bundled_fallback(root,face,protocol.SYSTEM_UI_FONT,false).is_empty()
+        assert bundled_fallback(root,face,"Custom",true).is_empty()
+        assert bundled_fallback(root,face,"Missing",false)==bundled_face(root,face)
+    }
+    assert bundled_fallback(root,ui.FACE_MEDIUM,"",false)==local_path(local_path(root,"fonts"),"Geist-500.ttf")
+    assert !safe_family(heading_font(root)) && !safe_family(preview_font(root)) && safe_family(editor_family())
     assert bundled_face("",ui.FACE_REGULAR).is_empty()
     assert !safe_family("system") && safe_family("Geist")
 }

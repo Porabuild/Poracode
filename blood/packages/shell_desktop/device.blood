@@ -10,6 +10,7 @@ priv enum DeviceJob {
     Fonts {request:u64}
     ReadMarker { value:str }
     SavePanelSplit { percent:f64 }
+    Privacy {id:u64,change:str}
     Preference { revision:u64,change:str }
     Preview {id:u32,size:u64,quick:bool}
     Picture {source:ui_app.PictureSource,lease:u64,serial:u64,base64:str}
@@ -148,6 +149,9 @@ priv fn device_worker(window:u64,base:str,watch:transport_native.Observer,local:
             }
             .Learning(job)=>{
                 if !jobs.is_closed() {let _=emit(window,out,read_learning(control,job))}
+            }
+            .Privacy {id,change}=>{
+                let _=emit(window,out,privacy_job(control,id,change))
             }
             .Preference {revision,change}=>{
                 let _ = emit(window,out,update_preferences(control,revision,change))

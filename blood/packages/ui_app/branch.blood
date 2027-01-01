@@ -177,6 +177,7 @@ priv fn sync_options(s: Model, mut v: ui.View<Msg>) {
 
 pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
+    if s.git.dialog==.CommitOptions {commit_options(s,mut v);return}
     if s.git.dialog == .FileActions || s.git.dialog == .GroupActions ||
         s.git.dialog == .RevertFile || s.git.dialog == .RevertGroup {
         change_actions(s, mut v)

@@ -125,6 +125,7 @@ pub enum Msg {
     Checkout(CheckoutMsg)
     Show { menu: Menu }
     Search { filter: str }
+    FavoriteModel {slot:state.Slot,revision:u64,epoch:u64}
     Choose { slot: state.Slot }
     ChatMode { chat: bool, revision:u64 }
     PresentationTab

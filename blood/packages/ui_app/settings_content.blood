@@ -210,16 +210,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
         setting(s,mut v,i,width)
     }
     if d.active=="changelog" { release_history(s,mut v);return }
-    if d.active=="agentsGeneral" {
-        for i in 0..d.pages.len() {
-            let row=d.pages[i]
-            if row.agent.is_none() {continue}
-            v.col_ix(i,ui.Box {}) {mut v=>
-                action(mut v,"open",row.label,row.label,t,ActionStyle {icon:.Some(.Bot),trailing:.Some(.ChevronRight)},
-                    .Options(.Select {index:i,generation:d.generation}))
-            }
-        }
-    }
+    if d.active=="agentsGeneral" {agent_rows(s,mut v,t);return}
     if d.index(d.active) is .Some(page) && d.pages[page].agent is .Some(i) { agent_options(s,mut v,i) }
 }
 
@@ -296,43 +287,6 @@ priv fn news_preferences(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
                     .Options(.Commit {index:i,revision,target:0}))
             }
             shown+=1
-        }
-    }
-}
-
-priv fn privacy_row_msg(s:Model,field:str) -> Msg {
-    for i in 0..s.form.rows.len() {
-        if s.form.rows[i].field==field {
-            return .Options(.Commit {index:i,revision:s.form.revision,target:0})
-        }
-    }
-    .Options(.Cancel)
-}
-
-priv fn privacy_settings_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
-    let local=std.json.Cursor.new(s.prefs.local)
-    let st=state.PrivacySettingsState {
-        product_analytics:local.bool_or("productAnalytics",false)??false
-        crash_reports:local.bool_or("crashReports",false)??false
-        native_crash_dumps:local.bool_or("nativeCrashDumps",false)??false
-        consent_decided:local.bool_or("consentDecided",false)??false
-        hard_disabled:false
-    }
-    let phone=compact(s.surface,v.width())
-    v.col("privacy",ui.Box {gap:8.0,w:.Fill}) {mut v=>
-        section_heading(s,mut v,"heading","Privacy")
-        poraui.text(mut v,"desc",state.PrivacySettingsState.page_description(s.catalog),t,poraui.Text {size:12.0,muted:true,width:.Fill})
-        if st.hard_disabled_notice(s.catalog) is .Some(notice) {
-            poraui.text(mut v,"hard-off",notice,t,poraui.Text {size:12.0,muted:true,width:.Fill})
-        }
-        scoped_setting_row(s,mut v,"analytics",s.catalog.text("Product analytics"),state.PrivacySettingsState.analytics_description(s.catalog),phone,false) {mut v=>
-            app_switch(s,mut v,"toggle",s.catalog.text("Product analytics"),st.product_analytics,t,poraui.Choice {compact:true,disabled:st.analytics_disabled()},privacy_row_msg(s,"productAnalytics"))
-        }
-        scoped_setting_row(s,mut v,"crash-reports",s.catalog.text("Crash reports"),s.catalog.text("Send error reports to Sentry."),phone,false) {mut v=>
-            app_switch(s,mut v,"toggle",s.catalog.text("Crash reports"),st.crash_reports,t,poraui.Choice {compact:true,disabled:st.crash_reports_disabled()},privacy_row_msg(s,"crashReports"))
-        }
-        scoped_setting_row(s,mut v,"native-dumps",s.catalog.text("Include native crash dumps"),st.native_dumps_description(s.catalog),phone,false) {mut v=>
-            app_switch(s,mut v,"toggle",s.catalog.text("Include native crash dumps"),st.native_crash_dumps,t,poraui.Choice {compact:true,disabled:st.native_dumps_disabled()},privacy_row_msg(s,"nativeCrashDumps"))
         }
     }
 }

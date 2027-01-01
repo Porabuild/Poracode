@@ -6,6 +6,7 @@ import {
   consumeTopMobileBackHandler,
   resetMobileBackHandlersForTest,
 } from "@/renderer/components/common/mobileSheetStack";
+import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { useProjectTreeStore } from "@/renderer/state/projectTreeStore";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { TreeEntryRow } from "./parts/TreeEntryRow";
@@ -84,6 +85,21 @@ function installVisualViewport() {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
   Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
   return viewport;
+}
+
+function treeRowProps() {
+  return {
+    canReveal: false,
+    depth: 0,
+    draft: null,
+    setDraft: vi.fn<() => void>(),
+    onSelectFile: vi.fn<(path: string) => void>(),
+    onToggleDirectory: vi.fn<(path: string) => void>(),
+    onEntryAction: vi.fn<() => void>(),
+    onMovePath: vi.fn<() => Promise<void>>(async () => {}),
+    onHandleRename: vi.fn<() => Promise<void>>(async () => {}),
+    onHandleCreate: vi.fn<() => Promise<void>>(async () => {}),
+  };
 }
 
 function renderCompactTree() {
@@ -178,6 +194,25 @@ describe("ProjectTreeView compact search", () => {
     expect(tree.setSearchQuery).toHaveBeenCalledWith("");
   });
 
+  it("uses only the foreground utility for selected and open files", () => {
+    const path = "note.txt";
+    const original = useFileEditorStore.getState();
+    try {
+      useFileEditorStore.setState({ tabs: [path], activePath: path });
+      render(<TreeEntryRow {...treeRowProps()} entry={{ path, name: path, type: "file" }} />);
+      const row = screen.getByRole("button", { name: path });
+      expect(row).toHaveClass("text-foreground", "bg-[var(--row-active)]");
+      expect(row).not.toHaveClass("text-muted");
+      act(() => useFileEditorStore.setState({ activePath: null }));
+      expect(row).toHaveClass("text-foreground", "bg-[var(--row-hover)]");
+      expect(row).not.toHaveClass("text-muted");
+      act(() => useFileEditorStore.setState({ tabs: [] }));
+      expect(row).toHaveClass("text-muted", "hover:text-foreground");
+    } finally {
+      act(() => useFileEditorStore.setState(original));
+    }
+  });
+
   it("omits folder chevrons on compact rows while preserving desktop chevrons", () => {
     const dirEntry = {
       name: "src",
@@ -185,19 +220,7 @@ describe("ProjectTreeView compact search", () => {
       type: "directory" as const,
       hasChildren: true,
     };
-    const commonProps = {
-      entry: dirEntry,
-      canReveal: false,
-      depth: 0,
-      draft: null,
-      setDraft: vi.fn<() => void>(),
-      onSelectFile: vi.fn<(path: string) => void>(),
-      onToggleDirectory: vi.fn<(path: string) => void>(),
-      onEntryAction: vi.fn<() => void>(),
-      onMovePath: vi.fn<() => Promise<void>>(async () => {}),
-      onHandleRename: vi.fn<() => Promise<void>>(async () => {}),
-      onHandleCreate: vi.fn<() => Promise<void>>(async () => {}),
-    };
+    const commonProps = { ...treeRowProps(), entry: dirEntry };
 
     const { rerender, container } = render(<TreeEntryRow {...commonProps} compact />);
     expect(container.querySelector(".lucide-chevron-right")).toBeNull();

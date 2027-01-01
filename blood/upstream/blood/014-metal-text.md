@@ -6,7 +6,7 @@ Version `0.0.28` · Platforms macOS Metal · Status Observed ([#3504](https://gi
 
 ## Root cause
 
-The [native glyph atlas](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/mac/metal_mac.m#L2929) disables Core Graphics font smoothing for monochrome masks. This is a plausible contributor to lighter stems than Chromium at the same Geist 400 and 500 weights.
+The [native glyph atlas](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/mac/metal_mac.m#L2929) disables Core Graphics font smoothing for monochrome masks. This leaves lighter stems than Chromium at the same Geist and Menlo weights. On a 2× grayscale Core Graphics bitmap the same 13 pt Menlo sample covered 831 equivalent pixels with smoothing disabled and 1,106 with system smoothing allowed.
 
 ## Minimal repro
 
@@ -20,10 +20,11 @@ Evaluate system smoothing and glyph-mask coverage in the Metal text backend at t
 
 <!-- sites -->
 
-- [`scripts/desktop_fonts.py`](../../scripts/desktop_fonts.py) — Keep the authored weights while the Metal atlas renders slightly thinner stems.
+- [`packages/shell_desktop/metal_text.c`](../../packages/shell_desktop/metal_text.c) — Allow system smoothing on the grayscale atlas without changing glyph advances.
+- [`scripts/blood-cc`](../../scripts/blood-cc) — Restore system smoothing on the pinned Metal atlas, leaving the package cache untouched.
 
 <!-- /sites -->
 
 ## Cleanup and verification
 
-No synthetic weights or offsets. Recheck the same captures after an engine update and retire the observation when the difference disappears.
+Remove the compile flag and its local Core Graphics adapter once the Metal backend respects the system smoothing setting. Compare the same kit captures and the editor in both themes. Keep the authored font weights, advances and caret geometry.

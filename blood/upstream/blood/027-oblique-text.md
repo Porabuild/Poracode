@@ -20,8 +20,10 @@ Add an oblique flag to `ui.Font`. Use an italic face when the family has one and
 
 <!-- sites -->
 
+- [`packages/ui_app/editor_surface.blood`](../../packages/ui_app/editor_surface.blood) — Use the slanted face only for the replaceable tab, including while inactive.
 - [`packages/ui_app/note_view.blood`](../../packages/ui_app/note_view.blood) — note_marker stays upright until fonts can be slanted.
 - [`packages/ui_app/thought_row.blood`](../../packages/ui_app/thought_row.blood) — thought_row stays upright until fonts can be slanted.
+- [`scripts/desktop_fonts.py`](../../scripts/desktop_fonts.py) — Stage an oblique Geist Medium for replaceable editor tabs.
 
 <!-- /sites -->
 

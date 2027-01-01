@@ -107,3 +107,75 @@ test "desktop commit accepts multiline text and one keyboard submission while pr
         assert h.model.git.commit_doc.value()=="First 🌱\nSecond" && h.model.connection.take().is_none()
     }
 }
+
+test "desktop revert confirms the actual file, cancels cleanly and fences replacement rows" {
+    let model=provide {std.sys.Host} {review_fixture(.Desktop)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    let trigger="surface/workspace/git/review/files/changes/#0/bar/revert/action"
+    assert h.click(trigger)
+    h.redraw()
+    let modal="surface/revert/place/panel"
+    assert h.model.git.dialog==.RevertFile && h.find("$modal/path").is_some()
+    assert h.model.connection.take().is_none()
+    h.key(.Escape)
+    h.redraw()
+    assert h.model.git.dialog==.Closed && h.model.connection.take().is_none()
+    assert h.click(trigger)
+    h.model.git.repo.revision+=1
+    h.model.refresh_repository()
+    assert h.model.git.dialog==.Closed && h.model.git.subject.is_none()
+    h.model.repository_action(.ConfirmRevert)
+    assert h.model.connection.take().is_none()
+    h.redraw()
+    assert h.click(trigger)
+    h.model.repository_action(.ConfirmRevert)
+    let .Some(req)=h.model.connection.take() else {assert false;return}
+    assert protocol.call_name(req.body)?=="gitRevert"
+    assert std.json.Cursor.new(req.body).field("payload")?.field("filePath")?.as_str()?=="lib/example.ts"
+    h.model.repository_action(.ConfirmRevert)
+    assert h.model.connection.take().is_none()
+}
+
+test "More commit options validates the checkout and dispatches a single commit before push" {
+    let model=provide {std.sys.Host} {review_fixture(.Desktop)?}
+    model.git.repo.snapshot.status.has_remote=true
+    model.git.repo.snapshot.status.branch="topic"
+    model.git.repo.snapshot.main="main"
+    model.git.commit_doc=poraui.TextAreaState.new("Ship changes")
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    let root="surface/workspace/git/review/commit-group"
+    assert h.click("$root/more/action")
+    h.redraw()
+    assert h.model.connection.take().is_none()
+    let panel="surface/git-dialog/place/panel"
+    let _=h.settle(200)
+    assert h.find("$panel/commit-push-pr/action").is_some()
+    h.model.git.repo.revision+=1
+    assert h.click("$panel/commit-push/action")
+    assert h.model.connection.take().is_none()
+    assert h.model.git.dialog==.Closed
+    h.redraw()
+    let _=h.settle(200)
+    assert h.click("$root/more/action")
+    h.redraw()
+    let _=h.settle(200)
+    assert h.click("$panel/commit-push/action")
+    let .Some(req)=h.model.connection.take() else {assert false;return}
+    assert protocol.call_name(req.body)?=="gitCommit"
+    assert std.json.Cursor.new(req.body).field("payload")?.field("message")?.as_str()?=="Ship changes"
+    assert primary_commit(h.model,commit_availability(h.model))==.CommitPush && !can_commit(h.model)
+    assert review_busy(h.model) && review_flow_busy(h.model)
+    let id=poraui.scene.id("surface/workspace/git/review/entry/message")
+    let edit=ui.FieldChange {operation:.Type,text:"IME",selection:ui.doc.Selection {anchor:0,caret:0}}
+    assert !h.model.edit_document(id,edit) && h.model.git.commit_doc.value()=="Ship changes"
+    h.model.repository_action(.StageAll(true))
+    h.model.repository_action(.ToggleFile(FileSlot {revision:h.model.git.repo.revision,index:0,staged:false}))
+    h.model.repository_action(.Commit)
+    assert h.model.connection.take().is_none()
+    assert h.model.connection.accept(req,409,r#"{"code":"conflict"}"#,"")
+    h.model.reconcile()
+    assert h.model.git.commit_doc.value()=="Ship changes"
+    assert h.model.connection.take().is_none()
+}

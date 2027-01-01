@@ -43,13 +43,22 @@ priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:poraui.theme.Theme,
         let edge_base=if clear {t.surface} else {fill}
         style.bg=.Some(if clear {ui.Color.clear()} else {poraui.ink(fill)})
         style.hover_bg=style.bg
-        let pressed_fill=if clear || plain || spec.disabled {fill} else {css_over(fill,poraui.core.with_alpha(t.foreground,0.03))}
+        let tint=poraui.core.with_alpha(t.foreground,0.03)
+        let pressed_fill=if clear || plain || spec.disabled {fill}
+            else if fill.a>=1.0 {css_over(fill,tint)}
+            else if t.background.a<1.0 {
+                // Combine the CSS washes before solving for the translucent sidebar.
+                glass_overlay(t.background,srgb_over_target(poraui.core.rgba32(p.field_background),tint))
+            } else {fill}
         style.pressed_bg=.Some(if clear {ui.Color.clear()} else {poraui.ink(pressed_fill)})
         let edge=if plain || spec.disabled {edge_base} else {css_over(edge_base,poraui.core.rgba32(p.field_edge_hover))}
-        style.border=.Some(if clear {ui.Color.clear()} else {poraui.ink(fill)})
-        style.hover_border=.Some(if clear && (plain || spec.disabled) {ui.Color.clear()} else {poraui.ink(edge)})
+        let borderless=plain || spec.icon==.Some(.Search)
+        style.border=.Some(if borderless || fill.a<1.0 {ui.Color.clear()} else {poraui.ink(fill)})
+        style.hover_border=.Some(if borderless || (spec.disabled && fill.a<1.0) {ui.Color.clear()} else {poraui.ink(edge)})
+        // A text field can retain logical focus after a pointer release.
+        // Leave the perimeter at rest and use the field fill for focus.
         style.pressed_border=style.border
-        style.border_w=if plain {0.0} else {m.card_border}
+        style.border_w=if borderless {0.0} else {m.card_border}
         style.focus_for=ui.Id.none()
     }
     v.decl.pad[i]=inset
@@ -108,8 +117,21 @@ pub fn app_input(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui
     let width=v.width()
     let m=control_metrics(s,width)
     let font=m.form_input
-    let theme=field_surface(s,mut v,t,font.size)
-    let h=input_height(s,width,spec.size)
+    let search=spec.icon==.Some(.Search)
+    let phone=compact(s.surface,width)
+    let search_font=if phone {16.0f32} else {14.0f32}
+    let field_theme=if search {
+        poraui.theme.Theme {field:poraui.core.rgba32(s.appearance_ui.css.view().paint.field_background),
+            field_placeholder:t.muted,field_radius:m.card_radius,
+            font_xs:search_font,font_md:search_font,..t}
+    } else {t}
+    let theme=field_surface(s,mut v,field_theme,if search {search_font} else {font.size})
+    // A native sidebar is translucent. Precompositing its field against
+    // the opaque document darkens the glass and drops the underlying tint.
+    if search && t.background.a<1.0 {
+        theme.field=glass_overlay(t.background,field_theme.field)
+    }
+    let h=if search && phone {44.0f32} else {input_height(s,width,spec.size)}
     if spec.min_height.is_finite() && spec.min_height>h {h=spec.min_height}
     let config=poraui.Input {min_height:h,..spec}
     let base=v.scope_id().child(key)
@@ -120,8 +142,15 @@ pub fn app_input(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui
         let inset=match spec.size {.Sm=>m.input_sm_inset,.Md=>m.input_md_inset,.Lg=>m.input_lg_inset}
         let pad=if spec.icon.is_some() || spec.clearable {original} else {ui.Insets.xy(inset,0.0)}
         let trailing=spec.clearable && !spec.disabled && !value.is_empty()
-        field_material(s,mut v,id,theme,config,pad,h,trailing)
+        if search {
+            let vertical=std.f32.max(original.top,(h-search_font-6.0)*0.5)
+            pad=ui.Insets {top:vertical,bottom:std.f32.max(original.bottom,vertical),..original}
+            if !trailing {pad=ui.Insets {left:36.0,right:10.0,..pad}}
+        }
+        let edit=if search && trailing {poraui.theme.Theme {field:poraui.core.with_alpha(theme.field,0.0),..theme}} else {theme}
+        field_material(s,mut v,id,edit,config,pad,h,trailing)
         if trailing {field_material(s,mut v,base,theme,config,ui.Insets.zero(),h)}
+        if search {control_height_at(mut v,base,h)}
     }
 }
 
@@ -171,7 +200,8 @@ fn sidebar_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:porau
     send:(move SearchChange)->Msg) {
     let owner=v.scope_id().child(key).child("edit")
     let field=poraui.Input {size:.Sm,icon:.Some(.Search),clearable:true}
-    app_input(s,mut v,key,label,value,t,field) {move next=>
+    let sidebar=poraui.theme.Theme {background:sidebar_row_base(s),..t}
+    app_input(s,mut v,key,label,value,sidebar,field) {move next=>
         let restore=if next.is_empty() {owner} else {ui.Id.none()}
         send(SearchChange {value:move next,restore})
     }
@@ -311,7 +341,17 @@ pub fn app_area(s:Model,mut v:ui.View<Msg>,key:str,label:str,area:poraui.TextAre
         }
         .Pass
     }
-    field_material(s,mut v,id,theme,spec,ui.Insets.xy(m.area_px,m.area_py),h)
+    // UPSTREAM(blood/native-line-inset): Center the first multiline Geist run within the CSS line box on Metal.
+    // The bundled hhea ascent and descent total 1300 units per 1000 em.
+    // Transfer half-leading from the bottom so the editable height is unchanged.
+    let inset=ui.Insets.xy(m.area_px,m.area_py)
+    if s.surface==.Desktop && s.platform=="darwin" && !options.mono && s.appearance.ui_font.trim_view().is_empty() &&
+        (s.appearance_ui.faces & (1u16<<ui.FACE_REGULAR))!=0 {
+        let half=std.f32.clamp((font.line_height-std.f32.round(font.size*1.3))*0.5,0.0,m.area_py)
+        inset.top+=half
+        inset.bottom-=half
+    }
+    field_material(s,mut v,id,theme,spec,inset,h)
     if options.mono && v.decl.find(id) is .Some(index) {
         let i=index.to_u64()
         let style=v.decl.styles[v.decl.style[i].to_u64()]

@@ -130,5 +130,5 @@ fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:poraui.theme.T
 fn rail_tooltip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let hint=s.rail_caption
     if !hint.visible || s.appearance_ui.phone || v.decl.find(hint.owner).is_none() {return}
-    sidebar_tooltip_text(s,mut v,rail_label(s,hint.item),hint.anchor,t)
+    sidebar_tooltip_text(s,mut v,rail_label(s,hint.item),hint.anchor,rail_caption_theme(s,t))
 }

@@ -5,6 +5,8 @@ const key = "poracode-shared-settings";
 const revertKey = "poracode-chat-checkpoint-revert-skip-confirm";
 const revertField = "skipRevertConfirm";
 const localFields = [
+  "favoriteModels",
+  "commitDefaultAction",
   "newsLineEnabled",
   "newsLineActivity",
   "dismissedPromotions",

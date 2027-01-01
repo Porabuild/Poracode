@@ -103,8 +103,9 @@ def fixture(root):
         entry+"\n    if !s.kit.spec.scene.is_empty() {return s.kit_document(id,change)}"))
     shutil.copyfile(KIT / "desktop/main.blood", root / "packages/shell_desktop/kit_entry.blood")
     entry = root / "packages/shell_desktop/main.blood"
-    entry.write_text(build.replace(entry.read_text(), "        launch() catch {",
-                                   '        if !std.os.args().contains("remote") || std.sys.Env.var("PORACODE_CAPTURE_SET").is_none() {return kit_main()}\n        launch() catch {'))
+    launch = "        let status=launch() catch {"
+    dispatch = '        if !std.os.args().contains("remote") || std.sys.Env.var("PORACODE_CAPTURE_SET").is_none() {return kit_main()}'
+    entry.write_text(build.replace(entry.read_text(), launch, dispatch + "\n" + launch))
     shutil.copyfile(KIT / "web/kit.blood", root / "packages/app_web/kit.blood")
 
 

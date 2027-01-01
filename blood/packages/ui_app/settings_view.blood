@@ -1,6 +1,7 @@
 namespace ui_app
 
 pub enum OptionsAction {
+    AgentRow {index:u64,generation:u64,which:AgentRowAction}
     Select { index:u64,generation:u64 }
     Search { query:str }
     Jump {hit:u64,generation:u64}
@@ -13,7 +14,8 @@ pub enum OptionsAction {
     Plugin {action:PluginAction}
     Runtime {frontend:bool,revision:u64,epoch:u64}
     FollowPanel {selected:bool}
-    Host, PrivacyPolicy, Support
+    Privacy {field:str,revision:u64}
+    Host, PrivacyPolicy, TelemetryDoc, ReloadPrivacy, Support
     OpenThread { index:u64 }
 }
 
@@ -48,6 +50,7 @@ fn Model.populate_options(mut s:Model) {
 priv fn Model.enter_section(mut s:Model) {
     s.populate_options()
     match s.directory.active {
+        "privacy"=>s.privacy_read()
         "plugins"=>s.update_plugins()
         "appearance"=>s.appearance_activate()
         "terminal"=>s.terminal_prefs_activate()
@@ -113,6 +116,7 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
     if s.page!=.Settings {return}
     if s.pin_selector.open {s.pin_selector.open=false;return}
     match action {
+        .AgentRow {index,generation,which}=>s.change_agent_row(index,generation,which)
         .Select { index,generation }=>{
             if generation!=s.directory.generation || index>=s.directory.pages.len() {return}
             let id=s.directory.pages[index].id.clone()
@@ -123,6 +127,9 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
             if id=="changelog" {s.releases.reload=true}
         }
         .Host=>if !s.connection.host_id.is_empty() {s.directory.paired=true;s.directory.detail=false}
+        .Privacy {field,revision}=>s.privacy_edit(field,revision)
+        .ReloadPrivacy=>s.privacy_read()
+        .TelemetryDoc=>s.directory.link=3
         .PrivacyPolicy=>s.directory.link=1
         .Support=>s.directory.link=2
         .Jump {hit,generation}=>{
@@ -191,6 +198,9 @@ priv fn option_icon(id:str) -> poraui.theme.IconName {
 priv fn settings_focus(anchor:str) -> ui.Id {
     let page=ui.Id.root().child("surface").child("settings").child("detail").child("page")
     match anchor {
+        "privacy.productAnalytics"=>page.child("privacy").child("rows").child("productAnalytics").child("toggle").child("action")
+        "privacy.crashReports"=>page.child("privacy").child("rows").child("crashReports").child("toggle").child("action")
+        "privacy.nativeCrashDumps"=>page.child("privacy").child("rows").child("nativeCrashDumps").child("toggle").child("action")
         "experimental.backend" | "experimental.frontend"=>page.child("runtimes").child("rows").child(anchor).child("toggle").child("action")
         "general.language" | "general.commitPrLanguage"=>page.child("language").child("rows").child(anchor).child("value").child("action")
         "general.defaultNewThread"=>page.child("workspace-interface").child("rows").child(anchor).child("value").child("action")
@@ -209,7 +219,7 @@ priv fn option_style(id:str) -> ActionStyle {
 }
 
 priv fn option_title(s:Model) -> view str from { s } {
-    if s.directory.index(s.directory.active) is .Some(i) {return s.directory.pages[i].label}
+    if s.directory.index(s.directory.active) is .Some(i) {return option_label(s,s.directory.pages[i])}
     s.catalog.text("Settings")
 }
 
@@ -221,23 +231,11 @@ priv fn option_label(s:Model,item:state.Destination) -> view str from {s,item} {
 priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
     let d=s.directory
     let base=settings_controls(s)
-    let t=poraui.theme.Theme {default:sidebar_row_active_color(s),..base}
+    let t=chrome_row_theme(s,base,true)
     let expanded=small || (d.expanded && !(s.surface==.Desktop && v.width()<890.0))
     if expanded {
-        let field=if s.surface==.Desktop {poraui.theme.Theme {field:poraui.core.with_alpha(t.background,0.0),field_border_width:0.0,field_radius:5.0,field_placeholder:t.muted,..t}}
-            else {poraui.theme.Theme {field:poraui.core.with_alpha(t.surface,0.0),field_border_width:0.0,field_radius:5.0,field_placeholder:t.muted,..t}}
-        sidebar_search(s,mut v,"search",s.catalog.text("Search settings"),d.filter_text,field) {move edit=>
+        sidebar_search(s,mut v,"search",s.catalog.text("Search settings"),d.filter_text,t) {move edit=>
             .QueryField {field:.Options,edit:move edit}
-        }
-        let search_edit=v.scope_id().child("search").child("edit")
-        if v.decl.find(search_edit) is .Some(index) {
-            let i=index.to_u64()
-            let st=v.decl.styles[v.decl.style[i].to_u64()]
-            let clear=ui.Color.clear()
-            st.bg=.Some(clear)
-            st.hover_bg=.Some(clear)
-            st.pressed_bg=.Some(clear)
-            v.decl.style[i]=v.decl.intern_style(index,st)
         }
     }
     v.scroll("sections",ui.Box { h:.Fill,gap:2.0 }) { mut v =>
@@ -266,16 +264,18 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
                 if start && expanded {
                     v.spacer("air",.Hug,.Fixed(if small {14.0} else if shown==0 {1.0} else {5.0}))
                     v.row("heading",ui.Box {pad:ui.Insets {left:8.0}}) {mut v=>
-                        poraui.text(mut v,"header",item.group,t,poraui.Text {size:10.0,line_height:16.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill})
+                        let color=srgb_over_ink(sidebar_row_base(s),poraui.core.with_alpha(t.muted,0.75))
+                        poraui.text(mut v,"header",item.group,t,poraui.Text {size:10.0,line_height:16.0,face:ui.FACE_SEMIBOLD,color:.Some(color),width:.Fill})
                     }
                 }
                 let text=option_label(s,item)
-                action(mut v,"open",text,text,t,ActionStyle {
+                let active=!small && (d.active==item.id || (item.id=="agentsGeneral" && (d.active=="acpRegistry" || d.active.starts_with("agents:"))))
+                chrome_nav_row(s,mut v,"open",text,text,t,ActionStyle {
                     trailing:if small {.Some(.ChevronRight)} else {.None}
-                    height:28.0,gap:8.0,muted:d.active!=item.id,active:!small && d.active==item.id
+                    height:28.0,gap:8.0,muted:!active,active
                     label:expanded,center:!expanded,glyph:16.0,size:if small {15.0} else {14.0}
-                    face:if d.active==item.id {ui.FACE_MEDIUM} else {ui.FACE_REGULAR},..option_style(item.id)
-                },.Options(.Select {index:i,generation:d.generation}))
+                    face:if active {ui.FACE_MEDIUM} else {ui.FACE_REGULAR},..option_style(item.id)
+                },true,.Options(.Select {index:i,generation:d.generation}))
             }
             last=i
             shown+=1
@@ -303,15 +303,13 @@ priv fn options_header(s:Model,mut v:ui.View<Msg>,small:bool,root:bool) {
         }
         return
     }
-    let expanded=s.directory.expanded && !(s.surface==.Desktop && v.width()<890.0)
-    v.row("header",ui.Box {h:.Fixed(32.0),align:.Center,pad:ui.Insets {left:if s.surface==.Desktop {78.0} else {0.0}}}) {mut v=>
-        if expanded {
-            let style=s.appearance_ui.css.view().metrics.heading
-            let font=ui.Font {size_pt:style.size,line_height:style.line_height,letter_spacing:style.tracking,
-                face:ui.FACE_SEMIBOLD,explicit_face:true}
-            v.text_box("title",s.directory.heading,.Fill,.Fixed(style.line_height),
-                v.style(ui.Style {font,color:.Some(poraui.ink(t.muted)),text_trim:.Cap}))
-        }
+    if !s.directory.expanded || (s.surface==.Desktop && v.width()<890.0) {
+        v.spacer("header",.Hug,.Fixed(rail_top(s)))
+        return
+    }
+    let (header,room)=sidebar_header(s,SIDE_WIDTH,0.0)
+    v.row("header",header) {mut v=>
+        overlay_title(s,mut v,s.directory.heading,t,room)
     }
 }
 
@@ -319,7 +317,9 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     let small=compact(s.surface,v.width())
     let t=if small {phone_theme(s)} else {page_theme(s)}
     let root=!s.directory.detail
-    let sidebar=if small {v.width()} else if !s.directory.expanded || (s.surface==.Desktop && v.width()<890.0) {48.0f32} else {350.0f32}
+    let chrome=sidebar_chrome_for_surface(s,.Overlay,false)
+    let side_inset=if small {0.0f32} else {chrome.list_horizontal_padding_px}
+    let sidebar=if small {v.width()} else if !s.directory.expanded || (s.surface==.Desktop && v.width()<890.0) {RAIL_WIDTH} else {SIDE_WIDTH}
     let view_width=std.f32.max(1.0,if small {v.width()} else {v.width()-sidebar})
     let glass=glass_enabled(s)
     if glass {sidebar_backdrop(mut v,sidebar,t)}
@@ -330,7 +330,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(sidebar_style(s))},
-                pad:ui.Insets {left:if small {0.0} else {8.0},right:if small {0.0} else if sidebar==48.0 {8.0} else {9.0}} }) { mut v =>
+                pad:ui.Insets {left:side_inset,right:if small || sidebar==RAIL_WIDTH {side_inset} else {side_inset+SIDE_EDGE}} }) { mut v =>
                 options_header(s,mut v,small,root)
                 if small {phone_settings(s,mut v,t)} else {
                     options_list(s,mut v,false)
@@ -363,20 +363,20 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
                 let crews_page=s.directory.active=="crews"
                 let workspaces_page=s.directory.active=="workspaces"
                 let shortcuts_page=s.directory.active=="shortcuts"
-                let general=s.directory.active=="general" || s.directory.active=="experimental"
-                let page_layout=general || s.directory.active=="plugins" || appearance_page || s.directory.active=="profile" || mcp || skills_page || scoped_page || terminal_page || s.directory.active=="ai" || workspaces_page || shortcuts_page
+                let general=s.directory.active=="privacy" || s.directory.active=="general" || s.directory.active=="experimental"
+                let page_layout=general || s.directory.active=="agentsGeneral" || s.directory.active=="plugins" || appearance_page || s.directory.active=="profile" || mcp || skills_page || scoped_page || terminal_page || s.directory.active=="ai" || workspaces_page || shortcuts_page
                 let side_pad:f32=if small && (page_layout || crews_page) && !workspaces_page {11.2} else if small {14.0} else {24.0}
                 let top_pad:f32=if small && crews_page {8.0} else if small {if search_page || s.directory.active=="archived" {8.0} else if mcp || scoped_page {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
                 let bottom_pad:f32=if page_layout {if small {if scoped_page {80.0} else {72.0}} else {32.0}} else {side_pad}
                 let width=std.f32.min(view_width,if page_layout {968.0} else {1008.0})
-                let gap:f32=if general {s.appearance_ui.css.view().metrics.settings_section_gap} else if mcp || skills_page {6.0} else if appearance_page || terminal_page {
+                let gap:f32=if s.directory.active=="agentsGeneral" {4.0} else if general {s.appearance_ui.css.view().metrics.settings_section_gap} else if mcp || skills_page {6.0} else if appearance_page || terminal_page {
                     if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {28.0} else {20.0}
                 } else if s.appearance.density=="compact" {12.0} else if s.appearance.density=="spacious" {18.0} else {14.0}
                 if s.directory.active=="archived" {
                     archive_prefs_page(s,mut v,width,side_pad,top_pad)
                 } else {
                     v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap,pad:ui.Insets {left:side_pad,right:side_pad,top:top_pad,bottom:bottom_pad-inset}}) { mut v =>
-                        if general && !small {
+                        if (general || s.directory.active=="agentsGeneral") && !small {
                             v.col("header",ui.Box {pad:ui.Insets {bottom:std.f32.max(0.0,24.0-gap)}}) {mut v=>
                                 poraui.text(mut v,"title",option_title(s),t,poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:28.0})
                             }
@@ -387,6 +387,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
             }
         }
     }
+    if !small {sidebar_divider(s,mut v,sidebar)}
     if s.directory.active=="plugins" && s.plugins.market.choosing {plugin_source_picker(s,mut v)}
     else if s.form.pick is .Some(index) { choice_dialog(s,mut v,index) }
     else if s.pin_selector.open {sidebar_selector(s,mut v)}

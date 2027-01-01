@@ -11,8 +11,8 @@ priv fn commit_hint(s:Model,small:bool) -> view str from {s} {
 pub fn commit_panel(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) {
     pr_sidebar_section(s,mut v,t,small)
     git_flow_step_banner(s,mut v,t)
-    let busy=s.git.repo.loading
-    let disabled=s.git.repo.activity=="gitCommit" || s.git.repo.activity=="generateCommitMessage"
+    let busy=review_busy(s)
+    let disabled=review_flow_busy(s) || s.git.repo.activity=="gitCommit" || s.git.repo.activity=="generateCommitMessage"
     let available=can_commit(s)
     let generate=s.can_generate_commit()
     let narrow=v.width()<768.0
@@ -68,12 +68,6 @@ pub fn commit_panel(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) 
         }
     }
     if small {v.spacer("gap",.Fill,.Fixed(4.0))}
-    let name=s.catalog.text("Commit")
-    // action() applies the disabled opacity once, over the actual panel.
     let tone=poraui.theme.Theme {default:rest_button,muted:t.foreground,..t}
-    action(mut v,"commit",name,name,tone,ActionStyle {
-        active:true,center:true,height:if small {44.0} else if narrow {40.0} else {36.0},
-        radius:if narrow {6.0} else {4.0},icon:.Some(.Lock),glyph:if narrow {16.0} else {14.0}
-        size:14.0,face:ui.FACE_MEDIUM,gap:if small {8.0} else {6.0},disabled:!available
-    },.Git(.Commit))
+    commit_buttons(s,mut v,tone,small,narrow,available)
 }

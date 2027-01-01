@@ -154,6 +154,20 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
                 }
                 continue
             }
+            if reply.picker && delegated {
+                let merged=if reply.data.is_empty() {""} else {state.merge(model.prefs.local,reply.data)??""}
+                if reply.serial==0 {
+                    if !model.prefs.pending && !merged.is_empty() && model.prefs.accept_local(merged) {model.device_values()}
+                } else {model.device_result(reply.serial,reply.status==200,merged)}
+                scene.invalidate()
+                continue
+            }
+            if reply.privacy {
+                let p=model.privacy_consent.view_of_mut()
+                p[0].owner_result(reply.serial,reply.status==200,reply.data)
+                scene.invalidate()
+                continue
+            }
             if reply.preferences {
                 let lang=std.json.Cursor.new(model.prefs.local).str_or("locale","system")??"system"
                 model.device_result(reply.serial,reply.status==200,reply.data)
@@ -310,10 +324,21 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
                 scene.invalidate()
             }
         }
-        if !model.prefs.outgoing.is_empty() && jobs.len()<16 {
+        let privacy_changed=privacy_request(mut model,delegated,ready_sent,jobs) {ready,line=>
+            send_managed_settings_line(ready,line)
+        }
+        if privacy_changed {scene.invalidate()}
+        let picker=delegated && (model.prefs.key=="favoriteModels" || model.prefs.key=="commitDefaultAction")
+        if !model.prefs.outgoing.is_empty() && (if picker {ready_sent} else {jobs.len()<16}) {
             let revision=model.prefs.revision
             let change=model.prefs.take()
-            if jobs.try_send(.Preference {revision,change:move change}).is_err() {model.device_result(revision,false,"")}
+            if picker {
+                let line="{\"type\":\"picker-v1\",\"id\":$revision,\"change\":$change}\n"
+                if !send_managed_settings_line(ready_sent,line) {
+                    model.device_result(revision,false,"")
+                    scene.invalidate()
+                }
+            } else if jobs.try_send(.Preference {revision,change:move change}).is_err() {model.device_result(revision,false,"")}
         }
         if model.panel_split.persist is .Some(percent) && jobs.len()<16 &&
             jobs.try_send(.SavePanelSplit(percent)).is_ok() {let _=model.panel_split.take_change()}
@@ -402,7 +427,8 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
             let _ = sh.present(mut scene, frame, active)
             armed = active
         }
-        if delegated && !ready_sent && model.connection.phase == .Live {
+        let just_ready=delegated && !ready_sent && model.connection.phase==.Live
+        if just_ready {
             if (try write_ready_signal(std.os.current_pid())).is_err() { return 1 }
             ready_sent = true
         }
@@ -420,7 +446,7 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
         if tray.local && jobs.len()>0 {device.signal()}
         let due=quick_wait(quick_wait(model.deadline(),quick_deadline(quick,model)),tray_deadline(tray))
         due=quick_wait(due,update_due)
-        let wait = if update_changed || changed_news || out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
+        let wait = if just_ready || update_changed || changed_news || out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
             else { due.saturating_sub(std.sys.Clock.now()/1000000) }
         for i in 0..events.len() {events[i].kind=0}
         let alive=sh.poll_inputs(wait, mut events, mut scene, mut model, ui.OutlineText {})

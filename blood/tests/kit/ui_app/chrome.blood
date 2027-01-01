@@ -210,8 +210,8 @@ priv fn chrome_center(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
             ]
             for i in 0..lines.len() {
                 v.row_at("line",i,ui.Box {w:.Fill,h:.Fixed(metrics.code_line.line_height),align:.Center,gap:12.0}) {mut v=>
-                    editor_line(s,mut v,"number","${i+1}",number_ink,.Fixed(28.0),metrics.code_line,metrics.code_cap_baseline,.Right)
-                    editor_line(s,mut v,"code",lines[i],t.foreground,.Fill,metrics.code_line,metrics.code_cap_baseline,.Left)
+                    editor_line(s,mut v,"number","${i+1}",number_ink,.Fixed(28.0),metrics.code_line,ui.FACE_MONO,metrics.code_cap_baseline,.Right)
+                    editor_line(s,mut v,"code",lines[i],t.foreground,.Fill,metrics.code_line,ui.FACE_MONO,metrics.code_cap_baseline,.Left)
                 }
             }
         }

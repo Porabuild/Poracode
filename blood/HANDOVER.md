@@ -16,6 +16,14 @@ python3 blood/scripts/resume.py --pending suite --match Terminal
 
 Read `AGENTS.md` and `blood/AGENTS.md`. The current checkout, its uncommitted changes and both parity ledgers are authoritative for progress. This note records the last review. The live command prints the actual HEAD, modified and untracked paths, local test locks, kit fingerprint status and exact counts by domain. It also supports `--json`. A partial or planned entry still needs proof. Never restore over newer work or stage someone else's changes.
 
+### Wave 7U4 audit (2027-01-01)
+
+For the editor follow-up, rebuild with `python3 blood/scripts/build.py web`, then use `python3 blood/scripts/visual_parity.py --scene editor --size 1280x800 --theme dark light`. Check the search and selected row edges against the interior over the same background in both themes. The Metal build now allows system font smoothing. Custom and system families skip bundled preview and heading variants. Keep the kit code sample on Geist Mono when checking editor fonts.
+
+Based on `dc70438554a`. Live macOS chrome matched all four gap checks. The expanded header delta fell from −5 px to zero. The full audit covered 770 pairs in 70 scenes and the deep audit covered 26 pairs plus four confirmation checks. Visual parity remains open. Keep the existing floors and the stale v1 receipt until all v2 checks pass.
+
+With a disposable external `BLOOD_DB`, run `python3 blood/scripts/build.py web`, then `python3 blood/scripts/visual_parity.py` separately with `--verify-live-chrome`, `--deep` and no flags. For the kit, retain the original revision’s Blood frames as `before.png` in each comparison directory. All 160 resting frames and 4,284 individual Blood checks passed, but `python3 blood/scripts/kit_gate.py` verified 87/160 comparisons. The 73 interaction failures cover buttons, inputs, chrome and overlays. Inspect `states/paired` for focus, hover, press and selection differences. In particular, the reference opens selects on pointer-down and some options dismiss before release. Preserve the real pointer and keyboard checks.
+
 ### Wave 6A review follow-up (2027-01-01)
 
 Merged `053f8c3538b` in `64ac8ac5399`. The gate expects v2. Master’s v1 receipt is unchanged pending the consolidated refresh after Wave 7U4. The earlier 160-pair run below predates that gate. The updated guarded run passed 7,351 tests in `ui_app`, `state`, `poradiff` and `poradiff.ui`. All 16 new Plugins and Experimental measurements pass their recorded budgets with zero clipped controls.

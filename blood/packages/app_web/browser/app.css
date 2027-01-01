@@ -124,10 +124,7 @@ body {
 }
 #surface textarea[data-editor] {
   padding: 4px 12px;
-  font:
-    13px/20px GeistMono,
-    ui-monospace,
-    monospace;
+  font: 13px/20px var(--blood-editor-font, monospace);
   font-variant-ligatures: none;
   tab-size: 4;
   color: var(--syntax-text);

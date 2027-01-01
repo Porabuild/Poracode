@@ -147,7 +147,7 @@ fn Model.side_event(mut s: Model, event: SideEvent, mut cmds: ui.Cmds<Msg>) {
             s.context_menu_event(.Open { target: move target, anchor, origin: row }, mut cmds)
         }
         .Tip(tip) => s.side_tip_event(tip, mut cmds)
-        .Options { button } => s.context_menu_event(.Open { target: .List, anchor: s.side.hot_rect, origin: button }, mut cmds)
+        .Options { button } => s.context_menu_event(.Open { target: .List, anchor: if s.side.hot==button {s.side.hot_rect} else {s.side.list_anchor}, origin: button }, mut cmds)
         .Filter { button } => s.context_menu_event(.Open { target: .Filter, anchor: s.side.hot_rect, origin: button }, mut cmds)
         .AskClearDone => {
             if s.connection.phase != .Live || !s.connection.permits("thread-command") { return }
@@ -275,7 +275,9 @@ fn Model.track_side_list(mut s: Model, scene: ui.Scene<Msg>) {
         s.side.hot = hot
         s.side.hot_rect = rect
     }
-    let list = ui.Id.root().child("surface").child("workspace").child("sidebar").child("list")
+    let sidebar=ui.Id.root().child("surface").child("workspace").child("sidebar")
+    s.side.list_anchor=scene.rect_of(sidebar.child("actions").child("list").child("action"))??ui.Rect.zero()
+    let list=sidebar.child("list")
     if scene.rect_of(list) is .Some(rect) { s.side.room = rect.h }
     if s.side.tip.owner.is_none() { return }
     if !scene.pressed().is_none() { s.side.tip = SideTip { serial: s.side.tip.serial + 1 }; return }

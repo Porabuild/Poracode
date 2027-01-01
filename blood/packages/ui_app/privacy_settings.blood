@@ -1,0 +1,55 @@
+namespace ui_app
+
+fn Model.privacy_read(mut s:Model) {
+    if !s.local_runtime() || s.directory.active!="privacy" {return}
+    let p=s.privacy_consent.view_of_mut()
+    p[0].read_owner()
+}
+
+fn Model.privacy_edit(mut s:Model,field:str,revision:u64) {
+    if !s.local_runtime() || s.directory.active!="privacy" || s.directory.suspended ||
+        s.directory.host!=s.connection.host_id || s.connection.phase!=.Live {return}
+    let p=s.privacy_consent.view_of_mut()
+    let _=p[0].edit_owner(field,revision)
+}
+
+priv fn privacy_toggle(s:Model,mut v:ui.View<Msg>,p:state.PrivacyConsentState,t:poraui.theme.Theme,field:str,title:str,description:str,selected:bool,disabled:bool) {
+    let label=s.catalog.text(title)
+    let locked=disabled || !p.hydrated || p.owner.pending || s.connection.phase!=.Live
+    scoped_setting_row(s,mut v,field,label,description,false,false) {mut v=>
+        app_switch(s,mut v,"toggle",label,selected,t,poraui.Choice {compact:true,disabled:locked},
+            .Options(.Privacy {field:field.clone(),revision:p.owner.revision}))
+    }
+}
+
+fn privacy_settings_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    if !s.local_runtime() {return}
+    let p=s.privacy_consent.view()
+    let st=p.switches()
+    let stacked=v.width()<860.0
+    v.col("privacy",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        poraui.text(mut v,"desc",state.PrivacySettingsState.page_description(s.catalog),t,poraui.Text {size:12.0,muted:true,width:.Fill})
+        if st.hard_disabled_notice(s.catalog) is .Some(notice) {
+            inline_alert(s,mut v,"hard-off",InlineAlert {},ui.Box {},notice)
+        }
+        if p.owner.failed {
+            inline_alert(s,mut v,"error",InlineAlert {tone:.Danger},ui.Box {},
+                s.catalog.text(if !p.hydrated {"Failed to load"} else {"Couldn't save this change on the host. Check your connection and permissions, then try again."}))
+            app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {size:.Sm,variant:.Secondary},.Options(.ReloadPrivacy))
+        }
+        content_group(s,mut v,"rows",ui.Box {w:.Fill}) {mut v=>
+            privacy_toggle(s,mut v,p,t,"productAnalytics","Product analytics",state.PrivacySettingsState.analytics_description(s.catalog),st.product_analytics,st.analytics_disabled())
+            content_divider(s,mut v,"crash-divider")
+            privacy_toggle(s,mut v,p,t,"crashReports","Crash reports",s.catalog.text("Send scrubbed crash diagnostics to Sentry."),st.crash_reports,st.crash_reports_disabled())
+            content_divider(s,mut v,"dumps-divider")
+            privacy_toggle(s,mut v,p,t,"nativeCrashDumps","Include native crash dumps",st.native_dumps_description(s.catalog),st.native_crash_dumps,st.native_dumps_disabled())
+            content_divider(s,mut v,"doc-divider")
+            scoped_setting_row(s,mut v,"details",s.catalog.text("Telemetry details"),s.catalog.text("What is collected and how to opt out."),false,stacked) {mut v=>
+                v.row("links",ui.Box {gap:8.0,w:.Hug}) {mut v=>
+                    app_button(s,mut v,"doc",s.catalog.text("Telemetry doc"),t,poraui.Button {size:.Sm,variant:.Secondary},.Options(.TelemetryDoc))
+                    app_button(s,mut v,"policy",s.catalog.text("Privacy Policy"),t,poraui.Button {size:.Sm,variant:.Secondary},.Options(.PrivacyPolicy))
+                }
+            }
+        }
+    }
+}

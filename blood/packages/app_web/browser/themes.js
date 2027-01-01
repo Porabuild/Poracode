@@ -97,13 +97,22 @@ let tty = "GeistMono,ui-monospace,monospace",
   mono = "GeistMono,ui-monospace,SFMono-Regular,Menlo,monospace",
   generation = 0;
 const weights = { 0: "400", 1: "500", 2: "600", 3: "700", 4: "400", 5: "300", 6: "400" };
+// FACE_USER + 14 and + 15 mirror editor_input.blood. Use the local
+// Monaco default for the editor only, leaving other code blocks alone.
+const editorFamily = /Mac|iPhone|iPad/u.test(globalThis.navigator?.platform ?? "")
+  ? 'Menlo, Monaco, "Courier New", monospace'
+  : /Win/u.test(globalThis.navigator?.platform ?? "")
+    ? 'Consolas, "Courier New", monospace'
+    : '"Droid Sans Mono", "monospace", monospace';
 // Blood reserves FACE_USER + 7 (23) for terminal runs.
 export function faceStack(code, face = 0, tabular = false) {
   if (face === 23) return tty;
+  if (face === 31) return editorFamily;
   return code ? mono : tabular ? tabularStack(ui) : ui;
 }
 
 export function resolveFont(face, size, run) {
+  if (face === 30) return "italic 500 " + size + "px " + ui;
   const weight = weights[face] ?? "400";
   return (
     weight + " " + size + "px " + faceStack(face === 4 || face === 6, face, !!run?.tabularDigits)
@@ -195,6 +204,7 @@ export function applyTheme(port, ink, measures) {
   root.style.setProperty("--blood-ink", fg);
   root.style.setProperty("--blood-ui", next);
   root.style.setProperty("--blood-mono", code);
+  root.style.setProperty("--blood-editor-font", resolved.mono || editorFamily);
   const nextTty = resolved.terminal || "GeistMono,ui-monospace,monospace";
   if (next !== ui || code !== mono || nextTty !== tty) generation += 1;
   ui = next;

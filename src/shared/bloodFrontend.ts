@@ -1,9 +1,14 @@
 import { z } from "zod";
+import { settingsMutationSchema } from "./settingsTransactions";
 
 export const BLOOD_FRONTEND_NAME = "poracode-blood-frontend" as const;
 export const BLOOD_FRONTEND_MANIFEST_FORMAT_VERSION = 1 as const;
 // v1 keeps the original handshake. Bootstrap additions are optional, and
 // older peers ignore unknown updateStatus/updateAction lines after ready.
+// PORACODE_BLOOD_PRIVACY_V1=1 enables private privacy-v1 and picker-v1
+// messages after ready. Only the initial picker push uses id 0. Each settings
+// line is bounded to 16 KiB, updateAction retains its 1024-character cap.
+// A child without this capability keeps desktop consent locked.
 export const BLOOD_FRONTEND_PROTOCOL_VERSION = 1 as const;
 export const BLOOD_FRONTEND_MAX_BYTES = 256 * 1024 * 1024;
 export const BLOOD_FRONTEND_SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u;
@@ -168,3 +173,35 @@ export function isCompatibleBloodFrontendHello(
     (hello.arch === arch || (platform === "darwin" && hello.arch === "universal"))
   );
 }
+
+export const bloodFrontendConsentSchema = z
+  .object({
+    productAnalytics: z.boolean(),
+    crashReports: z.boolean(),
+    nativeCrashDumps: z.boolean(),
+    consentDecided: z.literal(true),
+  })
+  .strict();
+export const bloodFrontendPrivacyRequestSchema = z
+  .object({
+    type: z.literal("privacy-v1"),
+    id: z.number().int().positive(),
+    mutation: settingsMutationSchema.nullable(),
+  })
+  .strict();
+
+export const bloodFrontendPickerRequestSchema = z
+  .object({
+    type: z.literal("picker-v1"),
+    id: z.number().int().nonnegative(),
+    change: z
+      .object({
+        key: z.enum(["favoriteModels", "commitDefaultAction"]),
+        revision: z.number().int().positive(),
+        base: z.string(),
+        patch: z.record(z.string(), z.unknown()),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();

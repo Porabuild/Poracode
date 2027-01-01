@@ -71,7 +71,12 @@ pub fn srgb_over_ink(base: poraui.core.RgbaColor, ink: poraui.core.RgbaColor) ->
     need = min_alpha_for_channel(need, base.g, target.g, da)
     need = min_alpha_for_channel(need, base.b, target.b, da)
     let alpha = std.f32.clamp(need, sa, 1.0)
-    let keep2 = da * (1.0 - alpha)
+    linear_overlay(base,target,alpha)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn linear_overlay(base:poraui.core.RgbaColor,target:poraui.core.RgbaColor,alpha:f32) -> poraui.core.RgbaColor {
+    let keep2 = base.a * (1.0 - alpha)
     let oa2 = alpha + keep2
     poraui.core.RgbaColor {
         r: std.f32.clamp((target.r * oa2 - base.r * keep2) / alpha, 0.0, 1.0)
@@ -79,6 +84,19 @@ pub fn srgb_over_ink(base: poraui.core.RgbaColor, ink: poraui.core.RgbaColor) ->
         b: std.f32.clamp((target.b * oa2 - base.b * keep2) / alpha, 0.0, 1.0)
         a: alpha
     }
+}
+
+/// The OS composites the translucent window over the desktop after Metal
+/// paints the sidebar. Raising opacity to keep a dark overlay in gamut
+/// also amplifies its contrast in this second blend. Preserve the CSS
+/// contrast against the glass tint, leaving the backdrop visible.
+@budget(max_heap_allocs: 0)
+fn glass_overlay(base:poraui.core.RgbaColor,ink:poraui.core.RgbaColor) -> poraui.core.RgbaColor {
+    let solved=srgb_over_ink(base,ink)
+    if base.a>=1.0 || ink.a<=0.0 || solved.a<=ink.a {return solved}
+    let opacity=solved.a+base.a*(1.0-solved.a)
+    let target=css_over(base,poraui.core.with_alpha(ink,ink.a/opacity))
+    linear_overlay(base,target,solved.a)
 }
 
 fn css_swatch(t:poraui.theme.Theme) -> protocol.ThemePaint {
@@ -278,13 +296,24 @@ pub fn code_font_stack(s:Model) -> str {
 
 /// Offsets zero to six are the normal faces and seven belongs to the terminal.
 pub const TABULAR_OFFSET:u8=8u8
+// The unused tabular mono slot holds the bundled uppercase heading.
+pub const HEADING_FACE:u8=ui.FACE_USER+12u8
+pub const HEADING_MASK:u16=1u16<<12u8
 
 @budget(max_heap_allocs:0)
 // UPSTREAM(blood/tabular-features): Resolve identical registered slots in measurement and declaration binding.
 fn registered_typeface(font:ui.Font,faces:u16) -> ui.Font {
     if font.face>ui.FACE_TABULAR_MONO || (faces & (1u16<<font.face))==0 {return font}
+    // UPSTREAM(blood/native-tracking): Keep the heading a single shaped and accessible run with the bundled 0.12em advances.
+    if font.face==ui.FACE_SEMIBOLD && font.letter_spacing>0.0 && (faces & HEADING_MASK)!=0 &&
+        std.f32.abs(font.letter_spacing-font.size_pt*0.12)<0.001 {
+        return ui.Font {face:HEADING_FACE,explicit_face:true,letter_spacing:0.0,..font}
+    }
     let figures=TABULAR_OFFSET+font.face
-    let offset=if font.tabular_digits && (faces & (1u16<<figures))!=0 {figures} else {font.face}
+    // Mono faces already have tabular advances. Their offset slots are
+    // reserved for headings and the editor and never participate in numeral lookup.
+    let proportional=font.face!=ui.FACE_MONO && font.face!=ui.FACE_TABULAR_MONO
+    let offset=if proportional && font.tabular_digits && (faces & (1u16<<figures))!=0 {figures} else {font.face}
     ui.Font {face:ui.FACE_USER+offset,explicit_face:true,..font}
 }
 
@@ -371,6 +400,14 @@ fn sidebar_style(s:Model,floating:bool=false) -> ui.Style {
 
 fn sidebar_row_active_color(s:Model,floating:bool=false) -> poraui.core.RgbaColor {
     srgb_over_ink(sidebar_row_base(s,floating),poraui.core.rgba32(sidebar_row_active_token(s,floating)))
+}
+
+/// Sidebar captions sit on the overlay plane, independent of the tint
+/// of the rail that opened them, including on custom light palettes.
+fn rail_caption_theme(s:Model,t:poraui.theme.Theme) -> poraui.theme.Theme {
+    let p=s.appearance_ui.css.view().paint
+    poraui.theme.Theme {foreground:poraui.core.rgba32(p.overlay_foreground),
+        muted:poraui.core.rgba32(p.overlay_muted),..t}
 }
 
 fn sidebar_backdrop(mut v:ui.View<Msg>,width:f32,t:poraui.theme.Theme) {

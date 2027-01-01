@@ -1,0 +1,27 @@
+namespace ui_app
+
+test "Agents rows use host identity and reject a stale disable action" {
+    let m=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.connection.providers=[state.agent(std.json.Cursor.new(
+        r#"{"label":"Author","kind":"author","installed":true,"authState":"unknown","capabilities":{"models":[]}}"#
+    ))?]
+    m.connection.model_revision+=1
+    m.open_options("agentsGeneral",true)
+    let .Some(index)=m.directory.index("agents:author") else {assert false;return}
+    let generation=m.directory.generation
+    m.options_action(.AgentRow {index,generation:generation+1,which:.Disable})
+    assert m.connection.take().is_none()
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    let row="surface/settings/detail/page/provider/#$index/row/#$index"
+    assert h.speak("$row/open/action").contains("Author")
+    assert h.find("$row/status").is_none()
+    assert h.model.directory.revision==h.model.connection.model_revision
+    assert h.model.connection.permits("settings-write") && !h.model.prefs.pending
+    assert h.click("$row/availability/action")
+    assert h.model.prefs.pending && !h.model.prefs.failed
+    let .Some(request)=h.model.connection.take() else {assert false;return}
+    assert request.operation=="settings-write"
+    assert request.body==r#"{"disabledAgents":["author"]}"#
+}

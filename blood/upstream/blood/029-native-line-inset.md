@@ -21,6 +21,7 @@ Add a CSS half-leading option or split positive extra leading 50/50 (`(pitch - n
 <!-- sites -->
 
 - [`packages/ui_app/appearance_theme.blood`](../../packages/ui_app/appearance_theme.blood) — normalize_css_line_height keeps native explicit line_height text on CSS 50/50 half-leading.
+- [`packages/ui_app/field_controls.blood`](../../packages/ui_app/field_controls.blood) — Center the first multiline Geist run within the CSS line box on Metal.
 
 <!-- /sites -->
 

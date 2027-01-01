@@ -444,6 +444,41 @@ describe("base control styles", () => {
     expect(mainRule).toContain("z-index: var(--z-index-overlay, 100000)");
   });
 
+  it("scopes both compact focus selectors and keeps the desktop active wash", () => {
+    const active = '.poracode-menu-item[data-active="true"]';
+    const list =
+      '.poracode-menu .list-box-item[data-focus-visible="true"]:not([data-disabled="true"])';
+    const compact = ":is(html[data-compact-layout], .m-sheet)";
+    const normalized = styles.replace(/\s+/gu, " ");
+    expect(normalized).toContain(`${list}, ${active} { background-color: var(--default);`);
+    expect(normalized).toContain(
+      `${compact} .poracode-model-menu-listbox ${active}, ${compact} ${list} { background-color: var(--row-hover);`,
+    );
+    expect(normalized).not.toContain(`, ${active} { background-color: var(--row-hover);`);
+  });
+
+  it("keeps menu search off the rows and shares the sidebar field surface", () => {
+    const field = ruleFor(".poracode-search-field");
+    expect(field).toContain("background: var(--field-background)");
+    expect(field).toContain("border-radius: var(--content-surface-radius)");
+    expect(field).toContain("border: 0");
+    expect(field).toContain("height: auto");
+    expect(field).toContain("min-height: 32px");
+    expect(ruleFor(".poracode-search-field > svg")).toContain("margin: 0");
+    const heroInput = ruleFor(
+      ".poracode-search-field.search-field__group input.search-field__input,\n  .poracode-search-field input",
+    );
+    expect(heroInput).toContain("padding-inline: 2.25rem 0.625rem");
+    expect(heroInput).not.toContain("font-size:");
+    expect(ruleFor(".m-sheet .poracode-search-field input")).toContain("font-size: 1rem");
+    const focus = ruleFor(
+      "html[data-keyboard-navigation] .poracode-search-field:has(input:focus-visible)",
+    );
+    expect(focus).toContain("outline: var(--focus-outline-width) solid var(--focus)");
+    expect(focus).toContain("outline-offset: var(--focus-outline-offset)");
+    expect(ruleFor(".poracode-menu-search")).toContain("margin: 0.375rem 0.375rem 0.5rem");
+  });
+
   it("styles mobile drawer separators, split active rows, and search capsule cleanly", () => {
     const separatorRule = styles.match(
       /\.m-sheet-list \[role="separator"\],\s*\.m-sheet-list hr\s*\{([^}]*)\}/,
@@ -453,7 +488,7 @@ describe("base control styles", () => {
     expect(styles).toContain('.m-sheet-action--split:has(> [aria-pressed="true"])');
     expect(ruleFor(".m-sheet-head:has(> button)")).toContain("padding-right: 0.75rem");
     expect(ruleFor(".m-sheet-section")).toContain("color: var(--muted)");
-    expect(ruleFor(".m-sheet .poracode-model-menu-search")).toContain(
+    expect(ruleFor(".m-sheet .poracode-search-field")).toContain(
       "min-height: var(--m-tap-min, 44px)",
     );
     expect(

@@ -38,6 +38,7 @@ priv fn launch() -> u8
     let model = ui_app.for_platform(.Desktop, dark, platform)
     if automatic {model.appearance.mode="system"}
     model.remote_session=attach.requested || options.scene=="pair" || options.scene=="remote"
+    model.privacy_consent_action(.Configure {hydrated:false,is_dev:false,hard_disabled:privacy_locked()})
     model.media.available=true
     model.voice.enabled=model.audio.showVoiceInputButton
     model.terminal_prefs_configure_fonts("native","granted")

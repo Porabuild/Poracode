@@ -1,3 +1,4 @@
+import { desktopSettingsReceiver, type PrivacyAuthority } from "./bloodPrivacy";
 import { delegatedDesktopSettings } from "./delegatedDesktopSettings";
 import type { DesktopFrontendPreference } from "./desktopFrontendPreference";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -62,6 +63,7 @@ export interface LaunchBloodFrontendOptions {
    */
   readonly pairingUrl?: string;
   readonly preference?: DesktopFrontendPreference;
+  readonly privacy?: PrivacyAuthority;
   /** False for start-minimized / login launches so Blood Frontend starts hidden in tray. */
   readonly showOnReady?: boolean;
   readonly assignWindowsJobPid?: (pid: number) => Promise<void>;
@@ -480,6 +482,7 @@ export class DesktopBloodFrontend {
     const env: NodeJS.ProcessEnv = {
       ...frontendEnvironment(this.env),
       PORACODE_BLOOD_FRONTEND_MANAGED: "1",
+      PORACODE_BLOOD_PRIVACY_V1: options.privacy ? "1" : "0",
       PORACODE_BLOOD_FRONTEND_PROTOCOL_VERSION: String(BLOOD_FRONTEND_PROTOCOL_VERSION),
       PORACODE_OWNER_GENERATION: options.ownerLease.generation,
       PORACODE_HOST_OWNER_LEASE: "delegated-client",
@@ -581,6 +584,7 @@ export class DesktopBloodFrontend {
       this.handshakeTimer.unref?.();
 
       if (child.stdout) {
+        let receiveSettings: ((value: unknown) => void) | undefined;
         const receiveLine = (line: string) => {
           if (launchSettled) {
             if (!this.isActive || this.child !== child || this.retirement || this.disposing) return;
@@ -591,7 +595,10 @@ export class DesktopBloodFrontend {
               return;
             }
             const message = bloodFrontendUpdateActionSchema.safeParse(value);
-            if (message.success) options.onUpdateAction?.(message.data.action);
+            if (message.success) {
+              if (line.length <= 1024) options.onUpdateAction?.(message.data.action);
+            } else if (Buffer.byteLength(line) <= BLOOD_FRONTEND_STDIN_LINE_MAX)
+              receiveSettings?.(value);
             return;
           }
           const trimmed = line.trim();
@@ -628,6 +635,13 @@ export class DesktopBloodFrontend {
             return;
           }
 
+          if (options.privacy)
+            receiveSettings = desktopSettingsReceiver(
+              (reply) => this.writeControl(reply),
+              options.privacy,
+              this.env,
+              () => this.child === child && !this.disposing && !this.hostLost && !this.retirement,
+            );
           this.state = "active";
           this.activeFrontend = "blood";
           this.readyAtMs = this.now();
@@ -662,7 +676,12 @@ export class DesktopBloodFrontend {
                 return;
               }
             }
-            if (launchSettled && pending.length + part.length > 1024) discarding = true;
+            if (
+              launchSettled &&
+              pending.length + part.length >
+                (receiveSettings ? BLOOD_FRONTEND_STDIN_LINE_MAX : 1024)
+            )
+              discarding = true;
             if (!discarding) pending += part;
             if (newline < 0) break;
             if (!discarding) receiveLine(pending);
