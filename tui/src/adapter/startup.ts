@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { isRemoteTransportFailure, RemoteClientError } from "@/shared/remote/clientErrors";
 
-async function askRetry(message: string) {
+export async function askRetry(message: string) {
   const prompt = createInterface({ input: process.stdin, output: process.stderr });
   try {
     const reply = await prompt.question(`${message}\nPress Enter to retry or q to quit. `);
@@ -14,7 +14,7 @@ async function askRetry(message: string) {
 /** Keep noninteractive CLI callers fail-fast. Never retry a rejected grant automatically. */
 export async function connectWithProgress<T>(
   connect: () => Promise<T>,
-  retry = process.stdin.isTTY && process.stderr.isTTY ? askRetry : undefined,
+  retry: typeof askRetry | undefined,
   progress = (line: string) => process.stderr.write(line),
 ): Promise<T> {
   if (!retry) return connect();

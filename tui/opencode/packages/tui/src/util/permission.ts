@@ -38,15 +38,17 @@ export function permissionPresentation(
     const cwd = text(args.cwd) || text(details.cwd)
     const reason = text(details.decisionReason) || text(details.reason) || text(args.reason)
     const summary = text(metadata.summary)
+    const serialized = !command && details.input != null ? JSON.stringify(details.input) : ""
+    const preview = serialized.length > 4096 ? Locale.truncate(serialized, 4096) : serialized
     return {
       icon: command ? "$" : "→",
       title: text(details.displayName) || text(details.toolName) || source.action,
       lines: [
         ...(command ? [`Command: ${text(command) || JSON.stringify(command)}`] : []),
-        ...(cwd ? [`Directory: ${cwd}`] : []),
+        ...(cwd ? [`Directory: ${formatPath(cwd)}`] : []),
         ...(reason ? [`Reason: ${reason}`] : []),
         ...(summary && summary !== reason ? [summary] : []),
-        ...(!command && details.input !== undefined ? [JSON.stringify(details.input)] : []),
+        ...(preview && preview !== "{}" ? [preview] : []),
       ],
     }
   }

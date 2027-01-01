@@ -401,7 +401,7 @@ export function createPrompt(ctx: RouterContext) {
     }
     // `!command` output becomes one-shot model context — prepended to the
     // final prompt and segments, once, AFTER the mention rewrite.
-    const stashedShell = shellStash.get(session);
+    const stashedShell = shellStash.get(session)?.slice();
     if (stashedShell?.length) {
       const preamble = stashedShell
         .map(
@@ -409,12 +409,8 @@ export function createPrompt(ctx: RouterContext) {
             `Shell output the user ran before this message:\n$ ${entry.command}\n${entry.output?.output ?? ""}`,
         )
         .join("\n\n");
-      // When the host receives segments they replace the flat prompt.
-      // Keep the user's text even when no attachment built a segment.
-      if (!segments.length && promptText) segments.push({ kind: "text", content: promptText });
-      segments.unshift({ kind: "text", content: `${preamble}\n\n` });
+      if (segments.length > 0) segments.unshift({ kind: "text", content: `${preamble}\n\n` });
       promptText = `${preamble}\n\n${promptText}`;
-      shellStash.delete(session);
     }
     const mode = agentID === "plan" ? "plan" : "agent";
     input.registerThreadContext(id, {
@@ -920,6 +916,13 @@ export function createPrompt(ctx: RouterContext) {
           return { status: 409, error: { code: error.code ?? "conflict", message: error.message } };
         throw error;
       }
+    }
+    // Every delivery path above has now been acknowledged. A shell may
+    // have finished while the host was busy with this submission.
+    if (stashedShell?.length) {
+      const remaining = shellStash.get(session)?.filter((entry) => !stashedShell.includes(entry));
+      if (remaining?.length) shellStash.set(session, remaining);
+      else shellStash.delete(session);
     }
     sessions.set(session, {
       ...raw,

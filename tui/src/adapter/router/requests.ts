@@ -1,7 +1,6 @@
 import { failure, json, record } from "./helpers";
 import { openCodeEvent } from "../events";
 import {
-  ELICITATION_PERMISSION_OPTIONS,
   elicitationReply,
   emptyFormElicitationPayload,
   formAnswerSchema,
@@ -19,7 +18,11 @@ import {
   type RequestPayload,
 } from "@/shared/contracts";
 import { RemoteClientError } from "@/shared/remote/client";
-import { DEFAULT_PERMISSION_OPTIONS, selectPermissionOption } from "../permissions";
+import {
+  DEFAULT_PERMISSION_OPTIONS,
+  permissionInfoForRequest,
+  selectPermissionOption,
+} from "../permissions";
 import type { RouteArgs, RouterContext } from "./context";
 
 /** Pending runtime requests: permission + form tracking against the host. */
@@ -62,34 +65,6 @@ export function createRequests(ctx: RouterContext) {
     return saved;
   };
 
-  const permissionItemFor = (
-    session: string,
-    pendingRequest: Awaited<ReturnType<typeof pendingRequestsForSession>>[number],
-  ): PermissionListOutput[number] => {
-    const elicitation = pendingRequest.elicitation
-      ? emptyFormElicitationPayload(pendingRequest.payload)
-      : undefined;
-    return {
-      id: permissionId(pendingRequest.requestId) as PermissionListOutput[number]["id"],
-      sessionID: session,
-      action: elicitation ? "elicitation" : pendingRequest.requestType,
-      resources: [],
-      message: elicitation?.message || pendingRequest.payload.summary,
-      metadata: {
-        requestType: pendingRequest.requestType,
-        summary: pendingRequest.payload.summary,
-        details: z.json().safeParse(pendingRequest.payload.details).data ?? null,
-        options: elicitation
-          ? [...ELICITATION_PERMISSION_OPTIONS]
-          : pendingRequest.payload.options?.length
-            ? pendingRequest.payload.options
-            : DEFAULT_PERMISSION_OPTIONS.map(({ optionId, name }) => ({
-                optionId,
-                label: name,
-              })),
-      },
-    };
-  };
   const pendingRequestsForSession = async (session: string) => {
     const rawThreadId = threadId(session);
     if (ctx.sessions.get(session)?.remoteStarted === false) return [];
@@ -116,13 +91,16 @@ export function createRequests(ctx: RouterContext) {
         saved.requestType,
         saved.payload,
       );
-      if (request?.requestType === "tool_user_input")
+      if (!request) continue;
+      if (request.requestType === "tool_user_input" && !request.elicitation)
         ctx.input.recordFormRequest(rawThreadId, saved.requestId);
+      else ctx.input.recordPermissionRequest(rawThreadId, saved.requestId);
     }
     for (const [key, request] of ctx.pending) {
       if (request.threadId !== rawThreadId || openRequestIds.has(key)) continue;
-      if (request.requestType === "tool_user_input")
+      if (request.requestType === "tool_user_input" && !request.elicitation)
         ctx.input.forgetFormRequest(rawThreadId, request.requestId);
+      else ctx.input.forgetPermissionRequest(rawThreadId, request.requestId);
       ctx.pending.delete(key);
     }
     return [...ctx.pending.entries()]
@@ -140,7 +118,8 @@ export function createRequests(ctx: RouterContext) {
       await pendingRequestsForSession(session);
       request = ctx.pending.get(key);
     }
-    if (!request || request.requestType !== "tool_user_input") return undefined;
+    if (!request || request.requestType !== "tool_user_input" || request.elicitation)
+      return undefined;
     return request;
   };
   const formFromPending = (request: {
@@ -159,11 +138,18 @@ export function createRequests(ctx: RouterContext) {
   return {
     pendingRequestKey,
     rememberPendingRequest,
-    permissionItemFor,
     pendingRequestsForSession,
     pendingFormRequest,
     formFromPending,
   };
+}
+
+function missingPermission(requestID: string) {
+  const message = "Permission request is no longer available";
+  return json(
+    { _tag: "PermissionNotFoundError", requestID, message, error: { code: "not_found", message } },
+    404,
+  );
 }
 
 /** Pending form + permission request routes. */
@@ -177,7 +163,6 @@ export async function handleRequestRoutes({
     input,
     pending,
     pendingRequestKey,
-    permissionItemFor,
     pendingRequestsForSession,
     pendingFormRequest,
     formFromPending,
@@ -228,7 +213,7 @@ export async function handleRequestRoutes({
     const session = decodeURIComponent(sessionFormMatch[1]!);
     const requests = await pendingRequestsForSession(session);
     const data = requests.flatMap((pendingRequest) => {
-      if (pendingRequest.requestType !== "tool_user_input") return [];
+      if (pendingRequest.requestType !== "tool_user_input" || pendingRequest.elicitation) return [];
       const form = formFromPending(pendingRequest);
       return form ? [form] : [];
     });
@@ -289,7 +274,7 @@ export async function handleRequestRoutes({
     const resolvedRequestID = permissionRequestId(openCodeRequestID);
     const key = pendingRequestKey(rawThreadId, resolvedRequestID);
     const pendingRequest = pending.get(key);
-    if (!pendingRequest) throw new Error("Permission request is no longer available");
+    if (!pendingRequest) return missingPermission(openCodeRequestID);
     const decisionResult = z.enum(["once", "always", "reject"]).safeParse(body.decision);
     if (!decisionResult.success)
       return failure(
@@ -338,7 +323,7 @@ export async function handleRequestRoutes({
         (pendingRequest) =>
           pendingRequest.requestType !== "tool_user_input" || pendingRequest.elicitation === true,
       )
-      .map((pendingRequest) => permissionItemFor(session, pendingRequest));
+      .map((pendingRequest) => permissionInfoForRequest(session, pendingRequest));
     return json({ data: output });
   }
   const permissionGetMatch = path.match(/^\/api\/session\/([^/]+)\/permission\/([^/]+)$/u);
@@ -348,9 +333,8 @@ export async function handleRequestRoutes({
     const pendingRequest = requests.find(
       (value) => permissionId(value.requestId) === decodeURIComponent(permissionGetMatch[2]!),
     );
-    if (!pendingRequest)
-      return json({ error: { code: "not_found", message: "Permission request not found" } }, 404);
-    return json({ data: permissionItemFor(session, pendingRequest) });
+    if (!pendingRequest) return missingPermission(decodeURIComponent(permissionGetMatch[2]!));
+    return json({ data: permissionInfoForRequest(session, pendingRequest) });
   }
   return undefined;
 }

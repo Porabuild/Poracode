@@ -558,7 +558,6 @@ export function createFacade(ctx: RouterContext) {
     loginCandidates,
     providerUsage,
     pickerThreads,
-    archivedThreads: () => pickerThreads(true),
     sessionActions,
     invokeSessionAction,
   };

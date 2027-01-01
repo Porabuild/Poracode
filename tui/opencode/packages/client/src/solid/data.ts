@@ -1400,8 +1400,14 @@ export function createData(config: CreateDataInput) {
           if (part?.type === "reasoning" && part.time?.completed !== undefined) return
           if (event.type === "session.text.delta" || event.type === "session.reasoning.delta") {
             if (!part || assistant.time.completed !== undefined || event.data.ordinal !== parts.length - 1) return
-            if (streaming.get(key) !== "live" && part.text === "") return
-            part.text += event.data.delta
+            // poracode: reasoning snapshots replace the current text while the part remains live.
+            if (event.type === "session.reasoning.delta" && event.metadata?.replace === true) {
+              streaming.set(key, "live")
+              part.text = event.data.delta
+            } else {
+              if (streaming.get(key) !== "live" && part.text === "") return
+              part.text += event.data.delta
+            }
             changes?.set(key, "updated")
             return
           }
@@ -2273,7 +2279,7 @@ export function createData(config: CreateDataInput) {
             const admitted = await api().session.prompt({ ...request, id })
             // poracode: the host allocates its own queue/steer ID. Only
             // the host event can supply the cancellable row.
-            if (admitted.payload.metadata?.hostFollowUp === true && outbox.delete(id))
+            if (admitted?.payload?.metadata?.hostFollowUp === true && outbox.delete(id))
               retractLocal(request.sessionID, id)
             return admitted
           },

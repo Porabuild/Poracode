@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { createRoot } from "solid-js"
+import { unwrap } from "solid-js/store"
 import { createData, type CreateDataInput } from "../src/solid"
 import { OpenCode, type OpenCodeEvent } from "../src/promise"
 
@@ -203,7 +204,7 @@ test("optimistic prompt admission preserves inline data attachments before the s
       },
     ]
 
-    expect(setup.data.session.pending.list(sessionID)).toMatchObject([
+    expect(unwrap(setup.data.session.pending.list(sessionID))).toMatchObject([
       {
         id: "msg_with_image",
         type: "user",
@@ -213,7 +214,7 @@ test("optimistic prompt admission preserves inline data attachments before the s
         },
       },
     ])
-    expect(setup.data.session.message.get(sessionID, "msg_with_image")).toMatchObject({
+    expect(unwrap(setup.data.session.message.get(sessionID, "msg_with_image"))).toMatchObject({
       id: "msg_with_image",
       type: "user",
       text: "Inspect this screenshot",

@@ -1,3 +1,4 @@
+import { RemoteClientError } from "@/shared/remote/clientErrors";
 import { failure, json } from "./helpers";
 import { sessionId, threadId } from "../ids";
 import type { SessionInboxListOutput, SessionInboxUser } from "@opencode/client";
@@ -45,18 +46,18 @@ export function createInbox(ctx: RouterContext) {
   });
   const emitInboxEvent = (
     rawThreadId: string,
-    type: "session.inbox.enqueued" | "session.inbox.delivered" | "session.inbox.cancelled",
+    type: "session.inbox.enqueued" | "session.inbox.cancelled",
     value: PendingSteerState,
     delivery: "steer" | "queue",
   ) => {
     const sessionID = sessionId(rawThreadId);
-    const item = inboxUserItem(rawThreadId, value, delivery);
     const durable = {
       aggregateID: sessionID,
       seq: ctx.input.events.nextDurableSequence(sessionID),
       version: 1 as const,
     };
     if (type === "session.inbox.enqueued") {
+      const item = inboxUserItem(rawThreadId, value, delivery);
       ctx.input.events.emit(
         openCodeEvent(
           type,
@@ -99,9 +100,10 @@ export function createInbox(ctx: RouterContext) {
     const entry = inboxEntry(rawThreadId);
     const parsed = z
       .object({ items: z.array(pendingSteerStateSchema), paused: z.boolean().default(false) })
+      .nullable()
       .safeParse(value);
     if (!parsed.success) return;
-    const next = parsed.data.items;
+    const next = parsed.data?.items ?? [];
     const nextIds = new Set(next.map((item) => item.id));
     const previous = entry.queue.filter((item) => !nextIds.has(item.id));
     for (const item of previous) dropInboxItem(rawThreadId, item, "queue");
@@ -111,7 +113,7 @@ export function createInbox(ctx: RouterContext) {
         emitInboxEvent(rawThreadId, "session.inbox.enqueued", item, "queue");
     entry.queue = next;
     entry.seeded = true;
-    entry.paused = parsed.data.paused;
+    entry.paused = parsed.data?.paused ?? false;
   };
   // Seed the queue once per thread on session load; a host that predates the
   // follow-up procedures answers with an error, which stays an empty queue.
@@ -126,8 +128,10 @@ export function createInbox(ctx: RouterContext) {
       });
       if (ctx.inbox.get(rawThreadId) === entry && entry.queue === previous)
         updateInboxQueue(rawThreadId, queue);
-    } catch {
-      entry.seeded = false;
+    } catch (error) {
+      if (entry.queue === previous)
+        entry.seeded =
+          error instanceof RemoteClientError && (error.status === 404 || error.status === 501);
     }
   };
   return {
@@ -180,11 +184,12 @@ export async function handleInboxRoutes({
         threadId: rawThreadId,
         id: inboxID,
       });
-      if (entry.queue.some((item) => item.id === inboxID))
-        ctx.updateInboxQueue(rawThreadId, {
-          items: entry.queue.filter((item) => item.id !== inboxID),
-          paused: entry.paused,
-        });
+      const index = entry.queue.findIndex((item) => item.id === inboxID);
+      if (index >= 0) {
+        const [removed] = entry.queue.splice(index, 1);
+        if (!entry.queue.length) entry.paused = false;
+        ctx.dropInboxItem(rawThreadId, removed, "queue");
+      }
     }
     return new Response(null, { status: 204 });
   }
@@ -196,10 +201,7 @@ export async function handleInboxRoutes({
     const delivery =
       body.delivery === "steer" || body.delivery === "queue" ? body.delivery : undefined;
     if (!delivery)
-      return json(
-        { error: { code: "invalid_request", message: "delivery must be steer or queue" } },
-        400,
-      );
+      return failure({ code: "invalid_request", message: "delivery must be steer or queue" }, 400);
     const entry = inboxEntry(rawThreadId);
     const sessionID = sessionId(rawThreadId);
     if (delivery === "steer" && entry.queue.some((item) => item.id === inboxID)) {

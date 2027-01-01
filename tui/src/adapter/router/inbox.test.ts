@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { RemoteClientError } from "@/shared/remote/clientErrors";
 import * as S from "./test-support";
 
 test("inbox delete clears the pending steer; an unknown id cannot be undone", async () => {
@@ -127,3 +128,60 @@ test("resumeQueue calls resumeThreadFollowUps only when paused", async () => {
   });
   expect(await value.resumeQueue("ses_thread-1")).toEqual({ resumed: false });
 });
+
+test("an empty host queue retires the last row, resets pause and supersedes a pending seed", async () => {
+  const seed = Promise.withResolvers<unknown>();
+  const started = Promise.withResolvers<void>();
+  let reads = 0;
+  const { value, events } = S.router(
+    S.promptClient({
+      callRemoteProcedure: async () => {
+        reads++;
+        started.resolve();
+        return seed.promise;
+      },
+    }),
+  );
+  const dropped: string[] = [];
+  events.emit = (event) => {
+    if (event.type === "session.inbox.cancelled") dropped.push(event.data.inboxID);
+  };
+  const list = () =>
+    value.handle(new Request("http://test/api/session/ses_thread-1/inbox")).then((r) => r.json());
+  const first = list();
+  await started.promise;
+  const snapshot = { items: [{ id: "q", prompt: "later", stagedAt: 2 }], paused: true };
+  const update = (queue: unknown) =>
+    value.handleRemoteEvent({ type: "thread-follow-up-queue", threadId: "thread-1", queue });
+  update(snapshot);
+  update({ unexpected: true });
+  expect(await list()).toMatchObject({ data: [{ id: "q" }] });
+  update(null);
+  seed.resolve(snapshot);
+  expect(await first).toEqual({ data: [] });
+  expect(await list()).toEqual({ data: [] });
+  expect(dropped).toEqual(["q"]);
+  expect(await value.resumeQueue("ses_thread-1")).toEqual({ resumed: false });
+  expect(reads).toBe(1);
+});
+
+for (const status of [null, 404, 501, 503])
+  test(`queue seed ${status} retries only transient errors`, async () => {
+    let reads = 0;
+    const { value } = S.router(
+      S.promptClient({
+        callRemoteProcedure: async () => {
+          reads++;
+          if (status) throw new RemoteClientError("unavailable", status, "host");
+          return null;
+        },
+      }),
+    );
+    for (let i = 0; i < 2; i++)
+      expect(
+        await (
+          await value.handle(new Request("http://test/api/session/ses_thread-1/inbox"))
+        ).json(),
+      ).toEqual({ data: [] });
+    expect(reads).toBe(status === 503 ? 2 : 1);
+  });

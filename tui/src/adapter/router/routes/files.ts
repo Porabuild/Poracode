@@ -1,3 +1,4 @@
+import { findKnownWorktree } from "../projects";
 import { resolveProjectLocation } from "@/shared/worktree";
 import { samePath } from "../../paths";
 import { Buffer } from "node:buffer";
@@ -38,13 +39,8 @@ export async function handleFileRoutes({
   const checkout = async () => {
     const project = await resolveProject();
     const directory = requestLocation(url).directory;
-    const matches = (entry: { projectId: string; worktreePath?: string | undefined }) =>
-      entry.projectId === project.id &&
-      entry.worktreePath &&
-      samePath(entry.worktreePath, directory);
     if (samePath(ctx.directoryOf(project.location), directory)) return project.location;
-    const known =
-      [...ctx.threadCache.values()].find(matches) ?? [...ctx.sessions.values()].find(matches);
+    const known = findKnownWorktree(ctx, directory, project.id);
     const launch =
       project.id === input.bootstrap.projectId && samePath(directory, input.bootstrap.directory);
     return resolveProjectLocation(

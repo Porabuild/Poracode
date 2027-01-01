@@ -1,7 +1,7 @@
 import { SessionMessage } from "@opencode/schema/session-message";
 import { json, record } from "./helpers";
 import { resolveProjectLocation } from "@/shared/worktree";
-import { stripAnsiPreservingLayout } from "@/shared/ansi";
+import { shellOutput } from "./shellOutput";
 import { threadId } from "../ids";
 import { openCodeEvent } from "../events";
 import type { RouteArgs, RouterContext } from "./context";
@@ -130,9 +130,8 @@ export async function handleShellRoutes({
       currentProject.location,
       remoteThread.worktreePath,
     );
-    let output = "";
-    const cap = 64 * 1024;
-    let truncated = false;
+    const output = shellOutput();
+    let exit: number | undefined;
     const started = Date.now();
     try {
       await input.client.startShell({ shellId, projectLocation: shellLocation });
@@ -147,24 +146,18 @@ export async function handleShellRoutes({
         400,
       );
     }
-    const done = new Promise<void>((resolve) => {
-      pendingShellExits.set(shellId, resolve);
+    const done = new Promise<number | undefined>((resolve) => {
+      pendingShellExits.set(shellId, (code) => resolve(code));
     });
     const timer = setTimeout(() => {
       pendingShellTimeouts.add(shellId);
       pendingShellExits.get(shellId)?.();
     }, 120_000);
     try {
-      input.watchTerminal?.(shellId, (data) => {
-        output += data;
-        if (output.length > cap) {
-          output = output.slice(-cap);
-          truncated = true;
-        }
-      });
+      input.watchTerminal?.(shellId, output.append);
       await input.client.writeTerminal({ threadId: shellId, data: `${command}\r` });
       await input.client.writeTerminal({ threadId: shellId, data: "exit\r" });
-      await done;
+      exit = await done;
     } finally {
       clearTimeout(timer);
       pendingShellExits.delete(shellId);
@@ -173,9 +166,9 @@ export async function handleShellRoutes({
     }
     const timedOut = pendingShellTimeouts.has(shellId);
     pendingShellTimeouts.delete(shellId);
-    let text = stripAnsiPreservingLayout(output);
-    if (truncated) text = "[earlier shell output omitted]\n" + text;
-    if (timedOut) text += "\n[timed out]";
+    const { text: captured, truncated } = output.finish();
+    const text = timedOut ? captured + "\n[timed out]" : captured;
+    const outcome = exit === undefined ? {} : { exit };
     // Publish a complete shell row. A tool completion without an owning
     // assistant step is ignored by the OpenCode store.
     const shell = {
@@ -213,7 +206,7 @@ export async function handleShellRoutes({
         "session.shell.ended",
         {
           sessionID: shellSession,
-          shell: { ...shell, status, time: { started, completed } },
+          shell: { ...shell, status, ...outcome, time: { started, completed } },
           output: result,
         },
         options(),
@@ -228,6 +221,7 @@ export async function handleShellRoutes({
       shellID: shell.id,
       command,
       status,
+      ...outcome,
       output: result,
     });
     shellStash.set(shellSession, stash.slice(-3));

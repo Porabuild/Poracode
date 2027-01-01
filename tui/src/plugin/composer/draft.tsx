@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createResource, createSignal, onCleanup, Show } from "solid-js";
 import type { BoxRenderable, RGBA } from "@opentui/core";
-import { useTerminalDimensions } from "../../../opencode/packages/tui/src/util/terminal-dimensions";
+import { useTerminalDimensions } from "@opencode/tui/util/terminal-dimensions";
 import type { Plugin } from "@opencode/plugin/tui";
 import { openUrl } from "@opencode/util/open";
 import { allUsageProviderDescriptors } from "@poracode/agents-usage/providers";

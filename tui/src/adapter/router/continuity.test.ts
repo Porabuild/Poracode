@@ -1,4 +1,4 @@
-import { OpenCode } from "@opencode/client";
+import { OpenCode, isSessionNotFoundError, type OpenCodeEvent } from "@opencode/client";
 import { createData, type CreateDataInput } from "@opencode/client/solid";
 import { createRoot } from "solid-js";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -314,4 +314,342 @@ test("long prompts are sent intact, including the first and last Unicode graphem
   const result = await value.handle(post(session + "/prompt", { text }));
   expect(result.status).toBe(200);
   expect(sent).toBe(text);
+});
+
+for (const request of [
+  {
+    requestType: "command_execution_approval",
+    payload: { summary: "Review", details: { input: { cwd: "/repo", command: "ls" } } },
+  },
+  { requestType: "tool_user_input", payload: { ...S.elicitationPayload, summary: "Fallback" } },
+]) {
+  test(`restored ${request.requestType} matches live, dismisses on remote resolve and rejects stale replies`, async () => {
+    const threadId = "thread-1",
+      sessionID = "ses_thread-1",
+      requestId = "r";
+    const { value, events } = S.router(
+      S.promptClient({
+        threadRuntimeItemsPage: async () => ({
+          items: [
+            {
+              id: "pending_request:r",
+              type: "pending_request",
+              state: "started",
+              streams: {},
+              payload: { requestId, ...request },
+            },
+          ],
+        }),
+      }),
+    );
+    const seen: OpenCodeEvent[] = [];
+    events.emit = (e) => {
+      seen.push(e);
+    };
+    const send = (event: object) =>
+      value.handleRemoteEvent({
+        type: "thread-runtime-event",
+        threadId,
+        event: { threadId, requestId, ...event },
+      });
+    send({ type: "request.opened", ...request });
+    const live = seen.find((e) => e.type === "permission.asked");
+    expect(live).toBeDefined();
+    value.reconnect();
+    const [restored] = await clientFor(value).permission.list({ sessionID });
+    expect(restored).toEqual(live!.data);
+    send({ type: "request.resolved", outcome: "declined" });
+    expect(seen.at(-1)).toMatchObject({
+      type: "permission.replied",
+      data: { sessionID, requestID: restored.id, reply: "reject" },
+    });
+    const stale = await value.handle(
+      post(session + "/permission/" + restored.id + "/reply", { decision: "once" }),
+    );
+    expect(stale.status).toBe(404);
+    expect(await stale.json()).toMatchObject({
+      _tag: "PermissionNotFoundError",
+      requestID: restored.id,
+      error: { code: "not_found" },
+    });
+  });
+}
+
+test("permission presentation formats the directory and bounds non-command input", () => {
+  const view = (input: unknown) =>
+    permissionPresentation(
+      {
+        action: "tool",
+        resources: [],
+        metadata: { requestType: "tool", summary: "Review", details: { input } },
+      },
+      (path) => "mapped" + path,
+    ).lines;
+  expect(view({ cwd: "/repo", command: "ls" })).toContain("Directory: mapped/repo");
+  for (const input of [null, {}]) expect(view(input)).toEqual(["Review"]);
+  const large = view({ data: "a".repeat(10000) })[1];
+  expect(large.length).toBeLessThan(5000);
+  expect(large.endsWith("…")).toBe(true);
+});
+
+test("unknown directories and unregistered foreign worktrees never select an arbitrary checkout", async () => {
+  const paths: unknown[] = [];
+  const { value } = S.router(
+    S.promptClient({
+      boundedThreadListPage: async () => ({
+        page: {
+          threads: [
+            active,
+            S.forkThread({
+              id: "other",
+              projectId: "unregistered",
+              worktreePath: "/foreign-linked",
+            }),
+          ],
+        },
+      }),
+      callRemoteProcedure: async (_name: string, input: unknown) => {
+        paths.push(input);
+        return { diff: "" };
+      },
+    }),
+  );
+  await value.handle(get(session));
+  for (const dir of ["/outside", "/foreign-linked"])
+    await value.handle(get("/vcs/diff?location[directory]=" + encodeURIComponent(dir)));
+  expect(paths).toHaveLength(2);
+  for (const input of paths)
+    expect(input).toMatchObject({ projectLocation: S.promptFixture.project.location });
+});
+
+for (const status of [404, 503])
+  test(`session lookup ${status} dismisses a tab only for a confirmed missing session`, async () => {
+    const { value } = S.router(
+      S.promptClient({
+        boundedThreadListPage: async () => {
+          if (status === 503) throw new RemoteClientError("Unavailable", 503, "offline");
+          return { page: { threads: [] } };
+        },
+      }),
+    );
+    const error = await clientFor(value)
+      .session.get({ sessionID: "ses_thread-1" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(isSessionNotFoundError(error)).toBe(status === 404);
+  });
+
+for (const status of [409, 503])
+  test(`queue preserves host failure ${status}`, async () => {
+    const { value } = S.router(
+      S.promptClient({
+        callRemoteProcedure: async () => {
+          throw new RemoteClientError("Queue failed", status, "queue_error");
+        },
+      }),
+    );
+    S.working(value);
+    const failed = await value.handle(
+      post(session + "/prompt", { text: "later", delivery: "queue" }),
+    );
+    expect(failed.status).toBe(status);
+    expect(await failed.json()).toMatchObject({
+      message: "Queue failed",
+      error: { code: "queue_error" },
+    });
+  });
+
+async function liveStore(router: ReturnType<typeof S.router>) {
+  const client = clientFor(router.value);
+  const received: OpenCodeEvent[] = [];
+  const deltaDelivered = Promise.withResolvers<void>();
+  const root = createRoot((close) => {
+    const event: CreateDataInput["event"] = {
+      on: () => () => {},
+      listen: (handler) => {
+        router.events.emit = (details) => {
+          received.push(details);
+          handler({ name: details.type, details });
+          if (details.type === "session.text.delta") deltaDelivered.resolve();
+        };
+        return () => {};
+      },
+    };
+    return { close, store: createData({ event, api: () => client, directory: "C:/repo" }) };
+  });
+  onTestFinished(root.close);
+  const sessionID = "ses_thread-1";
+  const data = root.store.session;
+  data.remember(await client.session.get({ sessionID }));
+  return {
+    received,
+    deltaDelivered: deltaDelivered.promise,
+    sync: () => data.message.sync(sessionID),
+    rows: () =>
+      data.message
+        .list(sessionID)
+        .filter((row) => row.type === "assistant")
+        .map((row) => ({
+          id: row.id,
+          parts: row.content.map((part) =>
+            part.type === "text" || part.type === "reasoning" ? part.text : part.type,
+          ),
+        })),
+    emit: (...events: object[]) =>
+      router.value.handleRemoteEvent({
+        type: "thread-runtime-events",
+        threadId: "thread-1",
+        events: events.map((event) => ({ ...event, threadId: "thread-1" })),
+      }),
+  };
+}
+
+for (const summary of ["", "prefix "])
+  test(`rejoined reasoning with summary '${summary}' accepts live deltas and snapshots until completion`, async () => {
+    const router = S.router(
+      S.promptClient({
+        boundedThreadListPage: list,
+        threadRuntimeItemsPage: async () => ({
+          items: [
+            {
+              id: "r",
+              type: "reasoning",
+              state: "started",
+              streams: { reasoning_text: "" },
+              payload: { summary },
+            },
+          ],
+          nextCursor: null,
+        }),
+      }),
+    );
+    const store = await liveStore(router);
+    await store.sync();
+    if (!summary) expect(store.rows()).toEqual([]);
+    const delta = { type: "content.delta", itemId: "r", stream: "reasoning_text" };
+    store.emit({ ...delta, delta: "one" });
+    expect(store.rows()).toEqual([{ id: "msg_r", parts: [summary + "one"] }]);
+    store.emit({ ...delta, delta: "replacement", replace: true }, { ...delta, delta: " two" });
+    expect(store.rows()).toEqual([{ id: "msg_r", parts: ["replacement two"] }]);
+    expect(store.received.some((e) => e.type === "session.reasoning.ended")).toBe(false);
+    store.emit({ type: "turn.completed", turnId: "turn", state: "completed" });
+    expect(store.received.find((e) => e.type === "session.reasoning.ended")).toMatchObject({
+      data: { text: "replacement two" },
+    });
+  });
+
+test("in-flight history anchors later starts to one assistant and deduplicates replayed starts", async () => {
+  const reading = Promise.withResolvers<void>(),
+    ready = Promise.withResolvers<void>();
+  const router = S.router(
+    S.promptClient({
+      boundedThreadListPage: list,
+      threadRuntimeItemsPage: async () => {
+        reading.resolve();
+        await ready.promise;
+        return {
+          items: [
+            {
+              id: "first",
+              type: "assistant_message",
+              state: "started",
+              streams: { assistant_text: "prefix" },
+            },
+          ],
+          nextCursor: null,
+        };
+      },
+    }),
+  );
+  const store = await liveStore(router);
+  const synced = store.sync();
+  await reading.promise;
+  const start = { type: "item.started", itemType: "assistant_message" };
+  store.emit(
+    { ...start, itemId: "first" },
+    { type: "content.delta", itemId: "first", stream: "assistant_text", delta: "prefix" },
+    { ...start, itemId: "second" },
+    { type: "content.delta", itemId: "second", stream: "assistant_text", delta: "next" },
+  );
+  ready.resolve();
+  await synced;
+  await store.deltaDelivered;
+  expect(store.rows()).toEqual([{ id: "msg_first", parts: ["prefix", "next"] }]);
+  expect(store.received.filter((e) => e.type === "session.text.started")).toHaveLength(1);
+});
+
+for (const status of ["working", "idle"])
+  test(`history uses the latest ${status} status when the page arrives`, async () => {
+    const reading = Promise.withResolvers<void>(),
+      ready = Promise.withResolvers<void>();
+    const initial = status === "working" ? "idle" : "working";
+    const thread = S.forkThread({ status: initial, lastTurnEndedAt: "2026-01-02T00:00:00Z" });
+    const router = S.router(
+      S.promptClient({
+        boundedThreadListPage: async () => ({ page: { threads: [thread] } }),
+        threadRuntimeItemsPage: async () => {
+          reading.resolve();
+          await ready.promise;
+          return {
+            items: [
+              {
+                id: "first",
+                type: "assistant_message",
+                state: "started",
+                streams: { assistant_text: "prefix" },
+              },
+              {
+                id: "tool",
+                type: "command_execution",
+                state: "started",
+                streams: {},
+                payload: { command: "ls", status: "running" },
+              },
+            ],
+            nextCursor: null,
+          };
+        },
+      }),
+    );
+    const pending = clientFor(router.value).message.list({ sessionID: "ses_thread-1" });
+    await reading.promise;
+    router.value.handleRemoteEvent({ type: "thread-state", threadId: "thread-1", status });
+    ready.resolve();
+    const { data } = await pending;
+    const row = data.find((r) => r.type === "assistant")!;
+    expect(row.time.completed === undefined).toBe(status === "working");
+    expect(row.content.find((p) => p.type === "tool")?.state.status === "running").toBe(
+      status === "working",
+    );
+  });
+
+test("a reconnect read replaces a mismatched provisional run with the persisted step and ordinals", async () => {
+  const router = S.router(
+    S.promptClient({
+      boundedThreadListPage: list,
+      threadRuntimeItemsPage: async () => ({
+        items: [
+          {
+            id: "anchor",
+            type: "assistant_message",
+            state: "completed",
+            streams: { assistant_text: "one" },
+          },
+          {
+            id: "tail",
+            type: "assistant_message",
+            state: "started",
+            streams: { assistant_text: "two" },
+          },
+        ],
+        nextCursor: null,
+      }),
+    }),
+  );
+  router.value.reconnect();
+  const store = await liveStore(router);
+  store.emit({ type: "item.started", itemId: "tail", itemType: "assistant_message" });
+  await store.sync();
+  store.emit({ type: "content.delta", itemId: "tail", stream: "assistant_text", delta: "!" });
+  expect(store.rows()).toEqual([{ id: "msg_anchor", parts: ["one", "two!"] }]);
 });

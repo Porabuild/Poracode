@@ -1,6 +1,5 @@
 import type {
   OpenCodeEvent,
-  PermissionListOutput,
   PermissionReply,
   SessionInfo,
   SessionInboxUser,
@@ -41,12 +40,16 @@ export interface RouterInput {
   watchTerminal?: (id: string, onOutput: (data: string) => void) => void;
   unwatchTerminal?: (id: string) => void;
   translate: (event: unknown) => OpenCodeEvent[];
+  recordPermissionRequest: (threadId: string, requestId: string) => void;
+  forgetPermissionRequest: (threadId: string, requestId: string) => void;
   recordPermissionReply: (threadId: string, requestId: string, reply: PermissionReply) => void;
   recordFormRequest: (threadId: string, requestId: string) => string;
   forgetFormRequest: (threadId: string, requestId: string) => void;
   resetThread: (threadId: string) => void;
+  resetRuntime: () => void;
   hasActiveRun: (sessionID: string) => boolean;
-  resumeTurn?: ReturnType<typeof import("../events").createEventTranslator>["resumeTurn"];
+  beginHistory: ReturnType<typeof import("../events").createEventTranslator>["beginHistory"];
+  resumeTurn: ReturnType<typeof import("../events").createEventTranslator>["resumeTurn"];
   registerThreadContext: (threadId: string, context: ThreadEventContext) => void;
   /** `--repo`: the host makes a folder for every new thread of this project. */
   launchRepositories?: LaunchRepositoryChoice;
@@ -114,7 +117,7 @@ export interface RouterContext {
   finalizedAnchors: Set<string>;
   uncapturableAnchors: Set<string>;
   reconciling: Set<string>;
-  pendingShellExits: Map<string, () => void>;
+  pendingShellExits: Map<string, (code?: number) => void>;
   pendingShellTimeouts: Set<string>;
   shellStash: Map<string, import("@opencode/client").SessionMessageShell[]>;
   sessionMcpPending: Map<string, Map<string, boolean>>;
@@ -291,10 +294,6 @@ export interface RouterContext {
     requestType: unknown,
     payload: unknown,
   ) => PendingRequest | undefined;
-  permissionItemFor: (
-    session: string,
-    pendingRequest: PendingRequest,
-  ) => PermissionListOutput[number];
   pendingRequestsForSession: (session: string) => Promise<PendingRequest[]>;
   pendingFormRequest: (session: string, rawFormID: string) => Promise<PendingRequest | undefined>;
   formFromPending: (request: PendingRequest) => ReturnType<typeof formInfoForRequest>;
@@ -356,6 +355,7 @@ export interface RouterContext {
   ) => Promise<{ info: SessionInfo; messages: unknown[] }>;
 
   // remoteEvents.ts
+  publishTranslated: (event: OpenCodeEvent) => void;
   handleRemoteEvent: (event: unknown) => void;
 
   // crewFacade.ts
@@ -399,7 +399,7 @@ export interface RouterContext {
   resumeQueue: (session: string) => Promise<{ resumed: boolean }>;
   sessionActions: (sessionID: string) => Promise<{ id: string }[]>;
   invokeSessionAction: (sessionID: string, actionId: string) => Promise<unknown>;
-  archivedThreads: () => Promise<Thread[]>;
+  pickerThreads: (archived: boolean, directory?: string) => Promise<Thread[]>;
   providerUsage: () => Promise<
     Awaited<ReturnType<NonNullable<RemoteDesktopClient["providerUsage"]>>> | undefined
   >;
@@ -425,7 +425,7 @@ export interface RouterContext {
   ) => SessionInboxUser;
   emitInboxEvent: (
     rawThreadId: string,
-    type: "session.inbox.enqueued" | "session.inbox.delivered" | "session.inbox.cancelled",
+    type: "session.inbox.enqueued" | "session.inbox.cancelled",
     value: PendingSteerState,
     delivery: "steer" | "queue",
   ) => void;

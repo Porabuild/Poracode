@@ -50,6 +50,9 @@ Package manifests are reduced to the required exports and runtime dependencies s
 - `packages/tui/src/app.tsx` reserves `/pair` for the bundled server picker and passes the server storage key to `util/presentation.ts` for the continuation command. `routes/session/index.tsx` preserves tabs on transient sync errors.
 - `packages/tui/src/util/permission.ts` shows approval inputs and reasons in both permission layouts. `feature-plugins/system/diff-viewer.tsx` retains the Home location through review. `plugin/api.tsx` and `ui/dialog-select.tsx` show clipped descriptions in the selected row's detail area and mark truncation.
 
+- `packages/client/src/solid/data.ts` tolerates minimal prompt acknowledgements and treats a replacement reasoning snapshot as a live update until completion. The bundled Solid preload returns proxies. `packages/client/test/solid-eviction.test.ts` and `solid-pending-status.test.ts` unwrap those proxies for Bun's structural matcher, preserving the original expected data.
+- `packages/tui/package.json` exports the shared terminal dimensions hook for the draft composer. `ui/dialog-select.tsx` includes the clipped detail area in classic layouts and clips the inline description at the end. `util/permission.ts` formats the approval directory and bounds the generic input preview.
+
 ### Retained customizations
 
 - The command and model pickers use Fuzzysort 4 snapshots and include every matching row in keyboard navigation. The prompt autocomplete keeps its ten-result cap and its file-line-range handling.

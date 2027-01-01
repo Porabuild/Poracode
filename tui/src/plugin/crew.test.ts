@@ -282,3 +282,18 @@ test("pair uses the server picker, unarchive uses host history and provider crea
   await command("poracode.session.archived").run();
   expect(updated).toEqual([{ sessionID: "ses_archived", archived: false }]);
 });
+
+test("thread actions explain when the selected project is empty", async () => {
+  const harness = fakeContext({ type: "home" });
+  createPoracodePlugin({ adapter: fakeAdapter({ pickerThreads: async () => [] }) }).setup(
+    harness.context,
+  );
+  await harness.layers
+    .flatMap((layer) => layer.commands)
+    .find((item) => item.id === "poracode.session.rename")!
+    .run();
+  expect(harness.toasts).toContainEqual({
+    message: "No active threads in this project.",
+    variant: "info",
+  });
+});

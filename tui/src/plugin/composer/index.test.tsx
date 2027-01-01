@@ -194,8 +194,13 @@ test("model picker shares resize subscriptions, restores focus and preserves the
     }
     plugin().keymap.dispatch("poracode.server.switch");
     await frame("pair again");
-    output.mockInput.pressKey("down");
+    expect(output.captureCharFrame()).not.toContain("example.com:49500");
+    output.mockInput.pressArrow("down");
     await frame("example.com:49500");
+    const rows = output.captureCharFrame().split("\n");
+    expect(rows.findIndex((row) => row.includes("example.com:49500"))).toBeGreaterThan(
+      rows.findIndex((row) => row.includes("Pair a new server")),
+    );
     output.mockInput.pressEscape();
     await output.waitForFrame((screen) => !screen.includes("Pair a new server"));
     await output.mockInput.typeText("focus-ok");

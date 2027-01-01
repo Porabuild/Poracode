@@ -39,7 +39,7 @@ export function createRouterState(input: RouterInput) {
     reconciling: new Set<string>(),
     // `!command` shells: exit resolvers keyed by shellId and the one-shot
     // context stash keyed by session id (cap 3).
-    pendingShellExits: new Map<string, () => void>(),
+    pendingShellExits: new Map<string, (code?: number) => void>(),
     pendingShellTimeouts: new Set<string>(),
     shellStash: new Map<string, import("@opencode/client").SessionMessageShell[]>(),
     sessionMcpPending: new Map<string, Map<string, boolean>>(),

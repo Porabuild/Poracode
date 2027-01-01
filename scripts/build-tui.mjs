@@ -110,7 +110,7 @@ async function buildTarget(target) {
     ],
     external: ["@opencode/simulation/frontend"],
     // A checkout may have its own preloads. Never execute them on TUI startup.
-    compile: { target: spec.bun, outfile, autoloadBunfig: false },
+    compile: { target: spec.bun, outfile, autoloadBunfig: false, autoloadDotenv: false },
   });
   if (!result.success) throw new Error(result.logs.map((log) => log.message).join("\n"));
   if (!existsSync(outfile)) throw new Error(`TUI build produced no output at ${outfile}`);

@@ -39,3 +39,62 @@ describe("adapter diagnostics", () => {
     }
   });
 });
+
+test("diagnostics sanitize ordinary host evidence and omit all prompt and shell bodies", async () => {
+  const home = await mkdtemp(join(tmpdir(), "adapter-redaction-"));
+  try {
+    for (const action of ["read", "command", "shell"])
+      await logAdapterError({
+        home,
+        method: "POST",
+        route: "/api/session/ses-1/" + action,
+        input: Object.fromEntries(
+          [
+            "prompt",
+            "text",
+            "command",
+            "input",
+            "output",
+            "data",
+            "content",
+            "image",
+            "payload",
+            "files",
+          ].map((k) => [k, "private-" + k]),
+        ),
+        error: new RemoteClientError(
+          "failure https://private.test password=private-error",
+          503,
+          "unavailable",
+          {
+            responseEvidence: {
+              summary: "visible https://private.test",
+              authorization: "private-bearer",
+              text: "private-response",
+            },
+          },
+        ),
+      });
+    const log = await readFile(join(home, "log", "adapter.log"), "utf8");
+    expect(log).not.toContain("private");
+    const [read, ...sensitive] = log
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(read.error.message).toContain("failure <redacted-url>");
+    expect(read.error.remote.details).toMatchObject({
+      summary: "visible <redacted-url>",
+      authorization: "[redacted]",
+      text: { length: 16 },
+    });
+    expect(sensitive).toHaveLength(2);
+    for (const entry of sensitive)
+      expect(entry.error).toMatchObject({
+        message: "[redacted]",
+        stack: "",
+        remote: { details: "[redacted]" },
+      });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui";
 import { createComponent, createSignal } from "solid-js";
+import { sessionId } from "../adapter/ids";
 import type { Adapter } from "../adapter";
 import { configureSessionOptions, configureSessionToggles } from "./composer/actions";
 import { registerComposerUi } from "./composer";
@@ -27,12 +28,15 @@ export function createPoracodePlugin(input: { adapter: Adapter }) {
       // The client cache contains only previously opened sessions.
       const pickSession = async (title: string) => {
         const sessions = await adapter.pickerThreads(false, context.location?.directory);
-        if (sessions.length === 0) return undefined;
+        if (sessions.length === 0) {
+          context.ui.toast.show({ message: "No active threads in this project.", variant: "info" });
+          return undefined;
+        }
         return context.ui.dialog.select<string>({
           title,
           options: sessions.map((session) => ({
             title: session.title ?? session.id,
-            value: `ses_${session.id}`,
+            value: sessionId(session.id),
           })),
         });
       };
@@ -365,7 +369,7 @@ export function createPoracodePlugin(input: { adapter: Adapter }) {
               });
               if (!picked) return;
               await context.client.session.update({
-                sessionID: `ses_${picked}`,
+                sessionID: sessionId(picked),
                 archived: false,
               });
               void context.ui.dialog.alert({

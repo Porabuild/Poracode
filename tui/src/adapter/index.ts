@@ -4,7 +4,7 @@ import {
   writeTuiServerSwitch,
   type TuiServerSwitchTarget,
 } from "@/shared/tuiServers";
-import { connectWithProgress } from "./startup";
+import { askRetry, connectWithProgress } from "./startup";
 import type { TuiBootstrap } from "../bootstrap";
 import {
   connectRemoteSession,
@@ -30,10 +30,12 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
     client,
     dispose: disposeClient,
     socketTls,
-  } = await connectWithProgress(() =>
-    launchBootstrap.auth === "session"
-      ? connectRemoteSession(sessionDirectory)
-      : createRemoteClient(launchBootstrap.pairingUrl, sessionDirectory),
+  } = await connectWithProgress(
+    () =>
+      launchBootstrap.auth === "session"
+        ? connectRemoteSession(sessionDirectory)
+        : createRemoteClient(launchBootstrap.pairingUrl, sessionDirectory),
+    process.stdin.isTTY && process.stderr.isTTY ? askRetry : undefined,
   );
   let launch: Awaited<ReturnType<typeof resolveLaunchProject>>;
   let launchRepositories: Awaited<ReturnType<typeof resolveLaunchRepositories>> | undefined;
@@ -108,12 +110,15 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
     watchTerminal: (id, onOutput) => socket?.watchTerminal(id, onOutput),
     unwatchTerminal: (id) => socket?.unwatchTerminal(id),
     translate,
+    recordPermissionRequest: translator.recordPermissionRequest,
+    forgetPermissionRequest: translator.forgetPermissionRequest,
     recordPermissionReply: translator.recordPermissionReply,
     recordFormRequest: translator.recordFormRequest,
     forgetFormRequest: translator.forgetFormRequest,
     resetRuntime: translator.resetRuntime,
     resetThread: translator.resetThread,
     hasActiveRun: translator.hasActiveRun,
+    beginHistory: translator.beginHistory,
     resumeTurn: translator.resumeTurn,
     registerThreadContext: (threadId, context) => contexts.set(threadId, context),
     ...(launchRepositories ? { launchRepositories } : {}),
@@ -212,6 +217,7 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
       router.disposeSubagentSubscriptions();
       router.disposeStatusPolling();
       socket?.dispose();
+      translator.resetRuntime();
       events.dispose();
       if (debugInterval) clearInterval(debugInterval);
       disposeClient();

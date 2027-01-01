@@ -496,79 +496,90 @@ export async function handleSessionRoutes({
   if (messageMatch && method === "GET") {
     const id = decodeURIComponent(messageMatch[1]!);
     const cursor = url.searchParams.get("cursor") ?? undefined;
-    const { remoteThread, parent, itemId: subItemId } = await resolveSessionThread(id);
-    if (!remoteThread) {
-      if (!parent) return json({ data: [], cursor: { previous: null, next: null } });
-      if (cursor === undefined) await input.setThreadInterests([parent.id]);
-      const parentItems = await listThreadItems(parent.id);
-      // A still-running subagent buffers its child events on the host
-      // unless a client subscribes — subscribe once while this virtual
-      // session is loaded.
-      const task = parentItems.find((value) => value.id === subItemId);
-      if (cursor === undefined && task && task.state !== "completed")
-        subscribeSubagent(parent.id, task.id);
-      const items = parentItems.filter((value) => value.parentItemId === subItemId);
-      return json({
-        data: historyMessages(parent, items),
-        cursor: { previous: null, next: null },
-      });
-    }
-    const completedTurns = await sessionHistoryTurns(ctx, remoteThread, cursor);
-    const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 20));
-    const output = await historyMessagePage(
-      remoteThread,
-      limit,
-      cursor,
-      async (beforePosition, pageSize) => {
-        const page = await input.client.threadRuntimeItemsPage({
-          threadId: remoteThread.id,
-          ...(beforePosition !== undefined ? { beforePosition } : {}),
-          limit: pageSize,
-          targetTimelineEntryCount: Math.max(1, Math.min(100, limit)),
+    const replay =
+      cursor === undefined
+        ? input.beginHistory(threadId(id), ctx.publishTranslated, () => input.events.resync())
+        : undefined;
+    try {
+      const { remoteThread, parent, itemId: subItemId } = await resolveSessionThread(id);
+      if (!remoteThread) {
+        if (!parent) return json({ data: [], cursor: { previous: null, next: null } });
+        if (cursor === undefined) await input.setThreadInterests([parent.id]);
+        const parentItems = await listThreadItems(parent.id);
+        // A still-running subagent buffers its child events on the host
+        // unless a client subscribes — subscribe once while this virtual
+        // session is loaded.
+        const task = parentItems.find((value) => value.id === subItemId);
+        if (cursor === undefined && task && task.state !== "completed")
+          subscribeSubagent(parent.id, task.id);
+        const items = parentItems.filter((value) => value.parentItemId === subItemId);
+        return json({
+          data: historyMessages(parent, items),
+          cursor: { previous: null, next: null },
         });
-        if (ctx.debug)
-          await logAdapterDebug(input.bootstrap.home, {
-            source: "message.list.page",
-            cursor: beforePosition !== undefined,
-            beforePosition: beforePosition ?? null,
-            itemCount: page.items.length,
-            nextCursor: page.nextCursor,
-          });
-        return page;
-      },
-      // Subagent child items render inside their virtual subsession only.
-      {
-        includeItem: (item) => !item.parentItemId,
-        onLatest: (items, messages) => {
-          if (!isThreadTurnActive(states.get(remoteThread.id) ?? remoteThread.status)) return;
-          for (const event of input.resumeTurn?.(remoteThread.id, items, messages) ?? [])
-            input.events.emit(event);
-        },
-        ...(completedTurns ? { completedTurns } : {}),
-      },
-    );
-    // Reloading the tab must not hide shell output that is still destined
-    // for the next prompt. This preview is local and excluded from export.
-    if (cursor === undefined) output.data.unshift(...(ctx.shellStash.get(id)?.toReversed() ?? []));
-    // Keep at most one continuation per router. A different cursor reloads turn metadata.
-    if (completedTurns && output.cursor.next) {
-      ctx.historyContinuation = {
-        threadId: remoteThread.id,
-        cursor: output.cursor.next,
-        turns: completedTurns,
-      };
-    } else if (ctx.historyContinuation?.threadId === remoteThread.id) {
-      ctx.historyContinuation = undefined;
-    }
-    if (ctx.debug)
-      await logAdapterDebug(input.bootstrap.home, {
-        source: "message.list",
-        cursor: cursor !== undefined,
+      }
+      const completedTurns = await sessionHistoryTurns(ctx, remoteThread, cursor);
+      const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 20));
+      const output = await historyMessagePage(
+        remoteThread,
         limit,
-        messageCount: output.data.length,
-        hasNext: output.cursor.next !== null,
-      });
-    return json(output);
+        cursor,
+        async (beforePosition, pageSize) => {
+          const page = await input.client.threadRuntimeItemsPage({
+            threadId: remoteThread.id,
+            ...(beforePosition !== undefined ? { beforePosition } : {}),
+            limit: pageSize,
+            targetTimelineEntryCount: Math.max(1, Math.min(100, limit)),
+          });
+          if (ctx.debug)
+            await logAdapterDebug(input.bootstrap.home, {
+              source: "message.list.page",
+              cursor: beforePosition !== undefined,
+              beforePosition: beforePosition ?? null,
+              itemCount: page.items.length,
+              nextCursor: page.nextCursor,
+            });
+          return page;
+        },
+        // Subagent child items render inside their virtual subsession only.
+        {
+          includeItem: (item) => !item.parentItemId,
+          currentStatus: () => states.get(remoteThread.id) ?? remoteThread.status,
+          onLatest: (items, messages, status) => {
+            if (!replay?.current() || !isThreadTurnActive(status)) return;
+            replay.align(items);
+            for (const event of input.resumeTurn(remoteThread.id, items, messages))
+              input.events.emit(event);
+          },
+          ...(completedTurns ? { completedTurns } : {}),
+        },
+      );
+      // Reloading the tab must not hide shell output that is still destined
+      // for the next prompt. This preview is local and excluded from export.
+      if (cursor === undefined)
+        output.data.unshift(...(ctx.shellStash.get(id)?.toReversed() ?? []));
+      // Keep at most one continuation per router. A different cursor reloads turn metadata.
+      if (completedTurns && output.cursor.next) {
+        ctx.historyContinuation = {
+          threadId: remoteThread.id,
+          cursor: output.cursor.next,
+          turns: completedTurns,
+        };
+      } else if (ctx.historyContinuation?.threadId === remoteThread.id) {
+        ctx.historyContinuation = undefined;
+      }
+      if (ctx.debug)
+        await logAdapterDebug(input.bootstrap.home, {
+          source: "message.list",
+          cursor: cursor !== undefined,
+          limit,
+          messageCount: output.data.length,
+          hasNext: output.cursor.next !== null,
+        });
+      return json(output);
+    } finally {
+      replay?.finish();
+    }
   }
   const sessionMatch = path.match(/^\/api\/session\/([^/]+)$/u);
   if (sessionMatch && method === "GET") {
