@@ -263,7 +263,7 @@ pub fn pr_review_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, sm
         else if s.review_popup.anchor.w>0.0 {s.review_popup.anchor}
         else {ui.Rect.new(v.width()-156.0,140.0,124.0,32.0)}
     let panel=poraui.Popover {anchor,placement:if small {.Top} else {.BottomEnd},
-        dismiss_outside:!submitting,width:340.0,height:std.f32.min(v.height()-16.0,420.0),padding:14.0}
+        width:340.0,height:std.f32.min(v.height()-16.0,420.0),padding:14.0}
     app_popover(s,mut v,"pullreq-review",t,panel,if submitting {Msg.LockedDialog} else {Msg.PullRequests(.ToggleReview)}) {mut v=>
         poraui.text(mut v,"title",s.catalog.text("Finish your review"),t,poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD})
         v.scroll("form",ui.Box {max_h:std.f32.max(80.0,panel.height-108.0),gap:8.0}) {mut v=>

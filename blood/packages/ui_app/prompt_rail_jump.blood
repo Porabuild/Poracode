@@ -236,7 +236,8 @@ pub fn Model.reconcile_prompt_rail(mut s: Model) {
     let _ = s.prompt_rail_recompute(prompt_rail_now_ms(s))
     s.navigation.search_jump.on_view_changed(s.connection.timeline.thread)
     if !s.connection.timeline.loading && s.prompt_rail.thread_id==s.connection.timeline.thread &&
-        s.navigation.search_jump.target.take() is .Some(target) && target.source.activation_seq==s.connection.epoch {
+        s.navigation.search_jump.target.take() is .Some(target) && target.source.activation_seq==s.connection.epoch &&
+        s.connection.timeline.last_error.is_empty() {
         let cmds=ui.Cmds.new<Msg>()
         prompt_rail_start_jump(mut s,target.item_id,mut cmds)
     }

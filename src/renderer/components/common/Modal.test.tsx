@@ -33,6 +33,13 @@ describe("Modal base component", () => {
     try {
       const view = renderWithI18n(<Modal isOpen title="Dialog" onClose={() => {}} />);
       expect(screen.getByRole("button", { name: "Schließen" })).toBeInTheDocument();
+      const labels: Record<string, string | undefined> = { "aria-label": undefined };
+      view.rerender(
+        <Modal isOpen title="Dialog" showCloseButton={false}>
+          <Modal.CloseTrigger {...labels} />
+        </Modal>,
+      );
+      expect(screen.getByRole("button", { name: "Schließen" })).toBeInTheDocument();
       view.rerender(<Modal isOpen title="Dialog" closeButtonLabel="Custom" onClose={() => {}} />);
       expect(screen.getByRole("button", { name: "Custom" })).toBeInTheDocument();
       view.unmount();

@@ -171,6 +171,9 @@ test "R4 submitted reviews lock dismissal and decision changes for both routes" 
         h.input(.Up {x:700.0,y:500.0})
         h.redraw()
         assert h.model.pullreq.view().review_open
+        assert h.click("surface/pullreq/desktop/sidebar/footer/back/action")
+        h.redraw()
+        assert h.model.pullreq.view().open && h.model.pullreq.view().review_open && h.model.review_submitting()
         let decision="$panel/form/decisions/approve/action"
         assert ((h.flags(decision)??0u8)&ui.DISABLED)!=0u8
         let _=h.click(decision)

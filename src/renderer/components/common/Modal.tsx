@@ -243,7 +243,7 @@ function ModalHeading(props: ComponentProps<typeof HeroModal.Heading>) {
 function ModalCloseTrigger(props: ComponentProps<typeof HeroModal.CloseTrigger>) {
   const { t } = useLingui();
   const labelled = props["aria-label"] !== undefined || props["aria-labelledby"] !== undefined;
-  return <HeroModal.CloseTrigger {...(!labelled ? { "aria-label": t`Close` } : {})} {...props} />;
+  return <HeroModal.CloseTrigger {...props} {...(!labelled ? { "aria-label": t`Close` } : {})} />;
 }
 
 export const Modal = Object.assign(ModalRoot, {

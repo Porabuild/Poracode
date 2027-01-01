@@ -264,6 +264,7 @@ priv fn Model.open_result(mut s:Model,row:PaletteResult,mut cmds:ui.Cmds<Msg>) {
         if s.page==.Settings {s.options_action(.Close)}
         if s.workspace_phone {
             s.close_conversation_tools()
+            if row.section!="Files" && s.git.visible {s.repository_action(.Hide)}
             if s.workflow.open {s.workflow_action(.Close)}
             if s.ports.open {s.ports.close(mut s.connection)}
             if s.side_chat_open() {s.side_chat_action(.Hide,mut cmds)}

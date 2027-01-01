@@ -240,6 +240,28 @@ test "R4 a saved message waits for destination history and lands without an unav
     assert m.prompt_rail.toast_text.is_empty()
 }
 
+test "compact search reveals chats behind Git and consumes failed message jumps without a missing prompt toast" {
+    for section in ["Threads","Messages"] {
+        let m=provide {std.sys.Host} {prepared_composer_model(.Browser,true)?}
+        m.workspace_phone=true
+        m.git.visible=true
+        let id=m.connection.workspace.threads[0].id.clone()
+        let cmds=ui.Cmds.new<Msg>()
+        m.open_search_palette("test")
+        m.search_ui.rows=[PaletteResult {section:section.clone(),key:"hit",label:"Fixture",destination:id.clone(),detail:"item",icon:.MessageSquare}]
+        m.search_palette_event(.Enter,mut cmds)
+        assert !m.git.visible && m.page==.Conversation && m.connection.timeline.thread==id
+        if section=="Messages" {
+            assert m.navigation.search_jump.target.is_some()
+            m.connection.timeline.loading=false
+            m.connection.timeline.last_error="history"
+            m.reconcile_prompt_rail()
+            assert m.navigation.search_jump.target.is_none()
+            assert m.prompt_rail.toast_text.is_empty() && m.prompt_rail.jump.unavailable_count==0
+        }
+    }
+}
+
 test "R4 palette keeps loaded results across filters, matches setting terms and clears on host switch" {
     let m=provide {std.sys.Host} {ready_model(.Desktop)?}
     let cmds=ui.Cmds.new<Msg>()
