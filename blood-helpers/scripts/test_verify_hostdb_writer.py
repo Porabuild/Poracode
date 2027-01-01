@@ -24,6 +24,12 @@ import verify_hostdb_writer as verify
 FAKE = """
 import subprocess, sys
 kind, broken, *command = sys.argv[1:]
+if kind == "reader":
+    import sqlite3
+    db = sqlite3.connect(command[command.index("--database") + 1])
+    db.execute("SELECT value FROM app_state WHERE key='schema_version'").fetchone()
+    db.close()
+    sys.exit(0)
 if kind == "dead" and broken in command[0]:
     sys.exit(3)
 code = subprocess.run(command).returncode
@@ -75,6 +81,12 @@ class Liveness(unittest.TestCase):
         for name in ("framing", "shutdown"):
             with self.subTest(part=name), self.broken("none") as folder:
                 verify.PARTS[name](self.pair, folder)
+
+    def test_contention_requires_a_writer(self):
+        with self.broken("reader") as folder:
+            upgrades = Upgrades(self.pair.rust, self.pair.blood, {}, folder)
+            with self.assertRaisesRegex(AssertionError, r"the rival never met rust: [1-9]\d* 0$"):
+                upgrades.contended()
 
     def test_the_other_parts_need_a_result(self):
         with self.assertRaisesRegex(AssertionError, "listed 0 characters"):

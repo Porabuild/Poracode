@@ -6,7 +6,6 @@ import shutil
 import signal
 import sqlite3
 import subprocess as sp
-import threading
 import time
 
 import hostdb_seed
@@ -299,17 +298,28 @@ class Upgrades:
         In WAL mode a transaction that reads before it writes fails at once when a
         commit lands in between, so every startup transaction must begin with the lock.
         """
-        def compete(path, stop, count):
-            db = sqlite3.connect(path, isolation_level=None, timeout=0)
-            while not stop.is_set():
-                try:
-                    db.execute("INSERT INTO app_state(key,value) VALUES('competitor','1') ON CONFLICT(key) DO UPDATE SET value=value+1")
-                    count[0] += 1
-                except sqlite3.OperationalError:
-                    count[1] += 1
-                # Without a pause the lock is never free when the other side retries.
-                time.sleep(.0003)
-            db.close()
+        def compete(db, binary, path):
+            write = "INSERT INTO app_state(key,value) VALUES('competitor','1') ON CONFLICT(key) DO UPDATE SET value=value+1"
+            # Have the rival ready before startup. Only count writes during the race.
+            db.execute(write)
+            committed = refused = 0
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                writer = pool.submit(launch, binary, ["--batch", "--database", str(path)])
+                while not writer.done():
+                    try:
+                        db.execute(write)
+                        committed += 1
+                    except sqlite3.OperationalError as error:
+                        if (error.sqlite_errorcode & 0xFF) != sqlite3.SQLITE_BUSY:
+                            raise
+                        refused += 1
+                    # Leave the lock free for SQLite's retries. One timed sleep can
+                    # coalesce past the entire repair on macOS, so yield until due.
+                    resume = time.monotonic() + .0003
+                    while time.monotonic() < resume:
+                        time.sleep(0)
+                _, _, err = writer.result()
+            return committed, refused, err
 
         total = 0
         for version, setup in ((LATEST, ""), (LATEST, "UPDATE conversation_search_meta SET generation='3.visual2'"), (68, ""), (79, ""), (84, "")):
@@ -320,24 +330,16 @@ class Upgrades:
                     for old in path.parent.glob(path.name + "*"):
                         old.unlink()
                     path.write_bytes(self.old(version))
-                    db = sqlite3.connect(path)
-                    db.execute("PRAGMA journal_mode=WAL")
-                    db.execute(setup or "SELECT 1")
-                    db.commit()
-                    stop, count = threading.Event(), [0, 0]
-                    rival = threading.Thread(target=compete, args=(path, stop, count))
-                    rival.start()
-                    try:
-                        # A server start uses WAL. It ends when the input does.
-                        _, _, err = launch(binary, ["--batch", "--database", str(path)])
-                    finally:
-                        stop.set()
-                        rival.join()
-                    assert err == b"", f"{name} from schema {version}: {err[:300]!r}"
-                    stored = db.execute("SELECT value,(SELECT generation FROM conversation_search_meta) FROM app_state WHERE key='schema_version'").fetchone()
-                    assert stored == (str(LATEST), "4.visual2"), stored
-                    db.close()
-                    committed, refused = committed + count[0], refused + count[1]
+                    with database(path, isolation_level=None, timeout=0) as db:
+                        mode = db.execute("PRAGMA journal_mode=WAL").fetchone()
+                        assert mode == ("wal",), mode
+                        db.execute(setup or "SELECT 1")
+                        writes, busy, err = compete(db, binary, path)
+                        assert err == b"", f"{name} from schema {version}: {err[:300]!r}"
+                        stored = db.execute("SELECT value,(SELECT generation FROM conversation_search_meta) FROM app_state WHERE key='schema_version'").fetchone()
+                        assert stored == (str(LATEST), "4.visual2"), stored
+                        committed += writes
+                        refused += busy
                 assert committed and refused, f"the rival never met {name}: {committed} {refused}"
             total += 1
         return total
