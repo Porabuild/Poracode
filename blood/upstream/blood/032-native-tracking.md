@@ -20,7 +20,9 @@ Include tracking in native shaping, measurement and cache identity. Apply spacin
 
 <!-- sites -->
 
+- [`packages/ui_app/appearance_theme.blood`](../../packages/ui_app/appearance_theme.blood) — Keep the heading a single shaped and accessible run with the bundled 0.12em advances.
 - [`packages/ui_app/markdown.blood`](../../packages/ui_app/markdown.blood) — Include letter spacing once per grapheme in native advances.
+- [`scripts/desktop_fonts.py`](../../scripts/desktop_fonts.py) — Bake the renderer heading's 0.12em tracking into the bundled semibold advances.
 
 <!-- /sites -->
 

@@ -80,7 +80,10 @@ fn navigation_feedback(mut v:ui.View<Msg>,id:ui.Id,t:poraui.theme.Theme,rest:ui.
     ui.Style {
         color:.Some(ui.Color.clear()),bg:.Some(rest),pad:ui.Insets.zero(),radius,
         hover_bg:.Some(hover),pressed_bg:.Some(if pointer {down} else {rest}),
-        border_w:1.0,border:.Some(rest),hover_border:.Some(hover),pressed_border:.Some(if pointer {down} else {ring})
+        // The fill extends to the outside edge. Painting it again as a
+        // border produces a darker rim on translucent sidebar rows.
+        border_w:1.0,border:.Some(ui.Color.clear()),hover_border:.Some(ui.Color.clear()),
+        pressed_border:.Some(if pointer {ui.Color.clear()} else {ring})
     }
 }
 

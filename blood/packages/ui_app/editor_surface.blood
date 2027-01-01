@@ -74,8 +74,9 @@ priv fn editor_top(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool,tr
         let left=if v.width()>=660.0 {
             SIDE_WIDTH-pad.left
         } else {76.0}
+        let heading=s.appearance_ui.css.view().metrics.heading
         v.text_box("title",std.text.upper(title),.Fixed(left),.Fixed(18.0),v.style(ui.Style {
-            font:ui.Font {size_pt:12.0,face:ui.FACE_SEMIBOLD,explicit_face:true,letter_spacing:s.appearance_ui.css.view().metrics.heading.tracking},
+            font:ui.Font {size_pt:heading.size,face:ui.FACE_SEMIBOLD,explicit_face:true,letter_spacing:heading.tracking},
             color:.Some(poraui.ink(t.muted)),clip_children:true
         }))
         v.text_box("project",root.root_label,.Fill,.Fixed(18.0),v.style(ui.Style {
@@ -89,15 +90,23 @@ priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32
     let inset=sidebar_chrome_for_surface(s,.Overlay,false).list_horizontal_padding_px
     v.col("tree",ui.Box {w:.Fixed(width),h:.Fill,pad:ui.Insets {left:inset,right:inset+SIDE_EDGE,top:if small {SIDE_PAD} else {0.0},bottom:SIDE_PAD},gap:if small {4.0} else {8.0}}) {mut v=>
         if ed.tabs.show_project_tree() {
-            v.row("filters",ui.Box {align:.Center,gap:4.0}) {mut v=>
+            v.row("filters",ui.Box {align:.Center,gap:6.0}) {mut v=>
                 let query=ed.tree_query()
                 let colors=if small {t} else {poraui.theme.Theme {background:sidebar_row_base(s),..t}}
                 app_input(s,mut v,"search",s.catalog.text("Search files"),query,colors,
                     poraui.Input {icon:.Some(.Search),clearable:true,size:if small {.Lg} else {.Sm}}) {move value=>
                     .Files(.Editor(.Query {text:move value}))
                 }
-                compact_action(mut v,"collapse",s.catalog.text("Collapse all folders"),.CopyMinus,t,if small {40.0} else {22.0},
-                    .Files(.Editor(.Collapse)))
+                let side=if small {40.0f32} else {22.0f32}
+                action(mut v,"collapse",s.catalog.text("Collapse all folders"),"",t,ActionStyle {
+                    icon:.Some(.CopyMinus),glyph:14.0,muted:true,width:side,height:side,inset:0.0,label:false,center:true
+                },.Files(.Editor(.Collapse)))
+            }
+            let row_colors=if small {t} else {chrome_row_theme(s,t,true)}
+            if !small && glass_enabled(s) {
+                let base=sidebar_row_base(s)
+                row_colors.default=glass_overlay(base,poraui.core.rgba32(sidebar_row_active_token(s)))
+                row_colors.default_hover=.Some(glass_overlay(base,poraui.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_hover)))
             }
             v.scroll("rows",ui.Box {h:.Fill}) {mut v=>
                 let searching=!ed.tree_query().trim_view().is_empty()
@@ -116,11 +125,16 @@ priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32
                         let active=ed.tabs.active is .Some(path) && path==row.path
                         let open=ed.files.tree.expanded_at(row.path)
                         let text=if searching {row.path} else {row.name}
-                        action_with_leading(mut v,"select",row.name,text,if small {t} else {chrome_row_theme(s,t,true)},ActionStyle {
+                        let colors=row_colors
+                        let opened=!active && ed.tabs.tab_index(row.path).is_some()
+                        let hovered=v.is_hovered(v.scope_id().child("select").child("action"))
+                        if opened {colors.default=colors.default_hover ?? colors.default}
+                        if active {colors.default_hover=.Some(colors.default)}
+                        action_with_leading(mut v,"select",row.name,text,colors,ActionStyle {
                             height:if small {44.0} else {24.0},size:14.0,face:ui.FACE_REGULAR,
-                            active,inset:6.0,gap:6.0,muted:!active
+                            active:active || opened,inset:if small {10.0} else {8.0},gap:6.0,muted:!active && !opened && !hovered
                         },.Files(.Editor(.Pick {index:i,generation:ed.row_generation}))) {mut v=>
-                            tree_file_mark(s,mut v,row.name,TreeFileMark {folder:row.folder,expanded:open,flat:searching},t)
+                            tree_file_mark(s,mut v,row.name,TreeFileMark {folder:row.folder,expanded:open,flat:small || searching},t)
                         }
                     }
                 }
@@ -179,6 +193,12 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f3
                             let at=index.to_u64()
                             let font=ui.Font {face:EDITOR_PREVIEW_FACE,explicit_face:true,..v.decl.font[at]}
                             let style=v.decl.styles[v.decl.style[at].to_u64()]
+                            // Center the slanted ink between the file mark and close
+                            // button. The browser already positions the italic run.
+                            if s.surface==.Desktop && s.platform=="darwin" {
+                                style.pad=ui.Insets {right:2.0,bottom:2.0,..style.pad}
+                                v.decl.pad[at]=style.pad
+                            }
                             v.decl.font[at]=font
                             v.decl.style[at]=v.decl.intern_style(index,ui.Style {font,..style})
                         }

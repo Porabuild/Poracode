@@ -167,6 +167,9 @@ test "More commit options validates the checkout and dispatches a single commit 
     assert std.json.Cursor.new(req.body).field("payload")?.field("message")?.as_str()?=="Ship changes"
     assert primary_commit(h.model,commit_availability(h.model))==.CommitPush && !can_commit(h.model)
     assert review_busy(h.model) && review_flow_busy(h.model)
+    let id=poraui.scene.id("surface/workspace/git/review/entry/message")
+    let edit=ui.FieldChange {operation:.Type,text:"IME",selection:ui.doc.Selection {anchor:0,caret:0}}
+    assert !h.model.edit_document(id,edit) && h.model.git.commit_doc.value()=="Ship changes"
     h.model.repository_action(.StageAll(true))
     h.model.repository_action(.ToggleFile(FileSlot {revision:h.model.git.repo.revision,index:0,staged:false}))
     h.model.repository_action(.Commit)

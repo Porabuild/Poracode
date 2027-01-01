@@ -4113,12 +4113,15 @@ html[data-compact-layout] .poracode-compact-panel-button::after {
 
   .poracode-search-field.search-field__group input.search-field__input,
   .poracode-search-field input {
+    padding-inline: 2.25rem 0.625rem;
+  }
+
+  .poracode-search-field input {
     flex: 1;
     align-self: stretch;
     min-width: 0;
     border: 0;
     padding-block: 0;
-    padding-inline: 2.25rem 0.625rem;
     outline: none;
     background: transparent;
     color: var(--foreground);

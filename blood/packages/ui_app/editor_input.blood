@@ -16,9 +16,9 @@ fn editor_source_face(s:Model) -> u8 {
 /// Keep editor line numbers and fixed-pitch source on the same baseline.
 /// A row owns its complete line box, independent of wrapping and selection.
 fn editor_line(s:Model,mut v:ui.View<Msg>,key:str,text:str,ink:poraui.core.RgbaColor,width:ui.Sizing,
-    face:protocol.ThemeType,cap_baseline:f32,align:ui.TextAlign) {
-    let font=ui.Font {size_pt:face.size,line_height:face.line_height,align,face:editor_source_face(s),explicit_face:true}
-    let offset=if s.surface==.Desktop && s.appearance.code_font.is_empty() &&
+    metrics:protocol.ThemeType,face:u8,cap_baseline:f32,align:ui.TextAlign) {
+    let font=ui.Font {size_pt:metrics.size,line_height:metrics.line_height,align,face,explicit_face:true}
+    let offset=if s.surface==.Desktop && font.face==ui.FACE_MONO && s.appearance.code_font.trim_view().is_empty() &&
         (s.appearance_ui.faces & (1u16<<ui.FACE_MONO))!=0 {cap_baseline} else {0.0f32}
     let pad=ui.Insets {top:std.f32.max(0.0,offset*2.0),bottom:std.f32.max(0.0,-offset*2.0)}
     v.text_box(key,text,width,.Fill,v.style(ui.Style {
@@ -29,6 +29,7 @@ fn editor_line(s:Model,mut v:ui.View<Msg>,key:str,text:str,ink:poraui.core.RgbaC
 pub fn editor_input(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,field_h:f32) {
     let e=s.explorer
     let m=s.appearance_ui.css.view().metrics
+    let source=editor_source_face(s)
     let paint=s.appearance_ui.css.view().paint
     let added=poraui.core.rgba32(paint.editor_add_rail)
     let removed=poraui.core.rgba32(paint.editor_delete_rail)
@@ -46,7 +47,7 @@ pub fn editor_input(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,field_h:f32)
                 if start>=e.lines.len() {break}
                 let end=e.lines.find_from("\n",start)??e.lines.len()
                 v.row_ix(i,ui.Box {h:.Fixed(m.editor_line.line_height)}) {mut v=>
-                    editor_line(s,mut v,"number",e.lines[start..end],t.muted,.Fill,m.editor_line,m.editor_cap_baseline,.Right)
+                    editor_line(s,mut v,"number",e.lines[start..end],t.muted,.Fill,m.editor_line,source,m.editor_cap_baseline,.Right)
                     v.spacer("gap",.Fixed(2.0),.Hug)
                     v.stack("rail",ui.Box {w:.Fixed(3.0),h:.Fill}) {mut v=>
                         if e.gutter.added.contains(i+1) {
@@ -66,7 +67,7 @@ pub fn editor_input(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,field_h:f32)
         if v.decl.find(id) is .Some(index) {
             let i=index.to_u64()
             let style=v.decl.styles[v.decl.style[i].to_u64()]
-            style.font=ui.Font {size_pt:m.editor_line.size,line_height:m.editor_line.line_height,face:editor_source_face(s),explicit_face:true}
+            style.font=ui.Font {size_pt:m.editor_line.size,line_height:m.editor_line.line_height,face:source,explicit_face:true}
             // Monaco centers Menlo's 15px text box on its 20px line.
             // DOM textareas already include this half-leading.
             let leading=if s.surface==.Desktop && s.platform=="darwin" && style.font.face==EDITOR_SOURCE_FACE {

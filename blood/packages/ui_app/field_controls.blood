@@ -46,12 +46,13 @@ priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:poraui.theme.Theme,
         let pressed_fill=if clear || plain || spec.disabled {fill} else {css_over(fill,poraui.core.with_alpha(t.foreground,0.03))}
         style.pressed_bg=.Some(if clear {ui.Color.clear()} else {poraui.ink(pressed_fill)})
         let edge=if plain || spec.disabled {edge_base} else {css_over(edge_base,poraui.core.rgba32(p.field_edge_hover))}
-        style.border=.Some(if clear {ui.Color.clear()} else {poraui.ink(fill)})
-        style.hover_border=.Some(if clear && (plain || spec.disabled) {ui.Color.clear()} else {poraui.ink(edge)})
+        let borderless=plain || spec.icon==.Some(.Search)
+        style.border=.Some(if borderless || fill.a<1.0 {ui.Color.clear()} else {poraui.ink(fill)})
+        style.hover_border=.Some(if borderless || (spec.disabled && fill.a<1.0) {ui.Color.clear()} else {poraui.ink(edge)})
         // A text field can retain logical focus after a pointer release.
         // Leave the perimeter at rest and use the field fill for focus.
         style.pressed_border=style.border
-        style.border_w=if plain {0.0} else {m.card_border}
+        style.border_w=if borderless {0.0} else {m.card_border}
         style.focus_for=ui.Id.none()
     }
     v.decl.pad[i]=inset
@@ -122,7 +123,7 @@ pub fn app_input(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui
     // A native sidebar is translucent. Precompositing its field against
     // the opaque document darkens the glass and drops the underlying tint.
     if search && t.background.a<1.0 {
-        theme.field=srgb_over_ink(t.background,field_theme.field)
+        theme.field=glass_overlay(t.background,field_theme.field)
     }
     let h=if search && phone {44.0f32} else {input_height(s,width,spec.size)}
     if spec.min_height.is_finite() && spec.min_height>h {h=spec.min_height}
@@ -334,7 +335,17 @@ pub fn app_area(s:Model,mut v:ui.View<Msg>,key:str,label:str,area:poraui.TextAre
         }
         .Pass
     }
-    field_material(s,mut v,id,theme,spec,ui.Insets.xy(m.area_px,m.area_py),h)
+    // UPSTREAM(blood/native-line-inset): Center the first multiline Geist run within the CSS line box on Metal.
+    // The bundled hhea ascent and descent total 1300 units per 1000 em.
+    // Transfer half-leading from the bottom so the editable height is unchanged.
+    let inset=ui.Insets.xy(m.area_px,m.area_py)
+    if s.surface==.Desktop && s.platform=="darwin" && !options.mono && s.appearance.ui_font.trim_view().is_empty() &&
+        (s.appearance_ui.faces & (1u16<<ui.FACE_REGULAR))!=0 {
+        let half=std.f32.clamp((font.line_height-std.f32.round(font.size*1.3))*0.5,0.0,m.area_py)
+        inset.top+=half
+        inset.bottom-=half
+    }
+    field_material(s,mut v,id,theme,spec,inset,h)
     if options.mono && v.decl.find(id) is .Some(index) {
         let i=index.to_u64()
         let style=v.decl.styles[v.decl.style[i].to_u64()]

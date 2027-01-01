@@ -80,6 +80,13 @@ test "browser typesetting applies measured pair adjustments once per boundary wi
     let wrapped=table.wrapped(face,run.view_of(),before-0.5)
     assert std.perf.heap_allocs()==alloc
     assert (before-measured-2.0).abs()<0.001 && (wrapped.w-measured).abs()<0.001
+    let preview=ui.Font {face:EDITOR_PREVIEW_FACE,..face}
+    assert table.pair(87,105,preview)==table.pair(87,105,face) && table.span(preview,run.view_of())==measured
+    for slot in [EDITOR_SOURCE_FACE,ui.FACE_TABULAR_MONO] {
+        let code=ui.Font {face:slot,..face}
+        assert table.pair(87,105,code)==0.0
+        assert table.advance(105,code)==table.advance(87,ui.Font {face:ui.FACE_MONO,..face})
+    }
     assert table.span(ui.Font {size_pt:20.0},run.view_of())==normal
     adjust[0]=4.0
     assert !table.install_pairs(adjust.view_of())

@@ -465,6 +465,12 @@ describe("base control styles", () => {
     expect(field).toContain("height: auto");
     expect(field).toContain("min-height: 32px");
     expect(ruleFor(".poracode-search-field > svg")).toContain("margin: 0");
+    const heroInput = ruleFor(
+      ".poracode-search-field.search-field__group input.search-field__input,\n  .poracode-search-field input",
+    );
+    expect(heroInput).toContain("padding-inline: 2.25rem 0.625rem");
+    expect(heroInput).not.toContain("font-size:");
+    expect(ruleFor(".m-sheet .poracode-search-field input")).toContain("font-size: 1rem");
     const focus = ruleFor(
       "html[data-keyboard-navigation] .poracode-search-field:has(input:focus-visible)",
     );

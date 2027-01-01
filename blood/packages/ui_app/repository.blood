@@ -237,7 +237,7 @@ pub fn Model.refresh_repository(mut s: Model) {
 
 pub fn GitPanel.edit_commit(mut panel: GitPanel, change: ui.FieldChange) -> bool {
     if !panel.visible || panel.files || panel.dialog != .Closed || panel.repo.activity == "gitCommit" ||
-        panel.repo.activity == "generateCommitMessage" { return false }
+        panel.repo.activity == "generateCommitMessage" || !panel.flow.view().review.actions.is_empty() { return false }
     panel.commit_doc.apply(change)
 }
 

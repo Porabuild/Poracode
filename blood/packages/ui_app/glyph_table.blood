@@ -40,20 +40,29 @@ pub fn GlyphTable.install_pairs(mut t:GlyphTable,values:[f32]) -> bool {
     true
 }
 
+// The browser samples the base weights only. Synthetic oblique retains
+// medium advances and kerning, and both editor mono faces use fixed cells.
+priv fn measured_face(face:u8) -> u8 {
+    if face==EDITOR_PREVIEW_FACE {return ui.FACE_MEDIUM}
+    if face==EDITOR_SOURCE_FACE || face==ui.FACE_TABULAR_MONO {return ui.FACE_MONO}
+    face
+}
+
 @budget(max_heap_allocs:0)
 fn GlyphTable.pair(t:GlyphTable,first:u8,second:u8,font:ui.Font) -> f32 {
     if font.tabular_digits && t.digits.len()==50 &&
         ((first>=48 && first<=57) || (second>=48 && second<=57)) {return 0.0}
+    let face=measured_face(font.face)
     if t.pairs.len()!=45125 || first<32 || first>126 || second<32 || second>126 ||
-        font.face==ui.FACE_MONO || font.face>ui.FACE_LIGHT {return 0.0}
-    let slot=if font.face==ui.FACE_LIGHT {4u64} else {font.face.to_u64()}
+        face==ui.FACE_MONO || face>ui.FACE_LIGHT {return 0.0}
+    let slot=if face==ui.FACE_LIGHT {4u64} else {face.to_u64()}
     let offset=slot*9025+(first.to_u64()-32)*95+second.to_u64()-32
     t.pairs[offset]*13.0*font.effective_scale()
 }
 
 @budget(max_heap_allocs:0)
 fn GlyphTable.advance(t:GlyphTable,cp:u32,font:ui.Font) -> f32 {
-    let face=if font.face==ui.FACE_TABULAR_MONO {ui.FACE_MONO} else {font.face}
+    let face=measured_face(font.face)
     let sc=font.effective_scale()
     if font.tabular_digits && cp>=48 && cp<=57 && face!=ui.FACE_MONO &&
         face<=ui.FACE_LIGHT && t.digits.len()==50 {

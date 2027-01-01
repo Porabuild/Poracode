@@ -621,6 +621,7 @@ def receipt_inputs():
         ROOT.parent / "package.json", ROOT.parent / "bun.lock",
         ROOT / "scripts/kit_build.py", ROOT / "scripts/kit_gate.py",
         ROOT / "scripts/build.py", ROOT / "scripts/desktop_fonts.py",
+        ROOT / "scripts/blood-cc", ROOT / "packages/shell_desktop/metal_text.c",
         ROOT / "scripts/hero_runtime.py", ROOT / "scripts/web_controls.py",
         ROOT / "scripts/visual_parity.py",
         ROOT / "scripts/extract-theme-tokens.mjs", ROOT / "scripts/theme-controls.jsx",
