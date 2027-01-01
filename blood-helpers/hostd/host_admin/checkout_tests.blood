@@ -1,0 +1,108 @@
+namespace hostd_admin
+
+// Stage deterministic responses by ticket. The real inbox still receives
+// each request, so the test can verify both order and payload without Git
+// processes, timing windows or access to non-fixture repositories.
+priv fn script_checkout(svc: HostAdminService, mode: str) {
+    svc.owner.with_mutex { mut state => {
+        let inbox = hostd_repositories.SupervisorInbox { online: true }
+        for ticket in 1..13 {
+            inbox.replies.insert(ticket, .Ok(if ticket <= 2 { .Str(std.text.repeat("a", 40)) } else { .Bool(true) }))
+        }
+        let failure = hostd_repositories.domain_err(409, "refused", "Fixture refusal.")
+        let timeout = hostd_repositories.domain_err(504, "command_outcome_uncertain", "Fixture timeout.")
+        match mode {
+            "partial" => inbox.replies.insert(4, .Err(failure)),
+            "server" => inbox.replies.insert(4, .Err(hostd_repositories.domain_err(503, "failed", "Unknown checkout outcome."))),
+            "timeout" => inbox.replies.insert(5, .Err(timeout)),
+            "unconfirmed" => {
+                inbox.replies.insert(5, .Err(timeout))
+                inbox.replies.insert(6, .Ok(.Bool(false)))
+            },
+            "remove" | "branch" => {
+                inbox.replies.insert(5, .Err(failure.clone()))
+                inbox.replies.insert(if mode == "remove" { 7 } else { 8 }, .Err(failure))
+            },
+            "plain" => {
+                inbox.replies.insert(1, .Err(timeout))
+                inbox.replies.insert(2, .Ok(.Bool(true)))
+            },
+            _ => inbox.replies.insert(5, .Err(failure)),
+        }
+        state.supervisor = inbox
+    } }
+}
+
+priv fn recorded_calls(svc: HostAdminService) -> Vec<str> {
+    svc.owner.with_mutex { mut state => {
+        let calls: Vec<str> = []
+        while state.supervisor.pending.pop_front() is .Some(job) {
+            let suffix = if job.payload.has("repositoryId") { job.payload.text_at("repositoryId") } else { job.payload.text_at("threadId") }
+            calls.push("${job.procedure}:$suffix")
+        }
+        calls
+    } }
+}
+
+test "controlled launches sort root first and unwind confirmed checkouts even after partial failure" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-admin-checkouts-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
+        defer {
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db)
+            HostAdminService.release(move svc)
+        }
+        let root = std.path.join(tmp.path(), "project")
+        std.sys.Fs.make_dir_all(std.path.join(root, ".git"))?
+        std.sys.Fs.make_dir_all(std.path.join(std.path.join(root, "api"), ".git"))?
+        let add = hostdb.record([("action", .Str("projects-add")), ("path", .Str(root.clone()))])
+        let .Ok(added) = svc.execute_command(add, .None, 1) else { assert false; return }
+        let pid = added.copy_at("project").text_at("id")
+        let query = hostdb.record([("projectId", .Str(pid.clone()))])
+        let .Ok(list) = run_repositories(svc, query, 2) else { assert false; return }
+        assert list.copy_at("repositories").is_text("layout", "superproject")
+        let selected = hostdb.parse_json(r#"[{"repositoryId":"api"},{"repositoryId":""}]"#)?
+        let retained: u64 = 0
+        for mode in ["start", "timeout", "partial", "server", "remove", "branch", "unconfirmed", "plain"] {
+            script_checkout(svc, mode)
+            let launch = hostdb.record([("threadId", .Str("fresh")), ("projectId", .Str(pid.clone())),
+                ("agentKind", .Str("generic")), ("worktreePath", .Str(root.clone())), ("createIfMissing", .Bool(true))])
+            if mode != "plain" { launch.set("repositories", selected.clone()) }
+            let .Ok(meta) = reserve_run(svc, launch, false, false, 3) else { assert false; return }
+            let id = meta.text_at("runId")
+            let .Ok(done) = start_run(svc, id, 4) else { assert false; return }
+            let result = done.copy_at("result")
+            assert result.is_text("state", "failed")
+            assert result.is_true("retirementConfirmed") == (mode != "unconfirmed")
+            let calls = recorded_calls(svc)
+            let expected: Vec<str> = []
+            if mode != "plain" {
+                expected = ["resolveRepositoryBase:", "resolveRepositoryBase:api", "addRepositoryCheckout:", "addRepositoryCheckout:api"]
+            }
+            if mode != "partial" && mode != "server" {
+                expected.push("startThread:fresh")
+                expected.push("closeThreadConfirmed:fresh")
+                if mode != "unconfirmed" && mode != "plain" {
+                    expected.push("removeRepositoryCheckout:api")
+                    if mode != "remove" { expected.push("deleteRepositoryBranch:api") }
+                }
+            }
+            if mode != "unconfirmed" && mode != "plain" {
+                expected.push("removeRepositoryCheckout:")
+                expected.push("deleteRepositoryBranch:")
+            }
+            assert calls == expected
+            if mode == "server" || mode == "remove" || mode == "branch" || mode == "unconfirmed" { retained += 2 }
+            let .Ok(rows) = repository_db(svc, "read_worktree_repositories", query) else { assert false; return }
+            assert rows.len() == retained
+            let closed = svc.runs.with_mutex { mut reg => request_cancel(mut reg, id) }
+            assert closed.is_ok() == (mode != "unconfirmed")
+        }
+        script_checkout(svc, "plain")
+        let resumed = hostdb.record([("threadId", .Str("existing")), ("projectId", .Str(pid)), ("createIfMissing", .Bool(false))])
+        assert launch_turn(svc, resumed) is .Err((_, false))
+        assert recorded_calls(svc) == ["startThread:existing"]
+    }
+}

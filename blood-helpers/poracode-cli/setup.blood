@@ -76,7 +76,7 @@ pub fn run_setup(args: Vec<str>, profile: str) -> i64 needs { Sys } fails { Fail
     program.output = .Inherit
     program.errors = .Inherit
     let child = told_as(try start(program), "Startup was cancelled; setup did not complete")?
-    await_host(profile, child, "Startup was cancelled; setup did not complete.")?
+    await_host(paths, child, "Startup was cancelled; setup did not complete.")?
     say("Server started in the foreground. Keep this terminal open; Ctrl+C requests its normal drain. Use pairings create from another terminal with the same --base-dir to connect a client.\n")
     if sign_in {
         let done = try administer(admin_call(call.admin)?, profile)

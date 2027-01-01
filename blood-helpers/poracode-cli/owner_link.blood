@@ -34,6 +34,7 @@ pub fn resolved_path(path: str) -> str needs { Os } fails { Failure } {
 pub fn physical_profile(profile: str) -> str needs { Os } fails { Failure } {
     if !absolute(profile) { fail Failure { text: "Poracode profile namespaces must be absolute paths." } }
     let place = resolved_path(profile)?
+    refuse_redirect(place, "profile namespace")?
     let tail: Vec<str> = []
     while !exists(place) {
         tail.push(need(file_name(place), "The profile namespace has no existing ancestor.")?)
@@ -259,11 +260,17 @@ pub fn admin_version(action: str) -> u64 {
 pub struct Link { pub paths: ProfilePaths, pub generation: str }
 
 pub fn discover(profile: str) -> (Link, str) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
-    let paths = profile_paths(profile)?
+    discover_at(profile_paths(profile)?)?
+}
+
+// Discovery can race publication. Keep the resolved ancestor pinned, but
+// recheck the owned directory before opening a newly published control file.
+priv fn discover_at(paths: ProfilePaths) -> (Link, str) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    refuse_redirect(paths.root, "owned root")?
     let generation = need(control_of(paths), NO_CONTROL)?.generation
     let found = call(paths, "describe", object([]), .Some(generation.clone()))?
     if !matches_owner(found, paths, true) || found.text("state").is_none() { fail Failure { text: BAD_REPLY } }
-    (Link { paths, generation }, found.text("state") ?? "")
+    (Link { paths: paths.clone(), generation }, found.text("state") ?? "")
 }
 
 pub fn connect(profile: str) -> Link needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {

@@ -132,6 +132,15 @@ pub fn handle_projects_inspect(mut db: hostd_db.EmbeddedDb, command: hostdb.J) -
     .Ok(out)
 }
 
+// Resolve aliases only above the final path component. A redirected
+// project directory must fail the same lstat check as a direct request.
+priv fn project_ancestor_path(path: str) -> Option<str> needs { hostd_core.FsNative } {
+    let parent = std.path.parent_view_in(std.path.host_flavor(), path)?
+    let name = std.path.file_name_view_in(std.path.host_flavor(), path)?
+    let real = hostd_core.canonicalize_path(parent)?
+    .Some(std.path.join_in(std.path.host_flavor(), real, name.to_owned()))
+}
+
 pub fn handle_projects_add(
     mut db: hostd_db.EmbeddedDb,
     mut bus: hostd_transport.EventBusData,
@@ -145,7 +154,7 @@ pub fn handle_projects_add(
         let is_abs = input_path.starts_with("/") || (std.os.target() is .Windows && input_path.len() >= 3 && std.text.is_ascii_alpha(input_path.byte(0)) && input_path.byte(1) == 58)
         if !is_abs { return .Err("Project path must be absolute.") }
         match hostd_core.lstat_info(input_path) {
-            .Ok(.Some(m)) => { if !m.is_dir() { return .Err("Project path must be an existing directory.") } },
+            .Ok(.Some(m)) => { if !m.is_dir() || m.is_symlink() { return .Err("Project path must be an existing directory.") } },
             _ => return .Err("Project path does not exist."),
         }
     }
@@ -153,12 +162,12 @@ pub fn handle_projects_add(
     // Reuse it even when the new client sends the physical spelling.
     let locations = [location.clone()].to_vec()
     if hostd_core.platform_name() == "darwin" && location.is_text("kind", "posix") {
-        if hostd_core.canonicalize_path(input_path) is .Some(real) {
+        if project_ancestor_path(input_path) is .Some(real) {
             location.set_text("path", real)
             if real != input_path { locations.push(location.clone()) }
-            if real.starts_with("/private/tmp/") {
+            if real.starts_with("/private/tmp/") || real.starts_with("/private/var/") {
                 let logical = real[8..real.len()].clone()
-                if logical != input_path && hostd_core.canonicalize_path(logical) == .Some(real.clone()) {
+                if logical != input_path && project_ancestor_path(logical) == .Some(real.clone()) {
                     locations.push(derive_location(logical))
                 }
             }

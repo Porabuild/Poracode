@@ -19,6 +19,7 @@ priv fn run_project(svc: HostAdminService, pid: str, kind: str) -> Result<hostdb
     if !loc.is_text("kind", if std.os.target() is .Windows { "windows" } else { "posix" }) {
         return .Err("The selected project's location is not native to this server. Select its owning environment; no path or account fallback was attempted.")
     }
+    if kind.is_empty() { return .Ok(project) }
     let settings = read_settings_doc(svc.settings, svc.db)?
     let disabled = settings.copy_at("disabledAgents")
     if settings.copy_at("machineScopeModes").is_text("disabledAgents", "machine") {
@@ -33,34 +34,6 @@ priv fn run_project(svc: HostAdminService, pid: str, kind: str) -> Result<hostdb
         }
     }
     .Ok(project)
-}
-
-priv fn run_capabilities(svc: HostAdminService, kind: str, config: hostdb.J)
-    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
-    let status = for row in refresh_rows(svc, hostdb.J.object())? {
-        if row.is_text("kind", kind) { break row.clone() }
-    } else { return .Err("The exact provider is unavailable or ambiguous on this host. Run providers list.") }
-    if opt_str(config, "runtimeVariant") is .Some(variant) {
-        let selected = status.copy_at("runtimeVariants").copy_at(variant)
-        if !selected.is_text("presentationMode", "gui") {
-            return .Err("This provider has no unique structured runtime. Select a supported provider profile.")
-        }
-        status = selected
-    }
-    if !status.is_true("installed") {
-        return .Err("This provider has no installed structured runtime. Terminal runs are not supported by this command.")
-    }
-    if status.is_text("authState", "missing") || status.copy_at("presentationAuthStates").is_text("gui", "missing") {
-        return .Err("The selected structured runtime requires authentication. Run auth methods for this exact provider or configure its profile credentials.")
-    }
-    let caps = status.copy_at("capabilities")
-    let gui = caps.copy_at("presentationCapabilities").copy_at("gui")
-    for key in gui.keys() { caps.set(key, gui.copy_at(key)) }
-    if !caps.has("models") {
-        let fallback = adapter_choices(kind)
-        for key in fallback.keys() { if !caps.has(key) { caps.set(key, fallback.copy_at(key)) } }
-    }
-    .Ok(caps)
 }
 
 priv fn run_options(pid: str, kind: str, caps: hostdb.J, config: hostdb.J) -> hostdb.J {
@@ -171,7 +144,8 @@ priv fn prepare_run(svc: HostAdminService, envelope: hostdb.J, tools: bool, now:
         return .Err("Controlled runs in WSL are not qualified for joined cancellation. No native fallback was attempted.")
     }
     let project = run_project(svc, pid, kind)?
-    let caps = run_capabilities(svc, kind, config)?
+    let session = if resume { target.copy_at("sessionRef").text_at("providerSessionId") } else { "" }
+    let (caps, variant) = run_capabilities(svc, kind, config, session)?
     let choices = run_options(pid, kind, caps, config)
     let reply = choices.clone()
     if !options {
@@ -181,6 +155,7 @@ priv fn prepare_run(svc: HostAdminService, envelope: hostdb.J, tools: bool, now:
             return .Err("Run requires a plain prompt. Use an interactive client for slash commands.")
         }
         let checked = run_config(choices, config)?
+        checked.set_some("runtimeVariant", variant)
         let tid = if resume { target.text_at("id") } else { oscrypto.uuid() ?? return .Err("Failed generating thread id.") }
         let launch = hostdb.record([("threadId", .Str(tid)), ("projectId", .Str(pid)), ("agentKind", .Str(kind)),
             ("worktreePath", project.copy_at("location").copy_at("path")), ("presentationMode", .Str("gui")),

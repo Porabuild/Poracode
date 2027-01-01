@@ -1,7 +1,7 @@
 namespace hostd_admin
 
 priv fn mk_test_svc(root: str) -> Result<(HostAdminService, std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>), str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native } {
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, std.sys.Clock } {
     let db_path = std.path.join(root, "state.sqlite")
     let opened = hostd_db.EmbeddedDb.open(db_path) catch {
         hostd_db.DbError { message } => return .Err(message)
@@ -318,6 +318,7 @@ test "export preserves a short final chunk and releases only the matching reserv
         let other = read.clone()
         other.set_text("threadId", "another")
         assert handle_export_read(mut reg, other, 2).is_err()
+        assert handle_export_cancel(mut reg, other, 2).is_err()
         assert reg.active.is_some()
         if mode == "success" {
             read.set("offset", first.copy_at("nextOffset"))
@@ -335,5 +336,22 @@ test "export preserves a short final chunk and releases only the matching reserv
         }
         assert reg.active.is_none()
         assert handle_export_cancel(mut reg, read, 5).is_ok()
+    }
+}
+
+test "local admin reads never depend on supervisor startup" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-admin-idle-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
+        defer {
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db)
+            HostAdminService.release(move svc)
+        }
+        let query = hostdb.record([("action", .Str("projects-list"))])
+        // The expired request timestamp makes an accidental startup wait fail deterministically.
+        assert svc.execute_validated(14, query, .None, 0).copy_at("outcome").is_true("ok")
+        assert svc.owner.with_mutex { mut state => state.supervisor.next == 0 }
     }
 }

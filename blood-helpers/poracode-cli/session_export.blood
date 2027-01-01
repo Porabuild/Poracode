@@ -107,6 +107,10 @@ pub fn run_export(args: Vec<str>, profile: str) needs { Sys } fails { Failure } 
     if outcome is .Err(Failure { text }) { fail Failure { text: text.replace("Host control request was cancelled.", "Session export cancelled.") } }
 }
 
+priv fn owns_export(raw: Json, thread: str) -> bool {
+    raw.is("threadId", thread) && matches(.Uuid, raw.text("exportId") ?? "")
+}
+
 priv fn export_with(link: Link, call: ExportCall) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
     let raw = link.ask(command("start", call, "", []))?
     let shape = about([part("format", exactly("poracode-session-json")), part("chunkBytes", .Number(EXPORT_PART)), part("expiresAt", .Count(1, 9007199254740991))])
@@ -114,7 +118,7 @@ priv fn export_with(link: Link, call: ExportCall) needs { Os, oscrypto.Native, s
     let id = raw.text("exportId") ?? ""
     // Even an incompatible owner (e.g. an ISO expiry) may have reserved
     // the slot. Never cancel a reply belonging to another thread.
-    if !raw.is("threadId", call.thread) || !matches(.Uuid, id) {
+    if !owns_export(raw, call.thread) {
         let _ = expect(shape, raw)?
         fail Failure { text: "The owner returned a different session; no export was written." }
     }

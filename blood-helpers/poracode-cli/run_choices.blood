@@ -11,7 +11,10 @@ priv fn choices_shape() -> Shape {
 pub fn directory_parts() -> Vec<Part> { [part("formatVersion", .Number(1)), part("scope", exactly("controlled-directory-run")), part("project", project_shape()), part("created", .Flag)] }
 
 pub fn project_path(path: str) -> str needs { Os } {
-    if macos() && absolute(path) { return canonical_plain(path) ?? path.clone() }
+    if macos() && absolute(path) && parent(path) is .Some(dir) && file_name(path) is .Some(name) {
+        let resolved: Option<str> = try canonical_plain(dir)
+        if resolved is .Some(real) { return join(real, name) }
+    }
     path.clone()
 }
 
@@ -136,7 +139,7 @@ priv fn repository(items: Vec<Json>, value: str) -> (Json, Option<str>) fails { 
     fail Failure { text: "This project has no repository ${clean(value)}. Known repositories: ${std.text.join(known, ", ")}" }
 }
 
-pub fn chosen_repositories(names: Vec<str>, reply: Json) -> Json needs { Os } fails { Failure } {
+pub fn chosen_repositories(names: Vec<str>, reply: Json) -> Json fails { Failure } {
     let item = Shape.Open([part("id", any_text()), part("name", any_text()), part("source", some_text()), part("state", some_text()), optional("hidden", .Flag)])
     let found = expect(.Fields([part("formatVersion", .Number(1)), part("scope", exactly("controlled-run-repositories")), part("repositories", .Open([part("layout", some_text()), part("repositories", list_of(item))]))]), reply)?.at("repositories")
     if found.is("layout", "single") { fail Failure { text: "This project has one repository. Remove --repo." } }

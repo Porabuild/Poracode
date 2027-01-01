@@ -91,8 +91,11 @@ pub fn handle_integrations(svc: HostAdminService, action: str, command: hostdb.J
             let id = validate_uuid(req_nonempty_str(command, "operationId", 64)?, "operationId")?
             load_keyring(svc)?.assert_can_persist_secrets()?
             let step = if action.ends_with("-start") { "start" } else { "wait" }
-            let outcome = login_step(svc, command, id, step, action.starts_with("plugin-"))
-            if outcome.is_err() { let _ = cancel_login(svc, id) }
+            let pending = step == "wait"
+            let outcome = login_step(svc, command, id, step, action.starts_with("plugin-"), mut pending)
+            if outcome is .Err(reason) && pending && cancel_login(svc, id).is_err() {
+                return .Err("$reason Integration authentication retirement was not confirmed.")
+            }
             outcome
         },
         "integration-auth-cancel" => cancel_login(svc, validate_uuid(req_nonempty_str(command, "operationId", 64)?, "operationId")?),
@@ -135,7 +138,20 @@ priv fn cancel_login(svc: HostAdminService, id: str)
     .Ok(request)
 }
 
-priv fn login_step(svc: HostAdminService, command: hostdb.J, id: str, step: str, plugin: bool) -> Result<hostdb.J, str>
+priv fn login_error(message: str) -> str {
+    let text = redact_diagnostic_line(message).trim()
+    if text.is_empty() { return "Sign-in failed." }
+    let units: u64 = 0
+    let out = ""
+    for ch in text.chars() {
+        units += if ch.to_u64() > 65535 { 2 } else { 1 }
+        if units > 200 { break }
+        out.push(std.text.from_scalar(ch))
+    }
+    out
+}
+
+priv fn login_step(svc: HostAdminService, command: hostdb.J, id: str, step: str, plugin: bool, mut pending: bool) -> Result<hostdb.J, str>
     needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     let target = hostdb.J.object()
     let sent = hostdb.J.object()
@@ -158,6 +174,7 @@ priv fn login_step(svc: HostAdminService, command: hostdb.J, id: str, step: str,
         sent = if step == "start" { hostdb.record([("scope", .Str("saved-user")), ("server", server)]) } else { target.clone() }
     }
     let request = hostdb.record([("version", .Int(1)), ("operationId", .string(id)), ("action", .string(step)), ("target", sent)])
+    pending = true
     let reply = call_supervisor(svc, "controlMcpAuthentication", request)?
     let invalid = "The owner returned a different integration login operation."
     if !reply.is_text("action", step) || !reply.is_text("operationId", id) { return .Err(invalid) }
@@ -174,7 +191,7 @@ priv fn login_step(svc: HostAdminService, command: hostdb.J, id: str, step: str,
             public.set("flowId", auth.copy_at("flowId"))
             public.set("authorizationUrl", auth.copy_at("authorizationUrl"))
         },
-        "error" => public.set_text("message", take_chars(redact_diagnostic_line(opt_str(auth, "message") ?? "Sign-in failed."), 900)),
+        "error" => public.set_text("message", login_error(auth.text_at("message"))),
         "authorized" => {
             if plugin {
                 let query = hostdb.record([("action", .Str("list")), ("pluginName", target.copy_at("pluginName"))])
@@ -195,7 +212,7 @@ priv fn login_step(svc: HostAdminService, command: hostdb.J, id: str, step: str,
         },
         _ => return .Err(invalid),
     }
-    if !plugin { let _ = validate_mcp_auth_target(svc, command, true)? }
+    if !plugin && !auth.is_text("status", "authorized") { let _ = validate_mcp_auth_target(svc, command, true)? }
     request.set("target", move target)
     request.set("authorization", move public)
     .Ok(request)

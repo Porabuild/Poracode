@@ -78,7 +78,7 @@ struct job {
 };
 
 // 1 when the endpoint is ready. A stop request is noticed within a tenth of a second.
-static int64_t settle(endpoint item, short events, int64_t deadline, struct job *job, int reservation) {
+static int64_t settle(endpoint item, short events, int64_t *deadline, struct job *job, int reservation) {
     for (;;) {
         if (job && atomic_load(&job->dropped)) return STOPPED;
         if (pc_cli_stop_requested()) {
@@ -86,9 +86,9 @@ static int64_t settle(endpoint item, short events, int64_t deadline, struct job 
             // A sent allocation needs its reply ID to cancel. Bound the
             // extra wait if the owner is no longer answering.
             int64_t limit = now() + 5000;
-            if (limit < deadline) deadline = limit;
+            if (limit < *deadline) *deadline = limit;
         }
-        int64_t left = deadline - now();
+        int64_t left = *deadline - now();
         if (left <= 0) return TOO_LATE;
         struct pollfd wait = {.fd = item, .events = events};
         int count = poll_endpoint(&wait, 1, left > 100 ? 100 : (int)left);
@@ -102,7 +102,7 @@ static int64_t talk(endpoint item, uint16_t port, const uint8_t *request, size_t
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons(port);
     if (!nonblocking(item) || (connect(item, (struct sockaddr *)&address, sizeof address) && !busy())) return UNREACHABLE;
-    int64_t ready = settle(item, POLLOUT, deadline, job, 0);
+    int64_t ready = settle(item, POLLOUT, &deadline, job, 0);
     if (ready < 0) return ready;
     int problem = 0;
     socklen_t length = sizeof problem;
@@ -111,7 +111,7 @@ static int64_t talk(endpoint item, uint16_t port, const uint8_t *request, size_t
         int64_t count = send(item, (const void *)(request + sent), (int)(size - sent), MSG_NOSIGNAL);
         if (count > 0) { sent += (size_t)count; continue; }
         if (!busy()) return UNREACHABLE;
-        if ((ready = settle(item, POLLOUT, deadline, job, 0)) < 0) return ready;
+        if ((ready = settle(item, POLLOUT, &deadline, job, 0)) < 0) return ready;
     }
     if (job) atomic_store(&job->sent, 1);
     size_t have = 0;
@@ -120,7 +120,7 @@ static int64_t talk(endpoint item, uint16_t port, const uint8_t *request, size_t
         if (count > 0) { have += (size_t)count; continue; }
         if (!count) break;
         if (!busy()) return UNREACHABLE;
-        if ((ready = settle(item, POLLIN, deadline, job, reservation)) < 0) return ready;
+        if ((ready = settle(item, POLLIN, &deadline, job, reservation)) < 0) return ready;
     }
     return have ? (int64_t)have : UNREACHABLE;
 }

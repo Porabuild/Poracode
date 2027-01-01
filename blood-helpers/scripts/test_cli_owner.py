@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
+from contextlib import closing
 import statistics
 import subprocess as sp
 import sys
@@ -26,6 +28,12 @@ for line in sys.stdin:
     params = msg.get("params", {})
     result = {}
     if op == "initialize":
+        marker = os.path.join(os.environ["HOME"], "reject-start")
+        if os.path.exists(marker):
+            assert os.path.isfile(".git") and os.path.isfile("api/.git")
+            with open(marker, "w") as evidence:
+                evidence.write(os.getcwd())
+            sys.exit(1)
         if "--acp" in sys.argv:
             result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=True), authMethods=[])
         else:
@@ -171,6 +179,29 @@ def exercise(cli, owner, helpers, serve, private=False):
             reply = call("run", *multi, "--repo", "api", "--repo", "web", "multi")
             assert reply == "answer multi\n", repr(reply)[:1600]
             print("multi-repository run passed", flush=True)
+            if serve == cli:
+                # A nested checkout requested first must still be added after the root.
+                for line in (["init", "-b", "main"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                                    "commit", "--allow-empty", "-m", "root"]):
+                    sp.run(["git", *line], cwd=workspace, env=env, stdout=sp.DEVNULL, check=True, timeout=10)
+
+                def snapshot():
+                    views = [sp.check_output(["git", *cmd], cwd=path, env=env, timeout=10)
+                             for path in (workspace, workspace / "api")
+                             for cmd in (["worktree", "list", "--porcelain"], ["branch", "--list"])]
+                    uri = (home / "profile.host-v1/state.sqlite").as_uri() + "?mode=ro"
+                    with closing(sqlite3.connect(uri, uri=True)) as db:
+                        rows = db.execute("SELECT worktree_path, repository_id FROM worktree_repositories ORDER BY 1,2").fetchall()
+                    return views, rows
+
+                before = snapshot()
+                marker = home / "reject-start"
+                marker.touch()
+                call("run", *multi, "--repo", "api", "--repo", ".", "reject", expected=1)
+                failed_folder = marker.read_text()
+                assert failed_folder and not Path(failed_folder).exists(), failed_folder
+                assert snapshot() == before, "failed launch left worktrees, branches or rows behind"
+                print("failed superproject launch rolled back", flush=True)
         finally:
             server.stdin.close()
             try:

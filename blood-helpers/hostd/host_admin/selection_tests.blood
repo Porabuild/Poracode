@@ -1,0 +1,112 @@
+namespace hostd_admin
+
+test "GUI auth overrides provider auth and GUI overrides replace terminal model capabilities" {
+    let status = hostdb.parse_json(r#"{
+        "installed":true, "authState":"missing", "presentationAuthStates":{"gui":"authenticated"},
+        "capabilities":{
+            "presentationModes":["terminal","gui"], "models":[{"id":"base"}], "efforts":["old"],
+            "modelEfforts":{"new":["old"]}, "defaultEffort":"old", "defaultContextSize":123,
+            "presentationCapabilities":{"gui":{"models":[{"id":"new"}],"efforts":null}}
+        }
+    }"#)?
+    let .Ok((caps, _)) = select_gui(status, .None, "") else { assert false; return }
+    let .Some(models) = caps.array_at("models") else { assert false; return }
+    assert models.len() == 1 && models[0].is_text("id", "new")
+    assert caps.copy_at("efforts").len() == 0 && caps.copy_at("modelEfforts").keys().is_empty()
+    assert !caps.has("defaultEffort") && !caps.has("defaultContextSize")
+    let override = hostdb.parse_json(r#"{"gui":{"efforts":["new"]}}"#)?
+    let source = status.copy_at("capabilities")
+    source.set("presentationCapabilities", override)
+    assert gui_capabilities(source).copy_at("models").len() == 0
+    status.set("presentationAuthStates", hostdb.J.object())
+    assert select_gui(status, .None, "").is_err()
+    status.set_text("authState", "authenticated")
+    status.set("presentationAuthStates", hostdb.record([("gui", .Str("missing"))]))
+    assert select_gui(status, .None, "").is_err()
+    status.set("presentationAuthStates", hostdb.record([("gui", .Null)]))
+    assert select_gui(status, .None, "").is_ok()
+    source.set("presentationModes", .strings(["terminal"]))
+    status.set("capabilities", source)
+    assert select_gui(status, .None, "").is_err()
+}
+
+test "only unambiguous GUI variants can run and saved session routing cannot be overridden" {
+    let status = hostdb.parse_json(r#"{
+        "installed":true, "capabilities":{"presentationMode":"gui"},
+        "runtimeVariants":{
+            "a":{"installed":true,"presentationMode":"gui","capabilities":{"models":["first"]}},
+            "b":{"installed":true,"presentationMode":"gui","capabilities":{"models":["second"]}},
+            "shell":{"installed":true,"presentationMode":"terminal"}
+        }
+    }"#)?
+    assert select_gui(status, .None, "").is_err()
+    assert select_gui(status, .Some("shell"), "").is_err()
+    assert select_gui(status, .Some("unknown"), "").is_err()
+    let .Ok((caps, variant)) = select_gui(status, .Some("b"), "") else { assert false; return }
+    assert variant == .Some("b") && caps.serde().contains("second")
+    status.set("sessionRuntimeRouting", hostdb.parse_json(r#"{"fallbackRuntime":"a","prefixes":{"s":"a","saved":"b"}}"#)?)
+    assert gui_variant(status, .None, "") is .Ok(.Some("a"))
+    assert gui_variant(status, .None, "saved-1") is .Ok(.Some("b"))
+    assert gui_variant(status, .Some("a"), "saved-1").is_err()
+    status.drop("sessionRuntimeRouting")
+    let variants = status.lift("runtimeVariants")
+    variants.drop("a")
+    status.set("runtimeVariants", variants)
+    assert gui_variant(status, .None, "") is .Ok(.Some("b"))
+}
+
+test "integration errors fit 200 UTF-16 units without splitting a supplementary character" {
+    assert login_error("  \t\r\n ") == "Sign-in failed."
+    assert login_error("  denied  ") == "denied"
+    assert login_error("😀 Bearer sensitive") == "😀 Bearer [redacted]"
+    let prefix = std.text.repeat("x ", 99)
+    let emoji = "\u{1f600}"
+    assert login_error("${prefix}${emoji}more") == "${prefix}${emoji}"
+    assert login_error("${prefix}x${emoji}more") == "${prefix}x"
+    assert hostd_core.utf16_len(login_error(std.text.repeat(emoji, 150))) == 200
+}
+
+test "integration preflight creates no cancellation and a failed cancellation stays visible" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-admin-login-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
+        defer {
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db)
+            HostAdminService.release(move svc)
+        }
+        let cmd = hostdb.record([("action", .Str("plugin-account-start")), ("pluginName", .Str("demo")),
+            ("operationId", .Str("11111111-1111-4111-8111-111111111111")), ("serverName", .Str("demo"))])
+        svc.owner.with_mutex { mut state => {
+            state.supervisor.online = true
+            for ticket in 1..4 {
+                state.supervisor.replies.insert(ticket, .Err(hostd_repositories.domain_err(503, "failed", "Fixture failure.")))
+            }
+        } }
+        let .Err(preflight) = svc.execute_command(cmd, .None, 1) else { assert false; return }
+        assert preflight.contains("label")
+        assert svc.owner.with_mutex { mut state => state.supervisor.next == 0 }
+        cmd.set_text("label", "Test")
+        let .Err(failed) = svc.execute_command(cmd, .None, 2) else { assert false; return }
+        assert failed == "Fixture failure. Integration authentication retirement was not confirmed."
+        svc.owner.with_mutex { mut state => {
+            assert state.supervisor.next == 2
+            assert state.supervisor.pending.pop_front() is .Some(first) && first.payload.is_text("action", "start")
+            assert state.supervisor.pending.pop_front() is .Some(last) && last.payload.is_text("action", "cancel")
+        } }
+    }
+}
+
+test "macOS project aliases resolve only the parent even for a missing leaf" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { hostd_core.FsNative } {
+        for dir in ["tmp", "var"] {
+            let path = "/$dir/poracode-test-missing-leaf"
+            assert project_ancestor_path(path) == .Some("/private$path")
+            assert project_ancestor_path("/private$path") == .Some("/private$path")
+        }
+        assert project_ancestor_path("/tmp") == .Some("/tmp")
+        assert project_ancestor_path("/var") == .Some("/var")
+    }
+}

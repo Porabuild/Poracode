@@ -110,22 +110,59 @@ priv fn check_launch(svc: HostAdminService, launch: hostdb.J) -> Result<(), str>
     .Ok(())
 }
 
+// A failed new launch may have published a draft before the process
+// failed. Retain all ownership records if the draft no longer belongs to
+// this operation or has already acquired a provider session.
+priv fn discard_run_draft(svc: HostAdminService, launch: hostdb.J) -> bool needs { hostdb.Engine } {
+    let tid = launch.text_at("threadId")
+    svc.db.with_mutex { mut db => {
+        let query = hostdb.record([("id", .string(tid))])
+        let .Ok(saved) = db.exec_op_code("read_thread", move query) else { return false }
+        if saved.is_null() { return true }
+        if !saved.same_at(launch, "projectId") || !saved.same_at(launch, "worktreePath") || saved.present("sessionRef").is_some() {
+            return false
+        }
+        let arg = hostdb.record([("threadId", .string(tid))])
+        if db.exec_op_code("delete_thread", move arg).is_err() { return false }
+        svc.bus.with_mutex { mut bus => hostd_repositories.publish_threads_changed(mut bus, [tid.clone()], true) }
+        true
+    } }
+}
+
 priv fn launch_turn(svc: HostAdminService, body: hostdb.J)
-    -> Result<hostdb.J, hostd_repositories.DomainError>
+    -> Result<hostdb.J, (str, bool)>
     needs { std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let pid = body.text_at("projectId")
     let admitted = svc.owner.with_mutex { mut state => state.try_prepare_in_project(pid) }
-    if !admitted { return .Err(hostd_repositories.domain_err(409, "project_removing", "This project is being removed.")) }
+    if !admitted { return .Err(("This project is being removed.", true)) }
     defer svc.owner.with_mutex { mut state => state.release_prepare_in_project(pid) }
     let launch = body.clone()
+    let checkouts: Option<PreparedCheckouts> = .None
     if body.has("repositories") {
         launch.drop("repositories")
-        launch = match make_checkouts(svc, launch, body.copy_at("repositories")) {
-            .Ok(prepared) => prepared,
-            .Err(msg) => return .Err(hostd_repositories.domain_err(400, "invalid_repository", msg)),
+        match make_checkouts(svc, launch, body.copy_at("repositories")) {
+            .Ok(prepared) => { launch = prepared.launch.clone(); checkouts = .Some(prepared) },
+            .Err(msg) => return .Err((msg, true)),
         }
     }
-    hostd_repositories.call_owner(svc.owner, "startThread", launch)
+    let tid = launch.text_at("threadId")
+    let (reason, uncertain) = match hostd_repositories.call_owner(svc.owner, "startThread", launch) {
+        .Ok(reply) => {
+            if reply.is_true("ok") && reply.is_text("threadId", tid) && opt_str(reply, "terminalInstanceId").is_some() {
+                return .Ok(reply)
+            }
+            ("CLI launch did not confirm the selected run.", true)
+        },
+        .Err(err) => (err.message.clone(), err.code == "command_outcome_uncertain"),
+    }
+    // A resumed thread may already belong to another caller. Only a
+    // freshly allocated thread ID authorizes closing without an instance.
+    if !body.is_true("createIfMissing") { return .Err((reason, !uncertain)) }
+    let retired = confirm_close(svc, tid) is .Ok(true)
+    if retired && checkouts is .Some(plan) && discard_run_draft(svc, plan.launch) {
+        undo_checkouts(svc, plan.rows, plan.folder, plan.rows.len(), false)
+    }
+    .Err((reason, retired))
 }
 
 priv fn start_run(svc: HostAdminService, id: str, now: u64) -> Result<hostdb.J, str>
@@ -152,21 +189,17 @@ priv fn start_run(svc: HostAdminService, id: str, now: u64) -> Result<hostdb.J, 
         state = "cancelled"
     } else {
         match launch_turn(svc, launch) {
-            .Err(err) => {
-                // A rejected resume can belong to another client. Never close its runtime.
-                confirmed = err.code != "command_outcome_uncertain"
-                reason = take_chars(redact_diagnostic_line(err.message), 900)
+            .Err((message, retired)) => {
+                confirmed = retired
+                reason = take_chars(redact_diagnostic_line(message), 900)
             },
             .Ok(started) => {
-                confirmed = false
-                if started.is_true("ok") && started.is_text("threadId", tid) && opt_str(started, "terminalInstanceId").is_some() {
-                    state = follow_turn(svc, id, after, epoch)
-                    // Scope close to the exact instance that accepted this prompt.
-                    let close = hostdb.record([("threadId", .Str(tid.clone())),
-                        ("terminalInstanceId", started.copy_at("terminalInstanceId"))])
-                    confirmed = call_supervisor(svc, "closeThreadConfirmed", close) is .Ok(.Bool(true))
-                    committed = history_saved(svc, tid)
-                }
+                state = follow_turn(svc, id, after, epoch)
+                // Scope close to the exact instance that accepted this prompt.
+                let close = hostdb.record([("threadId", .Str(tid.clone())),
+                    ("terminalInstanceId", started.copy_at("terminalInstanceId"))])
+                confirmed = call_supervisor(svc, "closeThreadConfirmed", close) is .Ok(.Bool(true))
+                committed = history_saved(svc, tid)
                 if state == "overflow" { state = "failed"; reason = "CLI run output exceeded the available buffer." }
                 if !confirmed || !committed { state = "failed"; reason = "The CLI run did not confirm matching output, history and retirement." }
             },

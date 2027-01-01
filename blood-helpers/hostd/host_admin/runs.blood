@@ -26,7 +26,7 @@ priv const RUN_LEASE_MS: u64 = 120000
 
 priv fn prune_runs(mut reg: RunRegistry, now: u64) {
     for id in reg.jobs.keys() {
-        let stale = reg.jobs.get_view(id) is .Some(job) && (!job.started || job.finished) &&
+        let stale = reg.jobs.get_view(id) is .Some(job) && (!job.started || (job.finished && job.confirmed)) &&
             now.saturating_sub(job.touched) >= RUN_LEASE_MS
         if stale { let _ = reg.jobs.remove(id) }
     }
@@ -90,6 +90,7 @@ priv fn request_cancel(mut reg: RunRegistry, id: str) -> Result<Option<hostdb.J>
         return .Ok(.None)
     }
     if job.started && !job.confirmed {
+        reg.jobs.insert(id.clone(), move job)
         return .Err("CLI run retirement was not confirmed.")
     }
     let out = job.metadata.clone()
