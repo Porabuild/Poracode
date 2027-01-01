@@ -25,7 +25,9 @@ function inventory(runs) {
   const groups = new Map();
   for (const run of runs) {
     assert.ok(run && typeof run === "object" && typeof run.text === "string", invalid);
-    if (run.visible === false || !run.text.trim() || run.w <= 0 || run.h <= 0) continue;
+    if (run.visible === false || !run.text.trim()) continue;
+    // Only a real empty box is skipped; an unreadable size must fail below.
+    if ([run.w, run.h].some((size) => Number.isFinite(size) && size <= 0)) continue;
     assert.ok(
       [run.x, run.y, run.w, run.h, run.fontSize, run.fontWeight, run.letterSpacing].every(
         Number.isFinite,

@@ -120,4 +120,13 @@ test "a multiline run reports one row per line inside its clip" {
     // A later line that does not fit the run's own box is never drawn.
     fb.runs[0]=ui.engine.TextRun {rect:std.simd.f32x4.from_array([10.0,20.0,200.0,45.0]),..fb.runs[0]}
     assert text_layout(h.scene,fb,h.model,400.0,300.0,0).len()==2
+    // A trimmed block keeps a last line that only its natural height fits.
+    fb.runs[0]=ui.engine.TextRun {rect:std.simd.f32x4.from_array([10.0,20.0,200.0,55.0]),..fb.runs[0]}
+    assert text_layout(h.scene,fb,h.model,400.0,300.0,0).len()==3
+    // An untrimmed block needs that line's whole pitch.
+    let full=std.f32.from_bits(style | 0x80000000u32)
+    fb.runs[0]=ui.engine.TextRun {
+        clip:std.simd.f32x4.from_array([std.f32.from_bits(ui.engine.NO_CLIP),full,1.0,0.0]),..fb.runs[0]
+    }
+    assert text_layout(h.scene,fb,h.model,400.0,300.0,0).len()==2
 }

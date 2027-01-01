@@ -135,6 +135,8 @@ await test("unreadable evidence fields fail instead of disabling their check", (
     { lineHeight: "18px" },
     { lineHeight: 0 },
     { lineHeight: -18 },
+    { w: null },
+    { h: null },
   ])
     assert.throws(
       () => compareTypography([base], [{ ...base, ...broken }]),

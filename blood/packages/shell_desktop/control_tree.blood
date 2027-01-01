@@ -204,13 +204,18 @@ priv fn push_rows(mut rows:Vec<LayoutRun>,run:ui.engine.TextRun,text:str,area:ui
         rows.push(layout_run(run,text,settings,terminal,requested))
         return
     }
+    let indexed=ui.engine.RUN_BANDED | ui.engine.RUN_CLIP_INDEX
+    let untrimmed=(run.align & indexed)==indexed
+        && (std.simd.f32x4.to_array(run.clip)[1].to_bits() & 0x80000000u32)!=0u32
     let lines=text.split("\n")
     for i in 0..lines.len() {
         if lines[i].trim_view().is_empty() {continue}
         let row=layout_run(run,lines[i],settings,terminal,requested)
         let pitch=row.lineHeight ?? row.fontSize*1.2
-        // The host drops a later line that does not fit its run box.
-        if i>0 && i.to_f32()*pitch+pitch>row.h+0.5 {break}
+        // The host drops a later line that does not fit its run box. A trimmed
+        // block ends at the last line's natural height, at least the font size.
+        let tail=if untrimmed || row.lineHeight.is_none() {pitch} else {std.f32.min(pitch,row.fontSize)}
+        if i>0 && i.to_f32()*pitch+tail>row.h+0.5 {break}
         row.y=row.y+i.to_f32()*pitch
         row.h=pitch
         if overlap(ui.Rect {x:row.x,y:row.y,w:row.w,h:row.h},area).is_some() {rows.push(move row)}
