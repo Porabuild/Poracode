@@ -143,7 +143,7 @@ priv fn commit_preferences(mut sa: hostd_db.SettingsAuthority, mut db: hostd_db.
 }
 
 priv fn mutate_preferences(ctx: hostd_http_v3.ServerContext, payload: hostdb.J) -> Result<str, str>
-    needs { std.sys.Fs, oscrypto.Native, hostdb.Engine, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, oscrypto.Native, hostdb.Engine, hostd_core.FsNative, hostd_core.SignalNative } {
     let expected = payload.text_at("authorityId")
     if payload.int_at("version") != .Some(1) || payload.keys().len() != 3 || !hostd_core.valid_uuid_ir(expected) {
         return .Err("Invalid settings transaction.")

@@ -19,7 +19,7 @@ priv fn read_scope_mcp_servers(env: AppControlsEnv, project_id: Option<str>) -> 
 }
 
 priv fn write_scope_mcp_servers(env: AppControlsEnv, project_id: Option<str>, servers: [hostdb.J]) -> Result<(), str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let arr = hostdb.J.array()
     for s in servers { arr.push(s.clone()) }
     match project_id {
@@ -94,7 +94,7 @@ priv fn same_mcp_name(a: str, b: str) -> bool {
 }
 
 priv fn add_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let name = req_str(args, "name")?
     if !hostd_repositories.valid_mcp_name(name) {
         return .Err("Invalid or reserved MCP server name.")
@@ -127,7 +127,7 @@ priv fn add_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, 
 }
 
 priv fn update_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let sid = req_str(args, "serverId")?
     let pid = opt_str(args, "projectId")?
     let srvs = read_scope_mcp_servers(env, pid)?
@@ -170,7 +170,7 @@ priv fn update_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.
 }
 
 priv fn remove_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let sid = req_str(args, "serverId")?
     let pid = opt_str(args, "projectId")?
     let srvs = read_scope_mcp_servers(env, pid)?
@@ -188,7 +188,7 @@ priv fn remove_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.
 }
 
 priv fn move_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let sid = req_str(args, "serverId")?
     let src_pid = opt_str(args, "sourceProjectId")?
     let dest = req_str(args, "destination")?
@@ -271,7 +271,7 @@ pub fn dispatch_mcp_tool(
     args: hostdb.J,
     _identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     match name {
         "list_mcp_servers" => .Some(list_mcp_servers(env, args)),
         "add_mcp_server" => .Some(add_mcp_server(env, args)),

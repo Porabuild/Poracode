@@ -5,13 +5,13 @@ priv fn queue_wire(s: Session) -> hostdb.J {
     hostdb.record([("items", .Arr(s.followups.clone())), ("paused", .Bool(s.followups_paused))])
 }
 
-priv fn publish_queue(ctx: hostd_http_v3.ServerContext, s: Session) {
+priv fn publish_queue(ctx: hostd_http_v3.ServerContext, s: Session) needs { hostd_transport.NetNative } {
     let kind = "thread-follow-up-queue"
     let event = hostdb.record([("type", .Str(kind.clone())), ("threadId", .Str(s.thread.clone())), ("queue", queue_wire(s))])
     ctx.bus.with_mutex { mut bus => { let _ = bus.publish(kind, event.serde()) } }
 }
 
-priv fn publish_pending(ctx: hostd_http_v3.ServerContext, s: Session) {
+priv fn publish_pending(ctx: hostd_http_v3.ServerContext, s: Session) needs { hostd_transport.NetNative } {
     let kind = "thread-pending-steer"
     let event = hostdb.record([("type", .Str(kind.clone())), ("threadId", .Str(s.thread.clone())), ("pending", s.pending_steer.clone())])
     ctx.bus.with_mutex { mut bus => { let _ = bus.publish(kind, event.serde()) } }
@@ -23,7 +23,7 @@ priv fn follow_index(s: Session, id: str) -> Option<u64> {
 }
 
 priv fn settle_steer(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: supervisor_host_providers.ThreadSessionService,
-    outcome: supervisor_host_providers.SteerResult) needs { std.sys.Random, oscrypto.Native, std.sys.Clock, hostdb.Engine } {
+    outcome: supervisor_host_providers.SteerResult) needs { hostd_transport.NetNative, std.sys.Random, oscrypto.Native, std.sys.Clock, hostdb.Engine } {
     let ticket = std.mem.replace(mut s.steer_ticket, 0)
     let id = std.mem.replace(mut s.steering_item, "")
     let staged = std.mem.replace(mut s.steering_prompt, .Null)
@@ -43,7 +43,7 @@ priv fn settle_steer(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: 
     drain_follow_up(ctx, mut s, mut svc)
 }
 
-priv fn pause_for_stop(ctx: hostd_http_v3.ServerContext, mut s: Session) {
+priv fn pause_for_stop(ctx: hostd_http_v3.ServerContext, mut s: Session) needs { hostd_transport.NetNative } {
     if !s.followups.is_empty() && !s.followups_paused {
         s.followups_paused = true
         publish_queue(ctx, s)
@@ -62,12 +62,12 @@ priv fn restore_pending(mut s: Session) {
 }
 
 priv fn drain_follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session,
-    mut svc: supervisor_host_providers.ThreadSessionService) needs { std.sys.Random, oscrypto.Native, std.sys.Clock, hostdb.Engine } {
+    mut svc: supervisor_host_providers.ThreadSessionService) needs { hostd_transport.NetNative, std.sys.Random, oscrypto.Native, std.sys.Clock, hostdb.Engine } {
     if s.closing || s.working || s.steer_ticket != 0 { return }
     let pending = !s.pending_steer.is_null()
     if !pending && (s.followups_paused || s.followups.is_empty()) { return }
     let text = if pending { s.pending_steer.text_at("prompt") } else { s.followups[0].text_at("prompt") }
-    if send_input(mut s, mut svc, text) is .Err(_) {
+    if send_input(ctx, mut s, mut svc, text) is .Err(_) {
         if pending {
             restore_pending(mut s)
             publish_pending(ctx, s)
@@ -103,7 +103,7 @@ priv fn staged_item(payload: hostdb.J, id: str) -> Result<hostdb.J, hostd_reposi
 
 priv fn follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: supervisor_host_providers.ThreadSessionService,
     job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
-    needs { std.sys.Random, std.sys.Clock, oscrypto.Native, hostdb.Engine } {
+    needs { hostd_transport.NetNative, std.sys.Random, std.sys.Clock, oscrypto.Native, hostdb.Engine } {
     let op = job.procedure
     if op == "getThreadFollowUpQueue" { return .Ok(.Some(queue_wire(s))) }
     if !s.structured || !s.agent || !s.started { return .Err(invalid("Live structured session required.")) }

@@ -11,7 +11,7 @@ pub fn execute_schedule_attempt(
     attempt_index: u64,
     now_ms: u64,
     is_busy_tick: bool
-) -> str needs { std.sys.Fs, oscrypto.Native, hostdb.Engine } {
+) -> str needs { hostd_transport.NetNative, std.sys.Fs, oscrypto.Native, hostdb.Engine } {
     let sid = schedule.owned_at("id") ?? ""
     if sid.is_empty() || st.is_schedule_busy(sid) { return "skipped" }
     let input = match parse_schedule_input(schedule, .None) {
@@ -216,7 +216,7 @@ priv fn record_skipped_run(
     due_ms: i64,
     now_ms: u64,
     reason: str
-) needs { oscrypto.Native, hostdb.Engine } {
+) needs { hostd_transport.NetNative, oscrypto.Native, hostdb.Engine } {
     let .Some(run_id) = oscrypto.uuid() else { return }
     let now_iso = format_iso_ms(now_ms)
     let rec = hostdb.J.object()
@@ -256,7 +256,7 @@ pub fn tick_schedules_once(
     mut bus: hostd_transport.EventBusData,
     mut st: ScheduleLoopState,
     now_ms: u64
-) -> ScheduleTickStats needs { std.sys.Fs, oscrypto.Native, hostdb.Engine } {
+) -> ScheduleTickStats needs { hostd_transport.NetNative, std.sys.Fs, oscrypto.Native, hostdb.Engine } {
     let stats = ScheduleTickStats {}
     retry_unsaved_settlements(mut db, mut bus, mut st, now_ms)
     let expired = take_expired_runs(mut st, now_ms)

@@ -1,0 +1,82 @@
+namespace hostd_admin
+
+// Package distributions use a launcher at run time. A binary distribution
+// needs the archive verifier and staged installer before it can be recorded.
+priv fn package_instance(agent: hostdb.J, id: str, previous: hostdb.J) -> Result<(str, hostdb.J), str> {
+    let dist = agent.copy_at("distribution")
+    let runner = if dist.object_at("npx").is_some() { "npx" } else if dist.object_at("uvx").is_some() { "uvx" }
+        else { return .Err("This owner requires an npx or uvx registry distribution.") }
+    let package = dist.copy_at(runner)
+    let name = package.text_at("package").trim()
+    if name.is_empty() || name.starts_with("-") || name.contains("\0") { return .Err("Invalid registry package name.") }
+    let args = hostdb.J.array()
+    if runner == "npx" { args.push(.Str("-y")) }
+    args.push(.string(name))
+    for arg in package.array_at("args") ?? [] {
+        if arg.as_str().is_none() || args.len() >= 128 { return .Err("Invalid registry arguments.") }
+        args.push(arg.clone())
+    }
+    let config = build_custom_config(.Some(hostdb.record([("binary", .string(runner)), ("args", args)])))?
+    let version = agent.owned_at("version") ?? "0.0.0"
+    supervisor_host_core.validate_install_component(version)?
+    let instance = hostdb.record([("id", .string(id)), ("driver", .Str(CUSTOM_ACP_DRIVER)), ("enabled", .Bool(true)),
+        ("displayName", .Str(agent.owned_at("name") ?? id.clone())), ("version", .Str(version)), ("config", config)])
+    let env = package.copy_at("env")
+    let saved = previous.copy_at("environment")
+    let merged = if saved.is_object() { saved } else { hostdb.J.object() }
+    for key in env.keys() {
+        let _ = validate_env_name(key)?
+        if merged.copy_at(key).is_true("sensitive") { continue }
+        if env.owned_at(key) is .Some(value) {
+            merged.set(key, hostdb.record([("value", .Str(value)), ("sensitive", .Bool(false))]))
+        }
+    }
+    if !merged.keys().is_empty() { instance.set("environment", merged) }
+    .Ok((runner, instance))
+}
+
+priv fn install_package(mut settings: hostdb.J, id: str, agent: hostdb.J, stamp: str) -> Result<(), str> {
+    let instances = hostd_agent_profiles.saved_instances(settings)
+    if instances.has(id) && !is_registry_owned(settings, id) { return .Err(CUSTOM_ALREADY_CONFIGURED) }
+    let (runner, instance) = package_instance(agent, id, instances.copy_at(id))?
+    let adapter = supervisor_host_providers.default_adapter_kind(id)
+    let kind = if adapter == custom_acp_agent_kind(id) { "generic" } else { "first-class" }
+    let records = settings.lift("acpRegistryInstalledAgents")
+    if records.is_null() { records = hostdb.J.object() }
+    let targets = records.copy_at(id).copy_at("installations")
+    if targets.is_null() { targets = hostdb.J.object() }
+    if !targets.is_object() || !records.is_object() { return .Err("Invalid registry settings.") }
+    targets.set("native", hostdb.record([("version", instance.copy_at("version")), ("target", .Str(runner)),
+        ("installedAt", .string(stamp)), ("layoutVersion", .Int(supervisor_host_core.ACP_REGISTRY_INSTALL_LAYOUT_VERSION.to_i64()))]))
+    records.set(id, hostdb.record([("id", .string(id)), ("name", instance.copy_at("displayName")), ("version", instance.copy_at("version")),
+        ("adapterKind", .Str(adapter)), ("installKind", .Str(kind)), ("installedAt", .string(stamp)), ("installations", targets)]))
+    instances.set(id, instance)
+    let retained = hostdb.J.array()
+    for entry in settings.array_at("acpRegistryAutoInstallOptOuts") ?? [] {
+        if entry.as_str() != .Some(id) { retained.push(entry.clone()) }
+    }
+    settings.set("agentInstances", instances)
+    settings.set("acpRegistryInstalledAgents", records)
+    settings.set("acpRegistryAutoInstallOptOuts", retained)
+    .Ok(())
+}
+
+priv fn register_package(svc: HostAdminService, id: str) -> Result<(), str>
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let manifest = registry_manifest(svc)?
+    let stamp = hostd_core.now_iso(hostd_core.now_unix_ms())
+    for entry in manifest.array_at("agents") ?? [] {
+        if !entry.is_text("id", id) { continue }
+        let outcome: Result<(), str> = svc.settings.with_mutex { mut sa => svc.db.with_mutex { mut db => {
+            let (doc, version) = sa.read(mut db)?
+            let .Some(settings) = hostdb.read_json(doc) else { return .Err("Invalid saved settings.") }
+            install_package(mut settings, id, entry, stamp)?
+            if sa.write_full(mut db, settings, .Some(version), false) is .Err(err) { return .Err(settings_err_text(err)) }
+            .Ok(())
+        } } }
+        outcome?
+        svc.bus.with_mutex { mut bus => { let _ = bus.publish("settings-updated", "{\"type\":\"settings-updated\"}") } }
+        return .Ok(())
+    }
+    .Err("ACP registry agent not found: $id")
+}

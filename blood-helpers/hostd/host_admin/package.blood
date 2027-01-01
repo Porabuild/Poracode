@@ -1,6 +1,7 @@
 Package {
     name: "hostd_admin"
     deps: [
+        Dep { name: "hostd_media", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "hostd_repositories", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "wire", caps: [] }
         Dep { name: "oscrypto", caps: [], allow_ffi: true }

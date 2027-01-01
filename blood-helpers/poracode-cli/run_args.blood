@@ -20,6 +20,7 @@ priv fn run_flags() -> Vec<Flag> {
     for name in ["project", "directory", "session", "provider", "model", "effort", "approval-policy", "sandbox", "wsl", "format"] { flags.push(takes_text(name)) }
     for name in ["prompt-stdin", "options", "standalone", "interactive"] { flags.push(switch(name)) }
     flags.push(takes_texts("file"))
+    flags.push(takes_texts("attach"))
     flags.push(takes_texts("repo"))
     flags
 }
@@ -93,7 +94,9 @@ pub fn run_call(args: Vec<str>, one_shot: bool, last: Json) -> RunCall needs { O
     for name in repositories { if script_trim(name).is_empty() || name.starts_with("@") { fail Failure { text: "--repo requires a repository name or id: --repo NAME_OR_ID[@BASE_BRANCH]." } } }
     if !repositories.is_empty() && options { fail Failure { text: "--repo is for a task, not --options." } }
     let files: Vec<str> = []
-    for path in g.all("file") {
+    let selected = g.all("file")
+    selected.append_move(g.all("attach"))
+    for path in selected {
         if path.is_empty() { fail Failure { text: "--file requires a native regular file path." } }
         files.push(resolved_path(path)?)
         if in_wsl(files[files.len() - 1]) { fail Failure { text: "--file requires native files on this host; WSL file fallback is not supported." } }

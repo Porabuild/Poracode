@@ -1,0 +1,126 @@
+namespace hostd_bin
+
+priv fn read_document(cap: u64) -> Result<hostdb.J, str> needs { std.sys.Stdio } {
+    let raw = std.sys.Stdio.read_all_bytes(cap) catch {
+        std.sys.IoError { kind: .Invalid, .. } => return .Err("request-too-large"),
+        _ => return .Err("invalid-request"),
+    }
+    let text = std.text.from_utf8_slice(raw) catch { _ => return .Err("invalid-request") }
+    let .Some(doc) = hostdb.read_json(text) else { return .Err("invalid-request") }
+    if !doc.is_object() { return .Err("invalid-request") }
+    .Ok(doc)
+}
+
+priv fn digest_mode() -> Result<str, str> needs { std.sys.Stdio, std.sys.Fs, oscrypto.Digests, hostd_core.FsNative } {
+    let doc = read_document(65536)?
+    let root = doc.text_at("root")
+    if doc.len() != 1 || root.contains("\0") || !std.path.is_abs_in(std.path.host_flavor(), root)
+        || !hostd_core.valid_utf16_bounded(root, 32768) { return .Err("invalid plugin digest request") }
+    let digest = package_digest(root, false)?
+    .Ok(hostdb.record([("digest", .Str(digest))]).serde())
+}
+
+priv fn private_temp_mode() -> Result<str, str>
+    needs { std.sys.Stdio, hostd_core.FsNative, oscrypto.Native } {
+    let doc = read_document(16384)?
+    let parent = doc.text_at("parent")
+    let invalid = "Could not create protected MCP staging file."
+    if !(std.os.target() is .Windows) || doc.len() != 1 || !std.path.is_abs_in(.Windows, parent)
+        || parent.contains("\0") || hostd_core.has_parent_segment(parent) { return .Err(invalid) }
+    let .Some(real) = hostd_core.canonicalize_path(parent) else { return .Err(invalid) }
+    if real != parent || !(hostd_core.lstat_info(parent) is .Ok(.Some(st)) && st.is_dir()) { return .Err(invalid) }
+    let .Some(id) = oscrypto.uuid() else { return .Err(invalid) }
+    let path = std.path.join_in(.Windows, real, ".poracode-private-$id.tmp")
+    let flags = hostd_core.OPEN_CREATE_EXCL | hostd_core.OPEN_CANONICAL | hostd_core.OPEN_WRITE
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), flags)
+    if fd < 0 { return .Err(invalid) }
+    let _ = hostd_core.FsNative.close(fd)
+    .Ok(hostdb.record([("path", .Str(path))]).serde())
+}
+
+priv fn http_probe(conn: hostd_transport.Conn, timeout: i32) -> bool needs { hostd_transport.NetNative, std.sys.Clock } {
+    if hostd_transport.NetNative.tcp_set_timeout(conn.fd, timeout) < 0 { return false }
+    if !conn.write_all(std.bytes.of_str("HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")) { return false }
+    let end = hostd_core.now_unix_ms() + timeout.to_u64()
+    let bytes = Vec.filled<u8>(8192, 0)
+    let size: u64 = 0
+    while size < 8192 {
+        let now = hostd_core.now_unix_ms()
+        if now >= end || conn.wait_readable((end - now).to_i32()) != 1 { return false }
+        let count = conn.read(mut bytes.items.slice_mut(size, 8192))
+        if count <= 0 { return false }
+        let from = size.saturating_sub(3)
+        size += count.to_u64()
+        if size < 5 { continue }
+        if std.text.from_utf8_lossy(bytes[0..5]) != "HTTP/" { return false }
+        if std.text.from_utf8_lossy(bytes[from..size]).contains("\r\n\r\n") { return true }
+    }
+    false
+}
+
+priv fn detect_server(port: u16, timeout: i32) -> Option<hostdb.J> needs { hostd_transport.NetNative, std.sys.Clock } {
+    let conn = hostd_environment_proxy.connect_loopback_target(port, timeout)?
+    defer conn.close()
+    let http = http_probe(conn, timeout)
+    let row = hostdb.record([("port", .Int(port.to_i64())), ("protocol", .Str(if http { "http" } else { "unknown" }))])
+    row.set_some("label", hostd_environment_proxy.port_label(port))
+    .Some(row)
+}
+
+// This process owns a single request. Its short-lived tasks do not
+// consume any of the long-lived HTTP or owner carriers.
+priv fn dev_servers() -> Result<str, str>
+    needs { std.sys.Stdio, std.tasks.Tasks, std.sys.Clock, hostd_transport.NetNative } {
+    let doc = read_document(16384)?
+    let ports: Vec<u16> = []
+    let timeout = doc.unsigned_at("timeoutMs") ?? 0
+    let .Some(list) = doc.array_at("candidatePorts") else { return .Err("invalid-request") }
+    if timeout == 0 || timeout > 5000 || list.len() > 32 || doc.len() != 2 { return .Err("invalid-request") }
+    for item in list {
+        let .Int(n) = item else { return .Err("invalid-request") }
+        if n < 1 || n > 65535 { return .Err("invalid-request") }
+        ports.push(n.to_u16())
+    }
+    let found = std.sync.Shared.new_mutex<Vec<hostdb.J>>([])
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for port in ports {
+            tasks.push(fork {
+                let rows = found.share()
+                defer std.sync.Shared.release_mutex(move rows)
+                if detect_server(port, timeout.to_i32()) is .Some(row) {
+                    rows.with_mutex { mut results => results.push(row.clone()) }
+                }
+            })
+        }
+        join_workers(move tasks)
+    }
+    let rows = found.with_mutex { mut results => std.mem.replace(mut results, []) }
+    std.sync.Shared.release_mutex(move found)
+    rows.sort_by { a, b => {
+        let x = a.int_at("port") ?? 0
+        let y = b.int_at("port") ?? 0
+        if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    } }
+    .Ok(hostdb.record([("ports", .Arr(rows))]).serde())
+}
+
+priv fn registry_fetch() -> Result<hostdb.J, str>
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.TlsRoots, transport.Native, forge_http.Native } {
+    let doc = read_document(8192)?
+    if doc.str_at("source").is_none() { return .Err("invalid-request") }
+    for key in doc.keys() {
+        if key != "source" && key != "target" && key != "url" { return .Err("invalid-request") }
+        if doc.present(key).is_some() && doc.str_at(key).is_none() { return .Err("invalid-request") }
+    }
+    let .Some(endpoint) = supervisor_host_providers.registry_endpoint(doc) else { return .Err("request-failed") }
+    let request = forge_http.Request { method: "GET", url: endpoint.url.clone() }
+    request.headers.insert("Accept", endpoint.accept.clone())
+    // The audited adapter never follows redirects. Only the compiled
+    // endpoints are trusted, never a URL from a response header.
+    let response = forge_http.fetch(request) catch { _ => return .Err("request-failed") }
+    if response.status >= 300 && response.status < 400 { return .Err("request-failed") }
+    if response.body.len() > endpoint.limit { return .Err("request-failed") }
+    let encoded = std.enc.base64_str(response.body, .Standard)
+    .Ok(hostdb.record([("ok", .Bool(true)), ("status", .Int(response.status.to_i64())), ("bodyBase64", .Str(encoded))]))
+}

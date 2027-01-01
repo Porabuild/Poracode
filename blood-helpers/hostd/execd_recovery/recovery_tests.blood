@@ -162,7 +162,7 @@ test "bind_reconnect validates exact 9 fields, lowercase key, endpoint, and tick
 }
 
 test "project_retired_threads updates DB and emits thread-state events" {
-    provide {
+    provide { hostd_transport.NetNative,
         std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live,
         oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib
     } {

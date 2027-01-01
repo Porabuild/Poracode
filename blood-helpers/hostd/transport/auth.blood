@@ -1,5 +1,4 @@
 namespace hostd_transport
-
 pub fn AuthStoreData.new(root: str) -> AuthStoreData needs { std.sys.Fs } {
     let path = std.path.join(root, AUTH_FILE_NAME)
     let store = AuthStoreData { path }
@@ -237,7 +236,8 @@ pub fn AuthStoreData.exchange_pairing_with_client(
         s.sessions = prev_sessions
         fail auth_err(500, "auth_persist_failed", "Failed to persist auth state.")
     }
-    TokenExchange { session_id, access_token: access, refresh_token: refresh, expires_in: ttl / 1000, scopes: final_scopes }
+    TokenExchange { session_id, access_token: access, refresh_token: refresh, expires_at_ms: now_ms + ttl,
+        refresh_expires_at_ms: now_ms + REFRESH_TTL_MS, expires_in: ttl / 1000, scopes: final_scopes }
 }
 
 pub fn AuthStoreData.exchange_pairing(mut s: AuthStoreData, raw_token: str, now_ms: u64) -> TokenExchange
@@ -293,7 +293,8 @@ priv fn AuthStoreData.issue_rotated_pair(
         s.replay_grace = prev_grace
         fail auth_err(500, "auth_persist_failed", "Failed to persist auth state.")
     }
-    TokenExchange { session_id: sid, access_token: new_access, refresh_token: new_refresh, expires_in: ttl / 1000, scopes }
+    TokenExchange { session_id: sid, access_token: new_access, refresh_token: new_refresh, expires_at_ms: now_ms + ttl,
+        refresh_expires_at_ms: now_ms + REFRESH_TTL_MS, expires_in: ttl / 1000, scopes }
 }
 
 pub fn AuthStoreData.rotate_refresh_scoped(

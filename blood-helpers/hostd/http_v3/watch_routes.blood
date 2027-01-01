@@ -13,13 +13,13 @@ priv fn watch_wire(raw: hostdb.J) -> hostdb.J {
     row
 }
 
-priv fn publish_watch(ctx: ServerContext, row: hostdb.J) {
+priv fn publish_watch(ctx: ServerContext, row: hostdb.J) needs { hostd_transport.NetNative } {
     let event = hostdb.record([("watch", row.clone())])
     publish_v1_event(ctx, "pr-watch-upserted", mut event)
 }
 
 priv fn sync_watch_agents(ctx: ServerContext, conn: hostdb.Db, project: str, kind: str, config: hostdb.J)
-    needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    needs { hostd_transport.NetNative, hostdb.Sqlite } fails { hostdb.Fault } {
     let numbers: Vec<i64> = []
     {
         let rows = conn.query("SELECT pr_number FROM pr_watches WHERE project_id=? ORDER BY pr_number", [.Text(project)])?
@@ -44,7 +44,7 @@ priv fn sync_watch_agents(ctx: ServerContext, conn: hostdb.Db, project: str, kin
 }
 
 priv fn watch_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, body: hostdb.J) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
     let project = body.text_at("projectId")
     let n = body.int_at("prNumber") ?? 0
     let ok = hostd_transport.json_response(200, r#"{"ok":true}"#, req.keep_alive)

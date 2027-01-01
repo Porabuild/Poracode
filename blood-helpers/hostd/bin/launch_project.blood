@@ -29,7 +29,7 @@ priv fn thread_launch(ctx: hostd_http_v3.ServerContext, tid: str, body: hostdb.J
 }
 
 priv fn save_launch(ctx: hostd_http_v3.ServerContext, tid: str, launch: hostdb.J)
-    -> Result<(), hostd_repositories.DomainError> needs { hostdb.Engine, std.sys.Clock, oscrypto.Native } {
+    -> Result<(), hostd_repositories.DomainError> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, oscrypto.Native } {
     let create = launch.clone()
     create.set_text("kind", "create")
     if !create.has("title") { create.set_text("title", "Untitled") }

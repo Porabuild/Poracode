@@ -78,7 +78,7 @@ test "creating beyond the merged environment limit leaves both stores readable" 
 }
 
 test "revert skips WSL files, trims the checkpoint and publishes one truncation before invalidating threads" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
         hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
         let tmp = std.r#test.TempDir.with_prefix("poracode-revert-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -160,7 +160,7 @@ test "presentation budgets ignore non-integers and count UTF-16 decode bytes" {
 }
 
 test "workspace owner receives a single usage refresh and normalized untracked revert steps" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native,
         hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
         let tmp = std.r#test.TempDir.with_prefix("poracode-actions-")?
         defer std.r#test.TempDir.close_quiet(move tmp)

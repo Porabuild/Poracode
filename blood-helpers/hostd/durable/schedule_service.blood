@@ -70,7 +70,7 @@ pub fn create_schedule(
     caller: ScheduleCaller,
     raw: hostdb.J,
     now_ms: u64
-) -> Result<hostdb.J, ScheduleError> needs { std.sys.Fs, oscrypto.Native, hostdb.Engine } {
+) -> Result<hostdb.J, ScheduleError> needs { hostd_transport.NetNative, std.sys.Fs, oscrypto.Native, hostdb.Engine } {
     let input = match parse_schedule_input(raw, .None) {
         .Ok(i) => i,
         .Err(message) => return .Err(.Invalid { message }),
@@ -108,7 +108,7 @@ pub fn create_schedule(
 }
 
 priv fn store_schedule(mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, id: str, move rec: hostdb.J)
-    -> Result<hostdb.J, ScheduleError> needs { hostdb.Engine } {
+    -> Result<hostdb.J, ScheduleError> needs { hostd_transport.NetNative, hostdb.Engine } {
     if db.exec_op_code("upsert_schedule", hostdb.record([("task", rec)])) is .Err((_, message)) {
         if message == hostdb.UNSUPPORTED_SELECTION { return .Err(.Invalid { message }) }
         return .Err(.Failed { message })
@@ -144,7 +144,7 @@ pub fn update_schedule(
     schedule_id: str,
     raw: hostdb.J,
     now_ms: u64
-) -> Result<hostdb.J, ScheduleError> needs { std.sys.Fs, hostdb.Engine } {
+) -> Result<hostdb.J, ScheduleError> needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine } {
     let existing = match find_schedule_by_id(mut db, schedule_id) {
         .Ok(.Some(v)) => v,
         .Ok(.None) => return .Err(.NotFound { message: "Scheduled task not found." }),
@@ -195,7 +195,7 @@ pub fn delete_schedule(
     mut db: hostd_db.EmbeddedDb,
     mut bus: hostd_transport.EventBusData,
     schedule_id: str
-) -> Result<(), ScheduleError> needs { hostdb.Engine } {
+) -> Result<(), ScheduleError> needs { hostd_transport.NetNative, hostdb.Engine } {
     match find_schedule_by_id(mut db, schedule_id) {
         .Ok(.None) => return .Ok(()),
         .Err(message) => return .Err(.Failed { message: message.clone() }),
@@ -213,7 +213,7 @@ pub fn delete_schedule(
 
 // Both replay rings currently forward the event unchanged. Only publish the
 // paired-client projection here, keeping commands and prompts off the wire.
-pub fn publish_schedule_signal(mut bus: hostd_transport.EventBusData, event: str, move id: hostdb.J) {
+pub fn publish_schedule_signal(mut bus: hostd_transport.EventBusData, event: str, move id: hostdb.J) needs { hostd_transport.NetNative } {
     let signal = hostdb.record([("type", .string(event)), ("scheduleId", id)])
     let _ = bus.publish(event, signal.serde())
 }

@@ -24,6 +24,7 @@ pub struct OwnerLease {
     pub owner_generation: str
     pub fencing_epoch: u64
     pub host_root_id_hex: str
+    managed_storage: bool = false
     pub released: bool = false
 }
 
@@ -424,7 +425,7 @@ pub fn OwnerLease.release(mut lease: OwnerLease) needs { std.sys.Fs, hostdb.Sqli
     if lease.released { return }
     lease.release_data_fence()
     if lease.owner_db is .Some(owner) {
-        remove_quiet(std.path.join(lease.root, OWNER_JSON_FILE))
+        if !lease.managed_storage { remove_quiet(std.path.join(lease.root, OWNER_JSON_FILE)) }
         commit_and_close(owner)
         lease.owner_db = .None
     }

@@ -76,7 +76,7 @@ pub fn save_schedule_settlement(
     run_id: str,
     schedule_id: str,
     now_ms: u64
-) -> bool needs { hostdb.Engine } {
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
     let saved = persist_settlement(mut db, outcome.payload, outcome.schedule_patch)
     if saved {
         publish_schedule_signal(mut bus, "schedule-run-updated", .string(schedule_id))
@@ -96,7 +96,7 @@ pub fn retry_unsaved_settlements(
     mut bus: hostd_transport.EventBusData,
     mut st: ScheduleLoopState,
     now_ms: u64
-) needs { hostdb.Engine } {
+) needs { hostd_transport.NetNative, hostdb.Engine } {
     let pending = std.mem.take(mut st.unsaved)
     let remaining: Vec<UnsavedSettlement> = []
     for item in pending {
@@ -122,7 +122,7 @@ pub fn cancel_schedule_run(
     mut st: ScheduleLoopState,
     run_id: str,
     now_ms: u64
-) -> bool needs { hostdb.Engine } {
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
     let .Some(run) = st.take_active_by_run(run_id) else {
         let .Ok(stored) = db.exec_op_code("read_schedule_run", hostdb.record([("id", .string(run_id))])) else { return false }
         let sid = stored.text_at("scheduleId")

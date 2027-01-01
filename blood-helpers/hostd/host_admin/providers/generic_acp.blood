@@ -125,16 +125,23 @@ priv fn registry_summary(manifest: hostdb.J) -> hostdb.J {
 
 priv fn provider_catalog(svc: HostAdminService) -> Result<hostdb.J, str>
     needs { std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
-    match call_supervisor(svc, "listAcpRegistry", hostdb.J.object()) {
-        .Ok(reply) => return .Ok(registry_summary(reply)),
-        .Err(reason) => if reason != "Unknown supervisor procedure: listAcpRegistry" { return .Err(reason) },
-    }
-    // Same offline manifest used by the native owner. Never expose install
-    // arguments, environment fields or arbitrary registry metadata to the CLI.
+    .Ok(registry_summary(registry_manifest(svc)?))
+}
+
+priv fn registry_manifest(svc: HostAdminService) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
     let path = supervisor_host_core.acp_registry_cache_path(svc.base_dir)
-    if hostd_core.lstat_info(path) is .Ok(.None) { return .Ok(registry_summary(hostdb.J.object())) }
+    if hostd_core.lstat_info(path) is .Ok(.None) {
+        let reply = call_supervisor(svc, "listAcpRegistry", hostdb.J.object())?
+        let status = reply.int_at("status") ?? 0
+        if !reply.is_true("ok") || status < 200 || status >= 300 { return .Err("Could not retrieve the ACP registry.") }
+        let bytes = std.enc.base64_decode_vec(reply.str_at("bodyBase64") ?? "", .Standard) catch {
+            _ => return .Err("Invalid ACP registry response.")
+        }
+        return supervisor_host_core.validate_registry_manifest_bytes(bytes)
+    }
     let .Some(raw) = hostd_core.read_regular_bounded(path, supervisor_host_core.MAX_REGISTRY_BYTES) else {
         return .Err("Could not read the cached ACP registry.")
     }
-    .Ok(registry_summary(supervisor_host_core.validate_registry_manifest_bytes(raw)?))
+    supervisor_host_core.validate_registry_manifest_bytes(raw)
 }

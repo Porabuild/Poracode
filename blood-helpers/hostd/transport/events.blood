@@ -49,6 +49,8 @@ pub struct EventBusData {
     pub remote_next_seq: u64 = 1
     pub remote_entries: std.VecDeque<BusEvent> = std.VecDeque.new<BusEvent>()
     pub remote_total_bytes: u64 = 0
+    pub deliveries: Map<str, Delivery> = Map.new()
+    pub subscribers: Vec<(i64, bool)> = []
     pub observed_ws_sessions: Vec<str> = []
 }
 
@@ -77,7 +79,7 @@ priv fn push_bounded(mut entries: std.VecDeque<BusEvent>, total_bytes: u64, move
     total
 }
 
-pub fn EventBusData.publish(mut b: EventBusData, event_type: str, payload_json: str) -> BusEvent {
+pub fn EventBusData.publish(mut b: EventBusData, event_type: str, payload_json: str) -> BusEvent needs { NetNative } {
     if is_desktop_internal_event_type(event_type) {
         return BusEvent { seq: 0, event_type: event_type.clone(), payload_json: payload_json.clone() }
     }
@@ -91,7 +93,27 @@ pub fn EventBusData.publish(mut b: EventBusData, event_type: str, payload_json: 
         let rev = BusEvent { seq: rseq, event_type: event_type.clone(), payload_json: payload_json.clone() }
         b.remote_total_bytes = push_bounded(mut b.remote_entries, b.remote_total_bytes, move rev)
     }
+    // A single unread byte covers all publishes until the next replay.
+    // The subscriber drains and re-arms under this same mutex.
+    for i in 0..b.subscribers.len() {
+        if !b.subscribers[i].1 {
+            b.subscribers[i].1 = NetNative.event_signal(b.subscribers[i].0) == 1
+        }
+    }
     ev
+}
+
+pub fn EventBusData.unsubscribe(mut b: EventBusData, sender: i64) {
+    let remaining: Vec<(i64, bool)> = []
+    for sub in b.subscribers { if sub.0 != sender { remaining.push(sub) } }
+    b.subscribers = remaining
+}
+
+pub fn EventBusData.rearm(mut b: EventBusData, receiver: i64, sender: i64) needs { NetNative } {
+    NetNative.event_drain(receiver)
+    for i in 0..b.subscribers.len() {
+        if b.subscribers[i].0 == sender { b.subscribers[i].1 = false; break }
+    }
 }
 
 priv fn observe_ws_session(mut seen: Vec<str>, key: str) -> bool {

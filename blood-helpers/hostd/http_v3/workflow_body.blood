@@ -1,0 +1,113 @@
+namespace hostd_http_v3
+
+priv fn workflow_display(value: hostdb.J) -> str {
+    if value.as_str() is .Some(text) { text.to_owned() } else { value.serde() }
+}
+
+priv fn result_text(result: hostdb.J) -> str {
+    if result.is_null() { return "" }
+    for key in ["detailedContent", "text", "content"] {
+        if result.owned_at(key) is .Some(text) && !text.is_empty() { return text }
+    }
+    for key in ["content", "contents"] {
+        let lines: Vec<str> = []
+        for item in result.array_at(key) ?? [] {
+            if item.owned_at("text") is .Some(text) && !text.is_empty() { lines.push(text) }
+        }
+        if !lines.is_empty() { return std.text.join(lines, "\n\n") }
+    }
+    workflow_display(result)
+}
+
+priv fn result_rows(value: hostdb.J, depth: u64) -> Option<hostdb.J> {
+    if depth > 3 { return .None }
+    if value.as_array() is .Some(list) {
+        for row in list { if row.is_object() { return .Some(value.clone()) } }
+        return .None
+    }
+    for key in value.keys() {
+        if value.array_at(key) is .Some(list) {
+            for item in list { if item.is_object() { return .Some(value.copy_at(key)) } }
+        }
+    }
+    for key in value.keys() {
+        if value.object_at(key).is_some() && result_rows(value.copy_at(key), depth + 1) is .Some(rows) { return .Some(rows) }
+    }
+    .None
+}
+
+priv fn disclosure(items: [hostdb.J]) -> Result<hostdb.J, str> {
+    let labels: Vec<str> = ["dimension", "area", "label", "title", "name", "key", "id", "category"]
+    let details: Vec<str> = ["summary", "detail", "description", "message", "reasoning", "content", "text", "note"]
+    let label = ""
+    let partial = ""
+    for key in labels {
+        let all = true
+        for item in items {
+            if !item.is_object() { continue }
+            if item.text_at(key).trim().is_empty() { all = false }
+            else if partial.is_empty() { partial = key.clone() }
+        }
+        if all { label = key.clone(); break }
+    }
+    if label.is_empty() { label = partial }
+    let rows = hostdb.J.array()
+    for item in items {
+        if !item.is_object() { continue }
+        if rows.len() >= 4096 { return .Err("too_large") }
+        let row = hostdb.J.object()
+        let title = item.text_at(label)
+        if title.trim().is_empty() {
+            for key in labels {
+                title = item.text_at(key)
+                if !title.trim().is_empty() { break }
+            }
+        }
+        if !title.trim().is_empty() { row.set_text("title", title) }
+        let summary = ""
+        for key in details {
+            let text = item.text_at(key)
+            if !text.trim().is_empty() { summary = text; row.set_text("detail", summary); break }
+        }
+        let fields = hostdb.J.array()
+        let preview: Vec<str> = []
+        for key in item.keys() {
+            let v = item.copy_at(key)
+            let text = workflow_display(v)
+            if preview.len() < 3 { preview.push("$key: $text") }
+            if key == label || details.contains(key) { continue }
+            if fields.len() >= 4096 || hostd_core.utf16_len(text) > 1048576 { return .Err("too_large") }
+            fields.push(hostdb.record([("label", .string(key)), ("text", .Str(text)), ("kind", .Str(if v.as_str().is_some() { "text" } else { "code" }))]))
+        }
+        if summary.is_empty() { summary = std.text.join(preview, " · ") }
+        if hostd_core.utf16_len(summary) > 1048576 || hostd_core.utf16_len(title) > 1048576 { return .Err("too_large") }
+        row.set_text("summary", summary)
+        row.set("fields", fields)
+        rows.push(row)
+    }
+    let noun = if label.is_empty() { "result" } else { label }
+    if rows.len() != 1 { noun = if noun == "category" { "categories" } else { "${noun}s" } }
+    let count = rows.len()
+    .Ok(hostdb.record([("kind", .Str("disclosure-list")), ("label", .Str("results")), ("countLabel", .Str("$count $noun")), ("rows", rows)]))
+}
+
+priv fn workflow_body(result: hostdb.J) -> Result<hostdb.J, str> {
+    let text = result_text(result).trim()
+    let lower = std.text.ascii_lower_str(text)
+    let blocks = hostdb.J.array()
+    if !text.is_empty() && !(lower.contains("<tool_use_error>") && lower.contains("</tool_use_error>")) {
+        let json = hostdb.read_json(text)
+        if json is .Some(value) && value.as_str().is_none() && result_rows(value, 0) is .Some(rows) {
+            blocks.push(disclosure(rows.as_array() ?? [])?)
+        } else {
+            if hostd_core.utf16_len(text) > 1048576 { return .Err("too_large") }
+            let block = hostdb.record([("kind", .Str("markdown")), ("text", .Str(text))])
+            if json is .Some(value) && value.as_str().is_none() {
+                block.set_text("kind", "code")
+                block.set_text("language", "json")
+            }
+            blocks.push(block)
+        }
+    }
+    .Ok(hostdb.record([("blocks", blocks)]))
+}

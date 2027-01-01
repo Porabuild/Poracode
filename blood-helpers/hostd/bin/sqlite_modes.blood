@@ -1,0 +1,105 @@
+namespace hostd_bin
+
+priv extern service Snapshot {
+    fn copy(src: std.ffi.CStr, dest: std.ffi.CStr) -> i32 = "pc_hd_snapshot"
+}
+
+priv fn finalize_snapshot(path: str, custody: bool, validate: bool) -> hostdb.J
+    needs { hostdb.Sqlite, hostd_core.FsNative } fails { hostdb.Fault } {
+    let conn = hostdb.Db.open(path, hostd_profile_owner.SQLITE_OPEN_RW_NOFOLLOW)?
+    defer conn.close()
+    let result = hostdb.J.object()
+    if validate {
+        let version = if custody { hostdb.custody.check_snapshot(conn)? } else { hostdb.migrations.checked_version(conn)? }
+        if (custody && version == 0) || (!custody && version > hostdb.migrations.LATEST_SCHEMA_VERSION) {
+            fail hostdb.failed("Unsupported database snapshot schema.")
+        }
+        result.set("schemaVersion", .Int(version))
+    } else { result.set("ok", .Bool(true)) }
+    if std.text.ascii_lower_str(conn.text("PRAGMA journal_mode = DELETE", [])?) != "delete" {
+        fail hostdb.failed("SQLite snapshot could not be checkpointed.")
+    }
+    if custody && hostd_core.FsNative.chmod_private(std.bytes.of_str(path), 0) != 1 {
+        fail hostdb.failed("Cannot protect custody snapshot.")
+    }
+    result
+}
+
+priv fn matching_snapshot(path: str, fd: i64) -> bool needs { hostd_core.FsNative } {
+    let .Some(opened) = hostd_core.fstat_info(fd) else { return false }
+    let .Ok(.Some(stored)) = hostd_core.lstat_info(path) else { return false }
+    stored.is_file() && stored.nlink == 1 && opened.dev == stored.dev && opened.ino == stored.ino
+}
+
+priv fn copy_snapshot(source: str, path: str, custody: bool) -> hostdb.J
+    needs { std.sys.Fs, hostdb.Sqlite, hostd_core.FsNative, Snapshot } fails { hostdb.Fault } {
+    if path.is_empty() || path.contains("\0") { fail hostdb.failed("Missing snapshot destination.") }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        if !(hostd_core.lstat_info("$path$suffix") is .Ok(.None)) { fail hostdb.failed("Snapshot sidecar already exists.") }
+    }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_CREATE_EXCL | hostd_core.OPEN_WRITE | hostd_core.OPEN_READ)
+    if fd < 0 { fail hostdb.failed("Cannot create snapshot destination.") }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    errdefer {
+        if matching_snapshot(path, fd) {
+            let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+        }
+    }
+    if !matching_snapshot(path, fd) || hostd_core.FsNative.chmod_private(std.bytes.of_str(path), 0) != 1 {
+        fail hostdb.failed("Cannot protect snapshot destination.")
+    }
+    let ok = provide { std.mem.Arena } {
+        let src = std.ffi.CStr.from_str(source) catch { std.Malformed { .. } => fail hostdb.failed("Invalid source.") }
+        let dest = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail hostdb.failed("Invalid destination.") }
+        Snapshot.copy(src, dest) == 1
+    }
+    if !ok || !matching_snapshot(path, fd) { fail hostdb.failed("SQLite backup failed.") }
+    let result = finalize_snapshot(path, custody, true)?
+    if !matching_snapshot(path, fd) { fail hostdb.failed("Snapshot was replaced.") }
+    result
+}
+
+priv fn sqlite_mode(mode: str, args: Vec<str>) -> hostdb.J
+    needs { std.sys.Fs, hostdb.Sqlite, hostd_core.FsNative, Snapshot } fails { hostdb.Fault } {
+    let path = ""
+    let dest = ""
+    let custody = false
+    let i: u64 = 0
+    if mode == "--upgrade-plan" && args.len() == 1 { path = args[0].clone(); i = 1 }
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--custody" { custody = true; continue }
+        let eq = flag.find("=") catch { NotFound { .. } => flag.len() }
+        let val = if eq < flag.len() { flag[eq + 1..flag.len()].clone() } else {
+            if i == args.len() { fail hostdb.failed("Missing option value.") }
+            i += 1
+            args[i - 1].clone()
+        }
+        let key = flag[0..eq].clone()
+        if key == "--destination" { dest = val }
+        else if key == (if mode == "--probe-lease" { "--lease-path" } else { "--database" }) { path = val }
+        else { fail hostdb.failed("unknown argument for $mode: $key") }
+    }
+    if path.is_empty() || path.contains("\0") { fail hostdb.failed("Missing database or lease path.") }
+    if mode == "--probe-lease" {
+        let (state, detail) = hostd_db.probe_lease(path)
+        return hostdb.record([("state", .Str(state)), ("detail", .Str(detail))])
+    }
+    if !(hostd_core.lstat_info(path) is .Ok(.Some(info)) && info.is_file()) { fail hostdb.failed("Expected a regular database file.") }
+    path = hostd_db.normalize_lease_path(path)
+    if mode == "--upgrade-plan" {
+        let conn = hostdb.Db.open(path, 0x01008001)?
+        defer conn.close()
+        let current = hostdb.migrations.checked_version(conn)?
+        let latest = hostdb.migrations.LATEST_SCHEMA_VERSION
+        if current > latest { fail hostdb.failed("The profile database is newer than this release.") }
+        let backup = for migration in hostdb.migrations.migrations() {
+            if migration.version > current && migration.forward { break true }
+        } else { false }
+        return hostdb.record([("schemaVersion", .Int(current)), ("latestSchemaVersion", .Int(latest)), ("backupRequired", .Bool(backup))])
+    }
+    if mode == "--backup-database" { return copy_snapshot(path, hostd_db.normalize_lease_path(dest), custody)? }
+    let journal = mode == "--finalize-custody-snapshot"
+    finalize_snapshot(path, journal, journal)?
+}

@@ -3,7 +3,7 @@ namespace hostd_http_v3
 // Phase one only reserves durable attempts. The owner performs process I/O
 // after this function returns. Cancellation wins even before the first poll.
 pub fn poll_schedules(ctx: ServerContext, now: u64, tick: bool) -> (Vec<hostdb.J>, Vec<str>)
-    needs { hostdb.Engine, std.sys.Fs, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Fs, oscrypto.Native } {
     ctx.schedule_state.with_mutex { mut st => {
         if tick {
             ctx.db.with_mutex { mut db => {
@@ -35,7 +35,7 @@ pub fn schedule_active(ctx: ServerContext, id: str) -> bool {
 pub enum AutomationStage { Launch, Running }
 
 pub fn settle_automation(ctx: ServerContext, id: str, stage: AutomationStage, code: i64, data: str, now: u64, unanswered: bool)
-    needs { hostdb.Engine } {
+    needs { hostd_transport.NetNative, hostdb.Engine } {
     if id.is_empty() || (ctx.shutdown.with_mutex { mut s => s }) { return }
     ctx.schedule_state.with_mutex { mut st => {
         let .Some(run) = st.take_active_by_run(id) else { return }

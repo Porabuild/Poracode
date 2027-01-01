@@ -58,7 +58,7 @@ test "MSP cancellation before or after the interrupt reply leaves no deferred co
 }
 
 test "sidecar retirement settles only the active turn and its open assistant once" {
-    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native,
+    provide { hostd_transport.NetNative, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native,
         provider_child.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("sidecar-retirement-")?
         defer std.r#test.TempDir.close_quiet(move tmp)

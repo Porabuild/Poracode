@@ -394,8 +394,9 @@ pub fn handle_oauth_token(ctx: ServerContext, req: hostd_transport.HttpRequest, 
                 scope_arr.push_str(hostd_core.json_escape(granted[i]))
             }
             let scopes_json = std.bytes.Bytes.into_str_lossy(move scope_arr)
-            let exp_at = hostd_core.json_escape(hostd_core.now_iso(now_ms + ex.expires_in * 1000))
-            let json = "{\"tokenType\":\"Bearer\",\"accessToken\":${hostd_core.json_escape(access_out)},\"refreshToken\":${hostd_core.json_escape(refresh_out)},\"expiresAt\":$exp_at,\"expiresIn\":${ex.expires_in},\"sessionId\":${hostd_core.json_escape(ex.session_id)},\"scopes\":[$scopes_json]}"
+            let exp_at = hostd_core.json_escape(hostd_core.now_iso(ex.expires_at_ms))
+            let refresh_at = hostd_core.json_escape(hostd_core.now_iso(ex.refresh_expires_at_ms))
+            let json = "{\"tokenType\":\"Bearer\",\"accessToken\":${hostd_core.json_escape(access_out)},\"refreshToken\":${hostd_core.json_escape(refresh_out)},\"expiresAt\":$exp_at,\"refreshTokenExpiresAt\":$refresh_at,\"expiresIn\":${ex.expires_in},\"sessionId\":${hostd_core.json_escape(ex.session_id)},\"scopes\":[$scopes_json]}"
             hostd_transport.json_response(200, json, req.keep_alive)
         },
         .Err(err) => hostd_transport.error_response(err.status, err.code, err.message, req.keep_alive)

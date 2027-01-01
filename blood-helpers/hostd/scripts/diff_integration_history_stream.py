@@ -26,7 +26,7 @@ def imported(c, project, root, size):
     return api, command
 
 
-def perf(binary):
+def perf(binary, *, assert_targets=False):
     with host(binary) as (c, project, root), closing(c.ws()) as ws:
         delays = []
         for i in range(21):
@@ -51,6 +51,9 @@ def perf(binary):
             result.result()
         print(binary.name, "import ms", round((time.perf_counter() - start) * 1000, 3),
               "reads", len(reads), "max ms", round(max(reads), 3), flush=True)
+        if assert_targets:
+            assert statistics.median(delays[1:]) < 5, delays
+            assert len(reads) >= 5 and max(reads) < 10, reads
         page = c.call(api + "/history")
         assert len(page["runtimeItems"]) == 2000, len(page["runtimeItems"])
 
@@ -137,12 +140,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--perf", action="store_true")
+    parser.add_argument("--assert-targets", action="store_true", help="Require median WS <5 ms and peak concurrent reads <10 ms")
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--rust-reference", type=Path, help="Also test the Rust writer’s legacy cursor error code")
     args = parser.parse_args()
     if args.rust_reference:
         history(args.rust_reference, rust_reference=True)
     for binary in args.binaries:
-        (perf if args.perf else history)(binary)
+        if args.perf or args.assert_targets:
+            perf(binary, assert_targets=args.assert_targets)
+        else:
+            history(binary)
         if args.previous:
             upgrade(args.previous, binary)

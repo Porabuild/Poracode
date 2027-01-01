@@ -2,7 +2,7 @@ namespace hostd_durable
 
 priv fn manual_schedule(supervisor: SupervisorBridge, mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, mut state: ScheduleLoopState,
     id: str, caller: ScheduleCaller, now_ms: u64) -> Result<hostdb.J, ScheduleError>
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs } {
     let task = match find_schedule_by_id(mut db, id) {
         .Ok(.Some(v)) => v,
         .Ok(.None) => return .Err(.NotFound { message: "Scheduled task not found." }),
@@ -32,7 +32,7 @@ priv fn manual_schedule(supervisor: SupervisorBridge, mut db: hostd_db.EmbeddedD
 
 pub fn schedule_command(supervisor: SupervisorBridge, mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, mut state: ScheduleLoopState,
     body: hostdb.J, terminal: bool, now_ms: u64) -> Result<hostdb.J, ScheduleError>
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs } {
     let caller = ScheduleCaller.Device { terminal }
     let id = body.text_at("id")
     let kind = body.text_at("kind")

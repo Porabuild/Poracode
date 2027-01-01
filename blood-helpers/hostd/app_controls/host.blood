@@ -53,7 +53,7 @@ pub fn catalog_intent(env: AppControlsEnv, intent: hostdb.J) -> Result<hostdb.J,
     read_db_op(env, "catalog_intent_v2", intent)
 }
 
-pub fn publish_threads_changed(env: AppControlsEnv, thread_ids: [str]) {
+pub fn publish_threads_changed(env: AppControlsEnv, thread_ids: [str]) needs { hostd_transport.NetNative } {
     let msg = hostdb.J.object()
     msg.set_text("type", "remote-threads-changed")
     msg.set("threadIds", hostdb.J.strings(thread_ids))
@@ -63,7 +63,7 @@ pub fn publish_threads_changed(env: AppControlsEnv, thread_ids: [str]) {
     } }
 }
 
-pub fn publish_projects_changed(env: AppControlsEnv) {
+pub fn publish_projects_changed(env: AppControlsEnv) needs { hostd_transport.NetNative } {
     env.bus.with_mutex { mut b => {
         let _ = b.publish("remote-projects-changed", "{\"type\":\"remote-projects-changed\"}")
     } }

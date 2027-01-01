@@ -1,0 +1,50 @@
+namespace supervisor_host_providers
+
+priv fn account_backends() -> Vec<(str, str, str)> {
+    [("vercel-ai-gateway", "vercel", "Vercel AI Gateway"), ("google", "google", "Google"),
+        ("codex", "codex", "Codex"), ("grok", "grok", "Grok")]
+}
+
+pub struct AccountCommand {
+    pub program: str
+    pub args: Vec<str>
+    pub env: Map<str, str> = Map.new()
+    pub removing: bool = false
+}
+
+pub fn account_command(request: hostdb.J) -> Result<AccountCommand, str> {
+    if !request.is_text("agentKind", "fx") { return .Err("This provider does not support credential management.") }
+    if !request.copy_at("env").is_text("kind", "native") { return .Err("Account management requires a native environment.") }
+    let cmd = AccountCommand { program: "fx", args: ["status", "--json"] }
+    cmd.env.insert("FX_AUTO_UPGRADE", "0")
+    if request.is_text("action", "remove") {
+        let id = request.text_at("credentialId")
+        for (_, slug, _) in account_backends() {
+            if slug == id {
+                cmd.args = ["logout", id]
+                cmd.removing = true
+                return .Ok(cmd)
+            }
+        }
+        return .Err("Unknown sign-in backend.")
+    }
+    if !request.is_text("action", "list") { return .Err("Unknown credential action.") }
+    cmd.env.insert("FX_PROVIDER", "codex")
+    cmd.env.insert("FX_MODEL", "poracode-status-probe")
+    .Ok(cmd)
+}
+
+pub fn account_rows(status: hostdb.J) -> Option<hostdb.J> {
+    if !status.is_text("kind", "status") { return .None }
+    let connected = status.array_at("connected_providers")?
+    let rows = hostdb.J.array()
+    for (name, slug, label) in account_backends() {
+        for entry in connected {
+            if entry.as_str() == .Some(name) {
+                rows.push(hostdb.record([("id", .string(slug)), ("label", .string(label))]))
+                break
+            }
+        }
+    }
+    .Some(hostdb.record([("providers", rows)]))
+}

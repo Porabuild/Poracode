@@ -63,7 +63,7 @@ priv fn enqueue_action(jobs: std.sync.Channel<ActionJob>, mut budget: ActionBudg
 }
 
 priv fn run_action(ctx: hostd_http_v3.ServerContext, job: ActionJob) -> str
-    needs { std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     if hostd_core.now_unix_ms() >= job.deadline { return format_reply_err(job.id, "Desktop action expired before starting.") }
     let result = match job.action {
         .Commit(payload) => hostd_http_v3.workspace_action(ctx, "gitCommit", payload),
@@ -77,7 +77,7 @@ priv fn run_action(ctx: hostd_http_v3.ServerContext, job: ActionJob) -> str
 
 priv fn action_worker(ctx: hostd_http_v3.ServerContext, jobs: std.sync.Channel<ActionJob>,
     replies: std.sync.Channel<ActionReply>)
-    needs { std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
         if ctx.shutdown.with_mutex({ mut stop => stop }) {

@@ -8,7 +8,7 @@ priv fn unwrap_nested_object(body: hostdb.J, key: str) -> Option<hostdb.J> {
     }
 }
 
-priv fn publish_v1_event(ctx: ServerContext, ev_type: str, mut ev: hostdb.J) {
+priv fn publish_v1_event(ctx: ServerContext, ev_type: str, mut ev: hostdb.J) needs { hostd_transport.NetNative } {
     ev.set_text("type", ev_type)
     ev.set_text("kind", ev_type)
     ctx.bus.with_mutex { mut b => { let _ = b.publish(ev_type, ev.serde()) } }
@@ -104,7 +104,7 @@ priv fn find_pr_watch_in_array(arr: hostdb.J, pid: str, pr_num: i64) -> Option<h
 }
 
 priv fn handle_v1_upsert_schedule(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
     let .Some(task) = unwrap_nested_object(body, "task") else {
@@ -141,7 +141,7 @@ priv fn handle_v1_upsert_schedule(ctx: ServerContext, req: hostd_transport.HttpR
 }
 
 priv fn handle_v1_delete_schedule(ctx: ServerContext, req: hostd_transport.HttpRequest, sid: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     if sid.trim().is_empty() {
         return hostd_transport.error_response(400, "invalid_schedule", "schedule id must be a non-empty string", req.keep_alive)
@@ -176,7 +176,7 @@ priv fn handle_v1_delete_schedule(ctx: ServerContext, req: hostd_transport.HttpR
 }
 
 priv fn handle_v1_upsert_pr_watch(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
     let .Some(watch) = unwrap_nested_object(body, "watch") else {
@@ -211,7 +211,7 @@ priv fn handle_v1_upsert_pr_watch(ctx: ServerContext, req: hostd_transport.HttpR
 }
 
 priv fn handle_v1_delete_pr_watch(ctx: ServerContext, req: hostd_transport.HttpRequest, raw_id: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     let .Some((pid, pr_num)) = parse_pr_watch_id(raw_id) else {
         return hostd_transport.error_response(400, "invalid_pr_watch", "PR watch id must be <projectId>:<prNumber>.", req.keep_alive)
@@ -265,7 +265,7 @@ priv fn handle_v1_memory_list(ctx: ServerContext, req: hostd_transport.HttpReque
 }
 
 priv fn handle_v1_upsert_memory(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
     let .Some(entry) = unwrap_nested_object(body, "entry") else {
@@ -299,7 +299,7 @@ priv fn handle_v1_upsert_memory(ctx: ServerContext, req: hostd_transport.HttpReq
 }
 
 priv fn handle_v1_delete_memory(ctx: ServerContext, req: hostd_transport.HttpRequest, eid: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     if eid.trim().is_empty() {
         return hostd_transport.error_response(400, "invalid_memory_entry", "memory entry id must be a non-empty string", req.keep_alive)
@@ -334,7 +334,7 @@ priv fn handle_v1_delete_memory(ctx: ServerContext, req: hostd_transport.HttpReq
 }
 
 priv fn handle_v1_usage_events(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
     let .Some(items) = body.array_at("events") else {

@@ -101,7 +101,7 @@ priv fn admin_catalog(cmd: hostdb.J, result: hostdb.J, settings: hostdb.J) -> ho
 }
 
 priv fn update_policy(svc: HostAdminService, name: str, action: str, plugin: hostdb.J, enabled: bool)
-    -> Result<(), str> needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    -> Result<(), str> needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let saved: Result<(), str> = svc.settings.with_mutex { mut sa => svc.db.with_mutex { mut db => {
         let raw = match sa.read(mut db) { .Ok(v) => v, .Err(msg) => return Result.Err(msg) }
         let .Some(doc) = hostdb.read_json(raw.0) else { return .Err("Stored settings are corrupted.") }
@@ -130,7 +130,7 @@ priv fn update_policy(svc: HostAdminService, name: str, action: str, plugin: hos
 }
 
 priv fn handle_plugins(svc: HostAdminService, action: str, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
     if action == "plugins-list" || action == "plugins-refresh" {
         let inventory = call_supervisor(svc, if action == "plugins-list" { "listPlugins" } else { "refreshPlugins" }, hostdb.J.object())?
         return .Ok(summarize_plugins(inventory, read_settings_doc(svc.settings, svc.db)?))

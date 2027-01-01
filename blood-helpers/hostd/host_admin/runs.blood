@@ -11,6 +11,7 @@ priv struct ControlledRun {
     metadata: hostdb.J
     launch: hostdb.J
     touched: u64
+    instance: str = ""
     interactive: bool = false
     started: bool = false
     cancelled: bool = false
@@ -101,7 +102,7 @@ priv fn request_cancel(mut reg: RunRegistry, id: str) -> Result<Option<hostdb.J>
 }
 
 priv fn handle_runs(svc: HostAdminService, action: str, command: hostdb.J, now: u64)
-    -> Result<hostdb.J, str> needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    -> Result<hostdb.J, str> needs { hostd_transport.NetNative, std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     match action {
         "run-read" => svc.runs.with_mutex { mut reg => read_run(mut reg, command, now) },
         "run-cancel" => {
@@ -114,29 +115,7 @@ priv fn handle_runs(svc: HostAdminService, action: str, command: hostdb.J, now: 
             }
         },
         "run-start" => start_run(svc, req_nonempty_str(command, "runId", 64)?, now),
-        "run-request-read" | "run-request-respond" => {
-            let id = req_nonempty_str(command, "runId", 64)?
-            svc.runs.with_mutex { mut reg => {
-                prune_runs(mut reg, now)
-                let .Some(job) = reg.jobs.remove(id) else { return .Err(UNKNOWN_INTERACTIVE_ERR) }
-                defer reg.jobs.insert(id.clone(), move job)
-                if !job.interactive { return .Err(UNKNOWN_INTERACTIVE_ERR) }
-                job.touched = now
-                if action == "run-request-respond" {
-                    let _ = req_nonempty_str(command, "requestToken", 64)?
-                    if !command.has("response") { return .Err("Missing run response payload.") }
-                    if command.copy_at("response").serde().len() > HOST_RUN_REQUEST_BYTES {
-                        return .Err("The run response exceeds 24 KiB.")
-                    }
-                    // Without a supervisor-issued pending token we must never
-                    // turn a caller's answer into ordinary provider input.
-                    return .Err("This request is no longer pending. No answer was replayed.")
-                }
-                let reply = job.metadata.clone()
-                reply.set("request", .Null)
-                .Ok(reply)
-            } }
-        },
+        "run-request-read" | "run-request-respond" => interactive_request(svc, action, command, now),
         "run-repositories" => run_repositories(svc, command, now),
         "run-repositories-prepare" => {
             let .Some(repos) = command.array_at("repositories") else { return .Err("Name at least one repository.") }
@@ -150,4 +129,41 @@ priv fn handle_runs(svc: HostAdminService, action: str, command: hostdb.J, now: 
         "run-tool-events-prepare" => prepare_run(svc, command.copy_at("command"), true, now, .Null),
         _ => prepare_run(svc, command, false, now, .Null),
     }
+}
+
+// Resolve outside the registry lock. Neither a thread id nor a provider
+// request id authorizes a CLI answer on a replacement process.
+priv fn interactive_request(svc: HostAdminService, action: str, command: hostdb.J, now: u64)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let id = req_nonempty_str(command, "runId", 64)?
+    let active: Result<(hostdb.J, str), str> = svc.runs.with_mutex { mut reg => {
+        prune_runs(mut reg, now)
+        let .Some(job) = reg.jobs.remove(id) else { return .Err(UNKNOWN_INTERACTIVE_ERR) }
+        defer reg.jobs.insert(id.clone(), move job)
+        if !job.interactive || job.cancelled { return .Err(UNKNOWN_INTERACTIVE_ERR) }
+        job.touched = now
+        .Ok((job.metadata.clone(), if job.finished { "" } else { job.instance.clone() }))
+    } }
+    let (reply, instance) = active?
+    let body = hostdb.record([("threadId", reply.copy_at("threadId")), ("terminalInstanceId", .string(instance))])
+    if action == "run-request-respond" {
+        let token = req_nonempty_str(command, "requestToken", 64)?
+        if !command.has("response") { return .Err("Missing run response payload.") }
+        if command.copy_at("response").serde().len() > HOST_RUN_REQUEST_BYTES { return .Err("The run response exceeds 24 KiB.") }
+        if instance.is_empty() { return .Err("This request is no longer pending. No answer was replayed.") }
+        body.set_text("requestToken", token)
+        body.set("response", command.copy_at("response"))
+        let _ = call_supervisor(svc, "answerControlledRequest", body)?
+        reply.set_text("requestToken", token)
+        reply.set("responded", .Bool(true))
+    } else {
+        let pending = if instance.is_empty() { hostdb.J.Null } else {
+            match hostd_repositories.call_owner(svc.owner, "readControlledRequest", body) {
+                .Ok(value) => value,
+                .Err(err) => if err.status == 404 { hostdb.J.Null } else { return .Err(err.message.clone()) },
+            }
+        }
+        reply.set("request", pending)
+    }
+    .Ok(reply)
 }

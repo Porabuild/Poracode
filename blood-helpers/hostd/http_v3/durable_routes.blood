@@ -10,7 +10,7 @@ priv fn inbox_query(req: hostd_transport.HttpRequest) -> hostdb.J {
 }
 
 priv fn schedule_reply(ctx: ServerContext, req: hostd_transport.HttpRequest, body: hostdb.J, terminal: bool, now_ms: u64)
-    -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
+    -> hostd_transport.HttpResponse needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs } {
     let online = ctx.removals.with_mutex { mut state => state.supervisor.online }
     let result = ctx.schedule_state.with_mutex { mut state => {
         ctx.db.with_mutex { mut db => ctx.bus.with_mutex { mut bus =>
@@ -30,7 +30,7 @@ priv fn schedule_reply(ctx: ServerContext, req: hostd_transport.HttpRequest, bod
 }
 
 priv fn run_command(ctx: ServerContext, req: hostd_transport.HttpRequest, body: hostdb.J, now_ms: u64)
-    -> hostd_transport.HttpResponse needs { hostdb.Engine } {
+    -> hostd_transport.HttpResponse needs { hostd_transport.NetNative, hostdb.Engine } {
     let .Some(kind) = body.str_at("kind") else {
         return hostd_transport.error_response(400, "invalid_request", "Run command kind is required.", req.keep_alive)
     }
@@ -58,7 +58,7 @@ priv fn run_command(ctx: ServerContext, req: hostd_transport.HttpRequest, body: 
 }
 
 priv fn durable_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, body: hostdb.J, terminal: bool, now_ms: u64)
-    -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
+    -> hostd_transport.HttpResponse needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs } {
     let result = match id {
         "schedules-command" => return schedule_reply(ctx, req, body, terminal, now_ms),
         "schedule-run-command" => return run_command(ctx, req, body, now_ms),

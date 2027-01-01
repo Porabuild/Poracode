@@ -294,7 +294,7 @@ pub fn update_settings_guarded(
     expected_version: Option<i64>,
     allow_privacy_write: bool
 ) -> Result<(Vec<str>, i64), SettingsGuardError>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     validate_settings_patch(patch_in, allow_privacy_write)?
     let patch = patch_in.clone()
     if patch.has("threadDocksOrder") && !patch.has("threadDocksOrderCustomized") {

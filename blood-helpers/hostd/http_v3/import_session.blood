@@ -1,7 +1,7 @@
 namespace hostd_http_v3
 
 priv fn import_session(ctx: ServerContext, body: hostdb.J, now: u64) -> Result<hostdb.J, hostd_repositories.DomainError>
-    needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Fs, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
     for key in ["projectId", "title", "agentKind", "model", "path", "providerSessionId"] {
         if body.text_at(key).trim().is_empty() { return .Err(hostd_repositories.domain_err(400, "invalid_request", "$key is required.")) }
     }
@@ -24,39 +24,51 @@ priv fn import_session(ctx: ServerContext, body: hostdb.J, now: u64) -> Result<h
         ("config", config), ("sessionRef", reference), ("status", .Str("inactive")), ("attention", .Str("none")),
         ("canResumeWithConfig", .Bool(true)), ("archived", .Bool(false)), ("done", .Bool(false)), ("starred", .Bool(false)),
         ("createdAt", .string(stamp)), ("updatedAt", .Str(stamp))])
-    let save = hostdb.record([("kind", .Str("import")), ("thread", thread), ("expected", .Null), ("sortOrder", .Int(0 - now.to_i64()))])
+    let path = ctx.db.with_mutex { mut db => db.path.clone() }
     let tid = body.text_at("threadId")
-    let failed = hostd_repositories.domain_err(500, "session_import_failed", "Session import failed.")
-    ctx.db.with_mutex { mut db => {
-        let .Ok(saved) = db.exec_op_code("catalog_save_thread", save) else { return .Err(failed) }
-        let settlement = hostdb.record([("threadId", .string(tid)), ("owner", saved.copy_at("owner"))])
-        let events = hostdb.J.array()
-        let ok = for i in 0..messages.len() {
-            let .Some(id) = oscrypto.uuid() else { break false }
-            let start = hostdb.record([("type", .Str("item.started")), ("threadId", .string(tid)), ("itemId", .string(id))])
-            if messages[i].0 {
-                start.set_text("itemType", "user_message")
-                let text = hostdb.record([("kind", .Str("text")), ("text", .string(messages[i].1))])
-                start.set("payload", hostdb.record([("content", .Arr([text]))]))
-                events.push(start)
-            } else {
-                start.set_text("itemType", "assistant_message")
-                events.push(start)
-                events.push(hostdb.record([("type", .Str("content.delta")), ("threadId", .string(tid)), ("itemId", .string(id)),
-                    ("stream", .Str("assistant_text")), ("delta", .string(messages[i].1))]))
-            }
-            events.push(hostdb.record([("type", .Str("item.completed")), ("threadId", .string(tid)), ("itemId", .Str(id))]))
-            if events.len() >= 198 || i + 1 == messages.len() {
-                let apply = hostdb.record([("threadId", .string(tid)), ("events", events)])
-                if !(db.exec_op_code("apply_thread_runtime_events", apply) is .Ok(v) && v.is_text("outcome", "committed")) {
-                    break false
-                }
-                events = hostdb.J.array()
-            }
-        } else { true }
-        settlement.set_text("action", if ok { "complete" } else { "abort" })
-        if db.exec_op_code("settle_session_import", settlement).is_err() || !ok { return .Err(failed) }
-        ctx.bus.with_mutex { mut bus => hostd_repositories.publish_threads_changed(mut bus, [tid], false) }
-        .Ok(hostdb.record([("ok", .Bool(true))]))
-    } }
+    if (try commit_import(path, thread, tid, now, messages)) is .Err(_) {
+        return .Err(hostd_repositories.domain_err(500, "session_import_failed", "Session import failed."))
+    }
+    ctx.bus.with_mutex { mut bus => hostd_repositories.publish_threads_changed(mut bus, [tid], false) }
+    .Ok(hostdb.record([("ok", .Bool(true))]))
+}
+
+// A connection scoped to the owner's request uses SQLite's WAL writer
+// lock. Ordinary reads on the shared connection retain the prior snapshot.
+// Revalidate after taking the writer lock. No pending thread or journal
+// marker can escape, even if a later batch fails or the process exits.
+priv fn commit_import(path: str, thread: hostdb.J, tid: str, now: u64, messages: Vec<(bool, str)>)
+    needs { hostdb.Engine } fails { hostdb.Fault } {
+    let conn = hostdb.Db.open(path, 0x8002)?
+    defer conn.close()
+    hostdb.migrations.configure(conn)?
+    conn.begin()?
+    defer conn.finish()
+    if conn.has_thread(tid)? || !conn.has_project(thread.text_at("projectId"))? { fail hostdb.failed("Import target changed") }
+    hostdb.writes.validate_import(conn, thread)?
+    hostdb.writes.upsert_thread_row(conn, thread, .Int(0 - now.to_i64()), hostdb.writes.UpsertOptions {})?
+    let _ = conn.run("INSERT INTO main_created_threads (thread_id) VALUES (?)", [.Text(tid)])?
+    let events: Vec<hostdb.J> = []
+    for i in 0..messages.len() {
+        let .Some(uuid) = oscrypto.uuid() else { fail hostdb.failed("No item identity") }
+        let id = "import-$uuid"
+        let start = hostdb.record([("type", .Str("item.started")), ("threadId", .string(tid)), ("itemId", .string(id))])
+        if messages[i].0 {
+            start.set_text("itemType", "user_message")
+            let text = hostdb.record([("kind", .Str("text")), ("text", .string(messages[i].1))])
+            start.set("payload", hostdb.record([("content", .Arr([text]))]))
+            events.push(start)
+        } else {
+            start.set_text("itemType", "assistant_message")
+            events.push(start)
+            events.push(hostdb.record([("type", .Str("content.delta")), ("threadId", .string(tid)), ("itemId", .string(id)),
+                ("stream", .Str("assistant_text")), ("delta", .string(messages[i].1))]))
+        }
+        events.push(hostdb.record([("type", .Str("item.completed")), ("threadId", .string(tid)), ("itemId", .Str(id))]))
+        if events.len() >= 198 || i + 1 == messages.len() {
+            hostdb.writes.apply_events(conn, tid, events.view_of())?
+            events = []
+        }
+    }
+    conn.commit()?
 }

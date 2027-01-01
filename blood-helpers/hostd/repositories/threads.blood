@@ -8,7 +8,7 @@ pub fn worktree_key(path: str, is_windows: bool) -> str {
     if is_windows { std.text.ascii_lower_str(normalized) } else { normalized }
 }
 
-pub fn publish_threads_changed(mut bus: hostd_transport.EventBusData, thread_ids: Vec<str>, deleted: bool) {
+pub fn publish_threads_changed(mut bus: hostd_transport.EventBusData, thread_ids: Vec<str>, deleted: bool) needs { hostd_transport.NetNative } {
     let ev = hostdb.J.object()
     ev.set_text("type", "remote-threads-changed")
     ev.set("threadIds", hostdb.J.strings(thread_ids))
@@ -82,7 +82,7 @@ pub fn run_thread_command_guarded(
     thread_id: str,
     body: hostdb.J,
     now_ms: u64
-) -> Result<hostdb.J, DomainError> needs { hostdb.Engine } {
+) -> Result<hostdb.J, DomainError> needs { hostd_transport.NetNative, hostdb.Engine } {
     let kind = body.str_at("kind") ?? ""
     if kind.is_empty() {
         return .Err(domain_err(400, "invalid_request", "Thread command kind is required."))
@@ -300,7 +300,7 @@ pub fn run_thread_command(
     thread_id: str,
     body: hostdb.J,
     now_ms: u64
-) -> Result<hostdb.J, DomainError> needs { hostdb.Engine } {
+) -> Result<hostdb.J, DomainError> needs { hostd_transport.NetNative, hostdb.Engine } {
     let rem = std.sync.Shared.new_mutex(RemovalsState.new())
     defer std.sync.Shared.release_mutex(move rem)
     run_thread_command_guarded(mut db, mut bus, rem, thread_id, body, now_ms)

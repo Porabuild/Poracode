@@ -104,7 +104,7 @@ priv fn resume_target(svc: HostAdminService, tid: str) -> Result<hostdb.J, str> 
 }
 
 priv fn prepare_run(svc: HostAdminService, envelope: hostdb.J, tools: bool, now: u64, repositories: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let interactive = envelope.is_text("action", "run-interactive-prepare")
     let command = if interactive { envelope.copy_at("command") } else { envelope.clone() }
     let action = command.text_at("action")
@@ -113,13 +113,11 @@ priv fn prepare_run(svc: HostAdminService, envelope: hostdb.J, tools: bool, now:
     }
     let directory = action.starts_with("run-directory-")
     let options = action == "run-options" || action == "run-directory-options"
-    let resume = action == "run-resume-prepare"
+    let resume = action == "run-resume-prepare" || action == "run-resume-files-prepare"
     if (interactive || tools || !repositories.is_null()) && options { return .Err("Expected a run preparation command.") }
-    if action.contains("files-prepare") {
-        if (command.array_at("files") ?? []).len() > HOST_RUN_MAX_FILES { return .Err("Too many attached files.") }
-        return .Err("This owner cannot attach files to a controlled run.")
-    }
-    if !options && !resume && action != "run-prepare" && action != "run-directory-prepare" {
+    let files = action == "run-files-prepare" || action == "run-resume-files-prepare" || action == "run-directory-files-prepare"
+    let sources = if files { inspect_files(command)? } else { hostdb.J.Null }
+    if !files && !options && !resume && action != "run-prepare" && action != "run-directory-prepare" {
         return .Err("Unsupported run action '$action'.")
     }
     let target = command.clone()
@@ -162,6 +160,8 @@ priv fn prepare_run(svc: HostAdminService, envelope: hostdb.J, tools: bool, now:
             ("config", if resume { config } else { checked }), ("createIfMissing", .Bool(!resume)),
             ("title", .Str(take_chars(prompt.trim(), 80))), ("prompt", .Str(prompt))])
         if !repositories.is_null() { launch.set("repositories", repositories.clone()) }
+        if files { launch.set("sources", sources) }
+        if interactive || files { launch.set("controlled", .Bool(true)) }
         reply = reserve_run(svc, launch, tools, interactive, now)?
     }
     if !directory { return .Ok(reply) }

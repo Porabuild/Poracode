@@ -45,7 +45,7 @@ priv fn recorded_calls(svc: HostAdminService) -> Vec<str> {
 }
 
 test "controlled launches sort root first and unwind confirmed checkouts even after partial failure" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-admin-checkouts-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }

@@ -1,5 +1,4 @@
 namespace hostd_bin
-
 // A single owner multiplexes all children. Workers exchange values with it,
 // never copies of the linear processes, database lease or provider clients.
 priv struct Owner {
@@ -22,6 +21,9 @@ priv struct Session {
     one_shot: bool = false
     retirement: u64 = 0
     identity: hostdb.J = .Null
+    goal: Option<PendingGoal> = .None
+    input_revision: u64 = 0
+    agent_kind: str = ""
     input_seq: i64 = 0
     high_water: u64 = 0
     root: str = ""
@@ -33,6 +35,8 @@ priv struct Session {
     before: hostdb.J = .Null
     waiting_launch: Option<hostd_repositories.SupervisorRequest> = .None
     git_snapshot: Option<hostdb.J> = .None
+    git_mode: str = ""
+    git_id: u64 = 0
     git_class: Option<supervisor_host_workspace.GitProcessClass> = .None
     sidecar: bool = false
     opening: str = ""
@@ -65,6 +69,11 @@ priv struct Session {
     steer_ticket: u64 = 0
     steer_deadline: u64 = 0
     prompt: str = ""
+    user_item: str = ""
+    segments: hostdb.J = .Null
+    requests: Vec<hostdb.J> = []
+    commands: Map<str, str> = Map.new()
+    controlled: bool = false
     launch_expired: bool = false
     started: bool = false
     exit_code: i64 = 1
@@ -144,7 +153,7 @@ priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>)
     let lines: Vec<str> = []
     if session.one_shot {
         if n > 0 {
-            if n + session.tail.len() > 2097152 { return .Err("Helper output too large.") }
+            if n + session.tail.len() > (if session.method == "listAcpRegistry" { 12582912 } else { 2097152 }) { return .Err("Helper output too large.") }
             session.tail.append_move(scratch[0..n].to_vec())
         } else if (try pipe.process.status()) is .Ok(.Some(status)) {
             if !(status is .Code(0)) {
@@ -169,7 +178,7 @@ priv fn dispatch_job(
     mut svc: supervisor_host_providers.ThreadSessionService, incoming: hostd_repositories.SupervisorRequest,
     mut ex: Executor, recovery: hostd_execd_recovery.ExecdClientConfig
 ) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
-    needs { std.sys.Random, hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Random, hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     if incoming.deadline <= hostd_core.now_unix_ms() { return .Err(failed("Request expired.")) }
     let job = incoming.clone()
     if login_request(mut owner, mut job, hostd_core.now_unix_ms())? is .Some(done) { return .Ok(.Some(done)) }
@@ -196,6 +205,9 @@ priv fn dispatch_job(
             .Ok(.None)
         },
         "forgeGetPrForBranch" => forge_lookup(ctx, mut owner, mut pipes, job),
+        "listAcpRegistry" => fetch_registry(ctx, mut owner, mut pipes, job),
+        "readLiveQuota" => quota_request(ctx, mut owner, mut pipes, job),
+        "manageAgentCredentials" => account_operation(ctx, mut owner, mut pipes, job),
         "getProviderUsage" => usage_refresh(ctx, mut owner, mut pipes, job),
         "closeThreadConfirmed" | "retireConfirmed" => {
             let tid = job.payload.text_at("threadId")
@@ -230,10 +242,11 @@ priv fn dispatch_job(
             launch.procedure = if job.payload.has("shellId") { "startShell" } else { "startThread" }
             start_session(ctx, mut owner, mut pipes, mut svc, launch, mut ex, recovery)
         },
-        "startAdminLogin" | "startShell" | "startThread" | "ensureThreadRunning" => start_session(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery),
+        "startControlledRun" | "startAdminLogin" | "startShell" | "startThread" | "ensureThreadRunning" => start_session(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery),
         "queueThreadFollowUp" | "getThreadFollowUpQueue" | "pauseThreadFollowUps" | "resumeThreadFollowUps" |
         "removeQueuedThreadFollowUp" | "editQueuedThreadFollowUp" | "reorderQueuedThreadFollowUp" |
         "steerQueuedThreadFollowUp" | "clearPendingSteer" |
+        "controlThreadGoal" | "readControlledRequest" | "answerControlledRequest" | "resolveThreadServerRequest" |
         "readTerminalScrollback" | "readTerminalSnapshot" | "sendThreadInput" | "setPendingSteer" | "writeTerminal" | "resizeTerminal" | "closeThread" | "interruptThread" => {
             control_session(ctx, mut owner, mut svc, job)
         },
@@ -255,7 +268,7 @@ priv fn dispatch_job(
 }
 
 priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: SupervisorOptions, recovery: hostd_execd_recovery.ExecdClientConfig)
-    needs { std.sys.Random, hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, std.sys.Stdio, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Random, hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, std.sys.Stdio, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     defer hostd_http_v3.ServerContext.release(move ctx)
     defer ctx.removals.with_mutex { mut state => { state.supervisor.online = false } }
     let owner = Owner { options: options.clone(), search: options.search.clone() }
@@ -295,6 +308,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
         drive_automations(ctx, mut owner, mut pipes, mut svc, mut ex, recovery, clock, clock >= next_tick)
         if clock >= next_tick { expire_logins(mut owner, clock); next_tick = clock + 1000 }
         let pending = ctx.removals.with_mutex { mut state => state.supervisor.pending.len() }
+        if pending > 0 { discard_exited_helpers(mut owner, pipes, clock) }
         for _ in 0..std.num.min(pending, 8u64) {
             let .Some(job) = ctx.removals.with_mutex { mut state => state.supervisor.take_request() } else { break }
             if !job.schedule_run.is_empty() && !hostd_http_v3.schedule_active(ctx, job.schedule_run) { continue }
@@ -309,6 +323,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
         }
         let next = Vec.new_linear<Pipe>()
         let progress = false
+        poll_goals(ctx, mut owner, clock)
         if ex.established && recovery.recovery is .Some(j) {
             match drive_executor(mut ex, j, ctx, mut owner, mut svc) {
                 .Ok(busy) => { progress = busy },
@@ -375,7 +390,11 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
                                 keep = false
                                 break
                             }
-                            if !handle_output(ctx, mut svc, mut session, line, now) { keep = false; break }
+                            if session.method == "idleGit" { keep = false; break }
+                            if !handle_output(ctx, mut svc, mut session, line, now) {
+                                keep = lines.len() == 1 && park_git(mut owner, mut session, line, now)
+                                break
+                            }
                         }
                     },
                 }
@@ -391,7 +410,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
         Vec.drain_with(move pipes) { move pipe => close_pipe(move pipe) }
         pipes = move next
         let _ = svc.runtime.tick_sidecar_idle(hostd_core.now_unix_ms())
-        if !progress { let _ = hostd_core.SignalNative.wait(if owner.sessions.is_empty() { 25 } else { 4 }) }
+        if !progress { let _ = hostd_core.SignalNative.wait(if idle_supervisor(owner) { 25 } else { 4 }) }
     }
     if ex.established && recovery.recovery is .Some(j) {
         stop_executor(mut ex, j, ctx, mut owner, mut svc)

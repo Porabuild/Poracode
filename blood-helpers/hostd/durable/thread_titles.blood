@@ -26,7 +26,7 @@ pub fn generate_and_apply_title(
     mode: str,
     candidates: Vec<str>,
     now_ms: u64
-) -> Result<Option<str>, str> needs { hostdb.Engine } {
+) -> Result<Option<str>, str> needs { hostd_transport.NetNative, hostdb.Engine } {
     if mode == "disabled" { return .Ok(.None) }
     let cleaned = strip_title_command(job.prompt)
     if cleaned.is_empty() { return .Ok(.None) }

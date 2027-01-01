@@ -308,7 +308,7 @@ priv fn run_serve_body(
     let supervisor = supervisor_options(plan, opts, launch, image)
     // Register the owner's Home once before clients can use the project
     // registry. The writer preserves an existing Home row across restarts.
-    if !opts.staging && supervisor.home is .Some(home) && std.path.is_abs_in(std.path.host_flavor(), home) {
+    if supervisor.home is .Some(home) && std.path.is_abs_in(std.path.host_flavor(), home) {
         let loc = hostd_repositories.derive_location(home, std.os.target() is .Windows)
         if (db_shared.with_mutex { mut db => db.exec_op_code("ensure_home_project", move loc) }) is .Err(_) {
             hostd_core.log_stderr("Could not register the Home project.")

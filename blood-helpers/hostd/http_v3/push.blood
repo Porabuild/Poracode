@@ -74,7 +74,7 @@ pub fn handle_agent_profiles_read(ctx: ServerContext, req: hostd_transport.HttpR
 }
 
 pub fn handle_agent_profiles_command(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { std.sys.Fs, std.sys.Clock, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     if require_protocol_version(req) is .Err(r) { return r }
     let cmd = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }

@@ -1,0 +1,39 @@
+namespace hostd_bin
+
+priv struct PendingGoal {
+    ticket: u64
+    deadline: u64
+    rpc: str = ""
+    submit: u64 = 0
+    revision: u64 = 0
+}
+
+priv fn settle_goal(ctx: hostd_http_v3.ServerContext, mut session: Session, line: str) -> bool {
+    let .Some(goal) = session.goal else { return false }
+    if goal.rpc.is_empty() { return false }
+    let .Some(msg) = hostdb.read_json(line) else { return false }
+    if !msg.is_text("id", goal.rpc) || msg.has("method") { return false }
+    if msg.has("result") && msg.present("error").is_none() {
+        reply(ctx, goal.ticket, .Ok(.Null))
+    } else { reply(ctx, goal.ticket, .Err(invalid("Provider refused the goal command."))) }
+    session.goal = .None
+    true
+}
+
+// The owner checks the deadline while continuing to service all streams.
+priv fn poll_goals(ctx: hostd_http_v3.ServerContext, mut owner: Owner, now: u64) {
+    for key in owner.sessions.keys() {
+        if !(owner.sessions.get_view(key) is .Some(row) && row.goal.is_some()) { continue }
+        let .Some(s) = owner.sessions.remove(key) else { continue }
+        defer owner.sessions.insert(key.clone(), move s)
+        let .Some(goal) = s.goal else { continue }
+        if s.closing || now >= goal.deadline {
+            reply(ctx, goal.ticket, .Err(failed("Goal command was not confirmed.")))
+        } else if goal.submit != 0 && now >= goal.submit {
+            if s.input_revision != goal.revision || !queue_frame(mut s, "{\"type\":\"input\",\"data\":\"DQ==\"}") {
+                reply(ctx, goal.ticket, .Err(invalid("Terminal input changed before goal submission.")))
+            } else { reply(ctx, goal.ticket, .Ok(.Null)) }
+        } else { continue }
+        s.goal = .None
+    }
+}

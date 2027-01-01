@@ -609,3 +609,49 @@ int32_t pc_hd_tcp_poll2_wake(int64_t fd_a, int64_t fd_b, int64_t wake_fd, int32_
     return mask;
 #endif
 }
+
+// A private datagram pair per WebSocket. The bus owns the sending end
+// until unregister, so a concurrent close cannot recycle a publisher's fd.
+int32_t pc_hd_event_pair(int64_t *pair, size_t count) {
+    if (count != 2) return 0;
+    pc_sock_t s[2] = { PC_INVALID_SOCK, PC_INVALID_SOCK };
+#ifdef _WIN32
+    pc_hd_wsa_once();
+    struct sockaddr_in addr[2] = {0};
+    for (int i = 0; i < 2; i++) {
+        s[i] = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0,
+                          WSA_FLAG_NO_HANDLE_INHERIT);
+        addr[i].sin_family = AF_INET;
+        addr[i].sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int len = sizeof(addr[i]);
+        u_long nonblocking = 1;
+        if (s[i] == INVALID_SOCKET ||
+            bind(s[i], (struct sockaddr *)&addr[i], len) ||
+            getsockname(s[i], (struct sockaddr *)&addr[i], &len) ||
+            ioctlsocket(s[i], FIONBIO, &nonblocking)) goto fail;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (connect(s[i], (struct sockaddr *)&addr[1-i], sizeof(addr[0]))) goto fail;
+    }
+#else
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, s)) return 0;
+    for (int i = 0; i < 2; i++) {
+        if (fcntl(s[i], F_SETFD, FD_CLOEXEC) || fcntl(s[i], F_SETFL, O_NONBLOCK)) goto fail;
+    }
+#endif
+    pair[0] = (int64_t)s[0];
+    pair[1] = (int64_t)s[1];
+    return 1;
+fail:
+    for (int i = 0; i < 2; i++) if (s[i] != PC_INVALID_SOCK) close_sock(s[i]);
+    return 0;
+}
+
+int32_t pc_hd_event_signal(int64_t fd) {
+    return send((pc_sock_t)fd, "!", 1, 0) == 1;
+}
+
+void pc_hd_event_drain(int64_t fd) {
+    char byte;
+    (void)recv((pc_sock_t)fd, &byte, 1, 0);
+}

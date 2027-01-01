@@ -170,7 +170,7 @@ pub fn publish_due_git_summaries(
     mut db: hostd_db.EmbeddedDb,
     mut bus: hostd_transport.EventBusData,
     now_ms: u64
-) -> u64 needs { hostdb.Engine } {
+) -> u64 needs { hostd_transport.NetNative, hostdb.Engine } {
     let dirty = st.take_due_summaries(now_ms)
     if dirty.is_empty() { return 0 }
     let arr = hostdb.J.array()

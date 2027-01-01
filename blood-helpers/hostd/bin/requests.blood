@@ -1,0 +1,92 @@
+namespace hostd_bin
+
+priv fn pending_status(s: Session) -> str {
+    if s.requests.is_empty() { return "working" }
+    if s.requests[0].is_text("requestType", "tool_user_input") { "needs_reply" } else { "needs_approval" }
+}
+
+priv fn open_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, move event: hostdb.J) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
+    if !s.working || s.requests.len() >= 32 || event.serde().len() > 65536 { return false }
+    let .Some(token) = oscrypto.uuid() else { return false }
+    let .Some(id) = oscrypto.uuid() else { return false }
+    let wire = event.copy_at("wire")
+    event.drop("wire")
+    for pending in s.requests {
+        if pending.copy_at("wire").same_at(wire, "id") { return false }
+    }
+    event.set_text("requestId", "req-$id")
+    if !persist_event(ctx, mut svc, mut s, event) { return false }
+    event.set_text("requestToken", token)
+    event.set("wire", move wire)
+    s.requests.push(event)
+    publish_status(ctx, s.thread, pending_status(s), .None)
+}
+
+priv fn resolve_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, payload: hostdb.J, controlled: bool) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { hostd_transport.NetNative, hostdb.Engine } {
+    let missing = invalid("This request is no longer pending. No answer was replayed.")
+    let key = if controlled { "requestToken" } else { "requestId" }
+    for i in 0..s.requests.len() {
+        let request = s.requests[i]
+        if !request.is_text(key, payload.text_at(key)) { continue }
+        let wire = request.copy_at("wire")
+        let .Some((frame, outcome)) = supervisor_host_providers.request_answer(wire, payload.copy_at("response"))
+            else { return .Err(invalid("Invalid response for the pending request.")) }
+        if frame.len() + s.input.len() + 1 > 4194304 { return .Err(failed("Provider input queue full.")) }
+        let event = hostdb.record([("type", .Str("request.resolved")), ("requestId", request.copy_at("requestId")),
+            ("outcome", .Str(outcome))])
+        let batch = hostdb.J.Arr([event])
+        if supervisor_host_providers.form_history(wire, payload.copy_at("response")) is .Some(history) {
+            let token = request.text_at("requestId")
+            let item = "question-answer-$token"
+            batch.push(hostdb.record([("type", .Str("item.started")), ("itemType", .Str("question_answer")),
+                ("itemId", .string(item)), ("payload", history)]))
+            batch.push(hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(item))]))
+        }
+        if !persist_batch(ctx, mut svc, s, move batch) { return .Err(failed("Cannot persist request resolution.")) }
+        if (try s.requests.remove(i)).is_err() { return .Err(missing) }
+        let _ = queue_frame(mut s, frame)
+        let _ = publish_status(ctx, s.thread, pending_status(s), .None)
+        return .Ok(.Some(.Null))
+    }
+    .Err(missing)
+}
+
+priv fn command_event(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, event: hostdb.J) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
+    let key = event.text_at("id")
+    if event.is_true("start") {
+        if s.commands.len() >= 1024 || key.len() > 1024 || s.commands.contains(key) { return false }
+        let .Some(uuid) = oscrypto.uuid() else { return false }
+        let item = "tool-$uuid"
+        let start = hostdb.record([("type", .Str("item.started")), ("itemId", .string(item)), ("itemType", .Str("command_execution")),
+            ("payload", event.copy_at("payload"))])
+        if !persist_event(ctx, mut svc, mut s, start) { return false }
+        s.commands.insert(key.clone(), item)
+    }
+    let status = event.text_at("status")
+    if status != "completed" && status != "failed" { return true }
+    let .Some(item) = s.commands.remove(key) else { return true }
+    let payload = hostdb.record([("status", .Str(if status == "completed" { "success" } else { "failed" }))])
+    let done = hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(item)), ("payload", payload)])
+    persist_event(ctx, mut svc, mut s, done)
+}
+
+priv fn record_prompt(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, data: str) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
+    let .Some(id) = oscrypto.uuid() else { return false }
+    let item = if s.user_item.is_empty() { "user-$id" } else { std.mem.replace(mut s.user_item, "") }
+    let content = hostdb.J.array()
+    content.push(hostdb.record([("kind", .Str("text")), ("text", .string(data))]))
+    for part in s.segments.as_array() ?? [] {
+        if part.is_text("kind", "attachment") { content.push(part.clone()) }
+    }
+    let payload = hostdb.record([("content", content)])
+    if s.before.has("model") { payload.set("model", s.before.copy_at("model")) }
+    let start = hostdb.record([("type", .Str("item.started")), ("itemId", .string(item)), ("itemType", .Str("user_message")),
+        ("payload", payload.clone())])
+    let done = hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(item)), ("payload", payload)])
+    persist_batch(ctx, mut svc, s, .Arr([start, done]))
+}

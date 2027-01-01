@@ -1,0 +1,133 @@
+namespace hostd_bin
+
+// One private SQLite temporary database per stdio session. SQLite removes
+// the scratch file on close and FULL auto-vacuum returns deleted pages.
+priv const SPILL_LIMIT: u64 = 25165824
+priv const SPILL_MAX_SEQ: u64 = 9007199254740991
+
+priv fn read_spill(size: u64) -> Result<Option<Vec<u8>>, str> needs { hostd_core.SignalNative } {
+    let out = Vec.filled<u8>(size, 0)
+    let offset: u64 = 0
+    while offset < size {
+        let n = hostd_core.SignalNative.stdin_read(mut out.items.slice_mut(offset, size))
+        if n == 0 && offset == 0 { return .Ok(.None) }
+        if n <= 0 { return .Err("Truncated runtime scratch frame") }
+        offset += n.to_u64()
+    }
+    .Ok(.Some(out))
+}
+
+priv fn spill_events(conn: hostdb.Db, first: u64, data: [u8], batch: bool)
+    needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !batch && data.len() < 13 { fail hostdb.failed("Invalid runtime event spill payload") }
+    if data.len() < 4 { fail hostdb.failed("Invalid runtime event batch payload") }
+    let count = if batch { std.bytes.load_u32_be(data, 0).to_u64() } else { 1u64 }
+    if count == 0 || count > 8192 { fail hostdb.failed("Invalid runtime event batch count") }
+    if first + count - 1 > SPILL_MAX_SEQ { fail hostdb.failed("Invalid event sequence") }
+    let offset: u64 = if batch { 4 } else { 0 }
+    let width: u64 = if batch { 16 } else { 12 }
+    conn.begin()?
+    defer conn.finish()
+    for i in 0..count {
+        if offset + width > data.len() { fail hostdb.failed("Truncated event batch row") }
+        let bytes = std.bytes.load_u64_be(data, offset)
+        if bytes > SPILL_MAX_SEQ { fail hostdb.failed("Invalid event byte count") }
+        let n = std.bytes.load_u32_be(data, offset + 8).to_u64()
+        let size = if batch { std.bytes.load_u32_be(data, offset + 12).to_u64() } else { 0u64 }
+        offset += width
+        let origin: Option<str> = .None
+        if n != 4294967295 {
+            if offset + n > data.len() { fail hostdb.failed("Truncated event origin") }
+            let name = std.text.from_utf8_slice(data[offset..offset+n]) catch { _ => fail hostdb.failed("Invalid event origin") }
+            origin = .Some(name)
+            offset += n
+        }
+        let end = if batch { offset + size } else { data.len() }
+        if end > data.len() { fail hostdb.failed("Truncated event body") }
+        if end == offset { fail hostdb.failed("Invalid runtime event body") }
+        let _ = conn.run_cached("INSERT INTO runtime_events(seq,event,origin,bytes) VALUES(?,?,?,?)",
+            [.Int((first+i).to_i64()), .Blob(data[offset..end]), hostdb.text_or_null(origin), .Int(bytes.to_i64())])?
+        offset = end
+    }
+    if offset != data.len() { fail hostdb.failed("Unexpected runtime event batch payload") }
+    conn.commit()?
+}
+
+priv fn spill_row(conn: hostdb.Db, op: u8, seq: u64, data: [u8], mut writable: bool)
+    -> Vec<u8> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if seq > SPILL_MAX_SEQ { fail hostdb.failed("Invalid spill sequence") }
+    if !writable && (op == 1 || op == 5 || op == 8) { fail hostdb.failed("Runtime scratch store is unavailable.") }
+    let key = seq.to_i64()
+    match op {
+        1 => {
+            if data.len() % 2 != 0 { fail hostdb.failed("Invalid UTF-16LE spill payload") }
+            let _ = conn.run_cached("INSERT OR REPLACE INTO stream_text(seq,text) VALUES(?,?)", [.Int(key), .Blob(data)])?
+        },
+        2 => {
+            if !data.is_empty() { fail hostdb.failed("Unexpected payload for spill get") }
+            let rows = conn.cached("SELECT text FROM stream_text WHERE seq=?", [.Int(key)])?
+            defer rows.end()
+            if !rows.next()? { fail hostdb.failed("Missing spilled runtime text for sequence $seq.") }
+            return rows.blob(0)?
+        },
+        3 => {
+            if !data.is_empty() { fail hostdb.failed("Unexpected payload for spill delete") }
+            if (try conn.run_cached("DELETE FROM stream_text WHERE seq=?", [.Int(key)])).is_err() { writable = false }
+        },
+        4 => if !data.is_empty() { fail hostdb.failed("Unexpected payload for spill close") },
+        5 | 8 => spill_events(conn, seq, data, op == 8)?,
+        6 => {
+            if !data.is_empty() { fail hostdb.failed("Unexpected payload for runtime event get") }
+            let rows = conn.cached("SELECT seq,event,origin,bytes FROM runtime_events WHERE seq>? ORDER BY seq LIMIT 1", [.Int(key)])?
+            defer rows.end()
+            if !rows.next()? { fail hostdb.failed("Runtime event spool is empty") }
+            let out = std.bytes.Bytes.new()
+            out.push_u64_be(rows.int(0)?.to_u64())
+            out.push_u64_be(rows.int(3)?.to_u64())
+            if rows.text_opt(2)? is .Some(origin) {
+                out.push_u32_be(origin.len().to_u32())
+                out.push_str(origin)
+            } else { out.push_u32_be(4294967295) }
+            out.push_bytes(rows.blob(1)?)
+            return std.bytes.Bytes.into_vec(move out)
+        },
+        7 => {
+            if !data.is_empty() { fail hostdb.failed("Unexpected payload for runtime event delete") }
+            let _ = conn.run_cached("DELETE FROM runtime_events WHERE seq=?", [.Int(key)]) catch {
+                f => { writable = false; fail f }
+            }
+        },
+        _ => fail hostdb.failed("Unknown runtime scratch operation"),
+    }
+    []
+}
+
+priv fn serve_spill() -> Result<(), str> needs { std.sys.Stdio, hostd_core.SignalNative, hostdb.Sqlite } {
+    let conn = hostdb.Db.open("", hostdb.READ_WRITE) catch { f => return .Err(f.message.clone()) }
+    defer conn.close()
+    conn.batch("PRAGMA auto_vacuum=FULL; PRAGMA journal_mode=MEMORY; PRAGMA cache_size=-256;
+        CREATE TABLE stream_text(seq INTEGER PRIMARY KEY,text BLOB NOT NULL);
+        CREATE TABLE runtime_events(seq INTEGER PRIMARY KEY,event BLOB NOT NULL,origin TEXT,bytes INTEGER NOT NULL);") catch { f => return .Err(f.message.clone()) }
+    let writable = true
+    while read_spill(4)? is .Some(header) {
+        let size = std.bytes.load_u32_be(header, 0).to_u64()
+        if size < 13 || size > SPILL_LIMIT { return .Err("Invalid runtime scratch frame length") }
+        let .Some(frame) = read_spill(size)? else { return .Err("Truncated runtime scratch frame") }
+        let op = frame[0]
+        let reply = try spill_row(conn, op, std.bytes.load_u64_be(frame, 5), frame[13..size], mut writable)
+        let data = match move reply {
+            .Ok(bytes) => (0u8, bytes),
+            .Err(err) => (1u8, std.bytes.of_str(err.message)),
+        }
+        let length = data.1.len() + 5
+        if length > SPILL_LIMIT { return .Err("Runtime scratch response exceeds its size limit") }
+        let out = std.bytes.Bytes.with_capacity(4 + length)
+        out.push_u32_be(length.to_u32())
+        out.push_byte(data.0)
+        out.push_bytes(frame[1..5])
+        out.push_bytes(data.1)
+        std.sys.Stdio.write_out_no_sigpipe(out) catch { _ => return .Err("Cannot write scratch reply.") }
+        if op == 4 && data.0 == 0 { break }
+    }
+    .Ok(())
+}

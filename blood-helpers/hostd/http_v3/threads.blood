@@ -59,7 +59,7 @@ pub fn handle_thread_command_mode(
     thread_id: str,
     versioned: bool,
     now_ms: u64
-) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
+) -> hostd_transport.HttpResponse needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
     let (sid, scopes) = match require_auth(ctx, req, "session:operate", now_ms) {
         .Ok(v) => v,
         .Err(r) => return r
@@ -123,6 +123,6 @@ pub fn handle_thread_command_mode(
 }
 
 pub fn handle_thread_command(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
     handle_thread_command_mode(ctx, req, thread_id, false, now_ms)
 }

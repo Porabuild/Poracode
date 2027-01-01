@@ -4,7 +4,7 @@ namespace hostd_http_v3
 // child processes. Each private step rechecks its registered location.
 pub fn workspace_action(ctx: ServerContext, method: str, payload: hostdb.J)
     -> Result<hostdb.J, hostd_repositories.DomainError>
-    needs { std.sys.Fs, hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
     if method == "getGitDiffBatch" { return diff_batch(ctx, payload) }
     if method == "listWorktreeRepositories" { return worktree_repositories(ctx, payload) }
     if method == "browseHostDirectory" { return browse_directory(ctx, payload) }

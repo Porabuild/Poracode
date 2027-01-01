@@ -2,7 +2,8 @@ namespace hostd_bin
 
 pub fn main() -> u8 {
     provide {
-        ImagePath, Endpoint, hostdb.custody.Files, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks,
+        std.os.Libc, childio.Input, provider_transport.HostOutput, forge_http.Native, transport.Native,
+        OwnerFile, Snapshot, ImagePath, Endpoint, hostdb.custody.Files, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks,
         hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostdb.imports.Gunzip,
         oscrypto.Native, oscrypto.Digests,
         provider_child.Native, paths.Native, hello.Platform,
@@ -59,7 +60,55 @@ pub fn main() -> u8 {
             .Serve(opts) => run_serve(opts, backend),
             .SshProbe { port } => run_ssh_probe_cli(port),
             .Submode { flag, args } => {
-                if flag == "--own-desktop-v2" {
+                if args.is_empty() && flag == "--provider-registry-stdio" {
+                    match registry_fetch() {
+                        .Ok(value) => println_safe(value.serde()),
+                        .Err(err) => println_safe(hostdb.record([("ok", .Bool(false)), ("error", .Str(err))]).serde()),
+                    }
+                } else if args.is_empty() && flag == "--queue-spill" {
+                    match serve_spill() {
+                        .Ok(()) => 0,
+                        .Err(err) => { hostd_core.log_stderr(err); 1 },
+                    }
+                } else if flag == "--drain-audit-v1" && args.len() == 1 {
+                    match drain_audit(args[0]) {
+                        .Ok(()) => 0,
+                        .Err(err) => { hostd_core.log_stderr(err); 1 },
+                    }
+                } else if flag == "--windows-process-ticks-v1" && args.len() == 1 && (std.os.target() is .Windows) {
+                    let pid = std.num.parse_u64(args[0]) catch { _ => { hostd_core.log_stderr("Invalid process id."); return 1 } }
+                    if pid > 4294967295 { return 1 }
+                    let ticks = OwnerFile.ticks(pid.to_u32())
+                    if ticks == 0 { 1 } else { println_safe("$ticks") }
+                } else if args.is_empty() && flag == "--dev-servers-stdio" {
+                    match dev_servers() {
+                        .Ok(reply) => println_safe(reply),
+                        .Err(err) => println_safe(hostdb.record([("error", .Str(err))]).serde()),
+                    }
+                } else if args.is_empty() && (flag == "--plugin-digest-stdio" || flag == "--mcp-private-temp-stdio") {
+                    let result = if flag == "--plugin-digest-stdio" { digest_mode() } else { private_temp_mode() }
+                    match result {
+                        .Ok(reply) => println_safe(reply),
+                        .Err(err) => { hostd_core.log_stderr(err); 1 },
+                    }
+                } else if args.is_empty() && flag == "--forge-http-stdio" {
+                    if (try forge_http.serve()).is_ok() { 0 } else { 1 }
+                } else if args.is_empty() && (flag == "--acp-terminal" || (flag.ends_with("-transport") && flag != "--ssh-transport")) {
+                    let name = if flag.ends_with("-transport") { flag[2..flag.len()-10].clone() } else { flag[2..flag.len()].clone() }
+                    let binding = router.bind(name) catch { wire.Invalid { .. } => return 1 }
+                    provider_transport.serve(move binding.profile, move binding.protocol)
+                } else if flag == "--probe-lease" || flag == "--upgrade-plan" || flag == "--backup-database"
+                    || flag == "--checkpoint-snapshot" || flag == "--finalize-custody-snapshot" {
+                    match try sqlite_mode(flag, args) {
+                        .Ok(reply) => println_safe(reply.serde()),
+                        .Err(err) => { hostd_core.log_stderr(err.message); 1 },
+                    }
+                } else if flag == "--own-headless-v1" || flag == "--own-desktop-v1" || flag == "--managed-stdio-v2" || flag == "--own-writer-v1" {
+                    match managed_mode(flag, args) {
+                        .Ok(()) => 0,
+                        .Err(msg) => { hostd_core.log_stderr(msg); 1 },
+                    }
+                } else if flag == "--own-desktop-v2" {
                     let owner_args: Vec<str> = [flag.clone()]
                     owner_args.append_move(move args)
                     match hostd_profile_owner.run_with_args(owner_args) {

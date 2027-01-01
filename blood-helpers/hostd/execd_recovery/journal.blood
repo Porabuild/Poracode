@@ -117,7 +117,7 @@ pub fn project_retired_threads(
     db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
     bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     ids: Vec<str>
-) -> Result<(), str> needs { hostdb.Engine } {
+) -> Result<(), str> needs { hostd_transport.NetNative, hostdb.Engine } {
     let scopes = hostdb.J.array()
     for id in ids { scopes.push(.Str(id.clone())) }
     let params = hostdb.J.object()

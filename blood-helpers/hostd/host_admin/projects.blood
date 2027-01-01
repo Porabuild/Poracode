@@ -146,7 +146,7 @@ pub fn handle_projects_add(
     mut bus: hostd_transport.EventBusData,
     command: hostdb.J,
     now_ms: u64
-) -> Result<hostdb.J, str> needs { hostdb.Engine, std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+) -> Result<hostdb.J, str> needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
     let input_path = req_nonempty_str(command, "path", 32768)?
     if input_path.contains("\0") { return .Err("Project path contains invalid NUL bytes.") }
     let location = derive_location(input_path)

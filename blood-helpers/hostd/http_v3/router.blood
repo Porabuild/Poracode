@@ -57,7 +57,7 @@ priv fn handle_ws_ticket(ctx: ServerContext, req: hostd_transport.HttpRequest, n
 }
 
 priv fn handle_sessions(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
     if req.path == "/api/v1/auth/sessions" && req.method == "GET" {
         if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
         let json = ctx.auth.with_mutex { mut a => a.list_sessions_json_at(now_ms) }

@@ -1,0 +1,128 @@
+namespace hostd_http_v3
+
+// Keep unsent frames and the byte cost of sent frames until acknowledged.
+// Live output follows the last baseline chunk, even when a window stalls.
+priv struct Baseline {
+    frames: Vec<(u64, str)> = []
+    next: u64 = 0
+    sent: std.VecDeque<(u64, u64)> = std.VecDeque.new<(u64, u64)>()
+    flight: u64 = 0
+    window: u64 = 0
+    live: Vec<str> = []
+    retained: u64 = 0
+}
+
+priv fn byte_width(b: u8) -> u64 {
+    if b < 128 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+}
+
+priv fn skip_units(text: str, units: u64) -> str {
+    let i: u64 = 0
+    let pos: u64 = 0
+    while i < text.len() && pos < units {
+        let n = byte_width(text.byte(i))
+        pos += if n == 4 { 2 } else { 1 }
+        i += n
+    }
+    if pos > units { return "�${text[i..text.len()]}" }
+    text[i..text.len()].clone()
+}
+
+priv fn baseline_chunks(text: str, start: u64, budget: u64) -> Vec<(u64, u64, str)> {
+    let parts: Vec<(u64, u64, str)> = []
+    let i: u64 = 0
+    let cut: u64 = 0
+    let from = start
+    let pos = start
+    let bytes: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        let n = byte_width(b)
+        let cost = match b {
+            34 | 92 | 8 | 12 | 10 | 13 | 9 => 2u64,
+            _ => if b < 32 { 6u64 } else { n },
+        }
+        if i > cut && bytes + cost > budget {
+            parts.push((from, pos, text[cut..i].clone()))
+            cut = i
+            from = pos
+            bytes = 0
+        }
+        bytes += cost
+        pos += if n == 4 { 2 } else { 1 }
+        i += n
+    }
+    parts.push((from, pos, text[cut..i].clone()))
+    parts
+}
+
+priv fn make_baseline(id: str, sync: hostdb.J, snapshot: hostdb.J) -> Option<Baseline> {
+    let resume = sync.copy_at("resume")
+    let at = resume.unsigned_at("cursor") ?? 0
+    let from = snapshot.unsigned_at("fromCursor") ?? 0
+    let end = snapshot.unsigned_at("toCursor") ?? 0
+    let generation = snapshot.text_at("generation")
+    let served = !generation.is_empty() && resume.is_text("generation", generation) && at >= from && at <= end
+    let start = if served { at } else { from }
+    let text = skip_units(snapshot.text_at("data"), start - from)
+    let chunk = std.num.max(1024u64, std.num.min(65536u64, sync.unsigned_at("maxChunkBytes") ?? 8192))
+    let window = std.num.max(chunk, std.num.min(1048576u64, sync.unsigned_at("maxWindowBytes") ?? 8192))
+    let pending = Baseline { window }
+    let info = hostdb.record([("version", .Int(2)), ("watchId", sync.copy_at("watchId")),
+        ("generation", snapshot.copy_at("generation")), ("processState", snapshot.copy_at("processState")),
+        ("terminalSize", snapshot.copy_at("terminalSize")), ("resumeServed", .Bool(served)),
+        ("chunkIndex", .Int(text.len().to_i64())), ("chunkCount", .Int(text.len().to_i64())),
+        ("fromCursor", .Int(9223372036854775807)), ("toCursor", .Int(9223372036854775807)), ("data", .Str(""))])
+    if snapshot.has("repliesFromCursor") { info.set("repliesFromCursor", snapshot.copy_at("repliesFromCursor")) }
+    let frame = hostdb.record([("type", .Str("terminal-watch-baseline-chunk")), ("id", .string(id)), ("cursorSync", info)])
+    let overhead = frame.serde().len()
+    if overhead + 6 > chunk { return .None }
+    let parts = baseline_chunks(text, start, chunk - overhead)
+    for i in 0..parts.len() {
+        frame.edit("cursorSync") { mut part => {
+            part.set("chunkIndex", .Int(i.to_i64()))
+            part.set("chunkCount", .Int(parts.len().to_i64()))
+            part.set("fromCursor", .Int(parts[i].0.to_i64()))
+            part.set("toCursor", .Int(parts[i].1.to_i64()))
+            part.set_text("data", parts[i].2)
+        } }
+        let raw = frame.serde()
+        pending.retained += raw.len()
+        if raw.len() > chunk || pending.retained > 4194304 { return .None }
+        pending.frames.push((parts[i].1, raw))
+    }
+    .Some(pending)
+}
+
+priv fn flush_baseline(conn: hostd_transport.Conn, mut watch: Watch, through: u64)
+    -> bool needs { hostd_transport.NetNative } {
+    let .Some(p) = std.mem.replace(mut watch.baseline, .None) else { return true }
+    while p.sent.pop_front() is .Some(entry) {
+        if entry.0 > through { p.sent.push_front(entry); break }
+        p.flight -= entry.1
+    }
+    while p.next < p.frames.len() {
+        let size = p.frames[p.next].1.len()
+        if p.flight + size > p.window {
+            watch.baseline = .Some(move p)
+            return true
+        }
+        if !conn.write_all(hostd_ws.encode_text(p.frames[p.next].1)) { return false }
+        p.sent.push_back((p.frames[p.next].0, size))
+        p.frames[p.next].1 = ""
+        p.retained -= size
+        p.flight += size
+        p.next += 1
+    }
+    for raw in p.live { if !conn.write_all(hostd_ws.encode_text(raw)) { return false } }
+    true
+}
+
+priv fn watch_error(conn: hostd_transport.Conn, id: str, token: str, code: str, retry: bool, reason: str)
+    -> bool needs { hostd_transport.NetNative } {
+    let result = hostdb.record([("status", .Str("error")), ("code", .string(code)), ("retryable", .Bool(retry))])
+    if !reason.is_empty() { result.set_text("reason", reason) }
+    let info = hostdb.record([("version", .Int(1)), ("watchId", .string(token)), ("result", result)])
+    let response = hostdb.record([("type", .Str("terminal-watch-result")), ("id", .string(id)), ("cursorSync", info)])
+    conn.write_all(hostd_ws.encode_text(response.serde()))
+}

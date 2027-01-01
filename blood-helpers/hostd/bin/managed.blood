@@ -1,0 +1,76 @@
+namespace hostd_bin
+
+priv fn admission_ports(root: str) -> hostdb.J needs { std.sys.Fs, hostd_core.FsNative } {
+    let empty = hostdb.J.object()
+    let .Some(raw) = hostd_core.read_regular_bounded(std.path.join(root, "remote-access-port.json"), 65536) else { return empty }
+    let .Some(doc) = hostdb.read_json(std.text.from_utf8_lossy(raw)) else { return empty }
+    let ports = doc.copy_at("ports")
+    if !ports.is_object() || doc.int_at("version") != .Some(1) || ports.serde().len() > 12288 { return empty }
+    for key in ports.keys() {
+        let port = ports.unsigned_at(key) ?? 0
+        if port == 0 || port > 65535 { return empty }
+    }
+    ports
+}
+
+// Consume exactly one admission line, never bytes from a pipelined first
+// writer request. The storage shutdown reply precedes release of ownership.
+priv fn confirm_owner(gen: str, move ports: hostdb.J) -> Result<bool, str> needs { std.sys.Stdio, hostd_core.SignalNative } {
+    let reply = hostdb.record([("generation", .string(gen)), ("ports", ports)])
+    if println_safe(reply.serde()) != 0 { return .Err("Cannot write owner admission.") }
+    let bytes: Vec<u8> = []
+    let buf = Vec.filled<u8>(1, 0)
+    while bytes.len() < 256 {
+        let n = hostd_core.SignalNative.stdin_read(mut buf.items.slice_mut(0, 1))
+        if n == 0 && bytes.is_empty() { return .Ok(false) }
+        if n != 1 { break }
+        if buf[0] == 10 {
+            if std.text.from_utf8_lossy(bytes).trim() == gen { return .Ok(true) }
+            break
+        }
+        bytes.push(buf[0])
+    }
+    .Err("profile admission generation mismatch")
+}
+
+priv fn wait_owner_close() -> Result<(), str> needs { hostd_core.SignalNative } {
+    let buf = Vec.filled<u8>(1, 0)
+    if hostd_core.SignalNative.stdin_read(mut buf.items.slice_mut(0, 1)) == 0 { .Ok(()) }
+    else { .Err("unexpected frame after shutdown") }
+}
+
+priv fn serve_storage(root: str, gen: str, desktop: bool, headless: bool) -> Result<(), str>
+    needs { hostdb.Engine, std.tasks.Tasks, std.sys.Stdio, hostd_core.FsNative, hostd_core.SignalNative } {
+    let lease = hostd_db.OwnerLease.managed(root, gen, if headless { .Headless } else if desktop { .Writer } else { .Storage }) catch {
+        hostd_db.OwnershipError.Busy { message } | hostd_db.OwnershipError.Io { message } | hostd_db.OwnershipError.Sqlite { message } => return .Err(message.clone())
+    }
+    defer lease.release()
+    if desktop && !confirm_owner(gen, .Null)? { return .Ok(()) }
+    hostdb.server.serve(std.path.join(root, "state.sqlite")) catch { f => return .Err(f.message.clone()) }
+    if headless { return wait_owner_close() }
+    .Ok(())
+}
+
+priv fn managed_mode(mode: str, args: Vec<str>) -> Result<(), str>
+    needs { hostdb.Engine, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative } {
+    let delegated = mode == "--managed-stdio-v2" || mode == "--own-writer-v1"
+    if args.len() != (if delegated { 4u64 } else { 3u64 }) { return .Err("invalid managed owner arguments") }
+    hostd_profile_owner.validate_registry(args[args.len() - 2], args[args.len() - 1])?
+    let root = args[0]
+    if delegated { return serve_storage(root, args[1], mode == "--own-writer-v1", false) }
+    let headless = mode == "--own-headless-v1"
+    let owner = hostd_db.DesktopNamespace.admit(root, headless) catch {
+        hostd_db.OwnershipError.Busy { message } | hostd_db.OwnershipError.Io { message } | hostd_db.OwnershipError.Sqlite { message } => {
+            let code = hostd_profile_owner.classify_acquire_error(message)
+            let _ = println_safe(hostdb.record([("code", .Str(code)), ("message", .string(message))]).serde())
+            return .Err(message.clone())
+        }
+    }
+    defer hostd_db.DesktopNamespace.release(move owner)
+    if headless {
+        if !confirm_owner(owner.generation, admission_ports(root))? { return .Ok(()) }
+        return serve_storage(root, owner.generation, false, true)
+    }
+    if println_safe(hostdb.record([("generation", .string(owner.generation))]).serde()) != 0 { return .Err("Cannot write generation.") }
+    wait_owner_close()
+}

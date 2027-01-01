@@ -56,6 +56,7 @@ pub fn SupervisorInbox.take_request(mut box: SupervisorInbox) -> Option<Supervis
 
 pub fn request_deadline(procedure: str, now: u64) -> u64 {
     now + match procedure {
+        "manageAgentCredentials" => 45000u64,
         "catalogClone" => 65000u64,
         "pluginCatalog" => 120000u64,
         "waitMcpServerOauth" => 305000u64,

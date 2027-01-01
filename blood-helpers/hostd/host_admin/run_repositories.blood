@@ -74,7 +74,7 @@ priv fn repository_choices(svc: HostAdminService, project: hostdb.J) -> Result<h
 }
 
 priv fn run_repositories(svc: HostAdminService, command: hostdb.J, now: u64) -> Result<hostdb.J, str>
-    needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let pid = if opt_str(command, "directory") is .Some(path) {
         let add = hostdb.record([("path", .Str(path.clone()))])
         let registered = svc.db.with_mutex { mut db => svc.bus.with_mutex { mut bus => handle_projects_add(mut db, mut bus, add, now) } }?

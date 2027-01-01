@@ -258,7 +258,7 @@ pub fn handle_catalog_membership(ctx: ServerContext, req: hostd_transport.HttpRe
 }
 
 pub fn handle_project_notes(ctx: ServerContext, req: hostd_transport.HttpRequest, project_id: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     if req.method == "GET" {
         if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
         let p = hostdb.J.object()

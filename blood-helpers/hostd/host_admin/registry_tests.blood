@@ -1,0 +1,14 @@
+namespace hostd_admin
+
+test "registry updates preserve credentials and other targets and refuse custom profile collisions" {
+    let settings = hostdb.read_json(r#"{"agentInstances":{"demo":{"environment":{"TOKEN":{"value":"kept","sensitive":true}}}}}"#) ?? .Null
+    let agent = hostdb.read_json(r#"{"id":"demo","version":"2","distribution":{"uvx":{"package":"example","env":{"TOKEN":"overwritten"}}}}"#) ?? .Null
+    assert install_package(mut settings, "demo", agent, "today").is_err()
+    let registry = hostdb.read_json(r#"{"demo":{"installations":{"wsl":{"test":{}}}}}"#) ?? .Null
+    settings.set("acpRegistryInstalledAgents", registry)
+    assert install_package(mut settings, "demo", agent, "today").is_ok()
+    let instance = settings.copy_at("agentInstances").copy_at("demo")
+    assert instance.copy_at("environment").copy_at("TOKEN").is_text("value", "kept")
+    assert instance.copy_at("config").is_text("binary", "uvx")
+    assert settings.copy_at("acpRegistryInstalledAgents").copy_at("demo").copy_at("installations").has("wsl")
+}

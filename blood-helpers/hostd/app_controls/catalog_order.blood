@@ -46,7 +46,7 @@ priv fn claim_order_receipt(
 }
 
 priv fn reorder_project(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     let (rcpt_opt, replay) = claim_order_receipt(env, ORDER_ROUTE, args)?
     if replay is .Some(val) { return .Ok(val) }
     let intent = hostdb.J.object()
@@ -83,7 +83,7 @@ priv fn reorder_project(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J,
 }
 
 priv fn reorder_thread(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     let (rcpt_opt, replay) = claim_order_receipt(env, ORDER_ROUTE, args)?
     if replay is .Some(val) { return .Ok(val) }
     let thread = arg_str(args, "threadId")
@@ -144,7 +144,7 @@ priv fn validate_optional_thread_mode(cfg: hostdb.J, label: str) -> Result<(), s
 }
 
 priv fn set_project_draft_config(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     let (rcpt_opt, replay) = claim_order_receipt(env, DRAFT_ROUTE, args)?
     if replay is .Some(val) { return .Ok(val) }
     let id = arg_str(args, "projectId")
@@ -184,7 +184,7 @@ priv fn set_project_draft_config(env: AppControlsEnv, args: hostdb.J) -> Result<
 }
 
 pub fn dispatch_catalog_order_tool(env: AppControlsEnv, name: str, args: hostdb.J) -> Option<Result<hostdb.J, str>>
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
     match name {
         "reorder_project" => .Some(reorder_project(env, args)),
         "reorder_thread" => .Some(reorder_thread(env, args)),

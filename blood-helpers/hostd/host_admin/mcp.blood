@@ -278,7 +278,7 @@ pub fn handle_mcp_prepare_configuration(svc: HostAdminService, command: hostdb.J
 }
 
 pub fn handle_mcp_add(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     let .Some(sv) = command.get("server") else { return .Err("Missing server definition.") }
     let kr = load_keyring(svc)?
     let valid = validate_submitted_mcp(sv.to_owned(), kr)?
@@ -305,7 +305,7 @@ pub fn handle_mcp_add(svc: HostAdminService, command: hostdb.J) -> Result<hostdb
 }
 
 pub fn handle_mcp_configure_checked(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
     let exp_rev = req_sha256_hex(command, "expectedServerRevision")?
     let .Some(sv) = command.get("server") else { return .Err("Missing server definition.") }
     let kr = load_keyring(svc)?
@@ -333,7 +333,7 @@ pub fn handle_mcp_configure_checked(svc: HostAdminService, command: hostdb.J) ->
 }
 
 pub fn handle_mcp_set_enabled(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let sid = req_nonempty_str(command, "serverId", 256)?
     let .Some(enabled) = command.bool_at("enabled") else { return .Err("Missing enabled boolean.") }
     let settings = read_settings_doc(svc.settings, svc.db)?
@@ -353,7 +353,7 @@ pub fn handle_mcp_set_enabled(svc: HostAdminService, command: hostdb.J) -> Resul
 }
 
 pub fn handle_mcp_remove(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let sid = req_nonempty_str(command, "serverId", 256)?
     let settings = read_settings_doc(svc.settings, svc.db)?
     let servers = read_mcp_servers(settings)?

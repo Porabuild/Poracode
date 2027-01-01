@@ -339,7 +339,7 @@ pub fn retire_thread_grants(
     bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
     thread_id: str
-) -> Result<(), str> needs { hostdb.Engine } {
+) -> Result<(), str> needs { hostd_transport.NetNative, hostdb.Engine } {
     let params = hostdb.J.object()
     params.set_text("action", "retire")
     params.set_text("receivingThreadId", thread_id)

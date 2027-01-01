@@ -1,7 +1,7 @@
 namespace hostd_repositories
 
 test "project validation, CRUD, MCP redaction and remote-projects-changed broadcast" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
     let tmp = std.r#test.TempDir.with_prefix("hostd-proj-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
@@ -149,7 +149,7 @@ priv fn pick_acp_provider_kind() -> str {
 }
 
 test "start validates required worktreePath and LiveSupervisorHook handles start close retire and 503" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, provider_child.Native, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, provider_child.Native, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
     let tmp = std.r#test.TempDir.with_prefix("hostd-hook-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?

@@ -1,0 +1,82 @@
+namespace hostd_admin
+
+priv fn file_identity(stat: hostd_core.FsStat) -> str {
+    "${stat.dev}:${stat.ino}:${stat.size}:${stat.mtime_ns}"
+}
+
+priv fn inspect_files(command: hostdb.J) -> Result<hostdb.J, str> needs { hostd_core.FsNative } {
+    let files = command.array_at("files") ?? []
+    if files.is_empty() || files.len() > HOST_RUN_MAX_FILES { return .Err("Attach from 1 to 16 files per run.") }
+    let sources = hostdb.J.array()
+    let total: u64 = 0
+    for value in files {
+        let path = (value.as_str() ?? "").to_owned()
+        if path.contains("\0") || !std.path.is_abs_in(std.path.host_flavor(), path) || derive_location(path).is_text("kind", "wsl") {
+            return .Err("Run files must be absolute native paths on this host.")
+        }
+        let .Ok(.Some(info)) = hostd_core.lstat_info(path) else { return .Err("A selected run file was not found.") }
+        if !info.is_file() { return .Err("Run files must be regular files, not symlinks or directories.") }
+        if info.size > HOST_RUN_MAX_FILE_BYTES - total { return .Err("Run files exceed the 20 MiB total limit. Select fewer or smaller files.") }
+        total += info.size
+        sources.push(hostdb.record([("path", .Str(path)), ("identity", .Str(file_identity(info)))]))
+    }
+    .Ok(sources)
+}
+
+priv fn read_selected(source: hostdb.J) -> Result<Vec<u8>, str> needs { hostd_core.FsNative } {
+    let changed = "A selected run file changed after preparation. Prepare the run again."
+    let path = source.text_at("path")
+    let .Ok(.Some(info)) = hostd_core.lstat_info(path) else { return .Err(changed) }
+    if !info.is_file() || !source.is_text("identity", file_identity(info)) { return .Err(changed) }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ)
+    if fd < 0 { return .Err(changed) }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(before) = hostd_core.fstat_info(fd) else { return .Err(changed) }
+    if !before.is_file() || !before.same_version(info) { return .Err(changed) }
+    let .Some(bytes) = hostd_core.read_exact_at(fd, 0, info.size) else { return .Err(changed) }
+    let .Some(after) = hostd_core.fstat_info(fd) else { return .Err(changed) }
+    if !after.same_version(info) { return .Err(changed) }
+    .Ok(bytes)
+}
+
+priv fn attachment_mime(path: str) -> Option<str> {
+    if hostd_media.image_mime_for_path(path) is .Some(mime) { return .Some(mime) }
+    let ext = ""
+    for part in path.split(".") { ext = part.clone() }
+    match ext {
+        "txt" => .Some("text/plain"), "json" => .Some("application/json"), "md" => .Some("text/markdown"),
+        "pdf" => .Some("application/pdf"), "mp3" => .Some("audio/mpeg"), "wav" => .Some("audio/wav"),
+        "m4a" => .Some("audio/mp4"), "ogg" | "oga" => .Some("audio/ogg"), "flac" => .Some("audio/flac"),
+        "aac" => .Some("audio/aac"), "opus" => .Some("audio/opus"), "mp4" => .Some("video/mp4"),
+        "webm" => .Some("video/webm"), "mov" => .Some("video/quicktime"), "ogv" => .Some("video/ogg"),
+        "mkv" => .Some("video/x-matroska"), _ => .None,
+    }
+}
+
+priv fn attach_files(svc: HostAdminService, mut launch: hostdb.J) -> Result<(), str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    let sources = launch.lift("sources")
+    let root = hostd_media.attachments_root(svc.base_dir)
+    let tid = launch.text_at("threadId")
+    let segments = hostdb.J.array()
+    segments.push(hostdb.record([("kind", .Str("text")), ("content", launch.copy_at("prompt"))]))
+    let saved: Vec<str> = []
+    let complete = false
+    defer {
+        if !complete {
+            for path in saved.clone() { hostd_media.remove_contained_file(root, std.path.join(root, tid), path) }
+        }
+    }
+    for source in sources.as_array() ?? [] {
+        let data = read_selected(source)?
+        let name = std.path.file_name_in(std.path.host_flavor(), source.text_at("path")) ?? "attachment"
+        let path = hostd_media.save_attachment(root, tid, name, data)?
+        saved.push(path.clone())
+        let segment = hostdb.record([("kind", .Str("attachment")), ("path", .string(path))])
+        segment.set_some("mimeType", attachment_mime(path))
+        segments.push(segment)
+    }
+    launch.set("segments", segments)
+    complete = true
+    .Ok(())
+}

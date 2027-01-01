@@ -65,7 +65,7 @@ priv fn domain_db(ctx: ServerContext, op: str, move params: hostdb.J) -> Result<
 
 priv fn dispatch_v3_domain_routes(ctx: ServerContext, req: hostd_transport.HttpRequest, path: str, now_ms: u64, is_loopback: bool)
     -> Option<hostd_transport.HttpResponse>
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Clock, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_device_workspace.DeviceNative } {
+    needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Clock, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_device_workspace.DeviceNative } {
     let id = domain_route(req.method, path)?
     let (sid, scopes) = match require_auth(ctx, req, domain_scope(id), now_ms) {
         .Ok(v) => v,

@@ -1,0 +1,121 @@
+namespace supervisor_host_providers
+
+pub fn quota_probe() -> AccountCommand {
+    let cmd = AccountCommand { program: "fx", args: ["usage", "--json", "--period", "month"] }
+    cmd.env.insert("FX_AUTO_UPGRADE", "0")
+    cmd.env.insert("FX_NO_OPEN_BROWSER", "1")
+    cmd
+}
+
+pub fn quota_snapshot(status: str, now: u64) -> hostdb.J {
+    hostdb.record([("providerId", .Str("fx")), ("fetchedAt", .unsigned(now)), ("status", .string(status)), ("windows", .Arr([]))])
+}
+
+priv fn quota_window(id: str, label: str, percent: f64, source: hostdb.J) -> hostdb.J {
+    let row = hostdb.record([("id", .string(id)), ("label", .string(label)),
+        ("usedPercent", .real(if percent > 100.0 { 100.0 } else if percent < 0.0 { 0.0 } else { percent }))])
+    if (source.unsigned_at("resets_at_ms") ?? 0) > 0 { row.set("resetsAt", source.copy_at("resets_at_ms")) }
+    row
+}
+
+priv fn budget_window(id: str, label: str, spent: f64, limit: f64) -> hostdb.J {
+    let row = quota_window(id, label, spent / limit * 100.0, .Null)
+    row.set("used", .real(spent))
+    row.set("limit", .real(limit))
+    row.set_text("unit", "usd")
+    row.set_text("currency", "USD")
+    row
+}
+
+// Project only the quota contract. A provider can include private account
+// and diagnostic data elsewhere in the status response.
+pub fn parse_quota(body: hostdb.J, now: u64) -> hostdb.J {
+    if !body.is_text("kind", "usage") { return quota_snapshot("error", now) }
+    let at = body.unsigned_at("fetched_at_ms") ?? now
+    match body.text_at("status") {
+        "ready" | "fetching" => (),
+        "unavailable" => {
+            let missing = body.str_at("reason") is .Some("no_gateway_sign_in" | "no_team" | "refresh_needed")
+            return quota_snapshot(if missing { "auth-missing" } else { "unsupported" }, at)
+        },
+        _ => return quota_snapshot("error", at),
+    }
+    let out = quota_snapshot("ok", at)
+    let windows = hostdb.J.array()
+    match body.text_at("source") {
+        "ai_gateway" => {
+            let budget = body.copy_at("budget")
+            let limit = budget.real_at("limit") ?? 0.0
+            let spent = budget.real_at("spent") ?? -1.0
+            if limit > 0.0 && spent >= 0.0 {
+                let period = budget.text_at("period")
+                match period {
+                    "daily" | "weekly" | "monthly" => windows.push(budget_window(period, "Budget", spent, limit)),
+                    "none" => out.set("credits", hostdb.record([("balance", .real(if spent < limit { limit - spent } else { 0.0 })),
+                        ("currency", .Str("USD")), ("label", .Str("Budget left"))])),
+                    _ => (),
+                }
+            }
+            let totals = body.copy_at("totals")
+            if (totals.real_at("spend") ?? -1.0) >= 0.0 {
+                out.set("cost", hostdb.record([("currency", .Str("USD")), ("amount", totals.copy_at("spend")),
+                    ("period", .Str("cycle")), ("estimated", .Bool(false))]))
+            }
+            let tokens = hostdb.J.object()
+            for (key, dest) in [("total_tokens", "total"), ("input_tokens", "input"), ("output_tokens", "output"),
+                ("cache_read_tokens", "cacheRead"), ("cache_write_tokens", "cacheWrite")] {
+                if (totals.real_at(key) ?? -1.0) >= 0.0 { tokens.set(dest, totals.copy_at(key)) }
+            }
+            if tokens.len() > 0 { tokens.set_text("period", "cycle"); out.set("tokens", tokens) }
+        },
+        "grok" => {
+            let data = body.copy_at("grok")
+            out.set_some("plan", data.copy_at("settings").owned_at("plan"))
+            if data.real_at("used_percent") is .Some(used) {
+                let weekly = data.is_text("period", "weekly")
+                windows.push(quota_window(if weekly { "weekly" } else { "monthly" }, if weekly { "Weekly" } else { "Monthly" }, used, data))
+            }
+            if data.real_at("on_demand_cap_cents") is .Some(cap) && cap > 0.0 && data.real_at("on_demand_used_cents") is .Some(used) {
+                windows.push(budget_window("extra-usage", "On-demand", used / 100.0, cap / 100.0))
+            }
+            if data.real_at("prepaid_cents") is .Some(cents) && cents >= 0.0 {
+                out.set("credits", hostdb.record([("balance", .real(cents / 100.0)), ("currency", .Str("USD")), ("label", .Str("Prepaid"))]))
+            }
+        },
+        "chatgpt" => {
+            let data = body.copy_at("codex")
+            if data.owned_at("plan") is .Some(plan) {
+                out.set_text("plan", match std.text.ascii_lower_str(plan) {
+                    "pro" => "ChatGPT Pro 20x", "plus" => "ChatGPT Plus", "free" => "ChatGPT Free", _ => plan.clone(),
+                })
+            }
+            let ids: Set<str> = Set.new()
+            for limit in data.array_at("limits") ?? [] {
+                let name = limit.text_at("name")
+                if name.len() > 128 || ids.len() > 128 { return quota_snapshot("error", at) }
+                for slot in ["primary", "secondary"] {
+                    let w = limit.copy_at(slot)
+                    let .Some(percent) = w.real_at("used_percent") else { continue }
+                    let .Some(seconds) = w.unsigned_at("window_seconds") else { continue }
+                    let (id, label) = match seconds {
+                        18000 => ("session-5h", "Session (5h)"),
+                        604800 => ("weekly", "Weekly"),
+                        _ => ("codex:$name-$seconds", "$name (${seconds.saturating_add(1800) / 3600}h)"),
+                    }
+                    if ids.contains(id) { id = "codex:$name-$seconds" }
+                    let n: u64 = 2
+                    while !ids.insert(id.clone()) { id = "codex:$name-$seconds-$n"; n += 1 }
+                    windows.push(quota_window(id, label, percent, w))
+                }
+            }
+            let credits = data.copy_at("credits")
+            if credits.is_true("unlimited") { out.set("credits", hostdb.record([("balance", .Int(0)), ("unlimited", .Bool(true))])) }
+            else if credits.is_true("has_credits") && credits.real_at("balance").is_some() {
+                out.set("credits", hostdb.record([("balance", credits.copy_at("balance"))]))
+            }
+        },
+        _ => (),
+    }
+    out.set("windows", windows)
+    out
+}

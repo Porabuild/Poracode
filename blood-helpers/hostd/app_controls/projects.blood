@@ -14,7 +14,7 @@ priv fn get_project_notes(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.
 }
 
 priv fn update_project_notes(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { hostdb.Engine, std.sys.Clock } {
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     let id = req_str(args, "projectId")?
     let _ = require_project(env, id)?
     let params = hostdb.J.object()
@@ -83,7 +83,7 @@ priv fn list_workspaces(env: AppControlsEnv) -> Result<hostdb.J, str>
     .Ok(out)
 }
 
-priv fn update_project(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+priv fn update_project(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str> needs { hostd_transport.NetNative, hostdb.Engine } {
     let id = req_str(args, "projectId")?
     let prev = require_project(env, id)?
     let patch = hostdb.J.object()
@@ -104,7 +104,7 @@ priv fn update_project(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, 
 }
 
 priv fn create_project_local(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { hostdb.Engine, std.sys.Fs, oscrypto.Native, std.sys.Clock, hostd_core.FsNative } {
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Fs, oscrypto.Native, std.sys.Clock, hostd_core.FsNative } {
     let path = req_str(args, "path")?
     let is_dir = match hostd_core.stat_info(path) {
         .Ok(.Some(st)) => st.is_dir(),
@@ -141,7 +141,7 @@ pub fn dispatch_project_tool(
     args: hostdb.J,
     _identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
     match name {
         "list_projects" => .Some(list_projects(env)),
         "get_project" => .Some(get_project(env, args)),

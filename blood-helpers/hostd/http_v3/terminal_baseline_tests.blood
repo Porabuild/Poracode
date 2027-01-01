@@ -1,0 +1,20 @@
+namespace hostd_http_v3
+
+test "terminal chunks budget escaped bytes and retain exact UTF-16 boundaries" {
+    let chunks = baseline_chunks("€🌍\n\u{1}a", 9, 6)
+    assert chunks == [(9, 10, "€"), (10, 13, "🌍\n"), (13, 14, "\u{1}"), (14, 15, "a")]
+    assert skip_units("a🌍b", 2) == "�b"
+    assert skip_units("a🌍b", 3) == "b"
+    assert baseline_chunks("", 17, 100) == [(17, 17, "")]
+}
+
+test "generation mismatch cannot skip the v2 baseline" {
+    let sync = hostdb.read_json(r#"{"watchId":"w","maxChunkBytes":1024,"maxWindowBytes":1,"resume":{"generation":"old"}}"#) ?? .Null
+    sync.edit("resume") { mut resume => resume.set("cursor", .Int(4)) }
+    let snapshot = hostdb.read_json(r#"{"generation":"new","fromCursor":1,"toCursor":4,"data":"a🌍"}"#) ?? .Null
+    let .Some(base) = make_baseline("thread", sync, snapshot) else { assert false; return }
+    assert base.window == 1024 && base.frames.len() == 1 && base.frames[0].0 == 4
+    let .Some(frame) = hostdb.read_json(base.frames[0].1) else { assert false; return }
+    let body = frame.copy_at("cursorSync")
+    assert !body.is_true("resumeServed") && body.is_text("data", "a🌍")
+}
