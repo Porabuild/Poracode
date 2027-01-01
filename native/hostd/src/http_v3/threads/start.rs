@@ -196,6 +196,12 @@ pub(super) fn handle_terminal_start(
     }
 }
 
+pub(crate) const LAUNCH_RESTRICTIONS: [&str; 3] = [
+    "disabledBuiltInMcpServerIds",
+    "invariantDisabledBuiltInMcpServerIds",
+    "disabledBuiltInMcpTools",
+];
+
 pub(crate) fn build_reopen_launch_payload(
     db: &crate::db::EmbeddedDb,
     thread_id: &str,
@@ -302,6 +308,11 @@ pub(crate) fn build_reopen_launch_payload(
         .and_then(Value::as_bool)
     {
         launch.insert("canResumeWithConfig".to_owned(), json!(can_resume));
+    }
+    for key in LAUNCH_RESTRICTIONS {
+        if let Some(value) = body.get(key) {
+            launch.insert(key.to_owned(), value.clone());
+        }
     }
     Ok(Value::Object(launch))
 }
@@ -459,7 +470,10 @@ pub(super) fn persist_and_prepare_thread_start(
         "userMessageItemId",
         "automaticPrompt",
         "clientContext",
-    ] {
+    ]
+    .into_iter()
+    .chain(LAUNCH_RESTRICTIONS)
+    {
         if !body[key].is_null() {
             launch[key] = body[key].clone();
         }

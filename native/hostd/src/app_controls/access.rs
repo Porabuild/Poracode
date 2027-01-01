@@ -11,6 +11,11 @@ pub struct McpThreadIdentity {
     /// The thread is bound to the caller's session token, not merely claimed
     /// in the request URL.
     pub verified: bool,
+    /// Optional per-call wait ceiling inherited from the launch grant.
+    pub(crate) wait_seconds: Option<u64>,
+    /// Cancellation state belongs to this request's dispatch copy.
+    pub(crate) wait_key: Option<threads::WaitKey>,
+    pub(crate) revoked: Option<Arc<AtomicBool>>,
 }
 
 pub(super) struct AppControlsScope {
@@ -126,6 +131,17 @@ impl CrossagentSessionAccess {
 }
 
 impl AppControlsSessionAccess {
+    /// Return a normal timedOut result before the relay's deadline. This
+    /// leaves time for the last snapshot read and HTTP delivery.
+    pub(crate) fn limit_blocking_call(&self, milliseconds: u64) {
+        let mut identity = self
+            .scope
+            .identity
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        identity.wait_seconds = Some((milliseconds / 1_000).saturating_sub(30).max(1));
+    }
+
     pub fn server(&self) -> McpServer {
         self.server.clone()
     }
@@ -323,6 +339,7 @@ impl AppControlsMcpServer {
                 title: title.map(str::to_owned),
                 disabled_tools: tools,
                 verified: true,
+                ..Default::default()
             }),
             revoked: Mutex::new(Arc::new(AtomicBool::new(false))),
             role,

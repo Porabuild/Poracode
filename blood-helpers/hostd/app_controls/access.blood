@@ -64,15 +64,13 @@ pub fn apply_app_controls_policy(mut scopes: AppControlsScopes, sequence: u64, s
     scopes.sequence = .Some(sequence)
     scopes.disabled_tools = read_str_list(settings, "disabledBuiltInMcpTools", "app-controls")
     scopes.crossagent_disabled_tools = read_str_list(settings, "disabledBuiltInMcpTools", "crossagents")
-    let ac_disabled = false
     let ca_disabled = false
     if settings.get("disabledBuiltInMcpServers") is .Some(dm) && dm.is_object() {
-        ac_disabled = dm.is_true("app-controls")
         ca_disabled = dm.bool_at("crossagents") ?? false
     }
     scopes.crossagent_disabled = ca_disabled
     for i in 0..scopes.scopes.len() {
-        if (scopes.scopes[i].role is .AppControls && ac_disabled) || (scopes.scopes[i].role is .Crossagents && scopes.crossagent_disabled) {
+        if scopes.scopes[i].role is .Crossagents && scopes.crossagent_disabled {
             scopes.scopes[i].revoked = true
         }
         let policy = match scopes.scopes[i].role {
@@ -91,6 +89,13 @@ pub fn AppControlsState.mint_session_scope(
     title: Option<str>,
     disabled_tools: [str],
     role: ScopeRole
+) -> Result<(str, str), str> needs { oscrypto.Native } {
+    state.mint_with_budget(thread_id, title, disabled_tools, role, WAIT_MAX_SECONDS)
+}
+
+priv fn AppControlsState.mint_with_budget(
+    mut state: AppControlsState, thread_id: str, title: Option<str>,
+    disabled_tools: [str], role: ScopeRole, seconds: u64
 ) -> Result<(str, str), str> needs { oscrypto.Native } {
     if thread_id.is_empty() || state.stopped {
         return .Err("App-controls session access is unavailable.")
@@ -113,6 +118,7 @@ pub fn AppControlsState.mint_session_scope(
     }
     let id = McpThreadIdentity {
         grant: key_hex.clone(),
+        wait_seconds: std.num.max(1u64, std.num.min(WAIT_MAX_SECONDS, seconds)),
         thread_id: .Some(thread_id.clone()),
         title: title.clone(),
         disabled_tools: [],
@@ -245,7 +251,8 @@ pub fn AppControlsState.issue_endpoints(mut state: AppControlsState, thread_id: 
                 if !tool.read_only && !policy.contains(tool.name) { policy.push(tool.name.clone()) }
             }
         }
-        let token = match state.mint_session_scope(thread_id, title, policy, role) {
+        let seconds = settings.unsigned_at("maxWaitSeconds") ?? WAIT_MAX_SECONDS
+        let token = match state.mint_with_budget(thread_id, title, policy, role, seconds) {
             .Ok((t, _)) => t,
             .Err(msg) => { state.revoke_thread_scopes(thread_id); return .Err(msg) },
         }

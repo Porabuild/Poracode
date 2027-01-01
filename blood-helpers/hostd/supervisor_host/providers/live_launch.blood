@@ -50,14 +50,19 @@ pub fn ThreadSessionService.open_wire_session(mut svc: ThreadSessionService, thr
             .Ok(encode_json_line(move frame))
         },
         .MuseMsp => {
-            let mcp_servers = negotiated_mcp(config, svc.entries[idx].adapter.muse_mcp)?
+            let granted = svc.entries[idx].adapter.muse_mcp
+            let mcp_servers = negotiated_mcp(config, granted)?
+            svc.entries[idx].adapter.muse_access.missing_servers = !granted && config.has("_sessionMcp")
+            let permission_profile = svc.entries[idx].adapter.muse_access.profile.clone()
+            let approval_mode = approval_mode_for_session(config)
+            svc.entries[idx].adapter.muse_access.bypass = bypass_approvals(config)
             let model = config.owned_at("model") ?? "default"
             let remote = svc.entries[idx].adapter.remote_session_id.clone()
             let provider_id = svc.entries[idx].adapter.muse_provider.clone()
             let frame = if remote is .Some(id) {
-                    try svc.entries[idx].adapter.muse_client.resume_session(muse.MuseResumeSession { mcp_servers, session_id: id.clone(), model: .Some(model) })
+                    try svc.entries[idx].adapter.muse_client.resume_session(muse.MuseResumeSession { permission_profile, mcp_servers, session_id: id.clone(), model: .Some(model) })
                 } else {
-                    try svc.entries[idx].adapter.muse_client.start_session(muse.MuseStartSession { mcp_servers, workspace_root: cwd, model, provider_id })
+                    try svc.entries[idx].adapter.muse_client.start_session(muse.MuseStartSession { approval_mode, permission_profile, mcp_servers, workspace_root: cwd, model, provider_id })
                 }
             match frame {
                 .Ok(msg) => .Ok(encode_json_line(move msg)),

@@ -114,6 +114,25 @@ pub(super) struct LaunchMcp {
 }
 
 impl LaunchMcp {
+    /// Resolve the built-in to a timed descriptor after routing saved servers
+    /// and before GUI, terminal or WSL serialization. Keep its grant alive.
+    pub(super) fn limit_app_controls(&mut self, limit_ms: u64) {
+        let Some(index) = self
+            .builtins
+            .iter()
+            .position(|server| matches!(server, McpServer::Http {name, ..} if name == "poracode"))
+        else {
+            return;
+        };
+        let mut server =
+            super::super::user_mcp::UserMcpServer::from_builtin(&self.builtins.remove(index));
+        server.timeout_ms = server.timeout_ms.min(limit_ms);
+        if let Some(access) = &self.app_controls_access {
+            access.limit_blocking_call(server.timeout_ms);
+        }
+        self.users.insert(0, server);
+    }
+
     /// Replace every server with one the agent in `distro` can start: a relay
     /// for those on the host's side, and for `every` server when asked. Where
     /// that fails the session starts without them and says so.
@@ -554,13 +573,13 @@ pub(super) fn build_provider_extra(payload: &Value, config: &Value) -> Value {
         "presentationMode",
         "agentInstanceId",
         "mcpServers",
-        "disabledBuiltInMcpServerIds",
-        "invariantDisabledBuiltInMcpServerIds",
-        "disabledBuiltInMcpTools",
         "projectPluginOverrides",
         "initialInstructions",
         "clientContext",
-    ] {
+    ]
+    .into_iter()
+    .chain(crate::http_v3::threads::LAUNCH_RESTRICTIONS)
+    {
         if let Some(val) = payload.get(key) {
             extra.insert(key.to_owned(), val.clone());
         }

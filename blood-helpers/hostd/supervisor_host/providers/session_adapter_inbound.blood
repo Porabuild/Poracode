@@ -162,6 +162,7 @@ pub fn LiveProviderAdapter.feed_inbound_line(
             }
         },
         .MuseMsp => {
+            if line.contains("poracode-approval-") && decision_receipt(mut adapter.muse_access, line, mut events) { return .Ok(events) }
             let payload = if line.ends_with("\n") { line.clone() } else { "$line\n" }
             let at: u64 = 0
             let bytes = std.bytes.of_str(payload)
@@ -185,12 +186,23 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                         },
                         .Provider(id) => {
                             adapter.muse_provider = id.clone()
+                            if adapter.muse_access.read_only {
+                                let query = adapter.muse_client.read_only_profile() catch { err => return .Err(err.describe()) }
+                                adapter.append_outbound(encode_json_line(move query))
+                            } else { events.push(event_json("initialized", "")) }
+                        },
+                        .Profile(profile) => {
+                            if profile.is_none() { return .Err("No read-only profile is available. Update Muse to use read-only mode.") }
+                            adapter.muse_access.profile = profile.clone()
                             events.push(event_json("initialized", ""))
                         },
                         .Session(s) => {
                             adapter.can_load_session = true
                             adapter.remote_session_id = .Some(s.session_id.clone())
                             events.push(event_json("session_ready", s.session_id))
+                            if adapter.muse_access.missing_servers {
+                                events.push(hostdb.record([("type", .Str("warning")), ("message", .Str("Muse did not grant sessionMcp. Update Muse and reopen the thread to connect MCP servers."))]).serde())
+                            }
                         },
                         _ => events.push(event_json("rpc_completed", "")),
                     }
@@ -200,6 +212,7 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                         .TurnStarted { turn_id, .. } => { adapter.active_turn_id = .Some(turn_id.clone()) },
                         .TurnCompleted(done) => {
                             adapter.muse_streamed = Set.new()
+                            adapter.muse_access.open = Map.new()
                             adapter.active_turn_id = .None
                             let state = match done.status {
                                 .Completed => "completed", .Cancelled => "cancelled", _ => "failed",
@@ -212,6 +225,16 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                                 && item.text is .Some(text) && !text.is_empty() {
                                 if item.kind == "agentMessage" { events.push(event_json("text_delta", text)) }
                                 if item.kind == "reasoning" { events.push(event_json("reasoning_delta", text)) }
+                            }
+                        },
+                        .Request(req) if req.method.starts_with("approval/") => {
+                            if adapter.remote_session_id is .Some(sid) {
+                                approval_request(mut adapter.muse_access, sid, req.params, mut events)?
+                            }
+                        },
+                        .Notification { method, params } if method == "approval/resolved" => {
+                            if adapter.remote_session_id is .Some(sid) {
+                                resolve_approval(mut adapter.muse_access, sid, params, mut events)
                             }
                         },
                         .ToolCall(tool) if adapter.active_turn_id.is_some() => {

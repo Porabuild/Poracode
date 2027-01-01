@@ -19,7 +19,15 @@ priv fn open_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_
     } else {
         let .Some(id) = oscrypto.uuid() else { return false }
         event.set_text("requestId", "req-$id")
-        event.copy_at("wire")
+        let route = event.copy_at("wire")
+        route.set_text("replyId", id)
+        // Only a live, non-interrupting turn can take a provider's
+        // policy-selected answer. Inactive requests are always declined.
+        if !s.interrupting && svc.automatic_response(s.thread, route) is .Some(response) {
+            let .Some((frame, _)) = supervisor_host_providers.request_answer(route, response) else { return false }
+            return queue_frame(mut s, frame)
+        }
+        route
     }
     for field in ["wire", "requestToken", "replyTicket", "rpc", "cancelReply"] { event.drop(field) }
     for pending in s.requests {

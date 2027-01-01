@@ -166,6 +166,8 @@ test "scope authorization, monotonic policy, crossagent revocation, and host hea
             },
             _ => assert false,
         }
+        apply_app_controls_policy(mut state.scopes, 3, must_parse(r#"{"disabledBuiltInMcpServers":{"app-controls":true}}"#))
+        assert state.authorize([("authorization", "Bearer $tok")], true) is .Scoped(_, .AppControls, false)
         state.mark_scope_revoked(gid)
         match state.authorize([("authorization", "Bearer $tok")], true) {
             .Scoped(_, _, revoked) => assert revoked,
@@ -180,7 +182,7 @@ test "scope authorization, monotonic policy, crossagent revocation, and host hea
         // Crossagent scope is revoked when policy disables crossagents.
         let ca = state.mint_session_scope("thread-p", .None, [], .Crossagents)
         assert ca is .Ok(_)
-        apply_app_controls_policy(mut state.scopes, 3, must_parse("{\"disabledBuiltInMcpServers\":{\"crossagents\":true}}"))
+        apply_app_controls_policy(mut state.scopes, 4, must_parse("{\"disabledBuiltInMcpServers\":{\"crossagents\":true}}"))
         if ca is .Ok((ca_tok, _)) {
             match state.authorize([("authorization", "Bearer $ca_tok")], true) {
                 .Scoped(_, .Crossagents, revoked) => assert revoked,

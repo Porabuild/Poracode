@@ -1,0 +1,158 @@
+namespace hostd_app_controls
+
+// Match relay numeric equality (7 == 7.0 and -0 == 0), preserving string IDs.
+priv fn wait_key(grant: str, session: str, id: hostdb.J) -> str {
+    let parts = hostdb.J.strings([grant.clone(), session.clone()])
+    if id.is_str() { parts.push(id.clone()) }
+    else if number_as_f64(id) is .Some(n) { parts.push(.unsigned(if n == 0.0 { 0u64 } else { n.to_bits() })) }
+    else { return "" }
+    parts.serde()
+}
+
+// The map selects the current generation. A cancelled or superseded worker
+// still consumes its HTTP slot until its poll loop actually returns.
+priv fn admit_wait(mut state: AppControlsState, key: str) -> u64 {
+    if state.active_waits >= state.wait_limit { return 0 }
+    state.wait_generation += 1
+    state.active_waits += 1
+    if !key.is_empty() { state.waits.insert(key.clone(), state.wait_generation) }
+    state.wait_generation
+}
+
+priv fn finish_wait(mut state: AppControlsState, key: str, generation: u64) {
+    state.active_waits -= 1
+    if !key.is_empty() && (state.waits.get(key) ?? 0) == generation { let _ = state.waits.remove(key) }
+}
+
+priv fn check_wait(state: AppControlsState, identity: McpThreadIdentity, generation: u64) -> Result<(), str> {
+    if state.stopped { return .Err("The host is shutting down.") }
+    if !identity.grant.is_empty() {
+        let valid = for scope in state.scopes.scopes {
+            if scope.grant_id == identity.grant { break !scope.revoked }
+        } else { false }
+        if !valid { return .Err("App-controls session was revoked. Reopen the thread to reconnect.") }
+    }
+    if !identity.wait_key.is_empty() && (state.waits.get(identity.wait_key) ?? 0) != generation {
+        return .Err("Thread wait cancelled.")
+    }
+    .Ok(())
+}
+
+priv fn wait_threads(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    let key = identity.wait_key.clone()
+    if env.access is .Some(access) {
+        let generation = access.with_mutex { mut state => admit_wait(mut state, key) }
+        if generation == 0 { return .Err("Too many active waits. Retry after a wait finishes.") }
+        defer access.with_mutex { mut state => finish_wait(mut state, key, generation) }
+        return poll_threads(env, args, identity, generation)
+    }
+    poll_threads(env, args, identity, 0)
+}
+
+priv fn record_status(mut statuses: hostdb.J, mut settled: hostdb.J, id: str, row: hostdb.J) {
+    let status = row.owned_at("status") ?? "inactive"
+    let attention = row.owned_at("attention") ?? "none"
+    statuses.set(id, hostdb.record([("status", .string(status)), ("attention", .string(attention))]))
+    match status {
+        "idle" | "finished" | "needs_approval" | "needs_reply" | "error" | "inactive" => settled.push(.string(id)),
+        _ => (),
+    }
+}
+
+priv fn poll_threads(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity, generation: u64)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    let ids: Vec<str> = []
+    for thread in args.array_at("threadIds") ?? [] {
+        let id = (thread.as_str() ?? "").to_owned()
+        let _ = require_thread(env, id)?
+        ids.push(id)
+    }
+    let seconds = std.num.min(identity.wait_seconds, args.unsigned_at("timeoutSeconds") ?? 600)
+    let deadline = std.sys.Clock.now().saturating_add(seconds * 1000000000)
+    loop {
+        if env.access is .Some(access) {
+            let check = access.with_mutex { mut state => check_wait(state, identity, generation) }
+            check?
+        }
+        let statuses = hostdb.J.object()
+        let settled = hostdb.J.array()
+        for id in ids {
+            let row = read_db_op(env, "read_thread", hostdb.tagged("id", id))?
+            record_status(mut statuses, mut settled, id, row)
+        }
+        let remaining = deadline.saturating_sub(std.sys.Clock.now())
+        if settled.len() > 0 || remaining == 0 {
+            let elapsed = settled.len() == 0
+            let result = hostdb.record([("timedOut", .Bool(elapsed)), ("statuses", statuses), ("settled", settled)])
+            if elapsed { result.set_text("note", "The wait window elapsed. Work continues. Call wait_for_thread again with the same threadIds to keep waiting.") }
+            return .Ok(result)
+        }
+        let delay = std.num.min(500u64, (remaining + 999999) / 1000000)
+        if (env.owner is .Some(owner) && !(owner.with_mutex { mut state => state.supervisor.online }))
+            || hostd_core.SignalNative.wait(delay.to_i32()) == 1 { return .Err("The host is shutting down.") }
+    }
+}
+
+test "wait slots count cancelled and replaced generations until the workers exit" {
+    let state = AppControlsState.new("fixture", "1")
+    state.wait_limit = 2
+    let key = wait_key("g", "s", .Int(7))
+    let identity = McpThreadIdentity { wait_key: key.clone() }
+    assert key == wait_key("g", "s", .Real(7.0))
+    assert wait_key("g", "s", .Real(-0.0)) == wait_key("g", "s", .Int(0))
+    assert key != wait_key("g", "s", .Str("7"))
+    assert key != wait_key("g2", "s", .Int(7)) && key != wait_key("g", "s2", .Int(7))
+    for invalid in [hostdb.J.Null, .Bool(true), .object(), .array()] { assert wait_key("g", "s", invalid).is_empty() }
+    let old = admit_wait(mut state, key)
+    let next = admit_wait(mut state, key)
+    assert old != next && state.active_waits == 2 && admit_wait(mut state, key) == 0
+    assert check_wait(state, identity, old) is .Err("Thread wait cancelled.")
+    finish_wait(mut state, key, old)
+    assert check_wait(state, identity, next).is_ok()
+    let _ = state.waits.remove(key)
+    assert state.active_waits == 1 && check_wait(state, identity, next) is .Err("Thread wait cancelled.")
+    state.wait_limit = 1
+    assert admit_wait(mut state, key) == 0
+    finish_wait(mut state, key, next)
+    assert state.active_waits == 0 && state.waits.is_empty()
+    identity.grant = "expired"
+    assert check_wait(state, identity, next) is .Err("App-controls session was revoked. Reopen the thread to reconnect.")
+    state.stopped = true
+    assert check_wait(state, identity, next) is .Err("The host is shutting down.")
+}
+
+test "a thread removed during the wait settles as inactive" {
+    let statuses = hostdb.J.object()
+    let settled = hostdb.J.array()
+    record_status(mut statuses, mut settled, "busy", hostdb.tagged("status", "working"))
+    record_status(mut statuses, mut settled, "gone", .Null)
+    assert settled.same(hostdb.J.strings(["gone"]))
+    assert statuses.copy_at("gone").is_text("status", "inactive")
+}
+
+test "unkeyed waits still require a slot and observe revocation and host shutdown" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-unkeyed-wait-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Some((state, env)) = make_test_env(tmp.path()) else { assert false; return }
+        state.wait_limit = 1
+        let first = admit_wait(mut state, "")
+        assert first != 0 && state.active_waits == 1 && state.waits.is_empty()
+        let access = std.sync.Shared.new_mutex(state)
+        defer std.sync.Shared.release_mutex(move access)
+        env.access = .Some(access)
+        defer close_test_env(move env)
+        let identity = McpThreadIdentity.empty()
+        let args = hostdb.parse_json(r#"{"threadIds":[],"timeoutSeconds":0}"#)?
+        assert wait_threads(env, args, identity) is .Err("Too many active waits. Retry after a wait finishes.")
+        access.with_mutex { mut st => finish_wait(mut st, "", first) }
+        assert wait_threads(env, args, identity).is_ok()
+        identity.grant = "expired"
+        assert wait_threads(env, args, identity) is .Err("App-controls session was revoked. Reopen the thread to reconnect.")
+        access.with_mutex { mut st => st.stopped = true }
+        assert wait_threads(env, args, identity) is .Err("The host is shutting down.")
+        assert (access.with_mutex { mut st => st.active_waits == 0 && st.waits.is_empty() })
+    }
+}

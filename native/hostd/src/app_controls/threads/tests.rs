@@ -200,6 +200,24 @@ fn waiting_returns_once_a_thread_settles() {
     assert_eq!(waited["timedOut"], false);
     assert_eq!(waited["settled"], json!(["done"]));
     assert_eq!(waited["statuses"]["busy"]["status"], "working");
+    let mut limited = caller("me");
+    limited.wait_seconds = Some(1);
+    let elapsed = call(
+        &mcp,
+        "wait_for_thread",
+        json!({"threadIds":["busy"], "timeoutSeconds": 2}),
+        &limited,
+    )
+    .unwrap();
+    assert_eq!(elapsed["timedOut"], true);
+    assert_eq!(elapsed["statuses"]["busy"]["status"], "working");
+    assert_eq!(elapsed["settled"], json!([]));
+    assert!(
+        elapsed["note"]
+            .as_str()
+            .unwrap()
+            .contains("wait_for_thread again")
+    );
     for bad in [
         json!({"threadIds": []}),
         json!({"threadIds": ["missing"]}),
@@ -401,4 +419,151 @@ fn thread_config_mode_rejects_unrecognized_values_on_app_controls() {
             "{tool}: {error}"
         );
     }
+}
+
+#[test]
+fn http_wait_cancellation_is_silent_and_bound_to_the_session_and_typed_id() {
+    let (seen, started) = std::sync::mpsc::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let blocked = Mutex::new(blocked);
+    let (_dir, mcp, _) = fake_mcp(move |method, _| {
+        if method == "getThreadSnapshots" {
+            let _ = seen.send(());
+            let _ = blocked.lock().unwrap().recv_timeout(Duration::from_secs(2));
+            return Ok(json!([{"threadId":"busy","status":"working"}]));
+        }
+        Ok(Value::Null)
+    });
+    seed_thread(&mcp, "busy", json!({}));
+    let post = |session: &str, body: Value| {
+        mcp.handle_http_request(
+            "POST",
+            "/mcp",
+            "",
+            &[
+                ("host".into(), "localhost".into()),
+                ("authorization".into(), "Bearer secret-mcp-token".into()),
+                ("mcp-session-id".into(), session.into()),
+            ],
+            body.to_string().as_bytes(),
+        )
+    };
+    thread::scope(|scope| {
+        let wait = scope.spawn(|| {
+            post(
+                "mine",
+                json!({
+                    "jsonrpc":"2.0","id":7,"method":"tools/call",
+                    "params":{"name":"poracode_read","arguments":{"operation":"wait_for_thread",
+                        "params":{"threadIds":["busy"],"timeoutSeconds":4}}}
+                }),
+            )
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        for (session, id) in [
+            ("other", json!(7)),
+            ("mine", json!("7")),
+            ("mine", json!(null)),
+            ("mine", json!(false)),
+            ("mine", json!(7.0)),
+        ] {
+            let quiet = post(
+                session,
+                json!([
+                    {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}},
+                    {"jsonrpc":"2.0","method":"notifications/progress"},
+                    {"jsonrpc":"2.0","method":"tools/call"}
+                ]),
+            );
+            assert_eq!(quiet.status, 202);
+            assert!(quiet.body.is_empty());
+            let waits = mcp.waits.lock().unwrap();
+            assert_eq!(
+                waits.values().next().unwrap().load(Ordering::Acquire),
+                session == "mine" && id.is_number()
+            );
+        }
+        release.send(()).unwrap();
+        let response = wait.join().unwrap();
+        let reply: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(reply["id"], 7);
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(reply.to_string().contains("cancelled"));
+    });
+    assert!(mcp.waits.lock().unwrap().is_empty());
+}
+
+#[test]
+fn unwinding_a_wait_releases_its_registration() {
+    let (_dir, mcp, _) = fake_mcp(|method, _| {
+        if method == "getThreadSnapshots" {
+            std::panic::resume_unwind(Box::new("aborted snapshot"))
+        }
+        Ok(Value::Null)
+    });
+    seed_thread(&mcp, "busy", json!({}));
+    let mut identity = caller("parent");
+    identity.wait_key = Some(WaitKey(
+        "grant".into(),
+        "session".into(),
+        poracode_mcp_relay::messages::id_key(&json!(1)).unwrap(),
+    ));
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = mcp.wait_for_thread(&json!({"threadIds":["busy"]}), &identity);
+    }));
+    assert!(failure.is_err());
+    assert_eq!(mcp.active_waits.load(Ordering::Relaxed), 0);
+    assert!(mcp.waits.lock().unwrap().is_empty());
+}
+
+#[test]
+fn unkeyed_waits_share_the_admission_limit_without_a_cancellation_key() {
+    let (seen, started) = std::sync::mpsc::sync_channel(1);
+    let (release, blocked) = std::sync::mpsc::sync_channel(1);
+    let blocked = Mutex::new(blocked);
+    let (_dir, mcp, _) = fake_mcp(move |method, _| {
+        if method == "getThreadSnapshots" {
+            seen.try_send(()).unwrap();
+            blocked
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+        }
+        Ok(Value::Null)
+    });
+    seed_thread(&mcp, "done", json!({"status":"finished"}));
+    let wait = |id: Value| {
+        let response = mcp.handle_http_request(
+            "POST",
+            "/mcp",
+            "",
+            &[
+                ("host".into(), "localhost".into()),
+                ("authorization".into(), "Bearer secret-mcp-token".into()),
+            ],
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"wait_for_thread","arguments":{"threadIds":["done"]}}})
+            .to_string()
+            .as_bytes(),
+        );
+        serde_json::from_slice::<Value>(&response.body).unwrap()
+    };
+    let limit = crate::shutdown::MAX_INCOMING_SOCKETS / 2;
+    // Leave just one slot without starting a pool of blocked test threads.
+    mcp.active_waits.store(limit - 1, Ordering::Relaxed);
+    thread::scope(|scope| {
+        let last = scope.spawn(|| wait(Value::Null));
+        started.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(mcp.active_waits.load(Ordering::Relaxed), limit);
+        assert!(mcp.waits.lock().unwrap().is_empty());
+        for id in [Value::Null, json!(false), json!("valid")] {
+            let refused = wait(id);
+            assert_eq!(refused["result"]["isError"], true);
+            assert!(refused.to_string().contains("Too many active waits"));
+        }
+        release.send(()).unwrap();
+        assert_ne!(last.join().unwrap()["result"]["isError"], true);
+    });
+    assert_eq!(mcp.active_waits.load(Ordering::Relaxed), limit - 1);
 }

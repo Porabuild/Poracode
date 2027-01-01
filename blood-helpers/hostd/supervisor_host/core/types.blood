@@ -135,6 +135,15 @@ pub struct ProviderCapabilityEntry {
     pub supports_terminal: bool = true
     pub supports_gui: bool = true
     pub mcp_max_blocking_call_ms: u64 = 30000
+    // A client that closes stdio on tool timeout needs an earlier App
+    // Controls deadline. Unset preserves the normal built-in deadline.
+    pub app_controls_timeout_ms: Option<u64> = .None
+    // Maximum accepted input schema depth, when a schema relay is needed.
+    pub max_schema_depth: Option<u64> = .None
+    // Clients without native SSE support require a stdio relay.
+    pub relay_sse: bool = false
+    // Keep launch details out of terminal arguments and device descriptors.
+    pub private_mcp_launch: bool = false
     pub base_spawn_env: Vec<(str, str)> = []
 }
 

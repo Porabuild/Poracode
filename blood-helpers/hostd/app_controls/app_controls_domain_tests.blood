@@ -58,6 +58,11 @@ test "HTTP /mcp protocol, unknown tool, gateway read-only guard, and hook ingres
         assert bad.status == 400 && std.text.from_utf8_lossy(bad.body).contains("-32700")
         let notif = handle_http_request_with_scope(state, env, "POST", "/mcp", "", hdrs, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"), false, .None)
         assert notif.status == 202 && notif.body.is_empty()
+        for body in [r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
+            r#"[{"jsonrpc":"2.0","method":"notifications/progress"},{"jsonrpc":"2.0","method":"tools/call"}]"#] {
+            let quiet = handle_http_request_with_scope(state, env, "POST", "/mcp", "", hdrs, std.bytes.of_str(body), false, .None)
+            assert quiet.status == 202 && quiet.body.is_empty()
+        }
 
         // initialize & tools/list & unknown/non-direct rejection.
         let init = handle_http_request_with_scope(state, env, "POST", "/mcp", "", hdrs, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}"), false, .None)

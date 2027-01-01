@@ -499,6 +499,9 @@ impl ComputerUseMcpServer {
                     replies.push(reply);
                 }
             }
+            if replies.is_empty() {
+                return McpHttpResponse::empty(202, resp_headers);
+            }
             return McpHttpResponse::json(200, Value::Array(replies), resp_headers);
         }
 
@@ -553,7 +556,7 @@ impl ComputerUseMcpServer {
             return None;
         }
         let method = obj.get("method").and_then(Value::as_str)?;
-        let id = obj.get("id").cloned().unwrap_or(Value::Null);
+        let id = obj.get("id")?.clone();
         if scope.is_some_and(|scope| scope.revoked.load(Ordering::SeqCst)) {
             return Some(json_rpc_error(
                 id,
@@ -1222,6 +1225,13 @@ mod tests {
     #[test]
     fn enforces_host_origin_cors_auth_method_and_path() {
         let (_driver, server) = test_server();
+
+        let quiet = server.handle_http_request("POST", "/mcp", "", &[
+            ("host".to_owned(), "localhost".to_owned()),
+            ("authorization".to_owned(), "Bearer secret-cu-token".to_owned()),
+        ], br#"[{"jsonrpc":"2.0","method":"notifications/cancelled"},{"jsonrpc":"2.0","method":"tools/call"}]"#);
+        assert_eq!(quiet.status, 202);
+        assert!(quiet.body.is_empty());
 
         // Missing or non-loopback Host -> 403
         let bad_host = server.handle_http_request(

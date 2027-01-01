@@ -7,7 +7,7 @@ pub const MAX_MCP_HEAD_BYTES: u64 = 32768
 pub const HOOK_PATH: str = "/v1/agent-event"
 pub const MAX_HOOK_BODY_BYTES: u64 = 65536
 pub const INLINE_HANDOFF_MAX_CHARS: u64 = 50000
-pub const WAIT_MAX_SECONDS: u64 = 300
+pub const WAIT_MAX_SECONDS: u64 = 1800
 pub const PAGE_MAX: u64 = 200
 pub const DEFAULT_LIMIT: u64 = 30
 
@@ -57,6 +57,8 @@ pub enum ScopeRole {
 
 pub struct McpThreadIdentity {
     pub grant: str = ""
+    pub wait_seconds: u64 = WAIT_MAX_SECONDS
+    pub wait_key: str = ""
     pub thread_id: Option<str> = .None
     pub title: Option<str> = .None
     pub disabled_tools: Vec<str> = []
@@ -72,6 +74,8 @@ pub fn McpThreadIdentity.clone_id(id: McpThreadIdentity) -> McpThreadIdentity {
     for t in id.disabled_tools { dt.push(t.clone()) }
     McpThreadIdentity {
         grant: id.grant.clone(),
+        wait_seconds: id.wait_seconds,
+        wait_key: id.wait_key.clone(),
         thread_id: id.thread_id.clone(),
         title: id.title.clone(),
         disabled_tools: dt,
@@ -181,6 +185,10 @@ pub struct AppControlsState {
     pub durable_hook: DurableHook = .Unavailable
     pub desktop_hook: DesktopHook = .Unavailable
     pub runs: Vec<DelegationRun> = []
+    pub wait_limit: u64 = 8
+    pub active_waits: u64 = 0
+    pub wait_generation: u64 = 0
+    pub waits: Map<str, u64> = Map.new()
     pub scopes: AppControlsScopes
     pub tools: Vec<ToolSpec>
 }

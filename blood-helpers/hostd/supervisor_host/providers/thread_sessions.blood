@@ -13,6 +13,7 @@ pub struct LiveSessionRequest {
     pub agent_kind: str
     pub command: str
     pub model: str = "default"
+    pub read_only: bool = false
     pub sidecar: bool = false
     pub remote_session_id: Option<str> = .None
     pub opencode_addr: Option<str> = .None
@@ -125,6 +126,7 @@ pub fn ThreadSessionService.open_session(
         cwd: req.worktree_path.clone(),
         client_version: svc.runtime.config.client_version.clone(),
         model: req.model.clone(),
+        read_only: req.read_only,
         remote_session_id: req.remote_session_id.clone(),
         opencode_addr: req.opencode_addr.clone(),
         opencode_auth: req.opencode_auth.clone(),

@@ -76,6 +76,10 @@ priv fn mcp_headers(extra: Vec<(str, str)>) -> Vec<(str, str)> {
     out
 }
 
+priv fn mcp_empty_resp(status: u64, extra: Vec<(str, str)>) -> hostd_transport.HttpResponse {
+    mcp_json_resp(status, "", extra)
+}
+
 priv fn mcp_json_resp(status: u64, body: str, extra: Vec<(str, str)>) -> hostd_transport.HttpResponse {
     hostd_transport.HttpResponse {
         status,
@@ -152,7 +156,7 @@ priv fn handle_rpc_item(
 ) -> Option<hostdb.J> needs { std.sys.Fs, hostd_core.FsNative, provider_child.Native, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
     if !item.is_object() || item.owned_at("jsonrpc") != .Some("2.0") { return .None }
     let method = item.owned_at("method") ?? ""
-    let has_id = item.get("id").is_some()
+    if !item.has("id") { return .None }
     let id = item.copy_at("id")
     if method == "notifications/initialized" || method == "initialized" { return .None }
     let (stopping, revoked, srv_disabled, policy_disabled) = mcp_shared.with_mutex { mut s => {
@@ -162,7 +166,7 @@ priv fn handle_rpc_item(
         (s.stopping, rev, s.policy.disabled, s.policy.disabled_tools.clone())
     } }
     if revoked {
-        return if has_id { .Some(jsonrpc_err(id, -32000, "Computer Use session was revoked.")) } else { .None }
+        return .Some(jsonrpc_err(id, -32000, "Computer Use session was revoked."))
     }
     let disabled = merge_disabled(policy_disabled, identity.disabled_tools)
     if method == "initialize" {
@@ -254,7 +258,7 @@ priv fn handle_rpc_item(
         }
         return .Some(jsonrpc_ok(id, formatted))
     }
-    if has_id { .Some(jsonrpc_err(id, -32601, "Method not found: $method")) } else { .None }
+    .Some(jsonrpc_err(id, -32601, "Method not found: $method"))
 }
 
 pub fn handle_mcp_http_request(
@@ -282,10 +286,7 @@ pub fn handle_mcp_http_request(
         if req.header("origin") is .Some(orig) {
             if is_allowed_origin_header(orig) { extra.push(("Access-Control-Allow-Origin", orig.trim())) }
         }
-        return hostd_transport.HttpResponse {
-            status: 204, content_type: "application/json", body: [],
-            extra_headers: mcp_headers(extra), keep_alive: false,
-        }
+        return mcp_empty_resp(204, extra)
     }
     if req.header("origin") is .Some(orig) {
         if !is_allowed_origin_header(orig) {
@@ -315,10 +316,7 @@ pub fn handle_mcp_http_request(
     }
     if req.path != "/mcp" { return mcp_json_resp(404, "{\"error\":\"not found\"}", []) }
     if req.method != "POST" {
-        return hostd_transport.HttpResponse {
-            status: 405, content_type: "application/json", body: [],
-            extra_headers: mcp_headers([("Allow", "POST")]), keep_alive: false,
-        }
+        return mcp_empty_resp(405, [("Allow", "POST")])
     }
     let sess_opt: Option<str> = if req.header("mcp-session-id") is .Some(raw_sid) {
         let t = raw_sid.trim()
@@ -351,13 +349,11 @@ pub fn handle_mcp_http_request(
                 replies.push(move r)
             }
         }
+        if replies.len() == 0 { return mcp_empty_resp(202, resp_extra) }
         return mcp_json_resp(200, replies.serde(), resp_extra)
     }
     match handle_rpc_item(mcp_shared, disp_shared, driver, lu, scope_id, identity, doc, now_ms) {
         .Some(r) => mcp_json_resp(200, r.serde(), resp_extra),
-        .None => hostd_transport.HttpResponse {
-            status: 202, content_type: "application/json", body: [],
-            extra_headers: mcp_headers(resp_extra), keep_alive: false,
-        }
+        .None => mcp_empty_resp(202, resp_extra),
     }
 }

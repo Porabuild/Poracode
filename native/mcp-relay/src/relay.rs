@@ -636,6 +636,11 @@ impl Relay {
         } else {
             None
         };
+        // Old servers can reply to a notification with id:null. It cannot
+        // settle any MCP request and must not reach a strict stdio client.
+        if reply_key.is_none() && !message.value["method"].is_string() {
+            return Ok(());
+        }
         if let Some(key) = reply_key {
             let Some(entry) = self.settle_plain(&key) else {
                 // Late response after timeout, cancellation or replacement.
