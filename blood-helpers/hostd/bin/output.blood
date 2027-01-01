@@ -82,8 +82,9 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                 let delta = event.owned_at("text") ?? event.text_at("delta")
                 s.summary = hostd_http_v3.automation_summary(s.summary, delta)
             }
-            if !persist_event(ctx, mut s, event) { return false }
+            if !persist_event(ctx, mut svc, mut s, event) { return false }
             if completed {
+                svc.clear_live_turn(s.thread)
                 let failed_turn = kind == "turn_error" || event.is_text("state", "failed") || event.is_text("state", "error")
                 if !s.schedule_run.is_empty() {
                     hostd_http_v3.settle_automation(ctx, s.schedule_run, .Running, if failed_turn { 1 } else { 0 }, s.summary, now, false)
@@ -180,7 +181,7 @@ priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     } }
 }
 
-priv fn persist_event(ctx: hostd_http_v3.ServerContext, mut session: Session, event: hostdb.J) -> bool
+priv fn persist_event(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService, mut session: Session, event: hostdb.J) -> bool
     needs { hostdb.Engine } {
     let events = hostdb.J.array()
     let item = "${session.instance}:${session.turn}"
@@ -207,10 +208,12 @@ priv fn persist_event(ctx: hostd_http_v3.ServerContext, mut session: Session, ev
             events.push(event.clone())
         },
     }
+    hostd_ws.bind_runtime_thread(mut events, session.thread)
     let params = hostdb.record([("threadId", .Str(session.thread.clone())), ("events", events.clone())])
     let result = ctx.db.with_mutex { mut db => db.exec_op_code("apply_thread_runtime_events", move params) }
     if !(result is .Ok(v) && v.is_text("outcome", "committed")) { return false }
     if events.as_array() is .Some(batch) {
+        for ev in batch { svc.note_live_streaming(session.thread, ev) }
         ctx.bus.with_mutex { mut bus => {
             for ev in batch {
                 let envelope = hostdb.record([("type", .Str("thread-runtime-event")),

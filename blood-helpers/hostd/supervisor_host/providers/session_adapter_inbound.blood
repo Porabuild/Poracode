@@ -126,32 +126,70 @@ pub fn LiveProviderAdapter.feed_inbound_line(
         .MuseMsp => {
             let payload = if line.ends_with("\n") { line.clone() } else { "$line\n" }
             let at: u64 = 0
-            let step = adapter.muse_client.next_event(std.bytes.of_str(payload), mut at, false) catch {
-                err => return .Err(err.describe())
-            }
-            if step.reply is .Some(reply) {
-                match reply {
-                    .Initialized(_) => events.push(event_json("initialized", "")),
-                    .Session(s) => {
-                        adapter.can_load_session = true
-                        adapter.remote_session_id = .Some(s.session_id.clone())
-                        events.push(event_json("session_ready", s.session_id))
-                    },
-                    _ => events.push(event_json("rpc_completed", "")),
+            let bytes = std.bytes.of_str(payload)
+            // A step may consume a deferred notification without advancing
+            // the wire cursor. Keep the current line until it too is read.
+            while at < bytes.len() || adapter.muse_client.deferred_len() > 0 {
+                let previous = at
+                let prev_deferred = adapter.muse_client.deferred_len()
+                let step = adapter.muse_client.next_event(bytes, mut at, false) catch {
+                    err => return .Err(err.describe())
                 }
-            }
-            for event in step.events {
-                match event {
-                    .TurnStarted { turn_id, .. } => { adapter.active_turn_id = .Some(turn_id.clone()) },
-                    .TurnCompleted(done) => {
-                        adapter.active_turn_id = .None
-                        events.push(event_json(if done.status == .Failed { "turn_error" } else { "turn_completed" }, done.turn_id))
-                    },
-                    .ContentDelta(delta) => {
-                        if delta.stream == .AssistantText { events.push(event_json("text_delta", delta.delta)) }
-                    },
-                    _ => (),
+                if move step.outbound is .Some(frame) { adapter.append_outbound(encode_json_line(move frame)) }
+                if step.reply is .Some(reply) {
+                    match reply {
+                        .Initialized(_) => {
+                            let query = adapter.muse_client.resolve_provider_id(adapter.muse_model) catch {
+                                err => return .Err(err.describe())
+                            }
+                            adapter.append_outbound(encode_json_line(move query))
+                        },
+                        .Provider(id) => {
+                            adapter.muse_provider = id.clone()
+                            events.push(event_json("initialized", ""))
+                        },
+                        .Session(s) => {
+                            adapter.can_load_session = true
+                            adapter.remote_session_id = .Some(s.session_id.clone())
+                            events.push(event_json("session_ready", s.session_id))
+                        },
+                        _ => events.push(event_json("rpc_completed", "")),
+                    }
                 }
+                for event in step.events {
+                    match event {
+                        .TurnStarted { turn_id, .. } => { adapter.active_turn_id = .Some(turn_id.clone()) },
+                        .TurnCompleted(done) => {
+                            adapter.muse_streamed = Set.new()
+                            adapter.active_turn_id = .None
+                            let state = match done.status {
+                                .Completed => "completed", .Cancelled => "cancelled", _ => "failed",
+                            }
+                            let kind = if state == "failed" { "turn_error" } else { "turn_completed" }
+                            events.push(hostdb.record([("type", .Str(kind)), ("state", .Str(state)), ("turnId", .string(done.turn_id))]).serde())
+                        },
+                        .Item(item) => {
+                            if item.phase == .Completed && !adapter.muse_streamed.contains(item.item_id)
+                                && item.text is .Some(text) && !text.is_empty() {
+                                if item.kind == "agentMessage" { events.push(event_json("text_delta", text)) }
+                                if item.kind == "reasoning" { events.push(event_json("reasoning_delta", text)) }
+                            }
+                        },
+                        .ContentDelta(delta) => {
+                            if !adapter.muse_streamed.contains(delta.item_id) {
+                                if adapter.muse_streamed.len() >= 4096 || delta.item_id.len() > 1024 { return .Err("Too many streamed items.") }
+                                let _ = adapter.muse_streamed.insert(delta.item_id.clone())
+                            }
+                            if delta.stream == .AssistantText { events.push(event_json("text_delta", delta.delta)) }
+                            if delta.stream == .ReasoningText { events.push(event_json("reasoning_delta", delta.delta)) }
+                        },
+                        _ => (),
+                    }
+                }
+                // Replaying an item can queue its tool view, keeping the count
+                // level even though next_event delivered the item.
+                if !step.events.is_empty() { continue }
+                if at == previous && adapter.muse_client.deferred_len() >= prev_deferred { break }
             }
         },
         .OpencodeHttpSse => {

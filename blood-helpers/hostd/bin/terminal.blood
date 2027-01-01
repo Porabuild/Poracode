@@ -29,7 +29,8 @@ priv fn send_input(mut session: Session, mut svc: supervisor_host_providers.Thre
     if session.structured {
         session.turn += 1
         session.emitted = false
-        if !session.sidecar { session.ack_until = session.input.len() }
+        if session.sidecar { svc.note_live_turn(session.thread, session.active_turn) }
+        else { session.ack_until = session.input.len() }
         session.working = true
     }
     .Ok(())

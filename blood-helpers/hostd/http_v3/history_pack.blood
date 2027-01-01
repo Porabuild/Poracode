@@ -1,0 +1,148 @@
+namespace hostd_http_v3
+
+// Serialize each row once in writer order. Prefix sizes include separators,
+// so a page-size probe only needs two lookups and its ASCII cursor lengths.
+priv struct HistoryRows {
+    fragments: Vec<str> = []
+    sizes: Vec<(i64, i64)>
+}
+
+priv fn HistoryRows.add(mut rows: HistoryRows, move fragment: str, after_goal: bool) {
+    let (wire, decode) = rows.sizes[rows.fragments.len()]
+    let comma: i64 = if after_goal || !rows.fragments.is_empty() { 1 } else { 0 }
+    rows.sizes.push((wire + comma + fragment.len().to_i64(), decode + 2 * (comma + hostdb.js_len(fragment).to_i64())))
+    rows.fragments.push(move fragment)
+}
+
+priv fn HistoryRows.write(rows: HistoryRows, mut body: std.bytes.Bytes, count: u64, after_goal: bool) {
+    for i in 0..count {
+        if i > 0 || after_goal { body.push_byte(44) }
+        body.push_str(rows.fragments[count - i - 1])
+    }
+}
+
+priv const ITEM_START: str = ",\"runtimeItems\":["
+priv const ITEM_NEXT: str = "],\"runtimeNextCursor\":"
+priv const TURN_START: str = ",\"completedTurns\":["
+priv const TURN_NEXT: str = "],\"completedTurnsNextCursor\":"
+priv const STAMP_START: str = ",\"updatedAt\":\""
+priv const STAMP_END: str = "\"}\n"
+
+priv struct HistoryPack {
+    shell: str
+    goal: str
+    items: HistoryRows
+    turns: HistoryRows
+    wire: i64
+    decode: i64
+}
+
+priv fn pack_history(out: hostdb.J, data: hostdb.J, now: str) -> HistoryPack {
+    let shell = out.serde()
+    let goal = data.copy_at("goal")
+    let rows = data.array_at("projectedDesc") ?? []
+    let extra = !goal.is_null() && (for row in rows {
+        if row.str_at("id") == goal.str_at("id") { break false }
+    } else { true })
+    let head = if extra { goal.serde() } else { "" }
+    let items = HistoryRows { sizes: [(0, 0)] }
+    for row in rows { items.add(row.serde(), extra) }
+    let turns = HistoryRows { sizes: [(0, 0)] }
+    if data.array_at("turnsMeta") is .Some(meta) {
+        for row in meta {
+            let turn = hostdb.record([("startedAt", row.copy_at("startedAt")), ("endedAt", row.copy_at("endedAt")),
+                ("anchorItemId", row.copy_at("anchorItemId"))])
+            turns.add(turn.serde(), false)
+        }
+    }
+    // The final object replaces the shell's closing brace. Both cursors
+    // are measured separately as the window changes.
+    let ascii = ITEM_START.len() + ITEM_NEXT.len() + TURN_START.len() + TURN_NEXT.len()
+        + STAMP_START.len() + now.len() + STAMP_END.len() - 1
+    let wire = (ascii + shell.len() + head.len()).to_i64()
+    let decode = 2 * (ascii + hostdb.js_len(shell) + hostdb.js_len(head)).to_i64()
+    HistoryPack { shell, goal: head, items, turns, wire, decode }
+}
+
+priv fn HistoryPack.item_cursor(pack: HistoryPack, data: hostdb.J, count: u64) -> str {
+    if data.is_true("itemsOmitted") || count < pack.items.fragments.len() {
+        if count == 0 {
+            if data.int_at("newestCandidatePosition") is .Some(pos) { return std.text.show(pos + 1) }
+        } else if data.array_at("keptMeta") is .Some(meta) && count <= meta.len() {
+            return meta[count - 1].copy_at("position").serde()
+        }
+    }
+    "null"
+}
+
+priv fn HistoryPack.turn_cursor(pack: HistoryPack, data: hostdb.J, count: u64) -> str {
+    if !data.is_true("turnsOmitted") && count == pack.turns.fragments.len() { return "null" }
+    if data.array_at("turnsMeta") is .Some(meta) && !meta.is_empty() {
+        let idx = meta[count.saturating_sub(1)].int_at("idx") ?? 0
+        if count == 0 { idx += 1 }
+        let cursor = hostdb.reads.encode_cursor("ct1.", hostdb.record([("i", .Int(idx))]))
+        return "\"$cursor\""
+    }
+    "null"
+}
+
+priv fn HistoryPack.fits(pack: HistoryPack, data: hostdb.J, caps: hostdb.reads.Caps, items: u64, turns: u64) -> bool {
+    let (iw, id) = pack.items.sizes[items]
+    let (tw, td) = pack.turns.sizes[turns]
+    let cursors = (pack.item_cursor(data, items).len() + pack.turn_cursor(data, turns).len()).to_i64()
+    pack.wire + iw + tw + cursors <= caps.wire && pack.decode + id + td + 2 * cursors <= caps.decode
+}
+
+priv fn HistoryPack.body(pack: HistoryPack, data: hostdb.J, items: u64, turns: u64, now: str) -> Vec<u8> {
+    let next = pack.item_cursor(data, items)
+    let cursor = pack.turn_cursor(data, turns)
+    let capacity = pack.wire + pack.items.sizes[items].0 + pack.turns.sizes[turns].0
+    let body = std.bytes.Bytes.with_capacity(capacity.to_u64() + next.len() + cursor.len())
+    body.push_str(pack.shell[0..pack.shell.len()-1])
+    body.push_str(ITEM_START)
+    body.push_str(pack.goal)
+    pack.items.write(mut body, items, !pack.goal.is_empty())
+    body.push_str(ITEM_NEXT)
+    body.push_str(next)
+    body.push_str(TURN_START)
+    pack.turns.write(mut body, turns, false)
+    body.push_str(TURN_NEXT)
+    body.push_str(cursor)
+    body.push_str(STAMP_START)
+    body.push_str(now)
+    body.push_str(STAMP_END)
+    std.bytes.Bytes.into_vec(move body)
+}
+
+priv fn fit_history(out: hostdb.J, data: hostdb.J, caps: hostdb.reads.Caps, keep: bool, now: str) -> hostd_transport.HttpResponse {
+    let pack = pack_history(out, data, now)
+    let count = pack.items.fragments.len()
+    let turns = pack.turns.fragments.len()
+    if !pack.fits(data, caps, count, turns) {
+        if !pack.fits(data, caps, 0, 0) {
+            let empty = std.text.from_utf8_lossy(pack.body(data, 0, 0, now))
+            return map_catalog_read_result(hostdb.reads.exact_refusal("history", .None, empty, caps), false, 0, keep)
+        }
+        let high = count
+        count = 0
+        while count < high {
+            let mid = (count + high + 1) / 2
+            if pack.fits(data, caps, mid, 0) { count = mid } else { high = mid - 1 }
+        }
+        if count == 0 && data.array_at("projectedDesc") is .Some(rows) && !rows.is_empty() {
+            let one = std.text.from_utf8_lossy(pack.body(data, 1, 0, now))
+            return map_catalog_read_result(hostdb.reads.exact_refusal("runtime_item", rows[0].owned_at("id"), one, caps), false, 0, keep)
+        }
+        if data.array_at("keptMeta") is .Some(meta) && count < meta.len() && meta[count].is_text("kind", "group") {
+            while count > 1 && meta[count - 1].is_text("kind", "group") { count -= 1 }
+        }
+        high = turns
+        turns = 0
+        while turns < high {
+            let mid = (turns + high + 1) / 2
+            if pack.fits(data, caps, count, mid) { turns = mid } else { high = mid - 1 }
+        }
+    }
+    hostd_transport.HttpResponse { status: 200, content_type: "application/json; charset=utf-8",
+        keep_alive: keep, body: pack.body(data, count, turns, now) }
+}
