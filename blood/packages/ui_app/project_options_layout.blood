@@ -122,10 +122,9 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, collaps
         return
     }
     v.col("column", ui.Box { h: .Fill, pad:ui.Insets {left:SIDE_PAD,right:SIDE_PAD+SIDE_EDGE} }) { mut v =>
-        let header=sidebar_header(s,false)
+        let (header,room)=sidebar_header(s,SIDE_WIDTH,0.0)
         v.row("header",header) {mut v=>
-            let label=s.catalog.text("{projectName} Settings").to_owned().replace("{projectName}",s.project_options.name())
-            overlay_title(s,mut v,std.text.upper(label),t,350.0-2.0*SIDE_PAD-SIDE_EDGE-header.pad.left)
+            overlay_title(s,mut v,p.sidebar_title,t,room)
         }
         v.scroll("sections", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
             for idx in 0..items.len() {
@@ -186,8 +185,7 @@ priv fn po_compact_header(_s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme,
 }
 
 priv fn po_compact_index(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
-    let pname = s.project_options.name()
-    let title=s.catalog.text("{projectName} Settings").to_owned().replace("{projectName}",pname)
+    let title=s.project_options.compact_title
     v.col("compact", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_compact_bg(t))) }) }) { mut v =>
         po_compact_header(s, mut v, t, title, s.catalog.text("Return to app"), .ProjectOptions(.Close))
         let items = po_section_list(s)
@@ -244,7 +242,7 @@ fn project_section_width(s:Model,viewport:f32) -> f32 {
         return std.f32.max(1.0,viewport-pad.left-pad.right)
     }
     let narrow=!s.project_options.sidebar || (s.surface==.Desktop && viewport<890.0)
-    let available=std.f32.max(1.0,viewport-(if narrow {48.0} else {350.0})-48.0)
+    let available=std.f32.max(1.0,viewport-(if narrow {RAIL_WIDTH} else {SIDE_WIDTH})-48.0)
     if full {std.f32.min(920.0,available)} else {std.f32.min(720.0,available)}
 }
 
@@ -281,7 +279,7 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
     let t = base
     let p = s.project_options
     let collapsed = !p.sidebar || (s.surface == .Desktop && v.width() < 890.0)
-    let sidebar_w: f32 = if collapsed { 48.0 } else { 350.0 }
+    let sidebar_w: f32 = if collapsed { RAIL_WIDTH } else { SIDE_WIDTH }
     v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_page_bg(t))) }) }) { mut v =>
         v.row("shell", ui.Box { h: .Fill }) { mut v =>
             v.col("sidebar", ui.Box { w: .Fixed(sidebar_w), h: .Fill, style: v.style(sidebar_style(s)) }) { mut v =>

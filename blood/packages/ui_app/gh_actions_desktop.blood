@@ -33,14 +33,14 @@ priv fn gh_ui_desktop(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
             }) { mut v => gh_ui_run_detail(s, mut v, run, t, false) }
         }
     }
-    sidebar_divider(s,mut v,if a.sidebar_collapsed || (s.surface==.Desktop && total<890.0) {48.0} else {350.0})
+    sidebar_divider(s,mut v,if a.sidebar_collapsed || (s.surface==.Desktop && total<890.0) {RAIL_WIDTH} else {SIDE_WIDTH})
 }
 
 priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let a = s.gh_actions
     let auto_collapsed = s.surface == .Desktop && v.width() < 890.0
     let collapsed = a.sidebar_collapsed || auto_collapsed
-    let side: f32 = if collapsed { 48.0 } else { 350.0 }
+    let side: f32 = if collapsed { RAIL_WIDTH } else { SIDE_WIDTH }
     let top: f32 = if collapsed { rail_top(s) } else { 0.0 }
     v.col("sidebar", ui.Box {
         w: .Fixed(side), h: .Fill, gap: if collapsed {4.0} else {0.0}
@@ -49,14 +49,11 @@ priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     }) { mut v =>
         if collapsed { gh_ui_sidebar_rail(s, mut v, t) }
         else {
-            let header=sidebar_header(s,true)
+            let (header,room)=sidebar_header(s,side,1.0)
             v.row("header",header) {mut v=>
-                let room=side-2.0*SIDE_PAD-SIDE_EDGE-header.pad.left-HEADER_GAP-24.0
                 overlay_title(s,mut v,s.gh_title,t,room,true)
-                action(mut v, "refresh-workflows", s.catalog.text("Refresh workflows"), "", t, ActionStyle {
-                    icon:.Some(.RefreshCw),width:24.0,height:24.0,glyph:14.0,inset:0.0,center:true,label:false,muted:true
-                    disabled: a.loading_workflows
-                }, Msg.GitHubActions(.Refresh))
+                header_action(s,mut v,"refresh-workflows",s.catalog.text("Refresh workflows"),.Builtin(.RefreshCw),
+                    t,a.loading_workflows,.GitHubActions(.Refresh))
             }
             if gh_ui_project(s) is .Some(selected) {
                 v.row("controls",ui.Box {gap:4.0,h:.Fixed(32.0),align:.Center}) {mut v=>

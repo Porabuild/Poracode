@@ -99,7 +99,7 @@ priv fn header_action(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:Lucide,t:
         grouped_ink(poraui.core.with_alpha(t.muted,poraui.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
     } else {t.muted}
     action_with_leading(mut v,key,name,"",row,ActionStyle {
-        width:24.0,height:24.0,center:true,label:false,inset:0.0,gap:0.0,radius:s.appearance_ui.css.view().metrics.button_radius,disabled,toggle
+        width:HEADER_ACTION,height:HEADER_ACTION,center:true,label:false,inset:0.0,gap:0.0,radius:s.appearance_ui.css.view().metrics.button_radius,disabled,toggle
     },move msg) {mut v=>draw_lucide(mut v,"icon",mark,14.0,if toggle==.Some(true) || hovered {t.foreground} else {rest})}
 }
 
@@ -228,6 +228,9 @@ fn thread_project_caption(s:Model,mut v:ui.View<Msg>,slot:Option<u64>,id:str,nam
 }
 
 /// AppShell reserves the last pixel even when glass hides the divider.
+priv const SIDE_WIDTH: f32 = 350.0
+priv const RAIL_WIDTH: f32 = 48.0
+priv const HEADER_ACTION: f32 = 24.0
 priv const SIDE_PAD: f32 = 8.0
 priv const SIDE_EDGE: f32 = 1.0
 priv const SIDE_SECTION_GAP: f32 = 12.0
@@ -238,32 +241,27 @@ priv fn rail_top(s:Model) -> f32 {
     if has_inset_chrome(s) {HEADER_HEIGHT} else {SIDE_PAD}
 }
 
-/// The column already supplies 8px. macOS adds 4px before its 68px
-/// gutter. Plain overlay titles stay centered in the padded row. Buttons
-/// also get the renderer's 2px translateY (twice that in centered padding).
-priv fn sidebar_header(s:Model,controls:bool) -> ui.Box {
+/// Budget one gap per action, including the first one after the title.
+/// Most columns already supply the side insets. The PR list spans the
+/// entire sidebar, so its header owns those insets instead.
+priv fn sidebar_header(s:Model,width:f32,actions:f32,full_width:bool=false) -> (ui.Box,f32) {
     let mac=has_inset_chrome(s)
-    let top=if mac {2.0f32} else {0.0f32}
-    let shift=if mac && controls {2.0f32} else {0.0f32}
-    ui.Box {h:.Fixed(HEADER_HEIGHT),align:.Center,gap:HEADER_GAP,pad:ui.Insets {
-        left:if mac {12.0-SIDE_PAD+68.0+HEADER_GAP} else {0.0},top:top+2.0*shift
-    }}
+    let left=if mac {12.0f32+68.0+HEADER_GAP} else {SIDE_PAD}
+    let right=SIDE_PAD+SIDE_EDGE
+    // CSS gives controls a 2px translateY in addition to the 2px top inset.
+    let top=if !mac {0.0f32} else if actions>0.0 {6.0f32} else {2.0f32}
+    let pad=if full_width {ui.Insets {left,right,top}} else {ui.Insets {left:left-SIDE_PAD,top}}
+    let room=width-left-right-actions*(HEADER_ACTION+HEADER_GAP)
+    (ui.Box {h:.Fixed(HEADER_HEIGHT),align:.Center,gap:HEADER_GAP,pad},std.f32.max(0.0,room))
 }
 
 priv fn overlay_title(s:Model,mut v:ui.View<Msg>,title:str,t:poraui.theme.Theme,room:f32,controls:bool=false) {
     let style=s.appearance_ui.css.view().metrics.heading
     let font=ui.Font {size_pt:style.size,line_height:style.line_height,letter_spacing:style.tracking,
         face:ui.FACE_SEMIBOLD,explicit_face:true}
-    // Native label measurement omits CSS tracking. Reserve it per
-    // grapheme so the next control keeps its slot with translated titles.
-    let width=advance(s,mut v,title,font)
-    let at=0u64
-    while s.surface==.Desktop && at<title.len() && width<room {
-        width+=style.tracking
-        at=std.text.next_grapheme(title,at)
-    }
+    let width=std.f32.clamp(advance(s,mut v,title,font),0.0,std.f32.max(0.0,room))
     let bottom=if controls && has_inset_chrome(s) {4.0f32} else {0.0f32}
-    v.col("heading",ui.Box {w:.Fixed(std.f32.min(room,width)),pad:ui.Insets {bottom},
+    v.col("heading",ui.Box {w:.Fixed(width),pad:ui.Insets {bottom},
         style:v.style(ui.Style {clip_children:true})}) {mut v=>
         v.text_box("title",title,.Fill,.Fixed(style.line_height),
             v.style(ui.Style {font,color:.Some(poraui.ink(t.muted)),text_trim:.Cap}))
@@ -273,7 +271,7 @@ priv fn overlay_title(s:Model,mut v:ui.View<Msg>,title:str,t:poraui.theme.Theme,
 /// Draw in the surface stack, outside the scrolling content and hit targets.
 priv fn sidebar_divider(s:Model,mut v:ui.View<Msg>,width:f32) {
     if glass_enabled(s) || s.appearance.translucent {return}
-    let top=if has_inset_chrome(s) && width==48.0 {HEADER_HEIGHT} else {0.0f32}
+    let top=if has_inset_chrome(s) && width==RAIL_WIDTH {HEADER_HEIGHT} else {0.0f32}
     v.row("sidebar-divider",ui.Box {w:.Fixed(width),h:.Fill,justify:.End,pad:ui.Insets {top}}) {mut v=>
         v.decorative()
         v.rect("line",ui.Box {w:.Fixed(SIDE_EDGE),h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(s.theme.border))})})

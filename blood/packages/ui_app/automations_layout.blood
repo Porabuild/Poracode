@@ -91,9 +91,9 @@ fn automation_list_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, 
 fn automation_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let data = s.automations.data.view()
     v.col("sidebar",ui.Box {h:.Fill,gap:0.0,pad:ui.Insets {left:8.0,right:9.0,bottom:8.0},style:v.style(sidebar_style(s))}) {mut v=>
-        let header=sidebar_header(s,false)
+        let (header,room)=sidebar_header(s,SIDE_WIDTH,0.0)
         v.row("head",header) {mut v=>
-            overlay_title(s,mut v,s.automations.title,t,350.0-2.0*SIDE_PAD-SIDE_EDGE-header.pad.left)
+            overlay_title(s,mut v,s.automations.title,t,room)
         }
         automation_list_header(s, mut v, t, false)
         v.scroll("list", ui.Box { h: .Fill }) { mut v =>
@@ -114,7 +114,7 @@ fn automation_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
 
 fn automation_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let data = s.automations.data.view()
-    v.col("rail", ui.Box { w: .Fixed(48.0), h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { top:rail_top(s),bottom:8.0,left:8.0,right:8.0 },style:v.style(ui.Style {bg:.Some(poraui.ink(t.background))}) }) { mut v =>
+    v.col("rail", ui.Box { w: .Fixed(RAIL_WIDTH), h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { top:rail_top(s),bottom:8.0,left:8.0,right:8.0 },style:v.style(sidebar_style(s)) }) { mut v =>
         v.scroll("tasks", ui.Box { h: .Fill, align: .Center, gap: 2.0 }) { mut v =>
             if data.schedules.is_empty() {
                 automation_action_button(mut v, "automations", s.catalog.text("Automations"), "", t, ActionStyle {
@@ -232,13 +232,13 @@ pub fn automations_view(s: Model, mut v: ui.View<Msg>) {
         } else if collapsed {
             v.row("layout", ui.Box { h: .Fill }) { mut v =>
                 automation_rail(s, mut v, t)
-                let content = v.width() - 48.0
+                let content = v.width() - RAIL_WIDTH
                 v.scroll("content", ui.Box { h: .Fill, w: .Fixed(content) }) { mut v =>
                     automation_body_pane(s, mut v, t, false, content)
                 }
             }
         } else {
-            let side = 350.0
+            let side = SIDE_WIDTH
             v.row("layout", ui.Box { h: .Fill }) { mut v =>
                 v.col("left", ui.Box { w: .Fixed(side), h: .Fill }) { mut v =>
                     automation_sidebar(s, mut v, t)
@@ -250,6 +250,6 @@ pub fn automations_view(s: Model, mut v: ui.View<Msg>) {
             }
         }
     }
-    if !small {sidebar_divider(s,mut v,if collapsed {48.0} else {350.0})}
+    if !small {sidebar_divider(s,mut v,if collapsed {RAIL_WIDTH} else {SIDE_WIDTH})}
     automation_modals(s, mut v, t)
 }

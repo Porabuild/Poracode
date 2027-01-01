@@ -82,7 +82,7 @@ pub fn Model.open_pullreq(mut s: Model) {
     s.pr_flow_on_pullreq_open()
     let project = s.selected_project.clone()
     let pr = s.pullreq.view_of_mut()
-    let _ = pr[0].open_on(mut s.connection, project)
+    if pr[0].open_on(mut s.connection,project) {pr[0].sync_title(s.catalog)}
 }
 
 pub fn Model.close_pullreq(mut s: Model) {

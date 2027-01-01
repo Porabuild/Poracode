@@ -1,20 +1,25 @@
 namespace ui_app
 
 test "desktop chrome centers the thread header after reserving the native window controls" {
-    for surface in [Surface.Desktop,Surface.Browser] {
-        let model=provide {std.sys.Host} {ready_model(surface)?}
-        model.platform="darwin"
+    for platform in ["darwin","win32","linux","web"] {
+        let surface=if platform=="web" {Surface.Browser} else {Surface.Desktop}
+        let model=provide {std.sys.Host} {browser_sheet_client(surface)?}
+        model.platform=if platform=="web" {"darwin"} else {platform.clone()}
         model.conversation(0)
         model.reconcile()
         model.appearance.translucent=false
         let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
         let top="surface/workspace/body/top"
         let side="surface/workspace/sidebar"
-        let mac=surface==.Desktop
+        let mac=platform=="darwin"
         h.redraw()
-        let .Some(brand)=h.find("$side/actions/brand") else {assert false;return}
+        assert h.model.browser.available(h.model.connection)
+        assert h.find("$side/actions/browser/action").is_some()
+        let .Some(brand)=h.find("$side/actions/brand/home") else {assert false;return}
         let .Some(search)=h.find("$side/actions/search/action") else {assert false;return}
-        assert brand.x==if mac {86.0} else {8.0}
+        let .Some(column)=h.find(side) else {assert false;return}
+        assert column.w==350.0 && brand.w==h.model.appearance_ui.css.view().metrics.chrome_wordmark_width
+        assert brand.x-column.x==if mac {12.0+68.0+6.0} else {8.0}
         assert search.x==brand.x+brand.w+6.0 && search.w==24.0 && search.h==24.0
         assert search.y==if mac {7.0} else {4.0}
         let .Some(project)=h.find("$top/project/action") else {assert false;return}
@@ -24,31 +29,38 @@ test "desktop chrome centers the thread header after reserving the native window
         let .Some(done)=h.find("$top/done/action") else {assert false;return}
         let .Some(tools)=h.find("$top/tools/action") else {assert false;return}
         let .Some(close)=h.find("$top/back/action") else {assert false;return}
-        assert project.x==358.0 && project.y==4.0 && project.h==24.0
+        assert project.x==column.x+column.w+8.0 && project.y==4.0 && project.h==24.0
         assert slash.x==project.x+project.w+6.0
-        assert status.x==slash.x+slash.w+10.0 && status.w==16.0 && status.y==8.0
-        assert title.x==status.x+status.w+8.0
-        assert done.x==1200.0 && tools.x==1224.0 && close.x==1248.0
+        assert status.x==slash.x+slash.w+6.0 && status.w==24.0 && status.h==24.0 && status.y==project.y
+        let .Some(icon)=h.find("$top/status/glyph/icon") else {assert false;return}
+        assert icon.w==14.0 && icon.x+icon.w*0.5==status.x+status.w*0.5
+        assert title.x==status.x+status.w+4.0
+        assert done.x+done.w==tools.x && tools.x+tools.w==close.x && close.x+close.w==1280.0-8.0
         let .Some(edge)=h.find("surface/sidebar-divider/line") else {assert false;return}
-        assert edge.x==349.0 && edge.w==1.0 && edge.y==0.0
+        assert edge.x+edge.w==column.w && edge.w==1.0 && edge.y==0.0
         h.model.sidebar=false
         h.redraw()
         let .Some(centered)=h.find("$top/project/action") else {assert false;return}
-        assert centered.x==if mac {218.0} else {204.0}
+        let .Some(collapsed)=h.find(side) else {assert false;return}
+        let clearance=if mac {28.0f32} else {0.0f32}
+        assert centered.x==collapsed.w+clearance+(1280.0-collapsed.w-clearance-920.0)*0.5
         let .Some(rail)=h.find("$side/home/action") else {assert false;return}
         let .Some(footer)=h.find("$side/footer-inset/edge") else {assert false;return}
         let .Some(line)=h.find("surface/sidebar-divider/line") else {assert false;return}
-        assert rail.x==8.0 && rail.w==32.0 && rail.y==rail_top(h.model)
+        assert rail.x==8.0 && rail.w==32.0 && rail.y==(if mac {32.0} else {8.0})
         assert footer.x==8.0 && footer.w==40.0 && footer.y==715.0 && footer.h==1.0
-        assert line.x==47.0 && line.y==(if mac {32.0} else {0.0})
+        assert line.x+line.w==collapsed.w && line.y==(if mac {32.0} else {0.0})
         h.input(.Resize {width:890.0,height:720.0})
         h.redraw()
         let .Some(narrow)=h.find("$top/project/action") else {assert false;return}
-        assert narrow.x==if mac {84.0} else {56.0}
-        if !mac {
+        assert narrow.x==collapsed.w+8.0+clearance
+        if surface==.Browser {
             h.input(.Resize {width:767.0,height:720.0})
             h.redraw()
             assert h.find(side).is_none() && h.find("surface/sidebar-divider").is_none()
+            h.input(.Resize {width:390.0,height:844.0})
+            h.redraw()
+            assert h.find(side).is_none() && h.find("$top/project").is_none()
         }
     }
 }
@@ -101,4 +113,122 @@ test "desktop chrome overlay rail starts below macOS controls and at eight on we
         assert rail.y==if surface==.Desktop {32.0} else {8.0}
         assert rail.x==8.0 && rail.w==32.0
     }
+}
+
+priv fn chrome_french() -> state.Catalog fails {protocol.Rejection,std.json.Bad} {
+    let source=r#"{"format":1,"locale":"fr","messages":{"New thread":"Nouveau fil de discussion","Pull requests":"Demandes de fusion","{projectName} Settings":"Paramètres de {projectName}""#
+    for i in 3u64..state.MESSAGE_COUNT {source.push(",\"key-$i\":\"text-$i\"")}
+    source.push("}}")
+    state.Catalog.parse(source,"fr")?
+}
+
+test "desktop chrome keeps the plus inside a capped French new thread button" {
+    let model=provide {std.sys.Host} {sl_model(.Desktop)?}
+    model.catalog=chrome_french()?
+    model.reconcile()
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,890.0,720.0,true)
+    h.redraw()
+    let root="surface/workspace/sidebar/filter"
+    let .Some(filter)=h.find("$root/all/action") else {assert false;return}
+    let .Some(button)=h.find("$root/new/action") else {assert false;return}
+    let .Some(icon)=h.find("$root/new/content/icon") else {assert false;return}
+    let .Some(text)=h.find("$root/new/content/value") else {assert false;return}
+    assert h.speak("$root/new/action").contains("Nouveau fil de discussion")
+    assert filter.x+filter.w+4.0==button.x && button.w==160.0
+    assert icon.x>=button.x+4.0 && icon.w==14.0 && icon.x+icon.w<text.x
+    assert text.x+text.w<=button.x+button.w-4.0
+}
+
+test "desktop chrome fits overlay actions at desktop and drawer widths" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let start=if surface==.Desktop {86.0f32} else {8.0f32}
+        let gh=provide {std.sys.Host} {gh_ui_t_ready(surface)?}
+        gh.platform="darwin"
+        gh.selected_project="project-fixture-001"
+        gh.open_gh_actions()
+        let g=poraui.scene.Harness.open<Model,Msg>(move gh,1280.0,800.0,true)
+        g.redraw()
+        let root="surface/gh-actions/body/sidebar/header"
+        let .Some(title)=g.find("$root/heading") else {assert false;return}
+        let .Some(refresh)=g.find("$root/refresh-workflows/action") else {assert false;return}
+        assert title.x==start && refresh.x==title.x+title.w+6.0
+        assert refresh.w==24.0 && refresh.h==24.0 && refresh.x+refresh.w<=350.0-9.0
+
+        let auto=provide {std.sys.Host} {automation_ui_model(surface)?}
+        auto.platform="darwin"
+        let a=poraui.scene.Harness.open<Model,Msg>(move auto,1280.0,800.0,true)
+        a.redraw()
+        open_automation_view(mut a,automation_snapshot("","",0),automation_runs(""))
+        let panel="surface/automations/layout/left/sidebar"
+        let .Some(caption)=a.find("$panel/head/heading") else {assert false;return}
+        let .Some(head)=a.find("$panel/head") else {assert false;return}
+        let .Some(controls)=a.find("$panel/controls") else {assert false;return}
+        assert caption.x==start && head.y+head.h==controls.y && head.h==32.0
+
+        let model=provide {std.sys.Host} {ui_pr_model(surface)?}
+        model.platform="darwin"
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        for width in [1280.0f32,320.0] {
+            h.input(.Resize {width,height:844.0})
+            h.model.pullreq_action(.Sidebar {visible:true})
+            {let pr=h.model.pullreq.view_of_mut();pr[0].sidebar_title="A LONG LOCALIZED PULL REQUEST HEADING THAT MUST LEAVE BOTH ACTIONS VISIBLE"}
+            h.redraw()
+            let pr="surface/pullreq/desktop/sidebar"
+            if surface==.Browser && width==320.0 {
+                assert h.find(pr).is_none() && h.find("surface/pullreq/compact/compact-header").is_some()
+                continue
+            }
+            let .Some(side)=h.find(pr) else {assert false;return}
+            let .Some(label)=h.find("$pr/list/head/heading") else {assert false;return}
+            let .Some(sort)=h.find("$pr/list/head/sort/action") else {assert false;return}
+            let .Some(reload)=h.find("$pr/list/head/refresh/action") else {assert false;return}
+            assert side.w==std.f32.min(width,350.0) && label.x==start
+            assert sort.x==label.x+label.w+6.0 && reload.x==sort.x+sort.w+6.0
+            assert reload.x+reload.w<=side.x+side.w-9.0
+        }
+    }
+}
+
+test "desktop chrome title caches follow locale and committed project names without warm allocations" {
+    let m=provide {std.sys.Host} {po_model(.Desktop)?}
+    m.open_project_options()
+    assert m.project_options.sidebar_title=="FIXTURE PROJECT SETTINGS"
+    m.catalog=chrome_french()?
+    m.project_options.sync_titles(m.catalog)
+    assert m.project_options.compact_title=="Paramètres de Fixture Project"
+    let .Some(data)=m.project_options.data else {assert false;return}
+    let renamed=data.clone()
+    renamed.name="Atlas"
+    m.project_options.data=.Some(move renamed)
+    m.project_options.sync_titles(m.catalog)
+    assert m.project_options.sidebar_title=="PARAMÈTRES DE ATLAS"
+    let pr=provide {std.sys.Host} {ui_pr_model(.Desktop)?}
+    assert pr.pullreq.view().sidebar_title=="PULL REQUESTS"
+    pr.catalog=chrome_french()?
+    let h=poraui.scene.Harness.open<Model,Msg>(move pr,1280.0,800.0,true)
+    prepare_frame(mut h.model,mut h.scene)
+    assert h.model.pullreq.view().sidebar_title=="DEMANDES DE FUSION"
+    let before=std.perf.heap_allocs()
+    m.project_options.sync_titles(m.catalog)
+    {let rows=h.model.pullreq.view_of_mut();rows[0].sync_title(h.model.catalog)}
+    assert std.perf.heap_allocs()==before
+}
+
+test "desktop chrome counts native tracking once per grapheme and clamps empty title room" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.platform="darwin"
+    let (_,room)=sidebar_header(model,120.0,2.0,true)
+    assert room==0.0
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,890.0,720.0,true)
+    let _=h.scene.step_outline_with(h.model,mut h.window,ui.OutlineText {advance:7.0}) {s,mut v=>
+        let font=ui.Font {size_pt:12.0,explicit_face:true,face:ui.FACE_REGULAR}
+        let spaced=ui.Font {letter_spacing:1.5,..font}
+        let text="Aé"
+        assert std.f32.abs(advance(s,mut v,text,spaced)-advance(s,mut v,text,font)-3.0)<0.01
+        v.row("header",ui.Box {h:.Fixed(32.0)}) {mut v=>
+            overlay_title(s,mut v,text,s.theme,-10.0)
+        }
+    }
+    let .Some(box)=h.find("header/heading") else {assert false;return}
+    assert box.w==0.0
 }

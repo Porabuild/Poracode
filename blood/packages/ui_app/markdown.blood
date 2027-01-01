@@ -68,6 +68,15 @@ priv struct SourceLine {
 
 pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
     if text.is_empty() { return 0.0 }
+    // UPSTREAM(blood/native-tracking): Include letter spacing once per grapheme in native advances.
+    let tracking=0.0f32
+    if s.surface==.Desktop && face.letter_spacing!=0.0 {
+        let at=0u64
+        while at<text.len() {
+            tracking+=face.letter_spacing
+            at=std.text.next_grapheme(text,at)
+        }
+    }
     if face.face == ui.FACE_MONO {
         let cells = 0u64
         let byte = 0u64
@@ -81,9 +90,14 @@ pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
                 byte = end
             }
         }
-        return cells.to_f32() * face.size_pt * 0.6
+        return cells.to_f32() * face.size_pt * 0.6 + tracking
     }
-    if s.surface == .Desktop { return v.measure_text(text,native_typeface(s,face)) }
+    if s.surface==.Desktop {
+        // The cold fallback honors tracking even when the native shaper
+        // does not. Measure the untracked run on both paths.
+        let base=ui.Font {letter_spacing:0.0,..face}
+        return v.measure_text(text,native_typeface(s,base))+tracking
+    }
     let extent=0.0f32
     let at=0u64
     while at<text.len() {

@@ -10,7 +10,7 @@ priv fn compact_surface(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, wi
             compact_detail(s, mut v, t, width)
         } else {
             compact_header(s, mut v, t, false)
-            list_panel(s, mut v, t, true, true)
+            list_panel(s, mut v, t, true, width)
             compact_list_bar(s, mut v, t)
         }
     }
@@ -77,7 +77,7 @@ priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, widt
         } else { ready.status_label.clone() }
     } else { ready.status_label.clone() }
     let rail=if width<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
-    let room=width-(if rail {48.0} else {350.0})
+    let room=width-(if rail {RAIL_WIDTH} else {SIDE_WIDTH})
     let tight=room<778.0
     let icon=ActionStyle {height:32.0,width:32.0,label:false,center:true,muted:false,glyph:14.0,inset:0.0}
     let label=s.catalog.text(queued_label).to_owned()

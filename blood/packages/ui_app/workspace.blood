@@ -61,7 +61,7 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
     if small && s.page == .Conversation && !s.terminal_open { phone_header(s, mut v); return }
     let t = page_theme(s)
     let inset=if small {6.0f32} else {8.0f32}
-    let clearance=if !small && has_inset_chrome(s) && sidebar_width(v.width(),s.sidebar)==48.0 {28.0f32} else {0.0f32}
+    let clearance=if !small && has_inset_chrome(s) && sidebar_width(v.width(),s.sidebar)==RAIL_WIDTH {28.0f32} else {0.0f32}
     let available=std.f32.max(0.0,width-2.0*inset-clearance)
     let column=if small {available} else {s.appearance.column(available)}
     let margin=inset+(available-column)*0.5
@@ -89,10 +89,10 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
         }
         let font=ui.Font {size_pt:if small {14.0} else {12.0},face:if small {ui.FACE_SEMIBOLD} else {ui.FACE_REGULAR},explicit_face:true}
         if !small && s.page==.Conversation {
-            v.spacer("identity-inset",.Fixed(4.0),.Hug)
             if !s.status_label.is_empty() {
-                thread_status_button(s,mut v,16.0)
-                v.spacer("status-gap",.Fixed(8.0),.Hug)
+                // The extra 4px on each side of the icon slot is clickable.
+                thread_status_button(s,mut v,HEADER_ACTION)
+                v.spacer("status-gap",.Fixed(4.0),.Hug)
             }
         }
         if !small && s.page == .Conversation && s.sticky_prompt_shown() {
@@ -104,7 +104,7 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
         else if s.page==.Conversation {
             v.spacer("actions-gap",.Fixed(6.0+HEADER_GAP),.Hug)
             thread_done_control(s,mut v,t)
-            if s.tool_header_visible(width,ToolRailContext {}) {thread_header_tools_button(s,mut v,24.0)}
+            if s.tool_header_visible(width,ToolRailContext {}) {thread_header_tools_button(s,mut v,HEADER_ACTION)}
             let ground=control_ground(mut v,t.background)
             let subtle_ink=grouped_ink(poraui.core.with_alpha(t.muted,poraui.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
             let close_t=poraui.theme.Theme {muted:if v.is_hovered(v.scope_id().child("back").child("action")) {t.foreground} else {subtle_ink},..t}

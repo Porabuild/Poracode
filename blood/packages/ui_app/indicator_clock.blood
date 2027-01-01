@@ -57,6 +57,9 @@ fn advance_indicators(mut clock:IndicatorClock,mut scene:ui.Scene<Msg>) {
 
 /// Shared work both hosts run immediately before each scene step.
 pub fn prepare_frame(mut s:Model,mut scene:ui.Scene<Msg>) {
+    // A catalog can be replaced without a host event or navigation.
+    if s.project_options.open {s.project_options.sync_titles(s.catalog)}
+    if s.pullreq.view().open {let pr=s.pullreq.view_of_mut();pr[0].sync_title(s.catalog)}
     advance_indicators(mut s.indicator_clock,mut scene)
     s.reveal_palette(mut scene)
     s.reveal_mentions(mut scene)

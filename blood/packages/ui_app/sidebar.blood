@@ -25,8 +25,8 @@ pub struct Navigation {
 }
 
 pub fn sidebar_width(viewport: f32, expanded: bool) -> f32 {
-    if !expanded || viewport < 890.0 { return 48.0 }
-    350.0
+    if !expanded || viewport < 890.0 { return RAIL_WIDTH }
+    SIDE_WIDTH
 }
 
 pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: poraui.theme.Theme, size:f32=16.0) {
@@ -121,7 +121,7 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
 priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     let side = s.appearance_ui.css.view().metrics.rail_side
-    v.col("sidebar", ui.Box { w:.Fixed(48.0),h:.Fill,style:v.style(sidebar_style(s)), pad: ui.Insets { top:rail_top(s), bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
+    v.col("sidebar", ui.Box { w:.Fixed(RAIL_WIDTH),h:.Fill,style:v.style(sidebar_style(s)), pad: ui.Insets { top:rail_top(s), bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
         rail_button(s,mut v,"home",.Home,t,.Home)
         rail_button(s,mut v,"search",.Search,t,.Navigate(.Search))
         if s.browser.available(s.connection) {
@@ -202,7 +202,7 @@ priv fn sidebar_footer_edge(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme
 
 pub fn rail(s: Model, mut v: ui.View<Msg>) {
     let width = sidebar_width(v.width(), s.sidebar)
-    if width == 48.0 { slim_rail(s, mut v); return }
+    if width == RAIL_WIDTH { slim_rail(s, mut v); return }
     expanded_sidebar(s,mut v,width,false)
 }
 
@@ -217,13 +217,12 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         let web = s.surface != .Desktop
         let margin=s.appearance_ui.css.view().metrics.unit
         let browser=s.browser.available(s.connection)
-        let header=sidebar_header(s,true)
         // Include the native update slot when measuring the expanded wordmark.
         let count=3.0f32+(if browser {1.0} else {0.0})+(if web {0.0} else {2.0})
         let title_width=s.appearance_ui.css.view().metrics.chrome_wordmark_width
-        let title_space=width-2.0*SIDE_PAD-SIDE_EDGE-header.pad.left-count*(24.0+HEADER_GAP)
+        let (header,title_space)=sidebar_header(s,width,count)
         v.row("actions",header) {mut v=>
-            if title_space<title_width+HEADER_GAP {
+            if title_space<title_width {
                 header_action(s,mut v,"brand",s.catalog.text("Poracode"),.Builtin(.House),t,false,.Home)
             } else {brand_control(s,mut v,t,false,.Home)}
             header_action(s,mut v,"search",s.catalog.text("Search"),.Builtin(.Search),t,false,.Navigate(.Search))
@@ -259,7 +258,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
             let text=advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true})
             let button_width=std.f32.clamp(std.f32.ceil(text+36.0),100.0,160.0)
             action(mut v, "new", label, label, btn_t,
-                ActionStyle { center:true, width:button_width, inset:4.0, glyph:14.0, icon: .Some(.Plus), active: new_active }, .NewThread)
+                ActionStyle { center:text+28.0<=button_width, width:button_width, inset:4.0, glyph:14.0, icon: .Some(.Plus), active: new_active }, .NewThread)
         }}
         else if !s.side.grouped {
             let label=s.catalog.text("New thread")

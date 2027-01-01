@@ -80,6 +80,10 @@ pub struct ProjectOptionsRepo {
 pub fn ProjectOptions.new() -> ProjectOptions {ProjectOptions {}}
 
 pub struct ProjectOptions {
+    pub compact_title:str=""
+    pub sidebar_title:str=""
+    priv title_locale:str=""
+    priv title_project:str=""
     priv name_edit:u64=0
     priv setup_edit:u64=0
     priv cleanup_edit:u64=0
@@ -178,6 +182,18 @@ priv fn host_setting_str(c: Connection, key: str, fallback: str) -> str {
 pub fn ProjectOptions.global_worktree_mode(s: ProjectOptions, c: Connection) -> str {
     let value = host_setting_str(c, "worktreeStorageMode", "global")
     if value == "project-relative" { value } else { "global" }
+}
+
+/// Use the same committed name for both captions, including after a
+/// host rename. Editing the name field alone does not rename the project.
+pub fn ProjectOptions.sync_titles(mut s:ProjectOptions,catalog:Catalog) {
+    if !s.open {return}
+    let name:view str=if s.data is .Some(data) {data.name} else {""}
+    if s.title_locale==catalog.locale && s.title_project==name {return}
+    s.title_project=name.to_owned()
+    s.title_locale=catalog.locale.clone()
+    s.compact_title=catalog.text("{projectName} Settings").to_owned().replace("{projectName}",s.title_project)
+    s.sidebar_title=std.text.upper(s.compact_title)
 }
 
 pub fn ProjectOptions.name(s: ProjectOptions) -> str {
