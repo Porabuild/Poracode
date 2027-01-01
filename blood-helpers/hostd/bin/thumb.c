@@ -211,9 +211,9 @@ int32_t pc_hd_thumbnail(const uint8_t *data, size_t n, uint32_t px) {
     } else return 1;
     if (rc) return rc;
     if (w > px && h > px) {
-        uint32_t small = w < h ? w : h;
-        uint32_t dw = (uint32_t)(((uint64_t)w * px + small / 2) / small);
-        uint32_t dh = (uint32_t)(((uint64_t)h * px + small / 2) / small);
+        uint32_t min_side = w < h ? w : h;
+        uint32_t dw = (uint32_t)(((uint64_t)w * px + min_side / 2) / min_side);
+        uint32_t dh = (uint32_t)(((uint64_t)h * px + min_side / 2) / min_side);
         if (!resize_pass(&pixels, w, dw, h, 0) || !resize_pass(&pixels, h, dh, dw, 1)) rc = 6;
         w = dw;
         h = dh;

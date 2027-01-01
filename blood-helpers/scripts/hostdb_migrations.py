@@ -6,7 +6,6 @@ import shutil
 import signal
 import sqlite3
 import subprocess as sp
-import sys
 import time
 
 import hostdb_seed
@@ -299,37 +298,55 @@ class Upgrades:
         In WAL mode a transaction that reads before it writes fails at once when a
         commit lands in between, so every startup transaction must begin with the lock.
         """
+        write = "INSERT INTO app_state(key,value) VALUES('competitor','1') ON CONFLICT(key) DO UPDATE SET value=value+1"
+
+        def probe(db):
+            try:
+                with db:
+                    db.execute(write)
+                return True
+            except sqlite3.OperationalError as error:
+                if (error.sqlite_errorcode & 0xFF) != sqlite3.SQLITE_BUSY:
+                    raise
+                return False
+
         def compete(db, binary, path):
-            write = "INSERT INTO app_state(key,value) VALUES('competitor','1') ON CONFLICT(key) DO UPDATE SET value=value+1"
-            # Have the rival ready before startup. Only count writes during the race.
-            db.execute(write)
+            # Hold the first write lock across spawn. Even if the rival is
+            # descheduled, startup cannot finish before its first commit.
+            db.execute("BEGIN IMMEDIATE")
             committed = refused = 0
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                writer = pool.submit(launch, binary, ["--batch", "--database", str(path)])
+            with Talk(binary, ["--batch", "--database", str(path)]) as talk, ThreadPoolExecutor(max_workers=1) as pool:
+                writer = pool.submit(talk.close)
                 while not writer.done():
-                    try:
-                        db.execute(write)
+                    if probe(db):
                         committed += 1
-                    except sqlite3.OperationalError as error:
-                        if (error.sqlite_errorcode & 0xFF) != sqlite3.SQLITE_BUSY:
-                            raise
-                        refused += 1
-                    # Leave the lock free for SQLite's retries. On macOS a timed
-                    # sleep can coalesce past the entire repair.
-                    if sys.platform == "darwin":
-                        resume = time.perf_counter() + .0003
-                        while not writer.done() and time.perf_counter() < resume:
-                            os.sched_yield()
                     else:
-                        time.sleep(.0003)
+                        refused += 1
+                    time.sleep(.0003)  # Leave the lock free for SQLite's retries.
                 _, _, err = writer.result()
             return committed, refused, err
+
+        def snapshot(db, binary, path):
+            # Even the latest fixture needs its search generation rebuilt.
+            # Pin a read across the child's first commit. A write now hits
+            # either a live lock or SQLITE_BUSY_SNAPSHOT, even if the rival
+            # was descheduled for the entire migration.
+            db.execute("BEGIN")
+            db.execute("SELECT value FROM app_state WHERE key='schema_version'").fetchone()
+            with database(path) as observer, ThreadPoolExecutor(max_workers=1) as pool:
+                before = observer.execute("PRAGMA data_version").fetchone()
+                writer = pool.submit(launch, binary, ["--batch", "--database", str(path)])
+                while not writer.done() and observer.execute("PRAGMA data_version").fetchone() == before:
+                    time.sleep(.0003)
+                committed = probe(db)
+                _, _, err = writer.result()
+            return int(committed), int(not committed), err
 
         total = 0
         for version, setup in ((LATEST, ""), (LATEST, "UPDATE conversation_search_meta SET generation='3.visual2'"), (68, ""), (79, ""), (84, "")):
             for name, binary in self.arms.items():
                 committed = refused = 0
-                for turn in range(rounds):
+                for turn, race in enumerate([compete] * rounds + [snapshot]):
                     path = self.folder / f"busy-{name}-{turn}.db"
                     for old in path.parent.glob(path.name + "*"):
                         old.unlink()
@@ -339,7 +356,8 @@ class Upgrades:
                         assert mode == ("wal",), mode
                         db.execute("PRAGMA synchronous=NORMAL")
                         db.execute(setup or "SELECT 1")
-                        writes, busy, err = compete(db, binary, path)
+                        db.execute(write)  # Setup does not count as a competing commit.
+                        writes, busy, err = race(db, binary, path)
                         assert err == b"", f"{name} from schema {version}: {err[:300]!r}"
                         stored = db.execute("SELECT value,(SELECT generation FROM conversation_search_meta) FROM app_state WHERE key='schema_version'").fetchone()
                         assert stored == (str(LATEST), "4.visual2"), stored
