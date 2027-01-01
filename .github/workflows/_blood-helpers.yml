@@ -37,6 +37,106 @@ permissions:
   contents: read
 
 jobs:
+  # Build the Windows writer once. The packaging and comparison jobs consume
+  # this very image, with the same SQLite archive and zlib sources for fixtures.
+  windows_writer:
+    if: ${{ !inputs.release && !inputs.cli_only }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env: &writer-env
+      PYTHONUTF8: "1"
+      BUN_INSTALL_GLOBAL_STORE: "0"
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - &bun
+        uses: ./.github/actions/setup-bun
+        with:
+          registry-cache: none
+      - &python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - &rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+      - &msvc
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - &rust-cache
+        name: Cache Rust references and native dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: blood-writer-v1-${{ hashFiles('native/Cargo.lock', 'scripts/build-blood-helpers.py') }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          cache-bin: false
+      - name: Build Windows storage writer
+        shell: bash
+        run: |
+          python scripts/build-blood-helpers.py --install --windows-writer
+          tar -cf tmp/writer.tar blood-helpers/bin/poracode-hostdb-writer.exe blood-helpers/hostdb-writer/vendor tmp/blood-toolchain/*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-writer
+          path: tmp/writer.tar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  writer_shards:
+    needs: windows_writer
+    runs-on: windows-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [0, 1, 2]
+    env: *writer-env
+    steps:
+      - *checkout
+      - *bun
+      - *python
+      - *rust
+      - *msvc
+      - *rust-cache
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-writer
+          path: tmp
+      - name: Compare the storage writer with its Rust reference
+        shell: bash
+        run: |
+          tar -xf tmp/writer.tar
+          python scripts/build-blood-helpers.py --verify-hostdb --writer-shard ${{ matrix.group }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: writer-results-${{ matrix.group }}
+          path: tmp/writer-results/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  writer_coverage:
+    needs: writer_shards
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - *python
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: writer-results-*
+          merge-multiple: true
+          path: tmp/writer-results
+      - name: Require all schemas, seeds, accepted operations and ledger cases
+        run: python blood-helpers/scripts/ci_writer.py tmp/writer-results
+
   helpers:
     name: Blood 0.0.28 (${{ matrix.target }})
     strategy:
@@ -45,35 +145,25 @@ jobs:
         include: >-
           ${{ fromJSON(inputs.without_linux_arm64 && '[
             {"os": "ubuntu-24.04", "target": "linux-x64", "rust": "x86_64-unknown-linux-musl"},
-            {"os": "macos-15", "target": "darwin-universal", "rust": "x86_64-apple-darwin"},
-            {"os": "windows-latest", "target": "win32-x64", "rust": "x86_64-pc-windows-msvc"}
+            {"os": "macos-15", "target": "darwin-universal", "rust": "x86_64-apple-darwin"}
           ]' || '[
             {"os": "ubuntu-24.04", "target": "linux-x64", "rust": "x86_64-unknown-linux-musl"},
             {"os": "ubuntu-24.04-arm", "target": "linux-arm64", "rust": "aarch64-unknown-linux-musl"},
-            {"os": "macos-15", "target": "darwin-universal", "rust": "x86_64-apple-darwin"},
-            {"os": "windows-latest", "target": "win32-x64", "rust": "x86_64-pc-windows-msvc"}
+            {"os": "macos-15", "target": "darwin-universal", "rust": "x86_64-apple-darwin"}
           ]') }}
     runs-on: ${{ matrix.os }}
-    # Windows qualification takes about 75–85 minutes with all 84 storage-writer schemas plus the CLI and hostd.
     timeout-minutes: 110
-    env:
+    env: &helper-env
       PORACODE_INCLUDE_BLOOD_HELPERS: "1"
       BUN_INSTALL_GLOBAL_STORE: "0"
       PYTHONUTF8: "1"
-    defaults:
+    defaults: &helper-shell
       run:
         shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-        with:
-          registry-cache: none
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
+    steps: &helper-steps
+      - *checkout
+      - *bun
+      - *python
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
@@ -104,6 +194,21 @@ jobs:
             tmp/blood-toolchain/*.zip
             tmp/blood-deps
           key: blood-0.0.28-${{ inputs.cli_only && 'cli' || 'static' }}-1.101.0-ssl3.5.10-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/git-helper/Cargo.toml', 'scripts/build-blood-helpers.py', 'blood-helpers/scripts/*deps.py', 'blood-helpers/scripts/linux_release.py', 'blood-helpers/scripts/macos_release.py', 'blood-helpers/scripts/windows_release.py', 'blood-helpers/hostd/scripts/workspace.py', 'blood-helpers/hostd/scripts/codegen.py') }}
+      - name: Cache Rust references, resolver and native dependencies
+        if: ${{ !inputs.cli_only }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          # Never mix two sets of archives in a single reference target.
+          prefix-key: blood-v1-${{ matrix.target }}-${{ hashFiles('native/Cargo.lock', 'native/**/Cargo.toml', 'scripts/build-blood-helpers.py') }}
+          save-if: ${{ github.ref == 'refs/heads/master' && !inputs.release }}
+          cache-bin: false
+      - name: Retrieve the Windows writer under comparison
+        if: runner.os == 'Windows' && !inputs.release && !inputs.cli_only
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-writer
+          path: tmp
       - name: Install packaging dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       # The ordinary PR Rust checks run on Linux. Use the existing Windows
@@ -125,13 +230,23 @@ jobs:
           node scripts/prepare-blood-helpers.mjs --cli-to resources/blood-helpers
       - name: Build and verify both handshakes and native image formats
         if: ${{ !inputs.cli_only }}
+        env:
+          QUALIFY: ${{ !inputs.release }}
+          CARGO_BUILD_JOBS: "2"
         run: |
-          python scripts/build-blood-helpers.py --install
+          build=()
+          if [[ "$QUALIFY" == "true" ]]; then
+            build+=(--qualify)
+            if [[ "$RUNNER_OS" == "Windows" ]]; then
+              tar -xf tmp/writer.tar blood-helpers/bin/poracode-hostdb-writer.exe
+            fi
+          fi
           args=(--verify --receipt "tmp/computer-use-results/computer-use-${{ matrix.target }}.json")
           if [[ "${{ runner.os }}" == "macOS" ]]; then
             args+=(--benchmarks tmp/computer-use-results/benchmarks.json)
           fi
-          python blood-helpers/computer-use-helper/stage.py --installed "${args[@]}"
+          python scripts/build-blood-helpers.py --install "${build[@]}" \
+            --computer-use "${args[@]}"
           node scripts/prepare-blood-helpers.mjs --from-bin
           PORACODE_HELPER_BACKEND=blood python blood/tests/test_desktop_helpers.py
           node --test scripts/prepare-blood-helpers.test.mjs
@@ -142,19 +257,6 @@ jobs:
         run: |
           python blood-helpers/parity/check_parity.py --recorded --platform darwin computer-use
           python blood-helpers/computer-use-helper/tests/test_evidence.py
-      - name: Compare the CLI with its Rust reference
-        if: ${{ !inputs.release && !inputs.cli_only }}
-        timeout-minutes: 20
-        run: python scripts/build-blood-helpers.py --verify-cli
-      - name: Compare the storage writer with its Rust reference
-        if: ${{ !inputs.release && !inputs.cli_only }}
-        # All 84 starting schemas take 30–40 minutes on Windows and 9–11 minutes on Linux and macOS.
-        timeout-minutes: 55
-        run: python scripts/build-blood-helpers.py --verify-hostdb
-      - name: Compare Blood hostd with its Rust reference
-        if: ${{ !inputs.release && !inputs.cli_only }}
-        timeout-minutes: 20
-        run: python scripts/build-blood-helpers.py --verify-hostd
       - name: Sign and notarize the universal binaries and both executor slices
         if: inputs.release && runner.os == 'macOS'
         env:
@@ -199,3 +301,20 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
+
+  # Unix jobs start immediately. Only Windows waits for the shared writer.
+  windows_helpers:
+    needs: windows_writer
+    if: ${{ !cancelled() && (inputs.release || inputs.cli_only || needs.windows_writer.result == 'success') }}
+    name: Blood 0.0.28 (${{ matrix.target }})
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            target: win32-x64
+            rust: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    env: *helper-env
+    defaults: *helper-shell
+    steps: *helper-steps

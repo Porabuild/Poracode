@@ -1,5 +1,6 @@
 """Reproduce the qualified Blood toolchain and C inputs without writing Rust resources."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import os
@@ -10,6 +11,7 @@ import shutil
 import subprocess as sp
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT / "blood-helpers"
@@ -367,7 +369,7 @@ def build_cli():
     run(sys.executable, "scripts/macos_universal.py", "--cli")
 
 
-def verify_hostdb():
+def verify_hostdb(*, parallel=False, shard=None):
     """Compare the storage writer that was just built with the Rust one of this system."""
     triple, env = {
         "darwin": ("aarch64-apple-darwin", {"MACOSX_DEPLOYMENT_TARGET": "15.0"}),
@@ -385,11 +387,42 @@ def verify_hostdb():
     env["RUST_BIN_DIR"] = str(target / triple / "ci-release")
     with linux_linker() if sys.platform == "linux" else contextlib.nullcontext() as linker:
         env["BLOOD_CC"] = linker or shutil.which("clang") or "clang"
-        run(sys.executable, "scripts/verify_hostdb_writer.py", **env)
-        run(sys.executable, "scripts/test_verify_hostdb_writer.py", **env)
+        driver = (sys.executable, "scripts/ci_writer.py")
+        if shard is not None:
+            run(*driver, ROOT / "tmp/writer-results", "--group", str(shard), **env)
+        elif parallel:
+            with tempfile.TemporaryDirectory(prefix="writer-results-") as reports:
+                together({f"writer-{i}": lambda i=i: run(*driver, reports, "--group", str(i), **env)
+                          for i in range(3 if os.name == "nt" else 2)})
+                run(*driver, reports, **env)
+        else:
+            run(sys.executable, "scripts/verify_hostdb_writer.py", **env)
+        if shard in (None, 0):
+            run(sys.executable, "scripts/test_verify_hostdb_writer.py", **env)
 
 
-def build():
+def together(tasks):
+    """Wait for all independent checks and surface every failure before publication."""
+    def measured(name, check):
+        start = time.monotonic()
+        try:
+            check()
+        finally:
+            print(f"{name}: {time.monotonic() - start:.1f} s", flush=True)
+
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        jobs = [pool.submit(measured, name, check) for name, check in tasks.items()]
+        errors = [exc for job in jobs if (exc := job.exception())]
+    if errors:
+        raise ExceptionGroup("Blood qualification failed", errors)
+
+
+def windows_deps():
+    return cargo("x86_64-pc-windows-msvc", "git-helper", "execd",
+                 CARGO_ENCODED_RUSTFLAGS="-C\x1ftarget-feature=+crt-static", LIBZ_SYS_STATIC="1")
+
+
+def build(*, prepared_writer=False, compare=False):
     if sys.platform == "darwin":
         # UPSTREAM(blood/macos-deployment-floor): match the minimum that Blood writes.
         os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
@@ -397,35 +430,75 @@ def build():
         intel = cargo("x86_64-apple-darwin", "credstore", "usage-scanner", "relay", "git-helper", "mcp-relay", "execd",
                       "hook", "chrome-native-host", "hostdb-writer", "cli")
         run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native))
-        run(sys.executable, "scripts/macos_universal.py", intel)
-        build_hostd(native=native, intel=intel)
-        return
-    if sys.platform == "linux":
+        def finish():
+            run(sys.executable, "scripts/macos_universal.py", intel)
+            build_hostd(native=native, intel=intel)
+    elif sys.platform == "linux":
         prefix = linux_prefix()
         native = cargo(CPU + "-unknown-linux-gnu", "git-helper", "execd")
         with linux_linker() as clang:
             run(sys.executable, "scripts/build.py", "--linux-musl-prefix", prefix, RUST_BIN_DIR=str(native),
                 BLOOD_CC=clang, BLOOD_MUSL_CC="clang")
-        build_hostd(musl_prefix=prefix)
+        def finish():
+            build_hostd(musl_prefix=prefix)
     else:
         prefix = ensure_cached(CACHE / "schannel", schannel)
-        native = cargo("x86_64-pc-windows-msvc", "git-helper", "execd",
-                       CARGO_ENCODED_RUSTFLAGS="-C\x1ftarget-feature=+crt-static", LIBZ_SYS_STATIC="1")
-        run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native), CURL_PREFIX=str(prefix),
+        native = windows_deps()
+        selected = []
+        if prepared_writer:
+            # The exact PE image already being exercised by the three Windows shards.
+            sys.path.insert(0, str(WORKSPACE / "scripts"))
+            from lab import supported
+            selected = [h for h in supported() if h != "hostdb-writer"]
+            if not (WORKSPACE / "bin/poracode-hostdb-writer.exe").is_file():
+                raise RuntimeError("missing Windows writer artifact")
+        run(sys.executable, "scripts/build.py", *selected, RUST_BIN_DIR=str(native), CURL_PREFIX=str(prefix),
             BLOOD_CC=shutil.which("clang.exe") or "clang.exe")
-        build_hostd(native=native, curl_prefix=prefix)
+
+        def finish():
+            build_hostd(native=native, curl_prefix=prefix)
+
+    if not compare:
+        finish()
+        return
+
+    # build.py has finished staging shared vendor inputs. Each reader now uses
+    # its own compiler stores, Cargo target, and fixture directories.
+    def daemon():
+        finish()
+        verify_hostd()
+
+    tasks = {"finish and compare hostd": daemon, "compare CLI": verify_cli}
+    if not prepared_writer:
+        tasks["compare storage writer"] = lambda: verify_hostdb(parallel=True)
+    together(tasks)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument("--cli", action="store_true", help="Build only the CLI")
+    parser.add_argument("--parallel", action="store_true", help="Run independent writer groups concurrently")
+    parser.add_argument("--writer-shard", type=int, choices=range(3))
+    parser.add_argument("--windows-writer", action="store_true", help="Build the Windows writer shared by the CI jobs")
+    parser.add_argument("--computer-use", nargs=argparse.REMAINDER, help="Run computer-use qualification alongside the build")
+    parser.add_argument("--qualify", action="store_true", help="Compare helpers as they become available in CI")
     mode.add_argument("--install", action="store_true", help="Install the checksum-pinned compiler into the CI scratch directory")
     mode.add_argument("--verify-cli", action="store_true", help="Compare the built CLI with the Rust one on this system")
     mode.add_argument("--verify-hostdb", action="store_true", help="Compare the built storage writer with the Rust one on this system")
     mode.add_argument("--verify-hostd", action="store_true", help="Compare the built host daemon with the Rust one on this system")
     mode.add_argument("--verify-staged", action="store_true", help="Run the real host resolver against the finished package")
     args = parser.parse_args()
+    if args.writer_shard is not None and (not args.verify_hostdb or os.name != "nt"):
+        parser.error("--writer-shard requires --verify-hostdb on Windows")
+    if args.parallel and not args.verify_hostdb:
+        parser.error("--parallel requires --verify-hostdb")
+    if args.windows_writer and (not args.install or os.name != "nt" or args.qualify or args.cli):
+        parser.error("--windows-writer requires a standalone Windows install")
+    if args.computer_use is not None and (not args.install or args.cli or args.windows_writer):
+        parser.error("--computer-use requires a full install")
+    if args.qualify and (not args.install or args.cli):
+        parser.error("--qualify requires a full install")
     if os.name == "nt":
         prefer_msvc_linker()
     if args.verify_staged:
@@ -435,8 +508,8 @@ if __name__ == "__main__":
         compiler(False)
         verify_cli()
     elif args.verify_hostdb:
-        compiler(False)
-        verify_hostdb()
+        compiler(args.writer_shard is not None)
+        verify_hostdb(parallel=args.parallel, shard=args.writer_shard)
     elif args.verify_hostd:
         compiler(False)
         verify_hostd()
@@ -444,4 +517,18 @@ if __name__ == "__main__":
         # A developer machine without the compiler gets the same pinned one as CI.
         known = os.environ.get("BLOOD") or shutil.which("blood") or (Path.home() / ".blood/bin/blood").is_file() or (ROOT / "tmp/blood-toolchain").is_dir()
         compiler(args.install or (args.cli and not known))
-        build_cli() if args.cli else build()
+        if args.cli:
+            build_cli()
+        elif args.windows_writer:
+            run(sys.executable, "scripts/build.py", "hostdb-writer", RUST_BIN_DIR=str(windows_deps()),
+                BLOOD_CC=shutil.which("clang.exe") or "clang.exe")
+        elif args.computer_use is not None:
+            # stage.py has a private workspace and Cargo target and publishes only
+            # its own binary. Both branches must succeed before staging or signing.
+            together({
+                "computer-use": lambda: run(sys.executable, "blood-helpers/computer-use-helper/stage.py",
+                                             "--installed", *args.computer_use, cwd=ROOT),
+                "helpers": lambda: build(prepared_writer=args.qualify and os.name == "nt", compare=args.qualify),
+            })
+        else:
+            build(prepared_writer=args.qualify and os.name == "nt", compare=args.qualify)
