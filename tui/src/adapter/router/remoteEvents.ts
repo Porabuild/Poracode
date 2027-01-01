@@ -1,5 +1,5 @@
 import { parseTuiModel, tuiModelKey } from "./modelRuntime";
-import { threadConfigSchema, threadStatusSchema } from "@/shared/contracts";
+import { threadConfigSchema, threadStatusSchema, type Thread } from "@/shared/contracts";
 import { remoteThreadsChangedEventSchema } from "@/shared/remote/protocol/resources";
 import { sessionId } from "../ids";
 import { logAdapterDebug } from "../diagnostics";
@@ -29,7 +29,7 @@ export function createRemoteEvents(ctx: RouterContext) {
     handleAgentStatusEvent,
     directoryOf,
     isGuiThread,
-    listThreads,
+    threadListPage,
     pendingRequestKey,
     rememberPendingRequest,
     input,
@@ -93,7 +93,9 @@ export function createRemoteEvents(ctx: RouterContext) {
     }
     const changed = remoteThreadsChangedEventSchema.safeParse(event);
     if (changed.success) {
-      void refreshChangedThreads(changed.data.threadIds).catch(() => input.events.resync());
+      void refreshChangedThreads(changed.data.threadIds, changed.data.deleted).catch(() =>
+        input.events.resync(),
+      );
       return;
     }
     const status = threadStatusSchema.safeParse(value.status);
@@ -180,18 +182,30 @@ export function createRemoteEvents(ctx: RouterContext) {
     for (const translated of input.translate(event)) input.events.emit(translated);
   };
 
-  async function refreshChangedThreads(threadIds: readonly string[]) {
+  async function refreshChangedThreads(threadIds: readonly string[], deleted = false) {
     const previous = new Map(threadIds.map((id) => [id, threadCache.get(id)]));
-    const [threads, projectsPage] = await Promise.all([
-      listThreads(),
+    if (!previous.size) return;
+    const [first, projectsPage] = await Promise.all([
+      deleted ? undefined : threadListPage(),
       input.client.boundedProjectListPage({ mode: "inventory", projectLimit: 100 }),
     ]);
+    // Follow the same bounded continuation as findThreadById, once per batch.
+    // A missing row on a partial page isn't evidence of deletion.
+    const current = new Map<string, Thread>();
+    let page = first;
+    for (let count = 1; page; count++) {
+      for (const thread of page.threads)
+        if (previous.has(thread.id)) current.set(thread.id, thread);
+      if (current.size === previous.size || !page.next || count >= 10) break;
+      page = await threadListPage(page.next);
+    }
     const statusList =
       typeof input.client.agentStatuses === "function" ? await agentStatuses() : [];
     const projects = new Map(projectsPage.projects.map((value) => [value.id, value]));
-    for (const id of threadIds) {
-      const before = previous.get(id);
-      const after = threads.find((value) => value.id === id);
+    for (const [id, before] of previous) {
+      const after = current.get(id);
+      if (!after && page?.next) continue;
+      if (!after && threadCache.get(id) === before) threadCache.delete(id);
       const beforeVisible = before !== undefined && isGuiThread(before, statusList);
       const afterVisible = after !== undefined && isGuiThread(after, statusList);
       const sessionID = sessionId(id);

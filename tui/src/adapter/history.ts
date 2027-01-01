@@ -393,43 +393,47 @@ export async function historyMessagePage(
   },
 ): Promise<MessageListOutput> {
   let beforePosition = cursor === undefined ? undefined : decodeHistoryCursor(cursor, thread.id);
-  let nextCursor: number | null = null;
-  let items: PersistedRuntimeItem[] = [];
-  const seenCursors = new Set<number>();
+  const newestFirst: PersistedRuntimeItem[] = [];
   const pageSize = Math.min(500, Math.max(20, limit * 2));
 
   while (true) {
-    const page = await fetchPage(beforePosition, pageSize);
-    if (page.items.length === 0) {
-      if (page.nextCursor !== null) throw new Error("Runtime history cursor did not advance.");
-      nextCursor = null;
-      break;
-    }
-    // Child items (subagent turns) belong to their virtual subsession, not
-    // the parent transcript. Filtering happens on the accumulated set — the
-    // raw page still drives the cursor guards below.
-    const include = options?.includeItem ?? (() => true);
-    items = [...page.items.filter(include), ...items];
-    nextCursor = page.nextCursor;
-    const messages = historyMessages(thread, items, cursor === undefined, options?.completedTurns);
-    const oldestRunComplete = items[0]?.type === "user_message";
-    if ((messages.length >= limit && oldestRunComplete) || nextCursor === null) break;
+    const { items, nextCursor } = await fetchPage(beforePosition, pageSize);
+    // Strict descent also excludes cycles. Validate even a cursor we return to the client.
     if (
-      seenCursors.has(nextCursor) ||
-      (beforePosition !== undefined && nextCursor >= beforePosition)
+      nextCursor !== null &&
+      (items.length === 0 || (beforePosition !== undefined && nextCursor >= beforePosition))
     )
       throw new Error("Runtime history cursor did not advance.");
-    seenCursors.add(nextCursor);
+
+    // Pages arrive newest first, with chronological items inside each page.
+    // Append in reverse so a long split turn doesn't copy its entire suffix per fetch.
+    const previousLength = newestFirst.length;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]!;
+      if (!options?.includeItem || options.includeItem(item)) newestFirst.push(item);
+    }
+    if (
+      nextCursor === null ||
+      (newestFirst.length > previousLength && newestFirst.at(-1)?.type === "user_message")
+    ) {
+      const data = historyMessages(
+        thread,
+        newestFirst.reverse(),
+        cursor === undefined,
+        options?.completedTurns,
+      );
+      if (nextCursor === null || data.length >= limit)
+        return {
+          data,
+          cursor: {
+            previous: null,
+            next: nextCursor === null ? null : encodeHistoryCursor(thread.id, nextCursor),
+          },
+        };
+      newestFirst.reverse();
+    }
     beforePosition = nextCursor;
   }
-
-  return {
-    data: historyMessages(thread, items, cursor === undefined, options?.completedTurns),
-    cursor: {
-      previous: null,
-      next: nextCursor === null ? null : encodeHistoryCursor(thread.id, nextCursor),
-    },
-  };
 }
 
 export function encodeHistoryCursor(threadId: string, beforePosition: number) {

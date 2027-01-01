@@ -31,7 +31,7 @@ Package manifests are reduced to the required exports and runtime dependencies s
 ## Local patches
 
 - The command and model pickers use Fuzzysort 4 snapshots and include every matching row in keyboard navigation. The prompt autocomplete keeps its ten-result cap and its file-line-range handling.
-- `packages/tui/src/app.tsx`: optional adapter `fetch` is used by initial and reconnect clients; `plugins.local: false` skips project-local plugin discovery, and `plugins.server: false` disables host-reported plugin loading while leaving built-in system feature plugins intact. Each patch is marked `// poracode:`.
+- `packages/tui/src/app.tsx`: optional adapter `fetch` is used by initial and reconnect clients; `plugins.local: false` skips project-local plugin discovery, and `plugins.server: false` disables host-reported plugin loading while leaving built-in system feature plugins intact. Startup uses the short initial theme probe and single-frame resize debounce in `util/terminal-timing.ts`. Each patch is marked `// poracode:`.
 - `packages/tui/src/plugin/context.tsx`: gate host-reported plugin discovery and loading for embedded clients. This additional isolation patch was required because the live-server smoke exposed server-reported plugin paths into the user's `~/.config/opencode/plugins` directory.
 - `packages/tui/tsconfig.json`: scope the package project to `src` plus `../../../src/dev/simulation-frontend.d.ts`, excluding upstream tests that require sliced server/simulation sources.
 - `tui/src/dev/build-smoke.ts`: inject the upstream runtime-module loader map at build time so the standalone executable embeds Effect and plugin modules rather than looking for `node_modules` at runtime.

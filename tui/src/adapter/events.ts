@@ -109,6 +109,13 @@ const optionsSchema = z.array(
   }),
 );
 
+// Match the client's 4096-event queue and charge large chunks by byte length.
+const BACKLOG_BYTES = 4 * 1024 * 1024;
+const streamStrategy = {
+  highWaterMark: BACKLOG_BYTES,
+  size: (chunk?: Uint8Array) => Math.max(1024, chunk?.byteLength ?? 0),
+};
+
 export class EventStreamHub {
   private readonly controllers = new Map<
     ReadableStreamDefaultController<Uint8Array>,
@@ -128,28 +135,32 @@ export class EventStreamHub {
   subscribe() {
     this.debug?.("subscribe");
     let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
-    const stream = new ReadableStream<Uint8Array>({
-      start: (value) => {
-        controller = value;
-        const connected = openCodeEvent("server.connected", {}, {});
-        this.debug?.(`emit:${connected.type}`);
-        value.enqueue(this.encode(connected));
-        this.debug?.(`write:${connected.type}`);
-        this.controllers.set(
-          value,
-          setInterval(() => {
-            try {
-              value.enqueue(this.encoder.encode(": keepalive\n\n"));
-            } catch {
-              this.remove(value);
-            }
-          }, 15_000),
-        );
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        start: (value) => {
+          controller = value;
+          const connected = openCodeEvent("server.connected", {}, {});
+          this.debug?.(`emit:${connected.type}`);
+          value.enqueue(this.encode(connected));
+          this.debug?.(`write:${connected.type}`);
+          this.controllers.set(
+            value,
+            setInterval(() => {
+              try {
+                if ((value.desiredSize ?? 0) === BACKLOG_BYTES)
+                  value.enqueue(this.encoder.encode(": keepalive\n\n"));
+              } catch {
+                this.remove(value);
+              }
+            }, 15_000),
+          );
+        },
+        cancel: () => {
+          if (controller) this.remove(controller);
+        },
       },
-      cancel: () => {
-        if (controller) this.remove(controller);
-      },
-    });
+      streamStrategy,
+    );
     return new Response(stream, {
       headers: {
         "content-type": "text/event-stream",
@@ -161,9 +172,17 @@ export class EventStreamHub {
 
   emit(event: OpenCodeEvent) {
     this.debug?.(`emit:${event.type}`);
+    if (!this.controllers.size) return;
     const chunk = this.encode(event);
     for (const controller of this.controllers.keys()) {
       try {
+        // A failed reader reconnects and reloads authoritative history. Never
+        // discard individual deltas and leave a silently incomplete transcript.
+        if ((controller.desiredSize ?? 0) < streamStrategy.size(chunk)) {
+          controller.error(new Error("Event stream backlog exceeded"));
+          this.remove(controller);
+          continue;
+        }
         controller.enqueue(chunk);
         this.debug?.(`write:${event.type}`);
       } catch {

@@ -446,3 +446,41 @@ test("a cachedThreadById miss pages onward until the thread is found", async () 
   expect(response.status).toBe(204);
   expect(calls).toBeGreaterThanOrEqual(2);
 });
+
+test("a session beyond page one loads its details and messages and shares completed turns", async () => {
+  let turns = 0;
+  const client = S.promptClient({
+    boundedThreadListPage: async ({ cursor }: { cursor?: string }) => ({
+      page: cursor
+        ? { threads: [S.forkThread({ id: "older" })] }
+        : { threads: [S.forkThread()], nextCursor: "c1" },
+      reads: {},
+    }),
+    threadCompletedTurns: async () => {
+      turns++;
+      return [];
+    },
+    callRemoteProcedure: async () => ({}),
+    threadRuntimeItemsPage: async () => ({
+      items: [
+        {
+          id: "entry",
+          type: "user_message",
+          state: "completed",
+          streams: {},
+          payload: { content: [] },
+        },
+      ],
+      nextCursor: null,
+    }),
+  });
+  const { value } = S.router(client);
+  const url = "http://poracode.invalid/api/session/ses_older";
+  const page = await value.handle(new Request(url + "/message"));
+  expect((await page.json()).data).toMatchObject([{ id: "msg_entry" }]);
+  expect((await (await value.handle(new Request(url))).json()).data.id).toBe("ses_older");
+  expect((await (await value.handle(new Request(url + "/message/msg_entry"))).json()).data.id).toBe(
+    "msg_entry",
+  );
+  expect(turns).toBe(1);
+});

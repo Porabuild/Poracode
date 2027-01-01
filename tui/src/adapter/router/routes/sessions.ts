@@ -57,7 +57,7 @@ export async function handleSessionRoutes({
     isSubAgentItem,
     presentationOf,
     isGuiThread,
-    guiThreads,
+
     statusListNow,
     isHiddenThread,
     visibleThread,
@@ -68,6 +68,12 @@ export async function handleSessionRoutes({
     encodeThreadCursor,
     decodeThreadCursor,
   } = ctx;
+
+  // Selection needs fresh host data, including sessions beyond the first picker page.
+  const readThread = async (rawId: string) => {
+    const thread = await ctx.findThreadById(rawId);
+    return thread && isGuiThread(thread, await statusListNow()) ? thread : undefined;
+  };
 
   if (path === "/api/session" && method === "GET") {
     const current = await resolveProject();
@@ -260,7 +266,7 @@ export async function handleSessionRoutes({
   const exportMatch = path.match(/^\/api\/experimental\/session\/([^/]+)\/export$/u);
   if (exportMatch && method === "GET") {
     const id = decodeURIComponent(exportMatch[1]!);
-    const remoteThread = (await guiThreads()).find((value) => value.id === threadId(id));
+    const remoteThread = await readThread(threadId(id));
     if (!remoteThread) return json({ error: "Unknown session" }, 404);
     return json({ data: await exportSession(id, remoteThread) });
   }
@@ -480,7 +486,7 @@ export async function handleSessionRoutes({
   const messageGetMatch = path.match(/^\/api\/session\/([^/]+)\/message\/([^/]+)$/u);
   if (messageGetMatch && method === "GET") {
     const id = decodeURIComponent(messageGetMatch[1]!);
-    const remoteThread = (await guiThreads()).find((value) => value.id === threadId(id));
+    const remoteThread = await readThread(threadId(id));
     if (!remoteThread)
       return json({ error: { code: "not_found", message: "Session not found" } }, 404);
     const items = (await listThreadItems(remoteThread.id)).filter((value) => !value.parentItemId);
@@ -494,15 +500,12 @@ export async function handleSessionRoutes({
   const messageMatch = path.match(/^\/api\/session\/([^/]+)\/message$/u);
   if (messageMatch && method === "GET") {
     const id = decodeURIComponent(messageMatch[1]!);
-    const remoteThreads = await guiThreads();
-    const remoteThread = remoteThreads.find((value) => value.id === threadId(id));
+    const remoteThread = await readThread(threadId(id));
     if (!remoteThread) {
       // A real thread wins; the virtual parse only applies when no thread
       // matches the decoded id.
       const subSession = parseSubSessionId(id);
-      const parent = subSession
-        ? remoteThreads.find((value) => value.id === subSession.threadId)
-        : undefined;
+      const parent = subSession ? await readThread(subSession.threadId) : undefined;
       if (!parent) return json({ data: [], cursor: { previous: null, next: null } });
       await input.setThreadInterests([parent.id]);
       const parentItems = await listThreadItems(parent.id);
@@ -520,21 +523,19 @@ export async function handleSessionRoutes({
     await input.setThreadInterests([threadId(id)]);
     // Completed turns carry the per-turn start/end times historyMessages
     // stamps onto each turn's footer; a failed walk degrades to latest-only.
-    const [, , , completedTurns] = await Promise.all([
+    const [, , , completedTurns, contextUsage] = await Promise.all([
       seedInbox(remoteThread.id),
       seedGoal(remoteThread.id),
       seedBackgroundTasks(remoteThread.id),
-      input.client.threadCompletedTurns(remoteThread.id).catch(() => []),
+      input.client.threadCompletedTurns(remoteThread.id).catch(() => undefined),
+      input.client.threadContextUsage?.(remoteThread.id)?.catch(() => null),
     ]);
     // Turns completed while the TUI was closed still need their anchors
     // finalized before checkpointRevert can restore them.
-    void reconcileCheckpoints(remoteThread.id);
+    void reconcileCheckpoints(remoteThread.id, completedTurns);
     // The bounded history page carries the persisted context-window
     // occupancy — emit it once on session load so the dock has a value
     // before the next live context.updated.
-    const contextUsage = await input.client
-      .threadContextUsage?.(remoteThread.id)
-      ?.catch(() => null);
     if (contextUsage?.usedTokens) {
       input.events.emit(
         openCodeEvent(
@@ -585,7 +586,7 @@ export async function handleSessionRoutes({
       // Subagent child items render inside their virtual subsession only.
       {
         includeItem: (item) => !item.parentItemId,
-        completedTurns,
+        ...(completedTurns ? { completedTurns } : {}),
       },
     );
     if (ctx.debug)
@@ -634,22 +635,18 @@ export async function handleSessionRoutes({
     }
     const id = threadId(sessionID);
     const currentProject = await resolveProject();
-    const remoteThreads = await guiThreads();
-    const remoteThread = remoteThreads.find((value) => value.id === id);
+    const remoteThread = await readThread(id);
     if (ctx.debug)
       void logAdapterDebug(input.bootstrap.home, {
         source: "session.get",
         threadIDLength: id.length,
-        remoteThreadCount: remoteThreads.length,
         found: Boolean(remoteThread),
       });
     if (!remoteThread) {
       // A real thread wins over the virtual-id parse — only fall through to
       // a subsession when no thread matches the decoded id.
       const subSession = parseSubSessionId(sessionID);
-      const parent = subSession
-        ? remoteThreads.find((value) => value.id === subSession.threadId)
-        : undefined;
+      const parent = subSession ? await readThread(subSession.threadId) : undefined;
       const item = parent
         ? (await listThreadItems(parent.id)).find(
             (value) => value.id === subSession?.itemId && isSubAgentItem(value),

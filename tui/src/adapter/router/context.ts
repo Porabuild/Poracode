@@ -17,7 +17,7 @@ import type {
 } from "@/shared/contracts";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
 import type { RemoteAgentStatuses, RemoteProject } from "@/shared/remote";
-import type { PersistedRuntimeItem } from "@/shared/ipc/schemas";
+import type { PersistedCompletedTurn, PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import type { PermissionOption } from "../permissions";
 import type { TuiBootstrap } from "../../bootstrap";
 import type { EventStreamHub, ThreadEventContext } from "../events";
@@ -200,7 +200,10 @@ export interface RouterContext {
     checkpointItemId: string | undefined,
     projectLocation: unknown,
   ) => Promise<void>;
-  reconcileCheckpoints: (rawThreadId: string) => Promise<number>;
+  reconcileCheckpoints: (
+    rawThreadId: string,
+    turns?: readonly PersistedCompletedTurn[],
+  ) => Promise<number>;
   scheduleCheckpointReconcile: (rawThreadId: string) => void;
 
   // shells.ts

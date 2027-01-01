@@ -221,3 +221,33 @@ test("a duplicate turn.started emits one session.execution.started", async () =>
     emitted.filter((e) => (e as { type?: string }).type === "session.execution.started"),
   ).toHaveLength(1);
 });
+
+test("refreshing a thread on a later page renames it without a false deletion", async () => {
+  let title = "Before";
+  const { events, value } = S.router(
+    S.promptClient({
+      boundedThreadListPage: async ({ cursor }: { cursor?: string }) => ({
+        page: cursor
+          ? { threads: [S.forkThread({ id: "older", title })] }
+          : { threads: [S.forkThread()], nextCursor: "c1" },
+        reads: {},
+      }),
+    }),
+  );
+  await value.handle(new Request("http://poracode.invalid/api/session/ses_older"));
+  const reader = events.subscribe().body!.getReader();
+  try {
+    await reader.read();
+    title = "After";
+    value.handleRemoteEvent({ type: "remote-threads-changed", threadIds: ["older"] });
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("session.renamed");
+    value.handleRemoteEvent({
+      type: "remote-threads-changed",
+      threadIds: ["older"],
+      deleted: true,
+    });
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("session.deleted");
+  } finally {
+    events.dispose();
+  }
+});

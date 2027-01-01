@@ -43,3 +43,19 @@ test("a renderer resize clears the screen, forces a full repaint, and requests a
     setup.renderer.destroy();
   }
 });
+
+test("startup budgets a frame for resize and falls back when a terminal omits its theme", async () => {
+  const { initialTheme, terminalTiming } =
+    await import("../../opencode/packages/tui/src/util/terminal-timing");
+  expect(terminalTiming.debounceDelay).toBeGreaterThan(0);
+  expect(terminalTiming.debounceDelay).toBeLessThanOrEqual(1000 / terminalTiming.targetFps);
+  expect(
+    await initialTheme({
+      waitForThemeMode: async (timeout) => {
+        expect(timeout).toBeLessThanOrEqual(100);
+        return null;
+      },
+    }),
+  ).toBe("dark");
+  expect(await initialTheme({ waitForThemeMode: async () => "light" })).toBe("light");
+});

@@ -496,3 +496,46 @@ describe("runtime history projection", () => {
     expect(page.cursor.next).toBeNull();
   });
 });
+
+test("projects a split turn only once, including across child-only pages", async () => {
+  let reads = 0;
+  const items: PersistedRuntimeItem[] = Array.from({ length: 120 }, (_, index) => ({
+    id: String(index),
+    type: index === 0 ? "user_message" : "assistant_message",
+    state: "completed",
+    get payload() {
+      reads++;
+      return { content: [{ kind: "text", text: "hello" }] };
+    },
+    streams: { assistant_text: "answer" },
+    ...(index >= 40 && index < 80 ? { parentItemId: "task" } : {}),
+  }));
+  const page = await historyMessagePage(
+    thread,
+    20,
+    undefined,
+    async (before = items.length, size) => ({
+      items: items.slice(before - size, before),
+      nextCursor: before > size ? before - size : null,
+    }),
+    { includeItem: (item) => !item.parentItemId },
+  );
+  expect(page.data.map((message) => message.id)).toEqual(["msg_1", "msg_0"]);
+  expect(reads).toBe(80);
+});
+
+test("rejects a repeated cursor even when the last page fills the request", async () => {
+  const item: PersistedRuntimeItem = {
+    id: "p",
+    type: "user_message",
+    state: "completed",
+    streams: {},
+    payload: { content: [] },
+  };
+  await expect(
+    historyMessagePage(thread, 2, undefined, async (before) => ({
+      items: [{ ...item, id: String(before) }],
+      nextCursor: 42,
+    })),
+  ).rejects.toThrow("cursor did not advance");
+});

@@ -14,6 +14,7 @@ import { ExitProvider, useExit } from "./context/exit"
 import { EpilogueProvider } from "./context/epilogue"
 import { epilogue, type SessionEpilogue } from "./util/presentation"
 import { Selection } from "./util/selection"
+import { initialTheme, terminalTiming } from "./util/terminal-timing"
 import {
   CliRenderEvents,
   createCliRenderer,
@@ -259,7 +260,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
     Effect.gen(function* () {
       const options = {
         externalOutputMode: "passthrough",
-        targetFps: 60,
+        ...terminalTiming,
         gatherStats: false,
         exitOnCtrlC: false,
         useKittyKeyboard: {},
@@ -322,7 +323,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
       )
       renderer.once("destroy", () => shutdown.openUnsafe())
       yield* Effect.tryPromise(async () => {
-        const mode = handoff?.mode ?? (await renderer.waitForThemeMode(1000)) ?? "dark"
+        const mode = handoff?.mode ?? (await initialTheme(renderer))
         if (renderer.isDestroyed) return
 
         await render(() => {

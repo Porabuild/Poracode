@@ -467,6 +467,7 @@ export function connectRemoteSocket(
     timer: ReturnType<typeof setTimeout>;
   }> = [];
   let stopped = false;
+  let cancelDelay: (() => void) | undefined;
 
   // `!command` dev shells opt into live PTY bytes per shell — high-volume
   // frames only stream to clients that sent `terminal-watch`. Re-sent after
@@ -530,21 +531,30 @@ export function connectRemoteSocket(
         const url = client.websocketUrl(ticket, seen.get("loopback") ?? null, {
           threadItemInterests: interests,
         });
-        const websocket = tlsPin
-          ? createPinnedWebSocket(
-              url,
-              await probePinnedCertificate(tlsPin.endpoint, tlsPin.fingerprint),
-            )
+        const certificate = tlsPin
+          ? await probePinnedCertificate(tlsPin.endpoint, tlsPin.fingerprint)
+          : undefined;
+        if (stopped) break;
+        const websocket = certificate
+          ? createPinnedWebSocket(url, certificate)
           : new WebSocket(url);
         socket = websocket;
         await new Promise<void>((resolve) => {
-          websocket.onopen = () => resolve();
-          websocket.onerror = () => resolve();
+          const timer = setTimeout(() => {
+            websocket.close();
+            resolve();
+          }, REMOTE_SOCKET_POLICY.connectTimeoutMs);
+          const finish = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          websocket.onopen = finish;
+          websocket.onerror = finish;
+          websocket.onclose = finish;
         });
-        if (websocket.readyState !== WebSocket.OPEN) {
-          websocket.close();
+        if (stopped) break;
+        if (websocket.readyState !== WebSocket.OPEN)
           throw new Error("Poracode event socket failed to open");
-        }
         reconnect.reset();
         publishInterests(websocket);
         const health = new RemoteSocketHealthMonitor<WebSocket>({
@@ -561,10 +571,12 @@ export function connectRemoteSocket(
         let resyncIssued = false;
         await new Promise<void>((resolve) => {
           websocket.onmessage = (message) => {
+            if (stopped || resyncIssued || socket !== websocket) return;
             const parsed = client.tryParseSocketMessage(String(message.data));
             if (!parsed) {
               onFrame?.({ type: "invalid", hasSequence: false, omittedRuntimeThreadCount: 0 });
               seen.clear();
+              resyncIssued = true;
               onResync();
               websocket.close();
               return;
@@ -620,14 +632,23 @@ export function connectRemoteSocket(
         health.reset();
         if (!stopped && !resyncIssued) onResync();
       } catch (error) {
-        socket = undefined;
         if (error instanceof RemoteTlsPinError) {
           stopped = true;
           onTransportError?.(error);
         }
+      } finally {
+        socket?.close();
+        socket = undefined;
       }
       if (stopped) break;
-      await new Promise((resolve) => setTimeout(resolve, reconnect.nextDelay()));
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, reconnect.nextDelay());
+        cancelDelay = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      cancelDelay = undefined;
     }
   };
 
@@ -638,6 +659,9 @@ export function connectRemoteSocket(
     unwatchTerminal,
     dispose() {
       stopped = true;
+      cancelDelay?.();
+      watchedTerminals.clear();
+      terminalListeners.clear();
       interestWaiters.forEach((waiter) => {
         clearTimeout(waiter.timer);
         waiter.reject(
