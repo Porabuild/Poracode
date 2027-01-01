@@ -1,0 +1,163 @@
+namespace shell_desktop
+
+priv struct UpdateAsset {
+    version:str=""
+    name:str=""
+    size:u64=0
+    sha512:str=""
+}
+
+priv fn decimal_id(value:str)->bool {
+    if value.is_empty() {return false}
+    for i in 0..value.len() {if !is_ascii_digit(value.byte(i)) {return false}}
+    true
+}
+
+/// Compare numeric identifiers by length then bytes, without rounding large
+/// nightly timestamps. A release takes precedence over its own prerelease.
+priv fn release_ids(version:str)->Option<Vec<str>> {
+    if version.len()<5 || version.len()>128 {return .None}
+    let parts=version.split("+")
+    if parts.len()>2 {return .None}
+    for i in 0..version.len() {
+        let b=version.byte(i)
+        if b!=43 && !is_semver_suffix_byte(b) {return .None}
+    }
+    if parts.len()==2 {
+        for id in parts[1].split(".") {if id.is_empty() {return .None}}
+    }
+    let base=parts[0]
+    let dash=base.find("-")??base.len()
+    let ids:Vec<str>=[]
+    for id in base[0..dash].clone().split(".") {
+        if !decimal_id(id) || (id.len()>1 && id.starts_with("0")) {return .None}
+        ids.push(id.clone())
+    }
+    if ids.len()!=3 {return .None}
+    if dash<base.len() {
+        for id in base[dash+1..base.len()].clone().split(".") {
+            if id.is_empty() || (decimal_id(id) && id.len()>1 && id.starts_with("0")) {return .None}
+            ids.push(id.clone())
+        }
+    }
+    .Some(move ids)
+}
+
+priv fn newer_release(candidate:str,current:str,nightly:bool)->bool {
+    let .Some(a)=release_ids(candidate) else {return false}
+    let .Some(b)=release_ids(current) else {return false}
+    if nightly {
+        if a.len()<5 || a[3]!="nightly" || !decimal_id(a[4]) {return false}
+    } else if a.len()!=3 {return false}
+    for i in 0..std.num.min(a.len(),b.len()) {
+        if a[i]==b[i] {continue}
+        let x=decimal_id(a[i])
+        let y=decimal_id(b[i])
+        if x!=y {return y}
+        if x && a[i].len()!=b[i].len() {return a[i].len()>b[i].len()}
+        return std.text.cmp(a[i],b[i])==.Greater
+    }
+    if a.len()==3 || b.len()==3 {return a.len()<b.len()}
+    a.len()>b.len()
+}
+
+priv fn manifest_filename(platform:str,arch:str,nightly:bool)->str {
+    let stem=if nightly {"nightly"} else {"latest"}
+    if platform=="darwin" {return "$stem-mac.yml"}
+    if platform=="win32" {return "$stem.yml"}
+    if arch=="arm64" {return "$stem-linux-arm64.yml"}
+    "$stem-linux.yml"
+}
+
+priv fn release_component(name:str)->bool {
+    if name.is_empty() || name.len()>255 || name.starts_with(".") || name.contains("..") {return false}
+    for i in 0..name.len() {
+        let b=name.byte(i)
+        if !is_semver_suffix_byte(b) && b!=95 && b!=43 {return false}
+    }
+    true
+}
+
+/// Only a directory URL is configurable. Never follow a manifest-provided
+/// origin, absolute path, query, encoded separator or curl glob.
+priv fn update_origin(url:str,override_set:bool)->bool {
+    if url.len()>2048 {return false}
+    let tls=url.starts_with("https://")
+    if !tls && (!override_set || !url.starts_with("http://")) {return false}
+    let start=if tls {8u64} else {7u64}
+    let parts=url[start..url.len()].clone().split("/")
+    if parts.is_empty() {return false}
+    let host=parts[0].split(":")
+    if host.is_empty() || host.len()>2 || !release_component(host[0]) {return false}
+    if !tls && host[0]!="localhost" && host[0]!="127.0.0.1" {return false}
+    if host.len()==2 {
+        let .Some(port)=parse_u64_strict(host[1]) else {return false}
+        if port==0 || port>65535 {return false}
+    }
+    for i in 1..parts.len() {
+        if !parts[i].is_empty() && !release_component(parts[i]) {return false}
+    }
+    true
+}
+
+priv fn matches_asset(name:str,platform:str,arch:str)->bool {
+    if arch!="arm64" && arch!="x64" {return false}
+    if platform=="darwin" {return name.ends_with("-$arch.zip") || name.ends_with("-universal.zip")}
+    if platform=="win32" {return name.ends_with("-$arch.exe")}
+    platform=="linux" && (name.ends_with("-$arch.AppImage") ||
+        (arch=="x64" && name.ends_with("-x86_64.AppImage")))
+}
+
+priv fn release_scalar(value:str)->str {
+    let s=value.trim()
+    if s.len()>=2 && ((s.starts_with("'") && s.ends_with("'")) || (s.starts_with("\"") && s.ends_with("\""))) {
+        return s[1..s.len()-1].clone()
+    }
+    s.clone()
+}
+
+/// The bounded, flat electron-builder YAML subset. Never pair a files[].url
+/// with the top-level sha512 (which belongs to the first architecture).
+priv fn read_manifest(text:str,platform:str,arch:str)->Option<UpdateAsset> {
+    if text.len()>65536 {return .None}
+    let asset=UpdateAsset {}
+    let files=false
+    let selected=false
+    let seen=false
+    for raw in text.split("\n") {
+        let line=raw.trim()
+        if line.is_empty() || line.starts_with("#") {continue}
+        if !raw.starts_with(" ") {
+            selected=false
+            files=line=="files:"
+            if files {
+                if seen {return .None}
+                seen=true
+            } else if line.starts_with("version:") {
+                if !asset.version.is_empty() {return .None}
+                asset.version=release_scalar(line[8..line.len()].clone())
+                if release_ids(asset.version).is_none() {return .None}
+            }
+        } else if files && line.starts_with("-") {
+            if !line.starts_with("- url:") {return .None}
+            let name=release_scalar(line[6..line.len()].clone())
+            if !release_component(name) {return .None}
+            selected=matches_asset(name,platform,arch)
+            if selected {
+                if !asset.name.is_empty() {return .None}
+                asset.name=move name
+            }
+        } else if selected && line.starts_with("sha512:") {
+            if !asset.sha512.is_empty() {return .None}
+            asset.sha512=release_scalar(line[7..line.len()].clone())
+            let .Ok(hash)=try std.enc.base64_decode_vec(asset.sha512,.Standard) else {return .None}
+            if hash.len()!=64 || std.enc.base64_str(hash.view_of(),.Standard)!=asset.sha512 {return .None}
+        } else if selected && line.starts_with("size:") {
+            if asset.size!=0 {return .None}
+            asset.size=parse_u64_strict(release_scalar(line[5..line.len()].clone()))??0u64
+            if asset.size==0 || asset.size>2147483648 {return .None}
+        }
+    }
+    if asset.version.is_empty() || asset.name.is_empty() || asset.sha512.is_empty() || asset.size==0 {return .None}
+    .Some(move asset)
+}

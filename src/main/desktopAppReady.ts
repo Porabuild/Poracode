@@ -72,7 +72,15 @@ import {
   PROBE_REMOTE_RUNTIME_SCRIPT,
 } from "@/shared/sshRemoteScripts";
 
+export function prepareDesktopUpdate() {
+  desktopApp.isQuitting = true;
+  // dispose closes stdin immediately and joins the same bounded retirement
+  // promise used by before-quit. Do not wait for an arbitrary grace delay.
+  return desktopApp.bloodFrontend?.dispose();
+}
+
 export interface LaunchManagedBloodFrontendDeps {
+  readonly autoUpdater?: AutoUpdaterController;
   readonly preference?: DesktopFrontendPreference;
   readonly bloodFrontend: Pick<DesktopBloodFrontend, "launch" | "recordFallback">;
   readonly backendHost: {
@@ -122,6 +130,21 @@ export async function launchManagedBloodFrontend(
     ownerLease: deps.ownerLease,
     rootDir: deps.rootDir,
     channel: deps.channel,
+    appVersion: app.getVersion(),
+    ...(deps.autoUpdater ? { getUpdateStatus: deps.autoUpdater.getStatus } : {}),
+    onUpdateAction: (action) => {
+      const updater = deps.autoUpdater;
+      if (!updater || deps.isQuitting()) return;
+      const phase = updater.getStatus()?.type;
+      if (action === "install") {
+        if (phase === "downloaded") updater.installUpdate();
+        return;
+      }
+      if (action === "download" && phase !== "update-available") return;
+      void (action === "check" ? updater.checkForUpdate() : updater.startUpdateDownload()).catch(
+        (error) => captureMainException(error, { "poracode.feature_area": "updates" }),
+      );
+    },
     pairingUrl,
     ...(deps.preference ? { preference: deps.preference } : {}),
     showOnReady: deps.showOnReady,
@@ -261,6 +284,8 @@ export async function startDesktopApp(): Promise<void> {
       ({ createAutoUpdaterController }) => {
         const controller = createAutoUpdaterController(
           (status) => {
+            desktopApp.bloodFrontend?.sendUpdateStatus(status);
+            if (status.type !== "downloading") desktopApp.tray?.refreshMenu();
             desktopApp.mainWindow?.webContents.send(IPC_EVENT_CHANNELS.updateStatus, status);
             void backendHost.callService("updateStatusChanged", {
               status: status as RemoteHostUpdateStatus,
@@ -269,9 +294,7 @@ export async function startDesktopApp(): Promise<void> {
           channel,
           isDev,
           captureMainException,
-          () => {
-            desktopApp.isQuitting = true;
-          },
+          prepareDesktopUpdate,
         );
         autoUpdaterController = controller;
         return controller;
@@ -401,7 +424,13 @@ export async function startDesktopApp(): Promise<void> {
     openElectronStartupWindow();
   }
 
-  await createDesktopTray(backend.trayFeed);
+  await createDesktopTray(
+    backend.trayFeed,
+    autoUpdater,
+    bloodFrontend?.shouldLaunch()
+      ? { resources: resourcesDir, setting: shell.initialSettings.locale }
+      : undefined,
+  );
 
   const hookDebugOn =
     Boolean(process.env.PORACODE_HOOK_DEBUG) && process.env.PORACODE_HOOK_DEBUG !== "0";
@@ -432,6 +461,7 @@ export async function startDesktopApp(): Promise<void> {
   if (bloodFrontend?.shouldLaunch() && !desktopApp.isQuitting) {
     await launchManagedBloodFrontend({
       preference: frontendPreference,
+      autoUpdater,
       bloodFrontend,
       backendHost,
       ownerLease,

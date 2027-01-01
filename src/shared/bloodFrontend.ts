@@ -69,10 +69,34 @@ export const bloodFrontendReadyMessageSchema = z.object({
 });
 export type BloodFrontendReadyMessage = z.infer<typeof bloodFrontendReadyMessageSchema>;
 
+export const bloodFrontendUpdateActionSchema = z.strictObject({
+  type: z.literal("updateAction"),
+  action: z.enum(["check", "download", "install"]),
+});
+
+const statusSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("checking") }),
+  z.object({ type: z.literal("update-not-available") }),
+  z.object({ type: z.literal("update-available"), version: z.string().min(1) }),
+  z.object({ type: z.literal("downloaded"), version: z.string().min(1) }),
+  z.object({
+    type: z.literal("downloading"),
+    percent: z.number(),
+    bytesPerSecond: z.number(),
+    transferred: z.number(),
+    total: z.number(),
+  }),
+  z.object({ type: z.literal("error"), messageKey: z.string().default("update.operationFailed") }),
+]);
+
 export const bloodFrontendCommandSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("bootstrap"),
     protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
+    appVersion: z.string().min(1).optional(),
+    electronVersion: z.string().min(1).optional(),
+    channel: z.enum(["stable", "nightly"]).optional(),
+    updateStatus: statusSchema.optional(),
     // Additive in v1. The delegated child can project only its own desktop
     // status onto settings. Older clients ignore unknown bootstrap fields.
     experimentalRuntime: z
@@ -100,6 +124,7 @@ export const bloodFrontendCommandSchema = z.discriminatedUnion("type", [
         );
       }),
   }),
+  z.object({ type: z.literal("updateStatus"), status: statusSchema }),
   z.object({
     type: z.literal("focus"),
   }),

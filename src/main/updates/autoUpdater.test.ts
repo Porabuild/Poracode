@@ -73,6 +73,23 @@ describe("createAutoUpdaterController", () => {
     vi.useRealTimers();
   });
 
+  it("waits exactly once for the delegated window to close", async () => {
+    const retirement = Promise.withResolvers<void>();
+    const controller = createAutoUpdaterController(
+      vi.fn(),
+      "stable",
+      false,
+      vi.fn(),
+      () => retirement.promise,
+    );
+    controller.installUpdate();
+    controller.installUpdate();
+    expect(autoUpdaterMock.quitAndInstall).not.toHaveBeenCalled();
+    retirement.resolve();
+    await retirement.promise;
+    expect(autoUpdaterMock.quitAndInstall).toHaveBeenCalledOnce();
+  });
+
   it("runs the install hook before quitAndInstall", () => {
     const beforeInstall = vi.fn<() => void>();
     const controller = createAutoUpdaterController(

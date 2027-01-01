@@ -346,6 +346,8 @@ priv fn drain_managed_stdin_lines(
             let text = std.text.from_utf8_slice(pending[start..end]) ?? ""
             if parse_managed_control_command(text) is .Some(cmd) {
                 if !emit_managed_command(window, out, cmd) { return false }
+            } else if command_object(text) && (update_line(text)??.None) is .Some(next) {
+                if !emit(window,out,Delivery {epoch:0,serial:0,status:0,update:.Some(move next)}) {return false}
             }
         }
         start = pos + 1

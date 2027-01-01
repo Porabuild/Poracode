@@ -1,0 +1,162 @@
+namespace shell_desktop
+
+/// Only the worker accesses open stages. The main thread takes the armed
+/// stage after joining the worker and retiring the local host and lease.
+pub shareable extern service UpdateFiles {
+    fn bundled()->u32 = "pc_update_bundled"
+    fn open(test_only:u32)->u64 = "pc_update_open"
+    fn write(handle:u64,bytes:[u8])->u32 = "pc_update_write"
+    fn verify(handle:u64,mut hash:[u8])->u32 = "pc_update_verify"
+    fn prepare(handle:u64)->u32 = "pc_update_prepare"
+    fn close(handle:u64) = "pc_update_close"
+    fn arm(handle:u64) = "pc_update_arm"
+    fn finish(restart:u32)->u32 = "pc_update_finish"
+}
+
+priv struct UpdateSource {
+    arch:str
+    nightly:bool
+    override_url:str
+    bundled:bool
+    executable:str
+    environment:Vec<str>
+}
+
+priv struct UpdateStream {
+    window:u64
+    out:std.sync.Channel<Delivery>
+    stopped:std.sync.Mutex<bool>
+}
+
+priv struct Transfer {
+    status:u64=0
+    data:str=""
+    stage:u64=0
+    transient:bool=false
+}
+
+priv fn update_send(stream:UpdateStream,move value:state.UpdateState)->bool needs {Wake} {
+    let msg=Delivery {epoch:0,serial:0,status:0,update:.Some(move value)}
+    if stream.window==0 {return stream.out.try_send(move msg).is_ok()}
+    emit(stream.window,stream.out,move msg)
+}
+
+priv fn progress_event(stream:UpdateStream,n:u64,total:u64,elapsed:u64)->bool needs {Wake} {
+    update_send(stream,state.UpdateState {phase:"downloading",transferred:.Some(n),total,
+        download_percent:100.0*n.to_f64()/total.to_f64(),bytes_per_second:n*1000/std.num.max(1u64,elapsed)})
+}
+
+priv fn stopped(stream:UpdateStream)->bool {
+    stream.stopped.with {mut flag=>flag}
+}
+
+priv fn curl_command(source:UpdateSource,url:str,limit:u64,artifact:bool)->std.sys.Command {
+    let cmd=std.sys.command(source.executable)
+    let local=url.starts_with("http://")
+    cmd.args=["--disable","--silent","--fail","--globoff","--proto",if local {"=http"} else {"=https"},
+        "--proto-redir","=https","--connect-timeout","10","--max-time",if artifact {"1800"} else {"30"},
+        "--speed-limit","1","--speed-time","20","--max-filesize","$limit","--write-out","%{http_code}",
+        "--user-agent","Poracode/$APP_VERSION"]
+    if local {
+        cmd.args.push("--noproxy")
+        cmd.args.push("*")
+    } else {
+        cmd.args.push("--location")
+        cmd.args.push("--max-redirs")
+        cmd.args.push("5")
+    }
+    cmd.args.push(url.clone())
+    cmd.env=.Some(source.environment.clone())
+    move cmd
+}
+
+/// Drain a bounded metadata response or stream straight into a private file.
+/// curl appends exactly three status bytes. Never hash or install that suffix.
+priv fn transfer_once(source:UpdateSource,stream:UpdateStream,url:str,limit:u64,artifact:bool)->Transfer
+    needs {UpdateFiles,Wake,std.sys.Process,std.sys.Clock} {
+    let stage=if artifact {UpdateFiles.open(if source.bundled {0u32} else {1u32})} else {0u64}
+    if artifact && stage==0 {return Transfer {}}
+    let transfer=read_transfer(source,stream,url,limit,stage)
+    if stage!=0 && transfer.stage==0 {UpdateFiles.close(stage)}
+    move transfer
+}
+
+priv fn read_transfer(source:UpdateSource,stream:UpdateStream,url:str,limit:u64,stage:u64)->Transfer
+    needs {UpdateFiles,Wake,std.sys.Process,std.sys.Clock} {
+    let cmd=curl_command(source,url,limit,stage!=0)
+    let opts=std.sys.SpawnOptions.piped()
+    opts.stderr=.Null
+    let .Ok(child)=try std.sys.spawn_io(cmd,opts) else {return Transfer {}}
+    child.close_stdin()
+    let bytes=std.bytes.Bytes.new()
+    let suffix=std.bytes.Bytes.new()
+    let first=std.bytes.Bytes.new()
+    let count=0u64
+    let start=std.sys.Clock.now()/1000000
+    let last=start
+    let eof=false
+    while !stopped(stream) {
+        let n=child.read_stdout_within(mut bytes,100000000) catch {
+            std.sys.IoError {kind,..}=>{
+                if kind is .TimedOut {continue}
+                break
+            }
+        }
+        if n==0 {eof=true;break}
+        if count+n>limit+3 {break}
+        if stage!=0 {
+            // With --fail an HTTP error has no body, only the status.
+            if count<3 {first.push_bytes(bytes.view_of()[0..std.num.min(n,3-count)])}
+            let body=std.num.min(n,limit.saturating_sub(count))
+            if body>0 && UpdateFiles.write(stage,bytes.view_of()[0..body])!=1 {break}
+            if n>body {suffix.push_bytes(bytes.view_of()[body..n])}
+            bytes.clear()
+            let now=std.sys.Clock.now()/1000000
+            if now>=last+100 || (count<limit && count+n>=limit) {
+                if !progress_event(stream,std.num.min(count+n,limit),limit,now-start) {break}
+                last=now
+            }
+        }
+        count+=n
+    }
+    if !eof || (child.wait_within(2000000000)??.None).is_none() {
+        std.sys.IoChild.abort(move child)
+        return Transfer {}
+    }
+    let .Ok(.Code(code))=try std.sys.IoChild.wait(move child) else {return Transfer {}}
+    if code!=0 && code!=22 {
+        return Transfer {transient:code==6 || code==7 || code==18 || code==28 || code==52 || code==55 || code==56}
+    }
+    if stage!=0 {
+        if code==22 {
+            let status=parse_u64_strict(first.to_str()??"")??0u64
+            return Transfer {status,transient:is_transient_http_status(status)}
+        }
+        if count!=limit+3 || (suffix.to_str()??"")!="200" {return Transfer {}}
+        return Transfer {status:200,stage}
+    }
+    let .Ok(text)=try bytes.to_str() else {return Transfer {}}
+    if text.len()<3 {return Transfer {}}
+    let end=text.len()-3
+    let status=parse_u64_strict(text[end..text.len()].clone())??0u64
+    Transfer {status,transient:is_transient_http_status(status),data:text[0..end].clone()}
+}
+
+priv fn fetch_update(source:UpdateSource,stream:UpdateStream,url:str,limit:u64,artifact:bool)->Transfer
+    needs {UpdateFiles,Wake,std.sys.Process,std.sys.Clock} {
+    for attempt in 0..3 {
+        for _tick in 0..(attempt*5) {
+            if stopped(stream) {return Transfer {}}
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        if stopped(stream) {return Transfer {}}
+        let result=transfer_once(source,stream,url,limit,artifact)
+        if !result.transient || attempt==2 {return move result}
+    }
+    Transfer {}
+}
+
+priv fn verified_stage(stage:u64,expected:str)->bool needs {UpdateFiles} {
+    let digest=[0u8;64]
+    stage!=0 && UpdateFiles.verify(stage,mut digest)==1 && std.enc.base64_str(digest,.Standard)==expected
+}

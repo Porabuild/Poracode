@@ -1,0 +1,125 @@
+namespace shell_desktop
+
+priv const UPDATE_RESTART:u8=77
+priv const RELEASE_ROOT:str="https://github.com/Porabuild/Poracode/releases"
+priv const NIGHTLY_INDEX:str="https://api.github.com/repos/Porabuild/Poracode/releases?per_page=10"
+
+priv struct StagedUpdate {
+    handle:u64=0
+    version:str=""
+    digest:str=""
+}
+
+priv fn nightly_tag(text:str)->str fails {std.json.Bad} {
+    let list=std.json.Cursor.new(text)
+    let latest=""
+    while list.next_elem()? is .Some(row) {
+        if row.field("draft")?.as_bool()? || !row.field("prerelease")?.as_bool()? {continue}
+        let tag=row.field("tag_name")?.as_str()?
+        if !tag.starts_with("v") || !tag.contains("-nightly.") {continue}
+        let candidate=tag[1..tag.len()].clone()
+        if newer_release(candidate,if latest.is_empty() {"0.0.0"} else {latest},true) {
+            latest=move candidate
+        }
+    }
+    move latest
+}
+
+priv fn update_failure(reply:Transfer)->str {
+    if reply.transient {"update.serviceUnavailable"} else {"update.operationFailed"}
+}
+
+/// Preserve a known-good stage until its replacement has passed both the
+/// manifest digest and the OS packaging checks.
+priv fn check_release(source:UpdateSource,stream:UpdateStream,mut staged:StagedUpdate)->str
+    needs {UpdateFiles,Wake,std.sys.Clock,std.sys.Process} {
+    let custom=!source.override_url.is_empty()
+    if !source.bundled && !custom {return "update.devUnavailable"}
+    let root=source.override_url.clone()
+    let tag=""
+    if !custom {
+        root="$RELEASE_ROOT/latest/download"
+        if source.nightly {
+            let index=fetch_update(source,stream,NIGHTLY_INDEX,2097152,false)
+            if index.status!=200 {return update_failure(index)}
+            let .Ok(version)=try nightly_tag(index.data) else {return "update.operationFailed"}
+            if version.is_empty() {return ""}
+            tag=move version
+            root="$RELEASE_ROOT/download/v$tag"
+        }
+    }
+    if !update_origin(root,custom) {return "update.operationFailed"}
+    if !root.ends_with("/") {root.push("/")}
+    let platform=host_platform()
+    let filename=manifest_filename(platform,source.arch,source.nightly)
+    let reply=fetch_update(source,stream,"$root$filename",65536,false)
+    if source.nightly && reply.status==404 {return ""}
+    if reply.status!=200 {return update_failure(reply)}
+    let .Some(asset)=read_manifest(reply.data,platform,source.arch) else {return "update.operationFailed"}
+    if !tag.is_empty() && asset.version!=tag {return "update.operationFailed"}
+    let current=if staged.handle!=0 {staged.version} else {APP_VERSION}
+    if !newer_release(asset.version,current,source.nightly) {return ""}
+    if !update_send(stream,state.UpdateState {phase:"update_available",version:asset.version.clone()}) ||
+        !update_send(stream,state.UpdateState {phase:"downloading",version:asset.version.clone()}) {return ""}
+    if !custom {root="$RELEASE_ROOT/download/v${asset.version}/"}
+    let download=fetch_update(source,stream,"$root${asset.name}",asset.size,true)
+    if download.stage==0 {return update_failure(download)}
+    if stopped(stream) || !verified_stage(download.stage,asset.sha512) || UpdateFiles.prepare(download.stage)!=1 {
+        UpdateFiles.close(download.stage)
+        return "update.operationFailed"
+    }
+    if staged.handle!=0 {UpdateFiles.close(staged.handle)}
+    staged=StagedUpdate {handle:download.stage,version:asset.version.clone(),digest:asset.sha512.clone()}
+    ""
+}
+
+priv fn update_worker(source:UpdateSource,jobs:std.sync.Channel<str>,stream:UpdateStream)
+    needs {UpdateFiles,Wake,std.sys.Clock,std.sys.Process} {
+    let staged=StagedUpdate {}
+    loop {
+        let .Ok(job)=try jobs.recv() else {break}
+        if stopped(stream) {break}
+        if job=="install" {
+            if source.bundled && verified_stage(staged.handle,staged.digest) {
+                UpdateFiles.arm(staged.handle)
+                let _=update_send(stream,state.UpdateState {phase:"installing"})
+                return
+            }
+            if staged.handle!=0 {UpdateFiles.close(staged.handle)}
+            staged=StagedUpdate {}
+            let key=if source.bundled {"update.operationFailed"} else {"update.devUnavailable"}
+            let _=update_send(stream,state.UpdateState {phase:"error",error_key:key})
+            continue
+        }
+        let error=check_release(source,stream,mut staged)
+        if stopped(stream) {break}
+        let result=if staged.handle!=0 {state.UpdateState {phase:"downloaded",version:staged.version.clone()}}
+            else if error.is_empty() {state.UpdateState {phase:"not_available"}}
+            else {state.UpdateState {phase:"error",error_key:move error}}
+        if !update_send(stream,move result) {break}
+    }
+    if staged.handle!=0 {
+        if source.bundled && verified_stage(staged.handle,staged.digest) {UpdateFiles.arm(staged.handle)}
+        else {UpdateFiles.close(staged.handle)}
+    }
+}
+
+/// A zero deadline disables polling in delegated, dry-run and unbundled
+/// sessions. Coalesce user requests and scheduled checks before enqueueing.
+priv fn update_tick(mut u:state.UpdateState,mut due:u64,now:u64,jobs:std.sync.Channel<str>,
+    delegated:bool,ready:bool,dry:bool)->bool needs {std.sys.Stdio} {
+    if delegated && !ready {return false}
+    let scheduled=due!=0 && now>=due
+    if scheduled {due=now+3600000}
+    let request=std.mem.replace(mut u.pending,"")
+    if !scheduled && request.is_empty() {return false}
+    if u.phase=="checking" || u.phase=="downloading" || u.phase=="installing" {return false}
+    if !request.is_empty() && request!=u.action() {return false}
+    if request.is_empty() {request="check"}
+    let sent=if delegated {(try std.sys.Stdio.write_out(managed_action(request))).is_ok()}
+        else {!dry && jobs.try_send(request.clone()).is_ok()}
+    if !sent {project_update(mut u,state.UpdateState {phase:"error",error_key:"update.operationFailed"})}
+    else if request=="check" {project_update(mut u,state.UpdateState {phase:"checking"})}
+    else if request=="install" {u.phase="installing"}
+    true
+}

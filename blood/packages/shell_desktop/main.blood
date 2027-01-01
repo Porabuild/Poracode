@@ -1,7 +1,7 @@
 namespace shell_desktop
 
 priv fn launch() -> u8
-    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks, ManagedStdin }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks, ManagedStdin, UpdateFiles }
     fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
     let args = std.os.args()
     let platform = host_platform()
@@ -47,6 +47,10 @@ priv fn launch() -> u8
     if !model.releases.replace(releases) { fail .Install }
     model.releases.boot(APP_VERSION,"")
     model.feedback_ui.app_version = APP_VERSION
+    model.updates.app_version=APP_VERSION
+    if APP_VERSION.contains("-nightly.") || std.sys.Env.var("PORACODE_CHANNEL")==.Some("nightly") {
+        model.updates.channel="nightly"
+    }
     if model.remote_session {
         let stamp=std.num.max(0i64,std.sys.Clock.wall().ns/1000000).to_u64()
         model.news.load("","",stamp,(stamp&4294967295).to_u32())
@@ -86,6 +90,7 @@ priv fn launch() -> u8
         if std.sys.Env.var("PORACODE_OWNER_GENERATION") is .Some(expected) && expected != cfg.owner_generation { fail .Admission }
         let boot = managed_bootstrap(cfg.parent_pid)?
         let link = parse_managed_bootstrap(boot.line)?
+        managed_updates(mut model.updates,boot.line,cfg.channel)?
         model.managed = true
         model.remote_session = false
         apply_local_home_location(mut model, platform)
@@ -148,8 +153,8 @@ priv fn refused(message: str) -> u8 needs { std.sys.Stdio, std.sys.Env } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.PoolTasks, ManagedStdin } {
-        launch() catch {
+    provide { std.sys.Host, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.PoolTasks, ManagedStdin, UpdateFiles } {
+        let status=launch() catch {
             Startup.AlreadyOwned => refused(describe_single_instance_refusal(
                 std.sys.Env.var("PORACODE_BASE_DIR") ?? "", .None, false
             ))
@@ -172,5 +177,10 @@ pub fn main() -> u8 {
             transport_native.Failure.Random => refused("Desktop connection failed.")
             protocol.InvalidLink { .. } => refused("Invalid host endpoint.")
         }
+        // launch has now joined all workers and released the host owner.
+        if UpdateFiles.finish(if status==UPDATE_RESTART {1u32} else if status==0 {0u32} else {2u32})!=1 {
+            return refused("The update operation failed.")
+        }
+        if status==UPDATE_RESTART {0u8} else {status}
     }
 }

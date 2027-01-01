@@ -355,3 +355,17 @@ test "desktop tray device shutdown drains accepted local writes after the reply 
         assert jobs.len()==0
     }
 }
+
+test "desktop tray routes only the current update action and rejects stale versions" {
+    let m=ui_app.new(.Desktop,true)
+    let t=Tray {owned:true,generation:2}
+    let label=tray_update_label(m)
+    assert label=="Check for Updates…"
+    t.menu=tray_model(m.connection.workspace,false,"",false,label)
+    assert tray_activate(t,mut m,2,4)==TRAY_SHOW && m.updates.pending=="check"
+    m.updates=state.UpdateState {phase:"downloaded",version:"2.1.1"}
+    assert tray_activate(t,mut m,2,4)==0 && m.updates.pending.is_empty()
+    assert tray_update_label(m)=="Install Update v2.1.1"
+    t.menu=tray_model(m.connection.workspace,false,"",false,tray_update_label(m),true)
+    assert tray_activate(t,mut m,2,4)==TRAY_SHOW && m.updates.pending=="install"
+}

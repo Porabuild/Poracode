@@ -338,21 +338,8 @@ priv fn privacy_settings_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme
 }
 
 priv fn about_settings_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
-    let view=state.AboutUpdateView {}
-    let actions=state.AboutUpdateView.visible_actions(s.catalog)
     v.col("about",ui.Box {gap:8.0,w:.Fill}) {mut v=>
-        section_heading(s,mut v,"heading","About")
-        poraui.text(mut v,"version",view.app_version,t,poraui.Text {size:13.0,width:.Fill})
-        let progress=view.progress_label()
-        if !progress.is_empty() {
-            poraui.text(mut v,"progress",progress,t,poraui.Text {size:12.0,muted:true})
-        }
-        v.row("actions",ui.Box {gap:8.0,align:.Center}) {mut v=>
-            for i in 0..actions.len() {
-                let msg:Msg=if i==1 {.Options(.Support)} else {.Options(.Cancel)}
-                app_button(s,mut v,"act-$i",actions[i],t,poraui.Button {variant:.Secondary,size:.Sm},msg)
-            }
-        }
+        desktop_about(s,mut v,t)
     }
 }
 

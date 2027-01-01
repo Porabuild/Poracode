@@ -257,3 +257,19 @@ test "asset_dir resolves dist/desktop-blood directly and falls back to resources
         assert !std.sys.Fs.exists(local_path(prof_root, "host-root.json"))?
     }
 }
+
+test "managed updates project v1 bootstrap and live status without leaking the pairing URL" {
+    let u=state.UpdateState {}
+    managed_updates(mut u,"{\"type\":\"bootstrap\"}","stable")?
+    assert u.app_version==APP_VERSION && u.phase=="idle"
+    managed_updates(mut u,"{\"appVersion\":\"2.1.0\",\"channel\":\"nightly\",\"updateStatus\":{\"type\":\"checking\"}}","stable")?
+    assert u.app_version=="2.1.0" && u.channel=="nightly" && u.phase=="checking"
+    let .Some(next)=update_line("{\"type\":\"updateStatus\",\"status\":{\"type\":\"downloading\",\"percent\":42.7,\"total\":100,\"transferred\":43,\"bytesPerSecond\":88}}")? else {assert false;return}
+    project_update(mut u,move next)
+    assert u.phase=="downloading" && u.progress_label()=="43%" && u.bytes_per_second==88 && u.app_version=="2.1.0"
+    assert (try update_line("{\"type\":\"updateStatus\",\"status\":{\"type\":\"downloaded\"}}")).is_err()
+    for action in ["check","download","install"] {
+        assert managed_action(action)=="{\"type\":\"updateAction\",\"action\":\"$action\"}\n"
+    }
+    assert managed_action("quit").is_empty()
+}

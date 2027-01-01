@@ -29,7 +29,7 @@ vi.mock("electron", () => ({
   nativeImage: { createFromPath: vi.fn<() => void>() },
 }));
 
-const { launchManagedBloodFrontend } = await import("./desktopAppReady");
+const { launchManagedBloodFrontend, prepareDesktopUpdate } = await import("./desktopAppReady");
 
 type BootstrapCallFn = (
   procedure: "getManagedLoopbackBootstrap",
@@ -59,7 +59,17 @@ describe("launchManagedBloodFrontend", () => {
       pairingUrl: "http://127.0.0.1:41234/#token=loopback-secret",
     }));
 
+    const updater = {
+      initialize: vi.fn<() => void>(),
+      getStatus: vi.fn<import("./updates/autoUpdater").AutoUpdaterController["getStatus"]>(
+        () => null,
+      ),
+      checkForUpdate: vi.fn<() => Promise<void>>(async () => {}),
+      startUpdateDownload: vi.fn<() => Promise<void>>(async () => {}),
+      installUpdate: vi.fn<() => void>(),
+    };
     await launchManagedBloodFrontend({
+      autoUpdater: updater,
       bloodFrontend: { launch, recordFallback },
       backendHost: { callService },
       ownerLease: createLease(),
@@ -82,6 +92,19 @@ describe("launchManagedBloodFrontend", () => {
       pairingUrl: "http://127.0.0.1:41234/#token=loopback-secret",
       showOnReady: true,
     });
+
+    const options = launch.mock.calls[0]![0];
+    expect(options.appVersion).toBe("2.0.0");
+    options.onUpdateAction!("check");
+    options.onUpdateAction!("install");
+    expect(updater.installUpdate).not.toHaveBeenCalled();
+    updater.getStatus.mockReturnValue({ type: "update-available", version: "2.1.0" });
+    options.onUpdateAction!("download");
+    updater.getStatus.mockReturnValue({ type: "downloaded", version: "2.1.0" });
+    options.onUpdateAction!("install");
+    expect(updater.checkForUpdate).toHaveBeenCalledOnce();
+    expect(updater.startUpdateDownload).toHaveBeenCalledOnce();
+    expect(updater.installUpdate).toHaveBeenCalledOnce();
 
     // Verify wired fallback routes pre-ready vs post-ready to the right Electron window action.
     const onFallback = launch.mock.calls[0]![0].onFallback!;
@@ -256,4 +279,19 @@ describe("launchManagedBloodFrontend", () => {
     });
     expect(showAndFocusElectronWindow).toHaveBeenCalledOnce();
   });
+});
+
+it("joins delegated retirement before an update", async () => {
+  const { desktopApp } = await import("./desktopAppState");
+  const previous = desktopApp.bloodFrontend;
+  const quitting = desktopApp.isQuitting;
+  const pending = Promise.resolve();
+  try {
+    desktopApp.bloodFrontend = { dispose: () => pending } as typeof previous;
+    expect(prepareDesktopUpdate()).toBe(pending);
+    expect(desktopApp.isQuitting).toBe(true);
+  } finally {
+    desktopApp.bloodFrontend = previous;
+    desktopApp.isQuitting = quitting;
+  }
 });

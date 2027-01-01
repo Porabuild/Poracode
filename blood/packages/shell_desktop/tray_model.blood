@@ -20,6 +20,8 @@ priv const TRAY_SHOW:u32=1
 priv const TRAY_QUICK:u32=2
 priv const TRAY_EXIT:u32=3
 priv const TRAY_THREAD:u32=4
+priv const TRAY_CHECK:u32=5
+priv const TRAY_INSTALL:u32=6
 priv const TRAY_EVENT:u32=0x5054
 priv const TRAY_LIMIT:u64=4096
 
@@ -73,7 +75,7 @@ priv fn tray_section(mut menu:TrayModel,name:str,move items:Vec<TrayRow>,overflo
     }
 }
 
-priv fn tray_model(work:state.Workspace,live:bool,shortcut:str,nightly:bool) -> TrayModel {
+priv fn tray_model(work:state.Workspace,live:bool,shortcut:str,nightly:bool,update:str="",ready:bool=false,busy:bool=false) -> TrayModel {
     let menu=TrayModel {}
     let order:Vec<u64>=[]
     if live {
@@ -115,6 +117,10 @@ priv fn tray_model(work:state.Workspace,live:bool,shortcut:str,nightly:bool) -> 
     menu.rows.push(TrayRow {kind:2})
     menu.rows.push(TrayRow {label:if nightly {"Open Poracode Nightly"} else {"Open Poracode"},action:TRAY_SHOW})
     menu.rows.push(TrayRow {kind:2})
+    if !update.is_empty() {
+        menu.rows.push(TrayRow {label:update.clone(),kind:if busy {1u32} else {0u32},
+            action:if ready {TRAY_INSTALL} else {TRAY_CHECK}})
+    }
     menu.rows.push(TrayRow {label:"Exit",action:TRAY_EXIT})
     move menu
 }

@@ -39,7 +39,7 @@ export function createAutoUpdaterController(
   channel: PoracodeChannel,
   isDev: boolean,
   reportError: (error: unknown, tags?: PoracodeDiagnosticTags) => void = () => {},
-  beforeInstall: () => void = () => {},
+  beforeInstall: () => void | Promise<void> = () => {},
 ): AutoUpdaterController {
   let lastStatus: UpdateStatus | null = null;
   let initialized = false;
@@ -146,6 +146,7 @@ export function createAutoUpdaterController(
   function beginDownload(): Promise<void> {
     if (downloadPromise) return downloadPromise;
     checkInFlight = true;
+    sendStatus({ type: "downloading", percent: 0, bytesPerSecond: 0, transferred: 0, total: 0 });
     downloadPromise = runOperation("download", () =>
       downloadUpdateWithStallFallback(
         (token) => autoUpdater.downloadUpdate(token as never),
@@ -166,6 +167,7 @@ export function createAutoUpdaterController(
   }
 
   function beginCheck(): Promise<void> {
+    if (downloadPromise) return downloadPromise;
     if (checkPromise) return checkPromise;
     checkInFlight = true;
     updateAvailable = false;
@@ -208,7 +210,7 @@ export function createAutoUpdaterController(
   // update does not block checks: a newer release must still be discovered and
   // downloaded, superseding the pending install.
   function runScheduledCheck(): void {
-    if (checkInFlight) {
+    if (checkInFlight || installing) {
       return;
     }
     void beginCheck();
@@ -332,14 +334,24 @@ export function createAutoUpdaterController(
     await beginDownload();
   }
 
+  let installing = false;
   function installUpdate(): void {
+    if (installing) return;
+    installing = true;
     // Stop the recurring check so it can't race quitAndInstall.
     if (periodicTimer) {
       clearInterval(periodicTimer);
       periodicTimer = null;
     }
-    beforeInstall();
-    autoUpdater.quitAndInstall(process.platform === "win32", true);
+    const restart = () => autoUpdater.quitAndInstall(process.platform === "win32", true);
+    const pending = beforeInstall();
+    if (pending)
+      void pending.then(restart, (error: unknown) => {
+        installing = false;
+        reportError(error);
+        sendStatus({ type: "error", messageKey: "update.operationFailed" });
+      });
+    else restart();
   }
 
   return {

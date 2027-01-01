@@ -5,11 +5,12 @@ namespace ui_app
 @derive(Copy,Eq)
 pub enum RailItem {
     Home, Search, Browser, Git, Terminal, OpenTerminal, NewThread, AddProject,
-    Settings, RemoteAccess, ShowSidebar, Feedback, CollapseFooter, ExpandFooter
+    InstallUpdate, Settings, RemoteAccess, ShowSidebar, Feedback, CollapseFooter, ExpandFooter
 }
 
 priv fn rail_caption(item:RailItem) -> str {
     match item {
+        .InstallUpdate=>"Install update"
         .Home=>"Home", .Search=>"Search", .Browser=>"Browser", .Git=>"Git"
         .Terminal=>"Terminal", .OpenTerminal=>"Open terminal"
         .NewThread=>"New thread", .AddProject=>"Add Project"
@@ -20,6 +21,7 @@ priv fn rail_caption(item:RailItem) -> str {
 
 priv fn rail_mark(item:RailItem) -> ActionStyle {
     match item {
+        .InstallUpdate=>ActionStyle {icon:.Some(.RefreshCw)}
         .Home=>ActionStyle {icon:.Some(.House)}
         .Search=>ActionStyle {icon:.Some(.Search)}
         .Browser=>ActionStyle {icon:.Some(.Globe)}
@@ -105,7 +107,7 @@ fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:poraui.theme.T
     let disabled=visual.disabled
     let owner=v.scope_id().child(key).child("action")
     let footer=item is .Settings | .RemoteAccess | .ShowSidebar | .Feedback | .CollapseFooter | .ExpandFooter | .AddProject
-    let name=rail_caption(item)
+    let name=if item==.InstallUpdate {s.updates.button(s.catalog)} else {rail_caption(item)}
     let mark=rail_mark(item)
     let hint:Option<RailTrigger> = if disabled || s.appearance_ui.phone {.None} else {
         .Some(RailTrigger {item,active:s.rail_caption.owner==owner})
@@ -120,6 +122,6 @@ fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:poraui.theme.T
 fn rail_tooltip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let hint=s.rail_caption
     if !hint.visible || s.appearance_ui.phone || v.decl.find(hint.owner).is_none() {return}
-    let name=rail_caption(hint.item)
+    let name=if hint.item==.InstallUpdate {s.updates.button(s.catalog)} else {rail_caption(hint.item)}
     sidebar_tooltip(s,mut v,name,hint.anchor,t)
 }

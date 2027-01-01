@@ -1,0 +1,111 @@
+namespace shell_desktop
+
+priv const ABC_SHA512:str="3a81oZNherrMQXNJriBBMRLm+k6JqX6iCp7u5ktV05ohkpkqJ0/BqDa6PCOj/uu9RU1EI2Q86A4qmslPpUyknw=="
+
+test "updater compares strict release identifiers in the selected channel" {
+    assert newer_release("2.10.0","2.9.9",false)
+    assert !newer_release("2.0.0+build.2","2.0.0+build.1",false)
+    assert newer_release("2.0.0","2.0.0-nightly.9",false)
+    assert newer_release("2.0.0-nightly.10","2.0.0-nightly.9",true)
+    assert !newer_release("2.0.0-nightly.9","2.0.0-nightly.10",true)
+    assert !newer_release("2.0.0-nightly.9","2.0.0",true)
+    assert !newer_release("2.1.0-nightly.9","2.0.0",false)
+    for bad in ["2.0","2.00.1","v2.0.1","2.0.0-","2.0.0+","2.0.0-nightly.01","2.0.0-rc..1"] {
+        assert release_ids(bad).is_none()
+    }
+    assert nightly_tag("[{\"draft\":false,\"prerelease\":true,\"tag_name\":\"v2.0.0-nightly.10\"}]")?=="2.0.0-nightly.10"
+}
+
+test "updater selects the architecture-specific digest and rejects nonlocal names" {
+    let yaml="version: 2.0.1\nfiles:\n  - url: App-x64.zip\n    sha512: other\n    size: 10\n  - url: 'App-arm64.zip'\n    sha512: $ABC_SHA512\n    size: 3\npath: App-x64.zip\nsha512: other\n"
+    let .Some(asset)=read_manifest(yaml,"darwin","arm64") else {assert false;return}
+    assert asset.size==3 && asset.name=="App-arm64.zip" && asset.sha512==ABC_SHA512
+    assert read_manifest(yaml,"darwin","x64").is_none()
+    for name in ["../App-arm64.zip","%2fApp-arm64.zip","https://bad/App-arm64.zip","a\\App-arm64.zip"] {
+        assert read_manifest(yaml.replace("App-arm64.zip",name),"darwin","arm64").is_none()
+    }
+    assert read_manifest(yaml.replace("size: 3","size: 0"),"darwin","arm64").is_none()
+    assert manifest_filename("linux","arm64",true)=="nightly-linux-arm64.yml"
+    assert manifest_filename("linux","x64",false)=="latest-linux.yml"
+    assert matches_asset("Poracode-Nightly-Linux-x86_64.AppImage","linux","x64")
+    assert matches_asset("Poracode-2.0.0-x64.exe","win32","x64")
+}
+
+test "updater permits only HTTPS or explicitly configured loopback HTTP" {
+    assert update_origin("https://github.com/Porabuild/Poracode/releases/latest/download",false)
+    assert update_origin("http://127.0.0.1:8000",true) && update_origin("http://localhost:9000/feed/",true)
+    assert !update_origin("http://localhost",false)
+    for bad in ["http://localhost.evil","http://127.0.0.1@evil","file:///tmp","https://host/../dir",
+        "http://localhost:0","http://localhost:65536","http://[::1]","http://127.0.0.2","https://a/%2e"] {
+        assert !update_origin(bad,true)
+    }
+}
+
+test "updater verifies SHA512 from disk twice and refuses to install an unbundled stage" {
+    provide {UpdateFiles} {
+        let handle=UpdateFiles.open(1)
+        assert handle!=0
+        defer {UpdateFiles.close(handle)}
+        assert UpdateFiles.write(handle,"abc")==1
+        assert verified_stage(handle,ABC_SHA512)
+        assert !verified_stage(handle,"bad")
+        assert UpdateFiles.prepare(handle)==1 && verified_stage(handle,ABC_SHA512)
+        assert UpdateFiles.write(handle,"x")==0
+    }
+}
+
+test "updater check coalesces startup hourly and manual work" {
+    provide {std.sys.Host} {
+        let jobs=std.sync.Channel.new<str>(1)
+        defer {std.sync.Channel.release(move jobs)}
+        let state=state.UpdateState {}
+        let due=30000u64
+        assert !update_tick(mut state,mut due,29999,jobs,false,true,false)
+        assert update_tick(mut state,mut due,30000,jobs,false,true,false)
+        assert due==3630000 && state.phase=="checking" && jobs.len()==1
+        state.request("check")
+        assert !update_tick(mut state,mut due,3630000,jobs,false,true,false)
+        assert jobs.len()==1
+        jobs.close()
+    }
+}
+
+test "updater local UPDATE_SERVER_URL retries a 503, streams progress and stages verified content without touching an installation" {
+    provide {std.sys.Host,Wake,UpdateFiles,Microphone,Installation} {
+        let platform=host_platform()
+        let arch=host_arch()
+        let ext=if platform=="darwin" {"zip"} else if platform=="win32" {"exe"} else {"AppImage"}
+        let cmd=std.sys.command(if platform=="win32" {"python"} else {"/usr/bin/python3"})
+        cmd.args=["-I","packages/shell_desktop/updater_fixture.py","App-$arch.$ext",manifest_filename(platform,arch,false)]
+        let opts=std.sys.SpawnOptions.piped()
+        opts.stderr=.Null
+        let child=std.sys.spawn_io(cmd,opts)?
+        defer {std.sys.IoChild.abort(move child)}
+        let line=read_line(mut child)?
+        let curl=speech_base("","")
+        let feed=UpdateSource {arch,nightly:false,override_url:line.trim().clone(),bundled:false,
+            executable:curl.downloader.clone(),environment:curl.environment.clone()}
+        let stream=UpdateStream {window:0,out:std.sync.Channel.new<Delivery>(32),stopped:std.sync.Mutex.new<bool>(false)}
+        defer {
+            let UpdateStream {out,stopped:stop,..}=move stream
+            out.close()
+            std.sync.Channel.release(move out)
+            let _=std.sync.Mutex.into_inner(move stop)
+        }
+        let stage=StagedUpdate {}
+        defer {UpdateFiles.close(stage.handle)}
+        let unbundled=UpdateSource {arch:"x64",nightly:false,override_url:"",bundled:false,executable:"",environment:[]}
+        assert check_release(unbundled,stream,mut stage)=="update.devUnavailable"
+        assert check_release(feed,stream,mut stage)==""
+        assert stage.version=="9999.0.0" && verified_stage(stage.handle,stage.digest)
+        let available=false
+        let downloaded=false
+        while stream.out.try_recv() is .Ok(event) {
+            if event.update is .Some(status) {
+                if status.phase=="update_available" {available=true}
+                if status.total==98304 && status.transferred==.Some(98304) && status.bytes_per_second>0 {downloaded=true}
+            }
+        }
+        assert available && downloaded
+    }
+}

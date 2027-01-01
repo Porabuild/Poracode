@@ -1,0 +1,44 @@
+namespace ui_app
+
+test "desktop updater renders and dispatches install in expanded and collapsed sidebars" {
+    for width in [820.0f32,1190.0f32] {
+        let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+        model.updates=state.UpdateState {phase:"downloading",total:100,download_percent:55.0}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        h.redraw()
+        let base="surface/workspace/sidebar"
+        assert h.find("$base/update-progress").is_some()
+        h.model.updates.phase="downloaded"
+        h.model.updates.version="2.2.0"
+        h.redraw()
+        assert h.speak("$base/install-update/action").contains("Install v2.2.0")
+        if width>890.0 {
+            let id=poraui.scene.id("$base/install-update/content/value")
+            let tree=h.scene.slab.v.decl
+            let .Some(index)=tree.find(id) else {assert false;return}
+            let i=index.to_u64()
+            let start=tree.text_at[i].to_u64()
+            let end=start+tree.text_len[i].to_u64()
+            assert std.text.from_utf8_slice(tree.bytes.view_of()[start..end])?=="Install v2.2.0"
+        }
+        assert h.click("$base/install-update/action")
+        assert h.model.updates.pending=="install"
+    }
+}
+
+test "desktop updater About displays real build and live progress" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.managed=true
+    model.open_options("about",true)
+    model.updates=state.UpdateState {app_version:"2.2.0",channel:"nightly"}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1190.0,844.0,true)
+    h.redraw()
+    let base="surface/settings/detail/page/about"
+    assert h.find("$base/details/version").is_some() && h.find("$base/details/channel").is_some()
+    assert h.click("$base/actions/act-0/action")
+    assert h.model.updates.pending=="check"
+    h.model.updates=state.UpdateState {phase:"downloading",total:100,transferred:.Some(15),download_percent:15.0}
+    h.redraw()
+    assert h.find("$base/actions/download/update-progress/bytes").is_some()
+    assert h.find("$base/actions/download/update-progress/status/percent").is_some()
+}

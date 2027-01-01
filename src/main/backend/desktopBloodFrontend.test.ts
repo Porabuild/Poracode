@@ -1290,9 +1290,14 @@ rl.on("line", (line) => {
     if (msg.type === "bootstrap" && msg.protocolVersion === 1 && msg.pairingUrl) {
       readySent = true;
       process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, pid: process.pid }) + "\\n");
+      console.log("invalid");
+      console.log("x".repeat(4096)+JSON.stringify({type:"updateAction",action:"install"}));
+      console.log(JSON.stringify({type:"updateAction",action:"install",extra:true}));
+      for(const action of ["check","download","install"]) console.log(JSON.stringify({type:"updateAction",action}));
     }
   }
 });
+rl.on("close",()=>process.exit(0));
 process.on("SIGTERM", () => process.exit(0));
 setInterval(() => {}, 10000);
 `,
@@ -1309,7 +1314,12 @@ setInterval(() => {}, 10000);
       spawnProcess: spawner,
     });
 
+    const actions: string[] = [];
+    const status = { type: "checking" } as const;
     const result = await controller.launch({
+      appVersion: "2.0.0",
+      getUpdateStatus: () => status,
+      onUpdateAction: (action) => actions.push(action),
       ownerLease: createFakeLease(),
       rootDir: "/tmp/poracode-root",
       channel: "nightly",
@@ -1327,13 +1337,25 @@ setInterval(() => {}, 10000);
     expect(JSON.stringify(calls[0]!.env ?? {})).not.toContain("127.0.0.1:43210");
 
     // stdin stays open after bootstrap so subsequent focus commands arrive cleanly.
+    const progress = {
+      type: "downloading",
+      percent: 50,
+      bytesPerSecond: 10,
+      transferred: 50,
+      total: 100,
+    } as const;
+    controller.sendUpdateStatus(progress);
     expect(controller.focus()).toBe(true);
     await vi.waitFor(() => {
+      expect(actions).toEqual(["check", "download", "install"]);
       const lines = readFileSync(stdinLog, "utf8").trim().split("\n");
       expect(lines).toEqual([
         JSON.stringify({
           type: "bootstrap",
           protocolVersion: 1,
+          appVersion: "2.0.0",
+          channel: "nightly",
+          updateStatus: status,
           experimentalRuntime: {
             frontendAvailable: true,
             activeFrontend: "blood",
@@ -1343,6 +1365,7 @@ setInterval(() => {}, 10000);
           },
           pairingUrl,
         }),
+        JSON.stringify({ type: "updateStatus", status: progress }),
         JSON.stringify({ type: "focus" }),
       ]);
     });

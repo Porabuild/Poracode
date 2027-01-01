@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserWindow } from "electron";
@@ -241,12 +241,34 @@ it("forwards tray Show to the managed frontend and ignores late Show while quitt
   const { createDesktopTray } = await import("./desktopAppLifecycle");
   const focus = vi.fn<() => boolean>(() => true);
   desktopApp.bloodFrontend = { focus } as unknown as typeof desktopApp.bloodFrontend;
-  await createDesktopTray({
-    getProjects: () => [],
-    getThreads: () => [],
-    refresh: async () => undefined,
-  });
+  const updater = {
+    initialize: vi.fn<() => void>(),
+    getStatus: vi.fn<import("./updates/autoUpdater").AutoUpdaterController["getStatus"]>(
+      () => null,
+    ),
+    checkForUpdate: vi.fn<() => Promise<void>>(async () => {}),
+    startUpdateDownload: vi.fn<() => Promise<void>>(async () => {}),
+    installUpdate: vi.fn<() => void>(),
+  };
+  await createDesktopTray(
+    {
+      getProjects: () => [],
+      getThreads: () => [],
+      refresh: async () => undefined,
+    },
+    updater,
+  );
   const tray = vi.mocked(createTray).mock.calls[0]![0];
+  expect(tray.updateItem!().label).toBe("Check for Updates…");
+  tray.updateItem!().click();
+  expect(updater.checkForUpdate).toHaveBeenCalledOnce();
+  updater.getStatus.mockReturnValue({ type: "downloaded", version: "2.2.0" });
+  const install = tray.updateItem!();
+  expect(install.label).toBe("Install Update v2.2.0");
+  install.click();
+  updater.getStatus.mockReturnValue({ type: "checking" });
+  install.click();
+  expect(updater.installUpdate).toHaveBeenCalledOnce();
   tray.onShow();
   tray.onQuit();
   tray.onShow();
@@ -295,4 +317,31 @@ describe("activate", () => {
     expect(dispose).toHaveBeenCalledOnce();
     expect(desktopApp.bloodFrontend).toBeNull();
   });
+});
+
+it("reads the delegated tray labels from the selected Blood catalog and tolerates older packages", async () => {
+  const { trayUpdateLabels } = await import("./desktopAppLifecycle");
+  const dir = mkdtempSync(join(tmpdir(), "poracode-tray-"));
+  try {
+    expect((await trayUpdateLabels(dir, "de")).check).toBe("Check for Updates…");
+    const locales = join(dir, "blood-frontend", "assets", "locales");
+    mkdirSync(locales, { recursive: true });
+    writeFileSync(
+      join(locales, "de.json"),
+      JSON.stringify({
+        format: 1,
+        locale: "de",
+        messages: {
+          "Check for updates": "Nach Updates suchen",
+          "Install v{version}": "v{version} installieren",
+        },
+      }),
+    );
+    expect(await trayUpdateLabels(dir, "de")).toEqual({
+      check: "Nach Updates suchen",
+      install: "v{version} installieren",
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

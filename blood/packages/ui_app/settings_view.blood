@@ -1,6 +1,7 @@
 namespace ui_app
 
 pub enum OptionsAction {
+    Update {action:str}
     Select { index:u64,generation:u64 }
     Search { query:str }
     Jump {hit:u64,generation:u64}
@@ -110,6 +111,10 @@ pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
 }
 
 pub fn Model.options_action(mut s:Model, action:OptionsAction) {
+    if action is .Update {action:request} {
+        if s.surface==.Desktop {s.updates.request(request)}
+        return
+    }
     if s.page!=.Settings {return}
     if s.pin_selector.open {s.pin_selector.open=false;return}
     match action {
@@ -124,6 +129,7 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
         }
         .Host=>if !s.connection.host_id.is_empty() {s.directory.paired=true;s.directory.detail=false}
         .PrivacyPolicy=>s.directory.link=1
+        .Update {..}=>{}
         .Support=>s.directory.link=2
         .Jump {hit,generation}=>{
             if generation!=s.directory.generation || hit>=s.directory.matches.len() {return}
