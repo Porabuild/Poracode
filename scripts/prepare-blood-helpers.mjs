@@ -239,31 +239,50 @@ function isWindowsX64Image(bytes) {
   );
 }
 
-function inspect(path, slot, platform, arch, filename = "", role = false) {
-  checkLinks(path, platform, arch, slot, filename);
-  if (role) return null;
+// Rosetta may need to translate a freshly signed slice on its first launch.
+function handshakeTimeout(platform, arch) {
+  return platform === "darwin" && arch !== process.arch ? 30_000 : 5_000;
+}
+
+class BloodHandshakeError extends Error {}
+
+function handshakeFailure(error) {
+  // The execd verifier wraps launch and JSON errors. Neither stderr nor the
+  // malformed payload that JSON.parse can quote belongs in the build log.
+  const cause = error && typeof error === "object" ? (error.cause ?? error) : error;
+  if (!cause || typeof cause !== "object" || cause instanceof assert.AssertionError)
+    return "invalid handshake response";
+  if (cause instanceof SyntaxError) return "invalid JSON";
+  const details = [];
+  if (cause.code) details.push(`code=${cause.code}`);
+  if (cause.signal) details.push(`signal=${cause.signal}`);
+  if (cause.status != null) details.push(`status=${cause.status}`);
+  return details.join(" ") || "invalid handshake response";
+}
+
+export function inspect(path, slot, platform, arch, execute = execFileSync) {
   try {
-    return inspectProgram(path, slot, platform, arch);
-  } catch {
-    throw new Error(`Blood ${slot} handshake failed for ${platform}-${arch}.`);
+    return inspectProgram(path, slot, platform, arch, execute);
+  } catch (error) {
+    throw new BloodHandshakeError(
+      `Blood ${slot} handshake failed for ${platform}-${arch}: ${handshakeFailure(error)}`,
+      { cause: error },
+    );
   }
 }
 
-function inspectProgram(path, slot, platform, arch) {
+function inspectProgram(path, slot, platform, arch, execute) {
   const run = (file, args, options) => {
     const opts = {
       ...options,
+      timeout: handshakeTimeout(platform, arch),
       maxBuffer: 64 * 1024,
       env: launchEnvironment(process.env),
       stdio: ["ignore", "pipe", "pipe"],
     };
     if (platform === "darwin")
-      return execFileSync(
-        "/usr/bin/arch",
-        [arch === "x64" ? "-x86_64" : "-arm64", file, ...args],
-        opts,
-      );
-    return execFileSync(file, args, opts);
+      return execute("/usr/bin/arch", [arch === "x64" ? "-x86_64" : "-arm64", file, ...args], opts);
+    return execute(file, args, opts);
   };
   if (slot === "execd") {
     verifyExecdHello(run, path, arch, platform);
@@ -272,14 +291,12 @@ function inspectProgram(path, slot, platform, arch) {
   if (Object.hasOwn(pinnedManifests, slot)) {
     // Started by the task scheduler or over a private pipe, so there is no handshake.
     assert.equal(
-      run(path, ["--version"], { encoding: "utf8", timeout: 5000, windowsHide: true }),
+      run(path, ["--version"], { encoding: "utf8", windowsHide: true }),
       `poracode-${slot} ${pinnedManifests[slot].helperVersion}\n`,
     );
     return null;
   }
-  const hello = JSON.parse(
-    run(path, ["--hello"], { encoding: "utf8", timeout: 5000, windowsHide: true }),
-  );
+  const hello = JSON.parse(run(path, ["--hello"], { encoding: "utf8", windowsHide: true }));
   return validateBloodHello(slot, hello, path, platform, arch);
 }
 
@@ -386,7 +403,9 @@ function assembleBlood(root, entries) {
         execFileSync("codesign", ["--verify", "--strict", "--all-architectures", path]);
       }
       for (const cpu of arch === "universal" ? hostArches : [arch]) {
-        const checked = inspect(path, slot, platform, cpu, filename, Boolean(role));
+        checkLinks(path, platform, cpu, slot, filename);
+        if (role) continue;
+        const checked = inspect(path, slot, platform, cpu);
         fields ??= checked;
       }
     }
@@ -458,7 +477,7 @@ export function checkHostSelection(resources, platform = process.platform, arch 
   }
 }
 
-if (isMain(import.meta.url)) {
+function main() {
   const args = process.argv.slice(2);
   if (args[0] === "--check") {
     checkBlood(
@@ -487,5 +506,16 @@ if (isMain(import.meta.url)) {
       assembleBlood(root, blood.layout(process.platform, hostArches)),
     );
     console.log("Verified Blood helpers in " + destination);
+  }
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    main();
+  } catch (error) {
+    if (!(error instanceof BloodHandshakeError)) throw error;
+    // Node's uncaught exception printer would dump the raw child output via cause.
+    console.error(error.message);
+    process.exitCode = 1;
   }
 }
