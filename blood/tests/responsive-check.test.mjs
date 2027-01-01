@@ -19,6 +19,7 @@ import {
   revealed,
   scrollCandidate,
   staleFindings,
+  unclippedOverhang,
 } from "./responsive-check.mjs";
 import { exitCode, isCompact, summarize } from "./live-rules.mjs";
 
@@ -147,6 +148,21 @@ await test("an overhanging control passes only once scrolled fully into view", (
   assert.equal(shows(low, row(766)), true);
   assert.equal(shows(low, row(830), [row(830)]), false);
   assert.equal(shows(low, row(820)), false);
+  // A whole namesake already at that spot proves nothing.
+  assert.equal(shows(low, row(766), [row(766)]), false);
+});
+
+await test("a hair of overhang scrolled into view is not excused away by itself", () => {
+  const hair = { box: [8, 814.8, 333, 30], overhang: true };
+  assert.equal(shows(hair, row(814, 30), [row(814.8, 30)]), true);
+});
+
+await test("an overhang is dropped only for a cut control that meets it", () => {
+  const overhang = overhangFindings([control("Delete", 10, 830, 100, 30)], viewport);
+  const cutAt = (y) => clippedFindings([control("Delete", 10, y, 100, 6)], viewport);
+  assert.equal(cutAt(200).length, 1);
+  assert.deepEqual(unclippedOverhang(overhang, cutAt(200)), overhang);
+  assert.deepEqual(unclippedOverhang(overhang, cutAt(838)), []);
 });
 
 await test("partial intersections overlap, nesting and overlay layers do not", () => {
@@ -304,6 +320,27 @@ await test("an edge strip is read on every line and stays inside the image", () 
   assert.equal(flatStrip({ x: 0, y: 9, w: 200, h: 4 }, size, inked), true);
   assert.equal(flatStrip({ x: 98, y: 0, w: 4, h: 40 }, size, inked), false);
   assert.equal(flatStrip({ x: 0, y: undefined, w: 100, h: 2 }, size, inked), false);
+});
+
+await test("a line too short to hold a panel is not excused", () => {
+  const colors = (...values) => values.map((v) => [v, v, v]);
+  assert.equal(flatFill(colors(0, 240, 0)), false);
+  assert.equal(flatFill(colors(0, 0, 0)), false);
+});
+
+await test("an edge box outside the image or without size is not excused", () => {
+  const size = { width: 100, height: 40 };
+  const plain = () => [240, 240, 240];
+  assert.equal(flatStrip({ x: 0, y: 0, w: 100, h: 2 }, size, plain), true);
+  for (const box of [
+    { x: 200, y: 0, w: 4, h: 40 },
+    { x: 200, y: 0, w: 100, h: 2 },
+    { x: 0, y: 50, w: 100, h: 2 },
+    { x: -10, y: 0, w: 5, h: 40 },
+    { x: 10, y: 10, w: 0, h: 0 },
+    { x: 10, y: 0, w: 0, h: 40 },
+  ])
+    assert.equal(flatStrip(box, size, plain), false, JSON.stringify(box));
 });
 
 await test("a resized page must match a fresh load", () => {

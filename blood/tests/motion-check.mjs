@@ -21,6 +21,8 @@ export const LIMITS = Object.freeze({
   lateShare: 0.05,
   // Share of pixels allowed to differ between the two final frames.
   endStateDiff: 0.0005,
+  // Two captures that differ in more than this before the trigger are not comparable.
+  startStateDiff: 0.005,
   idleAnimationFrames: 2,
 });
 
@@ -30,20 +32,25 @@ const percent = (share) => Math.round(share * 100) + "%";
 // A missing or NaN number compares false against every limit, so it would pass.
 function unmeasured(values) {
   const names = Object.keys(values).filter((name) => !Number.isFinite(values[name]));
-  return names.length ? violation("invalid-metrics", "not a number: " + names.join(", ")) : null;
+  return names.length
+    ? violation("invalid-metrics", "no usable value for: " + names.join(", "))
+    : null;
 }
 
 function invalidSummary(summary) {
   const { total_frames, moving_frames, stutter_frames, teleport_count, duration_ms } = summary;
+  const fps = summary.fps ?? LIMITS.fps;
   const values = {
     total_frames,
     moving_frames,
     stutter_frames,
     teleport_count,
     duration_ms,
-    fps: summary.fps ?? LIMITS.fps,
+    // Every duration divides by the rate.
+    fps: fps > 0 ? fps : NaN,
   };
   for (const f of summary.frames) {
+    if (!Number.isFinite(f.index)) values["frame index"] = f.index;
     if (!Number.isFinite(f.diff_px)) values["frame " + f.index + " diff_px"] = f.diff_px;
     if (f.mae !== undefined && !Number.isFinite(f.mae)) values["frame " + f.index + " mae"] = f.mae;
   }
@@ -187,10 +194,37 @@ function lateChange(summary, { total, totalMae }, start) {
   );
 }
 
+const differs = (a, b, i) =>
+  Math.abs(a[i] - b[i]) > 8 ||
+  Math.abs(a[i + 1] - b[i + 1]) > 8 ||
+  Math.abs(a[i + 2] - b[i + 2]) > 8;
+
+// Share of raw RGB pixels that differ between `a` and `b`, leaving out those that
+// already differ between the two `before` buffers.
+export function changedShare(a, b, before) {
+  if (a.length !== b.length || before?.some((p) => p.length !== a.length)) return 1;
+  let changed = 0;
+  for (let i = 0; i < a.length; i += 3)
+    if (differs(a, b, i) && !(before && differs(before[0], before[1], i))) changed++;
+  return changed / (a.length / 3);
+}
+
+// Compares two captures of one transition. `endDiff` counts only what the
+// transition itself made different, unless the captures started too far apart.
+export function transitionDiff(starts, ends) {
+  const startDiff = changedShare(...starts);
+  const masked = startDiff <= LIMITS.startStateDiff ? starts : undefined;
+  return { startDiff, endDiff: changedShare(...ends, masked) };
+}
+
 // Under prefers-reduced-motion the change lands at once and stays.
-export function analyzeReduced(summary, { changed, endState, endDiff }) {
+export function analyzeReduced(summary, { changed, endState, endDiff, startDiff }) {
   const invalid =
-    invalidSummary(summary) ?? (endDiff === undefined ? null : unmeasured({ endDiff }));
+    invalidSummary(summary) ??
+    unmeasured({
+      ...(endDiff !== undefined && { endDiff }),
+      ...(startDiff !== undefined && { startDiff }),
+    });
   if (invalid) return [invalid];
   const violations = [];
   liveness(summary, { changed, endState }, violations);
@@ -212,6 +246,13 @@ export function analyzeReduced(summary, { changed, endState, endDiff }) {
           "ms, " +
           percent(late) +
           " of the change late",
+      ),
+    );
+  if (startDiff > LIMITS.startStateDiff)
+    violations.push(
+      violation(
+        "reduced-motion-baseline",
+        (startDiff * 100).toFixed(2) + "% of pixels differed before the transition",
       ),
     );
   if (endDiff > LIMITS.endStateDiff)

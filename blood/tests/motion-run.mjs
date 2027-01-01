@@ -5,12 +5,13 @@ import { dirname, join, relative } from "node:path";
 import { repo } from "./host.mjs";
 import { liveApp, requireBuilds } from "./live-app.mjs";
 import { contactGrid, formatUnreachable, uidiffJson, uidiffVersion } from "./live-report.mjs";
-import { exitCode, summarize } from "./live-rules.mjs";
+import { exitCode, restoreAfter, summarize } from "./live-rules.mjs";
 import {
   GROUPS,
   IDLE_STATES,
   TRANSITIONS,
   capture,
+  captureDiff,
   differingShare,
   idleProbe,
   observeIdle,
@@ -75,12 +76,11 @@ async function unreachable(error, client, entry, file) {
   report({ ...entry, violations }, file);
 }
 
-async function shoot(client, transition, check, theme, dir, extra = {}) {
+async function shoot(client, transition, check, theme, dir, { id = transition.id, ...extra } = {}) {
   try {
     return await capture(client, transition, dir, { keep: options.keep, ...extra });
   } catch (error) {
-    const entry = { check, id: transition.id, theme };
-    await unreachable(error, client, entry, dir + "-unreachable.png");
+    await unreachable(error, client, { check, id, theme }, dir + "-unreachable.png");
     return null;
   }
 }
@@ -208,44 +208,52 @@ async function checkRuntimeToggle(clients, theme) {
   ];
   for (const [name, client] of subjects) {
     const dir = join(OUT, theme, "runtime-toggle", name);
+    const id = name + "-" + transition.id;
     // Earlier transitions leave the app on other pages, so the result to match is
     // captured from the same state, right before.
-    const full = await shoot(client, transition, RUNTIME_CHECK, theme, dir + "-full");
+    const full = await shoot(client, transition, RUNTIME_CHECK, theme, dir + "-full", { id });
     if (!full) continue;
     try {
-      await checkToggled(client, name, transition, theme, full, dir);
+      await checkToggled(client, id, transition, theme, full, dir);
     } finally {
       await full.discard();
     }
   }
 }
 
-async function checkToggled(client, name, transition, theme, full, dir) {
+async function checkToggled(client, id, transition, theme, full, dir) {
   let shot;
+  let captured = false;
   try {
     shot = await shoot(client, transition, RUNTIME_CHECK, theme, dir, {
+      id,
       beforeTrigger: (page) => page.emulateMedia({ reducedMotion: "reduce" }),
     });
+    captured = true;
   } finally {
-    await client.page.emulateMedia({ reducedMotion: "no-preference" });
+    await restoreAfter(captured, () =>
+      client.page.emulateMedia({ reducedMotion: "no-preference" }),
+    );
   }
   if (!shot) return;
   try {
-    const endDiff = await differingShare(full.final, shot.final);
+    // The two captures can already differ before the trigger, as the reference's
+    // text smoothing does, and that is not the transition's doing.
+    const { startDiff, endDiff } = await captureDiff(full, shot);
     report(
       {
         check: RUNTIME_CHECK,
-        id: name + "-" + transition.id,
+        id,
         theme,
         endState: shot.endState,
+        startDiff,
         endDiff,
         ...describe(shot),
         violations: analyzeReduced(shot.summary, {
           changed: shot.changed,
           endState: shot.endState,
-          // The reference can redraw glyph edges behind the scrim differently from
-          // run to run, so its difference is recorded and only Blood's is gated.
-          ...(name === "blood" ? { endDiff } : {}),
+          startDiff,
+          endDiff,
         }),
       },
       shot.keyframes,

@@ -28,6 +28,7 @@ import {
   revealed,
   scrollCandidate,
   staleFindings,
+  unclippedOverhang,
 } from "./responsive-check.mjs";
 import { captureControls } from "./visual-controls.mjs";
 
@@ -171,16 +172,7 @@ async function examine(client, scene, size, dir) {
   const definition = SCENES[scene];
   const compact = isCompact(viewport.width);
   const clipped = clippedFindings(controls, viewport);
-  // A control already reported as cut needs no second finding for its edge.
-  const overhang = overhangFindings(raw, viewport).filter(
-    (o) =>
-      !clipped.some(
-        (c) =>
-          c.control.role === o.control.role &&
-          c.control.label === o.control.label &&
-          Math.abs(c.box[0] - o.box[0]) <= 1,
-      ),
-  );
+  const overhang = unclippedOverhang(overhangFindings(raw, viewport), clipped);
   const pixels = lazyPixels(file);
   const report = uidiffJson(["inspect", file, "--json", "--fail-on", "any"]);
   const edge = report.findings?.some((f) => f.kind === "EDGE_CLIP") ? await pixels() : null;

@@ -8,8 +8,9 @@ import {
   classify,
   metrics,
   referenceDrift,
+  transitionDiff,
 } from "./motion-check.mjs";
-import { exitCode, summarize } from "./live-rules.mjs";
+import { exitCode, restoreAfter, summarize } from "./live-rules.mjs";
 
 const FRAME_MS = 1000 / LIMITS.fps;
 
@@ -171,6 +172,54 @@ await test("a number that is not finite fails instead of passing every limit", (
     kinds(analyzeIdle({ animationFrames: 0, draws: undefined, changedFrames: 0 })),
     invalid,
   );
+});
+
+await test("an unusable frame rate or frame index fails", () => {
+  const invalid = ["invalid-metrics"];
+  for (const fps of [0, -30])
+    assert.deepEqual(kinds(analyzeReduced(summary(snap, { fps }), landed)), invalid);
+  const unindexed = summary(snap);
+  unindexed.frames[2] = { ...unindexed.frames[2], index: undefined };
+  assert.deepEqual(kinds(analyzeTransition(unindexed, ok)), invalid);
+});
+
+// A grey RGB buffer of 1000 pixels with the listed ones painted black.
+const pixels = (...black) => {
+  const data = Buffer.alloc(3000, 200);
+  for (const at of black) data.fill(0, at * 3, at * 3 + 3);
+  return data;
+};
+
+await test("only what the transition changed counts as an end-state difference", () => {
+  const starts = [pixels(), pixels(1)];
+  assert.deepEqual(transitionDiff(starts, [pixels(), pixels(1)]), {
+    startDiff: 0.001,
+    endDiff: 0,
+  });
+  const drifted = transitionDiff(starts, [pixels(), pixels(1, 2)]);
+  assert.deepEqual(drifted, { startDiff: 0.001, endDiff: 0.001 });
+  assert.deepEqual(kinds(analyzeReduced(summary(snap), { ...landed, ...drifted })), [
+    "reduced-motion-end-state",
+  ]);
+});
+
+await test("captures that start too far apart are compared whole and reported", () => {
+  const black = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+  const apart = transitionDiff([pixels(), pixels(...black)], [pixels(), pixels(...black)]);
+  assert.deepEqual(apart, { startDiff: 0.01, endDiff: 0.01 });
+  assert.deepEqual(kinds(analyzeReduced(summary(snap), { ...landed, ...apart })), [
+    "reduced-motion-baseline",
+    "reduced-motion-end-state",
+  ]);
+  assert.deepEqual(kinds(analyzeReduced(summary(snap), { ...landed, startDiff: NaN })), [
+    "invalid-metrics",
+  ]);
+});
+
+await test("a failing cleanup surfaces only when the work before it succeeded", async () => {
+  const crashed = () => Promise.reject(new Error("page crashed"));
+  await restoreAfter(false, crashed);
+  await assert.rejects(restoreAfter(true, crashed), /page crashed/u);
 });
 
 await test("painting without input is idle churn", () => {

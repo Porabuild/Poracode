@@ -133,6 +133,22 @@ export function overhangFindings(raw, viewport) {
     );
 }
 
+// A control already reported as cut needs no second finding for its edge. A
+// namesake in the same column is another control unless the two boxes meet.
+export function unclippedOverhang(overhang, clipped) {
+  return overhang.filter((o) => {
+    const [x, y, , h] = o.box;
+    return !clipped.some(
+      (c) =>
+        c.control.role === o.control.role &&
+        c.control.label === o.control.label &&
+        Math.abs(c.box[0] - x) <= 1 &&
+        c.box[1] <= y + h + 1 &&
+        c.box[1] + c.box[3] >= y - 1,
+    );
+  });
+}
+
 // A split handle is thin by design, so it only has to be long and inside.
 const usableHandle = (c, viewport) =>
   c.x >= -EPSILON &&
@@ -180,7 +196,9 @@ export function revealed(entry, after, before, viewport) {
       nameOf(c) === nameOf(after) &&
       Math.abs(c.x - after.x) <= 1 &&
       Math.abs(c.y - after.y) <= 1 &&
-      c.h >= MIN_CONTROL,
+      c.h >= MIN_CONTROL &&
+      // An overhanging control is not whole where it sits, so it is not its own proof.
+      (!entry.overhang || (c.y >= -EPSILON && bottom(c) <= viewport.height + EPSILON)),
   );
   if (sitting) return false;
   return entry.overhang
@@ -400,16 +418,17 @@ export function flatFill(line, { panel = 32, seam = 16, stray = 3 } = {}) {
     ({ color }, i) =>
       i > 1 && sameColor(panels[i - 2].color, color) && !sameColor(panels[i - 1].color, color),
   );
-  return short <= stray && !sitting;
+  // With no panel at all, a line shorter than `stray` would be excused as ink.
+  return panels.length > 0 && short <= stray && !sitting;
 }
 
-// Every pixel line of an edge finding's strip, clamped to the image.
+// Every pixel line of an edge finding's strip that lies inside the image.
 function stripLines({ x, y, w, h }, { width, height }) {
   const span = (from, length, size) => {
-    const clamp = (v) => Math.min(Math.max(v, 0), size - 1);
-    const first = clamp(from);
-    const count = clamp(from + length - 1) - first + 1;
-    return Array.from({ length: count }, (_, i) => first + i);
+    if (!(length > 0)) return [];
+    const first = Math.max(from, 0);
+    const last = Math.min(from + length - 1, size - 1);
+    return last >= first ? Array.from({ length: last - first + 1 }, (_, i) => first + i) : [];
   };
   const xs = span(x, w, width);
   const ys = span(y, h, height);

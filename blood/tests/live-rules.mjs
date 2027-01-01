@@ -20,3 +20,10 @@ export function summarize(lists) {
 }
 
 export const exitCode = (summary) => (summary.status === "pass" ? 0 : 2);
+
+// For a `finally` block. When the `try` block failed, a cleanup that fails too is
+// dropped, so a crashed page cannot replace the error that says why.
+export const restoreAfter = (succeeded, restore) =>
+  restore().catch((error) => {
+    if (succeeded) throw error;
+  });

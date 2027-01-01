@@ -8,7 +8,8 @@ import sharp from "sharp";
 import { centerOf, locate, press, settle, stableFrame } from "./live-app.mjs";
 import { WHATS_NEW, openDialog, openGit, openSettings, openThread } from "./live-scenes.mjs";
 import { uidiffJson } from "./live-report.mjs";
-import { LIMITS } from "./motion-check.mjs";
+import { restoreAfter } from "./live-rules.mjs";
+import { LIMITS, changedShare, transitionDiff } from "./motion-check.mjs";
 
 // Playwright's fake animation frames fire on multiples of 16 ms.
 const FRAME_MS = 16;
@@ -147,6 +148,7 @@ async function record(page, trigger, reference) {
     await page.mouse.move(point.x, point.y);
     await stableFrame(page);
   }
+  let recorded = false;
   try {
     // Far enough ahead that a loaded machine cannot pass it first.
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
@@ -176,9 +178,10 @@ async function record(page, trigger, reference) {
       frames.push(frame);
       if (step > MIN_STEPS && still >= STILL_STEPS - 1) break;
     }
+    recorded = true;
     return frames;
   } finally {
-    await page.clock.resume();
+    await restoreAfter(recorded, () => page.clock.resume());
   }
 }
 
@@ -228,6 +231,7 @@ export async function capture(client, transition, dir, { keep = false, beforeTri
     summary,
     endState,
     changed: !frames[0].equals(frames.at(-1)),
+    first: frames[0],
     final: frames.at(-1),
     framesDir,
     keyframes: join(dir, "keyframes.png"),
@@ -235,22 +239,18 @@ export async function capture(client, transition, dir, { keep = false, beforeTri
   };
 }
 
+const rgb = (png) => sharp(png).removeAlpha().raw().toBuffer();
+
 // Share of pixels that differ between two screenshots of the same size.
 export async function differingShare(a, b) {
   if (a.equals(b)) return 0;
-  const [first, second] = await Promise.all(
-    [a, b].map((png) => sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true })),
-  );
-  if (first.data.length !== second.data.length) return 1;
-  let changed = 0;
-  for (let i = 0; i < first.data.length; i += 3)
-    if (
-      Math.abs(first.data[i] - second.data[i]) > 8 ||
-      Math.abs(first.data[i + 1] - second.data[i + 1]) > 8 ||
-      Math.abs(first.data[i + 2] - second.data[i + 2]) > 8
-    )
-      changed++;
-  return changed / (first.info.width * first.info.height);
+  return changedShare(...(await Promise.all([a, b].map(rgb))));
+}
+
+// `transitionDiff` of two captures of one transition.
+export async function captureDiff(full, shot) {
+  const [a, b, c, d] = await Promise.all([full.first, shot.first, full.final, shot.final].map(rgb));
+  return transitionDiff([a, b], [c, d]);
 }
 
 // Counts frame requests and draw submissions. Must run before app code and on a
