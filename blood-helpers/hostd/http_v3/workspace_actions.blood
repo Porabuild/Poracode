@@ -1,0 +1,103 @@
+namespace hostd_http_v3
+
+// Keep multi-step work on a connection worker. Only the supervisor owns
+// child processes. Each private step rechecks its registered location.
+pub fn workspace_action(ctx: ServerContext, method: str, payload: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { std.sys.Fs, hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    if method == "getGitDiffBatch" { return diff_batch(ctx, payload) }
+    if method == "listWorktreeRepositories" { return worktree_repositories(ctx, payload) }
+    if method == "browseHostDirectory" { return browse_directory(ctx, payload) }
+    if method.ends_with("ProjectRepository") || method == "listProjectRepositories" {
+        return project_repositories(ctx, method, payload)
+    }
+    if method.starts_with("forge") || method.starts_with("gh") { return review_call(ctx, method, payload) }
+    if method == "getProviderUsage" || method == "refreshProviderUsage" {
+        let req = local_request(payload)
+        if method == "refreshProviderUsage" {
+            let _ = hostd_repositories.call_owner(ctx.removals, "getProviderUsage", payload)?
+        }
+        let response = usage_route(ctx, req)
+        let .Some(data) = hostdb.read_json(std.text.from_utf8_lossy(response.body)) else { return .Err(bridge_failure("Invalid usage response.")) }
+        if response.status != 200 { return .Err(bridge_failure("Usage unavailable.")) }
+        if payload.array_at("providerIds") is .Some(ids) {
+            let rows = hostdb.J.array()
+            for row in data.array_at("snapshots") ?? [] {
+                for id in ids {
+                    if id.same(row.copy_at("providerId")) { rows.push(row.clone()); break }
+                }
+            }
+            data.set("snapshots", rows)
+        }
+        return .Ok(data)
+    }
+    let job = payload.clone()
+    if method == "gitAbortMerge" {
+        job.set("projectLocation", job.copy_at("worktreeLocation"))
+        job.set("projectLocation", workspace_location(ctx, job, false)?)
+    }
+    let location = job.copy_at("projectLocation")
+    let query = hostdb.record([("projectLocation", location)])
+    if method == "gitRevert" {
+        let path = job.text_at("filePath")
+        if path.is_empty() || path.contains("\0") || path.starts_with("/") || hostd_core.has_parent_segment(path) {
+            return .Err(procedure_invalid())
+        }
+        let status = hostd_repositories.call_owner(ctx.removals, "revertStatus", job)?
+        let untracked = "? $path\0"
+        let clean = (status.as_str() ?? "") == untracked
+        return hostd_repositories.call_owner(ctx.removals, if clean { "revertUntracked" } else { "gitRevert" }, job)
+    }
+    if method == "gitCommit" && job.is_true("addAll") {
+        if job.text_at("message").trim().is_empty() { return .Err(procedure_invalid()) }
+        let _ = hostd_repositories.call_owner(ctx.removals, "gitStageAll", query)?
+        job.drop("addAll")
+    }
+    let stash = job.owned_at("reapplyStashCommit")
+    job.drop("reapplyStashCommit")
+    let result = hostd_repositories.call_owner(ctx.removals, method, job)?
+    if method == "gitSwitchBranch" {
+        let status = hostd_repositories.call_owner(ctx.removals, "getGitStatus", query)?
+        let report = hostdb.record([("branch", job.copy_at("branch")), ("created", .Bool(job.is_true("createNew"))),
+            ("tracking", .Str("")), ("ahead", .Int(0)), ("behind", .Int(0))])
+        for field in ["tracking", "ahead", "behind"] {
+            if status.present(field).is_some() { report.set(field, status.copy_at(field)) }
+        }
+        return .Ok(report)
+    }
+    if stash is .Some(sha) {
+        query.set_text("stash", sha)
+        if hostd_repositories.call_owner(ctx.removals, "applySavedStash", query).is_ok() {
+            result.set("stashReapplied", .Bool(true))
+        } else { result.set("stashPreserved", .Bool(true)) }
+    }
+    .Ok(result)
+}
+
+priv fn local_request(body: hostdb.J) -> hostd_transport.HttpRequest {
+    hostd_transport.HttpRequest { method: "POST", path: "", target: "", query: "", version: "HTTP/1.1",
+        headers: Map.new(), keep_alive: false, body: std.bytes.of_str(body.serde()) }
+}
+
+// The same snapshot operation assigns the device ID and projects device
+// scope, dates and identity for the desktop and paired profile views.
+pub fn desktop_profile(ctx: ServerContext, name: str, payload: hostdb.J, now: u64)
+    -> Result<str, str> needs { hostdb.Engine, oscrypto.Native } {
+    let id = match name {
+        "getProfileDevices" => "profile-devices",
+        "getProfileTokenStats" => "profile-token-stats",
+        "getProfileCoreStats" => "profile-core-stats",
+        _ => "profile-identity",
+    }
+    let body = if name == "getProfileIdentity" || name == "getProfileDevices" { hostdb.J.object() } else { payload.clone() }
+    let req = local_request(body)
+    if name == "setProfileIdentity" && !body.has("name") { return .Err("Profile name is required.") }
+    if name == "setProfileIdentity" || id.ends_with("-stats") {
+        let .Ok(valid) = checked_domain_body(id, req) else { return .Err("Invalid profile request.") }
+        body = valid
+    }
+    let response = profile_route(ctx, req, id, body, now)
+    let text = std.text.from_utf8_lossy(response.body)
+    if response.status != 200 { return .Err((hostdb.read_json(text) ?? hostdb.J.Null).copy_at("error").text_at("message")) }
+    .Ok(text)
+}

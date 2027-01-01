@@ -1,0 +1,158 @@
+namespace hostd_http_v3
+
+priv fn revert_db(ctx: ServerContext, op: str, input: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine } {
+    match domain_db(ctx, op, input.clone()) {
+        .Ok(v) => .Ok(v),
+        .Err((_, msg)) => .Err(hostd_repositories.domain_err(500, "database_error", msg)),
+    }
+}
+
+priv fn revert_location(context: hostdb.J) -> hostdb.J {
+    let loc = context.copy_at("project").copy_at("location")
+    let folder = context.copy_at("thread").text_at("worktreePath")
+    if !loc.is_null() && !folder.is_empty() { loc.set_text("path", folder) }
+    loc
+}
+
+priv fn revert_result(row: hostdb.J, replayed: bool) -> hostdb.J {
+    let result = hostdb.record([("replayed", .Bool(replayed)), ("removedCompletedTurnAnchors", .array())])
+    if row.array_at("removedAnchors").is_some() { result.set("removedCompletedTurnAnchors", row.copy_at("removedAnchors")) }
+    for key in ["outcome", "numTurns", "providerPhase", "filesPhase", "truncatePhase"] {
+        result.set(key, row.copy_at(key))
+    }
+    result
+}
+
+priv fn revert_provider(ctx: ServerContext, step: str, row: hostdb.J) -> hostdb.J
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    let target = hostdb.record([("threadId", row.copy_at("threadId"))])
+    if hostdb.read_json(row.text_at("configJson")) is .Some(config) { target.set("config", config) }
+    let method = if step == "restore" {
+        let .Some(anchor) = hostdb.read_json(row.text_at("providerAnchorJson")) else { return hostdb.tagged("kind", "providerFailed") }
+        target.set("anchor", anchor)
+        "restoreToRevertAnchor"
+    } else {
+        target.set("numTurns", row.copy_at("numTurns"))
+        if step == "plan" { "createRevertAnchor" } else { "rollbackThreadConversation" }
+    }
+    let kind = match hostd_repositories.call_owner(ctx.removals, method, target) {
+        .Ok(value) => {
+            if step == "plan" {
+                if value.has("anchor") { return hostdb.record([("kind", .Str("anchored")), ("anchor", value.copy_at("anchor"))]) }
+                "unsupported"
+            } else { "providerCompleted" }
+        },
+        .Err(err) => {
+            if err.code == "command_outcome_uncertain" || err.status == 504 || err.message.contains("timed out") { "providerAmbiguous" }
+            else if step == "plan" && err.message.contains("does not support revert anchors") { "unsupported" }
+            else { "providerFailed" }
+        },
+    }
+    hostdb.tagged("kind", kind)
+}
+
+priv fn revert_admission(context: hostdb.J) -> Result<(), hostd_repositories.DomainError> {
+    if context.is_true("inherited") {
+        return .Err(hostd_repositories.domain_err(409, "inherited_fork_history", "Inherited history cannot be reverted."))
+    }
+    let status = context.copy_at("thread").text_at("status")
+    if status == "working" || status == "launching" {
+        return .Err(hostd_repositories.domain_err(409, "thread_turn_active", "Wait for the active turn to finish."))
+    }
+    .Ok(())
+}
+
+pub fn revert_checkpoint(ctx: ServerContext, tid: str, item: str, key: str)
+    -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative } {
+    if tid.is_empty() || item.trim().is_empty() || key.len() < 8 || key.len() > 110 { return .Err(procedure_invalid()) }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if !hostd_core.is_ascii_alnum(c) && c != 45 && c != 46 && c != 58 && c != 95 { return .Err(procedure_invalid()) }
+    }
+    let lock = "thread:$tid"
+    if !(ctx.checkpoint_writers.with_mutex { mut writers => writers.insert(lock.clone()) }) {
+        return .Err(hostd_repositories.domain_err(409, "thread_turn_active", "A revert is already running."))
+    }
+    defer ctx.checkpoint_writers.with_mutex { mut writers => { let _ = writers.remove(lock) } }
+    let ids = hostdb.record([("id", .string(tid)), ("itemId", .string(item))])
+    let context = revert_db(ctx, "read_checkpoint_context", ids)?
+    revert_admission(context)?
+    let loc = revert_location(context)
+    let request = hostdb.record([("threadId", .string(tid)), ("checkpointItemId", .string(item)), ("operationKey", .string(key))])
+    let claim = request.clone()
+    if !loc.is_null() { claim.set_text("projectLocationJson", loc.serde()) }
+    let config = context.copy_at("thread").copy_at("config")
+    if !config.is_null() { claim.set_text("configJson", config.serde()) }
+    let state = revert_db(ctx, "begin_checkpoint_revert", claim)?
+    if state.is_text("kind", "missing") {
+        return .Ok(hostdb.record([("outcome", .Str("noop")), ("replayed", .Bool(false)), ("numTurns", .Int(0)),
+            ("providerPhase", .Str("skipped_missing_checkpoint")), ("filesPhase", .Str("skipped_missing_checkpoint")),
+            ("truncatePhase", .Str("noop")), ("removedCompletedTurnAnchors", .array())]))
+    }
+    for _ in 0..6 {
+        let step = state.text_at("step")
+        let row = state.copy_at("row")
+        if step == "replay" || step == "failed" { return .Ok(revert_result(row, step == "replay")) }
+        if step == "finish" {
+            request.set_text("itemId", item)
+            let receipt = revert_db(ctx, "finish_checkpoint_revert", request)?
+            if !receipt.has("row") { return .Err(hostd_repositories.domain_err(409, "thread_turn_active", "Thread changed during revert.")) }
+            if receipt.is_true("truncated") {
+                ctx.bus.with_mutex { mut bus => hostd_repositories.publish_threads_changed(mut bus, [tid.clone()], false) }
+            }
+            return .Ok(revert_result(receipt.copy_at("row"), false))
+        }
+        let event = if step == "files" {
+            let current = revert_db(ctx, "read_checkpoint_context", ids)?
+            revert_admission(current)?
+            let frozen = hostdb.read_json(row.text_at("projectLocationJson")) ?? hostdb.J.Null
+            let kind = if frozen.is_null() || !frozen.same(revert_location(current)) { "filesSkipped" }
+            else {
+                let restore = request.clone()
+                restore.set("projectLocation", frozen)
+                if checkpoint_call(ctx, "restoreFileCheckpoint", restore).is_ok() { "filesCompleted" } else { "filesFailed" }
+            }
+            hostdb.tagged("kind", kind)
+        } else if step == "plan" || step == "restore" || step == "rollback" {
+            revert_provider(ctx, step, row)
+        } else { return .Err(bridge_failure("Invalid revert journal step.")) }
+        request.set("event", event)
+        state = revert_db(ctx, "advance_checkpoint_revert", request)?
+    }
+    .Err(bridge_failure("Revert journal did not settle."))
+}
+
+test "revert refuses the thread status nested in the checkpoint context" {
+    let context = hostdb.record([("thread", hostdb.tagged("status", "working"))])
+    assert revert_admission(context).is_err()
+    assert revert_admission(hostdb.record([("inherited", .Bool(true))])).is_err()
+}
+
+// Exact 16 thread-exclusive supervisor methods serialized with revert-checkpoint.
+pub const THREAD_EXCLUSIVE_PROCEDURES: [str; 16] = [
+    "startThread",
+    "ensureThreadRunning",
+    "sendThreadInput",
+    "controlThreadGoal",
+    "rollbackThreadConversation",
+    "createRevertAnchor",
+    "restoreToRevertAnchor",
+    "setPendingSteer",
+    "clearPendingSteer",
+    "queueThreadFollowUp",
+    "removeQueuedThreadFollowUp",
+    "reorderQueuedThreadFollowUp",
+    "editQueuedThreadFollowUp",
+    "steerQueuedThreadFollowUp",
+    "pauseThreadFollowUps",
+    "resumeThreadFollowUps",
+]
+
+pub fn thread_exclusive(proc_type: str) -> bool {
+    for p in THREAD_EXCLUSIVE_PROCEDURES {
+        if p == proc_type { return true }
+    }
+    false
+}

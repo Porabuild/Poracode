@@ -1,0 +1,48 @@
+namespace hostd_http_v3
+
+priv fn environment_change(ctx: ServerContext, req: hostd_transport.HttpRequest, route: str,
+    id: Option<str>, body: hostdb.J, now: u64) -> hostd_transport.HttpResponse
+    needs { hostd_core.FsNative, std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let unavailable = hostd_transport.error_response(503, "environment_management_unavailable",
+        "The host environment runtime is unavailable.", req.keep_alive)
+    let runtime: Option<hostdb.J> = .None
+    if route == "environment-create" || route == "environment-upgrade" {
+        let .Some(cfg) = ctx.managed_ssh.with_mutex { mut ssh => ssh.config.clone() } else { return unavailable }
+        let .Ok(bundle) = hostd_managed_ssh.prepare_runtime_with_config(cfg) else { return unavailable }
+        let rt = hostdb.record([("hash", bundle.copy_at("hash"))])
+        rt.set_some("appVersion", bundle.owned_at("version"))
+        runtime = .Some(rt)
+    }
+    // Workers are joined before the owner's data fence is released. Serialize
+    // the complete read/CAS/replace, including the shutdown check.
+    ctx.managed_ssh.with_mutex { mut ssh => {
+        if ssh.closing || ctx.shutdown.with_mutex({ mut stop => stop }) { return unavailable }
+        let (node, native) = match load_merged_stores(ctx.root) { .Ok(pair) => pair, .Err(r) => return r }
+        let previous = find_env_case_insensitive(node, id ?? "")
+        let canonical: Option<str> = if previous is .Some(record) { record.owned_at("environmentId") } else { .None }
+        let saved = match hostd_environment_proxy.mutate_environment(route, canonical, body, mut node, runtime, now) {
+            .Ok(rec) => rec,
+            .Err((status, code, msg)) => return hostd_transport.error_response(status, code, msg, req.keep_alive),
+        }
+        if hostd_environment_proxy.check_id_collisions(native, node).is_err() {
+            return hostd_transport.error_response(409, "environment_exists", "Environment already exists.", req.keep_alive)
+        }
+        if previous is .Some(before) && !saved.is_null() {
+            let comparable = saved.clone()
+            for field in ["updatedAt", "revision"] { comparable.set(field, before.copy_at(field)) }
+            if before.same(comparable) { return public_environment(req, before) }
+        }
+        if hostd_environment_proxy.write_node_store(ctx.root, node).is_err() {
+            return hostd_transport.error_response(503, "environment_store_error", "Environment store could not be saved.", req.keep_alive)
+        }
+        if saved.is_null() { return hostd_transport.json_response(200, r#"{"ok":true}"#, req.keep_alive) }
+        public_environment(req, saved)
+    } }
+}
+
+priv fn public_environment(req: hostd_transport.HttpRequest, record: hostdb.J) -> hostd_transport.HttpResponse {
+    let .Some(value) = hostd_environment_proxy.node_environment_projection(record) else {
+        return hostd_transport.error_response(503, "environment_store_error", "Invalid environment record.", req.keep_alive)
+    }
+    domain_ok(req, hostdb.record([("environment", value)]))
+}

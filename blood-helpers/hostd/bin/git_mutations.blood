@@ -1,0 +1,83 @@
+namespace hostd_bin
+
+priv fn mutation_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
+    let branch = body.text_at("branch")
+    if method == "gitSwitchBranch" || method == "gitDeleteBranch" {
+        if supervisor_host_workspace.validate_git_ref_name(branch).is_err() { return .Err(invalid("Invalid branch.")) }
+        if body.has("expectedOwnerToken") || body.is_true("detachOtherWorktree") {
+            return .Err(invalid("Cannot verify ownership of the other worktree."))
+        }
+        if method == "gitSwitchBranch" {
+            if body.is_true("createNew") { return .Ok(["switch", "-c", branch]) }
+            return .Ok(["switch", "--", branch])
+        }
+        if body.owned_at("remote") is .Some(remote) {
+            if supervisor_host_workspace.validate_git_ref_name(remote).is_err() || remote.contains("/") || remote.contains(":") {
+                return .Err(invalid("Invalid remote."))
+            }
+            return .Ok(["push", "--delete", "--", remote.clone(), branch])
+        }
+        return .Ok(["branch", if body.is_true("force") { "-D" } else { "-d" }, "--", branch])
+    }
+    let path = body.text_at("filePath")
+    match method {
+        "gitAbortMerge" => .Ok(["merge", "--abort"]),
+        "applySavedStash" => {
+            let oid = body.text_at("stash")
+            if (oid.len() != 40 && oid.len() != 64) || !std.enc.is_lower_hex(oid) { return .Err(invalid("Invalid stash commit.")) }
+            .Ok(["stash", "apply", oid])
+        },
+        "gitRevert" => .Ok(["checkout", "--", path]),
+        "revertStatus" => .Ok(["status", "--porcelain=v2", "-z", "--", path]),
+        "revertUntracked" => .Ok(["clean", "-f", "--", path]),
+        _ => .Err(invalid("Invalid Git command.")),
+    }
+}
+
+test "branch mutation never treats a branch as an option" {
+    let body = hostdb.record([("branch", .Str("--force"))])
+    assert mutation_args("gitSwitchBranch", body).is_err()
+    assert mutation_args("gitDeleteBranch", body).is_err()
+}
+
+priv fn commit_hash(output: str) -> Option<str> {
+    for line in output.split("\n") {
+        let header = line.trim()
+        if !header.starts_with("[") { continue }
+        let end = header.find("]") catch { NotFound { .. } => continue }
+        let bracket = header[1..end].clone()
+        let hash = ""
+        for part in bracket.split(" ") { if !part.is_empty() { hash = part.clone() } }
+        if hash.len() >= 7 && std.enc.is_lower_hex(hash) { return .Some(hash) }
+    }
+    .None
+}
+
+priv fn registered_status_paths(ctx: hostd_http_v3.ServerContext, body: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative } {
+    let .Some(items) = body.array_at("worktreePaths") else { return .Err(invalid_tree()) }
+    if items.len() > 256 { return .Err(invalid_tree()) }
+    let paths = hostdb.J.array()
+    for item in items {
+        let .Some(path) = item.as_str() else { return .Err(invalid_tree()) }
+        let loc = hostd_repositories.derive_location(path, std.os.target() is .Windows)
+        let .Ok(known) = ctx.db.with_mutex { mut db => hostd_media.authorize_location(db, loc, false) } else { return .Err(invalid_tree()) }
+        paths.push(known.copy_at("path"))
+    }
+    .Ok(paths)
+}
+
+priv fn batch_result(response: hostdb.J) -> Result<hostdb.J, hostd_repositories.DomainError> {
+    let statuses = response.copy_at("statuses")
+    if !statuses.is_object() || response.unsigned_at("protocolVersion") != .Some(6) {
+        return .Err(failed("Incomplete Git status."))
+    }
+    for path in statuses.keys() {
+        let status = statuses.lift(path)
+        status.drop("remoteOutput")
+        status.drop("hasSshOverrides")
+        status.set("remoteInfo", .Null)
+        statuses.set(path, status)
+    }
+    .Ok(hostdb.record([("statuses", statuses)]))
+}

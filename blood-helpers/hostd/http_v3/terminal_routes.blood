@@ -15,7 +15,7 @@ priv fn thread_operation(path: str) -> Option<(str, str)> {
 priv fn dispatch_v3_supervisor_routes(
     ctx: ServerContext, req: hostd_transport.HttpRequest, path: str, now: u64
 ) -> Option<hostd_transport.HttpResponse>
-    needs { hostd_core.FsNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
+    needs { std.sys.Fs, hostd_core.FsNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
     if req.method == "GET" {
         if path == "/api/agent-statuses" { return .Some(inventory(ctx, req, "", now)) }
         if path.starts_with("/api/agents/") && path.ends_with("/slash-commands") && path.len() > 27 {
@@ -26,6 +26,18 @@ priv fn dispatch_v3_supervisor_routes(
         }
     }
     if req.method != "POST" { return .None }
+    if path == "/api/projects/command" {
+        if require_auth(ctx, req, "projects:manage", now) is .Err(r) { return .Some(r) }
+        if require_protocol_version(req) is .Err(r) { return .Some(r) }
+        if parse_json_body(req) is .Ok(command) && command.is_text("kind", "add-existing") {
+            let folder = command.text_at("path")
+            if hostd_repositories.validate_project_path(folder, std.os.target() is .Windows) is .Ok(_) &&
+                !hostd_repositories.derive_location(folder, std.os.target() is .Windows).is_text("kind", "wsl") && !native_directory(folder) {
+                return .Some(hostd_transport.error_response(400, "invalid_project", "Project directory does not exist.", req.keep_alive))
+            }
+        }
+        return .None
+    }
     let method = match path {
         "/api/git/call" | "/api/v1/thread-runtime/procedure" => "procedure",
         "/api/terminal/start" => "startShell",
@@ -36,6 +48,9 @@ priv fn dispatch_v3_supervisor_routes(
     if method.is_empty() {
         let (raw, op) = thread_operation(path)?
         method = match op {
+            "checkpoint-revert" => "checkpointRevert",
+            "goal" => "controlThreadGoal",
+            "item-presentations" => "itemPresentations",
             "send" => "sendThreadInput",
             "steer/clear" => "clearPendingSteer",
             "steer/set" => "setPendingSteer",
@@ -74,7 +89,7 @@ priv fn dispatch_v3_supervisor_routes(
     }
     let proc_call = method == "procedure"
     if proc_call { method = body.owned_at("procedure") ?? "" }
-    let scope = if proc_call {
+    let scope = if !proc_call && method == "itemPresentations" { "session:read" } else if proc_call {
         procedure_scope(method)
     } else if is_command || method == "startThread" || (thread_operation(path) is .Some((_, op)) && !op.starts_with("terminal/")) { "session:operate" }
     else { "terminal:operate" }
@@ -98,6 +113,9 @@ priv fn dispatch_v3_supervisor_routes(
         let .Some(schema) = hostdb.read_json(raw) else { return .Some(domain_err_response(procedure_invalid(), req.keep_alive)) }
         let .Some(valid) = domain_checked(schema, schema, payload) else { return .Some(domain_err_response(procedure_invalid(), req.keep_alive)) }
         payload = valid
+        if action_method(method) && schema.object_at("properties") is .Some(fields) {
+            for field in payload.keys() { if !fields.has(field) { payload.drop(field) } }
+        }
         let manage = hostd_transport.has_scope(scopes, "projects:manage")
         if method == "pluginCatalog" {
             if !manage && payload.is_text("action", "add") && payload.copy_at("source").is_text("type", "local") {
@@ -126,6 +144,18 @@ priv fn dispatch_v3_supervisor_routes(
                 .Err(err) => return .Some(domain_err_response(err, req.keep_alive)),
             }
         }
+    }
+    if !proc_call && method == "itemPresentations" { return .Some(item_presentations(ctx, req, tid, payload)) }
+    if !proc_call && method == "checkpointRevert" {
+        let key = match parse_command_id(req) { .Ok(cmd) => payload.owned_at("operationKey") ?? cmd ?? "", .Err(r) => return .Some(r) }
+        return .Some(match revert_checkpoint(ctx, tid, payload.text_at("checkpointItemId").trim(), key) {
+            .Ok(result) => domain_ok(req, result),
+            .Err(err) => domain_err_response(err, req.keep_alive),
+        })
+    }
+    if !proc_call && method == "controlThreadGoal" {
+        payload = match checked_domain_body("thread-goal", req) { .Ok(valid) => valid, .Err(r) => return .Some(r) }
+        if !payload.has("action") { return .Some(domain_err_response(procedure_invalid(), req.keep_alive)) }
     }
     if !tid.is_empty() { payload.set_text("threadId", tid) }
     let launch = method == "startThread" || method == "ensureThreadRunning"

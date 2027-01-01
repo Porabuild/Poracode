@@ -1,6 +1,7 @@
 namespace hostd_desktop_ipc
 
 pub struct DesktopHostRouter {
+    pub thread_locks: Map<u64, str> = Map.new()
     pub calls: Map<u64, (str, u64)> = Map.new()
     pub browser: Map<str, u64> = Map.new()
     pub initialized: bool = false
@@ -8,6 +9,7 @@ pub struct DesktopHostRouter {
     pub base_dir: str = ""
     pub db_path: str = ""
     pub native_requests: NativeRequestManager = NativeRequestManager.new()
+    pub event_cursor: u64 = 0
     pub event_bridge: EventBridgeState = EventBridgeState.new()
     pub activity: NativeThreadActivityProjection = NativeThreadActivityProjection.new()
     pub presence: DesktopPresenceState = DesktopPresenceState {}
@@ -100,6 +102,7 @@ pub fn DesktopHostRouter.handle_v19_message(
             r.db_path = db_path
             r.native_requests.set_attached(true)
             ctx.removals.with_mutex { mut state => { state.supervisor.attached = true } }
+            r.event_cursor = ctx.bus.with_mutex { mut bus => bus.current_seq() }
             r.initialized = true
             RouteResult { frames: [format_reply_ok(id, reply_data)] }
         },
@@ -112,13 +115,29 @@ pub fn DesktopHostRouter.handle_v19_message(
         .CallSupervisor { proc_type, payload, .. } => {
             if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
             if !public_procedure(proc_type) { return RouteResult { frames: [format_reply_err(id, "Internal operation.")] } }
+            if proc_type == "gitCommit" && (payload.is_true("addAll") || payload.has("reapplyStashCommit")) {
+                return match hostd_http_v3.workspace_action(ctx, proc_type, payload) {
+                    .Ok(value) => RouteResult { frames: [format_reply_ok(id, value.serde())] },
+                    .Err(err) => RouteResult { frames: [format_reply_err(id, err.message)] },
+                }
+            }
+            let tid = payload.text_at("threadId")
+            let exclusive = !tid.is_empty() && is_thread_exclusive_procedure(proc_type)
+            let guard = "thread:$tid"
+            if exclusive && !(ctx.checkpoint_writers.with_mutex { mut writers => writers.insert(guard.clone()) }) {
+                return RouteResult { frames: [format_reply_err(id, "Another thread operation is running.")] }
+            }
             let deadline = hostd_repositories.request_deadline(proc_type, now_ms)
             match hostd_repositories.enqueue_owner(ctx.removals, proc_type, payload, deadline) {
                 .Ok(ticket) => {
+                    if exclusive { r.thread_locks.insert(ticket, guard) }
                     r.calls.insert(ticket, (id, deadline))
                     RouteResult {}
                 },
-                .Err(err) => RouteResult { frames: [format_reply_err(id, err.message)] },
+                .Err(err) => {
+                    if exclusive { ctx.checkpoint_writers.with_mutex { mut writers => { let _ = writers.remove(guard) } } }
+                    RouteResult { frames: [format_reply_err(id, err.message)] }
+                },
             }
         },
         .CallDatabase { name, payload } => {
@@ -135,10 +154,10 @@ pub fn DesktopHostRouter.handle_v19_message(
             }
         },
         .RevertCheckpoint { thread_id, checkpoint_item_id, operation_key } => {
-            let creq = CheckpointRevertRequest { thread_id, checkpoint_item_id, operation_key }
-            match validate_and_begin_checkpoint_revert(ctx, creq, now_ms) {
+            if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
+            match hostd_http_v3.revert_checkpoint(ctx, thread_id, checkpoint_item_id, operation_key) {
                 .Ok(res) => RouteResult { frames: [format_reply_ok(id, res.serde())] },
-                .Err(msg) => RouteResult { frames: [format_reply_err(id, msg)] },
+                .Err(err) => RouteResult { frames: [format_reply_err(id, err.message)] },
             }
         },
         .CallService { name, payload } => {
@@ -184,7 +203,7 @@ pub fn serve_desktop_v19_connection(
             return
         }
         if router.initialized {
-            if !drain_supervisor(ctx, conn, mut router) || !service_browser(ctx, conn, mut router) { router.handle_dispose(ctx); return }
+            if !drain_native_events(ctx, conn, mut router) || !drain_supervisor(ctx, conn, mut router) || !service_browser(ctx, conn, mut router) { router.handle_dispose(ctx); return }
             if should_poll_ipc_conn(conn.is_pipe, std.os.target() is .Windows) {
                 if hostd_transport.NetNative.tcp_poll2(conn.fd, -1, 25) == 0 { continue }
             }

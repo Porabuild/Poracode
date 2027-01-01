@@ -372,10 +372,8 @@ pub fn dispatch_service_rpc(
             .Err("$name requires Phase 3 durable service hook.")
         },
         // --- Profile (5) ---
-        "getProfileCoreStats" => db_service_call(ctx, "read_profile_core_stats", payload.clone()),
-        "getProfileTokenStats" => db_service_call(ctx, "read_profile_token_stats", payload.clone()),
-        "getProfileIdentity" => .Ok("{\"desktopId\":${hostd_core.json_escape(ctx.desktop_id)},\"label\":${hostd_core.json_escape(ctx.label)}}"),
-        "getProfileDevices" | "setProfileIdentity" => .Err("$name requires Phase 3 profile_service hook."),
+        "getProfileCoreStats" | "getProfileTokenStats" | "getProfileIdentity" |
+        "getProfileDevices" | "setProfileIdentity" => hostd_http_v3.desktop_profile(ctx, name, payload, now_ms),
         // --- Desktop Presence & Update Status (2) ---
         "updateStatusChanged" => {
             let st_j = payload.copy_at("status")

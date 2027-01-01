@@ -67,7 +67,7 @@ test "desktop ipc v19 envelope enforces version 19 and flat string error replies
     for svc in BACKEND_SERVICE_PROCEDURE_NAMES {
         assert is_service_procedure(svc)
     }
-    assert THREAD_EXCLUSIVE_PROCEDURES.len() == 16
+    assert hostd_http_v3.THREAD_EXCLUSIVE_PROCEDURES.len() == 16
     assert is_thread_exclusive_procedure("rollbackThreadConversation")
     assert !is_thread_exclusive_procedure("readThread")
 }

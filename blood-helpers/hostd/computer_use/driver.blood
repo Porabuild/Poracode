@@ -33,8 +33,23 @@ pub fn HelperProcess.close(move p: HelperProcess) needs { provider_child.Native,
     provider_child.StreamChild.abort(move child)
 }
 
+// Only public host settings may cross this child boundary. Compare keys
+// case-insensitively on every platform, including explicit child overrides.
+priv fn helper_pairs(source: Vec<str>) -> Vec<str> {
+    let pairs: Vec<str> = []
+    for pair in source {
+        let end = pair.find("=") catch { NotFound { .. } => continue }
+        if end == 0 || pair.contains("\0") { continue }
+        let key = std.text.ascii_lower_str(pair[0..end].clone())
+        if hostd_core.host_only_env(key) { continue }
+        if key.starts_with("poracode_") && key != "poracode_channel" { continue }
+        pairs.push(pair.clone())
+    }
+    pairs
+}
+
 priv fn build_helper_env(env: ComputerUseEnvSnapshot) -> Vec<str> {
-    if !env.inherited_env.is_empty() { return env.inherited_env.clone() }
+    if !env.inherited_env.is_empty() { return helper_pairs(env.inherited_env) }
     let pairs: Vec<str> = []
     if env.path_env is .Some(v) { pairs.push("PATH=$v") }
     if env.home is .Some(v) { pairs.push("HOME=$v") }
@@ -47,7 +62,7 @@ pub fn HelperProcess.spawn(cfg: HelperChildConfig, env: ComputerUseEnvSnapshot) 
     needs { provider_child.Native, std.sys.Process } {
     let cmd = std.sys.command(cfg.binary_path)
     cmd.args = ["--state-dir", cfg.state_dir.clone()]
-    cmd.env = .Some(if cfg.env_pairs.is_empty() { build_helper_env(env) } else { cfg.env_pairs.clone() })
+    cmd.env = .Some(if cfg.env_pairs.is_empty() { build_helper_env(env) } else { helper_pairs(cfg.env_pairs) })
     let child = provider_child.StreamChild.spawn(cmd) catch {
         std.sys.IoError { .. } => return .Err(driver_unavailable("spawn_failed", "Failed to start computer-use helper")),
     }
