@@ -263,7 +263,7 @@ fn parse_safe_integer(value: &str) -> Option<u64> {
 
 /// Prefer Brotli on a tie. Explicit refusals override a wildcard.
 fn preferred_encoding(header: &str) -> Option<Encoding> {
-    let (mut br, mut gzip, mut wildcard, mut identity) = (None, None, 0.0, 0.0);
+    let (mut br, mut gzip, mut wildcard, mut identity) = (None, None, 0.0, None);
     for token in header.split(',') {
         let (name, quality) = match token.trim().split_once(';') {
             None => (token.trim(), 1.0),
@@ -285,9 +285,10 @@ fn preferred_encoding(header: &str) -> Option<Encoding> {
         } else if name == "*" {
             wildcard = quality;
         } else if name.eq_ignore_ascii_case("identity") {
-            identity = quality;
+            identity = Some(quality);
         }
     }
+    let identity = identity.unwrap_or(wildcard);
     let br = br.unwrap_or(wildcard);
     let gzip = gzip.unwrap_or(wildcard);
     if br > 0.0 && br >= gzip && br >= identity {
@@ -363,6 +364,12 @@ mod tests {
         let brotli_first = plan("GET", None, Some("gzip, br"), &asset(2048, true), None)?;
         assert_eq!(brotli_first.encoding, Some(Encoding::Brotli));
         assert_eq!(preferred_encoding("br;q=0, *"), Some(Encoding::Gzip));
+        assert_eq!(preferred_encoding("br;q=0.1, gzip;q=0.1, *"), None);
+        assert_eq!(
+            preferred_encoding("br;q=0.1, gzip;q=0.1, *, identity;q=0"),
+            Some(Encoding::Brotli)
+        );
+        assert_eq!(preferred_encoding("*"), Some(Encoding::Brotli));
         assert_eq!(
             preferred_encoding("br;q=0.1, GZIP;q=0.5"),
             Some(Encoding::Gzip)

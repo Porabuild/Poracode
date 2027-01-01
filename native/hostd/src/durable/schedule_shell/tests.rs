@@ -245,8 +245,7 @@ mod real_shell {
         assert!(thread.is_null());
     }
 
-    #[test]
-    fn selected_repositories_receive_shell_edits_only_in_linked_checkouts() {
+    fn host_with_repositories() -> Host {
         use crate::repositories::tests::{git, seed_project};
         use std::fs;
 
@@ -262,6 +261,15 @@ mod real_shell {
             fs::write(repo.join("file"), "unsaved").unwrap();
         }
         seed_project(&host.svc.db, "p", &group);
+        host
+    }
+
+    #[test]
+    fn selected_repositories_receive_shell_edits_only_in_linked_checkouts() {
+        use std::fs;
+
+        let host = host_with_repositories();
+        let group = host.dir.path().join("group");
         let mut task = shell_task("for name in one two; do printf edited >> $name/file; done");
         task["repositories"] = json!([{"repositoryId":"one"},{"repositoryId":"two"}]);
         let run = host.finished(&host.start(task));
@@ -280,6 +288,57 @@ mod real_shell {
             assert_eq!(
                 fs::read_to_string(checkout.join("file")).unwrap(),
                 "committededited"
+            );
+        }
+    }
+
+    #[test]
+    fn refused_schedule_launch_rolls_back_without_starting_setup() {
+        let host = host_with_repositories();
+        host.native
+            .try_dispatch(
+                "updateProjectRepository",
+                &json!({
+                    "projectId":"p", "repositoryId":"one",
+                    "patch":{"setupScript":"touch \"$PORACODE_PROJECT_ROOT/setup-ran\""}
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        let (subscription, events) = host.svc.events.subscribe();
+        let mut task = shell_task("check");
+        task["automation"]["action"] = json!("agent");
+        task["agentKind"] = json!("fixture");
+        task["config"] = json!({"model":"default","runtimeVariant":"missing-runtime"});
+        task["repositories"] = json!([{"repositoryId":"one"}]);
+        let run = host.finished(&host.start(task));
+        host.svc.events.unsubscribe(&subscription);
+        assert_eq!(run["status"], "failed", "{run}");
+        assert!(
+            run["error"].as_str().unwrap().contains("missing-runtime"),
+            "{run}"
+        );
+        // A terminal reset is published synchronously before process spawn,
+        // even if rollback would kill the script before it wrote its marker.
+        assert!(
+            !events
+                .try_iter()
+                .any(|(_, event)| event.contains("shell:worktree-setup:"))
+        );
+        assert!(!host.dir.path().join("group/setup-ran").exists());
+        assert!(
+            host.svc
+                .db
+                .worktree_repositories(None, Some("p"))
+                .unwrap()
+                .is_empty()
+        );
+        for project in std::fs::read_dir(host.dir.path().join("worktrees")).unwrap() {
+            assert!(
+                std::fs::read_dir(project.unwrap().path())
+                    .unwrap()
+                    .next()
+                    .is_none()
             );
         }
     }

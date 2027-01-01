@@ -1,7 +1,6 @@
 //! Remote-v3 session, ops, profile, settings, and memory route handlers.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Map, Value, json};
@@ -963,97 +962,8 @@ fn handle_agent_slash_commands(
     )
 }
 
-fn computer_use_target_dir() -> Option<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", _) => Some("darwin-universal"),
-        ("windows", "x86_64") => Some("win32-x64"),
-        ("windows", "aarch64") => Some("win32-arm64"),
-        ("linux", "x86_64") => Some("linux-x64"),
-        ("linux", "aarch64") => Some("linux-arm64"),
-        _ => None,
-    }
-}
-
-fn computer_use_exe_name() -> &'static str {
-    if cfg!(windows) {
-        "poracode-computer-use.exe"
-    } else {
-        "poracode-computer-use"
-    }
-}
-
-fn computer_use_available_in_root(root: &Path, target_dir: &str, exe_name: &str) -> bool {
-    let manifest_path = root.join("manifest.json");
-    let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
-        return false;
-    };
-    let Ok(manifest) = serde_json::from_str::<Value>(&raw) else {
-        return false;
-    };
-    let has_target = manifest
-        .get("targets")
-        .and_then(Value::as_array)
-        .is_some_and(|targets| targets.iter().any(|item| item.as_str() == Some(target_dir)));
-    if !has_target {
-        return false;
-    }
-    root.join(target_dir).join(exe_name).is_file()
-}
-
-/// Whether the native `poracode-computer-use` helper backend is available for
-/// the current host target (`PORACODE_COMPUTER_USE_HELPER_PATH`,
-/// `PORACODE_COMPUTER_USE_HELPER_ROOT`, or `<exe_dir>/.../resources/computer-use-helper`).
 pub(crate) fn computer_use_backend_available() -> bool {
-    if let Ok(raw_override) = std::env::var("PORACODE_COMPUTER_USE_HELPER_PATH") {
-        let trimmed = raw_override.trim();
-        if !trimmed.is_empty() {
-            let candidate = Path::new(trimmed);
-            return candidate.is_absolute() && candidate.is_file();
-        }
-    }
-    let Some(target_dir) = computer_use_target_dir() else {
-        return false;
-    };
-    let exe_name = computer_use_exe_name();
-    let mut candidate_roots: Vec<PathBuf> = Vec::new();
-    if let Some(root_env) = poracode_hello::launch::input("PORACODE_COMPUTER_USE_HELPER_ROOT")
-        .and_then(|value| value.into_string().ok())
-    {
-        let trimmed = root_env.trim();
-        if !trimmed.is_empty() {
-            candidate_roots.push(PathBuf::from(trimmed));
-        }
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(exe_dir) = exe.parent()
-    {
-        candidate_roots.push(exe_dir.join("..").join("..").join("computer-use-helper"));
-        candidate_roots.push(
-            exe_dir
-                .join("..")
-                .join("..")
-                .join("..")
-                .join("resources")
-                .join("computer-use-helper"),
-        );
-        candidate_roots.push(
-            exe_dir
-                .join("..")
-                .join("resources")
-                .join("computer-use-helper"),
-        );
-        candidate_roots.push(exe_dir.join("resources").join("computer-use-helper"));
-        candidate_roots.push(
-            exe_dir
-                .join("..")
-                .join("..")
-                .join("resources")
-                .join("computer-use-helper"),
-        );
-    }
-    candidate_roots
-        .iter()
-        .any(|root| computer_use_available_in_root(root, target_dir, exe_name))
+    crate::computer_use::driver::resolve_default_helper_root().is_some()
 }
 
 /// Shared host-level service capabilities advertised on both

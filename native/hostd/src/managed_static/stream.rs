@@ -54,9 +54,16 @@ pub(crate) fn prepare(request: Value) -> io::Result<(Value, Body)> {
     )
     .map_err(io::Error::other)?;
     file.seek(SeekFrom::Start(plan.offset))?;
+    let total = (plan.prefix.len() as u64).saturating_add(plan.length);
     let body = io::Cursor::new(plan.prefix).chain(ExactFile(file.take(plan.length)));
     let reader: Body = match plan.encoding {
-        Some(Encoding::Brotli) => Box::new(brotli::CompressorReader::new(body, CHUNK, 4, 22)),
+        Some(Encoding::Brotli) => {
+            // Each slow reader retains its encoder. Brotli's usable history is
+            // 2^lgwin - 16 bytes. Cap the window at 256 KiB even for big assets.
+            let lgwin = (u64::BITS - total.saturating_add(15).leading_zeros()).clamp(10, 18);
+            let buffer = usize::try_from(total).unwrap_or(CHUNK).clamp(4096, CHUNK);
+            Box::new(brotli::CompressorReader::new(body, buffer, 4, lgwin))
+        }
         Some(Encoding::Gzip) => Box::new(GzEncoder::new(body, Compression::new(6))),
         None => Box::new(body),
     };
@@ -143,4 +150,45 @@ pub(crate) async fn http_response(
         );
     }
     Ok(Some(response))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
+
+    #[tokio::test]
+    async fn wasm_streams_brotli_without_an_uncompressed_content_length()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        std::fs::create_dir(root.path().join("assets"))?;
+        let mut bytes = vec![0; 256 * 1024];
+        getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+        bytes[..4].copy_from_slice(b"\0asm");
+        std::fs::write(root.path().join("assets/module.wasm"), &bytes)?;
+        let permits = Arc::new(Semaphore::new(1));
+        let response = http_response(
+            root.path().to_string_lossy().into_owned(),
+            json!({"method":"GET", "relativePath":"assets/module.wasm", "acceptEncoding":"br"}),
+            Vec::new(),
+            (Arc::clone(&permits).acquire_owned().await?, ()),
+        )
+        .await?
+        .ok_or("missing Wasm response")?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "application/wasm");
+        assert_eq!(response.headers()["content-encoding"], "br");
+        assert!(!response.headers().contains_key("content-length"));
+        assert_eq!(permits.available_permits(), 0);
+        let encoded = response.into_body().collect().await?.to_bytes();
+        assert!(encoded.len() > CHUNK);
+        assert_eq!(permits.available_permits(), 1);
+        let mut decoded = vec![0; bytes.len()];
+        let mut reader = brotli::Decompressor::new(encoded.as_ref(), 4096);
+        reader.read_exact(&mut decoded)?;
+        assert_eq!(reader.read(&mut [0])?, 0);
+        assert_eq!(decoded, bytes);
+        Ok(())
+    }
 }

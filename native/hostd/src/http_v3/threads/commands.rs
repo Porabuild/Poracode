@@ -111,15 +111,6 @@ pub(crate) fn prepare_worktree(
     }
     let location = &project["location"];
     let listed = ctx.call_supervisor("gitListWorktrees", json!({"projectLocation":location}))?;
-    let normalize = |s: &str| {
-        let key = s.replace('\\', "/").trim_end_matches('/').to_owned();
-        if location["kind"] == "windows" {
-            key.to_lowercase()
-        } else {
-            key
-        }
-    };
-    let key = normalize(path);
     let paths: Vec<_> = listed["worktrees"]
         .as_array()
         .into_iter()
@@ -130,22 +121,7 @@ pub(crate) fn prepare_worktree(
     let registered = paths
         .iter()
         .copied()
-        .find(|p| normalize(p) == key)
-        .or_else(|| {
-            // Git reports physical paths even when the checkout was created through
-            // a symlinked parent such as /var on macOS, or a junction / 8.3 short
-            // name on Windows. Keep the client's PTY key.
-            let is_local = (cfg!(unix) && location["kind"] == "posix")
-                || (cfg!(windows) && location["kind"] == "windows");
-            if !is_local || !std::path::Path::new(path).is_absolute() {
-                return None;
-            }
-            let resolved = std::fs::canonicalize(path).ok()?;
-            paths
-                .iter()
-                .copied()
-                .find(|p| std::fs::canonicalize(p).is_ok_and(|candidate| candidate == resolved))
-        });
+        .find(|p| same_worktree_path(location, path, p));
     let Some(registered) = registered else {
         return Err(V3Response::error(
             400,
@@ -153,7 +129,11 @@ pub(crate) fn prepare_worktree(
             "Worktree is not registered with this project.",
         ));
     };
-    if let Some(place) = crate::repositories::parse_location(location) {
+    // A bridged supervisor owns its own Git paths. Only the embedded
+    // supervisor can launch local setup scripts in these directories.
+    if ctx.native_supervisor.is_some()
+        && let Some(place) = crate::repositories::parse_location(location)
+    {
         check_setup_directory(&place.host_path(registered))?;
     }
     let _ = ctx.call_supervisor(
@@ -241,6 +221,7 @@ fn invalid_setup_directory() -> V3Response {
 }
 
 fn check_setup_directory(path: &std::path::Path) -> Result<(), V3Response> {
+    let path: std::path::PathBuf = path.components().collect();
     let metadata = path
         .symlink_metadata()
         .map_err(|_| invalid_setup_directory())?;
@@ -250,9 +231,13 @@ fn check_setup_directory(path: &std::path::Path) -> Result<(), V3Response> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes()
-            & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0
-            != 0
+        // A cloud-backed local directory can be a reparse point without
+        // being a link. WSL shares need the stricter distro_paths policy.
+        let share = path.to_string_lossy().to_ascii_lowercase();
+        if (share.starts_with(r"\\wsl") || share.starts_with(r"\\?\unc\wsl"))
+            && metadata.file_attributes()
+                & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0
+                != 0
         {
             return Err(invalid_setup_directory());
         }

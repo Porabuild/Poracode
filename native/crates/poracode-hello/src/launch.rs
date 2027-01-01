@@ -15,13 +15,14 @@ pub const OVERRIDES: [(&str, &str); 7] = [
     ("PORACODE_EXECD_BIN", "execd"),
 ];
 
-const CONTROLS: [&str; 6] = [
+const CONTROLS: [&str; 7] = [
     "PORACODE_HELPER_BACKEND",
     "PORACODE_HELPER_RESOURCES",
     "PORACODE_DESKTOP_HELPER_BACKEND",
     "PORACODE_HELPER_FALLBACK",
     "PORACODE_PINNED_SERVICE_V2",
     "PORACODE_COMPUTER_USE_HELPER_ROOT",
+    "PORACODE_COMPUTER_USE_HELPER_PATH",
 ];
 
 static INPUTS: OnceLock<BTreeMap<&'static str, OsString>> = OnceLock::new();
@@ -138,6 +139,7 @@ mod tests {
             "PORACODE_HOSTDB_WRITER_BIN",
             "PORACODE_COMPUTER_USE_HELPER_BIN",
             "PORACODE_COMPUTER_USE_HELPER_ROOT",
+            "PORACODE_COMPUTER_USE_HELPER_PATH",
             "PORACODE_CLI_BIN",
             "PORACODE_HOOK_BIN",
             "PORACODE_CHROME_NATIVE_HOST_BIN",

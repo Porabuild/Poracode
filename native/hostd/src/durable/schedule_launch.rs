@@ -111,9 +111,6 @@ impl DurableServices {
                 "The run stopped while preparing repositories.".to_owned(),
             )));
         }
-        if let Err(error) = native.start_repository_setups(project, &folder.path) {
-            eprintln!("poracode-hostd: a setup script of a scheduled run did not start: {error}");
-        }
         let link = json!({ "worktreePath": folder.path, "worktreeBranch": folder.branch });
         launch(&link).map_err(|mut error| {
             // The agent may be running there, so nothing is removed.
@@ -126,7 +123,11 @@ impl DurableServices {
                 native.remove_thread_folder_of(&folder, error.message)
             };
             error
-        })
+        })?;
+        if let Err(error) = native.start_repository_setups(project, &folder.path) {
+            eprintln!("poracode-hostd: a setup script of a scheduled run did not start: {error}");
+        }
+        Ok(())
     }
 
     /// Creates a native chat thread and starts its agent with `task`'s prompt,

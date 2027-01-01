@@ -476,24 +476,8 @@ fn refuse_changed_checkout(project: &Value, saved: &Value, body: &Value) -> Resu
     let Some(path) = saved["worktreePath"].as_str().filter(|p| !p.is_empty()) else {
         return Ok(());
     };
-    let windows = project["location"]["kind"] == "windows";
-    let key = |path: &str| crate::thread_commands::worktree_key(path, windows);
-    let local =
-        (cfg!(unix) && project["location"]["kind"] == "posix") || (cfg!(windows) && windows);
     let moved = body["worktreePath"].as_str().is_some_and(|requested| {
-        if requested.is_empty() || key(requested) == key(path) {
-            return false;
-        }
-        // Git records physical paths. Compare existing local directories only,
-        // never resolve a WSL path against the host or equate two failed lookups.
-        let physical = |name: &str| {
-            let dir = std::path::Path::new(name);
-            if !local || !dir.is_absolute() || !dir.symlink_metadata().ok()?.is_dir() {
-                return None;
-            }
-            dir.canonicalize().ok()
-        };
-        !matches!((physical(requested), physical(path)), (Some(a), Some(b)) if a == b)
+        !requested.is_empty() && !same_worktree_path(&project["location"], requested, path)
     });
     if !moved && saved["projectId"] == body["projectId"] {
         return Ok(());
@@ -518,6 +502,14 @@ fn resume_accepts_the_original_checkout_alias_but_not_a_retargeted_parent() -> s
     let body = json!({"projectId":"p","worktreePath":link.join("linked"),"isNewWorktree":false});
     let saved = json!({"projectId":"p","worktreePath":link.join("linked").canonicalize()?});
     assert!(refuse_changed_checkout(&project, &saved, &body).is_ok());
+    let leaf = dir.path().join("leaf");
+    std::os::unix::fs::symlink(link.join("linked"), &leaf)?;
+    for requested in [leaf.clone(), leaf.join("")] {
+        let body = json!({"projectId":"p", "worktreePath":requested});
+        assert!(
+            matches!(refuse_changed_checkout(&project, &saved, &body), Err(response) if response.status == 409)
+        );
+    }
     std::fs::remove_file(&link)?;
     std::os::unix::fs::symlink(dir.path().join("two"), &link)?;
     assert!(

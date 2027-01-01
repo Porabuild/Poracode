@@ -895,8 +895,9 @@ pub fn handle_upload(
 fn matches_staged_chunk(path: &Path, offset: u64, bytes: &[u8]) -> std::io::Result<bool> {
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(offset))?;
-    let mut buffer = [0; 64 * 1024];
-    for chunk in bytes.chunks(buffer.len()) {
+    const BLOCK: usize = 64 * 1024;
+    let mut buffer = vec![0u8; bytes.len().min(BLOCK)];
+    for chunk in bytes.chunks(BLOCK) {
         let staged = &mut buffer[..chunk.len()];
         file.read_exact(staged)?;
         if staged != chunk {

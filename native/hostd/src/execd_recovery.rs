@@ -222,6 +222,8 @@ fn configure(
 ) -> Result<(), String> {
     // SQLite NOFOLLOW rejects even a link above the profile. Resolve the
     // owned directory once, never the binding, state directory or store.
+    // A trailing separator otherwise makes lstat follow a final symlink.
+    let root: PathBuf = root.components().collect();
     if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return Err(CONFLICT.into());
     }
@@ -667,6 +669,10 @@ mod tests {
             )?;
             Ok::<_, String>(cfg)
         };
+        let linked_root = temp.path().join("linked-root");
+        std::os::unix::fs::symlink(&root, &linked_root)?;
+        assert!(prepare(&linked_root).is_err());
+        assert!(prepare(&linked_root.join("")).is_err());
         // The failed first boot of a previous host left a zero-byte file.
         let binding = root.join(".executor-binding.sqlite");
         std::fs::File::create_new(&binding)?;

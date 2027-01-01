@@ -109,7 +109,13 @@ fn helper_binary_filename(os: &str) -> &'static str {
     }
 }
 
-fn resolve_computer_use_helper_binary_path_for(
+fn helper_binary_override() -> Option<String> {
+    poracode_hello::launch::input(HELPER_BINARY_ENV_VAR)?
+        .into_string()
+        .ok()
+}
+
+pub(crate) fn resolve_computer_use_helper_binary_path_for(
     helper_root_dir: &Path,
     os: &str,
     arch: &str,
@@ -144,7 +150,7 @@ fn resolve_computer_use_helper_binary_path_for(
 /// Resolve the bundled `poracode-computer-use` helper binary for the current
 /// host platform, honoring `PORACODE_COMPUTER_USE_HELPER_PATH` when set.
 pub fn resolve_computer_use_helper_binary_path(helper_root_dir: &Path) -> Option<PathBuf> {
-    let override_env = env::var(HELPER_BINARY_ENV_VAR).ok();
+    let override_env = helper_binary_override();
     resolve_computer_use_helper_binary_path_for(
         helper_root_dir,
         env::consts::OS,
@@ -162,7 +168,7 @@ pub fn is_computer_use_backend_available(helper_root_dir: &Path) -> bool {
 /// host mode (`PORACODE_COMPUTER_USE_HELPER_PATH` override parent,
 /// `PORACODE_COMPUTER_USE_HELPER_ROOT`, or `<exe_dir>/.../resources/computer-use-helper`).
 pub fn resolve_default_helper_root() -> Option<PathBuf> {
-    if let Ok(raw_override) = env::var(HELPER_BINARY_ENV_VAR) {
+    if let Some(raw_override) = helper_binary_override() {
         let trimmed = raw_override.trim();
         if !trimmed.is_empty() {
             let candidate = PathBuf::from(trimmed);

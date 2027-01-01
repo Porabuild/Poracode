@@ -830,40 +830,25 @@ fn memory_catalog_refuses_stale_and_misscoped_edits() {
 
 #[test]
 fn computer_use_available_in_root_checks_manifest_and_binary() {
+    use crate::computer_use::driver::resolve_computer_use_helper_binary_path_for as resolve;
+
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    assert!(!computer_use_available_in_root(
-        root,
-        "win32-x64",
-        "poracode-computer-use.exe"
-    ));
-
+    let windows = || resolve(root, "windows", "x86_64", None);
+    assert!(windows().is_none());
     std::fs::write(
         root.join("manifest.json"),
         r#"{"targets":["win32-x64","darwin-universal"]}"#,
     )
     .expect("write manifest");
-    // Manifest declares win32-x64, but binary does not exist yet.
-    assert!(!computer_use_available_in_root(
-        root,
-        "win32-x64",
-        "poracode-computer-use.exe"
-    ));
-    // linux-arm64 is absent from targets.
-    assert!(!computer_use_available_in_root(
-        root,
-        "linux-arm64",
-        "poracode-computer-use"
-    ));
-
-    let bin_dir = root.join("win32-x64");
-    std::fs::create_dir_all(&bin_dir).expect("mkdir");
-    std::fs::write(bin_dir.join("poracode-computer-use.exe"), b"helper").expect("write helper");
-    assert!(computer_use_available_in_root(
-        root,
-        "win32-x64",
-        "poracode-computer-use.exe"
-    ));
+    assert!(windows().is_none());
+    let binary = root.join("win32-x64/poracode-computer-use.exe");
+    std::fs::create_dir(root.join("win32-x64")).expect("mkdir");
+    std::fs::write(&binary, b"helper").expect("write helper");
+    assert_eq!(windows(), Some(binary));
+    std::fs::create_dir(root.join("linux-arm64")).expect("mkdir");
+    std::fs::write(root.join("linux-arm64/poracode-computer-use"), b"helper").unwrap();
+    assert!(resolve(root, "linux", "aarch64", None).is_none());
 }
 
 #[test]
@@ -885,11 +870,15 @@ fn computer_use_available_from_hostd_sibling_resources_layout() {
     .expect("write binary");
 
     let resolved_root = exe_dir.join("..").join("..").join("computer-use-helper");
-    assert!(computer_use_available_in_root(
-        &resolved_root,
-        "linux-x64",
-        "poracode-computer-use"
-    ));
+    assert!(
+        crate::computer_use::driver::resolve_computer_use_helper_binary_path_for(
+            &resolved_root,
+            "linux",
+            "x86_64",
+            None
+        )
+        .is_some()
+    );
 }
 
 #[test]

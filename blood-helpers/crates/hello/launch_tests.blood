@@ -45,3 +45,28 @@ test "raw paths cannot select a replacement-character sibling" {
         assert (try probe("one\0two", 1)) is .Err(.Io(.Invalid))
     }
 }
+
+test "host_private_launch_inputs_do_not_reach_descendants" {
+    for key in CONTROLS { assert host_only(key) }
+    for (key, _) in OVERRIDES { assert host_only(key) }
+    for key in DISCARD { assert host_only(key) }
+    assert host_only("poracode_server_delegated")
+    assert host_only("PORACODE_HOOK_SECRET")
+    assert host_only("poracode_new_McP_token")
+    assert host_only("PORACODE_NONCE")
+    assert host_only("Poracode_Test_Nonce")
+    assert !host_only("OTHER_MCP_TOKEN")
+    assert !host_only("OTHER_NONCE")
+    assert !host_only("PORACODE_HOOK_SECRET_EXTRA")
+    assert !host_only("PORACODE_REMOTE_RELAY_SECRET")
+    assert !host_only("OPENAI_API_KEY")
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PORACODE_COMPUTER_USE_HELPER_PATH", "binary")
+        std.sys.Env.Test.set("PORACODE_COMPUTER_USE_HELPER_ROOT", "root")
+        std.sys.Env.Test.set("PORACODE_HOOK_SECRET", "private")
+        let launch = capture()
+        assert launch.input("PORACODE_COMPUTER_USE_HELPER_PATH") == .Some("binary")
+        assert launch.input("PORACODE_COMPUTER_USE_HELPER_ROOT") == .Some("root")
+        assert launch.input("PORACODE_HOOK_SECRET").is_none()
+    }
+}

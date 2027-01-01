@@ -267,10 +267,10 @@ class Contracts(TestCase):
         selected = {
             os: {k for k in runtime if applicable(k, os, staged=True)} for os in ("linux", "darwin", "win32")
         }
-        self.assertEqual(len(runtime), 496)
-        self.assertEqual(len(selected["darwin"]), 472)
-        self.assertEqual(len(selected["linux"]), 482)
-        self.assertEqual(len(selected["win32"]), 457)
+        self.assertEqual(len(runtime), 497)
+        self.assertEqual(len(selected["darwin"]), 473)
+        self.assertEqual(len(selected["linux"]), 483)
+        self.assertEqual(len(selected["win32"]), 458)
         self.assertEqual(selected["linux"] | selected["win32"], runtime)
         self.assertTrue(selected["darwin"] < selected["linux"])
         self.assertNotIn(
