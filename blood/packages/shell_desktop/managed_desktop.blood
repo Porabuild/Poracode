@@ -263,6 +263,27 @@ priv fn read_managed_bootstrap_line(ready: () -> bool) -> ManagedBootstrapLine
     }
 }
 
+priv fn delegated_control(line:str)->std.sync.Mutex<Option<DesktopChannel>>
+    needs {transport_native.Network,std.sys.Clock} fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad} {
+    let root=std.json.Cursor.new(line)
+    let .Some(grant)=root.get_field("desktopControl")? else {
+        return std.sync.Mutex.new<Option<DesktopChannel>>(.None)
+    }
+    let port=grant.field("port")?.as_u64()?
+    let token=grant.field("token")?.as_str()?
+    if grant.field("version")?.as_u64()?!=1 || port==0 || port>65535 || token.len()!=64 {fail .Grant}
+    let channel=connect_control(port,token)?
+    std.sync.Mutex.new<Option<DesktopChannel>>(.Some(move channel))
+}
+
+/// The delegated client closes its own socket only. Electron owns disposal.
+priv fn close_delegated(move socket:std.sync.Mutex<Option<DesktopChannel>>) needs {transport_native.Network} {
+    match std.sync.Mutex.into_inner(move socket) {
+        .Some(channel)=>close_channel(move channel)
+        .None=>()
+    }
+}
+
 pub fn format_ready_json(pid: u32) -> str {
     if pid > 0u32 {
         "{\"type\":\"ready\",\"protocolVersion\":$BLOOD_FRONTEND_PROTOCOL_VERSION,\"pid\":$pid}\n"

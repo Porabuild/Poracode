@@ -1,0 +1,52 @@
+/// A worktree merges back into the branch it was created from, which only the
+/// host knows. Until its answer arrives the source stays empty, so merge and
+/// pull-from-source cannot target the wrong branch.
+namespace ui_app
+
+pub struct GitSourceBranch {
+    pub target: str = ""
+    pub branch: str = ""
+    pub token: u64 = 0
+    pub epoch: u64 = 0
+}
+
+priv fn Model.git_source_target(s: Model) -> str {
+    let repo = s.git.repo
+    let branch = repo.snapshot.status.branch
+    if repo.worktree.is_empty() || repo.root.is_empty() || branch.is_empty() ||
+        s.connection.phase != .Live { return "" }
+    "${s.connection.host_id}\n${repo.root}\n$branch"
+}
+
+/// The main checkout keeps the repository's default branch as its source.
+pub fn Model.git_source_branch(s: Model) -> str {
+    if s.git.repo.worktree.is_empty() { return s.git.repo.snapshot.main.clone() }
+    let source = s.git.flow.view().source
+    if source.target.is_empty() || source.target != s.git_source_target() { return "" }
+    source.branch.clone()
+}
+
+pub fn Model.sync_git_source_branch(mut s: Model) {
+    let target = s.git_source_target()
+    let current = s.git.flow.view().source
+    let stale = current.epoch != s.connection.epoch
+    if !target.is_empty() && (target != current.target || stale) && s.git.visible {
+        if !stale { s.connection.release_read(current.token) }
+        let payload = "{\"projectLocation\":${s.git.repo.root},\"branch\":${std.json.encode(s.git.repo.snapshot.status.branch)}}"
+        // A refused call stores nothing, so the next pass asks again.
+        let token = s.connection.call("gitGetWorktreeSourceBranch", payload) ?? 0
+        if token == 0 { return }
+        let epoch = s.connection.epoch
+        let gf = s.git.flow.view_of_mut()
+        gf[0].source = GitSourceBranch { target: move target, token, epoch }
+        return
+    }
+    if current.token == 0 || stale { return }
+    let .Some(reply) = s.connection.receipt(current.token) else { return }
+    let branch = if reply.ok() {
+        std.json.Cursor.new(reply.data).str_or("sourceBranch", "") ?? ""
+    } else { "" }
+    let gf = s.git.flow.view_of_mut()
+    gf[0].source.token = 0
+    gf[0].source.branch = move branch
+}

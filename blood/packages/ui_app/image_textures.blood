@@ -1,0 +1,69 @@
+/// Which transcript pictures a shell should decode. Embedded pictures and, on the
+/// machine that owns them, local files load; remote addresses never do, since a
+/// fetch would tell whoever wrote the address that the transcript was opened.
+namespace ui_app
+
+pub const IMAGE_TEXTURE_LIMIT: u64 = 24
+
+priv fn embedded_picture(src: str) -> bool {
+    src.starts_with("data:image/") && !src.starts_with("data:image/svg")
+}
+
+priv fn local_picture(src: str) -> bool {
+    src.starts_with("poracode-local://local/") || src.starts_with("lightcode-local://local/")
+}
+
+priv fn Model.loadable_picture(s: Model, src: str) -> bool {
+    embedded_picture(src) || (local_picture(src) && s.local_runtime())
+}
+
+priv fn Model.want_picture(s: Model, mut out: Vec<str>, slide: ImageViewerSlideData) {
+    if out.len() >= IMAGE_TEXTURE_LIMIT || !s.loadable_picture(slide.src) || out.contains(slide.key) { return }
+    out.push(slide.key.clone())
+}
+
+/// The open viewer comes first, nearest slide outwards, then the newest
+/// transcript pictures.
+pub fn Model.wanted_image_keys(s: Model) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.image_viewer.open {
+        let slides = s.image_viewer.slides
+        for distance in 0..slides.len() {
+            if out.len() >= IMAGE_TEXTURE_LIMIT { break }
+            let after = s.image_viewer.index + distance
+            if after < slides.len() { s.want_picture(mut out, slides[after]) }
+            if distance > 0 && distance <= s.image_viewer.index {
+                s.want_picture(mut out, slides[s.image_viewer.index - distance])
+            }
+        }
+    }
+    if s.image_viewer.inline_thread != s.connection.timeline.thread { return out }
+    let at = s.connection.timeline.items.len()
+    while at > 0 && out.len() < IMAGE_TEXTURE_LIMIT {
+        at -= 1
+        if !s.connection.timeline.items[at].pictured { continue }
+        let .Some(entry) = s.image_viewer.inline.get_view(s.connection.timeline.items[at].id) else { continue }
+        for slide in entry.images { s.want_picture(mut out, slide) }
+    }
+    move out
+}
+
+/// The source behind a wanted key. Embedded sources can be megabytes long, so
+/// callers copy one only when they start decoding it.
+pub fn Model.image_source(s: Model, key: str) -> view str from { s } {
+    for slide in s.image_viewer.slides {
+        if slide.key == key && s.loadable_picture(slide.src) { return slide.src }
+    }
+    for item in s.connection.timeline.items {
+        if !item.pictured { continue }
+        let .Some(entry) = s.image_viewer.inline.get_view(item.id) else { continue }
+        for slide in entry.images {
+            if slide.key == key && s.loadable_picture(slide.src) { return slide.src }
+        }
+    }
+    ""
+}
+
+pub fn Model.remove_image_viewer_texture(mut s: Model, key: str) {
+    let _ = s.image_viewer.textures.remove(key)
+}

@@ -65,7 +65,8 @@ test "crew hub remote browser settings keep host-backed destinations and hide ma
     assert h.model.directory.active == "crews"
     assert h.find("surface/settings/detail/page/crew-page/inner/header/new-crew/action").is_some()
     h.model.open_options("general", false)
-    h.model.options_action(.Search { query: "browser" })
+    // Only the machine-only Browser page knows about cookies.
+    h.model.options_action(.Search { query: "cookies" })
     h.redraw()
     assert h.find("surface/settings/sidebar/sections/empty").is_some()
     h.model.options_action(.Search { query: "crews" })

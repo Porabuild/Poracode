@@ -1,0 +1,93 @@
+namespace shell_desktop
+
+priv fn microphone_list() -> str needs {Microphone} {
+    let buf=Vec.filled<u8>(65536,0)
+    let n=Microphone.devices(mut buf).to_u64()
+    let start=0u64
+    let key=""
+    let rows="["
+    for i in 0..n {
+        if buf[i]!=0 {continue}
+        let value=std.text.from_utf8_slice(buf[start..i])??""
+        start=i+1
+        if key.is_empty() {key=move value;continue}
+        if rows.len()>1 {rows.push(",")}
+        rows.push("{\"id\":${std.json.encode(key)},\"name\":${std.json.encode(value)}}")
+        key=""
+    }
+    rows.push("]")
+    move rows
+}
+
+priv fn settings_job(control:std.sync.Mutex<Option<DesktopChannel>>,job:ui_app.ServiceJob,mut peers:Vec<UsagePeer>)->Delivery
+    needs {transport_native.Network,std.sys.Clock,Microphone} {
+    let failed=Delivery {epoch:0,serial:job.id,status:503,service:true}
+    if job.key=="audio" {return Delivery {data:microphone_list(),status:200,..failed}}
+    with_channel(control,failed) {mut channel=>
+        let reply:Option<Delivery>=try settings_call(mut channel,job,mut peers)
+        reply??failed.clone()
+    }
+}
+
+priv fn settings_call(mut channel:DesktopChannel,job:ui_app.ServiceJob,mut peers:Vec<UsagePeer>)->Delivery
+    needs {transport_native.Network,std.sys.Clock}
+    fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad,protocol.Rejection,protocol.InvalidLink} {
+    let result=Delivery {epoch:0,serial:job.id,status:200,service:true}
+    let id="settings-${job.id}"
+    if job.key=="browser" || job.key=="browser.allowDataAccess" {
+        let saved=snapshot(mut channel,id)?
+        if job.key!="browser" {
+            let body=browser_change(saved,job.value)?
+            let reply=request(mut channel,"change-$id","call-service","{\"name\":\"settingsTransactionMutate\",\"payload\":$body}")?
+            if std.json.Cursor.new(reply).str_or("status","")?!="committed" {fail .IPC}
+            saved=snapshot(mut channel,"fresh-$id")?
+        }
+        let settings=std.json.Cursor.new(saved).field("settings")?
+        let enabled=settings.field("browser")?.bool_or("allowDataAccess",false)?
+        result.data="{\"allowDataAccess\":$enabled}"
+        return move result
+    }
+    if job.key=="connect" {
+        if peers.len()>=8 || job.value.is_empty() || (peers.any {p=>p.label==job.value}) {fail .Admission}
+        let alias=std.json.encode(job.value)
+        let uid=voice_id()
+        if uid.is_empty() {fail .IPC}
+        let config="{\"id\":\"$uid\",\"label\":$alias,\"target\":$alias}"
+        let data=request(mut channel,id,"call-service","{\"name\":\"sshConnect\",\"payload\":{\"connection\":$config,\"issuePairingCredential\":true}}")?
+        errdefer {let _=disconnect_call(mut channel,uid)??""}
+        let peer=pair_usage(data,uid,job.value)?
+        result.peer=uid.clone()
+        result.peer_label=job.value.clone()
+        peers.push(move peer)
+        result.data="[]"
+        return move result
+    }
+    let method=match job.key {
+        "remoteServers"=>"sshDiscoverHosts"
+        "remoteAccess"=>"getRemoteAccessPairing"
+        "remoteAccess.enabled"=>"setRemoteAccessEnabled"
+        "remoteAccess.lan"=>"setRemoteAccessLanEnabled"
+        _=>fail .Admission
+    }
+    let payload=if job.value.is_empty() {"{}"} else {
+        if job.value!="true" && job.value!="false" {fail .Admission}
+        "{\"enabled\":${job.value}}"
+    }
+    let data=request(mut channel,id,"call-service","{\"name\":\"$method\",\"payload\":$payload}")?
+    if job.key=="remoteServers" {result.data=move data}
+    else {
+        let saved=snapshot(mut channel,"lan-$id")?
+        let lan=std.json.Cursor.new(saved).field("settings")?.bool_or("remoteAccessLanAllowed",false)?
+        result.data=state.merge(data,"{\"lanAllowed\":$lan}")?
+    }
+    move result
+}
+
+priv fn browser_change(saved:str,value:str)->str fails {std.json.Bad,Startup} {
+    if value!="true" && value!="false" {fail .Admission}
+    let row=std.json.Cursor.new(saved)
+    let authority=std.json.encode(row.field("authorityId")?.as_str()?)
+    let subject="{\"kind\":\"entry\",\"field\":\"browser\",\"key\":\"allowDataAccess\"}"
+    let revision=std.json.encode(row.field("revisions")?.str_or("[\"entry\",\"browser\",\"allowDataAccess\"]","missing")?)
+    "{\"version\":1,\"authorityId\":$authority,\"edits\":[{\"operation\":\"set\",\"subject\":$subject,\"expectedRevision\":$revision,\"value\":$value}]}"
+}

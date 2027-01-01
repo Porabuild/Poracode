@@ -75,23 +75,29 @@ priv fn admit(mut model:ui_app.Model, line:str,generation:str,p:Paths,key:str) -
     let saved=snapshot(mut channel,"5")?
     let preferences=protocol.field_json(std.json.Cursor.new(saved),"settings")?
     channel.activity.policy=desktop_policy(preferences)
-    if !model.prefs.accept_local(preferences) {fail .IPC}
+    hydrate_device(mut model,preferences)?
     let privacy=model.privacy_consent.view_of_mut()
     privacy[0].read_owner()
     privacy[0].owner_result(privacy[0].owner.revision,true,state.privacy_snapshot(saved)?)
-    model.device_values()
-    model.preferences = protocol.composer_preferences(preferences) ?? "{}"
-    let local = std.json.Cursor.new(preferences)
-    let lang=local.str_or("locale","system")??"system"
-    if lang!="system" {model.catalog=dictionary(lang)?}
     let begun = try model.connection.start(move link, "desktop")
     if begun.is_err() { fail .Bootstrap }
     move channel
 }
 
+priv fn hydrate_device(mut model:ui_app.Model,preferences:str)
+    needs {std.sys.Fs,Installation,std.sys.Env} fails {Startup,std.sys.IoError,std.Malformed,std.json.Bad} {
+    if !model.prefs.accept_local(preferences) {fail .IPC}
+    model.device_values()
+    model.preferences = protocol.composer_preferences(preferences) ?? "{}"
+    let local = std.json.Cursor.new(preferences)
+    let lang=local.str_or("locale","system")??"system"
+    if lang!="system" {model.catalog=dictionary(lang)?}
+}
+
 pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
     needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks, ManagedStdin, UpdateFiles }
     fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
+    mark_first_launch(p.root, p.base)
     let lease = spawn_helper(p, "poracode-hostd", ["--own-desktop-v2", p.root.clone(), "$SCHEMA", REGISTRY_DIGEST])?
     defer { retire(move lease) }
     let line=read_line(mut lease)?

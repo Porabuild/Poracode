@@ -64,6 +64,11 @@ pub fn control(ready: str, generation: str) -> DesktopChannel
     let token = ipc.field("token")?.as_str()?
     if ipc.field("transport")?.as_str()? != "tcp" || ipc.field("host")?.as_str()? != "127.0.0.1" ||
         port < 1 || port > 65535 || token.is_empty() || !ipc.field("tokenGenerated")?.as_bool()? { fail .IPC }
+    connect_control(port,token)?
+}
+
+priv fn connect_control(port:u64,token:str)->DesktopChannel
+    needs {transport_native.Network,std.sys.Clock} fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad} {
     let stream = transport_native.Stream.open("127.0.0.1", port.to_u32(), false, [])?
     errdefer { transport_native.Stream.close(move stream) }
     send(mut stream, "{\"kind\":\"hello\",\"role\":\"host\",\"protocolVersion\":1,\"token\":${std.json.encode(token)}}")?
@@ -84,7 +89,9 @@ pub fn request(mut channel: DesktopChannel, id: str, op: str, payload: str) -> s
         let row = std.json.Cursor.new(data)
         if row.field("version")?.as_u64()? != BACKEND_HOST_PROTOCOL_VERSION { fail .IPC }
         if row.field("kind")?.as_str()? != "reply" { activity_event(mut channel.activity,row)?;continue }
-        if row.field("replyTo")?.as_str()? != id || !row.field("ok")?.as_bool()? { fail .IPC }
+        // A request that ran out of time leaves its late answer queued.
+        if row.field("replyTo")?.as_str()? != id { continue }
+        if !row.field("ok")?.as_bool()? { fail .IPC }
         if row.get_field("data")? is .Some(result) { return std.text.from_utf8_slice(result.raw()?)? }
         return "null"
     }

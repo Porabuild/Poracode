@@ -1,0 +1,37 @@
+namespace ui_app
+
+priv fn texture_test_slide(key: str, src: str) -> ImageViewerSlideData {
+    ImageViewerSlideData { key: key.clone(), src: src.clone(), alt: "", file_name: "", mime: "image/png", width: 0u64, height: 0u64 }
+}
+
+test "pictures load from embedded data and local files, never from remote addresses" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.managed = true
+    m.image_viewer.open = true
+    m.image_viewer.slides = [
+        texture_test_slide("data", "data:image/png;base64,AAAA")
+        texture_test_slide("local", "poracode-local://local/tmp/a.png")
+        texture_test_slide("web", "https://example.com/a.png")
+        texture_test_slide("vector", "data:image/svg+xml;utf8,<svg/>")
+    ]
+    m.image_viewer.index = 1
+    let wanted = m.wanted_image_keys()
+    assert wanted.len() == 2 && wanted[0] == "local" && wanted[1] == "data"
+    assert m.image_source("local") == "poracode-local://local/tmp/a.png"
+    assert m.image_source("web") == ""
+
+    // A paired host's paths must not be read from this machine.
+    m.remote_session = true
+    let paired = m.wanted_image_keys()
+    assert paired.len() == 1 && paired[0] == "data"
+    assert m.image_source("local") == ""
+}
+
+test "wanted pictures are capped" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.image_viewer.open = true
+    for i in 0..IMAGE_TEXTURE_LIMIT + 10 {
+        m.image_viewer.slides.push(texture_test_slide("k$i", "data:image/png;base64,AAAA"))
+    }
+    assert m.wanted_image_keys().len() == IMAGE_TEXTURE_LIMIT
+}

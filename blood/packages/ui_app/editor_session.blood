@@ -7,6 +7,7 @@ pub enum EditorAction {
     Retry
     Back {small:bool}
     TogglePreview
+    Resolve {instance:u64,revision:u64,index:u64,choice:state.MergeConflictChoice}
     Query {text:str}
     Pick {index:u64,generation:u64}
     Select {index:u64,revision:u64}
@@ -166,6 +167,7 @@ pub fn Model.editor_resolve_merge_conflict(mut s:Model,block_index:u64,choice:st
     if s.explorer.open_path.is_empty() {return false}
     let path=s.explorer.open_path.clone()
     if !s.explorer.session.resolve_merge_conflict(path,block_index,choice) {return false}
+    s.explorer.ui.active_instance=0
     s.explorer.project_edits()
     true
 }
@@ -178,6 +180,11 @@ pub fn Model.editor_action(mut s:Model,action:EditorAction) {
     let generation=s.explorer.session.tabs.revision
     match action {
         .Enter=>()
+        .Resolve {instance,revision,index,choice}=>{
+            if revision==generation && instance==s.explorer.ui.active_instance && s.explorer.can_edit() {
+                let _=s.editor_resolve_merge_conflict(index,choice)
+            }
+        }
         .Expand=>{
             s.explorer.ui.tree_toggled=false
             s.explorer.session.expand(mut s.connection)

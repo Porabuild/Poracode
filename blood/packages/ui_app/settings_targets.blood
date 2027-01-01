@@ -1,0 +1,39 @@
+namespace ui_app
+
+priv fn settings_row_target(page:ui.Id,anchor:str,windows:bool)->ui.Id {
+    let terminal=if windows {page.child("terminal").child("scopes").child("device")} else {page.child("terminal")}
+    match anchor {
+        "appearance.mode"=>page.child("appearance").child("sections").child("scheme").child("cards").index(0).child("card").child("action")
+        "terminal.terminalPosition"=>terminal.child("client").child("panel").child("rows").child("position").child("select").child("field").child("control").child("action")
+        "terminal.cliPickerTarget"=>terminal.child("client").child("panel").child("rows").child("cli-target").child("select").child("field").child("control").child("action")
+        "terminal.autoShowTerminalPanel"=>terminal.child("client").child("panel").child("rows").child("auto-show").child("toggle").child("action")
+        "appearance.translucentSidebar"=>page.child("appearance").child("sections").child("interface").child("rows").child("translucent").child("toggle").child("action")
+        "appearance.sidebarFrosting"=>page.child("appearance").child("sections").child("interface").child("rows").child("frosting").child("control").child("slider").child("slider").child("action")
+        "appearance.colorfulProjectBadges"=>page.child("appearance").child("sections").child("interface").child("rows").child("badges").child("toggle").child("action")
+        "general.homeScope"=>page.child("workspace-interface").child("rows").child("general.homeScope").child("toggle").child("action")
+        "git.gitReviewMode"=>page.child("git").child("sections").child("device").child("group").child("review-mode").child("control").child("action")
+        "skills.manage"=>page.child("skills").child("body").child("toolbar").child("actions").child("add").child("action")
+        "mcpServers.manage"=>page.child("mcp-servers").child("sections").child("manager").child("toolbar").child("add").child("action")
+        "mcpServers.projects"=>page.child("mcp-servers").child("sections").child("projects").child("row").child("choose").child("action")
+        "usage.displayMode"=>page.child("usage").child("scopes").child("device").child("display").child("group").child("display-mode").child("select").child("field").child("control").child("action")
+        "usage.autoRefreshMinutes"=>page.child("usage").child("scopes").child("host").child("body").child("refresh").child("group").child("interval").child("number").child("edit")
+        "terminal.windowsShell"=>page.child("terminal").child("scopes").child("host").child("shells").child("rows").child("shell").child("select").child("field").child("control").child("action")
+        "terminal.windowsInternalShell"=>page.child("terminal").child("scopes").child("host").child("shells").child("rows").child("internal").child("select").child("field").child("control").child("action")
+        "terminal.windowsShellArguments"=>page.child("terminal").child("scopes").child("host").child("shells").child("rows").child("arguments").child("field").child("action")
+        "threads.followUpBehavior"=>page.child("threads").child("device-section").child("body").child("group").child("follow-up").child("select").child("action")
+        "threads.defaultThreadRemoval"=>page.child("threads").child("device-section").child("body").child("group").child("remove-action").child("select").child("action")
+        "threads.confirmThreadDelete"=>page.child("threads").child("device-section").child("body").child("group").child("confirm-delete").child("toggle").child("action")
+        "threads.unloadIdleThreadsAfter"=>page.child("threads").child("host-section").child("body").child("group").child("unload-idle-threads").child("number").child("edit")
+        "threads.autoArchiveDoneAfter"=>page.child("threads").child("host-section").child("body").child("group").child("auto-archive-done").child("number").child("edit")
+        "threads.maxActiveAgentSessions"=>page.child("threads").child("host-section").child("body").child("concurrency").child("group").child("max-active-agent-sessions").child("number").child("edit")
+        "threads.maxActiveTerminalShells"=>page.child("threads").child("host-section").child("body").child("concurrency").child("group").child("max-active-terminal-shells").child("number").child("edit")
+        "threads.maxActiveGenerationHelpers"=>page.child("threads").child("host-section").child("body").child("concurrency").child("group").child("max-active-generation-helpers").child("number").child("edit")
+        "remoteAccess.enabled"=>page.child("remoteAccess.enabled").child("toggle").child("action")
+        "remoteAccess.lan"=>page.child("remoteAccess.lan").child("toggle").child("action")
+        "browser.allowDataAccess"=>page.child("browser.allowDataAccess").child("toggle").child("action")
+        "audio.showVoiceInputButton"=>page.child("audio.showVoiceInputButton").child("toggle").child("action")
+        "audio.microphoneDevice"=>page.child("audio.microphoneDevice").child("value").child("action")
+        "audio.voiceInputModel"=>page.child("audio.voiceInputModel").child("value").child("action")
+        _=>ui.Id.none()
+    }
+}

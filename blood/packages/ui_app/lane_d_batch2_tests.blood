@@ -114,6 +114,8 @@ test "welcome overlay skips browser, dismisses cleanly without telemetry switche
     assert h.speak("$stage/header/subtitle").contains("Where do you want to begin?")
     assert h.find("$stage/choices").is_none()
     assert h.click("$stage/actions/ask/action")
+    h.redraw()
+    assert h.find("surface/welcome-overlay").is_none()
     h.model.welcome_gate_action(.FinishTransition)
     h.redraw()
     assert h.find("surface/welcome-overlay").is_none()
@@ -169,9 +171,24 @@ test "pdf preview resolves file URLs, relative paths, and client draft browser v
         asset.name == "document.pdf" && asset.mime_type == "application/pdf"
 }
 
+priv fn confirm_prompt(mut s:Model) fails {std.json.Bad} {
+    let box=s.privacy_consent.view_of_mut()
+    assert box[0].owner.pending && !box[0].settings.consent_decided
+    let change=box[0].take_owner()
+    let edits=std.json.Cursor.new(change).field("edits")?
+    let .Some(edit)=edits.next_elem()? else {assert false;return}
+    let value=protocol.field_json(edit,"value")?
+    box[0].owner_result(box[0].owner.revision,true,"{\"authorityId\":\"owner\",\"revision\":\"r\",\"privacy\":$value}")
+}
+
 // TelemetryConsentPrompt.test.tsx#1-#12
 test "privacy consent prompt preserves opt-in boundaries, welcome/dev/surface gating, and non-blocking card" {
     let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    {
+        let p=m.privacy_consent.view_of_mut()
+        p[0].read_owner()
+        p[0].owner_result(p[0].owner.revision,true,r#"{"authorityId":"owner","revision":"r","privacy":{}}"#)
+    }
     // #10: Waits until welcome_seen (not just background_work_released).
     m.welcome_gate_action(.StartFirstLaunch { local_backend: true })
     m.privacy_consent_action(.EnableSurface { enabled: true })
@@ -224,6 +241,7 @@ test "privacy consent prompt preserves opt-in boundaries, welcome/dev/surface ga
     assert !h.model.privacy_consent.view().draft_native_dumps
     h.model.privacy_consent_action(.ToggleNativeDumps { value: true })
     h.model.privacy_consent_action(.SaveChoices)
+    confirm_prompt(mut h.model)?
     assert h.model.privacy_consent.view().settings == state.PrivacySettings {
         product_analytics: false, crash_reports: true, native_crash_dumps: true, consent_decided: true
     }
@@ -234,6 +252,7 @@ test "privacy consent prompt preserves opt-in boundaries, welcome/dev/surface ga
     h.model.privacy_consent_action(.ToggleCrash { value: true })
     h.model.privacy_consent_action(.ToggleNativeDumps { value: true })
     h.model.privacy_consent_action(.AcceptStandard)
+    confirm_prompt(mut h.model)?
     assert h.model.privacy_consent.view().settings == state.PrivacySettings {
         product_analytics: true, crash_reports: true, native_crash_dumps: false, consent_decided: true
     }
@@ -243,6 +262,7 @@ test "privacy consent prompt preserves opt-in boundaries, welcome/dev/surface ga
     h.model.privacy_consent_action(.Remount)
     h.model.privacy_consent_action(.ToggleAnalytics { value: true })
     h.model.privacy_consent_action(.SaveChoices)
+    confirm_prompt(mut h.model)?
     assert h.model.privacy_consent.view().settings == state.PrivacySettings {
         product_analytics: true, crash_reports: false, native_crash_dumps: false, consent_decided: true
     }
@@ -259,6 +279,7 @@ test "privacy consent prompt preserves opt-in boundaries, welcome/dev/surface ga
     assert h.model.privacy_consent_open()
     assert h.model.privacy_consent.view().draft_crash && h.model.privacy_consent.view().draft_native_dumps
     h.model.privacy_consent_action(.DeclineAll)
+    confirm_prompt(mut h.model)?
     assert h.model.privacy_consent.view().settings == state.PrivacySettings {
         product_analytics: false, crash_reports: false, native_crash_dumps: false, consent_decided: true
     }

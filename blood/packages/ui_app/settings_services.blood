@@ -1,0 +1,190 @@
+namespace ui_app
+
+pub struct SettingsServices {
+    pub revision:u64=0
+    pub owner:Option<state.CatalogAuthority>=.None
+    pub page:str=""
+    pub pending:bool=false
+    pub outgoing:str=""
+    pub selected:str=""
+    pub failed:bool=false
+    pub enabled:bool=false
+    pub lan:bool=false
+    pub link:str=""
+    pub rows:Vec<ServiceRow>=[]
+    pub token:u64=0
+    pub mutation:bool=false
+    pub microphones:Vec<ServiceRow>=[]
+}
+
+pub struct ServiceRow {
+    pub id:str
+    pub label:str
+}
+
+pub struct ServiceJob {
+    pub id:u64
+    pub key:str
+    pub value:str
+}
+
+fn Model.leave_services(mut s:Model) {
+    let box=s.services.view_of_mut()
+    if box[0].token!=0 && box[0].owner is .Some(owner) && owner.matches(s.connection) {
+        s.connection.release_read(box[0].token)
+    }
+    box[0]=SettingsServices {revision:box[0].revision+1}
+}
+
+fn Model.enter_services(mut s:Model) {
+    let page=s.directory.active.clone()
+    if page!="audio" && page!="acpRegistry" && page!="remoteServers" && page!="remoteAccess" &&
+        page!="browser" && page!="general" {return}
+    s.leave_services()
+    let owner=state.CatalogAuthority.capture(s.connection)
+    {
+        let p=s.services.view_of_mut()
+        p[0].page=page.clone()
+        p[0].owner=.Some(owner)
+    }
+    if page!="general" {s.settings_service("refresh",0,s.services.view().revision)}
+}
+
+fn Model.settings_service(mut s:Model,key:str,index:u64,revision:u64) {
+    let services=s.services.view()
+    if services.page!=s.directory.active || services.revision!=revision || services.pending ||
+        s.directory.suspended || s.page!=.Settings || s.connection.phase!=.Live {return}
+    let .Some(owner)=services.owner else {return}
+    if !owner.matches(s.connection) {return}
+    let page=services.page.clone()
+    if key=="general.homeScope" && page=="general" {
+        let enabled=std.json.Cursor.new(s.prefs.local).bool_or("homeScopeEnabled",true)??true
+        let _=s.prefs.start(mut s.connection,"homeScopeEnabled",std.json.encode(!enabled))
+        return
+    }
+    if page=="audio" && key!="refresh" {
+        let audio=s.audio.clone()
+        match key {
+            "audio.showVoiceInputButton"=>audio.showVoiceInputButton=!audio.showVoiceInputButton
+            "audio.voiceInputModel"=>{
+                if audio.transcriptionBackend=="hex" {audio.transcriptionBackend="transformers";audio.transcriptionModel="tiny"}
+                else if audio.transcriptionModel=="tiny" {audio.transcriptionModel="base"}
+                else {audio.transcriptionBackend="hex"}
+            }
+            "audio.microphoneDevice"=>{
+                let devices=services.microphones
+                let current=devices.find_index {item=>item.id==audio.microphoneDeviceId}
+                let next=if current is .Some(i) {i+1} else {0u64}
+                audio.microphoneDeviceId=if next<devices.len() {devices[next].id.clone()} else {""}
+            }
+            _=>return
+        }
+        let _=s.prefs.start(mut s.connection,"audio",std.json.encode(audio))
+        return
+    }
+    if page=="acpRegistry" {
+        let method=match key {
+            "refresh"=>"listAcpRegistry"
+            "install"=>"installAcpRegistryAgent"
+            "update"=>"updateAcpRegistryAgent"
+            _=>return
+        }
+        let payload=if key=="refresh" {"{}"} else {
+            if index>=services.rows.len() {return}
+            "{\"agentId\":${std.json.encode(services.rows[index].id)}}"
+        }
+        let token=s.connection.call(method,payload)??0
+        let p=s.services.view_of_mut()
+        p[0].token=token
+        p[0].pending=token!=0
+        p[0].failed=token==0
+        p[0].mutation=key!="refresh"
+        p[0].revision+=1
+        return
+    }
+    if page=="remoteAccess" && key=="copy" {
+        if !services.link.is_empty() {s.selection.source=services.link.clone()}
+        return
+    }
+    if !s.local_runtime() && page!="audio" {return}
+    let value=match key {
+        "refresh"=>""
+        "browser.allowDataAccess" | "remoteAccess.enabled"=>std.json.encode(!services.enabled)
+        "remoteAccess.lan"=>std.json.encode(!services.lan)
+        "connect"=>if page=="remoteServers" && index<services.rows.len() {services.rows[index].id.clone()} else {return}
+        _=>return
+    }
+    if key!="refresh" && key!="connect" && !key.starts_with("$page.") {return}
+    let p=s.services.view_of_mut()
+    p[0].revision+=1
+    p[0].pending=true
+    p[0].failed=false
+    p[0].selected=move value
+    p[0].outgoing=if key=="refresh" {page.clone()} else {key.clone()}
+}
+
+pub fn Model.take_service(mut s:Model)->Option<ServiceJob> {
+    let p=s.services.view_of_mut()
+    if p[0].outgoing.is_empty() || p[0].page!=s.directory.active || s.page!=.Settings {return .None}
+    let .Some(owner)=p[0].owner else {return .None}
+    if !owner.matches(s.connection) {return .None}
+    .Some(ServiceJob {id:p[0].revision,key:std.mem.replace(mut p[0].outgoing,""),value:p[0].selected.clone()})
+}
+
+priv fn read_services(page:str,data:str)->Vec<ServiceRow> fails {std.json.Bad} {
+    let registry=page=="acpRegistry"
+    let root=std.json.Cursor.new(data)
+    let list=if registry {root.field("agents")?} else {root}
+    let rows:Vec<ServiceRow>=[]
+    while list.next_elem()? is .Some(item) {
+        let id=item.field(if registry || page=="audio" {"id"} else {"alias"})?.as_str()?
+        let label=if registry || page=="audio" {item.field("name")?.as_str()?} else {id.clone()}
+        if !id.is_empty() && !label.is_empty() {rows.push(ServiceRow {id:move id,label:move label})}
+    }
+    move rows
+}
+
+pub fn Model.service_result(mut s:Model,id:u64,ok:bool,raw:str) {
+    let p=s.services.view_of_mut()
+    if p[0].revision!=id || !p[0].pending || p[0].page!=s.directory.active || s.page!=.Settings {return}
+    let .Some(owner)=p[0].owner else {return}
+    if !owner.matches(s.connection) {return}
+    p[0].pending=false
+    p[0].revision+=1
+    p[0].failed=!ok
+    if !ok {return}
+    let doc=std.json.Cursor.new(raw)
+    match p[0].page {
+        "browser"=>p[0].enabled=doc.bool_or("allowDataAccess",false)??false
+        "remoteAccess"=>{
+            let status=doc.str_or("status","")??""
+            p[0].enabled=status=="ready" || status=="starting"
+            p[0].lan=doc.bool_or("lanAllowed",false)??false
+            p[0].link=doc.str_or("pairingUrl","")??""
+            p[0].failed=status=="error" || status.is_empty()
+        }
+        "audio"=>p[0].microphones=read_services("audio",raw)??[]
+        "remoteServers" | "acpRegistry"=>{
+            let .Ok(rows)=try read_services(p[0].page,raw) else {p[0].failed=true;return}
+            p[0].rows=move rows
+        }
+        _=>()
+    }
+}
+
+fn Model.sync_services(mut s:Model) {
+    let p=s.services.view()
+    if p.page.is_empty() {return}
+    if s.page!=.Settings || s.directory.active!=p.page || s.directory.suspended {s.leave_services();return}
+    if p.owner is .Some(owner) && !owner.matches(s.connection) {
+        if s.connection.phase==.Live {s.enter_services()}
+        return
+    }
+    if p.token==0 {return}
+    let .Some(reply)=s.connection.receipt(p.token) else {return}
+    let revision=p.revision
+    if p.mutation && reply.ok() {s.enter_services();return}
+    s.service_result(revision,reply.ok(),reply.data)
+    let box=s.services.view_of_mut()
+    box[0].token=0
+}

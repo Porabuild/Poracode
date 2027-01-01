@@ -716,6 +716,38 @@ setInterval(() => {}, 10000);
     expect(controller.status().frontendFallbackReason).toBeUndefined();
   });
 
+  it("does not record a fallback when quitting while desktop control opens", async () => {
+    const dir = createTempDir("bf-quit-control-");
+    stageBundle(dir);
+    const { spawner, calls } = createNodeStubSpawner(join(dir, "unused.cjs"));
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+    const onFallback = vi.fn<(event: BloodFrontendFallbackEvent) => void>();
+
+    const launching = controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "nightly",
+      pairingUrl: "http://127.0.0.1:4100/#token=abc",
+      control: {
+        call: vi.fn<() => Promise<never>>(),
+        callDatabase: vi.fn<() => Promise<never>>(),
+        callService: vi.fn<() => Promise<never>>(),
+      },
+      onFallback,
+    });
+    await controller.dispose();
+
+    await expect(launching).resolves.toEqual({ launched: false });
+    expect(onFallback).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+
   it("passes --start-hidden and env flag for start-minimized / login launches", async () => {
     const dir = createTempDir("bf-hidden-");
     stageBundle(dir);

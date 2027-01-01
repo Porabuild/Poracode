@@ -21,6 +21,7 @@ test "Git panel projects line numbers, disables stale commands and redraws an op
     let patch = "--- a/lib/example.ts\n+++ b/lib/example.ts\n@@ -4,2 +4,2 @@ context\n a\n-old\n+new\n"
     assert h.model.connection.accept(diff, 200, "{\"result\":{\"diff\":${std.json.encode(patch)}}}", "")
     h.model.reconcile()
+    settle_branch_pr(mut h.model)?
     assert h.model.git.repo.patch.doc.lines.len() == 6
     assert h.model.git.repo.patch.doc.lines[3].kind == .Context
     assert h.model.git.repo.patch.doc.lines[4].before == "5" && h.model.git.repo.patch.doc.lines[4].after.is_empty()

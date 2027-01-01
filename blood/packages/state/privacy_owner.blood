@@ -88,6 +88,18 @@ pub fn PrivacyConsentState.edit_owner(mut p:PrivacyConsentState,field:str,revisi
     true
 }
 
+/// Only an owner receipt can change effective consent.
+pub fn PrivacyConsentState.commit_consent(mut p:PrivacyConsentState,next:PrivacySettings)->bool {
+    if !p.hydrated || p.hard_disabled || p.is_dev || p.owner.pending || p.owner.authority.is_empty() ||
+        !next.consent_decided || (next.native_crash_dumps && !next.crash_reports) {return false}
+    let edit=field_set_edit("privacy",p.owner.expected,next.wire())
+    p.owner.outgoing=settings_transaction(p.owner.authority,edit)
+    p.owner.revision+=1
+    p.owner.pending=true
+    p.owner.failed=false
+    true
+}
+
 pub fn PrivacyConsentState.take_owner(mut p:PrivacyConsentState) -> str {
     std.mem.replace(mut p.owner.outgoing,"")
 }
@@ -111,4 +123,35 @@ pub fn PrivacyConsentState.owner_result(mut p:PrivacyConsentState,id:u64,ok:bool
     p.seeded=false
     p.hydrated=true
     p.owner.failed=!ok
+    analytics_set_consent(mut p.analytics,p.settings.product_analytics && !p.hard_disabled)
+}
+
+test "all prompt decisions wait for the local privacy owner and reject stale confirmations" {
+    for choice in [PrivacySettings {consent_decided:true},PrivacySettings {consent_decided:true,product_analytics:true,crash_reports:true},
+        PrivacySettings {consent_decided:true,crash_reports:true,native_crash_dumps:true}] {
+        let p=privacy_consent_new()
+        assert !p.commit_consent(choice)
+        p.read_owner()
+        let before=r#"{"authorityId":"desktop","revision":"r1","privacy":{}}"#
+        p.owner_result(p.owner.revision,true,before)
+        assert !p.commit_consent(PrivacySettings {native_crash_dumps:true,consent_decided:true})
+        assert p.commit_consent(choice) && !p.commit_consent(choice)
+        let id=p.owner.revision
+        let pending=p.take_owner()
+        let edits=std.json.Cursor.new(pending).field("edits")?
+        let .Some(edit)=edits.next_elem()? else {assert false;return}
+        assert edit.field("subject")?.field("field")?.as_str()?=="privacy"
+        assert edit.field("expectedRevision")?.as_str()?=="r1" && edits.next_elem()?.is_none()
+        let wire=choice.wire()
+        let reply="{\"authorityId\":\"desktop\",\"revision\":\"r2\",\"privacy\":$wire}"
+        p.owner_result(id-1,true,reply)
+        assert !p.settings.consent_decided && !p.effective_consent().product_analytics
+        p.owner_result(id,false,before)
+        assert p.owner.failed && !p.settings.consent_decided
+        assert p.commit_consent(choice)
+        p.owner_result(p.owner.revision,true,reply)
+        assert p.settings==choice
+        p.hard_disabled=true
+        assert !p.commit_consent(choice)
+    }
 }

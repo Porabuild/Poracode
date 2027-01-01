@@ -101,6 +101,8 @@ priv fn Model.live_deadline(s:Model) -> u64 {
     if actions!=0 && (run==0 || actions<run) {run=actions}
     let checks=s.pullreq.view().check_due
     if checks!=0 && (run==0 || checks<run) {run=checks}
+    let branch_pr=s.pr_branch_deadline()
+    if branch_pr!=0 && (run==0 || branch_pr<run) {run=branch_pr}
     let schedule=s.automations.data.view().deadline()
     if schedule!=0 && (run==0 || schedule<run) {run=schedule}
     let upload=s.media.transfer.deadline()
@@ -148,6 +150,7 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     s.dock_items_tick(now)
     s.sync_pictures()
     s.reconcile_gh_actions()
+    s.sync_branch_pr()
     s.update_automations()
     let pr = s.pullreq.view_of_mut()
     pr[0].update_checks(s.connection)

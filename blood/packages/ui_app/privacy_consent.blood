@@ -90,12 +90,18 @@ pub fn Model.privacy_consent_action(mut s: Model, action: PrivacyConsentAction) 
             box[0].sync_seed(ctx)
             box[0].set_native_crash_dumps(value)
         }
-        .AcceptStandard => box[0].accept_standard()
-        .SaveChoices => {
+        .AcceptStandard | .SaveChoices | .DeclineAll => {
+            if !box[0].is_open(ctx) {return}
             box[0].sync_seed(ctx)
-            box[0].save_choices()
+            let standard=action is .AcceptStandard
+            let custom=action is .SaveChoices
+            let choice=state.PrivacySettings {
+                consent_decided:true,product_analytics:standard || (custom && box[0].draft_analytics)
+                crash_reports:standard || (custom && box[0].draft_crash)
+                native_crash_dumps:custom && box[0].draft_crash && box[0].draft_native_dumps
+            }
+            let _=box[0].commit_consent(choice)
         }
-        .DeclineAll => box[0].decline_all()
         .Close => box[0].postpone()
         .Escape => {
             if box[0].is_open(ctx) { box[0].postpone() }

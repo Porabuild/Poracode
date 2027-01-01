@@ -115,6 +115,13 @@ export const bloodFrontendCommandSchema = z.discriminatedUnion("type", [
         frontendVersion: z.string().regex(BLOOD_FRONTEND_SEMVER_RE).optional(),
       })
       .optional(),
+    desktopControl: z
+      .object({
+        version: z.literal(1),
+        port: z.number().int().min(1).max(65535),
+        token: z.string().regex(/^[a-f0-9]{64}$/u),
+      })
+      .optional(),
     pairingUrl: z
       .string()
       .max(BLOOD_FRONTEND_STDIN_LINE_MAX)

@@ -26,6 +26,7 @@ pub struct GitFlowUi {
     pub reconciled_revision: u64 = 0
     pub bound_host: str = ""
     pub bound_epoch: u64 = 0
+    pub source: GitSourceBranch = GitSourceBranch {}
 }
 
 pub fn git_flow_ui_new() -> GitFlowUi { GitFlowUi {} }
@@ -42,15 +43,19 @@ pub fn Model.git_flow_build_context(s: Model) -> state.GitFlowActionContext {
     let has_tracking = !s.git.repo.snapshot.status.tracking.is_empty()
     let agents: Vec<state.Agent> = []
     for p in s.connection.providers { agents.push(p.clone()) }
+    let source = s.git_source_branch()
+    let target = if source.starts_with("origin/") { source[7..source.len()].clone() } else { source.clone() }
+    let root = if s.git.repo.root.is_empty() { s.git.repo.location.clone() } else { s.git.repo.root.clone() }
+    let kind = std.json.Cursor.new(root).str_or("kind", "") ?? ""
     state.GitFlowActionContext {
         key: key.clone(), project_id: s.git.repo.project.clone()
-        location: s.git.repo.location.clone(), worktree_location: s.git.repo.location.clone()
+        location: move root, worktree_location: s.git.repo.location.clone()
         worktree_path: s.git.repo.worktree.clone(), worktree_branch: branch.clone()
-        source_branch: s.git.repo.snapshot.main.clone(), effective_branch: branch
-        default_pr_target_branch:if s.git.repo.snapshot.main.is_empty() {.None} else {.Some(s.git.repo.snapshot.main.clone())}
+        source_branch: move source, effective_branch: branch
+        default_pr_target_branch:if target.is_empty() {.None} else {.Some(move target)}
         effective_pr_key: state.git_refresh_pr_key(s.git.repo.project, s.git.repo.worktree)
         has_remote, has_tracking, is_worktree_status: !s.git.repo.worktree.is_empty()
-        is_wsl: false, settings_json: s.connection.settings.clone()
+        is_wsl: kind == "wsl", settings_json: s.connection.settings.clone()
         language: s.git_language(), agents
     }
 }
@@ -63,6 +68,7 @@ pub fn Model.git_flow_reset(mut s: Model) {
 }
 
 pub fn Model.git_flow_update(mut s: Model) {
+    s.sync_git_source_branch()
     let has_work = review_flow_busy(s) || s.git.visible || !s.git.flow.view().last_events.is_empty() ||
         s.git.flow.view().reconciled_revision != s.connection.workspace.git.revision
     if !has_work { return }
@@ -91,7 +97,11 @@ pub fn Model.git_flow_update(mut s: Model) {
                 if s.git.commit_doc.value()==s.git.submission {s.git.commit_doc=poraui.TextAreaState.new("")}
                 s.git.submission=""
                 s.git.repo.dirty=true
-            } else {let _=s.git.drafts.remove(event.location.clone())}
+            } else {
+                // Drafts are kept per checkout, not per project.
+                let checkout=if event.worktree_location.is_empty() {event.location.clone()} else {event.worktree_location.clone()}
+                let _=s.git.drafts.remove(checkout)
+            }
         }
         if event.key==key && event.kind=="error" {s.git.invalid=true}
         if event.key==key && event.kind=="action-complete" {s.git.repo.dirty=true}

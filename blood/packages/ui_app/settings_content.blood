@@ -178,6 +178,10 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     } else if s.prefs.failed {
         poraui.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
     }
+    if d.active=="remoteAccess" || d.active=="remoteServers" || d.active=="acpRegistry" || d.active=="browser" {
+        service_content(s,mut v)
+        return
+    }
     if d.active=="experimental" {experimental_settings(s,mut v);return}
     if d.active=="crews" {crew_page_content(s,mut v,width);return}
     if d.active=="skills" {skill_page_content(s,mut v,width);return}
@@ -198,7 +202,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.active=="notifications" {notification_prefs_content(s,mut v,width);return}
     if d.active=="workspaces" {workspaces_content(s,mut v,width);return}
     if d.active=="shortcuts" {shortcut_settings_content(s,mut v,width);return}
-    if d.active=="audio" {speech_setup_audio_content(s,mut v,width);return}
+    if d.active=="audio" {audio_controls(s,mut v);speech_setup_audio_content(s,mut v,width);return}
     if d.active=="import" {session_import_content(s,mut v,width);return}
     if d.active=="general" {
         general_settings_sections(s,mut v,width)
@@ -210,7 +214,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
         setting(s,mut v,i,width)
     }
     if d.active=="changelog" { release_history(s,mut v);return }
-    if d.active=="agentsGeneral" {agent_rows(s,mut v,t);return}
+    if d.active=="agentsGeneral" {registry_link(s,mut v,t);agent_rows(s,mut v,t);return}
     if d.index(d.active) is .Some(page) && d.pages[page].agent is .Some(i) { agent_options(s,mut v,i) }
 }
 
@@ -257,6 +261,8 @@ priv fn general_settings_sections(s:Model,mut v:ui.View<Msg>,width:f32) {
             if count>0 {content_divider(s,mut v,"pins-divider")}
             pin_trigger(s,mut v,true)
             content_divider(s,mut v,"news-divider")
+            service_toggle(s,mut v,"general.homeScope","Home scope",std.json.Cursor.new(s.prefs.local).bool_or("homeScopeEnabled",true)??true,s.prefs.pending)
+            content_divider(s,mut v,"home-divider")
             news_preferences(s,mut v,true)
         }
     }

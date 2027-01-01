@@ -1,0 +1,150 @@
+/// Keeps the review sidebar's pull request in step with the checked-out branch.
+/// One read is in flight at a time, and a reply is accepted only while the
+/// host, project, checkout and branch it was issued for are still shown.
+namespace ui_app
+
+pub const PR_BRANCH_REFRESH_MS: u64 = 60000
+
+pub struct PrBranchSync {
+    pub target: str = ""
+    pub pr: Option<protocol.PrData> = .None
+    pub token: u64 = 0
+    pub details_token: u64 = 0
+    pub due_ms: u64 = 0
+    pub owner: Option<state.CatalogAuthority> = .None
+}
+
+priv fn Model.pr_branch_target(s: Model) -> str {
+    if !s.git.visible || s.connection.phase != .Live { return "" }
+    let repo = s.git.repo
+    let branch = repo.snapshot.status.branch
+    if repo.project.is_empty() || repo.location.is_empty() || branch.is_empty() { return "" }
+    "${s.connection.host_id}\n${repo.project}\n${repo.location}\n$branch"
+}
+
+priv fn Model.pr_branch_release(mut s: Model) {
+    let sidebar = s.pr_flow.view().sidebar.view()
+    let token = sidebar.branch.token
+    let details = sidebar.branch.details_token
+    let mine = if sidebar.branch.owner is .Some(owner) { owner.matches(s.connection) } else { false }
+    if mine {
+        s.connection.release_read(token)
+        s.connection.release_read(details)
+    }
+    let pf = s.pr_flow.view_of_mut()
+    let sb = pf[0].sidebar.view_of_mut()
+    sb[0].branch = PrBranchSync {}
+}
+
+/// The next refresh, or zero while it could not run: nothing shown, a read in
+/// flight or no host able to answer. A deadline left in the past would spin.
+pub fn Model.pr_branch_deadline(s: Model) -> u64 {
+    if !s.git.visible || !s.connection.can_call("ghGetPrForBranch") { return 0 }
+    let branch = s.pr_flow.view().sidebar.view().branch
+    if branch.target.is_empty() || branch.target != s.pr_branch_target() ||
+        branch.token != 0 || branch.details_token != 0 { return 0 }
+    branch.due_ms
+}
+
+pub fn Model.sync_branch_pr(mut s: Model) {
+    let target = s.pr_branch_target()
+    let current = s.pr_flow.view().sidebar.view().branch.target
+    if target != current {
+        // A hidden or offline sidebar keeps what it had until it is shown again.
+        if target.is_empty() { return }
+        s.pr_branch_release()
+        s.pr_branch_clear()
+        let owner = state.CatalogAuthority.capture(s.connection)
+        let pf = s.pr_flow.view_of_mut()
+        let sb = pf[0].sidebar.view_of_mut()
+        sb[0].branch.target = target.clone()
+        sb[0].branch.owner = .Some(owner)
+    }
+    if target.is_empty() { return }
+    let owner_ok = if s.pr_flow.view().sidebar.view().branch.owner is .Some(owner) {
+        owner.matches(s.connection)
+    } else { false }
+    if !owner_ok {
+        // A reconnect invalidated the reads. Start over on the new session.
+        let pf = s.pr_flow.view_of_mut()
+        let sb = pf[0].sidebar.view_of_mut()
+        sb[0].branch = PrBranchSync {}
+        return
+    }
+    s.pr_branch_receive()
+    let now = s.connection.clock()
+    let branch = s.pr_flow.view().sidebar.view().branch
+    if branch.token != 0 || branch.details_token != 0 || now < branch.due_ms ||
+        !s.connection.can_call("ghGetPrForBranch") { return }
+    let payload = "{\"projectLocation\":${s.git.repo.location},\"branch\":${std.json.encode(s.git.repo.snapshot.status.branch)}}"
+    let token = s.connection.call("ghGetPrForBranch", payload) ?? 0
+    let pf = s.pr_flow.view_of_mut()
+    let sb = pf[0].sidebar.view_of_mut()
+    sb[0].branch.token = token
+    sb[0].branch.due_ms = now + PR_BRANCH_REFRESH_MS
+}
+
+/// A pull request from another branch must never stay on screen.
+priv fn Model.pr_branch_clear(mut s: Model) {
+    let pf = s.pr_flow.view_of_mut()
+    let sb = pf[0].sidebar.view_of_mut()
+    sb[0].watch.close(mut s.connection)
+    sb[0].stack.close(mut s.connection)
+    sb[0].configured_key = ""
+    sb[0].pr = .None
+    sb[0].details = .None
+    sb[0].source = .None
+}
+
+priv fn Model.pr_branch_publish(mut s: Model, pr: Option<protocol.PrData>, details: Option<protocol.Details>) {
+    let project = s.git.repo.project.clone()
+    let location = s.git.repo.location.clone()
+    let branch = s.git.repo.snapshot.status.branch.clone()
+    let source: Option<protocol.Source> = if pr is .Some(item) { item.source.clone() } else { .None }
+    s.pr_sidebar_sync_branch_pr(project, location, branch, pr, details, source)
+}
+
+priv fn Model.pr_branch_receive(mut s: Model) {
+    let token = s.pr_flow.view().sidebar.view().branch.token
+    if token != 0 && s.connection.receipt(token) is .Some(reply) {
+        {
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            sb[0].branch.token = 0
+        }
+        if !reply.ok() { return }
+        if std.text.trim(reply.data) == "null" {
+            s.pr_branch_clear()
+            s.pr_branch_publish(.None, .None)
+            return
+        }
+        let .Some(pr) = protocol.pr_flow_decode_created_pr(reply.data) else { return }
+        let previous: Option<protocol.Details> = if s.pr_flow.view().sidebar.view().details is .Some(value) &&
+            value.number == pr.number { .Some(value.clone()) } else { .None }
+        if previous.is_none() { s.pr_branch_clear() }
+        let payload = "{\"projectLocation\":${s.git.repo.location},\"prNumber\":${pr.number}}"
+        let details = s.connection.call("ghGetPrDetails", payload) ?? 0
+        {
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            sb[0].branch.pr = .Some(pr.clone())
+            sb[0].branch.details_token = details
+        }
+        s.pr_branch_publish(.Some(move pr), previous)
+        return
+    }
+    let details_token = s.pr_flow.view().sidebar.view().branch.details_token
+    if details_token != 0 && s.connection.receipt(details_token) is .Some(reply) {
+        {
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            sb[0].branch.details_token = 0
+        }
+        if !reply.ok() { return }
+        let parsed: Option<protocol.DetailsResult> = try protocol.decode_details(reply.data)
+        let .Some(result) = parsed else { return }
+        let .Some(pr) = s.pr_flow.view().sidebar.view().branch.pr.clone() else { return }
+        if result.details.number != pr.number { return }
+        s.pr_branch_publish(.Some(move pr), .Some(result.details.clone()))
+    }
+}

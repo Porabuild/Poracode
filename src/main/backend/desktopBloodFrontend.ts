@@ -1,3 +1,4 @@
+import { openBloodControl, type BloodOwner } from "./bloodControl";
 import { desktopSettingsReceiver, type PrivacyAuthority } from "./bloodPrivacy";
 import { delegatedDesktopSettings } from "./delegatedDesktopSettings";
 import type { DesktopFrontendPreference } from "./desktopFrontendPreference";
@@ -63,6 +64,7 @@ export interface LaunchBloodFrontendOptions {
    */
   readonly pairingUrl?: string;
   readonly preference?: DesktopFrontendPreference;
+  readonly control?: BloodOwner;
   readonly privacy?: PrivacyAuthority;
   /** False for start-minimized / login launches so Blood Frontend starts hidden in tray. */
   readonly showOnReady?: boolean;
@@ -423,12 +425,32 @@ export class DesktopBloodFrontend {
 
     const initialStatus = options.getUpdateStatus?.();
     const snapshot = bloodFrontendUpdateStatusSchema.safeParse(initialStatus);
+    const control =
+      options.control && pairingUrl
+        ? await openBloodControl(options.control, () => {
+            options.ownerLease.assertActive();
+            if (this.hostLost || this.disposing || this.retirement)
+              throw new Error("Inactive desktop");
+          }).catch(() => null)
+        : undefined;
+    // Quitting while the endpoint opens is not a frontend failure.
+    if (this.disposing) {
+      control?.close();
+      this.bridge?.close();
+      return { launched: false };
+    }
+    if (control === null || this.hostLost) {
+      control?.close();
+      this.latchFallback("handshake", "Desktop control unavailable.", false, options.onFallback);
+      return { launched: false, reason: "handshake", detail: "Desktop control unavailable." };
+    }
     const bootstrapCommand =
       pairingUrl !== undefined
         ? bloodFrontendCommandSchema.safeParse({
             type: "bootstrap",
             protocolVersion: BLOOD_FRONTEND_PROTOCOL_VERSION,
             pairingUrl,
+            ...(control ? { desktopControl: control.grant } : {}),
             ...(options.appVersion
               ? { appVersion: options.appVersion, channel: options.channel }
               : {}),
@@ -449,6 +471,7 @@ export class DesktopBloodFrontend {
       (!bootstrapCommand.success ||
         Buffer.byteLength(bootstrapLine) > BLOOD_FRONTEND_STDIN_LINE_MAX)
     ) {
+      control?.close();
       const detail = "Blood Frontend bootstrap pairing URL is invalid.";
       this.launchAttempted = true;
       this.latchFallback("handshake", detail, false, options.onFallback);
@@ -497,12 +520,17 @@ export class DesktopBloodFrontend {
         windowsHide: true,
       });
     } catch (error) {
+      control?.close();
       const reason = spawnErrorToFallbackReason(error);
       const detail = "Failed to spawn Blood Frontend process.";
       this.latchFallback(reason, detail, false, options.onFallback);
       return { launched: false, reason, detail };
     }
 
+    if (control) {
+      child.once("exit", control.close);
+      child.once("error", control.close);
+    }
     this.child = child;
 
     if (typeof child.pid === "number" && options.assignWindowsJobPid) {

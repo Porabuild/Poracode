@@ -330,7 +330,7 @@ test "desktop tray attention overrides working and invalid window origins cannot
 }
 
 test "desktop tray device shutdown drains accepted local writes after the reply receiver closes" {
-    provide {std.sys.Host,transport_native.Network,Wake,FontInventory,LocalListeners} {
+    provide {std.sys.Host,transport_native.Network,Wake,FontInventory,LocalListeners,Microphone} {
         std.sys.Fs.make_dir_all("../tmp/blood")?
         let root=std.path.resolve("../tmp/blood")?
         let area=std.test.TempDir.new_in(root,"device-drain-")?

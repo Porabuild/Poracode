@@ -488,6 +488,13 @@ test "device screenshot, inspector copy, live error retry and power-off confirma
     // Window placement is a shell handoff: blocked keeps the panel, dock requests the open window close.
     assert h.click("$base/panel/header/menu/action")
     h.redraw()
+    // No shell hosts device windows yet, so the command is not offered.
+    assert h.find("$base/panel/actions-menu/window/action").is_none()
+    assert h.click("$base/panel/header/menu/action")
+    h.model.devices.window_hosting = true
+    h.redraw()
+    assert h.click("$base/panel/header/menu/action")
+    h.redraw()
     assert h.click("$base/panel/actions-menu/window/action")
     assert h.model.take_device_window_request() is .Some(request) && request == "open"
     let open_false = ui.Cmds.new<Msg>()

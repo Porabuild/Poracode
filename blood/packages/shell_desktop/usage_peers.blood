@@ -1,0 +1,79 @@
+namespace shell_desktop
+
+/// Only this worker retains tunnel credentials. A usage request names the
+/// connection, never a URL, and cannot fall back to the main host.
+priv struct UsagePeer {
+    id:str
+    label:str
+    endpoint:str
+    grant:protocol.Tokens
+}
+
+priv fn disconnect_call(mut channel:DesktopChannel,id:str)->str needs {transport_native.Network,std.sys.Clock}
+    fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad} {
+    request(mut channel,"disconnect-$id","call-service","{\"name\":\"sshDisconnect\",\"payload\":{\"connectionId\":\"$id\"}}")?
+}
+
+priv fn disconnect_peer(control:std.sync.Mutex<Option<DesktopChannel>>,id:str) needs {transport_native.Network,std.sys.Clock} {
+    let empty=Delivery {epoch:0,serial:0,status:0}
+    let _=with_channel(control,empty) {mut channel=>
+        let _=disconnect_call(mut channel,id)??""
+        empty.clone()
+    }
+}
+
+priv fn peer_http(endpoint:str,operation:str,body:str,bearer:str)->(u64,str)
+    needs {transport_native.Network,std.sys.Clock} fails {Startup,transport_native.Failure,std.Malformed} {
+    let .Some(route)=protocol.route(operation) else {fail .Admission}
+    let req=protocol.Request {epoch:0,serial:1,endpoint:endpoint.clone(),operation:operation.clone(),
+        method:route.method.clone(),path:route.path.clone(),body:body.clone(),bearer:bearer.clone()}
+    let reply=transport_native.http(req)?
+    (reply.status,std.bytes.Bytes.into_str(move reply.body)?)
+}
+
+priv fn pair_usage(raw:str,id:str,label:str)->UsagePeer needs {transport_native.Network,std.sys.Clock}
+    fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad,protocol.Rejection,protocol.InvalidLink} {
+    let info=std.json.Cursor.new(raw)
+    let endpoint=protocol.normalize_endpoint(info.field("endpoint")?.as_str()?)?
+    if !protocol.loopback(endpoint) || info.field("connectionId")?.as_str()?!=id {fail .Admission}
+    let token=info.field("pairingCredential")?.as_str()?
+    let (code,env)=peer_http(endpoint,"environment","","")?
+    if code!=200 {fail .IPC}
+    let host=protocol.environment(env)?
+    let scopes:Vec<str>=["session:read"]
+    if host.scopes.contains("session:operate") {scopes.push("session:operate")}
+    let body=protocol.token_request(token,scopes,"{\"deviceType\":\"desktop\",\"label\":\"Poracode\"}")?
+    let (status,auth)=peer_http(endpoint,"token-exchange",body,"")?
+    if status!=200 {fail Startup.Grant}
+    UsagePeer {id:id.clone(),label:label.clone(),endpoint:move endpoint,grant:protocol.tokens(auth)?}
+}
+
+priv fn usage_read(mut peer:UsagePeer,job:state.UsageHostRequest)->str needs {transport_native.Network,std.sys.Clock}
+    fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad,protocol.Rejection} {
+    let name=if job.refresh {"refreshProviderUsage"} else {"getProviderUsage"}
+    let payload=if !job.refresh {"{}"} else if job.provider_ids.is_empty() {"{\"force\":true}"} else {
+        "{\"force\":true,\"providerIds\":${std.json.encode(job.provider_ids)}}"
+    }
+    let body=protocol.call_body(name,payload)?
+    for pass in 0..2 {
+        let (code,raw)=peer_http(peer.endpoint,"procedure-call",body,peer.grant.access)?
+        if code==200 {return protocol.call_result(name,raw)?}
+        if code!=401 || pass!=0 || peer.grant.refresh.is_empty() {fail .IPC}
+        let (status,auth)=peer_http(peer.endpoint,"token-exchange",protocol.rotate_request(peer.grant.refresh)?,"")?
+        if status!=200 {fail Startup.Grant}
+        peer.grant=protocol.tokens(auth)?
+    }
+    fail .IPC
+}
+
+priv fn usage_job(mut peers:Vec<UsagePeer>,job:state.UsageHostRequest)->Delivery needs {transport_native.Network,std.sys.Clock} {
+    let result=Delivery {epoch:0,peer:job.host.clone(),serial:job.request,status:503}
+    for peer in mut peers {
+        if peer.id==job.host {
+            let read:Option<str>=try usage_read(mut peer,job)
+            if read is .Some(data) {result.status=200;result.data=move data}
+            break
+        }
+    }
+    move result
+}

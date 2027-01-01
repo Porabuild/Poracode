@@ -1,0 +1,106 @@
+/// Decode transcript pictures off the main thread and keep only the textures the
+/// model currently wants.
+namespace shell_desktop
+
+priv const TRANSCRIPT_PICTURE_BYTES: u64 = 16777216
+priv const TRANSCRIPT_PICTURE_EDGE: u32 = 1280
+
+priv struct PictureLoad {
+    key: str
+    image: ui.ImageId
+    pending: bool
+}
+
+priv struct PictureLoads {
+    entries: Vec<PictureLoad> = []
+}
+
+/// The path behind a local picture address. Windows accepts only a drive or the
+/// WSL share: network shares and device namespaces would let a transcript make
+/// this machine authenticate to another one.
+priv fn transcript_picture_path(src: str, windows: bool) -> str {
+    let rest = if src.starts_with("poracode-local://local/") { src["poracode-local://local".len()..].clone() }
+        else if src.starts_with("lightcode-local://local/") { src["lightcode-local://local".len()..].clone() }
+        else { return "" }
+    let .Some(path) = state.gallery_items_percent_decode_safe(rest) else { return "" }
+    for i in 0..path.len() { if path.byte(i) < 32 { return "" } }
+    let plain = path.replace("\\", "/")
+    if !windows {
+        return if plain.starts_with("/") && !plain.starts_with("//") { path } else { "" }
+    }
+    if plain.len() >= 4 && plain.byte(0) == '/' && plain.byte(2) == ':' && plain.byte(3) == '/' {
+        return path[1..].clone()
+    }
+    let share = plain.ascii_lower_str()
+    if share.starts_with("//wsl.localhost/") || share.starts_with("//wsl$$/") { return path }
+    ""
+}
+
+priv fn transcript_picture_bytes(src: str) -> Option<Vec<u8>> needs {std.sys.Fs} {
+    if src.starts_with("data:image/") {
+        let comma = src.find_from(",", 0) ?? 0
+        if comma == 0 { return .None }
+        if !src[0..comma].ends_with(";base64") || src.len() - comma > TRANSCRIPT_PICTURE_BYTES / 3 * 4 + 4 {
+            return .None
+        }
+        let .Ok(bytes) = try std.enc.base64_decode_vec(src[comma + 1..], .Standard) else { return .None }
+        return .Some(move bytes)
+    }
+    let path = transcript_picture_path(src, std.os.target() is .Windows)
+    if path.is_empty() { return .None }
+    let .Ok(fd) = try std.sys.Fs.open(path, .ReadNonBlockNoFollow) else { return .None }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return .None }
+    if info.kind != .File || info.len == 0 || info.len > TRANSCRIPT_PICTURE_BYTES { return .None }
+    let .Ok(bytes) = try std.sys.Fs.read_exact_at(fd, 0, info.len) else { return .None }
+    .Some(move bytes)
+}
+
+priv fn load_transcript_picture(src: str) -> Option<image.Image> needs {std.sys.Fs} {
+    let .Some(bytes) = transcript_picture_bytes(src) else { return .None }
+    let .Ok(pixels) = try image.decode(bytes.view_of(), image.Caps {max_pixels: 16777216}) else { return .None }
+    let longest = std.num.max(pixels.w, pixels.h)
+    if longest <= TRANSCRIPT_PICTURE_EDGE { return .Some(move pixels) }
+    let w = std.num.max(1u32, pixels.w * TRANSCRIPT_PICTURE_EDGE / longest)
+    let h = std.num.max(1u32, pixels.h * TRANSCRIPT_PICTURE_EDGE / longest)
+    let scaled: Option<image.Image> = try image.resize(pixels, w, h)
+    move scaled
+}
+
+priv fn transcript_picture_requests(mut model: ui_app.Model, mut window: ui.Window, mut loads: PictureLoads,
+    jobs: std.sync.Channel<DeviceJob>) needs {ui.WindowHost} {
+    let wanted = model.wanted_image_keys()
+    let i = 0u64
+    while i < loads.entries.len() {
+        if wanted.contains(loads.entries[i].key) { i += 1; continue }
+        model.remove_image_viewer_texture(loads.entries[i].key)
+        if !loads.entries[i].image.is_none() { window.release_image(loads.entries[i].image) }
+        let _ = loads.entries.try_remove(i)
+    }
+    for key in wanted {
+        if jobs.len() >= 8 { break }
+        if (loads.entries.any { entry => entry.key == key }) { continue }
+        let source = model.image_source(key)
+        if source.is_empty() { continue }
+        if jobs.try_send(.TranscriptPicture {key: key.clone(), src: source.to_owned()}).is_ok() {
+            loads.entries.push(PictureLoad {key: key.clone(), image: ui.ImageId.none(), pending: true})
+        }
+    }
+}
+
+/// A failed decode stays listed so it is not retried until it is wanted anew.
+priv fn transcript_picture_reply(mut model: ui_app.Model, mut window: ui.Window, mut loads: PictureLoads,
+    reply: Delivery) -> bool needs {ui.WindowHost} {
+    for i in 0..loads.entries.len() {
+        if loads.entries[i].key != reply.transcript_picture || !loads.entries[i].pending { continue }
+        loads.entries[i].pending = false
+        let .Some(pixels) = reply.picture else { return false }
+        let handle = window.upload_image(pixels.pixels.view_of(), pixels.w.to_u64(), pixels.h.to_u64())
+        if handle.is_none() { return false }
+        loads.entries[i].image = handle
+        model.set_image_viewer_texture(reply.transcript_picture,
+            ui_app.Texture {image: handle, width: pixels.w.to_f32(), height: pixels.h.to_f32()})
+        return true
+    }
+    false
+}

@@ -1,0 +1,31 @@
+namespace shell_desktop
+
+test "local picture addresses resolve to paths and refuse network shares" {
+    assert transcript_picture_path("poracode-local://local/tmp/My%20Shot.png", false) == "/tmp/My Shot.png"
+    assert transcript_picture_path("poracode-local://local/C:/work/a.png", true) == "C:/work/a.png"
+    assert transcript_picture_path("lightcode-local://local/tmp/a.png", false) == "/tmp/a.png"
+    assert transcript_picture_path("poracode-local://local//server/share/a.png", false) == ""
+    assert transcript_picture_path("poracode-local://local/%2F%2Fserver/share/a.png", false) == ""
+    assert transcript_picture_path("poracode-local://local//wsl.localhost/Ubuntu/a.png", true).starts_with("//wsl")
+    assert transcript_picture_path("poracode-local://local//wsl%24/Ubuntu/a.png", true).starts_with("//wsl")
+    assert transcript_picture_path("poracode-local://local/??/UNC/server/share/a.png", true) == ""
+    assert transcript_picture_path("poracode-local://local/%5C%3F%3F%5CUNC%5Cserver%5Cshare%5Ca.png", true) == ""
+    assert transcript_picture_path("poracode-local://local//?/UNC/server/share/a.png", true) == ""
+    assert transcript_picture_path("poracode-local://local//server/share/a.png", true) == ""
+    assert transcript_picture_path("poracode-local://local/home/me/a.png", true) == ""
+    assert transcript_picture_path("poracode-local://local/tmp/a%00.png", false) == ""
+    assert transcript_picture_path("https://example.com/a.png", false) == ""
+}
+
+test "embedded pictures decode and malformed ones are refused" {
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+    let loaded = provide { std.sys.Host } { load_transcript_picture(png) }
+    let .Some(pixels) = loaded else { assert false; return }
+    assert pixels.w == 1 && pixels.h == 1
+    let bad = provide { std.sys.Host } { load_transcript_picture("data:image/png;base64,!!!!") }
+    assert bad.is_none()
+    let plain = provide { std.sys.Host } { transcript_picture_bytes("data:image/png,abc") }
+    assert plain.is_none()
+    let missing = provide { std.sys.Host } { transcript_picture_bytes("poracode-local://local/definitely/not/here.png") }
+    assert missing.is_none()
+}

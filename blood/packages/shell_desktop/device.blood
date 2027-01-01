@@ -1,6 +1,8 @@
 namespace shell_desktop
 
 priv enum DeviceJob {
+    Settings {job:ui_app.ServiceJob}
+    Usage {job:state.UsageHostRequest}
     Releases
     ReadNews
     WriteNews {value:str,cache:bool}
@@ -14,6 +16,8 @@ priv enum DeviceJob {
     Preference { revision:u64,change:str }
     Preview {id:u32,size:u64,quick:bool}
     Picture {source:ui_app.PictureSource,lease:u64,serial:u64,base64:str}
+    TranscriptPicture {key:str,src:str}
+    SaveCapture {directory:str,mime:str,base64:str,captured_at:f64}
     ToolAccess {job:state.ToolAccessJob}
     ReadServers {ticket:u64,path:str}
     WriteServers {ticket:u64,path:str,data:str}
@@ -73,7 +77,9 @@ priv fn public_notes() -> str needs { transport_native.Network,std.sys.Clock } {
 
 priv fn device_worker(window:u64,base:str,watch:transport_native.Observer,local:bool,
     jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<DesktopChannel>>,files:std.sync.Mutex<LocalFiles>)
-    needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake,FontInventory,LocalListeners } {
+    needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake,FontInventory,LocalListeners,Microphone } {
+    let peers:Vec<UsagePeer>=[]
+    defer {for peer in peers {disconnect_peer(control,peer.id)}}
     let last=DeviceProjection {}
     let observing=local
     loop {
@@ -93,6 +99,12 @@ priv fn device_worker(window:u64,base:str,watch:transport_native.Observer,local:
             move next
         }
         match job {
+            .Settings(job)=>{
+                if !jobs.is_closed() {let _=emit(window,out,settings_job(control,job,mut peers))}
+            }
+            .Usage(job)=>{
+                if !jobs.is_closed() {let _=emit(window,out,usage_job(mut peers,job))}
+            }
             .Fonts(request)=>{let _=emit(window,out,installed_families(request))}
             .ToolAccess(job)=>{
                 let _=emit(window,out,tool_permissions(control,job))
@@ -160,6 +172,15 @@ priv fn device_worker(window:u64,base:str,watch:transport_native.Observer,local:
                 let picture=decode_picture(source,base64)
                 let _=emit(window,out,Delivery {epoch:lease,serial,status:if picture.is_some() {200} else {422},
                     live:.Some(source),picture:move picture})
+            }
+            .SaveCapture {directory,mime,base64,captured_at}=>{
+                let _=save_device_capture(directory,mime,base64,captured_at)
+            }
+            .TranscriptPicture {key,src}=>{
+                if jobs.is_closed() {continue}
+                let picture=load_transcript_picture(src)
+                let _=emit(window,out,Delivery {epoch:0,serial:0,status:200,transcript_picture:key.clone(),
+                    picture:move picture})
             }
             .ReadNews=>{
                 if jobs.is_closed() {continue}

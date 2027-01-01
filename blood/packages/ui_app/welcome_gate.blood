@@ -75,7 +75,7 @@ pub fn Model.welcome_gate_action(mut s: Model, action: WelcomeGateAction) {
 /// Full-window desktop onboarding overlay. Never contains telemetry switches so
 /// privacy consent remains untouched until the dedicated post-welcome prompt.
 pub fn welcome_overlay_view(s: Model, mut v: ui.View<Msg>) {
-    if !s.welcome_overlay_visible() { return }
+    if !s.welcome_overlay_visible() || !s.welcome_gate.view().visible { return }
     let w = s.welcome_gate.view()
     let t = page_theme(s)
     let m = s.appearance_ui.css.view().metrics

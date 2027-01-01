@@ -36,6 +36,10 @@ pub fn Model.device_result(mut s:Model,revision:u64,ok:bool,raw:str) {
 }
 
 pub fn Model.take_external_url(mut s:Model) -> str {
+    if s.privacy_consent.view().external_url==state.PORACODE_TELEMETRY_DOC_URL {
+        let p=s.privacy_consent.view_of_mut()
+        return std.mem.replace(mut p[0].external_url,"")
+    }
     if !s.request_ui.link.is_empty() {return s.take_request_link()}
     if !s.login_terminal.links.is_empty() {return s.login_terminal.links.try_remove(0) ?? ""}
     if !s.news.device.external.is_empty() {

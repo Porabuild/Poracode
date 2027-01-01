@@ -154,7 +154,7 @@ fn palette_results(s:Model) -> Vec<PaletteResult> {
                     label:title.to_owned(),subtitle:description.to_owned(),destination:"appearance",detail:"appearance.density",icon:.Settings})
             }
         }
-        let options=state.SettingsSearchOptions {remote_session:appearance_remote(s),windows:s.platform=="win32"}
+        let options=state.SettingsSearchOptions {remote_session:appearance_remote(s),windows:s.settings_windows_host()}
         for hit in state.search_settings(query,s.catalog,options) {
             if s.directory.index(hit.section).is_none() {continue}
             group.push(PaletteResult {section:"Settings",key:"setting:${hit.section}:${hit.anchor}",label:hit.title.clone(),
@@ -276,7 +276,7 @@ priv fn Model.open_result(mut s:Model,row:PaletteResult,mut cmds:ui.Cmds<Msg>) {
         "Commands" | "Actions"=>if command(s,row.destination,origin) is .Some(action) {cmds.send(move action)}
         "Settings"=>{
             cmds.send(.OpenSettingsSection {section:row.destination.clone()})
-            let target=if row.detail=="appearance.density" {appearance_choice_id(false,0)} else {settings_focus(row.detail)}
+            let target=if row.detail=="appearance.density" {appearance_choice_id(false,0)} else {settings_focus(row.detail,s.settings_windows_host())}
             if !target.is_none() {cmds.focus(target)}
         }
         "Threads" | "Messages"=>if s.thread_row(row.destination) is .Some(i) {

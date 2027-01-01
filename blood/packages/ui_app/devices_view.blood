@@ -116,10 +116,10 @@ priv fn devices_action_menu(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme
             ActionStyle { icon: .Some(.Camera), height, size, disabled: busy }, .Devices(.Screenshot))
         action(mut v, "inspect", s.catalog.text("Inspect"), s.catalog.text("Inspect"), t,
             ActionStyle { icon: .Some(.Code), height, size, disabled: busy || !session.device.accessibility }, .Devices(.Inspect))
-        if !s.devices.workspace.detached {
+        if s.devices.window_hosting && !s.devices.workspace.detached {
             action(mut v, "window", s.catalog.text("Move device to window"), s.catalog.text("Move device to window"), t,
                 ActionStyle { icon: .Some(.Expand), height, size }, .Devices(.MoveWindow))
-        } else {
+        } else if s.devices.workspace.detached {
             action(mut v, "dock", s.catalog.text("Move device back to main window"), s.catalog.text("Move device back to main window"), t,
                 ActionStyle { icon: .Some(.PanelRight), height, size }, .Devices(.DockWindow))
         }

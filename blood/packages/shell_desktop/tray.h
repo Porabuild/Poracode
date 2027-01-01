@@ -61,6 +61,24 @@ uint32_t pc_tray_hotkey(uint32_t id,uint32_t code,uint32_t mods,uint32_t add) {
 #endif
 
 #if !defined(__APPLE__)
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+uint32_t pc_emoji_panel(void) {
+#ifdef _WIN32
+    if (!GetActiveWindow() || GetActiveWindow()!=GetForegroundWindow()) return 0;
+    INPUT keys[4] = {0};
+    for (int i=0;i<4;i++) {
+        keys[i].type=INPUT_KEYBOARD;
+        keys[i].ki.wVk=(i==0 || i==3)?VK_LWIN:VK_OEM_PERIOD;
+        if (i>=2) keys[i].ki.dwFlags=KEYEVENTF_KEYUP;
+    }
+    return SendInput(4,keys,sizeof(INPUT))==4;
+#else
+    return 0;
+#endif
+}
 uint32_t pc_window_chrome(uint64_t host) {
     (void)host;
     return 0;

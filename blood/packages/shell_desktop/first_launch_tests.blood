@@ -1,0 +1,29 @@
+namespace shell_desktop
+
+test "the welcome overlay is offered once, and only to a profile without a database" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let area = std.test.TempDir.new_in(std.path.resolve("../tmp/blood")?, "welcome-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+        let root = local_path(area.path(), "profile.host-v1")
+        let base = local_path(area.path(), "profile")
+        std.sys.Fs.make_dir_all(root)?
+
+        mark_first_launch(root, base)
+        let model = ui_app.new(.Desktop, true)
+        offer_welcome(mut model, base, false)
+        assert !model.welcome_overlay_visible()
+        offer_welcome(mut model, base, true)
+        assert model.welcome_overlay_visible()
+        assert !settle_welcome(mut model, base)
+
+        model.welcome_gate_action(.MarkSeen)
+        assert settle_welcome(mut model, base)
+        assert !model.welcome_overlay_visible()
+        assert !std.sys.Fs.exists(welcome_marker(base))?
+
+        std.sys.Fs.write_atomic(local_path(root, "state.sqlite"), "x")?
+        mark_first_launch(root, base)
+        assert !std.sys.Fs.exists(welcome_marker(base))?
+    }
+}

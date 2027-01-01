@@ -1,0 +1,54 @@
+namespace ui_app
+
+test "every desktop Settings search anchor lands on a rendered control" {
+    let model = provide {std.sys.Host} {prepared_composer_model(.Desktop, true)?}
+    model.connection.scopes = protocol.ALL_SCOPES
+    model.managed = true
+    // Experimental rows need an offered runtime and frosting needs a native material.
+    model.connection.settings = r#"{"bloodFrontend":true,"bloodHelpersBackend":"rust","experimentalRuntime":{"environmentOverride":false,"available":true,"activeBackend":"rust","frontendAvailable":true,"activeFrontend":"blood"}}"#
+    model.native_material = true
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 4000.0, true)
+    h.redraw()
+    let missing = ""
+    for entry in state.settings_search_catalog() {
+        if entry.dev_only || entry.windows_only { continue }
+        h.model.open_options(entry.section, true)
+        h.redraw()
+        let _ = h.settle(60)
+        h.redraw()
+        if entry.anchor == "mcpServers.manage" {
+            h.model.server_page.loaded = true
+            h.redraw()
+        }
+        let target = settings_focus(entry.anchor, false)
+        if target.is_none() || h.scene.rect_of(target).is_none() { missing = "$missing ${entry.anchor}" }
+    }
+    assert missing == ""
+}
+
+test "every Settings search result offered to a web client lands on a rendered control" {
+    let model = provide {std.sys.Host} {prepared_composer_model(.Browser, true)?}
+    model.connection.scopes = protocol.ALL_SCOPES
+    // A web client draws the host's Threads rows only for values the host reports.
+    model.connection.settings = r#"{"showAllPermissionModes":false,"autoMarkDoneOnPrMerge":true,"staleThreadUnloadMinutes":60,"autoArchiveDoneAfterDays":3,"hostResourceAdmission":{"maxActiveAgentSessions":8,"maxActiveTerminalShells":8,"maxActiveGenerationHelpers":2}}"#
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 4000.0, true)
+    h.redraw()
+    let missing = ""
+    for entry in state.settings_search_catalog() {
+        if !state.settings_search_entry_available(entry, state.SettingsSearchOptions {remote_session: true}) { continue }
+        h.model.open_options("general", true)
+        // The sidebar drops results without a section or a target, as here.
+        let target = settings_focus(entry.anchor, false)
+        if h.model.directory.index(entry.section).is_none() || target.is_none() { continue }
+        h.model.open_options(entry.section, true)
+        h.redraw()
+        let _ = h.settle(60)
+        h.redraw()
+        if entry.anchor == "mcpServers.manage" {
+            h.model.server_page.loaded = true
+            h.redraw()
+        }
+        if h.scene.rect_of(target).is_none() { missing = "$missing ${entry.anchor}" }
+    }
+    assert missing == ""
+}

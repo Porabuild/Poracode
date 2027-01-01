@@ -1,6 +1,8 @@
 namespace ui_app
 
 pub enum OptionsAction {
+    Service {key:str,index:u64=0,revision:u64}
+
     AgentRow {index:u64,generation:u64,which:AgentRowAction}
     Select { index:u64,generation:u64 }
     Search { query:str }
@@ -21,6 +23,7 @@ pub enum OptionsAction {
 
 /// Only the visible section owns its pending reads and draft controls.
 priv fn Model.leave_section(mut s:Model) {
+    s.leave_services()
     if s.directory.active=="plugins" {s.plugins.leave(mut s.connection)}
     if s.directory.active=="appearance" {s.appearance_leave()}
     if s.directory.active=="terminal" {s.terminal_prefs_leave()}
@@ -44,11 +47,12 @@ priv fn Model.leave_section(mut s:Model) {
 }
 
 fn Model.populate_options(mut s:Model) {
-    s.form.populate(s.connection,s.prefs,s.directory.active,s.local_runtime(),s.platform=="win32")
+    s.form.populate(s.connection,s.prefs,s.directory.active,s.local_runtime(),s.settings_windows_host())
 }
 
 priv fn Model.enter_section(mut s:Model) {
     s.populate_options()
+    s.enter_services()
     match s.directory.active {
         "privacy"=>s.privacy_read()
         "plugins"=>s.update_plugins()
@@ -98,7 +102,8 @@ pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
     s.close_navigation()
     if s.workflow.open { s.workflow_action(.Close) }
     if s.page!=.Settings {s.return_page=s.page}
-    s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
+    let windows=s.settings_windows_host()
+    s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed,.Some(windows))
     s.links.refresh(s.directory,s.prefs,s.catalog)
     s.pin_selector.open=false
     if s.directory.index(section).is_none() {return}
@@ -116,6 +121,7 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
     if s.page!=.Settings {return}
     if s.pin_selector.open {s.pin_selector.open=false;return}
     match action {
+        .Service {key,index,revision}=>s.settings_service(key,index,revision)
         .AgentRow {index,generation,which}=>s.change_agent_row(index,generation,which)
         .Select { index,generation }=>{
             if generation!=s.directory.generation || index>=s.directory.pages.len() {return}
@@ -140,7 +146,7 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
         .Search(value)=>{
             s.directory.generation+=1
             s.directory.filter(value)
-            s.directory.matches=state.search_settings(value,s.catalog,state.SettingsSearchOptions {remote_session:!s.directory.local})
+            s.directory.matches=state.search_settings(value,s.catalog,state.SettingsSearchOptions {remote_session:!s.directory.local,windows:s.directory.windows})
         }
         .Plugin(event)=>s.plugin_action(event)
         .Runtime {frontend,revision,epoch}=>s.toggle_runtime(frontend,revision,epoch)
@@ -195,7 +201,7 @@ priv fn option_icon(id:str) -> poraui.theme.IconName {
     }
 }
 
-priv fn settings_focus(anchor:str) -> ui.Id {
+priv fn settings_focus(anchor:str,windows:bool=false) -> ui.Id {
     let page=ui.Id.root().child("surface").child("settings").child("detail").child("page")
     match anchor {
         "privacy.productAnalytics"=>page.child("privacy").child("rows").child("productAnalytics").child("toggle").child("action")
@@ -209,7 +215,7 @@ priv fn settings_focus(anchor:str) -> ui.Id {
         "general.closeToTray" | "general.launchAtStartup" | "general.startMinimized" | "general.editorLsp"=>
             page.child("system").child("rows").child(anchor).child("toggle").child("action")
         "plugins.marketplace"=>page.child(anchor).child("tools").child("search").child("search-input").child("edit")
-        _=>ui.Id.none()
+        _=>settings_row_target(page,anchor,windows)
     }
 }
 
@@ -223,7 +229,7 @@ priv fn option_title(s:Model) -> view str from { s } {
     s.catalog.text("Settings")
 }
 
-priv fn option_label(s:Model,item:state.Destination) -> view str from {s,item} {
+fn option_label(s:Model,item:state.Destination) -> view str from {s,item} {
     if item.id=="agentsGeneral" && s.directory.query.is_empty() {return s.catalog.text("Agents")}
     item.label
 }
@@ -245,7 +251,7 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
         if !d.query.is_empty() && expanded {
             for i in 0..d.matches.len() {
                 let hit=d.matches[i]
-                if d.index(hit.section).is_none() || settings_focus(hit.anchor).is_none() {continue}
+                if d.index(hit.section).is_none() || settings_focus(hit.anchor,d.windows).is_none() {continue}
                 hits+=1
                 v.col_at("result",i,ui.Box {}) {mut v=>
                     action(mut v,"jump",hit.title,hit.title,t,ActionStyle {

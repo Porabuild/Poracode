@@ -104,6 +104,7 @@ export function desktopUpdateProjection() {
 export interface LaunchManagedBloodFrontendDeps {
   readonly autoUpdater?: AutoUpdaterController;
   readonly preference?: DesktopFrontendPreference;
+  readonly control?: LaunchBloodFrontendOptions["control"];
   readonly privacy?: LaunchBloodFrontendOptions["privacy"];
   readonly bloodFrontend: Pick<DesktopBloodFrontend, "launch" | "recordFallback">;
   readonly backendHost: {
@@ -177,6 +178,7 @@ export async function launchManagedBloodFrontend(
       });
     },
     pairingUrl,
+    ...(deps.control ? { control: deps.control } : {}),
     ...(deps.privacy ? { privacy: deps.privacy } : {}),
     ...(deps.preference ? { preference: deps.preference } : {}),
     showOnReady: deps.showOnReady,
@@ -503,6 +505,7 @@ export async function startDesktopApp(): Promise<void> {
   if (bloodFrontend?.shouldLaunch() && !desktopApp.isQuitting) {
     await launchManagedBloodFrontend({
       preference: frontendPreference,
+      control: backendHost,
       privacy: {
         read: () => backendHost.callService("settingsTransactionSnapshot", {}),
         mutate: (edit) => backendHost.callService("settingsTransactionMutate", edit),

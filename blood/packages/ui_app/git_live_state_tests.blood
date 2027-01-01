@@ -1,0 +1,80 @@
+namespace ui_app
+
+priv fn live_git_model(branch: str) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = prepared_composer_model(.Desktop, true)?
+    model.connection.scopes = protocol.ALL_SCOPES
+    // Drop the startup reads so the calls under test are the next ones sent.
+    while model.connection.take().is_some() {}
+    model.git.visible = true
+    model.git.repo.project = model.connection.workspace.projects[0].id.clone()
+    model.git.repo.location = model.connection.workspace.projects[0].location.clone()
+    model.git.repo.root = model.git.repo.location.clone()
+    model.git.repo.snapshot.status.repo = true
+    model.git.repo.snapshot.status.branch = branch.clone()
+    model.git.repo.snapshot.main = "main"
+    move model
+}
+
+test "the main checkout takes its default branch and a worktree waits for the host's answer" {
+    let model = provide { std.sys.Host } { live_git_model("feat/x")? }
+    assert model.git_source_branch() == "main"
+
+    model.git.repo.worktree = "/repo/.worktrees/x"
+    model.sync_git_source_branch()
+    assert model.git_source_branch() == ""
+    let .Some(request) = model.connection.take() else { assert false; return }
+    assert request.body.contains("gitGetWorktreeSourceBranch")
+    assert model.connection.accept(request, 200, r#"{"result":{"sourceBranch":"develop","commitsAhead":0,"sourceAhead":0}}"#, "")
+    model.sync_git_source_branch()
+    assert model.git_source_branch() == "develop"
+
+    // Another branch must not inherit the previous answer.
+    model.git.repo.snapshot.status.branch = "feat/y"
+    assert model.git_source_branch() == ""
+}
+
+test "the review sidebar follows the checked-out branch and drops another branch's pull request" {
+    let model = provide { std.sys.Host } { live_git_model("feat/x")? }
+    model.sync_branch_pr()
+    let .Some(request) = model.connection.take() else { assert false; return }
+    assert request.body.contains("ghGetPrForBranch") && request.body.contains("feat/x")
+    assert model.pr_branch_deadline() == 0
+    assert model.connection.accept(request, 200, r#"{"result":null}"#, "")
+    model.sync_branch_pr()
+    assert model.pr_flow.view().sidebar.view().pr.is_none()
+    assert model.pr_branch_deadline() != 0
+
+    // An unreachable host leaves nothing due, so the loop cannot spin on it.
+    model.connection.phase = .Disconnected
+    assert model.pr_branch_deadline() == 0
+    model.sync_branch_pr()
+    assert model.pr_branch_deadline() == 0
+    model.connection.phase = .Live
+
+    model.git.repo.snapshot.status.branch = "feat/y"
+    model.sync_branch_pr()
+    let .Some(next) = model.connection.take() else { assert false; return }
+    assert next.body.contains("feat/y")
+    assert model.connection.accept(next, 200, r#"{"result":{"number":7,"state":"open","title":"Found","url":"https://example.com/pr/7","baseBranch":"main","isDraft":false,"updatedAt":"2026-01-01T00:00:00Z"}}"#, "")
+    model.sync_branch_pr()
+    assert model.pr_flow.view().sidebar.view().pr is .Some(pr) && pr.number == 7
+    let .Some(details) = model.connection.take() else { assert false; return }
+    assert details.body.contains("ghGetPrDetails")
+
+    // Switching branches never leaves the other branch's pull request on screen.
+    model.git.repo.snapshot.status.branch = "feat/z"
+    model.sync_branch_pr()
+    assert model.pr_flow.view().sidebar.view().pr.is_none()
+}
+
+/// The sidebar reads the branch's pull request in the background. Git fixtures
+/// answer it so that a later pending request can only be a command.
+fn settle_branch_pr(mut model:Model)
+    fails {protocol.Rejection,protocol.InvalidLink,std.json.Bad,std.sys.IoError,std.Malformed} {
+    model.sync_branch_pr()
+    let .Some(read)=model.connection.take() else {fail .Invalid}
+    assert protocol.call_name(read.body)?=="ghGetPrForBranch"
+    assert model.connection.accept(read,200,r#"{"result":null}"#,"")
+    model.sync_branch_pr()
+}

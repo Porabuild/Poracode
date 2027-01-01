@@ -331,7 +331,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Options(action) => {
             if action is .Jump {hit,generation} && generation==s.directory.generation &&
                 hit<s.directory.matches.len() && s.page==.Settings && !s.pin_selector.open {
-                let target=settings_focus(s.directory.matches[hit].anchor)
+                let target=settings_focus(s.directory.matches[hit].anchor,s.directory.windows)
                 s.options_action(action)
                 if !target.is_none() {cmds.focus(target)}
             } else {s.options_action(action)}
