@@ -1227,10 +1227,15 @@ describe("RemoteDesktopClient", () => {
     );
   });
 
-  const descriptorResponse = (protocolVersion: number, scopes: string[]): Response =>
+  const descriptorResponse = (
+    protocolVersion: number,
+    scopes: string[],
+    hostMode?: string,
+  ): Response =>
     new Response(
       JSON.stringify({
         protocolVersion,
+        hostMode,
         desktopId: "desktop-1",
         label: "Test Desktop",
         appVersion: "1.0.0",
@@ -1526,6 +1531,32 @@ describe("RemoteDesktopClient", () => {
       "/api/v1/thread-runtime/thread/command",
     ]);
   });
+
+  it.each([false, true])(
+    "normalizes the CLI alias during discovery (legacy fallback %s)",
+    async (legacy) => {
+      const paths: string[] = [];
+      const client = new RemoteDesktopClient("http://127.0.0.1:38987/", undefined, async (url) => {
+        const path = new URL(url).pathname;
+        paths.push(path);
+        if (legacy && path === "/.well-known/poracode/environment")
+          return Response.json(
+            { error: { code: "not_found", message: "Not found." } },
+            { status: 404 },
+          );
+        return descriptorResponse(PORACODE_REMOTE_PROTOCOL_VERSION, ["session:read"], "cli");
+      });
+      await expect(client.environment()).resolves.toMatchObject({
+        desktopId: "desktop-1",
+        hostMode: "helper",
+      });
+      expect(paths).toEqual(
+        legacy
+          ? ["/.well-known/poracode/environment", "/.well-known/lightcode/environment"]
+          : ["/.well-known/poracode/environment"],
+      );
+    },
+  );
 
   it("falls back to the legacy environment endpoint when the Poracode endpoint is unavailable", async () => {
     const requestedPaths: string[] = [];

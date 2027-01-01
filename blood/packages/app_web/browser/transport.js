@@ -1,3 +1,4 @@
+import { recoveryTimer } from "./recovery.js";
 import { pictureSurfaces } from "./surface-image.js";
 import { jsonFiles, applyTheme } from "./themes.js";
 import { selectedFiles, isValidTransferUploadRequest } from "./files.js";
@@ -687,6 +688,11 @@ export function bridge(exports, handle, guard, reserve) {
         exports.poracode_adopt_rotation(handle, BigInt(req.epoch), BigInt(req.serial), ptr, n),
       );
     },
+    shouldDeferTicket(epoch, serial, code) {
+      return !!guard(() =>
+        exports.poracode_should_defer_ticket(handle, BigInt(epoch), BigInt(serial), code),
+      );
+    },
     holdsStream(epoch, serial) {
       return !!guard(() => exports.poracode_holds_stream(handle, BigInt(epoch), BigInt(serial)));
     },
@@ -996,28 +1002,33 @@ export async function transport(port, redraw, options) {
   let socket;
   let closed = false;
   let scheduled = false;
-  let exchanging = 0;
+  let exchanging = null;
   const custody = sessionCustody(port, {
     disabled: document.documentElement.hasAttribute("data-sidebar-client"),
   });
   let epoch = 0;
   let streamSerial = 0;
-  let reconnect;
-  let failures = 0;
+  const recovery = recoveryTimer(deliver, port.shouldDeferTicket);
   const active = new Set();
 
   const notices = liveNotifications(port, redraw);
   function send(req, code, bytes = new Uint8Array()) {
     if (closed || req.epoch !== epoch) return;
+    if (recovery.defer(req, code)) return;
+    return deliver(req, code, bytes);
+  }
+  function deliver(req, code, bytes) {
+    if (closed || req.epoch !== epoch) return;
     if (req.method === "WS") notices.prepare();
     const accepted = port.receive(req, code, bytes);
+    if (accepted && req.operation === "token-exchange" && code === 200) options.links?.paired();
     notices.drain();
     if (!accepted && socket && !port.holdsStream(epoch, streamSerial)) stopSocket();
     redraw();
     return accepted;
   }
   function stopSocket() {
-    clearTimeout(reconnect);
+    recovery.cancel();
     if (!socket) return;
     socket.onclose = socket.onmessage = null;
     socket.close();
@@ -1034,13 +1045,13 @@ export async function transport(port, redraw, options) {
         current.close();
         return;
       }
-      failures = 0;
-      send(req, 101, encoder.encode(event.data));
+      if (send(req, 101, encoder.encode(event.data))) recovery.reset();
     };
     current.onclose = () => {
       if (closed || current !== socket) return;
-      const delay = Math.min(30000, 250 * 2 ** Math.min(failures++, 7));
-      reconnect = setTimeout(() => send(req, 0), delay);
+      current.onclose = current.onmessage = null;
+      socket = null;
+      send(req, 0);
     };
   }
   async function execute(req) {
@@ -1055,6 +1066,7 @@ export async function transport(port, redraw, options) {
       send(req, 0);
       return;
     }
+    if (req.operation === "environment") recovery.reset();
     if (req.method === "WS") {
       open(req);
       return;
@@ -1140,7 +1152,7 @@ export async function transport(port, redraw, options) {
         }
       };
       if (req.operation === "token-exchange") {
-        exchanging++;
+        exchanging = req;
         try {
           await custody.exchange(
             req,
@@ -1149,7 +1161,7 @@ export async function transport(port, redraw, options) {
             perform,
           );
         } finally {
-          exchanging--;
+          if (exchanging === req) exchanging = null;
           if (!closed) redraw();
         }
       } else await perform();
@@ -1311,10 +1323,17 @@ export async function transport(port, redraw, options) {
     },
   );
   document.documentElement.lang = language;
-  if (options.link) {
-    port.pair(options.link);
-    options.link = "";
-  } else if (!new URL(location.href).searchParams.has("host")) {
+  const linked = options.links?.listen((link) => {
+    if (!port.pair(link)) return;
+    // The superseded exchange must not block dispatch of the new discovery
+    // or commit a late grant while waiting for the next render.
+    epoch = 0;
+    exchanging = null;
+    stopSocket();
+    for (const controller of active) controller.abort();
+    redraw();
+  });
+  if (!linked && !new URL(location.href).searchParams.has("host")) {
     await custody.restore();
   }
   const target = options.target;
@@ -1448,6 +1467,7 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      options.links?.close();
       drafts.close();
       metadata.close();
       notices.close();

@@ -1,3 +1,4 @@
+import { terminalTabTitle } from "./terminalTabTitle";
 import { create } from "zustand";
 import { forgetShellLaunch } from "@/renderer/utils/shellStartRegistry";
 
@@ -432,13 +433,8 @@ export const useDevTerminalStore = create<DevTerminalState & DevTerminalActions>
     }),
 
   updateTabTitle: (tabId, rawTitle) => {
-    // Shell titles are often full paths (e.g. "C:\Windows\System32\cmd.exe").
-    // Extract the basename without extension for a cleaner tab label.
-    const segment = rawTitle.split(/[/\\]/).pop() ?? rawTitle;
-    const title = segment.replace(/\.[^.]+$/, "") || segment;
-    // ConPTY reports "wsl" as the process title for wsl.exe — skip it
-    // so the initial meaningful title (project/branch name) is preserved.
-    if (title === "wsl") return;
+    const title = terminalTabTitle(rawTitle);
+    if (title === null) return;
     set((state) => {
       let changed = false;
       const tabs = state.tabs.map((t) => {

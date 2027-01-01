@@ -108,12 +108,34 @@ pub fn load_contract(handle: u64, bytes: [u8]) -> bool {
 pub fn pair(handle: u64, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    if bytes.len() > 16384 || s.model.connection.phase != .Disconnected { return false }
+    // A replacement may supersede discovery or a pending token exchange.
+    // Once a shell is published, a URL cannot switch its owner.
+    let phase = s.model.connection.phase
+    if bytes.len() > 16384 || s.model.connection.revision != 0 ||
+        (phase != .Disconnected && phase != .Refused && phase != .Discovering && phase != .Pairing) { return false }
     let value = std.text.from_utf8_slice(bytes) ?? ""
     let link = protocol.parse_pairing(value) catch { protocol.InvalidLink { .. } => return false }
     let result = try s.model.connection.start(move link, "browser")
+    if !result.is_ok() { return false }
+    // Retire any staged request and browser input from the old attempt.
+    // Leaving Scanner emits Stop even though pairing controls are now hidden.
+    s.outgoing = ""
+    s.model.pairing.select(.Start)
+    s.model.pairing.issue = .None
+    s.model.pairing.token = ""
+    s.model.pairing.endpoint = ""
+    s.model.link = ""
+    s.model.invalid = false
+    s.model.pair_token = poraui.TextAreaState.new("")
     invalidate_frame(mut s)
-    result.is_ok()
+    true
+}
+
+@export("poracode_should_defer_ticket")
+pub fn should_defer_ticket(handle:u64, epoch:u64, serial:u64, code:u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.connection.should_retry_browser_ticket(epoch, serial, code.to_u64())
 }
 
 /// One cancellable deadline for the active view. A settled view schedules
@@ -162,7 +184,8 @@ pub fn receive(handle: u64, epoch: u64, serial: u64, socket: bool, code: u32, no
     let text = std.text.from_utf8_slice(bytes) ?? ""
     s.model.connection.advance(now_ms)
     s.model.connection.wall_ms = wall_ms
-    let ok = s.model.connection.receive(epoch, serial, socket, code.to_u64(), text, "")
+    let retry = !socket && s.model.connection.retry_browser_ticket(epoch, serial, code.to_u64())
+    let ok = retry || s.model.connection.receive(epoch, serial, socket, code.to_u64(), text, "")
     s.model.reconcile()
     if s.model.surface==.Browser {s.model.push.update(mut s.model.connection)}
     invalidate_frame(mut s)

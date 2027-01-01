@@ -33,8 +33,7 @@ export function BottomTerminalLayout<T extends TerminalTab>(props: {
   handleCloseTab: (tab: T) => void;
   handleCloseSplit: (tab: T) => void;
   handleSelectionChange: (key: string | number) => void;
-  getTabContextItems: (tab: T) => { id: string; label: string; icon: React.ReactNode }[];
-  handleTabContextAction: (tab: T, key: string) => void;
+  handleSplitTab: (tab: T) => void;
   onTerminalResize?: (terminalId: string, size: TerminalSize) => void;
   onTerminalExited?: (terminalId: string, exitCode: number | null) => void;
   visible?: boolean;
@@ -54,8 +53,7 @@ export function BottomTerminalLayout<T extends TerminalTab>(props: {
     handleCloseTab,
     handleCloseSplit,
     handleSelectionChange,
-    getTabContextItems,
-    handleTabContextAction,
+    handleSplitTab,
     onTerminalResize,
     onTerminalExited,
     visible = true,
@@ -166,8 +164,23 @@ export function BottomTerminalLayout<T extends TerminalTab>(props: {
             return (
               <ContextMenu
                 key={id}
-                items={getTabContextItems(tab)}
-                onAction={(key) => handleTabContextAction(tab, key)}
+                items={[
+                  ...(tab.mainExited
+                    ? []
+                    : [
+                        {
+                          id: tab.splitId ? "close-split" : "split-terminal",
+                          label: tab.splitId ? t`Close Split` : t`Split Terminal`,
+                          icon: <Columns2 className="size-4" />,
+                        },
+                      ]),
+                  { id: "close-tab", label: t`Close tab`, icon: <Trash2 className="size-4" /> },
+                ]}
+                onAction={(key) => {
+                  if (key === "split-terminal") handleSplitTab(tab);
+                  if (key === "close-split") handleCloseSplit(tab);
+                  if (key === "close-tab") handleCloseTab(tab);
+                }}
               >
                 {rowContent}
               </ContextMenu>

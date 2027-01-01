@@ -266,3 +266,93 @@ it("still cleans up a removed tab after its pending start rejects", async () => 
   );
   expect(wasShellLaunched(tab.id)).toBe(false);
 });
+
+it("starts a single independent home split and closes both shells with their tab", async () => {
+  const store = useGlobalTerminalStore.getState();
+  const first = store.addTab();
+  const other = store.addTab();
+  store.splitTab(first.id);
+  const split = useGlobalTerminalStore.getState().tabs[0]!.splitId!;
+  expect(split).toMatch(/^shell:/);
+  store.splitTab(first.id);
+  await store.ensureStarted(split, size);
+  expect(bridge.startShell).toHaveBeenCalledWith({
+    shellId: split,
+    projectLocation: homeLocation,
+    startInHome: true,
+    initialSize: size,
+  });
+  store.updateTabTitle(split, "second");
+  store.setActiveTab(other.id);
+  store.setActiveTab(split);
+  expect(useGlobalTerminalStore.getState().activeTabId).toBe(first.id);
+  expect(useGlobalTerminalStore.getState().tabs[0]).toMatchObject({
+    title: "~",
+    splitTitle: "second",
+  });
+  store.removeTab(first.id);
+  expect(bridge.closeThread).toHaveBeenCalledWith({ threadId: split });
+  expect(bridge.closeThread).toHaveBeenCalledWith({ threadId: first.id });
+  expect(useGlobalTerminalStore.getState().tabs).toEqual([other]);
+});
+
+it("keeps the active store snapshot for either pane and closes a split by tab id", async () => {
+  const store = useGlobalTerminalStore.getState();
+  const tab = store.addTab();
+  store.splitTab(tab.id);
+  const selected = useGlobalTerminalStore.getState();
+  const split = selected.tabs[0]!.splitId!;
+  store.setActiveTab(tab.id);
+  store.setActiveTab(split);
+  expect(useGlobalTerminalStore.getState()).toBe(selected);
+  await store.ensureStarted(split, size);
+  store.updateTabTitle(split, "/bin/test.exe");
+  expect(useGlobalTerminalStore.getState().tabs[0]?.splitTitle).toBe("test");
+  store.closeSplit(tab.id);
+  store.closeSplit(tab.id);
+  expect(useGlobalTerminalStore.getState().tabs).toEqual([tab]);
+  expect(wasShellLaunched(split)).toBe(false);
+  expect(bridge.closeThread).toHaveBeenCalledExactlyOnceWith({ threadId: split });
+});
+
+it.each([false, true])(
+  "closes a split only after its pending launch settles (reject %s)",
+  async (reject) => {
+    const store = useGlobalTerminalStore.getState();
+    const tab = store.addTab();
+    store.splitTab(tab.id);
+    const split = useGlobalTerminalStore.getState().tabs[0]!.splitId!;
+    const pending = Promise.withResolvers<void>();
+    bridge.startShell.mockReturnValueOnce(pending.promise);
+    const result = store.ensureStarted(split, size).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(bridge.startShell).toHaveBeenCalledOnce());
+    store.closeSplit(tab.id);
+    expect(bridge.closeThread).not.toHaveBeenCalled();
+    const failure = new Error("split launch failed");
+    if (reject) pending.reject(failure);
+    else pending.resolve();
+    expect(await result).toBe(reject ? failure : undefined);
+    await vi.waitFor(() =>
+      expect(bridge.closeThread).toHaveBeenCalledExactlyOnceWith({ threadId: split }),
+    );
+    expect(wasShellLaunched(split)).toBe(false);
+    expect(useGlobalTerminalStore.getState().tabs).toEqual([tab]);
+  },
+);
+
+it("removes just the surviving split when its main shell has already exited", async () => {
+  const store = useGlobalTerminalStore.getState();
+  const tab = store.addTab();
+  await store.ensureStarted(tab.id, size);
+  store.splitTab(tab.id);
+  const split = useGlobalTerminalStore.getState().tabs[0]!.splitId!;
+  store.markMainShellExited(tab.id);
+  expect(wasShellLaunched(tab.id)).toBe(false);
+  const exited = useGlobalTerminalStore.getState();
+  store.markMainShellExited(tab.id);
+  store.closeSplit(tab.id);
+  expect(useGlobalTerminalStore.getState()).toBe(exited);
+  store.removeTab(tab.id);
+  expect(bridge.closeThread).toHaveBeenCalledExactlyOnceWith({ threadId: split });
+  expect(useGlobalTerminalStore.getState().tabs).toHaveLength(0);
+});

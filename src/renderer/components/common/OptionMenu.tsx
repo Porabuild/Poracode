@@ -37,6 +37,7 @@ export interface OptionMenuProps {
   iconOnly?: boolean;
   tooltip?: string | undefined;
   onOpenChange?: (open: boolean) => void;
+  onEscapeDismiss?: () => void;
 }
 
 function OptionMenuDescribedRow(props: {
@@ -261,6 +262,14 @@ export function OptionMenu(props: OptionMenuProps) {
     <ResponsiveMenuSurface
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
+      onEscapeDismiss={props.onEscapeDismiss}
+      dismissOnEscape={(event, tabbed) => {
+        // Arrow navigation opens row help. Its first Escape belongs to the
+        // tooltip, while Tab navigation dismisses the entire picker.
+        const option =
+          event.target instanceof Element ? event.target.closest('[role="option"]') : null;
+        return tabbed || !option?.querySelector("[data-row-tooltip][aria-describedby]");
+      }}
       label={resolvedPlaceholder}
       // Mobile drops the tooltip wrapper (no hover) and presses open the drawer.
       trigger={mobile ? button : desktopTrigger}

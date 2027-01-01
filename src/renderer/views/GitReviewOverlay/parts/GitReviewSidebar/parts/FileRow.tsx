@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import { FileEdit, Lock, Minus, Plus, Undo2 } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -52,6 +52,8 @@ export function FileRow(props: {
   const rowPadX = useGitReviewRowPadX();
   const file = useGitFile(storeKey, path, isWorktree);
   const [revertOpen, setRevertOpen] = useState(false);
+  const rowRef = useRef<HTMLButtonElement>(null);
+  const revertRef = useRef<HTMLDivElement>(null);
   const touch = useGitTouch();
   function openMenu() {
     if (!file) return;
@@ -117,6 +119,7 @@ export function FileRow(props: {
     <>
       <button
         type="button"
+        ref={rowRef}
         draggable={!touch}
         className={`group flex w-full cursor-default items-center gap-1.5 rounded-3xl text-left transition-colors ${rowPadX} ${
           touch ? "min-h-[2.75rem] py-2 text-sm" : "py-1 text-xs"
@@ -160,11 +163,11 @@ export function FileRow(props: {
         ) : (
           <span className="relative w-14 shrink-0">
             <DiffStat
-              className="flex items-center justify-end gap-0.5 text-[10px] leading-4 font-medium transition-opacity group-hover:opacity-0"
+              className="flex items-center justify-end gap-0.5 text-[10px] leading-4 font-medium transition-opacity group-hover:opacity-0 group-focus-within:opacity-0"
               insertions={file.insertions}
               deletions={file.deletions}
             />
-            <span className="absolute inset-0 flex items-center justify-end gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+            <span className="absolute inset-0 flex items-center justify-end gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
               <div
                 role="button"
                 tabIndex={0}
@@ -200,6 +203,7 @@ export function FileRow(props: {
                   role="button"
                   tabIndex={0}
                   className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-danger/10 hover:text-danger"
+                  ref={revertRef}
                   title={t`Revert changes`}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -228,7 +232,13 @@ export function FileRow(props: {
           }
           confirmLabel={t`Revert`}
           onConfirm={handleRevert}
-          onClose={() => setRevertOpen(false)}
+          onClose={() => {
+            setRevertOpen(false);
+            requestAnimationFrame(() => {
+              if (document.activeElement === document.body)
+                (revertRef.current ?? rowRef.current)?.focus({ preventScroll: true });
+            });
+          }}
         />
       )}
     </>

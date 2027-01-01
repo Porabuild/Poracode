@@ -126,3 +126,36 @@ test "resync during a mutation waits for its receipt, then fences the abandoned 
     assert snapshot.operation == "shell-snapshot"
     assert snapshot.epoch > write.epoch && !s.mutating
 }
+
+test "browser restart: transient ticket failures keep the cursor and issue fresh requests" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    assert s.accept(ws,0,"","")
+    for code in [0u64,503u64,408u64,429u64] {
+        let .Some(ticket)=s.take() else {assert false;return}
+        assert ticket.operation=="websocket-ticket" && !ticket.bearer.is_empty()
+        s.recovering=false
+        assert !s.retry_browser_ticket(ticket.epoch,ticket.serial,code)
+        s.recovering=true
+        s.pin="required"
+        assert !s.retry_browser_ticket(ticket.epoch,ticket.serial,code)
+        s.pin=""
+        assert s.should_retry_browser_ticket(ticket.epoch,ticket.serial,code)
+        assert !s.retry_browser_ticket(ws.epoch,ticket.serial,code)
+        assert !s.retry_browser_ticket(ticket.epoch,ticket.serial,401)
+        assert !s.retry_browser_ticket(ticket.epoch,ticket.serial,403)
+        assert s.retry_browser_ticket(ticket.epoch,ticket.serial,code)
+        assert !s.retry_browser_ticket(ticket.epoch,ticket.serial,code)
+        assert !s.accept(ticket,200,"{\"ticket\":\"stale\",\"expiresAt\":\"soon\"}","")
+        assert s.phase==.Recovering && s.cursor==42 && s.workspace.projects.len()==1
+    }
+    let .Some(ticket)=s.take() else {assert false;return}
+    assert s.accept(ticket,200,"{\"ticket\":\"fresh\",\"expiresAt\":\"soon\"}","")
+    let .Some(next)=s.take() else {assert false;return}
+    assert next.path=="/ws?ticket=fresh&lastSeenSeq=42&eventEpoch=v1"
+    assert s.accept(next,101,"{\"type\":\"ready\",\"seq\":42}","")
+    assert s.phase==.Live
+    s.disconnect()
+    assert !s.retry_browser_ticket(ticket.epoch,ticket.serial,0)
+    assert s.take().is_none()
+}

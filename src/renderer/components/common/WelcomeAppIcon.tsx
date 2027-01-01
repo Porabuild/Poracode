@@ -109,7 +109,9 @@ export function WelcomeAppIcon(props: { readonly intro?: boolean }) {
         className={`poracode-welcome-ring pointer-events-none absolute inset-[5px] rounded-[1.85rem] ${
           intro ? "" : "poracode-welcome-ring-steady"
         }`}
-      />
+      >
+        <span className="poracode-welcome-ring-tracks" />
+      </span>
       <span
         className={`poracode-welcome-icon-glass pointer-events-none absolute inset-2 rounded-[1.65rem] ${
           intro ? "poracode-welcome-reveal" : ""

@@ -60,6 +60,8 @@ export function ModelFamilyMenu(props: ModelConfigurationPanelProps) {
     <ResponsiveMenuSurface
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
+      onEscapeDismiss={props.onEscapeDismiss}
+      dismissOnEscape
       label={t`Model pairing`}
       trigger={
         props.hideLabelOnWrap && !mobile ? (

@@ -223,6 +223,7 @@ function safeAreaBottomScrollClearance(): number {
 export interface WindowedProviderModelListHandle {
   moveActive: (delta: number) => void;
   selectActive: () => void;
+  isDragging: () => boolean;
 }
 
 interface WindowedProviderModelListProps {
@@ -650,6 +651,9 @@ export const WindowedProviderModelList = forwardRef<
 
   useImperativeHandle(ref, () => ({
     moveActive,
+    // Window capture runs before the document keyboard sensor. Consult
+    // the synchronous flag, including the frame that ends the drag.
+    isDragging: () => draggingRef.current,
     selectActive() {
       const activeItem =
         items[activeIndex] ??

@@ -38,6 +38,7 @@ export interface EffortContextMenuProps {
   collapseTier?: number;
   openSignal?: number;
   onOpenChange?: (open: boolean) => void;
+  onEscapeDismiss?: () => void;
 }
 
 export interface EffortWorkflowsToggle {
@@ -306,6 +307,8 @@ export function EffortContextMenu(props: EffortContextMenuProps) {
     <ResponsiveMenuSurface
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
+      onEscapeDismiss={props.onEscapeDismiss}
+      dismissOnEscape
       label={label ?? t`Effort and context`}
       {...(triggerAppearance === "field"
         ? { triggerClassName: "w-full min-w-0" }

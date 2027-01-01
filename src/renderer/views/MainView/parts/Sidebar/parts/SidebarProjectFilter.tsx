@@ -7,7 +7,11 @@ import { plural } from "@lingui/core/macro";
 import type { Project, Workspace } from "@/shared/contracts";
 import { WorkspaceIcon } from "@/renderer/components/workspace/WorkspaceIcon";
 import { isHomeProject } from "@/shared/homeScope";
-import { MENU_BACKDROP_ATTR } from "@/renderer/components/common/ContextMenu";
+import {
+  MENU_BACKDROP_ATTR,
+  MENU_SURFACE_ATTR,
+  MENU_ROOT_ATTR,
+} from "@/renderer/components/common/ContextMenu";
 import {
   ProjectSelectorIcon,
   useProjectRemoteServerLookup,
@@ -94,6 +98,11 @@ function useFilterDismissal(args: {
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      // React Aria closes just the focused submenu and returns to its
+      // trigger. Do not tear down the entire project menu in capture.
+      const surface =
+        event.target instanceof Element ? event.target.closest(`[${MENU_SURFACE_ATTR}]`) : null;
+      if (closeStacked && surface && !surface.hasAttribute(MENU_ROOT_ATTR)) return;
       // The tooltip's document handler dismisses details before the menu itself.
       if (
         !closeStacked &&

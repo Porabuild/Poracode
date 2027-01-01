@@ -47,6 +47,11 @@ export abstract class RemoteClientAuth extends RemoteClientTransport {
         "protocol_version_mismatch",
       );
     }
+    // Explicit standalone launches may advertise "cli" on either discovery
+    // endpoint. Keep the existing helper representation for all clients.
+    if (raw && typeof raw === "object" && "hostMode" in raw && raw.hostMode === "cli") {
+      raw = { ...raw, hostMode: "helper" };
+    }
     const descriptor = parseResponse(remoteEnvironmentDescriptorSchema, raw, "environment");
     this.conversationSearchSupported =
       descriptor.capabilities?.conversationSearch?.versions.includes(CONVERSATION_SEARCH_VERSION) ??

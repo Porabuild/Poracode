@@ -76,8 +76,12 @@ function closeRightPanelTerminal(): boolean {
  * own shell exiting only clears the running marker.
  */
 export function closeExitedShell(shellId: string): void {
-  if (useGlobalTerminalStore.getState().tabs.some((tab) => tab.id === shellId)) {
-    closeGlobalTerminalTab(shellId);
+  const home = useGlobalTerminalStore.getState();
+  const owner = home.tabs.find((tab) => tab.id === shellId || tab.splitId === shellId);
+  if (owner) {
+    if (owner.splitId && shellId === owner.id) home.markMainShellExited(owner.id);
+    else if (owner.splitId && !owner.mainExited) home.closeSplit(owner.id);
+    else closeGlobalTerminalTab(owner.id);
     return;
   }
   const store = useDevTerminalStore.getState();

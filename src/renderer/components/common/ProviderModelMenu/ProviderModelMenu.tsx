@@ -105,6 +105,7 @@ export interface ProviderModelMenuProps {
   openSignal?: number;
   onChange: (next: ProviderModelSelection) => void;
   onOpenChange?: (open: boolean) => void;
+  onEscapeDismiss?: () => void;
 }
 
 function normalizeCurrentModelForProvider(
@@ -663,6 +664,8 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     <ResponsiveMenuSurface
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
+      onEscapeDismiss={props.onEscapeDismiss}
+      dismissOnEscape={() => !windowedListRef.current?.isDragging()}
       label={menuLabel}
       {...(!optionScope ? { fullScreen: true } : {})}
       {...(triggerAppearance === "field"

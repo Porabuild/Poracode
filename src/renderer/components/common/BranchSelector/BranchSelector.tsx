@@ -19,7 +19,7 @@ import { Button } from "../Button";
 import { ConfirmDialog } from "../ConfirmDialog";
 import type { RepositoryWorkConsent } from "@/renderer/state/projectRepositories/worktreeRemoval";
 import { RemoveWorktreeDialog } from "@/renderer/components/repositories/RemoveWorktreeDialog";
-import { ResponsiveMenuSurface } from "../ResponsiveMenuSurface";
+import { ResponsiveMenuSurface, useResponsiveMenu } from "../ResponsiveMenuSurface";
 import { useBranchList } from "./parts/useBranchList";
 import {
   BranchListBox,
@@ -106,6 +106,7 @@ export function BranchSelector(props: BranchSelectorProps) {
   const hideLabelOnWrap = collapseTier !== undefined;
   const { t } = useLingui();
   const isRemote = isRemoteSession();
+  const { mobile } = useResponsiveMenu();
 
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -331,7 +332,7 @@ export function BranchSelector(props: BranchSelectorProps) {
       className={`poracode-composer-menu min-w-0 max-w-48 ${
         compact ? "poracode-composer-menu--compact px-2" : "px-2.5"
       }`}
-      {...(isRemote ? { onPress: () => setIsOpen(true) } : {})}
+      {...(mobile ? { onPress: () => setIsOpen(true) } : {})}
     >
       {!hideTriggerIcon || iconOnly ? (
         isWorktree || worktreeMode ? (
@@ -368,7 +369,7 @@ export function BranchSelector(props: BranchSelectorProps) {
   // On mobile a custom trigger has no press wiring, so intercept the tap to open
   // the drawer; the default trigger opens itself via onPress above.
   const triggerNode = trigger ? (
-    isRemote ? (
+    mobile ? (
       <span className="contents" onClickCapture={() => setIsOpen(true)}>
         {trigger}
       </span>

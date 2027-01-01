@@ -1,3 +1,4 @@
+import { terminalTabTitle } from "./terminalTabTitle";
 import { create } from "zustand";
 import { readBridge } from "@/renderer/bridge";
 import type { TerminalTab } from "@/renderer/state/devTerminalStore";
@@ -18,6 +19,9 @@ interface GlobalTerminalState {
   setActiveTab: (tabId: string) => void;
   cycleTab: (direction: "next" | "previous") => void;
   updateTabTitle: (tabId: string, title: string) => void;
+  splitTab: (tabId: string) => void;
+  closeSplit: (tabId: string) => void;
+  markMainShellExited: (tabId: string) => void;
   removeTab: (tabId: string) => void;
   ensureStarted: (shellId: string, size: TerminalSize) => Promise<void>;
 }
@@ -25,6 +29,18 @@ interface GlobalTerminalState {
 export const useGlobalTerminalStore = create<GlobalTerminalState>((set, get) => {
   const starting = new Map<string, Promise<void>>();
   let loadingHome: Promise<ProjectLocation> | null = null;
+
+  function ownsShell(id: string) {
+    return get().tabs.some((tab) => (tab.id === id && !tab.mainExited) || tab.splitId === id);
+  }
+
+  function closeShell(id: string) {
+    forgetShellLaunch(id);
+    const pending = starting.get(id);
+    // A close racing PTY startup must run after the supervisor creates it.
+    if (pending) void pending.catch(() => undefined).then(() => closeThreads([id]));
+    else void closeThreads([id]);
+  }
 
   return {
     tabs: [],
@@ -43,7 +59,8 @@ export const useGlobalTerminalStore = create<GlobalTerminalState>((set, get) => 
       return tab;
     },
     setActiveTab: (tabId) => {
-      if (get().tabs.some((tab) => tab.id === tabId)) set({ activeTabId: tabId });
+      const owner = get().tabs.find((tab) => tab.id === tabId || tab.splitId === tabId);
+      if (owner && get().activeTabId !== owner.id) set({ activeTabId: owner.id });
     },
     cycleTab: (direction) => {
       const { tabs, activeTabId } = get();
@@ -55,17 +72,42 @@ export const useGlobalTerminalStore = create<GlobalTerminalState>((set, get) => 
       if (next) set({ activeTabId: next.id });
     },
     updateTabTitle: (tabId, rawTitle) => {
-      const segment = rawTitle.split(/[/\\]/).pop() ?? rawTitle;
-      const title = segment.replace(/\.[^.]+$/, "") || segment;
-      if (title === "wsl" || !get().tabs.some((tab) => tab.id === tabId && tab.title !== title))
-        return;
+      const title = terminalTabTitle(rawTitle);
+      const owner = get().tabs.find((tab) => tab.id === tabId || tab.splitId === tabId);
+      if (!owner || title === null) return;
+      const key = owner.id === tabId ? "title" : "splitTitle";
+      if (owner[key] === title) return;
       set((state) => ({
-        tabs: state.tabs.map((tab) => (tab.id === tabId ? { ...tab, title } : tab)),
+        tabs: state.tabs.map((tab) => (tab === owner ? { ...tab, [key]: title } : tab)),
       }));
     },
-    removeTab: (tabId) => {
-      if (!get().tabs.some((tab) => tab.id === tabId)) return;
+    splitTab: (tabId) => {
+      const owner = get().tabs.find((tab) => tab.id === tabId);
+      if (!owner || owner.splitId || owner.mainExited) return;
+      const splitId = `shell:${crypto.randomUUID()}`;
+      set((state) => ({
+        tabs: state.tabs.map((tab) => (tab === owner ? { ...tab, splitId } : tab)),
+        activeTabId: owner.id,
+      }));
+    },
+    markMainShellExited: (tabId) => {
+      const owner = get().tabs.find((tab) => tab.id === tabId);
+      if (!owner?.splitId || owner.mainExited) return;
       forgetShellLaunch(tabId);
+      set((state) => ({
+        tabs: state.tabs.map((tab) => (tab === owner ? { ...tab, mainExited: true } : tab)),
+      }));
+    },
+    closeSplit: (tabId) => {
+      const owner = get().tabs.find((tab) => tab.id === tabId);
+      if (!owner?.splitId || owner.mainExited) return;
+      const { splitId, splitTitle: _title, ...main } = owner;
+      set((state) => ({ tabs: state.tabs.map((tab) => (tab === owner ? main : tab)) }));
+      closeShell(splitId);
+    },
+    removeTab: (tabId) => {
+      const owner = get().tabs.find((tab) => tab.id === tabId);
+      if (!owner) return;
       set((state) => {
         const tabs = state.tabs.filter((tab) => tab.id !== tabId);
         return {
@@ -73,16 +115,11 @@ export const useGlobalTerminalStore = create<GlobalTerminalState>((set, get) => 
           activeTabId: state.activeTabId === tabId ? (tabs.at(-1)?.id ?? null) : state.activeTabId,
         };
       });
-      const pending = starting.get(tabId);
-      if (pending) {
-        // The supervisor may still be creating the PTY; close only after that attempt settles.
-        void pending.catch(() => undefined).then(() => closeThreads([tabId]));
-      } else {
-        void closeThreads([tabId]);
-      }
+      if (!owner.mainExited) closeShell(tabId);
+      if (owner.splitId) closeShell(owner.splitId);
     },
     ensureStarted: (shellId, size) => {
-      if (!get().tabs.some((tab) => tab.id === shellId)) return Promise.resolve();
+      if (!ownsShell(shellId)) return Promise.resolve();
       const pending = starting.get(shellId);
       if (pending) return pending;
       if (wasShellStartedDeferred(shellId)) return Promise.resolve();
@@ -101,7 +138,7 @@ export const useGlobalTerminalStore = create<GlobalTerminalState>((set, get) => 
             });
           location = await loadingHome;
         }
-        if (!get().tabs.some((tab) => tab.id === shellId)) return;
+        if (!ownsShell(shellId)) return;
         await startDeferredPanelShell({
           shellId,
           projectLocation: location,

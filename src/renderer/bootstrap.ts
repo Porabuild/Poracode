@@ -9,7 +9,11 @@ import {
 } from "./clientRuntime";
 import { installManagedParentRuntime } from "./state/remoteServers/managedParentRuntime";
 import { msg } from "@lingui/core/macro";
-import { normalizePairingEndpoint, parsePairingUrlParts } from "@/shared/remote/pairingUrl";
+import {
+  normalizePairingEndpoint,
+  parsePairingUrlParts,
+  type PairingUrlParts,
+} from "@/shared/remote/pairingUrl";
 import {
   pairingFingerprint,
   shouldSkipDuplicateFingerprint,
@@ -27,9 +31,7 @@ initializeAdaptiveLayout();
  */
 const consumedPairingFingerprints = new Set<string>();
 
-async function pairBrowserDesktopFromUrl(href: string, cleanCurrentUrl = false): Promise<unknown> {
-  const pairing = parsePairingUrlParts(href);
-  if (!pairing) return null;
+async function pairBrowserDesktopFromUrl(pairing: PairingUrlParts): Promise<unknown> {
   const digest = pairingFingerprint(pairing.host ?? pairing.url.origin, pairing.token);
   if (shouldSkipDuplicateFingerprint(digest, consumedPairingFingerprints)) return null;
   // The digest is never empty, so recording it directly is exactly the spec's
@@ -41,18 +43,14 @@ async function pairBrowserDesktopFromUrl(href: string, cleanCurrentUrl = false):
       import("./state/remoteServersStore"),
       import("./state/appStore"),
     ]);
-    await Promise.all([useRemoteServersStore.persist.rehydrate(), useAppStore.persist.rehydrate()]);
+    await Promise.all([
+      !useRemoteServersStore.persist.hasHydrated() && useRemoteServersStore.persist.rehydrate(),
+      !useAppStore.persist.hasHydrated() && useAppStore.persist.rehydrate(),
+    ]);
     const record = await useRemoteServersStore.getState().pairServer({
       endpoint: normalizePairingEndpoint(pairing.host ?? pairing.url.toString()),
-      token: href,
+      token: pairing.url.href,
     });
-    if (cleanCurrentUrl) {
-      const nextUrl = new URL(window.location.href);
-      nextUrl.pathname = "/";
-      nextUrl.search = "";
-      nextUrl.hash = "";
-      window.history.replaceState(null, "", nextUrl);
-    }
     return record;
   } catch (error) {
     consumedPairingFingerprints.delete(digest);
@@ -60,25 +58,69 @@ async function pairBrowserDesktopFromUrl(href: string, cleanCurrentUrl = false):
   }
 }
 
-async function showBrowserPairing(href: string, cleanCurrentUrl = false): Promise<void> {
-  if (!parsePairingUrlParts(href)) return;
+// Consume the fragment synchronously, including same-document navigations.
+// A retry keeps its original endpoint and certificate assertion in memory.
+let closePairingNotice: (() => void) | undefined;
+async function showBrowserPairing(link: PairingUrlParts): Promise<void> {
   const [{ toast }, { i18n }] = await Promise.all([import("@heroui/react"), import("./i18n/i18n")]);
   const toastKey = toast.info(i18n._(msg`Connecting to host…`), { isLoading: true, timeout: 0 });
   try {
-    await pairBrowserDesktopFromUrl(href, cleanCurrentUrl);
-    toast.close(toastKey);
-    toast.success(i18n._(msg`Connected`));
+    const record = await pairBrowserDesktopFromUrl(link);
+    if (record) {
+      const url = new URL(link.url);
+      url.hash = "";
+      if (url.searchParams.has("host") && window.location.href === url.href) {
+        url.searchParams.delete("host");
+        window.history.replaceState(window.history.state, "", url);
+      }
+      toast.success(i18n._(msg`Connected`));
+    }
   } catch (error) {
-    toast.close(toastKey);
-    console.error("[renderer-bootstrap] browser desktop pairing failed:", error);
-    toast.danger(friendlyError(error), {
+    if (pendingLink) return;
+    const retry = () => {
+      if (closePairingNotice === close) queuePairing(link);
+    };
+    const key = toast.danger(friendlyError(error), {
       actionProps: {
         children: i18n._(msg`Retry`),
-        onPress: () => void showBrowserPairing(href, cleanCurrentUrl),
+        onPress: retry,
       },
       timeout: 0,
     });
+    const close = () => toast.close(key);
+    closePairingNotice = close;
+  } finally {
+    toast.close(toastKey);
   }
+}
+
+let ready = false;
+let pairing = false;
+let pendingLink: PairingUrlParts | null = null;
+function queuePairing(link: PairingUrlParts) {
+  // Retire the action synchronously so repeated presses cannot queue a
+  // second exchange or replace a newer link during the async imports.
+  const close = closePairingNotice;
+  closePairingNotice = undefined;
+  close?.();
+  if (!ready || pairing) {
+    pendingLink = link;
+    return;
+  }
+  pairing = true;
+  pendingLink = null;
+  void showBrowserPairing(link).finally(() => {
+    pairing = false;
+    if (pendingLink) queuePairing(pendingLink);
+  });
+}
+
+function consumePairingLink() {
+  const { href, hash } = window.location;
+  const link = parsePairingUrlParts(href);
+  if (!link && !new URLSearchParams(hash.slice(1)).has("token")) return;
+  window.history.replaceState(window.history.state, "", href.split("#", 1)[0]);
+  if (link) queuePairing(link);
 }
 
 if (window.poracodeHost) {
@@ -150,6 +192,8 @@ if (window.poracodeHost) {
   const { readBridge } = await bridgeModulePromise;
   window.poracode = readBridge();
 } else {
+  window.addEventListener("hashchange", consumePairingLink);
+  consumePairingLink();
   const { installRemoteBridge } = await import("./browser/remoteBridge");
   installRemoteBridge({ hostSettingsWriteThrough: !isChatSidebarSurface() });
   if (!window.poracode) throw new Error("Browser client bridge failed to initialize.");
@@ -159,7 +203,8 @@ if (window.poracodeHost) {
 await import("./main");
 
 if (!window.poracodeHost) {
-  void showBrowserPairing(window.location.href, true);
+  ready = true;
+  if (pendingLink) queuePairing(pendingLink);
   // The inline build-target check lets the extension build drop the PWA
   // service worker chunk; the extension never installs one.
   if (import.meta.env.VITE_PORACODE_BUILD_TARGET !== "extension" && !isChatSidebarSurface())

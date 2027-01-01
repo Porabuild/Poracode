@@ -1,3 +1,4 @@
+import { pairingLinks } from "./recovery.js";
 import { documentTarget } from "./thread-path.js";
 import { observeViewport } from "./viewport.js";
 import { paintBoot, resolveFont, fontGeneration } from "./themes.js";
@@ -6,16 +7,7 @@ import { installPwaBootRecovery } from "./boot-screen.js";
 import { registerCanonicalServiceWorker } from "./worker-registration.js";
 
 const target = documentTarget(location.href, new URL("../../", import.meta.url));
-function readLink() {
-  const initial = new URL(location.href);
-  if (!new URLSearchParams(initial.hash.slice(1)).has("token")) return "";
-  const query =
-    initial.searchParams.get("surface") === "chat-sidebar" ? "?surface=chat-sidebar" : "";
-  history.replaceState(null, "", initial.pathname + query);
-  if (target) initial.pathname = target.homePath;
-  return initial.href;
-}
-let link = readLink();
+const links = pairingLinks(window, target);
 const preferences = () => {
   try {
     const data = JSON.parse(localStorage.getItem("poracode-shared-settings") ?? "null");
@@ -56,7 +48,7 @@ try {
   );
   const stop = await start({
     dark,
-    link,
+    links,
     appearance,
     system,
     target,
@@ -65,9 +57,9 @@ try {
     resolveFont,
     fontGeneration,
   });
-  link = "";
   window.addEventListener("pagehide", (event) => {
     if (!event.persisted) {
+      links.close();
       disconnectViewport();
       stop();
     }
@@ -77,6 +69,7 @@ try {
     registerCanonicalServiceWorker();
   }
 } catch (error) {
+  links.close();
   disconnectViewport();
   const box = document.querySelector("#error");
   box.hidden = false;

@@ -639,6 +639,7 @@ export function ThreadComposer(props: {
             : {})}
           onChange={control.onChange}
           onOpenChange={handleToolbarMenuOpenChange}
+          onEscapeDismiss={cancelPendingFocusReturn}
         />
       );
     }
@@ -654,6 +655,7 @@ export function ThreadComposer(props: {
           forceHideLabel={shouldHideLabel}
           {...(collapseTier !== undefined ? { collapseTier } : {})}
           onOpenChange={handleToolbarMenuOpenChange}
+          onEscapeDismiss={cancelPendingFocusReturn}
         />
       );
     }
@@ -669,6 +671,7 @@ export function ThreadComposer(props: {
             forceHideLabel={shouldHideLabel}
             {...(collapseTier !== undefined ? { collapseTier } : {})}
             onOpenChange={handleToolbarMenuOpenChange}
+            onEscapeDismiss={cancelPendingFocusReturn}
           />
         );
       }
@@ -702,6 +705,7 @@ export function ThreadComposer(props: {
               }
             : {})}
           onOpenChange={handleToolbarMenuOpenChange}
+          onEscapeDismiss={cancelPendingFocusReturn}
         />
       );
     }
@@ -852,6 +856,7 @@ export function ThreadComposer(props: {
         value={control.value}
         onChange={control.onChange ?? (() => undefined)}
         onOpenChange={handleToolbarMenuOpenChange}
+        onEscapeDismiss={cancelPendingFocusReturn}
         {...optionalProps}
       />
     );

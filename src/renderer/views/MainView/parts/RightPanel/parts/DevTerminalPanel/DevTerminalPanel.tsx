@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { toast } from "@heroui/react";
-import { Trans, useLingui } from "@lingui/react/macro";
-import { Columns2 } from "lucide-react";
+import { Trans } from "@lingui/react/macro";
 import {
   productSurfaceView,
   useProductViewTracking,
@@ -37,7 +36,6 @@ export function DevTerminalPanel(props: {
   onEmpty?: () => void;
 }) {
   const { hideHeader, onEmpty, visible = true } = props;
-  const { t } = useLingui();
   const projects = useAppStore((s) => s.projects);
   const tabs = useDevTerminalStore((s) => s.tabs);
   const activeProjectId = useDevTerminalStore((s) => s.activeProjectId);
@@ -190,22 +188,6 @@ export function DevTerminalPanel(props: {
     }
   }
 
-  function getTabContextItems(tab: DevTerminalTab) {
-    if (!isBottom || tab.mainExited) return [];
-
-    if (tab.splitId) {
-      return [{ id: "close-split", label: t`Close Split`, icon: <Columns2 className="size-4" /> }];
-    }
-    return [
-      { id: "split-terminal", label: t`Split Terminal`, icon: <Columns2 className="size-4" /> },
-    ];
-  }
-
-  function handleTabContextAction(tab: DevTerminalTab, key: string) {
-    if (key === "split-terminal") handleSplitTab(tab);
-    if (key === "close-split") handleCloseSplit(tab);
-  }
-
   function handleSelectionChange(key: string | number) {
     const id = String(key);
     if (id === "__add__") {
@@ -264,8 +246,7 @@ export function DevTerminalPanel(props: {
         handleCloseTab={handleCloseTab}
         handleCloseSplit={handleCloseSplit}
         handleSelectionChange={handleSelectionChange}
-        getTabContextItems={getTabContextItems}
-        handleTabContextAction={handleTabContextAction}
+        handleSplitTab={handleSplitTab}
         onTerminalResize={handleTerminalResize}
       />
     );
