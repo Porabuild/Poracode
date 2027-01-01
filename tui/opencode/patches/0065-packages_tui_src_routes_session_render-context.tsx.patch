@@ -1,9 +1,9 @@
 diff --git a/packages/tui/src/routes/session/render-context.tsx b/packages/tui/src/routes/session/render-context.tsx
-index 0fe106d..f8aee42 100644
+index 2ace8e3..9bcaf06 100644
 --- a/packages/tui/src/routes/session/render-context.tsx
 +++ b/packages/tui/src/routes/session/render-context.tsx
 @@ -24,6 +24,10 @@ export const context = createContext<{
-   groupExpanded: (groupID: string, kind: GroupKind) => boolean
+   groupExpanded: (groupID: string, kind: GroupKind | "compaction") => boolean
    /** An anchor keeps its viewport row through the layout change the toggle causes. */
    setGroupExpanded: (groupID: string, expanded: boolean, anchor?: Renderable | null) => void
 +  /** poracode: any saved disclosure, undefined until the reader toggles it. */

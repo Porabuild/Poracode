@@ -1,0 +1,29 @@
+diff --git a/packages/tui/src/feature-plugins/prompt/footer.tsx b/packages/tui/src/feature-plugins/prompt/footer.tsx
+index 7b5097b..4649df1 100644
+--- a/packages/tui/src/feature-plugins/prompt/footer.tsx
++++ b/packages/tui/src/feature-plugins/prompt/footer.tsx
+@@ -4,6 +4,7 @@ import { contextUsage, formatContextUsage } from "../../util/session"
+ import { useTerminalDimensions } from "../../util/terminal-dimensions"
+ import { TextAttributes } from "@opentui/core"
+ import { useInteractivity } from "../../context/interactivity"
++import { useIsPoracode } from "../../context/runtime"
+ import { stringWidth } from "../../util/string-width"
+ import { createGoal, GoalStatus } from "./goal"
+ import { busyCounts, busyTab } from "../../routes/session/composer/tabs"
+@@ -22,6 +23,7 @@ export function PromptFooter(props: {
+   showDetails: boolean
+   hints?: boolean
+ }) {
++  const poracode = useIsPoracode()
+   const dimensions = useTerminalDimensions()
+   const data = useContext(DataContext)
+   const fixedAgent = () => Boolean(props.sessionID && data?.session.sideParent(props.sessionID))
+@@ -80,7 +82,7 @@ export function PromptFooter(props: {
+ 
+   return (
+     <Switch>
+-      <Match when={props.mode === "normal"}>
++      <Match when={props.mode === "normal" && (!poracode || props.sessionID !== undefined)}>
+         <Switch>
+           <Match when={goal() || live().length > 0 || status().core.length > 0 || status().extras.length > 0}>
+             <box flexDirection="row" flexShrink={props.showDetails && layout().usage.length > 0 ? 0 : 1} minWidth={0}>

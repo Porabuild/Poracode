@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/ui/toast.tsx b/packages/tui/src/ui/toast.tsx
-index 572da06..7ab4b69 100644
+index 54a124d..6406eec 100644
 --- a/packages/tui/src/ui/toast.tsx
 +++ b/packages/tui/src/ui/toast.tsx
 @@ -1,6 +1,7 @@
@@ -8,10 +8,10 @@ index 572da06..7ab4b69 100644
 -import { useTheme } from "../context/theme"
 +import { usePoracodeOverlayBg, useTheme } from "../context/theme"
 +import { useIsPoracode } from "../context/runtime"
- import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+ import { useRenderer } from "@opentui/solid"
+ import { useTerminalDimensions } from "../util/terminal-dimensions"
  import { SplitBorder } from "./border"
- import { TextAttributes } from "@opentui/core"
-@@ -24,6 +25,8 @@ function ToastSurface(props: {
+@@ -25,6 +26,8 @@ function ToastSurface(props: {
    onActivate: () => void
  }) {
    const theme = useTheme()
@@ -20,7 +20,7 @@ index 572da06..7ab4b69 100644
    const dimensions = useTerminalDimensions()
    const renderer = useRenderer()
    const [hovered, setHovered] = createSignal(false)
-@@ -37,11 +40,17 @@ function ToastSurface(props: {
+@@ -38,11 +41,17 @@ function ToastSurface(props: {
        marginLeft={2}
        wrapMode="none"
        attributes={hovered() && props.toast.action ? TextAttributes.BOLD : undefined}
@@ -39,7 +39,7 @@ index 572da06..7ab4b69 100644
  
    return (
      <box
-@@ -51,9 +60,11 @@ function ToastSurface(props: {
+@@ -54,9 +63,11 @@ function ToastSurface(props: {
        maxWidth={Math.min(60, dimensions().width - 6)}
        justifyContent="center"
        alignItems="flex-start"
@@ -54,7 +54,7 @@ index 572da06..7ab4b69 100644
        renderAfter={function () {
          // The host terminal draws its cursor above TUI cells, regardless of paint order.
          const cursor = renderer.getCursorState()
-@@ -73,15 +84,18 @@ function ToastSurface(props: {
+@@ -76,15 +87,18 @@ function ToastSurface(props: {
          width="100%"
          paddingLeft={2}
          paddingRight={2}
@@ -76,7 +76,7 @@ index 572da06..7ab4b69 100644
                  {props.toast.message}
                </text>
                {affordance()}
-@@ -90,6 +104,9 @@ function ToastSurface(props: {
+@@ -93,6 +107,9 @@ function ToastSurface(props: {
          >
            <box flexDirection="row" width="100%" marginBottom={1}>
              <text attributes={TextAttributes.BOLD} fg={theme.text.base}>

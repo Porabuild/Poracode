@@ -1,20 +1,21 @@
 diff --git a/packages/tui/src/routes/session/permission.tsx b/packages/tui/src/routes/session/permission.tsx
-index 3618f19..bba241c 100644
+index 52dbf82..028990c 100644
 --- a/packages/tui/src/routes/session/permission.tsx
 +++ b/packages/tui/src/routes/session/permission.tsx
-@@ -1,8 +1,9 @@
+@@ -1,9 +1,10 @@
  import { createStore } from "solid-js/store"
  import { createMemo, For, Match, Show, Switch } from "solid-js"
- import { Portal, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
--import type { TextareaRenderable } from "@opentui/core"
--import { useTheme, useThemes } from "../../context/theme"
+ import { Portal, useRenderer, type JSX } from "@opentui/solid"
 +import { TextAttributes, type TextareaRenderable } from "@opentui/core"
 +import { usePoracodeActiveBg, usePoracodeOverlayBg, useTheme, useThemes } from "../../context/theme"
 +import { useIsPoracode } from "../../context/runtime"
+ import { useTerminalDimensions } from "../../util/terminal-dimensions"
+-import type { TextareaRenderable } from "@opentui/core"
+-import { useTheme, useThemes } from "../../context/theme"
  import type { PermissionReply, PermissionRequest } from "@opencode/client"
  import { SplitBorder } from "../../ui/border"
  import { useData } from "../../context/data"
-@@ -278,6 +279,8 @@ function RejectPrompt(props: {
+@@ -297,6 +298,8 @@ function RejectPrompt(props: {
    let input: TextareaRenderable
    const enabled = useInteractivity()
    const theme = useTheme()
@@ -23,7 +24,7 @@ index 3618f19..bba241c 100644
    const cursorStyle = useCursorStyle()
    const dimensions = useTerminalDimensions()
    const narrow = createMemo(() => dimensions().width < 80)
-@@ -314,10 +317,11 @@ function RejectPrompt(props: {
+@@ -333,10 +336,11 @@ function RejectPrompt(props: {
          role: "dialog",
          label: `Reject permission: ${props.action}`,
        }))}
@@ -38,7 +39,7 @@ index 3618f19..bba241c 100644
      >
        <box gap={1} paddingLeft={1} paddingRight={3} paddingTop={1} paddingBottom={1}>
          <box flexDirection="row" gap={1} paddingLeft={1}>
-@@ -325,7 +329,7 @@ function RejectPrompt(props: {
+@@ -344,7 +348,7 @@ function RejectPrompt(props: {
            <text fg={theme.text.base}>Reject permission</text>
          </box>
          <box paddingLeft={1}>
@@ -47,7 +48,7 @@ index 3618f19..bba241c 100644
          </box>
        </box>
        <box
-@@ -335,7 +339,9 @@ function RejectPrompt(props: {
+@@ -354,7 +358,9 @@ function RejectPrompt(props: {
          paddingLeft={2}
          paddingRight={3}
          paddingBottom={1}
@@ -58,7 +59,7 @@ index 3618f19..bba241c 100644
          justifyContent={narrow() ? "flex-start" : "space-between"}
          alignItems={narrow() ? "flex-start" : "center"}
          gap={1}
-@@ -419,6 +425,9 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
+@@ -439,6 +445,9 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
    onSelect: (option: keyof T) => void
  }) {
    const theme = useTheme()
@@ -68,7 +69,7 @@ index 3618f19..bba241c 100644
    const dimensions = useTerminalDimensions()
    const keys = Object.keys(props.options) as (keyof T)[]
    const [store, setStore] = createStore({
-@@ -507,10 +516,11 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
+@@ -527,10 +536,11 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
          label: props.semanticLabel ?? props.title,
          expanded: store.expanded,
        }))}
@@ -84,7 +85,7 @@ index 3618f19..bba241c 100644
        {...(store.expanded
          ? { top: dimensions().height * -1 + 1, bottom: 1, left: 2, right: 2, position: "absolute" }
          : {
-@@ -546,7 +556,9 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
+@@ -566,7 +576,9 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
          paddingLeft={2}
          paddingRight={3}
          paddingBottom={1}
@@ -95,7 +96,7 @@ index 3618f19..bba241c 100644
          justifyContent={narrow() ? "flex-start" : "space-between"}
          alignItems={narrow() ? "flex-start" : "center"}
        >
-@@ -577,8 +589,12 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
+@@ -597,8 +609,12 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
                  paddingRight={1}
                  backgroundColor={
                    option === store.selected
@@ -110,7 +111,7 @@ index 3618f19..bba241c 100644
                  }
                  onMouseMove={() => setStore("selected", option)}
                  onMouseUp={() => {
-@@ -587,8 +603,22 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
+@@ -607,8 +623,22 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
                  }}
                >
                  <text

@@ -1,0 +1,23 @@
+diff --git a/packages/tui/src/mini/runtime.lifecycle.ts b/packages/tui/src/mini/runtime.lifecycle.ts
+index dcbc46e..727c8ac 100644
+--- a/packages/tui/src/mini/runtime.lifecycle.ts
++++ b/packages/tui/src/mini/runtime.lifecycle.ts
+@@ -19,6 +19,7 @@ import {
+ import { isFallbackTitle } from "@opencode/util/session-title-fallback"
+ import { createSignal } from "solid-js"
+ import { setTerminalTitle } from "../util/renderer"
++import { BRAND } from "../brand"
+ import { monoSnapshot } from "./mono"
+ import { entrySplash, exitSplash } from "./splash"
+ import { resolveRunTheme } from "./theme"
+@@ -180,8 +181,8 @@ export async function createRuntimeLifecycle(input: LifecycleInput): Promise<Lif
+   const setTitle = (title?: string) => {
+     setSession({ id: input.getSessionID?.() ?? input.sessionID, title })
+     if (input.host.platform !== "linux") return
+-    if (!title || isFallbackTitle(title)) return setTerminalTitle(renderer, "OpenCode")
+-    setTerminalTitle(renderer, `OC | ${title.length > 40 ? title.slice(0, 37) + "…" : title}`)
++    if (!title || isFallbackTitle(title)) return setTerminalTitle(renderer, BRAND.name)
++    setTerminalTitle(renderer, `${BRAND.name} | ${title.length > 40 ? title.slice(0, 37) + "…" : title}`)
+   }
+   setTitle(input.sessionTitle)
+   const theme = await resolveRunTheme(renderer, tuiConfig.theme, mono)

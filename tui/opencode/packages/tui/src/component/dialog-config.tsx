@@ -1,5 +1,6 @@
 import { createMemo, createSignal } from "solid-js"
-import { useConfig, useNewDesigns } from "../config"
+import { copyMode, useConfig, useNewDesigns } from "../config"
+import { useRichMedia } from "../config/flag"
 import { BRAND } from "../brand"
 import { useThemes } from "../context/theme"
 import { useDialog, type DialogContext } from "../ui/dialog"
@@ -14,6 +15,8 @@ type Setting = {
   /** Shown below the list while the setting is selected, under the "new-designs" experiment. */
   description: string
   default: unknown
+  /** The default under the `rich_media` flag, when it differs. */
+  richMediaDefault?: unknown
   values?: readonly unknown[]
   labels?: readonly string[]
   step?: number
@@ -128,6 +131,7 @@ export const settings: Setting[] = [
     path: ["session", "image_preview"],
     description: "Whether images are shown in the chat",
     default: false,
+    richMediaDefault: true,
     values: [false, true],
     labels: ["off", "on"],
     keywords: ["attachments", "images", "tool output"],
@@ -293,9 +297,20 @@ export const settings: Setting[] = [
     path: ["prompt", "image_preview"],
     description: "Whether attached images are previewed in the prompt",
     default: false,
+    richMediaDefault: true,
     values: [false, true],
     labels: ["off", "on"],
     keywords: ["attachments", "clipboard", "images", "prompt"],
+  },
+  {
+    title: "Shortcut hints",
+    category: "Input",
+    path: ["prompt", "hints"],
+    description: "Whether agent and command shortcuts are shown under the prompt",
+    default: true,
+    values: [false, true],
+    labels: ["off", "on"],
+    keywords: ["footer hints", "keybind hints", "tab agents", "ctrl+p commands", "prompt"],
   },
   {
     title: "Leader timeout",
@@ -356,9 +371,9 @@ export const settings: Setting[] = [
     category: "Terminal",
     path: ["terminal", "copy"],
     description: "Whether selecting text copies it",
-    default: process.platform === "win32" ? "manual" : "select",
-    values: ["manual", "select"],
-    keywords: ["selection", "clipboard"],
+    default: copyMode({}),
+    values: ["manual", "select", "primary", "both"],
+    keywords: ["selection", "clipboard", "primary selection", "middle click"],
   },
   {
     title: "Developer tools",
@@ -379,6 +394,7 @@ export function settingID(setting: Setting) {
 export function DialogConfig(props: { current?: string }) {
   const config = useConfig()
   const newDesigns = useNewDesigns()
+  const richMedia = useRichMedia()
   const dialog = useDialog()
   const toast = useToast()
   const themes = useThemes()
@@ -394,8 +410,9 @@ export function DialogConfig(props: { current?: string }) {
       if (!result || typeof result !== "object") return undefined
       return (result as Record<string, unknown>)[key]
     }, config.data)
-    if (setting.path.join(".") === "theme.name") return current ?? themes.selected
-    return current ?? setting.default
+    // The theme context resolves aliases and missing themes, so it names what is actually shown.
+    if (setting.path.join(".") === "theme.name") return themes.selected
+    return current ?? (richMedia() && "richMediaDefault" in setting ? setting.richMediaDefault : setting.default)
   }
   const values = (setting: Setting) =>
     setting.path.join(".") === "theme.name"

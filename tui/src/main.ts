@@ -28,7 +28,11 @@ try {
     await Effect.runPromise(
       run({
         app: { name: "poracode", version: bootstrap.appVersion, channel: "stable" },
-        server: { endpoint: { url: "http://poracode.invalid/" }, fetch: adapter.fetch },
+        server: {
+          endpoint: { url: "http://poracode.invalid/" },
+          fetch: adapter.fetch,
+          ...(bootstrap.server ? { storageKey: bootstrap.server.id } : {}),
+        },
         args: {
           ...(bootstrap.args.continue !== undefined ? { continue: bootstrap.args.continue } : {}),
           ...(bootstrap.args.sessionId ? { sessionID: bootstrap.args.sessionId } : {}),

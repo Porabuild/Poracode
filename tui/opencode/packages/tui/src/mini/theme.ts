@@ -147,13 +147,13 @@ function map(
       formfieldFocusedBg: exact(theme.background.formfield.focused),
       formfieldFocusedText: exact(theme.text.formfield.focused),
       selection: exact(theme.text.formfield.selected),
-      running: exact(theme.hue.interactive[200]),
-      question: exact(theme.hue.accent[200]),
-      permission: exact(theme.hue.accent[200]),
+      running: exact(theme.hue.interactive[400]),
+      question: exact(theme.hue.accent[400]),
+      permission: exact(theme.hue.accent[400]),
       success: exact(theme.text.feedback.success.base),
       link: exact(theme.markdown.link),
       categorical: dedupeWith(
-        theme.categorical.map((scale) => exact(scale[200])),
+        theme.categorical.map((scale) => exact(scale[400])),
         (a, b) => a.equals(b),
       ),
       warning: exact(theme.text.feedback.warning.base),
@@ -324,9 +324,9 @@ async function themeSource(
 ): Promise<ThemeDocumentSource> {
   if (name === "system" && colors) return generateSystem(colors, mode)
   const { Global } = await import("@opencode/util/global")
-  const custom = await discoverThemes(
-    configDirectories(process.env.OPENCODE_CONFIG_DIR ?? Global.Path.config, process.cwd()),
-  )
+  // poracode: Mini must respect the same config isolation as the full TUI.
+  const config = process.env.PORACODE_TUI_HOME ? Global.Path.config : (process.env.OPENCODE_CONFIG_DIR ?? Global.Path.config)
+  const custom = await discoverThemes(configDirectories(config, process.cwd()))
   const source = custom[name] ?? allThemes()[name] ?? getPoracodeTheme()
   return isThemeSource(source) ? source : getPoracodeTheme()
 }

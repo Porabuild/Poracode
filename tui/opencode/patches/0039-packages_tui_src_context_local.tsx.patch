@@ -1,0 +1,15 @@
+diff --git a/packages/tui/src/context/local.tsx b/packages/tui/src/context/local.tsx
+index d5da8bf..60d4349 100644
+--- a/packages/tui/src/context/local.tsx
++++ b/packages/tui/src/context/local.tsx
+@@ -382,8 +382,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
+       function parseSelection(value: ModelSelection | undefined) {
+         if (!value) {
+           return {
+-            provider: "Connect a provider",
+-            model: "No provider selected",
++            provider: "Choose a configured model",
++            model: "No model selected",
+             reasoning: false,
+           }
+         }

@@ -1,0 +1,38 @@
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index 7bcc959..51854ad 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -1,6 +1,7 @@
+ import { createMemo, createSignal } from "solid-js"
+ import { copyMode, useConfig, useNewDesigns } from "../config"
+ import { useRichMedia } from "../config/flag"
++import { BRAND } from "../brand"
+ import { useThemes } from "../context/theme"
+ import { useDialog, type DialogContext } from "../ui/dialog"
+ import { DialogSelect, DialogSelectChoice } from "../ui/dialog-select"
+@@ -33,7 +34,7 @@ export const settings: Setting[] = [
+     category: "Appearance",
+     path: ["theme", "name"],
+     description: "Color theme used across the interface",
+-    default: "opencode",
++    default: BRAND.defaultTheme,
+     keywords: ["color scheme", "colors"],
+     open: (dialog) =>
+       dialog.replace(() => (
+@@ -355,16 +356,6 @@ export const settings: Setting[] = [
+     format: (value) => `${Math.round(Number(value) * 100)}%`,
+     keywords: ["sound volume", "audio volume"],
+   },
+-  {
+-    title: "Release highlights",
+-    category: "Alerts",
+-    path: ["highlights"],
+-    description: "Whether release highlights are shown after an update",
+-    default: true,
+-    values: [false, true],
+-    labels: ["off", "on"],
+-    keywords: ["what's new", "changelog", "release notes"],
+-  },
+   {
+     title: "Window title",
+     category: "Terminal",

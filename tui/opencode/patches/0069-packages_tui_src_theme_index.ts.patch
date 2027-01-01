@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/theme/index.ts b/packages/tui/src/theme/index.ts
-index ff7fb1f..1f328d1 100644
+index 3c0e249..ddb6393 100644
 --- a/packages/tui/src/theme/index.ts
 +++ b/packages/tui/src/theme/index.ts
 @@ -2,9 +2,12 @@ import {
@@ -14,19 +14,19 @@ index ff7fb1f..1f328d1 100644
 +import { BRAND } from "../brand"
  import { resolveThemeColors } from "./resolve"
  import { DEFAULT_THEMES, type Theme, type ThemeV1Json } from "./v1"
- import opencode from "./assets/v2/opencode.json" with { type: "json" }
-@@ -30,6 +33,10 @@ export function getOpenCodeTheme() {
-   return document
+ import opencodeClassic from "./assets/v2/opencode-classic.json" with { type: "json" }
+@@ -31,6 +34,10 @@ export function getOpenCodeTheme() {
+   return opencodeTheme
  }
  
 +export function getPoracodeTheme() {
 +  return parseTheme(DEFAULT_THEMES[BRAND.defaultTheme], BRAND.defaultTheme)
 +}
 +
- let opencode2Theme: ThemeDocument | undefined
- 
- // Temporary theme for the "new-designs" experiment. It is not part of allThemes(), so only the
-@@ -48,7 +55,8 @@ function listThemes(): Record<string, ThemeDocumentSource> {
+ /** The previous "opencode" theme, offered as "opencode-classic". */
+ export function getOpenCodeClassicTheme() {
+   opencodeClassicTheme ??= parseThemeDocument(opencodeClassic, "opencode-classic") as BothModes
+@@ -47,7 +54,8 @@ function listThemes(): Record<string, ThemeDocumentSource> {
    }
    return {
      ...themes,
@@ -36,7 +36,7 @@ index ff7fb1f..1f328d1 100644
    }
  }
  
-@@ -78,6 +86,31 @@ export function parseTheme(source: ThemeDocumentSource, name = "theme", options:
+@@ -77,6 +85,31 @@ export function parseTheme(source: ThemeDocumentSource, name = "theme", options:
    return document
  }
  

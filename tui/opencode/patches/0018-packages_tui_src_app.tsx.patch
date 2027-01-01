@@ -1,0 +1,241 @@
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 16b7574..3141a76 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -7,6 +7,7 @@ import { Effect, Latch } from "effect"
+ import { Service, type Endpoint } from "@opencode/client/effect/service"
+ import { OpenCode, type SessionInfo } from "@opencode/client"
+ import { Global } from "@opencode/util/global"
++import { BRAND } from "./brand"
+ import { noTimeoutFetch } from "@opencode/util/no-timeout-fetch"
+ import { ClipboardProvider, useClipboard } from "./context/clipboard"
+ import { LogProvider, type LogSink } from "./context/log"
+@@ -50,7 +51,6 @@ import {
+   type TuiApp,
+ } from "./context/runtime"
+ import { DialogProvider, useDialog } from "./ui/dialog"
+-import { DialogIntegration } from "./component/dialog-integration"
+ import { ErrorComponent } from "./component/error-component"
+ import { PluginRouteMissing } from "./component/plugin-route-missing"
+ import { EditorContextProvider } from "./context/editor"
+@@ -65,10 +65,8 @@ import { SessionTabsProvider, useSessionTabs } from "./context/session-tabs"
+ import { LocationProvider, useLocation } from "./context/location"
+ import { LocalProvider, useLocal } from "./context/local"
+ import { PermissionProvider } from "./context/permission"
+-import { DialogModel, openAfterSignIn } from "./component/dialog-model"
+-import { useConnected } from "./component/use-connected"
++import { DialogModel } from "./component/dialog-model"
+ import { DialogMcp } from "./component/dialog-mcp"
+-import { DialogUsage } from "./component/usage"
+ import { DialogStatus } from "./component/dialog-status"
+ import { DialogConfig } from "./component/dialog-config"
+ import { DialogDebug } from "./component/dialog-debug"
+@@ -100,7 +98,8 @@ import { PromptRefProvider, usePromptRef } from "./context/prompt"
+ import { Config, ConfigProvider, useConfig } from "./config"
+ import { newSessionLocation } from "./config/new-session-location"
+ import { UpdateNotificationProvider, useUpdateNotification, type UpdateSource } from "./context/update-notification"
+-import { PluginProvider, usePlugin, type PackageSource } from "./plugin/context"
++import type { Plugin } from "@opencode/plugin/tui"
++import { PluginProvider, PluginValueProvider, usePlugin, type PackageSource } from "./plugin/context"
+ import { localPluginDirectories } from "./plugin/discovery"
+ import { PluginRoute, Slot } from "./plugin/render"
+ import { CommandPaletteDialog } from "./component/command-palette"
+@@ -195,11 +194,16 @@ export type TuiInput = {
+     endpoint: Endpoint
+     storageKey?: string
+     local?: boolean
++    // poracode: The host adapter can route API requests through its own transport.
++    fetch?: typeof globalThis.fetch
+     service?: {
+       reconnect: (signal: AbortSignal) => Promise<Endpoint>
+       restart: () => Promise<void>
+     }
+   }
++  // poracode: Embedded clients can isolate project and server-reported TUI plugins
++  // and inject bundled internal plugins (e.g. Poracode's feature set).
++  plugins?: { local?: false; server?: false; internal?: readonly Plugin.Definition[] }
+   args: Args
+   config: Config.Interface
+   updater?: UpdateSource
+@@ -224,10 +228,12 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+     terminalSuspend: process.platform !== "win32",
+   })
+   const headers = Service.headers(input.server.endpoint)
++  // poracode: Initial and reconnect clients must use the same host adapter.
++  const fetch = input.server.fetch ?? noTimeoutFetch
+   const options = {
+     baseUrl: input.server.endpoint.url,
+     headers,
+-    fetch: noTimeoutFetch,
++    fetch,
+   }
+   const api = OpenCode.make(options)
+   const location = yield* Effect.tryPromise(() => api.file.list({ location: { directory: process.cwd() } })).pipe(
+@@ -235,7 +241,10 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+     Effect.catch(() => Effect.tryPromise(() => api.location.get())),
+   )
+   const directory = location.directory
+-  const pluginDirectories = yield* Effect.promise(() => localPluginDirectories(process.cwd(), global.config))
++  const pluginDirectories =
++    input.plugins?.local === false
++      ? []
++      : yield* Effect.promise(() => localPluginDirectories(process.cwd(), global.config))
+   const mediaDirectory = path.join(global.cache, "media")
+   const handoff = input.terminalHandoff ? yield* Effect.promise(input.terminalHandoff) : undefined
+   const managed = input.server.service
+@@ -243,7 +252,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+     ? {
+         reconnect: async (signal: AbortSignal) => {
+           const endpoint = await managed.reconnect(signal)
+-          const next = { baseUrl: endpoint.url, headers: Service.headers(endpoint), fetch: noTimeoutFetch }
++          const next = { baseUrl: endpoint.url, headers: Service.headers(endpoint), fetch }
+           return { api: OpenCode.make(next), url: endpoint.url, headers: next.headers }
+         },
+         restart: managed.restart,
+@@ -429,14 +438,15 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+                                                                     <PromptRefProvider>
+                                                                       <EditorContextProvider>
+                                                                         <AttentionProvider>
+-                                                                          <UpdateNotificationProvider
+-                                                                            updater={input.updater}
+-                                                                          >
++                                                                          {/* poracode: the embedded client does not own updates. */}
++                                                                          <UpdateNotificationProvider>
+                                                                             <PanelProvider>
+                                                                               <MediaProvider directory={mediaDirectory}>
+                                                                                 <PluginProvider
+                                                                                   packages={input.packages}
+                                                                                   directories={pluginDirectories}
++                                                                                  server={input.plugins?.server !== false}
++                                                                                  internal={input.plugins?.internal}
+                                                                                 >
+                                                                                   <App />
+                                                                                 </PluginProvider>
+@@ -678,30 +688,30 @@ function App() {
+   })
+ 
+   let active: { id: string; title?: string } | undefined
+-  // Update terminal window title based on current route and session
++  // poracode: terminal titles belong to the embedded app identity.
+   createEffect(() => {
+     const session = route.data.type === "session" ? data.session.get(route.data.sessionID) : undefined
+     if (session) active = { id: session.id, title: session.title }
+     if (!terminalTitleEnabled()) return
+ 
+     if (route.data.type === "home") {
+-      setTerminalTitle(renderer, "OpenCode")
++      setTerminalTitle(renderer, BRAND.name)
+       return
+     }
+ 
+     if (route.data.type === "session") {
+       const title = session?.title
+       if (!title || isFallbackTitle(title)) {
+-        setTerminalTitle(renderer, "OpenCode")
++        setTerminalTitle(renderer, BRAND.name)
+         return
+       }
+ 
+-      setTerminalTitle(renderer, `OC | ${title.length > 40 ? title.slice(0, 37) + "…" : title}`)
++      setTerminalTitle(renderer, `${BRAND.name} | ${title.length > 40 ? title.slice(0, 37) + "…" : title}`)
+       return
+     }
+ 
+     if (route.data.type === "plugin") {
+-      setTerminalTitle(renderer, `OC | ${route.data.name}`)
++      setTerminalTitle(renderer, `${BRAND.name} | ${route.data.name}`)
+     }
+   })
+ 
+@@ -789,7 +799,8 @@ function App() {
+     if (config.data.highlights === false) return
+     if (route.data.type !== "home" || dialog.stack.length > 0 || promptRef.current?.current.text) return
+     if (args.prompt || args.continue || args.sessionID || args.newSessionID) return
+-    if (process.env.OPENCODE_DRIVE || process.env.OPENCODE_STORY || process.env.OPENCODE_ROUTE) return
++    if (!BRAND.updatesEnabled || process.env.OPENCODE_DRIVE || process.env.OPENCODE_STORY || process.env.OPENCODE_ROUTE)
++      return
+     void claim(storage, {
+       version: app.version,
+       count: items.length,
+@@ -802,7 +813,6 @@ function App() {
+       .catch(toast.error)
+   })
+ 
+-  const connected = useConnected()
+   const appCommands = createMemo(() =>
+     [
+       {
+@@ -1008,14 +1018,14 @@ function App() {
+           dialog.replace(() => <DialogAgent />)
+         },
+       },
++      // poracode: usage limits are owned by Poracode's host plugin (`poracode.usage`).
+       {
+         name: "usage.show",
+         title: "View usage",
+         category: "Agent",
+-        slash: { name: "usage" },
+-        run: () => {
+-          dialog.replace(() => <DialogUsage />)
+-        },
++        enabled: () => false,
++        palette: undefined,
++        run: () => {},
+       },
+       {
+         name: "mcp.list",
+@@ -1072,16 +1082,13 @@ function App() {
+       {
+         name: "provider.connect",
+         title: "Connect an integration",
+-        suggested: !connected(),
+-        slash: { name: "connect", aliases: ["login", "auth"] },
+-        run: () => {
+-          dialog.replace(() => (
+-            <DialogIntegration onConnected={(integrationID) => openAfterSignIn(local, dialog, integrationID)} />
+-          ))
+-        },
++        enabled: () => false,
++        palette: undefined,
++        run: () => {},
+         category: "Integration",
+       },
+-      ...(app.highlights?.length
++      // poracode: provider authentication is managed by the host.
++      ...(BRAND.updatesEnabled && app.highlights?.length
+         ? [
+             {
+               name: "opencode.highlights",
+@@ -1107,15 +1114,20 @@ function App() {
+         title: "View status",
+         slash: { name: "status" },
+         run: () => {
+-          dialog.replace(() => <DialogStatus />)
++          // poracode: the dialog publishes a plugin slot.
++          dialog.replace(() => (
++            <PluginValueProvider value={plugins}>
++              <DialogStatus />
++            </PluginValueProvider>
++          ))
+         },
+         category: "System",
+       },
+-      ...(updater.open
++      ...(BRAND.updatesEnabled && updater.open
+         ? [
+             {
+               name: "opencode.update",
+-              title: "Update OpenCode",
++              title: `Update ${BRAND.name}`,
+               slash: { name: "update" },
+               run: () => updater.open?.("manual"),
+               category: "System",
+@@ -1221,7 +1233,7 @@ function App() {
+         name: "docs.open",
+         title: "Open docs",
+         run: () => {
+-          openUrl("https://opencode.ai/docs").catch(() => {})
++          openUrl(BRAND.website).catch(() => {})
+           dialog.clear()
+         },
+         category: "System",

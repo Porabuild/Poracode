@@ -112,7 +112,6 @@ test("generated client request table: supported ops answer the declared contract
     "POST /api/experimental/generate/decisions",
     "POST /api/experimental/client-mcp/token",
     "GET /api/experimental/media/${encodeURIComponent(input.hash)}",
-    "GET /api/experimental/blob/${encodeURIComponent(input.id)}",
     "POST /api/experimental/automation",
     "GET /api/experimental/automation",
     "GET /api/experimental/automation/${encodeURIComponent(input.automationID)}",
@@ -126,8 +125,51 @@ test("generated client request table: supported ops answer the declared contract
     "PATCH /api/experimental/artifacts/${encodeURIComponent(input.artifactID)}",
     "DELETE /api/experimental/artifacts/${encodeURIComponent(input.artifactID)}",
     "GET /api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/view/${encodePath(input.path)}",
-    "GET /api/experimental/job",
     "GET /api/experimental/usage/limits",
+  ]);
+  // Upstream-only experiments added in 2.7's client must stay unavailable on the host.
+  const unimplemented = new Set([
+    "DELETE /api/experimental/blob/${encodeURIComponent(input.blobID)}",
+    "DELETE /api/experimental/machine/${encodeURIComponent(input.name)}",
+    "DELETE /api/experimental/push/device/${encodeURIComponent(input.deviceID)}",
+    "DELETE /api/experimental/push/device/${encodeURIComponent(input.deviceID)}/session/${encodeURIComponent(input.sessionID)}",
+    "DELETE /api/experimental/push/session/${encodeURIComponent(input.sessionID)}",
+    "GET /api/experimental/blob",
+    "GET /api/experimental/blob/${encodeURIComponent(input.blobID)}",
+    "GET /api/experimental/blob/${encodeURIComponent(input.blobID)}/content",
+    "GET /api/experimental/browser/tunnel",
+    "GET /api/experimental/machine",
+    "GET /api/experimental/machine/file/list",
+    "GET /api/experimental/machine/file/read",
+    "GET /api/experimental/push",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/asset",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/context/raw",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/context/usage",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/side",
+    "GET /api/experimental/skill/${encodeURIComponent(input.skillID)}/file/${encodePath(input.path)}",
+    "PATCH /api/experimental/automation/${encodeURIComponent(input.automationID)}",
+    "PATCH /api/experimental/blob/${encodeURIComponent(input.blobID)}",
+    "PATCH /api/experimental/push/device/${encodeURIComponent(input.deviceID)}",
+    "POST /api/experimental/automation/${encodeURIComponent(input.automationID)}/run",
+    "POST /api/experimental/blob",
+    "POST /api/experimental/generate/speech",
+    "POST /api/experimental/generate/transcription",
+    "POST /api/experimental/job/${encodeURIComponent(input.id)}/cancel",
+    "POST /api/experimental/machine",
+    "POST /api/experimental/machine/${encodeURIComponent(input.name)}/update",
+    "POST /api/experimental/machine/file/ticket",
+    "POST /api/experimental/mcp/${encodeURIComponent(input.server)}/app/call",
+    "POST /api/experimental/mcp/${encodeURIComponent(input.server)}/app/resource",
+    "POST /api/experimental/session/${encodeURIComponent(input.sessionID)}/side",
+    "POST /api/experimental/space/reset",
+    "POST /api/experimental/space/subscribe",
+    "POST /api/experimental/space/sync",
+    "POST /api/experimental/space/unsubscribe",
+    "POST /api/experimental/space/write",
+    "PUT /api/experimental/push/device/${encodeURIComponent(input.deviceID)}",
+    "PUT /api/experimental/push/device/${encodeURIComponent(input.deviceID)}/session/${encodeURIComponent(input.sessionID)}",
+    "PUT /api/experimental/push/session/${encodeURIComponent(input.sessionID)}",
+    "PUT /api/experimental/push/settings",
   ]);
   // Supported but unassertable here — the happy path needs state the fixtures
   // cannot provide (reason per entry, keep this list short).
@@ -216,6 +258,8 @@ test("generated client request table: supported ops answer the declared contract
     ["GET /api/integration", ["data"]],
     ["GET /api/agent", ["data"]],
     ["GET /api/model", ["location", "data"]],
+    ["GET /api/experimental/flag", ["location", "data"]],
+    ["GET /api/experimental/job", ["data"]],
     ["GET /api/config", "array"],
     ["GET /api/command", ["data"]],
     ["GET /api/skill", ["data"]],
@@ -247,6 +291,10 @@ test("generated client request table: supported ops answer the declared contract
         body,
       }),
     );
+    if (unimplemented.has(key)) {
+      expect(response.status, key).toBe(404);
+      continue;
+    }
     if (response.status !== op.status) {
       failures.push(`${key} -> ${response.status} (expected ${op.status})`);
       continue;
@@ -302,6 +350,7 @@ test("the generated client syncs every location catalog, including a second loca
     // The startup sync reads every location-scoped catalog; a response without
     // a matching location rejects here and the session route loses its composer.
     await root.data.location.sync();
+    expect(root.data.location.flags.list()).toEqual({});
     const servers = root.data.location.mcp.server.list();
     expect(servers?.map((server) => server.name).sort()).toEqual([
       "browser",
@@ -315,6 +364,7 @@ test("the generated client syncs every location catalog, including a second loca
     // requested directory or the data layer keys the catalog somewhere else.
     const worktree = { directory: "D:/worktree" };
     await root.data.location.sync(worktree);
+    expect(root.data.location.flags.list(worktree)).toEqual({});
     expect(root.data.location.agent.list(worktree)).toBeDefined();
     expect(
       root.data.location.mcp.server

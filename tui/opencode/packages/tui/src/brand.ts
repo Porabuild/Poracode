@@ -48,7 +48,8 @@ export const BRAND = {
 
 const themeLabels: Record<string, string> = {
   poracode: BRAND.name,
-  opencode: "Poracode Classic",
+  "opencode-classic": "Poracode Classic",
+  opencode: "Poracode Preview",
   opencode2: "Poracode Preview",
 };
 

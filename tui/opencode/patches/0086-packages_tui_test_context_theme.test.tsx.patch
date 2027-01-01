@@ -1,24 +1,75 @@
 diff --git a/packages/tui/test/context/theme.test.tsx b/packages/tui/test/context/theme.test.tsx
-index 1989e3e..82e39a2 100644
+index c54e580..c2525fc 100644
 --- a/packages/tui/test/context/theme.test.tsx
 +++ b/packages/tui/test/context/theme.test.tsx
-@@ -4,7 +4,7 @@ import { expect, test } from "bun:test"
+@@ -6,7 +6,7 @@ import { onCleanup } from "solid-js"
  import { resolveThemeDocument } from "@opencode/theme/tui"
  import { ConfigProvider, useConfig, type Info } from "../../src/config"
  import { ThemeProvider, useTheme, useThemes } from "../../src/context/theme"
--import { getOpenCode2Theme, getOpenCodeTheme } from "../../src/theme"
-+import { getOpenCode2Theme, getPoracodeTheme } from "../../src/theme"
+-import { getOpenCodeTheme, getOpenCodeClassicTheme } from "../../src/theme"
++import { getPoracodeTheme, getOpenCodeTheme, getOpenCodeClassicTheme } from "../../src/theme"
  import { emptyThemeSource, tmpdir } from "../fixture/fixture"
  import { TestTuiContexts } from "../fixture/tui-environment"
  import { createTuiResolvedConfig } from "../fixture/tui-runtime"
-@@ -58,7 +58,9 @@ test("offers opencode2 only while the new designs experiment is enabled", async
-       draft.experimental = { "new-designs": false }
+@@ -112,7 +112,7 @@ test("names the new theme opencode and the previous one opencode-classic", async
+   }
+ })
+ 
+-test("removing theme or theme.name from config reverts to opencode", async () => {
++test("removing theme or theme.name from config reverts to Poracode", async () => {
+   await using temporary = await tmpdir()
+   let settings: Info = { theme: { name: "gruvbox", mode: "light" } }
+   let config!: ReturnType<typeof useConfig>
+@@ -150,34 +150,43 @@ test("removing theme or theme.name from config reverts to opencode", async () =>
+ 
+   try {
+     await app.renderOnce()
+-    const opencodeLight = resolveThemeDocument(getOpenCodeTheme(), "light").background.base
++    const poracodeLight = resolveThemeDocument(getPoracodeTheme(), "light").background.base
+     expect(themes.selected).toBe("gruvbox")
+     expect(themes.mode()).toBe("light")
+-    expect(theme.background.base.equals(opencodeLight)).toBeFalse()
++    expect(theme.background.base.equals(poracodeLight)).toBeFalse()
+ 
+-    // Removing theme.name reverts to opencode while preserving pinned mode.
++    // Removing theme.name reverts to Poracode while preserving pinned mode.
+     await config.update((draft) => {
+       delete draft.theme?.name
      })
-     expect(themes.has("opencode2")).toBeFalse()
--    expect(theme.background.base.equals(resolveThemeDocument(getOpenCodeTheme(), "dark").background.base)).toBeTrue()
-+    expect(theme.background.base.equals(resolveThemeDocument(getPoracodeTheme(), "dark").background.base)).toBeTrue()
-+    // poracode: an unavailable selection falls back to the built-in theme tokens while the
-+    // selection and persisted preference keep the user's last explicit choice.
-     expect(themes.selected).toBe("opencode2")
-     expect(settings.theme?.name).toBe("opencode2")
+     await app.renderOnce()
+-    expect(themes.selected).toBe("opencode")
++    expect(themes.selected).toBe("poracode")
+     expect(themes.mode()).toBe("light")
+-    expect(theme.background.base.equals(opencodeLight)).toBeTrue()
++    expect(theme.background.base.equals(poracodeLight)).toBeTrue()
+ 
+-    // Re-applying a theme and removing the entire theme block also reverts to opencode.
++    // A missing theme may be registered later. Keep its saved name while using Poracode colours.
++    await config.update((draft) => {
++      draft.theme = { name: "late-theme", mode: "light" }
++    })
++    await app.renderOnce()
++    expect(themes.selected).toBe("late-theme")
++    expect(settings.theme?.name).toBe("late-theme")
++    expect(theme.background.base.equals(poracodeLight)).toBeTrue()
++
++    // Re-applying a theme and removing the entire theme block also reverts to Poracode.
+     await config.update((draft) => {
+       draft.theme = { name: "gruvbox", mode: "light" }
+     })
+     await app.renderOnce()
+     expect(themes.selected).toBe("gruvbox")
+-    expect(theme.background.base.equals(opencodeLight)).toBeFalse()
++    expect(theme.background.base.equals(poracodeLight)).toBeFalse()
+ 
+     await config.update((draft) => {
+       delete draft.theme
+     })
+     await app.renderOnce()
+-    expect(themes.selected).toBe("opencode")
+-    expect(theme.background.base.equals(opencodeLight)).toBeTrue()
++    expect(themes.selected).toBe("poracode")
++    expect(theme.background.base.equals(poracodeLight)).toBeTrue()
    } finally {
+     app.renderer.destroy()
+   }

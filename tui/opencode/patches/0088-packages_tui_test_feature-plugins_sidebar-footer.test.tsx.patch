@@ -1,8 +1,8 @@
 diff --git a/packages/tui/test/feature-plugins/sidebar-footer.test.tsx b/packages/tui/test/feature-plugins/sidebar-footer.test.tsx
-index 8a872f9..a407b9d 100644
+index 3b85e0f..07d26a3 100644
 --- a/packages/tui/test/feature-plugins/sidebar-footer.test.tsx
 +++ b/packages/tui/test/feature-plugins/sidebar-footer.test.tsx
-@@ -80,15 +80,15 @@ test("sidebar preserves the compact layout when the onboarding card cannot fit",
+@@ -84,15 +84,15 @@ test("sidebar preserves the compact layout when the onboarding card cannot fit",
    }
  })
  
@@ -23,7 +23,7 @@ index 8a872f9..a407b9d 100644
    } finally {
      app.renderer.destroy()
    }
-@@ -107,19 +107,14 @@ test("sidebar hides onboarding after an integration is connected or the card is
+@@ -120,19 +120,14 @@ test("sidebar hides onboarding after an integration is connected, a provider is
    }
  })
  

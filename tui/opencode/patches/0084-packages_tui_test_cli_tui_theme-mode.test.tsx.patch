@@ -1,9 +1,9 @@
 diff --git a/packages/tui/test/cli/tui/theme-mode.test.tsx b/packages/tui/test/cli/tui/theme-mode.test.tsx
-index d6d8718..837d44e 100644
+index 287a53e..b44e7af 100644
 --- a/packages/tui/test/cli/tui/theme-mode.test.tsx
 +++ b/packages/tui/test/cli/tui/theme-mode.test.tsx
-@@ -93,7 +93,7 @@ test.each([
-       light: getOpenCodeTheme().light,
+@@ -88,7 +88,7 @@ test.each([
+       light: getOpenCodeClassicTheme().light,
      },
    ],
 -] as const)("falls back to OpenCode when configured V2 theme %s is invalid", async (_label, source) => {
@@ -11,7 +11,7 @@ index d6d8718..837d44e 100644
    let themes: ReturnType<typeof useThemes> | undefined
    let failure: ThemeError | undefined
    let unsubscribe: (() => void) | undefined
-@@ -121,7 +121,7 @@ test.each([
+@@ -116,7 +116,7 @@ test.each([
  
    try {
      await wait(() => themes?.ready === true)

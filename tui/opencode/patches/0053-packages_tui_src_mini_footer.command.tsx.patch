@@ -1,0 +1,41 @@
+diff --git a/packages/tui/src/mini/footer.command.tsx b/packages/tui/src/mini/footer.command.tsx
+index 2fa2040..09e473b 100644
+--- a/packages/tui/src/mini/footer.command.tsx
++++ b/packages/tui/src/mini/footer.command.tsx
+@@ -1,8 +1,8 @@
+ /** @jsxImportSource @opentui/solid */
+ import { TextAttributes, type InputRenderable, type KeyEvent } from "@opentui/core"
+ import { useKeyboard, useRenderer, type JSX } from "@opentui/solid"
++import { createPickerFilter } from "../util/fuzzy-search"
+ import { useTerminalDimensions } from "../util/terminal-dimensions"
+-import fuzzysort from "fuzzysort"
+ import { createEffect, createMemo, createSignal, type Accessor } from "solid-js"
+ import { Keymap } from "../context/keymap"
+ import { Config } from "../config"
+@@ -130,17 +130,6 @@ function subagentStatusLabel(status: FooterSubagentTab["status"]) {
+   return "running"
+ }
+ 
+-function match<T extends PanelEntry>(query: string, entries: T[]) {
+-  const text = query.trim()
+-  if (!text) {
+-    return entries
+-  }
+-
+-  return fuzzysort
+-    .go(text, entries, { keys: ["display", "category", "description", "keywords"] })
+-    .map((item) => item.obj)
+-}
+-
+ function createSearchablePanelController<T extends PanelEntry>(input: {
+   entries: Accessor<T[]>
+   limit: number
+@@ -160,7 +149,7 @@ function createSearchablePanelController<T extends PanelEntry>(input: {
+   })
+   let field: InputRenderable | undefined
+   const [query, setQuery] = createSignal("")
+-  const items = createMemo<T[]>(() => match(query(), input.entries()))
++  const items = createPickerFilter(input.entries, () => query().trim(), ["display", "category", "description", "keywords"])
+   const menu = createFooterMenuState({ count: () => items().length, limit: () => layout().limit })
+   const selected = () => items()[menu.selected()]
+ 
