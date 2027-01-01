@@ -100,19 +100,27 @@ fn rail_trigger(mut v:ui.View<Msg>,target:RailTrigger) {
         .Leave=>.RailHint(.Leave {owner})
     }}
 }
+priv fn rail_label(s:Model,item:RailItem)->str {
+    if item==.InstallUpdate {
+        if s.updates.phase=="downloading" {return s.updates.progress_description(s.catalog)}
+        return s.updates.button(s.catalog)
+    }
+    s.catalog.text(rail_caption(item)).to_owned()
+}
+
 fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:poraui.theme.Theme,
     move msg:Msg,visual:RailAppearance=RailAppearance {}) {
     let m=s.appearance_ui.css.view().metrics
     let active=visual.active
     let disabled=visual.disabled
     let owner=v.scope_id().child(key).child("action")
-    let footer=item is .Settings | .RemoteAccess | .ShowSidebar | .Feedback | .CollapseFooter | .ExpandFooter | .AddProject
-    let name=if item==.InstallUpdate {s.updates.button(s.catalog)} else {rail_caption(item)}
+    let footer=item is .InstallUpdate | .Settings | .RemoteAccess | .ShowSidebar | .Feedback | .CollapseFooter | .ExpandFooter | .AddProject
+    let name=rail_label(s,item)
     let mark=rail_mark(item)
     let hint:Option<RailTrigger> = if disabled || s.appearance_ui.phone {.None} else {
         .Some(RailTrigger {item,active:s.rail_caption.owner==owner})
     }
-    chrome_nav_row(s,mut v,key,s.catalog.text(name),"",t,ActionStyle {
+    chrome_nav_row(s,mut v,key,name,"",t,ActionStyle {
         disabled,active,rail_hint:hint,muted:!active,width:m.rail_side,height:m.rail_side,
         glyph:if footer {m.rail_footer_glyph} else {m.rail_glyph},
         gap:0.0,inset:0.0,radius:m.thread_row_radius,center:true,label:false,..mark
@@ -122,6 +130,5 @@ fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:poraui.theme.T
 fn rail_tooltip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let hint=s.rail_caption
     if !hint.visible || s.appearance_ui.phone || v.decl.find(hint.owner).is_none() {return}
-    let name=if hint.item==.InstallUpdate {s.updates.button(s.catalog)} else {rail_caption(hint.item)}
-    sidebar_tooltip(s,mut v,name,hint.anchor,t)
+    sidebar_tooltip_text(s,mut v,rail_label(s,hint.item),hint.anchor,t)
 }

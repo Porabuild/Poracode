@@ -3,6 +3,7 @@ namespace shell_desktop
 /// Only the worker accesses open stages. The main thread takes the armed
 /// stage after joining the worker and retiring the local host and lease.
 pub shareable extern service UpdateFiles {
+    fn os_release(mut out:[u8])->u32 = "pc_update_os_release"
     fn bundled()->u32 = "pc_update_bundled"
     fn open(test_only:u32)->u64 = "pc_update_open"
     fn write(handle:u64,bytes:[u8])->u32 = "pc_update_write"

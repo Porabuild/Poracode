@@ -7,6 +7,7 @@ import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { resolveLocale, type LocaleSetting } from "@/shared/locale";
+import { trayUpdateMessages } from "./i18n/trayUpdateMessages";
 import { app, safeStorage } from "electron";
 import { APP_QUIT_CLEANUP_TIMEOUT_MS, raceWithTimeout } from "./appQuitCleanup";
 import { joinRuntimeShutdown } from "@/shared/joinRuntimeShutdown";
@@ -30,7 +31,12 @@ import {
 } from "./desktopAppWindows";
 import { desktopApp, channel, isDev } from "./desktopAppState";
 
-const englishUpdates = { check: "Check for Updates…", install: "Install Update v{version}" };
+const englishUpdates = {
+  check: "Check for Updates…",
+  checking: "Checking…",
+  download: "Downloading update",
+  install: "Install Update v{version}",
+};
 
 // The native menu has no renderer i18n context. Use the same staged catalog
 // as Blood, keeping older bundles without assets usable.
@@ -40,10 +46,11 @@ export async function trayUpdateLabels(resources: string, setting: LocaleSetting
     setting === "system" ? app.getPreferredSystemLanguages() : [],
   );
   if (locale === "en") return englishUpdates;
+  const fallback = trayUpdateMessages[locale];
   try {
     const path = join(resources, "blood-frontend", "assets", "locales", locale + ".json");
     const stat = await lstat(path);
-    if (!stat.isFile() || stat.size > 4194304) return englishUpdates;
+    if (!stat.isFile() || stat.size > 4194304) return fallback;
     const label = z
       .string()
       .min(1)
@@ -55,13 +62,20 @@ export async function trayUpdateLabels(resources: string, setting: LocaleSetting
         locale: z.literal(locale),
         messages: z.object({
           "Check for updates": label,
+          "Checking…": label.optional(),
+          "Downloading update": label.optional(),
           "Install v{version}": label.refine((value) => value.includes("{version}")),
         }),
       })
       .parse(JSON.parse(await readFile(path, "utf8")));
-    return { check: messages["Check for updates"], install: messages["Install v{version}"] };
+    return {
+      check: messages["Check for updates"],
+      checking: messages["Checking…"] ?? fallback.checking,
+      download: messages["Downloading update"] ?? fallback.download,
+      install: messages["Install v{version}"],
+    };
   } catch {
-    return englishUpdates;
+    return fallback;
   }
 }
 
@@ -69,7 +83,7 @@ function trayUpdateItem(updater: AutoUpdaterController, labels: typeof englishUp
   const status = updater.getStatus();
   if (status?.type === "downloaded")
     return {
-      label: labels.install.replace("{version}", status.version),
+      label: labels.install.replace("{version}", () => status.version),
       click: () => {
         const current = updater.getStatus();
         if (
@@ -80,11 +94,13 @@ function trayUpdateItem(updater: AutoUpdaterController, labels: typeof englishUp
           updater.installUpdate();
       },
     };
+  const checking = status?.type === "checking";
+  const downloading = status?.type === "update-available" || status?.type === "downloading";
   return {
-    label: labels.check,
-    enabled: status?.type !== "checking" && status?.type !== "downloading",
+    label: checking ? labels.checking : downloading ? labels.download : labels.check,
+    enabled: !checking && !downloading,
     click: () => {
-      if (!desktopApp.isQuitting)
+      if (!desktopApp.isQuitting && !checking && !downloading)
         void updater
           .checkForUpdate()
           .catch((error) => captureMainException(error, { "poracode.feature_area": "updates" }));
@@ -122,10 +138,19 @@ export async function createDesktopTray(
   );
   if (catalog) {
     const owner = desktopApp.tray;
-    void trayUpdateLabels(catalog.resources, catalog.setting).then((next) => {
-      labels = next;
-      if (next !== englishUpdates && desktopApp.tray === owner) owner.refreshMenu();
-    });
+    let revision = 0;
+    let current: LocaleSetting | undefined;
+    owner.setUpdateLocale = (setting) => {
+      if (setting === current) return;
+      current = setting;
+      const request = ++revision;
+      void trayUpdateLabels(catalog.resources, setting).then((next) => {
+        if (request !== revision || desktopApp.tray !== owner) return;
+        labels = next;
+        owner.refreshMenu();
+      });
+    };
+    owner.setUpdateLocale(catalog.setting);
   }
   await feed.refresh();
 }
@@ -215,11 +240,14 @@ export function registerDesktopAppLifecycle(deps: DesktopLifecycleDeps): void {
 
 function registerBeforeQuitJoin(deps: DesktopLifecycleDeps): void {
   let quitCleanupStarted = false;
+  let quitCleanupFinished = false;
   app.on("before-quit", (event) => {
     desktopApp.isQuitting = true;
+    if (quitCleanupFinished) return;
+    event.preventDefault();
     if (quitCleanupStarted) return;
     quitCleanupStarted = true;
-    event.preventDefault();
+    deps.autoUpdater.onBeforeQuit?.();
     if (desktopApp.mainWindow && !desktopApp.mainWindow.isDestroyed()) {
       saveWindowBounds(desktopApp.mainWindow, deps.shellState, "window-bounds");
     }
@@ -279,6 +307,7 @@ function registerBeforeQuitJoin(deps: DesktopLifecycleDeps): void {
       } catch (error) {
         captureMainException(error, { "poracode.feature_area": "main-shutdown" });
       } finally {
+        quitCleanupFinished = true;
         app.quit();
       }
     };

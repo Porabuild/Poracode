@@ -11,6 +11,7 @@ import {
   bloodFrontendCommandSchema,
   bloodFrontendReadyMessageSchema,
   bloodFrontendUpdateActionSchema,
+  bloodFrontendUpdateStatusSchema,
 } from "@/shared/bloodFrontend";
 import type {
   BloodFrontendRuntimeStatus,
@@ -419,6 +420,7 @@ export class DesktopBloodFrontend {
     }
 
     const initialStatus = options.getUpdateStatus?.();
+    const snapshot = bloodFrontendUpdateStatusSchema.safeParse(initialStatus);
     const bootstrapCommand =
       pairingUrl !== undefined
         ? bloodFrontendCommandSchema.safeParse({
@@ -429,7 +431,7 @@ export class DesktopBloodFrontend {
               ? { appVersion: options.appVersion, channel: options.channel }
               : {}),
             ...(process.versions.electron ? { electronVersion: process.versions.electron } : {}),
-            ...(initialStatus ? { updateStatus: initialStatus } : {}),
+            ...(snapshot.success ? { updateStatus: snapshot.data } : {}),
             experimentalRuntime: {
               frontendAvailable: this.frontendAvailable,
               activeFrontend: "blood",

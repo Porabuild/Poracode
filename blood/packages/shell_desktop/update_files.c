@@ -30,6 +30,8 @@ typedef struct {
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
 #include <removefile.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
 #else
 #include <openssl/evp.h>
 #include <sys/syscall.h>
@@ -45,6 +47,21 @@ typedef struct {
 } Stage;
 #endif
 
+uint32_t pc_update_os_release(uint8_t *out,size_t cap) {
+#ifdef __APPLE__
+    struct utsname version;
+    if (uname(&version)) return 0;
+    size_t n=strlen(version.release);
+    if (n>cap) return 0;
+    memcpy(out,version.release,n);
+    return (uint32_t)n;
+#else
+    (void)out;
+    (void)cap;
+    return 0;
+#endif
+}
+
 static Stage *armed;
 static Stage *stage(uint64_t h) { return (Stage *)(uintptr_t)h; }
 
@@ -53,19 +70,54 @@ uint32_t pc_update_bundled(void) {
     wchar_t path[32768];
     DWORD n = GetModuleFileNameW(NULL, path, 32768);
     if (!n || n >= 32768) return 0;
-    wchar_t *base = wcsstr(path, L"\\resources\\blood-frontend\\");
+    const wchar_t marker[]=L"\\resources\\blood-frontend\\";
+    wchar_t *base=NULL;
+    for (wchar_t *p=path;*p;p++) {
+        if (!_wcsnicmp(p,marker,sizeof marker/sizeof *marker-1)) {base=p;break;}
+    }
     if (!base) return 0;
     wcscpy(base, L"\\resources\\app.asar");
     DWORD attrs = GetFileAttributesW(path);
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
 }
 
+// Only remove our tagged installers after a full day. Never touch
+// untagged temp files, directories or reparse points.
+#define INSTALL_PREFIX L"poracode-update-"
+static void sweep_installers(const wchar_t *tmp) {
+    wchar_t path[32768];
+    swprintf(path,32768,L"%ls" INSTALL_PREFIX L"*.exe",tmp);
+    WIN32_FIND_DATAW entry;
+    HANDLE scan=FindFirstFileW(path,&entry);
+    if (scan==INVALID_HANDLE_VALUE) return;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    uint64_t ticks=((uint64_t)now.dwHighDateTime<<32)|now.dwLowDateTime;
+    do {
+        const wchar_t *id=entry.cFileName+wcslen(INSTALL_PREFIX);
+        FILETIME time=entry.ftLastWriteTime;
+        uint64_t written=((uint64_t)time.dwHighDateTime<<32)|time.dwLowDateTime;
+        if (!(entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) &&
+            !wcsncmp(entry.cFileName,INSTALL_PREFIX,wcslen(INSTALL_PREFIX)) &&
+            wcsspn(id,L"0123456789abcdef")==32 && !wcscmp(id+32,L".exe") &&
+            written<ticks && ticks-written>UINT64_C(864000000000)) {
+            swprintf(path,32768,L"%ls%ls",tmp,entry.cFileName);
+            DeleteFileW(path);
+        }
+    } while (FindNextFileW(scan,&entry));
+    FindClose(scan);
+}
+
 static int open_file(Stage *s) {
+    if (!s->test && !pc_update_bundled()) return 0;
     wchar_t tmp[32768];
     DWORD n = GetTempPathW(32768, tmp);
     unsigned char id[16];
     if (!n || n > 32600 || BCryptGenRandom(NULL,id,sizeof id,BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0) return 0;
+    if (!s->test) sweep_installers(tmp);
     wcscpy(s->path,tmp);
+    wcscat(s->path,INSTALL_PREFIX);
+    n+=(DWORD)wcslen(INSTALL_PREFIX);
     for (int i=0;i<16;i++) swprintf(s->path+n+2*i,3,L"%02x",(unsigned)id[i]);
     wcscat(s->path,L".exe");
     HANDLE f=CreateFileW(s->path,GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ,NULL,CREATE_NEW,
@@ -218,6 +270,16 @@ static int apply(Stage *s,int restart) {
         posix_spawnattr_setpgroup(&attr,0);
         ok=posix_spawn(&pid,args[0],NULL,&attr,args,environ)==0;
         posix_spawnattr_destroy(&attr);
+#ifdef __APPLE__
+        // open exits after LaunchServices accepts or rejects the request.
+        // On Linux the spawned process is the app itself.
+        if (ok) {
+            int status;
+            pid_t waited;
+            do {waited=waitpid(pid,&status,0);} while (waited<0 && errno==EINTR);
+            ok=waited==pid && WIFEXITED(status) && WEXITSTATUS(status)==0;
+        }
+#endif
     }
     if (!ok) {
         // If even rollback fails, retain the previous installation for recovery.
@@ -232,7 +294,7 @@ uint64_t pc_update_open(uint32_t test) {
     Stage *s=calloc(1,sizeof *s);
     if (!s) return 0;
     s->test=test!=0;
-    if ((!s->test && !pc_update_bundled()) || !open_file(s)) {free(s); return 0;}
+    if (!open_file(s)) {free(s); return 0;}
     return (uintptr_t)s;
 }
 
@@ -244,9 +306,9 @@ uint32_t pc_update_write(uint64_t h,const uint8_t *bytes,size_t n) {
 // Rehash the actual staged file before install; never trust a persisted flag.
 uint32_t pc_update_verify(uint64_t h,uint8_t *out,size_t cap) {
     Stage *s=stage(h);
-    if (!s || cap!=64 || fflush(s->file) || fseek(s->file,0,SEEK_SET)) return 0;
+    if (!s || cap!=64 || fseek(s->file,0,SEEK_SET)) return 0;
     int ok=1;
-    uint8_t buf[65536];
+
 #ifdef _WIN32
     BCRYPT_ALG_HANDLE alg=NULL;
     BCRYPT_HASH_HANDLE hash=NULL;
@@ -264,8 +326,9 @@ uint32_t pc_update_verify(uint64_t h,uint8_t *out,size_t cap) {
     ok=hash && EVP_DigestInit_ex(hash,EVP_sha512(),NULL);
 #endif
 #endif
+    uint8_t *buf=malloc(65536);
     size_t n;
-    while (ok && (n=fread(buf,1,sizeof buf,s->file))) {
+    while (ok && buf && (n=fread(buf,1,65536,s->file))) {
 #ifdef _WIN32
         ok=BCryptHashData(hash,buf,(ULONG)n,0)>=0;
 #elif defined(__APPLE__)
@@ -274,7 +337,8 @@ uint32_t pc_update_verify(uint64_t h,uint8_t *out,size_t cap) {
         ok=EVP_DigestUpdate(hash,buf,n);
 #endif
     }
-    ok=ok && feof(s->file) && !ferror(s->file);
+    ok=ok && buf && feof(s->file) && !ferror(s->file);
+    free(buf);
 #ifdef _WIN32
     ok=ok && BCryptFinishHash(hash,out,64,0)>=0;
     if (ok && !s->prepared) memcpy(s->digest,out,64);

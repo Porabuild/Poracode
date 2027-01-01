@@ -153,7 +153,7 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
         let remote_active=s.page==.Settings && s.directory.active=="remoteAccess"
         let settings_active=s.page==.Settings && !remote_active
         let fixed=if s.surface==.Desktop {342.0f32} else {318.0f32}
-        if s.updates.visible() {fixed+=36.0}
+        if s.surface==.Desktop && s.updates.visible() {fixed+=36.0}
         let height=std.f32.max(0.0,v.height()-fixed).to_i64()
         let budget=state.rail_budget(state.RailInput {
             middle:.Some(height),threads:s.connection.workspace.threads.len(),
@@ -185,7 +185,10 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
         // The middle block ends with 8px padding and an 8px gap.
         v.spacer("middle-end",.Hug,.Fixed(12.0))
         sidebar_footer_edge(s,mut v,t,2.0,SIDE_PAD)
-        sidebar_update(s,mut v,t,true,side)
+        if s.surface==.Desktop && s.updates.visible() {
+            sidebar_update(s,mut v,t,true,side)
+            v.spacer("update-gap",.Fixed(1.0),.Fixed(0.0))
+        }
         rail_button(s,mut v,"settings",.Settings,t,.Settings,RailAppearance {active:settings_active})
         v.spacer("footer-gap",.Fixed(1.0),.Fixed(0.0))
         let reveal=if v.width()<890.0 {Msg.ExpandRail} else {Msg.Sidebar}
@@ -277,7 +280,6 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         }
         v.spacer("footer-margin",.Hug,.Fixed(if s.usage_rail.visible {SIDE_SECTION_GAP-8.0} else {SIDE_SECTION_GAP}))
         sidebar_footer_edge(s, mut v, t)
-        sidebar_update(s,mut v,t,false,width-32.0)
         let entry=sidebar_entry(s,ActionStyle {})
         let actions=chrome_row_theme(s,t,true)
         let short=v.height()<500.0
@@ -287,7 +289,12 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         }
         workspace_switcher(s, mut v, false)
         if s.workspaces.filter.names.len()>1 {v.spacer("workspace-gap",.Hug,.Fixed(margin))}
-        let room=std.f32.max(1.0,std.f32.floor((v.height()-(if s.updates.visible() {377.0} else {341.0}))/36.0)).to_u64()
+        let updating=s.surface==.Desktop && s.updates.visible()
+        if updating {
+            sidebar_update(s,mut v,t,false,width-32.0)
+            v.spacer("update-gap",.Hug,.Fixed(margin))
+        }
+        let room=std.f32.max(1.0,std.f32.floor((v.height()-(if updating {377.0} else {341.0}))/36.0)).to_u64()
         release_link(s,mut v,false)
         if s.releases.visible() {v.spacer("release-gap",.Hug,.Fixed(margin))}
         pinned_links(s,mut v,false,room)
@@ -325,7 +332,8 @@ priv fn compact_footer(s:Model,mut v:ui.View<Msg>,width:f32,forced:bool,floating
     let remote_active=s.page==.Settings && s.directory.active=="remoteAccess"
     let settings_active=s.page==.Settings && !remote_active
     let slots=std.f32.floor(std.f32.max(0.0,width+gap)/(side+gap)).to_u64()
-    let reserved=3u64+(if forced {0u64} else {1u64})+(if show_remote {1u64} else {0u64})+
+    let updating=s.surface==.Desktop && s.updates.visible()
+    let reserved=3u64+(if updating {1u64} else {0u64})+(if forced {0u64} else {1u64})+(if show_remote {1u64} else {0u64})+
         (if s.workspaces.filter.names.len()>1 {1u64} else {0u64})+
         (if s.releases.visible() {1u64} else {0u64})
     let room=slots.saturating_sub(reserved)
@@ -334,6 +342,7 @@ priv fn compact_footer(s:Model,mut v:ui.View<Msg>,width:f32,forced:bool,floating
             width:side,height:side,glyph:16.0,inset:0.0,icon:.Some(.PanelLeftClose),label:false,center:true,muted:true
         },true,if floating {.Dismiss} else {.Sidebar})
         workspace_switcher(s,mut v,true)
+        if updating {sidebar_update(s,mut v,t,true,side)}
         release_link(s,mut v,true)
         pinned_links(s,mut v,true,room)
         rail_button(s,mut v,"settings",.Settings,t,.Settings,RailAppearance {active:settings_active})

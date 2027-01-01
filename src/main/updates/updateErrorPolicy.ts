@@ -2,7 +2,7 @@ import type { PoracodeChannel } from "@/shared/channel";
 import type { PoracodeDiagnosticTags } from "@/shared/diagnostics/sentryPrivacy";
 import { buildErrorCauseTags, type ErrorCauseTags } from "@/shared/diagnostics/errorCause";
 
-export type UpdateOperation = "check" | "download";
+export type UpdateOperation = "check" | "download" | "install";
 
 export type UpdateFailureKind =
   | "transient-network"

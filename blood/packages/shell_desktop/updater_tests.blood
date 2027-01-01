@@ -107,5 +107,49 @@ test "updater local UPDATE_SERVER_URL retries a 503, streams progress and stages
             }
         }
         assert available && downloaded
+        let previous=stage.handle
+        for _attempt in 0..2 {
+            assert check_release(feed,stream,mut stage)=="update.operationFailed"
+            assert stage.handle==previous && stage.version=="9999.0.0" && verified_stage(stage.handle,stage.digest)
+        }
+        let jobs=std.sync.Channel.new<str>(2)
+        defer {std.sync.Channel.release(move jobs)}
+        assert jobs.try_send("download").is_ok() && jobs.try_send("unknown").is_ok()
+        jobs.close()
+        while stream.out.try_recv() is .Ok(_) {}
+        update_worker(unbundled,jobs,stream)
+        assert stream.out.len()==0
+    }
+}
+
+test "updater enforces Darwin release floors and rejects malformed minimum versions" {
+    let yaml="version: 3.0.0\nfiles:\n  - url: App-arm64.zip\n    sha512: $ABC_SHA512\n    size: 3\nminimumSystemVersion: '22.0.0'\n"
+    let .Some(asset)=read_manifest(yaml,"darwin","arm64") else {assert false;return}
+    assert asset.minimum_system=="22.0.0"
+    assert supported_system(asset.minimum_system,"22.0.0") && supported_system(asset.minimum_system,"23.0.0")
+    assert !supported_system(asset.minimum_system,"21.9.9")
+    assert read_manifest(yaml.replace("22.0.0","22.0"),"darwin","arm64").is_none()
+    if std.os.target() is .MacOs {
+        provide {UpdateFiles} {
+            let buffer=[0u8;256]
+            let n=UpdateFiles.os_release(mut buffer).to_u64()
+            assert n>0 && os_version(std.text.from_utf8_slice(buffer[0..n])?)
+        }
+    }
+}
+
+test "updater suppresses duplicate downloads while the standalone worker owns update_available" {
+    provide {std.sys.Host} {
+        let jobs=std.sync.Channel.new<str>(1)
+        defer {std.sync.Channel.release(move jobs)}
+        let u=state.UpdateState {phase:"update_available"}
+        let due=1u64
+        u.request("download")
+        assert !update_tick(mut u,mut due,1,jobs,false,true,false) && jobs.len()==0
+        u.request("download")
+        assert update_tick(mut u,mut due,2,jobs,true,true,false) && u.phase=="downloading"
+        u.request("download")
+        assert !update_tick(mut u,mut due,3,jobs,true,true,false)
+        jobs.close()
     }
 }

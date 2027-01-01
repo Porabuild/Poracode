@@ -56,6 +56,12 @@ priv fn check_release(source:UpdateSource,stream:UpdateStream,mut staged:StagedU
     if source.nightly && reply.status==404 {return ""}
     if reply.status!=200 {return update_failure(reply)}
     let .Some(asset)=read_manifest(reply.data,platform,source.arch) else {return "update.operationFailed"}
+    if !asset.minimum_system.is_empty() {
+        let bytes=[0u8;256]
+        let n=UpdateFiles.os_release(mut bytes).to_u64()
+        if n==0 || n>bytes.len() {return "update.operationFailed"}
+        if !supported_system(asset.minimum_system,std.text.from_utf8_slice(bytes[0..n])??"") {return ""}
+    }
     if !tag.is_empty() && asset.version!=tag {return "update.operationFailed"}
     let current=if staged.handle!=0 {staged.version} else {APP_VERSION}
     if !newer_release(asset.version,current,source.nightly) {return ""}
@@ -91,6 +97,7 @@ priv fn update_worker(source:UpdateSource,jobs:std.sync.Channel<str>,stream:Upda
             let _=update_send(stream,state.UpdateState {phase:"error",error_key:key})
             continue
         }
+        if job!="check" {continue}
         let error=check_release(source,stream,mut staged)
         if stopped(stream) {break}
         let result=if staged.handle!=0 {state.UpdateState {phase:"downloaded",version:staged.version.clone()}}
@@ -114,12 +121,14 @@ priv fn update_tick(mut u:state.UpdateState,mut due:u64,now:u64,jobs:std.sync.Ch
     let request=std.mem.replace(mut u.pending,"")
     if !scheduled && request.is_empty() {return false}
     if u.phase=="checking" || u.phase=="downloading" || u.phase=="installing" {return false}
+    if !delegated && u.phase=="update_available" {return false}
     if !request.is_empty() && request!=u.action() {return false}
     if request.is_empty() {request="check"}
     let sent=if delegated {(try std.sys.Stdio.write_out(managed_action(request))).is_ok()}
         else {!dry && jobs.try_send(request.clone()).is_ok()}
     if !sent {project_update(mut u,state.UpdateState {phase:"error",error_key:"update.operationFailed"})}
     else if request=="check" {project_update(mut u,state.UpdateState {phase:"checking"})}
+    else if request=="download" {u.phase="downloading"}
     else if request=="install" {u.phase="installing"}
     true
 }

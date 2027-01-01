@@ -113,6 +113,15 @@ pub fn UpdateState.byte_line(a:UpdateState)->str {
     if n>0 {update_bytes(n)} else {""}
 }
 
+pub fn UpdateState.progress_description(a:UpdateState,c:Catalog)->str {
+    let description=a.button(c)
+    for value in [a.progress_label(),a.byte_line()] {
+        if !value.is_empty() {description.push(" $value")}
+    }
+    if a.bytes_per_second>0 {description.push(" ${update_bytes(a.bytes_per_second)}/s")}
+    move description
+}
+
 pub fn UpdateState.action(a:UpdateState)->str {
     match a.phase {
         "checking"|"downloading"|"installing"=>""
@@ -131,7 +140,7 @@ pub fn UpdateState.button(a:UpdateState,c:Catalog)->str {
         "installing"=>c.text("Install update").to_owned()
         "checking"=>c.text("Checking…").to_owned()
         "update_available"=>c.text("Download").to_owned()
-        "downloaded"=>c.text("Install v{version}").to_owned().replace("{version}",a.version)
+        "downloaded"=>if a.version.is_empty() {c.text("Install update").to_owned()} else {c.text("Install v{version}").to_owned().replace("{version}",a.version)}
         "downloading"=>c.text("Downloading update").to_owned()
         _=>c.text("Check for updates").to_owned()
     }

@@ -5,6 +5,7 @@ priv struct UpdateAsset {
     name:str=""
     size:u64=0
     sha512:str=""
+    minimum_system:str=""
 }
 
 priv fn decimal_id(value:str)->bool {
@@ -133,6 +134,10 @@ priv fn read_manifest(text:str,platform:str,arch:str)->Option<UpdateAsset> {
             if files {
                 if seen {return .None}
                 seen=true
+            } else if platform=="darwin" && line.starts_with("minimumSystemVersion:") {
+                if !asset.minimum_system.is_empty() {return .None}
+                asset.minimum_system=release_scalar(line[21..line.len()].clone())
+                if !os_version(asset.minimum_system) {return .None}
             } else if line.starts_with("version:") {
                 if !asset.version.is_empty() {return .None}
                 asset.version=release_scalar(line[8..line.len()].clone())
@@ -160,4 +165,15 @@ priv fn read_manifest(text:str,platform:str,arch:str)->Option<UpdateAsset> {
     }
     if asset.version.is_empty() || asset.name.is_empty() || asset.sha512.is_empty() || asset.size==0 {return .None}
     .Some(move asset)
+}
+
+// The release generator writes Darwin kernel versions (macOS 13 = 22.0.0),
+// the same version space as electron-updater's os.release().
+priv fn os_version(value:str)->bool {
+    let .Some(ids)=release_ids(value) else {return false}
+    ids.len()==3 && !value.contains("+")
+}
+
+priv fn supported_system(minimum:str,current:str)->bool {
+    os_version(current) && !newer_release(minimum,current,false)
 }

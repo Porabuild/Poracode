@@ -6,7 +6,7 @@ priv fn update_progress(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f3
     let bytes=u.byte_line()
     let pct=u.progress_label()
     v.col("update-progress",ui.Box {w:.Fill,gap:4.0}) {mut v=>
-        v.describe(0,"$label $pct $bytes")
+        v.describe(0,u.progress_description(s.catalog))
         v.row("status",ui.Box {align:.Center,gap:8.0}) {mut v=>
             if pct.is_empty() {pixel_loader(s,mut v,"loader",14.0,t.muted,label)}
             else {draw_icon(mut v,"download",.Download,14.0,t.muted,"")}
@@ -53,7 +53,7 @@ fn desktop_about(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     } else if s.surface==.Desktop {
         app_button(s,mut v,"act-0",u.button(s.catalog),t,poraui.Button {
             variant:if u.phase=="downloaded" {.Primary} else {.Secondary},size:.Sm,disabled:u.action().is_empty()
-        },.Options(.Update {action:u.action()}))
+        },.DesktopUpdate(u.action()))
     }
     v.end(card)
     let feedback=u.feedback(s.catalog)
@@ -81,20 +81,29 @@ fn sidebar_update(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,rail:bool,widt
     if s.surface!=.Desktop || !u.visible() {return}
     if u.phase=="downloading" {
         if rail {
-            let name="${u.button(s.catalog)} ${u.progress_label()} ${u.byte_line()}"
-            v.col("update-progress",ui.Box {w:.Fixed(width),h:.Fixed(width),align:.Center,justify:.Center}) {mut v=>
-                v.describe(0,name)
-                if u.total==0 {pixel_loader(s,mut v,"pending",14.0,t.muted,name)}
-                else {poraui.text(mut v,"percent",u.progress_label(),t,poraui.Text {size:11.0,muted:true})}
+            let name=u.progress_description(s.catalog)
+            let owner=v.scope_id().child("update-progress")
+            v.stack("update-progress",ui.Box {w:.Fixed(width),h:.Fixed(width)}) {mut v=>
+                v.describe(ui.READ_ONLY,name)
+                v.col("content",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {mut v=>
+                    if u.total==0 {pixel_loader(s,mut v,"pending",14.0,t.muted,name)}
+                    else {poraui.text(mut v,"percent",u.progress_label(),t,poraui.Text {size:11.0,muted:true})}
+                }
+                v.spacer("hit",.Fill,.Fill)
+                v.decorative()
+                poraui.hover_target(mut v,s.rail_caption.owner==owner) {event=>match event {
+                    .Enter(anchor)=>.RailHint(.Enter {owner,item:.InstallUpdate,anchor})
+                    .Leave=>.RailHint(.Leave {owner})
+                }}
             }
         } else {update_progress(s,mut v,t,width,false)}
         return
     }
     let label=u.button(s.catalog)
     if rail {
-        rail_button(s,mut v,"install-update",.InstallUpdate,t,.Options(.Update {action:"install"}))
+        rail_button(s,mut v,"install-update",.InstallUpdate,t,.DesktopUpdate("install"))
     } else {
         action(mut v,"install-update",label,label,t,sidebar_entry(s,ActionStyle {icon:.Some(.RefreshCw)}),
-            .Options(.Update {action:"install"}))
+            .DesktopUpdate("install"))
     }
 }

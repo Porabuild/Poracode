@@ -24,7 +24,8 @@ static int signed_bundle(const char *old,const char *next) {
         !SecStaticCodeCreateWithPath(installed,kSecCSDefaultFlags,&current) &&
         !SecCodeCopyDesignatedRequirement(current,kSecCSDefaultFlags,&requirement) &&
         !SecStaticCodeCreateWithPath(replacement,kSecCSDefaultFlags,&candidate) &&
-        !SecStaticCodeCheckValidity(candidate,kSecCSStrictValidate|kSecCSCheckAllArchitectures,requirement);
+        !SecStaticCodeCheckValidity(candidate,kSecCSStrictValidate|kSecCSCheckAllArchitectures|
+            kSecCSCheckNestedCode|kSecCSRestrictSymlinks,requirement);
     if (candidate) CFRelease(candidate);
     if (current) CFRelease(current);
     if (installed) CFRelease(installed);
@@ -51,7 +52,12 @@ typedef struct DeferredLink {
     char path[PATH_MAX],target[PATH_MAX];
 } DeferredLink;
 
-static int unpack(Stage *s,struct archive *a,DeferredLink **links) {
+static int ensure_directory(const char *path) {
+    struct stat st;
+    return !mkdir(path,0755) || (errno==EEXIST && !lstat(path,&st) && S_ISDIR(st.st_mode));
+}
+
+static int unpack_entries(Stage *s,struct archive *a,DeferredLink **links,char *buf) {
     uint64_t remaining=UINT64_C(4294967296);
     int rc,entries=0,link_count=0;
     struct archive_entry *entry;
@@ -68,13 +74,12 @@ static int unpack(Stage *s,struct archive *a,DeferredLink **links) {
         for (char *p=path+strlen(s->dir)+1;*p;p++) {
             if (*p!='/') continue;
             *p=0;
-            struct stat st;
-            if (mkdir(path,0755) && (errno!=EEXIST || lstat(path,&st) || !S_ISDIR(st.st_mode))) return 0;
+            if (!ensure_directory(path)) return 0;
             *p='/';
         }
         mode_t mode=archive_entry_mode(entry);
         if (S_ISDIR(mode)) {
-            if (mkdir(path,0755) && errno!=EEXIST) return 0;
+            if (!ensure_directory(path)) return 0;
         } else if (S_ISLNK(mode)) {
             const char *to=archive_entry_symlink(entry);
             if (!safe_relative(to) || strlen(to)>=PATH_MAX || ++link_count>4096) return 0;
@@ -87,9 +92,8 @@ static int unpack(Stage *s,struct archive *a,DeferredLink **links) {
         } else if (S_ISREG(mode)) {
             int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,mode&0111?0755:0644);
             if (fd<0) return 0;
-            char buf[65536];
             ssize_t len;
-            while ((len=archive_read_data(a,buf,sizeof buf))>0) {
+            while ((len=archive_read_data(a,buf,65536))>0) {
                 if ((uint64_t)len>remaining || write(fd,buf,len)!=len) {close(fd); return 0;}
                 remaining-=len;
             }
@@ -106,6 +110,14 @@ static int unpack(Stage *s,struct archive *a,DeferredLink **links) {
         if (!realpath(link->path,resolved) || strncmp(resolved,s->replacement,n) || resolved[n]!='/') return 0;
     }
     return 1;
+}
+
+static int unpack(Stage *s,struct archive *a,DeferredLink **links) {
+    char *buf=malloc(65536);
+    if (!buf) return 0;
+    int ok=unpack_entries(s,a,links,buf);
+    free(buf);
+    return ok;
 }
 
 // Do not turn a standalone installation into an Electron-only bundle.

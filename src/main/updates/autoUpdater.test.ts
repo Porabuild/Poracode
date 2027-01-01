@@ -10,7 +10,7 @@ const autoUpdaterMock = vi.hoisted(() => {
     forceDevUpdateConfig: false,
     allowPrerelease: false,
     channel: "",
-    checkForUpdates: vi.fn<() => Promise<void>>(),
+    checkForUpdates: vi.fn<() => Promise<void | null>>(),
     downloadUpdate: vi.fn<() => Promise<void>>(),
     on: vi.fn<(event: string, listener: (...args: unknown[]) => void) => void>(
       (event, listener) => {
@@ -71,6 +71,120 @@ describe("createAutoUpdaterController", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each(["check", "download"])("initializes before an early %s", async (action) => {
+    vi.stubEnv("UPDATE_SERVER_URL", "http://127.0.0.1:8000");
+    try {
+      const c = createAutoUpdaterController(vi.fn(), "nightly", false);
+      autoUpdaterMock.autoDownload = true;
+      autoUpdaterMock.allowPrerelease = false;
+      const task = action === "check" ? c.checkForUpdate() : c.startUpdateDownload();
+      expect(autoUpdaterMock.on).toHaveBeenCalledWith("error", expect.any(Function));
+      expect(autoUpdaterMock.setFeedURL).toHaveBeenCalledOnce();
+      expect(autoUpdaterMock.autoDownload).toBe(false);
+      expect(autoUpdaterMock.allowPrerelease).toBe(true);
+      c.initialize();
+      expect(autoUpdaterMock.setFeedURL).toHaveBeenCalledOnce();
+      await task;
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("settles an inactive updater and keeps a previous good stage", async () => {
+    autoUpdaterMock.checkForUpdates.mockResolvedValue(null);
+    const c = createAutoUpdaterController(vi.fn(), "stable", false);
+    await c.checkForUpdate();
+    expect(c.getStatus()).toEqual({ type: "error", messageKey: "update.operationFailed" });
+    autoUpdaterMock.emit("update-downloaded", { version: "3.0.0" });
+    await c.checkForUpdate();
+    expect(c.getStatus()).toEqual({ type: "downloaded", version: "3.0.0" });
+  });
+
+  it("normalizes invalid progress before any subscriber receives it", () => {
+    const c = createAutoUpdaterController(vi.fn(), "stable", false);
+    c.initialize();
+    for (const value of [Infinity, NaN, -1]) {
+      autoUpdaterMock.emit("download-progress", {
+        percent: value,
+        bytesPerSecond: value,
+        transferred: value,
+        total: 22.9,
+      });
+      expect(c.getStatus()).toEqual({
+        type: "downloading",
+        percent: 0,
+        bytesPerSecond: 0,
+        transferred: 0,
+        total: 22,
+      });
+    }
+  });
+
+  it.each(["throw", "reject", "restart", "event", "watchdog"])(
+    "rolls back a failed install (%s) and reports sanitized diagnostics",
+    async (mode) => {
+      const report = vi.fn<(error: unknown, tags?: Record<string, string>) => void>();
+      const rollback = vi.fn<() => void>();
+      const failure = new Error("private-path");
+      const c = createAutoUpdaterController(
+        vi.fn(),
+        "stable",
+        false,
+        report,
+        () => {
+          if (mode === "throw") throw failure;
+          if (mode === "reject") return Promise.reject(failure);
+          if (mode === "restart") return Promise.resolve();
+          return undefined;
+        },
+        rollback,
+      );
+      c.initialize();
+      autoUpdaterMock.emit("update-downloaded", { version: "2.3.4" });
+      if (mode === "restart")
+        autoUpdaterMock.quitAndInstall.mockImplementationOnce(() => {
+          throw failure;
+        });
+      c.installUpdate();
+      if (mode === "event") autoUpdaterMock.emit("error", failure);
+      await vi.advanceTimersByTimeAsync(30001);
+      expect(rollback).toHaveBeenCalledOnce();
+      expect(report).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ name: "UpdateDiagnosticError", operation: "install" }),
+        expect.objectContaining({ "event.origin": "updater.install.unexpected" }),
+      );
+      expect(JSON.stringify(report.mock.calls)).not.toContain("private-path");
+      expect(c.getStatus()).toEqual({ type: "error", messageKey: "update.operationFailed" });
+      await c.checkForUpdate();
+      expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("blocks overlapping actions and cancels a pending restart on manual quit", async () => {
+    const pending = Promise.withResolvers<void>();
+    const rollback = vi.fn<() => void>();
+    const c = createAutoUpdaterController(
+      vi.fn(),
+      "stable",
+      false,
+      vi.fn(),
+      () => pending.promise,
+      rollback,
+    );
+    c.initialize();
+    c.installUpdate();
+    await c.checkForUpdate();
+    await c.startUpdateDownload();
+    c.onBeforeQuit!();
+    pending.resolve();
+    c.installUpdate();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(autoUpdaterMock.quitAndInstall).not.toHaveBeenCalled();
+    expect(autoUpdaterMock.checkForUpdates).not.toHaveBeenCalled();
+    expect(autoUpdaterMock.downloadUpdate).not.toHaveBeenCalled();
+    expect(rollback).not.toHaveBeenCalled();
   });
 
   it("waits exactly once for the delegated window to close", async () => {

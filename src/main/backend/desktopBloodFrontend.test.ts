@@ -1271,14 +1271,16 @@ setTimeout(() => process.exit(2), 40);
     });
   });
 
-  it("delivers bootstrap pairingUrl privately over stdin before ready and never in argv or env", async () => {
-    const dir = createTempDir("bf-bootstrap-");
-    stageBundle(dir);
-    const stdinLog = join(dir, "stdin.log");
-    const stubScript = join(dir, "stub-bootstrap.cjs");
-    writeFileSync(
-      stubScript,
-      `
+  it.each([false, true])(
+    "delivers private bootstrap and ignores invalid optional status (invalid=%s)",
+    async (invalid) => {
+      const dir = createTempDir("bf-bootstrap-");
+      stageBundle(dir);
+      const stdinLog = join(dir, "stdin.log");
+      const stubScript = join(dir, "stub-bootstrap.cjs");
+      writeFileSync(
+        stubScript,
+        `
 const fs = require("node:fs");
 const readline = require("node:readline");
 const rl = readline.createInterface({ input: process.stdin });
@@ -1301,77 +1303,86 @@ rl.on("close",()=>process.exit(0));
 process.on("SIGTERM", () => process.exit(0));
 setInterval(() => {}, 10000);
 `,
-      "utf8",
-    );
+        "utf8",
+      );
 
-    const pairingUrl = "http://127.0.0.1:43210/#token=private-single-use-secret";
-    const { spawner, calls } = createNodeStubSpawner(stubScript);
-    const controller = await resolveDesktopBloodFrontend({
-      resourcesDir: dir,
-      savedBloodFrontend: true,
-      env: {},
-      execHello: validHelloReply(),
-      spawnProcess: spawner,
-    });
+      const pairingUrl = "http://127.0.0.1:43210/#token=private-single-use-secret";
+      const { spawner, calls } = createNodeStubSpawner(stubScript);
+      const controller = await resolveDesktopBloodFrontend({
+        resourcesDir: dir,
+        savedBloodFrontend: true,
+        env: {},
+        execHello: validHelloReply(),
+        spawnProcess: spawner,
+      });
 
-    const actions: string[] = [];
-    const status = { type: "checking" } as const;
-    const result = await controller.launch({
-      appVersion: "2.0.0",
-      getUpdateStatus: () => status,
-      onUpdateAction: (action) => actions.push(action),
-      ownerLease: createFakeLease(),
-      rootDir: "/tmp/poracode-root",
-      channel: "nightly",
-      pairingUrl,
-    });
+      const actions: string[] = [];
+      const status = invalid
+        ? ({
+            type: "downloading",
+            percent: 20,
+            bytesPerSecond: Infinity,
+            total: -1,
+            transferred: 1.3,
+          } as const)
+        : ({ type: "checking" } as const);
+      const result = await controller.launch({
+        appVersion: "2.0.0",
+        getUpdateStatus: () => status,
+        onUpdateAction: (action) => actions.push(action),
+        ownerLease: createFakeLease(),
+        rootDir: "/tmp/poracode-root",
+        channel: "nightly",
+        pairingUrl,
+      });
 
-    expect(result.launched).toBe(true);
-    expect(controller.isActive).toBe(true);
+      expect(result.launched).toBe(true);
+      expect(controller.isActive).toBe(true);
 
-    // pairingUrl must NEVER leak into argv or environment variables.
-    expect(calls).toHaveLength(1);
-    expect(calls[0]!.args.join(" ")).not.toContain("private-single-use-secret");
-    expect(calls[0]!.args.join(" ")).not.toContain("127.0.0.1:43210");
-    expect(JSON.stringify(calls[0]!.env ?? {})).not.toContain("private-single-use-secret");
-    expect(JSON.stringify(calls[0]!.env ?? {})).not.toContain("127.0.0.1:43210");
+      // pairingUrl must NEVER leak into argv or environment variables.
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.args.join(" ")).not.toContain("private-single-use-secret");
+      expect(calls[0]!.args.join(" ")).not.toContain("127.0.0.1:43210");
+      expect(JSON.stringify(calls[0]!.env ?? {})).not.toContain("private-single-use-secret");
+      expect(JSON.stringify(calls[0]!.env ?? {})).not.toContain("127.0.0.1:43210");
 
-    // stdin stays open after bootstrap so subsequent focus commands arrive cleanly.
-    const progress = {
-      type: "downloading",
-      percent: 50,
-      bytesPerSecond: 10,
-      transferred: 50,
-      total: 100,
-    } as const;
-    controller.sendUpdateStatus(progress);
-    expect(controller.focus()).toBe(true);
-    await vi.waitFor(() => {
-      expect(actions).toEqual(["check", "download", "install"]);
-      const lines = readFileSync(stdinLog, "utf8").trim().split("\n");
-      expect(lines).toEqual([
-        JSON.stringify({
-          type: "bootstrap",
-          protocolVersion: 1,
-          appVersion: "2.0.0",
-          channel: "nightly",
-          updateStatus: status,
-          experimentalRuntime: {
-            frontendAvailable: true,
-            activeFrontend: "blood",
-            requestedFrontend: "blood",
-            frontendEnvironmentOverride: false,
-            frontendVersion: "0.4.0",
-          },
-          pairingUrl,
-        }),
-        JSON.stringify({ type: "updateStatus", status: progress }),
-        JSON.stringify({ type: "focus" }),
-      ]);
-    });
+      // stdin stays open after bootstrap so subsequent focus commands arrive cleanly.
+      const progress = {
+        type: "downloading",
+        percent: 50,
+        bytesPerSecond: 10,
+        transferred: 50,
+        total: 100,
+      } as const;
+      controller.sendUpdateStatus(progress);
+      expect(controller.focus()).toBe(true);
+      await vi.waitFor(() => {
+        expect(actions).toEqual(["check", "download", "install"]);
+        const lines = readFileSync(stdinLog, "utf8").trim().split("\n");
+        expect(lines).toEqual([
+          JSON.stringify({
+            type: "bootstrap",
+            protocolVersion: 1,
+            appVersion: "2.0.0",
+            channel: "nightly",
+            ...(invalid ? {} : { updateStatus: status }),
+            experimentalRuntime: {
+              frontendAvailable: true,
+              activeFrontend: "blood",
+              requestedFrontend: "blood",
+              frontendEnvironmentOverride: false,
+              frontendVersion: "0.4.0",
+            },
+            pairingUrl,
+          }),
+          JSON.stringify({ type: "updateStatus", status: progress }),
+          JSON.stringify({ type: "focus" }),
+        ]);
+      });
 
-    await controller.dispose();
-  });
+      await controller.dispose();
+    },
+  );
 
   it.each([
     "https://example.com/#token=x",

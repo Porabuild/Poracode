@@ -38,3 +38,31 @@ it("allows only exact action messages", () => {
     bloodFrontendUpdateActionSchema.safeParse({ type: "updateAction", action: "quit" }).success,
   ).toBe(false);
 });
+
+it("rejects progress numbers which cannot be projected by the native client", () => {
+  const valid = {
+    type: "downloading",
+    percent: 2.4,
+    bytesPerSecond: 1.5,
+    transferred: 1,
+    total: 42,
+  };
+  for (const invalid of [
+    { percent: NaN },
+    { bytesPerSecond: Infinity },
+    { bytesPerSecond: -1 },
+    { transferred: -1 },
+    { transferred: 1.25 },
+    { total: 2.5 },
+  ]) {
+    expect(
+      bloodFrontendCommandSchema.safeParse({
+        type: "updateStatus",
+        status: { ...valid, ...invalid },
+      }).success,
+    ).toBe(false);
+  }
+  expect(
+    bloodFrontendCommandSchema.safeParse({ type: "updateStatus", status: valid }).success,
+  ).toBe(true);
+});

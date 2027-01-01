@@ -135,7 +135,10 @@ priv fn inset_frost(s:Model,mut v:ui.View<Msg>,spec:poraui.Popover) {
 /// hit areas even at the bottom of the window, where the trigger and the
 /// overlay can have different vertical centers.
 fn sidebar_tooltip(s:Model,mut v:ui.View<Msg>,key:str,anchor:ui.Rect,t:poraui.theme.Theme) {
-    let message=s.catalog.text(key)
+    sidebar_tooltip_text(s,mut v,s.catalog.text(key).to_owned(),anchor,t)
+}
+
+fn sidebar_tooltip_text(s:Model,mut v:ui.View<Msg>,message:str,anchor:ui.Rect,t:poraui.theme.Theme) {
     if message.is_empty() {return}
     let m=s.appearance_ui.css.view().metrics
     let label=m.tooltip_label

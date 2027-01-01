@@ -106,6 +106,23 @@ describe("launchManagedBloodFrontend", () => {
     expect(updater.startUpdateDownload).toHaveBeenCalledOnce();
     expect(updater.installUpdate).toHaveBeenCalledOnce();
 
+    const { desktopApp } = await import("./desktopAppState");
+    const previous = desktopApp.bloodFrontend;
+    const sendUpdateStatus = vi.fn<(status: unknown) => void>();
+    try {
+      desktopApp.bloodFrontend = { sendUpdateStatus } as unknown as typeof previous;
+      updater.checkForUpdate.mockRejectedValueOnce(new Error("load failed"));
+      options.onUpdateAction!("check");
+      await vi.waitFor(() =>
+        expect(sendUpdateStatus).toHaveBeenCalledWith({
+          type: "error",
+          messageKey: "update.operationFailed",
+        }),
+      );
+    } finally {
+      desktopApp.bloodFrontend = previous;
+    }
+
     // Verify wired fallback routes pre-ready vs post-ready to the right Electron window action.
     const onFallback = launch.mock.calls[0]![0].onFallback!;
     onFallback({
@@ -293,5 +310,45 @@ it("joins delegated retirement before an update", async () => {
   } finally {
     desktopApp.bloodFrontend = previous;
     desktopApp.isQuitting = quitting;
+  }
+});
+
+it("recovers a visible Electron fallback when install fails after delegated retirement", async () => {
+  const { desktopApp } = await import("./desktopAppState");
+  const { restoreDesktopAfterFailedInstall } = await import("./desktopAppReady");
+  const previous = desktopApp.bloodFrontend;
+  const quitting = desktopApp.isQuitting;
+  const show = vi.fn<() => void>();
+  try {
+    desktopApp.bloodFrontend = { dispose: async () => {} } as typeof previous;
+    await prepareDesktopUpdate();
+    restoreDesktopAfterFailedInstall(show);
+    expect(desktopApp.isQuitting).toBe(false);
+    expect(show).toHaveBeenCalledOnce();
+  } finally {
+    desktopApp.bloodFrontend = previous;
+    desktopApp.isQuitting = quitting;
+  }
+});
+
+it("refreshes the tray on entering a download but only streams subsequent ticks to Blood", async () => {
+  const { desktopApp } = await import("./desktopAppState");
+  const { desktopUpdateProjection } = await import("./desktopAppReady");
+  const previous = desktopApp.bloodFrontend;
+  const tray = desktopApp.tray;
+  const refreshMenu = vi.fn<() => void>();
+  const sendUpdateStatus = vi.fn<(status: unknown) => void>();
+  try {
+    desktopApp.tray = { refreshMenu } as unknown as typeof tray;
+    desktopApp.bloodFrontend = { sendUpdateStatus } as unknown as typeof previous;
+    const send = desktopUpdateProjection();
+    send({ type: "update-available", version: "3.0.0" });
+    for (const percent of [0, 20, 40])
+      send({ type: "downloading", percent, total: 100, transferred: percent, bytesPerSecond: 1 });
+    expect(refreshMenu).toHaveBeenCalledTimes(2);
+    expect(sendUpdateStatus).toHaveBeenCalledTimes(4);
+  } finally {
+    desktopApp.bloodFrontend = previous;
+    desktopApp.tray = tray;
   }
 });
