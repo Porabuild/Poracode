@@ -484,7 +484,7 @@ pub fn pr_flow_thread_menu_entries(s: Model, thread_id: str) -> Vec<MenuEntry> {
     let list = protocol.pr_flow_thread_list_model(links, project_id, current_repo, active_pr,
         protocol.PrFlowThreadListOptions { expanded: true, has_link_pr: true })
     let busy = s.pr_flow.view().control.busy
-    let preferred = preferred_pr_merge_method(s) ?? protocol.PrMergeMethod.Squash
+    let preferred = preferred_pr_merge_method(s)
     for idx in 0..list.rows.len() {
         let row = list.rows[idx]
         let source = pr_flow_detail_source_for_link(s, row.link)
@@ -494,12 +494,7 @@ pub fn pr_flow_thread_menu_entries(s: Model, thread_id: str) -> Vec<MenuEntry> {
         if source is .Some(src) && !src.capabilities.merge_methods.is_empty() {
             methods_set = true
             for m in src.capabilities.merge_methods {
-                match m {
-                    "merge" => methods.push(.Merge)
-                    "squash" => methods.push(.Squash)
-                    "rebase" => methods.push(.Rebase)
-                    _ => ()
-                }
+                if protocol.PrMergeMethod.parse(m) is .Some(method) { methods.push(method) }
             }
         }
         let ctx = protocol.PrFlowThreadMenuContext {

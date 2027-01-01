@@ -7,9 +7,14 @@ test "Windows settings search includes shell controls and invalidates the direct
     d.refresh(c, catalog, true)
     assert !settings_search_ids(d, "powershell").contains("terminal")
     assert !hit_anchors(d.matches).contains("terminal.windowsShell")
-    d.refresh(c, catalog, true, true)
-    assert settings_search_ids(d, "powershell", true).contains("terminal")
+    d.refresh(c, catalog, true, .Some(true))
+    assert settings_search_ids(d, "powershell").contains("terminal")
     assert hit_anchors(d.matches).contains("terminal.windowsShell")
+    let generation = d.generation
     d.refresh(c, catalog, true)
+    assert d.windows && d.generation == generation
+    d.refresh(c, catalog, false)
+    assert d.windows && hit_anchors(d.matches).contains("terminal.windowsShell")
+    d.refresh(c, catalog, false, .Some(false))
     assert !hit_anchors(d.matches).contains("terminal.windowsShell")
 }

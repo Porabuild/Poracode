@@ -46,13 +46,21 @@ fn Model.open_chat(mut s: Model, at: u64) {
     s.terminal_hub_sync_scope()
 }
 
+pub fn Model.settings_windows_host(s: Model) -> bool {
+    if s.surface == .Browser || s.remote_session {
+        return s.connection.descriptor is .Some(host) && host.platform == "win32"
+    }
+    s.platform == "win32"
+}
+
 pub fn Model.open_search_palette(mut s: Model, origin: str) {
     s.navigation.palette.open(origin)
     s.navigation.menu = .Search
     s.search_ui.owner=.Some(state.CatalogAuthority.capture(s.connection))
     s.search_ui.origin=s.keys.focus
     s.search_ui.commands=eligible_commands(s,s.keys.focus)
-    s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed,s.platform=="win32")
+    let windows = s.settings_windows_host()
+    s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed,.Some(windows))
     let excluded: Vec<str> = []
     for project in s.connection.workspace.projects {
         if protocol.parse_project_disabled(project.raw) {
@@ -65,7 +73,7 @@ pub fn Model.open_search_palette(mut s: Model, origin: str) {
     // source slot. Bind that slot to the actual host generation here so a
     // reconnect or re-pair invalidates its cached hits before the next read.
     let identity: Vec<str> = [
-        s.connection.host_id.clone(), "${s.connection.epoch}", s.connection.nonce.clone()
+        s.connection.host_id.clone(), "${s.connection.epoch}", s.connection.nonce.clone(), s.connection.endpoint.clone()
     ]
     s.navigation.conversation_search.sync_hosts([state.ConversationHostRegistration {
         token_fingerprint: std.json.encode(identity), excluded_projects: move excluded

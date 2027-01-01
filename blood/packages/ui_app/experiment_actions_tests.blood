@@ -71,6 +71,20 @@ test "candidate PR and merge start separate host operations for the selected can
         assert h.find("$cards/#1/merge-winner").is_none()
         let path = if merge { "$cards/#0/merge-winner/action" } else { "$cards/#1/top/create-pr/action" }
         assert h.click(path)
+        if merge {
+            assert !h.model.trials_ops.view().winner.active
+            h.redraw()
+            let _ = h.settle(90)
+            let panel = "surface/workspace/body/stage/merge-winner/place/panel"
+            assert h.click("$panel/actions/cancel/action")
+            assert !h.model.trials_ops.view().winner.active
+            h.redraw()
+            let _ = h.settle(90)
+            assert h.click(path)
+            h.redraw()
+            let _ = h.settle(90)
+            assert h.click("$panel/actions/confirm/action")
+        }
         let winner = h.model.trials_ops.view().winner
         assert winner.active && winner.phase == .ListingWorktrees && winner.experiment_id == "exp"
         if merge { assert winner.kind == .Merge && winner.winner_thread_id == "one" }
@@ -84,7 +98,7 @@ test "discard requires explicit confirmation of the displayed experiment revisio
     m.trials_draft_action(.AddCandidate { candidate: TrialDraftCandidate { id: "one" } })
     let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 900.0, true)
     h.redraw()
-    let button = "surface/workspace/body/stage/experiment-view/cards/card/#0/top/discard/action"
+    let button = "surface/workspace/body/stage/experiment-view/desktop-header/discard/action"
     assert h.click(button)
     assert !h.model.trials_ops.view().retire.busy()
     let stale = experiment_message(h.model, .Discard)
@@ -133,4 +147,134 @@ test "draft picker uses current model slots, rejects stale choices and localizes
     h.redraw()
     // Harness.speak replaces non-ASCII bytes, including the middle dot.
     assert pr_b8_decl_text(h, "$dock/header/summary") == "2 candidats · max 11 agents"
+}
+
+test "experiment drafts and finished errors are cleared after disconnect and capable host replacement" {
+    for disconnect in [true,false] {
+        let m = provide { std.sys.Host } { hub_test_model(.Desktop)? }
+        m.trials_draft_action(.AddCandidate { candidate: TrialDraftCandidate { id: "private" } })
+        m.trials_draft_action(.TogglePicker)
+        {
+            let ops = m.trials_ops.view_of_mut()
+            ops[0].draft_submitting = true
+            ops[0].judge.error = "private judge error"
+            ops[0].winner.error = "private winner error"
+            ops[0].retire.outcomes.push(state.TrialRetireOutcome { op_id: 1, error: "private retirement error" })
+        }
+        if disconnect { m.connection.phase = .Disconnected }
+        else { m.connection.host_id = "replacement" }
+        m.reconcile()
+        let ops = m.trials_ops.view()
+        assert !ops.hub.open && !ops.draft_active && !ops.draft_submitting
+        assert ops.draft_candidates.is_empty() && ops.picker_owner.is_none()
+        assert ops.judge.error.is_empty() && ops.winner.error.is_empty() && ops.retire.outcomes.is_empty()
+    }
+}
+
+test "decided experiments keep a single discard action and no winner merge" {
+    let m = provide { std.sys.Host } { hub_test_model(.Desktop)? }
+    m.trials.records[0].status = .Decided
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 900.0, true)
+    h.redraw()
+    let root = "surface/workspace/body/stage/experiment-view"
+    assert h.find("$root/cards/card/#0/merge-winner").is_none()
+    assert h.speak("$root/desktop-header/ai-judge/action").contains("dimmed")
+    assert h.click("$root/desktop-header/discard/action")
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.click("surface/workspace/body/stage/discard-experiment/place/panel/actions/confirm/action")
+    assert h.model.trials_ops.view().retire.operation_active("exp")
+}
+
+test "merge requires the exact confirmed winner and revision and cannot be replayed" {
+    let m = provide { std.sys.Host } { hub_test_model(.Desktop)? }
+    let cmds = ui.Cmds.new<Msg>()
+    let submit = experiment_message(m, .MergeWinner { thread: "one" })
+    m.on(submit.clone(), mut cmds)
+    assert !m.trials_ops.view().winner.active
+    let ask = experiment_message(m, .AskMergeWinner { thread: "one" })
+    m.on(ask, mut cmds)
+    assert m.trials_ops.view().hub.merge_revision == "r1"
+    m.trials.revision = "r2"
+    m.on(submit, mut cmds)
+    assert !m.trials_ops.view().winner.active
+    m.trials_draft_action(.Hub { id: "exp", revision: "r2", event: .MergeWinner { thread: "one" } })
+    assert !m.trials_ops.view().winner.active
+    m.trials_draft_action(.Hub { id: "exp", revision: "r2", event: .AskMergeWinner { thread: "one" } })
+    m.trials.records[0].crown = .Some(protocol.ExperimentCrown {
+        thread_id: "two", source: .User, created_at: "2026-07-14T00:00:00.000Z"
+    })
+    for thread in ["one","two"] {
+        m.trials_draft_action(.Hub { id: "exp", revision: "r2", event: .MergeWinner { thread: thread.clone() } })
+        assert !m.trials_ops.view().winner.active
+    }
+}
+
+test "experiment errors stay visible independently when blocked and destructive dialogs disappear" {
+    for merge in [false,true] {
+        let m = provide { std.sys.Host } { hub_test_model(.Desktop)? }
+        let event: ExperimentHubAction = if merge { .AskMergeWinner { thread: "one" } } else { .AskDiscard }
+        m.trials_draft_action(.Hub { id: "exp", revision: "r1", event })
+        let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 900.0, true)
+        let stage = "surface/workspace/body/stage"
+        let dialog = if merge { "merge-winner" } else { "discard-experiment" }
+        h.redraw()
+        assert h.find("$stage/$dialog/place/panel").is_some()
+        {
+            let ops = h.model.trials_ops.view_of_mut()
+            ops[0].judge.experiment_id = "exp"
+            ops[0].judge.error = "Judge failed"
+            ops[0].winner.experiment_id = "exp"
+            ops[0].winner.error = "Winner failed"
+            ops[0].hub.discard_op = 42
+            ops[0].retire.outcomes.push(state.TrialRetireOutcome {
+                op_id: 42, experiment_id: "exp", error: "Discard failed", finished: true
+            })
+        }
+        h.model.trials.loading = true
+        h.redraw()
+        assert h.find("$stage/$dialog/place/panel").is_none()
+        let root = "$stage/experiment-view"
+        assert pr_b8_decl_text(h,"$root/judge-error") == "Judge failed"
+        assert pr_b8_decl_text(h,"$root/winner-error") == "Winner failed"
+        assert pr_b8_decl_text(h,"$root/discard-error") == "Discard failed"
+        h.model.trials.loading = false
+        h.model.trials.records[0].status = .Decided
+        h.model.connection.phase = .Recovering
+        h.redraw()
+        assert pr_b8_decl_text(h,"$root/winner-error") == "Winner failed"
+        assert h.find("$stage/$dialog/place/panel").is_none()
+    }
+}
+
+test "retirement closes the hub only after confirmation for its own nonzero discard operation" {
+    let m = provide { std.sys.Host } { hub_test_model(.Desktop)? }
+    m.trials_draft_action(.Hub { id: "exp", revision: "r1", event: .AskDiscard })
+    m.trials_draft_action(.Hub { id: "exp", revision: "r1", event: .Discard })
+    assert m.trials_ops.view().hub.discard_op != 0
+    for _i in 0..2 {
+        let .Some(close) = m4c_lh_take(mut m, "thread-close") else { assert false; return }
+        assert m.connection.accept(close, 200, r#"{"ok":true}"#, "")
+    }
+    m.update_trials_ops()
+    let .Some(list) = m4c_lh_call(mut m, "gitListWorktrees")? else { assert false; return }
+    assert m.connection.accept(list, 500, r#"{"error":{"code":"git_unavailable","message":"git unavailable"}}"#, "")
+    m.update_trials_ops()
+    let .Some(remove) = m.trials_take_retire_intent() else { assert false; return }
+    assert remove.kind == .RemoveWorktrees
+    assert m.trials_complete_retire_intent(remove.id, true,
+        r#"{"candidates":[{"threadId":"one","branch":"exp/one","path":"/repo/one"},{"threadId":"two","branch":"exp/two","path":"/repo/two"}]}"#)
+    m.update_trials_ops()
+    let .Some(command) = m4c_lh_take(mut m, "experiment-command") else { assert false; return }
+    assert m.trials_ops.view().hub.open
+    assert m.connection.accept(command, 200, r#"{"ok":true,"revision":"r2"}"#, "")
+    m.update_trials_ops()
+    assert !m.trials_ops.view().hub.open && m.trials.record("exp").is_none()
+}
+
+test "trial PR language follows the catalog and leaves English at the default" {
+    assert trial_pr_language("en") == ""
+    assert trial_pr_language("fr") == "French"
+    assert trial_pr_language("pt-BR") == "Brazilian Portuguese"
+    assert trial_pr_language("unknown") == ""
 }

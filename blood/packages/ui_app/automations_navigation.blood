@@ -3,6 +3,7 @@ namespace ui_app
 pub fn Model.open_automations(mut s: Model) {
     s.news.device.record("view:schedules",s.news.now)
     if s.connection.phase!=.Live {return}
+    if s.page==.Settings {s.options_action(.Close)}
     s.close_navigation()
     if s.workflow.open {s.workflow_action(.Close)}
     s.composer.menu = .Closed

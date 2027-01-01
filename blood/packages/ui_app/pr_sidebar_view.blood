@@ -12,7 +12,7 @@ priv fn pr_sidebar_branches(s: Model) -> Vec<protocol.PrFlowBranchInfo> {
 
 priv fn pr_sidebar_readiness(s: Model, pr: protocol.PrData) -> protocol.PrReadiness {
     let sb = s.pr_flow.view().sidebar.view()
-    let preferred = if preferred_pr_merge_method(s) is .Some(method) { method.wire() } else { "" }
+    let preferred = preferred_pr_merge_method(s).wire()
     state.pr_flow_readiness(pr, sb.details, sb.source, preferred)
 }
 

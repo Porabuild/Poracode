@@ -2,6 +2,8 @@ namespace ui_app
 
 test "paired compact settings open Automations and welcome connects to Remote Environments" {
     let m = provide { std.sys.Host } { ready_model(.Browser)? }
+    m.page = .Home
+    m.mobile_history_activate(true)
     m.open_options("general", false)
     let h = poraui.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
     h.redraw()
@@ -9,7 +11,12 @@ test "paired compact settings open Automations and welcome connects to Remote En
     h.redraw()
     let .Some(index) = h.model.directory.host_pages.find_index { page => page.id == "schedules" } else { assert false; return }
     assert h.click("surface/settings/sidebar/host/option/#$index/open/action")
-    assert h.model.automations.open
+    assert h.model.automations.open && h.model.page != .Settings
+    assert h.model.mobile_route_snapshot().page == .Schedules
+    h.model.mobile_history_after_route()
+    h.model.mobile_action(.HistoryPop { has_marker: true, depth: 0, seq: 1 })
+    assert !h.model.automations.open
+    assert h.model.page == .Home && h.model.mobile_route_snapshot().page == .None
     let desktop = provide { std.sys.Host } { ready_model(.Desktop)? }
     desktop.managed = true
     desktop.welcome_gate_action(.StartFirstLaunch { local_backend: true })
@@ -49,13 +56,14 @@ test "thread reveal closes browser and conversation search binds remote owner an
     m.open_search_palette("keyboard")
     let host = m.navigation.conversation_search.hosts[0]
     let owner = std.json.Cursor.new(host.token_fingerprint).decode<Vec<str>>()?
-    assert owner == [m.connection.host_id.clone(), "${m.connection.epoch}", m.connection.nonce.clone()]
+    assert owner == [m.connection.host_id.clone(), "${m.connection.epoch}", m.connection.nonce.clone(), m.connection.endpoint.clone()]
     assert host.excluded_projects.contains("disabled") && host.excluded_projects.contains("upstream")
-    for change in ["nonce", "epoch", "host"] {
+    for change in ["nonce", "epoch", "host", "endpoint"] {
         m.navigation.conversation_search.hosts[0].entries = [state.ConversationSearchHit { title: "stale" }]
         if change == "nonce" { m.connection.nonce = "new-owner" }
         else if change == "epoch" { m.connection.epoch += 1 }
-        else { m.connection.host_id = "other" }
+        else if change == "host" { m.connection.host_id = "other" }
+        else { m.connection.endpoint = "https://other.test" }
         m.open_search_palette("keyboard")
         assert m.navigation.conversation_search.hosts[0].entries.is_empty()
     }
@@ -76,6 +84,8 @@ test "home machine badge toggles a breakdown and scope follows the current remot
             ops[0].env_ops.sessions.children = [state.EnvironmentScopeChildSession { connection_key: "vm" }]
         }
         let items = home_machine_items(m)
+        for item in items { assert home_machine_label(m,item.id) == .Some(item.label.clone()) }
+        assert home_machine_label(m,"missing").is_none()
         assert items.len() == 4 && items[0].remote && items[0].id == m.connection.host_id
         assert items[1].id == "mac" && items[1].label == "Studio" && items[1].status == "connecting"
         assert items[2].id == "other" && machine_select_option_disabled(items[2])
@@ -183,11 +193,43 @@ test "thread menu and PR sidebar honor merge preferences and strip the named rem
         let expected = if setting.is_empty() { "squash" } else { setting.clone() }
         assert menu[0].items[index].items[0].id == "pf:0:12:merge:$expected"
         let ready = pr_sidebar_readiness(m, protocol.PrData {})
-        assert ready.preferred == if setting.is_empty() { "merge" } else { setting.clone() }
+        assert ready.preferred == expected
     }
     m.git.repo.snapshot.branches = [
         protocol.Branch { name: "fork/team/main", selected: false, commit: "", remote: true, origin: "fork" },
         protocol.Branch { name: "foo/bar", selected: false, commit: "", remote: true, origin: "" }
     ]
     assert protocol.pr_flow_create_target_branches(pr_sidebar_branches(m), "topic", "") == ["team/main", "foo/bar"]
+}
+
+test "offline paired settings disable Automations without leaving Settings" {
+    let m = provide { std.sys.Host } { ready_model(.Browser)? }
+    m.open_options("general", false)
+    m.directory.paired = true
+    m.connection.phase = .Recovering
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
+    h.redraw()
+    let .Some(i) = h.model.directory.host_pages.find_index { page => page.id == "schedules" } else { assert false; return }
+    let path = "surface/settings/sidebar/host/option/#$i/open/action"
+    assert h.speak(path).contains("dimmed")
+    assert h.click(path)
+    assert h.model.page == .Settings && !h.model.automations.open
+}
+
+test "Windows settings follow the selected host across palette open and reconcile" {
+    for (surface, remote) in [(Surface.Desktop,false), (Surface.Desktop,true), (Surface.Browser,false)] {
+        let m = provide { std.sys.Host } { ready_model(surface)? }
+        m.platform = if remote || surface == .Browser { "darwin" } else { "win32" }
+        m.remote_session = remote
+        let .Some(host) = m.connection.descriptor.clone() else { assert false; return }
+        m.connection.descriptor = .Some(protocol.Environment { platform: "win32", ..host })
+        m.directory.query = "powershell"
+        m.open_search_palette("keyboard")
+        assert m.directory.windows
+        let generation = m.directory.generation
+        m.reconcile()
+        assert m.directory.windows && m.directory.generation == generation
+        assert m.directory.matches.any({ hit => hit.anchor == "terminal.windowsShell" })
+        assert state.settings_search_ids(m.directory, "powershell").contains("terminal")
+    }
 }

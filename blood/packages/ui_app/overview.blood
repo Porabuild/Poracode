@@ -178,12 +178,44 @@ fn home_machine_items(s: Model) -> Vec<MachineSelectItem> {
     move items
 }
 
+// The trigger only needs a label. Look up the selection first, then fall
+// back to the current host (or the first known machine while disconnected).
+priv fn home_machine_label(s: Model, selected: str) -> Option<str> {
+    let remote = s.surface == .Browser || s.remote_session
+    let current: view str = if remote { s.connection.host_id } else { "local" }
+    let first = selected.is_empty()
+    if !current.is_empty() && (first || selected == current) {
+        if !remote { return .Some(s.catalog.text("Local").to_owned()) }
+        if !s.connection.label.is_empty() { return .Some(s.connection.label.clone()) }
+        return .Some(s.catalog.text("Remote").to_owned())
+    }
+    if first {
+        for key in s.workspaces.server_labels.keys() {
+            if !key.is_empty() && s.workspaces.server_labels.get_cloned(key) is .Some(label) {
+                return .Some(state.sidebar_rows_machine_label(label))
+            }
+        }
+    } else if s.workspaces.server_labels.get_cloned(selected) is .Some(label) {
+        return .Some(state.sidebar_rows_machine_label(label))
+    }
+    for machine in s.archive_machines {
+        if machine.id.is_empty() || (remote && !current.is_empty() && machine.host_id == current) { continue }
+        if first || machine.id == selected { return .Some(machine.label.clone()) }
+    }
+    for server in s.host_remote_ops.view().env_ops.sessions.servers {
+        if !server.desktop_id.is_empty() && server.desktop_id == s.connection.host_id { continue }
+        let key = if server.connection_id.is_empty() { server.desktop_id } else { server.connection_id }
+        if !key.is_empty() && (first || selected == key) { return .Some(server.label.clone()) }
+    }
+    .None
+}
+
 fn home_machine_scope(s: Model, mut v: ui.View<Msg>, small: bool) {
-    let items = home_machine_items(s)
-    if items.is_empty() { return }
-    let selected = if items.any({ item => item.id == s.machine_scope_selected }) { s.machine_scope_selected.clone() }
-        else { items[0].id.clone() }
-    machine_select_trigger(s,mut v,"machine-scope",items,selected,small,.Mobile(.OpenConnections))
+    let selected = s.machine_scope_selected
+    let label = home_machine_label(s, selected)
+    if label.is_none() && !selected.is_empty() { label = home_machine_label(s, "") }
+    let .Some(shown) = label else { return }
+    machine_select_trigger(s,mut v,"machine-scope",[MachineSelectItem {label: shown}],"",small,.Mobile(.OpenConnections))
 }
 
 /// Hub for the desktop browser and the desktop Home destination. The phone

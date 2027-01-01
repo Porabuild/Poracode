@@ -19,7 +19,21 @@ pub struct ExperimentCardRow {
     pub stats_failed: bool = false
 }
 
+pub enum ExperimentHubAction {
+    Judge
+    Results
+    CreatePr { thread: str }
+    AskMergeWinner { thread: str }
+    CancelMergeWinner
+    MergeWinner { thread: str }
+    AskDiscard
+    CancelDiscard
+    Discard
+}
+
 pub struct ExperimentHubUi {
+    pub merge_revision: str = ""
+    pub merge_thread: str = ""
     pub owner: Option<state.CatalogAuthority> = .None
     pub discard_revision: str = ""
     pub discard_op: u64 = 0
@@ -35,6 +49,12 @@ pub struct ExperimentHubUi {
     pub judge_omitted_files: u64 = 0
     pub judge_winner_rationale: str = ""
     pub cards: Vec<ExperimentCardRow> = []
+}
+
+fn ExperimentHubUi.clear_confirmation(mut hub: ExperimentHubUi) {
+    hub.merge_revision = ""
+    hub.merge_thread = ""
+    hub.discard_revision = ""
 }
 
 pub fn experiment_hub_ui_new() -> ExperimentHubUi { ExperimentHubUi {} }
@@ -60,7 +80,7 @@ pub fn Model.experiment_hub_open(mut s: Model, hub: ExperimentHubUi) {
     ops[0].hub = hub.clone()
     ops[0].hub.open = true
     ops[0].hub.owner = .Some(state.CatalogAuthority.capture(s.connection))
-    ops[0].hub.discard_revision = ""
+    ops[0].hub.clear_confirmation()
     ops[0].hub.discard_op = 0
 }
 
@@ -100,8 +120,8 @@ priv fn experiment_message(s: Model, move event: ExperimentHubAction) -> Msg {
     })
 }
 
-priv fn experiment_card_view(s: Model, mut v: ui.View<Msg>, index: u64, card: ExperimentCardRow, busy: bool) {
-    let t = page_theme(s)
+priv fn experiment_card_view(s: Model, mut v: ui.View<Msg>, index: u64, card: ExperimentCardRow,
+    t: poraui.theme.Theme, busy: bool, winner_id: str) {
     let ops = s.trials_ops.view()
     let winner = ops.winner
     let current = winner.experiment_id == ops.hub.experiment_id
@@ -140,15 +160,11 @@ priv fn experiment_card_view(s: Model, mut v: ui.View<Msg>, index: u64, card: Ex
                     variant: .Tertiary, size: .Sm, disabled: busy
                 }, experiment_message(s, .CreatePr { thread: card.thread_id.clone() }))
             }
-            app_button(s, mut v, "discard", s.catalog.text("Discard"), t, poraui.Button {
-                variant: .Ghost, size: .Sm, disabled: busy
-            }, experiment_message(s, .AskDiscard))
         }
-        if s.trials.record(ops.hub.experiment_id) is .Some(record) && record.status == .Running &&
-            record.crown is .Some(crown) && crown.thread_id == card.thread_id {
+        if !winner_id.is_empty() && winner_id == card.thread_id {
             app_button(s, mut v, "merge-winner", s.catalog.text("Merge winner"), t, poraui.Button {
                 variant: .Primary, size: .Sm, disabled: busy
-            }, experiment_message(s, .MergeWinner { thread: card.thread_id.clone() }))
+            }, experiment_message(s, .AskMergeWinner { thread: card.thread_id.clone() }))
         }
         if card.stats_ready {
             let files = state.plural_text(s.catalog, "{0, plural, one {# file} other {# files}}", card.files)
@@ -163,8 +179,7 @@ priv fn experiment_card_view(s: Model, mut v: ui.View<Msg>, index: u64, card: Ex
     }
 }
 
-priv fn experiment_judge_panel(s: Model, mut v: ui.View<Msg>, hub: ExperimentHubUi) {
-    let t = page_theme(s)
+priv fn experiment_judge_panel(mut v: ui.View<Msg>, hub: ExperimentHubUi, t: poraui.theme.Theme, rationale: str) {
     v.col("judge", ui.Box {
         w: .Fill, gap: 6.0, pad: ui.Insets.all(10.0)
         style: v.style(ui.Style {
@@ -181,9 +196,9 @@ priv fn experiment_judge_panel(s: Model, mut v: ui.View<Msg>, hub: ExperimentHub
                 "${hub.judge_omitted_files} change files listed without contents",
                 t, poraui.Text { size: 12.0, muted: true, width: .Fill })
         }
-        if hub.saved_results_open && !hub.judge_winner_rationale.is_empty() {
+        if hub.saved_results_open && !rationale.is_empty() {
             v.scroll("winner-results", ui.Box { w: .Fill, max_h: 220.0 }) { mut v =>
-                poraui.text(mut v, "rationale", hub.judge_winner_rationale, t, poraui.Text {
+                poraui.text(mut v, "rationale", rationale, t, poraui.Text {
                     size: 12.0, width: .Fill
                 })
             }
@@ -191,19 +206,27 @@ priv fn experiment_judge_panel(s: Model, mut v: ui.View<Msg>, hub: ExperimentHub
     }
 }
 
+priv fn experiment_discard_button(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, blocked: bool) {
+    app_button(s, mut v, "discard", s.catalog.text("Discard experiment"), t, poraui.Button {
+        variant: .Ghost, size: .Sm, disabled: blocked
+    }, experiment_message(s, .AskDiscard))
+}
+
 pub fn experiment_view_hub(s: Model, mut v: ui.View<Msg>, width: f32) {
     let ops = s.trials_ops.view()
-    let hub = ops.hub.clone()
-    let running = false
-    if s.trials.record(hub.experiment_id) is .Some(record) {
-        running = record.status == .Running
-        if record.crown is .Some(crown) {
-            hub.has_saved_results = true
-            hub.judge_winner_rationale = crown.rationale.clone()
-        }
-    }
+    let hub = ops.hub
+    let record = s.trials.record(hub.experiment_id)
+    let running = record is .Some(row) && row.status == .Running
+    let has_results = hub.has_saved_results || (record is .Some(row) && row.crown.is_some())
+    let winner_id: view str = if running && record is .Some(row) && row.crown is .Some(crown) {
+        crown.thread_id
+    } else { "" }
+    let rationale: view str = if record is .Some(row) && row.crown is .Some(crown) {
+        crown.rationale
+    } else { hub.judge_winner_rationale }
     let judging = hub.judge_running || (ops.judge.active && ops.judge.experiment_id == hub.experiment_id)
-    let busy = !running || experiment_blocked(s)
+    let blocked = record.is_none() || experiment_blocked(s)
+    let busy = !running || blocked
     let t = page_theme(s)
     let small = compact(s.surface, v.width())
     v.col("experiment-view", ui.Box { w: .Fixed(width), gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
@@ -217,33 +240,47 @@ pub fn experiment_view_hub(s: Model, mut v: ui.View<Msg>, width: f32) {
             app_button(s, mut v, "ai-judge", label, t, poraui.Button {
                 variant: .Tertiary, size: .Sm, disabled: busy
             }, experiment_message(s, .Judge))
-            if hub.has_saved_results {
+            if has_results {
                 app_button(s, mut v, "saved-results", s.catalog.text("View results"), t, poraui.Button {
                     variant: .Ghost, size: .Sm
                 }, experiment_message(s, .Results))
             }
+            if !small {
+                experiment_discard_button(s, mut v, t, blocked)
+            }
         }
-        if !busy {
-            if ops.judge.experiment_id == hub.experiment_id && !ops.judge.error.is_empty() {
-                poraui.field_error(mut v, "judge-error", s.catalog.text(ops.judge.error), t)
+        if small {
+            v.row("experiment-actions", ui.Box { w: .Fill, justify: .End }) { mut v =>
+                experiment_discard_button(s, mut v, t, blocked)
             }
-            if ops.winner.experiment_id == hub.experiment_id && !ops.winner.error.is_empty() {
-                poraui.field_error(mut v, "winner-error", s.catalog.text(ops.winner.error), t)
-            }
-            if hub.discard_op != 0 && ops.retire.outcome(hub.discard_op) is .Some(result) && !result.error.is_empty() {
-                poraui.field_error(mut v, "discard-error", s.catalog.text(result.error), t)
-            }
+        }
+        if !judging && ops.judge.experiment_id == hub.experiment_id && !ops.judge.error.is_empty() {
+            poraui.field_error(mut v, "judge-error", s.catalog.text(ops.judge.error), t)
+        }
+        if !state.trial_winner_busy(ops.winner) && ops.winner.experiment_id == hub.experiment_id && !ops.winner.error.is_empty() {
+            poraui.field_error(mut v, "winner-error", s.catalog.text(ops.winner.error), t)
+        }
+        if !ops.retire.busy() && hub.discard_op != 0 && ops.retire.outcome(hub.discard_op) is .Some(result) &&
+            result.experiment_id == hub.experiment_id && !result.error.is_empty() {
+            poraui.field_error(mut v, "discard-error", s.catalog.text(result.error), t)
         }
         v.col("cards", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
             for i in 0..hub.cards.len() {
-                experiment_card_view(s, mut v, i, hub.cards[i], busy)
+                experiment_card_view(s, mut v, i, hub.cards[i], t, busy, winner_id)
             }
         }
         if hub.judge_capturing_responses || hub.judge_omitted_files > 0u64 || hub.saved_results_open {
-            experiment_judge_panel(s, mut v, hub)
+            experiment_judge_panel(mut v, hub, t, rationale)
         }
     }
-    if !hub.discard_revision.is_empty() && hub.discard_revision == s.trials.revision {
+    if blocked { return }
+    if !hub.merge_revision.is_empty() && hub.merge_revision == s.trials.revision &&
+        !winner_id.is_empty() && hub.merge_thread == winner_id {
+        danger_confirmation(s, mut v, "merge-winner", s.catalog.text("Merge experiment winner?"),
+            s.catalog.text("Losing worktrees and branches will be removed. Their session history will remain."),
+            s.catalog.text("Merge winner"), experiment_message(s, .CancelMergeWinner),
+            experiment_message(s, .MergeWinner { thread: hub.merge_thread.clone() }), "confirm")
+    } else if !hub.discard_revision.is_empty() && hub.discard_revision == s.trials.revision {
         danger_confirmation(s, mut v, "discard-experiment", s.catalog.text("Discard experiment?"),
             s.catalog.text("All candidate sessions, worktrees, and branches will be removed."),
             s.catalog.text("Discard experiment"), experiment_message(s, .CancelDiscard),

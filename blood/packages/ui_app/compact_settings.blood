@@ -7,7 +7,8 @@ priv fn mobile_option(s:Model,mut v:ui.View<Msg>,row:state.PhonePage,i:u64,t:por
         else if row.id=="policy" {.Options(.PrivacyPolicy)}
         else if row.id=="support" {.Options(.Support)}
         else {.Options(.Cancel)}
-    let disabled=row.id=="desktop" && s.connection.host_id.is_empty()
+    let disabled=(row.id=="desktop" && s.connection.host_id.is_empty()) ||
+        (row.id=="schedules" && s.connection.phase!=.Live)
     v.stack_at("option",i,ui.Box {h:.Fixed(44.0),style:v.style(ui.Style {
         bg:.Some(poraui.ink(t.surface)),radius:8.0
     })}) {mut v=>

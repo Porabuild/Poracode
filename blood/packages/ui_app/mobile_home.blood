@@ -106,7 +106,7 @@ pub fn Model.refresh_mobile(mut s: Model) {
         projects: projects.clone(),
         threads,
         workspaces:move spaces,
-        home_scope_enabled:std.json.Cursor.new(s.prefs.local).bool_or("homeScopeEnabled",true) ?? true,
+        home_scope_enabled:protocol.open_intent_home_scope_enabled(s.prefs.local),
         compact_workspace_filter:if space.is_empty() {.None} else {.Some(space.to_owned())},
         runtime,
         server_labels,
