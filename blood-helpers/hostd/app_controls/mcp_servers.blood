@@ -269,18 +269,21 @@ pub fn dispatch_mcp_tool(
     env: AppControlsEnv,
     name: str,
     args: hostdb.J,
-    _identity: McpThreadIdentity
+    identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { std.sys.Clock, hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     match name {
         "list_mcp_servers" => .Some(list_mcp_servers(env, args)),
         "add_mcp_server" => .Some(add_mcp_server(env, args)),
         "update_mcp_server" => .Some(update_mcp_server(env, args)),
         "remove_mcp_server" => .Some(remove_mcp_server(env, args)),
         "move_mcp_server" => .Some(move_mcp_server(env, args)),
-        "probe_mcp_server" | "authenticate_mcp_server" | "discover_mcp_servers"
+        "manage_plugin_accounts" => .Some(plugin_account_tool(env, args)),
+        "probe_mcp_server" => .Some(mcp_auth_tool(env, args, identity, true)),
+        "authenticate_mcp_server" => .Some(mcp_auth_tool(env, args, identity, false)),
+        "discover_mcp_servers"
         | "import_mcp_server" | "list_plugins" | "configure_plugin"
-        | "manage_plugin_accounts" | "list_plugin_catalogs" | "manage_plugin_catalog"
+        | "list_plugin_catalogs" | "manage_plugin_catalog"
         | "inspect_plugin_package" | "install_plugin" | "remove_plugin_package"
         | "list_skills" | "read_skill" | "set_skill_enabled" | "list_skill_marketplace"
         | "install_marketplace_skill" | "import_skill" | "remove_skill" => {

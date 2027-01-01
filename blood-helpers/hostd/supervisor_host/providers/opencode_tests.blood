@@ -1,0 +1,169 @@
+namespace supervisor_host_providers
+
+test "loopback stream accepts only the launched endpoint and fences resumed sessions" {
+    assert ready_port("server listening on http://127.0.0.1:5482/") == .Some(5482)
+    assert ready_port("server listening on http://10.0.0.1:5482").is_none()
+    assert ready_port("http://127.0.0.1:5482@other").is_none()
+    assert ready_port("http://127.0.0.1:0").is_none()
+    assert session_identity(std.bytes.of_str(r#"{"id":"old"}"#), .Some("old")) == .Some("old")
+    assert session_identity(std.bytes.of_str(r#"{"data":{"id":"new"}}"#), .None) == .Some("new")
+    assert session_identity(std.bytes.of_str(r#"{"data":{"id":"other"}}"#), .Some("old")).is_none()
+    assert session_identity(std.bytes.of_str(r#"{"id":".."}"#), .None).is_none()
+    let frame = stream_frame("prompt", "", hostdb.record([("text", .Str("first\nsecond"))]))
+    let .Some(req) = stream_request("a/b", frame) else { assert false; return }
+    assert req.path == "/api/session/a%2Fb/prompt"
+    let bytes = stream_request_bytes(1234, "private", req)
+    let http = std.text.from_utf8_lossy(bytes)
+    assert http.contains("Authorization: Basic ") && !http.contains("private")
+    assert http.contains("Content-Length: ${req.body.len()}\r\n\r\n")
+    assert stream_request("x", r#"{"action":"GET /private"}"#).is_none()
+}
+
+test "incremental HTTP stream accepts split chunks and rejects bad status" {
+    let ex = Exchange {}
+    assert consume_exchange(mut ex, std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Enc"), true) is .Ok(())
+    assert ex.body.is_none()
+    assert consume_exchange(mut ex, std.bytes.of_str("oding: chunked\r\n\r\n9\r\ndata: a\n\n\r"), true) is .Ok(())
+    assert ex.bytes.is_empty()
+    assert consume_exchange(mut ex, std.bytes.of_str("\n9\r\ndata: b\n\n\r\n"), true) is .Ok(())
+    assert std.text.from_utf8_lossy(ex.bytes) == "data: a\n\ndata: b\n\n"
+    let bad = Exchange {}
+    assert consume_exchange(mut bad, std.bytes.of_str("HTTP/1.1 401 Unauthorized\r\n\r\n"), true) is .Err(_)
+}
+
+test "stream scope drops foreign messages, deduplicates final text and resolves approvals" {
+    let adapter = LiveProviderAdapter { lane: .OpencodeHttpSse }
+    assert opencode_prompt(mut adapter, "go") is .Err(_)
+    assert opencode_inbound(mut adapter, r#"{"opened":"one"}"#) is .Ok(_)
+    assert opencode_prompt(mut adapter, "go") is .Ok(_)
+    let foreign = r#"{"event":"session.text.delta","data":"{\"sessionID\":\"two\",\"delta\":\"secret\"}"}"#
+    let .Ok(hidden) = opencode_inbound(mut adapter, foreign) else { assert false; return }
+    assert hidden.is_empty()
+    let delta = r#"{"event":"session.text.delta","data":"{\"sessionID\":\"one\",\"delta\":\"hi\"}"}"#
+    let .Ok(text) = opencode_inbound(mut adapter, delta) else { assert false; return }
+    assert text.len() == 1 && text[0].contains("hi")
+    let done = r#"{"event":"session.text.ended","data":"{\"sessionID\":\"one\",\"text\":\"hi\"}"}"#
+    let .Ok(rest) = opencode_inbound(mut adapter, done) else { assert false; return }
+    assert rest.is_empty()
+    let .Some(ask) = hostdb.read_json(r#"{"id":"p","sessionID":"one","action":"shell"}"#) else { assert false; return }
+    let .Some(raw) = opencode_request("permission.asked", ask, "one") else { assert false; return }
+    let .Some(event) = hostdb.read_json(raw) else { assert false; return }
+    let route = event.copy_at("wire")
+    assert request_answer(route, hostdb.record([("optionId", .Str("always"))])).is_none()
+    let .Some((frame, outcome)) = request_answer(route, hostdb.record([("cancelled", .Bool(true))])) else { assert false; return }
+    assert outcome == "cancelled" && frame.contains("reject")
+    let .Some(answer) = stream_request("one", frame) else { assert false; return }
+    assert answer.path == "/api/session/one/permission/p/reply"
+}
+
+test "MCP installation denies tools during setup and applies model variant before ready" {
+    let .Some(server) = hostdb.read_json(r#"{"name":"docs","transport":{"type":"http","url":"http://127.0.0.1:9/mcp"},"disabledTools":["write"]}"#) else { assert false; return }
+    let config = hostdb.record([("model", .Str("provider/model")), ("effort", .Str("high"))])
+    let .Ok(queue) = session_setup("s", "/one two", config, [server.clone()]) else { assert false; return }
+    assert queue.len() == 5 && queue[0].body.contains("docs_*") && queue[2].body.contains("docs_write")
+    assert queue[1].method == "PUT" && queue[1].path.ends_with("%2Fone%20two")
+    assert queue[3].body.contains("high") && queue[4].path.ends_with("/agent")
+    assert session_setup("s", "cwd", config, [server.clone(), server.clone()]) is .Err(_)
+}
+
+priv fn serve_stream_fixture(listener: i64) -> bool needs { hostd_transport.NetNative } {
+    let events: i64 = -1
+    defer { if events >= 0 { hostd_transport.NetNative.tcp_close(events) } }
+    for path in ["/api/event", "/api/session", "/api/session/s", "/api/session/s/agent",
+        "/api/session/s/prompt", "/api/session/s/interrupt"] {
+        let fd = hostd_transport.NetNative.tcp_accept(listener, 3000)
+        if fd < 0 { return false }
+        let peer = hostd_transport.Conn { fd }
+        defer { if fd != events { peer.close() } }
+        let _ = hostd_transport.NetNative.tcp_set_timeout(fd, 2000)
+        let buffer = std.bytes.Bytes.new()
+        let .Some(req) = hostd_transport.read_http_request(peer, mut buffer) else { return false }
+        let auth = std.enc.base64_str(std.bytes.of_str("opencode:isolated"), .Standard)
+        if req.header("authorization") != .Some("Basic $auth") || req.path != path { return false }
+        if path == "/api/event" {
+            events = fd
+            if !peer.write_all(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")) { return false }
+            continue
+        }
+        let body = if path == "/api/session" { r#"{"data":{"id":"s"}}"# }
+            else if path.ends_with("interrupt") { r#"{"interrupted":true}"# } else { "" }
+        let code = if body.is_empty() { "204 No Content" } else { "200 OK" }
+        if !peer.write_all(std.bytes.of_str("HTTP/1.1 $code\r\nContent-Length: ${body.len()}\r\n\r\n$body")) { return false }
+        if path.ends_with("prompt") {
+            if std.text.from_utf8_lossy(req.body) != r#"{"text":"ping"}"# { return false }
+            let subscription = hostd_transport.Conn { fd: events }
+            let envelope = r#"{"type":"session.text.delta","data":{"sessionID":"s","delta":"pong"}}"#
+            if !subscription.write_all(std.bytes.of_str("data: $envelope\n\n")) { return false }
+        }
+    }
+    true
+}
+
+test "authenticated local stream subscribes before creation then delivers prompt and interrupt" {
+    provide { StreamSocket, hostd_transport.NetNative, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let listener = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert listener >= 0
+        defer hostd_transport.NetNative.tcp_close(listener)
+        let port = hostd_transport.NetNative.tcp_port(listener)
+        let stream = ProviderStream { cwd: "/isolated", password: "isolated", session: .None, servers: [], config: .Null }
+        defer ProviderStream.close(move stream)
+        let scratch = Vec.filled<u8>(8192, 0)
+        let frames: Vec<u8> = []
+        let lines: Vec<str> = ["server listening at http://127.0.0.1:$port"]
+        let adapter = LiveProviderAdapter { lane: .OpencodeHttpSse }
+        let delivered = false
+        scope {
+            let fixture = fork { serve_stream_fixture(listener) }
+            let deadline = hostd_core.now_unix_ms() + 5000
+            while hostd_core.now_unix_ms() < deadline {
+                let .Ok(messages) = stream.pump(lines, frames, mut scratch, hostd_core.now_unix_ms()) else { break }
+                lines = []
+                frames = []
+                for msg in messages {
+                    let .Ok(events) = opencode_inbound(mut adapter, msg) else { assert false; continue }
+                    for event in events {
+                        if event.contains("session_ready") {
+                            let .Ok(frame) = opencode_prompt(mut adapter, "ping") else { assert false; continue }
+                            frames = std.bytes.of_str(frame)
+                        } else if event.contains("pong") {
+                            delivered = true
+                            frames = std.bytes.of_str(stream_frame("interrupt", "", hostdb.J.object()))
+                        }
+                    }
+                }
+                if delivered && stream.recovery.is_some() { break }
+                if stream.events.fd >= 0 {
+                    assert hostd_transport.NetNative.tcp_poll2(stream.events.fd, stream.command.fd, 10) >= 0
+                }
+            }
+            assert std.tasks.Task.join_ok(move fixture)
+        }
+        assert delivered
+    }
+}
+
+test "event gap restores only missing text and usage once without replaying the prompt" {
+    let state = StreamTurn { active: true }
+    let .Some(delta) = hostdb.read_json(r#"{"assistantMessageID":"msg","delta":"Hello "}"#) else { assert false; return }
+    delivered_delta(mut state, delta, false, "Hello ")
+    let .Some(message) = hostdb.read_json(r#"{"id":"msg","type":"assistant","content":[{"type":"text","text":"Hello from the snapshot"}],"tokens":{"output":12}}"#) else { assert false; return }
+    let .Ok(events) = replay_message(mut state, message, "s") else { assert false; return }
+    assert events.len() == 2 && events[0].contains("from the snapshot") && !events[0].contains("Hello")
+    assert events[1].contains("usage.spent")
+    let .Ok(again) = replay_message(mut state, message, "s") else { assert false; return }
+    assert again.is_empty()
+}
+
+test "steering matches only the active request and waits for HTTP success" {
+    provide { oscrypto.Native } {
+        let adapter = LiveProviderAdapter { lane: .OpencodeHttpSse, can_load_session: true, remote_session_id: .Some("s") }
+        assert opencode_prompt(mut adapter, "first") is .Ok(_)
+        let .Ok(.Some(frame)) = steer_wire(mut adapter, "opencode", "ticket", "second") else { assert false; return }
+        let .Some(req) = stream_request("s", frame) else { assert false; return }
+        assert req.ticket == .Some("ticket") && req.path == "/api/session/s/prompt" && req.body.contains("steer")
+        assert opencode_inbound(mut adapter, r#"{"ack":"stale","accepted":true}"#) is .Ok(_)
+        assert adapter.opencode_turn.response.is_none()
+        assert opencode_inbound(mut adapter, r#"{"ack":"ticket","accepted":false}"#) is .Ok(_)
+        assert adapter.opencode_turn.response == .Some(.Rejected)
+    }
+}

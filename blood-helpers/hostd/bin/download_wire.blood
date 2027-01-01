@@ -1,0 +1,146 @@
+namespace hostd_bin
+
+// One process per exchange. Keep a single monotonic deadline across retries,
+// redirects, request writes, response headers, and body chunks.
+priv struct TransferRequest {
+    url: hostd_remote_http_bridge.ParsedUrl
+    method: str = "GET"
+    headers: Vec<(str, str)> = []
+    body: Option<Vec<u8>> = .None
+    redirect: str = "follow"
+    deadline: u64
+    artifact: bool = false
+}
+
+priv struct TransferHead {
+    status: u64
+    fields: hostdb.J = hostdb.J.object()
+    cookies: hostdb.J = hostdb.J.array()
+    length: Option<u64> = .None
+    chunked: bool = false
+}
+
+priv struct TransferReader {
+    conn: hostd_transport.Conn
+    deadline: u64
+    scratch: Vec<u8> = Vec.filled<u8>(65536, 0)
+    start: u64 = 0
+    end: u64 = 0
+}
+
+priv fn remaining_ms(deadline: u64) -> Result<i32, str> needs { std.sys.Clock } {
+    let remaining = deadline.saturating_sub(std.sys.Clock.now())
+    if remaining == 0 { return .Err("request-timeout") }
+    .Ok(((remaining + 999999) / 1000000).to_i32())
+}
+
+priv fn TransferReader.available(mut input: TransferReader) -> Result<u64, str>
+    needs { std.sys.Clock, hostd_transport.NetNative } {
+    let ms = remaining_ms(input.deadline)?
+    if input.start < input.end { return .Ok(input.end - input.start) }
+    let _ = hostd_transport.NetNative.tcp_set_read_timeout(input.conn.fd, ms)
+    let n = input.conn.read(mut input.scratch[0..65536])
+    if n == -2 || std.sys.Clock.now() >= input.deadline { return .Err("request-timeout") }
+    if n < 0 { return .Err("request-failed") }
+    input.start = 0
+    input.end = n.to_u64()
+    .Ok(input.end)
+}
+
+priv fn TransferReader.line(mut input: TransferReader, limit: u64) -> Result<str, str>
+    needs { std.sys.Clock, hostd_transport.NetNative } {
+    let text = std.bytes.Bytes.new()
+    loop {
+        if input.available()? == 0 { return .Err("request-failed") }
+        let end = std.bytes.find_byte(input.scratch, input.start, input.end, 10)
+        if text.len() + (end - input.start) > limit { return .Err("response-too-large") }
+        text.push_bytes(input.scratch[input.start..end])
+        input.start = end
+        if end == input.end { continue }
+        input.start += 1
+        if text.len() == 0 || text.byte(text.len()-1) != 13 { return .Err("invalid-response") }
+        let .Ok(value) = (try std.text.from_utf8_slice(text.view_range(0, text.len()-1))) else { return .Err("invalid-response") }
+        if !hostd_transport.is_valid_header_value(value) { return .Err("invalid-response") }
+        return .Ok(value)
+    }
+}
+
+priv fn transfer_header(mut head: TransferHead, line: str) -> Result<(), str> {
+    let pos = line.find(":") catch { _ => return .Err("invalid-response") }
+    let key = std.text.ascii_lower_str(line[0..pos].clone())
+    let value = line[pos+1..line.len()].trim()
+    if !wire.header_token(key) || !transport.valid_value(value) { return .Err("invalid-response") }
+    if key == "content-length" {
+        if head.chunked || head.length.is_some() { return .Err("invalid-response") }
+        let n: Option<u64> = try std.num.parse_u64(value)
+        if n.is_none() { return .Err("invalid-response") }
+        head.length = n
+    } else if key == "transfer-encoding" {
+        if head.length.is_some() || head.chunked || !std.text.eq_ignore_ascii_case(value, "chunked") { return .Err("invalid-response") }
+        head.chunked = true
+    } else if key == "set-cookie" { head.cookies.push(.string(value)) }
+    if head.fields.owned_at(key) is .Some(prior) {
+        if key == "location" { return .Err("invalid-response") }
+        head.fields.set_text(key, "$prior, $value")
+    } else { head.fields.set_text(key, value) }
+    .Ok(())
+}
+
+priv fn transfer_head(mut input: TransferReader) -> Result<TransferHead, str>
+    needs { std.sys.Clock, hostd_transport.NetNative } {
+    for _ in 0..8 {
+        let line = input.line(8192)?
+        let parts = line.split(" ")
+        if parts.len() < 2 || (parts[0] != "HTTP/1.1" && parts[0] != "HTTP/1.0") { return .Err("invalid-response") }
+        let status = std.num.parse_u64(parts[1]) catch { _ => return .Err("invalid-response") }
+        if status < 100 || status > 599 || status == 101 { return .Err("invalid-response") }
+        let head = TransferHead { status }
+        let remaining: u64 = 65536
+        loop {
+            let field = input.line(remaining)?
+            if field.is_empty() { break }
+            remaining = remaining.saturating_sub(field.len() + 2)
+            transfer_header(mut head, field)?
+        }
+        if status >= 200 { return .Ok(head) }
+    }
+    .Err("invalid-response")
+}
+
+priv fn TransferReader.payload(mut input: TransferReader, mut sink: TransferSink, count: Option<u64>)
+    -> Result<(), str> needs { std.sys.Clock, hostd_transport.NetNative, hostd_core.FsNative, oscrypto.Digests, std.sys.Stdio } {
+    let left = count ?? std.u64.MAX
+    if count.is_some() && left > sink.limit.saturating_sub(sink.received) { return .Err("response-too-large") }
+    while left > 0 {
+        let n = std.num.min(input.available()?, left)
+        if n == 0 {
+            if count.is_none() { return .Ok(()) }
+            return .Err("request-failed")
+        }
+        transfer_accept(mut sink, input.scratch[input.start..input.start+n])?
+        input.start += n
+        left -= n
+    }
+    .Ok(())
+}
+
+priv fn transfer_body(mut input: TransferReader, mut sink: TransferSink, head: TransferHead)
+    -> Result<(), str> needs { std.sys.Clock, hostd_transport.NetNative, hostd_core.FsNative, oscrypto.Digests, std.sys.Stdio } {
+    if head.status == 204 || head.status == 304 { return .Ok(()) }
+    sink.total = head.length ?? 0
+    if !head.chunked { return input.payload(mut sink, head.length) }
+    loop {
+        let line = input.line(8192)?
+        let pos = line.find(";") ?? line.len()
+        let .Some(count) = hostd_core.parse_hex_u64_bounded(line[0..pos].trim(), std.u64.MAX) else { return .Err("invalid-response") }
+        if count == 0 { break }
+        input.payload(mut sink, .Some(count))?
+        if !input.line(1)?.is_empty() { return .Err("invalid-response") }
+    }
+    let remaining: u64 = 16384
+    loop {
+        let trailer = input.line(remaining)?
+        if trailer.is_empty() { return .Ok(()) }
+        remaining = remaining.saturating_sub(trailer.len() + 2)
+    }
+}

@@ -1,0 +1,238 @@
+namespace supervisor_host_forges
+
+priv fn identifier(raw: hostdb.J, key: str) -> Option<str> {
+    if raw.str_at(key) is .Some(text) && !text.is_empty() { return .Some(text.to_owned()) }
+    if raw.unsigned_at(key) is .Some(id) { return .Some("$id") }
+    .None
+}
+
+priv fn principal(user: hostdb.J) -> Option<str> {
+    for key in ["username", "login", "handle", "uniqueName", "uuid", "id"] {
+        if identifier(user, key) is .Some(value) { return .Some(value) }
+    }
+    .None
+}
+
+priv fn author(user: hostdb.J) -> hostdb.J {
+    let by = hostdb.J.object()
+    by.set_some("login", principal(user))
+    by.set_some("avatarUrl", user.owned_at("avatar_url"))
+    by
+}
+
+priv fn branch(raw: str) -> str {
+    if raw.starts_with("refs/heads/") { raw[11..raw.len()].clone() } else { raw.clone() }
+}
+
+priv fn normalize_pull(source: hostdb.J, raw: hostdb.J) -> Option<hostdb.J> {
+    let kind = source.text_at("forge")
+    let state = map_pr_state(raw.owned_at("state") ?? raw.text_at("status"))
+    if state == "opened" { state = "open" }
+    if state == "superseded" { state = "closed" }
+    if raw.is_true("merged") { state = "merged" }
+    if state != "open" && state != "closed" && state != "merged" { return .None }
+    let draft = raw.is_true("draft") || raw.is_true("isDraft") || raw.is_true("work_in_progress")
+    let pr = hostdb.record([("state", .Str(std.text.ascii_upper_str(state))), ("title", raw.copy_at("title")), ("isDraft", .Bool(draft))])
+    let number = raw.unsigned_at(match kind { "gitlab" => "iid", "bitbucket" => "id", "azure-devops" => "pullRequestId", _ => "number" })?
+    if number == 0 { return .None }
+    pr.set("number", .unsigned(number))
+    let conflict = false
+    let clean = false
+    let checks = ""
+    let reviewer_state = ""
+    let by = raw.copy_at("author")
+    let url = raw.text_at("html_url")
+    let body = raw.owned_at("description") ?? raw.text_at("body")
+    let updated = raw.text_at("updated_at")
+    let created = raw.text_at("created_at")
+    match kind {
+        "gitlab" => {
+            url = raw.text_at("web_url")
+            pr.set("headRefName", raw.copy_at("source_branch"))
+            pr.set("baseRefName", raw.copy_at("target_branch"))
+            pr.set("headRefOid", raw.copy_at("sha"))
+            if raw.unsigned_at("source_project_id").is_some() && raw.unsigned_at("target_project_id").is_some() {
+                pr.set("isCrossRepository", .Bool(!raw.same_as("source_project_id", raw, "target_project_id")))
+            }
+            let status = raw.text_at("detailed_merge_status")
+            conflict = raw.is_true("has_conflicts") || status == "conflict"
+            clean = status == "mergeable"
+            if status == "not_approved" { reviewer_state = "REVIEW_REQUIRED" }
+            if status == "requested_changes" { reviewer_state = "CHANGES_REQUESTED" }
+            checks = match raw.copy_at("head_pipeline").text_at("status") {
+                "success" => "SUCCESS", "failed" | "canceled" => "FAILURE", "" => "", _ => "PENDING",
+            }
+        },
+        "azure-devops" => {
+            let .Ok((project, repo, _, _)) = azure_project_and_repo(source.text_at("repository")) else { return .None }
+            url = "${source.text_at("host")}/$project/_git/$repo/pullrequest/$number"
+            by = raw.copy_at("createdBy")
+            pr.set_some("policyProjectId", raw.copy_at("repository").copy_at("project").owned_at("id"))
+            created = raw.text_at("creationDate")
+            updated = raw.owned_at("closedDate") ?? created.clone()
+            pr.set_text("headRefName", branch(raw.text_at("sourceRefName")))
+            pr.set_text("baseRefName", branch(raw.text_at("targetRefName")))
+            pr.set("headRefOid", raw.copy_at("lastMergeSourceCommit").copy_at("commitId"))
+            pr.set("baseRefOid", raw.copy_at("lastMergeTargetCommit").copy_at("commitId"))
+            pr.set("isCrossRepository", .Bool(raw.present("forkSource").is_some()))
+            conflict = raw.is_text("mergeStatus", "conflicts")
+            clean = raw.is_text("mergeStatus", "succeeded") && raw.array_at("reviewers").is_some()
+            for user in raw.array_at("reviewers") ?? [] {
+                let vote = user.int_at("vote") ?? 0
+                if vote < 0 { reviewer_state = "CHANGES_REQUESTED"; break }
+                if user.is_true("isRequired") && vote < 5 { reviewer_state = "REVIEW_REQUIRED" }
+            }
+        },
+        "bitbucket" => {
+            url = raw.copy_at("links").copy_at("html").text_at("href")
+            created = raw.text_at("created_on")
+            updated = raw.text_at("updated_on")
+            for participant in raw.array_at("participants") ?? [] {
+                if participant.is_text("state", "changes_requested") { reviewer_state = "CHANGES_REQUESTED"; break }
+            }
+            let head = raw.copy_at("source")
+            let base = raw.copy_at("destination")
+            pr.set("headRefName", head.copy_at("branch").copy_at("name"))
+            pr.set("baseRefName", base.copy_at("branch").copy_at("name"))
+            pr.set("headRefOid", head.copy_at("commit").copy_at("hash"))
+            if head.copy_at("repository").str_at("full_name").is_some() && base.copy_at("repository").str_at("full_name").is_some() {
+                pr.set("isCrossRepository", .Bool(!head.copy_at("repository").same_at(base.copy_at("repository"), "full_name")))
+            }
+        },
+        "gitea" | "forgejo" => {
+            by = raw.copy_at("user")
+            let head = raw.copy_at("head")
+            let base = raw.copy_at("base")
+            pr.set("headRefName", head.copy_at("ref"))
+            pr.set("baseRefName", base.copy_at("ref"))
+            pr.set("headRefOid", head.copy_at("sha"))
+            let head_repo = head.copy_at("repo")
+            let base_repo = base.copy_at("repo")
+            if head_repo.unsigned_at("id").is_some() && base_repo.unsigned_at("id").is_some() {
+                pr.set("isCrossRepository", .Bool(!head_repo.same_at(base_repo, "id")))
+            } else if head_repo.str_at("full_name") is .Some(a) && base_repo.str_at("full_name") is .Some(b) {
+                pr.set("isCrossRepository", .Bool(!std.text.eq_ignore_ascii_case(a, b)))
+            }
+            conflict = raw.bool_at("mergeable") == .Some(false)
+            clean = raw.is_true("mergeable")
+            draft = draft || raw.text_at("title").starts_with("WIP:") || raw.text_at("title").starts_with("Draft:")
+        },
+        _ => return .None,
+    }
+    pr.set("isDraft", .Bool(draft))
+    pr.set("author", author(by))
+    pr.set_text("url", url)
+    pr.set_text("updatedAt", updated)
+    pr.set_text("createdAt", created)
+    pr.set_text("body", body)
+    pr.set_some("mergedAt", raw.owned_at("merged_at"))
+    pr.set_some("closedAt", raw.owned_at("closed_at"))
+    let labels = hostdb.J.array()
+    for item in raw.array_at("labels") ?? [] {
+        if item.as_str() is .Some(name) { labels.push(hostdb.tagged("name", name)) }
+        else { labels.push(item.clone()) }
+    }
+    pr.set("labels", labels)
+    let reviewers = hostdb.J.array()
+    for key in ["reviewers", "requested_reviewers"] {
+        for row in raw.array_at(key) ?? [] { reviewers.push(author(row)) }
+    }
+    pr.set("reviewRequests", reviewers)
+    if !reviewer_state.is_empty() { pr.set_text("reviewDecision", reviewer_state) }
+    if !checks.is_empty() {
+        pr.set_text("checksStatus", checks)
+        pr.set("statusCheckRollup", .Arr([hostdb.record([("context", .Str("Pipeline")), ("state", .Str(checks.clone()))])]))
+    }
+    pr.set_text("mergeable", if conflict { "CONFLICTING" } else if clean { "MERGEABLE" } else { "UNKNOWN" })
+    pr.set_text("mergeStateStatus", if conflict { "DIRTY" } else if draft { "DRAFT" } else if !reviewer_state.is_empty() { "BLOCKED" }
+        else if clean { "CLEAN" } else { "UNKNOWN" })
+    .Some(pr)
+}
+
+priv fn comment(kind: str, raw: hostdb.J) -> Option<hostdb.J> {
+    let id = identifier(raw, "id")?
+    let user = if raw.has("author") { raw.copy_at("author") } else { raw.copy_at("user") }
+    let body = if kind == "bitbucket" { raw.copy_at("content").text_at("raw") } else { raw.owned_at("content") ?? raw.text_at("body") }
+    let created = raw.owned_at("created_at") ?? raw.owned_at("created_on") ?? raw.text_at("publishedDate")
+    .Some(hostdb.record([("id", .Str(id)), ("author", author(user)), ("body", .Str(body)), ("createdAt", .Str(created))]))
+}
+
+priv fn conversations(kind: str, data: hostdb.J) -> Option<hostdb.J> {
+    let threads = hostdb.J.array()
+    let comments = hostdb.J.array()
+    let rows = if kind == "bitbucket" { data.copy_at("values") } else if kind == "azure-devops" { data.copy_at("value") } else { data.clone() }
+    for row in rows.as_array()? {
+        let messages = hostdb.J.array()
+        let resolved = row.is_text("status", "fixed") || row.is_text("status", "closed") || row.is_true("resolved")
+        let children = if kind == "gitlab" { row.copy_at("notes") } else if kind == "azure-devops" { row.copy_at("comments") } else { hostdb.J.Arr([row.clone()]) }
+        for item in children.as_array()? {
+            if item.is_true("system") || item.is_true("deleted") { continue }
+            let value = comment(kind, item)?
+            if item.is_true("resolved") { resolved = true }
+            messages.push(value.clone())
+            comments.push(value)
+        }
+        if messages.len() == 0 { continue }
+        threads.push(hostdb.record([("id", .Str(identifier(row, "id")?)), ("comments", messages), ("isResolved", .Bool(resolved)), ("isOutdated", .Bool(false))]))
+    }
+    .Some(hostdb.record([("threads", threads), ("comments", comments)]))
+}
+
+pub fn rest_response(req: hostdb.J, response: hostdb.J) -> Option<hostdb.J> {
+    let status = response.unsigned_at("status")?
+    if !response.is_true("ok") || status < 200 || status >= 300 { return .None }
+    let source = req.copy_at("source")
+    let kind = source.text_at("forge")
+    let bytes = hostd_core.strict_base64_decode(response.str_at("bodyBase64")?)?
+    let raw = (try std.text.from_utf8_slice(bytes)).ok()?
+    let op = req.text_at("operation")
+    if op == "diff" { return .Some(.Str(raw)) }
+    if op == "review" || op == "discardDraft" || op == "publishDraft" || (op == "inlineDraft" && kind != "gitlab") {
+        return .Some(.Str("null"))
+    }
+    let data = hostdb.read_json(raw)?
+    if op == "inlineDraft" || op == "summaryDraft" { return .Some(.Str(identifier(data, "id")?)) }
+    if op == "draftRefs" { return .Some(.Str(data.object_at("diff_refs")?.serde())) }
+    if op == "pendingDraft" {
+        if response.copy_at("headers").text_at("link").contains("rel=\"next\"") { return .None }
+        for row in data.as_array()? {
+            if !row.is_text("state", "PENDING") || row.unsigned_at("comments_count") == .Some(0) { continue }
+            let author_login = row.copy_at("user").text_at("login")
+            if author_login.is_empty() || std.text.eq_ignore_ascii_case(author_login, req.text_at("viewer")) { return .Some(.Str("pending")) }
+        }
+        return .Some(.Str("clear"))
+    }
+    if op == "statuses" || op == "policies" {
+        return status_rows(kind, op == "policies", data, response.copy_at("headers"))
+    }
+    if op == "viewer" {
+        if kind == "azure-devops" { return .Some(.Str(identifier(data.copy_at("authenticatedUser"), "id")?)) }
+        return .Some(.Str(principal(data)?))
+    }
+    if op == "merge" {
+        if (kind == "gitlab" && data.is_text("state", "merged")) || (kind == "azure-devops" && data.is_text("status", "completed")) {
+            return .Some(hostdb.record([("ok", .Bool(true))]))
+        }
+        return .None
+    }
+    if op == "threads" { return .Some(.Str(conversations(kind, data)?.serde())) }
+    if op == "comment" {
+        let row = if kind == "azure-devops" { data.copy_at("comments").at(0)?.to_owned() } else { data.clone() }
+        return .Some(.Str(comment(kind, row)?.serde()))
+    }
+    if op == "list" {
+        let rows = if kind == "bitbucket" { data.copy_at("values") } else if kind == "azure-devops" { data.copy_at("value") } else { data.clone() }
+        let items = hostdb.J.array()
+        for row in rows.as_array()? {
+            let pull = normalize_pull(source, row)?
+            if !req.is_text("state", "all") && !std.text.eq_ignore_ascii_case(req.text_at("state"), pull.text_at("state")) { continue }
+            items.push(pull)
+        }
+        return .Some(.Str(items.serde()))
+    }
+    let pr = normalize_pull(source, data)?
+    if !pr.same_as("number", req, "prNumber") { return .None }
+    if op == "head" { return .Some(pr.copy_at("headRefOid")) }
+    if req.is_true("watching") { return .Some(pr) }
+    .Some(.Str(pr.serde()))
+}

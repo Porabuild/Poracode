@@ -1,0 +1,49 @@
+namespace hostd_app_controls
+
+test "session endpoints partition tools, honor disabled policy, and revoke prior generations" {
+    provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-controls-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Some((state, env)) = make_test_env(tmp.path()) else { assert false; return }
+        defer close_test_env(move env)
+        let policy = parse_j(r#"{"disabledBuiltInMcpTools":{"crossagents":["spawn_agent"],"app-controls":["get_settings"]}}"#)
+        let url = "http://127.0.0.1:8800/mcp"
+        let .Ok(entries) = state.issue_endpoints("parent", .None, policy, true, url) else { assert false; return }
+        assert entries.len() == 2 && entries[0].is_text("name", "poracode") && entries[1].is_text("name", "crossagents")
+        let app = entries[0].copy_at("headers").text_at("Authorization")
+        let cross = entries[1].copy_at("headers").text_at("Authorization")
+        assert app != cross
+        let headers: [(str, str)] = [("host", "127.0.0.1:8800"), ("authorization", cross)]
+        let list = std.bytes.of_str(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        let result = handle_http_request_with_scope(state, env, "POST", "/mcp", "thread=other", headers, list, true, .Some(8800))
+        let text = std.text.from_utf8_lossy(result.body)
+        assert result.status == 200 && text.contains("get_agent") && text.contains("list_runs")
+        assert !text.contains("poracode_discover") && !text.contains("spawn_agent") && !text.contains("run_workflow")
+        let body = std.bytes.of_str(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_agent","arguments":{"prompt":"hello"}}}"#)
+        let denied = handle_http_request_with_scope(state, env, "POST", "/mcp", "", headers, body, true, .Some(8800))
+        assert std.text.from_utf8_lossy(denied.body).contains("access denied")
+        let grant = [("host", "127.0.0.1:8800"), ("authorization", app)]
+        let patch = std.bytes.of_str(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"poracode_run","arguments":{"operation":"update_settings","params":{"patch":{"privacy":{"productAnalytics":true}}}}}}"#)
+        let refused = handle_http_request_with_scope(state, env, "POST", "/mcp", "", grant, patch, true, .Some(8800))
+        assert std.text.from_utf8_lossy(refused.body).contains("isError")
+        assert handle_http_request_with_scope(state, env, "POST", "/mcp", "", grant, list, true, .Some(9900)).status == 403
+        let .Ok(newer) = state.issue_endpoints("parent", .None, policy, false, url) else { assert false; return }
+        assert newer.len() == 1
+        assert state.authorize(grant, true) is .Unauthorized
+        assert state.authorize(headers, true) is .Unauthorized
+        state.revoke_thread_scopes("parent")
+        assert state.scopes.scopes.is_empty()
+    }
+}
+
+test "MCP maps operations onto the owner's public procedure and validates launch overrides" {
+    let empty = hostdb.J.object()
+    for (name, expected) in [("gitStatus", "getGitStatus"), ("gitDiff", "getGitDiff"), ("stopThread", "closeThread"),
+        ("list_plugins", "listPlugins"), ("gh_get_pr", "forgeGetPrDetails"), ("gitCreateWorktree", "gitAddWorktree")] {
+        assert owner_command(name, empty) is .Ok((method, _)) && method == expected
+    }
+    assert owner_command("startThread", parse_j(r#"{"commandOverride":"unauthorized"}"#)).is_err()
+    let .Ok((op, item)) = owner_command("thread_follow_ups", parse_j(r#"{"action":"remove","followUpId":"one"}"#)) else { assert false; return }
+    assert op == "removeQueuedThreadFollowUp" && item.is_text("id", "one")
+}

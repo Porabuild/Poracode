@@ -122,11 +122,23 @@ pub fn has_untrusted_launch_overrides(method: str, payload: hostdb.J) -> bool {
     false
 }
 
-pub fn call_supervisor(env: AppControlsEnv, method: str, payload: hostdb.J) -> Result<hostdb.J, str> {
+pub fn call_supervisor(env: AppControlsEnv, method: str, payload: hostdb.J) -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
     if has_untrusted_launch_overrides(method, payload) {
         return .Err("Process launch overrides are not allowed.")
     }
     match env.supervisor_hook {
+        .Live => {
+            let .Some(owner) = env.owner else { return .Err("Supervisor unavailable.") }
+            let (procedure, input) = owner_command(method, payload)?
+            if workspace_command(procedure) {
+                let request = hostdb.record([("procedure", .string(procedure)), ("input", move input)])
+                return worker_request(env, "mcpWorkspace", request)
+            }
+            match hostd_repositories.call_owner(owner, procedure, input) {
+                .Ok(value) => .Ok(value),
+                .Err(err) => .Err(err.message),
+            }
+        },
         .Unavailable => .Err("Supervisor bridge is not configured on this host."),
     }
 }

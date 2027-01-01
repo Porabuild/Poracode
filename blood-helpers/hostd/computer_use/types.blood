@@ -55,19 +55,13 @@ pub struct ComputerUseEnvSnapshot {
 }
 
 pub fn ComputerUseEnvSnapshot.capture() -> ComputerUseEnvSnapshot needs { std.sys.Env } {
-    let argv = std.os.args_bytes()
-    let exe_dir: Option<str> = if !argv.is_empty() {
-        match try argv[0].to_str() {
-            .Ok(p) => if std.path.is_abs(p) { (try std.path.parent(p)).ok() } else { .None },
-            .Err(_) => .None,
-        }
-    } else { .None }
+    // The executable directory comes from installed_image at composition.
+    // args_bytes contains caller arguments, which are not trusted helper roots.
     let home: Option<str> = if std.sys.Env.var("HOME") is .Some(h) { .Some(h) } else { std.sys.Env.var("USERPROFILE") }
     let inherited = provider_child.environment(Map.new(), std.sys.Env.vars(), .None)
     ComputerUseEnvSnapshot {
         helper_path: std.sys.Env.var("PORACODE_COMPUTER_USE_HELPER_PATH"),
         helper_root: std.sys.Env.var("PORACODE_COMPUTER_USE_HELPER_ROOT"),
-        exe_dir,
         path_env: std.sys.Env.var("PATH"),
         home,
         tmpdir: std.sys.Env.var("TMPDIR"),

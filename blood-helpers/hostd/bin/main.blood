@@ -2,7 +2,7 @@ namespace hostd_bin
 
 priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
     needs {
-        std.sys.Host, std.sys.ProcSys, std.tasks.Tasks,
+        supervisor_host_providers.StreamSocket, MdnsSocket, ProcessMemory, std.sys.Host, std.sys.ProcSys, std.tasks.Tasks,
         hostdb.Engine, hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
         hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
         hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative,
@@ -22,6 +22,17 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
         root = std.path.join_in(flavor, real, leaf.to_owned())
     }
     let opts = options.clone()
+    if validate_supervisor_endpoint(opts) is .Err(reason) {
+        hostd_core.log_stderr(reason)
+        return 1
+    }
+    if opts.device_hub_root.is_some() {
+        hostd_core.log_stderr("Device Hub stdio is available. The embedded device workspace does not launch a preview hub.")
+    }
+    let manifests = match read_manifests(opts.acp_manifests) {
+        .Ok(v) => v,
+        .Err(msg) => { hostd_core.log_stderr(msg); return 1 },
+    }
     hostd_db.normalize_launch_options(mut opts, root, supplied)
     if opts.desktop_ipc {
         let _ = hostd_desktop_ipc.detach_inherited_crash_ports()
@@ -43,7 +54,7 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
     }
     let log_file = hostd_core.LogFile.open(root, opts.log_level, opts.log_max_bytes, opts.log_max_files)
     log_file.info("starting root=$root host=${opts.host} port=${opts.port}")
-    let db_path = opts.database.clone() ?? std.path.join(root, "state.sqlite")
+    let db_path = opts.database.clone() ?? hostd_core.join_host(root, "state.sqlite")
     let db = hostd_db.EmbeddedDb.open(db_path) catch {
         hostd_db.DbError { message } => { lease.release(); hostd_core.log_stderr(message); return 1 }
     }
@@ -138,25 +149,7 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
             defer std.sync.Shared.release_mutex(move p_stop)
             defer std.sync.Shared.release_mutex(move p_bus)
             defer std.sync.Shared.release_mutex(move p_db)
-            let sub = supervisor_host_core.PushSubscriber.new()
-            let vapid_opt: Option<hostd_push.VapidKeys> = .None
-            while !(p_stop.with_mutex { mut s => s }) {
-                let pending = sub.drain_events(p_bus)
-                if !pending.is_empty() {
-                    if vapid_opt.is_none() {
-                        if hostd_push.VapidKeys.load_or_create(p_root) is .Ok(v) { vapid_opt = .Some(v) }
-                    }
-                    if vapid_opt is .Some(vk) {
-                        let ts_ms = hostd_core.now_unix_ms()
-                        for (info, force_close) in pending {
-                            hostd_push.handle_thread_state_for_push(p_root, p_desktop, p_gw, mut sub.session, p_bus, p_db, vk, info, force_close, ts_ms)
-                            sub.processed_count += 1
-                        }
-                    }
-                } else {
-                    let _ = hostd_core.SignalNative.wait(250)
-                }
-            }
+            push_events(p_stop, p_bus, p_db, p_root, p_desktop, p_gw)
         }
         let body_auth = auth_shared.share()
         let body_db = db_shared.share()
@@ -164,7 +157,7 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
         let body_settings = settings_shared.share()
         let body_stop = shutdown.share()
         exit_code = run_serve_body(
-            opts, backend, admin_svc, mut lease, root, owner_gen, host_root_id, fencing_epoch, schema_ver, identity, log_file,
+            opts, manifests, backend, admin_svc, mut lease, root, owner_gen, host_root_id, fencing_epoch, schema_ver, identity, log_file,
             move relay_cfg, move relay_binding, secret_storage_key, mut pairing_token,
             move body_auth, move body_db, move body_bus, move body_settings, move body_stop, move body_ctrl
         )
@@ -187,7 +180,7 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
 }
 
 priv fn run_serve_body(
-    opts: hostd_core.ServeOptions, backend: Option<bool>, admin: hostd_admin.HostAdminService, mut lease: hostd_db.OwnerLease,
+    opts: hostd_core.ServeOptions, manifests: Option<str>, backend: Option<bool>, admin: hostd_admin.HostAdminService, mut lease: hostd_db.OwnerLease,
     root: str,
     owner_gen: str,
     host_root_id: str,
@@ -206,7 +199,7 @@ priv fn run_serve_body(
     move shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
     move ctrl_opt: Option<hostd_managed_ssh.HostControlHandle>
 ) -> u8 needs {
-    std.sys.Host, std.sys.ProcSys, std.tasks.Tasks,
+    supervisor_host_providers.StreamSocket, MdnsSocket, ProcessMemory, std.sys.Host, std.sys.ProcSys, std.tasks.Tasks,
     hostdb.Engine, hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
     hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
     hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative,
@@ -305,7 +298,16 @@ priv fn run_serve_body(
     let image = installed_image()
     let plan = select_helpers(initial_settings_raw, backend, launch, image)
     let experimental_runtime_json = plan.status(launch).encode()
-    let supervisor = supervisor_options(plan, opts, launch, image)
+    let helpers = match configured_helpers(opts, plan, backend) {
+        .Ok(v) => v,
+        .Err(msg) => {
+            cleanup_body(listen_fd, ipc_fd, tls_ctx, move auth_shared, move db_shared, move bus_shared, move settings_shared, move shutdown, move ctrl_opt)
+            hostd_core.log_stderr(msg)
+            return 1
+        }
+    }
+    let supervisor = supervisor_options(plan, opts, launch, image, helpers)
+    supervisor.manifests = manifests.clone()
     // Register the owner's Home once before clients can use the project
     // registry. The writer preserves an existing Home row across restarts.
     if supervisor.home is .Some(home) && std.path.is_abs_in(std.path.host_flavor(), home) {
@@ -331,7 +333,7 @@ priv fn run_serve_body(
         return 1
     }
     let ctx = build_server_context(ServeCtxInputs {
-        opts: opts.clone(), root: root.clone(), owner_gen: owner_gen.clone(), host_root_id: host_root_id.clone(),
+        opts: opts.clone(), helpers_json: helpers.serde(), root: root.clone(), owner_gen: owner_gen.clone(), host_root_id: host_root_id.clone(),
         fencing_epoch, schema_ver, now_ms, tls_enabled: tls_ctx != 0, bound_port,
         endpoint: endpoint.clone(), ws_base, hook_secret, identity: identity.clone(), web_opt,
         relay_hop: relay_hop.clone(), relay_binding, secret_storage_key: secret_storage_key.clone(),
@@ -386,22 +388,40 @@ priv fn run_serve_body(
         cleanup_serve_ctx(listen_fd, ipc_fd, tls_ctx, move ctx, move shutdown)
         return 0
     }
+    let durable = durable_services(ctx, opts.profile_namespace)
+    defer hostd_durable.DurableServices.release(move durable)
+    if durable.startup_repairs(hostd_core.now_unix_ms()) is .Err(msg) {
+        if relay_link_opt is .Some(link) { link.conn.close() }
+        match move ctrl_opt { .Some(ch) => hostd_managed_ssh.HostControlHandle.release(move ch), .None => () }
+        cleanup_serve_ctx(listen_fd, ipc_fd, tls_ctx, move ctx, move shutdown)
+        hostd_core.log_stderr("Durable service recovery failed: $msg")
+        return 1
+    }
     match move ctrl_opt {
         .Some(ch) => { ch.set_ready(endpoint, admin); hostd_managed_ssh.HostControlHandle.release(move ch) },
         .None => ()
     }
+    sample_memory(ctx)
+    let cu = start_cu(mut ctx, supervisor.image)
+    defer stop_cu(move cu)
     let local_tls_fp: Option<str> = if tls_ctx != 0 { hostd_transport.tls_ctx_fingerprint(tls_ctx) } else { .None }
     log_file.info("ready $http_scheme://${opts.host}:$bound_port ownerGeneration=$owner_gen schemaVersion=$schema_ver")
     if !(opts.desktop_ipc && opts.desktop_fd3) {
         let _ = println_safe(build_ready_line(ReadyLineInfo {
-            host: opts.host.clone(), port: bound_port, owner_gen: owner_gen.clone(), host_root_id: host_root_id.clone(), fencing_epoch, schema_ver,
+            helpers_json: helpers.serde(), host: opts.host.clone(), port: bound_port, owner_gen: owner_gen.clone(), host_root_id: host_root_id.clone(), fencing_epoch, schema_ver,
             ipc_port, ipc_token_out, pairing_token: pairing_token.clone(), pairing_expires_at,
             hook_enabled, hook_secret_out, tls_ctx, relay_ready_json: relay_ready_opt,
             desktop_ipc_mode: opts.desktop_ipc,
             experimental_runtime_json: .Some(experimental_runtime_json),
         }))
     }
+    if opts.server_banner && !opts.desktop_ipc {
+        let _ = println_safe("[poracode-server] listening at:      $endpoint")
+        let _ = println_safe("[poracode-server] websocket at:      $ws_scheme://${opts.host}:$bound_port")
+    }
     let params = WorkerLoopParams {
+        open_browser: opts.open_browser,
+        browser: if opts.open_browser { browser_origin(opts.host, bound_port, tls_ctx != 0) } else { .None },
         listen_fd, ipc_fd, tls_ctx, bound_port: bound_port.to_u16(), ipc_token,
         desktop_ipc_mode: opts.desktop_ipc, desktop_fd3: opts.desktop_fd3, exit_on_stdin_eof: opts.exit_on_stdin_eof,
         local_tls_fp, relay_hop, relay_cfg, relay_link: relay_link_opt,
@@ -413,7 +433,7 @@ priv fn run_serve_body(
             lease.custody(), f.environment_write_permit(), .None)
         if custody_result is .Err(_) { hostd_core.log_stderr("Executor custody unavailable.") }
     }
-    serve_with_supervisor(params, ctx, shutdown, supervisor, cfg)
+    serve_with_supervisor(params, ctx, shutdown, supervisor, cfg, cu, durable)
     hostd_execd_recovery.ExecdClientConfig.release(move cfg)
     if move fence is .Some(f) { hostd_db.DataFence.close(move f) }
     cleanup_serve_ctx(listen_fd, ipc_fd, tls_ctx, move ctx, move shutdown)

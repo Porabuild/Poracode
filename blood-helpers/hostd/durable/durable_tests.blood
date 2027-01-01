@@ -48,6 +48,8 @@ test "memory_capture respects opt-out and extracts only User lines" {
     assert !(memory_capture_enabled(.Some(off)))
     assert !(memory_capture_enabled(.Some(no_learn)))
     assert memory_capture_enabled(.Some(on))
+    assert !memory_capture_enabled(.None)
+    assert !memory_capture_enabled(.Some(hostdb.J.object()))
     assert extract_user_lines("Assistant: secret\nUser: prefer bun\nUser:   \nUser: dark mode") == "prefer bun\ndark mode"
 }
 
@@ -110,7 +112,7 @@ test "memory_capture DB pass preserves cutoff on boot, consumes spool atomically
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-mem-cap-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let db = hostd_db.EmbeddedDb.open(hostd_core.join_host(tmp.path(), "state.sqlite"))?
         let now_ms: u64 = 1767225600000
         let old_cutoff = "2025-01-01T00:00:00.000Z"
 
@@ -132,7 +134,8 @@ test "memory_capture DB pass preserves cutoff on boot, consumes spool atomically
         let _ = db.exec_op("spool_memory_capture", move sp_in)?
 
         let st = MemoryLoopState.new()
-        let pass1 = run_memory_capture_pass(.Unavailable, mut db, mut st, .None, now_ms + 600000)
+        let learning = hostdb.parse_json(r#"{"memory":{"enabled":true}}"#)?
+        let pass1 = run_memory_capture_pass(.Unavailable, mut db, mut st, .Some(learning.clone()), now_ms + 600000)
         assert pass1.is_ok()
         let .Ok(s1) = pass1 else { db.clean_shutdown(); assert false; return }
         assert s1.spooled == 1
@@ -152,7 +155,7 @@ test "memory_capture DB pass preserves cutoff on boot, consumes spool atomically
         // Off -> On transition passes onlyIfMissing=false and updates captureCutoffAt.
         let off = hostdb.parse_json("{\"memory\":{\"enabled\":false,\"learning\":true}}")?
         assert run_memory_capture_pass(.Unavailable, mut db, mut st, .Some(off), now_ms + 601000).is_ok()
-        assert run_memory_capture_pass(.Unavailable, mut db, mut st, .None, now_ms + 602000).is_ok()
+        assert run_memory_capture_pass(.Unavailable, mut db, mut st, .Some(learning), now_ms + 602000).is_ok()
         let cut2 = conn.find_text("SELECT value FROM memory_meta WHERE key='captureCutoffAt'", []) catch { hostdb.Fault { .. } => .None }
         assert cut2 == .Some(format_iso_ms(now_ms + 602000))
 
@@ -177,7 +180,7 @@ test "housekeeping archives done threads, enforces purge guard, and respects blo
     provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-hk-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let db = hostd_db.EmbeddedDb.open(hostd_core.join_host(tmp.path(), "state.sqlite"))?
         let epoch_val = db.exec_op("prepare_runtime_epoch", hostdb.J.object())?
         let epoch = epoch_val.as_int() ?? 1
         let now_ms: u64 = 1767225600000
@@ -219,7 +222,7 @@ test "pr_watch_launch block_pr_watch and on_pr_merged persist via hostdb-writer"
     provide { hostd_transport.NetNative, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-prw-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let db = hostd_db.EmbeddedDb.open(hostd_core.join_host(tmp.path(), "state.sqlite"))?
         let now_ms: u64 = 1767225600000
 
         let _ = db.exec_op("upsert_project", hostdb.parse_json("{\"project\":{\"id\":\"p1\",\"name\":\"P\",\"location\":{\"kind\":\"posix\",\"path\":\"/tmp\"},\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}}")?)?

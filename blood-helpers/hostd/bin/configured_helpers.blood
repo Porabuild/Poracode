@@ -1,0 +1,64 @@
+namespace hostd_bin
+
+// Only publish identity fields. A probe can print arbitrary extra data.
+priv fn helper_info(slot: str, path: str, doc: hostdb.J) -> Option<hostdb.J> {
+    let name = "poracode-$slot"
+    if !doc.is_text("helper", name) || doc.str_at("helperVersion")?.is_empty() { return .None }
+    let out = hostdb.record([("path", .Str(path.clone())), ("helper", .Str(name)), ("helperVersion", doc.copy_at("helperVersion"))])
+    if doc.has("protocolVersion") {
+        if doc.unsigned_at("protocolVersion")? == 0 { return .None }
+        out.set("protocolVersion", doc.copy_at("protocolVersion"))
+    }
+    if doc.has("platform") {
+        match doc.str_at("platform")? { "darwin" | "win32" | "linux" => (), _ => return .None }
+        out.set("platform", doc.copy_at("platform"))
+    }
+    if doc.has("arch") {
+        match doc.str_at("arch")? { "arm64" | "x64" => (), _ => return .None }
+        out.set("arch", doc.copy_at("arch"))
+    }
+    let caps = hostdb.J.array()
+    if doc.has("capabilities") {
+        for cap in doc.array_at("capabilities")? {
+            if cap.as_str().is_none() { return .None }
+            caps.push(cap.clone())
+        }
+    }
+    out.set("capabilities", move caps)
+    .Some(out)
+}
+
+priv fn configured_helpers(opts: hostd_core.ServeOptions, plan: hello.Selection, backend: Option<bool>)
+    -> Result<hostdb.J, str> needs { std.sys.Process, std.sys.Clock, provider_child.Native, std.sys.ProcSys } {
+    let infos = hostdb.J.object()
+    for (slot, supplied) in [("hostdb-writer", opts.hostdb_writer.clone()), ("execd", opts.execd.clone()),
+        ("mcp-relay", opts.mcp_relay.clone()), ("credstore", opts.credstore.clone())] {
+        let .Some(path) = supplied else { continue }
+        if slot != "hostdb-writer" && (plan.active() || ((plan.requested() || backend == .Some(false)) && hello.blood_path(path))) { continue }
+        let failure = "helper $slot verification failed"
+        if !std.path.is_abs_in(std.path.host_flavor(), path) { return .Err(failure) }
+        let .Ok(reply) = (try hello.probe(path, 65536)) else { return .Err(failure) }
+        if reply.status != .Code(0) { return .Err(failure) }
+        let raw = std.bytes.Bytes.into_str_lossy(move reply.stdout)
+        let end = raw.find("\n") catch { NotFound { .. } => raw.len() }
+        let .Some(doc) = hostdb.read_json(raw[0..end]) else { return .Err(failure) }
+        let .Some(info) = helper_info(slot, path, doc) else { return .Err(failure) }
+        infos.set(slot, move info)
+    }
+    for (slot, frame) in plan.verified().entries() {
+        let .Some(path) = plan.path(slot) else { continue }
+        let .Some(doc) = hostdb.read_json(frame.encode()) else { return .Err("Invalid verified helper.") }
+        let .Some(info) = helper_info(slot, path, doc) else { return .Err("Invalid verified helper identity.") }
+        infos.set(slot, move info)
+    }
+    .Ok(infos)
+}
+
+test "helper identity accepts legacy optional fields and drops private data" {
+    let doc = hostdb.record([("helper", .Str("poracode-credstore")), ("helperVersion", .Str("0.1.0")), ("secret", .Str("private"))])
+    assert helper_info("execd", "path", doc).is_none()
+    let .Some(info) = helper_info("credstore", "path", doc) else { assert false; return }
+    assert !info.has("secret") && info.copy_at("capabilities").is_array()
+    doc.set("protocolVersion", .Int(0))
+    assert helper_info("credstore", "path", doc).is_none()
+}

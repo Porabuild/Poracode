@@ -24,6 +24,8 @@ pub fn ActivityEvent.to_json(ev: ActivityEvent) -> hostdb.J {
 
 pub struct DispatcherState {
     pub generation: u64 = 1
+    pub active_caller: Option<str> = .None
+    pub desktop: DesktopRequests = DesktopRequests {}
     pub exited_threads: Vec<str> = []
     pub backend_notes: Vec<str> = []
     pub vision: ComputerUseVisionStore = ComputerUseVisionStore.new()
@@ -309,7 +311,12 @@ pub fn dispatch_tool_call(
     let target = extract_target_name(args)
     let vis_eid: Option<u64> = if should_track_vision(canonical) {
         if thread_id is .Some(tid) {
-            .Some(disp.with_mutex { mut d => d.vision.begin(tid, canonical, target, now_ms) })
+            let initial = (read_window_arg(args)).ok()
+            .Some(disp.with_mutex { mut d => {
+                let eid = d.vision.begin(tid, canonical, target, now_ms)
+                d.vision.bind_window(tid, eid, initial)
+                eid
+            } })
         } else { .None }
     } else { .None }
     let delivery_mode = if canonical == "activate_window" || mode == "foreground" { "foreground" } else { "background" }
@@ -341,7 +348,12 @@ pub fn dispatch_tool_call(
     }
     if vis_eid is .Some(eid) {
         if thread_id is .Some(tid) {
-            disp.with_mutex { mut d => d.vision.finish(tid, eid, outcome.is_error, target, now_ms) }
+            let updated = (read_window_arg(outcome.payload)).ok()
+            let failed = outcome.is_error || outcome.payload.bool_at("ok") == .Some(false)
+            disp.with_mutex { mut d => {
+                d.vision.finish(tid, eid, failed, target, now_ms)
+                d.vision.bind_window(tid, eid, updated)
+            } }
         }
     }
     outcome

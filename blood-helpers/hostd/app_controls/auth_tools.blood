@@ -1,0 +1,236 @@
+namespace hostd_app_controls
+
+// Support older clients' ID spelling, but never let conflicting values
+// choose a different account or endpoint.
+priv fn target_id(args: hostdb.J, key: str, alias: str) -> Result<str, str> {
+    let candidate = opt_str(args, key)?
+    let legacy = opt_str(args, alias)?
+    if candidate.is_some() && legacy.is_some() && candidate != legacy { return .Err("Conflicting identifiers.") }
+    if candidate is .Some(value) { return .Ok(value) }
+    if legacy is .Some(value) { return .Ok(value) }
+    .Err("$key is required.")
+}
+
+priv fn auth_wait(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    let id = req_str(args, "flowId")?
+    let seconds = args.unsigned_at("waitSeconds") ?? 60
+    if seconds < 1 || seconds > 280 { return .Err("Expected a wait of 1 to 280 seconds.") }
+    let input = hostdb.record([("flowId", .Str(id)), ("waitSeconds", .unsigned(seconds))])
+    call_supervisor(env, "waitMcpServerOauth", input)
+}
+
+priv fn plugin_account_tool(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    let name = target_id(args, "pluginName", "pluginId")?
+    let action = match args.text_at("action") {
+        "connect" => "begin", "disconnect" => "logout", "refresh" => "list",
+        _ => args.text_at("action"),
+    }
+    let command = hostdb.record([("pluginName", .string(name)), ("action", .Str(if action == "wait" { "list" } else { action.clone() }))])
+    let output = if action == "wait" { auth_wait(env, args)? } else { hostdb.J.object() }
+    if action != "list" && action != "wait" {
+        command.set_text("serverName", req_str(args, "serverName")?)
+        if action == "begin" { command.set_text("label", req_str(args, "label")?) }
+        if action != "begin" || args.has("accountId") {
+            let id = req_str(args, "accountId")?
+            if !hostd_core.valid_uuid_rfc9562(id) { return .Err("Invalid account identifier.") }
+            command.set_text("accountId", id)
+        }
+    }
+    let response = call_supervisor(env, "pluginAccounts", command)?
+    let .Some(accounts) = response.array_at("accounts") else { return .Err("Missing account inventory.") }
+    for account in accounts {
+        if !account.is_text("pluginName", name) { return .Err("Mismatched account inventory.") }
+    }
+    for key in ["accounts", "accountId", "authorization"] {
+        if response.has(key) { output.set(key, response.copy_at(key)) }
+    }
+    .Ok(output)
+}
+
+priv fn server_target(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity, probe: bool)
+    -> Result<(hostdb.J, Option<str>), str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let scope = args.text_at("scope")
+    let pid = opt_str(args, "projectId")?
+    let explicit = !scope.is_empty() || pid.is_some()
+    if scope == "global" && pid.is_some() { return .Err("A global server cannot name a project.") }
+    if scope != "global" && pid.is_none() && caller_thread(env, identity)? is .Some(thread) { pid = thread.owned_at("projectId") }
+    if scope == "project" && pid.is_none() { return .Err("Choose a project.") }
+    if probe && (args.has("config") || args.has("transport")) {
+        if args.has("id") || args.has("serverId") || (args.has("config") && args.has("transport")) {
+            return .Err("Choose either a saved server or one candidate definition.")
+        }
+        let candidate = if args.has("config") { args.copy_at("config") } else {
+            hostdb.record([("id", .Str("candidate")), ("name", .Str("candidate")), ("transport", args.copy_at("transport"))])
+        }
+        let transport = candidate.copy_at("transport")
+        validate_mcp_transport(transport)?
+        if contains_mcp_redaction(transport) { return .Err("The candidate contains redacted credentials.") }
+        for field in ["env", "headers"] {
+            let entries = transport.copy_at(field)
+            for name in entries.keys() {
+                if hostd_agent_profiles.is_sealed_secret(entries.text_at(name)) {
+                    return .Err("A candidate cannot reference saved credentials.")
+                }
+            }
+        }
+        if !explicit { pid = .None }
+        return .Ok((candidate, pid))
+    }
+    let id = target_id(args, "id", "serverId")?
+    let scopes: Vec<Option<str>> = []
+    if !explicit || pid.is_none() { scopes.push(.None) }
+    if pid.is_some() { scopes.push(pid.clone()) }
+    let found: Option<(hostdb.J, Option<str>)> = .None
+    for current in scopes {
+        for server in read_scope_mcp_servers(env, current)? {
+            if !server.is_text("id", id) { continue }
+            if found.is_some() { return .Err("Ambiguous server ID. Choose its scope.") }
+            found = .Some((server.clone(), current.clone()))
+        }
+    }
+    if found is .Some(pair) { return .Ok(pair) }
+    .Err("MCP server not found.")
+}
+
+priv fn mcp_auth_tool(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity, probe: bool)
+    -> Result<hostdb.J, str>
+    needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let action = args.owned_at("action") ?? "begin"
+    if !probe && action == "wait" { return auth_wait(env, args) }
+    let (server, project) = server_target(env, args, identity, probe)?
+    let payload = hostdb.J.object()
+    if project is .Some(id) { payload.set("projectLocation", require_project(env, id)?.copy_at("location")) }
+    let public = hostdb.record([("id", server.copy_at("id")), ("name", server.copy_at("name")),
+        ("scope", .Str(if project.is_some() { "project" } else { "global" }))])
+    if probe {
+        payload.set("server", server)
+        let result = call_supervisor(env, "probeMcpServer", payload)?
+        return .Ok(hostdb.record([("server", public), ("result", result)]))
+    }
+    let tr = server.copy_at("transport")
+    if !tr.is_text("type", "http") && !tr.is_text("type", "sse") { return .Err("Only HTTP and SSE servers support OAuth.") }
+    let url = req_str(tr, "url")?
+    let response = if action == "status" {
+        let status = call_supervisor(env, "getMcpOauthStatus", payload)?
+        let found = for item in status.array_at("authenticatedUrls") ?? [] { if item.as_str() == .Some(url) { break true } } else { false }
+        hostdb.record([("authenticated", .Bool(found))])
+    } else if action == "clear" || action == "sign-out" {
+        payload.set_text("url", url)
+        let _ = call_supervisor(env, "clearMcpServerOauth", payload)?
+        hostdb.record([("signedOut", .Bool(true))])
+    } else {
+        for key in tr.copy_at("headers").keys() {
+            if std.text.eq_ignore_ascii_case(key, "authorization") { return .Err("The configured Authorization header takes precedence.") }
+        }
+        payload.set("server", server)
+        call_supervisor(env, "beginMcpServerOauth", payload)?
+    }
+    response.set("server", public)
+    .Ok(response)
+}
+
+priv fn login_status(source: hostdb.J, runtime: Option<str>) -> Result<hostdb.J, str> {
+    let variants = source.copy_at("runtimeVariants")
+    let status = source.clone()
+    if runtime is .Some(id) {
+        let variant = variants.copy_at(id)
+        if !variant.is_true("installed") { return .Err("Runtime unavailable.") }
+        status.set("authState", variant.copy_at("authState"))
+        let fields = ["loginCommand", "authMethods", "preferTerminalLogin", "authLogoutSupported"]
+        let own = for k in fields { if variant.present(k).is_some() { break true } } else { false }
+        if !variant.is_true("authUsesProviderLogin") || own {
+            for k in fields {
+                status.drop(k)
+                if variant.has(k) && (variant.is_true("authUsesProviderLogin") || k == "authMethods") { status.set(k, variant.copy_at(k)) }
+            }
+        }
+    }
+    let methods = hostdb.J.array()
+    for method in status.array_at("authMethods") ?? [] {
+        let kind = method.owned_at("type") ?? "agent"
+        if runtime is .Some(id) && !variants.copy_at(id).is_true("authUsesProviderLogin") && kind != "env_var" { continue }
+        let public = hostdb.record([("id", method.copy_at("id")), ("name", method.copy_at("name")), ("type", .string(kind))])
+        if kind == "env_var" {
+            let variables = hostdb.J.array()
+            for item in method.array_at("vars") ?? [] { variables.push(item.copy_at("name")) }
+            public.set("variables", variables)
+        }
+        methods.push(move public)
+    }
+    .Ok(hostdb.record([("methods", methods), ("authState", status.copy_at("authState")),
+        ("runtimes", .strings(variants.keys())), ("terminalLogin", .Bool(status.str_at("loginCommand").is_some())),
+        ("terminalPreferred", .Bool(status.is_true("preferTerminalLogin"))), ("signOutSupported", .Bool(status.is_true("authLogoutSupported")))]))
+}
+
+priv fn provider_account_tool(env: AppControlsEnv, args: hostdb.J, credentials: bool) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    let kind = req_str(args, "agentKind")?
+    let action = req_str(args, "action")?
+    let target = if args.has("env") { agent_env(args.copy_at("env"), "env")? } else { hostdb.record([("kind", .Str("native"))]) }
+    if credentials {
+        let command = args.clone()
+        command.set("env", target)
+        return call_supervisor(env, "manageAgentCredentials", command)
+    }
+    let distro = target.owned_at("distro")
+    let distros = hostdb.J.array()
+    if distro is .Some(d) { distros.push(.string(d)) }
+    let inventory = call_supervisor(env, "refreshAgentStatuses", hostdb.record([("wslDistros", distros)]))?
+    let rows = if distro.is_some() { "wsl" } else { "windows" }
+    let row = for candidate in inventory.array_at(rows) ?? [] {
+        if !candidate.is_text("kind", kind) || !candidate.is_true("installed") { continue }
+        if distro is .Some(d) && !candidate.is_text("envDistro", d) { continue }
+        break candidate.clone()
+    } else { return .Err("Provider is not installed in this environment.") }
+    let status = login_status(row, opt_str(args, "runtime")?)?
+    if action == "status" { return .Ok(status) }
+    let command = hostdb.record([("agentKind", .string(kind)), ("envKind", row.copy_at("envKind"))])
+    command.set_some("wslDistro", distro)
+    if action == "sign_out" {
+        if !status.is_true("signOutSupported") { return .Err("This provider does not support sign-out in this environment.") }
+        let _ = call_supervisor(env, "logoutAcpAgent", command)?
+        return .Ok(hostdb.record([("loggedOut", .Bool(true))]))
+    }
+    let methods = status.copy_at("methods")
+    let selected = opt_str(args, "methodId")?
+    if selected.is_none() && !args.is_true("terminal") && methods.len() == 1 && methods.at(0) is .Some(one) { selected = one.owned_at("id") }
+    let terminal = args.is_true("terminal") || status.is_true("terminalPreferred")
+    // Discovery may only have executable metadata. The owner still verifies
+    // an explicit method against the agent's live initialize response.
+    if selected is .Some(id) && (methods.len() != 0 || args.has("runtime") || terminal) {
+        let method = for m in methods.as_array() ?? [] { if m.is_text("id", id) { break m.clone() } }
+            else { return .Err("Choose a method from provider auth status.") }
+        if method.is_text("type", "env_var") { return .Err("Enter credentials in provider settings.") }
+        if args.is_true("terminal") && !method.is_text("type", "terminal") { return .Err("Choose a terminal method.") }
+        terminal = terminal || method.is_text("type", "terminal")
+    } else if !terminal && methods.len() > 1 { return .Err("Choose a method from provider auth status.") }
+    if terminal || selected.is_none() {
+        if !status.is_true("terminalLogin") { return .Err("Terminal sign-in is unavailable.") }
+        let input = args.clone()
+        input.drop("action")
+        input.set("env", target)
+        let reply = worker_request(env, "provider-login", hostdb.record([("version", .Int(1)), ("input", input)]))?
+        let .Some(opened) = reply.bool_at("opened") else { return .Err("The desktop did not confirm sign-in.") }
+        return .Ok(hostdb.record([("opened", .Bool(opened)), ("interaction", .Str("desktop"))]))
+    }
+    let .Some(id) = oscrypto.uuid() else { return .Err("Could not allocate authentication operation.") }
+    command.set_text("operationId", id)
+    command.set("version", .Int(1))
+    command.set_text("action", "start")
+    command.set_some("methodId", selected)
+    let _ = call_supervisor(env, "controlAcpAuthentication", command)?
+    .Ok(hostdb.record([("authenticated", .Bool(true))]))
+}
+
+test "provider login status omits credentials and honors runtime-specific authentication" {
+    let row = hostdb.parse_json(r#"{"loginCommand":"private","authLogoutSupported":true,"authMethods":[{"id":"env","name":"API key","type":"env_var","vars":[{"name":"KEY","value":"private"}]}],"runtimeVariants":{"other":{"installed":true,"authState":"missing"}}}"#)?
+    let .Ok(status) = login_status(row, .None) else { assert false; return }
+    assert !status.serde().contains("private") && status.serde().contains("KEY")
+    let .Ok(other) = login_status(row, .Some("other")) else { assert false; return }
+    assert !other.is_true("signOutSupported") && other.copy_at("methods").len() == 0
+    assert target_id(hostdb.parse_json(r#"{"serverId":"old"}"#)?, "id", "serverId") is .Ok("old")
+    assert target_id(hostdb.parse_json(r#"{"serverId":"old","id":"other"}"#)?, "id", "serverId").is_err()
+}

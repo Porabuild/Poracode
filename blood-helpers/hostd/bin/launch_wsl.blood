@@ -1,0 +1,93 @@
+namespace hostd_bin
+
+priv struct DistributionLaunch {
+    distro: str
+    linux: str
+    host: str
+}
+
+priv fn linux_launch_path(distro: str, raw: str) -> Result<str, hostd_repositories.DomainError> {
+    let path = raw.clone()
+    if hostd_repositories.parse_wsl_unc_path(raw) is .Some((source, linux)) {
+        if !std.text.eq_ignore_ascii_case(source, distro) { return .Err(invalid("WSL distribution mismatch.")) }
+        path = linux
+    } else if raw.len() >= 3 && raw.byte(1) == 58 && (raw.byte(2) == 47 || raw.byte(2) == 92) {
+        let c = raw.byte(0)
+        if !(c >= 65 && c <= 90 || c >= 97 && c <= 122) { return .Err(invalid_tree()) }
+        let drive = std.text.ascii_lower_str(raw[0..1].clone())
+        let tail = std.text.replace(raw[2..raw.len()].clone(), "\\", "/")
+        path = "/mnt/$drive$tail"
+    }
+    if !path.starts_with("/") || path.contains("\\") || path.starts_with("//") || hostd_core.has_parent_segment(path) {
+        return .Err(invalid("Expected an absolute WSL directory."))
+    }
+    for i in 0..path.len() {
+        if path.byte(i) < 32 || path.byte(i) == 127 { return .Err(invalid_tree()) }
+    }
+    .Ok(path)
+}
+
+// The distribution must agree across the persisted project, execution
+// environment and UNC path. Never let a user-supplied path choose a new one.
+priv fn distribution_launch(location: hostdb.J, config: hostdb.J, cwd: str, windows: bool)
+    -> Result<Option<DistributionLaunch>, hostd_repositories.DomainError> {
+    let selected: Option<str> = .None
+    for target in [location.clone(), config.copy_at("executionEnvironment")] {
+        if !target.is_text("kind", "wsl") { continue }
+        let name = target.text_at("distro")
+        if !hostd_repositories.validate_distro_name(name) { return .Err(invalid("Invalid WSL distribution.")) }
+        if selected is .Some(d) && !std.text.eq_ignore_ascii_case(d, name) { return .Err(invalid("WSL distribution mismatch.")) }
+        selected = .Some(name)
+    }
+    if selected.is_none() && hostd_repositories.parse_wsl_unc_path(cwd) is .Some((distro, _)) { selected = .Some(distro) }
+    let .Some(distro) = selected else { return .Ok(.None) }
+    if !windows { return .Err(invalid("WSL requires a Windows host.")) }
+    let linux = linux_launch_path(distro, cwd)?
+    let host = if cwd.starts_with("/") {
+        "\\\\wsl.localhost\\$distro${std.text.replace(linux, "/", "\\")}"
+    } else { cwd.clone() }
+    .Ok(.Some(DistributionLaunch { distro, linux, host }))
+}
+
+priv fn wsl_agent_args(distro: str, linux: str, program: str, args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["-d", distro.clone(), "--cd", linux.clone(), "--exec", program.clone()]
+    for arg in args { out.push(arg.clone()) }
+    out
+}
+
+priv fn wrap_distribution(target: DistributionLaunch, search: supervisor_host_core.BinarySearchSnapshot,
+    mut cmd: std.sys.Command, mut env: Map<str, str>, program: str)
+    -> Result<(), hostd_repositories.DomainError> needs { hostd_core.FsNative } {
+    let root = ""
+    for (name, value) in search.inherited_env {
+        if std.text.eq_ignore_ascii_case(name, "SystemRoot") { root = value.clone(); break }
+    }
+    if !std.path.is_abs_in(std.path.host_flavor(), root) { return .Err(failed("Windows system directory unavailable.")) }
+    let system = hostd_core.join_host(root, "System32")
+    let exe = hostd_core.join_host(system, "wsl.exe")
+    if !(hostd_core.stat_info(exe) is .Ok(.Some(_))) { return .Err(failed("WSL launcher unavailable.")) }
+    if program.is_empty() || program.starts_with("-") || program.contains("\\") || program.contains("\0") {
+        return .Err(invalid("Invalid WSL program."))
+    }
+    let args = wsl_agent_args(target.distro, target.linux, program, cmd.args)
+    cmd = std.sys.command(exe)
+    cmd.args = args
+    cmd.cwd = system
+    if supervisor_host_core.build_wslenv_value(.None, env) is .Some(names) { env.insert("WSLENV", names) }
+    env.insert("SystemRoot", root.clone())
+    env.insert("WINDIR", root)
+    cmd.env = .Some(provider_child.environment(env, [], .None))
+    .Ok(())
+}
+
+test "WSL launch preserves literal argv and rejects mixed distributions and traversal" {
+    let loc = hostdb.record([("kind", .Str("wsl")), ("distro", .Str("Ubuntu"))])
+    let .Ok(.Some(t)) = distribution_launch(loc, .Null, "\\\\wsl.localhost\\Ubuntu\\home\\a b", true) else { assert false; return }
+    assert t.linux == "/home/a b"
+    assert wsl_agent_args(t.distro, t.linux, "agent", ["hello & world"]) ==
+        ["-d", "Ubuntu", "--cd", "/home/a b", "--exec", "agent", "hello & world"]
+    assert distribution_launch(loc, .Null, "\\\\wsl.localhost\\Debian\\home", true).is_err()
+    assert distribution_launch(loc, .Null, "/tmp/../root", true).is_err()
+    assert distribution_launch(loc, .Null, "/tmp", false).is_err()
+    assert linux_launch_path("Ubuntu", "C:\\work\\demo") is .Ok("/mnt/c/work/demo")
+}

@@ -1,0 +1,97 @@
+namespace hostd_bin
+
+// The managed protocol streams consecutive chunks and invalidates a read
+// when its original file is replaced. LocalImageStore pins the descriptor.
+priv struct ManagedRead {
+    path: str
+    stat: hostd_core.FsStat
+    offset: u64 = 0
+    last: u64
+}
+
+priv struct ManagedLocal {
+    files: hostd_media.LocalImageStore = hostd_media.LocalImageStore.new()
+    reads: Map<str, ManagedRead> = Map.new()
+}
+
+priv fn expire_local_reads(mut local: ManagedLocal, now: u64) needs { hostd_core.FsNative } {
+    for id in local.reads.keys() {
+        if local.reads.get_view(id) is .Some(entry) && now.saturating_sub(entry.last) >= 30000 {
+            let _ = local.files.close(id)
+            let _ = local.reads.remove(id)
+        }
+    }
+}
+
+priv fn local_image_failure(code: str, status: u64, message: str) -> hostdb.J {
+    let error = hostdb.record([("status", .unsigned(status)), ("code", .string(code)), ("message", .string(message))])
+    hostdb.record([("error", error)])
+}
+
+priv fn lost_image() -> hostdb.J {
+    local_image_failure("image_not_found", 404, "The image file does not exist or is no longer available.")
+}
+
+priv fn oversized_image() -> hostdb.J {
+    local_image_failure("image_too_large", 413, "The image file is too large.")
+}
+
+priv fn ManagedLocal.open(mut local: ManagedLocal, path: str, now: u64) -> hostdb.J
+    needs { hostd_core.FsNative, oscrypto.Native } {
+    let canonical = hostd_core.canonicalize_path(path)
+    let before = if canonical is .Some(real) { hostd_core.lstat_info(real) } else { Result<Option<hostd_core.FsStat>, ()>.Ok(.None) }
+    let opened = match local.files.open(path, now) {
+        .Err((status, code, message)) => return match status {
+            400 => local_image_failure("invalid_path", 400, "An absolute image path is required."),
+            403 => local_image_failure("invalid_path", 400, "The image path must be absolute."),
+            404 => lost_image(),
+            413 => oversized_image(),
+            429 => local_image_failure("image_not_found", 404, "The image file is not available."),
+            _ => local_image_failure(code, status, message),
+        },
+        .Ok(v) => v,
+    }
+    let id = opened.read_id.clone()
+    if canonical is .Some(real) && before is .Ok(.Some(st)) && st.is_file() && st.size == opened.size &&
+        hostd_core.canonicalize_path(path) == .Some(real.clone()) &&
+        hostd_core.lstat_info(real) is .Ok(.Some(after)) && st.same_version(after) {
+        local.reads.insert(id.clone(), ManagedRead { path: real.clone(), stat: st, last: now })
+        return hostdb.record([("readId", .Str(id)), ("mime", .Str(opened.mime.clone())), ("size", .unsigned(opened.size))])
+    }
+    let _ = local.files.close(id)
+    lost_image()
+}
+
+priv fn ManagedLocal.read(mut local: ManagedLocal, id: str, offset: u64, now: u64) -> hostdb.J
+    needs { hostd_core.FsNative } {
+    let .Some(entry) = local.reads.remove(id) else { return lost_image() }
+    let success = false
+    defer { if !success { let _ = local.files.close(id) } }
+    let .Ok(.Some(current)) = hostd_core.lstat_info(entry.path) else { return lost_image() }
+    if current.size > hostd_media.MAX_LOCAL_IMAGE_BYTES { return oversized_image() }
+    if !current.is_file() || !entry.stat.same_version(current) || entry.offset != offset { return lost_image() }
+    let .Ok(data) = local.files.read_chunk(id, offset, now) else { return lost_image() }
+    let .Ok(.Some(after)) = hostd_core.lstat_info(entry.path) else { return lost_image() }
+    if !entry.stat.same_version(after) { return lost_image() }
+    entry.offset += data.len()
+    entry.last = now
+    success = true
+    let size = entry.stat.size
+    local.reads.insert(id.clone(), move entry)
+    hostdb.record([("totalBytes", .unsigned(size)), ("dataBase64", .Str(std.enc.base64_str(data, .Standard)))])
+}
+
+priv fn dispatch_local_image(mut local: ManagedLocal, op: str, params: hostdb.J, now: u64)
+    -> Result<hostdb.J, str> needs { hostd_core.FsNative, oscrypto.Native } {
+    if op == "host.localImage.open" { return .Ok(local.open(params.text_at("path"), now)) }
+    if op != "host.localImage.read" && op != "host.localImage.close" { return .Err("unsupported local image operation: $op") }
+    let id = params.text_at("readId")
+    if id.len() != 32 || !std.enc.is_lower_hex(id) { return .Err("invalid local image read id") }
+    if op == "host.localImage.close" {
+        let _ = local.reads.remove(id)
+        let _ = local.files.close(id)
+        return .Ok(hostdb.record([("closed", .Bool(true))]))
+    }
+    let .Some(offset) = params.unsigned_at("offset") else { return .Err("invalid local image offset") }
+    .Ok(local.read(id, offset, now))
+}

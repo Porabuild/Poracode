@@ -77,7 +77,7 @@ pub fn claude_profile_launch(
         if !valid_profile_id_component(id) {
             return .Err("Invalid Claude profile ID")
         }
-        "$data_root/profiles/claude/$id"
+        hostd_core.join_host(hostd_core.join_host(hostd_core.join_host(data_root, "profiles"), "claude"), id)
     } else {
         let .Some(cd) = config.str_at("configDir") else {
             return .Err("Claude profile config directory is required")

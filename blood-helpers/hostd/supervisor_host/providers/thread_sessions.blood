@@ -45,7 +45,18 @@ pub fn ThreadSessionService.new(
     claude_stream_enabled: bool,
     transcript_epoch: str
 ) -> Result<ThreadSessionService, str> {
-    let disp = build_dispatcher(claude_stream_enabled)?
+    ThreadSessionService.with_manifests(move config, claude_stream_enabled, transcript_epoch, .None)
+}
+
+pub fn ThreadSessionService.with_manifests(
+    move config: supervisor_host_core.SupervisorConfig,
+    native_stream: bool,
+    transcript_epoch: str,
+    manifests: Option<str>
+) -> Result<ThreadSessionService, str> {
+    let disp = if manifests is .Some(raw) {
+        provider_registry.dispatcher(raw, native_stream) catch { err => return .Err(err.message()) }
+    } else { build_dispatcher(native_stream)? }
     let caps = capability_registry()
     .Ok(ThreadSessionService {
         runtime: supervisor_host_core.SupervisorRuntime.new(move config, move disp, move caps, transcript_epoch),
@@ -221,6 +232,11 @@ pub fn ThreadSessionService.feed_inbound_line(
         .Err(msg) => return .Err(supervisor_host_core.sup_err(422, "wire_parse_error", msg)),
     }
     for ev in events {
+        // Only the owner may bind the private request route to a public id.
+        if (ev.contains("\"request.opened\"") || ev.contains("\"withdraw_request\"")) &&
+            hostdb.read_json(ev) is .Some(doc) && (doc.is_text("type", "request.opened") || doc.is_text("type", "withdraw_request")) {
+            continue
+        }
         let _ = svc.runtime.record_runtime_event(thread_id, ev)?
     }
     .Ok(events)

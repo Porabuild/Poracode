@@ -25,10 +25,10 @@ pub fn probe_locked_use_os(resources_dir: Option<str>) -> LockedUseProbeData
     needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
     if hostd_core.platform_name() != "darwin" { return LockedUseProbeData { is_macos: false } }
     let bundle_exists = (try std.sys.Fs.stat(LOCKED_USE_BUNDLE_PATH)) is .Ok(_)
-    let state_text = (try std.sys.Fs.read_text(LOCKED_USE_STATE_PATH)).ok()
+    let state_text = hostd_core.read_private_text(LOCKED_USE_STATE_PATH, MAX_INSTALLER_STDOUT_BYTES)
     let uid = probe_current_uid()
     let inst_out: Option<str> = if resources_dir is .Some(rd) {
-        let bin = std.path.join(rd, "locked-computer-use-installer")
+        let bin = hostd_core.join_host(rd, "locked-computer-use-installer")
         if (try std.sys.Fs.stat(bin)) is .Ok(_) {
             run_probe_bounded(bin, ["status"], LOCKED_USE_PROBE_TIMEOUT_MS, MAX_INSTALLER_STDOUT_BYTES)
         } else { .None }
@@ -40,6 +40,8 @@ pub fn run_probe_bounded(bin: str, args: Vec<str>, timeout_ms: u64, max_bytes: u
     needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
     let cmd = std.sys.command(bin)
     cmd.args = args.clone()
+    // Never pass the host credentials to the macOS installer status probe.
+    if !(std.os.target() is .Windows) { cmd.env = .Some(["PATH=/usr/bin:/bin:/usr/sbin:/sbin"]) }
     let child = provider_child.Child.spawn_probe(cmd) catch { std.sys.IoError { .. } => return .None }
     let out = std.bytes.Bytes.new()
     let deadline_ns = now_ns().saturating_add(timeout_ms * 1000000u64)

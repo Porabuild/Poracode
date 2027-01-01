@@ -1,0 +1,122 @@
+namespace hostd_bin
+
+priv fn set_controls_online(ctx: hostd_http_v3.ServerContext, online: bool) {
+    if ctx.app_controls is .Some(shared) {
+        shared.with_mutex { mut state => {
+            state.stopped = !online
+            state.hook_sink_attached = online && ctx.hook_secret.is_some()
+            state.supervisor_hook = if online { .Live } else { .Unavailable }
+            state.durable_hook = if online { .Live } else { .Unavailable }
+            state.desktop_hook = if online && ctx.host_mode == "desktop" { .Live } else { .Unavailable }
+            if online { state.activate_catalog(ctx.host_mode == "desktop") } else { state.revoke_all_scopes() }
+        } }
+    }
+}
+
+priv fn accept_agent_hook(mut svc: supervisor_host_providers.ThreadSessionService, payload: hostdb.J)
+    -> Result<Option<hostdb.J>, hostd_repositories.DomainError> {
+    let .Some(raw) = payload.as_str() else { return .Err(invalid("Invalid hook event.")) }
+    match svc.runtime.accept_hook_event(std.bytes.of_str(raw)) {
+        .Ok(_) => .Ok(.Some(.Bool(true))),
+        .Err(_) => .Err(invalid("Agent event rejected.")),
+    }
+}
+
+priv fn revoke_controls(ctx: hostd_http_v3.ServerContext, thread_id: str) {
+    if ctx.app_controls is .Some(shared) {
+        shared.with_mutex { mut state => state.revoke_thread_scopes(thread_id) }
+    }
+}
+
+priv fn session_controls(ctx: hostd_http_v3.ServerContext, thread_id: str, title: Option<str>,
+    settings: hostdb.J, crossagents: bool) -> Result<Vec<hostdb.J>, hostd_repositories.DomainError>
+    needs { oscrypto.Native, hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative } {
+    let .Some(shared) = ctx.app_controls else { return .Err(failed("MCP ingress unavailable.")) }
+    let origin = ctx.http_base_url
+    let parsed = std.url.parse(origin) catch { std.Malformed { .. } => return .Err(invalid("Invalid MCP origin.")) }
+    let .Some(port) = parsed.port else { return .Err(invalid("Missing MCP port.")) }
+    let host = match parsed.host {
+        "0.0.0.0" | "localhost" | "127.0.0.1" => "127.0.0.1",
+        "::" | "[::]" | "::1" | "[::1]" => "::1",
+        _ => return .Err(failed("MCP ingress requires a local listener.")),
+    }
+    let base = format_host_endpoint(if ctx.tls_enabled { "https" } else { "http" }, host, port.to_i32())
+    let saved = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }
+    let .Ok((raw, version)) = saved else { return .Err(failed("MCP access settings unavailable.")) }
+    let .Some(policy) = hostdb.read_json(raw) else { return .Err(failed("MCP access settings unavailable.")) }
+    shared.with_mutex { mut state => {
+        hostd_app_controls.apply_app_controls_policy(mut state.scopes, std.num.max(0i64, version).to_u64(), policy)
+        match state.issue_endpoints(thread_id, title, settings, crossagents, "$base/mcp") {
+            .Ok(servers) => .Ok(servers),
+            .Err(msg) => .Err(failed(msg)),
+        }
+    } }
+}
+
+// A revoked grant can outlive an in-flight child start. Wait for the
+// confirmed generation so a reopened session can never be closed by mistake.
+priv fn drain_control_retirements(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
+    mut svc: supervisor_host_providers.ThreadSessionService, now: u64)
+    needs { hostd_transport.NetNative, std.sys.Random, oscrypto.Native, std.sys.Clock, std.sys.Stdio, hostdb.Engine } {
+    let .Some(access) = ctx.app_controls else { return }
+    let ended: Vec<(str, str)> = access.with_mutex { mut state => {
+        let grants: Set<str> = Set.new()
+        let rows: Vec<(str, str)> = []
+        if state.runs.is_empty() { return rows }
+        for scope in state.scopes.scopes {
+            if !scope.revoked && scope.role == .Crossagents { let _ = grants.insert(scope.grant_id.clone()) }
+        }
+        for run in state.runs {
+            if !run.generation.is_empty() && !grants.contains(run.grant) { rows.push((run.child.clone(), run.generation.clone())) }
+        }
+        state.runs.retain { run => run.generation.is_empty() || grants.contains(run.grant) }
+        rows
+    } }
+    for (tid, instance) in ended {
+        let .Some(session) = owner.sessions.get_view("session:$tid") else { continue }
+        if session.instance != instance || session.closing { continue }
+        let job = hostd_repositories.SupervisorRequest {
+            id: 0, size: 0, procedure: "closeThread", deadline: now + 15000,
+            payload: hostdb.record([("threadId", .string(tid)), ("terminalInstanceId", .string(instance))]),
+        }
+        revoke_controls(ctx, tid)
+        if control_session(ctx, mut owner, mut svc, job).is_err() { hostd_core.log_stderr("Child retirement could not be confirmed.") }
+    }
+}
+
+priv fn control_terminals(ctx: hostd_http_v3.ServerContext, owner: Owner, payload: hostdb.J)
+    -> Result<Option<hostdb.J>, hostd_repositories.DomainError> {
+    let .Some(access) = ctx.app_controls else { return .Err(failed("No active application controls.")) }
+    let grant = payload.text_at("grant")
+    let caller_id = payload.text_at("caller")
+    let .Some(parent) = owner.sessions.get_view("session:$caller_id") else { return .Err(invalid("Caller is not active.")) }
+    let allowed = access.with_mutex { mut state => {
+        for scope in state.scopes.scopes {
+            if scope.role == .AppControls && scope.grant_id == grant && !scope.revoked &&
+                scope.identity.thread_id == .Some(caller_id.clone()) { return true }
+        }
+        false
+    } }
+    if !allowed || parent.closing || !parent.agent { return .Err(invalid("MCP access expired.")) }
+    let target = payload.text_at("terminalId")
+    let rows = hostdb.J.array()
+    for key in owner.sessions.keys() {
+        let .Some(shell) = owner.sessions.get_view(key) else { continue }
+        if !shell.thread.starts_with("shell:") || shell.agent || shell.login || shell.closing || !shell.started ||
+            !shell.schedule_run.is_empty() || shell.cwd != parent.cwd || (!shell.project.is_empty() && shell.project != parent.project) { continue }
+        if !target.is_empty() {
+            if shell.thread != target { continue }
+            let text = std.text.from_utf8_lossy(shell.tail)
+            let start = text.len().saturating_sub(65536)
+            while start < text.len() && (text.byte(start) & 192) == 128 { start += 1 }
+            let tail = text[start..text.len()].clone()
+            let out = hostdb.record([("terminalId", .string(target)), ("length", .unsigned(hostd_core.utf16_len(tail))),
+                ("text", .Str(tail)), ("truncated", .Bool(start > 0))])
+            return .Ok(.Some(out))
+        }
+        rows.push(hostdb.record([("terminalId", .string(shell.thread)), ("worktreePath", .string(shell.cwd)),
+            ("cols", .unsigned(shell.cols)), ("rows", .unsigned(shell.rows))]))
+    }
+    if !target.is_empty() { return .Err(invalid("No live terminal on this checkout.")) }
+    .Ok(.Some(hostdb.record([("count", .unsigned(rows.len())), ("terminals", rows)])))
+}

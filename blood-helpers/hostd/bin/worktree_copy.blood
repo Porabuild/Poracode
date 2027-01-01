@@ -1,0 +1,89 @@
+namespace hostd_bin
+
+// Use Git glob semantics only on the ignored, untracked set. Never let a
+// caller supply pathspec magic, absolute paths or parent components.
+priv fn copy_specs(body: hostdb.J) -> Result<Vec<str>, str> {
+    let specs: Vec<str> = []
+    if !body.has("copyIgnoredPatterns") { return .Ok(specs) }
+    let .Some(patterns) = body.array_at("copyIgnoredPatterns") else { return .Err("Expected a list of patterns.") }
+    if patterns.len() > 128 { return .Err("Too many ignored file patterns.") }
+    for value in patterns {
+        let .Some(pattern) = value.as_str() else { return .Err("Invalid ignored file pattern.") }
+        if pattern.is_empty() { continue }
+        if pattern.starts_with("/") || pattern.contains(":") || pattern.contains("\\") || pattern.contains("\0")
+            || pattern.len() > 512 || hostd_core.has_parent_segment(pattern) { return .Err("Unsafe ignored file pattern.") }
+        let name = if pattern.ends_with("/") { pattern[0..pattern.len()-1].clone() } else { pattern.to_owned() }
+        specs.push(":(glob)$name")
+        if !name.contains("/") { specs.push(":(glob)**/$name") }
+    }
+    .Ok(specs)
+}
+
+priv fn safe_ignored_file(rel: str) -> bool {
+    if rel.is_empty() || rel.contains("\\") || rel.contains(":") || rel.contains("\0") { return false }
+    for part in rel.split("/") {
+        if part.is_empty() || part == "." || part == ".." || std.text.eq_ignore_ascii_case(part, ".git")
+            || std.text.eq_ignore_ascii_case(part, "node_modules") { return false }
+    }
+    true
+}
+
+priv fn copy_one(src: str, dest: str, rel: str) -> bool needs { std.sys.Fs, hostd_core.FsNative } {
+    let source = hostd_core.join_host(src, rel)
+    let target = hostd_core.join_host(dest, rel)
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(source), hostd_core.OPEN_CANONICAL | hostd_core.OPEN_READ)
+    if fd < 0 { return false }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(info) = hostd_core.fstat_info(fd) else { return false }
+    if !info.is_file() || info.nlink != 1 { return false }
+    let dirs = rel.split("/")
+    let current = dest.clone()
+    for i in 0..dirs.len()-1 {
+        current = hostd_core.join_host(current, dirs[i])
+        if hostd_core.lstat_info(current) is .Ok(.None) {
+            if (try std.sys.Fs.create_dir(current)).is_err() { return false }
+        }
+        let .Ok(.Some(st)) = hostd_core.lstat_info(current) else { return false }
+        if !st.is_dir() || st.is_symlink() { return false }
+    }
+    if hostd_core.lstat_info(target) is .Ok(.Some(existing)) { return existing.is_file() }
+    let flags = hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL | hostd_core.OPEN_CANONICAL
+    if info.executable != 0 { flags = flags | hostd_core.OPEN_OWNER_EXEC }
+    let out = hostd_core.FsNative.open_nofollow(std.bytes.of_str(target), flags)
+    if out < 0 { return false }
+    defer { let _ = hostd_core.FsNative.close(out) }
+    let offset: u64 = 0
+    while offset < info.size {
+        let size = std.num.min(info.size - offset, 65536u64)
+        let .Some(bytes) = hostd_core.read_exact_at(fd, offset, size) else { return false }
+        if !hostd_core.write_all_at(out, offset, bytes) { return false }
+        offset += size
+    }
+    true
+}
+
+priv fn copy_ignored(g: CheckoutGit, dest: str, specs: Vec<str>) -> Result<(), str>
+    needs { std.sys.Fs, hostd_core.FsNative, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let args: Vec<str> = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--"]
+    for s in specs { args.push(s.clone()) }
+    args.push(":(exclude,glob)**/node_modules/**")
+    let listing = checkout_git(g, args)?
+    let .Some(from) = hostd_core.canonicalize_path(g.root) else { return .Err("Source directory unavailable.") }
+    let .Some(to) = hostd_core.canonicalize_path(dest) else { return .Err("Checkout unavailable.") }
+    for rel in listing.split("\0") {
+        if !safe_ignored_file(rel) { continue }
+        if !copy_one(from, to, rel) {
+            return .Err("The worktree was created, but an ignored file could not be copied safely.")
+        }
+    }
+    .Ok(())
+}
+
+test "worktree copy confines patterns and never selects dependency trees" {
+    assert !safe_ignored_file("../key")
+    assert !safe_ignored_file("a/.git/config")
+    assert !safe_ignored_file("a/Node_Modules/p/key")
+    assert safe_ignored_file("dir/my config.env")
+    assert copy_specs(hostdb.record([("copyIgnoredPatterns", .strings([":(exclude)*"]))])).is_err()
+    assert copy_specs(hostdb.record([("copyIgnoredPatterns", .strings([".env", "dir/"]))])).is_ok()
+}

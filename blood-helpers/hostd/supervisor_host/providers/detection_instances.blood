@@ -1,0 +1,133 @@
+namespace supervisor_host_providers
+
+// Keep the codec's version gate and the individual provider compatibility
+// floors separate. A compatible envelope can still contain a retired row.
+pub fn detection_compatible(kind: str, version: u64) -> bool {
+    for old in ["cursor", "acp-generic:cursor", "acp-generic:antigravity-acp"] {
+        if kind == old || kind.starts_with("$old:") { return false }
+    }
+    let floor: u64 = match base_provider(kind) {
+        "antigravity" => 100,
+        "claude" => 98,
+        "grok" | "qwen" => 97,
+        "devin" => 96,
+        "copilot" => 95,
+        "codex" | "commandcode" | "kimi" | "qoder" => 94,
+        "acp-generic" | "deepseek" | "factory" | "fx" | "gemini" | "muse" | "opencode" | "pi" => 93,
+        _ => 67,
+    }
+    !kind.is_empty() && version >= floor
+}
+
+pub fn detection_registry() -> Vec<supervisor_host_core.ProviderCapabilityEntry> {
+    let specs: Vec<supervisor_host_core.ProviderCapabilityEntry> = []
+    for spec in capability_registry() {
+        if spec.kind != "cursor" { specs.push(spec.clone()) }
+    }
+    specs
+}
+
+// Custom executable names are used only for lookup. An ordinary inventory
+// read must not run a user-supplied command with an invented --version flag.
+pub struct DetectedInstance {
+    pub kind: str
+    pub binary: str
+    pub status: hostdb.J
+}
+
+priv fn instance_status(kind: str, label: str, binary: str, config: hostdb.J, env: str,
+    auth: str, mcp: bool, resume: bool) -> DetectedInstance {
+    let choices = config.copy_at("capabilities")
+    let models = hostdb.J.array()
+    for model in choices.array_at("models") ?? [] {
+        if model.is_str() { models.push(hostdb.record([("id", model.clone()), ("label", model.clone())])) }
+    }
+    let modes = hostdb.J.array()
+    for mode in choices.array_at("modes") ?? [] { if mode.is_str() { modes.push(mode.clone()) } }
+    if modes.len() == 0 { modes.push(.Str("agent")) }
+    let caps = hostdb.record([("models", models), ("modes", modes), ("efforts", hostdb.J.array()),
+        ("modelEfforts", hostdb.J.object()), ("approvalPolicies", hostdb.J.array()), ("sandboxModes", hostdb.J.array()),
+        ("supportsResume", .Bool(resume)), ("supportsDirectInput", .Bool(true)), ("supportsOneShot", .Bool(false)),
+        ("liveInputMode", .Str("server")), ("presentationMode", .Str("gui")), ("presentationModes", .strings(["gui"])),
+        ("mcpScope", hostdb.tagged("gui", if mcp { "launch" } else { "none" })), ("settingDefs", hostdb.J.array())])
+    let row = hostdb.record([("kind", .string(kind)), ("label", .string(label)), ("installed", .Bool(false)),
+        ("envKind", .string(env)), ("authState", .string(auth)), ("capabilities", caps)])
+    DetectedInstance { kind: kind.clone(), binary: binary.clone(), status: row }
+}
+
+priv fn instance_auth(instance: hostdb.J, cfg: hostdb.J) -> str {
+    if cfg.is_text("authMode", "envVar") && cfg.str_at("authEnvVar") is .Some(name) {
+        if !supervisor_host_core.validate_env_key(name) || supervisor_host_core.is_host_only_env(name) { return "unknown" }
+        let named = instance.copy_at("environment").copy_at(name).owned_at("value")
+        let value = named ?? cfg.copy_at("env").owned_at(name) ?? ""
+        if value.trim().is_empty() { return "missing" }
+        return "authenticated"
+    }
+    if instance.copy_at("authAcknowledged").is_true("native") { "authenticated" } else { "unknown" }
+}
+
+pub fn detection_instances(settings: hostdb.J, manifests: Option<str>, env: str) -> Vec<DetectedInstance> {
+    let entries: Vec<DetectedInstance> = []
+    let instances = settings.copy_at("agentInstances")
+    for id in instances.keys() {
+        if entries.len() >= 128 { break }
+        let record = instances.copy_at(id)
+        let driver = record.text_at("driver")
+        if driver.is_empty() || record.bool_at("enabled") == .Some(false) { continue }
+        let kind = "$driver:$id"
+        if !detection_compatible(kind, 100) || launch_instance(kind).is_none() { continue }
+        let cfg = record.copy_at("config")
+        let command = cfg.copy_at("environmentCommands").copy_at("native")
+        let binary = command.owned_at("binary") ?? cfg.owned_at("binary") ?? ""
+        let label = record.owned_at("displayName") ?? record.owned_at("label") ?? id.clone()
+        let auth = instance_auth(record, cfg)
+        if driver == "acp-generic" {
+            entries.push(instance_status(kind, label, binary, cfg, env, auth, true, false))
+        } else if find_capability(driver) is .Some(spec) {
+            // Profile identities never borrow the default account's markers.
+            let profile = detection_profile(driver)
+            if binary.is_empty() { binary = spec.binaries.get_cloned(0) ?? "" }
+            spec.kind = kind.clone()
+            spec.label = label
+            let status = profile.status(spec, env, auth, .None)
+            entries.push(DetectedInstance { kind, binary, status })
+        }
+    }
+    if manifests is .Some(raw) {
+        let .Ok(custom) = (try supervisor.AcpProviderManifest.parse_all(raw)) else { return entries }
+        for item in custom {
+            if entries.len() >= 128 { break }
+            if item.binary.is_empty() || find_capability(item.id).is_some() { continue }
+            entries.push(instance_status(item.id, item.display_name, item.binary, .Null, env,
+                "unknown", item.supports_mcp, item.supports_session_resume))
+        }
+    }
+    entries
+}
+
+test "provider cache policy refuses retired and incompatible instance rows" {
+    assert !detection_compatible("acp-generic:cursor", 100)
+    assert !detection_compatible("claude:private", 97)
+    assert detection_compatible("claude:private", 98)
+    assert !detection_compatible("antigravity", 99)
+}
+
+test "custom discovery uses configured labels and capabilities without publishing environment" {
+    let cfg = hostdb.record([("binary", .Str("example")), ("authMode", .Str("envVar")), ("authEnvVar", .Str("TEST_KEY")),
+        ("env", hostdb.tagged("TEST_KEY", "do-not-export")), ("capabilities", hostdb.record([("models", .strings(["agent-model"]))]))])
+    let instance = hostdb.record([("driver", .Str("acp-generic")), ("displayName", .Str("Example")), ("config", cfg)])
+    let settings = hostdb.record([("agentInstances", hostdb.record([("example", instance)]))])
+    let rows = detection_instances(settings, .None, "posix")
+    assert rows.len() == 1 && rows[0].kind == "acp-generic:example"
+    assert rows[0].status.is_text("authState", "authenticated") && !rows[0].status.serde().contains("do-not-export")
+    assert rows[0].status.copy_at("capabilities").copy_at("models").len() == 1
+}
+
+
+test "profile discovery does not borrow the base account's sign-in" {
+    let instance = hostdb.record([("driver", .Str("codex")), ("displayName", .Str("Isolated profile"))])
+    let settings = hostdb.record([("agentInstances", hostdb.record([("isolated", instance)]))])
+    let rows = detection_instances(settings, .None, "posix")
+    assert rows.len() == 1 && rows[0].kind == "codex:isolated"
+    assert rows[0].status.is_text("authState", "unknown") && !rows[0].status.has("authLogoutSupported")
+}

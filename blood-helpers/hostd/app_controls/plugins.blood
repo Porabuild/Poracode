@@ -1,0 +1,81 @@
+namespace hostd_app_controls
+
+// The owner scan includes launch material. Never forward a manifest, command,
+// server transport, local environment or installation receipt to an MCP client.
+priv fn plugin_summary(plugin: hostdb.J) -> hostdb.J {
+    let result = hostdb.record([("name", plugin.copy_at("name")), ("diagnostics", plugin.copy_at("diagnostics"))])
+    if plugin.str_at("source") is .Some(source) { result.set_text("source", source) }
+    let metadata = plugin.copy_at("manifest")
+    for field in ["version", "description"] { result.set_some(field, metadata.owned_at(field)) }
+    for field in ["skills", "mcpServers"] {
+        let names = hostdb.J.array()
+        for item in plugin.array_at(field) ?? [] {
+            if item.owned_at("name") is .Some(name) { names.push(.Str(name)) }
+        }
+        result.set(field, move names)
+    }
+    result
+}
+
+priv fn public_plugins(reply: hostdb.J) -> hostdb.J {
+    let out = hostdb.J.object()
+    if reply.has("plugins") {
+        let plugins = hostdb.J.array()
+        for row in reply.array_at("plugins") ?? [] { plugins.push(plugin_summary(row)) }
+        out.set("count", .unsigned(plugins.len()))
+        out.set("plugins", move plugins)
+    }
+    if reply.has("inspection") {
+        let info = reply.copy_at("inspection")
+        out.set("inspection", hostdb.record([("plugin", plugin_summary(info.copy_at("plugin"))),
+            ("digest", info.copy_at("digest")), ("revision", info.copy_at("revision"))]))
+    }
+    if reply.has("catalogs") {
+        let catalogs = hostdb.J.array()
+        for cat in reply.array_at("catalogs") ?? [] {
+            let entries = hostdb.J.array()
+            for item in cat.array_at("entries") ?? [] {
+                entries.push(hostdb.record([("name", item.copy_at("name")), ("version", item.copy_at("version")),
+                    ("unavailable", item.copy_at("unavailable")), ("description", item.copy_at("description"))]))
+            }
+            catalogs.push(hostdb.record([("id", cat.copy_at("id")), ("name", cat.copy_at("name")),
+                ("revision", cat.copy_at("revision")), ("entries", move entries)]))
+        }
+        out.set("catalogs", move catalogs)
+    }
+    out
+}
+
+priv fn plugin_tool(env: AppControlsEnv, name: str, args: hostdb.J, identity: McpThreadIdentity) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    let input = hostdb.J.object()
+    if name == "list_plugins" {
+        let pid = if args.has("projectId") { args.owned_at("projectId") } else { (caller_thread(env, identity)? ?? .Null).owned_at("projectId") }
+        if pid is .Some(project) { input.set("projectLocation", require_project(env, project)?.copy_at("location")) }
+        if args.is_true("refresh") { input.set("refresh", .Bool(true)) }
+    } else {
+        input.set_some("catalogId", args.owned_at("catalogId"))
+        if name == "manage_plugin_catalog" {
+            let action = req_str(args, "action")?
+            input.set_text("action", action)
+            if action == "add" {
+                let source = if args.has("localPath") {
+                    hostdb.record([("type", .Str("local")), ("path", .Str(req_str(args, "localPath")?))])
+                } else { hostdb.record([("type", .Str("git")), ("url", .Str(req_str(args, "repository")?))]) }
+                input.set("source", move source)
+            }
+        }
+        if name == "inspect_plugin_package" || name == "install_plugin" {
+            input.set_text("entryName", req_str(args, "packageId")?)
+        }
+        if name == "install_plugin" { input.set_text("reviewDigest", req_str(args, "reviewDigest")?) }
+        if name == "remove_plugin_package" { input.set_text("pluginName", req_str(args, "packageId")?) }
+    }
+    .Ok(public_plugins(call_supervisor(env, name, input)?))
+}
+
+test "MCP plugin summaries never serialize loader credentials or installation sources" {
+    let reply = hostdb.parse_json(r#"{"plugins":[{"name":"docs","manifest":{"env":{"secret":"private"}},"mcpServers":[{"name":"a","entry":{"args":["private"]}}]}],"catalogs":[{"name":"c","source":{"url":"private"}}],"inspection":{"plugin":{"name":"docs","mcpServers":[{"entry":{"headers":{"Authorization":"private"}}}]}}}"#)?
+    let encoded = public_plugins(reply).serde()
+    assert encoded.contains("docs") && !encoded.contains("private") && !encoded.contains("headers")
+}

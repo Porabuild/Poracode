@@ -1,0 +1,98 @@
+namespace supervisor_host_providers
+
+// native_supervisor/providers/child_access.rs. A child can always be made
+// more restrictive than its parent. Unknown settings only permit asking.
+priv const READ: u64 = 0
+priv const ASK: u64 = 1
+priv const EDIT: u64 = 2
+priv const FULL: u64 = 3
+
+priv fn permission_level(kind: str, config: hostdb.J) -> u64 {
+    let sandbox = config.text_at("sandboxMode")
+    if config.is_text("mode", "plan") || sandbox == "read-only" { return READ }
+    let id = base_provider(kind)
+    let p = config.text_at("approvalPolicy")
+    let usual = if p == "never" || p == "yolo" || p == "bypassPermissions" || p == "bypass" { FULL } else { ASK }
+    let level = match id {
+        "codex" => if p == "never" { FULL } else if p == "on-request" { EDIT } else { ASK },
+        "claude" => match p {
+            "bypassPermissions" => FULL, "acceptEdits" | "auto" => EDIT, "plan" | "dontAsk" => READ, _ => ASK,
+        },
+        "cursor" => if p == "never" { FULL } else if p == "default" { EDIT } else { ASK },
+        "opencode" => if p == "never" || p == "yolo" { FULL } else { ASK },
+        "muse" => match p {
+            "read-only" => READ, "never" | "yolo" | "bypassPermissions" | "allowAll" => FULL, _ => ASK,
+        },
+        "pi" => if p == "never" { FULL } else { ASK },
+        "devin" => if p == "smart" { EDIT } else { usual },
+        "antigravity" => if p == "accept-edits" || p == "auto" { EDIT } else { usual },
+        "kimi" => if p == "auto" || p == "never" || p == "bypassPermissions" { FULL } else { ASK },
+        "fx" => if p == "bypassPermissions" { FULL } else if p == "auto" { EDIT } else { ASK },
+        "deepseek" => if p == "default" || p == "auto-review" { EDIT } else { usual },
+        "factory" => match p {
+            "spec" => READ, "auto-high" | "never" => FULL, "auto-low" | "auto-medium" => EDIT, _ => ASK,
+        },
+        "commandcode" => if p == "auto-accept" || p == "auto_edit" { EDIT } else { usual },
+        "qwen" => if p == "auto" || p == "auto-edit" || p == "auto_edit" { EDIT } else { usual },
+        _ => match p { "auto" | "auto_edit" | "auto-edit" | "acceptEdits" | "accept-edits" => EDIT, _ => usual },
+    }
+    if id != "codex" && id != "cursor" { return level }
+    std.num.min(level, match sandbox { "danger-full-access" => FULL, "workspace-write" => EDIT, _ => ASK })
+}
+
+pub fn delegated_config(parent: str, config: hostdb.J, child: str, requested: hostdb.J, read_only: bool)
+    -> Result<hostdb.J, str> {
+    let out = hostdb.J.object()
+    for key in ["model", "effort", "contextSize", "fast", "runtimeVariant"] {
+        if requested.present(key).is_some() { out.set(key, requested.copy_at(key)) }
+    }
+    for key in ["executionEnvironment", "mcpServerOverrides", "pluginOverrides", "browserMcp", "chromeMcp", "computerUse"] {
+        if config.present(key).is_some() { out.set(key, config.copy_at(key)) }
+    }
+    let held = permission_level(parent, config)
+    let level = if read_only { READ } else { held }
+    let id = base_provider(child)
+    let refused = "The selected agent cannot be limited to this thread's permissions."
+    if parent == child && held == level && config.str_at("approvalPolicy").is_some() &&
+        config.owned_at("runtimeVariant") == requested.owned_at("runtimeVariant") {
+        for key in ["approvalPolicy", "sandboxMode", "mode", "approvalsReviewer"] { out.set_some(key, config.owned_at(key)) }
+        return .Ok(out)
+    }
+    if level == READ && id != "codex" && id != "claude" && id != "opencode" && id != "muse" { return .Err(refused) }
+    if (level < EDIT && (id == "cursor" || id == "deepseek")) || (level < FULL && id == "pi") { return .Err(refused) }
+    let approval = match id {
+        "codex" => {
+            out.set_text("approvalsReviewer", "user")
+            out.set_text("sandboxMode", if level == FULL { "danger-full-access" } else if level == EDIT { "workspace-write" } else { "read-only" })
+            if level == FULL || level == READ { "never" } else { "on-request" }
+        },
+        "cursor" => {
+            out.set_text("sandboxMode", if level == FULL { "danger-full-access" } else { "workspace-write" })
+            if level == FULL { "never" } else { "default" }
+        },
+        "claude" | "opencode" => {
+            if level == READ { out.set_text("mode", "plan") }
+            if level == FULL { if id == "claude" { "bypassPermissions" } else { "yolo" } }
+            else if id == "claude" && level == EDIT { "acceptEdits" } else { "default" }
+        },
+        "muse" => if level == READ { "read-only" } else if level == FULL { "never" } else { "on-request" },
+        "fx" => if level == FULL { "bypassPermissions" } else if level == EDIT { "auto" } else { "ask" },
+        "factory" => if level == FULL { "auto-high" } else { "normal" },
+        "deepseek" => if level == FULL { "bypassPermissions" } else { "default" },
+        _ => if level == FULL { "never" } else { "default" },
+    }
+    out.set_text("approvalPolicy", approval)
+    if permission_level(child, out) > level { return .Err(refused) }
+    .Ok(out)
+}
+
+test "delegation caps parent sandbox and rejects an unrepresentable read-only child" {
+    let source = hostdb.record([("approvalPolicy", .Str("never")), ("sandboxMode", .Str("workspace-write"))])
+    let request = hostdb.record([("approvalPolicy", .Str("never")), ("sandboxMode", .Str("danger-full-access"))])
+    let .Ok(edit) = delegated_config("codex", source, "claude", request, false) else { assert false; return }
+    assert edit.is_text("approvalPolicy", "acceptEdits")
+    let .Ok(read) = delegated_config("codex", source, "codex", request, true) else { assert false; return }
+    assert read.is_text("sandboxMode", "read-only")
+    assert delegated_config("codex", source, "pi", request, true).is_err()
+    assert delegated_config("claude", edit, "pi", request, false).is_err()
+}

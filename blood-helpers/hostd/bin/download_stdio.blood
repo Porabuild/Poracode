@@ -1,0 +1,147 @@
+namespace hostd_bin
+
+priv struct TransferSink {
+    limit: u64
+    fd: i64 = -1
+    digest: i64 = 0
+    received: u64 = 0
+    total: u64 = 0
+    reported: u64 = 0
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn TransferSink.progress(sink: TransferSink, total: u64) -> Result<(), str> needs { std.sys.Stdio } {
+    let ev = hostdb.record([("kind", .Str("progress")), ("bytesReceived", .unsigned(sink.received)), ("bytesTotal", .unsigned(total))])
+    if println_safe(ev.serde()) != 0 { return .Err("output-failed") }
+    .Ok(())
+}
+
+priv fn transfer_accept(mut sink: TransferSink, data: [u8]) -> Result<(), str>
+    needs { std.sys.Stdio, oscrypto.Digests, hostd_core.FsNative } {
+    if data.len() > sink.limit.saturating_sub(sink.received) { return .Err("response-too-large") }
+    if sink.fd < 0 { sink.data.push_bytes(data) }
+    else {
+        if !hostd_core.write_all_at(sink.fd, sink.received, data) { return .Err("destination-unavailable") }
+        if oscrypto.Digests.add(sink.digest, data) != 1 { return .Err("download-failed") }
+    }
+    sink.received += data.len()
+    if sink.fd >= 0 && sink.received - sink.reported >= 262144 {
+        sink.progress(sink.total)?
+        sink.reported = sink.received
+    }
+    .Ok(())
+}
+
+priv fn stage_valid(doc: hostdb.J) -> bool {
+    for key in doc.keys() {
+        match key { "url" | "destPath" | "tempPath" | "maxBytes" | "sha256" | "json" => (), _ => return false }
+    }
+    if doc.has("json") && doc.bool_at("json").is_none() { return false }
+    let limit = doc.unsigned_at("maxBytes") ?? 0
+    if limit == 0 || limit > 1073741824 || doc.str_at("url").is_none() || doc.text_at("url").len() > 16384 { return false }
+    if doc.present("sha256").is_some() && !hostd_core.is_valid_sha256_hex(std.text.ascii_lower_str(doc.text_at("sha256"))) { return false }
+    let dst = doc.text_at("destPath")
+    let tmp = doc.text_at("tempPath")
+    let flavor = std.path.host_flavor()
+    for path in [dst.clone(), tmp.clone()] {
+        if path.len() > 32768 || !std.path.is_abs_in(flavor, path) || path.contains("\0") || path.ends_with("/") || path.ends_with("\\") { return false }
+    }
+    let .Some(dir) = std.path.parent_view_in(flavor, dst) else { return false }
+    let .Some(leaf) = std.path.file_name_view_in(flavor, tmp) else { return false }
+    if dst == tmp || ((std.os.target() is .Windows) && std.text.eq_ignore_ascii_case(dst, tmp)) { return false }
+    std.path.parent_view_in(flavor, tmp) == .Some(dir) && leaf.starts_with(".poracode-download-") && leaf.ends_with(".tmp")
+}
+
+priv fn download_error(code: str, status: hostdb.J, actual: hostdb.J) -> hostdb.J {
+    hostdb.record([("kind", .Str("error")), ("code", .string(code)), ("status", status.clone()), ("actualSha256", actual.clone())])
+}
+
+priv fn end_staging(fd: i64, published: bool, temp: str, identity: Option<hostd_core.FsStat>)
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    if fd >= 0 { let _ = hostd_core.FsNative.close(fd) }
+    if !published && identity is .Some(created) && hostd_core.lstat_info(temp) is .Ok(.Some(found))
+        && found.is_file() && found.dev == created.dev && found.ino == created.ino {
+        std.sys.Fs.remove(temp) catch { std.sys.IoError { .. } => return }
+    }
+}
+
+priv fn runtime_artifact(doc: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, hostd_transport.NetNative, hostd_core.FsNative, oscrypto.Digests } {
+    if !stage_valid(doc) { return .Err("invalid-request") }
+    let url = transfer_url(doc.text_at("url"), true)?
+    let dest = doc.text_at("destPath")
+    let temp = doc.text_at("tempPath")
+    let .Ok(existing) = hostd_core.lstat_info(dest) else { return .Err("destination-unavailable") }
+    if existing is .Some(meta) && !meta.is_file() { return .Err("invalid-destination") }
+    let .Some(parent) = std.path.parent_view_in(std.path.host_flavor(), dest) else { return .Err("invalid-request") }
+    std.sys.Fs.make_dir_all(parent) catch { _ => return .Err("destination-unavailable") }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(temp), hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL)
+    if fd < 0 { return .Err("destination-unavailable") }
+    let identity = hostd_core.fstat_info(fd)
+    let published = false
+    defer end_staging(fd, published, temp, identity)
+    if identity.is_none() { return .Err("destination-unavailable") }
+    let digest = oscrypto.Digests.open()
+    if digest == 0 { return .Err("download-failed") }
+    defer {
+        if digest != 0 {
+            let empty: Vec<u8> = []
+            let _ = oscrypto.Digests.end(digest, mut empty[0..0])
+        }
+    }
+    let sink = TransferSink { limit: doc.unsigned_at("maxBytes") ?? 0, fd, digest }
+    let accept = if doc.is_true("json") { "application/json" } else { "*/*" }
+    let req = TransferRequest { url, artifact: true, deadline: std.sys.Clock.now().saturating_add(600000000000),
+        headers: [("Accept-Encoding", "identity"), ("User-Agent", "Poracode-Runtime-Download/1.0"), ("Accept", accept)] }
+    let head = match run_transfer(mut req, mut sink) {
+        .Ok(head) => head,
+        .Err(reason) => return .Err(match reason {
+            "request-timeout" => "timeout", "response-too-large" => "too-large",
+            "request-failed" | "invalid-response" => "download-failed", _ => reason,
+        }),
+    }
+    if head.status < 200 || head.status >= 300 { return .Ok(download_error("http-error", .unsigned(head.status), .Null)) }
+    if sink.received == 0 { return .Err("empty-body") }
+    if println_safe(r#"{"kind":"verify-start"}"#) != 0 { return .Err("output-failed") }
+    let bytes = Vec.filled<u8>(32, 0)
+    let ok = oscrypto.Digests.end(digest, mut bytes[0..32])
+    digest = 0
+    if ok != 1 { return .Err("download-failed") }
+    let sha = std.enc.hex_str(bytes)
+    if doc.str_at("sha256") is .Some(expected) && !std.text.eq_ignore_ascii_case(expected, sha) {
+        return .Ok(download_error("sha256-mismatch", .Null, .Str(sha.clone())))
+    }
+    if hostd_core.FsNative.fsync(fd) != 1 { return .Err("destination-unavailable") }
+    let .Some(written) = hostd_core.fstat_info(fd) else { return .Err("destination-unavailable") }
+    let closed = hostd_core.FsNative.close(fd)
+    fd = -1
+    let .Ok(.Some(current)) = hostd_core.lstat_info(temp) else { return .Err("destination-unavailable") }
+    // Windows updates the last-write timestamp on handle close. Bind to the
+    // file identity and byte count across close on every platform.
+    if closed != 1 || !current.is_file() || written.dev != current.dev || written.ino != current.ino ||
+        current.nlink != 1 || current.size != sink.received { return .Err("destination-unavailable") }
+    let .Ok(before) = hostd_core.lstat_info(dest) else { return .Err("destination-unavailable") }
+    if existing is .Some(start) {
+        if !(before is .Some(end) && end.is_file() && start.same_version(end)) { return .Err("invalid-destination") }
+    } else if before.is_some() { return .Err("invalid-destination") }
+    std.sys.Fs.rename(temp, dest) catch { _ => return .Err("destination-unavailable") }
+    published = true
+    sink.progress(if sink.total == 0 { sink.received } else { sink.total })?
+    .Ok(hostdb.record([("kind", .Str("done")), ("bytesReceived", .unsigned(sink.received)), ("sha256", .Str(sha.clone()))]))
+}
+
+priv fn download_stdio(flag: str) -> u8
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, hostd_transport.NetNative, hostd_core.FsNative, oscrypto.Digests } {
+    let artifact = flag == "--runtime-download-stdio"
+    let result = match read_document(if artifact { 65536 } else { 3145728 }) {
+        .Err(code) => if artifact { hostdb.record([("kind", .Str("error")), ("code", .Str(code))]) } else { hostdb.tagged("error", code) },
+        .Ok(doc) => if artifact {
+            match runtime_artifact(doc) { .Ok(out) => out, .Err(code) => download_error(code, .Null, .Null) }
+        } else {
+            match usage_request(doc) { .Ok(out) => out, .Err(code) => hostdb.tagged("error", code) }
+        },
+    }
+    let output = result.serde()
+    if output.len() > 46137344 { return println_safe(r#"{"error":"response-too-large"}"#) }
+    println_safe(output)
+}

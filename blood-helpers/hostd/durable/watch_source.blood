@@ -2,42 +2,114 @@ namespace hostd_durable
 
 priv fn source_read(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
     payload: hostdb.J) -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
-    let account = payload.copy_at("forgeAccount")
-    let repo = payload.text_at("forgeRepository")
-    let .Ok(origin) = hostd_repositories.call_owner(shared, "watchOrigin", payload) else { return .Err(REVIEW_CHANGED) }
-    let remote = origin.text_at("remote")
-    let matches = for base in ["https://github.com/", "git@github.com:", "ssh://git@github.com/"] {
-        if remote == "$base$repo" || remote == "$base$repo.git" { break true }
-    } else { false }
-    if !matches { return .Err(REVIEW_CHANGED) }
-    let .Ok(response) = hostd_repositories.call_owner(shared, "forgeGetPrForBranch", payload) else { return .Err(REVIEW_CHANGED) }
-    let data = response.copy_at("data")
-    let repository = data.copy_at("repository")
-    let pr = repository.copy_at("pullRequest")
-    if response.has("errors") || !repository.is_text("nameWithOwner", repo) ||
-        !data.copy_at("viewer").is_text("login", account.text_at("login")) ||
-        !pr.same_as("headRefName", payload, "branch") || pr.text_at("headRefOid").is_empty() { return .Err(REVIEW_CHANGED) }
-    let caps = hostdb.record([("autoFix", .Bool(pr.bool_at("isCrossRepository") == .Some(false))),
-        ("expectedHeadMerge", .Bool(true)), ("autoMerge", .Bool(false))])
-    pr.set("source", hostdb.record([("forge", account.copy_at("forge")), ("host", account.copy_at("host")),
-        ("account", account), ("repository", .Str(repo)), ("capabilities", caps)]))
-    pr.set("headSha", pr.copy_at("headRefOid"))
-    watch_signals(mut pr)
+    let (pr, _) = observed_source(shared, payload)?
     .Ok(pr)
+}
+
+priv fn observed_source(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
+    payload: hostdb.J) -> Result<(hostdb.J, hostdb.J), str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let account = payload.copy_at("forgeAccount")
+    let .Ok(origin) = hostd_repositories.call_owner(shared, "watchOrigin", payload) else { return .Err(REVIEW_CHANGED) }
+    let .Ok(source) = hostd_repositories.call_owner(shared, "resolveForgeRemote", origin) else { return .Err(REVIEW_CHANGED) }
+    if !source.is_object() || !source.same_at(account, "host") || !source.same_at(account, "forge")
+        || !source.same_as("repository", payload, "forgeRepository") || account.text_at("login").is_empty() { return .Err(REVIEW_CHANGED) }
+    let request = payload.clone()
+    request.set("remote", origin.copy_at("remote"))
+    request.set("repository", source.copy_at("repository"))
+    if !source.is_true("reviewCli") {
+        request.set_text("operation", "viewer")
+        let .Ok(.Str(viewer)) = hostd_repositories.call_owner(shared, "forgeRequest", request) else { return .Err(REVIEW_CHANGED) }
+        if !account.is_text("login", viewer) { return .Err(REVIEW_CHANGED) }
+    }
+    let .Ok(pr) = hostd_repositories.call_owner(shared, "forgeGetPrForBranch", request) else { return .Err(REVIEW_CHANGED) }
+    if !pr.same_as("headRefName", payload, "branch") || !pr.same_as("number", payload, "prNumber")
+        || pr.text_at("headRefOid").is_empty() { return .Err(REVIEW_CHANGED) }
+    let caps = source.lift("capabilities")
+    let own = pr.bool_at("isCrossRepository") == .Some(false)
+    caps.set("autoFix", .Bool(own && caps.is_true("autoFix")))
+    if !own { caps.set("autoMerge", .Bool(false)) }
+    source.set("capabilities", caps)
+    source.set("account", account)
+    pr.set("headSha", pr.copy_at("headRefOid"))
+    if source.is_true("reviewCli") { watch_signals(mut pr) }
+    else {
+        request.set("source", source.clone())
+        checks_for_pull(shared, request, mut pr)?
+        pr.set("checksPassing", .Bool(pr.is_text("checksStatus", "SUCCESS")))
+    }
+    source.drop("reviewCli")
+    pr.set("source", source)
+    .Ok((pr, request))
+}
+
+pub fn checks_for_pull(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
+    request: hostdb.J, mut pr: hostdb.J) -> Result<(), str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let source = request.copy_at("source")
+    if source.is_true("reviewCli") || source.is_text("forge", "gitlab") { return .Ok(()) }
+    let checks = hostdb.J.array()
+    let status = "SUCCESS"
+    let query = request.clone()
+    query.set("headSha", pr.copy_at("headRefOid"))
+    query.set("policyProjectId", pr.copy_at("policyProjectId"))
+    for op in ["statuses", "policies"] {
+        if op == "policies" && !source.is_text("forge", "azure-devops") { continue }
+        query.set_text("operation", op)
+        let .Ok(rows) = hostd_repositories.call_owner(shared, "forgeRequest", query) else { return .Err("Could not read pull request checks.") }
+        let .Some(items) = rows.as_array() else { return .Err("Invalid source host checks.") }
+        for item in items {
+            if item.is_text("conclusion", "FAILURE") || item.is_text("conclusion", "CANCELLED") { status = "FAILURE" }
+            else if status != "FAILURE" && !item.is_text("status", "COMPLETED") { status = "PENDING" }
+            checks.push(item.clone())
+        }
+    }
+    if status != "SUCCESS" && pr.is_text("mergeStateStatus", "CLEAN") { pr.set_text("mergeStateStatus", "BLOCKED") }
+    if checks.len() > 0 { pr.set_text("checksStatus", status) }
+    pr.set("statusCheckRollup", checks)
+    .Ok(())
+}
+
+pub fn prepare_merge_at_head(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
+    payload: hostdb.J) -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let (fresh, request) = observed_source(shared, payload)?
+    let caps = fresh.copy_at("source").copy_at("capabilities")
+    let method = payload.text_at("method")
+    if method.is_empty() || select_merge_method(caps, method) != method ||
+        !caps.is_true("expectedHeadMerge") || fresh.text_at("headSha").is_empty() { return .Err(REVIEW_CHANGED) }
+    if payload.bool_at("admin") != .Some(false) || !fresh.same_as("headSha", payload, "expectedHeadSha")
+        || !std.text.eq_ignore_ascii_case(fresh.text_at("state"), "open") || fresh.bool_at("isDraft") != .Some(false)
+        || fresh.is_true("isInMergeQueue") || fresh.present("mergeQueueRemoval").is_some() || !ready_to_merge(fresh)
+        || !caps.is_true("autoMerge") { return .Err(REVIEW_CHANGED) }
+    request.set("pullId", fresh.copy_at("id"))
+    request.set("isMergeQueueEnabled", fresh.copy_at("isMergeQueueEnabled"))
+    .Ok(request)
+}
+
+pub fn merge_at_head(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
+    payload: hostdb.J) -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let request = prepare_merge_at_head(shared, payload)?
+    match hostd_repositories.call_owner(shared, "forgeMergePrAtHead", request) {
+        .Ok(result) => .Ok(result),
+        .Err(err) => .Err(err.message),
+    }
 }
 
 // Keep the stored key compatible with managed_pr_watch so switching hosts
 // cannot launch a second repair for the same failed checks.
 priv fn watch_signals(mut pr: hostdb.J) {
+    pr.set("checksPassing", .Bool(false))
     let failures = hostdb.J.array()
     let tuples: Vec<hostdb.J> = []
     let commits = pr.copy_at("commits")
     let oid = ""
+    let passed = false
     for item in commits.array_at("nodes") ?? [] {
         let commit = item.copy_at("commit")
         oid = commit.text_at("oid")
         let rollup = commit.copy_at("statusCheckRollup")
         let contexts = rollup.copy_at("contexts")
+        passed = commit.has("statusCheckRollup") && (rollup.is_null() || (rollup.is_text("state", "SUCCESS")
+            && contexts.array_at("nodes").is_some() && contexts.copy_at("pageInfo").bool_at("hasNextPage") == .Some(false)))
+        if rollup.has("state") { pr.set("checksStatus", rollup.copy_at("state")) }
         if contexts.copy_at("pageInfo").is_true("hasNextPage") || rollup.is_text("state", "PENDING") { return }
         for check in contexts.array_at("nodes") ?? [] {
             let name = check.owned_at("name") ?? check.text_at("context")
@@ -53,6 +125,7 @@ priv fn watch_signals(mut pr: hostdb.J) {
             } else if conclusion.is_empty() && state != "COMPLETED" && state != "SUCCESS" && state != "NEUTRAL" && state != "SKIPPED" { return }
         }
     }
+    if passed && !oid.is_empty() && pr.is_text("headSha", oid) && failures.len() == 0 { pr.set("checksPassing", .Bool(true)) }
     tuples.sort_by { a, b => std.text.cmp(tuple_key(a), tuple_key(b)) }
     let comments = hostdb.J.array()
     let threads: Vec<hostdb.J> = []

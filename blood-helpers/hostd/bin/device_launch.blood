@@ -1,0 +1,58 @@
+namespace hostd_bin
+
+priv extern service DeviceStatus {
+    fn pid(child: i64) -> u32 = "pc_hd_device_pid"
+    fn status(child: i64, release: i32) -> i64 = "pc_hd_device_wait"
+}
+
+priv fn device_args(doc: hostdb.J) -> Result<(str, Vec<str>), str> {
+    if !doc.is_text("op", "launch") || doc.len() != 3 { return .Err("invalid device launch request") }
+    let program = doc.text_at("command")
+    if program.is_empty() || program.contains("\0") { return .Err("invalid device launch command") }
+    if !std.path.is_abs_in(std.path.host_flavor(), program) {
+        return .Err("device launch command must be an absolute path")
+    }
+    let .Some(raw) = doc.array_at("args") else { return .Err("invalid device launch arguments") }
+    if raw.len() > 256 { return .Err("invalid device launch arguments") }
+    let args: Vec<str> = []
+    for item in raw {
+        let .Some(arg) = item.as_str() else { return .Err("invalid device launch argument") }
+        if arg.len() > 32768 || arg.contains("\0") { return .Err("invalid device launch argument") }
+        args.push(arg.to_owned())
+    }
+    .Ok((program, args))
+}
+
+priv fn device_launch() -> Result<(), str>
+    needs { std.sys.Stdio, childio.Input, hostd_core.SignalNative, std.sys.Env, hostd_device_workspace.DeviceNative, DeviceStatus } {
+    let reader = childio.LineReader.new()
+    let .Line { bytes, terminated: true } = reader.read(1048576, -1, .Reject) else {
+        return .Err("device launch request is too large or incomplete")
+    }
+    let text = std.text.from_utf8_slice(bytes) catch { _ => return .Err("invalid device launch request") }
+    let .Some(doc) = hostdb.read_json(text) else { return .Err("invalid device launch request") }
+    let (program, args) = device_args(doc)?
+    if !hostd_device_workspace.is_exec_file(program) { return .Err("device process could not be launched") }
+    let frame = hostd_device_workspace.encode_argv_frame(program, args)?
+    let _ = hostd_core.clear_host_environment()
+    let child = hostd_device_workspace.DeviceNative.spawn_detached(frame)
+    if child == 0 { return .Err("device process could not be launched") }
+    defer { let _ = DeviceStatus.status(child, 1) }
+    let pid = DeviceStatus.pid(child)
+    if pid == 0 { return .Err("device process could not be launched") }
+    if println_safe("{\"op\":\"started\",\"pid\":$pid}") != 0 { return .Err("device launcher output failed") }
+    let discard = Vec.filled<u8>(4096, 0)
+    loop {
+        let code = DeviceStatus.status(child, 0)
+        if code == -2 { return .Err("device process status could not be read") }
+        if code != -1 {
+            let msg = hostdb.record([("op", .Str("exit")), ("code", .Null), ("signal", .Null)])
+            if code < 0 { msg.set("signal", .Int(-2 - code)) } else { msg.set("code", .Int(code)) }
+            if println_safe(msg.serde()) != 0 { return .Err("device launcher output failed") }
+            if code != 0 { return .Err("device process exited during startup") }
+            return .Ok(())
+        }
+        let count = childio.Input.read(100, mut discard[0..4096])
+        if count == 0 || count == -1 { return .Ok(()) }
+    }
+}

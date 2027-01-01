@@ -8,7 +8,11 @@ priv fn mutation_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_rep
             return .Err(invalid("Cannot verify ownership of the other worktree."))
         }
         if method == "gitSwitchBranch" {
-            if body.is_true("createNew") { return .Ok(["switch", "-c", branch]) }
+            if body.is_true("createNew") {
+                let start = body.owned_at("startPoint") ?? "HEAD"
+                if supervisor_host_workspace.validate_git_ref_name(start).is_err() { return .Err(invalid("Invalid branch source.")) }
+                return .Ok(["switch", "-c", branch, start])
+            }
             return .Ok(["switch", "--", branch])
         }
         if body.owned_at("remote") is .Some(remote) {

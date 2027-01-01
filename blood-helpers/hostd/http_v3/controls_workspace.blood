@@ -1,0 +1,120 @@
+namespace hostd_http_v3
+
+// These commands need the same workspace boundary as HTTP and can wait for
+// the supervisor. They must never run on its own event loop.
+pub fn controls_workspace(ctx: ServerContext, request: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    let method = request.text_at("procedure")
+    let body = request.copy_at("input")
+    if method == "createProjectDirectory" || method == "relocateProject" || method == "removeProject" {
+        return controls_project(ctx, method, body)
+    }
+    if method == "startThreadFolder" {
+        let reply = launch_owner(ctx, "startThread", body)?
+        if body.has("repositories") {
+            let setup = hostdb.record([("threadId", body.copy_at("threadId"))])
+            let _ = hostd_repositories.call_owner(ctx.removals, "repositorySetup", setup)?
+        }
+        return .Ok(reply)
+    }
+    if method == "getProviderUsage" || method == "refreshProviderUsage" {
+        return workspace_action(ctx, method, body)
+    }
+    if method.starts_with("forge") || method == "list_thread_checkpoints" {
+        let pid = if method == "list_thread_checkpoints" {
+            let query = hostdb.record([("id", body.copy_at("threadId"))])
+            let .Ok(thread) = domain_db(ctx, "read_thread", query) else { return .Err(procedure_invalid()) }
+            thread.text_at("projectId")
+        } else { body.text_at("projectId") }
+        let .Ok(project) = domain_db(ctx, "read_project", hostdb.record([("id", .string(pid))])) else { return .Err(procedure_invalid()) }
+        if project.is_null() { return .Err(procedure_invalid()) }
+        body.set("projectLocation", project.copy_at("location"))
+    }
+    body.set("projectLocation", workspace_location(ctx, body, false)?)
+    match method {
+        "readProjectFile" => {
+            body.set("path", body.copy_at("filePath"))
+            let file = editor_call(ctx, body, false)?
+            if file.is_text("status", "ready") {
+                let content = file.text_at("content")
+                let start = body.unsigned_at("startLine") ?? 1
+                let end = body.unsigned_at("endLine") ?? std.u64.MAX
+                if end < start { return .Err(procedure_invalid()) }
+                let line: u64 = 1
+                let output = std.bytes.Bytes.new()
+                for i in 0..content.len() {
+                    if line > end { break }
+                    if line >= start { output.push_byte(content.byte(i)) }
+                    if content.byte(i) == 10 { line += 1 }
+                }
+                let text = std.bytes.Bytes.into_str_lossy(move output)
+                let (page, more) = hostd_app_controls.utf8_byte_prefix(text, body.unsigned_at("maxChars") ?? 50000)
+                file.set_text("content", page)
+                file.set("truncated", .Bool(more))
+            }
+            .Ok(file)
+        },
+        "manageProjectFile" => if body.is_text("action", "write") {
+            editor_call(ctx, body, true)
+        } else { .Err(bridge_failure("This file operation is unavailable on the active host.")) },
+        "listProjectTree" => tree_call(ctx, body),
+        "list_thread_checkpoints" => checkpoint_call(ctx, "listFileCheckpoints", body),
+        "gitStage" | "gitDiscard" => controls_paths(ctx, body, method == "gitDiscard"),
+        "listWorktreeRepositories" | "gitCommit" | "gitDeleteBranch" | "gitSwitchBranch" |
+        "forgeListPullRequests" | "forgeGetPrDetails" | "forgeGetPrReviewComments" | "forgePostPrComment" |
+        "forgeSubmitPrReview" | "forgeSubmitPrReviewDraft" => workspace_action(ctx, method, body),
+        _ => .Err(procedure_invalid()),
+    }
+}
+
+priv fn controls_paths(ctx: ServerContext, body: hostdb.J, discard: bool)
+    -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    let unstage = body.is_true("unstage")
+    let request = hostdb.record([("projectLocation", body.copy_at("projectLocation"))])
+    if body.is_true("all") {
+        if body.has("paths") || discard { return .Err(bridge_failure("Specify explicit paths for discard.")) }
+        return hostd_repositories.call_owner(ctx.removals, if unstage { "gitUnstageAll" } else { "gitStageAll" }, request)
+    }
+    let .Some(paths) = body.array_at("paths") else { return .Err(procedure_invalid()) }
+    if paths.is_empty() || paths.len() > 200 { return .Err(procedure_invalid()) }
+    let verified: Vec<str> = []
+    for path in paths {
+        let value = revert_path((path.as_str() ?? "").to_owned())?
+        if value == "." || value.starts_with(":") || value.contains("*") || value.contains("?") || value.contains("[") { return .Err(procedure_invalid()) }
+        verified.push(value)
+    }
+    for path in verified {
+        request.set_text("filePath", path)
+        if discard { let _ = workspace_action(ctx, "gitRevert", request)? }
+        else { let _ = hostd_repositories.call_owner(ctx.removals, if unstage { "gitUnstage" } else { "gitStage" }, request)? }
+    }
+    .Ok(hostdb.record([("paths", .strings(verified))]))
+}
+
+priv fn controls_project(ctx: ServerContext, method: str, args: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    let removing = method == "removeProject"
+    let id = args.text_at("projectId")
+    if removing { hostd_repositories.acquire_project_removal(ctx.removals, id) }
+    defer {
+        if removing { ctx.removals.with_mutex { mut state => state.release_remove_project(id) } }
+    }
+    let retired = if removing { hostd_repositories.retire_project_candidates(ctx.db, ctx.removals, id)? } else { hostdb.J.Null }
+    let command = args.clone()
+    command.set_text("kind", if removing { "remove" } else { "create" })
+    let result = if method == "relocateProject" { relocate_project(ctx, args)? } else {
+        let now = hostd_core.now_unix_ms()
+        let started = false
+        ctx.db.with_mutex { mut db => ctx.bus.with_mutex { mut bus =>
+            hostd_repositories.run_project_command_tracked(mut db, mut bus, ctx.removals, command, now, retired, mut started)
+        } }?
+    }
+    let _ = ctx.db.with_mutex { mut db => ctx.bus.with_mutex { mut bus => hostd_repositories.publish_projects_changed(mut db, mut bus) } }?
+    if result.project is .Some(project) {
+        return .Ok(hostdb.record([("project", hostd_repositories.sanitize_remote_project(project))]))
+    }
+    .Ok(hostdb.record([("removed", .Bool(removing)), ("projectId", .string(id))]))
+}

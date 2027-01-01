@@ -1,0 +1,227 @@
+namespace hostd_bin
+
+// Coalesce simultaneous refreshes. The owner continues to service all
+// terminals and sessions while each WSL distribution returns its own batch.
+priv struct DetectionWaiter {
+    ticket: u64
+    pending: Vec<str>
+    filter: Option<Vec<str>>
+    failed: bool = false
+}
+
+priv fn normalized_wsl(statuses: Vec<hostdb.J>) -> hostdb.J {
+    let rows = hostdb.J.array()
+    for entry in statuses {
+        if entry.has("envKind") && !entry.is_text("envKind", "wsl") { continue }
+        let distro = entry.owned_at("envDistro") ?? entry.owned_at("wslDistro") ?? ""
+        if !hostd_repositories.validate_distro_name(distro) { continue }
+        let row = entry.clone()
+        let _ = row.remove("wslDistro")
+        row.set_text("envKind", "wsl")
+        row.set_text("envDistro", distro)
+        rows.push(move row)
+    }
+    rows
+}
+
+priv fn scoped_inventory(inventory_doc: hostdb.J, filter: Option<Vec<str>>, cached: bool) -> hostdb.J {
+    let out = inventory_doc.clone()
+    out.set("fromCache", .Bool(cached))
+    if filter is .Some(distros) {
+        let wsl = hostdb.J.array()
+        for row in inventory_doc.array_at("wsl") ?? [] {
+            if distros.contains(row.text_at("envDistro")) { wsl.push(row.clone()) }
+        }
+        out.set("wsl", move wsl)
+    }
+    out
+}
+
+priv fn requested_distros(payload: hostdb.J) -> Option<Vec<str>> {
+    let rows = payload.array_at("wslDistros")?
+    let names: Vec<str> = []
+    for row in rows {
+        let .Some(s) = row.as_str() else { continue }
+        let d = s.trim()
+        if hostd_repositories.validate_distro_name(d) && !names.contains(d) { names.push(d.clone()) }
+        if names.len() > 16 { break }
+    }
+    .Some(names)
+}
+
+priv fn requested_inventory(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, std.sys.Process, provider_child.Native, hostd_core.SignalNative, hostd_core.FsNative, paths.Native, oscrypto.Native } {
+    let refresh = job.procedure != "getAgentStatuses"
+    let filter = requested_distros(job.payload)
+    let distros = filter.clone() ?? []
+    let native = true
+    let scope = job.payload.copy_at("scope")
+    if refresh && scope.array_at("envs") is .Some(envs) && !envs.is_empty() {
+        native = false
+        distros = []
+        for env in envs {
+            if env.is_text("kind", "native") { native = true }
+            if env.is_text("kind", "wsl") && env.str_at("distro") is .Some(s) {
+                let d = s.trim()
+                if hostd_repositories.validate_distro_name(d) && !distros.contains(d) { distros.push(d.clone()) }
+                if distros.len() > 16 { break }
+            }
+        }
+    }
+    if distros.len() > 16 || (filter is .Some(f) && f.len() > 16) { return .Err(invalid("Too many WSL distributions.")) }
+    let now = hostd_core.now_unix_ms()
+    if refresh && native { owner.refresh_after = 0 }
+    let cached = !refresh && now < owner.refresh_after
+    let doc = inventory(ctx, mut owner, mut pipes)
+    if !owner.search.is_windows || job.procedure == "detectWindowsAgents" || distros.is_empty() {
+        return .Ok(.Some(scoped_inventory(doc, filter, cached)))
+    }
+    let pending: Vec<str> = []
+    for distro in distros {
+        if !refresh && owner.detection.fresh_until.get_view(distro) is .Some(limit) && now < limit { continue }
+        let key = "wslInventory:$distro"
+        if !owner.sessions.contains(key) {
+            start_wsl_scan(mut owner, mut pipes, key, distro, now)?
+        }
+        pending.push(distro.clone())
+    }
+    if !refresh || pending.is_empty() { return .Ok(.Some(scoped_inventory(doc, filter, cached))) }
+    if owner.detection.waiting.len() >= 64 { return .Err(failed("Too many detection requests.")) }
+    owner.detection.waiting.push(DetectionWaiter { ticket: job.id, pending, filter })
+    .Ok(.None)
+}
+
+priv fn start_wsl_scan(mut owner: Owner, mut pipes: Vec<Pipe>, key: str, distro: str, now: u64)
+    -> Result<(), hostd_repositories.DomainError> needs { std.sys.Process, provider_child.Native } {
+    if owner.options.guard.refuses() { return .Err(failed("Agent detection is disabled.")) }
+    let active: u64 = 0
+    for name in owner.sessions.keys() { if name.starts_with("wslInventory:") { active += 1 } }
+    if active >= 4 { return .Err(failed("WSL inventory busy. Retry after the active probes finish.")) }
+    let base: Vec<(str, str)> = []
+    let system = ""
+    for (name, value) in owner.search.inherited_env {
+        if std.text.eq_ignore_ascii_case(name, "PATH") || std.text.eq_ignore_ascii_case(name, "WSLENV") { continue }
+        if std.text.eq_ignore_ascii_case(name, "SystemRoot") { system = value.clone() }
+        base.push((name.clone(), value.clone()))
+    }
+    if !std.path.is_abs_in(std.path.host_flavor(), system) { return .Err(failed("Windows system directory unavailable.")) }
+    let dir = hostd_core.join_host(system, "System32")
+    let cmd = std.sys.command(hostd_core.join_host(dir, "wsl.exe"))
+    cmd.cwd = dir
+    cmd.args = ["-d", distro.clone(), "--exec", "/bin/sh", "-s"]
+    cmd.env = .Some(provider_child.environment(Map.new(), base, .None))
+    let script = wsl_batch(owner.detection.disabled)
+    let session = Session { method: "wslInventory", ticket: 0, project: distro.clone(), one_shot: true,
+        input_revision: owner.detection.settings_version.to_u64(), input: std.bytes.of_str(script), deadline: now + 13000 }
+    spawn_pipe(mut owner, mut pipes, key, cmd, move session)
+}
+
+// Only built-in names and arguments are emitted. Never interpolate caller
+// values, saved executable paths, or credentials into shell source.
+priv fn wsl_batch(disabled: Vec<str>) -> str {
+    let script = std.bytes.Bytes.new()
+    script.push_str(supervisor_host_providers.wsl_detection_path())
+    let pending: u64 = 0
+    for spec in supervisor_host_providers.detection_registry() {
+        let kind = spec.kind.clone()
+        if disabled.contains(kind) {
+            script.push_str("printf '%s\\n' '$kind|disabled||unknown'\n")
+            continue
+        }
+        let profile = supervisor_host_providers.detection_profile(kind)
+        script.push_str("( p=''; a=unknown; v=''\n")
+        for bin in spec.binaries {
+            script.push_str("if [ -z \"$$p\" ]; then p=$$(command -v '$bin' 2>/dev/null || true); fi\n")
+        }
+        script.push_str("case \"$$p\" in /mnt/*) p='' ;; /*) [ -f \"$$p\" ] && [ -x \"$$p\" ] || p='' ;; *) p='' ;; esac\n")
+        script.push_str("if [ -n \"$$p\" ]; then\n")
+        for name in profile.variables {
+            script.push_str("if [ -n \"$$$name\" ]; then a=authenticated; fi\n")
+        }
+        for file in profile.files {
+            script.push_str("if [ -f \"$$HOME\"/'$file' ] && [ -s \"$$HOME\"/'$file' ]; then a=authenticated; fi\n")
+        }
+        for (name, value) in profile.environment { script.push_str("export $name='$value'\n") }
+        script.push_str("v=$$(\"$$p\"")
+        for arg in spec.version_args { script.push_str(" '$arg'") }
+        script.push_str(" </dev/null 2>&1 | head -c 120 | tr '\\n\\r|' '   ')\nelse a=missing; fi\n")
+        script.push_str("printf '$kind|%s|%s|%s\\n' \"$$p\" \"$$v\" \"$$a\" ) &\n")
+        pending += 1
+        if pending == 3 {
+            script.push_str("wait\n")
+            pending = 0
+        }
+    }
+    script.push_str("wait\n")
+    std.bytes.Bytes.into_str_lossy(move script)
+}
+
+// A truncated response must not erase the last good inventory.
+priv fn decode_wsl(distro: str, text: str) -> Option<hostdb.J> {
+    let found: Map<str, hostdb.J> = Map.new()
+    for line in text.split("\n") {
+        let fields = line.trim().split("|")
+        if line.trim().is_empty() { continue }
+        if fields.len() != 4 || found.contains(fields[0]) { return .None }
+        let spec = supervisor_host_providers.find_capability(fields[0])?
+        if fields[0] != spec.kind { return .None }
+        let path = fields[1]
+        let disabled = path == "disabled"
+        let installed = !path.is_empty() && !disabled
+        if installed && (!path.starts_with("/") || path.starts_with("/mnt/") || path.len() > 4096 || path.contains("\0")) { return .None }
+        let auth = fields[3]
+        if installed && auth != "authenticated" && auth != "unknown" { return .None }
+        if !installed && !disabled && auth != "missing" { return .None }
+        let profile = supervisor_host_providers.detection_profile(spec.kind)
+        let row = profile.status(spec, "wsl", if disabled { "unknown" } else { auth.clone() }, if installed { .Some(path.clone()) } else { .None })
+        if disabled { row.set("installed", .Bool(true)) }
+        row.set_text("envDistro", distro)
+        if installed && fields[2].len() <= 128 { row.set_some("version", supervisor_host_workspace.extract_semver_like(fields[2])) }
+        found.insert(spec.kind.clone(), move row)
+    }
+    let rows = hostdb.J.array()
+    for spec in supervisor_host_providers.detection_registry() { rows.push(found.remove(spec.kind)?) }
+    .Some(rows)
+}
+
+priv fn wsl_observed(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut session: Session, line: str)
+    needs { hostd_transport.NetNative, std.sys.Clock, std.sys.Fs, hostd_core.SignalNative, oscrypto.Native } {
+    let revision = ctx.settings.with_mutex { mut sa => sa.version }
+    if session.input_revision != revision.to_u64() { return }
+    let distro = session.project.clone()
+    let .Some(batch) = decode_wsl(distro, line) else { return }
+    let rows = hostdb.J.array()
+    for row in owner.inventory.array_at("wsl") ?? [] {
+        if !row.is_text("envDistro", distro) { rows.push(row.clone()) }
+        if rows.len() > 4096 { return }
+    }
+    for row in batch.as_array() ?? [] { rows.push(row.clone()) }
+    if rows.serde().len() > 8388608 { return }
+    let now = hostd_core.now_unix_ms()
+    owner.inventory.set("wsl", move rows)
+    owner.inventory.set_text("updatedAt", hostd_core.now_iso(now))
+    if owner.detection.fresh_until.len() >= 64 { owner.detection.fresh_until.clear() }
+    owner.detection.fresh_until.insert(distro, now + 60000)
+    publish_inventory(ctx, owner, "wsl")
+    session.exit_code = 0
+}
+
+priv fn finish_wsl_scan(ctx: hostd_http_v3.ServerContext, mut owner: Owner, session: Session) {
+    let waiters = std.mem.replace(mut owner.detection.waiting, [])
+    for waiter in move waiters {
+        let remaining: Vec<str> = []
+        for name in waiter.pending {
+            if name != session.project { remaining.push(name.clone()) }
+            else if session.exit_code != 0 { waiter.failed = true }
+        }
+        if !remaining.is_empty() {
+            waiter.pending = remaining
+            owner.detection.waiting.push(move waiter)
+        } else if waiter.failed {
+            reply(ctx, waiter.ticket, .Err(failed("WSL inventory probe failed or timed out.")))
+        } else {
+            reply(ctx, waiter.ticket, .Ok(scoped_inventory(owner.inventory, waiter.filter, false)))
+        }
+    }
+}

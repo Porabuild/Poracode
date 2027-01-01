@@ -1,0 +1,115 @@
+namespace hostd_bin
+
+priv fn mdns_id(id: str, limit: u64, hyphens: bool) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if hostd_core.is_ascii_alnum(c) || (hyphens && c == 45) {
+            buf.push_byte(c)
+            if buf.len() == limit { break }
+        }
+    }
+    std.text.ascii_lower_str(std.bytes.Bytes.into_str_lossy(move buf))
+}
+
+priv fn mdns_instance(id: str, label: str) -> str {
+    let short = mdns_id(id, 8, false)
+    let suffix = if short.is_empty() { "host" } else { short }
+    let raw = "${label.trim()} $suffix"
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b >= 32 && b != 46 && b != 92 { bytes.push_byte(b) }
+    }
+    let trimmed = std.bytes.Bytes.into_str_lossy(move bytes)
+    let end = std.num.min(trimmed.len(), 63u64)
+    while end > 0 && end < trimmed.len() && (trimmed.byte(end) & 192) == 128 { end -= 1 }
+    let name = hostdb.trim_end(trimmed[0..end])
+    if name.is_empty() { "Poracode" } else { name.to_owned() }
+}
+
+priv fn mdns_name(labels: [str]) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.new()
+    for label in labels {
+        if label.is_empty() { continue }
+        let end = std.num.min(label.len(), 63u64)
+        while end > 0 && end < label.len() && (label.byte(end) & 192) == 128 { end -= 1 }
+        out.push_byte(end.to_u8())
+        out.push_str(label[0..end])
+    }
+    if out.len() == 0 || out.len() >= 255 { return .None }
+    out.push_byte(0)
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn mdns_record(mut out: std.bytes.Bytes, name: [u8], kind: u16, data: [u8]) {
+    out.push_bytes(name)
+    out.push_u16_be(kind)
+    out.push_u16_be(if kind == 12 { 1 } else { 32769 })
+    out.push_u32_be(if kind == 1 { 120 } else { 4500 })
+    out.push_u16_be(data.len().to_u16())
+    out.push_bytes(data)
+}
+
+priv fn mdns_packet(id: str, label: str, host: str, port: u16, fingerprint: str) -> Option<Vec<u8>> {
+    if port == 0 || id.is_empty() || id.len() > 252 || host.is_empty() || host.len() > 255 ||
+        !hostd_core.is_valid_sha256_hex(fingerprint) { return .None }
+    let service = mdns_name(["_poracode", "_tcp", "local"])?
+    let instance = mdns_name([mdns_instance(id, label), "_poracode", "_tcp", "local"])?
+    let ip = parse_ipv4_octets(host)
+    let target = if ip.is_some() || host.contains(":") {
+        mdns_name(["poracode-${mdns_id(id, 40, true)}", "local"])?
+    } else {
+        let labels = host.split(".")
+        mdns_name(labels.view_of())?
+    }
+    let packet = std.bytes.Bytes.new()
+    packet.push_u32_be(33792)
+    packet.push_u16_be(0)
+    packet.push_u16_be(if ip.is_some() { 4 } else { 3 })
+    packet.push_u32_be(0)
+    mdns_record(mut packet, service, 12, instance)
+    let srv = std.bytes.Bytes.new()
+    srv.push_u32_be(0)
+    srv.push_u16_be(port)
+    srv.push_bytes(target)
+    mdns_record(mut packet, instance, 33, std.bytes.Bytes.into_vec(move srv))
+    let txt = std.bytes.Bytes.new()
+    for value in ["id=$id", "fp=sha256:$fingerprint"] {
+        txt.push_byte(value.len().to_u8())
+        txt.push_str(value)
+    }
+    mdns_record(mut packet, instance, 16, std.bytes.Bytes.into_vec(move txt))
+    if ip is .Some((a, b, c, d)) {
+        mdns_record(mut packet, target, 1, [a.to_u8(), b.to_u8(), c.to_u8(), d.to_u8()])
+    }
+    .Some(std.bytes.Bytes.into_vec(move packet))
+}
+
+priv fn mdns_query(packet: [u8]) -> bool {
+    if packet.len() < 12 || (packet[2] & 128) != 0 { return false }
+    let count = std.num.min(4u64, std.bytes.load_u16_be(packet, 4).to_u64())
+    let offset: u64 = 12
+    for _ in 0..count {
+        let start = offset
+        loop {
+            if offset >= packet.len() { return false }
+            let n = packet[offset].to_u64()
+            offset += 1
+            if n == 0 { break }
+            if n > 63 || offset + n > packet.len() || offset + n - start > 254 { return false }
+            offset += n
+        }
+        if offset + 4 > packet.len() { return false }
+        let kind = std.bytes.load_u16_be(packet, offset)
+        let wanted = "\t_poracode\u{4}_tcp\u{5}local\0"
+        if (kind == 12 || kind == 255) && offset - start == wanted.len() {
+            let same = for i in 0..wanted.len() {
+                if packet[start + i] != wanted.byte(i) { break false }
+            } else { true }
+            if same { return true }
+        }
+        offset += 4
+    }
+    false
+}

@@ -31,7 +31,6 @@ pub struct ComputerUseService {
     pub dispatcher: std.sync.Shared<std.sync.Mutex<DispatcherState>>
     pub mcp: std.sync.Shared<std.sync.Mutex<McpServerState>>
     pub locked_use: std.sync.Shared<std.sync.Mutex<LockedUseState>>
-    pub settings_seq: std.sync.Shared<std.sync.Mutex<(bool, u64)>>
 }
 
 pub fn ComputerUseService.new(
@@ -45,14 +44,17 @@ pub fn ComputerUseService.new(
     }
     let res_dir = resolve_locked_use_resources_dir(config)
     let is_mac = hostd_core.platform_name() == "darwin"
+    let dispatcher = std.sync.Shared.new_mutex(DispatcherState.new())
+    if move std.mem.replace(mut driver.monitor, .Some(dispatcher.share())) is .Some(prev) {
+        std.sync.Shared.release_mutex(move prev)
+    }
     .Some(ComputerUseService {
         env: env.clone(),
         config: config.clone(),
         driver,
-        dispatcher: std.sync.Shared.new_mutex(DispatcherState.new()),
+        dispatcher,
         mcp: std.sync.Shared.new_mutex(mcp_st),
         locked_use: std.sync.Shared.new_mutex(LockedUseState.new(is_mac, config.state_dir, res_dir)),
-        settings_seq: std.sync.Shared.new_mutex<(bool, u64)>((false, 0)),
     })
 }
 
@@ -75,7 +77,6 @@ pub fn ComputerUseService.share(s: ComputerUseService) -> ComputerUseService {
         dispatcher: s.dispatcher.share(),
         mcp: s.mcp.share(),
         locked_use: s.locked_use.share(),
-        settings_seq: s.settings_seq.share(),
     }
 }
 
@@ -84,7 +85,6 @@ pub fn ComputerUseService.release(move s: ComputerUseService) needs { provider_c
     std.sync.Shared.release_mutex(move s.dispatcher)
     std.sync.Shared.release_mutex(move s.mcp)
     std.sync.Shared.release_mutex(move s.locked_use)
-    std.sync.Shared.release_mutex(move s.settings_seq)
 }
 
 pub fn ComputerUseService.backend_available(s: ComputerUseService) -> bool needs { std.sys.Fs } {
@@ -97,18 +97,13 @@ pub fn ComputerUseService.apply_settings(
     settings_json: hostdb.J,
     disabled_servers: Vec<str>,
     disabled_tools: Vec<str>
-) -> bool {
-    let accept = s.settings_seq.with_mutex { mut cur => {
-        if cur.0 && sequence <= cur.1 { return false }
-        cur = (true, sequence)
-        true
-    } }
-    if !accept { return false }
-    let flags = extract_locked_use_flags(settings_json)
-    s.locked_use.with_mutex { mut lu => { lu.flags = flags } }
-    let srv_disabled = disabled_servers.contains("computer-use") || disabled_servers.contains("computer_use")
-    let pol = SessionPolicy { sequence, disabled: srv_disabled, disabled_tools: disabled_tools.clone() }
-    s.mcp.with_mutex { mut m => m.set_policy(pol) }
+) -> bool needs { std.sys.Clock } {
+    let h = s.handle()
+    defer ComputerUseHandle.release(move h)
+    h.apply_policy(SessionPolicy {
+        sequence, disabled: disabled_servers.contains("computer-use") || disabled_servers.contains("computer_use"),
+        disabled_tools: disabled_tools.clone(),
+    }, extract_locked_use_flags(settings_json), hostd_core.now_unix_ms())
 }
 
 pub fn ComputerUseService.read_vision(s: ComputerUseService, thread_id: str, preview: bool, now_ms: u64) -> Option<hostdb.J> {
@@ -129,27 +124,7 @@ pub fn rpc_interrupt_computer_use(
     payload: hostdb.J,
     now_ms: u64
 ) -> Result<str, (str, str)> needs { std.sys.Fs, hostd_core.FsNative, provider_child.Native, std.sys.Process } {
-    if !payload.is_object() && !payload.is_null() {
-        return .Err(("invalid_payload", "payload must be an object"))
-    }
-    let tids: Vec<str> = []
-    if payload.get("threadIds") is .Some(tv) {
-        if !tv.is_null() {
-            let .Some(arr) = tv.as_array() else {
-                return .Err(("invalid_payload", "payload.threadIds must contain non-empty strings"))
-            }
-            for item in arr {
-                let .Some(sv) = item.as_str() else {
-                    return .Err(("invalid_payload", "payload.threadIds must contain non-empty strings"))
-                }
-                let t = sv.to_owned().trim()
-                if t.is_empty() {
-                    return .Err(("invalid_payload", "payload.threadIds must contain non-empty strings"))
-                }
-                if !tids.contains(t) { tids.push(t) }
-            }
-        }
-    }
+    let tids = interrupt_ids(payload)?
     s.dispatcher.with_mutex { mut d => d.interrupt_threads(tids, now_ms) }
     s.driver.dispose()
     if !tids.is_empty() {
@@ -173,7 +148,10 @@ pub fn rpc_refresh_locked_status(s: ComputerUseService, now_ms: u64) -> str
 // Desktop IPC RPC #4: prepareLockedComputerUseUninstall ({}) -> LockedComputerUseStatus JSON
 pub fn rpc_prepare_locked_uninstall(s: ComputerUseService, now_ms: u64) -> str
     needs { std.sys.Fs, hostd_core.FsNative, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
-    let active_opt = s.locked_use.with_mutex { mut lu => lu.active_thread.clone() }
+    let active_opt = s.locked_use.with_mutex { mut lu => {
+        lu.flags.enabled = false
+        lu.active_thread.clone()
+    } }
     if active_opt is .Some(tid) {
         let _ = locked_use_end(s.locked_use, s.driver, tid, "uninstall", now_ms)
     }
@@ -228,4 +206,29 @@ pub fn serve_one_mcp_connection(
     }
     conn.close()
     true
+}
+
+pub fn interrupt_ids(payload: hostdb.J) -> Result<Vec<str>, (str, str)> {
+    if !payload.is_object() && !payload.is_null() {
+        return .Err(("invalid_payload", "payload must be an object"))
+    }
+    let tids: Vec<str> = []
+    if payload.get("threadIds") is .Some(tv) {
+        if !tv.is_null() {
+            let .Some(arr) = tv.as_array() else {
+                return .Err(("invalid_payload", "payload.threadIds must contain non-empty strings"))
+            }
+            for item in arr {
+                let .Some(sv) = item.as_str() else {
+                    return .Err(("invalid_payload", "payload.threadIds must contain non-empty strings"))
+                }
+                let t = sv.to_owned().trim()
+                if t.is_empty() {
+                    return .Err(("invalid_payload", "payload.threadIds must contain non-empty strings"))
+                }
+                if !tids.contains(t) { tids.push(t) }
+            }
+        }
+    }
+    .Ok(tids)
 }

@@ -6,7 +6,7 @@ pub fn dispatch_file_tool(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     let method = match name {
         "list_project_files" => "listProjectTree",
         "read_project_file" => "readProjectFile",

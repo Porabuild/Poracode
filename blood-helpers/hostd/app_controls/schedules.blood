@@ -1,0 +1,124 @@
+namespace hostd_app_controls
+
+priv fn schedule_input(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity, create: bool)
+    -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let task = hostdb.J.object()
+    if create {
+        let caller = caller_thread(env, identity)? ?? .Null
+        task.set("enabled", .Bool(true))
+        task.set("projectId", caller.copy_at("projectId"))
+        task.set("agentKind", caller.copy_at("agentKind"))
+        let config = caller.copy_at("config")
+        if !config.text_at("model").is_empty() {
+            let defaults = hostdb.J.object()
+            for field in ["model", "runtimeVariant", "effort", "fast"] {
+                if field == "runtimeVariant" && args.has("agentKind") && !caller.same_at(args, "agentKind") { continue }
+                if config.present(field).is_some() { defaults.set(field, config.copy_at(field)) }
+            }
+            task.set("config", move defaults)
+        }
+    }
+    for k in args.keys() { if k != "id" { task.set(k, args.copy_at(k)) } }
+    if task.copy_at("automation").is_text("action", "shell") {
+        task.set_text("agentKind", hostd_durable.SHELL_AGENT_KIND)
+        task.set("config", hostdb.record([("model", .string(hostd_durable.SHELL_AGENT_KIND))]))
+    }
+    if task.has("projectId") {
+        let pid = task.text_at("projectId")
+        if pid.is_empty() || pid == hostd_db.HOME_PROJECT_ID { task.set("projectId", .Null) }
+        else { let _ = require_project(env, pid)? }
+    }
+    .Ok(task)
+}
+
+priv fn schedule_tool(env: AppControlsEnv, name: str, args: hostdb.J, identity: McpThreadIdentity)
+    -> Result<hostdb.J, str> needs { hostd_transport.NetNative, std.sys.Clock, hostd_core.SignalNative, std.sys.Fs, hostdb.Engine, oscrypto.Native } {
+    let .Some(schedules) = env.schedules else { return .Err("Schedule service unavailable.") }
+    let id = args.text_at("id")
+    let now = hostd_core.now_unix_ms()
+    match name {
+        "list_schedules" => return read_db_op(env, "read_schedules", hostdb.J.object()),
+        "list_schedule_runs" => return read_db_op(env, "read_schedule_runs", args),
+        "list_schedule_run_inbox" => {
+            let query = args.clone()
+            if !query.has("filter") { query.set_text("filter", "unread") }
+            return read_db_op(env, "read_schedule_inbox", query)
+        },
+        "mark_schedule_run_read" | "mark_schedule_run_unread" | "archive_schedule_run" | "restore_schedule_run" => {
+            let patch = hostdb.record([("id", .string(id))])
+            if name == "archive_schedule_run" || name == "restore_schedule_run" {
+                patch.set("archived", .Bool(name == "archive_schedule_run"))
+            } else { patch.set("unread", .Bool(name == "mark_schedule_run_unread")) }
+            let run = read_db_op(env, "update_schedule_run_state", patch)?
+            env.bus.with_mutex { mut bus => hostd_durable.publish_schedule_signal(mut bus, "schedule-run-updated", run.copy_at("scheduleId")) }
+            return .Ok(run)
+        },
+        "cancel_schedule_run" => {
+            let run = read_db_op(env, "read_schedule_run", args)?
+            if run.str_at("threadId") is .Some(tid) { refuse_self(identity, tid, "cancel")? }
+            let cancelled = schedules.with_mutex { mut state => env.db.with_mutex { mut db => env.bus.with_mutex { mut bus =>
+                hostd_durable.cancel_schedule_run(.Deferred, mut db, mut bus, mut state, id, now)
+            } } }
+            return .Ok(hostdb.record([("id", .string(id)), ("cancelled", .Bool(cancelled))]))
+        },
+        "pr_watch" => return watch_tool(env, args),
+        _ => (),
+    }
+    let kind = match name {
+        "create_schedule" => "create", "update_schedule" => "update",
+        "run_schedule" => "run", "delete_schedule" => "delete",
+        _ => return .Err("Invalid schedule operation."),
+    }
+    let input: hostdb.J = if kind == "create" || kind == "update" { schedule_input(env, args, identity, kind == "create")? } else { .Null }
+    schedules.with_mutex { mut state => env.db.with_mutex { mut db => {
+        let task = input.clone()
+        if kind == "update" || kind == "delete" {
+            let .Some(current) = hostd_durable.find_schedule_by_id(mut db, id)? else { return .Err("Scheduled task not found.") }
+            for key in ["name", "prompt", "agentKind", "config", "recurrence", "enabled", "projectId", "automation", "repositories"] {
+                if key == "repositories" && task.has("projectId") && !task.same_at(current, "projectId") { continue }
+                if !task.has(key) && current.has(key) { task.set(key, current.copy_at(key)) }
+            }
+        }
+        let body = hostdb.record([("kind", .string(kind)), ("id", .string(id)), ("task", move task)])
+        let result = env.bus.with_mutex { mut bus =>
+            hostd_durable.schedule_command_for(.Deferred, mut db, mut bus, mut state, body, .Host, now)
+        }
+        match result {
+            .Ok(result) => if kind == "delete" { .Ok(hostdb.record([("deleted", .Bool(true)), ("id", .string(id))])) }
+                else { .Ok(result.copy_at("schedule")) },
+            .Err(.Invalid { message }) => .Err(message),
+            .Err(.NotFound { message }) => .Err(message),
+            .Err(.ShellForbidden { message }) => .Err(message),
+            .Err(.Failed { message }) => .Err(message),
+        }
+    } } }
+}
+
+priv fn watch_tool(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostd_transport.NetNative, std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    if args.is_text("action", "list") { return read_db_op(env, "read_review_watches", hostdb.J.object()) }
+    let pid = req_str(args, "projectId")?
+    let n = args.int_at("prNumber") ?? 0
+    if n <= 0 { return .Err("Expected a positive prNumber.") }
+    let project = require_project(env, pid)?
+    let key = hostdb.record([("projectId", .string(pid)), ("prNumber", .Int(n))])
+    if args.is_text("action", "remove") {
+        let _ = read_db_op(env, "delete_pr_watch", key)?
+        key.set_text("type", "pr-watch-deleted")
+        env.bus.with_mutex { mut bus => { let _ = bus.publish("pr-watch-deleted", key.serde()) } }
+        return .Ok(key)
+    }
+    let .Some(owner) = env.owner else { return .Err("Supervisor unavailable.") }
+    let _ = hostd_durable.reviewed_source(owner, project, args, true)?
+    env.db.with_mutex { mut db => {
+        let .Ok(current) = db.exec_op_code("read_project", hostdb.record([("id", .string(pid))])) else { return .Err(hostd_durable.REVIEW_CHANGED) }
+        if !current.same_at(project, "location") { return .Err(hostd_durable.REVIEW_CHANGED) }
+        let .Ok(old) = try hostdb.reads.committed_watch(db.conn_handle(), pid, n) else { return .Err(hostd_durable.REVIEW_CHANGED) }
+        let watch = hostd_durable.reviewed_watch(old, args)?
+        let event = hostdb.record([("watch", watch.clone())])
+        if db.exec_op_code("upsert_pr_watch", event.clone()) is .Err((_, msg)) { return .Err(msg) }
+        event.set_text("type", "pr-watch-upserted")
+        env.bus.with_mutex { mut bus => { let _ = bus.publish("pr-watch-upserted", event.serde()) } }
+        .Ok(watch)
+    } }
+}

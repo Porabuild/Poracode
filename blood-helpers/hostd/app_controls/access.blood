@@ -64,13 +64,15 @@ pub fn apply_app_controls_policy(mut scopes: AppControlsScopes, sequence: u64, s
     scopes.sequence = .Some(sequence)
     scopes.disabled_tools = read_str_list(settings, "disabledBuiltInMcpTools", "app-controls")
     scopes.crossagent_disabled_tools = read_str_list(settings, "disabledBuiltInMcpTools", "crossagents")
+    let ac_disabled = false
     let ca_disabled = false
     if settings.get("disabledBuiltInMcpServers") is .Some(dm) && dm.is_object() {
+        ac_disabled = dm.is_true("app-controls")
         ca_disabled = dm.bool_at("crossagents") ?? false
     }
     scopes.crossagent_disabled = ca_disabled
     for i in 0..scopes.scopes.len() {
-        if scopes.scopes[i].role is .Crossagents && scopes.crossagent_disabled {
+        if (scopes.scopes[i].role is .AppControls && ac_disabled) || (scopes.scopes[i].role is .Crossagents && scopes.crossagent_disabled) {
             scopes.scopes[i].revoked = true
         }
         let policy = match scopes.scopes[i].role {
@@ -110,6 +112,7 @@ pub fn AppControlsState.mint_session_scope(
         }
     }
     let id = McpThreadIdentity {
+        grant: key_hex.clone(),
         thread_id: .Some(thread_id.clone()),
         title: title.clone(),
         disabled_tools: [],
@@ -169,6 +172,7 @@ pub fn AppControlsState.mark_scope_revoked(mut state: AppControlsState, grant_id
 
 pub fn AppControlsState.revoke_all_scopes(mut state: AppControlsState) {
     state.scopes.scopes = []
+    state.runs = []
 }
 
 pub enum AuthResult {
@@ -216,4 +220,31 @@ pub fn AppControlsState.authorize(
         }
     }
     .Unauthorized
+}
+
+pub fn AppControlsState.revoke_thread_scopes(mut state: AppControlsState, thread_id: str) {
+    let grants: Vec<str> = []
+    for grant in state.scopes.scopes {
+        if grant.identity.thread_id == .Some(thread_id.clone()) { grants.push(grant.grant_id.clone()) }
+    }
+    for id in grants { state.revoke_scope(id) }
+}
+
+pub fn AppControlsState.issue_endpoints(mut state: AppControlsState, thread_id: str, title: Option<str>,
+    settings: hostdb.J, crossagents: bool, url: str) -> Result<Vec<hostdb.J>, str> needs { oscrypto.Native } {
+    state.revoke_thread_scopes(thread_id)
+    if state.scopes.sequence.is_none() { state.scopes.sequence = .Some(0) }
+    let servers: Vec<hostdb.J> = []
+    let disabled = settings.copy_at("disabledBuiltInMcpServers")
+    for (role, key, name) in [(ScopeRole.AppControls, "app-controls", "poracode"), (ScopeRole.Crossagents, "crossagents", "crossagents")] {
+        if disabled.is_true(key) || (role is .Crossagents && !crossagents) { continue }
+        let policy = read_str_list(settings, "disabledBuiltInMcpTools", key)
+        let token = match state.mint_session_scope(thread_id, title, policy, role) {
+            .Ok((t, _)) => t,
+            .Err(msg) => { state.revoke_thread_scopes(thread_id); return .Err(msg) },
+        }
+        let headers = hostdb.record([("Authorization", .Str("Bearer $token"))])
+        servers.push(hostdb.record([("name", .string(name)), ("type", .Str("http")), ("url", .string(url)), ("headers", headers)]))
+    }
+    .Ok(servers)
 }

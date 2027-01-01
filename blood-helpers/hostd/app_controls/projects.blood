@@ -154,8 +154,43 @@ pub fn dispatch_project_tool(
         "get_project_notes" => .Some(get_project_notes(env, args)),
         "update_project_notes" => .Some(update_project_notes(env, args)),
         "list_workspaces" => .Some(list_workspaces(env)),
-        "create_workspace" | "update_workspace" | "remove_workspace" => .Some(call_supervisor(env, name, args)),
+        "create_workspace" | "update_workspace" | "remove_workspace" => .Some(workspace_tool(env, name, args)),
         "project_action" => .Some(call_supervisor(env, "projectAction", args)),
         _ => .None,
     }
+}
+
+priv fn workspace_tool(env: AppControlsEnv, name: str, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostd_transport.NetNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    let (raw, revision) = env.settings.with_mutex { mut sa => env.db.with_mutex { mut db => sa.read(mut db) } }?
+    let .Some(settings) = hostdb.read_json(raw) else { return .Err("Settings unavailable.") }
+    let rows = hostdb.J.array()
+    let item = hostdb.J.object()
+    let create = name == "create_workspace"
+    let remove = name == "remove_workspace"
+    let target = args.text_at("workspaceId")
+    for row in settings.array_at("workspaces") ?? [] {
+        if !create && row.is_text("id", target) {
+            item = row.clone()
+            if !remove {
+                for key in ["name", "color", "icon"] { if args.has(key) { item.set(key, args.copy_at(key)) } }
+                rows.push(item.clone())
+            }
+        } else { rows.push(row.clone()) }
+    }
+    if create {
+        let .Some(uid) = oscrypto.uuid() else { return .Err("Could not allocate workspace id.") }
+        item.set_text("id", uid)
+        item.set_text("name", req_str(args, "name")?.trim())
+        item.set_text("icon", args.owned_at("icon") ?? "briefcase")
+        item.set_some("color", args.owned_at("color"))
+        item.set_text("createdAt", hostd_core.now_iso(hostd_core.now_unix_ms()))
+        rows.push(item.clone())
+    } else if !item.has("id") { return .Err("Workspace not found.") }
+    if !remove && item.text_at("name").trim().is_empty() { return .Err("A workspace name is required.") }
+    if rows.len() == 0 { return .Err("Cannot remove the last workspace.") }
+    let patch = hostdb.record([("workspaces", rows)])
+    if update_settings_guarded(env, patch, .Some(revision), false) is .Err(err) { return .Err(err.to_message()) }
+    if remove { return .Ok(hostdb.record([("removed", .Bool(true)), ("workspaceId", .string(target))])) }
+    .Ok(hostdb.record([(if create { "created" } else { "updated" }, .Bool(true)), ("workspace", item)]))
 }

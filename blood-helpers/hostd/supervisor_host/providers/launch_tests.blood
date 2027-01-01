@@ -1,0 +1,76 @@
+namespace supervisor_host_providers
+
+test "profile launch binds the requested distribution and rejects missing accounts" {
+    provide { std.sys.SystemProcess, provider_child.Native } {
+        let cfg = supervisor_host_core.SupervisorConfig.new("/host", "11111111-2222-4333-8444-555555555555", 1)
+        let .Ok(svc) = ThreadSessionService.new(move cfg, false, "profile") else { assert false; return }
+        defer ThreadSessionService.dispose(move svc)
+        let instance = hostdb.parse_json(r#"{"driver":"acp-generic","environment":{"API":{"value":"host"}},"config":{"binary":"agent.exe","args":["--host"],"env":{"API":"config"},"environmentCommands":{"wsl":{"Ubuntu":{"binary":"/opt/agent","args":["serve","a b"],"env":{"API":"linux"}}}}}}"#)?
+        let config = hostdb.J.object()
+        let .Ok(native) = svc.launch_profile("/host", "acp-generic:fixture", instance, .None, .Structured, mut config)
+            else { assert false; return }
+        assert native.binary == .Some("agent.exe") && native.args == ["--host"] && native.env.get_view("API") == .Some("config")
+        let .Ok(wsl) = svc.launch_profile("/host", "acp-generic:fixture", instance, .Some("Ubuntu"), .Structured, mut config)
+            else { assert false; return }
+        assert wsl.binary == .Some("/opt/agent") && wsl.args == ["serve", "a b"] && wsl.env.get_view("API") == .Some("linux")
+        assert svc.launch_profile("/host", "acp-generic:fixture", instance, .Some("Missing"), .Structured, mut config).is_err()
+        assert svc.launch_profile("/host", "claude:fixture", instance, .None, .Sidecar, mut config).is_err()
+        instance.set("enabled", .Bool(false))
+        assert svc.launch_profile("/host", "acp-generic:fixture", instance, .None, .Structured, mut config).is_err()
+    }
+}
+
+test "explicit manifests supply executable, arguments and capabilities to launch" {
+    provide { std.sys.SystemProcess, provider_child.Native } {
+        let raw = r#"[{"id":"fixture","displayName":"Example","binary":"example","acpArgs":["--stdio"],"supportsMcp":true,"supportsSteering":false,"supportsSessionResume":true,"hookSupported":true}]"#
+        assert validate_manifests(raw).is_ok()
+        assert validate_manifests("{}").is_err()
+        let cfg = supervisor_host_core.SupervisorConfig.new("/host", "11111111-2222-4333-8444-555555555555", 1)
+        let .Ok(svc) = ThreadSessionService.with_manifests(move cfg, false, "profile", .Some(raw)) else { assert false; return }
+        defer ThreadSessionService.dispose(move svc)
+        let config = hostdb.J.object()
+        let .Ok(p) = svc.launch_profile("/host", "fixture", .Null, .None, .Structured, mut config) else { assert false; return }
+        assert p.binary == .Some("example") && p.args == ["--stdio"] && p.hook && p.mcp
+    }
+}
+
+test "session MCP descriptors stay on the private wire or in process environment" {
+    provide { std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative } {
+        let endpoint = hostdb.parse_json(r#"{"id":"app-controls","name":"poracode","enabled":true,"timeoutMs":1860000,"transport":{"type":"http","url":"http://127.0.0.1:1234/mcp","headers":{"Authorization":"Bearer fixture-token"}}}"#)?
+        let config = hostdb.record([("_sessionMcp", .Str("spoofed")), ("_sessionOverrides", .Str("spoofed"))])
+        let p = LaunchProfile { servers: [endpoint] }
+        assert prepare_launch(mut p, "/fixture", .None, "/fixture", "acp-generic:fixture", .Structured, false, mut config).is_ok()
+        let .Ok(servers) = launch_acp_servers(config) else { assert false; return }
+        assert servers.len() == 1 && servers[0].to_value().encode().contains("Bearer fixture-token")
+        assert !config.has("_sessionOverrides")
+        let .Ok(start) = profile_sidecar_open(p, "id", "thread", config, "claude", "/fixture", .None, .None) else { assert false; return }
+        assert start.contains("mcpServers") && start.contains("Bearer fixture-token")
+        for gui in [true, false] {
+            assert prepare_launch(mut p, "/fixture", .None, "/fixture", "codex", if gui { LaunchSurface.Structured } else { LaunchSurface.Terminal }, false, mut config).is_ok()
+            assert !config.serde().contains("fixture-token")
+            assert !std.text.join(p.args, " ").contains("fixture-token")
+            if gui { assert config.serde().contains("bearer_token_env_var") }
+            else { assert std.text.join(p.args, " ").contains("bearer_token_env_var") }
+            let found = false
+            for key in p.env.keys() { if p.env.get_view(key) == .Some("fixture-token") { found = true } }
+            assert found
+        }
+    }
+}
+
+test "launch cleanup removes only the owned private session configuration" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, oscrypto.Native, hostd_core.FsNative } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-launch-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let .Ok(file) = stage_launch_contents(root, "fixture") else { assert false; return }
+        assert hostd_core.read_private_text(file, 64) == .Some("fixture")
+        let other = hostd_core.join_host(root, "poracode-session-unknown")
+        std.sys.Fs.make_dir_all(other)?
+        let untouched = hostd_core.join_host(other, "mcp.json")
+        std.sys.write_text(untouched, "keep")?
+        cleanup_stale_launch_files(root)
+        assert hostd_core.lstat_info(file) is .Ok(.None)
+        assert hostd_core.read_private_text(untouched, 64) == .Some("keep")
+    }
+}

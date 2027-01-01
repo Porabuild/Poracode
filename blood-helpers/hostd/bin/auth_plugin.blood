@@ -1,0 +1,52 @@
+namespace hostd_bin
+
+// Package discovery belongs on the catalog worker. Only that worker may
+// supply declarations, never the incoming command.
+priv fn enqueue_auth(ctx: hostd_http_v3.ServerContext, job: hostd_repositories.SupervisorRequest)
+    -> Result<Option<hostdb.J>, hostd_repositories.DomainError> {
+    let request = job.clone()
+    request.payload.drop("declarations")
+    let plugin = request.procedure == "pluginAccounts" ||
+        (request.payload.is_text("action", "start") && request.payload.copy_at("target").is_text("scope", "plugin-service"))
+    ctx.removals.with_mutex { mut state => {
+        if state.supervisor.bytes + request.size > 8388608 ||
+            state.supervisor.oauth.len() + state.supervisor.plugins.len() >= 32 {
+            return .Err(failed("Too many sign-in requests."))
+        }
+        state.supervisor.bytes += request.size
+        if plugin { state.supervisor.plugins.push_back(move request) }
+        else { state.supervisor.oauth.push_back(move request) }
+        .Ok(.None)
+    } }
+}
+
+priv fn bind_plugin_auth(ctx: hostd_http_v3.ServerContext, bundled: str, job: hostd_repositories.SupervisorRequest)
+    -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative } {
+    let target = if job.procedure == "pluginAccounts" { job.payload.clone() } else { job.payload.copy_at("target") }
+    let name = target.text_at("pluginName")
+    if !hostd_admin.is_valid_plugin_name(name) { return .Err("Invalid plugin name.") }
+    let plugin = for (dir, source) in plugin_dirs(ctx.root, bundled, "") {
+        if find_plugin(dir, name) is .Some(path) && load_plugin(path, source, false) is .Some(doc) &&
+            doc.is_text("name", name) { break doc }
+    } else { return .Err("Plugin not found.") }
+    let declarations = hostdb.J.object()
+    for server in plugin.array_at("mcpServers") ?? [] {
+        let entry = server.copy_at("entry")
+        if !entry.is_text("type", "streamable-http") && !entry.is_text("type", "sse") { continue }
+        if !plugin_transport(entry) { continue }
+        let explicit = for key in entry.copy_at("headers").keys() {
+            if std.text.eq_ignore_ascii_case(key, "authorization") { break true }
+        } else { false }
+        let declaration = hostdb.record([("url", .Str(entry.text_at("url").trim())), ("explicit", .Bool(explicit))])
+        declarations.set(server.text_at("name"), declaration)
+    }
+    let request = job.clone()
+    request.payload.set("declarations", declarations)
+    request.size = request.payload.serde().len()
+    ctx.removals.with_mutex { mut state => {
+        if state.supervisor.bytes + request.size > 8388608 || state.supervisor.oauth.len() >= 16 { return .Err("Sign-in queue full.") }
+        state.supervisor.bytes += request.size
+        state.supervisor.oauth.push_back(move request)
+        .Ok(())
+    } }
+}

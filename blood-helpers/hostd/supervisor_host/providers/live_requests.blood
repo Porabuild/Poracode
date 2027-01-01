@@ -2,28 +2,30 @@ namespace supervisor_host_providers
 
 // Keep wire ids and provider decisions out of public events. The owner
 // mints a fresh public request id and a private single-use CLI token.
-priv fn permission_event(line: str) -> Option<str> {
+priv fn permission_event(line: str, adapter: LiveProviderAdapter) -> Option<str> {
     let rpc = hostdb.read_json(line)?
     let params = rpc.copy_at("params")
+    if !params.is_object() || (adapter.remote_session_id is .Some(sid) && params.has("sessionId") && !params.is_text("sessionId", sid)) { return .None }
     let question = rpc.is_text("method", "elicitation/create")
     let tool = params.copy_at("toolCall")
-    let command = tool.is_text("kind", "execute")
-    let kind = if question { "tool_user_input" } else if command { "command_execution_approval" } else { "tool_call_approval" }
-    let summary = if question { params.text_at("message") } else if command { "Run command" } else { tool.owned_at("title") ?? "Allow tool" }
-    let payload = hostdb.record([("summary", .Str(summary))])
+    let kind = "tool_user_input"
+    let payload = hostdb.J.object()
     if question {
+        payload.set_text("summary", params.owned_at("message") ?? "Input requested")
         payload.set("details", hostdb.record([("acpElicitation", params.clone())]))
     } else {
         let options = hostdb.J.array()
+        let seen: Set<str> = Set.new()
         for option in params.array_at("options") ?? [] {
             let id = option.owned_at("optionId")?
-            if id.is_empty() || options.len() >= 128 { return .None }
+            if id.is_empty() || options.len() >= 128 || !seen.insert(id.clone()) { return .None }
             options.push(hostdb.record([("optionId", .string(id)), ("label", .Str(option.owned_at("name") ?? id))]))
         }
+        if options.len() == 0 { return .None }
+        let input = approval_input(adapter, tool)
+        kind = acp_approval(tool, input, mut payload)
+        if kind == "tool_call_approval" && acp_questions(rpc, params) is .Some(form) { return .Some(form) }
         payload.set("options", options)
-        let details = hostdb.record([("toolName", tool.copy_at("kind")), ("input", tool.copy_at("rawInput"))])
-        if command { details.set_text("displayName", "command") }
-        payload.set("details", details)
     }
     let wire = hostdb.record([("method", rpc.copy_at("method")), ("id", rpc.copy_at("id")), ("options", params.copy_at("options"))])
     if question && params.is_text("mode", "form") { wire.set("properties", params.copy_at("requestedSchema").copy_at("properties")) }
@@ -31,9 +33,15 @@ priv fn permission_event(line: str) -> Option<str> {
 }
 
 pub fn request_answer(wire: hostdb.J, response: hostdb.J) -> Option<(str, str)> {
+    if wire.is_text("transport", "opencode") { return opencode_answer(wire, response) }
+    if wire.is_text("method", "item/permissions/requestApproval") { return permission_answer(wire, response) }
+    if wire.is_text("method", "can_use_tool") { return stream_answer(wire, response) }
+    if wire.is_text("method", "extension_ui_request") { return dialog_answer(wire, response) }
+    if wire.is_text("method", "session/request_permission") && wire.has("questions") { return question_reply(wire, response) }
     let result = hostdb.J.object()
-    let outcome = "accepted"
-    if response.is_true("cancelled") {
+    let outcome = if response.has("answers") || response.has("content") { "answered" } else { "accepted" }
+    if response.is_true("cancelled") || (wire.is_text("method", "session/request_permission") &&
+        (response.is_text("action", "cancel") || response.is_text("action", "decline") || response.copy_at("outcome").is_text("outcome", "cancelled"))) {
         outcome = "cancelled"
         match wire.text_at("method") {
             "session/request_permission" => result.set("outcome", hostdb.record([("outcome", .Str("cancelled"))])),
@@ -42,7 +50,8 @@ pub fn request_answer(wire: hostdb.J, response: hostdb.J) -> Option<(str, str)> 
             _ => if wire.has("options") { result.set_text("decision", "cancel") } else { return .None },
         }
     } else if wire.is_text("method", "session/request_permission") {
-        let id = response.owned_at("optionId") ?? ""
+        let id = response.owned_at("optionId") ?? response.copy_at("outcome").owned_at("optionId") ??
+            if response.as_str() is .Some(text) { text.to_owned() } else { "" }
         let chosen = false
         for option in wire.array_at("options") ?? [] {
             if option.is_text("optionId", id) {
@@ -83,20 +92,6 @@ pub fn request_answer(wire: hostdb.J, response: hostdb.J) -> Option<(str, str)> 
     } else { return .None }
     let reply = hostdb.record([("jsonrpc", .Str("2.0")), ("id", wire.copy_at("id")), ("result", result)])
     .Some((reply.serde(), outcome))
-}
-
-priv fn command_update(line: str) -> Option<str> {
-    let update = hostdb.read_json(line)?.copy_at("params").copy_at("update")
-    let kind = update.text_at("sessionUpdate")
-    if kind != "tool_call" && kind != "tool_call_update" { return .None }
-    let id = update.owned_at("toolCallId")?
-    let input = update.copy_at("rawInput")
-    let command = input.owned_at("command") ?? ""
-    let payload = hostdb.record([("kind", .Str("execute")), ("args", input), ("command", .Str(command)),
-        ("title", update.copy_at("title")), ("name", update.copy_at("title")), ("status", .Str("running"))])
-    .Some(hostdb.record([("type", .Str("command_update")), ("id", .Str(id)),
-        ("start", .Bool(kind == "tool_call" && update.is_text("kind", "execute"))),
-        ("status", update.copy_at("status")), ("payload", payload)]).serde())
 }
 
 priv fn attachment_uri(path: str) -> str {
@@ -151,6 +146,10 @@ priv fn form_answer(properties: hostdb.J, content: hostdb.J) -> hostdb.J {
 }
 
 pub fn form_history(wire: hostdb.J, response: hostdb.J) -> Option<hostdb.J> {
+    if response.is_true("cancelled") || response.is_text("action", "cancel") { return .None }
+    if wire.is_text("method", "item/tool/requestUserInput") { return rpc_form_history(wire, response) }
+    if wire.is_text("method", "extension_ui_request") { return dialog_history(wire, response) }
+    if wire.is_text("method", "session/request_permission") && wire.has("questions") { return question_history(wire, response) }
     if !wire.is_text("method", "elicitation/create") || !response.is_text("action", "accept") { return .None }
     let properties = wire.copy_at("properties")
     let content = form_answer(properties, response.copy_at("content"))

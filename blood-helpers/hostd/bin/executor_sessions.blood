@@ -137,7 +137,7 @@ priv fn expire_launch(mut ex: Executor, mut s: Session, now: u64) -> bool {
 
 priv fn drive_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: hostd_http_v3.ServerContext,
     mut owner: Owner, mut svc: supervisor_host_providers.ThreadSessionService) -> Result<bool, str>
-    needs { hostd_transport.NetNative, std.sys.Random, hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, std.sys.Clock } {
+    needs { std.sys.Fs, hostd_transport.NetNative, std.sys.Random, hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, std.sys.Clock } {
     let now = hostd_core.now_unix_ms()
     let renew = now >= ex.renewal
     if renew { ex.renewal = now + 8000 }
@@ -185,9 +185,9 @@ priv fn drive_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: h
 
 priv fn stop_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: hostd_http_v3.ServerContext,
     mut owner: Owner, mut svc: supervisor_host_providers.ThreadSessionService)
-    needs { hostd_transport.NetNative, std.sys.Random, hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
+    needs { std.sys.Fs, hostd_transport.NetNative, std.sys.Random, hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
     defer Endpoint.close(ex.fd)
-    let deadline = hostd_core.now_unix_ms() + 3000
+    let deadline = hostd_core.now_unix_ms().saturating_add(owner.options.drain_ms)
     for id in ex.operations.keys() {
         let .Some(k) = ex.operations.get_view(id) else { continue }
         if owner.sessions.get_view(k) is .Some(s) {

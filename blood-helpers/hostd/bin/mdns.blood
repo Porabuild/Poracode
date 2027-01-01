@@ -1,0 +1,114 @@
+namespace hostd_bin
+
+pub extern service MdnsSocket {
+    fn addr(fd: i64, mut data: [u8]) -> i32 = "pc_hd_mdns_addr"
+    fn open() -> i64 = "pc_hd_mdns_open"
+    fn recv(fd: i64, mut data: [u8]) -> i32 = "pc_hd_mdns_recv"
+    fn send(fd: i64, data: [u8], peer: [u8]) -> i32 = "pc_hd_mdns_send"
+    fn close(fd: i64) = "pc_hd_mdns_close"
+}
+
+pub struct MdnsAdvertiser {
+    fd: i64 = -1
+    packet: Vec<u8> = []
+    buffer: Vec<u8> = []
+    next_poll: u64 = 0
+    repeat: u64 = 0
+    refresh: u64 = 0
+    warned: bool = false
+}
+
+priv fn mdns_enabled(tls: bool, loopback: bool, configured: Option<str>) -> bool {
+    if !tls { return false }
+    match std.text.ascii_lower_str((configured.clone() ?? "").trim()) {
+        "0" | "false" => false,
+        "1" | "true" => true,
+        _ => !loopback,
+    }
+}
+
+priv fn mdns_host(origin: str, address: str, advertised: Option<str>) -> str {
+    if advertised is .Some(host) { return host.clone() }
+    let parsed = std.url.parse(origin) catch { std.Malformed { .. } => return address.clone() }
+    match parsed.host {
+        "0.0.0.0" | "::" | "[::]" | "localhost" | "127.0.0.1" | "::1" | "[::1]" => address.clone(),
+        _ => parsed.host.clone(),
+    }
+}
+
+priv fn mdns_start(ctx: hostd_http_v3.ServerContext, listener: i64, port: u16, fingerprint: Option<str>) -> MdnsAdvertiser
+    needs { std.sys.Env, std.sys.Stdio, MdnsSocket } {
+    let .Some(pin) = fingerprint else { return MdnsAdvertiser {} }
+    let configured = non_empty_env("PORACODE_REMOTE_MDNS")
+    if !mdns_enabled(ctx.tls_enabled, false, configured) { return MdnsAdvertiser {} }
+    let ip = Vec.filled<u8>(4, 0)
+    let family = MdnsSocket.addr(listener, mut ip[0..4])
+    if family < 0 {
+        hostd_core.log_stderr("Nearby discovery is off. Listener address unavailable.")
+        return MdnsAdvertiser {}
+    }
+    if !mdns_enabled(ctx.tls_enabled, family == 1, configured) { return MdnsAdvertiser {} }
+    let address = match family {
+        1 => "127.0.0.1",
+        4 => "${ip[0]}.${ip[1]}.${ip[2]}.${ip[3]}",
+        _ => "::",
+    }
+    let host = mdns_host(ctx.http_base_url, address, non_empty_env("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST"))
+    let label = if ctx.label.is_empty() { "Poracode" } else { ctx.label.clone() }
+    let .Some(packet) = mdns_packet(ctx.desktop_id, label, host, port, pin) else {
+        hostd_core.log_stderr("Nearby discovery is off. Invalid DNS-SD advertisement.")
+        return MdnsAdvertiser {}
+    }
+    let fd = MdnsSocket.open()
+    if fd < 0 {
+        hostd_core.log_stderr("Nearby discovery is off. Cannot join the multicast group.")
+        return MdnsAdvertiser {}
+    }
+    MdnsAdvertiser { fd, packet, buffer: Vec.filled<u8>(65541, 0) }
+}
+
+pub fn MdnsAdvertiser.close(mut advertiser: MdnsAdvertiser) needs { MdnsSocket } {
+    if advertiser.fd < 0 { return }
+    MdnsSocket.close(advertiser.fd)
+    advertiser.fd = -1
+}
+
+pub fn MdnsAdvertiser.due(mut advertiser: MdnsAdvertiser, now: u64) -> bool {
+    if now >= advertiser.refresh {
+        advertiser.refresh = now.saturating_add(300000)
+        advertiser.repeat = now.saturating_add(1000)
+        return true
+    }
+    if advertiser.repeat != 0 && now >= advertiser.repeat {
+        advertiser.repeat = 0
+        return true
+    }
+    false
+}
+
+priv fn mdns_send(fd: i64, packet: [u8], peer: [u8], mut warned: bool) needs { MdnsSocket, std.sys.Stdio } {
+    if MdnsSocket.send(fd, packet, peer) != 1 && !warned {
+        warned = true
+        hostd_core.log_stderr("Nearby discovery could not send a DNS-SD announcement.")
+    }
+}
+
+// One socket per TLS listener. Bound the number of datagrams each turn so a
+// busy multicast network cannot postpone the executor's lease renewal.
+pub fn MdnsAdvertiser.poll(mut advertiser: MdnsAdvertiser, now: u64) needs { MdnsSocket, std.sys.Stdio } {
+    if advertiser.fd < 0 || now < advertiser.next_poll { return }
+    advertiser.next_poll = now.saturating_add(50)
+    if advertiser.due(now) { mdns_send(advertiser.fd, advertiser.packet, [], mut advertiser.warned) }
+    for _ in 0..8 {
+        let n = MdnsSocket.recv(advertiser.fd, mut advertiser.buffer[0..65541])
+        if n == 0 { break }
+        if n < 0 || n > 65535 {
+            hostd_core.log_stderr("Nearby discovery stopped after a socket error.")
+            advertiser.close()
+            return
+        }
+        if mdns_query(advertiser.buffer[6..6+n.to_u64()]) {
+            mdns_send(advertiser.fd, advertiser.packet, advertiser.buffer[0..6], mut advertiser.warned)
+        }
+    }
+}

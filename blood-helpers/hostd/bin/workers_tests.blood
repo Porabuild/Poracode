@@ -31,8 +31,8 @@ test "http keep-alive enforces 16-idle slot cap, 65s idle timeout, and 100-reque
 }
 
 test "desktop IPC leaves a carrier for the action worker on a 16-carrier pool" {
-    assert compute_worker_count(16, true) == 7
-    assert compute_worker_count(16, false) == 8
+    assert compute_worker_count(16, true) == 5
+    assert compute_worker_count(16, false) == 6
     for desktop in [false, true] {
         assert compute_worker_count(4, desktop) == 4
         assert compute_worker_count(8, desktop) == 4

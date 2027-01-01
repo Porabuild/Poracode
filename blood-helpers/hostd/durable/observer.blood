@@ -1,0 +1,184 @@
+namespace hostd_durable
+
+// The bus is bounded. A gap discards partial items, then refreshes from the
+// authoritative thread table instead of joining unrelated item fragments.
+pub struct BackgroundObserver {
+    seq: u64 = 0
+    due: u64 = 0
+    refresh: u64 = 0
+    pending: Vec<(u64, u64, str)> = []
+    checkouts: hostdb.J = hostdb.J.object()
+    previous: str = "{}"
+}
+
+priv fn observe_runtime_item(svc: DurableServices, thread: str, event: hostdb.J, now: u64)
+    needs { hostdb.Engine } {
+    if thread.is_empty() { return }
+    let kind = event.text_at("type")
+    if kind == "turn.completed" {
+        svc.git_read_state.with_mutex { mut state => state.turn_refresh.mark_turn_ended(thread, now) }
+        return
+    }
+    let phase = match kind {
+        "item.started" => "started",
+        "item.updated" => "updated",
+        "item.completed" => "completed",
+        _ => return,
+    }
+    let id = event.text_at("itemId")
+    if id.is_empty() || id.len() + thread.len() > 2048 { return }
+    let payload = if event.object_at("payload").is_some() { event.copy_at("payload") } else { hostdb.J.object() }
+    if phase == "started" {
+        let item_type = event.text_at("itemType")
+        match item_type {
+            "command_execution" | "tool_call" | "dynamic_tool_call" | "mcp_tool_call" => payload.set_text("kind", item_type),
+            _ => return,
+        }
+    } else {
+        let key = "${thread.len()}:$thread:$id"
+        let found = svc.forge_state.with_mutex { mut state => {
+            for item in state.pending { if item.key == key && item.thread_id == thread { return true } }
+            false
+        } }
+        if !found { return }
+        payload.drop("kind")
+    }
+    if id.contains("\0") || thread.contains("\0") || payload.serde().len() > 8192 {
+        svc.forge_state.with_mutex { mut state => state.clear_thread(thread) }
+        return
+    }
+    let .Ok(row) = svc.op("read_thread", hostdb.record([("id", .string(thread))])) else { return }
+    svc.forge_state.with_mutex { mut state => state.observe_item(thread, row.text_at("projectId"),
+        row.text_at("worktreePath"), row.owned_at("worktreeBranch"), id, phase, payload, now) }
+}
+
+priv fn BackgroundObserver.observe(mut st: BackgroundObserver, svc: DurableServices, now: u64)
+    needs { hostdb.Engine, hostd_transport.NetNative } {
+    let events = svc.bus.with_mutex { mut bus => {
+        if st.seq == bus.current_seq() { return hostd_transport.ReplayPlan.Replay([]) }
+        bus.replay_after(st.seq, bus.epoch)
+    } }
+    match events {
+        .ResyncRequired { current_seq, .. } => {
+            st.seq = current_seq
+            svc.forge_state.with_mutex { mut state => { state.pending = [] } }
+            st.refresh = 0
+            st.due = now + GIT_SUMMARY_DEBOUNCE_MS
+        },
+        .Replay(batch) => {
+            for ev in batch {
+                st.seq = ev.seq
+                match ev.event_type {
+                    "remote-git-state" | "remote-threads-changed" | "remote-projects-changed" => {
+                        if st.due == 0 { st.due = now + GIT_SUMMARY_DEBOUNCE_MS }
+                        continue
+                    },
+                    "thread-runtime-event" | "thread-runtime-events" | "thread-runtime-events-multi" |
+                    "thread-reset" | "thread-exited" => (),
+                    _ => continue,
+                }
+                let .Some(doc) = hostdb.read_json(ev.payload_json) else { continue }
+                let thread = doc.text_at("threadId")
+                if ev.event_type == "thread-reset" || ev.event_type == "thread-exited" {
+                    svc.forge_state.with_mutex { mut state => state.clear_thread(thread) }
+                } else if ev.event_type == "thread-runtime-event" {
+                    observe_runtime_item(svc, thread, doc.copy_at("event"), now)
+                } else if ev.event_type == "thread-runtime-events" {
+                    for event in doc.array_at("events") ?? [] { observe_runtime_item(svc, thread, event, now) }
+                } else {
+                    for group in doc.array_at("batches") ?? [] {
+                        for event in group.array_at("events") ?? [] { observe_runtime_item(svc, group.text_at("threadId"), event, now) }
+                    }
+                }
+            }
+        },
+    }
+    let due = svc.forge_state.with_mutex { mut state => state.take_due_events(now) }
+    for event in due {
+        svc.bus.with_mutex { mut bus => { let _ = bus.publish("remote-forge-activity", event.serde()) } }
+    }
+}
+
+priv fn recent_checkouts(conn: hostdb.Db) -> Vec<(str, str)> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query(r#"SELECT project_id,COALESCE(worktree_path,'') FROM threads WHERE archived=0 AND project_id<>?
+        GROUP BY project_id,COALESCE(worktree_path,'') ORDER BY MAX(status IN ('working','launching','needs_reply','needs_approval')) DESC,
+        MAX(updated_at) DESC LIMIT ?"#, [.Text(hostd_db.HOME_PROJECT_ID), .Int(GIT_PREWARM_MAX_TARGETS.to_i64())])?
+    defer rows.end()
+    let projects: Vec<(str, str)> = []
+    while rows.next()? { projects.push((rows.text(0)?, rows.text(1)?)) }
+    projects
+}
+
+priv fn BackgroundObserver.reap(mut st: BackgroundObserver, queue: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
+    now: u64) {
+    let keep: Vec<(u64, u64, str)> = []
+    let completed: Vec<(str, hostdb.J)> = []
+    queue.with_mutex { mut q => {
+        for (ticket, deadline, project) in st.pending {
+            let answer = q.supervisor.replies.remove(ticket)
+            if answer is .Some(.Ok(response)) && !project.is_empty() && now < deadline {
+                completed.push((project.clone(), response.copy_at("statuses")))
+            }
+            if answer.is_some() || now >= deadline || !q.supervisor.online {
+                let _ = q.supervisor.waiting.remove(ticket)
+            } else { keep.push((ticket, deadline, project.clone())) }
+        }
+    } }
+    st.pending = keep
+    for (project, statuses) in completed {
+        for path in statuses.keys() {
+            if path.len() > 32768 || project.len() > 1024 { continue }
+            let key = "$project\0$path"
+            if st.checkouts.len() >= GIT_MAX_TRACKED_CHECKOUTS && !st.checkouts.has(key) {
+                st.checkouts = hostdb.J.object()
+            }
+            st.checkouts.set(key, compact_status(statuses.copy_at(path)))
+            if st.due == 0 { st.due = now + GIT_SUMMARY_DEBOUNCE_MS }
+        }
+    }
+}
+
+pub fn BackgroundObserver.stop(mut st: BackgroundObserver, queue: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>) {
+    st.reap(queue, 18446744073709551615)
+}
+
+pub fn BackgroundObserver.poll(mut st: BackgroundObserver, svc: DurableServices,
+    queue: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>, now: u64)
+    needs { hostdb.Engine, hostd_transport.NetNative } {
+    st.observe(svc, now)
+    st.reap(queue, now)
+    let ended = svc.git_read_state.with_mutex { mut state => state.turn_refresh.take_ready(now) }
+    if now >= st.refresh || !ended.is_empty() {
+        let projects: Vec<(str, str)> = []
+        if now >= st.refresh {
+            st.refresh = now + GIT_POLL_MS
+            if (svc.db.with_mutex { mut db => try recent_checkouts(db.conn_handle()) }) is .Ok(ids) { projects = ids }
+        }
+        for thread in ended {
+            if projects.len() >= GIT_PREWARM_MAX_TARGETS { break }
+            let .Ok(row) = svc.op("read_thread", hostdb.record([("id", .string(thread))])) else { continue }
+            let id = row.text_at("projectId")
+            let checkout = (id.clone(), row.text_at("worktreePath"))
+            if !id.is_empty() && id != hostd_db.HOME_PROJECT_ID && !projects.contains(checkout) { projects.push(checkout) }
+        }
+        for (project, path) in projects {
+            if st.pending.len() >= GIT_PREWARM_MAX_TARGETS { break }
+            let deadline = now + 15000
+            let payload = hostdb.record([("projectId", .string(project))])
+            let method = if path.is_empty() { "getGitStatus" } else { "gitWorktreeStatusBatch" }
+            if !path.is_empty() { payload.set("worktreePaths", .strings([path.clone()])) }
+            if hostd_repositories.enqueue_owner(queue, method, payload, deadline) is .Ok(id) {
+                st.pending.push((id, deadline, if path.is_empty() { "" } else { project.clone() }))
+            }
+        }
+    }
+    if st.due == 0 || now < st.due { return }
+    st.due = 0
+    let model = queue.with_mutex { mut q => q.supervisor.git_state.clone() }
+    let .Ok(summaries) = svc.db.with_mutex { mut db => try project_summaries(db.conn_handle(), model, st.checkouts) } else { return }
+    let encoded = summaries.serde()
+    if encoded == st.previous || encoded.len() > 4194304 { return }
+    st.previous = encoded
+    let event = hostdb.record([("type", .Str("remote-git-summaries")), ("summaries", summaries)])
+    svc.bus.with_mutex { mut bus => { let _ = bus.publish("remote-git-summaries", event.serde()) } }
+}

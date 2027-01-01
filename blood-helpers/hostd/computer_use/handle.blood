@@ -1,0 +1,157 @@
+namespace hostd_computer_use
+
+// HTTP readers and the supervisor never own or wait on a native child.
+// Only the service worker performs helper I/O.
+pub struct ComputerUseHandle {
+    pub dispatcher: std.sync.Shared<std.sync.Mutex<DispatcherState>>
+    pub mcp: std.sync.Shared<std.sync.Mutex<McpServerState>>
+    pub locked_use: std.sync.Shared<std.sync.Mutex<LockedUseState>>
+}
+
+pub fn ComputerUseService.handle(s: ComputerUseService) -> ComputerUseHandle {
+    ComputerUseHandle { dispatcher: s.dispatcher.share(), mcp: s.mcp.share(), locked_use: s.locked_use.share() }
+}
+
+pub fn ComputerUseHandle.share(h: ComputerUseHandle) -> ComputerUseHandle {
+    ComputerUseHandle { dispatcher: h.dispatcher.share(), mcp: h.mcp.share(), locked_use: h.locked_use.share() }
+}
+
+pub fn ComputerUseHandle.release(move h: ComputerUseHandle) {
+    std.sync.Shared.release_mutex(move h.dispatcher)
+    std.sync.Shared.release_mutex(move h.mcp)
+    std.sync.Shared.release_mutex(move h.locked_use)
+}
+
+priv fn disabled_tools(source: hostdb.J) -> Vec<str> {
+    let tools: Vec<str> = []
+    let all = source.copy_at("disabledBuiltInMcpTools")
+    if all.array_at("computer-use") is .Some(items) {
+        for item in items {
+            if item.as_str() is .Some(name) {
+                let key = normalize_tool_name(name)
+                if !key.is_empty() && !tools.contains(key) { tools.push(key) }
+            }
+        }
+    }
+    tools.sort()
+    tools
+}
+
+pub fn ComputerUseHandle.refresh(h: ComputerUseHandle, settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>, now_ms: u64) -> bool {
+    let known = h.mcp.with_mutex { mut m => if m.has_policy { Option.Some(m.policy.sequence) } else { Option.None } }
+    // Read the same in-memory settings authority as the caller. Never issue or
+    // use a grant before the initial settings read has succeeded.
+    let pending: Option<(str, u64)> = settings.with_mutex { mut sa => {
+        if !sa.initialized || sa.version < 0 { return Option.None }
+        let seq = sa.version.to_u64()
+        Option.Some((if known == .Some(seq) { "" } else { sa.doc_json.clone() }, seq))
+    } }
+    let .Some((raw, sequence)) = pending else { return false }
+    if known == .Some(sequence) { return true }
+    let .Some(doc) = hostdb.read_json(raw) else { return false }
+    let policy = SessionPolicy {
+        sequence, disabled: doc.copy_at("disabledBuiltInMcpServers").is_true("computer-use"),
+        disabled_tools: disabled_tools(doc),
+    }
+    let _ = h.apply_policy(policy, extract_locked_use_flags(doc), now_ms)
+    true
+}
+
+pub fn ComputerUseHandle.apply_policy(h: ComputerUseHandle, policy: SessionPolicy, flags: LockedUseFlags, now_ms: u64) -> bool {
+    h.mcp.with_mutex { mut m => {
+        if m.has_policy && policy.sequence <= m.policy.sequence { return false }
+        let had_grants = !m.scopes.is_empty()
+        let changed = m.set_policy(policy)
+        h.locked_use.with_mutex { mut lu => {
+            lu.flags = flags
+            if changed { lu.running_turns = []; lu.enabled_threads = []; lu.thread_revs = []; lu.turn_notes = [] }
+        } }
+        if changed && had_grants {
+            h.dispatcher.with_mutex { mut d => {
+                d.desktop.interrupt_pending = true
+                d.interrupt_threads([], now_ms)
+                d.exited_threads = []
+            } }
+        }
+        changed
+    } }
+}
+
+priv fn denies_computer_use(source: hostdb.J) -> bool {
+    if source.copy_at("projectLocation").is_text("kind", "wsl") { return true }
+    for field in ["disabledBuiltInMcpServerIds", "invariantDisabledBuiltInMcpServerIds"] {
+        if source.array_at(field) is .Some(list) {
+            for id in list { if id.as_str() == .Some("computer-use") { return true } }
+        }
+    }
+    false
+}
+
+pub fn computer_use_allowed(launch: hostdb.J, payload: hostdb.J) -> bool {
+    let .Some(cfg) = launch.get("config") else { return false }
+    cfg.is_true("computerUse") && !cfg.copy_at("executionEnvironment").is_text("kind", "wsl")
+        && !denies_computer_use(launch) && !denies_computer_use(payload)
+}
+
+pub fn ComputerUseHandle.session(h: ComputerUseHandle, tid: str, launch: hostdb.J, payload: hostdb.J)
+    -> Option<ComputerUseMcpInfo> needs { oscrypto.Native } {
+    if tid.is_empty() || !computer_use_allowed(launch, payload) { return .None }
+    let identity = McpThreadIdentity {
+        thread_id: .Some(tid.clone()), disabled_tools: merge_disabled(disabled_tools(launch), disabled_tools(payload)),
+    }
+    h.mcp.with_mutex { mut m => {
+        if !m.has_policy || m.bound_port == 0 { return Option.None }
+        m.remove_thread(tid)
+        let .Some((_, token)) = m.issue_session_token(identity) else { return Option.None }
+        let port = m.bound_port
+        Option.Some(ComputerUseMcpInfo { url: "http://127.0.0.1:$port/mcp", token, port })
+    } }
+}
+
+priv fn McpServerState.remove_thread(mut m: McpServerState, tid: str) {
+    let kept: Vec<SessionScope> = []
+    for scope_entry in m.scopes {
+        if !scope_entry.revoked && scope_entry.identity.thread_id != .Some(tid.clone()) { kept.push(scope_entry.clone()) }
+    }
+    m.scopes = kept
+}
+
+pub fn McpServerState.has_thread(m: McpServerState, tid: str) -> bool {
+    if m.stopping || m.policy.disabled { return false }
+    for entry in m.scopes {
+        if !entry.revoked && entry.identity.thread_id == .Some(tid.clone()) { return true }
+    }
+    false
+}
+
+pub fn ComputerUseHandle.set_turn(h: ComputerUseHandle, tid: str, active: bool) {
+    if (h.mcp.with_mutex { mut m => m.has_thread(tid) }) {
+        h.locked_use.with_mutex { mut lu => lu.set_turn_active(tid, active) }
+    }
+}
+
+pub fn ComputerUseHandle.revoke(h: ComputerUseHandle, tid: str, now_ms: u64) {
+    let removed = h.mcp.with_mutex { mut m => {
+        let existed = m.has_thread(tid)
+        if existed { m.remove_thread(tid) }
+        existed
+    } }
+    if !removed { return }
+    h.dispatcher.with_mutex { mut d => {
+        d.vision.stop(tid, now_ms)
+        if d.active_caller == .Some(tid.clone()) {
+            d.desktop.interrupt_pending = true
+            d.generation += 1
+        }
+        let kept: Vec<str> = []
+        for t in d.exited_threads { if t != tid { kept.push(t.clone()) } }
+        d.exited_threads = kept
+    } }
+    h.locked_use.with_mutex { mut lu => {
+        lu.set_turn_active(tid, false)
+        lu.set_session_enabled(tid, false)
+        let kept: Vec<LockedUseThreadRev> = []
+        for r in lu.thread_revs { if r.thread_id != tid { kept.push(r.clone()) } }
+        lu.thread_revs = kept
+    } }
+}

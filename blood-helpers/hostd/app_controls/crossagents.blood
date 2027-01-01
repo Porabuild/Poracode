@@ -1,0 +1,125 @@
+namespace hostd_app_controls
+
+pub struct DelegationRun {
+    pub grant: str
+    pub id: str
+    pub status: str = "starting"
+    pub output: str = ""
+    pub truncated: bool = false
+    pub generation: str = ""
+    pub child: str
+    pub label: str
+    pub cancelled: bool = false
+}
+
+priv fn crossagent_tool(name: str) -> str {
+    match name {
+        "run_agent" | "spawn_agents" | "run_workflow" => "spawn_agent",
+        "wait_for_agents" => "wait_for_agent",
+        _ => name.clone(),
+    }
+}
+
+priv fn crossagent_message(state: AppControlsState, env: AppControlsEnv, item: hostdb.J, identity: McpThreadIdentity)
+    -> Option<hostdb.J> needs { hostdb.Engine, hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if !item.is_text("jsonrpc", "2.0") { return .None }
+    let method = item.str_at("method")?
+    let id = item.copy_at("id")
+    let reply = hostdb.record([("jsonrpc", .Str("2.0")), ("id", id.clone())])
+    let result = hostdb.J.object()
+    match method {
+        "notifications/initialized" | "initialized" => return .None,
+        "ping" => (),
+        "initialize" => {
+            result.set_text("protocolVersion", MCP_PROTOCOL_VERSION)
+            result.set("capabilities", hostdb.record([("tools", hostdb.J.object())]))
+            result.set("serverInfo", hostdb.record([("name", .Str("crossagents")), ("version", .string(state.app_version))]))
+            let crew = if caller_thread(env, identity) is .Ok(.Some(parent)) {
+                supervisor_host_crossagent.Crew.parse(parent.copy_at("config"))
+            } else { Option<supervisor_host_crossagent.Crew>.None }
+            result.set_text("instructions", supervisor_host_crossagent.build_crossagent_instructions(crew, !identity.is_disabled("crew_instructions"), .None))
+        },
+        "tools/list" => {
+            let tools = hostdb.J.array()
+            for tool in supervisor_host_crossagent.crossagent_catalog() {
+                let name = tool.text_at("name")
+                if !identity.is_disabled(name) && !identity.is_disabled(crossagent_tool(name)) { tools.push(tool.clone()) }
+            }
+            result.set("tools", move tools)
+        },
+        "tools/call" => {
+            let params = item.copy_at("params")
+            let name = params.text_at("name")
+            let args = if params.has("arguments") { params.copy_at("arguments") } else { hostdb.J.object() }
+            if !identity.verified || identity.is_disabled(name) || identity.is_disabled(crossagent_tool(name)) {
+                return .Some(tool_error_reply(id, "Crossagents access denied."))
+            }
+            if !args.is_object() { return .Some(tool_error_reply(id, "Expected object arguments.")) }
+            match crossagent_call(env, identity, name, args) {
+                .Ok(value) => result.set("content", tool_content(name, value)),
+                .Err(msg) => return .Some(tool_error_reply(id, msg)),
+            }
+        },
+        _ => {
+            reply.set("error", hostdb.record([("code", .Int(-32601)), ("message", .Str("Method not found."))]))
+            return .Some(reply)
+        },
+    }
+    reply.set("result", move result)
+    .Some(reply)
+}
+
+priv fn crossagent_call(env: AppControlsEnv, identity: McpThreadIdentity, name: str, args: hostdb.J)
+    -> Result<hostdb.J, str> needs { hostdb.Engine, hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let .Some(parent) = caller_thread(env, identity)? else { return .Err("Crossagents parent unavailable.") }
+    let crew = supervisor_host_crossagent.Crew.parse(parent.copy_at("config"))
+    match name {
+        "crew_instructions" => .Ok(.Str(supervisor_host_crossagent.build_crossagent_instructions(crew, true, .None))),
+        "list_agents" | "get_agent" => {
+            let snapshot = call_supervisor(env, "getAgentStatuses", hostdb.J.object())?
+            let agents = hostdb.J.array()
+            for status in snapshot.array_at("windows") ?? [] {
+                if !status.is_true("installed") { continue }
+                let row = hostdb.record([("id", status.copy_at("kind")), ("label", status.copy_at("label")),
+                    ("capabilities", status.copy_at("capabilities")), ("runtimeVariants", status.copy_at("runtimeVariants"))])
+                if name == "get_agent" && status.same_as("kind", args, "id") { return .Ok(row) }
+                agents.push(row)
+            }
+            if name == "get_agent" { return .Err("Provider unavailable.") }
+            .Ok(agents)
+        },
+        "list_routing_preferences" | "set_routing_preference" | "remove_routing_preference" => routing_preferences(env, name, args),
+        "run_agent" | "spawn_agent" | "spawn_agents" => spawn_runs(env, identity, parent, args, name == "spawn_agents"),
+        "steer_agent" | "get_status" | "wait_for_agents" | "wait_for_agent" | "cancel" | "list_runs" => run_action(env, identity, name, args),
+        _ => .Err("Unknown or unavailable Crossagents tool."),
+    }
+}
+
+priv fn routing_preferences(env: AppControlsEnv, name: str, args: hostdb.J)
+    -> Result<hostdb.J, str> needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_transport.NetNative } {
+    let key = supervisor_host_crossagent.OVERRIDES_SETTING_KEY
+    let now = hostd_core.now_unix_ms()
+    let tags = supervisor_host_crossagent.normalize_tags(.Some(args.copy_at("tags")))
+    if name != "list_routing_preferences" && tags.is_empty() { return .Err("Expected task tags.") }
+    let result: Result<hostdb.J, str> = env.settings.with_mutex { mut sa => env.db.with_mutex { mut db => {
+        let (raw, version) = sa.read(mut db)?
+        let .Some(settings) = hostdb.read_json(raw) else { return .Err("Settings unavailable.") }
+        let rows: Vec<hostdb.J> = []
+        for entry in settings.array_at(key) ?? [] {
+            if name == "remove_routing_preference" && supervisor_host_crossagent.normalize_tags(.Some(entry.copy_at("tags"))) == tags { continue }
+            rows.push(entry.clone())
+        }
+        if name == "list_routing_preferences" { return .Ok(.Arr(rows)) }
+        if name == "set_routing_preference" {
+            let next = supervisor_host_crossagent.build_routing_override(args, now)?
+            rows = supervisor_host_crossagent.upsert_override(rows, next)
+        }
+        settings.set(key, .Arr(rows.clone()))
+        if sa.write_full(mut db, settings, .Some(version), false).is_err() { return .Err("Could not save routing preferences.") }
+        .Ok(.Arr(rows))
+    } } }
+    if name != "list_routing_preferences" && result.is_ok() {
+        env.bus.with_mutex { mut b => { let _ = b.publish("settings-changed", r#"{"type":"settings-changed"}"#) } }
+    }
+    result
+}

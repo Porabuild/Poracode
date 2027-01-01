@@ -4,20 +4,16 @@ priv fn review_step(ctx: ServerContext, request: hostdb.J, op: str)
     -> Result<str, hostd_repositories.DomainError> needs { std.sys.Clock, hostd_core.SignalNative } {
     let body = request.clone()
     body.set_text("operation", op)
-    let result = match hostd_repositories.call_owner(ctx.removals, "reviewCommand", body) {
+    let cli = request.copy_at("source").is_true("reviewCli")
+    let result = match hostd_repositories.call_owner(ctx.removals, if cli { "reviewCommand" } else { "forgeRequest" }, body) {
         .Ok(v) => v,
-        .Err(err) => return .Err(hostd_repositories.domain_err(502, "github_request_failed", err.message)),
+        .Err(err) => {
+            if err.code == "command_outcome_uncertain" { return .Err(err) }
+            return .Err(hostd_repositories.domain_err(502, if cli { "github_request_failed" } else { "forge_request_failed" }, err.message))
+        },
     }
-    .Ok((result.as_str() ?? "").to_owned())
-}
-
-priv fn review_source(remote: str) -> Option<str> {
-    for base in ["https://github.com/", "git@github.com:", "ssh://git@github.com/"] {
-        if !remote.starts_with(base) { continue }
-        let end = if remote.ends_with(".git") { remote.len().saturating_sub(4) } else { remote.len() }
-        if end > base.len() { return .Some(remote[base.len()..end].clone()) }
-    }
-    .None
+    let .Str(value) = result else { return .Err(bridge_failure("Invalid source host response.")) }
+    .Ok(value)
 }
 
 priv fn review_threads(raw: hostdb.J) -> Result<hostdb.J, hostd_repositories.DomainError> {
@@ -54,24 +50,22 @@ priv fn review_pr(raw: hostdb.J, request: hostdb.J, viewer: str) -> hostdb.J {
     let state = match raw.text_at("state") {
         "MERGED" => "merged", "CLOSED" => "closed", _ => if draft { "draft" } else { "open" },
     }
-    let caps = hostdb.record([("reviewThreads", .Bool(true)), ("reviewDrafts", .Bool(true)),
-        ("reviewDecisions", .strings(["approve", "request-changes", "comment"])),
-        ("autoFix", .Bool(raw.bool_at("isCrossRepository") == .Some(false)))])
-    caps.set("mergeMethods", .strings(["merge", "squash", "rebase"]))
-    caps.set_text("viewedFiles", "forge")
-    caps.set("commentEditing", .strings(["conversation", "inline"]))
-    caps.set("reactions", .strings(["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"]))
-    for key in ["draft", "reopen", "updateBranch", "rebaseBranch", "edit", "checks", "expectedHeadMerge", "autoMerge",
-        "adminMerge", "reviewGuides", "labels", "reviewRequests", "convertToDraft", "commitDiffs", "mergeQueue", "stacks", "stackActions"] {
-        caps.set(key, .Bool(true))
-    }
-    let account = hostdb.record([("login", .string(viewer)), ("forge", .Str("github")), ("host", .Str("https://github.com"))])
-    let source = hostdb.record([("forge", .Str("github")), ("host", .Str("https://github.com")), ("remote", .Str("origin")),
-        ("account", account), ("repository", request.copy_at("repository")), ("capabilities", caps)])
+    let source = request.copy_at("source")
+    let caps = source.lift("capabilities")
+    let own = raw.bool_at("isCrossRepository") == .Some(false)
+    caps.set("autoFix", .Bool(own && caps.is_true("autoFix")))
+    source.drop("reviewCli")
+    if !own { caps.set("autoMerge", .Bool(false)) }
+    source.set("capabilities", caps)
+    source.set("account", hostdb.record([("login", .string(viewer)), ("forge", source.copy_at("forge")), ("host", source.copy_at("host"))]))
     let pr = hostdb.record([("source", source), ("number", raw.copy_at("number")), ("state", .Str(state)),
         ("title", .Str(raw.text_at("title"))), ("url", .Str(raw.text_at("url"))), ("isDraft", .Bool(draft)),
-        ("baseBranch", .Str(raw.owned_at("baseRefName") ?? "main")), ("updatedAt", .Str(raw.text_at("updatedAt")))])
-    pr.set_some("checksStatus", aggregate_checks(raw))
+        ("baseBranch", .Str(raw.text_at("baseRefName"))), ("updatedAt", .Str(raw.text_at("updatedAt")))])
+    if raw.str_at("checksStatus").is_some() { pr.set("checksStatus", raw.copy_at("checksStatus")) }
+    else { pr.set_some("checksStatus", aggregate_checks(raw)) }
+    for key in ["isMergeQueueEnabled", "isInMergeQueue"] {
+        if raw.bool_at(key).is_some() { pr.set(key, raw.copy_at(key)) }
+    }
     pr.set_some("headSha", raw.owned_at("headRefOid"))
     if raw.bool_at("isCrossRepository").is_some() { pr.set("isCrossRepository", raw.copy_at("isCrossRepository")) }
     for key in ["reviewDecision", "mergeable", "mergeStateStatus"] {
@@ -117,6 +111,7 @@ priv fn submit_review(ctx: ServerContext, method: str, payload: hostdb.J, mut re
     if method.ends_with("PostPrComment") {
         request.set_text("reviewBody", hostdb.record([("body", .Str(body))]).serde())
         let .Some(raw) = hostdb.read_json(review_step(ctx, request, "comment")?) else { return .Err(bridge_failure("Invalid comment response.")) }
+        if !request.copy_at("source").is_true("reviewCli") { return .Ok(raw) }
         let user = raw.copy_at("user")
         let author = hostdb.record([("login", user.copy_at("login"))])
         author.set_some("avatarUrl", user.owned_at("avatar_url"))
@@ -159,16 +154,21 @@ priv fn review_call(ctx: ServerContext, method: str, payload: hostdb.J)
     let list = branches || method.contains("ListPullRequests")
     let missing = bridge_failure("This project has no supported source-host remote.")
     let origin = hostd_repositories.call_owner(ctx.removals, "reviewOrigin", request)?
-    let .Some(repo) = review_source(origin.text_at("remote")) else {
+    let source = hostd_repositories.call_owner(ctx.removals, "resolveForgeRemote", origin)?
+    let .Some(repo) = source.owned_at("repository") else {
         if branches { return .Ok(hostdb.record([("prs", hostdb.J.object())])) }
         if list { return .Ok(hostdb.record([("pullRequests", hostdb.J.array())])) }
         return .Err(missing)
     }
     let account = payload.copy_at("forgeAccount")
     if (payload.has("forgeRepository") && !payload.is_text("forgeRepository", repo)) ||
-        (!account.is_null() && (!account.is_text("forge", "github") || !account.is_text("host", "https://github.com"))) {
+        (!account.is_null() && (!account.same_at(source, "forge") || !account.same_at(source, "host"))) {
         return .Err(bridge_failure("Repository changed."))
     }
+    let cli = source.is_true("reviewCli")
+    request.set("source", source)
+    request.set("remote", origin.copy_at("remote"))
+    request.set("forgeAccount", account.clone())
     request.set_text("repository", repo)
     let viewer = match review_step(ctx, request, "viewer") {
         .Ok(login) => login,
@@ -178,6 +178,7 @@ priv fn review_call(ctx: ServerContext, method: str, payload: hostdb.J)
         },
     }
     if viewer.is_empty() || (!account.is_null() && !std.text.eq_ignore_ascii_case(account.text_at("login"), viewer)) { return .Err(bridge_failure("Source host account changed.")) }
+    request.set_text("viewer", viewer)
     if list {
         request.set_text("state", if branches { "all" } else { payload.owned_at("state") ?? "open" })
         let response = match review_step(ctx, request, "list") {
@@ -190,10 +191,25 @@ priv fn review_call(ctx: ServerContext, method: str, payload: hostdb.J)
         let .Some(raw) = hostdb.read_json(response) else { return .Err(bridge_failure("Invalid pull request response.")) }
         return map_pulls(raw, request, viewer, branches)
     }
+    if method.ends_with("GetPrDiff") && request.copy_at("source").is_text("forge", "azure-devops") {
+        let .Some(raw) = hostdb.read_json(review_step(ctx, request, "details")?) else { return .Err(bridge_failure("Invalid pull request response.")) }
+        let query = hostdb.record([("projectLocation", request.copy_at("projectLocation")), ("baseRefOid", raw.copy_at("baseRefOid")),
+            ("headRefOid", raw.copy_at("headRefOid"))])
+        let .Ok(.Str(diff)) = hostd_repositories.call_owner(ctx.removals, "forgeLocalDiff", query) else {
+            return .Err(bridge_failure("Fetch the pull request commits before viewing this diff."))
+        }
+        return .Ok(hostdb.record([("diff", .Str(diff))]))
+    }
     if method.ends_with("GetPrDiff") {
         return .Ok(hostdb.record([("diff", .Str(review_step(ctx, request, "diff")?))]))
     }
     if method == "forgeGetPrViewedFiles" || method == "forgeSetPrFileViewed" {
+        if !cli {
+            request.set_text("operation", if method == "forgeGetPrViewedFiles" { "readMarks" } else { "saveMarks" })
+            request.set("filePath", payload.copy_at("path"))
+            request.set("fingerprint", payload.copy_at("fingerprint"))
+            return hostd_repositories.call_owner(ctx.removals, "forgeRequest", request)
+        }
         let (id, files) = viewed_files(review_step(ctx, request, "viewed")?)?
         if method == "forgeGetPrViewedFiles" { return .Ok(files) }
         let path = payload.text_at("path")
@@ -208,11 +224,16 @@ priv fn review_call(ctx: ServerContext, method: str, payload: hostdb.J)
     }
     if method.ends_with("GetPrReviewComments") {
         let .Some(raw) = hostdb.read_json(review_step(ctx, request, "threads")?) else { return .Err(bridge_failure("Invalid review response.")) }
+        if !cli { return .Ok(raw) }
         return review_threads(raw)
     }
-    if !method.ends_with("GetPrDetails") { return submit_review(ctx, method, payload, mut request) }
+    if !method.ends_with("GetPrDetails") {
+        if !cli && !method.ends_with("PostPrComment") { return submit_forge_review(ctx, method, payload, mut request) }
+        return submit_review(ctx, method, payload, mut request)
+    }
     let .Some(raw) = hostdb.read_json(review_step(ctx, request, "details")?) else { return .Err(bridge_failure("Invalid pull request response.")) }
     if !raw.same_as("number", request, "prNumber") { return .Err(bridge_failure("Pull request changed.")) }
+    if hostd_durable.checks_for_pull(ctx.removals, request, mut raw) is .Err(message) { return .Err(bridge_failure(message)) }
     let pr = review_pr(raw, request, viewer)
     let details = review_details(raw, pr)
     .Ok(hostdb.record([("pr", pr), ("details", details)]))
@@ -247,4 +268,48 @@ test "viewed files preserve forge state across pages and reject changed targets"
     let .Ok((_, report)) = viewed_files("$first\n$first") else { assert false; return }
     assert report.copy_at("files").len() == 2
     assert viewed_files("$first\n${first.replace("PR1", "PR2")}").is_err()
+}
+
+priv fn submit_forge_review(ctx: ServerContext, method: str, payload: hostdb.J, mut request: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { std.sys.Clock, hostd_core.SignalNative } {
+    if method == "forgeSubmitPrReviewDraft" { return submit_inline(ctx, payload, mut request) }
+    let decision = payload.text_at("decision")
+    let body = payload.text_at("body")
+    if body.trim().is_empty() && decision != "approve" { return .Err(bridge_failure("A review or comment body is required.")) }
+    let source = request.copy_at("source")
+    if decision != "comment" {
+        if decision != "approve" && decision != "request-changes" { return .Err(bridge_failure("Invalid review decision.")) }
+        request.set_text("decision", decision)
+        request.set_text("reviewBody", body)
+        let head = review_step(ctx, request, "head")?
+        if head.is_empty() || (payload.has("expectedHeadSha") && !payload.is_text("expectedHeadSha", head)) {
+            return .Err(bridge_failure("The pull request changed."))
+        }
+        request.set_text("expectedHeadSha", head)
+        if (source.is_text("forge", "gitea") || source.is_text("forge", "forgejo")) && review_step(ctx, request, "pendingDraft")? != "clear" {
+            return .Err(bridge_failure("Finish the pending review before submitting these comments."))
+        }
+        let _ = review_step(ctx, request, "review")?
+        if body.trim().is_empty() || source.is_text("forge", "gitea") || source.is_text("forge", "forgejo") { return .Ok(.Null) }
+    }
+    request.set_text("reviewBody", hostdb.tagged("body", body).serde())
+    if review_step(ctx, request, "comment") is .Err(err) {
+        if decision == "comment" { return .Err(err) }
+        return .Err(bridge_failure("The review vote was submitted but the summary could not be posted."))
+    }
+    .Ok(.Null)
+}
+
+test "review projections bind the resolved account and suppress private origin details" {
+    let source = hostdb.parse_json(r#"{"reviewCli":false,"host":"https://gitlab.com","repository":"a/b/c","forge":"gitlab","remote":"origin","capabilities":{"autoMerge":true,"autoFix":false}}"#)?
+    let req = hostdb.record([("source", source), ("remote", .Str("private"))])
+    let raw = hostdb.parse_json(r#"{"isCrossRepository":false,"headRefOid":"head","checksStatus":"SUCCESS","state":"OPEN","number":1,"baseRefName":"trunk"}"#)?
+    let pr = review_pr(raw, req, "viewer")
+    let projected = pr.copy_at("source")
+    assert !pr.serde().contains("private") && !projected.has("reviewCli")
+    assert projected.copy_at("account").is_text("login", "viewer") && projected.is_text("repository", "a/b/c")
+    assert projected.copy_at("capabilities").is_true("autoMerge") && !projected.copy_at("capabilities").is_true("autoFix")
+    assert pr.is_text("baseBranch", "trunk") && pr.is_text("checksStatus", "SUCCESS")
+    raw.set("isCrossRepository", .Bool(true))
+    assert !review_pr(raw, req, "viewer").copy_at("source").copy_at("capabilities").is_true("autoMerge")
 }

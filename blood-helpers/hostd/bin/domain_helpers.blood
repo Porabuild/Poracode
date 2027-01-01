@@ -30,6 +30,11 @@ priv fn usage_refresh(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pi
 }
 
 priv fn helper_finished(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut s: Session, line: str) needs { std.sys.Clock } {
+    if s.method == "forgeRequest" || s.method == "forgeMergePrAtHead" || s.method == "forgeGetPrForBranch" {
+        reply(ctx, s.ticket, forge_result(s.before, line))
+        s.ticket = 0
+        return
+    }
     if s.method == "readLiveQuota" {
         let data = hostdb.read_json(line) ?? .Null
         reply(ctx, s.ticket, .Ok(supervisor_host_providers.parse_quota(data, hostd_core.now_unix_ms())))

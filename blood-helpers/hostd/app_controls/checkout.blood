@@ -12,7 +12,7 @@ pub fn Checkout.request(c: Checkout, extra: hostdb.J) -> hostdb.J {
     payload.set("projectLocation", c.location.clone())
     if extra.is_object() {
         for k in extra.keys() {
-            payload.set(k, extra.copy_at(k))
+            if k != "projectLocation" { payload.set(k, extra.copy_at(k)) }
         }
     }
     payload
@@ -89,7 +89,7 @@ pub fn directory_key(location: hostdb.J) -> str {
 }
 
 pub fn checkout_at(env: AppControlsEnv, project_id: str, worktree_path: Option<str>) -> Result<Checkout, str>
-    needs { hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     let project = require_project(env, project_id)?
     let location = project.copy_at("location")
     if worktree_path is .Some(wp) {
@@ -121,7 +121,7 @@ pub fn checkout_at(env: AppControlsEnv, project_id: str, worktree_path: Option<s
 }
 
 pub fn resolve_checkout(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity) -> Result<Checkout, str>
-    needs { hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     let requested_path: Option<str> = if args.str_at("worktreePath") is .Some(wp) {
         let s = wp.to_owned()
         if s.is_empty() { .None } else { .Some(s) }

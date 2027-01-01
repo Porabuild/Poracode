@@ -1,0 +1,60 @@
+namespace hostd_bin
+
+// This entry runs in a dedicated CLI process. The codec writes a binary
+// PNG to stdout, never a path, data URI, or framed JSON.
+priv extern service Thumbnail {
+    fn render(raw: [u8], px: u32) -> i32 = "pc_hd_thumbnail"
+}
+
+priv fn thumbnail_px(args: Vec<str>) -> Result<u32, str> {
+    let px: u32 = 0
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg != "--px" && !arg.starts_with("--px=") { return .Err("Unknown thumbnail argument.") }
+        if px != 0 { return .Err("--px specified more than once") }
+        let raw = if arg == "--px" { i += 1; args.get_cloned(i) ?? "" } else { arg[5..arg.len()].clone() }
+        if raw.is_empty() { return .Err("--px requires a value") }
+        let parsed = std.num.parse_u64(raw) catch { _ => return .Err("--px must be a positive integer") }
+        if parsed == 0 || parsed > 4096 { return .Err("--px must be between 1 and 4096") }
+        px = parsed.to_u32()
+        i += 1
+    }
+    if px == 0 { return .Err("--local-image-thumb-v1 requires --px <1..=4096>") }
+    .Ok(px)
+}
+
+priv fn thumbnail_mode(args: Vec<str>) -> u8 needs { Thumbnail, std.sys.Stdio, hostd_core.SignalNative } {
+    let px = match thumbnail_px(args) {
+        .Ok(value) => value,
+        .Err(msg) => { hostd_core.log_stderr(msg); return 1 },
+    }
+    let raw = std.sys.Stdio.read_all_bytes(67108864) catch {
+        std.sys.IoError { kind: .Invalid, .. } => { hostd_core.log_stderr("image input exceeds size limit"); return 1 },
+        _ => { hostd_core.log_stderr("failed to read image input from stdin"); return 1 },
+    }
+    if raw.is_empty() { hostd_core.log_stderr("empty image input"); return 1 }
+    let _ = hostd_core.SignalNative.init()
+    let message = match Thumbnail.render(raw, px) {
+        0 => return 0,
+        1 => "unsupported image format",
+        2 => "animated PNG",
+        3 => "image dimensions exceed thumbnail limit",
+        4 => "JPEG decoder unavailable on this host",
+        5 => "failed to write PNG thumbnail to stdout",
+        _ => "invalid or unsupported image data",
+    }
+    hostd_core.log_stderr(message)
+    1
+}
+
+test "thumbnail accepts one bounded pixel size and rejects ambiguous or empty flags" {
+    assert thumbnail_px(["--px", "1"]) is .Ok(1)
+    assert thumbnail_px(["--px=4096"]) is .Ok(4096)
+    assert thumbnail_px(["--px=1", "--px", "2"]).is_err()
+    assert thumbnail_px(["--px"]).is_err()
+    assert thumbnail_px([]).is_err()
+    for arg in ["--px=", "--px=0", "--px=4097", "--px=-1", "--px=1.5", "--size=64"] {
+        assert thumbnail_px([arg.clone()]).is_err()
+    }
+}

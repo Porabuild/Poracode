@@ -1,0 +1,64 @@
+namespace hostd_http_v3
+
+test "owner account metadata retains v1 semantics and isolates credentials by account and address" {
+    let raw = "{\"version\":1,\"accounts\":[{\"pluginName\":\"demo\",\"serverName\":\"docs\",\"id\":\"one\",\"label\":\"First\",\"selected\":true,\"url\":\"https://example.test/mcp\"}]}"
+    let .Ok(rows) = parse_accounts(raw) else { assert false; return }
+    let .Some(row) = rows.at(0) else { assert false; return }
+    let key = account_key(row)
+    assert key == "plugin-account-v1:[\"demo\",\"docs\",\"one\",\"https://example.test/mcp\"]"
+    assert !hostd_repositories.valid_mcp_url(key)
+    let other = row.to_owned()
+    other.set_text("id", "two")
+    assert key != account_key(other)
+    other.set_text("id", "one")
+    other.set_text("url", "https://other.test/mcp")
+    assert key != account_key(other)
+    assert parse_accounts(raw.replace("\"version\":1", "\"version\":2")).is_err()
+    assert parse_accounts(raw.replace("\"selected\":true", "\"unknown\":true")).is_err()
+}
+
+test "controlled login rejects mismatched wait, accepts cancellation before start and keeps sealed tokens private" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-owner-auth-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), hostd_core.join_host(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut d => d.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        ctx.secret_storage_key = .Some(std.enc.base64_str(Vec.filled<u8>(32, 7), .Standard))
+        let worker = AuthWorker {}
+        let request = hostdb.parse_json("{\"version\":1,\"operationId\":\"op\",\"action\":\"cancel\"}")?
+        assert control_sign_in(ctx, mut worker, request, 1, 2000) is .Ok(.Some(cancel)) && cancel.is_true("cancelled")
+        request.set_text("action", "start")
+        assert control_sign_in(ctx, mut worker, request, 2, 2001).is_err()
+        let rows = hostdb.parse_json("[{\"pluginName\":\"demo\",\"serverName\":\"docs\",\"id\":\"one\",\"label\":\"First\",\"selected\":false,\"url\":\"https://example.test/mcp\"}]")?
+        assert save_accounts(ctx.root, rows).is_ok()
+        let .Some(account) = rows.at(0) else { assert false; return }
+        let tokens = hostdb.parse_json("{\"token_type\":\"Bearer\",\"access_token\":\"private\",\"scope\":\"read write\",\"expires_in\":3600}")?
+        let .Ok(entry) = seal_entry(ctx, tokens, .Null, 2001) else { assert false; return }
+        let servers = hostdb.J.object()
+        servers.set(account_key(account), entry.clone())
+        servers.set("https://example.test/mcp", entry)
+        assert write_store(ctx, hostdb.record([("servers", servers)])).is_ok()
+        let declarations = hostdb.parse_json("{\"docs\":{\"url\":\"https://example.test/mcp\"}}")?
+        let query = hostdb.parse_json("{\"action\":\"select\",\"pluginName\":\"demo\",\"serverName\":\"docs\",\"accountId\":\"one\"}")?
+        let .Ok(inventory) = plugin_request(ctx, mut worker, query, declarations, 2002) else { assert false; return }
+        assert !inventory.serde().contains("private") && !inventory.serde().contains("example.test")
+        let accounts = inventory.copy_at("accounts")
+        assert accounts.at(0) is .Some(row) && row.is_true("selected") && row.is_text("status", "connected") && row.copy_at("scopes").len() == 2
+        query.set_text("action", "logout")
+        let .Ok(cleared) = plugin_request(ctx, mut worker, query, declarations, 2003) else { assert false; return }
+        assert cleared.serde().contains("disconnected")
+        assert retire_plugin_accounts(ctx, mut worker, "demo").is_ok()
+        assert saved_accounts(ctx.root) is .Ok(empty) && empty.len() == 0
+        request.set_text("operationId", "next")
+        request.set("target", hostdb.parse_json("{\"scope\":\"saved-user\",\"server\":{\"id\":\"a\",\"transport\":{\"type\":\"http\",\"url\":\"https://example.test/mcp\"}}}")?)
+        assert control_sign_in(ctx, mut worker, request, 3, 2003) is .Ok(.Some(reply)) && reply.copy_at("authorization").is_text("status", "authorized")
+        request.set_text("action", "wait")
+        request.set("target", hostdb.parse_json("{\"scope\":\"saved-user\",\"serverId\":\"b\"}")?)
+        assert control_sign_in(ctx, mut worker, request, 4, 2004).is_err()
+        request.set("target", hostdb.parse_json("{\"scope\":\"saved-user\",\"serverId\":\"a\"}")?)
+        assert control_sign_in(ctx, mut worker, request, 5, 2005) is .Ok(.Some(reply)) && reply.copy_at("authorization").is_text("status", "authorized")
+    }
+}

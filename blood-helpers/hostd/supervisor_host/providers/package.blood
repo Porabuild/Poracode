@@ -27,5 +27,10 @@ Package {
         Dep { name: "supervisor_host_core", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
+    ffi: Ffi {
+        symbols: ["pc_hd_stream_connect", "pc_hd_stream_send"]
+        common: Link { c_sources: ["stream_socket.c"] }
+        windows: Link { libs: ["ws2_32"] }
+    }
     test_caps: [.Random, .Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
 }

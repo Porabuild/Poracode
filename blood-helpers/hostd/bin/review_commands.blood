@@ -15,10 +15,11 @@ priv fn review_command(request: hostdb.J) -> Result<Vec<str>, hostd_repositories
     }
     let n = request.unsigned_at("prNumber") ?? 0
     let fields = "number,state,title,url,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,reviewDecision,mergeable,mergeStateStatus,updatedAt,author,additions,deletions,labels,reviewRequests,statusCheckRollup"
-    let target = "github.com/$repo"
+    let host = source_host(request.copy_at("source"))?
+    let target = "$host/$repo"
     let op = request.text_at("operation")
     match op {
-        "viewer" => .Ok(["api", "--hostname", "github.com", "user", "--jq", ".login"]),
+        "viewer" => .Ok(["api", "--hostname", host, "user", "--jq", ".login"]),
         "list" => {
             let state = request.text_at("state")
             if state != "open" && state != "all" && state != "closed" && state != "merged" { return .Err(invalid("Invalid pull request state.")) }
@@ -32,7 +33,7 @@ priv fn review_command(request: hostdb.J) -> Result<Vec<str>, hostd_repositories
         "diff" => .Ok(["pr", "diff", "$n", "--repo", target]),
         "viewed" => {
             let query = r#"query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){id files(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{path viewerViewedState}}}}}"#
-            .Ok(["api", "--hostname", "github.com", "graphql", "--paginate", "--jq",
+            .Ok(["api", "--hostname", host, "graphql", "--paginate", "--jq",
                 ".data.repository.pullRequest | {id, files: .files.nodes}", "-f", "query=$query",
                 "-f", "owner=${parts[0]}", "-f", "name=${parts[1]}", "-F", "number=$n"])
         },
@@ -45,16 +46,16 @@ priv fn review_command(request: hostdb.J) -> Result<Vec<str>, hostd_repositories
             let id = request.text_at("pullId")
             let path = request.text_at("filePath")
             if id.is_empty() || path.is_empty() || path.contains("\0") { return .Err(invalid("Invalid pull request file.")) }
-            .Ok(["api", "--hostname", "github.com", "graphql", "-f", "query=$query", "-f", "id=$id", "-f", "path=$path"])
+            .Ok(["api", "--hostname", host, "graphql", "-f", "query=$query", "-f", "id=$id", "-f", "path=$path"])
         },
         "threads" => {
             let query = r#"query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id path line diffSide isResolved isOutdated comments(first:100){nodes{id body createdAt url author{login avatarUrl}}}}}}}}"#
-            .Ok(["api", "--hostname", "github.com", "graphql", "--paginate", "--slurp", "-f", "query=$query",
+            .Ok(["api", "--hostname", host, "graphql", "--paginate", "--slurp", "-f", "query=$query",
                 "-f", "owner=${parts[0]}", "-f", "name=${parts[1]}", "-F", "number=$n"])
         },
         "comment" | "draft" => {
             let endpoint = if op == "draft" { "pulls/$n/reviews" } else { "issues/$n/comments" }
-            .Ok(["api", "--hostname", "github.com", "-X", "POST", "repos/$repo/$endpoint", "--input", "-"])
+            .Ok(["api", "--hostname", host, "-X", "POST", "repos/$repo/$endpoint", "--input", "-"])
         },
         "review" => {
             let flag = match request.text_at("decision") {
@@ -82,4 +83,78 @@ test "GitHub unavailable and hard request failures are distinct" {
     assert auth.status == 502 && auth.code == "github_request_failed" && auth.message.contains("not authenticated")
     let failed_request = review_error("offline")
     assert failed_request.status == 502 && failed_request.code == "github_request_failed" && failed_request.message == "offline"
+}
+
+
+priv fn source_host(source: hostdb.J) -> Result<str, hostd_repositories.DomainError> {
+    let host = source.text_at("host")
+    if !source.is_true("reviewCli") || !host.starts_with("https://") || host.len() <= 8 {
+        return .Err(invalid("Invalid source host."))
+    }
+    let name = host[8..host.len()].clone()
+    let .Some(verified) = supervisor_host_forges.resolve_source("https://$name/org/repo", []) else {
+        return .Err(invalid("Unsupported source host."))
+    }
+    if !verified.is_true("reviewCli") || !verified.same_at(source, "host") { return .Err(invalid("Source host changed.")) }
+    .Ok(name)
+}
+
+priv fn github_watch_query(req: hostdb.J, merging: bool) -> Result<hostdb.J, hostd_repositories.DomainError> {
+    if merging {
+        let id = req.text_at("pullId")
+        let sha = req.text_at("expectedHeadSha")
+        if id.is_empty() || req.bool_at("admin") != .Some(false) || !supervisor_host_forges.valid_head(sha) {
+            return .Err(invalid("Missing expected pull request head."))
+        }
+        let variables = hostdb.record([("id", .Str(id)), ("head", .Str(sha))])
+        let query = if req.is_true("isMergeQueueEnabled") {
+            r#"mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{state}}}"#
+        } else {
+            let method = match req.text_at("method") {
+                "merge" => "MERGE", "rebase" => "REBASE", "squash" => "SQUASH", _ => return .Err(invalid("Invalid merge method.")),
+            }
+            variables.set_text("method", method)
+            r#"mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{merged}}}"#
+        }
+        return .Ok(hostdb.record([("query", .Str(query)), ("variables", variables)]))
+    }
+    let pair = req.text_at("repository").split("/")
+    if pair.len() != 2 { return .Err(invalid("Invalid repository.")) }
+    let query = r#"query($org:String!,$repo:String!,$number:Int!){viewer{login} repository(owner:$org,name:$repo){nameWithOwner pullRequest(number:$number){id number title state url baseRefName updatedAt author{login} headRefName headRefOid isCrossRepository isDraft isMergeQueueEnabled isInMergeQueue reviewDecision mergeable mergeStateStatus mergeQueueEvents:timelineItems(last:10,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{__typename ... on AddedToMergeQueueEvent{createdAt} ... on RemovedFromMergeQueueEvent{id createdAt reason} ... on HeadRefForcePushedEvent{createdAt}}} reviews(last:50){nodes{id state body}} commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{... on CheckRun{name status conclusion completedAt} ... on StatusContext{context state}}}}}}} reviewThreads(first:50){nodes{id isResolved isOutdated comments(first:50){nodes{id body}}}}}}}"#
+    let variables = hostdb.record([("org", .string(pair[0])), ("repo", .string(pair[1])), ("number", req.copy_at("prNumber"))])
+    .Ok(hostdb.record([("query", .Str(query)), ("variables", variables)]))
+}
+
+test "queued merges are fenced to a confirmed head and never bypass policy" {
+    let req = hostdb.parse_json(r#"{"pullId":"PR1","method":"squash","admin":false,"expectedHeadSha":"1234567890123456789012345678901234567890","isMergeQueueEnabled":true}"#)?
+    let .Ok(input) = github_watch_query(req, true) else { assert false; return }
+    assert input.text_at("query").contains("enqueuePullRequest") && input.text_at("query").contains("expectedHeadOid")
+    assert input.copy_at("variables").same_as("head", req, "expectedHeadSha")
+    req.set("source", hostdb.record([("reviewCli", .Bool(true))]))
+    assert forge_result(req, r#"{"errors":[{"message":"refused"}]}"#).is_err()
+    assert forge_result(req, r#"{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"state":"QUEUED"}}}}"#).is_ok()
+    req.set("admin", .Bool(true))
+    assert github_watch_query(req, true).is_err()
+    req.set("admin", .Bool(false))
+    req.set_text("expectedHeadSha", "")
+    assert github_watch_query(req, true).is_err()
+}
+
+// Resolve only the exact commits named by the source host. Git operates in
+// the registered checkout without using project-supplied external diff tools.
+priv fn forge_diff_args(request: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
+    let base = request.text_at("baseRefOid")
+    let head = request.text_at("headRefOid")
+    if !supervisor_host_forges.valid_head(base) || !supervisor_host_forges.valid_head(head) || base.len() != head.len() {
+        return .Err(invalid("Invalid pull request commits."))
+    }
+    .Ok(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "$base...$head", "--"])
+}
+
+test "review diffs require exact commit identifiers" {
+    let pair = hostdb.record([("baseRefOid", .Str("1234567890123456789012345678901234567890")), ("headRefOid", .Str("--help"))])
+    assert forge_diff_args(pair).is_err()
+    pair.set_text("headRefOid", "1234567890123456789012345678901234567891")
+    let .Ok(args) = forge_diff_args(pair) else { assert false; return }
+    assert args.contains("--no-ext-diff") && args.contains("--no-textconv")
 }

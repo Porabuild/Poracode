@@ -51,7 +51,7 @@ pub fn handle_hook_event(
     }
 }
 
-pub fn dispatch_provider_hooks_tool(env: AppControlsEnv, name: str, args: hostdb.J) -> Option<Result<hostdb.J, str>> {
+pub fn dispatch_provider_hooks_tool(env: AppControlsEnv, name: str, args: hostdb.J) -> Option<Result<hostdb.J, str>> needs { std.sys.Clock, hostd_core.SignalNative } {
     if name != "manage_provider_hooks" { return .None }
     let action = arg_str(args, "action")
     let kind = arg_str(args, "agentKind")

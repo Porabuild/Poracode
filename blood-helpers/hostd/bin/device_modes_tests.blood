@@ -1,0 +1,66 @@
+namespace hostd_bin
+
+test "device transports confine bearer credentials to literal loopback and exact request shapes" {
+    let doc = hostdb.record([("token", .Str("local_only")), ("timeoutMs", .Int(5000)),
+        ("url", .Str("ws://[::1]:5820/vendor/serve-sim/helper/ws?device=unit.1"))])
+    assert device_target(doc, true).is_some()
+    assert device_target(doc, false).is_none()
+    for url in [
+        "ws://localhost/vendor/serve-sim/helper/ws?device=x",
+        "ws://127.0.0.1:0/vendor/serve-sim/helper/ws?device=x",
+        "ws://127.0.0.1/vendor/serve-sim/helper/ws?device=x&device=y",
+        "ws://127.0.0.1@example.org/vendor/serve-sim/helper/ws?device=x",
+        "ws://127.0.0.1/vendor/serve-emu/ws?device=x",
+        "ws://127.0.0.1/vendor/serve-sim/helper/ws?device=x#fragment",
+        "ws://127.0.0.1/vendor/serve-sim/helper/ws?device=../x",
+        "ws://192.0.2.1/vendor/serve-sim/helper/ws?device=x",
+    ] {
+        doc.set_text("url", url)
+        assert device_target(doc, true).is_none()
+    }
+    doc.set_text("url", "ws://127.0.0.1/vendor/serve-emu/ws?frame-meta=1&device=unit")
+    assert device_target(doc, true).is_some()
+    doc.set_text("operation", "hinge")
+    doc.set("angle", .Int(180))
+    assert device_target(doc, false).is_none()
+    doc.set_text("url", "ws://127.0.0.1/vendor/serve-sim/helper/ws?device=unit")
+    assert device_target(doc, false).is_some()
+    doc.set("angle", .Int(181))
+    assert device_target(doc, false).is_none()
+    doc.drop("operation")
+    doc.drop("angle")
+    doc.set_text("method", "GET")
+    doc.set_text("url", "http://127.0.0.1/vendor/serve-sim/helper/unit/config")
+    assert device_target(doc, false).is_some()
+    doc.set_text("body", "{}")
+    assert device_target(doc, false).is_none()
+    doc.set_text("url", "http://127.0.0.1/vendor/serve-sim/grid/api/start")
+    doc.set_text("method", "POST")
+    assert device_target(doc, false).is_some()
+    doc.set_text("token", "bad\r\nheader")
+    assert device_target(doc, false).is_none()
+}
+
+test "device preview rejects invalid close payloads and bounds whole fragmented messages" {
+    assert device_close_valid([3, 232])
+    assert !device_close_valid([3, 237])
+    assert !device_close_valid([3, 232, 255])
+    let pieces = DeviceFragments {}
+    assert device_fragment(mut pieces, 0, true, [3], 3) is .Err(_)
+    assert device_fragment(mut pieces, 2, false, [1, 2], 3) is .Ok(.None)
+    assert device_fragment(mut pieces, 1, true, [3], 3) is .Err(_)
+    assert device_fragment(mut pieces, 0, true, [3, 4], 3) is .Err(_)
+    let .Ok(.Some((op, bytes))) = device_fragment(mut pieces, 0, true, [3], 3) else { assert false; return }
+    assert op == 2 && bytes == [1, 2, 3]
+}
+
+test "detached device launcher rejects relative commands, nonstring arguments and embedded nul" {
+    let request = hostdb.record([("op", .Str("launch")), ("command", .Str("relative")), ("args", .Arr([]))])
+    assert device_args(request) is .Err(_)
+    request.set_text("command", if std.os.target() is .Windows { "C:\\program.exe" } else { "/program" })
+    assert device_args(request) is .Ok(_)
+    request.set("args", .Arr([.Int(1)]))
+    assert device_args(request) is .Err(_)
+    request.set("args", .Arr([.Str("x\0y")]))
+    assert device_args(request) is .Err(_)
+}

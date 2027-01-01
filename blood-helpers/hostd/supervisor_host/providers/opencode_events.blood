@@ -1,0 +1,163 @@
+namespace supervisor_host_providers
+
+pub struct StreamTurn {
+    priv steer: Option<str> = .None
+    priv response: Option<SteerResult> = .None
+    priv active: bool = false
+    priv length: u64 = 0
+    priv reasoning: u64 = 0
+    priv sampled: Set<str> = Set.new()
+    priv messages: Map<str, DeliveredMessage> = Map.new()
+    priv settled: Set<str> = Set.new()
+    priv requests: Set<str> = Set.new()
+    priv names: Map<str, str> = Map.new()
+    priv model: Option<str> = .None
+}
+
+priv fn opencode_prompt(mut adapter: LiveProviderAdapter, prompt: str) -> Result<str, str> {
+    if !adapter.can_load_session || adapter.remote_session_id.is_none() { return .Err("Provider session is not open.") }
+    if prompt.trim().is_empty() { return .Err("Empty prompt.") }
+    if adapter.opencode_turn.active { return .Err("A turn is already running.") }
+    adapter.opencode_turn = StreamTurn { active: true }
+    .Ok(stream_frame("prompt", "", hostdb.record([("text", .string(prompt))])))
+}
+
+priv fn stream_usage(mut state: StreamTurn, data: hostdb.J, session: str) -> Option<str> {
+    let id = data.owned_at("assistantMessageID")?
+    if !stream_id(id) || state.sampled.len() >= 4096 { return .None }
+    let tokens = data.copy_at("tokens")
+    let cache = tokens.copy_at("cache")
+    let input = tokens.unsigned_at("input")
+    let output = tokens.unsigned_at("output")
+    let reasoning = tokens.unsigned_at("reasoning")
+    let read = cache.unsigned_at("read")
+    let write = cache.unsigned_at("write")
+    let total: u64 = 0
+    let any = false
+    for value in [input, output, reasoning, read, write] {
+        if value is .Some(n) { total = total.saturating_add(n); any = true }
+    }
+    if !any || !state.sampled.insert(id.clone()) { return .None }
+    let sample = hostdb.record([("counterKind", .Str("per-call")), ("scopeId", .string(session)), ("epoch", .Int(0)),
+        ("counter", .unsigned(total)), ("sampleId", .Str(id))])
+    if input is .Some(i) && output is .Some(o) && reasoning is .Some(r) && read is .Some(cr) && write is .Some(cw) {
+        sample.set("tokens", hostdb.record([("input", .unsigned(i)), ("output", .unsigned(o.saturating_add(r))),
+            ("cacheRead", .unsigned(cr)), ("cacheWrite", .unsigned(cw))]))
+    }
+    if state.model is .Some(name) { sample.set_text("model", name) }
+    .Some(hostdb.record([("type", .Str("usage.spent")), ("usage", sample)]).serde())
+}
+
+priv fn stream_tool(mut state: StreamTurn, kind: str, data: hostdb.J) -> Option<str> {
+    let id = data.owned_at("id")?
+    if !stream_id(id) { return .None }
+    let status = match kind {
+        "session.tool.success" => "success",
+        "session.tool.failed" => "error",
+        _ => "running",
+    }
+    let saved = state.names.remove(id)
+    let name = data.owned_at("name") ?? saved ?? "tool"
+    if name.len() > 1024 || state.names.len() >= 4096 { return .None }
+    if status == "running" { state.names.insert(id.clone(), name.clone()) }
+    else if state.settled.len() < 4096 { let _ = state.settled.insert(id.clone()) }
+    let payload = hostdb.record([("name", .Str(name)), ("status", .Str(status))])
+    if data.has("input") { payload.set("args", data.copy_at("input")) }
+    if data.has("content") { payload.set("result", data.copy_at("content")) }
+    if data.has("error") { payload.set("error", data.copy_at("error")) }
+    .Some(hostdb.record([("type", .Str("tool_call")), ("itemId", .Str(id)), ("payload", payload)]).serde())
+}
+
+priv fn stream_text(mut length: u64, data: hostdb.J, end: bool) -> str {
+    if !end {
+        let delta = data.text_at("delta")
+        length = length.saturating_add(delta.len())
+        return delta
+    }
+    let text = data.text_at("text")
+    let at = std.mem.replace(mut length, 0)
+    if at >= text.len() || (text.byte(at) & 192) == 128 { return "" }
+    text[at..text.len()].clone()
+}
+
+priv fn opencode_inbound(mut adapter: LiveProviderAdapter, line: str) -> Result<Vec<str>, str> {
+    let .Some(packet) = hostdb.read_json(line) else {
+        // Direct adapter callers may deliver one complete raw SSE event.
+        let at: u64 = 0
+        let event = adapter.opencode_sse.next_event(std.bytes.of_str("$line\n\n"), mut at, true) catch {
+            err => return .Err(err.describe())
+        }
+        let .Some(ev) = event else { return .Ok([]) }
+        return .Ok([event_json(ev.event ?? "sse_event", ev.data)])
+    }
+    if packet.owned_at("ack") is .Some(id) {
+        if adapter.opencode_turn.steer == .Some(id.clone()) {
+            adapter.opencode_turn.response = .Some(if packet.is_true("accepted") { .Accepted } else { .Rejected })
+        }
+        return .Ok([])
+    }
+    if packet.str_at("opened") is .Some(id) {
+        if adapter.can_load_session || !stream_id(id) { return .Err("Invalid session handshake.") }
+        adapter.remote_session_id = .Some(id.to_owned())
+        adapter.can_load_session = true
+        return .Ok([event_json("session_ready", id)])
+    }
+    let .Some(sid) = adapter.remote_session_id else { return .Ok([]) }
+    if !adapter.opencode_turn.active { return .Ok([]) }
+    let .Some(envelope) = hostdb.read_json(packet.text_at("data")) else { return .Ok([]) }
+    let kind = envelope.owned_at("type") ?? packet.text_at("event")
+    let data = if envelope.has("data") { envelope.copy_at("data") } else { envelope.clone() }
+    let owner = data.owned_at("sessionID") ?? data.copy_at("info").owned_at("sessionID") ?? data.copy_at("form").text_at("sessionID")
+    if owner != sid { return .Ok([]) }
+    if kind == "repair.message" && packet.is_true("repair") { return replay_message(mut adapter.opencode_turn, data, sid) }
+    if data.str_at("assistantMessageID") is .Some(mid) && adapter.opencode_turn.messages.get_view(mid) is .Some(seen)
+        && seen.repaired && (kind.starts_with("session.text.") || kind.starts_with("session.reasoning.") || kind.starts_with("session.tool.")) {
+        return .Ok([])
+    }
+    let events: Vec<str> = []
+    match kind {
+        "session.text.delta" | "session.text.ended" | "session.reasoning.delta" | "session.reasoning.ended" => {
+            let reasoning = kind.starts_with("session.reasoning.")
+            let text = if reasoning { stream_text(mut adapter.opencode_turn.reasoning, data, kind.ends_with(".ended")) }
+                else { stream_text(mut adapter.opencode_turn.length, data, kind.ends_with(".ended")) }
+            delivered_delta(mut adapter.opencode_turn, data, reasoning, text)
+            if !text.is_empty() { events.push(event_json(if reasoning { "reasoning_delta" } else { "text_delta" }, text)) }
+        },
+        "session.step.started" => {
+            let model = data.copy_at("model")
+            if model.str_at("id") is .Some(id) {
+                adapter.opencode_turn.model = .Some(if model.str_at("providerID") is .Some(p) { "$p/$id" } else { id.to_owned() })
+            }
+        },
+        "session.step.ended" | "session.step.failed" => {
+            if stream_usage(mut adapter.opencode_turn, data, sid) is .Some(sample) { events.push(sample) }
+        },
+        "session.tool.input.started" | "session.tool.called" | "session.tool.success" | "session.tool.failed" => {
+            let .Some(item) = stream_tool(mut adapter.opencode_turn, kind, data) else { return .Err("Invalid tool event.") }
+            events.push(item)
+        },
+        "permission.asked" | "form.created" => {
+            let .Some(request) = opencode_request(kind, data, sid) else { return .Err("Invalid provider request.") }
+            let id = if kind == "form.created" { data.copy_at("form").text_at("id") } else { data.text_at("id") }
+            if adapter.opencode_turn.requests.len() >= 128 { return .Err("Provider request limit exceeded.") }
+            if adapter.opencode_turn.requests.insert(id) { events.push(request) }
+        },
+        "permission.replied" | "form.replied" | "form.cancelled" => {
+            let id = data.owned_at("requestID") ?? data.text_at("id")
+            if adapter.opencode_turn.requests.remove(id) {
+                events.push(hostdb.record([("type", .Str("withdraw_request")), ("id", .Str(id))]).serde())
+            }
+        },
+        "session.idle" | "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
+            adapter.opencode_turn.active = false
+            let status = match kind {
+                "session.execution.failed" => "failed",
+                "session.execution.interrupted" => "interrupted",
+                _ => "completed",
+            }
+            events.push(hostdb.record([("type", .Str("turn_completed")), ("state", .Str(status))]).serde())
+        },
+        _ => (),
+    }
+    .Ok(events)
+}

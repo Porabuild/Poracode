@@ -1,0 +1,122 @@
+namespace supervisor_host_providers
+
+priv fn rpc_message(source: hostdb.J, done: bool) -> hostdb.J {
+    let payload = hostdb.record([("content", .Arr([]))])
+    let questions = hostdb.J.array()
+    let fallback: Vec<str> = []
+    let entries = source.array_at("questions") ?? []
+    for i in 0..entries.len() {
+        let q = entries[i]
+        let title = q.text_at("title")
+        if title.trim().is_empty() { continue }
+        let labels: Set<str> = Set.new()
+        let lines: Vec<str> = [title.clone()]
+        let options = hostdb.J.array()
+        for option in q.array_at("options") ?? [] {
+            let .Some(label) = option.as_str() else { continue }
+            if label.trim().is_empty() || !labels.insert(label.to_owned()) { continue }
+            lines.push("- $label")
+            options.push(hostdb.record([("optionId", .Str(label.to_owned())), ("label", .Str(label.to_owned()))]))
+        }
+        let question = hostdb.record([("id", .Str("q$i")), ("question", .Str(title))])
+        question.set("options", if options.len() > 0 { options } else { hostdb.J.Null })
+        questions.push(move question)
+        fallback.push(std.text.join(lines, "\n"))
+    }
+    if questions.len() == 0 { return if done { hostdb.J.Null } else { payload } }
+    payload.set("replyForm", hostdb.record([("questions", questions)]))
+    let text = source.owned_at("text") ?? source.text_at("review")
+    if done || text.is_empty() {
+        let body = if text.is_empty() { std.text.join(fallback, "\n\n") } else { text }
+        payload.set("content", .Arr([hostdb.record([("kind", .Str("text")), ("text", .Str(body))])]))
+    }
+    payload
+}
+
+priv fn rpc_advisory(mut h: SessionNotifications, method: str, data: hostdb.J) {
+    let text = match method {
+        "model/rerouted" => {
+            h.state.model = .None
+            let .Some(before) = data.owned_at("fromModel") else { return }
+            let .Some(after) = data.owned_at("toModel") else { return }
+            "Model rerouted from $before to $after."
+        },
+        "warning" | "guardianWarning" => data.text_at("message"),
+        _ => {
+            let lines: Vec<str> = []
+            for key in ["summary", "details", "path"] {
+                let part = data.text_at(key).trim()
+                if !part.is_empty() { lines.push(part) }
+            }
+            std.text.join(lines, "\n\n")
+        },
+    }
+    if text.is_empty() { return }
+    if text.len() <= 4096 {
+        let key = "$method|$text"
+        if h.state.advisories.contains(key) { return }
+        if h.state.advisories.len() >= 128 { h.state.advisories.clear() }
+        let _ = h.state.advisories.insert(key)
+    }
+    let event = hostdb.record([("type", .Str("warning")), ("message", .string(text))])
+    if method != "warning" && !(method == "guardianWarning" && text.starts_with("Automatic approval review approved (")) {
+        event.set_text("presentation", "notice")
+    }
+    h.normalized.push(event.serde())
+}
+
+priv fn rpc_goal(mut h: SessionNotifications, data: hostdb.J, cleared: bool) {
+    let goal = data.copy_at("goal")
+    let .Some(thread) = h.thread else { return }
+    if goal.has("threadId") && !goal.is_text("threadId", thread) { return }
+    if !goal.has("threadId") && !data.has("threadId") { return }
+    if !cleared && !goal.is_object() { return }
+    let objective = goal.text_at("objective").trim()
+    let length: u64 = 0
+    for _ in objective.chars() { length += 1; if length > 4000 { return } }
+    let previous = h.state.goal
+    let fresh = !previous.has("id") || (!cleared && (
+        if goal.real_at("createdAt").is_some() && previous.real_at("createdAt").is_some() {
+            previous.real_at("createdAt") != goal.real_at("createdAt")
+        } else { !objective.is_empty() && previous.has("objective") && !previous.is_text("objective", objective) }
+    ))
+    let id = if fresh {
+        h.state.sequence += 1
+        "goal-${h.state.sequence}"
+    } else { previous.text_at("id") }
+    let payload = hostdb.tagged("providerThreadId", thread)
+    if cleared {
+        h.state.goal = .Null
+        payload.set_text("action", "cleared")
+    } else {
+        if fresh { h.state.goal = hostdb.tagged("id", id) }
+        if goal.real_at("createdAt").is_some() { h.state.goal.set("createdAt", goal.copy_at("createdAt")) }
+        if !objective.is_empty() {
+            h.state.goal.set_text("objective", objective)
+            payload.set_text("objective", objective)
+        }
+        let status = goal.text_at("status")
+        payload.set_text("action", if fresh && status == "active" { "set" } else { "updated" })
+        let actions: Vec<str> = ["edit"]
+        match status {
+            "active" => { payload.set_text("status", "active"); actions.push("pause") },
+            "paused" | "blocked" => { payload.set_text("status", "paused"); actions.push("resume") },
+            "usageLimited" => { payload.set_text("status", "budget_limited"); actions.push("resume") },
+            "budgetLimited" => payload.set_text("status", "budget_limited"),
+            "complete" => payload.set_text("status", "complete"),
+            _ => (),
+        }
+        actions.push("clear")
+        if payload.has("status") { payload.set("availableActions", .strings(actions)) }
+        for key in ["tokenBudget", "tokensUsed", "timeUsedSeconds", "updatedAt"] {
+            if goal.real_at(key).is_some() { payload.set(key, goal.copy_at(key)) }
+        }
+        if goal.has("tokenBudget") && goal.copy_at("tokenBudget").is_null() { payload.set("tokenBudget", .Null) }
+        if status == "active" && !payload.has("updatedAt") { payload.set("updatedAt", .unsigned(h.now / 1000)) }
+        if status == "active" && fresh && !payload.has("timeUsedSeconds") { payload.set("timeUsedSeconds", .Int(0)) }
+    }
+    let event = hostdb.record([("type", .Str(if fresh { "item.started" } else { "item.updated" })), ("itemId", .string(id)), ("payload", payload)])
+    if fresh { event.set_text("itemType", "goal") }
+    h.normalized.push(event.serde())
+    h.normalized.push(hostdb.record([("type", .Str("item.completed")), ("itemId", .Str(id))]).serde())
+}

@@ -1,0 +1,27 @@
+namespace hostd_bin
+
+priv extern service WindowsPath {
+    fn read(machine: u8, mut out: [u8]) -> i64 = "pc_hd_registry_path"
+}
+
+priv fn registry_path_value(data: [u8], count: i64) -> hostdb.J {
+    if count < 0 || count.to_u64() > data.len() { return .Null }
+    let raw = std.text.from_utf8_slice(data[0..count.to_u64()]) catch { std.Malformed { .. } => return .Null }
+    .Str(raw)
+}
+
+priv fn registry_paths() -> hostdb.J needs { WindowsPath } {
+    let buf = Vec.filled<u8>(1572864, 0)
+    let user = WindowsPath.read(0, mut buf[0..1572864])
+    let value = registry_path_value(buf, user)
+    let machine = WindowsPath.read(1, mut buf[0..1572864])
+    hostdb.record([("userPath", value), ("machinePath", registry_path_value(buf, machine))])
+}
+
+test "registry path leaves expansion variables intact and refuses truncated text" {
+    let path = "%USERPROFILE%\\Hôme"
+    assert registry_path_value(std.bytes.of_str(path), path.len().to_i64()).as_str() == .Some(path)
+    assert registry_path_value([], -1).is_null()
+    assert registry_path_value([255], 1).is_null()
+    assert registry_path_value([1], 2).is_null()
+}

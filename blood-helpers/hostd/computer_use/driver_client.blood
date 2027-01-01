@@ -63,6 +63,7 @@ pub struct DriverSlot {
 }
 
 pub struct DriverClient {
+    pub monitor: Option<std.sync.Shared<std.sync.Mutex<DispatcherState>>> = .None
     pub slot: std.sync.Shared<std.sync.Mutex<DriverSlot>>
     pub proc: std.sync.Shared<std.sync.Mutex<Option<HelperProcess>>>
 }
@@ -82,7 +83,10 @@ pub fn DriverClient.new_mock(mock: MockDriver) -> DriverClient {
 }
 
 pub fn DriverClient.share(d: DriverClient) -> DriverClient {
-    DriverClient { slot: d.slot.share(), proc: d.proc.share() }
+    DriverClient {
+        slot: d.slot.share(), proc: d.proc.share(),
+        monitor: if d.monitor is .Some(m) { .Some(m.share()) } else { .None },
+    }
 }
 
 pub fn DriverClient.dispose(d: DriverClient) needs { provider_child.Native, std.sys.Process } {
@@ -96,6 +100,7 @@ pub fn DriverClient.dispose(d: DriverClient) needs { provider_child.Native, std.
 }
 
 pub fn DriverClient.release(move d: DriverClient) needs { provider_child.Native, std.sys.Process } {
+    if move d.monitor is .Some(m) { std.sync.Shared.release_mutex(move m) }
     std.sync.Shared.release_mutex(move d.slot)
     std.sync.Shared.release_mutex_with(move d.proc) { move opt => {
         match move opt {
@@ -131,6 +136,11 @@ pub fn DriverClient.call(d: DriverClient, action: str, params: hostdb.J, is_lock
         let p = match move proc_res {
             .Ok(h) => move h,
             .Err(e) => return Result.Err(e),
+        }
+        if d.monitor is .Some(m) && p.monitor.is_none() {
+            if move std.mem.replace(mut p.monitor, .Some(m.share())) is .Some(prev) {
+                std.sync.Shared.release_mutex(move prev)
+            }
         }
         if p.ensure_hello(timeout_ms) is .Err(e) {
             HelperProcess.close(move p)

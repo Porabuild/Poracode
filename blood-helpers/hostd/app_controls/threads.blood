@@ -45,24 +45,35 @@ priv fn get_thread(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
     require_thread(env, tid)
 }
 
-priv fn update_thread_local(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str> needs { hostd_transport.NetNative, hostdb.Engine } {
+priv fn update_thread_local(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock, oscrypto.Native } {
     let tid = req_str(args, "threadId")?
-    let t = require_thread(env, tid)?
-    let next = t.clone()
-    if args.str_at("rename") is .Some(rn) { next.set_text("title", rn.to_owned()) }
-    if args.str_at("group") is .Some(gr) { next.set_text("groupName", gr.to_owned()) }
-    if args.bool_at("ungroup") == .Some(true) { next.drop("groupName") }
-    if args.has("workspaceId") { next.set("workspaceId", args.copy_at("workspaceId")) }
-    if args.bool_at("done") is .Some(d) { next.set("done", .Bool(d)) }
-    if args.bool_at("starred") is .Some(s) { next.set("starred", .Bool(s)) }
-    if args.bool_at("archived") is .Some(a) { next.set("archived", .Bool(a)) }
-    let wrap = hostdb.J.object()
-    wrap.set("thread", next.clone())
-    let _ = read_db_op(env, "upsert_thread", wrap)?
-    publish_threads_changed(env, [tid])
-    let out = hostdb.J.object()
-    out.set("thread", move next)
-    .Ok(out)
+    let thread = require_thread(env, tid)?
+    if args.is_true("ungroupAll") { return .Err("Clear each group member individually.") }
+    if args.has("group") && args.is_true("ungroup") { return .Err("Choose a group or ungroup the thread.") }
+    let commands: Vec<hostdb.J> = []
+    for (field, kind, key) in [("rename", "rename", "title"), ("done", "set-done", "done"),
+        ("starred", "set-starred", "starred"), ("archived", "set-archived", "archived"),
+        ("workspaceId", "set-workspace", "workspaceId")] {
+        if args.has(field) { commands.push(hostdb.record([("kind", .string(kind)), (key.clone(), args.copy_at(field))])) }
+    }
+    if args.is_true("acknowledge") { commands.push(hostdb.tagged("kind", "acknowledge")) }
+    if args.is_true("ungroup") { commands.push(hostdb.tagged("kind", "clear-group")) }
+    if args.has("group") {
+        let .Some(id) = oscrypto.uuid() else { return .Err("Could not allocate group.") }
+        let group = req_str(args, "group")?
+        let rows = read_db_op(env, "read_threads", hostdb.J.object())?
+        for row in rows.as_array() ?? [] {
+            if row.same_at(thread, "projectId") && row.is_text("groupName", group) && row.owned_at("groupId") is .Some(existing) {
+                id = existing
+                break
+            }
+        }
+        commands.push(hostdb.record([("kind", .Str("set-group")), ("groupId", .Str(id)), ("groupName", .Str(group))]))
+    }
+    if commands.is_empty() { return .Err("Specify a thread update.") }
+    for command in commands { let _ = thread_command(env, tid, command)? }
+    .Ok(hostdb.record([("thread", require_thread(env, tid)?)]))
 }
 
 priv fn opt_cursor_str(command: hostdb.J) -> Result<Option<str>, str> {
@@ -70,7 +81,7 @@ priv fn opt_cursor_str(command: hostdb.J) -> Result<Option<str>, str> {
 }
 
 pub fn dispatch_search_tool(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
     let query = (args.str_at("query") ?? "").to_owned().trim()
     if query.is_empty() || query.len() > 500 {
         return .Err("query must be between 1 and 500 characters.")
@@ -166,7 +177,7 @@ pub fn dispatch_thread_tool(
     args: hostdb.J,
     identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { hostd_transport.NetNative, hostdb.Engine } {
+    needs { std.sys.Clock, hostd_core.SignalNative, std.sys.Fs, oscrypto.Native, hostd_transport.NetNative, hostdb.Engine } {
     match name {
         "get_current_thread" => .Some(get_current_thread(env, identity)),
         "list_threads" => .Some(list_threads(env, args, identity)),
@@ -196,21 +207,28 @@ pub fn dispatch_thread_tool(
                     }
                 }
             }
-            call_supervisor(env, "waitForThread", args)
+            wait_threads(env, args)
         }),
-        "read_thread" | "send_to_thread" | "list_terminals" | "read_terminal"
-        | "link_thread_pr" | "unlink_thread_pr" | "steer_thread" | "stage_thread_input"
-        | "rollback_thread" | "thread_follow_ups" | "thread_goal" | "reopen_thread"
-        | "list_thread_checkpoints" | "restore_thread_checkpoint"
-        | "thread_background_tasks" | "thread_session_actions" | "thread_context"
-        | "read_thread_history" | "create_thread" | "fork_thread" | "delete_thread"
-        | "delete_worktree_group" | "move_thread_to_worktree" | "list_importable_sessions"
-        | "import_session" | "thread_transfer" => .Some(call_supervisor(env, name, args)),
+        "read_thread" | "read_thread_history" => .Some(history_tool(env, name, args)),
+        "create_thread" => .Some(start_agent_thread(env, args, identity, .None)),
+        "send_to_thread" => .Some(send_thread(env, args, identity)),
+        "steer_thread" => {
+            let tid = args.text_at("threadId")
+            if refuse_self(identity, tid, "steer") is .Err(err) { return .Some(.Err(err)) }
+            let input = hostdb.record([("threadId", .string(tid)), ("prompt", args.copy_at("message"))])
+            .Some(call_supervisor(env, "setPendingSteer", input))
+        },
+        "list_terminals" | "read_terminal" => .Some(terminal_tool(env, name, args, identity)),
+        "link_thread_pr" | "unlink_thread_pr" | "fork_thread" | "delete_thread" => .Some(thread_lifecycle(env, name, args, identity)),
+        "thread_context" => .Some(thread_context(env, args, identity)),
+        "thread_goal" => .Some(goal_tool(env, args, identity)),
+        "thread_follow_ups" | "reopen_thread" | "list_thread_checkpoints" => .Some(call_supervisor(env, name, args)),
         "list_schedules" | "create_schedule" | "update_schedule" | "run_schedule"
         | "delete_schedule" | "list_schedule_runs" | "list_schedule_run_inbox"
         | "mark_schedule_run_read" | "mark_schedule_run_unread" | "archive_schedule_run"
         | "restore_schedule_run" | "cancel_schedule_run" | "pr_watch" => {
             match env.durable_hook {
+                .Live => .Some(schedule_tool(env, name, args, identity)),
                 .Unavailable => .Some(.Err("Host schedule service is not configured on this host.")),
             }
         },

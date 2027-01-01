@@ -1,0 +1,116 @@
+namespace hostd_bin
+
+priv fn worktree_args(body: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
+    let path = body.text_at("path")
+    let branch = body.text_at("branch")
+    if !std.path.is_abs_in(std.path.host_flavor(), path) || path.contains("\0") || hostd_core.has_parent_segment(path)
+        || supervisor_host_workspace.validate_git_ref_name(branch).is_err() {
+        return .Err(invalid("A worktree path and valid branch are required."))
+    }
+    if body.is_true("transferChanges") || body.is_true("transferUncommitted") {
+        return .Err(invalid("Transfer uncommitted changes separately."))
+    }
+    if body.has("ownerToken") || body.has("sourceBranch") {
+        let start = body.text_at("startPoint")
+        let token = body.text_at("ownerToken")
+        if !body.is_true("createBranch") || (start.len() != 40 && start.len() != 64) || !std.enc.is_lower_hex(start)
+            || supervisor_host_workspace.validate_git_ref_name(body.text_at("sourceBranch")).is_err()
+            || (body.has("ownerToken") && (token.trim().is_empty() || token.len() > 256 || token.starts_with("-")
+                || token.contains("\0") || token.contains("\r") || token.contains("\n"))) {
+            return .Err(invalid("A worktree owner requires a frozen branch source."))
+        }
+    }
+    if body.has("copyIgnoredPatterns") && copy_specs(body).is_err() { return .Err(invalid("Invalid ignored file patterns.")) }
+    if body.is_true("createBranch") && !body.has("ownerToken") {
+        let base = body.owned_at("startPoint") ?? "HEAD"
+        if supervisor_host_workspace.validate_git_ref_name(base).is_err() { return .Err(invalid("Invalid start point.")) }
+        return .Ok(["worktree", "add", "--no-track", "-b", branch, "--", path, base])
+    }
+    .Ok(["worktree", "add", "--", path, branch])
+}
+
+// The sequenced Git operations and potentially large file copies run on a
+// separate bounded process, sharing admission and expiry with other checkouts.
+priv fn start_worktree(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    job: hostd_repositories.SupervisorRequest, cwd: str) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { std.sys.Process, provider_child.Native, hostd_core.FsNative, paths.Native } {
+    let .Some(image) = owner.options.image else { return .Err(failed("Host executable unavailable.")) }
+    let .Some(git) = resolve_command(owner.search, "git") else { return .Err(failed("Git unavailable.")) }
+    for key in owner.sessions.keys() {
+        if owner.sessions.get_view(key) is .Some(s) && s.method == "gitAddWorktree" && s.cwd == cwd {
+            return .Err(failed("A checkout is already being created in this repository."))
+        }
+    }
+    let request = hostdb.record([("git", .Str(git)), ("cwd", .Str(cwd.clone())), ("payload", job.payload.clone())])
+    let cmd = std.sys.command(image)
+    cmd.cwd = ctx.root.clone()
+    cmd.args = ["--internal-add-worktree"]
+    cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
+    let state = Session { ticket: job.id, method: job.procedure.clone(), deadline: job.deadline, one_shot: true,
+        cwd: cwd.clone(), git_class: .Some(.Checkout) }
+    if !queue_frame(mut state, request.serde()) { return .Err(invalid("Worktree request too large.")) }
+    if owner.git.try_acquire(.Checkout, git_environment()) is .Err(reason) { return .Err(failed(reason)) }
+    if spawn_pipe(mut owner, mut pipes, "checkout:${job.id}", cmd, move state) is .Err(err) {
+        owner.git.release(.Checkout, git_environment())
+        return .Err(err)
+    }
+    .Ok(.None)
+}
+
+priv fn complete_worktree(ctx: hostd_http_v3.ServerContext, mut s: Session, line: str) {
+    let .Some(doc) = hostdb.read_json(line) else { return }
+    if doc.owned_at("error") is .Some(msg) { reply(ctx, s.ticket, .Err(invalid(msg))) }
+    else if doc.str_at("path").is_some() { reply(ctx, s.ticket, .Ok(move doc)) }
+    else { return }
+    s.ticket = 0
+}
+
+priv struct CheckoutGit { exe: str, root: str, env: Vec<(str, str)> }
+
+priv fn checkout_git(g: CheckoutGit, args: Vec<str>) -> Result<str, str>
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native } {
+    let env: Map<str, str> = Map.new()
+    env.insert("GIT_TERMINAL_PROMPT", "0")
+    let out = supervisor_host_core.run_command_bounded_with_base(g.exe, args, .Some(g.root.clone()), g.env, env, 10000)?
+    if out.timed_out { return .Err("Git timed out. Check the checkout before retrying.") }
+    if out.exit != .Code(0) { return .Err(supervisor_host_workspace.redact_git_error(std.text.from_utf8_lossy(out.stderr))) }
+    if out.stdout.len() >= 4194304 { return .Err("Git result too large.") }
+    .Ok(std.text.from_utf8(out.stdout) catch { _ => return .Err("Invalid file path encoding.") })
+}
+
+priv fn worktree_job() -> Result<hostdb.J, str>
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, provider_child.Native, hostd_core.FsNative } {
+    let input = read_document(4194304)?
+    let body = input.copy_at("payload")
+    let g = CheckoutGit { exe: input.text_at("git"), root: input.text_at("cwd"), env: supervisor_host_core.capture_filtered_child_env() }
+    let args = match worktree_args(body) { .Ok(a) => a, .Err(e) => return .Err(e.message) }
+    let branch = body.text_at("branch")
+    let path = body.text_at("path")
+    let source = body.text_at("sourceBranch")
+    let oid = body.text_at("startPoint")
+    let specs = copy_specs(body)?
+    if !source.is_empty() {
+        let frozen = checkout_git(g, ["rev-parse", "--verify", "--end-of-options", "refs/heads/$source^{commit}"])?
+        if frozen.trim() != oid { return .Err("Source branch moved before the worktree was created.") }
+    }
+    if body.owned_at("ownerToken") is .Some(token) {
+        let zero = if oid.len() == 40 { "0000000000000000000000000000000000000000" }
+            else { "0000000000000000000000000000000000000000000000000000000000000000" }
+        let name = "refs/heads/$branch"
+        let _ = checkout_git(g, ["update-ref", "--create-reflog", "-m", "poracode experiment owner $token", name.clone(), oid.clone(), zero])?
+        if checkout_git(g, ["config", "--local", "branch.$branch.poracodeOwner", token]).is_err()
+            || checkout_git(g, ["config", "--local", "branch.$branch.poracodeSource", source.clone()]).is_err() {
+            if checkout_git(g, ["update-ref", "-d", name, oid]).is_err() {
+                return .Err("Could not record ownership. The branch changed and was preserved.")
+            }
+            let _ = checkout_git(g, ["config", "--local", "--unset", "branch.$branch.poracodeOwner"])
+            return .Err("Could not record worktree ownership.")
+        }
+    }
+    let _ = checkout_git(g, args)?
+    if !source.is_empty() && !body.has("ownerToken") {
+        let _ = checkout_git(g, ["config", "--local", "branch.$branch.poracodeSource", source])?
+    }
+    if !specs.is_empty() { copy_ignored(g, path, specs)? }
+    .Ok(hostdb.record([("path", .Str(path))]))
+}

@@ -1,0 +1,157 @@
+namespace supervisor_host_forges
+
+pub fn review_cli() -> str { "gh" }
+
+priv fn env_value(env: [(str, str)], key: str) -> Option<str> {
+    for (name, value) in env {
+        if (name == key || ((std.os.target() is .Windows) && std.text.eq_ignore_ascii_case(name, key))) && !value.is_empty() {
+            return .Some(value.clone())
+        }
+    }
+    .None
+}
+
+priv fn origin(raw: str) -> str {
+    let host = std.text.ascii_lower_str(raw.trim())
+    while host.ends_with("/") { host = host[0..host.len()-1].clone() }
+    if host.contains("://") { host } else { "https://$host" }
+}
+
+priv fn configured_host(kind: str, env: [(str, str)]) -> str {
+    match kind {
+        "gitlab" => {
+            let base = origin(env_value(env, "GITLAB_HOST") ?? env_value(env, "GITLAB_URI") ?? "gitlab.com")
+            let folder = env_value(env, "GITLAB_SUBFOLDER") ?? ""
+            if folder.is_empty() { return base }
+            if folder.starts_with("/") { return origin("$base$folder") }
+            origin("$base/$folder")
+        },
+        "gitea" => origin(env_value(env, "GITEA_HOST") ?? "gitea.com"),
+        "forgejo" => origin(env_value(env, "FORGEJO_HOST") ?? "codeberg.org"),
+        "bitbucket" => "https://bitbucket.org",
+        "github" => "https://github.com",
+        "azure-devops" => origin(env_value(env, "AZURE_DEVOPS_ORG_SERVICE_URL") ?? ""),
+        _ => "",
+    }
+}
+
+priv fn segment(raw: str) -> Option<str> {
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 37 {
+            if i + 2 >= raw.len() { return .None }
+            let hi = std.enc.hex_nibble(raw.byte(i+1))?
+            let lo = std.enc.hex_nibble(raw.byte(i+2))?
+            b = (hi << 4) | lo
+            i += 2
+        }
+        if b < 32 || b == 47 || b == 92 || b == 127 { return .None }
+        buf.push_byte(b)
+        i += 1
+    }
+    let text = (try std.bytes.Bytes.into_str(move buf)).ok()?
+    if text.is_empty() || text == "." || text == ".." || text.starts_with("-") { return .None }
+    .Some(text)
+}
+
+// Only the origin from the registered checkout can select an API authority.
+// Account input may narrow that selection but never supply a replacement URL.
+pub fn resolve_source(raw: str, env: [(str, str)]) -> Option<hostdb.J> {
+    if raw.len() > 8192 || raw.contains("?") || raw.contains("#") || raw.contains("\\") { return .None }
+    let parsed = parse_forge_remote_url(raw, "origin")?
+    let domain = parsed.host
+    if domain.is_empty() || domain.starts_with(".") || domain.starts_with("-") { return .None }
+    for i in 0..domain.len() {
+        let b = domain.byte(i)
+        if !hostd_core.is_ascii_alnum(b) && b != 45 && b != 46 && b != 58 { return .None }
+    }
+    let parts: Vec<str> = []
+    for part in parsed.path.split("/") { parts.push(segment(part)?) }
+    let repo = std.text.join(parts, "/")
+    let host = "https://$domain"
+    let kind = ""
+    if domain == "ssh.dev.azure.com" && parts.len() == 4 && parts[0] == "v3" {
+        host = "https://dev.azure.com/${url_encode_component(parts[1])}"
+        repo = "${parts[2]}/${parts[3]}"
+        kind = "azure-devops"
+    } else if domain == "dev.azure.com" && parts.len() == 4 && parts[2] == "_git" {
+        host = "https://dev.azure.com/${url_encode_component(parts[0])}"
+        repo = "${parts[1]}/${parts[3]}"
+        kind = "azure-devops"
+    } else if domain.ends_with(".visualstudio.com") && parts.len() == 3 && parts[1] == "_git" {
+        repo = "${parts[0]}/${parts[2]}"
+        kind = "azure-devops"
+    } else {
+        for name in ["github", "gitlab", "bitbucket", "gitea", "forgejo"] {
+            let base = configured_host(name, env)
+            if base == host { kind = name.clone(); break }
+            if base.starts_with("$host/") {
+                let folder = base[host.len()+1..base.len()].clone()
+                if repo.starts_with("$folder/") {
+                    repo = repo[folder.len()+1..repo.len()].clone()
+                    host = base
+                    kind = name.clone()
+                    break
+                }
+            }
+        }
+        let count = repo.split("/").len()
+        if kind.is_empty() || count < 2 || (count != 2 && kind != "gitlab") { return .None }
+    }
+    let source = hostdb.record([("forge", .Str(kind.clone())), ("host", .Str(host)), ("repository", .Str(repo)),
+        ("remote", .Str("origin")), ("capabilities", source_caps(kind))])
+    source.set("reviewCli", .Bool(kind == "github"))
+    .Some(source)
+}
+
+priv fn source_caps(kind: str) -> hostdb.J {
+    let github = kind == "github"
+    let gitlab = kind == "gitlab"
+    let azure = kind == "azure-devops"
+    let caps = hostdb.record([("autoFix", .Bool(github)), ("expectedHeadMerge", .Bool(kind != "bitbucket")),
+        ("autoMerge", .Bool(github || gitlab || azure)), ("adminMerge", .Bool(false)),
+        ("checks", .Bool(true)), ("reviewThreads", .Bool(true)),
+        ("reviewDrafts", .Bool(true)), ("viewedFiles", .Str(if github { "forge" } else { "host" }))])
+    caps.set("mergeMethods", if gitlab { .strings(["merge", "squash"]) } else { .strings(["merge", "squash", "rebase"]) })
+    caps.set("reviewDecisions", if gitlab { .strings(["approve", "comment"]) } else { .strings(["approve", "request-changes", "comment"]) })
+    for key in ["draft", "reopen", "updateBranch", "rebaseBranch", "edit"] { caps.set(key, .Bool(false)) }
+    if github {
+        caps.set("mergeQueue", .Bool(true))
+        caps.set("commentEditing", .strings(["conversation", "inline"]))
+        caps.set("reactions", .strings(["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"]))
+        for key in ["draft", "reopen", "updateBranch", "rebaseBranch", "edit", "reviewGuides", "labels", "reviewRequests",
+            "convertToDraft", "commitDiffs", "stacks", "stackActions", "adminMerge"] { caps.set(key, .Bool(true)) }
+    }
+    caps
+}
+
+priv fn authorization(source: hostdb.J, env: [(str, str)]) -> Option<str> {
+    let kind = source.text_at("forge")
+    let host = source.text_at("host")
+    if kind == "azure-devops" && env_value(env, "AZURE_DEVOPS_ORG_SERVICE_URL").is_none() {
+        if !host.starts_with("https://dev.azure.com/") && !host.ends_with(".visualstudio.com") { return .None }
+    } else if host != configured_host(kind, env) { return .None }
+    match kind {
+        "gitlab" => {
+            let token = env_value(env, "GITLAB_TOKEN") ?? env_value(env, "GITLAB_ACCESS_TOKEN") ?? env_value(env, "GLAB_TOKEN")?
+            .Some("Bearer $token")
+        },
+        "gitea" | "forgejo" => {
+            let token = env_value(env, if kind == "gitea" { "GITEA_TOKEN" } else { "FORGEJO_TOKEN" })?
+            .Some("token $token")
+        },
+        "bitbucket" => {
+            if env_value(env, "BITBUCKET_ACCESS_TOKEN") is .Some(token) { return .Some("Bearer $token") }
+            let email = env_value(env, "BITBUCKET_EMAIL")?
+            let token = env_value(env, "BITBUCKET_API_TOKEN")?
+            .Some("Basic ${std.enc.base64_str(std.bytes.of_str("$email:$token"), .Standard)}")
+        },
+        "azure-devops" => {
+            let token = env_value(env, "AZURE_DEVOPS_EXT_PAT")?
+            .Some("Basic ${std.enc.base64_str(std.bytes.of_str(":$token"), .Standard)}")
+        },
+        _ => .None,
+    }
+}

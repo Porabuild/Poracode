@@ -12,3 +12,51 @@ pub fn build_tool_catalog() -> Vec<ToolSpec> {
     for s in catalog_schedule_memory_review_specs() { tools.push(s.clone_spec()) }
     tools
 }
+
+// Keep the reference schemas available for compatibility audits. Advertise
+// only actions with a handler in this host composition, including through
+// poracode_discover and the indirect gateways.
+pub fn AppControlsState.activate_catalog(mut state: AppControlsState, desktop: bool) {
+    state.tools.retain { tool => live_operation(tool.name, desktop) }
+}
+
+priv fn live_operation(name: str, desktop: bool) -> bool {
+    match name {
+        "poracode_discover" | "poracode_read" | "poracode_run" | "search" | "get_settings" | "update_settings" |
+        "get_app_info" | "get_usage" | "get_current_thread" | "list_threads" | "get_thread" |
+        "read_thread" | "send_to_thread" | "wait_for_thread" | "interrupt_thread" | "stop_thread" | "update_thread" |
+        "list_terminals" | "read_terminal" | "link_thread_pr" | "unlink_thread_pr" | "steer_thread" |
+        "thread_follow_ups" | "thread_goal" | "reopen_thread" | "list_thread_checkpoints" |
+        "thread_context" | "read_thread_history" | "create_thread" | "fork_thread" | "delete_thread" |
+        "reorder_project" | "reorder_thread" | "set_project_draft_config" |
+        "list_mcp_servers" | "probe_mcp_server" | "add_mcp_server" | "update_mcp_server" | "remove_mcp_server" |
+        "move_mcp_server" | "authenticate_mcp_server" | "list_plugins" | "manage_plugin_accounts" | "list_plugin_catalogs" |
+        "manage_plugin_catalog" | "inspect_plugin_package" | "install_plugin" | "remove_plugin_package" |
+        "list_installed_agents" | "manage_provider_auth" | "manage_provider_credentials" | "list_devices" |
+        "list_schedules" | "create_schedule" | "update_schedule" | "run_schedule" | "delete_schedule" |
+        "list_schedule_runs" | "list_schedule_run_inbox" | "mark_schedule_run_read" | "mark_schedule_run_unread" |
+        "archive_schedule_run" | "restore_schedule_run" | "cancel_schedule_run" | "search_memory" | "manage_memory" |
+        "gh_list_prs" | "review_list_prs" | "gh_get_pr" | "review_get_pr" | "gh_pr_comment" | "review_comment" |
+        "review_threads" | "review_submit" | "pr_watch" | "list_repositories" | "git_status" | "git_diff" | "git_log" |
+        "git_range_diff" | "git_file_content" | "git_stage" | "git_commit" | "git_discard" | "git_repository" |
+        "git_branch" | "git_sync" | "list_worktrees" | "create_worktree" | "list_project_files" | "read_project_file" |
+        "manage_project_file" | "list_workspaces" | "create_workspace" | "update_workspace" | "remove_workspace" |
+        "list_projects" | "get_project" | "create_project" | "create_project_directory" | "update_project" |
+        "relocate_project" | "remove_project" | "get_project_notes" | "update_project_notes" => true,
+        "open_thread" | "notify_user" | "check_for_update" | "list_local_ports" | "open_local_port" | "close_local_port" => desktop,
+        _ => false,
+    }
+}
+
+test "live catalogs only offer implemented tools and desktop actions require a desktop" {
+    let state = AppControlsState.new("secret", "1")
+    state.activate_catalog(false)
+    assert state.find_tool("read_thread").is_some()
+    assert state.find_tool("git_status").is_some()
+    assert state.find_tool("manage_provider_installation").is_none()
+    assert state.find_tool("open_thread").is_none()
+    let desktop = AppControlsState.new("secret", "1")
+    desktop.activate_catalog(true)
+    assert desktop.find_tool("open_thread").is_some()
+    assert desktop.find_tool("thread_transfer").is_none()
+}

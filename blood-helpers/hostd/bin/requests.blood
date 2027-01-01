@@ -34,7 +34,7 @@ priv fn open_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_
 
 priv fn resolve_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
     mut s: Session, job: hostd_repositories.SupervisorRequest, controlled: bool) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
-    needs { hostd_transport.NetNative, hostdb.Engine } {
+    needs { hostd_transport.NetNative, hostdb.Engine, std.sys.Clock } {
     let payload = job.payload
     let missing = invalid("This request is no longer pending. No answer was replayed.")
     let key = if controlled { "requestToken" } else { "requestId" }
@@ -53,6 +53,7 @@ priv fn resolve_request(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_ho
             return .Ok(.None)
         }
         let wire = request.copy_at("wire")
+        if wire.unsigned_at("expires") is .Some(until) && hostd_core.now_unix_ms() >= until { return .Err(missing) }
         let .Some((frame, outcome)) = supervisor_host_providers.request_answer(wire, payload.copy_at("response"))
             else { return .Err(invalid("Invalid response for the pending request.")) }
         if frame.len() + s.input.len() + 1 > 4194304 { return .Err(failed("Provider input queue full.")) }

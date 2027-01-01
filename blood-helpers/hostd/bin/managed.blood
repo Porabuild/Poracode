@@ -40,13 +40,13 @@ priv fn wait_owner_close() -> Result<(), str> needs { hostd_core.SignalNative } 
 }
 
 priv fn serve_storage(root: str, gen: str, desktop: bool, headless: bool) -> Result<(), str>
-    needs { hostdb.Engine, std.tasks.Tasks, std.sys.Stdio, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { hostdb.Engine, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative } {
     let lease = hostd_db.OwnerLease.managed(root, gen, if headless { .Headless } else if desktop { .Writer } else { .Storage }) catch {
         e => return .Err(e.message())
     }
     defer lease.release()
     if desktop && !confirm_owner(lease.owner_generation, .Null)? { return .Ok(()) }
-    hostdb.server.serve(hostd_core.join_host(root, "state.sqlite")) catch { f => return .Err(f.message.clone()) }
+    managed_storage(root) catch { f => return .Err(f.message.clone()) }
     if headless || desktop { return wait_owner_close() }
     .Ok(())
 }

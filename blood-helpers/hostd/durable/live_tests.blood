@@ -1,0 +1,110 @@
+namespace hostd_durable
+
+test "watch merges only an inspected head with a supported method and no blockers" {
+    let watch = hostdb.parse_json(r#"{"watchEnabled":false,"autoMerge":true,"prNumber":7}"#)?
+    let pr = hostdb.parse_json(r#"{"state":"OPEN","isDraft":false,"headSha":"abc","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","source":{"capabilities":{"expectedHeadMerge":true,"autoMerge":true,"mergeMethods":["merge","squash"]}},"commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}]}}"#)?
+    watch_signals(mut pr)
+    assert evaluate_pr_watch(watch, pr, "squash") is .SubmitMerge { head_sha, method } && head_sha == "abc" && method == "squash"
+    assert evaluate_pr_watch(watch, pr, "rebase") is .SubmitMerge { method, .. } && method == "merge"
+    for (field, value) in [("isDraft", hostdb.J.Bool(true)), ("isInMergeQueue", .Bool(true)),
+        ("checksPassing", .Bool(false)), ("checksStatus", .Str("PENDING")), ("reviewDecision", .Str("CHANGES_REQUESTED")),
+        ("mergeable", .Str("UNKNOWN")), ("mergeStateStatus", .Str("BLOCKED"))] {
+        let blocked = pr.clone()
+        blocked.set(field, value.clone())
+        assert evaluate_pr_watch(watch, blocked, "squash") is .NoChange
+    }
+    let unsupported = pr.clone()
+    unsupported.drop("source")
+    assert evaluate_pr_watch(watch, unsupported, "squash") is .SourceError { .. }
+    let invalid = hostdb.parse_json(r#"{"state":"OPEN","isDraft":false,"source":{"capabilities":{"autoFix":true}},"failingChecks":["build"]}"#)?
+    let repair = hostdb.record([("autoFix", .Bool(true))])
+    assert evaluate_pr_watch(repair, invalid, "merge") is .BlockWatch { reason, .. } && reason == "agent-unavailable"
+    watch.set_text("lastCheckKey", merge_receipt("abc"))
+    assert evaluate_pr_watch(watch, pr, "squash") is .NoChange
+    pr.set("mergeQueueRemoval", hostdb.J.object())
+    assert evaluate_pr_watch(watch, pr, "squash") is .RecordQueueEjection { .. }
+}
+
+test "partial or stale check results never authorize a merge" {
+    let pr = hostdb.parse_json(r#"{"headSha":"other","commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":null}}]}}"#)?
+    watch_signals(mut pr)
+    assert !pr.is_true("checksPassing")
+    let partial = hostdb.parse_json(r#"{"headSha":"abc","commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":true},"nodes":[]}}}}]}}"#)?
+    watch_signals(mut partial)
+    assert !partial.is_true("checksPassing")
+}
+
+test "legacy memory preferences require opt-in and retain capture timing" {
+    let legacy = hostdb.parse_json(r#"{"memory":{"learning":true}}"#)?
+    assert !memory_capture_enabled(.Some(legacy.clone()))
+    assert memory_settle_ms(.Some(legacy)) == .Some(120000)
+    let lifecycle = hostdb.parse_json(r#"{"memory":{"enabled":true,"captureTiming":"lifecycle","deletePolicy":"discard"}}"#)?
+    assert memory_settle_ms(.Some(lifecycle.clone())).is_none()
+    assert !memory_spool_on_delete(.Some(lifecycle))
+    let custom = hostdb.parse_json(r#"{"memory":{"enabled":true,"captureTiming":"custom","captureCustomMinutes":9}}"#)?
+    assert memory_settle_ms(.Some(custom)) == .Some(540000)
+}
+
+test "the live durable bridge preserves close confirmation and fails closed offline" {
+    provide { std.sys.Clock.Live, hostd_core.SignalNative } {
+        let queue = std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new())
+        defer std.sync.Shared.release_mutex(move queue)
+        let bridge = SupervisorBridge.Live
+        let close = SupervisorCall.CloseThreadConfirmed { thread_id: "t", wait_for_start: true }
+        let (name, body) = owner_command(close)
+        assert name == "closeThreadConfirmed" && body.is_text("threadId", "t") && body.is_true("waitForStart")
+        assert bridge.call(queue, move close) is .Unavailable
+        assert bridge.uses_inbox()
+    }
+}
+
+test "live durable startup, admission, observed forge event, shutdown and epoch release" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, hostd_core.FsNative,
+        hostd_core.SignalNative, hostd_transport.NetNative, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-durable-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = hostd_core.join_host(tmp.path(), "state.sqlite")
+        let db = hostd_db.EmbeddedDb.open(path)?
+        let config = DurableConfig { base_dir: tmp.path().clone(), database_path: path, host_id: "host", owner_generation: "g",
+            profile_namespace: "profile", mode: "cli", app_version: "test" }
+        let guard = hostd_db.CustodyGuard { host_root_id_hex: "owner" }
+        let svc = DurableServices.new(move config, guard, move std.sync.Shared.new_mutex(db),
+            move std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
+            move std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(tmp.path())),
+            move std.sync.Shared.new_mutex(ScheduleLoopState.new()), move std.sync.Shared.new_mutex<bool>(false), .Live)
+        defer DurableServices.release(move svc)
+        defer svc.db.with_mutex { mut d => d.clean_shutdown() }
+        let queue = std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new())
+        defer std.sync.Shared.release_mutex(move queue)
+        let now: u64 = 1767225600000
+        assert svc.startup_repairs(now).is_ok()
+        assert (svc.epoch.with_mutex { mut ep => ep.is_some() })
+        assert svc.housekeeping(queue, now).is_ok()
+        assert svc.capture(now).is_ok()
+        assert !(svc.memory_state.with_mutex { mut state => state.admitted })
+        let project = hostdb.parse_json(r#"{"project":{"id":"p","name":"P","location":{"kind":"posix","path":"/tmp"},"createdAt":"2025-01-01T00:00:00.000Z","updatedAt":"2025-01-01T00:00:00.000Z"}}"#)?
+        let thread = hostdb.parse_json(r#"{"thread":{"id":"t","projectId":"p","title":"T","agentKind":"generic","config":{},"status":"idle","attention":"none","createdAt":"2025-01-01T00:00:00.000Z","updatedAt":"2025-01-01T00:00:00.000Z"}}"#)?
+        assert svc.op("upsert_project", move project).is_ok()
+        assert svc.op("upsert_thread", move thread).is_ok()
+        queue.with_mutex { mut q => { q.supervisor.online = true } }
+        let start = r#"{"type":"thread-runtime-event","threadId":"t","event":{"type":"item.started","itemType":"command_execution","itemId":"x","payload":{"command":"git push origin main"}}}"#
+        let done = r#"{"type":"thread-runtime-event","threadId":"t","event":{"type":"item.completed","itemId":"x","payload":{"exitCode":0}}}"#
+        svc.bus.with_mutex { mut bus => {
+            let _ = bus.publish("thread-runtime-event", start)
+            let _ = bus.publish("thread-runtime-event", done)
+        } }
+        let observer = BackgroundObserver {}
+        observer.poll(svc, queue, now)
+        let job = queue.with_mutex { mut q => q.supervisor.take_request() }
+        assert job is .Some(request) && request.procedure == "getGitStatus" && request.payload.is_text("projectId", "p")
+        observer.poll(svc, queue, now + FORGE_DEBOUNCE_MS)
+        let events = svc.bus.with_mutex { mut bus => bus.remote_replay_after(2, bus.remote_epoch) }
+        assert events is .Replay(items) && items.len() == 1 && items[0].event_type == "remote-forge-activity"
+        observer.stop(queue)
+        assert (queue.with_mutex { mut q => q.supervisor.waiting.len() == 0 })
+        svc.shutdown_now(now + 1000)
+        assert (svc.shutdown.with_mutex { mut stop => stop })
+        let armed = svc.db.with_mutex { mut d => try d.conn_handle().find_int("SELECT armed FROM runtime_persistence_epoch WHERE id=1", []) }
+        assert armed is .Ok(.Some(0))
+    }
+}

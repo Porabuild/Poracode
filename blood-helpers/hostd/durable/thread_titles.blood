@@ -37,7 +37,7 @@ pub fn generate_and_apply_title(
         req.set_text("agentKind", candidate)
         req.set_text("prompt", cleaned)
         if job.locale is .Some(loc) { req.set_text("locale", loc) }
-        match supervisor.call(.GenerateTitle { payload: req }) {
+        match supervisor.call_locked(.GenerateTitle { payload: req }) {
             .Ok { data } => {
                 let raw_t = (data.str_at("title") ?? "").trim()
                 if !raw_t.is_empty() {

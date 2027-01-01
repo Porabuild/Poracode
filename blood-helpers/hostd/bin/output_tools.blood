@@ -1,0 +1,71 @@
+namespace hostd_bin
+
+priv fn runtime_output(kind: str) -> bool {
+    match kind {
+        "item.started" | "item.updated" | "item.completed" | "content.delta" |
+        "request.opened" | "request.resolved" | "context.updated" | "usage.spent" |
+        "warning" | "error" | "turn.started" | "turn.completed" => true,
+        _ => false,
+    }
+}
+
+// A completion can be the first report of a tool. Commit its start and
+// terminal payload together before publishing either one.
+priv fn tool_batch(event: hostdb.J, item: str, opening: bool, done: bool) -> hostdb.J {
+    let events = hostdb.J.array()
+    let payload = event.copy_at("payload")
+    if opening {
+        let start = hostdb.record([("type", .Str("item.started")), ("itemId", .string(item)), ("itemType", event.copy_at("type"))])
+        if !done { start.set("payload", payload.clone()) }
+        events.push(move start)
+    }
+    if !opening || done {
+        events.push(hostdb.record([("type", .Str(if done { "item.completed" } else { "item.updated" })),
+            ("itemId", .string(item)), ("payload", payload)]))
+    }
+    events
+}
+
+priv fn tool_event(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, event: hostdb.J) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
+    let key = event.text_at("itemId")
+    if key.is_empty() || key.len() > 1024 || event.object_at("payload").is_none() { return false }
+    let done = command_status(event.copy_at("payload").text_at("status")).is_some()
+    let opening = !s.tools.contains(key)
+    let item = if s.tools.get_view(key) is .Some(id) { id.to_owned() }
+        else {
+            if s.tools.len() >= 1024 { return false }
+            let .Some(uuid) = oscrypto.uuid() else { return false }
+            "tool-$uuid"
+        }
+    if !persist_batch(ctx, mut svc, s, tool_batch(event, item, opening, done)) { return false }
+    if done { let _ = s.tools.remove(key) }
+    else if opening { s.tools.insert(key, item) }
+    true
+}
+
+priv fn finish_tools(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
+    mut s: Session, failed: bool) -> bool needs { hostd_transport.NetNative, hostdb.Engine } {
+    if s.tools.is_empty() { return true }
+    let batch = hostdb.J.array()
+    for item in s.tools.values_view() {
+        let payload = hostdb.tagged("status", if failed { "error" } else { "success" })
+        batch.push(hostdb.record([("type", .Str("item.completed")), ("itemId", .string(item)), ("payload", payload)]))
+    }
+    if !persist_batch(ctx, mut svc, s, move batch) { return false }
+    s.tools.clear()
+    true
+}
+
+test "runtime output keeps usage and atomically materializes completion-only tool rows" {
+    assert runtime_output("usage.spent") && runtime_output("context.updated")
+    assert !runtime_output("rpc_completed") && !runtime_output("session_ready")
+    for kind in ["tool_call", "file_change", "mcp_tool_call"] {
+        let event = hostdb.record([("type", .string(kind)), ("payload", hostdb.tagged("status", "success"))])
+        let batch = tool_batch(event, "row", true, true)
+        assert batch.len() == 2
+        assert batch.at(0) is .Some(start) && start.is_text("itemType", kind) && start.is_text("type", "item.started")
+        assert batch.at(1) is .Some(end) && end.is_text("type", "item.completed") && end.copy_at("payload").is_text("status", "success")
+        assert tool_batch(event, "row", false, false).at(0) is .Some(update) && update.is_text("type", "item.updated")
+    }
+}

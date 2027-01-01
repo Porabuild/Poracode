@@ -165,28 +165,40 @@ pub fn is_owned_worktree(db_worktrees: Vec<(str, str)>, project_id: str, path: s
     false
 }
 
-pub fn publish_due_git_summaries(
-    mut st: GitReadState,
-    mut db: hostd_db.EmbeddedDb,
-    mut bus: hostd_transport.EventBusData,
-    now_ms: u64
-) -> u64 needs { hostd_transport.NetNative, hostdb.Engine } {
-    let dirty = st.take_due_summaries(now_ms)
-    if dirty.is_empty() { return 0 }
-    let arr = hostdb.J.array()
-    for pid in dirty {
-        let q = hostdb.J.object()
-        q.set_text("projectId", pid)
-        if db.exec_op_code("read_threads", move q) is .Ok(res) {
-            let item = hostdb.J.object()
-            item.set_text("projectId", pid)
-            item.set("threadCount", .Int((res.array_at("threads") ?? []).len().to_i64()))
-            arr.push(move item)
-        }
+priv fn compact_status(status: hostdb.J) -> hostdb.J {
+    let summary = hostdb.record([("isRepo", .Bool(status.is_true("isRepo"))),
+        ("branch", .Str(status.text_at("branch"))), ("pr", .Null)])
+    for name in ["totalInsertions", "totalDeletions", "ahead", "behind"] {
+        summary.set(name, hostdb.J.unsigned(status.unsigned_at(name) ?? 0))
     }
-    let ev = hostdb.J.object()
-    ev.set_text("type", "remote-git-summaries")
-    ev.set("summaries", move arr)
-    let _ = bus.publish("remote-git-summaries", ev.serde())
-    dirty.len()
+    summary
+}
+
+// Clients replace the whole summary map. Read active thread identities only,
+// without hydrating each conversation or reusing a sibling's checkout state.
+priv fn project_summaries(conn: hostdb.Db, model: hostdb.J, checkouts: hostdb.J) -> hostdb.J
+    needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let projects = model.copy_at("projects")
+    let by_project = hostdb.J.object()
+    for key in projects.keys() {
+        let entry = projects.copy_at(key)
+        let project = entry.copy_at("ref").text_at("projectId")
+        if project.is_empty() || entry.object_at("status").is_none() { continue }
+        by_project.set(project, compact_status(entry.copy_at("status")))
+    }
+    let rows = conn.query("SELECT id,project_id,COALESCE(worktree_path,'') FROM threads WHERE archived=0", [])?
+    defer rows.end()
+    let summaries = hostdb.J.object()
+    let bytes: u64 = 0
+    while rows.next()? {
+        let pid = rows.text(1)?
+        let path = rows.text(2)?
+        let item = if path.is_empty() { by_project.copy_at(pid) } else { checkouts.copy_at("$pid\0$path") }
+        if item.is_null() { continue }
+        let id = rows.text(0)?
+        bytes += id.len() + item.serde().len()
+        if bytes > 4194304 { fail hostdb.failed("Git summary exceeds the event budget.") }
+        summaries.set(id, move item)
+    }
+    summaries
 }

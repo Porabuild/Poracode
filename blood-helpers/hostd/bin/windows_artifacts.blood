@@ -1,0 +1,201 @@
+namespace hostd_bin
+
+priv struct WslArtifact {
+    name: str
+    source: str
+}
+
+priv fn staging_inputs(raw: hostdb.J) -> Result<Vec<WslArtifact>, str> {
+    let .Some(items) = raw.as_array() else { return .Err("Expected artifacts array.") }
+    if items.is_empty() { return .Err("at least one artifact is required for staging") }
+    let inputs: Vec<WslArtifact> = []
+    let names: Set<str> = Set.new()
+    for item in items {
+        let name = item.text_at("name")
+        let source = item.text_at("sourcePath")
+        if !hostd_repositories.validate_distro_name(name) || plugin_relative(name).is_none() {
+            return .Err("Invalid helper artifact name.")
+        }
+        if !names.insert(std.text.ascii_lower_str(name)) { return .Err("Duplicate helper artifact name.") }
+        if source.is_empty() || source.contains("\0") { return .Err("Invalid helper source.") }
+        inputs.push(WslArtifact { name, source })
+    }
+    .Ok(inputs)
+}
+
+// Stream in bounded chunks and reject a source replaced or extended mid-read.
+priv fn stream_artifact(path: str, hash: i64, target: i64, mut buf: Vec<u8>)
+    -> Result<(), str> needs { hostd_core.FsNative, oscrypto.Digests } {
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ)
+    if fd < 0 { return .Err("Cannot open helper artifact.") }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(stat) = hostd_core.fstat_info(fd) else { return .Err("Cannot inspect helper artifact.") }
+    if !stat.is_file() { return .Err("Expected a regular helper file.") }
+    let offset: u64 = 0
+    while offset < stat.size {
+        let size = std.num.min(65536u64, stat.size - offset)
+        let n = hostd_core.FsNative.pread(fd, offset, mut buf[0..size])
+        if n <= 0 { return .Err("Cannot read helper artifact.") }
+        let bytes = buf.view_of()[0..n.to_u64()]
+        if hash != 0 && oscrypto.Digests.add(hash, bytes) != 1 { return .Err("Cannot hash helper artifact.") }
+        if target >= 0 && !hostd_core.write_all_at(target, offset, bytes) { return .Err("Cannot write helper artifact.") }
+        offset += n.to_u64()
+    }
+    if !(hostd_core.lstat_info(path) is .Ok(.Some(after)) && stat.same_version(after)) {
+        return .Err("Helper artifact changed during staging.")
+    }
+    .Ok(())
+}
+
+priv fn staging_key(inputs: Vec<WslArtifact>, generation: Option<str>) -> Result<str, str>
+    needs { hostd_core.FsNative, oscrypto.Digests } {
+    let ordered = inputs.clone()
+    ordered.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let hash = oscrypto.Digests.open()
+    if hash == 0 { return .Err("SHA-256 unavailable.") }
+    let sum = Vec.filled<u8>(32, 0)
+    let active = true
+    defer {
+        if active { let _ = oscrypto.Digests.end(hash, mut sum[0..0]) }
+    }
+    let buf = Vec.filled<u8>(65536, 0)
+    for artifact in ordered {
+        let path = if generation is .Some(dir) { hostd_core.join_host(dir, artifact.name) } else { artifact.source.clone() }
+        if oscrypto.Digests.add(hash, std.bytes.of_str("${artifact.name}\0")) != 1 { return .Err("SHA-256 failed.") }
+        stream_artifact(path, hash, -1, mut buf)?
+        if oscrypto.Digests.add(hash, [0]) != 1 { return .Err("SHA-256 failed.") }
+    }
+    active = false
+    if oscrypto.Digests.end(hash, mut sum[0..32]) != 1 { return .Err("SHA-256 failed.") }
+    .Ok(std.enc.hex_str(sum))
+}
+
+priv fn stage_dir(path: str) -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative, std.sys.Clock } {
+    // After distro restart, an old UNC connection can briefly report
+    // ERROR_INVALID_FUNCTION even after the guest is running again.
+    let unc = (std.os.target() is .Windows) && hostd_repositories.parse_wsl_unc_path(path).is_some()
+    let deadline = std.sys.Clock.now().saturating_add(30000000000)
+    let delay: u64 = 100000000
+    loop {
+        match try std.sys.Fs.make_dir_all(path) {
+            .Ok(()) => break,
+            .Err(std.sys.IoError { kind: .Other { code: 1 }, .. }) => {
+                let left = deadline.saturating_sub(std.sys.Clock.now())
+                if !unc || left == 0 { return .Err("WSL staging directory unavailable.") }
+                std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(delay, left).to_i64() })
+                delay = std.num.min(delay * 2, 2000000000u64)
+            },
+            .Err(_) => return .Err("Could not create staging directory."),
+        }
+    }
+    if !(hostd_core.lstat_info(path) is .Ok(.Some(info)) && info.is_dir()) {
+        return .Err("Expected a staging directory without links.")
+    }
+    .Ok(())
+}
+
+priv fn copy_artifact(dir: str, artifact: WslArtifact, mut buf: Vec<u8>) -> Result<(), str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests } {
+    let .Some(id) = oscrypto.uuid() else { return .Err("Could not name temporary helper file.") }
+    let tmp = hostd_core.join_host(dir, ".$id.tmp")
+    let target = hostd_core.join_host(dir, artifact.name)
+    let flags = hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL | hostd_core.OPEN_OWNER_EXEC
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(tmp), flags)
+    if fd < 0 { return .Err("Cannot create temporary helper file.") }
+    defer { let _ = try std.sys.Fs.remove(tmp) }
+    let result = stream_artifact(artifact.source, 0, fd, mut buf)
+    let closed = hostd_core.FsNative.close(fd)
+    result?
+    if closed < 0 { return .Err("Cannot close temporary helper file.") }
+    std.sys.Fs.rename(tmp, target) catch { _ => return .Err("Could not publish staged helper.") }
+    .Ok(())
+}
+
+priv fn stage_helpers(root: str, raw: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, std.sys.Clock } {
+    let inputs = staging_inputs(raw)?
+    let key = staging_key(inputs, .None)?
+    stage_dir(root)?
+    let dir = hostd_core.join_host(root, key)
+    stage_dir(dir)?
+    let reused = staging_key(inputs, .Some(dir.clone())) is .Ok(current) && current == key
+    if !reused {
+        let buf = Vec.filled<u8>(65536, 0)
+        for artifact in inputs { copy_artifact(dir, artifact, mut buf)? }
+        if staging_key(inputs, .Some(dir.clone()))? != key { return .Err("Helper content changed during staging.") }
+    }
+    let paths = hostdb.J.object()
+    let artifacts = hostdb.J.array()
+    for artifact in inputs {
+        let dest = hostd_core.join_host(dir, artifact.name)
+        paths.set_text(artifact.name, dest)
+        artifacts.push(hostdb.record([("name", .string(artifact.name)), ("stagedPath", .Str(dest))]))
+    }
+    .Ok(hostdb.record([("contentKey", .Str(key)), ("generationDir", .Str(dir)), ("reused", .Bool(reused)),
+        ("stagedPaths", paths), ("artifacts", artifacts)]))
+}
+
+priv struct WslGeneration { name: str, modified: u64 }
+
+// A staging root can contain unrelated directories. Only content keys
+// produced by stage_helpers are eligible for removal.
+priv fn prune_helpers(root: str, keep_count: u64) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let kept: Vec<str> = []
+    let removed: Vec<str> = []
+    let generations: Vec<WslGeneration> = []
+    let error = "Cannot inspect helper generations."
+    let .Ok(info) = hostd_core.lstat_info(root) else { return .Err(error) }
+    if info is .Some(meta) {
+        if !meta.is_dir() { return .Err(error) }
+        let entries = std.sys.Fs.list(root) catch { _ => return .Err(error) }
+        for item in entries {
+            if !hostd_core.is_valid_sha256_hex(item.name) { continue }
+            let dir = hostd_core.join_host(root, item.name)
+            let .Ok(.Some(st)) = hostd_core.lstat_info(dir) else { return .Err(error) }
+            if !st.is_dir() { continue }
+            let modified = st.mtime_ns
+            let files = std.sys.Fs.list(dir) catch { _ => return .Err(error) }
+            for file in files {
+                let .Ok(.Some(f)) = hostd_core.lstat_info(hostd_core.join_host(dir, file.name)) else { return .Err(error) }
+                if !f.is_file() { return .Err("Unexpected entry in helper generation.") }
+                modified = std.num.max(modified, f.mtime_ns)
+            }
+            generations.push(WslGeneration { name: item.name.clone(), modified })
+        }
+    }
+    generations.sort_by { a, b =>
+        if a.modified > b.modified { .Less } else if a.modified < b.modified { .Greater } else { std.text.cmp(a.name, b.name) }
+    }
+    for generation in generations {
+        if kept.len() < keep_count { kept.push(generation.name.clone()); continue }
+        let dir = hostd_core.join_host(root, generation.name)
+        std.sys.Fs.remove_tree(dir) catch { _ => return .Err("Cannot prune old helper generation.") }
+        removed.push(generation.name.clone())
+    }
+    .Ok(hostdb.record([("kept", .strings(kept)), ("removed", .strings(removed)), ("removedCount", .unsigned(removed.len()))]))
+}
+
+test "staged helpers reuse native generation keys, repair changed content and prune only generations" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-staging-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = hostd_core.join_host(tmp.path(), "staging")
+        let path = hostd_core.join_host(tmp.path(), "fixture")
+        std.sys.write_text(path, "contents")?
+        let artifacts = hostdb.J.Arr([hostdb.record([("name", .Str("helper")), ("sourcePath", .Str(path))])])
+        let .Ok(first) = stage_helpers(root, artifacts) else { assert false; return }
+        let .Some(sum) = oscrypto.sha256(std.bytes.of_str("helper\0contents\0")) else { assert false; return }
+        assert first.is_text("contentKey", std.enc.hex_str(sum)) && !first.is_true("reused")
+        assert stage_helpers(root, artifacts) is .Ok(next) && next.is_true("reused")
+        let copy = first.copy_at("stagedPaths").text_at("helper")
+        std.sys.write_text(copy, "modified")?
+        assert stage_helpers(root, artifacts) is .Ok(fixed) && !fixed.is_true("reused")
+        assert hostd_core.read_private_text(copy, 32) == .Some("contents")
+        let other = hostd_core.join_host(root, "unrelated")
+        std.sys.Fs.make_dir_all(other)?
+        assert prune_helpers(root, 1) is .Ok(kept) && kept.unsigned_at("removedCount") == .Some(0)
+        assert prune_helpers(root, 0) is .Ok(pruned) && pruned.unsigned_at("removedCount") == .Some(1)
+        assert hostd_core.lstat_info(other) is .Ok(.Some(st)) && st.is_dir()
+    }
+}

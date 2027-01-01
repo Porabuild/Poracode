@@ -1,0 +1,159 @@
+namespace hostd_bin
+
+priv fn transfer_loopback(host: str) -> bool {
+    if host == "localhost" || host == "[::1]" { return true }
+    let .Some((a, b, c, d)) = parse_ipv4_octets(host) else { return false }
+    a == 127 && host == "$a.$b.$c.$d"
+}
+
+priv fn transfer_url(raw: str, artifact: bool) -> Result<hostd_remote_http_bridge.ParsedUrl, str> {
+    if raw.len() > 16384 || raw.contains("#") || raw.contains("\\") { return .Err("invalid-url") }
+    let .Ok(url) = hostd_remote_http_bridge.parse_http_url(raw) else { return .Err("invalid-url") }
+    let sep = raw.find("://") catch { _ => return .Err("invalid-url") }
+    let authority = raw[sep+3..raw.len()].clone()
+    let last = std.num.min(authority.find("/") ?? authority.len(), authority.find("?") ?? authority.len())
+    if authority[0..last].contains("@") || url.host.contains("%") { return .Err("invalid-url") }
+    if artifact {
+        let host = url.host
+        if url.scheme != "https" || url.port != 443 || host == "localhost" || host.ends_with(".localhost") ||
+            host.ends_with(".local") || host.ends_with(".") || host.starts_with("[") || !host.contains(".") ||
+            !hostd_core.is_ascii_alnum(host.byte(host.len()-1)) || std.text.is_ascii_digit(host.byte(host.len()-1)) {
+            return .Err("invalid-url")
+        }
+        for i in 0..host.len() {
+            let b = host.byte(i)
+            if !hostd_core.is_ascii_alnum(b) && b != 45 && b != 46 { return .Err("invalid-url") }
+        }
+    } else if url.scheme != "https" && !transfer_loopback(url.host) { return .Err("invalid-url") }
+    .Ok(url)
+}
+
+priv fn transfer_redirect(req: TransferRequest, location: str) -> Result<hostd_remote_http_bridge.ParsedUrl, str> {
+    if location.contains("#") || location.contains("\\") { return .Err("invalid-url") }
+    let next = if location.starts_with("//") { transfer_url("${req.url.scheme}:$location", req.artifact)? }
+        else if location.contains("://") { transfer_url(location, req.artifact)? }
+        else {
+            let .Ok(parsed) = hostd_remote_http_bridge.resolve_redirect_url(req.url, location) else { return .Err("invalid-redirect") }
+            let host = hostd_remote_http_bridge.host_header_value(parsed)
+            transfer_url("${parsed.scheme}://$host${hostd_remote_http_bridge.origin_form_uri(parsed)}", req.artifact)?
+        }
+    if !req.artifact && !hostd_remote_http_bridge.same_origin(req.url, next) { return .Err("cross-origin-redirect-disallowed") }
+    .Ok(next)
+}
+
+priv fn connect_transfer(req: TransferRequest) -> Result<hostd_transport.Conn, str>
+    needs { std.sys.Clock, std.sys.Env, hostd_transport.NetNative } {
+    let url = req.url
+    let timeout = remaining_ms(req.deadline)?
+    let local = transfer_loopback(url.host)
+    let proxy_enabled = std.sys.Env.var("NODE_USE_ENV_PROXY") == .Some("1") ||
+        (!req.artifact && hostd_core.split_ascii_ws(std.sys.Env.var("NODE_OPTIONS") ?? "").contains("--use-env-proxy"))
+    if !local && proxy_enabled {
+        let proxy = non_empty_env("HTTPS_PROXY")
+        if proxy.is_none() { proxy = non_empty_env("https_proxy") }
+        let bypass = non_empty_env("NO_PROXY")
+        if bypass.is_none() { bypass = non_empty_env("no_proxy") }
+        let target = std.url.parse("https://${hostd_remote_http_bridge.host_header_value(url)}/") catch { _ => return .Err("invalid-url") }
+        let config = forge_http.proxy_for(target, proxy, bypass) catch { _ => return .Err("proxy-config") }
+        if config is .Some(p) && !p.is_no_proxy(url.host) && proxy is .Some(endpoint) {
+            return transfer_tunnel(req, endpoint, timeout)
+        }
+    }
+    let result = if req.artifact { hostd_transport.connect_public_https(url.host, url.port, timeout) }
+        else { hostd_transport.connect_client(hostd_transport.ClientConnectOpts { host: url.host.clone(), port: url.port,
+            tls: url.scheme == "https", timeout_ms: timeout }) }
+    let .Ok(conn) = result else { return .Err("request-failed") }
+    if (url.scheme == "http" && !conn.is_loopback()) || (req.artifact && conn.peer_ip().starts_with("192.0.")) {
+        conn.close()
+        return .Err("invalid-url")
+    }
+    .Ok(conn)
+}
+
+// Explicit HTTP CONNECT only. Never fall back to a direct connection when
+// the configured proxy cannot be used. TLS still verifies the original host.
+priv fn transfer_tunnel(req: TransferRequest, endpoint: str, timeout: i32) -> Result<hostd_transport.Conn, str>
+    needs { std.sys.Clock, hostd_transport.NetNative } {
+    let proxy = std.url.parse(endpoint) catch { _ => return .Err("proxy-config") }
+    if proxy.scheme != "http" { return .Err("proxy-config") }
+    let auth = ""
+    if !proxy.userinfo.is_empty() {
+        let decoded = ""
+        std.enc.push_percent_decode(mut decoded, proxy.userinfo) catch { _ => return .Err("proxy-config") }
+        auth = "Proxy-Authorization: Basic ${std.enc.base64_str(std.bytes.of_str(decoded), .Standard)}\r\n"
+    }
+    let target = "${req.url.host}:${req.url.port}"
+    let .Ok(conn) = hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+        host: proxy.host.clone(), port: proxy.port ?? 80, tls: false, timeout_ms: timeout }) else { return .Err("request-failed") }
+    let connected = false
+    defer { if !connected { conn.close() } }
+    if !conn.write_all(std.bytes.of_str("CONNECT $target HTTP/1.1\r\nHost: $target\r\n$auth\r\n")) { return .Err("request-failed") }
+    let reader = TransferReader { conn, deadline: req.deadline }
+    if transfer_head(mut reader)?.status != 200 || reader.start != reader.end { return .Err("request-failed") }
+    let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, remaining_ms(req.deadline)?)
+    let ssl = hostd_transport.NetNative.tls_client_connect(conn.fd, std.bytes.of_str(req.url.host), 1, [])
+    if ssl <= 0 { return .Err("request-failed") }
+    connected = true
+    .Ok(hostd_transport.Conn { fd: conn.fd, ssl })
+}
+
+priv fn transfer_once(req: TransferRequest, mut sink: TransferSink) -> Result<TransferHead, str>
+    needs { std.sys.Clock, std.sys.Env, hostd_transport.NetNative, hostd_core.FsNative, oscrypto.Digests, std.sys.Stdio } {
+    let conn = connect_transfer(req)?
+    defer conn.close()
+    let header = "${req.method} ${hostd_remote_http_bridge.origin_form_uri(req.url)} HTTP/1.1\r\nHost: ${hostd_remote_http_bridge.host_header_value(req.url)}\r\nConnection: close\r\n"
+    for (name, value) in req.headers { header.push("$name: $value\r\n") }
+    if req.body is .Some(body) { header.push("Content-Length: ${body.len()}\r\n") }
+    else if req.method == "POST" { header.push("Content-Length: 0\r\n") }
+    header.push("\r\n")
+    let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, remaining_ms(req.deadline)?)
+    if !conn.write_all(std.bytes.of_str(header)) { return .Err("request-failed") }
+    if req.body is .Some(body) && !conn.write_all(body) { return .Err("request-failed") }
+    let reader = TransferReader { conn, deadline: req.deadline }
+    let head = transfer_head(mut reader)?
+    if req.artifact && (head.status < 200 || head.status >= 300) { return .Ok(head) }
+    transfer_body(mut reader, mut sink, head)?
+    .Ok(head)
+}
+
+priv fn run_transfer(mut req: TransferRequest, mut sink: TransferSink) -> Result<TransferHead, str>
+    needs { std.sys.Clock, std.sys.Env, hostd_transport.NetNative, hostd_core.FsNative, oscrypto.Digests, std.sys.Stdio } {
+    let attempts: u64 = 0
+    let retried = false
+    loop {
+        let head = match transfer_once(req, mut sink) {
+            .Ok(head) => head,
+            .Err(code) => {
+                if code != "request-failed" || req.artifact || retried || req.method != "GET" || sink.received != 0 { return .Err(code) }
+                if remaining_ms(req.deadline)? <= 1000 { return .Err("request-timeout") }
+                std.sys.Clock.sleep(std.time.Duration { ns: 1000000000 })
+                retried = true
+                continue
+            }
+        }
+        match head.status { 301 | 302 | 303 | 307 | 308 => (), _ => return .Ok(head) }
+        if req.redirect == "manual" { return .Ok(head) }
+        let .Some(location) = head.fields.owned_at("location") else {
+            if req.artifact { return .Err("invalid-redirect") }
+            return .Ok(head)
+        }
+        if req.redirect == "error" { return .Err("redirect-disallowed") }
+        if attempts >= (if req.artifact { 5 } else { 20 }) { return .Err("too-many-redirects") }
+        req.url = transfer_redirect(req, location)?
+        if req.method == "POST" && head.status <= 303 {
+            req.method = "GET"
+            req.body = .None
+            let headers: Vec<(str, str)> = []
+            for (name, value) in req.headers {
+                match std.text.ascii_lower_str(name) {
+                    "content-type" | "content-encoding" | "content-language" | "content-location" => (),
+                    _ => headers.push((name.clone(), value.clone())),
+                }
+            }
+            req.headers = headers
+        }
+        sink.data.clear()
+        sink.received = 0
+        attempts += 1
+    }
+}

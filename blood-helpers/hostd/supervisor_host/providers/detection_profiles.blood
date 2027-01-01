@@ -1,0 +1,251 @@
+namespace supervisor_host_providers
+
+// Keep the detection-only parts of AgentDetectionSpec next to the provider
+// registry. None of the paths or variable names come from a status cache.
+pub struct DetectionProfile {
+    pub variables: Vec<str> = []
+    pub files: Vec<str> = []
+    pub environment: Vec<(str, str)> = []
+    login: str = ""
+    mode: str = "terminal"
+    modes: Vec<str> = ["terminal", "gui"]
+    wsl_modes: Vec<str> = []
+    terminal_scope: str = "launch"
+    gui_scope: str = "launch"
+    models: Vec<(str, str)> = []
+    efforts: Vec<str> = []
+    effort: str = ""
+    policies: Vec<(str, str)> = []
+    sandboxes: Vec<(str, str)> = []
+}
+
+pub fn detection_profile(kind: str) -> DetectionProfile {
+    match kind {
+        "claude" => DetectionProfile {
+            variables: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
+            files: [".claude/.credentials.json", ".claude.json"],
+            login: "claude auth login",
+            gui_scope: "always",
+            models: [
+                ("claude-opus-5-5", "Opus 5.5"),
+                ("claude-sonnet-5-5", "Sonnet 5.5"),
+                ("claude-haiku-5-5", "Haiku 5.5"),
+                ("claude-fable-5-2", "Fable 5.2"),
+                ("claude-fable-5-1", "Fable 5.1"),
+                ("claude-fable-5", "Fable 5"),
+                ("claude-opus-5", "Opus 5"),
+                ("claude-opus-4-8", "Opus 4.8"),
+                ("claude-opus-4-7", "Opus 4.7"),
+                ("claude-opus-4-6", "Opus 4.6"),
+                ("claude-sonnet-5", "Sonnet 5"),
+                ("haiku", "Haiku"),
+            ],
+            efforts: ["low", "medium", "high", "xHigh", "max"],
+            effort: "medium",
+            policies: [("default", "Default"), ("auto", "Auto mode"), ("acceptEdits", "Accept Edits"), ("dontAsk", "Don't Ask"), ("bypassPermissions", "Trusted")],
+        },
+        "codex" => DetectionProfile {
+            variables: ["OPENAI_API_KEY", "CODEX_API_KEY"],
+            files: [".codex/auth.json"],
+            login: "codex login",
+            models: [("gpt-5.4", "5.4"), ("gpt-5.4-mini", "5.4 Mini"), ("gpt-5.3-codex", "5.3 Codex")],
+            efforts: ["low", "medium", "high", "xhigh"],
+            effort: "high",
+            policies: [("on-request", "On Request"), ("never", "Trusted"), ("untrusted", "Untrusted")],
+            sandboxes: [("workspace-write", "Workspace Write"), ("read-only", "Read Only"), ("danger-full-access", "Full Access")],
+        },
+        "gemini" => DetectionProfile {
+            variables: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+            files: [".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/gemini-credentials.json"],
+            login: "gemini /auth",
+            models: [("gemini-2.5-pro", "2.5 Pro"), ("gemini-3.5-flash-lite", "3.5 Flash Lite"), ("gemini-3.8-flash", "3.8 Flash")],
+        },
+        "copilot" => DetectionProfile {
+            variables: ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
+            login: "copilot login",
+            efforts: ["low", "medium", "high", "xhigh"],
+            effort: "high",
+        },
+        "qwen" => DetectionProfile {
+            variables: ["DASHSCOPE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "BAILIAN_CODING_PLAN_API_KEY", "QWEN_API_KEY"],
+            login: "qwen -i /auth",
+            models: [("qwen3.8-flash", "Qwen3.8 Flash")],
+        },
+        "qoder" => DetectionProfile {
+            variables: ["QODER_PERSONAL_ACCESS_TOKEN"],
+            files: [".qoder/.auth/user"],
+            login: "qodercli login",
+            models: [("auto", "Auto")],
+        },
+        "grok" => DetectionProfile {
+            variables: ["GROK_API_KEY", "XAI_API_KEY"],
+            files: [".grok/auth.json"],
+            login: "grok login",
+            models: [("default", "Default")],
+        },
+        "kimi" => DetectionProfile {
+            variables: ["KIMI_API_KEY", "MOONSHOT_API_KEY"],
+            files: [".kimi-code/credentials/kimi-code.json", ".kimi/credentials/kimi-code.json"],
+            login: "kimi acp --login",
+            models: [("default", "Default")],
+        },
+        "muse" => DetectionProfile {
+            variables: ["META_API_KEY", "MUSE_API_KEY"],
+            files: [".config/muse/auth.json", ".muse/credentials.json", ".muse/auth.json"],
+            login: "muse login",
+            environment: [("MUSE_NO_AUTO_UPDATE", "1")],
+            terminal_scope: "none",
+            models: [("muse-spark-1.3", "Muse Spark 1.3")],
+        },
+        "antigravity" => DetectionProfile {
+            variables: ["AGY_API_KEY"],
+            files: [".gemini/antigravity-cli", ".gemini/antigravity/auth.json", ".agy/auth.json"],
+            login: "agy",
+            environment: [("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
+            models: [("default", "Default")],
+        },
+        "commandcode" => DetectionProfile {
+            variables: ["COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY"],
+            files: [".commandcode/auth.json", ".commandcode/credentials.json"],
+            login: "command-code login",
+            environment: [("COMMANDCODE_SKIP_UPDATES", "1")],
+            models: [("default", "Default")],
+        },
+        "opencode" => DetectionProfile {
+            variables: ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENCODE_API_KEY"],
+            files: [".local/share/opencode/auth.json"],
+            login: "opencode auth login",
+            mode: "gui",
+            gui_scope: "always",
+            models: [("anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5")],
+        },
+        "pi" => DetectionProfile {
+            variables: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "XAI_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY"],
+            files: [".pi/agent/auth.json"],
+            login: "pi",
+            wsl_modes: ["terminal"],
+            effort: "medium",
+        },
+        "factory" => DetectionProfile {
+            variables: ["FACTORY_API_KEY"],
+            files: [".factory/auth.json"],
+            login: "droid login",
+            environment: [("DROID_DISABLE_AUTO_UPDATE", "true")],
+            mode: "gui",
+            modes: ["gui"],
+            terminal_scope: "none",
+            models: [("default", "Default")],
+        },
+        "devin" => DetectionProfile {
+            variables: ["WINDSURF_API_KEY", "DEVIN_API_KEY"],
+            files: [".local/share/devin/credentials.toml", ".devin/auth.json"],
+            login: "devin auth login",
+            terminal_scope: "none",
+            models: [("default", "Default")],
+        },
+        "deepseek" => DetectionProfile {
+            variables: ["DEEPSEEK_API_KEY"],
+            files: [".dsh/.credentials.yaml", ".dsh/.env", ".deepseek/auth.json", ".dsh/auth.json"],
+            login: "dsh web --port 0",
+            mode: "gui",
+            modes: ["gui"],
+            terminal_scope: "none",
+            models: [("[\"deepseek-official\",\"deepseek-flash\"]", "DeepSeek V4.1 Flash")],
+        },
+        "fx" => DetectionProfile {
+            variables: ["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
+            login: "fx login",
+            environment: [("FX_AUTO_UPGRADE", "0")],
+            terminal_scope: "none",
+        },
+        _ => DetectionProfile {},
+    }
+}
+
+priv fn status_choices(items: Vec<(str, str)>) -> hostdb.J {
+    let choices = hostdb.J.array()
+    for (id, label) in items {
+        choices.push(hostdb.record([("id", .string(id)), ("label", .string(label))]))
+    }
+    choices
+}
+
+pub fn DetectionProfile.capabilities(p: DetectionProfile, entry: supervisor_host_core.ProviderCapabilityEntry, wsl: bool) -> hostdb.J {
+    let modes = if wsl && !p.wsl_modes.is_empty() { p.wsl_modes.clone() } else { p.modes.clone() }
+    let scope = hostdb.record([("terminal", .string(p.terminal_scope)), ("gui", .string(p.gui_scope))])
+    let caps = hostdb.record([
+        ("models", status_choices(p.models)), ("efforts", .strings(p.efforts)),
+        ("modelEfforts", hostdb.J.object()), ("modes", .strings(["agent", "plan"])),
+        ("approvalPolicies", status_choices(p.policies)), ("sandboxModes", status_choices(p.sandboxes)),
+        ("supportsResume", .Bool(entry.supports_session_resume)), ("supportsDirectInput", .Bool(true)),
+        ("supportsOneShot", .Bool(entry.kind != "cursor")), ("liveInputMode", .Str("terminal")),
+        ("presentationMode", .string(p.mode)), ("presentationModes", .strings(modes)),
+        ("mcpScope", scope), ("settingDefs", hostdb.J.array()),
+    ])
+    if entry.kind == "claude" { caps.set("supportsReadOnlyOneShotWorkspace", .Bool(true)) }
+    if !p.effort.is_empty() { caps.set_text("defaultEffort", p.effort) }
+    caps
+}
+
+// Only presence is observed. No file contents, keys or tokens enter inventory.
+pub fn DetectionProfile.auth(p: DetectionProfile, snap: supervisor_host_core.BinarySearchSnapshot) -> str needs { hostd_core.FsNative } {
+    for (key, value) in snap.inherited_env {
+        if value.trim().is_empty() { continue }
+        for var in p.variables {
+            if key == var || (snap.is_windows && std.text.eq_ignore_ascii_case(var, key)) {
+                return "authenticated"
+            }
+        }
+    }
+    if snap.home_dir is .Some(home) && std.path.is_abs_in(std.path.host_flavor(), home) {
+        for relative in p.files {
+            let path = home.clone()
+            for item in relative.split("/") { path = hostd_core.join_host(path, item) }
+            if hostd_core.stat_info(path) is .Ok(.Some(meta)) && meta.is_file() && meta.size > 2 {
+                return "authenticated"
+            }
+        }
+    }
+    "unknown"
+}
+
+pub fn DetectionProfile.status(p: DetectionProfile, entry: supervisor_host_core.ProviderCapabilityEntry,
+    env: str, auth: str, exe: Option<str>) -> hostdb.J {
+    let row = hostdb.record([("kind", .string(entry.kind)), ("label", .string(entry.label)),
+        ("installed", .Bool(exe.is_some())), ("authState", .string(auth)),
+        ("capabilities", p.capabilities(entry, env == "wsl")), ("envKind", .string(env))])
+    row.set_some("executablePath", exe)
+    if env != "wsl" && account_logout_supported(entry.kind) { row.set("authLogoutSupported", .Bool(true)) }
+    if !p.login.is_empty() { row.set_text("loginCommand", p.login) }
+    row
+}
+
+pub fn wsl_detection_path() -> str {
+    "PATH=\"$$HOME/.local/bin:$$HOME/.bun/bin:$$HOME/.cargo/bin:$$HOME/.npm-global/bin:$$HOME/.pnpm:$$HOME/.volta/bin:$$HOME/.asdf/shims:$$HOME/.local/share/mise/shims:$$HOME/.fnm/aliases/default/bin:$$HOME/.kimi-code/bin:$$HOME/.grok/bin:$$HOME/.opencode2/node_modules/@opencode/cli/bin:/usr/local/bin:/usr/bin:/bin\"\nfor d in \"$$HOME/.nvm/versions/node/\"*/bin; do [ -d \"$$d\" ] && PATH=\"$$d:$$PATH\"; done\nexport PATH\n"
+}
+
+test "detection observes configured sign-in markers without disclosing credentials" {
+    provide { hostd_core.FsNative } {
+        let p = detection_profile("codex")
+        let .Some(entry) = find_capability("codex") else { assert false; return }
+        let snap = supervisor_host_core.BinarySearchSnapshot { inherited_env: [("OPENAI_API_KEY", "  ")] }
+        assert p.auth(snap) == "unknown"
+        snap.inherited_env.push(("CODEX_API_KEY", "private-test-value"))
+        let row = p.status(entry, "posix", p.auth(snap), .Some("/fixture"))
+        assert row.is_text("authState", "authenticated") && !row.serde().contains("private-test-value")
+        assert row.copy_at("capabilities").is_text("defaultEffort", "high")
+        assert row.copy_at("capabilities").copy_at("models").len() > 0
+    }
+}
+
+test "WSL presentation and MCP scopes follow provider-specific detection specs" {
+    let .Some(entry) = find_capability("pi") else { assert false; return }
+    let p = detection_profile(entry.kind)
+    assert p.capabilities(entry, true).copy_at("presentationModes").len() == 1
+    assert p.capabilities(entry, false).copy_at("presentationModes").len() == 2
+    for spec in capability_registry() {
+        let caps = detection_profile(spec.kind).capabilities(spec, false)
+        assert caps.copy_at("presentationModes").len() > 0
+        assert caps.copy_at("mcpScope").has("gui") && caps.is_true("supportsDirectInput")
+    }
+}

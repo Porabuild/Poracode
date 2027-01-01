@@ -1,0 +1,166 @@
+namespace supervisor_host_providers
+
+// Resubscribe before reading a snapshot. The replacement subscription stays
+// unread while the snapshot is collected. Only the missing tail of each
+// completed message can then be replayed.
+priv struct StreamRepair {
+    read: Exchange = Exchange {}
+    next: u64 = 0
+    after: u64
+    until: u64
+    active: bool = false
+    outcome: str = ""
+    permissions: hostdb.J = .Null
+    forms: hostdb.J = .Null
+    messages: Vec<hostdb.J> = []
+    pages: u64 = 0
+    bytes: u64 = 0
+    cursor: Option<str> = .None
+}
+
+priv fn repair_path(repair: StreamRepair, sid: str) -> str {
+    let path = "/api/session/${opencode.encode_path_segment(sid)}"
+    match repair.next {
+        0 => "$path/permission",
+        1 => "$path/form",
+        2 => "/api/session/active",
+        3 => path,
+        _ => if repair.cursor is .Some(c) { "$path/message?cursor=${opencode.encode_path_segment(c)}" }
+            else { "$path/message?order=desc&limit=50" },
+    }
+}
+
+priv fn repair_packet(kind: str, move data: hostdb.J) -> str {
+    hostdb.record([("event", .string(kind)), ("data", .Str(data.serde())), ("repair", .Bool(true))]).serde()
+}
+
+priv fn repair_snapshot(mut repair: StreamRepair, sid: str, page: hostdb.J) -> Result<Option<Vec<str>>, str> {
+    let invalid = "Invalid event recovery response."
+    let data = page.copy_at("data")
+    match repair.next {
+        0 | 1 => {
+            if !data.is_array() || data.len() > 128 { return .Err(invalid) }
+            if repair.next == 0 { repair.permissions = data } else { repair.forms = data }
+        },
+        2 => {
+            if !data.is_object() { return .Err(invalid) }
+            repair.active = data.present(sid).is_some()
+        },
+        3 => {
+            if !data.is_text("id", sid) { return .Err(invalid) }
+            repair.outcome = data.text_at("outcome")
+        },
+        _ => {
+            let .Some(messages) = data.as_array() else { return .Err(invalid) }
+            let found_user = for message in messages {
+                if message.is_text("type", "user") { break true }
+                if !message.is_text("type", "assistant") { continue }
+                if message.has("sessionID") && !message.is_text("sessionID", sid) { return .Err(invalid) }
+                if repair.messages.len() >= 512 { return .Err("Provider recovery limit exceeded.") }
+                if message.copy_at("time").present("completed").is_some() { repair.messages.push(message.clone()) }
+            } else { false }
+            repair.pages += 1
+            if !found_user && page.copy_at("cursor").owned_at("next") is .Some(value) {
+                if repair.pages >= 10 || value.len() > 4096 { return .Err("Provider recovery limit exceeded.") }
+                repair.cursor = .Some(value)
+                return .Ok(.None)
+            }
+            let output: Vec<str> = []
+            let answered = !repair.messages.is_empty()
+            while (try repair.messages.pop()) is .Ok(message) {
+                message.set_text("sessionID", sid)
+                output.push(repair_packet("repair.message", move message))
+            }
+            for permission in repair.permissions.as_array() ?? [] {
+                output.push(repair_packet("permission.asked", permission.clone()))
+            }
+            for form in repair.forms.as_array() ?? [] {
+                output.push(repair_packet("form.created", hostdb.record([("form", form.clone())])))
+            }
+            if !repair.active && (answered || !repair.outcome.is_empty()) {
+                let kind = match repair.outcome {
+                    "failed" => "session.execution.failed",
+                    "interrupted" => "session.execution.interrupted",
+                    _ => "session.execution.succeeded",
+                }
+                output.push(repair_packet(kind, hostdb.record([("sessionID", .string(sid))])))
+            }
+            return .Ok(.Some(output))
+        },
+    }
+    repair.next += 1
+    .Ok(.None)
+}
+
+priv fn repair_stream(mut repair: StreamRepair, port: u16, password: str, sid: str, mut scratch: Vec<u8>,
+    now: u64) -> Result<Option<Vec<str>>, str> needs { StreamSocket, hostd_transport.NetNative } {
+    if repair.read.fd < 0 {
+        let request = StreamRequest { method: "GET", path: repair_path(repair, sid) }
+        repair.read = start_exchange(port, password, now, request)?
+    }
+    poll_exchange(mut repair.read, mut scratch, now, false)?
+    if !repair.read.done { return .Ok(.None) }
+    hostd_transport.NetNative.tcp_close(repair.read.fd)
+    repair.read.fd = -1
+    repair.bytes += repair.read.bytes.len()
+    if repair.bytes > 8388608 { return .Err("Provider recovery limit exceeded.") }
+    let .Some(page) = hostdb.read_json(std.text.from_utf8_lossy(repair.read.bytes)) else { return .Err("Invalid recovery response.") }
+    repair.read = Exchange {}
+    repair_snapshot(mut repair, sid, page)
+}
+
+@derive(Copy)
+priv struct DeliveredMessage {
+    text: u64 = 0
+    reasoning: u64 = 0
+    repaired: bool = false
+}
+
+priv fn delivered_delta(mut state: StreamTurn, data: hostdb.J, reasoning: bool, text: str) {
+    let .Some(id) = data.owned_at("assistantMessageID") else { return }
+    if !stream_id(id) || state.messages.len() >= 512 { return }
+    let counts = state.messages.remove(id) ?? DeliveredMessage {}
+    if reasoning { counts.reasoning += text.len() } else { counts.text += text.len() }
+    state.messages.insert(id, counts)
+}
+
+priv fn replay_message(mut state: StreamTurn, message: hostdb.J, sid: str) -> Result<Vec<str>, str> {
+    let id = message.text_at("id")
+    if !stream_id(id) || state.messages.len() >= 512 { return .Err("Cannot recover provider message.") }
+    let counts = state.messages.remove(id) ?? DeliveredMessage {}
+    defer state.messages.insert(id, counts)
+    let out: Vec<str> = []
+    if counts.repaired { return .Ok(out) }
+    for part in message.array_at("content") ?? [] {
+        let kind = part.text_at("type")
+        if kind == "text" || kind == "reasoning" {
+            let value = part.text_at("text")
+            let skip = std.num.min(value.len(), if kind == "text" { counts.text } else { counts.reasoning })
+            if kind == "text" { counts.text -= skip } else { counts.reasoning -= skip }
+            if skip < value.len() {
+                if (value.byte(skip) & 192) == 128 { return .Err("Invalid provider recovery offset.") }
+                out.push(event_json(if kind == "text" { "text_delta" } else { "reasoning_delta" }, value[skip..value.len()].clone()))
+            }
+        } else if kind == "tool" {
+            let key = part.text_at("id")
+            if state.settled.contains(key) { continue }
+            let payload = part.copy_at("state")
+            let status = match payload.text_at("status") {
+                "completed" => "session.tool.success",
+                "error" => "session.tool.failed",
+                _ => "session.tool.called",
+            }
+            payload.set_text("id", key)
+            payload.set("name", part.copy_at("name"))
+            if stream_tool(mut state, status, payload) is .Some(event) { out.push(event) }
+        }
+        if out.len() > 4096 { return .Err("Provider recovery limit exceeded.") }
+    }
+    let usage = message.clone()
+    usage.set_text("assistantMessageID", id)
+    if stream_usage(mut state, usage, sid) is .Some(event) { out.push(event) }
+    counts.repaired = true
+    state.length = 0
+    state.reasoning = 0
+    .Ok(out)
+}

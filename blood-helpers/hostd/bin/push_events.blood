@@ -1,0 +1,27 @@
+namespace hostd_bin
+
+priv fn push_events(p_stop: std.sync.Shared<std.sync.Mutex<bool>>,
+    p_bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    p_db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>, p_root: str, p_desktop: str, p_gw: str)
+    needs { hostdb.Zlib, hostdb.Engine, hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative,
+        std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_transport.NetNative } {
+    let sub = supervisor_host_core.PushSubscriber.new()
+    let vapid_opt: Option<hostd_push.VapidKeys> = .None
+    while !(p_stop.with_mutex { mut s => s }) {
+        let pending = sub.drain_events(p_bus)
+        if !pending.is_empty() {
+            if vapid_opt.is_none() {
+                if hostd_push.VapidKeys.load_or_create(p_root) is .Ok(v) { vapid_opt = .Some(v) }
+            }
+            if vapid_opt is .Some(vk) {
+                let ts_ms = hostd_core.now_unix_ms()
+                for (info, force_close) in pending {
+                    hostd_push.handle_thread_state_for_push(p_root, p_desktop, p_gw, mut sub.session, p_bus, p_db, vk, info, force_close, ts_ms)
+                    sub.processed_count += 1
+                }
+            }
+        } else {
+            let _ = hostd_core.SignalNative.wait(250)
+        }
+    }
+}

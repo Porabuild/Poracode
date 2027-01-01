@@ -1,7 +1,7 @@
 namespace hostd_app_controls
 
 priv fn list_installed_agents(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let refresh = args.bool_at("refresh") == .Some(true)
     let has_pres = args.has("presentationMode")
     let has_var = args.has("runtimeVariant")
@@ -30,11 +30,12 @@ pub fn dispatch_agent_tool(
     args: hostdb.J,
     _identity: McpThreadIdentity
 ) -> Option<Result<hostdb.J, str>>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     match name {
         "list_installed_agents" => .Some(list_installed_agents(env, args)),
-        "manage_provider_installation" | "manage_provider_auth"
-        | "manage_model_providers" | "manage_provider_credentials"
+        "manage_provider_auth" => .Some(provider_account_tool(env, args, false)),
+        "manage_provider_credentials" => .Some(provider_account_tool(env, args, true)),
+        "manage_provider_installation" | "manage_model_providers"
         | "manage_provider_plugins" | "manage_provider_profiles" => {
             .Some(call_supervisor(env, name, args))
         },
