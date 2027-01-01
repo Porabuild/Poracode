@@ -29,11 +29,17 @@ await test("updates persist only verified improvements and retain other contexts
   const file = join(dir, "book.json");
   await writeFile(file, JSON.stringify({ version: 1, scenes: {} }));
   const key = "draft/dark/540x720/electron-native";
-  assert.equal((await sceneBudget(key, base, false, file)).failures.length, 1);
-  await sceneBudget(key, base, true, file);
+  assert.equal((await sceneBudget(key, base, { file })).failures.length, 1);
+  await sceneBudget(key, base, { update: true, file });
   const next = { ...base, max_clipped_controls: 0 };
-  await sceneBudget(key, next, true, file);
-  assert.ok((await sceneBudget(key, base, true, file)).failures.length);
-  await sceneBudget(key.replace("dark", "light"), base, true, file);
+  await sceneBudget(key, next, { update: true, file });
+  assert.ok((await sceneBudget(key, base, { update: true, file })).failures.length);
+  await sceneBudget(key.replace("dark", "light"), base, { update: true, file });
   assert.deepEqual(JSON.parse(await readFile(file)).scenes[key], next);
+});
+
+await test("clean unrecorded contexts pass, dirty ones fail, and recorded limits always apply", () => {
+  assert.deepEqual(evaluateBudget(null, base, true).failures, []);
+  assert.deepEqual(evaluateBudget(null, base, false).failures, ["unrecorded scene"]);
+  assert.equal(evaluateBudget(base, { ...base, min_iou: 0.87 }, true).failures.length, 1);
 });

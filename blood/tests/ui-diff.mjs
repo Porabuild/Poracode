@@ -340,7 +340,7 @@ async function inspectProfile([ref, after], dir, dpr, region, profile, measured)
   };
 }
 
-export async function inspectCapture(files, dir, dpr) {
+export async function inspectProfiles(files, dir, dpr) {
   const target = join(dir, "render-tolerant");
   // Carry the last native report across the v1.0.2 profile rename once.
   // Leave the previous evidence directory available for review.
@@ -377,24 +377,23 @@ export async function inspectCapture(files, dir, dpr) {
     perceptualExit,
     colors.colorExit,
   );
-  const { geometry, budget, fill, status } = await sceneReport(
+  return { review, strict, colors, perceptual, perceptualExit, pixelStatus };
+}
+
+export async function inspectCapture(files, dir, dpr, options = {}) {
+  const results = await inspectProfiles(files, dir, dpr);
+  const scene = await sceneReport(
     files,
     dir,
     dpr,
-    perceptual.summary,
-    pixelStatus,
+    results.perceptual.summary,
+    results.pixelStatus,
+    options,
   );
   return {
-    geometry,
-    budget,
-    fill,
-    review,
-    strict,
-    colors,
-    perceptual,
-    perceptualExit,
-    status,
-    auditStatus: Math.max(status, colors.contrastExit),
+    ...results,
+    ...scene,
+    auditStatus: Math.max(scene.status, results.colors.contrastExit),
   };
 }
 

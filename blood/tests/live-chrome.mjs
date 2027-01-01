@@ -9,7 +9,7 @@ import { chromium } from "playwright";
 import { repo, isolated } from "./host.mjs";
 import { windowGeometry, chromeDelta } from "./chrome-geometry.mjs";
 import { contactSheet } from "./contact-sheet.mjs";
-import { inspectPair, strictKitExit } from "./ui-diff.mjs";
+import { inspectProfiles } from "./ui-diff.mjs";
 import { managedExchangeBudget } from "./capture-budget.mjs";
 
 const [manifest, probe] = process.argv.slice(2);
@@ -80,18 +80,14 @@ async function capture(theme, child, collapsed, prior) {
     );
 
   const delta = chromeDelta(ref, after);
-  const results = [];
-  for (const profile of ["strict", "render-tolerant", "strict-ui"]) {
-    const result = await inspectPair(files, join(dir, profile), ref.scale, null, profile);
-    assert.equal(result.summary.analysis.uidiff_version, "1.2.5");
-    results.push(
-      Math.max(
-        result.missingStatus,
-        result.colors.colorExit,
-        profile === "strict-ui" ? strictKitExit(result.summary) : 0,
-      ),
-    );
-  }
+  const { strict, review, perceptual, perceptualExit, colors, pixelStatus } = await inspectProfiles(
+    files,
+    dir,
+    ref.scale,
+  );
+  const results = [strict.status, review.status, Math.max(perceptual.status, perceptualExit)].map(
+    (code) => Math.max(code, colors.colorExit),
+  );
   const report = {
     theme,
     state,
@@ -99,7 +95,7 @@ async function capture(theme, child, collapsed, prior) {
     after,
     delta,
     uidiff: results,
-    status: Math.max(...results, delta.status),
+    status: Math.max(pixelStatus, delta.status),
   };
   await writeFile(join(dir, "chrome.json"), JSON.stringify(report, null, 2) + "\n");
   const line = (name, v) =>

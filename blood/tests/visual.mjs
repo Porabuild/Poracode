@@ -922,7 +922,10 @@ async function browserCapture(client, dir, scene, resized = false) {
   }
   if (scene === "workflow") await openWorkflow(page, reference);
   if (scene === "terminal-panel") {
-    await openThreadTool(page, reference, compact, "Terminal", "Open terminal");
+    // Bypass the transient tools menu on desktop Wasm. Its exit animation
+    // can still make the terminal tree inert during IntersectionObserver.
+    if (!reference && !compact) await page.keyboard.press("Control+Backquote");
+    else await openThreadTool(page, reference, compact, "Terminal", "Open terminal");
     await waitTerminalPanel(page, compact);
   }
   if (scene === "thread-docks") {
@@ -1016,7 +1019,14 @@ async function photograph(client, dir, scene) {
   if (reference) await settleReference(page);
   await page.screenshot({ path: file });
   await captureControls(page, file, reference);
-  if (reference) await captureLayout(page, file);
+  if (scene === "terminal-panel" && !reference) {
+    const controls = JSON.parse(await readFile(file.replace(/\.png$/u, ".json"), "utf8"));
+    assert.ok(
+      controls.some((c) => c.label === (viewport.width < 768 ? "Close" : "Close tab")),
+      "Lost terminal accessibility tree during capture",
+    );
+  }
+  const hints = reference ? await captureLayout(page) : null;
   if (!reference && scene === "tools") {
     const lines = button(page, "Wrap lines");
     await lines.waitFor({ timeout: 4000 });
@@ -1031,7 +1041,7 @@ async function photograph(client, dir, scene) {
       "const draft = drafts.get(threadId)",
     ]);
   }
-  return { file, label: reference ? "React PWA" : "Blood Wasm" };
+  return { file, scene, hints, label: reference ? "React PWA" : "Blood Wasm" };
 }
 
 async function waitProfile(page, scene, reference) {
@@ -1455,8 +1465,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
     await settleReference(electron);
     await electron.screenshot({ path: file });
     await captureControls(electron, file, true);
-    await captureLayout(electron, file);
-    return { file, label: "Electron" };
+    return { file, scene, hints: await captureLayout(electron), label: "Electron" };
   } finally {
     if (requestScene(scene)) await desktopPrompt(electron, scene, true);
     if (editorScene(scene)) {

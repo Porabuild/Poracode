@@ -17,7 +17,7 @@ export async function contactSheet(
   const { width: w, height: h } = await sharp(images[0]).metadata();
   const height = Math.round((width * h) / w);
   const top = [];
-  for (const kind of ["clipped", "missing", "extra", "box", "gap", "inset"]) {
+  for (const kind of ["clipped", "missing", "extra", "ambiguous", "box", "gap", "inset"]) {
     const group = findings.filter((f) => f.kind === kind);
     if (!group.length) continue;
     if (kind === "clipped") top.push(...group.slice(0, 2).map(describeFinding));
@@ -56,21 +56,24 @@ export async function contactSheet(
       "</g></svg>",
   );
   await mkdir(dirname(file), { recursive: true });
-  const layers = [];
-  for (const [i, image] of images.entries())
-    layers.push({
-      input: await sharp(image).resize(width, height, { fit: "contain" }).png().toBuffer(),
-      top: 82 + zoom,
+  const layer = async (image, i, detail = false) => {
+    const source = sharp(image);
+    if (detail)
+      source.extract({ left: 0, top: 0, width: 380 * chromeScale, height: 52 * chromeScale });
+    const { data, info } = await source
+      .resize(width, detail ? null : height, { fit: "contain" })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    return {
+      input: data,
+      raw: { width: info.width, height: info.height, channels: info.channels },
+      top: detail ? 82 : 82 + zoom,
       left: 10 + i * 670,
-    });
-  if (chromeScale)
-    for (const [i, image] of images.slice(0, 2).entries()) {
-      const clip = { left: 0, top: 0, width: 380 * chromeScale, height: 52 * chromeScale };
-      layers.push({
-        input: await sharp(image).extract(clip).resize(width).png().toBuffer(),
-        top: 82,
-        left: 10 + i * 670,
-      });
-    }
+    };
+  };
+  const layers = await Promise.all([
+    ...images.map((image, i) => layer(image, i)),
+    ...(chromeScale ? images.slice(0, 2).map((image, i) => layer(image, i, true)) : []),
+  ]);
   await sharp(svg).composite(layers).png().toFile(file);
 }

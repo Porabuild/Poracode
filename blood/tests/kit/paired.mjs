@@ -1,7 +1,30 @@
 import { readFile, writeFile, copyFile } from "node:fs/promises";
 import { join } from "node:path";
-import { assignOwners, ownersFor } from "./kit/owners.mjs";
-import { inspectPairedState } from "./ui-diff.mjs";
+import { assignOwners, ownersFor } from "./owners.mjs";
+import { inspectPairedState } from "../ui-diff.mjs";
+
+// Only referenceFinding in states.mjs verifies original-frame identity
+// and gesture ownership. A diagnosis applies only to its failed gestures.
+const gestures = {
+  HOVER_LIVENESS: "hover",
+  KEYBOARD_FOCUS_VISIBLE: "focus",
+  PRESS_LIVENESS: "pressed",
+  PRESS_DISTINCT_FROM_HOVER: "pressed",
+};
+
+export function referenceNoop(states, name, state) {
+  const ref = states.find((row) => row.source === "ref" && row.label === name);
+  const blood = states.find((row) => row.source === "blood" && row.label === name);
+  if (
+    !ref?.referenceIssue ||
+    ref.status !== 2 ||
+    blood?.status !== 0 ||
+    blood.passed !== 7 ||
+    blood.failed.length
+  )
+    return null;
+  return ref.failed.some((check) => gestures[check] === state) ? ref.referenceIssue : null;
+}
 
 export async function pairedStates(job, spec) {
   const owners = ownersFor(spec, job.surface);
@@ -42,7 +65,9 @@ export async function pairedStates(job, spec) {
         files.push(file);
       }
       const out = join(job.dir, "states", "paired", slug, state);
-      reports.push({ name, ...(await inspectPairedState(files, out, job.dpr, state, targets)) });
+      const raw = await inspectPairedState(files, out, job.dpr, state, targets);
+      const issue = referenceNoop(job.states, name, state);
+      reports.push({ name, ...raw, ...(issue ? { referenceNoop: issue } : {}) });
     }
   }
   return reports;

@@ -389,14 +389,14 @@
     "ports/dark/1280x800/desktop-pwa": {
       "min_iou": 0.5905867918680433,
       "max_missing_controls": 37,
-      "max_geometry_drift_px": 920,
+      "max_geometry_drift_px": 73,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "ports/dark/1280x800/electron-native": {
       "min_iou": 0.9861378063643957,
       "max_missing_controls": 44,
-      "max_geometry_drift_px": 1147,
+      "max_geometry_drift_px": 73,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
@@ -571,14 +571,14 @@
     "prompt-rail/dark/1280x800/desktop-pwa": {
       "min_iou": 0.9395520288913026,
       "max_missing_controls": 9,
-      "max_geometry_drift_px": 888,
+      "max_geometry_drift_px": 63.859375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "prompt-rail/dark/1280x800/electron-native": {
       "min_iou": 0.9414086364972021,
       "max_missing_controls": 12,
-      "max_geometry_drift_px": 1112.40625,
+      "max_geometry_drift_px": 45.59375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
@@ -606,56 +606,56 @@
     "request-approval/dark/1280x800/desktop-pwa": {
       "min_iou": 0.9659975504097721,
       "max_missing_controls": 9,
-      "max_geometry_drift_px": 888,
+      "max_geometry_drift_px": 63.859375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "request-approval/dark/1280x800/electron-native": {
       "min_iou": 0.9579112653871314,
       "max_missing_controls": 20,
-      "max_geometry_drift_px": 1112.40625,
+      "max_geometry_drift_px": 45.59375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "request-form/dark/1280x800/desktop-pwa": {
       "min_iou": 0.9666855123337734,
       "max_missing_controls": 9,
-      "max_geometry_drift_px": 888,
+      "max_geometry_drift_px": 63.859375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "request-form/dark/1280x800/electron-native": {
       "min_iou": 0.9608157016004838,
       "max_missing_controls": 24,
-      "max_geometry_drift_px": 1112.40625,
+      "max_geometry_drift_px": 45.59375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "request-plan/dark/1280x800/desktop-pwa": {
       "min_iou": 0.969554030214087,
       "max_missing_controls": 9,
-      "max_geometry_drift_px": 888,
+      "max_geometry_drift_px": 63.859375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "request-plan/dark/1280x800/electron-native": {
       "min_iou": 0.9512976153560737,
       "max_missing_controls": 20,
-      "max_geometry_drift_px": 1112.40625,
+      "max_geometry_drift_px": 45.59375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "request-questions/dark/1280x800/desktop-pwa": {
       "min_iou": 0.966024637474896,
       "max_missing_controls": 9,
-      "max_geometry_drift_px": 888,
+      "max_geometry_drift_px": 63.859375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "request-questions/dark/1280x800/electron-native": {
       "min_iou": 0.9589834871895087,
       "max_missing_controls": 24,
-      "max_geometry_drift_px": 1112.40625,
+      "max_geometry_drift_px": 45.59375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
@@ -774,7 +774,7 @@
     "settings-mcp-import/dark/1280x800/electron-native": {
       "min_iou": 0.9640338535347338,
       "max_missing_controls": 1,
-      "max_geometry_drift_px": 926,
+      "max_geometry_drift_px": 40,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
@@ -998,14 +998,14 @@
     "terminal-panel/dark/1280x800/desktop-pwa": {
       "min_iou": 0.4292915608597299,
       "max_missing_controls": 12,
-      "max_geometry_drift_px": 888,
+      "max_geometry_drift_px": 63.859375,
       "max_clipped_controls": 1,
       "max_hover_oklab_de": 0
     },
     "terminal-panel/dark/1280x800/electron-native": {
       "min_iou": 0.47166013422445924,
       "max_missing_controls": 17,
-      "max_geometry_drift_px": 1112.40625,
+      "max_geometry_drift_px": 45.59375,
       "max_clipped_controls": 1,
       "max_hover_oklab_de": 0
     },
@@ -1040,14 +1040,14 @@
     "thread-open/dark/1280x800/desktop-pwa": {
       "min_iou": 0.9505104483373145,
       "max_missing_controls": 8,
-      "max_geometry_drift_px": 888,
+      "max_geometry_drift_px": 63.859375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "thread-open/dark/1280x800/electron-native": {
       "min_iou": 0.9528025337890809,
       "max_missing_controls": 11,
-      "max_geometry_drift_px": 1112.40625,
+      "max_geometry_drift_px": 45.59375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
@@ -1110,14 +1110,14 @@
     "tools/dark/1280x800/desktop-pwa": {
       "min_iou": 0.9359960546111732,
       "max_missing_controls": 12,
-      "max_geometry_drift_px": 888,
+      "max_geometry_drift_px": 63.859375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "tools/dark/1280x800/electron-native": {
       "min_iou": 0.9361832963710431,
       "max_missing_controls": 16,
-      "max_geometry_drift_px": 1112.40625,
+      "max_geometry_drift_px": 45.59375,
       "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },

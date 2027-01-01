@@ -6,11 +6,14 @@ import sharp from "sharp";
 async function fill(file, rect, scale) {
   const { x, y, w, h } = rect;
   const inset = Math.min(3, w / 5, h / 5);
-  const left = Math.round((x + inset) * scale),
-    top = Math.round((y + inset) * scale);
-  const width = Math.round((w - 2 * inset) * scale),
-    height = Math.round((h - 2 * inset) * scale);
-  const pixels = await sharp(file)
+  const image = sharp(file);
+  const size = await image.metadata();
+  const left = Math.max(0, Math.round((x + inset) * scale));
+  const top = Math.max(0, Math.round((y + inset) * scale));
+  const width = Math.min(size.width, Math.round((x + w - inset) * scale)) - left;
+  const height = Math.min(size.height, Math.round((y + h - inset) * scale)) - top;
+  if (!(width > 0 && height > 0)) return null;
+  const pixels = await image
     .extract({ left, top, width, height })
     .removeAlpha()
     .toColourspace("srgb")
@@ -47,6 +50,8 @@ function oklab(rgb) {
 export async function compareFill(files, targets, scale) {
   assert.equal(targets.length, 2);
   const colors = await Promise.all(files.map((file, i) => fill(file, targets[i], scale)));
+  if (colors.includes(null))
+    return { status: 2, reason: "Empty visible fill", side: colors[0] ? "blood" : "reference" };
   const [a, b] = colors.map(oklab);
   const delta = 100 * Math.hypot(...a.map((v, i) => v - b[i]));
   const [ref, after] = colors.map((rgb) => "#" + Buffer.from(rgb).toString("hex"));

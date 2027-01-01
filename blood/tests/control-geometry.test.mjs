@@ -134,3 +134,54 @@ await test("fixed sidebar edge is measured separately from the last button and s
   assert.equal(rows[0].container.w, 200);
   assert.equal(rows[1].container, undefined);
 });
+
+await test("Resize split allows a 10px handle, never an unusable or overflowing one", () => {
+  for (const [w, h] of [
+    [120, 10],
+    [10, 120],
+  ]) {
+    const sep = { role: "separator", label: "Resize split", x: 10, y: 15, w, h };
+    assert.equal(compare([sep], [sep]).status, 0);
+    for (const bad of [
+      { ...sep, w: 7 },
+      { ...sep, h: 7 },
+      { ...sep, x: -1 },
+      { ...sep, w: 10, h: 10 },
+    ])
+      assert.equal(compare([sep], [bad]).clipped, 1);
+  }
+});
+await test("a missing duplicate cannot steal a nearer shifted Close", () => {
+  const a = button("Close", 10),
+    b = button("Close", 1122);
+  const result = compareGeometry([a, b], [{ ...b, x: 1122.4 }], { width: 1280, height: 800 });
+  assert.equal(result.missing, 1);
+  assert.equal(result.findings[0].ref.x, 10);
+  assert.equal(result.maxDrift, 0.4);
+});
+
+await test("anonymous wrappers cannot inflate header drift or hide genuine named movement", () => {
+  const viewport = { width: 1280, height: 800 };
+  const ref = [button("", 86, 5, 24, 24), button("Search", 116, 7, 24, 24)];
+  const after = [button("", 362, 38, 906, 38), ref[1]];
+  const report = compareGeometry(ref, after, viewport);
+  assert.equal(report.status, 2);
+  assert.equal(report.ambiguous, 1);
+  assert.equal(report.maxDrift, 0);
+  assert.equal(report.matched, 1);
+  const named = compareGeometry(
+    [button("Plan line 1", 96, 124, 48)],
+    [button("Plan line 1", 98, 120, 768)],
+    viewport,
+  );
+  assert.equal(named.findings.find((f) => f.field === "w").delta, 720);
+  assert.equal(named.maxDrift, 722);
+});
+
+await test("matched compact chrome labels cap only their intentionally short axis", () => {
+  const c = button("Poracode", 8, 53.5, 53.125, 15);
+  assert.equal(compare([c], [{ ...c, w: 53.112 }]).status, 0);
+  assert.equal(compare([c], [{ ...c, h: 14 }]).clipped, 1);
+  assert.equal(compare([c], [{ ...c, w: 15 }]).clipped, 1);
+  assert.equal(compare([], [c]).clipped, 1);
+});

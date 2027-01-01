@@ -1,4 +1,4 @@
-import { captureLayout } from "./scene-report.mjs";
+import { captureLayout, sceneOptions } from "./scene-report.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
@@ -98,7 +98,7 @@ async function native(job, events, probe = false) {
     const tree = file.replace(/\.png$/u, ".json");
     await rm(tree, { force: true });
     await rm(file, { force: true });
-    await writeFile(script, JSON.stringify({ events: events[i] }));
+    if (events[i].length) await writeFile(script, JSON.stringify({ events: events[i] }));
     // "thread" retains the prepared model without navigating to a new draft.
     shots.push({
       file,
@@ -185,10 +185,9 @@ async function captureReference(job, p, probe) {
       const { x, y } = middle(p.hover.targets[0]);
       await page.mouse.move(x, y);
       await page.waitForTimeout(180);
-      await writeFile(join(dir, "hover.json"), JSON.stringify(p.hover));
     }
     await page.screenshot({ path: ref });
-    await captureLayout(page, ref);
+    p.hints = await captureLayout(page);
     await captureControls(page, ref, true);
     if (scene.startsWith("mcp-editor-") && scene !== "mcp-editor-env") {
       // The Scope menu makes the rest of the modal inert. Retain the
@@ -206,7 +205,7 @@ async function captureReference(job, p, probe) {
           }),
       );
       assert.deepEqual(footer.map((c) => c.label).sort(), ["Add", "Cancel"]);
-      await writeFile(join(dir, "footer.json"), JSON.stringify(footer));
+      p.extraRefControls = footer;
     }
   } catch (error) {
     await page.screenshot({ path: join(dir, "reference-failure.png") });
@@ -276,6 +275,12 @@ async function capture(job) {
         [join(dir, "electron.png"), join(dir, "desktop.png")],
         join(dir, "electron-native"),
         2,
+        {
+          ...sceneOptions(scene, plans[i].theme, plans[i]),
+          hover: plans[i].hover,
+          extraRefControls: plans[i].extraRefControls,
+          hints: plans[i].hints,
+        },
       );
       if (report.auditStatus) process.exitCode = 2;
     }

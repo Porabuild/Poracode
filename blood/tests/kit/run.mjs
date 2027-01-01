@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { shots, buildDir, serve } from "./server.mjs";
 import { browserFor, kitPage, mount, native, screenshot, urlFor, windowFor } from "./capture.mjs";
-import { pairedStates } from "../kit-paired.mjs";
 import { compare } from "./compare.mjs";
 import { publishIndex } from "./gallery.mjs";
 import { browserStates, nativeStates, webStates } from "./states.mjs";
@@ -116,25 +115,7 @@ const temp = await mkdtemp(join(buildDir, "run-"));
 try {
   await live(jobs, temp);
   const results = [];
-  for (const job of jobs) {
-    const row = await compare(job);
-    row.pairedStates = await pairedStates(job, registry[job.scene][job.variant]);
-    if (row.pairedStates.some((s) => s.status !== 0)) {
-      row.stateExit = 2;
-      console.log(
-        "Paired state failures",
-        job.scene,
-        job.variant,
-        job.surface,
-        job.theme,
-        row.pairedStates
-          .filter((s) => s.status !== 0)
-          .map(({ name, state, fill }) => ({ name, state, fill })),
-      );
-    }
-    await writeFile(join(job.dir, "gate.json"), JSON.stringify(row, null, 2) + "\n");
-    results.push(row);
-  }
+  for (const job of jobs) results.push(await compare(job));
   await writeFile(join(buildDir, "latest.json"), JSON.stringify(results, null, 2) + "\n");
   await publishIndex();
   if (

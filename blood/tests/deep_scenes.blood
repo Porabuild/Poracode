@@ -2,6 +2,34 @@
 /// finished synchronization. No transport consumes this model's requests.
 namespace shell_desktop
 
+// Inspect the synchronized copy only. Never dispatch a request or run a
+// deferred follow-up while checking whether the initial action is safe.
+priv fn guard_pending(mut model:ui_app.Model, mut cmds:ui.Cmds<ui_app.Msg>) -> bool {
+    let pending=model.connection.take().is_some()
+    let queued=false
+    while !cmds.is_empty() {
+        let .Some(effect)=cmds.pop() else { break }
+        if effect is .Send {..} | .After {..} {queued=true}
+    }
+    pending || queued || model.projects.is_busy() || model.server_page.write.active
+}
+
+test "deep destructive guard detects a queued action and permits focus alone" {
+    let model=ui_app.new(.Desktop,true)
+    let cmds=ui.Cmds.new<ui_app.Msg>()
+    cmds.focus(ui.Id.none())
+    assert !guard_pending(mut model,mut cmds)
+    cmds.send(.ContextMenu(.Choose {id:"remove-project"}))
+    cmds.focus(ui.Id.none())
+    assert guard_pending(mut model,mut cmds)
+    assert cmds.is_empty()
+}
+
+priv fn report_guard(mut model:ui_app.Model, mut cmds:ui.Cmds<ui_app.Msg>) needs {std.sys.Stdio} {
+    let write=guard_pending(mut model,mut cmds)
+    std.sys.Stdio.eprintln(if write {"guard:write"} else {"guard:idle"})
+}
+
 fn prepare_deep(mut model:ui_app.Model, scene:str) needs { std.sys.Stdio } fails { Startup } {
     let cmds=ui.Cmds.new<ui_app.Msg>()
     if scene=="pr-review-submit" {
@@ -22,8 +50,8 @@ fn prepare_deep(mut model:ui_app.Model, scene:str) needs { std.sys.Stdio } fails
     if scene=="delete-mcp" {
         if model.server_page.write.active ||
             model.server_page.server_by_id(model.connection,"smoke-project","sample-documents").is_none() { fail .Bootstrap }
-        model.server_page_action(.Delete {scope:"smoke-project",server_id:"sample-documents"})
-        std.sys.Stdio.eprintln(if model.server_page.write.active {"guard:write"} else {"guard:idle"})
+        ui.App.on(mut model,.ServerPage(.Delete {scope:"smoke-project",server_id:"sample-documents"}),mut cmds)
+        report_guard(mut model,mut cmds)
         return
     }
     let project=model.selected_project.clone()
@@ -42,7 +70,7 @@ fn prepare_deep(mut model:ui_app.Model, scene:str) needs { std.sys.Stdio } fails
             ui.App.on(mut model,.ContextMenu(.Open {target:.Project {id:"smoke-project"},anchor,origin:ui.Id.none()}),mut cmds)
             if !model.context_menu_open() {fail .Bootstrap}
             ui.App.on(mut model,.ContextMenu(.Choose {id:"remove-project"}),mut cmds)
-            std.sys.Stdio.eprintln(if model.projects.is_busy() {"guard:write"} else {"guard:idle"})
+            report_guard(mut model,mut cmds)
         }
         "thread-context-menu-hover"=>ui.App.on(mut model,.ContextMenu(.Open {
             target:.Thread {id:"smoke-fork-source"},anchor,origin:ui.Id.none()}),mut cmds)

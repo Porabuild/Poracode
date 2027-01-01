@@ -20,9 +20,9 @@ function validate(metrics) {
   assert.ok(metrics.min_iou <= 1);
 }
 
-export function evaluateBudget(before, current) {
+export function evaluateBudget(before, current, clean = false) {
   validate(current);
-  if (!before) return { failures: ["unrecorded scene"], next: current };
+  if (!before) return { failures: clean ? [] : ["unrecorded scene"], next: current };
   validate(before);
   const next = {},
     failures = [];
@@ -40,11 +40,15 @@ export function evaluateBudget(before, current) {
 }
 
 // Unique context keys prevent one size, theme or backend from relaxing another.
-export async function sceneBudget(key, current, update = false, file = path) {
+export async function sceneBudget(
+  key,
+  current,
+  { update = false, clean = false, file = path } = {},
+) {
   assert.match(key, /^[a-z0-9-]+\/(dark|light)\/\d+x\d+\/[a-z0-9-]+$/u);
   const book = JSON.parse(await readFile(file, "utf8"));
   assert.equal(book.version, 1);
-  const result = evaluateBudget(book.scenes[key], current);
+  const result = evaluateBudget(book.scenes[key], current, clean);
   if (update && (!book.scenes[key] || !result.failures.length)) {
     book.scenes[key] = result.next;
     book.scenes = Object.fromEntries(

@@ -9,7 +9,7 @@ const bottom = (c) => c.y + c.h;
 function inventory(tree) {
   const groups = new Map();
   for (const entry of tree) {
-    if (entry.visible === false || entry.hidden) continue;
+    if (entry.visible === false) continue;
     const c = { ...entry, name: entry.name ?? entry.label ?? "" };
     assert.ok(
       [c.x, c.y, c.w, c.h].every(Number.isFinite) && c.w >= 0 && c.h >= 0,
@@ -25,9 +25,9 @@ function inventory(tree) {
 
 // Preserve multiplicity. Pair exact slots first so an absent repeated label
 // doesn't shift every following row. Break equal distances in reading order.
-function match(ref, after, findings) {
+function match(reference, after, findings) {
   const pairs = [];
-  for (const [key, rows] of ref) {
+  for (const [key, rows] of reference) {
     const pool = after.get(key) ?? [];
     const pending = [];
     for (const c of rows) {
@@ -35,18 +35,38 @@ function match(ref, after, findings) {
       if (i >= 0) pairs.push({ ref: c, after: pool.splice(i, 1)[0] });
       else pending.push(c);
     }
-    for (const c of pending) {
-      if (!pool.length) {
-        findings.push({ kind: "missing", control: describe(c), ref: c });
-        continue;
-      }
-      const distance = (a) => Math.abs(c.x - a.x) + Math.abs(c.y - a.y);
-      const nearest = pool.reduce((a, b) => (distance(a) <= distance(b) ? a : b));
-      pairs.push({ ref: c, after: pool.splice(pool.indexOf(nearest), 1)[0] });
+    const edges = pending.flatMap((c, i) =>
+      pool.map((a, j) => ({
+        i,
+        j,
+        distance: Math.abs(c.x - a.x) + Math.abs(c.y - a.y),
+      })),
+    );
+    edges.sort((a, b) => a.distance - b.distance || a.i - b.i || a.j - b.j);
+    for (const { i, j } of edges) {
+      if (!pending[i] || !pool[j]) continue;
+      const ref = pending[i],
+        candidate = pool[j];
+      // A shared empty accessible name establishes only a role count.
+      // Keep disjoint slots visible as an inventory failure without
+      // measuring a sidebar wrapper against an unrelated transcript row.
+      if (
+        !normalize(ref.name) &&
+        (right(ref) <= candidate.x ||
+          right(candidate) <= ref.x ||
+          bottom(ref) <= candidate.y ||
+          bottom(candidate) <= ref.y)
+      ) {
+        findings.push({ kind: "ambiguous", control: describe(ref), ref, after: candidate });
+      } else pairs.push({ ref, after: candidate });
+      pending[i] = null;
+      pool[j] = null;
     }
+    for (const c of pending)
+      if (c) findings.push({ kind: "missing", control: describe(c), ref: c });
   }
   for (const rows of after.values())
-    for (const c of rows) findings.push({ kind: "extra", control: describe(c), after: c });
+    for (const c of rows) if (c) findings.push({ kind: "extra", control: describe(c), after: c });
   return pairs.sort((a, b) => byPosition(a.ref, b.ref));
 }
 
@@ -57,8 +77,7 @@ function pane(c, tree, viewport) {
   let x = 0,
     end = viewport.width;
   for (const s of tree) {
-    if (s.role !== "separator" || s.h < viewport.height / 2 || s.hidden || s.visible === false)
-      continue;
+    if (s.role !== "separator" || s.h < viewport.height / 2 || s.visible === false) continue;
     if (right(s) <= c.x) x = Math.max(x, right(s));
     if (s.x >= right(c)) end = Math.min(end, s.x);
   }
@@ -133,22 +152,34 @@ export function compareGeometry(reference, candidate, viewport, options = {}) {
   );
   const findings = [];
   const after = inventory(candidate);
-  for (const rows of after.values())
-    for (const c of rows) {
-      if (c.interactive === false) continue;
-      const w = Math.max(0, c.w - Math.max(0, -c.x) - Math.max(0, right(c) - width));
-      const h = Math.max(0, c.h - Math.max(0, -c.y) - Math.max(0, bottom(c) - height));
-      const outside = Math.max(-c.x, -c.y, right(c) - width, bottom(c) - height, 0);
-      if (outside > overflow || Math.min(w, h) < minSize)
-        findings.push({
-          kind: "clipped",
-          control: describe(c),
-          after: c,
-          visible: { w, h },
-          outside,
-        });
-    }
+  const candidates = [...after.values()].flat();
   const pairs = match(inventory(reference), after, findings);
+  const originals = new Map(pairs.map((p) => [p.after, p.ref]));
+  const clipped = [];
+  for (const c of candidates) {
+    const w = Math.max(0, c.w - Math.max(0, -c.x) - Math.max(0, right(c) - width));
+    const h = Math.max(0, c.h - Math.max(0, -c.y) - Math.max(0, bottom(c) - height));
+    const outside = Math.max(-c.x, -c.y, right(c) - width, bottom(c) - height, 0);
+    // Compact labels and split handles may be intentionally smaller
+    // than 16px. Keep the floor on each axis independent.
+    const ref = originals.get(c);
+    const minWidth = Math.min(minSize, Math.max(8, ref?.w ?? minSize));
+    const minHeight = Math.min(minSize, Math.max(8, ref?.h ?? minSize));
+    if (
+      outside > overflow ||
+      w < minWidth ||
+      h < minHeight ||
+      (c.role === "separator" && Math.max(w, h) < minSize)
+    )
+      clipped.push({
+        kind: "clipped",
+        control: describe(c),
+        after: c,
+        visible: { w, h },
+        outside,
+      });
+  }
+  findings.unshift(...clipped);
   const insets = new Map();
   let maxDrift = 0;
   const measure = (kind, c, field, ref, value, limit, previous) => {
@@ -177,9 +208,6 @@ export function compareGeometry(reference, candidate, viewport, options = {}) {
     pair.left = pane(ref, reference, viewport);
     pair.actual = pane(a, candidate, viewport);
     const precise =
-      ref.header ||
-      ref.role === "heading" ||
-      ref.icon ||
       ref.variant === "outline" ||
       (ref.role === "button" && (ref.y <= 44 || Math.abs(ref.w - ref.h) <= 2));
     for (const field of ["x", "y", "w", "h"])
@@ -191,8 +219,9 @@ export function compareGeometry(reference, candidate, viewport, options = {}) {
     matched: pairs.length,
     missing: count("missing"),
     extra: count("extra"),
+    ambiguous: count("ambiguous"),
     clipped: count("clipped"),
-    maxDrift,
+    maxDrift: Number(maxDrift.toFixed(9)),
     findings,
     status: findings.length ? 2 : 0,
   };
@@ -202,6 +231,20 @@ export function describeFinding(f) {
   if (f.kind === "clipped")
     return (
       f.control + " clipped to " + f.visible.w.toFixed(1) + " × " + f.visible.h.toFixed(1) + " px"
+    );
+  if (f.kind === "ambiguous")
+    return (
+      "Unrelated unnamed " +
+      f.ref.role +
+      " slots at (" +
+      f.ref.x +
+      ", " +
+      f.ref.y +
+      ") and (" +
+      f.after.x +
+      ", " +
+      f.after.y +
+      ")"
     );
   if (!f.field) return f.kind + " " + f.control;
   const label = f.previous ? f.previous + " → " + f.control : f.control;

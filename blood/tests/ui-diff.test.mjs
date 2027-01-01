@@ -694,3 +694,76 @@ await test("unchanged pixels cannot hide clipped geometry or a missing accessibl
   assert.equal(result.geometry.clipped, 1);
   assert.equal(JSON.parse(await readFile(join(dir, "geometry.json"))).geometry.missing, 1);
 });
+
+await test("paired fill clips partial targets and returns a finding for an empty interior", async (t) => {
+  const { compareFill } = await import("./state-fill.mjs");
+  const { files, check } = await pair(t, 100, 60);
+  await check();
+  const rect = { x: -10, y: -10, w: 120, h: 80 };
+  assert.equal((await compareFill(files, [rect, rect], 1)).status, 0);
+  for (const off of [{ x: 110 }, { y: -100 }, { w: 0 }]) {
+    assert.deepEqual(await compareFill(files, [rect, { ...rect, ...off }], 1), {
+      status: 2,
+      reason: "Empty visible fill",
+      side: "blood",
+    });
+  }
+});
+await test("explicit hover and footer evidence works outside the gallery without sidecars", async (t) => {
+  const { files, dir, check } = await pair(t);
+  const target = { x: 20, y: 10, w: 30, h: 30, role: "button", label: "Add" };
+  await check();
+  const report = await inspectCapture(files, dir, 1, {
+    hover: { targets: [target, target], label: "Add" },
+    extraRefControls: [target],
+  });
+  assert.equal(report.fill.oklab_de, 0);
+  assert.equal(report.geometry.missing, 1);
+  assert.equal(report.status, 2);
+});
+
+await test("paired exceptions follow only the verified original gesture and a live Blood owner", async () => {
+  const { referenceNoop } = await import("./kit/paired.mjs");
+  const ref = { source: "ref", label: "Owner", status: 2, referenceIssue: "verified" };
+  const blood = { source: "blood", label: "Owner", status: 0, passed: 7, failed: [] };
+  for (const [code, state] of Object.entries({
+    HOVER_LIVENESS: "hover",
+    KEYBOARD_FOCUS_VISIBLE: "focus",
+    PRESS_LIVENESS: "pressed",
+    PRESS_DISTINCT_FROM_HOVER: "pressed",
+  })) {
+    const records = [{ ...ref, failed: [code] }, blood];
+    assert.equal(referenceNoop(records, "Owner", state), "verified");
+    assert.equal(referenceNoop(records, "Owner", "selected"), null);
+    assert.equal(referenceNoop(records, "Other", state), null);
+    assert.equal(referenceNoop([records[0], { ...blood, status: 2 }], "Owner", state), null);
+    assert.equal(
+      referenceNoop([{ ...records[0], referenceIssue: null }, blood], "Owner", state),
+      null,
+    );
+  }
+});
+
+await test("an inert sidebar under a modal cannot create 926px of checkbox drift", async (t) => {
+  const { files, dir, check } = await pair(t, 1280, 800);
+  const c = { role: "checkbox", label: "Select all servers", x: 337, y: 290, w: 16, h: 16 };
+  await check([c], [{ ...c, x: 333, y: 311 }]);
+  const { geometry } = await inspectCapture(files, dir, 1, { hints: { edge: 350, outlines: [] } });
+  assert.equal(geometry.maxDrift, 21);
+});
+
+await test("clean pristine frame is eligible without a baseline, but an empty hover fails closed", async (t) => {
+  const { files, dir, check } = await pair(t);
+  const target = { label: "Add", role: "button", x: 30, y: 20, w: 80, h: 32 };
+  await check([target], [target]);
+  const clean = await inspectCapture(files, dir, 1, {
+    budgetKey: "fresh-scene/dark/380x160/electron-native",
+  });
+  assert.equal(clean.status, 0);
+  assert.deepEqual(clean.budget.failures, []);
+  const hidden = await inspectCapture(files, dir, 1, {
+    hover: { label: "Add", targets: [target, { ...target, x: 390 }] },
+  });
+  assert.equal(hidden.status, 2);
+  assert.equal(hidden.fill.reason, "Empty visible fill");
+});

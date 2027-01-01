@@ -184,7 +184,7 @@ def main():
         import kit_gate
         if full_kit and set(KIT_SCENES) != set(kit_gate.SCENES):
             parser.error("Incomplete kit. Select one registered scene for a focused run.")
-        kit_build.ensure(guard=args.guard_kit or full_kit)
+        kit_build.ensure(target="native" if args.surface == ["electron"] else "all", guard=args.guard_kit or full_kit)
         request = dict(scenes=args.scene, variants=args.variant, themes=args.theme, sizes=args.size,
                        surfaces=args.surface or KIT_SURFACES,
                        backends=args.backend or ["webgpu", "canvas"])
@@ -202,9 +202,7 @@ def main():
     OUT.mkdir(exist_ok=True, parents=True)
     if not args.browser_only:
         import kit_build
-        kit_build.ensure_pages()
-        if args.deep or args.verify_live_chrome:
-            visual_fixture.ensure_deep()
+        kit_build.ensure_pages(deep=args.deep or args.verify_live_chrome)
     env = dict(os.environ, PORACODE_TELEMETRY_ENABLED="0", DO_NOT_TRACK="1",
                PORACODE_DISABLE_USAGE_COLLECTION="1", PORACODE_DEV_AGENT_STATUS_SEED="")
     env["PORACODE_VISUAL_DEEP"] = "1" if args.deep else "0"
@@ -232,7 +230,7 @@ def main():
             {"kind": agent, "installed": True, "version": "1.0.0"}
         ]}))
         env.update(PORACODE_SMOKE_ROOT=str(root), PORACODE_DEV_AGENT_STATUS_SEED=str(seed),
-                   BLOOD_DB=str(base / "db"), PORACODE_BASE_DIR=str(base / "tmp/data"))
+                   PORACODE_BASE_DIR=str(base / "tmp/data"))
         visual_fixture.seed(profile,env,any(scene in args.scene for scene in ("tools","tools-add","tools-servers")),"workflow" in args.scene,any(scene in args.scene for scene in ("draft-servers","settings-mcp","settings-mcp-import","project-mcp","delete-mcp","mcp-editor-narrow","mcp-editor-scope","mcp-editor-env")),archived="settings-archived" in args.scene,prompts="prompt-rail" in args.scene)
         if "delete-automation" in args.scene:
             visual_fixture.seed_automation(profile)
