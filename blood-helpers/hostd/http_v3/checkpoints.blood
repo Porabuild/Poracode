@@ -36,7 +36,7 @@ priv fn checkpoint_records(raw: str, thread: str) -> hostdb.J {
 priv fn checkpoint_changes(diff: str) -> hostdb.J {
     let files = hostdb.J.array()
     for line in diff.split("\n") {
-        let fields = line.split("\t")
+        let fields = line.replace("\r", "").replace("\\", "/").split("\t")
         if fields.len() < 2 { continue }
         let row = hostdb.record([("status", .string(fields[0])), ("path", .string(fields[fields.len() - 1]))])
         if fields.len() == 3 { row.set_text("oldPath", fields[1]) }
@@ -46,19 +46,23 @@ priv fn checkpoint_changes(diff: str) -> hostdb.J {
 }
 
 priv fn checkpoint_call(ctx: ServerContext, method: str, payload: hostdb.J)
-    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative } {
-    let location = workspace_location(ctx, payload)?
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative } {
+    let location = payload.copy_at("projectLocation")
+    let key = hostd_core.canonicalize_path(location.text_at("path")) ?? location.text_at("path")
     let thread = payload.text_at("threadId")
     let item = payload.text_at("checkpointItemId")
     let prefix = checkpoint_segment(thread)
     let request = hostdb.record([("projectLocation", location), ("prefix", .Str(prefix.clone()))])
-    let busy = ctx.checkpoint_busy.with_mutex { mut flag => {
-        if flag { return true }
-        flag = true
-        false
-    } }
-    if busy { return .Err(hostd_repositories.domain_err(409, "checkpoint_busy", "Another checkpoint is in progress.")) }
-    defer ctx.checkpoint_busy.with_mutex { mut flag => { flag = false } }
+    let writing = method != "listFileCheckpoints"
+    if writing {
+        while !(ctx.checkpoint_writers.with_mutex { mut active => active.insert(key.clone()) }) {
+            if ctx.shutdown.with_mutex({ mut stop => stop }) { return .Err(bridge_failure("Host is stopping.")) }
+            let _ = hostd_core.SignalNative.wait(4)
+        }
+    }
+    defer {
+        if writing { ctx.checkpoint_writers.with_mutex { mut active => { let _ = active.remove(key) } } }
+    }
     let base = hostdb.J.object()
     if method != "createFileCheckpoint" {
         let text = hostd_repositories.call_owner(ctx.removals, "checkpointList", request)?
@@ -79,7 +83,16 @@ priv fn checkpoint_call(ctx: ServerContext, method: str, payload: hostdb.J)
         if !verified.same(base.copy_at("commit")) { return .Err(bridge_failure("Checkpoint changed.")) }
         // Preserve untracked files if Git cannot read the checkpoint tree.
         // Clean after restore while newly restored paths are in the index.
-        let _ = hostd_repositories.call_owner(ctx.removals, if nested { "checkpointFolder" } else { "checkpointRestore" }, request)?
+        let restore = "checkpointRestore"
+        if nested {
+            let conflicts = hostd_repositories.call_owner(ctx.removals, "checkpointConflicts", request)?
+            if conflicts.as_str() != .Some("") {
+                let _ = hostd_repositories.call_owner(ctx.removals, "checkpointClearConflicts", request)?
+            }
+            let saved = hostd_repositories.call_owner(ctx.removals, "checkpointTree", request)?
+            restore = if saved.as_str() == .Some("") { "checkpointEmpty" } else { "checkpointFolder" }
+        }
+        let _ = hostd_repositories.call_owner(ctx.removals, restore, request)?
         let _ = hostd_repositories.call_owner(ctx.removals, "checkpointClean", request)?
         if hostd_repositories.call_owner(ctx.removals, "checkpointHead", request).is_ok() {
             let _ = hostd_repositories.call_owner(ctx.removals, if nested { "checkpointUnstage" } else { "checkpointReset" }, request)?
@@ -103,4 +116,11 @@ priv fn checkpoint_call(ctx: ServerContext, method: str, payload: hostdb.J)
     request.set_text("message", "Poracode checkpoint\n\n${meta.serde()}\n")
     meta.set("commit", hostd_repositories.call_owner(ctx.removals, "checkpointWrite", request)?)
     .Ok(hostdb.record([("checkpoint", meta)]))
+}
+
+test "checkpoint changes strip Windows record separators and normalize renamed paths" {
+    let changes = checkpoint_changes("R100\told\\name\tnew\\name\r\nM\tsrc\\file\r\n")
+    let .Some(rows) = changes.as_array() else { assert false; return }
+    assert rows.len() == 2 && rows[0].is_text("oldPath", "old/name") && rows[0].is_text("path", "new/name")
+    assert rows[1].is_text("path", "src/file") && rows[1].is_text("status", "M")
 }

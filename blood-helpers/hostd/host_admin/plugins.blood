@@ -24,7 +24,7 @@ pub fn validate_catalog_source(source: hostdb.J) -> Result<(), str> {
 priv fn host_supported(plugin: hostdb.J) -> bool {
     let platforms = plugin.copy_at("poracode").copy_at("platforms")
     if platforms.is_null() { return true }
-    let platform = if std.os.target() is .Windows { "win32" } else if std.os.target() is .MacOs { "darwin" } else { "linux" }
+    let platform = hostd_core.platform_name()
     for value in platforms.as_array() ?? [] { if value.as_str() == .Some(platform) { return true } }
     false
 }
@@ -162,10 +162,26 @@ priv fn handle_plugins(svc: HostAdminService, action: str, command: hostdb.J) ->
         inspect.set_text("action", "inspect")
         inspection = call_supervisor(svc, "pluginCatalog", inspect)?.copy_at("inspection")
         if !inspection.is_text("digest", digest) { return .Err("Catalog package changed since inspection. Run package inspect again.") }
+        if !inspection.copy_at("plugin").is_text("name", name) || !host_supported(inspection.copy_at("plugin")) {
+            return .Err("This plugin does not support the selected host OS.")
+        }
         request.set_text("reviewDigest", digest)
     }
     let result = call_supervisor(svc, "pluginCatalog", request)?
-    if !inspection.is_null() { result.set("inspection", inspection.clone()) }
+    if action == "catalogs-inspect" {
+        let found = for row in result.array_at("catalogs") ?? [] {
+            if row.same_as("id", command, "catalogId") { break true }
+        } else { false }
+        if !found { return .Err("Plugin catalog was not found.") }
+    }
+    if !inspection.is_null() {
+        let confirmed = for row in result.array_at("installations") ?? [] {
+            if row.is_text("pluginName", name) && row.is_text("entryName", name) &&
+                row.same_as("catalogId", request, "catalogId") && row.same_as("digest", request, "reviewDigest") { break true }
+        } else { false }
+        if !confirmed { return .Err("The supervisor did not confirm the reviewed package; inspect plugins list before retrying.") }
+        result.set("inspection", inspection.clone())
+    }
     if action == "plugin-enabled" {
         let .Some(enabled) = command.bool_at("enabled") else { return .Err("Missing enabled boolean.") }
         let inventory = call_supervisor(svc, "listPlugins", hostdb.J.object())?
@@ -177,8 +193,12 @@ priv fn handle_plugins(svc: HostAdminService, action: str, command: hostdb.J) ->
         }
         if enabled && !host_supported(plugin) { return .Err("This plugin does not support the selected host OS.") }
         update_policy(svc, name, action, plugin, enabled)?
-    } else if action == "package-remove" || !inspection.is_null() {
+    } else if action == "package-remove" || action == "package-install" {
         update_policy(svc, name, action, inspection.copy_at("plugin"), false)?
     }
-    .Ok(admin_catalog(command, result, read_settings_doc(svc.settings, svc.db)?))
+    let output = admin_catalog(command, result, read_settings_doc(svc.settings, svc.db)?)
+    if action == "plugin-enabled" {
+        output.set("pluginState", hostdb.record([("pluginName", .Str(name)), ("enabled", command.copy_at("enabled"))]))
+    }
+    .Ok(output)
 }

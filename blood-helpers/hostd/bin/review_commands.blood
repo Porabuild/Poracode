@@ -22,7 +22,9 @@ priv fn review_command(request: hostdb.J) -> Result<Vec<str>, hostd_repositories
         "list" => {
             let state = request.text_at("state")
             if state != "open" && state != "all" && state != "closed" && state != "merged" { return .Err(invalid("Invalid pull request state.")) }
-            .Ok(["pr", "list", "--repo", target, "--state", state, "--limit", "100", "--json", fields])
+            let args: Vec<str> = ["pr", "list", "--repo", target, "--state", state.clone(), "--limit", "100", "--json", fields]
+            if state == "closed" { args.push("--search"); args.push("is:unmerged") }
+            .Ok(args)
         },
         "details" => .Ok(["pr", "view", "$n", "--repo", target, "--json",
             "$fields,body,changedFiles,createdAt,mergedAt,mergedBy,closedAt,commits,comments,reviews"]),
@@ -47,4 +49,19 @@ priv fn review_command(request: hostdb.J) -> Result<Vec<str>, hostd_repositories
         },
         _ => .Err(invalid("Unknown review request.")),
     }
+}
+
+priv fn review_error(message: str) -> hostd_repositories.DomainError {
+    let lower = std.text.ascii_lower_str(message)
+    let text = if lower.contains("gh auth login") || lower.contains("not logged in") || lower.contains("not authenticated") {
+        "GitHub CLI is not authenticated. Run \"gh auth login\" in the terminal."
+    } else { supervisor_host_workspace.redact_git_error(message) }
+    hostd_repositories.domain_err(502, "github_request_failed", text)
+}
+
+test "GitHub unavailable and hard request failures are distinct" {
+    let auth = review_error("please run gh auth login")
+    assert auth.status == 502 && auth.code == "github_request_failed" && auth.message.contains("not authenticated")
+    let failed_request = review_error("offline")
+    assert failed_request.status == 502 && failed_request.code == "github_request_failed" && failed_request.message == "offline"
 }

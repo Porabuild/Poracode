@@ -50,10 +50,13 @@ priv struct Session {
     pending: streams.LineBuffer = streams.LineBuffer.new(4194304)
     tail: Vec<u8> = []
     input: Vec<u8> = []
-    acknowledge: bool = false
+    ack_until: u64 = 0
+    steering_prompt: hostdb.J = .Null
+    held: Vec<str> = []
     sent: u64 = 0
     resumed: bool = false
     working: bool = false
+    interrupting: bool = false
     active_turn: str = ""
     followups: Vec<hostdb.J> = []
     followups_paused: bool = false
@@ -109,6 +112,10 @@ priv fn spawn_pipe(
     .Ok(())
 }
 
+priv fn awaiting_write(s: Session) -> bool {
+    s.ack_until != 0 && !s.input.is_empty() && s.sent < s.ack_until
+}
+
 priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>) -> Result<Vec<str>, str>
     needs { provider_child.Native, std.sys.ProcSys, std.sys.Process } {
     if session.sent < session.input.len() {
@@ -128,6 +135,8 @@ priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>)
         }
     }
     let _ = pipe.process.read_available(true, mut scratch[0..65536]) catch { std.sys.IoError { .. } => 0u64 }
+    if awaiting_write(session) { return .Ok([]) }
+    if !session.held.is_empty() { return .Ok(std.mem.replace(mut session.held, [])) }
     let n = pipe.process.read_available(false, mut scratch[0..65536]) catch {
         std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => 0u64,
         _ => return .Err("Read failed."),
@@ -335,13 +344,16 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
                 svc.cancel_steer(session.thread, "poracode-steer-${session.steer_ticket}")
                 uncertain_steer(ctx, session.steer_ticket)
                 session.steer_ticket = 0
+                session.steering_item = ""
+                session.steering_prompt = .Null
+                drain_follow_up(ctx, mut session, mut svc)
             }
             let keep = session.deadline == 0 || now < session.deadline
             if keep {
                 let sending = !session.input.is_empty()
                 let result = service_pipe(mut pipe, mut session, mut owner.scratch)
-                if session.acknowledge && sending && session.input.is_empty() && svc.active_generation(session.thread) is .Some(gen) {
-                    session.acknowledge = false
+                if session.ack_until != 0 && sending && !awaiting_write(session) && svc.active_generation(session.thread) is .Some(gen) {
+                    session.ack_until = 0
                     if svc.ack_outbound_write(session.thread, gen) is .Err(_) { keep = false }
                 }
                 if session.structured && !session.started && session.immediate {
@@ -351,6 +363,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
                     .Err(_) => { keep = false },
                     .Ok(lines) => {
                         for line in lines {
+                            if session.ack_until != 0 { session.held.push(line.clone()); continue }
                             progress = true
                             if session.one_shot {
                                 helper_finished(ctx, mut owner, mut session, line)

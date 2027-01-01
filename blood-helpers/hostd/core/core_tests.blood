@@ -161,3 +161,26 @@ test "log_file writes ISO-8601 UTC lines, redacts bearer tokens, rotates, and de
     disabled.info("ignored safely")
     }
 }
+
+test "canonical opens reject ambiguous components and stat needs a full record" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, FsNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-stat-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Some(dir) = canonicalize_path(tmp.path()) else { assert false; return }
+        let path = std.path.join_in(std.path.host_flavor(), dir, "test")
+        let fd = FsNative.open_nofollow(std.bytes.of_str(path), OPEN_WRITE | OPEN_CREATE_EXCL | OPEN_CANONICAL | OPEN_OWNER_EXEC)
+        assert fd >= 0
+        defer { let _ = FsNative.close(fd) }
+        let short = Vec.filled<u8>(55, 37)
+        assert FsNative.stat(std.bytes.of_str(path), 1, mut short.items.slice_mut(0, 55)) == -1
+        assert FsNative.fstat(fd, mut short.items.slice_mut(0, 55)) == -1
+        for b in short { assert b == 37 }
+        if !(std.os.target() is .Windows) {
+            let .Some(info) = fstat_info(fd) else { assert false; return }
+            assert info.executable == 64
+            for suffix in ["/.", "/..", "/", "//test", "/./test", "/../test"] {
+                assert FsNative.open_nofollow(std.bytes.of_str("$dir$suffix"), OPEN_READ | OPEN_CANONICAL) < 0
+            }
+        }
+    }
+}

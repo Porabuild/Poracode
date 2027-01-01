@@ -4,6 +4,12 @@ priv fn send_input(mut session: Session, mut svc: supervisor_host_providers.Thre
     -> Result<(), hostd_repositories.DomainError> needs { std.sys.Random, oscrypto.Native, std.sys.Clock } {
     if data.is_empty() { return .Err(invalid("Input must not be empty.")) }
     if data.len() > supervisor_host_core.MAX_EXECD_INPUT_CHUNK_BYTES { return .Err(invalid("Input exceeds the chunk limit.")) }
+    if session.structured && session.working { return .Err(invalid("A turn is already running.")) }
+    // Leave room for escaped prompt text (also displayText on MSP) and
+    // protocol envelopes before advancing the provider state machine.
+    if session.structured && session.input.len() + 12 * data.len() + 65536 > 4194304 {
+        return .Err(failed("Terminal input queue is full."))
+    }
     let frame = if session.sidecar {
         let .Some(turn) = oscrypto.uuid() else { return .Err(failed("Turn unavailable.")) }
         session.active_turn = turn
@@ -19,13 +25,13 @@ priv fn send_input(mut session: Session, mut svc: supervisor_host_providers.Thre
         let encoded = std.enc.base64_str(std.bytes.of_str(data), .Standard)
         "{\"type\":\"input\",\"data\":\"$encoded\"}"
     }
+    if !queue_frame(mut session, frame) { return .Err(failed("Terminal input queue is full.")) }
     if session.structured {
         session.turn += 1
         session.emitted = false
-        session.acknowledge = !session.sidecar
+        if !session.sidecar { session.ack_until = session.input.len() }
+        session.working = true
     }
-    if !queue_frame(mut session, frame) { return .Err(failed("Terminal input queue is full.")) }
-    if session.structured { session.working = true }
     .Ok(())
 }
 
@@ -99,6 +105,15 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
         "editQueuedThreadFollowUp" | "reorderQueuedThreadFollowUp" | "steerQueuedThreadFollowUp" =>
             return follow_up(ctx, mut s, mut svc, job),
         "interruptThread" => {
+            pause_for_stop(ctx, mut s)
+            if s.steer_ticket != 0 {
+                svc.cancel_steer(tid, "poracode-steer-${s.steer_ticket}")
+                uncertain_steer(ctx, s.steer_ticket)
+                s.steer_ticket = 0
+                s.steering_prompt = .Null
+                s.steering_item = ""
+            }
+            if s.interrupting { return .Ok(.Some(.Null)) }
             if s.sidecar {
                 if !queue_frame(mut s, supervisor_host_providers.sidecar_stop(s.instance, false)) { return .Err(failed("Input queue full.")) }
             } else if svc.active_generation(tid) is .Some(gen) {
@@ -108,6 +123,7 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
                     .Err(e) => return .Err(invalid(e.message)),
                 }
             } else { send_input(mut s, mut svc, "\u{3}")? }
+            if s.structured && s.working { s.interrupting = true }
         },
         "readTerminalScrollback" | "readTerminalSnapshot" => {
             let data = std.text.from_utf8_lossy(s.tail)
@@ -121,6 +137,7 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
             if !s.started || (s.structured && job.procedure == "writeTerminal") { return .Err(invalid("Session not ready.")) }
             let data = job.payload.owned_at("prompt") ?? job.payload.owned_at("data") ?? job.payload.owned_at("input") ?? job.payload.owned_at("text") ?? ""
             send_input(mut s, mut svc, data)?
+            if s.structured { let _ = publish_status(ctx, tid, "working", .None) }
         },
     }
     .Ok(.Some(.Null))

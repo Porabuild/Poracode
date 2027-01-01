@@ -12,18 +12,18 @@ priv fn bridge_failure(msg: str) -> hostd_repositories.DomainError {
     hostd_repositories.domain_err(502, "supervisor_bridge_error", msg)
 }
 
-priv fn workspace_location(ctx: ServerContext, payload: hostdb.J)
+priv fn workspace_location(ctx: ServerContext, payload: hostdb.J, include_home: bool)
     -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative } {
     let loc = payload.copy_at("projectLocation")
     if !loc.is_object() || loc.is_text("kind", "wsl") { return .Err(procedure_invalid()) }
-    match (ctx.db.with_mutex { mut db => hostd_media.authorize_location(db, loc, false) }) {
+    match (ctx.db.with_mutex { mut db => hostd_media.authorize_location(db, loc, include_home) }) {
         .Ok(v) => .Ok(v),
         .Err(e) => .Err(hostd_repositories.domain_err(e.status, e.code, e.message)),
     }
 }
 
 priv fn editor_relative(raw: str) -> Result<str, hostd_repositories.DomainError> {
-    if raw.contains("\0") || raw.len() > 4096 || raw.contains(":") { return .Err(procedure_invalid()) }
+    if raw.contains("\0") || raw.len() > 4096 || (std.os.target() is .Windows && raw.contains(":")) { return .Err(procedure_invalid()) }
     let path = ""
     for part in raw.replace("\\", "/").split("/") {
         if part.is_empty() || part == "." { continue }
@@ -116,8 +116,8 @@ priv fn editor_file(root: str, rel: str, payload: hostdb.J, write: bool)
 }
 
 priv fn editor_call(ctx: ServerContext, payload: hostdb.J, write: bool)
-    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative } {
-    let loc = workspace_location(ctx, payload)?
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostd_core.FsNative } {
+    let loc = payload.copy_at("projectLocation")
     let .Some(root) = hostd_core.canonicalize_path(loc.text_at("path")) else { return .Err(bridge_failure("Failed to resolve project root.")) }
     let rel = editor_relative(payload.text_at("path"))?
     if rel.is_empty() { return .Err(procedure_invalid()) }
@@ -125,9 +125,10 @@ priv fn editor_call(ctx: ServerContext, payload: hostdb.J, write: bool)
 }
 
 priv fn tree_call(ctx: ServerContext, payload: hostdb.J) -> Result<hostdb.J, hostd_repositories.DomainError>
-    needs { hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative } {
-    let loc = workspace_location(ctx, payload)?
+    needs { std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
+    let loc = payload.copy_at("projectLocation")
     let dir = editor_relative(payload.text_at("directoryPath"))?
+    if dir.contains(":") && !(std.os.target() is .Windows) { return posix_directory(loc, dir) }
     let request = hostdb.record([("projectLocation", loc), ("directoryPath", .Str(dir.clone()))])
     let entries = hostd_repositories.call_owner(ctx.removals, "listProjectTree", request)?
     .Ok(hostdb.record([("directoryPath", .Str(dir)), ("entries", entries)]))
@@ -136,7 +137,7 @@ priv fn tree_call(ctx: ServerContext, payload: hostdb.J) -> Result<hostdb.J, hos
 // File tabs use a single bounded request to detect edits from tools that
 // preserve the original modification time. Hash the decoded editor content.
 priv fn editor_revisions(ctx: ServerContext, payload: hostdb.J, batch: hostdb.J)
-    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative, oscrypto.Native } {
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostd_core.FsNative, oscrypto.Native } {
     let bad = hostd_repositories.domain_err(400, "invalid_request", "Invalid file revision batch.")
     let .Some(paths) = batch.array_at("paths") else { return .Err(bad) }
     if batch.unsigned_at("version") != .Some(1) || paths.is_empty() || paths.len() > 32 { return .Err(bad) }
@@ -146,14 +147,51 @@ priv fn editor_revisions(ctx: ServerContext, payload: hostdb.J, batch: hostdb.J)
             path.contains(":") || path.contains("\0") || hostd_core.has_parent_segment(path) { return .Err(bad) }
     }
     let revisions = hostdb.J.array()
-    let query = payload.clone()
+    let loc = payload.copy_at("projectLocation")
+    let .Some(root) = hostd_core.canonicalize_path(loc.text_at("path")) else { return .Err(bridge_failure("Failed to resolve project root.")) }
     for raw in paths {
-        query.set("path", raw.clone())
-        let .Ok(read) = editor_call(ctx, query, false) else { revisions.push(.Null); continue }
+        let rel = editor_relative(raw.as_str() ?? "")?
+        let .Ok(read) = ctx.editor_lock.with_mutex { mut _guard => editor_file(root, rel, payload, false) } else { revisions.push(.Null); continue }
         let .Some(content) = read.str_at("content") else { revisions.push(.Null); continue }
         let .Some(hash) = oscrypto.sha256(std.bytes.of_str(content)) else { return .Err(bridge_failure("Cannot calculate file revision.")) }
         revisions.push(hostdb.record([("path", raw.clone()), ("modifiedAtMs", read.copy_at("modifiedAtMs")),
             ("sha256", .Str(std.enc.hex_str(hash)))]))
     }
     .Ok(hostdb.record([("version", .Int(1)), ("revisions", revisions)]))
+}
+
+// listTree accepts only portable components. Do not retry an arbitrary
+// helper error with a less restrictive path policy.
+priv fn posix_directory(location: hostdb.J, dir: str)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostd_core.FsNative } {
+    let bad = bridge_failure("Cannot read project directory.")
+    let .Some(root) = hostd_core.canonicalize_path(location.text_at("path")) else { return .Err(bad) }
+    let lexical = std.path.join_in(std.path.host_flavor(), root, dir)
+    let .Some(path) = hostd_core.canonicalize_path(lexical) else { return .Err(bad) }
+    if !hostd_core.is_contained_path(root, path) { return .Err(bridge_failure("Path escapes the project root.")) }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ | hostd_core.OPEN_CANONICAL)
+    if fd < 0 { return .Err(bad) }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let buf = Vec.filled<u8>(1048576, 0)
+    let size = hostd_core.FsNative.list_dir(fd, mut buf.items.slice_mut(0, 1048576))
+    if size < 0 { return .Err(bad) }
+    let rows: Vec<hostdb.J> = []
+    let i: u64 = 0
+    while i < size.to_u64() {
+        let kind = buf[i]
+        i += 1
+        let start = i
+        while i < size.to_u64() && buf[i] != 0 { i += 1 }
+        let name = std.text.from_utf8_lossy(buf[start..i])
+        i += 1
+        let entry = hostdb.record([("path", .Str("$dir/$name")), ("name", .Str(name)),
+            ("type", .Str(if kind == 1 { "file" } else { "directory" }))])
+        if kind != 1 { entry.set("hasChildren", .Bool(kind == 3)) }
+        rows.push(move entry)
+    }
+    rows.sort_by { a, b =>
+        if a.same_as("type", b, "type") { std.text.cmp(std.text.ascii_lower_str(a.text_at("name")), std.text.ascii_lower_str(b.text_at("name"))) }
+        else { std.text.cmp(a.text_at("type"), b.text_at("type")) }
+    }
+    .Ok(hostdb.record([("directoryPath", .string(dir)), ("entries", .Arr(rows))]))
 }

@@ -138,7 +138,7 @@ priv fn start_session(
         }
         session.immediate = !node && init.is_none()
         if node { let _ = queue_frame(mut session, supervisor_host_providers.sidecar_hello(svc.runtime.config.client_version)) }
-        if init is .Some(line) { session.acknowledge = true; let _ = queue_frame(mut session, line) }
+        if init is .Some(line) { if !queue_frame(mut session, line) { return .Err(failed("Input queue full.")) }; session.ack_until = session.input.len() }
     } else {
         let .Some(journal) = recovery.recovery else { return .Err(failed("PTY executor unavailable.")) }
         let env: Map<str, str> = Map.new()

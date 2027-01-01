@@ -74,7 +74,6 @@ priv fn dispatch_v3_supervisor_routes(
     }
     let proc_call = method == "procedure"
     if proc_call { method = body.owned_at("procedure") ?? "" }
-    if proc_call && method == "gitListPrs" { method = "ghListPrs" }
     let scope = if proc_call {
         procedure_scope(method)
     } else if is_command || method == "startThread" || (thread_operation(path) is .Some((_, op)) && !op.starts_with("terminal/")) { "session:operate" }
@@ -99,22 +98,30 @@ priv fn dispatch_v3_supervisor_routes(
         let .Some(schema) = hostdb.read_json(raw) else { return .Some(domain_err_response(procedure_invalid(), req.keep_alive)) }
         let .Some(valid) = domain_checked(schema, schema, payload) else { return .Some(domain_err_response(procedure_invalid(), req.keep_alive)) }
         payload = valid
-        if method == "pluginCatalog" && !hostd_transport.has_scope(scopes, "projects:manage") {
-            if payload.is_text("action", "add") && payload.copy_at("source").is_text("type", "local") {
+        let manage = hostd_transport.has_scope(scopes, "projects:manage")
+        if method == "pluginCatalog" {
+            if !manage && payload.is_text("action", "add") && payload.copy_at("source").is_text("type", "local") {
                 return .Some(hostd_transport.error_response(403, "plugin_catalog_local_source_forbidden",
                     "Adding a local plugin marketplace requires projects:manage scope.", req.keep_alive))
             }
             let target = payload.copy_at("target")
             if target.owned_at("projectFsPath") is .Some(requested_path) {
                 let loc = hostd_repositories.derive_location(requested_path, std.os.target() is .Windows)
-                if (ctx.db.with_mutex { mut db => hostd_media.authorize_location(db, loc, false) }) is .Err(_) {
-                    return .Some(hostd_transport.error_response(403, "project_location_not_registered",
-                        "Project location is not registered on this desktop.", req.keep_alive))
+                let authorized = if manage { requested_path.clone() } else {
+                    let .Ok(stored) = ctx.db.with_mutex { mut db => hostd_media.authorize_location(db, loc, false) } else {
+                        return .Some(hostd_transport.error_response(403, "project_location_not_registered",
+                            "Project location is not registered on this desktop.", req.keep_alive))
+                    }
+                    stored.text_at("path")
                 }
+                let .Some(real) = hostd_core.canonicalize_path(authorized) else { return .Some(domain_err_response(procedure_invalid(), req.keep_alive)) }
+                target.set_text("projectFsPath", real)
+                payload.set("target", target)
             }
         }
         if payload.has("projectLocation") && !payload.copy_at("projectLocation").is_null() {
-            match workspace_location(ctx, payload) {
+            let include_home = scope != "session:read" || method == "listPlugins" || method == "refreshPlugins" || manage
+            match workspace_location(ctx, payload, include_home) {
                 .Ok(loc) => payload.set("projectLocation", loc),
                 .Err(err) => return .Some(domain_err_response(err, req.keep_alive)),
             }

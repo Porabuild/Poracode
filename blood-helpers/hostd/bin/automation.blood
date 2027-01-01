@@ -82,10 +82,11 @@ priv fn launch_automation(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mu
         let key = "session:$tid"
         if owner.sessions.remove(key) is .Some(active) {
             defer owner.sessions.insert(key, move active)
-            if !active.agent || !active.started || active.closing || !active.schedule_run.is_empty() {
+            if !active.agent || !active.started || active.working || active.closing || !active.schedule_run.is_empty() {
                 return .Err(invalid("Thread is not available."))
             }
             send_input(mut active, mut svc, job.payload.text_at("prompt"))?
+            if active.structured { let _ = publish_status(ctx, tid, "working", .None) }
             active.schedule_run = job.schedule_run.clone()
             return .Ok(())
         }

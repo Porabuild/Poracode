@@ -4,7 +4,7 @@ namespace hostd_bin
 // block the supervisor that pumps PTYs and acknowledges turn controls.
 priv fn plugin_loop(move ctx: hostd_http_v3.ServerContext, bundled: str)
     needs { std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative,
-        hostd_device_workspace.DeviceNative, oscrypto.Native } {
+        hostd_device_workspace.DeviceNative, oscrypto.Digests, oscrypto.Native } {
     defer hostd_http_v3.ServerContext.release(move ctx)
     while !(ctx.shutdown.with_mutex { mut flag => flag }) {
         let next: Option<hostd_repositories.SupervisorRequest> = ctx.removals.with_mutex { mut state => {
@@ -25,7 +25,10 @@ priv fn plugin_loop(move ctx: hostd_http_v3.ServerContext, bundled: str)
     }
 }
 
-priv fn plugin_join(root: str, rel: str) -> str { std.path.join_in(std.path.host_flavor(), root, rel) }
+priv fn plugin_join(root: str, rel: str) -> str {
+    let native = if std.os.target() is .Windows { rel.replace("/", "\\") } else { rel.clone() }
+    std.path.join_in(std.path.host_flavor(), root, native)
+}
 
 priv fn plugin_names(dir: str) -> Vec<str> needs { std.sys.Fs, hostd_core.FsNative } {
     let .Ok(.Some(st)) = hostd_core.lstat_info(dir) else { return [] }
@@ -80,7 +83,7 @@ priv fn load_plugin(dir: str, source: str, installing: bool) -> Option<hostdb.J>
     for folder in plugin_names(skill_dir) {
         let path = plugin_join(skill_dir, folder)
         if hostd_core.canonicalize_path(path) is .Some(real) && hostd_core.is_contained_path(root, real)
-            && package_file(root, "skills/$folder/SKILL.md", 1048576).is_some() {
+            && skill_present(real) {
             skills.push(hostdb.record([("folder", .string(folder)), ("path", .Str(real))]))
         }
     }
@@ -107,8 +110,15 @@ priv fn load_plugin(dir: str, source: str, installing: bool) -> Option<hostdb.J>
         ("manifest", manifest), ("poracode", ext), ("skills", skills), ("mcpServers", servers), ("diagnostics", hostdb.J.array())]))
 }
 
-priv fn scan_plugins(root: str, bundled: str, project: str) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostd_core.FsNative } {
+priv fn skill_present(dir: str) -> bool needs { hostd_core.FsNative } {
+    let path = plugin_join(dir, "SKILL.md")
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ | hostd_core.OPEN_CANONICAL)
+    if fd < 0 { return false }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    hostd_core.fstat_info(fd) is .Some(st) && st.is_file() && st.size <= 1048576
+}
+
+priv fn plugin_dirs(root: str, bundled: str, project: str) -> Vec<(str, str)> needs { hostd_core.FsNative } {
     let user = plugin_join(root, "plugins")
     let dirs: Vec<(str, str)> = []
     if !bundled.is_empty() { dirs.push((bundled.clone(), "bundled")) }
@@ -116,6 +126,26 @@ priv fn scan_plugins(root: str, bundled: str, project: str) -> Result<hostdb.J, 
     if !project.is_empty() && hostd_core.canonicalize_path(project) is .Some(base)
         && hostd_core.canonicalize_path(plugin_join(project, ".poracode/plugins")) is .Some(dir)
         && hostd_core.is_contained_path(base, dir) { dirs.push((dir, "project")) }
+    dirs
+}
+
+priv fn find_plugin(dir: str, name: str) -> Option<str> needs { std.sys.Fs, hostd_core.FsNative } {
+    if dir.is_empty() || !hostd_admin.is_valid_plugin_name(name) { return .None }
+    let direct = plugin_join(dir, name)
+    if hostd_core.lstat_info(direct) is .Ok(.Some(st)) && st.is_dir() &&
+        plugin_manifest(direct) is .Some(doc) && doc.is_text("name", name) { return .Some(direct) }
+    for folder in plugin_names(dir) {
+        let path = plugin_join(dir, folder)
+        if hostd_core.lstat_info(path) is .Ok(.Some(st)) && st.is_dir() &&
+            plugin_manifest(path) is .Some(doc) && doc.is_text("name", name) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn scan_plugins(root: str, bundled: str, project: str) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let dirs = plugin_dirs(root, bundled, project)
+    let user = plugin_join(root, "plugins")
     let found = hostdb.J.array()
     let seen: Set<str> = Set.new()
     let bytes: u64 = 0

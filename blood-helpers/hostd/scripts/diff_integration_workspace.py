@@ -58,6 +58,24 @@ def editor_case(binary):
         assert procedure(c, "readProjectFile", dict(file, path="../outside"), 502) == "supervisor_bridge_error"
         outside = repo.parent / "outside"
         outside.write_text("untouched")
+        home = dict(projectLocation=dict(project["location"], path=str(repo.parent)), path="outside")
+        assert procedure(c, "readProjectFile", home)["content"] == "untouched"
+        assert procedure(c, "listProjectTree", {"projectLocation": home["projectLocation"]})["entries"]
+        assert procedure(c, "gitListPrs", location, 403) == "git_procedure_not_allowed"
+        if os.name == "posix":
+            colon = repo / "part:one"
+            colon.write_text("valid")
+            req = dict(location, path=colon.name)
+            before = procedure(c, "readProjectFile", req)
+            procedure(c, "writeProjectFile", dict(req, baseModifiedAtMs=before["modifiedAtMs"], content="saved"))
+            assert colon.read_text() == "saved"
+            folder = repo / "colon:dir"
+            folder.mkdir()
+            (folder / "leaf").write_text("ok")
+            listing = procedure(c, "listProjectTree", dict(location, directoryPath=folder.name))
+            assert listing["entries"] == [dict(name="leaf", type="file", path="colon:dir/leaf")]
+            (repo / "colon:escape").symlink_to(repo.parent)
+            assert procedure(c, "listProjectTree", dict(location, directoryPath="colon:escape"), 502) == "supervisor_bridge_error"
         # The operator owns the home project. Use a distinct unregistered sibling.
         sibling = repo.parent / "other-project"
         sibling.mkdir()
@@ -77,7 +95,9 @@ def editor_case(binary):
         token = unquote(grant["localPairingUrl"].split("#token=")[1].split("&")[0])
         _, headers = pair(c.host, c.port, token)
         c.headers.update(headers)
-        assert procedure(c, "listProjectTree", location)["entries"][0] == tree["entries"][0]
+        assert procedure(c, "listProjectTree", {"projectLocation": home["projectLocation"]}, 403) == "project_location_not_registered"
+        assert procedure(c, "readProjectFile", home, 403) == "project_location_not_registered"
+        assert tree["entries"][0] in procedure(c, "listProjectTree", location)["entries"]
         procedure(c, "writeProjectFile", save, 403)
         procedure(c, "pluginCatalog", {"action": "list"}, 403)
         procedure(c, "ghSubmitPrReview", dict(location, prNumber=1, decision="approve"), 403)
@@ -100,6 +120,21 @@ def checkpoint_case(binary):
         assert len(records["checkpoints"]) == 2 and records["turns"] == [turn]
         procedure(c, "restoreFileCheckpoint", base)
         assert path.read_text() == "new"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            writes = [pool.submit(procedure, c, "createFileCheckpoint", dict(data, checkpointItemId=f"parallel-{i}")) for i in range(2)]
+            listing = pool.submit(procedure, c, "listFileCheckpoints", data)
+            assert len(listing.result()["checkpoints"]) >= 2
+            assert all(job.result()["checkpoint"]["commit"] for job in writes)
+        sub = path.parent / "empty"
+        sub.mkdir()
+        nested = c.call("/api/projects/command", dict(kind="add-existing", path=str(sub), name="Nested"))["project"]
+        scoped = dict(base, projectLocation=nested["location"], checkpointItemId="empty")
+        procedure(c, "createFileCheckpoint", scoped)
+        (sub / "added.txt").write_text("new")
+        subprocess.run(["git", "add", "empty/added.txt"], cwd=path.parent, check=True,
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(path.parent.parent), "GIT_CONFIG_NOSYSTEM": "1"})
+        procedure(c, "restoreFileCheckpoint", scoped)
+        assert not (sub / "added.txt").exists() and path.read_text() == "new"
         return turn["changedFiles"]
 
 
@@ -125,6 +160,7 @@ def plugins_case(binary):
         row, = [r for r in result["catalogs"] if r["name"] == "Demo"]
         assert row["entryCount"] == 1
         cat = dict(catalogId=row["id"])
+        assert "not found" in admin_err(root, 12, dict(action="catalogs-inspect", catalogId=str(uuid.uuid4())))
         detail = admin_ok(root, 12, dict(action="catalogs-inspect", **cat))
         assert any(r.get("entries", [{}])[0].get("name") == "sample" for r in detail["catalogs"])
         admin_ok(root, 12, dict(action="catalogs-refresh", **cat))
@@ -137,16 +173,22 @@ def plugins_case(binary):
         (pkg / "notes").unlink()
         admin_ok(root, 12, dict(action="package-install", **install))
         assert procedure(c, "refreshPlugins", {})["plugins"][0]["name"] == "sample"
+        assert [p["name"] for p in procedure(c, "listPlugins", {})["plugins"]] == ["sample"]
         target = dict(type="plugin", pluginName="sample")
         artwork = procedure(c, "pluginCatalog", dict(action="artwork", version=1, target=target))["artwork"]
         assert artwork["version"] == 1 and artwork["dataUrl"].startswith("data:image/png;base64,")
         admin_ok(root, 12, dict(action="package-update", **install))
-        admin_ok(root, 12, dict(action="plugin-enabled", pluginName="sample", enabled=True))
+        enabled = admin_ok(root, 12, dict(action="plugin-enabled", pluginName="sample", enabled=True))
+        assert enabled["pluginState"] == {"pluginName": "sample", "enabled": True}
         assert admin_ok(root, 4, {"action": "plugins-list"})["plugins"][0]["enabled"]
         admin_ok(root, 12, dict(action="package-remove", pluginName="sample"))
         admin_ok(root, 12, dict(action="catalogs-remove", **cat))
         assert procedure(c, "listPlugins", {})["plugins"] == []
         assert (pkg / "plugin.json").exists()
+        # Removed recommended catalogs must stay gone after the next store read.
+        removed = catalogs[0]["id"]
+        admin_ok(root, 12, dict(action="catalogs-remove", catalogId=removed))
+        assert removed not in [r["id"] for r in procedure(c, "pluginCatalog", {"action": "list"})["catalogs"]]
         return catalogs, inspection["digest"]
 
 
@@ -178,6 +220,15 @@ item = dict(number=7, state="OPEN", headRefOid="a"*40, headRefName="feature", ti
             baseRefName="main", url="https://github.com/example/project/pull/7", isCrossRepository=False,
             body="text", isDraft=False, author={"login":"reviewer"}, comments=[], commits=[], reviews=[],
             reviewRequests=[], labels=[], statusCheckRollup=[], additions=1, deletions=0, changedFiles=1)
+author = dict(login="reviewer", avatarUrl=None)
+when = "2026-01-01T00:00:00Z"
+item.update(author=author, updatedAt=when, createdAt=when,
+    commits=[dict(oid="b"*40, messageHeadline="commit", messageBody=None, authoredDate=when, authors=[author])],
+    comments=[dict(id="note", author=author, body="question", createdAt=when, url=None)],
+    reviews=[dict(id="review", state="APPROVED", author=author, body="", submittedAt=when, url=None)],
+    labels=[dict(name="fix", color="#AABBCC", description=None)],
+    reviewRequests=[dict(login="Reviewer", avatarUrl=None, name=None)],
+    statusCheckRollup=[dict(name="build", status="IN_PROGRESS", conclusion=None, detailsUrl="https://example.invalid/job")])
 with (home/"calls").open("a") as out:
     print(json.dumps(args), file=out)
 if args[:2] == ["auth", "status"]:
@@ -189,12 +240,15 @@ elif args[:2] == ["repo","view"]:
 elif "user" in args:
     print("reviewer")
 elif args[:2] == ["pr", "list"]:
+    if "closed" in args:
+        assert args[args.index("--search")+1] == "is:unmerged"
+        item["state"]="CLOSED"
     print(json.dumps([item]))
 elif args[:2] == ["pr", "view"]:
     print(item["headRefOid"] if "--jq" in args else json.dumps(item))
 elif "graphql" in args:
     thread = dict(id="thread",isResolved=True,isOutdated=False,line=2,diffSide="RIGHT",path="file.txt",
-                  comments=dict(nodes=[dict(id="note",body="question",author={"login":"reviewer"},createdAt="2026-01-01")]))
+                  comments=dict(nodes=[dict(id="note",body="question",author=author,createdAt=when,url=None)]))
     if "--slurp" in args:
         print(json.dumps([dict(data=dict(repository=dict(pullRequest=dict(reviewThreads=dict(nodes=[thread])))))]))
     elif "--jq" in args and "reviewThreads" in str(args):
@@ -216,6 +270,21 @@ else:
         return exercise_pull(binary, gh, shell)
 
 
+def validate_pr_responses(samples):
+    js = """
+const fs = require("node:fs");
+const Ajv = require("ajv/dist/2020");
+const ir = JSON.parse(fs.readFileSync("protocol/remote/v3/generated/ir.json"));
+for (const [name, result] of Object.entries(JSON.parse(fs.readFileSync(0)))) {
+    const schema = ir.procedures.find(p => p.name === name).result.schema;
+    const validate = new Ajv({strict:false,validateFormats:false}).compile(schema);
+    if (!validate(result)) throw new Error(name + JSON.stringify(validate.errors.slice(-3)));
+}
+"""
+    subprocess.run(["node", "-e", js], input=json.dumps(samples), text=True, check=True,
+                   cwd=Path(__file__).resolve().parents[3])
+
+
 def exercise_pull(binary, gh, shell):
     with host(binary, agent=gh, extra_env={"SHELL": str(shell), "GH_CONFIG_DIR": str(shell.parent)}) as (c, project, root):
         repo = Path(project["location"]["path"])
@@ -223,12 +292,28 @@ def exercise_pull(binary, gh, shell):
                        cwd=repo, check=True, env={"PATH": "/usr/bin:/bin", "HOME": str(root.parent), "GIT_CONFIG_NOSYSTEM": "1"})
         loc = dict(projectLocation=project["location"])
         spec = dict(loc, prNumber=7)
-        listing = procedure(c, "ghListPrs", loc)
-        assert listing["prs"]["feature"]["number"] == 7, listing
+        samples = {}
+        for op in ["ghListPrs", "forgeListPrs"]:
+            samples[op] = listing = procedure(c, op, loc)
+            assert listing["prs"]["feature"]["number"] == 7, listing
+        for op in ["ghListPullRequests", "forgeListPullRequests", "forgeListPullRequestsInState"]:
+            args = dict(loc, state="closed") if op.endswith("InState") else loc
+            samples[op] = listing = procedure(c, op, args)
+            summary, = listing["pullRequests"]
+            assert summary["headBranch"] == "feature" and summary["reviewRequested"]
+            assert summary["labels"] == [dict(name="fix", color="aabbcc")]
+            assert summary["pr"]["checksStatus"] == "PENDING"
         result = procedure(c, "forgeGetPrDetails", spec)
         assert result["details"]["headBranch"] == "feature" and result["pr"]["title"] == "Example", result
         threads = procedure(c, "forgeGetPrReviewComments", spec)
         assert threads["threads"][0]["isResolved"] and threads["comments"][0]["body"] == "question", threads
+        samples.update(forgeGetPrDetails=result, forgeGetPrReviewComments=threads)
+        details = result["details"]
+        assert details["commits"][0]["abbreviatedOid"] == "bbbbbbb"
+        assert details["requestedReviewers"][0]["id"] == "Reviewer"
+        assert details["checks"][0]["conclusion"] == "" and details["checks"][0]["state"] == "IN_PROGRESS"
+        assert details["comments"][0]["author"] == {"login": "reviewer"}
+        validate_pr_responses(samples)
         comment = procedure(c, "forgePostPrComment", dict(spec, body="message"))
         assert comment["id"] == "comment" and comment["body"] == "message"
         procedure(c, "ghSubmitPrReview", dict(spec, decision="comment", body="review text"))
@@ -254,7 +339,7 @@ def exercise_pull(binary, gh, shell):
         procedure(c, "forgeSubmitPrReview", dict(spec, decision="approve"))
         last = json.loads((root.parent / "writes").read_text().splitlines()[-1])
         assert "--approve" in last[0]
-        return result["pr"]["headSha"], threads["threads"][0]["side"]
+        return details["commits"], details["checks"], threads["threads"], summary["labels"]
 
 
 def queue_case(binary):
@@ -294,6 +379,12 @@ for line in sys.stdin:
             continue
         result = {"stopReason":"end_turn"}
     elif op == "session/cancel":
+        from pathlib import Path
+        import time
+        deadline = time.monotonic() + 6
+        while not Path(__file__).with_name("release").exists():
+            assert time.monotonic() < deadline
+            time.sleep(.01)
         send(id=held, result={"stopReason":"cancelled"})
         continue
     else:
@@ -326,13 +417,20 @@ for line in sys.stdin:
         command("removeQueuedThreadFollowUp", id=second["id"])
         command("resumeThreadFollowUps")
         assert command("getThreadFollowUpQueue")["paused"] is False
-        c.call(path + "/steer/clear", {})
+        if not queued:
+            c.call(path + "/steer/set", dict(config=config, prompt="discard"))
+            event_until(ws, tid, lambda e, _: e.get("type") == "thread-pending-steer" and
+                        (e.get("pending") or {}).get("prompt") == "discard")
+            c.call(path + "/steer/clear", {})
+            event_until(ws, tid, lambda e, _: e.get("type") == "thread-pending-steer" and
+                        e.get("pending") is None)
         if queued:
             command("queueThreadFollowUp", prompt="redirect", config=config)
             pending = command("getThreadFollowUpQueue")["items"][-1]
             command("steerQueuedThreadFollowUp", id=pending["id"])
         else:
             c.call(path + "/steer/set", dict(config=config, prompt="redirect"))
+        (root.parent / "release").touch()
         event_until(ws, tid, lambda e, _: "received-redirect" in json.dumps(e))
         event_until(ws, tid, lambda e, _: "received-edited" in json.dumps(e))
         assert command("getThreadFollowUpQueue") is None

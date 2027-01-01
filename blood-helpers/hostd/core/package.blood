@@ -19,7 +19,7 @@ Package {
             "pc_hd_fs_canonicalize", "pc_hd_fs_stat", "pc_hd_fs_open_nofollow",
             "pc_hd_fs_fstat", "pc_hd_fs_pread", "pc_hd_fs_pwrite",
             "pc_hd_fs_ftruncate", "pc_hd_fs_fsync", "pc_hd_fs_close",
-            "pc_hd_fs_hardlink", "pc_hd_fs_chmod_private"
+            "pc_hd_fs_list_dir", "pc_hd_fs_hardlink", "pc_hd_fs_chmod_private"
         ]
         common: Link {
             c_sources: ["aead.c", "signals.c", "fs_native.c"]

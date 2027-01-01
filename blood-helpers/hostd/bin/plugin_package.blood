@@ -8,14 +8,53 @@ priv fn ensure_plugin_dir(path: str) -> Result<(), str> needs { std.sys.Fs, host
     .Err("Invalid plugin directory.")
 }
 
+@derive(Copy)
 priv struct PackageWalk {
     entries: u64 = 0
     files: u64 = 0
-    bytes: Vec<u8> = []
+    file_bytes: u64 = 0
+    digest: i64
+    staged: i64
+}
+
+priv fn stream_package_file(path: str, child: str, target: str, st: hostd_core.FsStat, walk: PackageWalk)
+    -> Result<(), str> needs { hostd_core.FsNative, oscrypto.Digests } {
+    let changed = "Plugin package changed while hashing."
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ | hostd_core.OPEN_CANONICAL)
+    if fd < 0 { return .Err(changed) }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(before) = hostd_core.fstat_info(fd) else { return .Err(changed) }
+    if !before.is_file() || !before.same_version(st) || before.executable != st.executable { return .Err(changed) }
+    let output: i64 = -1
+    if !target.is_empty() {
+        let flags = hostd_core.OPEN_CREATE_EXCL | hostd_core.OPEN_WRITE | hostd_core.OPEN_CANONICAL
+        if st.executable != 0 { flags = flags | hostd_core.OPEN_OWNER_EXEC }
+        output = hostd_core.FsNative.open_nofollow(std.bytes.of_str(plugin_join(target, child)), flags)
+        if output < 0 { return .Err("Cannot create plugin file.") }
+    }
+    defer { if output >= 0 { let _ = hostd_core.FsNative.close(output) } }
+    let header = hostdb.J.Arr([.string(child), .Int(st.size.to_i64()), .Int(st.executable.to_i64())])
+    if oscrypto.Digests.add(walk.digest, std.bytes.of_str(header.serde())) != 1 { return .Err("Cannot hash plugin package.") }
+    if walk.staged != 0 {
+        let mode = if st.executable == 0 { 0i64 } else { 64i64 }
+        let private_header = hostdb.J.Arr([.string(child), .Int(st.size.to_i64()), .Int(mode)])
+        if oscrypto.Digests.add(walk.staged, std.bytes.of_str(private_header.serde())) != 1 { return .Err("Cannot hash staged plugin.") }
+    }
+    let offset: u64 = 0
+    while offset < st.size {
+        let .Some(chunk) = hostd_core.read_exact_at(fd, offset, std.num.min(65536u64, st.size - offset)) else { return .Err(changed) }
+        if oscrypto.Digests.add(walk.digest, chunk) != 1 || (walk.staged != 0 && oscrypto.Digests.add(walk.staged, chunk) != 1) { return .Err("Cannot hash plugin package.") }
+        if output >= 0 && !hostd_core.write_all_at(output, offset, chunk) { return .Err("Cannot write plugin file.") }
+        offset += chunk.len()
+    }
+    if output >= 0 && hostd_core.FsNative.fsync(output) != 1 { return .Err("Cannot sync plugin file.") }
+    let .Some(after) = hostd_core.fstat_info(fd) else { return .Err(changed) }
+    if !after.same_version(st) || after.executable != st.executable { return .Err(changed) }
+    .Ok(())
 }
 
 priv fn package_walk(root: str, rel: str, target: str, installed: bool, depth: u64, mut walk: PackageWalk)
-    -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative } {
+    -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Digests } {
     let limit = "Plugin package exceeds installation limits."
     if depth > 128 { return .Err(limit) }
     let dir = if rel.is_empty() { root.clone() } else { plugin_join(root, rel) }
@@ -38,36 +77,49 @@ priv fn package_walk(root: str, rel: str, target: str, installed: bool, depth: u
             continue
         }
         if !st.is_file() { return .Err("Linked plugin package files are not supported.") }
-        if walk.files >= 10000 || st.size > 104857600 || walk.bytes.len() + st.size > 104857600 { return .Err(limit) }
+        if walk.files >= 10000 || st.size > 104857600 || walk.file_bytes + st.size > 104857600 { return .Err(limit) }
         walk.files += 1
-        let .Some(data) = package_file(root, child, st.size) else { return .Err("Plugin package changed while hashing.") }
-        if data.len() != st.size { return .Err("Plugin package changed while hashing.") }
-        let header = hostdb.J.Arr([.Str(child.clone()), .Int(st.size.to_i64()), .Int(st.executable.to_i64())])
-        walk.bytes.append_move(std.bytes.of_str(header.serde()))
-        if !target.is_empty() {
-            let path = plugin_join(target, child)
-            let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_CREATE_EXCL | hostd_core.OPEN_WRITE | (st.executable.to_u32() << 8))
-            if fd < 0 { return .Err("Cannot create plugin file.") }
-            let saved = hostd_core.write_all_at(fd, 0, data)
-            if hostd_core.FsNative.close(fd) < 0 || !saved { return .Err("Cannot write plugin file.") }
-        }
-        walk.bytes.append_move(move data)
+        walk.file_bytes += st.size
+        stream_package_file(plugin_join(root, child), child, target, st, walk)?
     }
     .Ok(())
 }
 
-priv fn package_digest(root: str, target: str, installed: bool) -> Result<str, str>
-    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native } {
+priv fn package_digest(root: str, installed: bool) -> Result<str, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Digests } {
+    let (review, _) = walk_digests(root, "", installed)?
+    .Ok(review)
+}
+
+// Keep the original digest for review. Owner-only modes may change the
+// installed digest, so compute it from the very same chunks during copy.
+priv fn walk_digests(root: str, target: str, installed: bool) -> Result<(str, str), str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Digests } {
     let .Ok(.Some(st)) = hostd_core.lstat_info(root) else { return .Err("Invalid plugin directory.") }
     if !st.is_dir() { return .Err("Invalid plugin directory.") }
-    let walk = PackageWalk {}
-    package_walk(root, "", target, installed, 0, mut walk)?
-    let .Some(digest) = oscrypto.sha256(walk.bytes) else { return .Err("Cannot hash plugin package.") }
-    .Ok(std.enc.hex_str(digest))
+    let .Some(base) = hostd_core.canonicalize_path(root) else { return .Err("Invalid plugin directory.") }
+    let dest = ""
+    if !target.is_empty() {
+        let .Some(real) = hostd_core.canonicalize_path(target) else { return .Err("Invalid plugin destination.") }
+        dest = real
+    }
+    let digest = oscrypto.Digests.open()
+    let bad = "Cannot hash plugin package."
+    if digest == 0 { return .Err(bad) }
+    let staged = if dest.is_empty() { 0i64 } else { oscrypto.Digests.open() }
+    let walk = PackageWalk { digest, staged }
+    let result = package_walk(base, "", dest, installed, 0, mut walk)
+    let sum = Vec.filled<u8>(32, 0)
+    let installed_sum = Vec.filled<u8>(32, 0)
+    let ok = oscrypto.Digests.end(digest, mut sum.items.slice_mut(0, 32)) == 1
+    if !dest.is_empty() && (staged == 0 || oscrypto.Digests.end(staged, mut installed_sum.items.slice_mut(0, 32)) != 1) { return .Err(bad) }
+    if !ok { return .Err(bad) }
+    result?
+    .Ok((std.enc.hex_str(sum), std.enc.hex_str(installed_sum)))
 }
 
 priv fn replace_plugin(base: str, name: str, action: str, receipt: hostdb.J, source: str)
-    -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, hostd_core.SignalNative } {
+    -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative } {
     if !hostd_admin.is_valid_plugin_name(name) { return .Err("Invalid plugin name.") }
     let user = plugin_join(base, "plugins")
     ensure_plugin_dir(user)?
@@ -79,7 +131,7 @@ priv fn replace_plugin(base: str, name: str, action: str, receipt: hostdb.J, sou
     if existing {
         let .Some(old) = plugin_doc(dest, ".poracode-install.json") else { return .Err("Plugin is not a catalog installation.") }
         if old.int_at("formatVersion") != .Some(1) || !old.is_text("pluginName", name) ||
-            !old.is_text("digest", package_digest(dest, "", true)?) {
+            (old.owned_at("installedDigest") ?? old.text_at("digest")) != package_digest(dest, true)? {
             return .Err("Plugin contains local files that must be preserved.")
         }
     } else if !(hostd_core.lstat_info(dest) is .Ok(.None)) { return .Err("Plugin already exists.") }
@@ -90,10 +142,13 @@ priv fn replace_plugin(base: str, name: str, action: str, receipt: hostdb.J, sou
     }
     std.sys.Fs.create_dir_mode(stage, 448) catch { _ => return .Err("Cannot stage plugin.") }
     defer { let _ = try std.sys.Fs.remove_tree(stage) }
-    if !receipt.is_text("digest", package_digest(source, stage, false)?) {
+    let (review, copied) = walk_digests(source, stage, false)?
+    if !receipt.is_text("digest", review) {
         return .Err("Package digest changed since review; re-inspect before installing")
     }
-    hostd_core.replace_private_text(plugin_join(stage, ".poracode-install.json"), receipt.serde()) catch {
+    let saved = receipt.clone()
+    if copied != review { saved.set_text("installedDigest", copied) }
+    hostd_core.replace_private_text(plugin_join(stage, ".poracode-install.json"), saved.serde()) catch {
         _ => return .Err("Cannot store plugin receipt.")
     }
     if existing { std.sys.Fs.rename(dest, backup) catch { _ => return .Err("Cannot back up plugin.") } }

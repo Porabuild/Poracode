@@ -99,8 +99,8 @@ pub fn HostAdminService.execute_command(
 
         "sessions-list" => svc.db.with_mutex { mut d => handle_sessions_list(mut d, command) },
         "sessions-inspect" => svc.db.with_mutex { mut d => handle_sessions_inspect(mut d, command) },
-        "sessions-stop" => handle_sessions_stop(svc, command),
-        "sessions-update" => handle_sessions_update(svc, command, now_ms),
+        "sessions-stop" => handle_sessions_stop(svc, command) { tid => confirm_close(svc, tid) },
+        "sessions-update" => handle_sessions_update(svc, command, now_ms) { tid => confirm_close(svc, tid) },
 
         "sessions-export-start" => svc.exports.with_mutex { mut reg => svc.db.with_mutex { mut d => handle_export_start(mut reg, mut d, command, now_ms) } },
         "sessions-export-read" => svc.exports.with_mutex { mut reg => handle_export_read(mut reg, command, now_ms) },
@@ -173,8 +173,8 @@ pub fn HostAdminService.execute_command_live(
     }
     let action = command.owned_at("action") ?? ""
     match action {
-        "sessions-stop" => handle_sessions_stop_live(mut sup, svc.db, svc.bus, command, now_ms),
-        "sessions-update" => handle_sessions_update_live(mut sup, svc.db, svc.bus, command, now_ms),
+        "sessions-stop" => handle_sessions_stop(svc, command) { tid => svc.retire_thread_runtime(mut sup, tid, now_ms) },
+        "sessions-update" => handle_sessions_update(svc, command, now_ms) { tid => svc.retire_thread_runtime(mut sup, tid, now_ms) },
         _ => svc.execute_command(command, endpoint_override, now_ms),
     }
 }

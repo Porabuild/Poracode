@@ -1,5 +1,18 @@
 namespace supervisor_host_providers
 
+@derive(Copy, Eq)
+pub enum SteerResult { Accepted, PromptRequired, Rejected }
+
+priv fn steering_offer(line: str) -> hostdb.J {
+    let .Some(msg) = hostdb.read_json(line) else { return .Null }
+    let result = msg.copy_at("result")
+    let meta = result.copy_at("agentCapabilities").copy_at("_meta")
+    hostdb.record([("fx", .Bool(meta.copy_at("fx").is_true("steering"))),
+        ("factory", .Bool(meta.copy_at("factory").is_true("promptWhileRunning"))),
+        ("devin", .Bool(meta.is_true("cognition.ai/midTurnPrompts"))),
+        ("kimi", .Bool(result.copy_at("_meta").copy_at("steering").is_true("supported")))])
+}
+
 // Keep the in-flight prompt's reader and numeric request ID. A control
 // response must never finish that prompt or consume its completion.
 pub fn ThreadSessionService.steer_frame(mut svc: ThreadSessionService, thread: str, id: str, prompt: str)
@@ -24,12 +37,12 @@ priv fn steer_wire(mut adapter: LiveProviderAdapter, kind: str, id: str, prompt:
     let method = "turn/steer"
     let params = match adapter.lane {
         .CodexJsonRpc => {
-            let .Some(turn) = adapter.active_turn_id else { return .Err("No active turn.") }
+            let .Some(turn) = adapter.active_turn_id else { return .Ok(.None) }
             if !adapter.codex_client.waiters.register(id) { return .Err(full) }
             streams.object([("threadId", .Str(remote.clone())), ("expectedTurnId", .Str(turn.clone())), ("input", move input)])
         },
         .MuseMsp => {
-            let .Some(turn) = adapter.active_turn_id else { return .Err("No active turn.") }
+            let .Some(turn) = adapter.active_turn_id else { return .Ok(.None) }
             let .Some(command) = oscrypto.uuid() else { return .Err("Cannot allocate command.") }
             if !adapter.muse_client.waiters.register(id) { return .Err(full) }
             adapter.muse_client.record_sent_command(command)
@@ -37,6 +50,8 @@ priv fn steer_wire(mut adapter: LiveProviderAdapter, kind: str, id: str, prompt:
                 ("expectedTurnId", .Str(turn.clone())), ("input", move input)])
         },
         .DevinAcp | .AcpGeneric => {
+            let key = if kind == "factory-droid" { "factory" } else { kind.clone() }
+            if !adapter.steering_offer.is_true(key) { return .Ok(.None) }
             method = "session/prompt"
             let meta = match kind {
                 "fx" => streams.object([("fx", streams.object([("steer", .Bool(true))]))]),
@@ -57,7 +72,7 @@ priv fn steer_wire(mut adapter: LiveProviderAdapter, kind: str, id: str, prompt:
     .Ok(.Some(encode_json_line(streams.request(.Str(id.clone()), method, move params))))
 }
 
-pub fn ThreadSessionService.take_steer(mut svc: ThreadSessionService, thread: str, id: str) -> Option<bool> {
+pub fn ThreadSessionService.take_steer(mut svc: ThreadSessionService, thread: str, id: str) -> Option<SteerResult> {
     let idx = find_entry_index(svc, thread)?
     let result = match svc.entries[idx].adapter.lane {
         .MuseMsp => svc.entries[idx].adapter.muse_client.waiters.take(id)?,
@@ -66,7 +81,16 @@ pub fn ThreadSessionService.take_steer(mut svc: ThreadSessionService, thread: st
         .AcpGeneric => svc.entries[idx].adapter.acp_client.waiters.take(id)?,
         _ => svc.entries[idx].adapter.codex_client.waiters.take(id)?,
     }
-    .Some(result is .Ok(_))
+    let .Ok(reply) = result else { return .Some(.Rejected) }
+    if base_provider(svc.entries[idx].agent_kind) == "kimi" { return .Some(kimi_ack(reply)) }
+    .Some(.Accepted)
+}
+
+priv fn kimi_ack(reply: std.json.Value) -> SteerResult {
+    let outcome = wire.string(reply, "outcome")
+    if outcome == "injected" { return .Accepted }
+    if outcome == "promptRequired" && wire.string(reply, "reason") == "noRunningTurn" { return .PromptRequired }
+    .Rejected
 }
 
 pub fn ThreadSessionService.cancel_steer(mut svc: ThreadSessionService, thread: str, id: str) {

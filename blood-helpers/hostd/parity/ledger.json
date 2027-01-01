@@ -3132,7 +3132,8 @@
       "path": "/api/threads/{threadId}/steer/clear",
       "status": "differential_verified",
       "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::queue_case",
-      "mutationVerified": true
+      "mutationVerified": true,
+      "evidence": "An acknowledged no-op failed to publish the pending-steer clear while ACP cancellation was held."
     },
     {
       "id": "http_v3_route:thread-steer-set",
@@ -3516,22 +3517,25 @@
       "id": "http_v3_proc:forgeListPrs",
       "name": "forgeListPrs",
       "status": "differential_verified",
-      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::review_case",
-      "mutationVerified": true
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true,
+      "evidence": "The populated GitHub fixture rejected an empty list. Both host responses passed the v3 result schema."
     },
     {
       "id": "http_v3_proc:forgeListPullRequests",
       "name": "forgeListPullRequests",
       "status": "differential_verified",
-      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::review_case",
-      "mutationVerified": true
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true,
+      "evidence": "The populated GitHub fixture rejected an empty list. Both host responses passed the v3 result schema."
     },
     {
       "id": "http_v3_proc:forgeListPullRequestsInState",
       "name": "forgeListPullRequestsInState",
       "status": "differential_verified",
-      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::review_case",
-      "mutationVerified": true
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true,
+      "evidence": "The populated GitHub fixture rejected an empty list. Both host responses passed the v3 result schema."
     },
     {
       "id": "http_v3_proc:forgeMarkPrReady",
@@ -3852,15 +3856,17 @@
       "id": "http_v3_proc:ghListPrs",
       "name": "ghListPrs",
       "status": "differential_verified",
-      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::review_case",
-      "mutationVerified": true
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true,
+      "evidence": "The populated GitHub fixture rejected an empty list. Both host responses passed the v3 result schema."
     },
     {
       "id": "http_v3_proc:ghListPullRequests",
       "name": "ghListPullRequests",
       "status": "differential_verified",
-      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::review_case",
-      "mutationVerified": true
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true,
+      "evidence": "The populated GitHub fixture rejected an empty list. Both host responses passed the v3 result schema."
     },
     {
       "id": "http_v3_proc:ghListRepos",
@@ -4252,7 +4258,8 @@
       "name": "listPlugins",
       "status": "differential_verified",
       "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::plugins_case",
-      "mutationVerified": true
+      "mutationVerified": true,
+      "evidence": "The installed sample was missing when listPlugins always returned an empty inventory."
     },
     {
       "id": "http_v3_proc:listProjectRepositories",

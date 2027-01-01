@@ -4,7 +4,10 @@ priv fn review_step(ctx: ServerContext, request: hostdb.J, op: str)
     -> Result<str, hostd_repositories.DomainError> needs { std.sys.Clock, hostd_core.SignalNative } {
     let body = request.clone()
     body.set_text("operation", op)
-    let result = hostd_repositories.call_owner(ctx.removals, "reviewCommand", body)?
+    let result = match hostd_repositories.call_owner(ctx.removals, "reviewCommand", body) {
+        .Ok(v) => v,
+        .Err(err) => return .Err(hostd_repositories.domain_err(502, "github_request_failed", err.message)),
+    }
     .Ok((result.as_str() ?? "").to_owned())
 }
 
@@ -35,9 +38,9 @@ priv fn review_threads(raw: hostdb.J) -> Result<hostdb.J, hostd_repositories.Dom
             let rows = node.copy_at("comments")
             let items = hostdb.J.array()
             for item in rows.array_at("nodes") ?? [] {
-                if item.str_at("id").is_none() || item.copy_at("author").str_at("login").is_none() { continue }
-                items.push(item.clone())
-                comments.push(item.clone())
+                let .Some(comment) = review_item(item, "comments") else { continue }
+                items.push(comment.clone())
+                comments.push(move comment)
             }
             thread.set("comments", items)
             threads.push(move thread)
@@ -54,12 +57,21 @@ priv fn review_pr(raw: hostdb.J, request: hostdb.J, viewer: str) -> hostdb.J {
     let caps = hostdb.record([("reviewThreads", .Bool(true)), ("reviewDrafts", .Bool(true)),
         ("reviewDecisions", .strings(["approve", "request-changes", "comment"])),
         ("autoFix", .Bool(raw.bool_at("isCrossRepository") == .Some(false)))])
+    caps.set("mergeMethods", .strings(["merge", "squash", "rebase"]))
+    caps.set_text("viewedFiles", "forge")
+    caps.set("commentEditing", .strings(["conversation", "inline"]))
+    caps.set("reactions", .strings(["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"]))
+    for key in ["draft", "reopen", "updateBranch", "rebaseBranch", "edit", "checks", "expectedHeadMerge", "autoMerge",
+        "adminMerge", "reviewGuides", "labels", "reviewRequests", "convertToDraft", "commitDiffs", "mergeQueue", "stacks", "stackActions"] {
+        caps.set(key, .Bool(true))
+    }
     let account = hostdb.record([("login", .string(viewer)), ("forge", .Str("github")), ("host", .Str("https://github.com"))])
     let source = hostdb.record([("forge", .Str("github")), ("host", .Str("https://github.com")), ("remote", .Str("origin")),
         ("account", account), ("repository", request.copy_at("repository")), ("capabilities", caps)])
     let pr = hostdb.record([("source", source), ("number", raw.copy_at("number")), ("state", .Str(state)),
         ("title", .Str(raw.text_at("title"))), ("url", .Str(raw.text_at("url"))), ("isDraft", .Bool(draft)),
         ("baseBranch", .Str(raw.owned_at("baseRefName") ?? "main")), ("updatedAt", .Str(raw.text_at("updatedAt")))])
+    pr.set_some("checksStatus", aggregate_checks(raw))
     pr.set_some("headSha", raw.owned_at("headRefOid"))
     if raw.bool_at("isCrossRepository").is_some() { pr.set("isCrossRepository", raw.copy_at("isCrossRepository")) }
     for key in ["reviewDecision", "mergeable", "mergeStateStatus"] {
@@ -83,10 +95,11 @@ priv fn map_pulls(raw: hostdb.J, request: hostdb.J, viewer: str, branches: bool)
             if !head.is_empty() && (prs.copy_at(head).unsigned_at("number") ?? 0) < (pr.unsigned_at("number") ?? 0) { prs.set(head, pr) }
             continue
         }
-        let requested = for who in item.array_at("reviewRequests") ?? [] { if who.is_text("login", viewer) { break true } } else { false }
+        let requested = for who in item.array_at("reviewRequests") ?? [] { if std.text.eq_ignore_ascii_case(who.text_at("login"), viewer) { break true } } else { false }
         let summary = hostdb.record([("pr", pr), ("headBranch", .Str(head)), ("repository", request.copy_at("repository")),
             ("reviewRequested", .Bool(requested)), ("additions", .Int(item.int_at("additions") ?? 0)), ("deletions", .Int(item.int_at("deletions") ?? 0))])
-        for key in ["labels", "author"] { if item.has(key) { summary.set(key, item.copy_at(key)) } }
+        if item.array_at("labels").is_some() { summary.set("labels", review_rows(item, "labels")) }
+        if review_author(item.copy_at("author")) is .Some(author) { summary.set("author", author) }
         pulls.push(move summary)
     }
     if branches { return .Ok(hostdb.record([("prs", prs)])) }
@@ -157,11 +170,24 @@ priv fn review_call(ctx: ServerContext, method: str, payload: hostdb.J)
         return .Err(bridge_failure("Repository changed."))
     }
     request.set_text("repository", repo)
-    let viewer = review_step(ctx, request, "viewer")?
-    if viewer.is_empty() || (!account.is_null() && !account.is_text("login", viewer)) { return .Err(bridge_failure("Source host account changed.")) }
+    let viewer = match review_step(ctx, request, "viewer") {
+        .Ok(login) => login,
+        .Err(err) => {
+            if branches && gh_unavailable(err.message) { return .Ok(hostdb.record([("prs", hostdb.J.object())])) }
+            return .Err(err)
+        },
+    }
+    if viewer.is_empty() || (!account.is_null() && !std.text.eq_ignore_ascii_case(account.text_at("login"), viewer)) { return .Err(bridge_failure("Source host account changed.")) }
     if list {
         request.set_text("state", if branches { "all" } else { payload.owned_at("state") ?? "open" })
-        let .Some(raw) = hostdb.read_json(review_step(ctx, request, "list")?) else { return .Err(bridge_failure("Invalid pull request response.")) }
+        let response = match review_step(ctx, request, "list") {
+            .Ok(value) => value,
+            .Err(err) => {
+                if branches && gh_unavailable(err.message) { return .Ok(hostdb.record([("prs", hostdb.J.object())])) }
+                return .Err(err)
+            },
+        }
+        let .Some(raw) = hostdb.read_json(response) else { return .Err(bridge_failure("Invalid pull request response.")) }
         return map_pulls(raw, request, viewer, branches)
     }
     if method.ends_with("GetPrReviewComments") {
@@ -172,9 +198,10 @@ priv fn review_call(ctx: ServerContext, method: str, payload: hostdb.J)
     let .Some(raw) = hostdb.read_json(review_step(ctx, request, "details")?) else { return .Err(bridge_failure("Invalid pull request response.")) }
     if !raw.same_as("number", request, "prNumber") { return .Err(bridge_failure("Pull request changed.")) }
     let pr = review_pr(raw, request, viewer)
-    let details = hostdb.record([("source", pr.copy_at("source")), ("baseBranch", raw.copy_at("baseRefName")),
-        ("headBranch", raw.copy_at("headRefName")), ("checks", raw.copy_at("statusCheckRollup")), ("requestedReviewers", raw.copy_at("reviewRequests"))])
-    for key in ["number", "title", "body", "author", "additions", "deletions", "changedFiles", "createdAt", "mergedAt",
-        "mergedBy", "closedAt", "commits", "comments", "reviews", "labels"] { details.set(key, raw.copy_at(key)) }
+    let details = review_details(raw, pr)
     .Ok(hostdb.record([("pr", pr), ("details", details)]))
+}
+
+priv fn gh_unavailable(message: str) -> bool {
+    message.starts_with("GitHub CLI (gh) is not installed") || message.starts_with("GitHub CLI is not authenticated")
 }

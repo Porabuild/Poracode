@@ -80,43 +80,15 @@ pub fn retire_thread_runtime(
     } }
 }
 
-priv fn handle_sessions_stop(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
+priv fn handle_sessions_stop(svc: HostAdminService, command: hostdb.J, close: str -> Result<bool, str>)
+    -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let tid = req_nonempty_str(command, "threadId", 200)?
     let _ = svc.db.with_mutex { mut db => handle_sessions_inspect(mut db, command) }?
-    let tid = command.text_at("threadId")
-    if !confirm_close(svc, tid)? {
+    if !close(tid)? {
         return .Err("Session runtime retirement was not confirmed. Its persisted history was preserved; inspect the host diagnostics before retrying.")
     }
     .Ok(hostdb.record([("formatVersion", .Int(HOST_ADMIN_SESSION_FORMAT_VERSION.to_i64())),
         ("scope", .Str("persisted-profile")), ("threadId", .Str(tid)), ("retired", .Bool(true))]))
-}
-
-pub fn handle_sessions_stop_live(
-    mut sup: supervisor_host_providers.ThreadSessionService,
-    db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
-    bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
-    command: hostdb.J,
-    now_ms: u64
-) -> Result<hostdb.J, str> needs { hostdb.Engine, std.sys.Clock } {
-    let tid = req_nonempty_str(command, "threadId", 200)?
-    let found = db_shared.with_mutex { mut db => {
-        let p = hostdb.J.object()
-        p.set_text("id", tid)
-        match db.exec_op_code("read_thread", move p) {
-            .Ok(v) => Result.Ok(!v.is_null()),
-            .Err((_, msg)) => Result.Err(msg),
-        }
-    } }?
-    if !found { return .Err("Persisted session not found in this profile. Run sessions list.") }
-    if !(retire_thread_runtime(mut sup, db_shared, bus_shared, tid, now_ms)?) {
-        return .Err("Session runtime retirement was not confirmed. Its persisted history was preserved; inspect the host diagnostics before retrying.")
-    }
-    let out = hostdb.J.object()
-    out.set("formatVersion", .Int(HOST_ADMIN_SESSION_FORMAT_VERSION.to_i64()))
-    out.set_text("scope", "persisted-profile")
-    out.set_text("threadId", tid)
-    out.set("retired", .Bool(true))
-    .Ok(out)
 }
 
 priv fn apply_session_edit(
@@ -212,46 +184,19 @@ priv fn validate_session_update_target(
     .Ok(saved.copy_at("owner"))
 }
 
-priv fn handle_sessions_update(svc: HostAdminService, command: hostdb.J, now_ms: u64)
-    -> Result<hostdb.J, str> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
+priv fn handle_sessions_update(svc: HostAdminService, command: hostdb.J, now_ms: u64, close: str -> Result<bool, str>)
+    -> Result<hostdb.J, str> needs { hostdb.Engine } {
     let tid = req_nonempty_str(command, "threadId", 200)?
+    if !command.has("change") { return .Err("Missing change object.") }
     let change = command.copy_at("change")
     if !change.is_object() { return .Err("change must be an object.") }
     let kind = change.text_at("kind")
     let owner = svc.db.with_mutex { mut db => validate_session_update_target(mut db, tid, kind, change) }?
     let retire = kind == "archive" || kind == "done"
-    if retire && !confirm_close(svc, tid)? {
+    if retire && !close(tid)? {
         return .Err("Session runtime retirement was not confirmed. Metadata was not changed.")
     }
     svc.db.with_mutex { mut db => svc.bus.with_mutex { mut bus =>
         apply_session_edit(mut db, mut bus, tid, kind, change, owner, if retire { "retired" } else { "unchanged" }, now_ms)
-    } }
-}
-
-pub fn handle_sessions_update_live(
-    mut sup: supervisor_host_providers.ThreadSessionService,
-    db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
-    bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
-    command: hostdb.J,
-    now_ms: u64
-) -> Result<hostdb.J, str> needs { hostdb.Engine, std.sys.Clock } {
-    let tid = req_nonempty_str(command, "threadId", 200)?
-    let .Some(change_view) = command.get("change") else { return .Err("Missing change object.") }
-    if !change_view.is_object() { return .Err("change must be an object.") }
-    let change = change_view.to_owned()
-    let kind = change.owned_at("kind") ?? ""
-    let owner = db_shared.with_mutex { mut db => validate_session_update_target(mut db, tid, kind, change) }?
-    let runtime_status = if kind == "archive" || kind == "done" {
-        if !(retire_thread_runtime(mut sup, db_shared, bus_shared, tid, now_ms)?) {
-            return .Err("Session runtime retirement was not confirmed. Metadata was not changed.")
-        }
-        "retired"
-    } else {
-        "unchanged"
-    }
-    db_shared.with_mutex { mut db => {
-        bus_shared.with_mutex { mut bus => {
-            apply_session_edit(mut db, mut bus, tid, kind, change, owner, runtime_status, now_ms)
-        } }
     } }
 }

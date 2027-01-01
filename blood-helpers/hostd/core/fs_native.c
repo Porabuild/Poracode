@@ -64,6 +64,17 @@ static int fill_stat_from_handle(HANDLE h, uint8_t *out56) {
     return 1;
 }
 
+static wchar_t *normalized_final_path(HANDLE h, const wchar_t *requested, wchar_t *buf) {
+    DWORD n = GetFinalPathNameByHandleW(h, buf, 4096, FILE_NAME_NORMALIZED);
+    if (!n || n >= 4096) return NULL;
+    if (wcsncmp(requested, L"\\\\?\\", 4) == 0) return buf;
+    if (wcsncmp(buf, L"\\\\?\\UNC\\", 8) == 0) {
+        buf[6] = L'\\';
+        return buf + 6;
+    }
+    return wcsncmp(buf, L"\\\\?\\", 4) == 0 ? buf + 4 : buf;
+}
+
 int64_t pc_hd_fs_canonicalize(const uint8_t *path, size_t path_len, uint8_t *out, size_t out_cap) {
     if (!path || path_len == 0 || path_len > 4095) return -1;
     wchar_t wpath[4096];
@@ -72,26 +83,13 @@ int64_t pc_hd_fs_canonicalize(const uint8_t *path, size_t path_len, uint8_t *out
                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (h == INVALID_HANDLE_VALUE) return -1;
     wchar_t buf[4096];
-    DWORD n = GetFinalPathNameByHandleW(h, buf, 4095, FILE_NAME_NORMALIZED);
+    wchar_t *actual = normalized_final_path(h, wpath, buf);
     CloseHandle(h);
-    if (n == 0 || n >= 4095) return -1;
-    int had_verbatim = (path_len >= 4 && path[0] == '\\' && path[1] == '\\' && path[2] == '?' && path[3] == '\\');
-    if (!had_verbatim && wcsncmp(buf, L"\\\\?\\UNC\\", 8) == 0) {
-        wchar_t unc[4096];
-        size_t tail_len = wcslen(buf + 8);
-        if (tail_len >= 4094) return -1;
-        unc[0] = L'\\'; unc[1] = L'\\';
-        memcpy(unc + 2, buf + 8, (tail_len + 1) * sizeof(wchar_t));
-        return wide_to_utf8(unc, (int)(tail_len + 2), out, out_cap);
-    }
-    if (!had_verbatim && wcsncmp(buf, L"\\\\?\\", 4) == 0) {
-        return wide_to_utf8(buf + 4, (int)(n - 4), out, out_cap);
-    }
-    return wide_to_utf8(buf, (int)n, out, out_cap);
+    return actual ? wide_to_utf8(actual, (int)wcslen(actual), out, out_cap) : -1;
 }
 
-int32_t pc_hd_fs_stat(const uint8_t *path, size_t path_len, uint8_t follow, uint8_t *out56) {
-    if (!path || path_len == 0 || path_len > 4095 || !out56) return -1;
+int32_t pc_hd_fs_stat(const uint8_t *path, size_t path_len, uint8_t follow, uint8_t *out56, size_t out_cap) {
+    if (!path || path_len == 0 || path_len > 4095 || !out56 || out_cap < 56) return -1;
     wchar_t wpath[4096];
     if (utf8_to_wide(path, path_len, wpath, 4096) < 0) return -1;
     DWORD flags = FILE_FLAG_BACKUP_SEMANTICS;
@@ -138,6 +136,7 @@ int64_t pc_hd_fs_open_nofollow(const uint8_t *path, size_t path_len, uint32_t fl
     if (flags & 4u) access |= GENERIC_READ;
     if (flags & 1u) access |= GENERIC_WRITE;
     if (access == 0) access = GENERIC_READ;
+    if ((flags & 10u) == 10u) access |= DELETE;
     DWORD disp = (flags & 2u) ? CREATE_NEW : OPEN_EXISTING;
     DWORD cflags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
     DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -150,29 +149,24 @@ int64_t pc_hd_fs_open_nofollow(const uint8_t *path, size_t path_len, uint32_t fl
         return -1;
     }
     BY_HANDLE_FILE_INFORMATION info;
-    if (!GetFileInformationByHandle(h, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    wchar_t buf[4096];
+    wchar_t *actual = (flags & 8u) ? normalized_final_path(h, wpath, buf) : wpath;
+    if (!actual || wcscmp(actual, wpath) != 0 || !GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        // Remove only the new object referenced by this handle, even if
+        // another process retargeted a junction after CreateFileW.
+        if ((flags & 10u) == 10u) {
+            FILE_DISPOSITION_INFO disposition = { TRUE };
+            SetFileInformationByHandle(h, FileDispositionInfo, &disposition, sizeof(disposition));
+        }
         CloseHandle(h);
         return -1;
-    }
-    if (flags & 8u) {
-        // Check the opened handle itself, including intermediate junctions.
-        wchar_t final[4096];
-        DWORD n = GetFinalPathNameByHandleW(h, final, 4096, FILE_NAME_NORMALIZED);
-        if (!n || n >= 4096) { CloseHandle(h); return -1; }
-        wchar_t *actual = final;
-        if (wcsncmp(wpath, L"\\\\?\\", 4) != 0) {
-            if (wcsncmp(final, L"\\\\?\\UNC\\", 8) == 0) {
-                actual += 6;
-                actual[0] = L'\\';
-            } else if (wcsncmp(final, L"\\\\?\\", 4) == 0) actual += 4;
-        }
-        if (wcscmp(actual, wpath) != 0) { CloseHandle(h); return -1; }
     }
     return (int64_t)(intptr_t)h;
 }
 
-int32_t pc_hd_fs_fstat(int64_t fd, uint8_t *out56) {
-    if (fd <= 0 || !out56) return -1;
+int32_t pc_hd_fs_fstat(int64_t fd, uint8_t *out56, size_t out_cap) {
+    if (fd <= 0 || !out56 || out_cap < 56) return -1;
     return fill_stat_from_handle((HANDLE)(intptr_t)fd, out56);
 }
 
@@ -375,8 +369,8 @@ int64_t pc_hd_fs_canonicalize(const uint8_t *path, size_t path_len, uint8_t *out
     return (int64_t)n;
 }
 
-int32_t pc_hd_fs_stat(const uint8_t *path, size_t path_len, uint8_t follow, uint8_t *out56) {
-    if (!out56) return -1;
+int32_t pc_hd_fs_stat(const uint8_t *path, size_t path_len, uint8_t follow, uint8_t *out56, size_t out_cap) {
+    if (!out56 || out_cap < 56) return -1;
     char *p = dup_cstr(path, path_len);
     if (!p) return -1;
     struct stat st;
@@ -401,43 +395,46 @@ int64_t pc_hd_fs_open_nofollow(const uint8_t *path, size_t path_len, uint32_t fl
     else if (wr) oflags |= O_WRONLY;
     else oflags |= O_RDONLY;
     if (flags & 2u) oflags |= O_CREAT | O_EXCL;
-    int fd;
+    int fd, dir = AT_FDCWD;
+    char *part = p;
     if (flags & 8u) {
         // Walk from / with pinned directory descriptors. A rename to a
         // symlink between canonicalization and opening must fail closed.
         if (*p != '/') { free(p); return -1; }
-        int dir = open("/", O_DIRECTORY | O_CLOEXEC | O_RDONLY);
-        char *part = p + 1;
+        dir = open("/", O_DIRECTORY | O_CLOEXEC | O_RDONLY);
+        part = p + 1;
         char *sep;
         while (dir >= 0 && (sep = strchr(part, '/')) != NULL) {
             *sep = 0;
+            if (!*part || !strcmp(part, ".") || !strcmp(part, "..")) {
+                close(dir); free(p); return -1;
+            }
             int next = openat(dir, part, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
             close(dir);
             dir = next;
             part = sep + 1;
         }
         if (dir < 0) { free(p); return -1; }
-        fd = openat(dir, part, oflags, 0600);
-        int error = errno;
-        close(dir);
-        errno = error;
-    } else {
-        fd = open(p, oflags, 0600);
+        if (!*part || !strcmp(part, ".") || !strcmp(part, "..")) {
+            close(dir); free(p); return -1;
+        }
     }
+    fd = openat(dir, part, oflags, 0600);
     int saved = errno;
-    if (fd >= 0 && (flags & 2u) && (flags >> 8) &&
-        fchmod(fd, 0600 | ((flags >> 8) & 0111)) != 0) {
+    if (fd >= 0 && (flags & 2u) && (flags & 16u) && fchmod(fd, 0700) != 0) {
+        saved = errno;
+        unlinkat(dir, part, 0);
         close(fd);
-        free(p);
-        return -1;
+        fd = -1;
     }
+    if (dir != AT_FDCWD) close(dir);
     free(p);
     if (fd < 0) return saved == EEXIST ? -2 : -1;
     return (int64_t)fd;
 }
 
-int32_t pc_hd_fs_fstat(int64_t fd, uint8_t *out56) {
-    if (fd < 0 || !out56) return -1;
+int32_t pc_hd_fs_fstat(int64_t fd, uint8_t *out56, size_t out_cap) {
+    if (fd < 0 || !out56 || out_cap < 56) return -1;
     struct stat st;
     if (fstat((int)fd, &st) != 0) return -1;
     fill_stat_buf(&st, out56);
@@ -537,3 +534,55 @@ int32_t pc_hd_os_write_private(const uint8_t *path, size_t path_len, const uint8
     return ok ? 1 : -1;
 }
 #endif
+
+// The shared Git helper rejects ':' in all directory components. For POSIX
+// names outside that portable subset, list the already pinned directory.
+// Each record is a kind byte followed by a NUL-terminated filename.
+#ifndef _WIN32
+#include <dirent.h>
+static struct dirent *next_project_entry(DIR *dir) {
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..") &&
+            strcmp(entry->d_name, ".git")) return entry;
+    }
+    return NULL;
+}
+#endif
+
+int64_t pc_hd_fs_list_dir(int64_t fd, uint8_t *out, size_t cap) {
+#ifdef _WIN32
+    (void)fd; (void)out; (void)cap;
+    return -1;
+#else
+    if (fd < 0 || !out) return -1;
+    int copy = openat((int)fd, ".", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+    if (copy < 0) return -1;
+    DIR *dir = fdopendir(copy);
+    if (!dir) { close(copy); return -1; }
+    size_t used = 0, count = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = next_project_entry(dir);
+        if (!entry) {
+            int error = errno;
+            closedir(dir);
+            return error ? -1 : (int64_t)used;
+        }
+        size_t len = strlen(entry->d_name) + 1;
+        if (++count > 10000 || len >= cap - used) { closedir(dir); return -1; }
+        uint8_t kind = 1;
+        int child = openat(copy, entry->d_name, O_NOFOLLOW | O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+        if (child >= 0) {
+            DIR *sub = fdopendir(child);
+            if (sub) {
+                kind = next_project_entry(sub) ? 3 : 2;
+                closedir(sub);
+            } else close(child);
+        }
+        out[used++] = kind;
+        memcpy(out + used, entry->d_name, len);
+        used += len;
+    }
+#endif
+}

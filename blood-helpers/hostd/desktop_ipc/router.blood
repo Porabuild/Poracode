@@ -111,7 +111,7 @@ pub fn DesktopHostRouter.handle_v19_message(
         },
         .CallSupervisor { proc_type, payload, .. } => {
             if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
-            if internal_procedure(proc_type) { return RouteResult { frames: [format_reply_err(id, "Internal operation.")] } }
+            if !public_procedure(proc_type) { return RouteResult { frames: [format_reply_err(id, "Internal operation.")] } }
             let deadline = hostd_repositories.request_deadline(proc_type, now_ms)
             match hostd_repositories.enqueue_owner(ctx.removals, proc_type, payload, deadline) {
                 .Ok(ticket) => {

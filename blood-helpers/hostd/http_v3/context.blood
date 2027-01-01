@@ -20,7 +20,7 @@ pub struct ServerContext {
     pub relay_hop: Option<str> = .None
     pub relay_binding: Option<hostd_transport.RelayBinding> = .None
     pub secret_storage_key: Option<str> = .None
-    pub checkpoint_busy: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+    pub checkpoint_writers: std.sync.Shared<std.sync.Mutex<Set<str>>> = std.sync.Shared.new_mutex(Set.new<str>())
     pub editor_lock: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
     pub requests_total: std.sync.Shared<std.sync.Mutex<u64>>
     pub ws_active: std.sync.Shared<std.sync.Mutex<u64>>
@@ -81,7 +81,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         relay_hop: ctx.relay_hop.clone(),
         relay_binding: if ctx.relay_binding is .Some(rb) { .Some(rb.clone_binding()) } else { .None },
         secret_storage_key: ctx.secret_storage_key.clone(),
-        checkpoint_busy: ctx.checkpoint_busy.share(),
+        checkpoint_writers: ctx.checkpoint_writers.share(),
         editor_lock: ctx.editor_lock.share(),
         requests_total: ctx.requests_total.share(),
         ws_active: ctx.ws_active.share(),
@@ -115,7 +115,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
 
 pub fn ServerContext.release(move ctx: ServerContext) needs { hostd_device_workspace.DeviceNative } {
     std.sync.Shared.release_mutex(move ctx.schedule_state)
-    std.sync.Shared.release_mutex(move ctx.checkpoint_busy)
+    std.sync.Shared.release_mutex(move ctx.checkpoint_writers)
     std.sync.Shared.release_mutex(move ctx.editor_lock)
     std.sync.Shared.release_mutex(move ctx.requests_total)
     std.sync.Shared.release_mutex(move ctx.ws_active)

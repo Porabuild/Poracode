@@ -389,11 +389,30 @@ test "steering frames remain independent from active prompt replies" {
         let stream = LiveProviderAdapter { lane: .ClaudeStreamJson }
         assert steer_wire(mut stream, "claude", "poracode-steer-4", "next") is .Ok(.None)
         let acp_adapter = LiveProviderAdapter { lane: .AcpGeneric, remote_session_id: .Some("acp-1") }
+        assert steer_wire(mut acp_adapter, "fx", "unadvertised", "next") is .Ok(.None)
+        acp_adapter.steering_offer = steering_offer(r#"{"result":{"agentCapabilities":{"_meta":{"fx":{"steering":true}}}}}"#)
         let .Ok(.Some(line)) = steer_wire(mut acp_adapter, "fx", "poracode-steer-5", "next") else { assert false; return }
         let .Some(request) = hostdb.read_json(line) else { assert false; return }
         assert request.is_text("method", "session/prompt") && request.copy_at("params").copy_at("_meta").copy_at("fx").is_true("steer")
         let item = hostdb.record([("prompt", .Str("next"))])
         let .Some(command) = hostdb.read_json(sidecar_steer("rpc", "client", "turn", item)) else { assert false; return }
         assert command.is_text("turnId", "turn") && command.is_text("sessionId", "client") && command.is_text("rpcId", "rpc")
+    }
+}
+
+test "steering requires the negotiated capability and a positive acknowledgement" {
+    let offer = steering_offer(r#"{"result":{"agentCapabilities":{"_meta":{"factory":{"promptWhileRunning":true},"cognition.ai/midTurnPrompts":true}},"_meta":{"steering":{"supported":true}}}}"#)
+    assert offer.is_true("factory") && offer.is_true("devin") && offer.is_true("kimi") && !offer.is_true("fx")
+    assert kimi_ack(wire.parse(r#"{"outcome":"injected"}"#)?) == .Accepted
+    assert kimi_ack(wire.parse(r#"{"outcome":"promptRequired","reason":"noRunningTurn"}"#)?) == .PromptRequired
+    assert kimi_ack(wire.parse(r#"{"outcome":"promptRequired"}"#)?) == .Rejected
+    assert kimi_ack(.Null) == .Rejected
+    assert login_args("commandcode") == .Some(["login"])
+    assert login_args("commandcode:profile") == .Some(["login"])
+    provide { oscrypto.Native } {
+        for lane in [AdapterLaneKind.CodexJsonRpc, AdapterLaneKind.MuseMsp] {
+            let adapter = LiveProviderAdapter { lane, remote_session_id: .Some("remote") }
+            assert steer_wire(mut adapter, "early", "id", "next") is .Ok(.None)
+        }
     }
 }

@@ -36,12 +36,22 @@ priv fn service_browser(ctx: hostd_http_v3.ServerContext, conn: hostd_transport.
     true
 }
 
-priv fn internal_procedure(name: str) -> bool {
-    if name.starts_with("xfer") { return true }
+// Only public owner commands have a desktop entry. Substeps are never
+// admitted by name, even if a future worker adds a new private operation.
+priv fn public_procedure(name: str) -> bool {
     match name {
-        "browser-command" | "browser-state" | "retireConfirmed" | "watchOrigin" | "forgeGetPrForBranch" |
-        "importTransfer" | "addRepositoryCheckout" | "resolveRepositoryBase" | "inspectSessionImport" |
-        "startScheduledThread" | "removeRepositoryCheckout" | "deleteRepositoryBranch" | "transferHead" => true,
+        "startThread" | "ensureThreadRunning" | "startShell" | "closeThread" |
+        "interruptThread" | "writeTerminal" | "resizeTerminal" | "sendThreadInput" |
+        "readTerminalSnapshot" | "readTerminalScrollback" | "getThreadFollowUpQueue" |
+        "setPendingSteer" | "clearPendingSteer" | "queueThreadFollowUp" |
+        "pauseThreadFollowUps" | "resumeThreadFollowUps" | "removeQueuedThreadFollowUp" |
+        "editQueuedThreadFollowUp" | "reorderQueuedThreadFollowUp" | "steerQueuedThreadFollowUp" |
+        "probeMcpServer" | "beginMcpServerOauth" | "waitMcpServerOauth" | "getMcpOauthStatus" |
+        "clearMcpServerOauth" | "getAgentStatuses" | "refreshAgentStatuses" | "detectAgents" |
+        "detectWindowsAgents" | "getProviderUsage" | "gitProjectSnapshot" | "getGitStatus" |
+        "getGitDiff" | "gitListWorktrees" | "gitListBranches" | "gitAddWorktree" | "gitCommit" |
+        "gitStage" | "gitUnstage" | "gitStageAll" | "gitUnstageAll" | "prepareWorktree" |
+        "relocateProject" | "listPlugins" | "refreshPlugins" | "pluginCatalog" | "listProjectTree" => true,
         _ => false,
     }
 }

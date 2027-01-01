@@ -109,7 +109,10 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
         }
         if row.is_null() && !by_id {
             let location = body.copy_at("projectLocation")
-            let .Ok(authorized) = ctx.db.with_mutex { mut db => hostd_media.authorize_location(db, location, false) } else {
+            // The v3 boundary already checked Home scope for these methods.
+            let include_home = method == "listProjectTree" || method.starts_with("checkpoint") ||
+                method == "reviewOrigin" || method == "reviewCommand"
+            let .Ok(authorized) = ctx.db.with_mutex { mut db => hostd_media.authorize_location(db, location, include_home) } else {
                 return .Err(hostd_repositories.domain_err(403, "project_location_not_registered", "Unregistered project location."))
             }
             hostdb.record([("id", .Str("")), ("location", authorized)])
@@ -169,7 +172,10 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
         request.set_text("detail", body.str_at("detail") ?? "full")
     } else {
         let review = method == "reviewCommand"
-        let .Some(git) = resolve_command(owner.search, if review { "gh" } else { "git" }) else { return .Err(failed("Git unavailable.")) }
+        let .Some(git) = resolve_command(owner.search, if review { "gh" } else { "git" }) else {
+            if review { return .Err(hostd_repositories.domain_err(502, "github_request_failed", "GitHub CLI (gh) is not installed or not on PATH. Install it from https://cli.github.com")) }
+            return .Err(failed("Git unavailable."))
+        }
         request.set_text("kind", "exec")
         request.set_text("command", git)
         request.set_text("cwd", if review { ctx.root.clone() } else { cwd.clone() })
@@ -179,7 +185,7 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
         request.set("maxBuffer", .Int(2097152))
         let env = hostdb.J.object()
         for (key, value) in owner.search.inherited_env {
-            if !catalog || key == "PATH" || key == "SystemRoot" || key == "SYSTEMROOT" || key == "TEMP" || key == "TMPDIR" {
+            if !catalog || catalog_env_key(key) {
                 env.set_text(key, value)
             }
         }
@@ -226,6 +232,8 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
     -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative } {
     if response.unsigned_at("id") != .Some(1) || !response.is_true("ok") {
         let message = response.owned_at("error") ?? response.owned_at("stderr") ?? "Git helper failed."
+        if session.method == "reviewOrigin" && message.contains("not a git repository") { return .Ok(hostdb.J.object()) }
+        if session.method == "reviewCommand" { return .Err(review_error(message)) }
         return .Err(hostd_repositories.domain_err(422, "git_request_failed", supervisor_host_workspace.redact_git_error(message)))
     }
     let text = response.owned_at("stdout") ?? ""

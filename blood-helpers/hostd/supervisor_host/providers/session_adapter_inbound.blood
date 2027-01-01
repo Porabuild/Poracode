@@ -14,6 +14,7 @@ pub fn LiveProviderAdapter.feed_inbound_line(
             }
             match move action {
                 .Initialized(init) => {
+                    adapter.steering_offer = steering_offer(line)
                     adapter.can_load_session = init.agent_capabilities.load_session
                     events.push(event_json("initialized", ""))
                 },
@@ -26,7 +27,10 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                     .AgentThoughtChunk(.Text(text)) => events.push(event_json("reasoning_delta", text)),
                     _ => events.push(event_json("session_update", u.session_id)),
                 },
-                .Prompt(p) => events.push(event_json("turn_completed", p.stop_reason)),
+                .Prompt(p) => {
+                    let state = if p.stop_reason == "cancelled" { "cancelled" } else { "completed" }
+                    events.push(hostdb.record([("type", .Str("turn_completed")), ("state", .Str(state))]).serde())
+                },
                 .Request(req) => { adapter.outbound = .Some(encode_json_line(req.default_reply())) },
                 .Write(value) => { adapter.outbound = .Some(encode_json_line(move value)) },
                 .Result(_) => events.push(event_json("rpc_completed", "")),
@@ -107,7 +111,10 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                 }
             } catch { err => return .Err(err.describe()) }
             match move action {
-                .Initialized(_) => events.push(event_json("initialized", "")),
+                .Initialized(_) => {
+                    adapter.steering_offer = steering_offer(line)
+                    events.push(event_json("initialized", ""))
+                },
                 .Session(s) => {
                     adapter.remote_session_id = .Some(s.session_id.clone())
                     events.push(event_json("session_ready", s.session_id))

@@ -38,7 +38,7 @@ priv fn fetch_catalog(ctx: hostd_http_v3.ServerContext, id: str, source: hostdb.
     }
     if (head.len() != 40 && head.len() != 64) || !std.enc.is_lower_hex(head) { return .Err("Cannot verify catalog revision.") }
     let valid = for rel in supervisor_host_providers.marketplace_paths() {
-        if plugin_doc(tmp, rel) is .Some(doc) && doc.is_object() { break true }
+        if plugin_doc(tmp, rel) is .Some(doc) && doc.is_object() && doc.len() > 0 { break true }
     } else { false }
     if !valid { return .Err("No marketplace.json found in catalog") }
     let exists = hostd_core.lstat_info(target) is .Ok(.Some(_))
@@ -51,4 +51,16 @@ priv fn fetch_catalog(ctx: hostd_http_v3.ServerContext, id: str, source: hostdb.
     }
     if exists { std.sys.Fs.remove_tree(previous) catch { _ => return .Err("Cannot remove previous directory.") } }
     .Ok(head)
+}
+
+priv fn catalog_env_key(key: str) -> bool {
+    for name in ["PATH", "SystemRoot", "SystemDrive", "TEMP", "TMP", "TMPDIR"] {
+        if std.text.eq_ignore_ascii_case(key, name) { return true }
+    }
+    false
+}
+
+test "catalog checkout inherits Windows tool paths without credentials" {
+    assert catalog_env_key("Path") && catalog_env_key("SYSTEMDRIVE") && catalog_env_key("tmp")
+    assert !catalog_env_key("GH_TOKEN")
 }

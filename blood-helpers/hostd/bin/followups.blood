@@ -22,13 +22,43 @@ priv fn follow_index(s: Session, id: str) -> Option<u64> {
     .None
 }
 
-priv fn accept_steer(ctx: hostd_http_v3.ServerContext, mut s: Session) {
-    if !s.steering_item.is_empty() && follow_index(s, s.steering_item) is .Some(i) {
-        let .Ok(_) = (try s.followups.remove(i)) else { return }
+priv fn settle_steer(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: supervisor_host_providers.ThreadSessionService,
+    outcome: supervisor_host_providers.SteerResult) needs { std.sys.Random, oscrypto.Native, std.sys.Clock, hostdb.Engine } {
+    let ticket = std.mem.replace(mut s.steer_ticket, 0)
+    let id = std.mem.replace(mut s.steering_item, "")
+    let staged = std.mem.replace(mut s.steering_prompt, .Null)
+    if outcome == .Rejected {
+        reply(ctx, ticket, .Err(hostd_repositories.domain_err(409, "steer_rejected", "Steering was rejected.")))
+    } else {
+        if outcome == .PromptRequired {
+            s.pending_steer = staged
+            publish_pending(ctx, s)
+        }
+        if !id.is_empty() && follow_index(s, id) is .Some(i) {
+            let .Ok(_) = (try s.followups.remove(i)) else { return }
+            publish_queue(ctx, s)
+        }
+        reply(ctx, ticket, .Ok(.Null))
+    }
+    drain_follow_up(ctx, mut s, mut svc)
+}
+
+priv fn pause_for_stop(ctx: hostd_http_v3.ServerContext, mut s: Session) {
+    if !s.followups.is_empty() && !s.followups_paused {
+        s.followups_paused = true
         publish_queue(ctx, s)
     }
-    s.steering_item = ""
-    reply(ctx, s.steer_ticket, .Ok(.Null))
+    if !s.pending_steer.is_null() {
+        s.pending_steer = .Null
+        publish_pending(ctx, s)
+    }
+}
+
+priv fn restore_pending(mut s: Session) {
+    let rows: Vec<hostdb.J> = [std.mem.replace(mut s.pending_steer, .Null)]
+    rows.append_move(move std.mem.replace(mut s.followups, []))
+    s.followups = rows
+    s.followups_paused = true
 }
 
 priv fn drain_follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session,
@@ -38,6 +68,10 @@ priv fn drain_follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session,
     if !pending && (s.followups_paused || s.followups.is_empty()) { return }
     let text = if pending { s.pending_steer.text_at("prompt") } else { s.followups[0].text_at("prompt") }
     if send_input(mut s, mut svc, text) is .Err(_) {
+        if pending {
+            restore_pending(mut s)
+            publish_pending(ctx, s)
+        }
         s.followups_paused = true
         publish_queue(ctx, s)
         return
@@ -105,6 +139,7 @@ priv fn follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: sup
     else if op == "removeQueuedThreadFollowUp" { let .Ok(_) = (try s.followups.remove(i)) else { return .Err(invalid("Queued follow-up not found.")) } }
     else if op == "reorderQueuedThreadFollowUp" {
         let before = payload.text_at("beforeId")
+        if !before.is_empty() && follow_index(s, before).is_none() { return .Err(invalid("Queued follow-up not found.")) }
         if before == item_id { return .Ok(.Some(.Null)) }
         let rows: Vec<hostdb.J> = []
         for row in s.followups {
@@ -117,7 +152,7 @@ priv fn follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: sup
         let .Some(uuid) = oscrypto.uuid() else { return .Err(failed("Cannot allocate steer.")) }
         let queued = op == "steerQueuedThreadFollowUp"
         let item = if queued { s.followups[i].clone() } else { staged_item(payload, "steer-$uuid")? }
-        if s.working && s.pending_steer.is_null() {
+        if s.working && !s.interrupting && s.pending_steer.is_null() {
             let id = "poracode-steer-${job.id}"
             let text = item.text_at("prompt")
             let frame: Option<str> = if s.sidecar { .Some(supervisor_host_providers.sidecar_steer(id, s.instance, s.active_turn, item)) }
@@ -128,13 +163,15 @@ priv fn follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: sup
             if frame is .Some(line) {
                 if !queue_frame(mut s, line) { svc.cancel_steer(s.thread, id); return .Err(failed("Input queue full.")) }
                 s.steering_item = if queued { item_id.clone() } else { "" }
+                s.steering_prompt = item
                 s.steer_ticket = job.id
                 s.steer_deadline = std.num.min(job.deadline, hostd_core.now_unix_ms() + 15000)
                 return .Ok(.None)
             }
             let .Some(gen) = svc.active_generation(s.thread) else { return .Err(invalid("Session unavailable.")) }
-            let .Ok(.Some(cancel)) = svc.interrupt(s.thread, gen) else { return .Err(invalid("Cannot interrupt session.")) }
-            if !queue_frame(mut s, cancel) { return .Err(failed("Input queue full.")) }
+            let .Ok(cancel) = svc.interrupt(s.thread, gen) else { return .Err(invalid("Cannot interrupt session.")) }
+            if cancel is .Some(line) && !queue_frame(mut s, line) { return .Err(failed("Input queue full.")) }
+            s.interrupting = true
         }
         s.pending_steer = item
         if queued { let .Ok(_) = (try s.followups.remove(i)) else { return .Err(invalid("Queued follow-up not found.")) }; publish_queue(ctx, s) }
@@ -146,4 +183,22 @@ priv fn follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: sup
     publish_queue(ctx, s)
     drain_follow_up(ctx, mut s, mut svc)
     .Ok(.Some(.Null))
+}
+
+test "provider write boundary survives pipelined control frames" {
+    let s = Session { ticket: 1, structured: true }
+    assert queue_frame(mut s, "open")
+    s.ack_until = s.input.len()
+    assert queue_frame(mut s, "cancel")
+    s.sent = s.ack_until - 1
+    assert awaiting_write(s)
+    s.sent += 1
+    assert !awaiting_write(s) && s.sent < s.input.len()
+}
+
+test "failed pending input is retained ahead of the paused queue" {
+    let s = Session { ticket: 1, pending_steer: .Str("first"), followups: [.Str("second")] }
+    restore_pending(mut s)
+    assert s.pending_steer.is_null() && s.followups_paused && s.followups.len() == 2
+    assert s.followups[0].as_str() == .Some("first") && s.followups[1].as_str() == .Some("second")
 }

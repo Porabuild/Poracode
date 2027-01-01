@@ -306,6 +306,14 @@ priv fn run_serve_body(
     let plan = select_helpers(initial_settings_raw, backend, launch, image)
     let experimental_runtime_json = plan.status(launch).encode()
     let supervisor = supervisor_options(plan, opts, launch, image)
+    // Register the owner's Home once before clients can use the project
+    // registry. The writer preserves an existing Home row across restarts.
+    if !opts.staging && supervisor.home is .Some(home) && std.path.is_abs_in(std.path.host_flavor(), home) {
+        let loc = hostd_repositories.derive_location(home, std.os.target() is .Windows)
+        if (db_shared.with_mutex { mut db => db.exec_op_code("ensure_home_project", move loc) }) is .Err(_) {
+            hostd_core.log_stderr("Could not register the Home project.")
+        }
+    }
     let web_opt: Option<hostd_media.StaticWeb> = .None
     if opts.web_root is .Some(wr) {
         match hostd_media.StaticWeb.open(wr) {

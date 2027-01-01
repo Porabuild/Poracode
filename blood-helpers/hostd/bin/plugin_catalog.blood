@@ -8,12 +8,14 @@ priv fn read_catalogs(root: str) -> Result<Vec<hostdb.J>, str>
     if !(hostd_core.lstat_info(path) is .Ok(.None)) {
         let .Some(raw) = package_file(root, "plugin-catalogs.json", 8388608) else { return .Err(bad) }
         let .Some(doc) = hostdb.read_json(std.text.from_utf8_lossy(raw)) else { return .Err(bad) }
-        if doc.int_at("version") != .Some(3) { return .Err(bad) }
-        let .Some(rows) = doc.array_at("catalogs") else { return .Err(bad) }
-        for row in rows {
+        let version = doc.int_at("version") ?? 0
+        if version < 1 || version > 3 { return .Err(bad) }
+        if doc.has("catalogs") && doc.array_at("catalogs").is_none() { return .Err(bad) }
+        for row in doc.array_at("catalogs") ?? [] {
             if !hostd_core.valid_uuid_rfc9562(row.text_at("id")) || row.array_at("entries").is_none() { return .Err(bad) }
             catalogs.push(row.clone())
         }
+        if version != 1 { return .Ok(catalogs) }
     }
     for (name, url) in supervisor_host_providers.recommended_catalogs() {
         let known = for row in catalogs { if row.copy_at("source").is_text("url", url) { break true } } else { false }
@@ -40,6 +42,7 @@ priv fn catalog_result(root: str, catalogs: Vec<hostdb.J>) -> hostdb.J needs { s
     let user = plugin_join(root, "plugins")
     for folder in plugin_names(user) {
         if plugin_doc(user, "$folder/.poracode-install.json") is .Some(receipt) && receipt.is_text("pluginName", folder) {
+            receipt.drop("installedDigest")
             receipts.push(move receipt)
         }
     }
@@ -107,28 +110,36 @@ priv fn package_artwork(dir: str) -> hostdb.J needs { hostd_core.FsNative } {
 }
 
 priv fn plugin_catalog(ctx: hostd_http_v3.ServerContext, bundled: str, body: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+    needs { std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Digests, oscrypto.Native } {
     let root = ctx.root
-    let catalogs = read_catalogs(root)?
     let action = body.text_at("action")
     let query = if action == "artwork" { body.copy_at("target") } else { body.clone() }
     let id = query.text_at("catalogId")
     let name = query.text_at("entryName")
-    let idx = for i in 0..catalogs.len() { if catalogs[i].is_text("id", id) { break i } } else { catalogs.len() }
-    if action == "list" { return .Ok(catalog_result(root, catalogs)) }
     if action == "artwork" && query.is_text("type", "plugin") {
-        let inventory = scan_plugins(root, bundled, query.text_at("projectFsPath"))?
-        for plugin in inventory.array_at("plugins") ?? [] {
-            if plugin.is_text("name", query.text_at("pluginName")) { return .Ok(package_artwork(plugin.text_at("root"))) }
+        for (dir, _) in plugin_dirs(root, bundled, query.text_at("projectFsPath")) {
+            if find_plugin(dir, query.text_at("pluginName")) is .Some(path) { return .Ok(package_artwork(path)) }
         }
         return .Ok(package_artwork(""))
     }
+    let catalogs = read_catalogs(root)?
+    if action == "list" { return .Ok(catalog_result(root, catalogs)) }
+    let idx = for i in 0..catalogs.len() { if catalogs[i].is_text("id", id) { break i } } else { catalogs.len() }
     if action == "remove-package" {
         replace_plugin(root, query.text_at("pluginName"), action, .Null, "")?
         return .Ok(catalog_result(root, catalogs))
     }
+    let cleanup = ""
+    let published = false
+    defer {
+        if !cleanup.is_empty() && ((action == "remove-source" && published) || (action == "add" && !published)) {
+            let _ = try std.sys.Fs.remove_tree(cleanup)
+        }
+    }
     if action == "remove-source" {
         if idx == catalogs.len() { return .Ok(catalog_result(root, catalogs)) }
+        let parent = plugin_join(root, "plugin-catalogs")
+        if hostd_core.lstat_info(parent) is .Ok(.Some(st)) && st.is_dir() { cleanup = plugin_join(parent, id) }
         let .Ok(_) = (try catalogs.remove(idx)) else { return .Err("Catalog not found") }
     } else if action == "add" || action == "refresh" {
         let source = if action == "add" {
@@ -145,8 +156,9 @@ priv fn plugin_catalog(ctx: hostd_http_v3.ServerContext, bundled: str, body: hos
         let revision = "local"
         if source.is_text("type", "git") {
             revision = fetch_catalog(ctx, id, source)?
+            cleanup = managed.clone()
             dir = managed.clone()
-        } else if package_digest(dir, "", false) is .Ok(hash) { revision = hash }
+        } else if package_digest(dir, false) is .Ok(hash) { revision = hash }
         let market = hostdb.J.object()
         for rel in supervisor_host_providers.marketplace_paths() {
             if plugin_doc(dir, rel) is .Some(doc) { market = doc; break }
@@ -174,14 +186,15 @@ priv fn plugin_catalog(ctx: hostd_http_v3.ServerContext, bundled: str, body: hos
             if action == "artwork" { return .Ok(package_artwork(dir)) }
             let .Some(plugin) = load_plugin(dir, "user", true) else { return .Err("Catalog package failed validation") }
             if !plugin.is_text("name", name) { return .Err("Package manifest does not match its catalog entry.") }
-            let hash = package_digest(dir, "", false)?
             if action == "inspect" {
+                let hash = package_digest(dir, false)?
                 let result = catalog_result(root, catalogs)
                 result.set("inspection", hostdb.record([("plugin", plugin), ("digest", .Str(hash)), ("revision", cat.copy_at("revision"))]))
                 return .Ok(result)
             }
             if action != "install" && action != "update" { return .Err("Unsupported catalog action.") }
-            if !body.is_text("reviewDigest", hash) { return .Err("Package digest changed since review; re-inspect before installing") }
+            let hash = body.text_at("reviewDigest")
+            if find_plugin(bundled, name).is_some() { return .Err("A bundled plugin already uses this name.") }
             if plugin.copy_at("skills").len() == 0 && plugin.copy_at("mcpServers").len() == 0 {
                 return .Err("This package has no compatible skills or MCP servers.")
             }
@@ -199,5 +212,6 @@ priv fn plugin_catalog(ctx: hostd_http_v3.ServerContext, bundled: str, body: hos
     let raw = store.serde()
     if raw.len() > 8388608 { return .Err("Plugin catalog store too large.") }
     hostd_core.replace_private_text(plugin_join(root, "plugin-catalogs.json"), raw) catch { _ => return .Err("Cannot save plugin catalogs.") }
+    published = true
     .Ok(catalog_result(root, catalogs))
 }

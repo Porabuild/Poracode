@@ -148,3 +148,17 @@ pub fn find_capability(kind: str) -> Option<supervisor_host_core.ProviderCapabil
 pub fn default_adapter_kind(agent_id: str) -> str {
     supervisor_host_core.default_adapter_kind_from_registry(capability_registry(), agent_id)
 }
+
+
+// Only fixed provider arguments may reach the login PTY. Never execute
+// loginCommand from a saved status document or the admin request.
+pub fn login_args(kind: str) -> Option<Vec<str>> {
+    match base_provider(kind) {
+        "claude" | "devin" => .Some(["auth", "login"]),
+        "codex" | "muse" | "commandcode" | "fx" | "copilot" | "qoder" => .Some(["login"]),
+        "gemini" => .Some(["/auth"]),
+        "qwen" => .Some(["-i", "/auth"]),
+        "kimi" => .Some(["acp", "--login"]),
+        _ => .None,
+    }
+}

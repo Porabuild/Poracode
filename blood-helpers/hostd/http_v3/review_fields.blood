@@ -1,0 +1,120 @@
+namespace hostd_http_v3
+
+priv fn review_text(raw: hostdb.J, key: str) -> Option<str> {
+    let value = raw.owned_at(key)?
+    if value.is_empty() { return .None }
+    .Some(value)
+}
+
+priv fn review_author(raw: hostdb.J) -> Option<hostdb.J> {
+    let login = review_text(raw, "login")?
+    let author = hostdb.record([("login", .Str(login))])
+    author.set_some("avatarUrl", review_text(raw, "avatarUrl"))
+    .Some(author)
+}
+
+priv fn review_item(raw: hostdb.J, kind: str) -> Option<hostdb.J> {
+    let row = hostdb.J.object()
+    match kind {
+        "labels" => {
+            row.set_text("name", review_text(raw, "name")?)
+            if review_text(raw, "color") is .Some(color) {
+                let hex = std.text.ascii_lower_str(color.replace("#", ""))
+                if hex.len() == 6 && std.enc.is_lower_hex(hex) { row.set_text("color", hex) }
+            }
+            row.set_some("description", review_text(raw, "description"))
+        },
+        "reviewRequests" => {
+            let team = raw.is_text("__typename", "Team")
+            let login = if team { (review_choice(raw, "combinedSlug", "slug"))? }
+                else { review_text(raw, "login")? }
+            row.set_text("login", login)
+            row.set_text("id", login)
+            if team { row.set("team", .Bool(true)) }
+            row.set_some("name", review_choice(raw, "teamName", "name"))
+            row.set_some("avatarUrl", review_choice(raw, "teamAvatarUrl", "avatarUrl"))
+        },
+        "commits" => {
+            let oid = review_text(raw, "oid")?
+            row.set_text("oid", oid)
+            if oid.len() > 7 && (oid.byte(7) & 192) != 128 { row.set_text("abbreviatedOid", oid[0..7].clone()) }
+            else { row.set_text("abbreviatedOid", oid) }
+            row.set_text("messageHeadline", raw.text_at("messageHeadline"))
+            row.set_text("authoredDate", raw.text_at("authoredDate"))
+            row.set_some("messageBody", review_text(raw, "messageBody"))
+            if raw.array_at("authors") is .Some(authors) && !authors.is_empty() &&
+                review_author(authors[0]) is .Some(author) { row.set("author", author) }
+        },
+        "statusCheckRollup" => {
+            row.set_text("name", (review_choice(raw, "name", "context"))?)
+            row.set_text("state", raw.owned_at("status") ?? raw.text_at("state"))
+            row.set_text("conclusion", raw.text_at("conclusion"))
+            row.set_some("url", review_choice(raw, "detailsUrl", "targetUrl"))
+            for key in ["workflowName", "startedAt", "completedAt"] { row.set_some(key, review_text(raw, key)) }
+        },
+        "comments" | "reviews" => {
+            row.set_text("id", review_text(raw, "id")?)
+            row.set("author", review_author(raw.copy_at("author"))?)
+            row.set_text("body", raw.text_at("body"))
+            row.set_some("url", review_text(raw, "url"))
+            if kind == "comments" { row.set_text("createdAt", raw.text_at("createdAt")) }
+            else {
+                let state = std.text.ascii_upper_str(raw.text_at("state"))
+                match state {
+                    "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED" | "PENDING" => row.set_text("state", state),
+                    _ => row.set_text("state", "COMMENTED"),
+                }
+                row.set_some("submittedAt", review_text(raw, "submittedAt"))
+            }
+        },
+        _ => return .None,
+    }
+    .Some(row)
+}
+
+priv fn review_rows(raw: hostdb.J, key: str) -> hostdb.J {
+    let rows = hostdb.J.array()
+    for entry in raw.array_at(key) ?? [] {
+        if review_item(entry, key) is .Some(row) { rows.push(move row) }
+    }
+    rows
+}
+
+priv fn review_details(raw: hostdb.J, pr: hostdb.J) -> hostdb.J {
+    let details = hostdb.record([("source", pr.copy_at("source")), ("number", pr.copy_at("number")),
+        ("baseBranch", .Str(raw.text_at("baseRefName"))), ("headBranch", .Str(raw.text_at("headRefName"))),
+        ("title", .Str(raw.text_at("title"))), ("body", .Str(raw.text_at("body"))),
+        ("checks", review_rows(raw, "statusCheckRollup")), ("mergedAt", .maybe(review_text(raw, "mergedAt"))),
+        ("closedAt", .maybe(review_text(raw, "closedAt"))), ("mergedBy", review_author(raw.copy_at("mergedBy")) ?? .Null)])
+    for key in ["additions", "deletions", "changedFiles"] { details.set(key, .Int(raw.int_at(key) ?? 0)) }
+    for key in ["comments", "commits", "reviews"] { details.set(key, review_rows(raw, key)) }
+    if raw.array_at("labels").is_some() { details.set("labels", review_rows(raw, "labels")) }
+    if raw.array_at("reviewRequests").is_some() { details.set("requestedReviewers", review_rows(raw, "reviewRequests")) }
+    details.set_some("createdAt", review_text(raw, "createdAt"))
+    if review_author(raw.copy_at("author")) is .Some(author) { details.set("author", author) }
+    details
+}
+
+priv fn aggregate_checks(raw: hostdb.J) -> Option<str> {
+    let entries = raw.array_at("statusCheckRollup")?
+    if entries.is_empty() { return .None }
+    let pending = false
+    for entry in entries {
+        match std.text.ascii_upper_str(entry.text_at("state")) {
+            "ERROR" | "FAILURE" => return .Some("FAILURE"),
+            "PENDING" | "EXPECTED" => { pending = true; continue },
+            _ => (),
+        }
+        match std.text.ascii_upper_str(entry.text_at("conclusion")) {
+            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => return .Some("FAILURE"),
+            _ => (),
+        }
+        if review_text(entry, "status") is .Some(state) && !std.text.eq_ignore_ascii_case(state, "COMPLETED") { pending = true }
+    }
+    .Some(if pending { "PENDING" } else { "SUCCESS" })
+}
+
+priv fn review_choice(raw: hostdb.J, first: str, second: str) -> Option<str> {
+    if review_text(raw, first) is .Some(value) { return .Some(value) }
+    review_text(raw, second)
+}
