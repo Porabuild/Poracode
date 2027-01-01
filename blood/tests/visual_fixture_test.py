@@ -16,6 +16,18 @@ import visual_fixture
 
 
 class FixtureTest(unittest.TestCase):
+    def test_capture_entry_preserves_desktop_launch_and_update_teardown(self):
+        import kit_build
+        TMP.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TMP) as temp:
+            root = Path(temp)
+            kit_build.fixture(root)
+            kit_build.stage_deep(root)
+            entry = (root / "packages/shell_desktop/main.blood").read_text()
+            self.assertEqual(entry.count("return kit_main()"), 1)
+            self.assertLess(entry.index("return kit_main()"), entry.index("let status=launch()"))
+            self.assertLess(entry.index("let status=launch()"), entry.index("UpdateFiles.finish("))
+
     def test_deep_build_uses_independent_binary_and_reuses_the_matching_stamp(self):
         from unittest.mock import patch
         import kit_build
