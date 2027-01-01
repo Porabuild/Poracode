@@ -197,7 +197,14 @@ test "host control server HMAC proofs, lifecycle, pairing, admission, and shutdo
             assert run_upgrade_control(root, gen, .Some(("2.0.0", sha_bad))) is .Err(_)
             let .Ok(admitted) = run_upgrade_control(root, gen, .Some(("2.0.0", sha_good.clone()))) else { assert false }
             assert admitted.contains("\"admission\":\"open\"")
-            handle.set_ready("http://127.0.0.1:49210")
+            // The whole grace period must remain after staging admission.
+            assert admin.owner.with_mutex { mut state => state.supervisor.startup_until == 0 }
+            let ready_at = hostd_core.now_unix_ms()
+            handle.set_ready("http://127.0.0.1:49210", admin)
+            let until = admin.owner.with_mutex { mut state => state.supervisor.startup_until }
+            assert until >= ready_at + 5000 && until <= hostd_core.now_unix_ms() + 5000
+            handle.set_ready("http://127.0.0.1:49210", admin)
+            assert admin.owner.with_mutex { mut state => state.supervisor.startup_until == until }
 
             let .Ok(pair_json) = run_ssh_pair(root, .Some("viewer")) else { assert false }
             assert pair_json.contains("http://127.0.0.1:49210/#token=")
@@ -212,7 +219,7 @@ test "host control server HMAC proofs, lifecycle, pairing, admission, and shutdo
 
             // Once stopping, set_ready must not resurrect state and admit must refuse with "stopping".
             handle.state.with_mutex { mut st => { st.state = "stopping" } }
-            handle.set_ready("http://127.0.0.1:49210")
+            handle.set_ready("http://127.0.0.1:49210", admin)
             assert handle.state.with_mutex { mut st => st.state == "stopping" }
             match run_upgrade_control(root, gen, .Some(("2.0.0", sha_good))) {
                 .Err(msg) => assert msg.contains("stopping"),

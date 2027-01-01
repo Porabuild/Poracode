@@ -2,7 +2,15 @@ namespace poracode_cli
 
 // Hosts that a command starts itself: one in the background that stays, and a
 // private one that ends with its task.
-priv const START_LIMIT: u64 = 30000
+pub const START_LIMIT: u64 = 30000
+
+pub fn next_delay(delay: u64) -> u64 { std.num.min(delay * 2, 12u64) }
+
+priv fn probe_ready(paths: ProfilePaths) -> Option<Link> needs { Os, oscrypto.Native, std.sys.Clock } {
+    let reached: Option<(Link, str)> = try discover_at(paths)
+    let (link, state) = reached?
+    if state == "ready" { .Some(link) } else { .None }
+}
 
 pub fn serve_program(profile: str, move more: Vec<str>, open_page: bool) -> Program needs { Os } fails { Failure } {
     let args: Vec<str> = ["serve", if open_page { "--open" } else { "--no-open" }, "--root", "$profile.host-v1", "--profile-namespace", profile.clone()]
@@ -29,11 +37,16 @@ priv fn durable(program: Program) -> Program needs { Os, std.sys.Env } {
 // The host of the profile, or a new one in the background.
 pub fn ensure_host(profile: str) needs { Sys } fails { Failure } {
     let paths = profile_paths(profile)?
-    let reached = try connect(profile)
-    if reached.is_ok() { return }
+    if probe_ready(paths).is_some() { return }
     if owner_lives(paths) {
-        sleep_ms(250)
-        if (try connect(profile)).is_ok() { return }
+        let until = wire.milliseconds() + START_LIMIT
+        let delay: u64 = 2
+        while wire.milliseconds() < until && owner_lives(paths) {
+            if Os.stop_requested() == 1 { fail Failure { text: "Startup was cancelled." } }
+            sleep_ms(delay)
+            delay = next_delay(delay)
+            if probe_ready(paths).is_some() { return }
+        }
         fail Failure { text: "A Poracode owner exists but its local control endpoint is unavailable; refusing to start another server." }
     }
     warn_text("Starting Poracode background server:\n")
@@ -41,18 +54,19 @@ pub fn ensure_host(profile: str) needs { Sys } fails { Failure } {
     program.group = true
     program.creation = NO_WINDOW | DETACHED
     let child = start(program) catch { Fault { .. } => fail Failure { text: "Could not start the Poracode background server." } }
-    await_host(profile, child, "")?
+    await_host(paths, child, "")?
 }
 
 // Waits until a host that was just started answers. A refusal says `failure`,
 // or where to look when there is none.
-pub fn await_host(profile: str, child: Child, failure: str) needs { Sys } fails { Failure } {
-    let paths = profile_paths(profile)?
+pub fn await_host(paths: ProfilePaths, child: Child, failure: str) needs { Sys } fails { Failure } {
     let hint = "Check ${join_all(paths.root, ["logs", "server.log"])} and run poracode doctor with the same --base-dir."
     let deadline = wire.milliseconds() + START_LIMIT
+    let delay: u64 = 2
     while wire.milliseconds() < deadline {
-        if (try connect(profile)).is_ok() { return }
-        if told(try ended(child.handle, 250))? is .Some(exit) { fail Failure { text: if !failure.is_empty() { failure.clone() } else { "The Poracode background server exited with code ${exit.code_or(1)} before becoming ready. $hint" } } }
+        if probe_ready(paths).is_some() { return }
+        if told(try ended(child.handle, delay.to_i64()))? is .Some(exit) { fail Failure { text: if !failure.is_empty() { failure.clone() } else { "The Poracode background server exited with code ${exit.code_or(1)} before becoming ready. $hint" } } }
+        delay = next_delay(delay)
         if Os.stop_requested() == 1 { fail Failure { text: "Startup was cancelled." } }
     }
     fail Failure { text: "Timed out waiting for the Poracode ${if failure.is_empty() { "background " } else { "" }}server. $hint" }
@@ -72,10 +86,12 @@ pub fn PrivateHost.start(profile: str) -> PrivateHost needs { Sys } fails { Fail
     for name in ["PORACODE_PRIVATE_HOST=1", "PORACODE_REMOTE_RELAY_URL", "PORACODE_HOSTD_RELAY_ADDR"] { program.env.push(name.clone()) }
     let child = told_as(try start(program), "Could not start a private host")?
     let deadline = wire.milliseconds() + START_LIMIT
+    let delay: u64 = 2
     loop {
-        let reached: Option<Link> = try connect(profile)
-        if reached is .Some(link) { return PrivateHost { link: link.clone(), child } }
-        let exit = told(try ended(child.handle, 50))?
+        // Another owner can win after our lease check. Never stop that owner.
+        if probe_ready(paths) is .Some(link) && link.started_by(child.pid) { return PrivateHost { link: link.clone(), child } }
+        let exit = told(try ended(child.handle, delay.to_i64()))?
+        delay = next_delay(delay)
         if exit is .Some(e) { close(child.input); fail Failure { text: "The private host exited with code ${e.code_or(1)} before becoming ready. Run poracode doctor." } }
         if wire.milliseconds() >= deadline || Os.stop_requested() == 1 {
             close(child.input)

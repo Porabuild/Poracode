@@ -23,7 +23,7 @@ priv fn detail_lines(described: Json, found: Json, generation: str) -> str {
 }
 
 priv fn show_details(root: str, json: bool) needs { Sys } fails { Failure } {
-    let link = connect(profile_folder(root))?
+    let (link, _) = discover(profile_folder(root))?
     let described = link.describe()?
     let found = link.status()?
     if found.text("mode") != described.text("mode") { fail Failure { text: "The owner returned a different mode; detailed status was not confirmed." } }

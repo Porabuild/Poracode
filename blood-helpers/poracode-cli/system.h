@@ -72,7 +72,7 @@ int64_t pc_cli_system_folder(uint8_t *out, size_t size);
 int64_t pc_cli_supported(void);
 int64_t pc_cli_emulated(void);
 int64_t pc_cli_elevated(void);
-int64_t pc_cli_exchange(uint16_t port, const uint8_t *request, size_t size, uint8_t *out, size_t most, uint32_t wait_ms);
+int64_t pc_cli_exchange(uint16_t port, const uint8_t *request, size_t size, uint8_t *out, size_t most, uint32_t wait_ms, uint8_t reservation);
 int64_t pc_cli_watch_stop(uint8_t on);
 int64_t pc_cli_stop_requested(void);
 void pc_cli_clear_stop(void);

@@ -1,0 +1,170 @@
+namespace hostd_admin
+
+priv fn run_record(svc: HostAdminService, op: str, id: str) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let args = hostdb.record([("id", .string(id))])
+    match (svc.db.with_mutex { mut db => db.exec_op_code(op, args.clone()) }) {
+        .Ok(row) => .Ok(row),
+        .Err((_, message)) => .Err(message),
+    }
+}
+
+priv fn run_project(svc: HostAdminService, pid: str, kind: str) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let project = run_record(svc, "read_project", pid)?
+    let loc = project.copy_at("location")
+    if project.is_null() || project.is_true("disabled") || !project.copy_at("remoteServerId").is_null() ||
+        !loc.copy_at("remoteServerId").is_null() {
+        return .Err("Select an enabled project owned by this server. Run projects list.")
+    }
+    if !loc.is_text("kind", if std.os.target() is .Windows { "windows" } else { "posix" }) {
+        return .Err("The selected project's location is not native to this server. Select its owning environment; no path or account fallback was attempted.")
+    }
+    if kind.is_empty() { return .Ok(project) }
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let disabled = settings.copy_at("disabledAgents")
+    if settings.copy_at("machineScopeModes").is_text("disabledAgents", "machine") {
+        let local = settings.copy_at("machineSettings").copy_at("local").copy_at("disabledAgents")
+        if local.is_array() { disabled = local }
+    }
+    if disabled.as_array() is .Some(kinds) {
+        for entry in kinds {
+            if entry.as_str() == .Some(kind) {
+                return .Err("The selected provider is disabled. Enable it explicitly before running a task.")
+            }
+        }
+    }
+    .Ok(project)
+}
+
+priv fn run_options(pid: str, kind: str, caps: hostdb.J, config: hostdb.J) -> hostdb.J {
+    let out = hostdb.record([("formatVersion", .Int(1)), ("scope", .Str("controlled-run-options")),
+        ("projectId", .string(pid)), ("agentKind", .string(kind))])
+    out.set_some("runtimeVariant", opt_str(config, "runtimeVariant"))
+    for key in ["models", "approvalPolicies", "sandboxModes"] {
+        let choices = hostdb.J.array()
+        for row in caps.array_at(key) ?? [] {
+            let id = row.owned_at("id") ?? (row.as_str() ?? "").to_owned()
+            if id.is_empty() { continue }
+            let item = hostdb.record([("id", .Str(id.clone())), ("label", .Str(opt_str(row, "label") ?? id.clone()))])
+            if key == "models" {
+                let efforts = caps.copy_at("modelEfforts").copy_at(id)
+                if efforts.is_null() { efforts = caps.copy_at("efforts") }
+                item.set("efforts", if efforts.is_array() { efforts } else { hostdb.J.array() })
+            }
+            choices.push(move item)
+        }
+        out.set(key, move choices)
+    }
+    out
+}
+
+priv fn run_config(options: hostdb.J, command: hostdb.J) -> Result<hostdb.J, str> {
+    let model = req_nonempty_str(command, "model", 256)?
+    let selected = for item in options.array_at("models") ?? [] {
+        if item.is_text("id", model) { break item.clone() }
+    } else { return .Err("Unknown model: $model. Run run --options with the same project and provider.") }
+    let config = hostdb.record([("model", .Str(model.clone()))])
+    config.set_some("runtimeVariant", opt_str(options, "runtimeVariant"))
+    if opt_str(command, "effort") is .Some(effort) {
+        let found = for item in selected.array_at("efforts") ?? [] {
+            if item.as_str() == .Some(effort) { break true }
+        } else { false }
+        if !found { return .Err("Unsupported reasoning for $model: $effort. Run run --options with the same project and provider.") }
+        config.set_text("effort", effort)
+    }
+    for (field, key, label) in [("approvalPolicy", "approvalPolicies", "approval policy"), ("sandboxMode", "sandboxModes", "sandbox mode")] {
+        let choices = options.array_at(key) ?? []
+        let value = opt_str(command, field)
+        if value.is_none() && choices.is_empty() { continue }
+        let found = for item in choices { if item.owned_at("id") == value { break true } } else { false }
+        if !found {
+            return .Err("Select an explicit advertised $label. Run run --options with the same project and provider. No task was launched.")
+        }
+        config.set_some(field, value)
+    }
+    .Ok(config)
+}
+
+priv fn resume_target(svc: HostAdminService, tid: str) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let saved = run_record(svc, "read_thread", tid)?
+    if saved.is_null() { return .Err("Saved session not found in this profile. Run sessions list with the same --base-dir.") }
+    if !saved.is_text("presentationMode", "gui") || !saved.copy_at("remoteServerId").is_null() || !saved.copy_at("remoteId").is_null() {
+        return .Err("Select a structured session on its owning host. Terminal and remote projections cannot be continued here.")
+    }
+    if saved.is_true("archived") || saved.is_true("done") {
+        return .Err("Unarchive or reopen the saved session explicitly before continuing it. Run sessions --help.")
+    }
+    if opt_str(saved.copy_at("sessionRef"), "providerSessionId").is_none() {
+        return .Err("The saved session has no provider resume reference. Start a new run explicitly; no replacement session was created.")
+    }
+    if !saved.copy_at("config").is_object() || !saved.copy_at("agentInstanceId").is_null() {
+        return .Err("The saved configuration contains unsupported fields. No configuration fallback was applied.")
+    }
+    .Ok(saved)
+}
+
+priv fn prepare_run(svc: HostAdminService, envelope: hostdb.J, tools: bool, now: u64, repositories: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let interactive = envelope.is_text("action", "run-interactive-prepare")
+    let command = if interactive { envelope.copy_at("command") } else { envelope.clone() }
+    let action = command.text_at("action")
+    if !repositories.is_null() && action.starts_with("run-resume-") {
+        return .Err("A saved session keeps its own repositories.")
+    }
+    let directory = action.starts_with("run-directory-")
+    let options = action == "run-options" || action == "run-directory-options"
+    let resume = action == "run-resume-prepare"
+    if (interactive || tools || !repositories.is_null()) && options { return .Err("Expected a run preparation command.") }
+    if action.contains("files-prepare") {
+        if (command.array_at("files") ?? []).len() > HOST_RUN_MAX_FILES { return .Err("Too many attached files.") }
+        return .Err("This owner cannot attach files to a controlled run.")
+    }
+    if !options && !resume && action != "run-prepare" && action != "run-directory-prepare" {
+        return .Err("Unsupported run action '$action'.")
+    }
+    let target = command.clone()
+    let wrapper = hostdb.J.Null
+    if directory {
+        let path = req_nonempty_str(command, "directory", 32768)?
+        if derive_location(path).is_text("kind", "wsl") {
+            return .Err("Controlled directory runs in WSL are not qualified for joined cancellation. Use the selected distro's supported terminal workflow; no project was registered or native fallback attempted.")
+        }
+        let add = hostdb.record([("path", .Str(path))])
+        wrapper = svc.db.with_mutex { mut db => svc.bus.with_mutex { mut bus => handle_projects_add(mut db, mut bus, add, now) } }?
+        let project = wrapper.copy_at("project")
+        if project.is_true("disabled") { return .Err("The project at this directory is disabled. Enable it explicitly before running.") }
+        wrapper.set_text("scope", "controlled-directory-run")
+        target.set("projectId", project.copy_at("id"))
+    }
+    if resume { target = resume_target(svc, req_nonempty_str(command, "threadId", 200)?)? }
+    let pid = req_nonempty_str(target, "projectId", 200)?
+    let kind = req_nonempty_str(target, "agentKind", 128)?
+    let config = if resume { target.copy_at("config") } else { target.clone() }
+    if opt_str(command, "wslDistro").is_some() || config.copy_at("executionEnvironment").has("distro") {
+        return .Err("Controlled runs in WSL are not qualified for joined cancellation. No native fallback was attempted.")
+    }
+    let project = run_project(svc, pid, kind)?
+    let session = if resume { target.copy_at("sessionRef").text_at("providerSessionId") } else { "" }
+    let (caps, variant) = run_capabilities(svc, kind, config, session)?
+    let choices = run_options(pid, kind, caps, config)
+    let reply = choices.clone()
+    if !options {
+        let .Some(prompt) = command.owned_at("prompt") else { return .Err("Run requires a prompt of at most 16384 characters.") }
+        if hostd_core.utf16_len(prompt) > 16384 { return .Err("Run requires a prompt of at most 16384 characters.") }
+        if prompt.trim().is_empty() || prompt.trim().starts_with("/") {
+            return .Err("Run requires a plain prompt. Use an interactive client for slash commands.")
+        }
+        let checked = run_config(choices, config)?
+        checked.set_some("runtimeVariant", variant)
+        let tid = if resume { target.text_at("id") } else { oscrypto.uuid() ?? return .Err("Failed generating thread id.") }
+        let launch = hostdb.record([("threadId", .Str(tid)), ("projectId", .Str(pid)), ("agentKind", .Str(kind)),
+            ("worktreePath", project.copy_at("location").copy_at("path")), ("presentationMode", .Str("gui")),
+            ("config", if resume { config } else { checked }), ("createIfMissing", .Bool(!resume)),
+            ("title", .Str(take_chars(prompt.trim(), 80))), ("prompt", .Str(prompt))])
+        if !repositories.is_null() { launch.set("repositories", repositories.clone()) }
+        reply = reserve_run(svc, launch, tools, interactive, now)?
+    }
+    if !directory { return .Ok(reply) }
+    wrapper.set(if options { "options" } else { "run" }, move reply)
+    .Ok(wrapper)
+}

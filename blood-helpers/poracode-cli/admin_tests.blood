@@ -94,3 +94,56 @@ test "a shown relay address has no secret" {
     assert shown_relay("wss://user:word@relay.example:9/host?key=1#x") == "wss://relay.example:9/host?[redacted]" && shown_relay("wss://relay.example") == "wss://relay.example/"
     assert shown_relay("secret words") == "[configured; invalid URL hidden]"
 }
+
+test "private host pin accepts the launcher or its child only in the same generation" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let folder = sandbox()?
+        defer discard(folder)
+        let paths = profile_paths(join(folder, "p"))?
+        let own = Os.own_pid().to_u32()
+        let link = Link { paths: paths.clone(), generation: "g" }
+        let lease = object([("formatVersion", number(1)), ("generation", quoted("g")), ("pid", number(own.to_u64())),
+            ("kind", quoted("headless")), ("phase", quoted("ready")), ("startedAt", quoted("time")),
+            ("profileNamespace", quoted(paths.profile)), ("dataRoot", quoted(paths.root))])
+        store(paths.record, lease.compact())?
+        assert link.started_by(own)
+        if parent_pid(own) is .Some(parent_id) { assert link.started_by(parent_id) }
+        assert !link.started_by(4294967295)
+        lease.put("generation", quoted("replacement"))
+        store(paths.record, lease.compact())?
+        assert !link.started_by(own)
+    }
+}
+
+test "owner discovery accepts an ancestor alias but refuses redirected leaves" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let folder = sandbox()?
+        defer discard(folder)
+        let real = join(folder, "real")
+        let alias = join(folder, "alias")
+        make_folder(real)?
+        release_link(real, alias)?
+        let profile = join(real, "p")
+        let paths = profile_paths(join(alias, "p"))?
+        assert same_record_path(join(alias, "p.host-v1"), paths.root)
+        assert !same_record_path(join(alias, "other.host-v1"), paths.root)
+        let target_path = join(folder, "other")
+        make_folder(target_path)?
+        release_link(target_path, paths.root)?
+        assert (try profile_paths(profile)).is_err()
+        assert refusal(try discover_at(paths)).contains("symbolic link")
+        release_link(target_path, profile)?
+        assert (try physical_profile(profile)).is_err()
+        if macos() { assert project_path(join(alias, "p")) == profile }
+    }
+}
+
+test "only a matching export can be cancelled after an incompatible start reply" {
+    let reply = object([("threadId", quoted("foreign")), ("exportId", quoted("11111111-1111-4111-8111-111111111111")),
+        ("expiresAt", quoted("2027-01-01T00:00:00Z"))])
+    assert !owns_export(reply, "mine")
+    reply.put("threadId", quoted("mine"))
+    assert owns_export(reply, "mine")
+    reply.put("exportId", quoted("invalid"))
+    assert !owns_export(reply, "mine")
+}

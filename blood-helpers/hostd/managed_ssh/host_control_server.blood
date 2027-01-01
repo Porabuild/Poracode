@@ -35,9 +35,10 @@ pub struct HostControlState {
     pub receipts: Vec<ControlReceipt> = []
 }
 
-pub fn HostControlHandle.set_ready(h: HostControlHandle, ep: str) {
+pub fn HostControlHandle.set_ready(h: HostControlHandle, ep: str, admin: hostd_admin.HostAdminService) needs { std.sys.Clock } {
     h.state.with_mutex { mut st => {
         if st.state != "stopping" {
+            if st.state == "starting" { admin.set_ready() }
             st.state = "ready"
             st.endpoint = .Some(ep.clone())
         }

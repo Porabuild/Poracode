@@ -20,6 +20,10 @@ pub struct SupervisorInbox {
     pub plugins: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
     pub oauth: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
     pub browser: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
+    // Only the first transition to online has a startup grace period.
+    // The owner retains started when it goes offline, even with no jobs.
+    pub started: bool = false
+    pub startup_until: u64 = 0
     pub online: bool = false
     pub pending: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
     pub replies: Map<u64, Result<hostdb.J, DomainError>> = Map.new()
