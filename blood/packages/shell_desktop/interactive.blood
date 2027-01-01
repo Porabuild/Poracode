@@ -29,6 +29,7 @@ pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u3
     defer sh.close()
     if backend!=0 && !managed_active {restore_bounds(mut sh,base)}
     let handle = sh.host_handle()
+    if std.os.target() is .MacOs {let _=Installation.window_chrome(handle)}
     let parent = transport_native.Watch.open(if managed_active {lease} else {0u32}, 0)?
     defer { transport_native.Watch.close(move parent) }
     let parent_events = parent.observer()

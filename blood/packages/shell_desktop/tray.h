@@ -59,3 +59,10 @@ uint32_t pc_tray_hotkey(uint32_t id,uint32_t code,uint32_t mods,uint32_t add) {
     return 0;
 }
 #endif
+
+#if !defined(__APPLE__)
+uint32_t pc_window_chrome(uint64_t host) {
+    (void)host;
+    return 0;
+}
+#endif

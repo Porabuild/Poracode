@@ -195,7 +195,7 @@ priv fn side_title(s: Model, mut v: ui.View<Msg>, row: SideRow, ink: poraui.core
     let font = ui.Font { size_pt: 12.0, explicit_face: true, face }
     let tint = if row.done { poraui.core.with_alpha(ink, ink.a * 0.5) } else { ink }
     let wide = if row.done { v.measure_text(row.title, font) } else { 0.0 }
-    v.stack("title", ui.Box { w: .Fill, h: .Fixed(SIDE_CONTROL), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+    v.stack("title", ui.Box { w: .Fill, h: .Fixed(SIDE_CONTROL), pad:ui.Insets {right:if row.tagged {2.0} else {3.0}}, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         v.decorative()
         v.text_box("name", row.title, .Fill, .Fill, v.style(ui.Style { font, color: .Some(poraui.ink(tint)) }))
         if row.done {
@@ -233,7 +233,10 @@ priv fn side_mark(s: Model, mut v: ui.View<Msg>, row: SideRow, t: poraui.theme.T
         .Project => {
             draw_icon(mut v, "mark", .ChevronRight, 14.0, t.muted, "", 2.0, if row.collapsed { 0.0 } else { 90.0 })
             if row.project_slot is .Some(i) && i < s.connection.workspace.projects.len() {
-                project_avatar(s, mut v, "avatar", s.connection.workspace.projects[i], t, true)
+                let project=s.connection.workspace.projects[i]
+                if project.home || state.sidebar_rows_is_home_id(project.id) {
+                    draw_icon(mut v,"avatar",.House,14.0,t.muted,"")
+                } else if !(project.mark is .None) {project_avatar(s,mut v,"avatar",project,t)}
             }
         }
         _ => ()
@@ -258,7 +261,7 @@ priv fn side_quiet_row(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSl
     }), .Side(.Press { slot, part: .Row, row: id }))
     v.row("item", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.decorative()
-        draw_icon(mut v, "mark", if row.kind == .New { .Plus } else { .ChevronDown }, 14.0, t.muted, "")
+        draw_icon(mut v, "mark", if row.kind == .New { .Plus } else { .ChevronDown }, 16.0, t.muted, "")
         poraui.text(mut v, "name", name, t, poraui.Text { size: 12.0, muted: !on, width: .Fill })
     }
 }
@@ -291,19 +294,17 @@ priv fn side_row_body(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlo
     }
     let ink = if row.kind == .Thread && !on && !pen.near { t.muted } else { t.foreground }
     let face = if row.kind == .Project || row.kind == .Worktree { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
-    v.row("item", ui.Box { h: .Fill, align: .Center, gap: if row.kind == .Thread || row.kind == .Worktree { 8.0 } else { 6.0 }
-        pad: ui.Insets { left: if row.kind == .Project { 4.0 } else { 8.0 }, right: 8.0 }
+    v.row("item", ui.Box { h: .Fill, align: .Center, gap: if row.kind == .Group || row.kind == .Experiment { 6.0 } else { 8.0 }
+        pad: ui.Insets { left: 8.0, right: if row.tagged { 10.0 } else { 8.0 } }
         style: v.style(ui.Style { clip_children: true, opacity: if row.disabled { 0.5 } else { 1.0 } }) }) { mut v =>
-        v.row("leading", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v => v.decorative(); side_mark(s, mut v, row, t) }
+        v.row("leading", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: if row.kind == .Project {8.0} else {6.0} }) { mut v => v.decorative(); side_mark(s, mut v, row, t) }
         v.col("info", ui.Box { w: .Fill, h: .Fill, justify: .Center, gap: 2.0 }) { mut v =>
-            v.row("first", ui.Box { h: .Fixed(SIDE_CONTROL), align: .Center, gap: 6.0 }) { mut v =>
+            v.row("first", ui.Box { h: .Fixed(SIDE_CONTROL), align: .Center, gap: if row.tagged {4.0} else {3.0} }) { mut v =>
                 side_title(s, mut v, row, ink, face)
                 if row.kind == .Group || row.kind == .Experiment {
                     poraui.text(mut v, "count", row.names.count, t, poraui.Text { size: 12.0, color: .Some(faint) })
                 }
-                v.row("trail", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
-                    if row.starred && row.kind == .Thread { draw_lucide(mut v, "pin", .Builtin(.Pin), 12.0, t.muted, s.catalog.text("Pinned")) }
-                }
+                if row.starred && row.kind == .Thread { draw_lucide(mut v, "pin", .Builtin(.Pin), 12.0, t.muted, s.catalog.text("Pinned")) }
                 if !row.disabled {
                     side_panels(s, mut v, row, pen)
                     if !row.tagged { side_badges(s, mut v, row, pen) }
@@ -312,7 +313,7 @@ priv fn side_row_body(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlo
             }
             if row.tagged {
                 v.row("meta", ui.Box { h: .Fixed(SIDE_CONTROL), align: .Center, gap: 3.0 }) { mut v =>
-                    v.row("tag", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                    v.row("tag", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0, pad:ui.Insets {right:3.0}, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                         v.decorative()
                         thread_project_caption(s, mut v, row.project_slot, row.project, row.project_name, t, poraui.core.with_alpha(t.muted, t.muted.a * 0.7), false)
                     }
@@ -323,22 +324,21 @@ priv fn side_row_body(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlo
     }
 }
 
-/// Conversations in a group hang from a dashed rail under its header.
-priv fn side_rail(mut v: ui.View<Msg>, t: poraui.theme.Theme, height: f32) {
-    v.canvas_static("rail", ui.Size { w: 1.0, h: height }) { mut ctx =>
-        let pen = ui.canvas.StrokeStyle { width: 1.0, ink: poraui.ink(t.border) }
-        let y = 0.0f32
-        while y < height {
-            ctx.line(ui.canvas.Pt.new(0.5, y), ui.canvas.Pt.new(0.5, std.f32.min(y + 3.0, height)), pen)
-            y += 6.0
-        }
-    }
-}
-
 priv fn side_entry(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlot) {
-    // Named after what it shows, so focus and motion follow a row that moves.
-    v.col(row.key, ui.Box {}) { mut v =>
-        if row.lead > 0.0 { v.spacer("lead", .Fill, .Fixed(row.lead)) }
+    let follows_project=!slot.done && slot.index>0 && s.side.rows[slot.index-1].kind==.Project
+    let gap=!slot.done && slot.index>0 && row.kind!=.Project && !follows_project
+    v.col(row.key, ui.Box {pad:ui.Insets {top:if gap {2.0} else {0.0}}}) { mut v =>
+        // The 32px project slot includes its 2px section gap. Move that
+        // gap above the 30px target on macOS, matching the CSS nudge.
+        let project=row.kind==.Project
+        let nudge=project && has_inset_chrome(s)
+        let lead=row.lead+(if nudge && !follows_project {2.0} else {0.0})
+        if lead>0.0 {v.spacer("lead",.Fill,.Fixed(lead))}
+        if project {
+            v.stack("row",ui.Box {h:.Fixed(row.height-2.0)}) {mut v=>side_row_body(s,mut v,row,slot)}
+            if !nudge && !row.collapsed {v.spacer("gap",.Fill,.Fixed(2.0))}
+            return
+        }
         if row.kind == .Done { v.stack("row", ui.Box { h: .Fixed(row.height) }) { mut v => side_done_header(s, mut v, row, slot) } }
         else if !row.nested { v.stack("row", ui.Box { h: .Fixed(row.height) }) { mut v => side_row_body(s, mut v, row, slot) } }
         else {
@@ -412,7 +412,7 @@ fn Model.is_side_row(s: Model, id: ui.Id) -> bool {
 pub fn side_list(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     v.col("list", ui.Box { h: .Fill }) { mut v =>
-        v.scroll("threads", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { top: 2.0, bottom: 2.0 } }) { mut v =>
+        v.scroll("threads", ui.Box { h: .Fill, pad: ui.Insets { top: if s.side.grouped {0.0} else {2.0}, bottom: 2.0 } }) { mut v =>
             for i in 0..s.side.rows.len() {
                 side_entry(s, mut v, s.side.rows[i], SideSlot { index: i, serial: s.side.serial })
             }

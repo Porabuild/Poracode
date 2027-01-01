@@ -70,7 +70,8 @@ test "PullRequestsView desktop shows title, opens selected review, and omits com
     let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(42, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
-    assert h.find("surface/pullreq/desktop/sidebar/list/head/title").is_some()
+    let title="surface/pullreq/desktop/sidebar/list/head/heading/title"
+    assert h.find(title).is_some() && h.speak(title).contains("PULL REQUESTS")
     assert h.find("surface/pullreq/compact/bar").is_none()
     assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
     h.redraw()

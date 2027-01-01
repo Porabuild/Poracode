@@ -33,14 +33,15 @@ priv fn gh_ui_desktop(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
             }) { mut v => gh_ui_run_detail(s, mut v, run, t, false) }
         }
     }
+    sidebar_divider(s,mut v,if a.sidebar_collapsed || (s.surface==.Desktop && total<890.0) {RAIL_WIDTH} else {SIDE_WIDTH})
 }
 
 priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let a = s.gh_actions
     let auto_collapsed = s.surface == .Desktop && v.width() < 890.0
     let collapsed = a.sidebar_collapsed || auto_collapsed
-    let side: f32 = if collapsed { 48.0 } else { 350.0 }
-    let top: f32 = if collapsed && s.surface == .Desktop { 32.0 } else { 0.0 }
+    let side: f32 = if collapsed { RAIL_WIDTH } else { SIDE_WIDTH }
+    let top: f32 = if collapsed { rail_top(s) } else { 0.0 }
     v.col("sidebar", ui.Box {
         w: .Fixed(side), h: .Fill, gap: if collapsed {4.0} else {0.0}
         pad: ui.Insets {top,left:8.0,right:if collapsed {8.0} else {9.0},bottom:8.0}
@@ -48,21 +49,16 @@ priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     }) { mut v =>
         if collapsed { gh_ui_sidebar_rail(s, mut v, t) }
         else {
-            v.row("header",ui.Box {h:.Fixed(32.0),align:.Center,gap:6.0,
-                pad:ui.Insets {left:if s.surface==.Desktop {78.0} else {0.0},top:if s.surface==.Desktop {5.0} else {0.0}}
-            }) {mut v=>
-                poraui.text(mut v,"title",s.gh_title,t,poraui.Text {
-                    size:12.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fixed(std.f32.max(120.0,v.measure_text(s.gh_title,ui.Font {size_pt:12.0,face:ui.FACE_SEMIBOLD})))
-                })
-                action(mut v, "refresh-workflows", s.catalog.text("Refresh workflows"), "", t, ActionStyle {
-                    icon:.Some(.RefreshCw),width:24.0,height:24.0,glyph:14.0,inset:0.0,center:true,label:false,muted:true
-                    disabled: a.loading_workflows
-                }, Msg.GitHubActions(.Refresh))
+            let (header,room)=sidebar_header(s,side,1.0)
+            v.row("header",header) {mut v=>
+                overlay_title(s,mut v,s.gh_title,t,room,true)
+                header_action(s,mut v,"refresh-workflows",s.catalog.text("Refresh workflows"),.Builtin(.RefreshCw),
+                    t,a.loading_workflows,.GitHubActions(.Refresh))
             }
             if gh_ui_project(s) is .Some(selected) {
                 v.row("controls",ui.Box {gap:4.0,h:.Fixed(32.0),align:.Center}) {mut v=>
                     action(mut v,"project",s.catalog.text("Project"),selected.name,t,ActionStyle {
-                        icon:.Some(.FolderOpen),trailing:.Some(.ChevronsUpDown),height:32.0,size:12.0,muted:true
+                        icon:.Some(.FolderOpen),trailing:.Some(.ChevronsUpDown),gap:8.0,glyph:16.0,trailing_size:14.0,height:32.0,size:12.0,muted:true
                     },.GitHubActions(.ToggleProjectPicker {open:true}))
                     gh_ui_host(s,mut v,t,false)
                 }
@@ -90,6 +86,7 @@ priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
                     }
                 }
             }
+            v.spacer("control-gap",.Hug,.Fixed(6.0))
             v.scroll("list", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
                 if a.loading_workflows && a.workflows.is_empty() {
                     utility_loader(s, mut v, "loading", s.catalog.text("Loading workflows"), t)
@@ -137,7 +134,7 @@ priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
                     }
                 }
             }
-            v.col("footer", ui.Box { gap: 4.0 }) { mut v =>
+            v.col("footer", ui.Box { gap: 4.0, pad:ui.Insets {top:SIDE_SECTION_GAP} }) { mut v =>
                 sidebar_footer_edge(s, mut v, t, 4.0)
                 let back_label = s.catalog.text("Return to app")
                 action(mut v, "back", back_label, back_label, t, ActionStyle { icon: .Some(.ArrowLeft), muted:true,height:32.0,size:14.0,glyph:16.0,gap:8.0,face:ui.FACE_REGULAR }, Msg.GitHubActions(.Close))
@@ -150,7 +147,7 @@ priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
 
 priv fn gh_ui_sidebar_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let a = s.gh_actions
-    v.scroll("rail", ui.Box { h: .Fill, gap: 4.0, align: .Center }) { mut v =>
+    v.scroll("rail", ui.Box { h: .Fill, gap: 2.0, align: .Center }) { mut v =>
         let sorted = protocol.sort_workflows(a.workflows.clone(), a.pinned_ids(), "")
         let shown = std.num.min(10u64, sorted.sorted.len())
         if shown == 0 {
@@ -168,6 +165,7 @@ priv fn gh_ui_sidebar_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme)
             }, Msg.GitHubActions(.SelectWorkflow { id: workflow.id }))
         }
     }
+    overlay_rail_edge(s,mut v,t)
     let back_label = s.catalog.text("Return to app")
     action(mut v, "back", back_label, "", t, ActionStyle { icon: .Some(.ArrowLeft), width: 32.0, height: 32.0, center: true, label: false, muted: true }, Msg.GitHubActions(.Close))
     let show_label = s.catalog.text("Show sidebar")

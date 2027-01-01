@@ -1,8 +1,19 @@
 namespace ui_app
 
-priv fn list_panel(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, hide_title: bool) {
+priv fn list_panel(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, width: f32) {
     v.col("list", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
-        list_head(s, mut v, t, small, !hide_title)
+        if !small {
+            let (header,room)=sidebar_header(s,width,2.0,true)
+            v.row("head",header) {mut v=>
+                overlay_title(s,mut v,s.pullreq.view().sidebar_title,t,room,true)
+                header_action(s,mut v,"sort",s.catalog.text("Sort pull requests"),.Builtin(.ArrowUpDown),t,false,
+                    .PullRequests(.OpenMenu {menu:"sort"}))
+                header_action(s,mut v,"refresh",s.catalog.text("Refresh"),.Builtin(.RefreshCw),t,s.pullreq.view().loading,
+                    .PullRequests(.RefreshList))
+            }
+        }
+        list_head(s, mut v, t, small)
+        if !small {v.spacer("control-gap",.Hug,.Fixed(6.0))}
         v.scroll("entries-scroll", ui.Box {
             h: .Fill, gap: 2.0
             pad: ui.Insets { left: if small { 12.0 } else { 8.0 }, right: if small { 12.0 } else { 8.0 }, bottom: if small { 86.0 } else { 8.0 } }
@@ -33,10 +44,10 @@ priv fn compact_list_bar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
 priv fn pr_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let p = s.pullreq.view()
     v.col("rail", ui.Box {
-        w:.Fixed(48.0),h:.Fill,gap:4.0,align:.Center,
-        pad:ui.Insets {top:if s.surface==.Desktop {32.0} else {8.0},bottom:8.0,left:8.0,right:8.0}
+        w:.Fixed(RAIL_WIDTH),h:.Fill,gap:4.0,align:.Center,style:v.style(sidebar_style(s)),
+        pad:ui.Insets {top:rail_top(s),bottom:8.0,left:8.0,right:8.0}
     }) {mut v=>
-        v.scroll("rows",ui.Box {h:.Fill,align:.Center,gap:4.0}) {mut v=>
+        v.scroll("rows",ui.Box {h:.Fill,align:.Center,gap:2.0}) {mut v=>
         if p.entries.is_empty() {
             let marked=poraui.theme.Theme {default:t.surface,..t}
             action(mut v,"empty",s.catalog.text("Pull requests"),"",marked,ActionStyle {
@@ -83,6 +94,7 @@ priv fn pr_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
             }
         }
         }
+        overlay_rail_edge(s,mut v,t)
         compact_action(mut v,"back",s.catalog.text("Return to app"),.ArrowLeft,t,32.0,.PullRequests(.Close))
         rail_glyph(s,mut v,"show",s.catalog.text("Show sidebar"),.PanelLeftOpen,t,32.0,.PullRequests(.Sidebar {visible:true}))
     }
@@ -91,8 +103,8 @@ priv fn pr_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
 priv fn full_sidebar(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) {
     v.col("sidebar",ui.Box {w:.Fixed(width),h:.Fill,pad:ui.Insets {bottom:8.0},
         style:v.style(sidebar_style(s))}) {mut v=>
-        list_panel(s,mut v,t,false,false)
-        v.col("footer",ui.Box {gap:4.0,pad:ui.Insets {left:8.0,right:9.0}}) {mut v=>
+        list_panel(s,mut v,t,false,width)
+        v.col("footer",ui.Box {gap:4.0,pad:ui.Insets {left:SIDE_PAD,right:SIDE_PAD+SIDE_EDGE,top:SIDE_SECTION_GAP}}) {mut v=>
             sidebar_footer_edge(s, mut v, t, 4.0)
             let label=s.catalog.text("Return to app")
             let hide=s.catalog.text("Hide sidebar")
@@ -128,6 +140,10 @@ pub fn pullreq_view(s: Model, mut v: ui.View<Msg>) {
             desktop_surface(s, mut v, t, width)
         }
     }
+    if !small {
+        let collapsed=if width<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
+        sidebar_divider(s,mut v,if collapsed {RAIL_WIDTH} else {std.f32.min(width,SIDE_WIDTH)})
+    }
     // Menus are modal sheets on compact and anchored popovers on desktop.
     if p.host_menu {
         menu_surface(s,mut v,"pullreq-host",s.catalog.text("Connections"),t,small,width,128.0,false) {mut v=>
@@ -159,7 +175,7 @@ priv fn desktop_surface(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, wi
         if narrow {
             pr_rail(s, mut v, t)
         } else {
-            full_sidebar(s,mut v,t,std.f32.min(width,350.0))
+            full_sidebar(s,mut v,t,std.f32.min(width,SIDE_WIDTH))
         }
         if !narrow && width<540.0 {return}
         v.stack("detail", ui.Box { h: .Fill, w: .Fill }) { mut v =>

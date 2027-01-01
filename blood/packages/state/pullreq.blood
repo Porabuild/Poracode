@@ -73,6 +73,8 @@ priv struct PrListCache {
 }
 
 pub struct PullRequests {
+    pub sidebar_title:str=""
+    priv title_locale:str=""
     priv client:str=""
     priv endpoint:str=""
     pub open: bool = false
@@ -213,4 +215,10 @@ priv fn release_all(mut p: PullRequests, mut c: Connection) {
     p.detail_pending.clear()
     if p.action is .Some(pending) {pr_release_token(p,mut c,pending.token)}
     p.action = .None
+}
+
+pub fn PullRequests.sync_title(mut p:PullRequests,catalog:Catalog) {
+    if !p.open || p.title_locale==catalog.locale {return}
+    p.title_locale=catalog.locale.clone()
+    p.sidebar_title=std.text.upper(catalog.text("Pull requests").to_owned())
 }

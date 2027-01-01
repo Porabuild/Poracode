@@ -61,28 +61,39 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
     if small && s.page == .Conversation && !s.terminal_open { phone_header(s, mut v); return }
     let t = page_theme(s)
     let inset=if small {6.0f32} else {8.0f32}
-    let left=if !small && has_inset_chrome(s) && sidebar_width(v.width(),s.sidebar)==48.0 {inset+28.0} else {inset}
-    let height=if small {48.0f32} else {32.0f32}
-    v.row("top",ui.Box {h:.Fixed(height),pad:ui.Insets {left,right:inset},align:.Center}) {mut v=>
+    let clearance=if !small && has_inset_chrome(s) && sidebar_width(v.width(),s.sidebar)==RAIL_WIDTH {28.0f32} else {0.0f32}
+    let available=std.f32.max(0.0,width-2.0*inset-clearance)
+    let column=if small {available} else {s.appearance.column(available)}
+    let margin=inset+(available-column)*0.5
+    let height=if small {48.0f32} else {HEADER_HEIGHT}
+    // Keep the action cluster flush. Only the breadcrumb and identity
+    // have gutters, and the identity has its own 4px leading inset.
+    v.row("top",ui.Box {h:.Fixed(height),pad:ui.Insets {left:margin+clearance,right:margin},align:.Center}) {mut v=>
         if small {icon_button(s,mut v,"menu",s.catalog.text("Home"),.ChevronLeft,t,.Home)}
         else if s.page==.Conversation && s.project_index() is .Some(i) {
             let project=s.connection.workspace.projects[i]
-            let tight=width<400.0
-            let maximum=if width<560.0 {128.0f32} else {160.0f32}
-            let extent=advance(s,mut v,project.name,ui.Font {size_pt:13.0,face:ui.FACE_REGULAR,explicit_face:true})
+            let tight=column<400.0
+            let maximum=if column<560.0 {128.0f32} else {160.0f32}
+            let extent=advance(s,mut v,project.name,ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true})
             let target=if tight {24.0f32} else {std.f32.min(maximum,extent+34.0)}
             let name:view str=if s.project_caption.is_empty() {project.name} else {s.project_caption}
             let ground=control_ground(mut v,t.background)
             let crumb=poraui.theme.Theme {muted:grouped_ink(poraui.core.with_alpha(t.muted,0.8),ground),..t}
             action_with_leading(mut v,"project",name,project.name,crumb,ActionStyle {
                 width:target,height:24.0,radius:5.0,inset:if tight {0.0} else {6.0},gap:6.0,
-                project_context:true,muted:true,face:ui.FACE_REGULAR,size:13.0,center:tight,label:!tight
+                project_context:true,muted:true,face:ui.FACE_REGULAR,size:12.0,center:tight,label:!tight
             },.Project(i)) {mut v=>project_avatar(s,mut v,"avatar",project,t)}
-            poraui.text(mut v,"separator","/",t,poraui.Text {size:12.0,muted:true,width:.Fixed(18.0),align:.Center})
+            v.spacer("project-gap",.Fixed(HEADER_GAP),.Hug)
+            poraui.text(mut v,"separator","/",t,poraui.Text {size:12.0,muted:true})
+            v.spacer("separator-gap",.Fixed(HEADER_GAP),.Hug)
         }
-        let font=ui.Font {size_pt:if small {14.0} else {12.0},face:ui.FACE_SEMIBOLD,explicit_face:true}
+        let font=ui.Font {size_pt:if small {14.0} else {12.0},face:if small {ui.FACE_SEMIBOLD} else {ui.FACE_REGULAR},explicit_face:true}
         if !small && s.page==.Conversation {
-            thread_status_button(s,mut v,24.0)
+            if !s.status_label.is_empty() {
+                // The extra 4px on each side of the icon slot is clickable.
+                thread_status_button(s,mut v,HEADER_ACTION)
+                v.spacer("status-gap",.Fixed(4.0),.Hug)
+            }
         }
         if !small && s.page == .Conversation && s.sticky_prompt_shown() {
             sticky_prompt_desktop(s, mut v, t)
@@ -91,8 +102,9 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
         }
         if small {compact_action(mut v,"more",s.catalog.text("More"),.Ellipsis,t,32.0,.Navigate(.More))}
         else if s.page==.Conversation {
+            v.spacer("actions-gap",.Fixed(6.0+HEADER_GAP),.Hug)
             thread_done_control(s,mut v,t)
-            if s.tool_header_visible(width,ToolRailContext {}) {thread_header_tools_button(s,mut v,24.0)}
+            if s.tool_header_visible(width,ToolRailContext {}) {thread_header_tools_button(s,mut v,HEADER_ACTION)}
             let ground=control_ground(mut v,t.background)
             let subtle_ink=grouped_ink(poraui.core.with_alpha(t.muted,poraui.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
             let close_t=poraui.theme.Theme {muted:if v.is_hovered(v.scope_id().child("back").child("action")) {t.foreground} else {subtle_ink},..t}
@@ -226,6 +238,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             else if s.ports.open && panel>0.0 {ports_content(s,mut v,panel)}
             else if panel > 0.0 { git_panel(s, mut v, panel) }
         }
+        if !small {sidebar_divider(s,mut v,sidebar)}
         if panel==0.0 {
             if browser {browser_drawer(s,mut v)}
             else if s.notes.open {notes_overlay(s,mut v)}
