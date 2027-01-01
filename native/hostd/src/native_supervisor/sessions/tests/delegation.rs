@@ -629,3 +629,22 @@ fn a_steer_keeps_the_crew_brief_behind_a_skill_or_unknown_slash_word() {
         server.stop();
     }
 }
+
+#[test]
+fn a_delegated_child_uses_its_own_app_controls_deadline() {
+    let h = Harness::new(Vec::new());
+    let server = super::turns::offer_read_thread(&h);
+    super::terminal_launch::create_thread(&h, "lead", "codex");
+    let lead = parent("codex", full_codex(), json!({"kind":"posix","path":"/tmp"}));
+    let launch = child(&h, &lead, "muse").expect("delegated chat");
+    let controls = launch
+        .config
+        .user_mcp_servers
+        .iter()
+        .find(|server| server.name == "poracode")
+        .expect("timed App Controls descriptor before relay selection");
+    assert_eq!(controls.timeout_ms, 270_000);
+    assert!(server_names(&launch).is_empty());
+    drop(launch);
+    server.stop();
+}

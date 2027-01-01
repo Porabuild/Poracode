@@ -512,5 +512,58 @@ fn unwinding_a_wait_releases_its_registration() {
         let _ = mcp.wait_for_thread(&json!({"threadIds":["busy"]}), &identity);
     }));
     assert!(failure.is_err());
+    assert_eq!(mcp.active_waits.load(Ordering::Relaxed), 0);
     assert!(mcp.waits.lock().unwrap().is_empty());
+}
+
+#[test]
+fn unkeyed_waits_share_the_admission_limit_without_a_cancellation_key() {
+    let (seen, started) = std::sync::mpsc::sync_channel(1);
+    let (release, blocked) = std::sync::mpsc::sync_channel(1);
+    let blocked = Mutex::new(blocked);
+    let (_dir, mcp, _) = fake_mcp(move |method, _| {
+        if method == "getThreadSnapshots" {
+            seen.try_send(()).unwrap();
+            blocked
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+        }
+        Ok(Value::Null)
+    });
+    seed_thread(&mcp, "done", json!({"status":"finished"}));
+    let wait = |id: Value| {
+        let response = mcp.handle_http_request(
+            "POST",
+            "/mcp",
+            "",
+            &[
+                ("host".into(), "localhost".into()),
+                ("authorization".into(), "Bearer secret-mcp-token".into()),
+            ],
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"wait_for_thread","arguments":{"threadIds":["done"]}}})
+            .to_string()
+            .as_bytes(),
+        );
+        serde_json::from_slice::<Value>(&response.body).unwrap()
+    };
+    let limit = crate::shutdown::MAX_INCOMING_SOCKETS / 2;
+    // Leave just one slot without starting a pool of blocked test threads.
+    mcp.active_waits.store(limit - 1, Ordering::Relaxed);
+    thread::scope(|scope| {
+        let last = scope.spawn(|| wait(Value::Null));
+        started.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(mcp.active_waits.load(Ordering::Relaxed), limit);
+        assert!(mcp.waits.lock().unwrap().is_empty());
+        for id in [Value::Null, json!(false), json!("valid")] {
+            let refused = wait(id);
+            assert_eq!(refused["result"]["isError"], true);
+            assert!(refused.to_string().contains("Too many active waits"));
+        }
+        release.send(()).unwrap();
+        assert_ne!(last.join().unwrap()["result"]["isError"], true);
+    });
+    assert_eq!(mcp.active_waits.load(Ordering::Relaxed), limit - 1);
 }

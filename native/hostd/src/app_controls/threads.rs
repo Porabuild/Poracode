@@ -359,16 +359,22 @@ impl AppControlsMcpServer {
     }
 
     fn wait_for_thread(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
+        // A missing ID prevents cancellation by ID, but the worker still
+        // occupies a socket. Replaced waits also count until they return.
+        self.active_waits
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                (count < crate::shutdown::MAX_INCOMING_SOCKETS / 2).then_some(count + 1)
+            })
+            .map_err(|_| "Too many active waits. Retry after a wait finishes.".to_owned())?;
+        let _slot = std::mem::DropGuard::new(&self.active_waits, |count| {
+            count.fetch_sub(1, Ordering::Relaxed);
+        });
         let cancelled = Arc::new(AtomicBool::new(false));
         let Some(key) = &identity.wait_key else {
             return self.poll_threads(args, identity, &cancelled);
         };
         {
             let mut waits = self.waits.lock().unwrap_or_else(|p| p.into_inner());
-            // Keep capacity for cancellation and ordinary calls.
-            if waits.len() >= crate::shutdown::MAX_INCOMING_SOCKETS / 2 {
-                return Err("Too many active waits. Retry after a wait finishes.".into());
-            }
             if let Some(previous) = waits.insert(key.clone(), Arc::clone(&cancelled)) {
                 previous.store(true, Ordering::Release);
             }

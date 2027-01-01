@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -120,6 +120,7 @@ pub struct AppControlsMcpServer {
     accept_thread: Mutex<Option<(Arc<crate::shutdown::ListenerStop>, JoinHandle<()>)>>,
     incoming: Mutex<crate::shutdown::IncomingSockets>,
     scopes: Arc<Mutex<AppControlsScopes>>,
+    active_waits: AtomicUsize,
     waits: Mutex<HashMap<threads::WaitKey, Arc<AtomicBool>>>,
     session_start: Mutex<()>,
     hook_secret: std::sync::OnceLock<String>,
@@ -182,6 +183,7 @@ impl AppControlsMcpServer {
             accept_thread: Mutex::new(None),
             incoming: Mutex::new(crate::shutdown::IncomingSockets::default()),
             scopes,
+            active_waits: AtomicUsize::new(0),
             waits: Mutex::default(),
             session_start: Mutex::new(()),
             hook_secret: Default::default(),
