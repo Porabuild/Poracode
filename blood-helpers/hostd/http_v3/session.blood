@@ -138,11 +138,10 @@ pub fn handle_snapshot(ctx: ServerContext, req: hostd_transport.HttpRequest, now
             epoch = b.remote_epoch.clone()
             seq = b.remote_current_seq()
         } }
-        let proj = hostdb.J.object()
+        let proj = live_catalog(ctx)
         proj.set("seq", .Int(seq.to_i64()))
         proj.set_text("snapshotEpoch", epoch)
         proj.set("gitState", ctx.removals.with_mutex { mut state => state.supervisor.git_state.clone() })
-        proj.set("gitSummaries", hostdb.J.object())
         let params = hostdb.J.object()
         params.set("projection", move proj)
         params.set("negotiation", move neg)
@@ -170,6 +169,7 @@ pub fn handle_snapshot(ctx: ServerContext, req: hostd_transport.HttpRequest, now
             if val.is_object() && val.has("threads") {
                 let next = val.clone()
                 let overlaid = ctx.removals.with_mutex { mut r => r.overlay_threads_array(val.copy_at("threads")) }
+                next.set("gitSummariesByThread", overlay_catalog(ctx, mut overlaid))
                 next.set("threads", move overlaid)
                 return map_catalog_read_result(next, false, now_ms, req.keep_alive)
             }

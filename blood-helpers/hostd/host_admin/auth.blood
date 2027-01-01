@@ -5,11 +5,17 @@ priv fn auth_provider(svc: HostAdminService, command: hostdb.J)
     let kind = req_nonempty_str(command, "agentKind", 128)?
     for status in refresh_rows(svc, command)? {
         if status.is_text("kind", kind) && status.is_true("installed") {
-            if opt_str(command, "runtime").is_some() { return .Err("The selected runtime does not support this login operation.") }
+            if opt_str(command, "runtime") is .Some(runtime) { return runtime_login_status(status, runtime) }
             return .Ok(status.clone())
         }
     }
     .Err("Provider is not installed in this environment. Run providers list or providers install.")
+}
+
+// startAdminLogin only accepts the registered native default binary.
+priv fn can_start_terminal(command: hostdb.J, status: hostdb.J, registered: bool) -> bool {
+    registered && !status.is_text("envKind", "wsl") && opt_str(command, "wslDistro").is_none() &&
+        opt_str(command, "runtime").is_none()
 }
 
 priv fn handle_auth(svc: HostAdminService, action: str, command: hostdb.J) -> Result<hostdb.J, str>
@@ -20,16 +26,39 @@ priv fn handle_auth(svc: HostAdminService, action: str, command: hostdb.J) -> Re
     if action == "auth-methods" || action == "auth-login" {
         let status = auth_provider(svc, command)?
         let kind = status.text_at("kind")
-        let terminal = supervisor_host_providers.login_args(kind).is_some() && !status.is_text("envKind", "wsl")
+        let terminal = can_start_terminal(command, status, supervisor_host_providers.login_args(kind).is_some())
+        let prefer_terminal = terminal && status.is_true("preferTerminalLogin")
         if action == "auth-methods" {
             return .Ok(hostdb.record([("provider", admin_provider_summary(status)), ("methods", auth_methods(status)),
-                ("terminalLogin", .Bool(terminal)), ("terminalPreferred", .Bool(status.is_true("preferTerminalLogin"))),
+                ("terminalLogin", .Bool(terminal)), ("terminalPreferred", .Bool(prefer_terminal)),
                 ("logout", .Bool(status.is_true("authLogoutSupported")))]))
         }
-        if !terminal || opt_str(command, "methodId").is_some() { return .Err("Unknown authentication method. Run auth methods <provider>.") }
+        let method = select_login_method(status, opt_str(command, "methodId"), prefer_terminal)?
         let .Some(id) = oscrypto.uuid() else { return .Err("Login session unavailable.") }
-        let _ = call_supervisor(svc, "startAdminLogin", hostdb.record([("shellId", .Str("login-$id")),
-            ("startInHome", .Bool(true)), ("agentKind", .Str(kind))]))?
+        let request = hostdb.record([("agentKind", .string(kind)), ("envKind", .Str(login_environment(command)))])
+        request.set_some("wslDistro", opt_str(command, "wslDistro"))
+        if !method.is_null() && !method.is_text("type", "terminal") && !prefer_terminal {
+            request.set("version", .Int(1))
+            request.set_text("action", "start")
+            request.set_text("operationId", id)
+            request.set("methodId", method.copy_at("id"))
+            if call_supervisor(svc, "controlAcpAuthentication", request) is .Err(reason) {
+                let cancel = hostdb.record([("version", .Int(1)), ("action", .Str("cancel")), ("operationId", .Str(id))])
+                let _ = call_supervisor(svc, "controlAcpAuthentication", cancel)
+                return .Err(reason)
+            }
+            if !auth_provider(svc, command)?.is_text("authState", "authenticated") {
+                return .Err("This host could not confirm authentication with that method. Sign in with the provider's own CLI, then run auth methods to check.")
+            }
+            return .Ok(hostdb.record([("authenticated", .Bool(true))]))
+        }
+        if !terminal {
+            return .Err("Terminal login is unavailable for this provider, environment or runtime. Run auth methods <provider>.")
+        }
+        request.set_text("shellId", "login-$id")
+        request.set("startInHome", .Bool(true))
+        request.set_some("methodId", opt_str(method, "id"))
+        let _ = call_supervisor(svc, "startAdminLogin", request)?
         return .Ok(hostdb.record([("sessionId", .Str(id))]))
     }
     let id = req_nonempty_str(command, "sessionId", 64)?
@@ -110,6 +139,9 @@ priv fn account_action(svc: HostAdminService, command: hostdb.J, list: bool)
     let status = auth_provider(svc, command)?
     let kind = status.text_at("kind")
     let credential = opt_str(command, "credentialId")
+    if opt_str(command, "runtime").is_some() && (credential.is_some() || !status.is_true("authLogoutSupported")) {
+        return .Err("The selected runtime does not support this logout operation. Use auth methods to inspect its account controls.")
+    }
     let env = admin_environment(command)
     if list || credential.is_some() {
         let req = hostdb.record([("agentKind", .Str(kind.clone())), ("env", env.clone()),
@@ -131,7 +163,7 @@ priv fn account_action(svc: HostAdminService, command: hostdb.J, list: bool)
         if !status.is_true("authLogoutSupported") {
             return .Err("This provider does not support account logout. Use --credential <id> for an upstream account listed by auth accounts <provider>.")
         }
-        let req = hostdb.record([("agentKind", .Str(kind.clone())), ("envKind", status.copy_at("envKind"))])
+        let req = hostdb.record([("agentKind", .Str(kind.clone())), ("envKind", .Str(login_environment(command)))])
         req.set_some("wslDistro", opt_str(command, "wslDistro"))
         let _ = call_supervisor(svc, "logoutAcpAgent", req)?
         if !auth_provider(svc, command)?.is_text("authState", "missing") {
@@ -139,4 +171,42 @@ priv fn account_action(svc: HostAdminService, command: hostdb.J, list: bool)
         }
     }
     .Ok(hostdb.record([("loggedOut", .Bool(true)), ("agentKind", .Str(kind))]))
+}
+
+priv fn login_environment(command: hostdb.J) -> str {
+    if opt_str(command, "wslDistro").is_some() { "wsl" }
+    else if std.os.target() is .Windows { "windows" } else { "posix" }
+}
+
+priv fn runtime_login_status(status: hostdb.J, runtime: str) -> Result<hostdb.J, str> {
+    let variant = status.copy_at("runtimeVariants").copy_at(runtime)
+    if !variant.is_true("installed") {
+        return .Err("Provider runtime is unavailable. Run auth methods for the available runtimes.")
+    }
+    if !variant.is_true("authUsesProviderLogin") {
+        return .Err("This runtime uses separate credentials. Configure its profile environment instead of the provider login.")
+    }
+    let out = status.clone()
+    for key in ["authState", "providerMetadata"] { out.set(key, variant.copy_at(key)) }
+    let fields = ["loginCommand", "authMethods", "preferTerminalLogin", "authLogoutSupported"]
+    let specific = variant.present("loginCommandDisplay").is_some()
+    for key in fields { if variant.present(key).is_some() { specific = true } }
+    if specific { for key in fields { out.set(key, variant.copy_at(key)) } }
+    .Ok(out)
+}
+
+priv fn select_login_method(status: hostdb.J, requested: Option<str>, prefer_terminal: bool) -> Result<hostdb.J, str> {
+    let methods = status.array_at("authMethods") ?? []
+    let selected = hostdb.J.Null
+    if requested is .Some(id) {
+        for method in methods { if method.is_text("id", id) { selected = method.clone(); break } }
+        if selected.is_null() { return .Err("Unknown authentication method. Run auth methods <provider>.") }
+    } else if methods.len() == 1 { selected = methods[0].clone() }
+    else if methods.len() > 1 && !prefer_terminal {
+        return .Err("Choose an authentication method with --method. Run auth methods <provider>.")
+    }
+    if selected.is_text("type", "env_var") {
+        return .Err("This method requires environment credentials. Configure the profile environment before signing in.")
+    }
+    .Ok(selected)
 }

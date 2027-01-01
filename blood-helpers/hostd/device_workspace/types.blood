@@ -173,6 +173,8 @@ pub struct LaneEntry {
 }
 
 pub struct DeviceToolEnv {
+    pub hub_env: Vec<str> = []
+    pub hub: Option<HubConfig> = .None
     pub android_home: Option<str> = .None
     pub android_sdk_root: Option<str> = .None
     pub home: Option<str> = .None
@@ -182,7 +184,13 @@ pub struct DeviceToolEnv {
 
 pub fn DeviceToolEnv.capture() -> DeviceToolEnv needs { std.sys.Env } {
     let home: Option<str> = if std.sys.Env.var("HOME") is .Some(h) { .Some(h) } else { std.sys.Env.var("USERPROFILE") }
+    let hub_env: Vec<str> = []
+    for key in ["DEVELOPER_DIR", "TOOLCHAINS", "SDKROOT", "USER", "LOGNAME", "LANG", "LC_ALL"] {
+        if std.sys.Env.var(key) is .Some(value) { hub_env.push("$key=$value") }
+    }
     DeviceToolEnv {
+        hub_env,
+        hub: capture_hub(),
         android_home: std.sys.Env.var("ANDROID_HOME"),
         android_sdk_root: std.sys.Env.var("ANDROID_SDK_ROOT"),
         home,

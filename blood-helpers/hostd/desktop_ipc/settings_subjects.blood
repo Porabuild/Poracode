@@ -1,0 +1,169 @@
+namespace hostd_desktop_ipc
+
+priv const ENTRY_FIELDS: [str; 19] = [
+    "machineSettings", "hiddenModels", "acpRegistryInstalledAgents", "agentInstances", "providerConfigs",
+    "providerModelPreferences", "lastPresentationModeByAgent", "crossagentHiddenModels", "dismissedHookInstallProposals",
+    "agentHookSupport", "enabledMcpServers", "disabledBuiltInMcpServers", "disabledBuiltInMcpTools", "installedPlugins",
+    "browser", "audio", "usage", "machineScopeModes", "sidebarGlassTint",
+]
+
+priv const LIST_FIELDS: [str; 4] = ["mcpServers", "workspaces", "crossagentRoutingOverrides", "crossagentSelectionUsage"]
+
+priv fn allowed_key(key: str) -> bool {
+    !key.is_empty() && key != "__proto__" && key != "prototype" && key != "constructor"
+}
+
+priv fn managed_key(field: str) -> bool {
+    match field {
+        "acpRegistryInstalledAgents" | "acpRegistryAutoInstallOptOuts" | "agentHookSupport" |
+        "crossagentSelectionUsage" | "crossagentRoutingOverrides" | "experimentalRuntime" => true,
+        _ => field == hostd_db.SETTINGS_DOCUMENT_VERSION_KEY,
+    }
+}
+
+priv fn subject_id(kind: str, field: str, key: str) -> str {
+    if kind == "field" { hostdb.J.strings([kind.clone(), field.clone()]).serde() }
+    else { hostdb.J.strings([kind.clone(), field.clone(), key.clone()]).serde() }
+}
+
+priv fn add_revision(mut result: hostdb.J, kind: str, field: str, key: str, value: hostdb.J)
+    -> Result<(), str> needs { oscrypto.Native } {
+    let id = subject_id(kind, field, key)
+    result.set_text(id, preference_revision(id, value)?)
+    .Ok(())
+}
+
+priv fn preference_revisions(doc: hostdb.J) -> Result<hostdb.J, str> needs { oscrypto.Native } {
+    let result = hostdb.J.object()
+    for field in doc.keys() {
+        if field == hostd_db.SETTINGS_DOCUMENT_VERSION_KEY { continue }
+        let value = doc.copy_at(field)
+        add_revision(mut result, "field", field, "", value)?
+        if field == "agentSettings" {
+            for agent in value.keys() {
+                let settings = value.copy_at(agent)
+                for key in settings.keys() { add_revision(mut result, "agent-setting", agent, key, settings.copy_at(key))? }
+            }
+        }
+        for name in ENTRY_FIELDS {
+            if field == name {
+                for key in value.keys() { add_revision(mut result, "entry", field, key, value.copy_at(key))? }
+            }
+        }
+        for name in LIST_FIELDS {
+            if field == name {
+                for item in value.as_array() ?? [] {
+                    let key = list_id(field, item)
+                    if !key.is_empty() { add_revision(mut result, "list-entry", field, key, item)? }
+                }
+            }
+        }
+    }
+    .Ok(result)
+}
+
+// Counters belong to the live authority generation. A fresh owner starts at
+// zero even when it opens an existing settings.json.
+priv fn observe_settings(mut bus: hostd_transport.EventBusData, revisions: hostdb.J, declared: Vec<str>, seq: i64) -> hostdb.J {
+    let counters = hostdb.J.object()
+    if seq <= bus.settings_sequence {
+        for id in bus.settings_revisions.keys() {
+            counters.set(id, .Int(bus.subject_counters.lookup(id) ?? 0))
+        }
+        return counters
+    }
+    let current: Map<str, str> = Map.new()
+    for id in revisions.keys() {
+        let rev = revisions.text_at(id)
+        let count = bus.subject_counters.lookup(id) ?? 0
+        if declared.contains(id) || (bus.settings_sequence >= 0 && bus.settings_revisions.lookup(id) != .Some(rev.clone())) {
+            count += 1
+        }
+        current.insert(id.clone(), rev)
+        counters.set(id, .Int(count))
+        bus.subject_counters.insert(id.clone(), count)
+    }
+    for id in bus.settings_revisions.keys() {
+        if !current.contains(id) {
+            let count = bus.subject_counters.lookup(id) ?? 0
+            bus.subject_counters.insert(id.clone(), count + 1)
+        }
+    }
+    bus.settings_sequence = seq
+    bus.settings_revisions = current
+    counters
+}
+
+// The authority lock covers both the snapshot and its sequence observation.
+priv fn transaction_snapshot(ctx: hostd_http_v3.ServerContext) -> Result<str, str>
+    needs { std.sys.Fs, oscrypto.Native, hostdb.Engine, hostd_core.FsNative, hostd_core.SignalNative } {
+    ctx.settings.with_mutex { mut sa => {
+        let read = ctx.db.with_mutex { mut db => sa.read(mut db) }
+        let (contents, seq) = match read { .Ok(pair) => pair, .Err(msg) => return Result.Err(msg) }
+        let .Some(doc) = hostdb.read_json(contents) else { return .Err("Invalid settings document.") }
+        let version = doc.int_at(hostd_db.SETTINGS_DOCUMENT_VERSION_KEY) ?? hostd_db.SETTINGS_DOCUMENT_VERSION
+        let revs = match preference_revisions(doc) { .Ok(v) => v, .Err(msg) => return .Err(msg) }
+        let counts = ctx.bus.with_mutex { mut bus => observe_settings(mut bus, revs, [], seq) }
+        .Ok(hostdb.record([("authorityId", .string(ctx.owner_generation)), ("settings", doc), ("sequence", .Int(seq)),
+            ("documentVersion", .Int(version)), ("revisions", revs), ("counters", counts), ("contents", .Str(contents))]).serde())
+    } }
+}
+
+priv fn normalize_privacy(value: hostdb.J) -> Result<hostdb.J, str> {
+    if !value.is_object() { return .Err("Privacy settings must be an object.") }
+    for key in value.keys() {
+        if key != "productAnalytics" && key != "crashReports" && key != "nativeCrashDumps" && key != "consentDecided" {
+            return .Err("Unknown privacy setting.")
+        }
+        if value.bool_at(key).is_none() { return .Err("Invalid privacy setting.") }
+    }
+    let reports = value.is_true("crashReports")
+    .Ok(hostdb.record([("productAnalytics", .Bool(value.is_true("productAnalytics"))), ("crashReports", .Bool(reports)),
+        ("nativeCrashDumps", .Bool(reports && value.is_true("nativeCrashDumps"))), ("consentDecided", .Bool(value.is_true("consentDecided")))]))
+}
+
+priv fn legacy_transaction(ctx: hostd_http_v3.ServerContext, payload: hostdb.J) -> Result<str, str>
+    needs { hostd_transport.NetNative, std.sys.Fs, oscrypto.Native, hostdb.Engine, hostd_core.FsNative, hostd_core.SignalNative } {
+    let (raw, seq) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }?
+    let .Some(saved) = hostdb.read_json(raw) else { return .Err("Invalid saved settings.") }
+    let doc = saved.clone()
+    if payload.has("contents") || payload.has("expectedContents") {
+        if payload.has("expectedContents") && !payload.is_text("expectedContents", raw) { return .Err("Settings contents changed.") }
+        let .Some(next) = hostdb.read_json(payload.text_at("contents")) else { return .Err("Invalid settings contents.") }
+        if !next.is_object() { return .Err("Expected settings object.") }
+        if saved.has("privacy") && !next.has("privacy") { return .Err("Cannot delete privacy settings.") }
+        doc = next.clone()
+    } else {
+        if payload.has("expectedSequence") && payload.int_at("expectedSequence") != .Some(seq) { return .Err("Settings sequence changed.") }
+        let patch = if payload.has("patch") { payload.copy_at("patch") } else { payload.clone() }
+        if !patch.is_object() { return .Err("Expected settings patch.") }
+        for key in patch.keys() {
+            if key == "expectedSequence" { continue }
+            if managed_key(key) || !allowed_key(key) { return .Err("Invalid settings field.") }
+            if key == "privacy" && patch.copy_at(key).is_null() { return .Err("Cannot delete privacy settings.") }
+            if patch.copy_at(key).is_null() { doc.drop(key) } else { doc.set(key, patch.copy_at(key)) }
+        }
+    }
+    if doc.has("privacy") { doc.set("privacy", normalize_privacy(doc.copy_at("privacy"))?) }
+    hostd_http_v3.keep_desktop_credentials(saved, mut doc)
+    let before = preference_revisions(saved)?
+    let revisions = preference_revisions(doc)?
+    let written = ctx.settings.with_mutex { mut sa => {
+        let write = ctx.db.with_mutex { mut db => sa.write_full(mut db, doc, .Some(seq), true) }
+        if write is .Ok((_, version)) {
+            ctx.bus.with_mutex { mut bus => {
+                let _ = observe_settings(mut bus, before, [], seq)
+                let _ = observe_settings(mut bus, revisions, [], version)
+            } }
+        }
+        write
+    } }
+    match written {
+        .Err(reason) => .Err(settings_write_err_msg(reason)),
+        .Ok((text, ver)) => {
+            let filtered = hostd_http_v3.filter_settings_view(text)
+            let _ = ctx.bus.with_mutex { mut bus => bus.publish("settings-changed", "{\"sequence\":$ver,\"settings\":$filtered}") }
+            .Ok("{\"settings\":$text,\"sequence\":$ver,\"contents\":${hostd_core.json_escape(text)}}")
+        },
+    }
+}

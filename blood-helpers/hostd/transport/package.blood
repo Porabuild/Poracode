@@ -9,7 +9,10 @@ Package {
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
     ffi: Ffi {
         symbols: [
-            "pc_hd_tcp_listen", "pc_hd_tcp_port", "pc_hd_tcp_accept", "pc_hd_tcp_connect",
+            "pc_hd_tls_begin", "pc_hd_tls_step", "pc_hd_tls_try_write", "pc_hd_ipc_ready", "pc_hd_bridge_addresses",
+            "pc_hd_stdin_ready", "pc_hd_loop_connect", "pc_hd_loop_connected",
+            "pc_hd_pipe_open", "pc_hd_pipe_close", "pc_hd_pipe_read", "pc_hd_pipe_write",
+            "pc_hd_program_files", "pc_hd_launch_tailscale", "pc_hd_process_rss", "pc_hd_managed_tls_new", "pc_hd_primary_fingerprint", "pc_hd_tcp_listen", "pc_hd_tcp_port", "pc_hd_tcp_accept", "pc_hd_tcp_connect",
             "pc_hd_tcp_connect_timeout", "pc_hd_tcp_connect_public_timeout",
             "pc_hd_tcp_close", "pc_hd_tcp_shutdown", "pc_hd_tcp_set_timeout",
             "pc_hd_tcp_set_read_timeout", "pc_hd_tcp_set_write_timeout",
@@ -22,13 +25,13 @@ Package {
             "pc_hd_tls_probe", "pc_hd_tls_fingerprint_pem"
         ]
         common: Link {
-            c_sources: ["tcp.c", "tls_server.c"]
+            c_sources: ["local_pipe.c", "windows_apps.c", "process_metrics.c", "tcp.c", "tls_server.c"]
             include_dirs: ["vendor/include"]
             lib_dirs: ["vendor/lib"]
         }
         macos: Link { libs: ["ssl", "crypto", "pthread"] }
         linux: Link { libs: ["ssl", "crypto", "pthread", "dl", "m"] }
-        windows: Link { libs: ["libssl", "libcrypto", "ws2_32", "crypt32", "advapi32", "bcrypt", "user32"] }
+        windows: Link { libs: ["libssl", "libcrypto", "ws2_32", "crypt32", "advapi32", "bcrypt", "user32", "psapi"] }
     }
     test_caps: [.Env, .Fs, .Clock, .Net]
 }

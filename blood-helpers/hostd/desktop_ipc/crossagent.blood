@@ -1,0 +1,104 @@
+namespace hostd_desktop_ipc
+
+priv fn normalized_tags(body: hostdb.J) -> hostdb.J {
+    let tags: Vec<str> = []
+    for value in body.array_at("tags") ?? [] {
+        let .Some(text) = value.as_str() else { continue }
+        let slug = ""
+        let separator = false
+        let chars: u64 = 0
+        for ch in hostdb.lowercase(text.to_owned()).chars() {
+            let n = ch.to_u64()
+            if (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || n >= 128 {
+                if separator && !slug.is_empty() {
+                    if chars >= 31 { break }
+                    slug.push("-")
+                    chars += 1
+                }
+                if chars >= 32 { break }
+                slug.push(std.text.from_scalar(ch))
+                chars += 1
+                if chars >= 32 { break }
+                separator = false
+            } else { separator = true }
+        }
+        let tag = match slug {
+            "fe" | "front-end" => "frontend", "user-interface" => "ui", "ux" | "user-experience" => "design",
+            "bug-fix" | "bug-fixer" | "debug" | "debugging" => "bugfix", "execute" | "execution" | "executor" => "implementation",
+            "code-review" => "review", "mobile-sim" | "mobile-simulator" | "sim-driver" | "simulator-driver" => "simulator",
+            _ => slug.clone(),
+        }
+        if !tag.is_empty() && !tags.contains(tag) { tags.push(tag) }
+        if tags.len() >= 5 { break }
+    }
+    tags.sort()
+    hostdb.J.strings(tags)
+}
+
+priv fn list_id(field: str, entry: hostdb.J) -> str {
+    if !entry.is_object() { return "" }
+    if field == "crossagentRoutingOverrides" { return normalized_tags(entry).serde() }
+    if field != "crossagentSelectionUsage" { return entry.text_at("id") }
+    let key = hostdb.J.array()
+    for name in ["agentKind", "modelId", "effort", "fast"] {
+        if name == "effort" && !entry.has(name) { key.push(.Str("")) } else { key.push(entry.copy_at(name)) }
+    }
+    key.push(normalized_tags(entry))
+    let flags = entry.copy_at("explicitFields")
+    for name in ["provider", "model", "effort", "fast"] {
+        key.push(if flags.has(name) { flags.copy_at(name) } else { .Bool(true) })
+    }
+    key.serde()
+}
+
+priv fn crossagent_rows(rows: hostdb.J, field: str, payload: hostdb.J, retag: bool) -> Result<hostdb.J, str> {
+    let routing = field == "crossagentRoutingOverrides"
+    let target = list_id(field, if routing { payload.clone() } else { payload.copy_at("entry") })
+    if target.is_empty() || target == "[]" { return .Err("Invalid crossagent entry or tags.") }
+    if !rows.is_array() && !rows.is_null() { return .Err("Invalid saved crossagent settings.") }
+    let next = hostdb.J.array()
+    let replacement = hostdb.J.Null
+    let changed = ""
+    if retag {
+        if payload.array_at("tags").is_none() { return .Err("payload.tags must be an array.") }
+        for item in rows.as_array() ?? [] {
+            if list_id(field, item) == target { replacement = item.clone(); break }
+        }
+        if replacement.is_null() { return .Ok(if rows.is_null() { .array() } else { rows.clone() }) }
+        let tags = normalized_tags(payload)
+        if tags.len() == 0 { replacement.drop("tags") } else { replacement.set("tags", tags) }
+        changed = list_id(field, replacement)
+    }
+    let others: Vec<hostdb.J> = []
+    for item in rows.as_array() ?? [] {
+        let key = list_id(field, item)
+        if key == target { continue }
+        if retag && key == changed {
+            let count = (replacement.int_at("count") ?? 0).saturating_add(item.int_at("count") ?? 0)
+            let last = std.num.max(replacement.int_at("lastUsedAt") ?? 0, item.int_at("lastUsedAt") ?? 0)
+            replacement.set("count", .Int(count))
+            replacement.set("lastUsedAt", .Int(last))
+        } else if !retag || others.len() < 99 { others.push(item.clone()) }
+    }
+    if retag { next.push(replacement) }
+    for item in others { next.push(item.clone()) }
+    .Ok(next)
+}
+
+priv fn mutate_crossagent(ctx: hostd_http_v3.ServerContext, name: str, payload: hostdb.J) -> Result<str, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative } {
+    let field = if name == "removeCrossagentRoutingOverride" { "crossagentRoutingOverrides" } else { "crossagentSelectionUsage" }
+    let (raw, seq) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }?
+    let .Some(doc) = hostdb.read_json(raw) else { return .Err("Invalid saved settings.") }
+    let rows = crossagent_rows(doc.copy_at(field), field, payload, name == "updateCrossagentMemoryEntryTags")?
+    doc.set(field, rows.clone())
+    let saved = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.write_full(mut db, doc, .Some(seq), false) } }
+    match saved {
+        .Err(reason) => .Err(settings_write_err_msg(reason)),
+        .Ok((text, ver)) => {
+            let filtered = hostd_http_v3.filter_settings_view(text)
+            let _ = ctx.bus.with_mutex { mut bus => bus.publish("settings-changed", "{\"sequence\":$ver,\"settings\":$filtered}") }
+            .Ok(rows.serde())
+        },
+    }
+}

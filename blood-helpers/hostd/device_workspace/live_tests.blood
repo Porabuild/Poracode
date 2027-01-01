@@ -212,7 +212,7 @@ test "ios duo runtime, active display rotation, input args, and fold pose helper
         assert ios_fold_requested(hostdb.parse_json("{\"kind\":\"fold\",\"angle\":90}") ?? hostdb.J.object()) is .Ok(.Some(90))
         assert ios_fold_requested(hostdb.parse_json("{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"read\"}}") ?? hostdb.J.object()) is .Ok(.None)
         assert ios_fold_requested(hostdb.parse_json("{\"kind\":\"fold\",\"angle\":181}") ?? hostdb.J.object()) is .Err(())
-        assert ios_fold_respond("ios:11111111-1111-4111-8111-111111111111", hostdb.J.object(), hostdb.parse_json("{\"kind\":\"fold\",\"angle\":90}") ?? hostdb.J.object()).status == 501
+        assert validate_fold("ios:11111111-1111-4111-8111-111111111111", hostdb.J.object(), hostdb.parse_json("{\"kind\":\"fold\",\"angle\":90}") ?? hostdb.J.object()) is .Err(reply) && reply.status == 501
         let boots = std.sync.Shared.new_mutex<Vec<IosBootEntry>>([])
         defer std.sync.Shared.release_mutex(move boots)
         let b1 = ios_boot_id(boots, "u1", true)

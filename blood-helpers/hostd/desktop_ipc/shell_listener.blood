@@ -32,11 +32,9 @@ pub fn handle_shell_request(mut listeners: hostd_media.ListenerManager, raw_line
     }
     let res: Result<hostdb.J, str> = if op == "host.listener.bind" && !shell_bind_allowed(listeners.entries.len(), params) {
         .Err("Invalid shell listener")
-    } else if op == "host.loopback.close" {
-        if !hostd_core.valid_uuid_ir(params.text_at("id")) { .Err("Invalid loopback identifier") }
-        else { .Ok(hostdb.record([("closed", .Bool(true))])) }
     } else {
-        listeners.dispatch(op, params)
+        if op.starts_with("host.loopback.") { loop_control(mut listeners, op, params) }
+        else { listeners.dispatch(op, params) }
     }
     match res {
         .Ok(val) => .Ok("{\"id\":$id,\"ok\":true,\"result\":${val.serde()}}"),
@@ -49,7 +47,7 @@ priv fn write_line(line: str) -> bool needs { std.sys.Stdio } {
 }
 
 pub fn serve_shell_listeners(args: Vec<str>) -> Result<(), str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
     let _ = hostd_core.clear_host_environment()
     hostd_core.install_noop_console_handler()?
     if args.len() != 1 || args[0] != "--shell-listeners-v1" {
@@ -57,14 +55,27 @@ pub fn serve_shell_listeners(args: Vec<str>) -> Result<(), str>
     }
     let listeners = hostd_media.ListenerManager.new()
     defer listeners.close_all()
-    let reader = hostd_core.StdinLineReader.new()
+    let buf = Vec.filled<u8>(4096, 0)
+    let scratch = Vec.filled<u8>(65536, 0)
+    let line: Vec<u8> = []
     loop {
-        match reader.read_line_strict(SHELL_LISTENER_MAX_FRAME_BYTES) {
-            .Eof => return .Ok(()),
-            .Overflow => return .Err("invalid listener frame"),
-            .IoErr => return .Err("failed to read listener frame"),
-            .Line(bytes) => {
-                let reply = handle_shell_request(mut listeners, bytes)?
+        if !listeners.streams.is_empty() || !listeners.entries.is_empty() {
+            let busy = pump_streams(mut listeners, mut scratch, hostd_core.now_unix_ms())
+            let active = pump_bridges(mut listeners, hostd_core.now_unix_ms(), mut scratch)
+            if hostd_transport.NetNative.stdin_ready(if busy { 0 } else if active { 2 } else { 10 }) == 0 { continue }
+        }
+        let count = hostd_core.SignalNative.stdin_read(mut buf.items.slice_mut(0, 4096))
+        if count < 0 { return .Err("failed to read listener frame") }
+        if count == 0 {
+            if !line.is_empty() { return .Err("invalid listener frame") }
+            return .Ok(())
+        }
+        for i in 0..count.to_u64() {
+            line.push(buf[i])
+            if line.len() > SHELL_LISTENER_MAX_FRAME_BYTES { return .Err("invalid listener frame") }
+            if buf[i] == 10 {
+                let reply = handle_shell_request(mut listeners, line)?
+                line.clear()
                 if !write_line(reply) { return .Err("failed to write listener reply") }
             }
         }

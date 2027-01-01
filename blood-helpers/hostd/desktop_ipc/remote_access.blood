@@ -4,6 +4,8 @@ pub const REMOTE_PORT_SCAN_START: u16 = 49152
 pub const REMOTE_PORT_SCAN_END: u16 = 49252
 
 pub struct DesktopRemoteAccessController {
+    pub hydrated: bool = false
+    pub tailscale_error: Option<str> = .None
     pub enabled: bool = false
     pub lan_enabled: bool = true
     pub tailscale_https: bool = false
@@ -27,13 +29,11 @@ pub fn DesktopRemoteAccessController.new(
     channel: str,
     dev_server_url: Option<str>
 ) -> DesktopRemoteAccessController {
-    let app_url: Option<str> = if dev_server_url.is_some() {
+    let app_url: Option<str> = if dev_server_url is .Some(url) && !url.trim().is_empty() {
         .None
     } else if channel == "nightly" {
         .Some("https://app-nightly.poracode.com")
-    } else {
-        .Some("https://poracode.com")
-    }
+    } else if channel == "stable" { .Some("https://poracode.com") } else { .None }
     DesktopRemoteAccessController {
         local_http_base_url: local_http_base_url.clone(),
         ws_base_url: ws_base_url.clone(),
@@ -44,12 +44,15 @@ pub fn DesktopRemoteAccessController.new(
 // Hydrates settings honoring remoteAccessLanAllowed (default true) and
 // ignoring the retired remoteAccessLanEnabled key.
 pub fn DesktopRemoteAccessController.hydrate_settings(mut c: DesktopRemoteAccessController, settings: hostdb.J) {
+    c.hydrated = true
+    c.advertised_url = .None
     c.enabled = settings.bool_at("remoteAccessEnabled") == .Some(true)
     c.lan_enabled = match settings.bool_at("remoteAccessLanAllowed") {
         .Some(v) => v,
         .None => true,
     }
     c.tailscale_https = settings.bool_at("remoteAccessTailscaleHttps") == .Some(true)
+    c.status = if c.enabled { "ready" } else { "disabled" }
     if settings.owned_at("remoteAccessAdvertisedUrl") is .Some(raw) {
         if normalize_advertised_url_input(raw) is .Ok(norm) {
             c.advertised_url = norm
@@ -139,16 +142,17 @@ pub fn DesktopRemoteAccessController.pairing_json(c: DesktopRemoteAccessControll
     obj.set_text("localHttpBaseUrl", c.local_http_base_url)
     obj.set_text("loopbackHttpBaseUrl", c.local_http_base_url)
     obj.set_text("wsBaseUrl", c.ws_base_url)
-    if c.pairing_token is .Some(tok) {
+    if c.enabled && c.pairing_token is .Some(tok) {
         obj.set_text("pairingUrl", build_pairing_url(primary, c.pairing_app_url, tok, c.tls_fingerprint))
     } else {
         obj.set("pairingUrl", .Null)
     }
-    if c.pairing_expires_at is .Some(exp) { obj.set_text("pairingExpiresAt", exp) } else { obj.set("pairingExpiresAt", .Null) }
+    if c.enabled && c.pairing_expires_at is .Some(exp) { obj.set_text("pairingExpiresAt", exp) } else { obj.set("pairingExpiresAt", .Null) }
     if c.lan_http_base_url is .Some(lu) { obj.set_text("lanHttpBaseUrl", lu) }
     if c.tailscale_serve_url is .Some(tu) { obj.set_text("tailscaleHttpBaseUrl", tu) }
     let sess = hostdb.parse_json(sessions_json) catch { hostdb.Unreadable { .. } => hostdb.J.array() }
-    obj.set("sessions", move sess)
+    if sess.is_object() { sess = sess.copy_at("sessions") }
+    obj.set("sessions", if sess.is_array() { sess } else { .array() })
     obj.serde()
 }
 
@@ -158,14 +162,15 @@ pub fn parse_tailscale_status_json(raw: str) -> str {
     }
     let state = doc.owned_at("BackendState") ?? ""
     let daemon = match state {
-        "Running" => "running",
-        "NeedsLogin" => "needs-login",
-        "Stopped" => "not-running",
-        _ => "error",
+        "Running" | "" => "running",
+        "NeedsLogin" | "NeedsMachineAuth" => "needs-login",
+        _ => "not-running",
     }
     let out = hostdb.J.object()
     out.set_text("daemon", daemon)
     out.set("serveActive", .Bool(false))
+    if daemon != "running" { return out.serde() }
+    out.set("httpsAvailable", .Bool(doc.present("CertDomains").is_none() || (doc.array_at("CertDomains") is .Some(domains) && !domains.is_empty())))
     if doc.get("Self") is .Some(self_obj) {
         if self_obj.owned_at("DNSName") is .Some(dns) && !dns.is_empty() {
             let trimmed = dns.clone()
@@ -198,4 +203,40 @@ pub fn bind_remote_access_port(host: str, explicit_port: Option<u16>) -> Result<
     if fd < 0 { return .Err("Failed to bind remote access listener.") }
     let bound = hostd_transport.NetNative.tcp_port(fd)
     .Ok((fd, bound.to_u16()))
+}
+
+// Retire only the desktop's own pairing grants. Persist the replacement and
+// retirement together, including after a desktop restart lost the clear token.
+priv fn desktop_pairing(ctx: hostd_http_v3.ServerContext, mut ra: DesktopRemoteAccessController,
+    refresh: bool, viewer: bool, now: u64) -> Result<(), str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    if !ra.enabled {
+        ra.pairing_id = .None
+        ra.pairing_token = .None
+        ra.pairing_expires_at = .None
+    }
+    let next: Result<Option<(str, str, str)>, str> = ctx.auth.with_mutex { mut auth => {
+        if !refresh && ra.enabled && ra.pairing_id is .Some(id) {
+            for pair in auth.pairings {
+                if pair.id == id && pair.expires_at_ms > now { return .Ok(.None) }
+            }
+        }
+        let previous = auth.pairings.clone()
+        auth.pairings = [pair.clone() for pair in previous if pair.label != .Some("desktop-refresh")]
+        if !ra.enabled {
+            if previous.len() != auth.pairings.len() && auth.persist().is_err() {
+                auth.pairings = previous
+                return .Err("Failed to revoke desktop pairing.")
+            }
+            return .Ok(.None)
+        }
+        let scopes = if viewer { hostd_transport.viewer_scopes() } else { hostd_transport.operator_scopes() }
+        let minted = auth.mint_pairing_with_ttl(scopes, .Some("desktop-refresh"), hostd_transport.PAIRING_TTL_MS, now)
+        if minted.is_none() { auth.pairings = previous; return .Err("Failed to refresh pairing token.") }
+        .Ok(minted)
+    } }
+    if next? is .Some((token, expires, id)) {
+        ra.set_pairing_with_id(token, id, expires)
+    }
+    .Ok(())
 }

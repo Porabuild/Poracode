@@ -201,6 +201,7 @@ priv fn handle_start_action(
             match ios_simulator_state(after_json, op.device_id) { .Ok(s) => s, .Err(e) => return err_reply(502, "device_action_failed", e) }
         } else { cur }
     }
+    let available = op.foldable && op.mock.is_none() && live_preview_available(op.env)
     st_shared.with_mutex { mut st => {
         let lidx = match st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: true, renew: req.caller.renews }, now_ms) {
             .Ok(i) => i,
@@ -208,7 +209,7 @@ priv fn handle_start_action(
         }
         let d = st.leases[lidx].session.copy_at("device")
         d.set_text("state", next_state.clone())
-        if op.mock.is_none() { ios_fold_advertise(st.ios_boots, mut d) }
+        if op.mock.is_none() { ios_fold_advertise(st.ios_boots, available, mut d) }
         st.leases[lidx].session.set("device", move d)
         if st.inventory is .Some(inv) {
             let next_inv: Vec<hostdb.J> = []
@@ -216,7 +217,7 @@ priv fn handle_start_action(
                 let item = entry.clone()
                 if item.str_at("id") == .Some(op.device_id) {
                     item.set_text("state", next_state.clone())
-                    if op.mock.is_none() { ios_fold_advertise(st.ios_boots, mut item) }
+                    if op.mock.is_none() { ios_fold_advertise(st.ios_boots, available, mut item) }
                 }
                 next_inv.push(move item)
             }
@@ -232,11 +233,11 @@ pub fn handle_action_op(
     move op: OpContext,
     req: DeviceRouteReq,
     now_ms: u64
-) -> DeviceHttpReply needs { std.sys.Fs, oscrypto.Native, DeviceNative } {
+) -> DeviceHttpReply needs { std.sys.Fs, std.sys.Clock, hostd_transport.NetNative, oscrypto.Native, DeviceNative } {
     defer OpContext.release(move op)
     let .Some(body) = req.body else { return err_reply(400, "invalid_request", "Invalid JSON body.") }
     let kind = body.str_at("kind") ?? ""
-    if kind == "fold" || (kind == "control" && op.platform == "ios") { return ios_fold_respond(op.device_id, op.controls, body) }
+    if kind == "fold" || (kind == "control" && op.platform == "ios") { return ios_fold_respond(st_shared, auth, op, req, body) }
     if kind == "control" { return handle_android_control_action(st_shared, auth, op, body, req, now_ms) }
     if kind == "start" { return handle_start_action(st_shared, auth, op, body, req, now_ms) }
     if op.platform == "ios" && op.ios_target.is_none() && op.mock.is_none() {
@@ -309,7 +310,7 @@ pub fn execute_session_op_unlocked(
     route_id: str,
     req: DeviceRouteReq,
     now_ms: u64
-) -> DeviceHttpReply needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, DeviceNative } {
+) -> DeviceHttpReply needs { std.sys.Fs, std.sys.Clock, hostd_transport.NetNative, oscrypto.Native, DeviceNative } {
     let need_ctl = route_id == "device-action"
     let lane_res = st_shared.with_mutex { mut st => {
         let lidx = match st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: need_ctl, renew: req.caller.renews }, now_ms) {

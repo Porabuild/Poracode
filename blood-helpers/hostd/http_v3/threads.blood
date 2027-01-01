@@ -16,8 +16,7 @@ pub fn handle_thread_list(ctx: ServerContext, req: hostd_transport.HttpRequest, 
         let sum_raw = req.query_param("summaries") ?? ""
         neg.set("summaries", .Bool(sum_raw == "1" || sum_raw == "true"))
         neg.set("inventoryIds", .Bool(mode == "inventory" && req.query_param("inventoryIds") == .Some("v1")))
-        let proj = hostdb.J.object()
-        proj.set("sessionConfigEntries", hostdb.J.object())
+        let proj = live_catalog(ctx)
         let params = hostdb.J.object()
         params.set("negotiation", move neg)
         params.set("projection", move proj)
@@ -43,9 +42,9 @@ pub fn handle_thread_list(ctx: ServerContext, req: hostd_transport.HttpRequest, 
             }
             let overlaid = ctx.removals.with_mutex { mut r => r.overlay_threads_array(val.copy_at("threads")) }
             let out = hostdb.J.object()
+            out.set("gitSummariesByThread", overlay_catalog(ctx, mut overlaid))
             out.set("threads", hostd_repositories.strip_null_keys(overlaid))
             if val.get("summaries") is .Some(s) { out.set("runtimeSummariesByThread", s.to_owned()) }
-            out.set("gitSummariesByThread", hostdb.J.object())
             if val.get("nextCursor") is .Some(nc) { out.set("nextCursor", nc.to_owned()) }
             hostd_transport.json_response(200, out.serde(), req.keep_alive)
         },
@@ -100,7 +99,9 @@ pub fn handle_thread_command_mode(
         .Ok(r) => r,
         .Err(rej) => return reject_response(rej, req.keep_alive)
     }
-    let outcome: Result<hostdb.J, hostd_repositories.DomainError> = if kind == "import-session" { import_session(ctx, body, now_ms) } else { ctx.db.with_mutex { mut db => {
+    let outcome: Result<hostdb.J, hostd_repositories.DomainError> = if kind == "import-session" { import_session(ctx, body, now_ms) }
+    else if kind == "set-worktree" && body.is_true("isNewWorktree") { assign_new_checkout(ctx, thread_id, body, now_ms) }
+    else { ctx.db.with_mutex { mut db => {
         ctx.bus.with_mutex { mut bus => hostd_repositories.run_thread_command_guarded(mut db, mut bus, ctx.removals, thread_id, body, now_ms) }
     } } }
     match outcome {

@@ -50,7 +50,7 @@ priv fn dispatch_test_route(
     route_id: str,
     req: DeviceRouteReq,
     now_ms: u64
-) -> DeviceHttpReply needs { oscrypto.Native, std.sys.Fs, std.sys.Clock, DeviceNative } {
+) -> DeviceHttpReply needs { oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_transport.NetNative, DeviceNative } {
     if route_id == "device-inventory" {
         return st_shared.with_mutex { mut st => finish_inventory(mut st, .None, req.caller.has_current_proto, now_ms) }
     }

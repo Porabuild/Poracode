@@ -1,0 +1,30 @@
+namespace hostd_transport
+
+@derive(Copy)
+pub enum BridgeStage { Accept, Headers, Nonce, Proof, Application, Upgrade, Duplex, Finish }
+
+pub struct BridgePeer {
+    pub owner: str
+    pub conn: Conn
+    pub stage: BridgeStage = .Accept
+    pub deadline: u64
+    pub pipe: i64 = -1
+    pub metadata: Vec<u8>
+    pub expected: Vec<u8> = []
+    pub request: Vec<u8> = []
+    pub public_input: Vec<u8> = []
+    pub private_input: Vec<u8> = []
+    pub to_client: Vec<u8> = []
+    pub to_app: Vec<u8> = []
+    pub upgrade: bool = false
+    pub replied: bool = false
+    pub body_length: u64 = 0
+    pub chunked: bool = false
+    pub client_eof: bool = false
+    pub uploaded: bool = false
+}
+
+pub fn BridgePeer.close(peer: BridgePeer) needs { NetNative } {
+    if peer.pipe >= 0 { NetNative.pipe_close(peer.pipe) }
+    peer.conn.close()
+}

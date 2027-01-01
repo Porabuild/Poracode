@@ -3,13 +3,14 @@ namespace hostd_http_v3
 pub fn finalize_conditional_response(
     req: hostd_transport.HttpRequest,
     move resp: hostd_transport.HttpResponse
-) -> hostd_transport.HttpResponse needs { oscrypto.Native } {
+) -> hostd_transport.HttpResponse needs { oscrypto.Native, hostd_transport.NetNative } {
     if resp.status != 200 || (req.method != "GET" && req.method != "HEAD") {
         return resp
     }
     if !resp.content_type.starts_with("application/json") || resp.body.is_empty() {
         return resp
     }
+    if req.path == "/metrics" { complete_metrics(mut resp) }
     let existing_etag: Option<str> = .None
     for (k, v) in resp.extra_headers {
         if std.text.eq_ignore_ascii_case(k, "etag") {
