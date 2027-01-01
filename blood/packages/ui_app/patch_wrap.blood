@@ -232,10 +232,11 @@ priv fn paint_inline(s:Model,mut v:ui.View<Msg>,doc:poradiff.FileDiff,layout:por
     }
 }
 
-priv fn wrap_control(s:Model,mut v:ui.View<Msg>,active:bool,move msg:Msg) {
+priv fn wrap_control(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,active:bool,move msg:Msg) {
     let label=s.catalog.text(if active {"No wrap"} else {"Wrap lines"})
-    action(mut v,"wrap",label,"",s.theme,ActionStyle {
-        icon:.Some(.WrapText),height:24.0,width:24.0,glyph:14.0,center:true,label:false,inset:0.0
+    let side:f32=if compact(s.surface,v.width()) {36.0} else {24.0}
+    action(mut v,"wrap",label,"",t,ActionStyle {
+        icon:.Some(.WrapText),height:std.f32.min(side,28.0),width:side,glyph:14.0,center:true,label:false,inset:0.0
         active,muted:!active,toggle:.Some(active)
     },move msg)
 }

@@ -1,10 +1,10 @@
 {
   "formatVersion": 1,
   "inventory": {
-    "renderer": 1363,
-    "main": 136,
+    "renderer": 1364,
+    "main": 137,
     "protocol": 17,
-    "declarations": 14811
+    "declarations": 14850
   },
   "suites": [
     {
@@ -431,9 +431,10 @@
     {
       "source": "src/main/backend/BackendHostClient.hostd.test.ts",
       "domain": "src/main/backend",
-      "digest": "163e6ffa7680efec36a635aae4c1b81d9543e19194a4574a4b05e4285b104c5b",
+      "digest": "e79518e413d39fdeac7983f589196a12e70cc2d549ec38c0fa206eb467d3c746",
       "cases": [
         "holds the desktop profile exclusively until the owner pipe closes",
+        "preserves Rust fallback across the native verifier and desktop IPC settings read",
         "completes the desktop-ipc handshake, initializes, queries DB and SSH, and disposes cleanly",
         "completes the Windows loopback TCP framed IPC handshake against real hostd --desktop-ipc"
       ],
@@ -453,7 +454,7 @@
     {
       "source": "src/main/backend/BackendHostClient.test.ts",
       "domain": "src/main/backend",
-      "digest": "ee871c58d9c8780b9b8f57a73b027c1c9b749bbd2ad061a86d2578e447fbc021",
+      "digest": "761d5329e80ba07fc2cc30fdd935b7be954e776f4f28be714dfb016462337b20",
       "cases": [
         "refuses an unsupported or foreign local-control acknowledgement before supervisor startup: %j",
         "retires a live backend when its framed transport closes",
@@ -469,6 +470,7 @@
         "bounds calls that are waiting for backend initialization",
         "routes bounded native thread-activity batches to onThreadActivity",
         "reports and drops removed bulk-relay envelopes from a stale child",
+        "projects the frozen helper fallback when desktop hostd returns only stored settings",
         "routes typed services and native callbacks across the backend boundary",
         "returns a held native completion during backend disposal (ok=%s)",
         "does not send an old native completion to a replacement child",
@@ -498,8 +500,9 @@
         "never dispatches the deleted renderer-stream ownership operation",
         "allows a healthy 7s supervisor drain during unbounded disposal before terminating",
         "allows a 6s supervisor drain inside the 10s desktop quit disposal budget",
+        "preserves provider credentials and the custom pairing app in the desktop host",
         "omits the standalone IPC token override from private desktop launches (%s)",
-        "keeps TCP readiness private and forwards diagnostics on %s",
+        "keeps partial readiness and crash diagnostics private on %s",
         "passes the staged %s %s Hub and Electron ABI only when present",
         "includes --build-version and desktop IPC arguments when launching native hostd"
       ],
@@ -540,11 +543,23 @@
     {
       "source": "src/main/backend/bloodFrontendVerification.test.ts",
       "domain": "src/main/backend",
-      "digest": "19cc7e78ae13e2d36e2576d8674aa8f208eb0a6b6ecb3c4ee3844986cd1e2ebb",
+      "digest": "b02ffa0196fbbbbd652d2cbcc29fd119c016c011ad906c0e8ff626f1bad90053",
       "cases": [
         "accepts staged bundles with regular files under assets/ as well as binary-only bundles",
         "rejects symlinked assets root and symlinks nested inside assets/",
         "accepts darwin-universal and matching native arch replies from --hello"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
+      "source": "src/main/backend/delegatedDesktopSettings.test.ts",
+      "domain": "src/main/backend",
+      "digest": "2162e44d86084ef0584bb4305d4e14b227c95bdfc40725c5ed13631f1e49d239",
+      "cases": [
+        "uses the pre-upgrade preference until a durable shell choice exists",
+        "round-trips React → delegated Blood → React through owner-backed state"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -589,12 +604,15 @@
     {
       "source": "src/main/backend/desktopBloodFrontend.test.ts",
       "domain": "src/main/backend",
-      "digest": "3a7a66648cd664af4805faa9ec931193295ef8e167048509bc50190218450b78",
+      "digest": "fe76eb8429bf250f00b8a83c48c6c9700df5b1717c98b00e482dd8adeae46547",
       "cases": [
         "reports unavailable without fallback when resources/blood-frontend is absent and saved is false",
         "latches missing fallback when resources/blood-frontend is absent and saved is true",
-        "probes manifest availability without hashing or spawning --hello when saved is false",
+        "reports installation synchronously on Electron without reading the full binary or assets",
+        "rejects a corrupt frontend on explicit verification even when saved is false",
         "accepts darwin-universal when native darwin target is absent",
+        "rejects duplicate targets and paths pointing at another directory before probing",
+        "does not advertise a non-executable frontend even before opt-in",
         "rejects corrupt SHA-256 digest",
         "rejects binary size mismatch",
         "rejects unsafe relativePath (%s)",
@@ -602,6 +620,7 @@
         "rejects malformed manifest JSON and incompatible manifest target",
         "maps --hello validation failures (wrong arch, bad JSON, timeout, version mismatch)",
         "honors PORACODE_BLOOD_FRONTEND_BIN and PORACODE_FRONTEND environment overrides",
+        "scrubs inherited attach and host secrets from --hello and --managed-desktop",
         "runs real --hello child execution and enforces timeout cleanly",
         "launches with delegated-client lease args/env, assigns job PID, focuses via stdin, and disposes cleanly",
         "passes --start-hidden and env flag for start-minimized / login launches",
@@ -618,6 +637,10 @@
         "queues pre-launch focus() to suppress --start-hidden and prevents duplicate windows",
         "flushes focus() queued during launching immediately upon ready and tracks hidden crash visibility",
         "delivers bootstrap pairingUrl privately over stdin before ready and never in argv or env",
+        "rejects invalid or oversized bootstrap before spawn (case %#)",
+        "refuses a ready acknowledgement from a different PID",
+        "keeps bootstrap credentials out of crash details",
+        "retires the child and focuses the fallback when the focus pipe breaks",
         "latches handshake fallback without spawning when pairingUrl is empty",
         "handles stdin write failure safely during bootstrap without unhandled exceptions",
         "recordFallback permanently latches fallback and clears shouldLaunch",
@@ -632,9 +655,11 @@
     {
       "source": "src/main/backend/desktopHelperBackend.test.ts",
       "domain": "src/main/backend",
-      "digest": "4c51dec3cd8cc3efcc6f78607d68282ff8ab38adbbd8c56649c90610e1357aee",
+      "digest": "8c0790aaf353c12fa4df7f72464a6d63dbe83fb265648502f0ee60c8fd60229c",
       "cases": [
         "never implicitly opts in when an old profile or verifier is present",
+        "preserves experimentalBuild=%s on fallback",
+        "reports installed helpers on a Rust launch without running them and freezes the choice for respawns",
         "requires every program of %s",
         "accepts only a complete verified set for this system",
         "pins the CLI slots and supervisor discovery to the same set, clearing them together on fallback"
@@ -1491,7 +1516,7 @@
     {
       "source": "src/main/desktopAppBackendHost.test.ts",
       "domain": "src/main",
-      "digest": "9311aac00aa1be81bd0f314663a1ec7bdcc38f52f996b2ad802be044cd898d83",
+      "digest": "0f0e0773cdbaa627d6fd21e2c4b448792f74eb710bb9c1665c97a73d54d602bd",
       "cases": [
         "opens URLs from live port rows and forwards the exact identity for close",
         "debounces refreshes onto one coalesced snapshot read",
@@ -1501,7 +1526,8 @@
         "honors notificationSound setting in zero-window user-notification fallback",
         "wakes the main window lazily (hidden vs visible) for desktop-brokered actions",
         "re-syncs renderer window presence after backend host reset",
-        "forwards computer-use-activity native events to the desktop overlay"
+        "forwards computer-use-activity native events to the desktop overlay",
+        "projects the current frontend choice onto unrelated host setting updates"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -1519,7 +1545,7 @@
     {
       "source": "src/main/desktopAppLifecycle.test.ts",
       "domain": "src/main",
-      "digest": "d60424a131fb7828d5442500add11796321218530a0395d579555a39ad090a93",
+      "digest": "21bb2fa146fb4ebd6875cca444f8746d81a812d940a08edcab55743c62c1bc84",
       "cases": [
         "restarts the supervisor for new contents, not for other file changes",
         "takes the UI off screen first and quits only after the shutdown joined",
@@ -1528,6 +1554,7 @@
         "retires the credential offer with its shared listeners even if UI teardown fails",
         "still exits when the last step before the exit fails",
         "runs its cleanup once across the repeated before-quit of a deferred exit",
+        "forwards tray Show to the managed frontend and ignores late Show while quitting",
         "ignores a Dock click while the app is quitting",
         "brings the main window back while the app is running",
         "focuses an active Blood Frontend on activate instead of opening Electron",
@@ -1540,11 +1567,12 @@
     {
       "source": "src/main/desktopAppReady.test.ts",
       "domain": "src/main",
-      "digest": "f168e36428dc9f1c81a39f74886cfef707464f260918b682588e9d62559cd08e",
+      "digest": "632b263e4a662e1dcea763b667f7fa7af1c865f42689c1e93d4dc12dba7a0c9b",
       "cases": [
         "fetches managed loopback bootstrap and passes pairingUrl to bloodFrontend.launch",
         "falls back cleanly to Electron and latches fallback when getManagedLoopbackBootstrap rejects",
         "falls back cleanly to Electron and latches fallback when bootstrap returns %s",
+        "honors Show queued during a failed hidden bootstrap",
         "does not launch or open a fallback window if the app starts quitting while fetching bootstrap",
         "keeps --start-hidden post-ready fallback hidden when never shown, and focuses when user requested show"
       ],
@@ -1555,7 +1583,7 @@
     {
       "source": "src/main/desktopAppShell.test.ts",
       "domain": "src/main",
-      "digest": "fbfc7b1d99b912b849bcc4aa0049954f4d7af4f2e6917f9d9705ded4235c66e7",
+      "digest": "d7b4d6e0491dcc002498c26e23ae35764ed5715ef5548d060ece603aa474d915",
       "cases": [
         "seeds the cache from native-shell startup and never re-reads on thread events",
         "falls back to one read when a reaction runs before the shell seeds the cache",
@@ -1568,6 +1596,7 @@
         "re-evaluates both channels when Computer Use activity changes",
         "releases Computer Use keep-awake when the session outlives its thread",
         "keeps stale credential paths out of a %s launch using Rust",
+        "unlocks the shell without starting the optional frontend probe",
         "authorizes a fresh os-native key for a promoted database root on the real OS store",
         "seals mock-agent credstore records into a disposable vault inside the owned root",
         "does not authorize an unclaimed database that still carries a secret-key file"
@@ -1827,7 +1856,7 @@
     {
       "source": "src/main/ipc/localHandlers.test.ts",
       "domain": "src/main/ipc",
-      "digest": "0566d13c0569006ce914933c9a2d5e29f20f66b5f6fe36fdfc522901f6879e7f",
+      "digest": "62ddcd3f39a396af57a54a053f6f619df7c446d4a4ee7b3c5d12685848a5fdb3",
       "cases": [
         "delivers the sender's prewarmed credential through the existing handler",
         "leaves the loop free while a disk read is pending, then returns the bytes",
@@ -1840,7 +1869,7 @@
         "applies the 36px chrome height when updating titleBarOverlay on Windows and Linux",
         "delegates SSH discovery, connect, and disconnect to backendHost callService",
         "routes Locked Computer Use handlers through the main-local controller",
-        "merges desktop Blood Frontend status into getSharedSettings without altering hostd backend fields"
+        "reads frontend status synchronously and rejects forced edits without a second lookup"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -2011,12 +2040,14 @@
     {
       "source": "src/main/main.singleInstance.test.ts",
       "domain": "src/main",
-      "digest": "a69d58decfbebb0bb37503b90fd1387ae71d4aaacba4bd491279ee176d584531",
+      "digest": "fb44854c92f6e00f8aae8f1cf440ef093600f5b956008abacbf217783bde8b73",
       "cases": [
         "exits a second launch without showing an error or starting another app",
         "restores and focuses the running window when $state",
         "brings nothing back on screen while the running instance is quitting",
         "focuses an active Blood Frontend on second-instance instead of opening Electron",
+        "defers a %s URL until startup and only requests focus",
+        "keeps a launching frontend alive on window-all-closed without a tray",
         "defers second-instance window creation until startDesktopApp completes",
         "keeps an automatic startup launch minimized when configured",
         "registers all privileged custom schemes in one registerSchemesAsPrivileged call"
@@ -2063,13 +2094,17 @@
     {
       "source": "src/main/nativePackaging.test.ts",
       "domain": "src/main",
-      "digest": "f9da8f503a3075d7af1765aa0ba5344d90bb7ca421ffd11b8732c76ab1a17443",
+      "digest": "9c9cdbd2ea4b96067db2561aa66808d3353d4785c6b05341edfff04f3b78f34d",
       "cases": [
         "rejects a missing native computer-use manifest even with the retired bypass set",
         "requires the native command in a %s package of arch %i",
         "prepares the AppImage entry",
         "rejects a native command for another architecture",
         "requires the complete staged set on nightly even when all Rust files are present",
+        "refuses a linked Blood executor before pruning any external files",
+        "rejects a CLI-only archive in a package that requires Blood helpers",
+        "refuses a linked foreign macOS Blood executor slice",
+        "refuses unexpected files alongside macOS Blood executor slices",
         "preserves verified Blood bytes and prunes the other macOS executor for %s",
         "rejects a thin macOS computer-use helper",
         "stages the Windows crash helper for %s on repeated packaging",
@@ -6308,8 +6343,10 @@
     {
       "source": "src/renderer/components/common/Modal.test.tsx",
       "domain": "src/renderer/components/common",
-      "digest": "5fdd92e2eba7f5c4ac88bdf66bd5edad03409a338d366678ac85aad3ca228791",
+      "digest": "55f32514c2f185e51641fdf5a8f8c7fd82ee4f894d0e6d9270bcc1ee551f73b5",
       "cases": [
+        "allows a compound close control to take its name from another element",
+        "translates the default close button and preserves an explicit accessible name",
         "renders declarative title, description, body, close trigger, and canonical footer buttons",
         "applies the direct modal icon marker only when an icon is present",
         "supports composed mode with Modal.Header, Modal.Body, and Modal.Footer",
@@ -9466,7 +9503,7 @@
     {
       "source": "src/renderer/components/mcp/McpServersManager.test.tsx",
       "domain": "src/renderer/components/mcp",
-      "digest": "d078a34feb40c8dbca80f89b77bb9309b783f1337646bdbedddd85753681e139",
+      "digest": "a0c7baa86e6b412a5bdfa74b9171510acdf38fce0f53dcfcf87a5967724c3dbb",
       "cases": [
         "renders immutable built-ins separately from editable configured servers",
         "identifies plugin-managed built-ins without exposing edit or delete controls",
@@ -9508,7 +9545,9 @@
         "moves an existing project server to Global and preserves its id",
         "uses only the owner move for a masked server going to %s",
         "keeps a masked source when the owner route is %s",
-        "probes User servers without a project location and Workspace servers with one"
+        "probes User servers without a project location and Workspace servers with one",
+        "never writes when MCP deletion is cancelled or the displayed server changes",
+        "reports a changed server from the authoritative deletion read without saving"
       ],
       "mapped": {
         "24": ["server-page-authority"],
@@ -17258,21 +17297,22 @@
     {
       "source": "src/renderer/components/thread/PresentationModeTabs.test.tsx",
       "domain": "src/renderer/components/thread",
-      "digest": "4018e81c7cec6d933d5bbe960ac7450ef01ed2b021d0829933f8f6682361884a",
+      "digest": "0cda5831e08fd82cafbb2efbc8a731ba9ec3f40a0082caf539f67dffc3071def",
       "cases": [
+        "sizes each %s label independently",
         "renders the wide two-tab switcher in the regular layout",
         "collapses to one current-mode toggle that switches the opposite surface",
         "disables the compact Chat toggle when CLI is unsupported",
         "disables the compact CLI toggle when Chat is unsupported"
       ],
       "mapped": {
-        "1": ["draft-presentation"],
         "2": ["draft-presentation"],
         "3": ["draft-presentation"],
-        "4": ["draft-presentation"]
+        "4": ["draft-presentation"],
+        "5": ["draft-presentation"]
       },
       "verifiedCases": 4,
-      "status": "verified"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ProjectEnvironmentMenu.test.tsx",
@@ -21808,21 +21848,23 @@
     {
       "source": "src/renderer/i18n/i18n.test.ts",
       "domain": "src/renderer/i18n",
-      "digest": "f67e65fa845d1330ef66ec236319fdec7842014b2a3bb1c923bbad5209712b14",
+      "digest": "95ce1c96c5115510652ac0cca50684ae6b55931f80029e5afc742eaf4c0a0993",
       "cases": [
         "activates the explicit cached locale before mount",
+        "keeps the document language on the newest locale even when an import finishes late",
         "falls back to the source locale when no cache exists",
         "resolves a non-string locale value to the source locale",
-        "ignores a malformed cache without throwing"
+        "ignores a malformed cache without throwing",
+        "loads every Blood-only message in every locale"
       ],
       "mapped": {
         "1": ["lane-d-i18n-suites"],
-        "2": ["lane-d-i18n-suites"],
         "3": ["lane-d-i18n-suites"],
-        "4": ["lane-d-i18n-suites"]
+        "4": ["lane-d-i18n-suites"],
+        "5": ["lane-d-i18n-suites"]
       },
       "verifiedCases": 4,
-      "status": "verified"
+      "status": "partial"
     },
     {
       "source": "src/renderer/i18n/sharedMessages.test.ts",
@@ -34245,6 +34287,23 @@
       "cases": [
         "offers no machines submenu when there is nothing to separate or combine",
         "separates an environment and combines another one"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
+      "source": "src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.test.tsx",
+      "domain": "src/renderer/views/MainView",
+      "digest": "2cdef50f7cdb42363f3b5e6a1d1f315d90eb6595c0c781a85a4a14b559e971d5",
+      "cases": [
+        "returns focus on %s",
+        "counts archived threads and removes the unchanged project once",
+        "clears consent on unmount and describes empty projects",
+        "dismisses on %s without waiting for confirmation",
+        "invalidates consent when the paired host disconnects",
+        "uses the product term for threads in %s",
+        "reports a membership race during confirmation"
       ],
       "mapped": {},
       "verifiedCases": 0,

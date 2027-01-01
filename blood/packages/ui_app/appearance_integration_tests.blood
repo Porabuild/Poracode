@@ -250,3 +250,38 @@ test "panel sheet controls composite hover and pressed states on the sheet inste
         }
     }
 }
+
+test "light settings navigation retains the CSS muted ink over native material" {
+    let m=new(.Desktop,false)
+    m.appearance.mode="light"
+    m.platform="darwin"
+    m.managed=true
+    m.remote_session=false
+    m.native_material=true
+    m.appearance.translucent=true
+    m.apply_theme()
+    let ink=settings_controls(m).muted
+    assert ink==poraui.core.rgba32(m.appearance_ui.css.view().paint.muted)
+    assert protocol.contrast(packed_channels(ink),packed_channels(page_theme(m).background))>=4.5
+    m.appearance.translucent=false
+    assert settings_controls(m).muted==ink
+}
+
+test "disabled switch thumbs use the authored foreground and CSS alpha on GitHub dark" {
+    let m=new(.Desktop,true)
+    m.appearance.presets=protocol.theme_presets()?
+    m.appearance.mode="dark"
+    m.appearance.preset="github"
+    m.apply_theme()
+    let t=m.theme
+    assert m.appearance.current_theme().id=="github"
+    let paint=css_swatch(t)
+    let selected=disabled_switch_thumb(t,true)
+    let unchecked=disabled_switch_thumb(t,false)
+    assert selected==poraui.core.with_alpha(t.accent_foreground,poraui.core.rgba32(paint.switch_thumb_selected_disabled).a)
+    assert unchecked==poraui.core.with_alpha(t.default_foreground,poraui.core.rgba32(paint.switch_thumb_disabled).a)
+    let base=page_theme(m).surface
+    let track=control_tint(base,t.accent,t.disabled_opacity.to_f64())
+    let thumb=control_tint(base,css_over(t.accent,selected),t.disabled_opacity.to_f64())
+    assert poraui.core.luminance(thumb)>poraui.core.luminance(track)
+}

@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn Model.local_runtime(s:Model) -> bool {
+fn Model.local_runtime(s:Model) -> bool {
     s.surface==.Desktop && s.managed && !s.remote_session
 }
 

@@ -53,7 +53,7 @@ priv fn git_window(doc:poradiff.FileDiff,wrap:bool) -> bool {
 priv fn git_patch_width(s:Model,viewport:f32,phone:bool) -> f32 {
     if phone {return std.f32.max(1.0,viewport-23.0)}
     let panel=panel_width(s,viewport,sidebar_width(viewport,s.sidebar))
-    let outer=if panel>0.0 {panel} else {std.f32.clamp(viewport-32.0,1.0,480.0)}
+    let outer=if panel>0.0 {panel} else {review_drawer_width(viewport)}
     std.f32.max(1.0,outer-34.0)
 }
 

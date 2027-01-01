@@ -47,6 +47,18 @@ const profileScene = (scene) =>
 const projectCreation = (scene) => ["project-add", "project-new", "project-clone"].includes(scene);
 const desktopOnly = new Set(["settings-profile-share", "settings-mcp-import"]);
 const hostSections = {
+  "settings-plugins": {
+    id: "plugins",
+    label: "Plugins",
+    hint: "Skill and MCP bundles",
+    control: "Refresh",
+  },
+  "settings-experimental": {
+    id: "experimental",
+    label: "Experimental",
+    role: "switch",
+    control: "Blood Backend",
+  },
   "settings-notifications": {
     id: "notifications",
     label: "Notifications",
@@ -820,7 +832,7 @@ async function browserCapture(client, dir, scene, resized = false) {
     const { label, hint, control } = settingsTarget(scene);
     const destination = reference
       ? settingsDestination(page, label, compact)
-      : button(page, compact ? [label, hint].join(" ") : label);
+      : button(page, compact && hint ? [label, hint].join(" ") : label);
     if (!reference) await reachSettingsDestination(page, destination, viewport);
     await destination.waitFor({ timeout: 7000 });
     if (!compact || scene !== "settings") {

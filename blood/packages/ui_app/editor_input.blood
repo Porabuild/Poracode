@@ -16,6 +16,9 @@ fn editor_line(s:Model,mut v:ui.View<Msg>,key:str,text:str,ink:poraui.core.RgbaC
 pub fn editor_input(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,field_h:f32) {
     let e=s.explorer
     let m=s.appearance_ui.css.view().metrics
+    let paint=s.appearance_ui.css.view().paint
+    let added=poraui.core.rgba32(paint.editor_add_rail)
+    let removed=poraui.core.rgba32(paint.editor_delete_rail)
     let busy=!s.explorer.session.current(s.connection)
     let editor = poraui.theme.Theme {
         field: t.background, field_foreground: t.foreground, field_radius: 0.0
@@ -30,13 +33,16 @@ pub fn editor_input(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,field_h:f32)
                 if start>=e.lines.len() {break}
                 let end=e.lines.find_from("\n",start)??e.lines.len()
                 v.row_ix(i,ui.Box {h:.Fixed(m.editor_line.line_height)}) {mut v=>
-                    if e.gutter.removed.contains(i+1) {
-                        v.rect("deleted",ui.Box {w:.Fixed(3.0),h:.Fixed(4.0),style:v.style(ui.Style {bg:.Some(poraui.ink(t.danger))})})
-                    }
-                    if e.gutter.added.contains(i+1) {
-                        v.rect("added",ui.Box {w:.Fixed(3.0),h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(t.success))})})
-                    }
                     editor_line(s,mut v,"number",e.lines[start..end],t.muted,.Fill,m.editor_line,m.editor_cap_baseline,.Right)
+                    v.spacer("gap",.Fixed(2.0),.Hug)
+                    v.stack("rail",ui.Box {w:.Fixed(3.0),h:.Fill}) {mut v=>
+                        if e.gutter.added.contains(i+1) {
+                            v.rect("added",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(added))})})
+                        }
+                        if e.gutter.removed.contains(i+1) {
+                            v.rect("deleted",ui.Box {w:.Fill,h:.Fixed(4.0),style:v.style(ui.Style {bg:.Some(poraui.ink(removed))})})
+                        }
+                    }
                 }
                 start=end+1
             }

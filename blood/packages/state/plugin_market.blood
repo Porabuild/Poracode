@@ -4,6 +4,9 @@ namespace state
 /// Any new scan, host change or dismissal removes the review.
 pub struct PluginMarket {
     pub open:bool=false
+    pub choosing:bool=false
+    pub source:str=""
+    pub sources:Vec<protocol.MarketSource>=[]
     pub entries:Vec<protocol.MarketplaceEntry>=[]
     pub receipts:Vec<protocol.MarketReceipt>=[]
     pub refresh_ids:Vec<str>=[]
@@ -18,12 +21,46 @@ pub struct PluginMarket {
     pub writing:bool=false
 }
 
-pub fn PluginsPage.open_market(mut page:PluginsPage,mut c:Connection,force:bool=false) {
+pub fn PluginsPage.open_market(mut page:PluginsPage,mut c:Connection,force:bool=false,browse:bool=true) {
     if page.market.writing || !(page.owner is .Some(owner) && owner.matches(c)) {return}
     if page.market.read!=0 {c.release_read(page.market.read)}
     let read=c.call("pluginCatalog",r#"{"action":"list"}"#)??0
-    page.market=PluginMarket {open:true,read,failed:read==0,force_refresh:force}
+    let source=if browse && force && page.market.open {page.market.source.clone()} else {""}
+    // A replacement request retires the inspection, but the last complete
+    // inventory remains usable if the list is cancelled or fails.
+    let sources=std.mem.replace(mut page.market.sources,[])
+    let entries=std.mem.replace(mut page.market.entries,[])
+    let receipts=std.mem.replace(mut page.market.receipts,[])
+    page.market=PluginMarket {
+        open:browse,read,failed:read==0,force_refresh:force,source:move source
+        sources:move sources,entries:move entries,receipts:move receipts
+    }
     page.generation+=1
+}
+
+/// Only an explicit selection can fetch a never-refreshed preview source.
+pub fn PluginsPage.select_source(mut page:PluginsPage,mut c:Connection,source_id:str) {
+    if page.market.writing || page.market.read!=0 || !(page.owner is .Some(owner) && owner.matches(c)) {return}
+    let refresh=false
+    if !source_id.is_empty() {
+        let .Some(i)=page.market.sources.find_index {source=>source.id==source_id} else {return}
+        refresh=page.market.sources[i].refreshed_at==0
+    }
+    page.market.choosing=false
+    page.market.open=!source_id.is_empty()
+    page.market.source=source_id.clone()
+    page.market.review=.None
+    page.market.selected=.None
+    page.market.failed=false
+    page.market.partial=false
+    page.category=""
+    page.generation+=1
+    let query=page.query.clone()
+    page.filter(query)
+    if refresh {
+        page.market.refresh_ids.push(source_id.clone())
+        next_catalog(mut page,mut c)
+    }
 }
 
 pub fn PluginsPage.installable(page:PluginsPage) -> bool {
@@ -107,15 +144,18 @@ fn PluginsPage.update_market(mut page:PluginsPage,mut c:Connection) {
     } else {
         let result:Option<protocol.MarketInventory>=try protocol.marketplace_entries(reply.data)
         let .Some(snapshot)=result else {return}
-        if !page.market.refreshing {
+        if page.market.open && !page.market.refreshing {
             for source in snapshot.sources {
                 if source.refreshed_at==0 || page.market.force_refresh {page.market.refresh_ids.push(source.id.clone())}
             }
         }
+        if !page.market.source.is_empty() && !(snapshot.sources.any {source=>source.id==page.market.source}) {
+            page.market.source=""
+        }
+        page.market.sources=move snapshot.sources
         page.market.entries=move snapshot.entries
         page.market.receipts=move snapshot.receipts
-        let query=page.query.clone()
-        page.filter(query)
+        page.filter_market()
         next_catalog(mut page,mut c)
     }
     page.market.failed=false

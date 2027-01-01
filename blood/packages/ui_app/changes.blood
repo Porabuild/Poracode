@@ -17,12 +17,18 @@ pub fn panel_width(s: Model, width: f32, sidebar: f32) -> f32 {
     480.0
 }
 
+fn review_drawer_width(width:f32) -> f32 {
+    if width<=480.0 {std.f32.max(1.0,width)} else {std.f32.clamp(width-32.0,1.0,480.0)}
+}
+
 pub fn git_overlay(s: Model, mut v: ui.View<Msg>) {
     // Use the drawer's effective width for every child, so a narrow
     // desktop retains a reachable left edge and complete controls.
-    let width=std.f32.clamp(v.width()-32.0,1.0,480.0)
+    let viewport=v.width()
+    let width=review_drawer_width(viewport)
+    let safe_top=if width==viewport && has_inset_chrome(s) {rail_top(s)} else {0.0f32}
     app_drawer(s, mut v, "review-panel", .Right, poraui.Panel {
-        width, padding: 0.0, gap: 0.0, close_button: false
+        width,safe_top,full_viewport:width==viewport, padding: 0.0, gap: 0.0, close_button: false
     }, Msg.Git(.Hide)) { mut v => git_panel(s, mut v, width) }
 }
 
@@ -88,16 +94,32 @@ pub fn repo_title(s: Model) -> view str from { s } {
     s.catalog.text("Git")
 }
 
+priv fn sync_action(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,space:f32,phone:bool) {
+    let sync=s.git.flow.view().sync_control
+    if !sync.visible || sync.command.is_none() {return}
+    let op=if sync.pushes {"gitPush"} else {"gitSync"}
+    let text=s.catalog.text(sync.label)
+    let size=if phone {14.0f32} else {12.0f32}
+    let extent=advance(s,mut v,text,ui.Font {size_pt:size,face:ui.FACE_MEDIUM})+38.0
+    let base=if phone {t.background} else {t.overlay}
+    let fill=css_over(base,poraui.core.rgba32(s.appearance_ui.css.view().paint.button_bg))
+    let colors=poraui.theme.Theme {default:fill,..t}
+    action(mut v,"sync",s.catalog.text(sync.accessible_label),text,colors,ActionStyle {
+        icon:.Some(.RefreshCw),width:std.f32.min(space,extent),height:if phone {44.0} else {24.0},size,
+        center:true,active:true,disabled:sync.disabled || s.git.repo.loading || !s.connection.can_call(op)
+    },.Git(.Sync(if sync.pushes {2} else {3})))
+}
+
 pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
     if s.git.files { desktop_files(s, mut v, width); return }
     let t = right_panel_theme(s)
     let git = s.git
     let repo = git.repo
     let status = repo.snapshot.status
-    let box = ui.Style { bg: .Some(poraui.ink(t.overlay)), radius: 8.0 }
+    // The top strip and the outer inset belong to the window. Only the review sheet is elevated.
     let edge = css_over(t.overlay, poraui.core.rgba32(s.appearance_ui.css.view().paint.right_panel_border))
     let sheet = ui.Style { bg: .Some(poraui.ink(t.overlay)), radius: 10.0, border: .Some(poraui.ink(edge)), border_w: 1.0 }
-    v.col("git", ui.Box { h: .Fill, w: .Fixed(width), pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 }, style: v.style(sheet) }) { mut v =>
+    v.col("git", ui.Box { h: .Fill, w: .Fixed(width), pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 }, style: v.style(ui.Style {bg:.Some(poraui.ink(t.background))}) }) { mut v =>
         v.row("tabs", ui.Box { h: .Fixed(44.0), align: .Center, gap: 4.0 }) { mut v =>
             compact_action(mut v, "files", s.catalog.text("Files"), .FolderOpen, t, 28.0, .Git(.ChangeTab(true)))
             ports_tab(s,mut v,28.0)
@@ -107,10 +129,10 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
             v.spacer("space", .Fill, .Hug)
             rail_glyph(s,mut v, "close", s.catalog.text("Hide panel"), .PanelRightClose, t, 28.0, .Git(.Hide))
         }
-        v.col("review", ui.Box { h: .Fill, gap:4.0,pad:ui.Insets {left:9.0,right:9.0,top:9.0,bottom:7.0},style:v.style(box) }) { mut v =>
+        v.col("review", ui.Box { h: .Fill, gap:4.0,pad:ui.Insets {left:9.0,right:9.0,top:9.0,bottom:7.0},style:v.style(sheet) }) { mut v =>
             v.row("bar", ui.Box { h: .Fixed(24.0), align: .Center, gap: 4.0 }) { mut v =>
                 poraui.text(mut v, "project", repo_title(s), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
-                git_layout(s,mut v,width-34.0)
+                git_layout(s,mut v,t,width-34.0)
                 compact_action(mut v, "maximize", s.catalog.text(if git.maximized { "Restore" } else { "Maximize" }),if git.maximized {.Minimize2} else {.Maximize2},t,24.0,.Git(.Maximize))
             }
             if !repo.failure.is_empty() || git.invalid {
@@ -134,18 +156,15 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
                     width: 174.0, height: 24.0, radius: 12.0, active: true, icon: .Some(.GitBranch), muted: true
                 }, .Git(.Show(.Branch)))
                 v.spacer("gap",.Fill,.Hug)
-                let sync=git.flow.view().sync_control
-                if sync.visible && sync.command.is_some() && width>=340.0 {
-                    let op=if sync.pushes {"gitPush"} else {"gitSync"}
-                    let text=s.catalog.text(sync.label)
-                    let extent=advance(s,mut v,text,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+38.0
-                    action(mut v,"sync",s.catalog.text(sync.accessible_label),text,t,
-                        ActionStyle {icon:.Some(.RefreshCw),width:std.f32.min(width-232.0,extent),height:24.0,size:12.0,disabled:sync.disabled || repo.loading || !s.connection.can_call(op)},
-                        .Git(.Sync(if sync.pushes {2} else {3})))
-                }
+                if width>=340.0 {sync_action(s,mut v,t,width-232.0,false)}
                 compact_action(mut v, "options", s.catalog.text("More branch options"), .Ellipsis, t, 24.0, .Git(.Show(.Options)))
             }
-            if !status.remote_problem.is_empty() { poraui.field_error(mut v, "warning", status.remote_problem, t) }
+            if !status.remote_problem.is_empty() {
+                // Transport diagnostics may contain a private URL or local path.
+                let label=s.catalog.text("Couldn't fetch from {0}").to_owned().replace("{0}",s.catalog.text("Remote"))
+                poraui.text(mut v,"warning",label,t,poraui.Text {size:12.0,width:.Fill,muted:true})
+                v.describe_live_polite()
+            }
             v.scroll("files", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
                 file_group(s, mut v, true, status.staged,width-34.0)
                 file_group(s, mut v, false, status.unstaged,width-34.0)

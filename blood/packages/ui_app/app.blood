@@ -156,6 +156,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 .Options=>s.options_action(.Search(edit.value.clone()))
                 .PullRequests=>cmds.send(.PullRequests(.Query {value:edit.value.clone()}))
                 .Skills=>cmds.send(.SkillPage(.Search {value:edit.value.clone()}))
+                .Plugins=>s.plugin_action(.Filter(edit.value.clone()))
                 .Marketplace=>cmds.send(.SkillPage(.MarketQuery {value:edit.value.clone()}))
             }
         }

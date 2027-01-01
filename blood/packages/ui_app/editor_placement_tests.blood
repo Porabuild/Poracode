@@ -149,3 +149,41 @@ test "the preview button, shortcut, tab navigation and close commands share the 
     h.redraw()
     assert h.model.explorer.editor.value()=="Line # Hello"
 }
+
+priv fn editor_close_red(scene:ui.Scene<Msg>,icon:ui.Id) -> f32 {
+    let tree=scene.slab.v.decl
+    let .Some(node)=tree.find(icon) else {return -1.0}
+    let .Some(index)=tree.canvases.find_index {entry=>entry.node==node} else {return -1.0}
+    let record=tree.canvases[index]
+    if record.to==record.from {return -1.0}
+    std.simd.f16x4.to_array(tree.strokes[record.from.to_u64()].ink)[0].to_f32()
+}
+
+test "editor tab close follows keyboard focus on the first frame in and out" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let model=provide {std.sys.Host} {ready_model(surface)?}
+        model.connection.scopes=protocol.ALL_SCOPES
+        model.open_editor("file.txt",.Modal)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+        editor_reply(mut h,"file.txt","sample")?
+        let _=h.settle(90)
+        let close=poraui.scene.id("surface/workspace/body/source/toolbar/strip/close-buttons/#0/close")
+        let icon=close.child("content").child("icon")
+        let button=close.child("action")
+        let dim=editor_close_red(h.scene,icon)
+        assert dim>=0.0
+        h.input(.Focus(button))
+        assert h.scene.focus_visible() && h.scene.focused()==button
+        prepare_frame(mut h.model,mut h.scene)
+        let _=h.frame(0)
+        assert h.model.side.focused==button
+        assert editor_close_red(h.scene,icon)>dim
+        h.model.track_controls(h.scene)
+        h.key(.Tab)
+        assert h.scene.focused()!=button
+        prepare_frame(mut h.model,mut h.scene)
+        let _=h.frame(0)
+        assert h.model.side.focused!=button
+        assert editor_close_red(h.scene,icon)==dim
+    }
+}

@@ -61,3 +61,31 @@ test "worktree creation requires a frozen source for ownership and never permits
     assert args.field("createBranch")?.as_bool()? && args.field("ownerToken")?.as_str()? == "client"
     assert args.get_field("transferUncommitted")?.is_none()
 }
+
+test "narrow desktop Git covers the window without exposing transport diagnostics" {
+    let model=provide {std.sys.Host} {review_fixture(.Desktop)?}
+    model.platform="darwin"
+    model.git.repo.snapshot.status.remote_problem="private transport detail"
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    let root="surface/review-panel/place/panel/git"
+    let .Some(box)=h.find(root) else {assert false;return}
+    assert box.x==0.0 && box.w==390.0
+    assert box.y==rail_top(h.model) && box.y>0.0 && box.y+box.h<=844.0
+    for key in ["files","branch","refresh"] {
+        let .Some(tab)=h.find("$root/tabs/$key/action") else {assert false;return}
+        assert tab.y>=rail_top(h.model)
+    }
+    assert h.speak("$root/review/warning").contains("Couldn't fetch")
+    assert !h.speak("$root/review/warning").contains("private transport detail")
+    assert h.click("$root/tabs/close/action")
+    assert !h.model.git.visible
+    h.model.git.visible=true
+    h.model.git.files=true
+    h.redraw()
+    let tools="surface/review-panel/place/panel/files-panel/tools"
+    let .Some(git)=h.find("$tools/git/action") else {assert false;return}
+    assert git.y>=rail_top(h.model)
+    assert h.click("$tools/close/action")
+    assert !h.model.git.visible
+}

@@ -27,3 +27,167 @@ test "Plugins settings refresh through the selected owner, filter contributions 
     h.model.reconcile()
     assert h.model.plugins.rows.is_empty()
 }
+
+test "Plugins desktop pairs cards by category and keeps detail bound to the selected package" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.connection.settings=r#"{"installedPlugins":{"first":{"enabled":true}}}"#
+    m.connection.model_revision+=1
+    m.open_options("plugins",true)
+    let .Some(read)=m.connection.take() else {assert false;return}
+    let body=r#"{"result":{"plugins":[{"name":"first","source":"user","poracode":{"category":"automation"},"manifest":{},"skills":[{"folder":"test"}],"mcpServers":[]},{"name":"second","source":"user","poracode":{"category":"automation"},"manifest":{},"skills":[],"mcpServers":[]}],"userPluginsDir":"/plugins"}}"#
+    assert m.connection.accept(read,200,body,"")
+    m.reconcile()
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    h.redraw()
+    let page="surface/settings/detail/page/plugins.marketplace"
+    let .Some(left)=h.find("$page/pair/#0/#0/card") else {assert false;return}
+    let .Some(right)=h.find("$page/pair/#0/#1/card") else {assert false;return}
+    assert left.y==right.y && left.x+left.w<=right.x
+    assert h.click("$page/pair/#0/#0/card/top/manage/action")
+    h.redraw()
+    assert h.model.plugins.expanded==.Some(0)
+    assert h.find("$page/card/top/enabled/action").is_some()
+    assert h.click("$page/back/action")
+    assert h.model.plugins.expanded.is_none()
+    h.input(.Resize {width:650.0,height:844.0})
+    h.redraw()
+    assert h.find("$page/#1/card/top/install/action").is_some()
+}
+
+test "marketplace source choices reject a stale scan and filter only that catalog" {
+    let m=provide {std.sys.Host} {ready_model(.Browser)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.connection.settings=r#"{"installedPlugins":{}}"#
+    m.connection.model_revision+=1
+    m.open_options("plugins",true)
+    let .Some(read)=m.connection.take() else {assert false;return}
+    assert m.connection.accept(read,200,r#"{"result":{"plugins":[],"userPluginsDir":"/plugins"}}"#,"")
+    m.reconcile()
+    let .Some(list)=m.connection.take() else {assert false;return}
+    assert protocol.call_name(list.body)?=="pluginCatalog"
+    let raw=r#"{"result":{"catalogs":[{"id":"1ac6d125-519d-4cfd-a568-d430e6aef34e","source":{"type":"local","path":"/catalog"},"revision":"123","refreshedAt":1,"name":"First","entries":[{"name":"sample","source":{"type":"path","path":"sample"},"description":"Docs","unavailable":[]}]}],"installations":[]}}"#
+    assert m.connection.accept(list,200,raw,"")
+    m.reconcile()
+    let generation=m.plugins.generation
+    assert m.plugins.market.sources.len()==1
+    m.options_action(.Plugin(.Sources(true)))
+    m.options_action(.Plugin(.Source {generation:generation+1,index:.Some(0)}))
+    assert m.plugins.market.choosing && !m.plugins.market.open
+    m.options_action(.Plugin(.Source {generation,index:.Some(0)}))
+    assert !m.plugins.market.choosing && m.plugins.market.open
+    assert m.plugins.market.matches==[0u64] && m.connection.take().is_none()
+    m.options_action(.Plugin(.Sources(true)))
+    m.options_action(.Plugin(.Source {generation:m.plugins.generation,index:.None}))
+    assert !m.plugins.market.open && m.plugins.market.source.is_empty()
+}
+
+test "compact plugin details and source choices return to their parent without dropping cached catalogs" {
+    let m=provide {std.sys.Host} {ready_model(.Browser)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.connection.settings=r#"{"installedPlugins":{"first":{"enabled":true}}}"#
+    m.connection.model_revision+=1
+    m.open_options("plugins",true)
+    let .Some(read)=m.connection.take() else {assert false;return}
+    let body=r#"{"result":{"plugins":[{"name":"first","source":"user","poracode":{"category":"automation"},"manifest":{},"skills":[{"folder":"test"}],"mcpServers":[]}],"userPluginsDir":"/plugins"}}"#
+    assert m.connection.accept(read,200,body,"")
+    m.reconcile()
+    let .Some(list)=m.connection.take() else {assert false;return}
+    m.options_action(.Plugin(.Details {index:0,generation:m.plugins.generation}))
+    m.plugins.limit=64
+    let raw=r#"{"result":{"catalogs":[{"id":"1ac6d125-519d-4cfd-a568-d430e6aef34e","source":{"type":"local","path":"/catalog"},"revision":"123","refreshedAt":1,"name":"First","entries":[]}],"installations":[]}}"#
+    assert m.connection.accept(list,200,raw,"")
+    m.reconcile()
+    assert m.plugins.expanded==.Some(0) && m.plugins.limit==64
+    m.options_action(.Back)
+    assert m.plugins.expanded.is_none() && m.directory.active=="plugins" && !m.directory.suspended
+    assert m.plugins.summaries.len()==1 && m.plugins.summaries[0].contains("1 skill")
+    let before=std.perf.heap_allocs()
+    m.plugins.cache_summaries(m.catalog)
+    assert std.perf.heap_allocs()==before
+    m.options_action(.Plugin(.Browse {market:false,installed:false}))
+    assert m.plugins.limit==64
+    for installed in [true,false,true] {
+        m.options_action(.Plugin(.Browse {market:false,installed}))
+        assert m.plugins.market.sources.len()==1 && m.connection.take().is_none()
+    }
+    m.options_action(.Plugin(.Browse {market:true,installed:false}))
+    assert !m.plugins.installed_only && m.plugins.market.open
+    let .Some(scan)=m.connection.take() else {assert false;return}
+    assert m.connection.accept(scan,200,raw,"")
+    m.reconcile()
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    let path="surface/settings/detail/page/plugins.marketplace"
+    h.redraw()
+    let .Some(source)=h.find("$path/source/action") else {assert false;return}
+    assert source.w>106.0 && source.x+source.w<=390.0
+    assert h.click("$path/source/action")
+    h.redraw()
+    let .Some(choice)=h.find("surface/sources/place/panel/choices/#0/choose/action") else {assert false;return}
+    assert choice.h==48.0
+    h.model.options_action(.Back)
+    assert !h.model.plugins.market.choosing && h.model.plugins.market.open
+    let scan_data=r#"{"inspection":{"plugin":{"name":"docs","source":"user","manifest":{},"poracode":{},"skills":[{"folder":"docs"}],"mcpServers":[]},"digest":"abc","revision":"123"}}"#
+    h.model.plugins.market.review=.Some(protocol.marketplace_inspection(scan_data,"darwin","")?)
+    h.model.plugins.market.selected=.Some(0)
+    h.model.options_action(.Back)
+    assert h.model.plugins.market.review.is_none() && h.model.plugins.market.selected.is_none()
+    assert h.model.plugins.market.open && !h.model.directory.suspended
+}
+
+test "cancelling a marketplace list retains the last complete catalog and rejects a late reply" {
+    let m=provide {std.sys.Host} {ready_model(.Browser)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.connection.settings=r#"{"installedPlugins":{}}"#
+    m.connection.model_revision+=1
+    m.open_options("plugins",true)
+    let .Some(scan)=m.connection.take() else {assert false;return}
+    assert m.connection.accept(scan,200,r#"{"result":{"plugins":[],"userPluginsDir":"/plugins"}}"#,"")
+    m.reconcile()
+    let .Some(preview)=m.connection.take() else {assert false;return}
+    let catalog=r#"{"result":{"catalogs":[{"id":"1ac6d125-519d-4cfd-a568-d430e6aef34e","source":{"type":"local","path":"/catalog"},"revision":"123","refreshedAt":1,"name":"First","entries":[{"name":"sample","source":{"type":"path","path":"sample"},"description":"Docs","unavailable":[]}]}],"installations":[]}}"#
+    assert m.connection.accept(preview,200,catalog,"")
+    m.reconcile()
+    m.plugins.market.receipts.push(protocol.MarketReceipt {catalog_id:"1ac6d125-519d-4cfd-a568-d430e6aef34e",entry:"sample",plugin:"demo"})
+    m.plugin_action(.Browse {market:true,installed:false})
+    let .Some(list)=m.connection.take() else {assert false;return}
+    assert m.plugins.market.read!=0 && m.plugins.market.sources.len()==1
+    m.plugin_action(.Browse {market:false,installed:false})
+    let _=m.connection.accept(list,200,r#"{"result":{"catalogs":[],"installations":[]}}"#,"")
+    m.reconcile()
+    assert m.plugins.market.read==0 && !m.plugins.market.open
+    assert m.plugins.market.sources.len()==1 && m.plugins.market.sources[0].name=="First"
+    assert m.plugins.market.entries.len()==1 && m.plugins.market.receipts.len()==1
+    assert !m.plugins.market.failed && m.connection.take().is_none()
+    m.plugin_action(.Sources(true))
+    m.plugin_action(.Source {generation:m.plugins.generation,index:.Some(0)})
+    assert m.plugins.market.matches==[0u64]
+}
+
+test "leaving marketplace clears operation errors but retains retry for a failed initial list" {
+    let m=provide {std.sys.Host} {ready_model(.Browser)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.connection.settings=r#"{"installedPlugins":{}}"#
+    m.connection.model_revision+=1
+    m.open_options("plugins",true)
+    let .Some(scan)=m.connection.take() else {assert false;return}
+    assert m.connection.accept(scan,200,r#"{"result":{"plugins":[],"userPluginsDir":"/plugins"}}"#,"")
+    m.reconcile()
+    m.plugin_action(.Browse {market:true,installed:false})
+    m.plugins.market.failed=true
+    m.plugin_action(.Browse {market:false,installed:false})
+    assert m.plugins.market.failed && m.plugins.market.sources.is_empty()
+    m.plugin_action(.RetryCatalog)
+    assert m.plugins.market.read!=0
+    m.plugin_action(.Browse {market:true,installed:false})
+    m.plugins.market.sources=[protocol.MarketSource {id:"healthy",name:"Healthy",refreshed_at:12}]
+    m.plugins.market.failed=true
+    m.plugins.market.partial=true
+    m.plugin_action(.Browse {market:false,installed:false})
+    assert !m.plugins.market.failed && !m.plugins.market.partial
+    m.plugins.market.partial=true
+    m.plugin_action(.Sources(true))
+    m.plugin_action(.Source {generation:m.plugins.generation,index:.Some(0)})
+    assert m.plugins.market.open && m.plugins.market.source=="healthy"
+    assert !m.plugins.market.partial && !m.plugins.market.failed
+}

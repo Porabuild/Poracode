@@ -54,6 +54,10 @@ test "CSS foundation resolves every semantic paint for each renderer and scheme 
             assert css_matches(page_theme(model).surface,p.content_surface_fill)
             assert css_matches(right_panel_theme(model).overlay,p.right_panel)
             assert css_matches(switch_theme(model,t).default,p.switch_track)
+            assert (p.switch_thumb_disabled&255u32)==51u32
+            assert (p.switch_thumb_selected_disabled&255u32)==102u32
+            assert p.switch_thumb_disabled!=p.switch_thumb
+            assert p.editor_add_rail!=p.editor_delete_rail
             assert p.surface!=p.content_surface_fill && p.overlay!=p.right_panel
             let metrics=model.appearance_ui.css.view().metrics
             assert metrics.card_radius==8.0 && metrics.switch_width==40.0 && metrics.switch_height==20.0

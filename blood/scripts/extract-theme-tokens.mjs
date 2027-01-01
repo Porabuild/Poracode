@@ -34,7 +34,11 @@ export async function rendererStyles() {
   ]) {
     assert.ok(css.includes(name), "Missing renderer CSS source for " + name);
   }
-  return css;
+  const diff = await readFile(
+    join(repo, "node_modules/@git-diff-view/react/styles/diff-view.css"),
+    "utf8",
+  );
+  return css + "\n" + diff;
 }
 
 // Use the same function that writes --hairline-*, density and font stacks
@@ -198,6 +202,25 @@ function extract({ display, theme, densities: steps, assets }) {
     });
   applied("default", 100);
   for (const name of names) color[name] = token(name);
+  // Git and pull request rows inherit the diff library's scoped variables.
+  const wrapper = element("div", "diff-tailwindcss-wrapper");
+  wrapper.dataset.theme = theme;
+  const diff = element("div", "diff-style-root", wrapper);
+  for (const kind of ["add", "del"]) {
+    for (const [role, variable] of [
+      ["row", "content"],
+      ["gutter", "lineNumber"],
+      ["highlight", "content-highlight"],
+    ]) {
+      color[`diff-${kind}-${role}`] = token(`diff-${kind}-${variable}--`, diff);
+    }
+  }
+  wrapper.remove();
+  for (const kind of ["add", "delete"]) {
+    const rail = element("span", "lc-git-" + kind + "-rail");
+    color["editor-" + kind + "-rail"] = paint(getComputedStyle(rail).backgroundColor);
+    rail.remove();
+  }
   // InlineAlert uses accent for the informational tone where the base
   // palette has no independent info token.
   color.info = rootStyle.getPropertyValue("--info").trim() ? token("info") : color.accent;
@@ -553,6 +576,15 @@ function extract({ display, theme, densities: steps, assets }) {
   color["switch-track"] = token("switch-control-bg", switchNode);
   color["switch-track-hover"] = token("switch-control-bg-hover", switchNode);
   color["switch-thumb"] = paint(getComputedStyle(thumb).backgroundColor);
+  for (const [role, node] of [
+    ["disabled", live.disabledThumb],
+    ["selected-disabled", live.selectedDisabledThumb],
+  ]) {
+    const style = getComputedStyle(node);
+    const tint = style.backgroundColor;
+    const alpha = Number(style.opacity) * 100;
+    color["switch-thumb-" + role] = paint(`color-mix(in srgb, ${tint} ${alpha}%, transparent)`);
+  }
   color["search-placeholder"] = paint(getComputedStyle(live.searchEdit, "::placeholder").color);
   color["search-glyph"] = paint(getComputedStyle(live.searchIcon).color);
   color["trigger-glyph"] = paint(getComputedStyle(live.chevron).color);

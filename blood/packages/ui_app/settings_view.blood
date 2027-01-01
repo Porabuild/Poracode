@@ -41,8 +41,12 @@ priv fn Model.leave_section(mut s:Model) {
     if s.directory.active=="import" {s.session_import_leave()}
 }
 
+fn Model.populate_options(mut s:Model) {
+    s.form.populate(s.connection,s.prefs,s.directory.active,s.local_runtime(),s.platform=="win32")
+}
+
 priv fn Model.enter_section(mut s:Model) {
-    s.form.populate(s.connection,s.prefs,s.directory.active)
+    s.populate_options()
     match s.directory.active {
         "plugins"=>s.update_plugins()
         "appearance"=>s.appearance_activate()
@@ -145,6 +149,9 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
         .Cancel=>s.form.pick=.None
         .Back=>{
             if s.form.pick.is_some() {s.form.pick=.None}
+            else if s.directory.active=="plugins" && s.plugins.market.choosing {s.plugins.market.choosing=false}
+            else if s.directory.active=="plugins" && s.plugins.market.review.is_some() {s.plugin_action(.CancelReview)}
+            else if s.directory.active=="plugins" && s.plugins.expanded.is_some() {s.plugins.expanded=.None}
             else {
                 s.leave_section()
                 if !s.directory.back() {s.page=s.return_page}
@@ -156,8 +163,11 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
             if revision==s.form.revision && index<s.form.rows.len() && !s.form.rows[index].read_only {s.form.pick=.Some(index)}
         }
         .Commit {index,revision,target}=>{
+            if index<s.form.rows.len() && state.system_field(s.form.rows[index].field) &&
+                (!s.local_runtime() || s.directory.active!="general" || s.directory.suspended ||
+                    s.form.model!=s.connection.model_revision || s.form.preferences!=s.prefs.revision) {return}
             s.form.submit(mut s.prefs,mut s.connection,revision,index,target)
-            s.form.populate(s.connection,s.prefs,s.directory.active)
+            s.populate_options()
         }
         .Expand=>s.directory.expanded=!s.directory.expanded
         .OpenThread(index)=>s.conversation(index)
@@ -185,7 +195,10 @@ priv fn settings_focus(anchor:str) -> ui.Id {
         "general.language" | "general.commitPrLanguage"=>page.child("language").child("rows").child(anchor).child("value").child("action")
         "general.defaultNewThread"=>page.child("workspace-interface").child("rows").child(anchor).child("value").child("action")
         "general.rightPanelFollowsThread"=>page.child("workspace-interface").child("rows").child(anchor).child("toggle").child("action")
-        "plugins.marketplace"=>page.child(anchor).child("tools").child("search").child("edit")
+        "general.preventSleep" | "general.preventScreenLock"=>page.child("system").child("rows").child(anchor).child("value").child("action")
+        "general.closeToTray" | "general.launchAtStartup" | "general.startMinimized" | "general.editorLsp"=>
+            page.child("system").child("rows").child(anchor).child("toggle").child("action")
+        "plugins.marketplace"=>page.child(anchor).child("tools").child("search").child("search-input").child("edit")
         _=>ui.Id.none()
     }
 }
@@ -313,7 +326,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(poraui.ink(t.background))}}) }) { mut v =>
         let terminal_picker_open=terminal_picker_active(s)
         let recording_shortcut=s.directory.active=="shortcuts" && s.shortcut_settings.recording.is_some()
-        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open && !workspaces_page_overlay_open(s) && !recording_shortcut && !s.speech_setup_overlay_open() && !session_import_overlay_open(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        if !s.plugins.market.choosing && !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open && !workspaces_page_overlay_open(s) && !recording_shortcut && !s.speech_setup_overlay_open() && !session_import_overlay_open(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(sidebar_style(s))},
@@ -334,7 +347,10 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
             }
         }
         if !small || !root {
-            v.col("detail",ui.Box {h:.Fill,align:.Center,style:v.style(ui.Style {
+            // Leave room beneath the scroll viewport for the same bottom
+            // inset as the settings rail, even with more rows below the fold.
+            let inset=if !small && (s.directory.active=="general" || s.directory.active=="plugins") {8.0f32} else {0.0f32}
+            v.col("detail",ui.Box {h:.Fill,pad:ui.Insets {bottom:inset},align:.Center,style:v.style(ui.Style {
                 bg:.Some(poraui.ink(t.background))
             })}) { mut v =>
                 if small {options_header(s,mut v,true,false)}
@@ -348,7 +364,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
                 let workspaces_page=s.directory.active=="workspaces"
                 let shortcuts_page=s.directory.active=="shortcuts"
                 let general=s.directory.active=="general" || s.directory.active=="experimental"
-                let page_layout=general || appearance_page || s.directory.active=="profile" || mcp || skills_page || scoped_page || terminal_page || s.directory.active=="ai" || workspaces_page || shortcuts_page
+                let page_layout=general || s.directory.active=="plugins" || appearance_page || s.directory.active=="profile" || mcp || skills_page || scoped_page || terminal_page || s.directory.active=="ai" || workspaces_page || shortcuts_page
                 let side_pad:f32=if small && (page_layout || crews_page) && !workspaces_page {11.2} else if small {14.0} else {24.0}
                 let top_pad:f32=if small && crews_page {8.0} else if small {if search_page || s.directory.active=="archived" {8.0} else if mcp || scoped_page {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
                 let bottom_pad:f32=if page_layout {if small {if scoped_page {80.0} else {72.0}} else {32.0}} else {side_pad}
@@ -359,7 +375,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
                 if s.directory.active=="archived" {
                     archive_prefs_page(s,mut v,width,side_pad,top_pad)
                 } else {
-                    v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap,pad:ui.Insets {left:side_pad,right:side_pad,top:top_pad,bottom:bottom_pad}}) { mut v =>
+                    v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap,pad:ui.Insets {left:side_pad,right:side_pad,top:top_pad,bottom:bottom_pad-inset}}) { mut v =>
                         if general && !small {
                             v.col("header",ui.Box {pad:ui.Insets {bottom:std.f32.max(0.0,24.0-gap)}}) {mut v=>
                                 poraui.text(mut v,"title",option_title(s),t,poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:28.0})
@@ -371,7 +387,8 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
             }
         }
     }
-    if s.form.pick is .Some(index) { choice_dialog(s,mut v,index) }
+    if s.directory.active=="plugins" && s.plugins.market.choosing {plugin_source_picker(s,mut v)}
+    else if s.form.pick is .Some(index) { choice_dialog(s,mut v,index) }
     else if s.pin_selector.open {sidebar_selector(s,mut v)}
     if s.directory.active=="skills" && !s.directory.suspended {skill_page_modals(s,mut v)}
     if s.directory.active=="memory" && !s.directory.suspended {memory_page_dialogs(s,mut v)}

@@ -73,3 +73,65 @@ test "marketplace repairs an unloaded same-source installation and blocks foreig
     page.market.entries[0].installed=false
     assert page.receipt_collision() && !page.installable()
 }
+
+test "marketplace preview lists cached sources without refreshing them and filters stable package indices" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.settings=r#"{"installedPlugins":{}}"#
+    c.scopes=protocol.ALL_SCOPES
+    let page=PluginsPage {owner:.Some(CatalogAuthority.capture(c)),installed:"{}",model:c.model_revision}
+    page.open_market(mut c,false,false)
+    let .Some(list)=c.take() else {assert false;return}
+    let catalog=r#"{"catalogs":[{"id":"1ac6d125-519d-4cfd-a568-d430e6aef34e","source":{"type":"local","path":"/catalog"},"revision":"123","name":"Source","refreshedAt":0,"entries":[]}],"installations":[]}"#
+    assert c.accept(list,200,"{\"result\":$catalog}","")
+    page.update(mut c,"","")
+    assert !page.market.open && !page.market.failed && c.take().is_none()
+    let data=r#"{"plugins":[{"name":"first","source":"user","manifest":{},"poracode":{"category":"unknown"},"skills":[],"mcpServers":[]},{"name":"second","source":"user","manifest":{},"poracode":{"category":"developer-tools"},"skills":[],"mcpServers":[]}]}"#
+    page.rows=protocol.plugin_packages(data,"","")?
+    page.filter("")
+    assert page.matches==[1u64,0] && page.groups[0].title=="Developer tools"
+    page.category="Other"
+    page.filter("")
+    assert page.matches==[0u64] && page.groups[1].start==0
+    page.filter("second")
+    assert page.category.is_empty() && page.matches==[1u64]
+    page.category="Developer tools"
+    page.filter("first")
+    assert page.category.is_empty() && page.matches==[0u64]
+    page.leave(mut c)
+    assert page.groups.is_empty() && page.shortcuts.is_empty() && page.category.is_empty()
+}
+
+test "selecting a cold catalog refreshes it once and keeps the selected source until removed" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.settings=r#"{"installedPlugins":{}}"#
+    c.scopes=protocol.ALL_SCOPES
+    let page=PluginsPage {owner:.Some(CatalogAuthority.capture(c)),installed:"{}",model:c.model_revision}
+    let id="1ac6d125-519d-4cfd-a568-d430e6aef34e"
+    let empty=r#"{"result":{"catalogs":[],"installations":[]}}"#
+    let cold=r#"{"result":{"catalogs":[{"id":"1ac6d125-519d-4cfd-a568-d430e6aef34e","source":{"type":"local","path":"/catalog"},"revision":"123","refreshedAt":0,"name":"First","entries":[]}],"installations":[]}}"#
+    page.open_market(mut c,false,false)
+    let .Some(list)=c.take() else {assert false;return}
+    page.expanded=.Some(4)
+    page.limit=96
+    assert c.accept(list,200,cold,"")
+    page.update(mut c,"","")
+    assert page.expanded==.Some(4) && page.limit==96 && c.take().is_none()
+    page.select_source(mut c,id)
+    assert page.market.open && page.market.source==id && !page.market.choosing
+    let .Some(refresh)=c.take() else {assert false;return}
+    let payload=std.json.Cursor.new(refresh.body).field("payload")?
+    assert payload.field("action")?.as_str()?=="refresh" && payload.field("catalogId")?.as_str()?==id
+    assert c.accept(refresh,200,cold,"")
+    page.update(mut c,"","")
+    assert page.market.source==id && c.take().is_none()
+    page.open_market(mut c,true)
+    assert page.market.source==id
+    let .Some(next)=c.take() else {assert false;return}
+    assert c.accept(next,200,cold,"")
+    page.update(mut c,"","")
+    assert page.market.source==id
+    let .Some(final_read)=c.take() else {assert false;return}
+    assert c.accept(final_read,200,empty,"")
+    page.update(mut c,"","")
+    assert page.market.source.is_empty() && c.take().is_none()
+}

@@ -8,6 +8,8 @@ pub struct PluginPackage {
     pub description:str
     pub version:str
     pub source:str
+    pub category:str=""
+    pub builtin_servers:u64=0
     pub built_in:bool
     pub locked:bool
     pub supported:bool
@@ -43,8 +45,10 @@ pub fn plugin_packages(raw:str,platform:str,project_kind:str) -> Vec<PluginPacka
         let meta=row.field("poracode")?
         let servers=plugin_parts(row,"mcpServers","name")?
         let bundled=source=="bundled"
-        let built_in=bundled && servers.is_empty() && !meta.field("builtInMcpServerIds")?.decode<Vec<str>>()?.is_empty()
+        let builtin_servers=if bundled && servers.is_empty() {meta.field("builtInMcpServerIds")?.decode<Vec<str>>()?.len()} else {0u64}
+        let built_in=builtin_servers>0
         rows.push(PluginPackage {
+            builtin_servers,category:meta.str_or("category","")?
             title:meta.str_or("title",name)?,description:manifest.str_or("description","")?
             version:manifest.str_or("version","0.0.0")?,name:move name,source:move source,built_in
             locked:bundled && meta.bool_or("alwaysEnabled",false)?

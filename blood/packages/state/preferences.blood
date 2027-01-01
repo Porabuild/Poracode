@@ -42,6 +42,7 @@ pub fn host_field(key:str) -> bool {
 }
 
 pub fn device_field(key:str) -> bool {
+    if system_field(key) {return true}
     match key {
         "newsLineEnabled" | "newsLineActivity" | "dismissedPromotions" |
         "lastUsedProjectDirs" | "audio" | "themeMode" | "themePreset" | "customThemes" | "codeWordWrap" | "guiChatFontSize" |

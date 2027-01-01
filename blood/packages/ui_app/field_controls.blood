@@ -151,7 +151,7 @@ pub fn app_inline_input(mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui.
 }
 
 @derive(Copy, Eq)
-pub enum QueryField { Options, PullRequests, Skills, Marketplace }
+pub enum QueryField { Options, PullRequests, Skills, Marketplace, Plugins }
 
 /// A clear action removes its own button. Restore focus to the edit
 /// owner in the same dispatch, for pointer and keyboard activation.

@@ -729,6 +729,62 @@
       "max_clipped_controls": 1,
       "max_hover_oklab_de": 0
     },
+    "settings-experimental/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.9733414669074503,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-experimental/dark/1280x800/electron-native": {
+      "min_iou": 0.9777759334755696,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-experimental/dark/390x844/electron-native": {
+      "min_iou": 0.9244866560151488,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 12,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-experimental/dark/390x844/mobile-pwa": {
+      "min_iou": 0.9912171671254032,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 10.153125048,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-experimental/light/1280x800/desktop-pwa": {
+      "min_iou": 0.9968438613102484,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-experimental/light/1280x800/electron-native": {
+      "min_iou": 0.9778046640199255,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 40,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-experimental/light/390x844/electron-native": {
+      "min_iou": 0.9246680013741959,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 12,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-experimental/light/390x844/mobile-pwa": {
+      "min_iou": 0.9881074724411293,
+      "max_missing_controls": 0,
+      "max_geometry_drift_px": 10.153125048,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
     "settings-general/dark/1280x800/desktop-pwa": {
       "min_iou": 0.9910791194789201,
       "max_missing_controls": 5,
@@ -818,6 +874,62 @@
       "max_missing_controls": 1,
       "max_geometry_drift_px": 40,
       "max_clipped_controls": 1,
+      "max_hover_oklab_de": 0
+    },
+    "settings-plugins/dark/1280x800/desktop-pwa": {
+      "min_iou": 0.5575944333654538,
+      "max_missing_controls": 22,
+      "max_geometry_drift_px": 296,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-plugins/dark/1280x800/electron-native": {
+      "min_iou": 0.5493485701699558,
+      "max_missing_controls": 23,
+      "max_geometry_drift_px": 295.99775,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-plugins/dark/390x844/electron-native": {
+      "min_iou": 0.603661604828466,
+      "max_missing_controls": 18,
+      "max_geometry_drift_px": 186.03125,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-plugins/dark/390x844/mobile-pwa": {
+      "min_iou": 0.6433382080494979,
+      "max_missing_controls": 18,
+      "max_geometry_drift_px": 295.593750954,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-plugins/light/1280x800/desktop-pwa": {
+      "min_iou": 0.7326276219953209,
+      "max_missing_controls": 31,
+      "max_geometry_drift_px": 296,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-plugins/light/1280x800/electron-native": {
+      "min_iou": 0.5770859209307941,
+      "max_missing_controls": 32,
+      "max_geometry_drift_px": 295.99775,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-plugins/light/390x844/electron-native": {
+      "min_iou": 0.5752647365197682,
+      "max_missing_controls": 20,
+      "max_geometry_drift_px": 186.03125,
+      "max_clipped_controls": 0,
+      "max_hover_oklab_de": 0
+    },
+    "settings-plugins/light/390x844/mobile-pwa": {
+      "min_iou": 0.6280552574242375,
+      "max_missing_controls": 18,
+      "max_geometry_drift_px": 295.593750954,
+      "max_clipped_controls": 0,
       "max_hover_oklab_de": 0
     },
     "settings-profile-costs/dark/1280x800/desktop-pwa": {
