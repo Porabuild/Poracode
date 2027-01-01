@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import ci_writer
 from lab import ROOT, source_paths, HELPERS
@@ -30,29 +30,35 @@ class WriterSchedule(unittest.TestCase):
         self.assertEqual(len(set(versions)), 84)
         for platform in ("win32", "linux", "darwin"):
             plan = ci_writer.groups(platform)
-            self.assertEqual(len(plan), 3 if platform == "win32" else 2)
+            self.assertEqual(len(plan), 4 if platform == "win32" else 2)
             cells = [(v, seed) for parts, seeds in plan if "migrations" in parts
                      for v in versions for seed in seeds]
             self.assertCountEqual(cells, [(v, seed) for v in versions for seed in (None, 0, 1, 2, 3)])
             parts = Counter(part for names, _ in plan for part in names)
-            self.assertEqual(parts.pop("migrations"), 3 if platform == "win32" else 1)
+            self.assertEqual(parts.pop("migrations"), 2 if platform == "win32" else 1)
             self.assertCountEqual(parts.elements(), set(verify.PARTS) - {"migrations"})
 
-    def test_windows_runs_each_assigned_part_and_joins_both_failures(self):
-        parts, seeds = ci_writer.groups("win32")[2]
-        barrier = threading.Barrier(2, timeout=5)
+    def test_windows_keeps_custody_separate_and_splits_migration_seeds(self):
+        verify = ci_writer.verify
+        plan = ci_writer.groups("win32")
+        self.assertEqual(plan[:3], [
+            (("custody",), ()),
+            (("migrations",), verify.SEEDS[:3]),
+            (("migrations", "imports"), verify.SEEDS[3:]),
+        ])
+        parts, seeds = plan[3]
+        self.assertEqual(parts[0], "history")
+        self.assertEqual(seeds, ())
 
-        def fail(pair, selected):
-            barrier.wait()
-            self.assertEqual(ci_writer.verify.SEEDS, seeds)
-            raise ValueError(selected)
-
-        with patch.object(ci_writer.sys, "platform", "win32"), patch.object(ci_writer, "Pair"), \
-                patch.object(ci_writer.verify, "SEEDS", ()), patch.object(ci_writer.verify, "rust_tool"), \
-                patch.object(ci_writer.verify, "run", side_effect=fail), self.assertRaises(ExceptionGroup) as caught:
-            ci_writer.compare(parts, seeds)
-        self.assertEqual(len(caught.exception.exceptions), 2)
-        self.assertCountEqual([p for exc in caught.exception.exceptions for p in exc.args[0]], parts)
+    def test_windows_runs_each_shard_in_one_sequential_call(self):
+        verify = ci_writer.verify
+        for parts, seeds in ci_writer.groups("win32"):
+            with self.subTest(parts=parts), patch.object(sys, "platform", "win32"), \
+                    patch.object(ci_writer, "Pair") as pair, patch.object(verify, "SEEDS", ()), \
+                    patch.object(verify, "rust_tool"), patch.object(verify, "run") as run:
+                run.side_effect = lambda pair, selected: self.assertEqual(verify.SEEDS, seeds)
+                ci_writer.compare(parts, seeds)
+                run.assert_called_once_with(pair.return_value, parts)
 
     def reports(self, platform):
         reports = []
@@ -74,7 +80,8 @@ class WriterSchedule(unittest.TestCase):
                 for key, value in (("blood", "different"), ("source", "different"), ("reference", "different"),
                                    ("parts", []), ("cases", {"migrate-empty": 83})):
                     broken = copy.deepcopy(reports)
-                    broken[0][key] = value
+                    report = next(r for r in broken if "migrate-empty" in r["cases"])
+                    report[key] = value
                     with self.subTest(key=key), self.assertRaises(AssertionError):
                         ci_writer.check(broken, platform)
                 for broken in (reports[:-1], reports + reports[:1], [{**r, "accepted": {}} for r in reports]):
@@ -171,13 +178,15 @@ class Qualification(unittest.TestCase):
                     return ROOT
 
                 build = BUILD["build"]
+                together = Mock(wraps=BUILD["together"])
+                writer = Mock(side_effect=lambda **k: calls.append("writer"))
                 with patch.object(ci_writer.sys, "platform", platform), \
-                        patch.dict(build.__globals__, run=record, cargo=cargo,
+                        patch.dict(build.__globals__, run=record, cargo=cargo, together=together,
                                    ensure_cached=lambda *a: ROOT, linux_prefix=lambda: ROOT,
                                    build_hostd=lambda **k: calls.append("daemon"),
                                    verify_cli=lambda: calls.append("CLI"),
                                    verify_hostd=lambda: calls.append("hostd"),
-                                   verify_hostdb=lambda **k: calls.append("writer")), \
+                                   verify_hostdb=writer), \
                         patch("pathlib.Path.is_file", return_value=True), patch("shutil.which", return_value=None), \
                         patch.dict("os.environ"):
                     build(prepared_writer=compare and platform == "win32", compare=compare)
@@ -192,6 +201,14 @@ class Qualification(unittest.TestCase):
                 self.assertEqual(calls.count("writer"), int(compare and platform != "win32"))
                 if compare:
                     self.assertLess(calls.index("daemon"), calls.index("hostd"))
+                    together.assert_called_once()
+                    tasks = together.call_args.args[0]
+                    self.assertEqual(len(tasks), 3 if platform == "linux" else 2)
+                    if platform == "darwin":
+                        self.assertLess(calls.index("CLI"), calls.index("writer"))
+                        writer.assert_called_once_with(parallel=False)
+                    elif platform == "linux":
+                        writer.assert_called_once_with(parallel=True)
 
 
 if __name__ == "__main__":

@@ -16,14 +16,15 @@ import verify_hostdb_writer as verify
 
 def groups(platform):
     # A seed is indivisible: its refusal threshold applies across ALL starting schemas.
-    # Each Windows runner also exercises the migration edge cases. Keep the two
-    # heaviest operation groups (thousands of launches and large imports) apart.
     rest = tuple(p for p in verify.PARTS if p not in ("migrations", "imports", "custody"))
     if platform == "win32":
+        # Custody's process launches can starve the SQLite contention checks.
+        # Give it a runner of its own and put imports with the smaller seed set.
         return [
-            (("migrations", "custody"), verify.SEEDS[:1]),
-            (("migrations", "imports", "history"), verify.SEEDS[1:3]),
-            (("migrations", *(p for p in rest if p != "history")), verify.SEEDS[3:]),
+            (("custody",), ()),
+            (("migrations",), verify.SEEDS[:3]),
+            (("migrations", "imports"), verify.SEEDS[3:]),
+            (("history", *(p for p in rest if p != "history")), ()),
         ]
     # Imports dominated Linux. On macOS they took only 81 s versus 270 s
     # on Linux x64, so put the 93 s history suite beside them there.
@@ -41,17 +42,7 @@ def compare(parts, seeds):
     # worker limits and per-part failure handling in verify.run.
     verify.SEEDS = seeds
     print(f"Writer parts {parts}, migration seeds {seeds}", flush=True)
-    if sys.platform == "win32":
-        # The migrations spend most of their time waiting on disk. Overlap
-        # operations in separate temp directories. Both tables and migrations
-        # use the same cached schema builder, so finish linking it first.
-        verify.rust_tool()
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            jobs = [pool.submit(verify.run, pair, subset)
-                    for subset in (("migrations",), tuple(p for p in parts if p != "migrations"))]
-            join("Windows writer", jobs)
-    else:
-        verify.run(pair, parts)
+    verify.run(pair, parts)
     return dict(platform=sys.platform, parts=parts, cases=pair.cases, accepted=hostdb_run.ACCEPTED,
                 operations=sorted(getattr(pair, "operations", ())),
                 blood=pair.binaries[1], source=pair.source, reference=pair.reference)

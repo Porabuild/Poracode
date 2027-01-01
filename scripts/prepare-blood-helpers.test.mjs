@@ -686,7 +686,7 @@ void test("Blood CI uses one Windows writer and checks the combined coverage", (
   );
   assert.equal(writer_shards.needs, "windows_writer");
   assert.equal(writer_shards.strategy["fail-fast"], false);
-  assert.deepEqual(writer_shards.strategy.matrix.group, [0, 1, 2]);
+  assert.deepEqual(writer_shards.strategy.matrix.group, [0, 1, 2, 3]);
   assert(
     writer_shards.steps.some((step) =>
       step.run?.includes("--verify-hostdb --writer-shard ${{ matrix.group }}"),
