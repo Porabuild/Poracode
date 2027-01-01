@@ -12,8 +12,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-import ci_writer
-from lab import ROOT, source_paths, HELPERS
+# Match direct script execution when unittest imports this file from the repo root.
+with patch.object(sys, "path", [str(Path(__file__).resolve().parent), *sys.path]):
+    import ci_writer
+    import hostdb_migrations
+    from lab import ROOT, source_paths, HELPERS
 
 BUILD = runpy.run_path(str(ROOT.parent / "scripts/build-blood-helpers.py"))
 
@@ -54,6 +57,7 @@ class WriterSchedule(unittest.TestCase):
 
     def test_windows_runs_each_shard_in_one_sequential_call(self):
         verify = ci_writer.verify
+        defaults = ci_writer.hostdb_run.WORKERS, hostdb_migrations.WORKERS
         for parts, seeds in ci_writer.groups("win32"):
             with self.subTest(parts=parts), patch.object(sys, "platform", "win32"), \
                     patch.object(ci_writer, "Pair") as pair, patch.object(verify, "SEEDS", ()), \
@@ -61,6 +65,41 @@ class WriterSchedule(unittest.TestCase):
                 run.side_effect = lambda pair, selected: self.assertEqual(verify.SEEDS, seeds)
                 ci_writer.compare(parts, seeds)
                 run.assert_called_once_with(pair.return_value, parts)
+                self.assertEqual((ci_writer.hostdb_run.WORKERS, hostdb_migrations.WORKERS), defaults)
+
+    def test_group_caps_workers_before_the_first_pool(self):
+        driver = ci_writer.hostdb_run
+
+        def verify_limits(pair, parts):
+            self.assertEqual(driver.WORKERS, 2)
+            self.assertEqual(hostdb_migrations.WORKERS, 2)
+            self.assertEqual(driver.pool.cache_info().currsize, 0)
+            driver.together([])
+            driver.pool()
+
+        self.addCleanup(driver.pool.cache_clear)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(sys, "argv", ["ci_writer.py", folder, "--group", "0", "--workers", "2"]), \
+                patch.object(driver, "WORKERS", 4), patch.object(hostdb_migrations, "WORKERS", 6), \
+                patch.object(driver, "ThreadPoolExecutor") as threads, patch.object(driver, "atexit"), \
+                patch.object(driver, "ProcessPoolExecutor") as processes, \
+                patch.object(ci_writer, "Pair") as pair, patch.object(ci_writer.verify, "SEEDS", ()), \
+                patch.object(ci_writer.verify, "run", side_effect=verify_limits) as run:
+            pair.return_value = SimpleNamespace(hello=Mock(), cases={}, binaries=("rust", "blood"),
+                                                source="source", reference="rust")
+            ci_writer.main()
+            run.assert_called_once()
+            threads.assert_called_once_with(2)
+            self.assertEqual(processes.call_args.args[0], 2)
+
+    def test_workers_must_be_positive(self):
+        for value in ("0", "-1", "1.5"):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as folder:
+                result = sp.run([sys.executable, "-B", ci_writer.__file__, folder, "--group", "0", "--workers", value],
+                                capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--workers", result.stderr)
+                self.assertNotIn("unrecognized arguments", result.stderr)
 
     def reports(self, platform):
         reports = []
@@ -115,20 +154,22 @@ class WriterSchedule(unittest.TestCase):
                     ci_writer.check(reports, "win32")
 
     def test_local_workers_follow_the_plan_and_check_their_reports(self):
-        plan = ci_writer.groups(sys.platform)
-        reports = self.reports(sys.platform)
-
         def worker(command, *, check):
             self.assertTrue(check)
-            self.assertEqual(command[-2], "--group")
-            i = int(command[-1])
-            (Path(command[-3]) / f"writer-{i}.json").write_text(json.dumps(reports[i]))
+            _, _, directory, group_flag, index, workers_flag, workers = command
+            self.assertEqual(group_flag, "--group")
+            self.assertEqual((workers_flag, workers), ("--workers", str(expected)))
+            (Path(directory) / f"writer-{index}.json").write_text(json.dumps(reports[int(index)]))
 
-        with patch.object(ci_writer.sp, "run", side_effect=worker) as run, patch.object(ci_writer, "check") as check, \
-                patch.object(sys, "argv", ["ci_writer.py", "--parallel"]):
-            ci_writer.main()
-            self.assertEqual(run.call_count, len(plan))
-            check.assert_called_once_with(json.loads(json.dumps(reports)), sys.platform)
+        for platform, available, expected in (("linux", 4, 2), ("darwin", 3, 2), ("linux", 1, 1), ("win32", 4, 1)):
+            reports = self.reports(platform)
+            with self.subTest(platform=platform, available=available), patch.object(sys, "platform", platform), \
+                    patch.object(ci_writer.hostdb_run, "WORKERS", available), \
+                    patch.object(ci_writer.sp, "run", side_effect=worker) as run, patch.object(ci_writer, "check") as check, \
+                    patch.object(sys, "argv", ["ci_writer.py", "--parallel"]):
+                ci_writer.main()
+                self.assertEqual(run.call_count, len(ci_writer.groups(platform)))
+                check.assert_called_once_with(json.loads(json.dumps(reports)), platform)
 
 
 class Qualification(unittest.TestCase):
