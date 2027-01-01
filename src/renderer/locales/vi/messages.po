@@ -207,7 +207,7 @@ msgstr "{0, plural, one {mục tiêu} other {mục tiêu}}"
 #. placeholder {0}: members.size
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 msgid "{0, plural, one {This permanently deletes # thread.} other {This permanently deletes # threads.}}"
-msgstr "{0, plural, one {Thao tác này sẽ xóa vĩnh viễn # cuộc trò chuyện.} other {Thao tác này sẽ xóa vĩnh viễn # cuộc trò chuyện.}}"
+msgstr "{0, plural, one {Thao tác này sẽ xóa vĩnh viễn # luồng.} other {Thao tác này sẽ xóa vĩnh viễn # luồng.}}"
 
 #. placeholder {0}: props.checkpointGuard.sharedThreadCount
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
@@ -573,10 +573,6 @@ msgstr "{0} tháng trước"
 msgid "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again."
 msgstr "{agent} báo cáo xác thực thành công nhưng Poracode không thể xác minh. Hãy cấu hình trực tiếp {agent} rồi thử lại."
 
-#: src/renderer/i18n/i18n.ts
-msgid "{agent}: {status}. Hover for status details."
-msgstr "{agent}: {status}. Di chuột để xem chi tiết trạng thái."
-
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {tối đa # tác tử} other {tối đa # tác tử}}"
@@ -685,13 +681,9 @@ msgstr "{count, plural, one {# lượt chạy subagent} other {# lượt chạy 
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "{count, plural, one {# lượt chạy workflow} other {# lượt chạy workflow}} tuần này"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "{count} changed files"
 msgstr "{count} tệp đã thay đổi"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{count} devices"
-msgstr "{count} thiết bị"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -810,10 +802,6 @@ msgstr "Mức sử dụng {label} — mở bảng sử dụng"
 msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
 msgstr "{label}. Không thể fetch từ {0}; số lượng commit đi trước và tụt sau có thể đã cũ."
 
-#: src/renderer/i18n/i18n.ts
-msgid "{max} limit"
-msgstr "Giới hạn {max}"
-
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "{maxLabel} ngữ cảnh"
@@ -841,10 +829,6 @@ msgstr "{missingAuthLabel} cần xác thực."
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "{models} models"
 msgstr "{models} mô hình"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{months}mo ago"
-msgstr "{months} tháng trước"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1035,10 +1019,6 @@ msgstr "{updateLabel} đã cập nhật lên v{resolvedLatest}."
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used} tokens"
 msgstr "{used} mã thông báo"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{used} used"
-msgstr "Đã dùng {used}"
 
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used}/{budget} tokens"
@@ -1791,7 +1771,7 @@ msgstr "Thêm tệp, thả vào đây hoặc dán hình ảnh"
 msgid "Add folder"
 msgstr "Thêm thư mục"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add local line note"
 msgstr "Thêm ghi chú cục bộ cho dòng"
 
@@ -1812,7 +1792,7 @@ msgstr "Thêm mô hình"
 msgid "Add model…"
 msgstr "Thêm mô hình…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add note"
 msgstr "Thêm ghi chú"
 
@@ -4157,7 +4137,7 @@ msgstr "Chọn tệp…"
 msgid "Choose import destination"
 msgstr "Chọn đích nhập"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Choose option"
 msgstr "Chọn tùy chọn"
 
@@ -5552,11 +5532,11 @@ msgstr "Cookie"
 msgid "Copied"
 msgstr "Đã sao chép"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied link"
 msgstr "Đã sao chép liên kết"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied number"
 msgstr "Đã sao chép số"
 
@@ -5801,10 +5781,6 @@ msgstr "Không thể liên kết pull request."
 msgid "Could not load pull requests for {0}."
 msgstr "Không thể tải pull request cho {0}."
 
-#: src/renderer/i18n/i18n.ts
-msgid "Could not load pull requests for {project}."
-msgstr "Không thể tải các yêu cầu kéo của {project}."
-
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests."
 msgstr "Không thể tải pull request."
@@ -5938,7 +5914,7 @@ msgstr "Không thể cài đặt {0}."
 msgid "Couldn't list repositories."
 msgstr "Không thể liệt kê các kho lưu trữ."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't load branches."
 msgstr "Không thể tải các nhánh."
 
@@ -6002,7 +5978,7 @@ msgstr "Không đọc được các nhánh."
 msgid "Couldn't save memory."
 msgstr "Không lưu được ký ức."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't save project notes."
 msgstr "Không thể lưu ghi chú dự án."
 
@@ -6562,7 +6538,7 @@ msgstr "Nhóm gỡ lỗi"
 msgid "Decline"
 msgstr "Từ chối"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Decrease"
 msgstr "Giảm"
 
@@ -7152,7 +7128,7 @@ msgstr "Đọc prompt thay vì gõ"
 msgid "Dictation preview"
 msgstr "Xem trước đọc chính tả"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff"
 msgstr "Khác biệt"
 
@@ -7161,7 +7137,7 @@ msgstr "Khác biệt"
 msgid "Diff options"
 msgstr "Tùy chọn diff"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff stats unavailable — retrying"
 msgstr "Không có thống kê khác biệt, đang thử lại"
 
@@ -8075,7 +8051,7 @@ msgstr "Nhập đường dẫn tuyệt đối hợp lệ cho dự án."
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "Nhập URL HTTP hoặc HTTPS hợp lệ."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Enter a valid name."
 msgstr "Nhập tên hợp lệ."
 
@@ -8199,7 +8175,7 @@ msgstr "Lỗi"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "Dự kiến xong {endTimeText} (còn ~{remainingText})"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimate completion"
 msgstr "Ước tính thời gian hoàn thành"
 
@@ -8220,11 +8196,11 @@ msgstr "Ước tính theo giá niêm yết. Một phần mức sử dụng chưa
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "Ước tính áp dụng bảng giá API theo USD có ngày lưu cho mỗi triệu token và không bao gồm gói đăng ký, chiết khấu, công cụ và thuế."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimating…"
 msgstr "Đang ước tính…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "ETA"
 msgstr "Dự kiến hoàn thành"
 
@@ -9144,11 +9120,11 @@ msgstr "Tên thư mục"
 msgid "Folder not found"
 msgstr "Không tìm thấy thư mục"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path"
 msgstr "Đường dẫn thư mục"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path on the project's machine"
 msgstr "Đường dẫn thư mục trên máy của dự án"
 
@@ -9429,7 +9405,7 @@ msgstr "Gemini chạy hồ sơ này với GEMINI_CLI_HOME trỏ tới thư mục
 msgid "General"
 msgstr "chung"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Generate"
 msgstr "Tạo"
 
@@ -9558,7 +9534,7 @@ msgstr "Sao GitHub"
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "Đã đạt giới hạn yêu cầu của GitHub. Hãy thử lại sau."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
 msgstr "Các tệp được Gitignored để sao chép từ dự án chính vào từng cây làm việc mới. Các mẫu kiểu Gitignore, mỗi mẫu một dòng (ví dụ: .env.*)."
 
@@ -10517,7 +10493,7 @@ msgstr "Khối HTML chưa hoàn chỉnh. Chỉ hiển thị mã nguồn."
 msgid "Incomplete visual block. Showing source only."
 msgstr "Khối trực quan chưa hoàn chỉnh. Chỉ hiển thị mã nguồn."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Increase"
 msgstr "Tăng"
 
@@ -10737,10 +10713,6 @@ msgstr "Cài đặt Grok Build SDK trong {environment}"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Install managed skills into {0}."
 msgstr "Cài đặt các skill được quản lý vào {0}."
-
-#: src/renderer/i18n/i18n.ts
-msgid "Install managed skills into {targetLabel}."
-msgstr "Cài đặt kỹ năng được quản lý vào {targetLabel}."
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
@@ -10986,7 +10958,7 @@ msgstr "Công việc"
 msgid "JSON"
 msgstr "JSON"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Judge with AI"
 msgstr "Đánh giá bằng AI"
 
@@ -11990,7 +11962,7 @@ msgstr "Tuyến thủ công ghi đè định tuyến đã học khi tất cả t
 msgid "Mark {0} done"
 msgstr "Đánh dấu {0} là xong"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Mark {0} viewed"
 msgstr "Đánh dấu đã xem {0}"
 
@@ -12459,7 +12431,7 @@ msgstr "Đã hợp nhất ứng viên thắng của thử nghiệm vào {sourceB
 msgid "Merging is blocked"
 msgstr "Việc hợp nhất bị chặn"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Merging winner…"
 msgstr "Đang hợp nhất phương án thắng…"
 
@@ -13892,7 +13864,7 @@ msgstr "Chưa có kết quả."
 msgid "No retries"
 msgstr "Không thử lại"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No review guide yet."
 msgstr "Chưa có hướng dẫn đánh giá."
 
@@ -13960,7 +13932,7 @@ msgstr "Không phát hiện thấy giọng nói nào."
 msgid "No staged changes"
 msgstr "Không có thay đổi nào được đưa vào staging"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No state changes"
 msgstr "Không thay đổi trạng thái"
 
@@ -14016,7 +13988,7 @@ msgstr "Không có cửa sổ nào được báo cáo"
 msgid "No workflow runs found."
 msgstr "Không tìm thấy lần chạy quy trình nào."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No workspace metadata."
 msgstr "Không có siêu dữ liệu không gian làm việc."
 
@@ -15585,7 +15557,7 @@ msgstr "Plugin"
 msgid "Plugin folder"
 msgstr "Thư mục plugin"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Plugin name"
 msgstr "Tên tiện ích"
 
@@ -15847,7 +15819,7 @@ msgstr "Kiểm tra PR"
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "Không có dữ liệu PR; kết quả trong bộ nhớ đệm có thể đã cũ."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "PR number or URL"
 msgstr "Số hoặc URL của PR"
 
@@ -16958,7 +16930,7 @@ msgstr "Đang làm mới trạng thái xác thực {0}."
 msgid "Refreshing {env} {0} authentication status."
 msgstr "Đang làm mới trạng thái xác thực {env} {0}."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Refreshing…"
 msgstr "Đang làm mới…"
 
@@ -18121,7 +18093,7 @@ msgstr "Hướng dẫn đánh giá"
 msgid "Review guide instructions"
 msgstr "Chỉ dẫn cho hướng dẫn đánh giá"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review guides require a scoped forge connection."
 msgstr "Hướng dẫn đánh giá cần kết nối đến dịch vụ lưu trữ mã có quyền phù hợp."
 
@@ -18168,7 +18140,7 @@ msgstr "Cần đánh giá"
 msgid "Review submitted"
 msgstr "Đã gửi bài đánh giá"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review thread"
 msgstr "Luồng đánh giá"
 
@@ -18433,7 +18405,7 @@ msgstr "Đang chạy"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "Chạy trước khi cây làm việc bị xóa (ví dụ: <0>rm -rf node_modules</0>)."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
 msgstr "Chạy trước khi cây làm việc bị xóa (ví dụ: rm -rf node_modules)."
 
@@ -18441,7 +18413,7 @@ msgstr "Chạy trước khi cây làm việc bị xóa (ví dụ: rm -rf node_mo
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "Chạy trong terminal sau khi cây làm việc mới được tạo (ví dụ: <0>pnpm install</0>)."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
 msgstr "Chạy trong terminal sau khi cây làm việc mới được tạo (ví dụ: pnpm install)."
 
@@ -19202,7 +19174,7 @@ msgstr "Gửi"
 msgid "Send a message..."
 msgstr "Gửi tin nhắn..."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Send error reports to Sentry."
 msgstr "Gửi báo cáo lỗi đến Sentry."
 
@@ -20563,7 +20535,7 @@ msgstr "Cập nhật trạng thái đến từ plugin hook CLI."
 msgid "Status:"
 msgstr "Tình trạng:"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Status: {status}"
 msgstr "Trạng thái: {status}"
 
@@ -21009,7 +20981,7 @@ msgstr "Tùy chọn đồng bộ hóa"
 msgid "Sync right panel to active thread"
 msgstr "Đồng bộ bảng phải với luồng đang hoạt động"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Sync viewed files"
 msgstr "Đồng bộ tệp đã xem"
 
@@ -21782,6 +21754,10 @@ msgstr "Biểu tượng bút gạch chéo đánh dấu vai trò được dặn k
 msgid "The profile this profile shared a login with ({ownerName}) no longer exists or is not usable. Pick another owner or switch the login source — nothing is lost until you save."
 msgstr "Hồ sơ mà hồ sơ này từng dùng chung đăng nhập ({ownerName}) không còn tồn tại hoặc không dùng được. Hãy chọn chủ sở hữu khác hoặc đổi nguồn đăng nhập — chưa lưu thì không mất gì."
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "The project changed. Review it before removing it."
+msgstr "Dự án đã thay đổi. Hãy xem lại trước khi xóa."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The project moved or was removed before the thread could launch. Review the project and try again."
 msgstr "Dự án đã bị di chuyển hoặc xóa trước khi luồng có thể khởi chạy. Kiểm tra dự án và thử lại."
@@ -22196,10 +22172,6 @@ msgstr "Nhánh này đã được checkout trong kho lưu trữ"
 msgid "This branch is behind {0}."
 msgstr "Nhánh này nằm sau {0}."
 
-#: src/renderer/i18n/i18n.ts
-msgid "This branch is behind {baseBranch}."
-msgstr "Nhánh này đang chậm hơn {baseBranch}."
-
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
 msgstr "Bản dựng này không bao gồm trình cài đặt Sử dụng máy tính khi đã khóa."
@@ -22508,6 +22480,10 @@ msgstr "Thao tác này sẽ xóa tác vụ tự động và mọi kết quả ch
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "This removes the environment from the host. The server's child workspace is not deleted."
 msgstr "Thao tác này xóa môi trường khỏi máy chủ. Không gian làm việc con của máy chủ không bị xóa."
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "This removes the project from Poracode."
+msgstr "Thao tác này sẽ xóa dự án khỏi Poracode."
 
 #. placeholder {0}: pendingDelete?.origin
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
@@ -23749,7 +23725,7 @@ msgstr "Bỏ ghim"
 msgid "Unpin workflow"
 msgstr "Bỏ ghim quy trình làm việc"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Unplaced review notes"
 msgstr "Ghi chú đánh giá chưa gắn vị trí"
 
@@ -24232,7 +24208,7 @@ msgstr "Sử dụng phiên được phát hiện?"
 msgid "Use Devin's main account"
 msgstr "Dùng tài khoản chính của Devin"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Use global"
 msgstr "Dùng thiết lập chung"
 
@@ -24465,7 +24441,7 @@ msgstr "Xem bản kết xuất"
 msgid "View result for {name}"
 msgstr "Xem kết quả của {name}"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "View results"
 msgstr "Xem kết quả"
 
@@ -24907,7 +24883,7 @@ msgstr "Đã làm việc trong {elapsed}"
 msgid "Workflow"
 msgstr "Quy trình làm việc"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Workflow actions"
 msgstr "Thao tác quy trình"
 

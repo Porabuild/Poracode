@@ -162,7 +162,6 @@ function ModalRoot({
   dialogProps,
   children,
 }: ModalProps) {
-  const { t } = useLingui();
   const effectiveDismissable = isDismissable && !isDismissLocked;
   const effectiveKeyboardDisabled = isKeyboardDismissDisabled || isDismissLocked;
   const effectiveCloseDisabled = closeButtonDisabled || isDismissLocked;
@@ -194,9 +193,9 @@ function ModalRoot({
           {...(resolvedDialogClassName ? { className: resolvedDialogClassName } : {})}
         >
           {showCloseButton ? (
-            <HeroModal.CloseTrigger
+            <ModalCloseTrigger
               {...(effectiveCloseDisabled ? { isDisabled: true } : {})}
-              aria-label={closeButtonLabel ?? t`Close`}
+              {...(closeButtonLabel ? { "aria-label": closeButtonLabel } : {})}
             />
           ) : null}
           {declarative ? (
@@ -243,7 +242,8 @@ function ModalHeading(props: ComponentProps<typeof HeroModal.Heading>) {
 
 function ModalCloseTrigger(props: ComponentProps<typeof HeroModal.CloseTrigger>) {
   const { t } = useLingui();
-  return <HeroModal.CloseTrigger {...props} aria-label={props["aria-label"] ?? t`Close`} />;
+  const labelled = props["aria-label"] !== undefined || props["aria-labelledby"] !== undefined;
+  return <HeroModal.CloseTrigger {...(!labelled ? { "aria-label": t`Close` } : {})} {...props} />;
 }
 
 export const Modal = Object.assign(ModalRoot, {

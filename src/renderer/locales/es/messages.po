@@ -573,10 +573,6 @@ msgstr "hace {0} m"
 msgid "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again."
 msgstr "{agent} informó que la autenticación se realizó correctamente, pero Poracode no pudo verificarla. Configura {agent} directamente y vuelve a intentarlo."
 
-#: src/renderer/i18n/i18n.ts
-msgid "{agent}: {status}. Hover for status details."
-msgstr "{agent}: {status}. Pasa el cursor para ver los detalles del estado."
-
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {hasta # agente} other {hasta # agentes}}"
@@ -685,13 +681,9 @@ msgstr "{count, plural, one {# ejecución de subagente} other {# ejecuciones de 
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "{count, plural, one {# ejecución de workflow} other {# ejecuciones de workflows}} esta semana"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "{count} changed files"
 msgstr "{count} archivos modificados"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{count} devices"
-msgstr "{count} dispositivos"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -810,10 +802,6 @@ msgstr "Uso de {label} — abrir panel de uso"
 msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
 msgstr "{label}. No se pudo obtener de {0}; los recuentos de adelanto y retraso pueden estar desactualizados."
 
-#: src/renderer/i18n/i18n.ts
-msgid "{max} limit"
-msgstr "Límite de {max}"
-
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "Contexto {maxLabel}"
@@ -841,10 +829,6 @@ msgstr "{missingAuthLabel} necesita autenticación."
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "{models} models"
 msgstr "{models} modelos"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{months}mo ago"
-msgstr "hace {months} meses"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1035,10 +1019,6 @@ msgstr "{updateLabel} actualizado a v{resolvedLatest}."
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used} tokens"
 msgstr "{used} tokens"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{used} used"
-msgstr "{used} en uso"
 
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used}/{budget} tokens"
@@ -1791,7 +1771,7 @@ msgstr "Añade archivos, suéltalos aquí o pega una imagen"
 msgid "Add folder"
 msgstr "Añadir carpeta"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add local line note"
 msgstr "Añadir nota local a la línea"
 
@@ -1812,7 +1792,7 @@ msgstr "Añadir modelo"
 msgid "Add model…"
 msgstr "Añadir modelo…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add note"
 msgstr "Añadir nota"
 
@@ -4157,7 +4137,7 @@ msgstr "Elegir archivo…"
 msgid "Choose import destination"
 msgstr "Elegir destino de importación"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Choose option"
 msgstr "Elegir opción"
 
@@ -5552,11 +5532,11 @@ msgstr "Cookies"
 msgid "Copied"
 msgstr "Copiado"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied link"
 msgstr "Enlace copiado"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied number"
 msgstr "Número copiado"
 
@@ -5801,10 +5781,6 @@ msgstr "No se pudo vincular el pull request."
 msgid "Could not load pull requests for {0}."
 msgstr "No se pudieron cargar las pull requests de {0}."
 
-#: src/renderer/i18n/i18n.ts
-msgid "Could not load pull requests for {project}."
-msgstr "No se pudieron cargar las solicitudes de incorporación de {project}."
-
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests."
 msgstr "No se pudieron cargar las pull requests."
@@ -5938,7 +5914,7 @@ msgstr "No se pudo instalar {0}."
 msgid "Couldn't list repositories."
 msgstr "No se pudieron listar los repositorios."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't load branches."
 msgstr "No se pudieron cargar las ramas."
 
@@ -6002,7 +5978,7 @@ msgstr "No se pudieron leer las ramas."
 msgid "Couldn't save memory."
 msgstr "No se pudo guardar el recuerdo."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't save project notes."
 msgstr "No se pudieron guardar las notas del proyecto."
 
@@ -6562,7 +6538,7 @@ msgstr "Equipo de depuración"
 msgid "Decline"
 msgstr "Rechazar"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Decrease"
 msgstr "Disminuir"
 
@@ -7152,7 +7128,7 @@ msgstr "Dicta los prompts en lugar de escribirlos"
 msgid "Dictation preview"
 msgstr "Vista previa del dictado"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff"
 msgstr "Diferencias"
 
@@ -7161,7 +7137,7 @@ msgstr "Diferencias"
 msgid "Diff options"
 msgstr "Opciones de diff"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff stats unavailable — retrying"
 msgstr "Estadísticas de diferencias no disponibles, reintentando"
 
@@ -8075,7 +8051,7 @@ msgstr "Introduce una ruta absoluta de proyecto válida."
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "Introduce una URL HTTP o HTTPS válida."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Enter a valid name."
 msgstr "Introduce un nombre válido."
 
@@ -8199,7 +8175,7 @@ msgstr "Errores"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "Fin est. {endTimeText} (~{remainingText} restantes)"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimate completion"
 msgstr "Estimar finalización"
 
@@ -8220,11 +8196,11 @@ msgstr "Estimado con precios de lista. Parte del uso no tiene precio conocido."
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "Las estimaciones aplican tarifas de lista API en USD guardadas y fechadas por millón de tokens y excluyen suscripciones, descuentos, herramientas e impuestos."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimating…"
 msgstr "Calculando…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "ETA"
 msgstr "Fin previsto"
 
@@ -9144,11 +9120,11 @@ msgstr "Nombre de carpeta"
 msgid "Folder not found"
 msgstr "Carpeta no encontrada"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path"
 msgstr "Ruta de la carpeta"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path on the project's machine"
 msgstr "Ruta de la carpeta en el equipo del proyecto"
 
@@ -9429,7 +9405,7 @@ msgstr "Gemini ejecuta este perfil con GEMINI_CLI_HOME apuntando al directorio d
 msgid "General"
 msgstr "General"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Generate"
 msgstr "Generar"
 
@@ -9558,7 +9534,7 @@ msgstr "Estrellas de GitHub"
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "Se alcanzó el límite de solicitudes de GitHub. Inténtalo de nuevo más tarde."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
 msgstr "Archivos ignorados por Git para copiar del proyecto principal a cada nuevo worktree. Patrones estilo gitignore, uno por línea (p. ej., .env.*)."
 
@@ -10517,7 +10493,7 @@ msgstr "Bloque HTML incompleto. Solo se muestra el código fuente."
 msgid "Incomplete visual block. Showing source only."
 msgstr "Bloque de visualización incompleto. Solo se muestra el código fuente."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Increase"
 msgstr "Aumentar"
 
@@ -10737,10 +10713,6 @@ msgstr "Instalar Grok Build SDK en {environment}"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Install managed skills into {0}."
 msgstr "Instalar skills administradas en {0}."
-
-#: src/renderer/i18n/i18n.ts
-msgid "Install managed skills into {targetLabel}."
-msgstr "Instalar habilidades gestionadas en {targetLabel}."
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
@@ -10986,7 +10958,7 @@ msgstr "Trabajos"
 msgid "JSON"
 msgstr "JSON"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Judge with AI"
 msgstr "Evaluar con IA"
 
@@ -11990,7 +11962,7 @@ msgstr "Las rutas manuales sustituyen el enrutamiento aprendido siempre que coin
 msgid "Mark {0} done"
 msgstr "Marcar {0} como hecho"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Mark {0} viewed"
 msgstr "Marcar {0} como visto"
 
@@ -12459,7 +12431,7 @@ msgstr "Se fusionaron los cambios del ganador del experimento en {sourceBranch}.
 msgid "Merging is blocked"
 msgstr "La fusión está bloqueada"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Merging winner…"
 msgstr "Fusionando el ganador…"
 
@@ -13892,7 +13864,7 @@ msgstr "Aún no hay resultados."
 msgid "No retries"
 msgstr "Sin reintentos"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No review guide yet."
 msgstr "Aún no hay guía de revisión."
 
@@ -13960,7 +13932,7 @@ msgstr "No se detectó voz."
 msgid "No staged changes"
 msgstr "No hay cambios preparados"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No state changes"
 msgstr "Sin cambios de estado"
 
@@ -14016,7 +13988,7 @@ msgstr "No se informaron ventanas"
 msgid "No workflow runs found."
 msgstr "No se encontraron ejecuciones de flujos de trabajo."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No workspace metadata."
 msgstr "Sin metadatos del espacio de trabajo."
 
@@ -15585,7 +15557,7 @@ msgstr "Plugin"
 msgid "Plugin folder"
 msgstr "Carpeta de plugins"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Plugin name"
 msgstr "Nombre del complemento"
 
@@ -15847,7 +15819,7 @@ msgstr "Comprobaciones del PR"
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "Los datos de las PR no están disponibles; los resultados en caché pueden estar desactualizados."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "PR number or URL"
 msgstr "Número o URL de la PR"
 
@@ -16958,7 +16930,7 @@ msgstr "Actualizando el estado de autenticación de {0}."
 msgid "Refreshing {env} {0} authentication status."
 msgstr "Actualizando el estado de autenticación de {env} {0}."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Refreshing…"
 msgstr "Actualizando…"
 
@@ -18121,7 +18093,7 @@ msgstr "Guía de revisión"
 msgid "Review guide instructions"
 msgstr "Instrucciones de la guía de revisión"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review guides require a scoped forge connection."
 msgstr "Las guías de revisión requieren una conexión al servicio de repositorios con los permisos adecuados."
 
@@ -18168,7 +18140,7 @@ msgstr "Revisión requerida"
 msgid "Review submitted"
 msgstr "Revisión enviada"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review thread"
 msgstr "Hilo de revisión"
 
@@ -18433,7 +18405,7 @@ msgstr "Ejecutándose ahora"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "Se ejecuta antes de eliminar un worktree (p. ej., <0>rm -rf node_modules</0>)."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
 msgstr "Se ejecuta antes de eliminar un worktree (p. ej., rm -rf node_modules)."
 
@@ -18441,7 +18413,7 @@ msgstr "Se ejecuta antes de eliminar un worktree (p. ej., rm -rf node_modules)."
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "Se ejecuta en una terminal después de crear un nuevo worktree (p. ej., <0>pnpm install</0>)."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
 msgstr "Se ejecuta en una terminal después de crear un nuevo worktree (p. ej., pnpm install)."
 
@@ -19202,7 +19174,7 @@ msgstr "Enviar"
 msgid "Send a message..."
 msgstr "Enviar un mensaje..."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Send error reports to Sentry."
 msgstr "Enviar informes de errores a Sentry."
 
@@ -20563,7 +20535,7 @@ msgstr "Las actualizaciones de estado provienen del plugin de hooks de la CLI."
 msgid "Status:"
 msgstr "Estado:"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Status: {status}"
 msgstr "Estado: {status}"
 
@@ -21009,7 +20981,7 @@ msgstr "Opciones de sincronización"
 msgid "Sync right panel to active thread"
 msgstr "Sincronizar el panel derecho con el hilo activo"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Sync viewed files"
 msgstr "Sincronizar archivos vistos"
 
@@ -21782,6 +21754,10 @@ msgstr "El icono de lápiz tachado marca un rol al que se indicó no editar arch
 msgid "The profile this profile shared a login with ({ownerName}) no longer exists or is not usable. Pick another owner or switch the login source — nothing is lost until you save."
 msgstr "El perfil con el que este perfil compartía inicio de sesión ({ownerName}) ya no existe o no es utilizable. Elige otro propietario o cambia el origen del inicio de sesión — no se pierde nada hasta que guardes."
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "The project changed. Review it before removing it."
+msgstr "El proyecto ha cambiado. Revísalo antes de eliminarlo."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The project moved or was removed before the thread could launch. Review the project and try again."
 msgstr "El proyecto se movió o se eliminó antes de que pudiera iniciarse el hilo. Revisa el proyecto e inténtalo de nuevo."
@@ -22196,10 +22172,6 @@ msgstr "Esta rama ya está extraída en el repositorio"
 msgid "This branch is behind {0}."
 msgstr "Esta rama está por detrás de {0}."
 
-#: src/renderer/i18n/i18n.ts
-msgid "This branch is behind {baseBranch}."
-msgstr "Esta rama está por detrás de {baseBranch}."
-
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
 msgstr "Esta compilación no incluye el instalador de Uso del ordenador con el Mac bloqueado."
@@ -22508,6 +22480,10 @@ msgstr "Esto elimina la automatización y todos los resultados de ejecución gua
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "This removes the environment from the host. The server's child workspace is not deleted."
 msgstr "Esto elimina el entorno del host. El espacio de trabajo hijo del servidor no se elimina."
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "This removes the project from Poracode."
+msgstr "Esto elimina el proyecto de Poracode."
 
 #. placeholder {0}: pendingDelete?.origin
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
@@ -23749,7 +23725,7 @@ msgstr "Desanclar"
 msgid "Unpin workflow"
 msgstr "Desfijar flujo de trabajo"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Unplaced review notes"
 msgstr "Notas de revisión sin ubicar"
 
@@ -24232,7 +24208,7 @@ msgstr "¿Usar la sesión detectada?"
 msgid "Use Devin's main account"
 msgstr "Usar la cuenta principal de Devin"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Use global"
 msgstr "Usar configuración global"
 
@@ -24465,7 +24441,7 @@ msgstr "Ver vista renderizada"
 msgid "View result for {name}"
 msgstr "Ver resultado de {name}"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "View results"
 msgstr "Ver resultados"
 
@@ -24907,7 +24883,7 @@ msgstr "Trabajó durante {elapsed}"
 msgid "Workflow"
 msgstr "Flujo de trabajo"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Workflow actions"
 msgstr "Acciones del flujo de trabajo"
 

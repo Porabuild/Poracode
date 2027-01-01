@@ -79,7 +79,7 @@ priv fn list_body(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: b
         for i in 0..p.failures.len() {
             let item = p.failures[i]
             v.col_at("failure", i, ui.Box { gap: 1.0, pad: ui.Insets.xy(10.0, 4.0) }) { mut v =>
-                let text = s.catalog.text("Could not load pull requests for {project}.").to_owned().replace("{project}", item.project_name)
+                let text = s.catalog.text("Could not load pull requests for {0}.").to_owned().replace("{0}", item.project_name)
                 poraui.text(mut v, "title", text, t, poraui.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
                 poraui.text(mut v, "message", item.message, t, poraui.Text { size: 10.5, muted: true, width: .Fill })
             }

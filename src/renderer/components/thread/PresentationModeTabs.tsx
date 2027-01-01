@@ -69,8 +69,7 @@ export function PresentationModeTabs(props: PresentationModeTabsProps) {
         active={presentationMode}
         onChange={onChange}
         ariaLabel={t`Thread mode`}
-        className="w-max min-w-[140px] shrink-0 whitespace-nowrap"
-        equalWidth
+        className="w-max min-w-[140px] shrink-0 whitespace-nowrap [&_[data-tab-id]]:flex-auto [&_[data-tab-id]]:min-w-[68px]"
         delayActiveText
         shape="rounded"
         transparent

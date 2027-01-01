@@ -14,7 +14,7 @@ pub struct SearchPaletteUi {
     rows:Vec<PaletteResult> = []
     selected:u64=0
     revision:u64=0
-    context:str=""
+    commands:Vec<state.SearchCommandEntry> = []
     origin:ui.Id=ui.Id.none()
     owner:Option<state.CatalogAuthority> = .None
     file_token:u64=0
@@ -52,6 +52,33 @@ priv fn append_palette_rows(s:Model,mut rows:Vec<PaletteResult>,move group:Vec<P
     }
 }
 
+// Command availability belongs to the opening focus context. Dispatch
+// still resolves the destination against the current workspace.
+fn eligible_commands(s:Model,origin:ui.Id) -> Vec<state.SearchCommandEntry> {
+    let context=input_context(s,origin,s.keys.input)
+    let entries:Vec<state.SearchCommandEntry> = []
+    for cmd in shortcut_catalog_commands(s) {
+        // Home can retain a selected project even without a draft or
+        // conversation. The command router checks the live selection.
+        let project_settings=cmd.id=="project.settings.open"
+        if !cmd.show_in_palette || (!project_settings && !state.key_catalog_command_available(cmd,context)) ||
+            command(s,cmd.id,origin).is_none() {continue}
+        entries.push(state.SearchCommandEntry {id:cmd.id.clone(),title:cmd.title.clone(),
+            group:cmd.group.clone(),subtitle:cmd.description.clone(),keywords:cmd.keywords.clone()})
+    }
+    move entries
+}
+
+fn Model.reconcile_search_owner(mut s:Model) {
+    if s.search_ui.owner is .Some(owner) && (s.connection.phase!=.Live || !owner.matches(s.connection)) {
+        s.close_navigation()
+    }
+    if s.navigation.search_jump.target is .Some(target) && (s.page!=.Conversation ||
+        target.thread_id!=s.connection.timeline.thread || target.source.activation_seq!=s.connection.epoch) {
+        s.navigation.search_jump.target=.None
+    }
+}
+
 fn palette_results(s:Model) -> Vec<PaletteResult> {
     let rows:Vec<PaletteResult> = []
     let query=s.navigation.query
@@ -84,16 +111,7 @@ fn palette_results(s:Model) -> Vec<PaletteResult> {
         append_palette_rows(s,mut rows,move group,preview)
     }
     if wants(s,"Commands") || wants(s,"Actions") {
-        let entries:Vec<state.SearchCommandEntry> = []
-        for cmd in shortcut_catalog_commands(s) {
-            // Home can retain a selected project even without a draft or
-            // conversation. The command router checks the live selection.
-            let project_settings=cmd.id=="project.settings.open"
-            if !cmd.show_in_palette || (!project_settings && !state.key_catalog_command_available(cmd,s.search_ui.context)) ||
-                command(s,cmd.id,s.search_ui.origin).is_none() {continue}
-            entries.push(state.SearchCommandEntry {id:cmd.id.clone(),title:cmd.title.clone(),
-                group:cmd.group.clone(),subtitle:cmd.description.clone(),keywords:cmd.keywords.clone()})
-        }
+        let entries=s.search_ui.commands
         for scripts in [false,true] {
             let category=if scripts {"Actions"} else {"Commands"}
             if !wants(s,category) {continue}
@@ -115,18 +133,22 @@ fn palette_results(s:Model) -> Vec<PaletteResult> {
     }
     if wants(s,"Settings") {
         let group:Vec<PaletteResult> = []
-        let lower=std.text.lower(query)
+        let terms:Vec<str> = []
+        for term in std.text.lower(query.trim()).split(" ") {
+            if !term.is_empty() {terms.push(term.clone())}
+        }
         for page in s.directory.pages {
-            if !lower.is_empty() && !page.search.contains(lower) {continue}
+            if !(terms.all {term=>page.search.contains(term)}) {continue}
             group.push(PaletteResult {section:"Settings",key:"page:${page.id}",label:page.label.clone(),
                 destination:page.id.clone(),icon:.Settings})
         }
         // Appearance's segmented density control is outside the static
         // settings search index. Include its translated description too.
-        if !lower.is_empty() && s.directory.index("appearance").is_some() {
+        if !terms.is_empty() && s.directory.index("appearance").is_some() {
             let title=s.catalog.text("UI density")
             let description=s.catalog.text("Adjust spacing across panels and settings without resizing text.")
-            if std.text.lower("$title $description").contains(lower) {
+            let keywords=std.text.lower("$title $description")
+            if (terms.all {term=>keywords.contains(term)}) {
                 group.push(PaletteResult {section:"Settings",key:"setting:appearance:density",
                     label:title.to_owned(),destination:"appearance",detail:"appearance.density",icon:.Settings})
             }
@@ -150,15 +172,29 @@ fn palette_results(s:Model) -> Vec<PaletteResult> {
     move rows
 }
 
+fn Model.palette_scope(s:Model) -> state.ResolvedSearchScope {
+    let focus=if s.explorer.session.active() {SearchScopeFocus.Editor}
+        else if s.git.files && s.git.visible {SearchScopeFocus.FileTree} else {SearchScopeFocus.View}
+    s.navigation_search_scope(focus)
+}
+
 fn Model.search_input(mut s:Model,query:str,mut cmds:ui.Cmds<Msg>) {
     if s.navigation.menu!=.Search {return}
-    s.release_search_reads()
+    s.reconcile_search_owner()
+    if s.navigation.menu!=.Search {return}
+    let changed=query.trim_view()!=s.navigation.query.trim_view()
+    if changed || !wants(s,"Files") {
+        let _=s.connection.retract(s.search_ui.file_token)
+        s.search_ui.file_token=0
+    }
+    if changed || !wants(s,"Messages") {
+        let _=s.connection.retract(s.search_ui.message_token)
+        s.search_ui.message_token=0
+    }
     s.search_ui.revision+=1
     s.search_ui.selected=0
     s.navigation.query=query.clone()
-    let focus=if s.explorer.session.active() {SearchScopeFocus.Editor}
-        else if s.git.files && s.git.visible {SearchScopeFocus.FileTree} else {SearchScopeFocus.View}
-    let scope=s.navigation_search_scope(focus)
+    let scope=s.palette_scope()
     let path=""
     for project in s.connection.workspace.projects {
         if project.id==scope.project_id {path=project.path.clone();break}
@@ -185,9 +221,6 @@ fn Model.search_palette_event(mut s:Model,event:SearchPaletteEvent,mut cmds:ui.C
         .Category {name}=>{
             s.search_ui.category=name.clone()
             let query=s.navigation.query.clone()
-            s.navigation.file_search.reset()
-            s.navigation.conversation_search.reset()
-            s.navigation.conversation_search.sync_hosts([state.ConversationHostRegistration {}])
             s.search_input(query,mut cmds)
             cmds.focus(search_query_id())
         }
@@ -220,6 +253,23 @@ priv fn Model.open_result(mut s:Model,row:PaletteResult,mut cmds:ui.Cmds<Msg>) {
     let origin=s.search_ui.origin
     let scope=s.navigation.file_search.scope.clone()
     s.close_navigation()
+    if row.section=="Files" || row.section=="Threads" || row.section=="Messages" {
+        if s.automations.open {
+            s.automations_action(.Close)
+            if s.automations.open {return}
+        }
+        if s.project_options.open {s.close_project_options()}
+        if s.gh_actions.open {s.close_gh_actions()}
+        if s.pullreq.view().open {s.close_pullreq()}
+        if s.page==.Settings {s.options_action(.Close)}
+        if s.workspace_phone {
+            s.close_conversation_tools()
+            if s.workflow.open {s.workflow_action(.Close)}
+            if s.ports.open {s.ports.close(mut s.connection)}
+            if s.side_chat_open() {s.side_chat_action(.Hide,mut cmds)}
+            let _=state.mobile_pages_close(mut s.mobile_pages)
+        }
+    }
     match row.section {
         "Commands" | "Actions"=>if command(s,row.destination,origin) is .Some(action) {cmds.send(move action)}
         "Settings"=>{
@@ -230,7 +280,12 @@ priv fn Model.open_result(mut s:Model,row:PaletteResult,mut cmds:ui.Cmds<Msg>) {
         "Threads" | "Messages"=>if s.thread_row(row.destination) is .Some(i) {
             s.open_chat(i)
             if row.section=="Messages" && s.connection.timeline.thread==row.destination {
-                s.prompt_rail_action(.Jump {item_id:row.detail.clone()},mut cmds)
+                if s.connection.timeline.loading || s.prompt_rail.thread_id!=row.destination {
+                    s.navigation.search_jump.target=.Some(state.ConversationSearchTarget {
+                        thread_id:row.destination.clone(),item_id:row.detail.clone(),
+                        source:state.ConversationSource {activation_seq:s.connection.epoch}
+                    })
+                } else {s.prompt_rail_action(.Jump {item_id:row.detail.clone()},mut cmds)}
             }
         }
         "Files"=>{
@@ -363,7 +418,8 @@ fn search_palette(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
             }
         }
         if wants(s,"Files") {
-            let hint=if s.project_index() is .Some(i) {
+            let project_id=s.navigation.file_search.scope.project_id
+            let hint=if s.connection.workspace.projects.find_index({project=>project.id==project_id}) is .Some(i) {
                 s.catalog.text("File names in {0}").to_owned().replace("{0}",s.connection.workspace.projects[i].name)
             } else {s.catalog.text("Select a project to search files").to_owned()}
             poraui.text(mut v,"scope",hint,t,poraui.Text {size:11.0,muted:true,width:.Fill})
@@ -392,12 +448,5 @@ fn search_palette(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
                 poraui.Text {size:11.0,muted:true,width:.Fill})
         }
     }
-    // A zero-opacity layer cannot accept input on its first frame. Keep the
-    // scrim transition, but make the query a live field on the opening frame.
-    if v.decl.find(v.scope_id().child("navigate")) is .Some(index) {
-        let i=index.to_u64()
-        let style=v.decl.styles[v.decl.style[i].to_u64()]
-        style.fade_enter=false
-        v.decl.style[i]=v.decl.intern_style(index,style)
-    }
+    immediate_modal_input(mut v,"navigate")
 }

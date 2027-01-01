@@ -573,10 +573,6 @@ msgstr "{0}か月前"
 msgid "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again."
 msgstr "{agent} は認証に成功したと報告しましたが、Poracode では確認できませんでした。{agent} を直接設定してから、もう一度お試しください。"
 
-#: src/renderer/i18n/i18n.ts
-msgid "{agent}: {status}. Hover for status details."
-msgstr "{agent}：{status}。カーソルを合わせると状態の詳細が表示されます。"
-
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {最大 # エージェント} other {最大 # エージェント}}"
@@ -685,13 +681,9 @@ msgstr "今週のサブエージェント実行 {count, plural, one {# 回} othe
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "今週のワークフロー実行 {count, plural, one {# 回} other {# 回}}"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "{count} changed files"
 msgstr "変更ファイル {count} 件"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{count} devices"
-msgstr "{count} 台のデバイス"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -810,10 +802,6 @@ msgstr "{label}使用量 — 使用量パネルを開く"
 msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
 msgstr "{label}。{0} から取得できませんでした。先行数と遅延数が古い可能性があります。"
 
-#: src/renderer/i18n/i18n.ts
-msgid "{max} limit"
-msgstr "上限 {max}"
-
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "{maxLabel}コンテキスト"
@@ -841,10 +829,6 @@ msgstr "{missingAuthLabel}には認証が必要です。"
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "{models} models"
 msgstr "{models} 個のモデル"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{months}mo ago"
-msgstr "{months} か月前"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1034,10 +1018,6 @@ msgstr "{updateLabel}が v{resolvedLatest}に更新されました。"
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used} tokens"
 msgstr "{used}トークン"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{used} used"
-msgstr "{used} 使用済み"
 
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used}/{budget} tokens"
@@ -1790,7 +1770,7 @@ msgstr "ファイルを追加、ここにドロップ、または画像を貼り
 msgid "Add folder"
 msgstr "フォルダーを追加"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add local line note"
 msgstr "行にローカルメモを追加"
 
@@ -1811,7 +1791,7 @@ msgstr "モデルを追加"
 msgid "Add model…"
 msgstr "モデルを追加…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add note"
 msgstr "メモを追加"
 
@@ -4156,7 +4136,7 @@ msgstr "ファイルを選択…"
 msgid "Choose import destination"
 msgstr "インポート先を選択"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Choose option"
 msgstr "オプションを選択"
 
@@ -5551,11 +5531,11 @@ msgstr "Cookie"
 msgid "Copied"
 msgstr "コピーされました"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied link"
 msgstr "リンクをコピーしました"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied number"
 msgstr "番号をコピーしました"
 
@@ -5800,10 +5780,6 @@ msgstr "プルリクエストをリンクできませんでした。"
 msgid "Could not load pull requests for {0}."
 msgstr "{0} のプルリクエストを読み込めませんでした。"
 
-#: src/renderer/i18n/i18n.ts
-msgid "Could not load pull requests for {project}."
-msgstr "{project} のプルリクエストを読み込めませんでした。"
-
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests."
 msgstr "プルリクエストを読み込めませんでした。"
@@ -5937,7 +5913,7 @@ msgstr "{0} をインストールできませんでした。"
 msgid "Couldn't list repositories."
 msgstr "リポジトリを一覧表示できませんでした。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't load branches."
 msgstr "ブランチを読み込めませんでした。"
 
@@ -6001,7 +5977,7 @@ msgstr "ブランチを読み取れませんでした。"
 msgid "Couldn't save memory."
 msgstr "メモリを保存できませんでした。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't save project notes."
 msgstr "プロジェクトのメモを保存できませんでした。"
 
@@ -6561,7 +6537,7 @@ msgstr "デバッグクルー"
 msgid "Decline"
 msgstr "辞退"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Decrease"
 msgstr "減らす"
 
@@ -7151,7 +7127,7 @@ msgstr "プロンプトは入力せずに音声入力できます"
 msgid "Dictation preview"
 msgstr "音声入力プレビュー"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff"
 msgstr "差分"
 
@@ -7160,7 +7136,7 @@ msgstr "差分"
 msgid "Diff options"
 msgstr "差分のオプション"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff stats unavailable — retrying"
 msgstr "差分統計を取得できません。再試行中"
 
@@ -8074,7 +8050,7 @@ msgstr "有効なプロジェクトの絶対パスを入力してください。
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "有効なHTTPまたはHTTPSのURLを入力してください。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Enter a valid name."
 msgstr "有効な名前を入力してください。"
 
@@ -8198,7 +8174,7 @@ msgstr "エラー"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "終了予定 {endTimeText} (残り約 {remainingText})"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimate completion"
 msgstr "完了時刻を予測"
 
@@ -8219,11 +8195,11 @@ msgstr "定価で見積もり。一部の利用には価格情報がありませ
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "推定値には保存された日付付きの100万トークンあたりのUSD API定価が適用され、サブスクリプション、割引、ツール、税金は含まれません。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimating…"
 msgstr "予測中…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "ETA"
 msgstr "完了予定"
 
@@ -9143,11 +9119,11 @@ msgstr "フォルダ名"
 msgid "Folder not found"
 msgstr "フォルダーが見つかりません"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path"
 msgstr "フォルダーパス"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path on the project's machine"
 msgstr "プロジェクトのマシン上のフォルダーパス"
 
@@ -9428,7 +9404,7 @@ msgstr "Gemini はこのプロファイルを、GEMINI_CLI_HOME を下記のデ�
 msgid "General"
 msgstr "一般"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Generate"
 msgstr "生成"
 
@@ -9557,7 +9533,7 @@ msgstr "GitHub スター"
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "GitHub のレート制限に達しました。しばらくしてからもう一度お試しください。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
 msgstr "メイン プロジェクトから各新しいワークツリーにコピーする、Gitignored ファイル。 Gitignore スタイルのパターン、1 行に 1 つ (例: .env.*)。"
 
@@ -10516,7 +10492,7 @@ msgstr "HTMLブロックが未完了です。ソースのみ表示していま�
 msgid "Incomplete visual block. Showing source only."
 msgstr "ビジュアルブロックが未完成です。ソースのみ表示しています。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Increase"
 msgstr "増やす"
 
@@ -10736,10 +10712,6 @@ msgstr "{environment} に Grok Build SDK をインストール"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Install managed skills into {0}."
 msgstr "管理対象スキルを {0} にインストールします。"
-
-#: src/renderer/i18n/i18n.ts
-msgid "Install managed skills into {targetLabel}."
-msgstr "管理対象スキルを {targetLabel} にインストールします。"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
@@ -10985,7 +10957,7 @@ msgstr "ジョブ"
 msgid "JSON"
 msgstr "JSON"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Judge with AI"
 msgstr "AI で評価"
 
@@ -11989,7 +11961,7 @@ msgstr "すべてのタスクタグが一致する場合、手動ルートが学
 msgid "Mark {0} done"
 msgstr "{0} を完了にする"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Mark {0} viewed"
 msgstr "{0} を確認済みにする"
 
@@ -12457,7 +12429,7 @@ msgstr "実験の勝者を {sourceBranch} にマージしました。"
 msgid "Merging is blocked"
 msgstr "マージはブロックされています"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Merging winner…"
 msgstr "勝者をマージ中…"
 
@@ -13890,7 +13862,7 @@ msgstr "まだ結果はありません。"
 msgid "No retries"
 msgstr "再試行なし"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No review guide yet."
 msgstr "レビューガイドはまだありません。"
 
@@ -13958,7 +13930,7 @@ msgstr "音声が検出されませんでした。"
 msgid "No staged changes"
 msgstr "ステージされた変更はありません"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No state changes"
 msgstr "状態の変更なし"
 
@@ -14014,7 +13986,7 @@ msgstr "ウィンドウは報告されませんでした"
 msgid "No workflow runs found."
 msgstr "ワークフロー実行が見つかりません。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No workspace metadata."
 msgstr "ワークスペースのメタデータはありません。"
 
@@ -15583,7 +15555,7 @@ msgstr "プラグイン"
 msgid "Plugin folder"
 msgstr "プラグインフォルダ"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Plugin name"
 msgstr "プラグイン名"
 
@@ -15845,7 +15817,7 @@ msgstr "PR チェック"
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "PR データを取得できません。キャッシュされた結果は古い可能性があります。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "PR number or URL"
 msgstr "PR 番号または URL"
 
@@ -16956,7 +16928,7 @@ msgstr "{0}認証ステータスを更新しています。"
 msgid "Refreshing {env} {0} authentication status."
 msgstr "{env}{0}認証ステータスを更新しています。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Refreshing…"
 msgstr "更新中…"
 
@@ -18119,7 +18091,7 @@ msgstr "レビューガイド"
 msgid "Review guide instructions"
 msgstr "レビューガイドの指示"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review guides require a scoped forge connection."
 msgstr "レビューガイドには適切な権限でのリポジトリサービスへの接続が必要です。"
 
@@ -18166,7 +18138,7 @@ msgstr "レビューが必要"
 msgid "Review submitted"
 msgstr "レビューを送信しました"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review thread"
 msgstr "レビュースレッド"
 
@@ -18431,7 +18403,7 @@ msgstr "実行中"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "ワークツリーが削除される前に実行されます (例: <0>rm -rf node_modules</0>)。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
 msgstr "ワークツリーが削除される前に実行されます (例: rm -rf node_modules)。"
 
@@ -18439,7 +18411,7 @@ msgstr "ワークツリーが削除される前に実行されます (例: rm -r
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "新しいワークツリーが作成された後にターミナルで実行されます (<0>pnpm install</0> など)。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
 msgstr "新しいワークツリーが作成された後にターミナルで実行されます (pnpm install など)。"
 
@@ -19200,7 +19172,7 @@ msgstr "送信"
 msgid "Send a message..."
 msgstr "メッセージを入力..."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Send error reports to Sentry."
 msgstr "エラーレポートを Sentry に送信します。"
 
@@ -20561,7 +20533,7 @@ msgstr "ステータスの更新は CLI フック プラグインから行われ
 msgid "Status:"
 msgstr "ステータス:"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Status: {status}"
 msgstr "状態：{status}"
 
@@ -21007,7 +20979,7 @@ msgstr "同期オプション"
 msgid "Sync right panel to active thread"
 msgstr "右パネルをアクティブなスレッドに同期"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Sync viewed files"
 msgstr "確認済みファイルを同期"
 
@@ -21780,6 +21752,10 @@ msgstr "鉛筆オフアイコンは、ファイルを編集しないよう指示
 msgid "The profile this profile shared a login with ({ownerName}) no longer exists or is not usable. Pick another owner or switch the login source — nothing is lost until you save."
 msgstr "このプロファイルがログインを共有していたプロファイル（{ownerName}）は、もう存在しないか利用できません。別のオーナーを選ぶかログインソースを変更してください — 保存するまで何も失われません。"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "The project changed. Review it before removing it."
+msgstr "プロジェクトが変更されました。削除する前に確認してください。"
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The project moved or was removed before the thread could launch. Review the project and try again."
 msgstr "スレッドを開始する前にプロジェクトが移動または削除されました。プロジェクトを確認して、もう一度お試しください。"
@@ -22194,10 +22170,6 @@ msgstr "このブランチはすでにリポジトリでチェックアウトさ
 msgid "This branch is behind {0}."
 msgstr "このブランチは {0} より遅れています。"
 
-#: src/renderer/i18n/i18n.ts
-msgid "This branch is behind {baseBranch}."
-msgstr "このブランチは {baseBranch} より遅れています。"
-
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
 msgstr "このビルドにはロック中のコンピュータ操作のインストーラが含まれていません。"
@@ -22506,6 +22478,10 @@ msgstr "オートメーションと、保存されているすべての実行結
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "This removes the environment from the host. The server's child workspace is not deleted."
 msgstr "これによりホストから環境が削除されます。サーバーの子ワークスペースは削除されません。"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "This removes the project from Poracode."
+msgstr "プロジェクトを Poracode から削除します。"
 
 #. placeholder {0}: pendingDelete?.origin
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
@@ -23747,7 +23723,7 @@ msgstr "固定を解除する"
 msgid "Unpin workflow"
 msgstr "ワークフローのピン留めを解除"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Unplaced review notes"
 msgstr "未配置のレビューメモ"
 
@@ -24230,7 +24206,7 @@ msgstr "検出されたセッションを使用しますか?"
 msgid "Use Devin's main account"
 msgstr "Devinのメインアカウントを使用"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Use global"
 msgstr "グローバル設定を使用"
 
@@ -24463,7 +24439,7 @@ msgstr "レンダリング表示"
 msgid "View result for {name}"
 msgstr "{name} の結果を表示"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "View results"
 msgstr "結果を表示"
 
@@ -24905,7 +24881,7 @@ msgstr "{elapsed}稼働しました"
 msgid "Workflow"
 msgstr "ワークフロー"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Workflow actions"
 msgstr "ワークフローの操作"
 

@@ -16,6 +16,7 @@ fn Model.open_chat(mut s: Model, at: u64) {
     }
     s.close_navigation()
     let _ = state.mobile_pages_close(mut s.mobile_pages)
+    s.navigation.search_jump.target=.None
     s.conversation(at)
     s.navigation.search_jump.on_view_changed(s.connection.timeline.thread)
     s.navigation.window_session.open_linked_thread(s.connection.timeline.thread)
@@ -49,9 +50,11 @@ pub fn Model.open_search_palette(mut s: Model, origin: str) {
     s.navigation.menu = .Search
     s.search_ui.owner=.Some(state.CatalogAuthority.capture(s.connection))
     s.search_ui.origin=s.keys.focus
-    s.search_ui.context=input_context(s,s.keys.focus,s.keys.input)
+    s.search_ui.commands=eligible_commands(s,s.keys.focus)
     s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
     s.navigation.conversation_search.sync_hosts([state.ConversationHostRegistration {}])
+    let scope=s.palette_scope()
+    s.navigation.file_search.scope.project_id=scope.project_id
     s.search_ui.rows=palette_results(s)
 }
 
@@ -167,7 +170,7 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
     }
     let menu = s.navigation.menu
     let (label, icon) = match menu {
-        .Search => ("Search", poraui.theme.IconName.Search)
+        .Search => return
         .More | .Overflow => ("More", poraui.theme.IconName.Ellipsis)
         .Closed => return
     }
@@ -182,7 +185,6 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
         }
         return
     }
-    if menu==.Search {search_palette(s,mut v,t);return}
     modal(s, mut v, "navigate", s.catalog.text(label), t, poraui.Panel { header_icon: .Some(icon) }, Msg.Dismiss) { mut v =>
         if menu == .Overflow {
             v.scroll("links",ui.Box {max_h:size}) {mut v=>

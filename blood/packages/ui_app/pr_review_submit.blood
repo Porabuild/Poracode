@@ -176,7 +176,12 @@ fn review_button() -> ui.Id {
         .child("detail-pane").child("content").child("changes").child("files-head").child("review").child("action")
 }
 
+fn Model.review_submitting(s:Model) -> bool {
+    s.pullreq.view().busy() || s.pr_flow.view().review_actions.submitting
+}
+
 fn Model.toggle_review_popup(mut s:Model,mut cmds:ui.Cmds<Msg>) {
+    if s.review_submitting() {return}
     let closing=s.pullreq.view().review_open
     s.pullreq_action(.ToggleReview)
     if closing {
@@ -186,7 +191,7 @@ fn Model.toggle_review_popup(mut s:Model,mut cmds:ui.Cmds<Msg>) {
         // track_side_list records the live pointer or keyboard target in
         // viewport coordinates before the popover takes focus.
         let trigger=review_button()
-        let from_toolbar=s.side.hot==trigger || s.side.hot==trigger.child("action")
+        let from_toolbar=s.side.hot==trigger
         let anchor=if from_toolbar {s.side.hot_rect} else {ui.Rect.zero()}
         s.review_popup=ReviewPopup {
             anchor,origin:if s.workspace_phone {s.side.hot} else {trigger}
@@ -198,7 +203,7 @@ fn Model.toggle_review_popup(mut s:Model,mut cmds:ui.Cmds<Msg>) {
 priv fn pr_review_decision_row(s: Model, mut v: ui.View<Msg>, key: str, label: str, value: str, t: poraui.theme.Theme) {
     let p = s.pullreq.view()
     let ready = p.readiness()
-    let allowed = if value == "approve" { ready.can_approve }
+    let allowed = if s.review_submitting() {false} else if value == "approve" { ready.can_approve }
         else if value == "request-changes" { ready.can_request_changes }
         else { ready.can_comment_review }
     let active = p.review_decision == value
@@ -215,7 +220,7 @@ priv fn pr_review_decision_row(s: Model, mut v: ui.View<Msg>, key: str, label: s
             pressed_bg: .Some(poraui.ink(t.surface_secondary)),
             radius: 8.0, color: .Some(ui.Color.clear()), pad: ui.Insets.zero()
         })
-        v.button_box("action", caption, .Fill, .Fill, style, .PullRequests(.SetReviewDecision { value: value.clone() }))
+        v.button_box("action", caption, .Fill, .Fill, style, if allowed {Msg.PullRequests(.SetReviewDecision {value:value.clone()})} else {Msg.LockedDialog})
         let flags = ui.SELECTABLE | (if active { ui.SELECTED | ui.CHECKED } else { 0u8 }) | (if !allowed { ui.DISABLED } else { 0u8 })
         v.describe(flags, caption)
         v.row("radio-content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
@@ -253,13 +258,13 @@ pub fn pr_review_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, sm
     let total_drafts = if supported { pf.line_drafts.count(key) } else { 0u64 }
     let outdated = if total_drafts > current_drafts.len() { total_drafts - current_drafts.len() } else { 0u64 }
     let sends_drafts = supported && !current_drafts.is_empty()
-    let submitting = p.busy() || pf.review_actions.submitting
+    let submitting=s.review_submitting()
     let anchor=if small {ui.Rect.new(v.width()*0.5,v.height()-60.0,1.0,1.0)}
         else if s.review_popup.anchor.w>0.0 {s.review_popup.anchor}
         else {ui.Rect.new(v.width()-156.0,140.0,124.0,32.0)}
     let panel=poraui.Popover {anchor,placement:if small {.Top} else {.BottomEnd},
-        width:340.0,height:std.f32.min(v.height()-16.0,420.0),padding:14.0}
-    app_popover(s,mut v,"pullreq-review",t,panel,Msg.PullRequests(.ToggleReview)) {mut v=>
+        dismiss_outside:!submitting,width:340.0,height:std.f32.min(v.height()-16.0,420.0),padding:14.0}
+    app_popover(s,mut v,"pullreq-review",t,panel,if submitting {Msg.LockedDialog} else {Msg.PullRequests(.ToggleReview)}) {mut v=>
         poraui.text(mut v,"title",s.catalog.text("Finish your review"),t,poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD})
         v.scroll("form",ui.Box {max_h:std.f32.max(80.0,panel.height-108.0),gap:8.0}) {mut v=>
             if sends_drafts {

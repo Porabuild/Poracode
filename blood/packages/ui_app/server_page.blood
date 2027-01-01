@@ -158,7 +158,7 @@ pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
             if s.server_removal.is_none() && !s.server_page.write.active &&
                 s.server_page.server_by_id(s.connection,scope,server_id) is .Some(server) {
                 s.server_removal=.Some(ServerRemoval {
-                    scope:scope.clone(), id:server_id.clone(), name:server.name.clone(),
+                    scope:scope.clone(), server:move server, origin:if !s.side.focused.is_none() {s.side.focused} else if s.side.hot.is_none() {s.keys.focus} else {s.side.hot},
                     owner:state.CatalogAuthority.capture(s.connection), project:s.server_page.project_id.clone()
                 })
             }
@@ -166,7 +166,7 @@ pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
         .CancelDelete=>s.server_removal=.None
         .ConfirmDelete=>{
             let .Some(target)=s.server_removal.take() else {return}
-            if target.current(s) {let _=s.server_page.remove_server(mut s.connection,target.scope,target.id)}
+            if target.current(s) {let _=s.server_page.remove_server(mut s.connection,target.scope,target.server.id)}
         }
         .Toggle { scope, server_id, enabled } => { let _ = s.server_page.toggle_server(mut s.connection, scope, server_id, enabled) }
         .ToggleTool { scope, server_id, tool, enabled } => { let _ = s.server_page.toggle_tool(mut s.connection, scope, server_id, tool, enabled) }
@@ -259,8 +259,8 @@ pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
 
 pub struct ServerRemoval {
     scope:str
-    id:str
-    name:str
+    server:protocol.McpServer
+    origin:ui.Id
     project:str
     owner:state.CatalogAuthority
 }
@@ -268,12 +268,12 @@ pub struct ServerRemoval {
 fn ServerRemoval.current(r:ServerRemoval,s:Model) -> bool {
     r.owner.matches(s.connection) && s.connection.phase==.Live && s.server_page.active &&
         r.project==s.server_page.project_id && !s.server_page.write.active &&
-        s.server_page.server_by_id(s.connection,r.scope,r.id) is .Some(server) && server.name==r.name
+        s.server_page.server_by_id(s.connection,r.scope,r.server.id) is .Some(server) && server==r.server
 }
 
 fn server_removal_dialog(s:Model,mut v:ui.View<Msg>) {
     let .Some(r)=s.server_removal else {return}
-    let title=s.catalog.text("Delete {serverName}").to_owned().replace("{serverName}",r.name)
-    danger_confirmation(s,mut v,"delete-server",title,s.catalog.text("This cannot be undone.").to_owned(),
-        s.catalog.text("Delete").to_owned(),.ServerPage(.CancelDelete),.ServerPage(.ConfirmDelete))
+    let title=s.catalog.text("Delete {serverName}").to_owned().replace("{serverName}",r.server.name)
+    danger_confirmation(s,mut v,"delete-server",title,s.catalog.text("This cannot be undone."),
+        s.catalog.text("Delete"),.ServerPage(.CancelDelete),.ServerPage(.ConfirmDelete))
 }

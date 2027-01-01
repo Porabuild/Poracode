@@ -16,6 +16,18 @@ afterEach(() => {
 });
 
 describe("Modal base component", () => {
+  it("allows a compound close control to take its name from another element", () => {
+    renderWithI18n(
+      <Modal isOpen aria-label="Test" showCloseButton={false}>
+        <span id="dismiss-name">Dismiss example</span>
+        <Modal.CloseTrigger aria-labelledby="dismiss-name" />
+      </Modal>,
+    );
+    expect(screen.getByRole("button", { name: "Dismiss example" })).toHaveAttribute(
+      "aria-labelledby",
+      "dismiss-name",
+    );
+  });
   it("translates the default close button and preserves an explicit accessible name", async () => {
     await dynamicActivate("de");
     try {

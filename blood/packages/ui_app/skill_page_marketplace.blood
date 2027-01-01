@@ -11,7 +11,7 @@ priv fn sk_market_dialog(s:Model, mut v:ui.View<Msg>) {
     let target_label = state.skill_destination_label(p.target, p.platform)
     let body_h = std.f32.max(280.0, std.f32.min(v.height() * 0.75, 672.0))
     sk_modal(s, mut v, "skills-marketplace", "Skills marketplace", t, poraui.Panel { width:832.0, padding:24.0, gap:12.0, close_button:true }, .SkillPage(.MarketClose)) { mut v =>
-        let install_desc = s.catalog.text("Install managed skills into {targetLabel}.").to_owned().replace("{targetLabel}", target_label)
+        let install_desc = s.catalog.text("Install managed skills into {0}.").to_owned().replace("{0}", target_label)
         poraui.text(mut v,"description",install_desc,t,poraui.Text { size:12.0, muted:true, width:.Fill })
         v.row("controls", ui.Box { gap:12.0, align:.Center, w:.Fill }) { mut v =>
             sk_select(s, mut v, "source", "Skill marketplace source", kind_label, t, 224.0, 36.0, .SkillPage(.Picker { pick:.Some(.MarketKind) }))

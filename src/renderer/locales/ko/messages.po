@@ -573,10 +573,6 @@ msgstr "{0}개월 전"
 msgid "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again."
 msgstr "{agent}이(가) 인증에 성공했다고 보고했지만 Poracode에서 확인할 수 없습니다. {agent}을(를) 직접 구성한 후 다시 시도하세요."
 
-#: src/renderer/i18n/i18n.ts
-msgid "{agent}: {status}. Hover for status details."
-msgstr "{agent}: {status}. 마우스를 올리면 상태 세부 정보가 표시됩니다."
-
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {최대 # 에이전트} other {최대 # 에이전트}}"
@@ -685,13 +681,9 @@ msgstr "이번 주 서브에이전트 실행 {count, plural, one {#회} other {#
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "이번 주 워크플로 실행 {count, plural, one {#회} other {#회}}"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "{count} changed files"
 msgstr "변경된 파일 {count}개"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{count} devices"
-msgstr "기기 {count}대"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -810,10 +802,6 @@ msgstr "{label} 사용량 — 사용량 패널 열기"
 msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
 msgstr "{label}. {0}에서 가져오지 못했습니다. 앞섬 및 뒤처짐 수가 최신이 아닐 수 있습니다."
 
-#: src/renderer/i18n/i18n.ts
-msgid "{max} limit"
-msgstr "한도 {max}"
-
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "{maxLabel} 컨텍스트"
@@ -841,10 +829,6 @@ msgstr "{missingAuthLabel}에는 인증이 필요합니다."
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "{models} models"
 msgstr "모델 {models}개"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{months}mo ago"
-msgstr "{months}개월 전"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1035,10 +1019,6 @@ msgstr "{updateLabel}이 v{resolvedLatest}로 업데이트되었습니다."
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used} tokens"
 msgstr "{used} 토큰"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{used} used"
-msgstr "{used} 사용 중"
 
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used}/{budget} tokens"
@@ -1791,7 +1771,7 @@ msgstr "파일을 추가하거나 여기에 놓거나 이미지를 붙여넣으�
 msgid "Add folder"
 msgstr "폴더 추가"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add local line note"
 msgstr "줄에 로컬 메모 추가"
 
@@ -1812,7 +1792,7 @@ msgstr "모델 추가"
 msgid "Add model…"
 msgstr "모델 추가…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add note"
 msgstr "메모 추가"
 
@@ -4157,7 +4137,7 @@ msgstr "파일 선택…"
 msgid "Choose import destination"
 msgstr "가져오기 대상 선택"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Choose option"
 msgstr "옵션 선택"
 
@@ -5552,11 +5532,11 @@ msgstr "쿠키"
 msgid "Copied"
 msgstr "복사됨"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied link"
 msgstr "링크 복사됨"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied number"
 msgstr "번호 복사됨"
 
@@ -5801,10 +5781,6 @@ msgstr "풀 리퀘스트를 연결할 수 없습니다."
 msgid "Could not load pull requests for {0}."
 msgstr "{0}의 풀 리퀘스트를 불러올 수 없습니다."
 
-#: src/renderer/i18n/i18n.ts
-msgid "Could not load pull requests for {project}."
-msgstr "{project}의 풀 리퀘스트를 불러올 수 없습니다."
-
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests."
 msgstr "풀 리퀘스트를 불러올 수 없습니다."
@@ -5938,7 +5914,7 @@ msgstr "{0}을(를) 설치할 수 없습니다."
 msgid "Couldn't list repositories."
 msgstr "저장소를 나열할 수 없습니다."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't load branches."
 msgstr "브랜치를 불러오지 못했습니다."
 
@@ -6002,7 +5978,7 @@ msgstr "브랜치를 읽을 수 없습니다."
 msgid "Couldn't save memory."
 msgstr "메모리를 저장하지 못했습니다."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't save project notes."
 msgstr "프로젝트 메모를 저장하지 못했습니다."
 
@@ -6562,7 +6538,7 @@ msgstr "디버그 크루"
 msgid "Decline"
 msgstr "거절"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Decrease"
 msgstr "줄이기"
 
@@ -7152,7 +7128,7 @@ msgstr "입력하는 대신 프롬프트를 받아쓰세요"
 msgid "Dictation preview"
 msgstr "받아쓰기 미리보기"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff"
 msgstr "차이점"
 
@@ -7161,7 +7137,7 @@ msgstr "차이점"
 msgid "Diff options"
 msgstr "diff 옵션"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff stats unavailable — retrying"
 msgstr "변경 통계를 사용할 수 없어 재시도 중"
 
@@ -8075,7 +8051,7 @@ msgstr "유효한 절대 프로젝트 경로를 입력하세요."
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "유효한 HTTP 또는 HTTPS URL을 입력하세요."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Enter a valid name."
 msgstr "올바른 이름을 입력하세요."
 
@@ -8199,7 +8175,7 @@ msgstr "오류"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "예상 완료 {endTimeText} (약 {remainingText} 남음)"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimate completion"
 msgstr "완료 시간 예상"
 
@@ -8220,11 +8196,11 @@ msgstr "정가 기준 추정치입니다. 일부 사용량은 가격 정보가 �
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "추정치는 저장된 날짜별 100만 토큰당 USD API 정가를 적용하며 구독, 할인, 도구 및 세금은 제외됩니다."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimating…"
 msgstr "예상 중…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "ETA"
 msgstr "완료 예정"
 
@@ -9144,11 +9120,11 @@ msgstr "폴더 이름"
 msgid "Folder not found"
 msgstr "폴더를 찾을 수 없음"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path"
 msgstr "폴더 경로"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path on the project's machine"
 msgstr "프로젝트 컴퓨터의 폴더 경로"
 
@@ -9429,7 +9405,7 @@ msgstr "Gemini는 GEMINI_CLI_HOME을 아래 디렉터리로 설정하여 이 프
 msgid "General"
 msgstr "일반"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Generate"
 msgstr "생성"
 
@@ -9558,7 +9534,7 @@ msgstr "GitHub 스타"
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "GitHub 요청 한도에 도달했습니다. 나중에 다시 시도하세요."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
 msgstr "기본 프로젝트에서 각각의 새 작업 트리로 복사할 Gitignored 파일입니다. Gitignore 스타일 패턴, 한 줄에 하나씩(예: .env.*)"
 
@@ -10517,7 +10493,7 @@ msgstr "완성되지 않은 HTML 블록입니다. 소스만 표시합니다."
 msgid "Incomplete visual block. Showing source only."
 msgstr "시각화 블록이 완성되지 않았습니다. 소스만 표시합니다."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Increase"
 msgstr "늘리기"
 
@@ -10737,10 +10713,6 @@ msgstr "{environment}에 Grok Build SDK 설치"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Install managed skills into {0}."
 msgstr "관리형 스킬을 {0}에 설치합니다."
-
-#: src/renderer/i18n/i18n.ts
-msgid "Install managed skills into {targetLabel}."
-msgstr "관리되는 스킬을 {targetLabel}에 설치합니다."
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
@@ -10986,7 +10958,7 @@ msgstr "작업"
 msgid "JSON"
 msgstr "JSON"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Judge with AI"
 msgstr "AI로 평가"
 
@@ -11990,7 +11962,7 @@ msgstr "모든 작업 태그가 일치하면 수동 경로가 학습된 라우�
 msgid "Mark {0} done"
 msgstr "{0} 완료로 표시"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Mark {0} viewed"
 msgstr "{0} 확인 완료로 표시"
 
@@ -12459,7 +12431,7 @@ msgstr "실험 우승자를 {sourceBranch}에 병합했습니다."
 msgid "Merging is blocked"
 msgstr "병합이 차단되었습니다."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Merging winner…"
 msgstr "승자 병합 중…"
 
@@ -13892,7 +13864,7 @@ msgstr "아직 결과가 없습니다."
 msgid "No retries"
 msgstr "재시도 없음"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No review guide yet."
 msgstr "아직 리뷰 가이드가 없습니다."
 
@@ -13960,7 +13932,7 @@ msgstr "음성이 감지되지 않았습니다."
 msgid "No staged changes"
 msgstr "단계적 변경 없음"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No state changes"
 msgstr "상태 변경 없음"
 
@@ -14016,7 +13988,7 @@ msgstr "보고된 창 없음"
 msgid "No workflow runs found."
 msgstr "워크플로 실행을 찾을 수 없습니다."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No workspace metadata."
 msgstr "워크스페이스 메타데이터가 없습니다."
 
@@ -15585,7 +15557,7 @@ msgstr "플러그인"
 msgid "Plugin folder"
 msgstr "플러그인 폴더"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Plugin name"
 msgstr "플러그인 이름"
 
@@ -15847,7 +15819,7 @@ msgstr "PR 검사"
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "PR 데이터를 사용할 수 없습니다. 캐시된 결과가 오래되었을 수 있습니다."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "PR number or URL"
 msgstr "PR 번호 또는 URL"
 
@@ -16958,7 +16930,7 @@ msgstr "{0} 인증 상태를 새로 고치는 중입니다."
 msgid "Refreshing {env} {0} authentication status."
 msgstr "{env} {0} 인증 상태를 새로 고치는 중입니다."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Refreshing…"
 msgstr "새로고침 중…"
 
@@ -18121,7 +18093,7 @@ msgstr "리뷰 가이드"
 msgid "Review guide instructions"
 msgstr "검토 가이드 지침"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review guides require a scoped forge connection."
 msgstr "리뷰 가이드에는 적절한 권한이 있는 저장소 서비스 연결이 필요합니다."
 
@@ -18168,7 +18140,7 @@ msgstr "리뷰 필요"
 msgid "Review submitted"
 msgstr "리뷰를 제출했습니다"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review thread"
 msgstr "리뷰 스레드"
 
@@ -18433,7 +18405,7 @@ msgstr "지금 실행 중"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "작업 트리가 제거되기 전에 실행됩니다(예: <0>rm -rf node_modules</0>)."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
 msgstr "작업 트리가 제거되기 전에 실행됩니다(예: rm -rf node_modules)."
 
@@ -18441,7 +18413,7 @@ msgstr "작업 트리가 제거되기 전에 실행됩니다(예: rm -rf node_mo
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "새 작업 트리가 생성된 후 터미널에서 실행됩니다(예: <0>pnpm install</0>)."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
 msgstr "새 작업 트리가 생성된 후 터미널에서 실행됩니다(예: pnpm install)."
 
@@ -19202,7 +19174,7 @@ msgstr "보내기"
 msgid "Send a message..."
 msgstr "메시지 보내기..."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Send error reports to Sentry."
 msgstr "오류 보고서를 Sentry에 전송합니다."
 
@@ -20563,7 +20535,7 @@ msgstr "상태 업데이트는 CLI 후크 플러그인에서 제공됩니다."
 msgid "Status:"
 msgstr "상태:"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Status: {status}"
 msgstr "상태: {status}"
 
@@ -21009,7 +20981,7 @@ msgstr "동기화 옵션"
 msgid "Sync right panel to active thread"
 msgstr "오른쪽 패널을 활성 스레드와 동기화"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Sync viewed files"
 msgstr "확인한 파일 동기화"
 
@@ -21782,6 +21754,10 @@ msgstr "연필 끄기 아이콘은 파일을 편집하지 말라는 지시를 �
 msgid "The profile this profile shared a login with ({ownerName}) no longer exists or is not usable. Pick another owner or switch the login source — nothing is lost until you save."
 msgstr "이 프로필이 로그인을 공유하던 프로필({ownerName})이 더 이상 존재하지 않거나 사용할 수 없습니다. 다른 소유자를 선택하거나 로그인 소스를 변경하세요 — 저장하기 전까지는 아무것도 잃지 않습니다."
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "The project changed. Review it before removing it."
+msgstr "프로젝트가 변경되었습니다. 제거하기 전에 확인하세요."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The project moved or was removed before the thread could launch. Review the project and try again."
 msgstr "스레드가 시작되기 전에 프로젝트가 이동되거나 삭제되었습니다. 프로젝트를 확인하고 다시 시도하세요."
@@ -22196,10 +22172,6 @@ msgstr "이 브랜치는 이미 저장소에서 체크아웃되어 있습니다"
 msgid "This branch is behind {0}."
 msgstr "이 브랜치는 {0}보다 뒤처져 있습니다."
 
-#: src/renderer/i18n/i18n.ts
-msgid "This branch is behind {baseBranch}."
-msgstr "이 브랜치는 {baseBranch}보다 뒤처져 있습니다."
-
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
 msgstr "이 빌드에는 잠금 상태 컴퓨터 사용 설치 프로그램이 포함되어 있지 않습니다."
@@ -22508,6 +22480,10 @@ msgstr "자동화와 저장된 모든 실행 결과가 삭제됩니다."
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "This removes the environment from the host. The server's child workspace is not deleted."
 msgstr "호스트에서 환경이 제거됩니다. 서버의 자식 작업 공간은 삭제되지 않습니다."
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "This removes the project from Poracode."
+msgstr "Poracode에서 프로젝트를 제거합니다."
 
 #. placeholder {0}: pendingDelete?.origin
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
@@ -23749,7 +23725,7 @@ msgstr "고정 해제"
 msgid "Unpin workflow"
 msgstr "워크플로 고정 해제"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Unplaced review notes"
 msgstr "위치가 지정되지 않은 리뷰 메모"
 
@@ -24232,7 +24208,7 @@ msgstr "감지된 세션을 사용하시겠습니까?"
 msgid "Use Devin's main account"
 msgstr "Devin의 기본 계정 사용"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Use global"
 msgstr "전역 설정 사용"
 
@@ -24465,7 +24441,7 @@ msgstr "렌더링 보기"
 msgid "View result for {name}"
 msgstr "{name} 결과 보기"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "View results"
 msgstr "결과 보기"
 
@@ -24907,7 +24883,7 @@ msgstr "{elapsed} 동안 작업함"
 msgid "Workflow"
 msgstr "워크플로"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Workflow actions"
 msgstr "워크플로 작업"
 

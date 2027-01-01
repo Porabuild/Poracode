@@ -199,6 +199,7 @@ pub fn Model.terminal_key_is_tab_shortcut(s: Model, key: ui.KeyIn, mods: ui.Mods
 
 priv fn command(s: Model, name: str, id: ui.Id) -> Option<Msg> {
     if name=="palette.open" {return .Some(.Navigate(.Search))}
+    if name=="settings.open" {return .Some(.Settings)}
     if name=="quick-composer.toggle" && s.surface==.Desktop {return .Some(.Quick(.Toggle))}
     if name=="tab.next" || name=="tab.previous" {
         let next = name == "tab.next"
@@ -237,7 +238,6 @@ priv fn command(s: Model, name: str, id: ui.Id) -> Option<Msg> {
         return .None
     }
     match name {
-        "settings.open" => .Some(.Settings)
         "find.open" => .Some(.Find(.Open))
         "composer.start-dictation"=>if s.voice_can_toggle() && s.voice.failure.is_empty() {
             .Some(.Voice(.Toggle))

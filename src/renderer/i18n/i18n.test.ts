@@ -49,9 +49,9 @@ describe("bootstrapAppLocaleFromCache", () => {
 
 it("loads every Blood-only message in every locale", async () => {
   const { SUPPORTED_LOCALES } = await import("@/shared/locale");
-  const { bloodMessages } = await import("./i18n");
+  const { bloodMessages } = await import("./bloodMessages");
   try {
-    expect(bloodMessages).toHaveLength(48);
+    expect(bloodMessages).toHaveLength(40);
     for (const locale of SUPPORTED_LOCALES) {
       await dynamicActivate(locale);
       expect(document.documentElement.lang).toBe(locale);

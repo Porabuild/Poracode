@@ -64,3 +64,28 @@ pub fn modal_toolbar(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:poraui.
         }
     }
 }
+
+fn danger_confirmation(s:Model,mut v:ui.View<Msg>,key:str,title:view str,body:view str,confirm:view str,
+    close:Msg,submit:Msg,confirm_key:str="delete") {
+    let t=page_theme(s)
+    let panel=poraui.Panel {width:440.0,header_icon:.Some(.CircleAlert),close_button:false,dismiss_outside:true}
+    modal_tone(s,mut v,key,title,t,panel,.Danger,close.clone()) {mut v=>
+        poraui.text(mut v,"message",body,t,poraui.Text {size:14.0,line_height:20.0,muted:true,width:.Fill})
+        v.row("actions",ui.Box {justify:.End,gap:8.0}) {mut v=>
+            dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Ghost},close.clone())
+            dialog_button(s,mut v,confirm_key,confirm,t,poraui.Button {variant:.Danger},submit.clone())
+        }
+    }
+}
+
+// UPSTREAM(bloodheroui/modal-focus): the fading layer rejects field focus on the opening frame.
+fn immediate_modal_input(mut v:ui.View<Msg>,key:str) {
+    // A zero-opacity layer cannot accept input on its first frame. Keep the
+    // scrim transition, but make the query a live field on the opening frame.
+    if v.decl.find(v.scope_id().child(key)) is .Some(index) {
+        let i=index.to_u64()
+        let style=v.decl.styles[v.decl.style[i].to_u64()]
+        style.fade_enter=false
+        v.decl.style[i]=v.decl.intern_style(index,style)
+    }
+}

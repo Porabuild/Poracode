@@ -24,6 +24,7 @@ impl ui.App<Msg> for Model {
         if s.connection.phase == .Live || s.connection.revision > 0 {
             v.stack("surface", ui.Box { h: .Fill }) { mut v =>
                 workspace(s, mut v)
+                if s.navigation.menu==.Search {search_palette(s,mut v,page_theme(s))}
                 if s.server_removal.is_some() {server_removal_dialog(s,mut v)}
                 find_bar_layer(s, mut v)
                 image_viewer_overlay(s, mut v)
@@ -344,7 +345,12 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SkillPage(event)=>s.skill_page_action(event)
         .MemoryPage(event)=>s.memory_page_action(mut cmds,event)
-        .ServerPage(event)=>s.server_page_action(event)
+        .ServerPage(event)=>{
+            if event is .CancelDelete && s.server_removal is .Some(target) && !target.origin.is_none() {
+                cmds.focus(target.origin)
+            }
+            s.server_page_action(event)
+        }
         .CrewMenu(event)=>s.crew_menu_event(event,mut cmds)
         .CrewPage(action)=>{
             if action is .NewMenuClose {cmds.focus(crew_template_trigger())}
@@ -394,6 +400,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .PullRequests(event) => {
+            if (event is .ToggleReview | .SetReviewDecision {..} | .SetReviewBody {..} | .SubmitReview) && s.review_submitting() {return}
             if event is .ToggleReview {s.toggle_review_popup(mut cmds)}
             else {s.pullreq_action(event)}
         }
@@ -529,6 +536,12 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ProjectFolder(action)=>s.create_folder_action(action)
         .Dismiss => {
+            if s.navigation.menu==.Search {
+                let origin=s.search_ui.origin
+                s.close_navigation()
+                if !origin.is_none() {cmds.focus(origin)}
+                return
+            }
             s.checkout.menu=false
             if s.add_project {s.close_create_menu();return}
             s.git.dialog = .Closed

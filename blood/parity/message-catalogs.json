@@ -1,85 +1,85 @@
 {
   "formatVersion": 1,
-  "keys": 5568,
-  "keyHash": "2edcc5b66b25183216582be45ee4a6465c36a47965b1315c1ebac1092c5a513a",
+  "keys": 5562,
+  "keyHash": "a014b444a68ae470e0be9ae20932d98018aa561c150dd2828784917526906587",
   "locales": {
     "en": {
       "source": "src/renderer/locales/en/messages.po",
-      "keys": 5568,
-      "bytes": 389605,
-      "sha256": "fda9ce60750ab2890fd0c00d9ee36d2952790c10e702f1d8733c781898be992b"
+      "keys": 5562,
+      "bytes": 389317,
+      "sha256": "bdb982efb4b3e56aa4d26fbbac1f6dab0fceca64f5478c2f9ba4ac9acf71bd45"
     },
     "es": {
       "source": "src/renderer/locales/es/messages.po",
-      "keys": 5568,
-      "bytes": 430267,
-      "sha256": "cba79daa2d6d4b1d487228cff54ac51c71fc19ff05a18575f542e61ace3ef0ab"
+      "keys": 5562,
+      "bytes": 429899,
+      "sha256": "444e74cafde1c330e81591101d03465c82ae858c9acc2a713b477d407ed03474"
     },
     "ru": {
       "source": "src/renderer/locales/ru/messages.po",
-      "keys": 5568,
-      "bytes": 571129,
-      "sha256": "ac83294ae94f787fe663396e45cec21e0c6fc16a68913dbd8de7932e1523d935"
+      "keys": 5562,
+      "bytes": 570689,
+      "sha256": "aff168100d06f838bbfd8162dedd48601e7d8d85d9ab4e17843bdc10103f21dc"
     },
     "uk": {
       "source": "src/renderer/locales/uk/messages.po",
-      "keys": 5568,
-      "bytes": 566955,
-      "sha256": "4f3e9bfbef04efab2c2523583f21517be194e126a027e5c233f8200535fad68e"
+      "keys": 5562,
+      "bytes": 566522,
+      "sha256": "221692644975201d034c09c04e015b5c6d7090c32c4e7a3c8b3eead252a7d8b0"
     },
     "zh-CN": {
       "source": "src/renderer/locales/zh-CN/messages.po",
-      "keys": 5568,
-      "bytes": 387056,
-      "sha256": "0ea7debcfe209f24fb1f678c5852627aeb08475ca6549a228a284f3d4792c00b"
+      "keys": 5562,
+      "bytes": 386749,
+      "sha256": "31b086c2cea98436976b366e435ecf0d4578f893dac9c2e25a561b1fc3bba359"
     },
     "ja": {
       "source": "src/renderer/locales/ja/messages.po",
-      "keys": 5568,
-      "bytes": 493568,
-      "sha256": "5cfa47159f532d183f58b7f8648dce8bbc815a6be64b2c41663f74ef1c357eef"
+      "keys": 5562,
+      "bytes": 493182,
+      "sha256": "ca58a28d11bba07d4ce39894d3fde551e8e214ceb63a2617c931e5a4b1dea0d0"
     },
     "pt-BR": {
       "source": "src/renderer/locales/pt-BR/messages.po",
-      "keys": 5568,
-      "bytes": 428164,
-      "sha256": "3179a02f8b416ac283f6c7d59183b459b3f7e63d217aa0518986d17d448256e6"
+      "keys": 5562,
+      "bytes": 427802,
+      "sha256": "264ef572f9b2ec51884bbb9f87196d9e1df6b48b0c6fd2757def7b93c4876a49"
     },
     "de": {
       "source": "src/renderer/locales/de/messages.po",
-      "keys": 5568,
-      "bytes": 437136,
-      "sha256": "67a93bae22ed02e8058f2b5004ffafdf3df6b47a74eaa46a3f3a0a1cc75b38a7"
+      "keys": 5562,
+      "bytes": 436815,
+      "sha256": "550697d30dd3e2a111711e1fb9c8234837317a1a3f7dd42dc5ae9a19e83066f5"
     },
     "fr": {
       "source": "src/renderer/locales/fr/messages.po",
-      "keys": 5568,
-      "bytes": 446813,
-      "sha256": "d71f74333920ec7e08da5b09db95a3e8f98b35bbd7e797d210fe7df21f32bee9"
+      "keys": 5562,
+      "bytes": 446456,
+      "sha256": "970f001ca98b5ba7be1797c0e88530e5f806b8c244e7d50d448c062c5a75fb99"
     },
     "ko": {
       "source": "src/renderer/locales/ko/messages.po",
-      "keys": 5568,
-      "bytes": 447645,
-      "sha256": "5ba967f58cb4ecf6cd044fbc89385e7eee55dc5b11f6b6f98253acda928acf24"
+      "keys": 5562,
+      "bytes": 447284,
+      "sha256": "c47ca251b7faf82fcc1badc6f62657a86608a391fd5bae3115fa7f95478f6ec0"
     },
     "pl": {
       "source": "src/renderer/locales/pl/messages.po",
-      "keys": 5568,
-      "bytes": 432237,
-      "sha256": "e9165492ef81409ed3bacc004cdaea72b2d2e91395e3294ca7e9b79e2025b60e"
+      "keys": 5562,
+      "bytes": 431879,
+      "sha256": "4105f05d68a3d12bc41de63fba0501fdea3c72e90f75fd03305517171bb051b3"
     },
     "vi": {
       "source": "src/renderer/locales/vi/messages.po",
-      "keys": 5568,
-      "bytes": 463737,
-      "sha256": "b645044a350d65bd9921bbfcb7a030c0baf92922af6b4facf4e1280cefe2ca12"
+      "keys": 5562,
+      "bytes": 463354,
+      "sha256": "b6e703bc00363f525512df17db34c56fa8e6010b9c582f70749a2c067b724383"
     },
     "tr": {
       "source": "src/renderer/locales/tr/messages.po",
-      "keys": 5568,
-      "bytes": 429334,
-      "sha256": "1e0904963d875185ff2a85bc1e812860c726c7c532d84ced91d7a62a8b39ae0c"
+      "keys": 5562,
+      "bytes": 429003,
+      "sha256": "ba8ce7b650f51ed41b69545d705fba7e2d804c97357554a38aa97fc57e885bde"
     }
   }
 }

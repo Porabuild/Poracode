@@ -1,6 +1,8 @@
 import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { EmptyState } from "@/renderer/components/common/EmptyState";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "@/renderer/i18n/i18n";
 import { useRef, useState, type ReactNode } from "react";
 import { Tooltip, toast } from "@heroui/react";
 import { Input } from "@/renderer/components/common/Input";
@@ -135,7 +137,10 @@ async function removeConfirmedServer(source: McpServerSource, confirmed: McpServ
   const sink = listSink(source);
   const servers = await readCurrentServers(sink);
   const match = servers.find((server) => server.id === confirmed.id);
-  if (!match || serverDefinition(match) !== serverDefinition(confirmed)) return;
+  if (!match) return;
+  if (serverDefinition(match) !== serverDefinition(confirmed)) {
+    throw new Error(i18n._(msg`Provider settings changed. Reload before saving.`));
+  }
   await removeServerRow({ servers, saveServers: sink.saveServers }, confirmed.id);
 }
 
@@ -185,17 +190,25 @@ export function McpServersManager(props: {
     server: McpServer;
     remote: boolean;
   }>();
+  const sourceToDelete = deleting && props.sources[deleting.scope];
+  const currentServer = sourceToDelete?.servers.find((row) => row.id === deleting?.server.id);
   const serverName = deleting?.server.name;
-  const confirmDelete = () => {
-    if (!deleting) return;
+  // A list refresh or a scope change invalidates consent immediately.
+  if (
+    deleting &&
+    (!currentServer ||
+      sourceToDelete?.projectId !== deleting.projectId ||
+      Boolean(remote) !== deleting.remote ||
+      serverDefinition(currentServer) !== serverDefinition(deleting.server))
+  ) {
     setDeleting(undefined);
-    const source = props.sources[deleting.scope];
-    if (!source || source.projectId !== deleting.projectId || !!remote !== deleting.remote) return;
-    const current = source.servers.find((row) => row.id === deleting.server.id);
-    if (!current || serverDefinition(current) !== serverDefinition(deleting.server)) return;
+  }
+  const confirmDelete = () => {
+    if (!deleting || !sourceToDelete) return;
+    setDeleting(undefined);
     const request = remote
-      ? remote.remove(source.projectId, current.id)
-      : removeConfirmedServer(source, current);
+      ? remote.remove(sourceToDelete.projectId, deleting.server.id)
+      : removeConfirmedServer(sourceToDelete, deleting.server);
     void request.catch(reportMutationError);
   };
   const userOauth = useMcpServerOauth(undefined, !remote);

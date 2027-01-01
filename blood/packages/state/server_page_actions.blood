@@ -11,9 +11,9 @@ pub fn ServerPage.toggle_server(mut p: ServerPage, mut c: Connection, scope: str
 
 pub fn ServerPage.remove_server(mut p: ServerPage, mut c: Connection, scope: str, server_id: str) -> bool {
     if p.write.active { return false }
-    let .Some(_) = server_page_find(server_page_existing_for(p, c, scope), server_id) else { return false }
+    let .Some(server) = server_page_find(server_page_existing_for(p, c, scope), server_id) else { return false }
     server_page_start_write(mut p, mut c, ServerWriteIntent {
-        kind: "remove", scope: scope.clone(), server_id: server_id.clone()
+        kind: "remove", scope: scope.clone(), server_id: server_id.clone(),confirmed_removal:.Some(move server)
     }, false, false, false, false, false, [], "")
 }
 
@@ -54,6 +54,7 @@ priv fn server_page_start_write(mut p: ServerPage, mut c: Connection, intent: Se
         else {try c.request_json("mcp-settings-command", Command {body:body.clone()})}
     let .Some(token) = token_opt else { p.write_error = "permission-denied"; return false }
     p.write = ServerWriteState {
+        confirmed_removal:intent.confirmed_removal.clone(),
         checking,tool:intent.tool.clone(),enable_tool:intent.enable_tool,
         edit_body:if checking && is_editor {body.clone()} else {""},
         active: true, token: token, epoch: p.epoch, host: p.host.clone(), kind: intent.kind.clone(), scope: intent.scope.clone()

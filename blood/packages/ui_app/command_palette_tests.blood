@@ -76,7 +76,7 @@ test "Wave 7U3 cancel or stale project consent never reaches the host" {
             }
             _=>{
                 assert h.model.connection.workspace.projects[0].name=="Fixture Project"
-                assert h.model.group_removal.members.len()==4
+                assert h.model.group_removal.project_ids.len()==4
                 assert h.model.connection.phase==.Live && !h.model.connection.awaiting_baseline()
                 assert h.model.project_removal_current(id)
                 assert h.click("$path/delete/action")
@@ -174,4 +174,102 @@ test "Wave 7U3 keyboard dismissal leaves the underlying draft intact" {
     h.redraw()
     assert h.model.navigation.menu==.Closed && h.model.navigation.query.is_empty()
     assert h.model.composer.current.doc.value().is_empty()
+}
+
+test "R4 search mounts above Settings and fullscreen files, returns focus and routes a result" {
+    for settings in [false,true] {
+        let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+        model.keys=ShortcutMap.defaults("darwin")
+        model.connection.scopes=protocol.ALL_SCOPES
+        if settings {model.open_options("general",true)}
+        else {model.open_editor("README.md",.Fullscreen)}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.redraw()
+        if !settings {assert h.model.explorer.session.active() && h.model.explorer.session.tabs.overlay==.Fullscreen}
+        h.input(.Key {key:.Tab,mods:ui.Mods {}})
+        h.redraw()
+        h.model.track_controls(h.scene)
+        let origin=h.scene.focused()
+        assert !origin.is_none()
+        for escape in [true,false] {
+            h.input(.Key {key:.Char(107),mods:ui.Mods {cmd:true}})
+            h.redraw()
+            assert h.model.navigation.menu==.Search
+            assert h.scene.focused()==search_query_id()
+            if escape {
+                h.input(.Key {key:.Escape,mods:ui.Mods {}})
+                h.redraw()
+                let _=h.settle(120)
+                h.redraw()
+                assert h.scene.focused()==origin
+            } else {
+                h.input(.Commit {text:"Open Settings"})
+                h.redraw()
+                h.input(.Key {key:.Enter,mods:ui.Mods {}})
+                h.redraw()
+                assert h.model.page==.Settings
+            }
+            assert h.model.navigation.menu==.Closed
+        }
+    }
+}
+
+test "R4 a saved message waits for destination history and lands without an unavailable toast" {
+    let m=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
+    m.page=.Conversation
+    m.connection.timeline=state.Timeline.new("previous","")
+    m.prompt_rail.thread_id="previous"
+    let cmds=ui.Cmds.new<Msg>()
+    let id=m.connection.workspace.threads[0].id.clone()
+    let item="item-fixture-assistant"
+    m.open_search_palette("test")
+    m.search_ui.rows=[PaletteResult {section:"Messages",key:"saved",label:"Fixture response",destination:id.clone(),detail:item.clone(),icon:.MessageSquare}]
+    m.search_palette_event(.Enter,mut cmds)
+    assert m.connection.timeline.thread==id && m.connection.timeline.loading
+    m.reconcile_prompt_rail()
+    assert m.prompt_rail.toast_text.is_empty() && m.prompt_rail.jump.unavailable_count==0
+    assert m.navigation.search_jump.target.is_some()
+    let _=m.connection.take()
+    let .Some(read)=m.connection.take() else {assert false;return}
+    assert read.operation=="thread-history"
+    let history=provide {std.sys.Host} {std.sys.Fs.read_text("../protocol/remote/v3/fixtures/thread-history.json")?}
+    assert m.connection.accept(read,200,history,"")
+    m.reconcile()
+    assert m.navigation.search_jump.target.is_none()
+    assert m.prompt_rail.jump.stage==.Landing && m.prompt_rail.jump.target_id==item
+    assert m.prompt_rail.toast_text.is_empty()
+}
+
+test "R4 palette keeps loaded results across filters, matches setting terms and clears on host switch" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    let cmds=ui.Cmds.new<Msg>()
+    m.open_search_palette("test")
+    assert !m.search_ui.commands.is_empty()
+    m.search_input("  settings    spacing ",mut cmds)
+    assert m.search_ui.rows.any {row=>row.label=="UI density"}
+    m.search_input("readme",mut cmds)
+    m.navigation.file_search.entries=[state.FileSearchEntry {name:"README.md",path:"README.md"}]
+    m.search_palette_event(.Category {name:"Files"},mut cmds)
+    assert m.search_ui.rows.any {row=>row.section=="Files" && row.label=="README.md"}
+    m.search_palette_event(.Category {name:"All"},mut cmds)
+    m.navigation.conversation_search.hosts[0].entries=[state.ConversationSearchHit {
+        thread_id:m.connection.workspace.threads[0].id.clone(),item_id:"readme",excerpt:"Readme"
+    }]
+    m.search_palette_event(.Category {name:"Messages"},mut cmds)
+    assert m.search_ui.rows.any {row=>row.section=="Messages" && row.label=="Readme"}
+    m.connection.host_id="replacement"
+    m.reconcile()
+    assert m.search_ui.rows.is_empty() && m.search_ui.commands.is_empty() && m.navigation.menu==.Closed
+}
+
+test "R4 selecting a file reveals the fullscreen editor from Settings" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.open_options("general",true)
+    let cmds=ui.Cmds.new<Msg>()
+    m.open_search_palette("test")
+    m.search_input("README",mut cmds)
+    m.search_ui.rows=[PaletteResult {section:"Files",key:"file",label:"README.md",destination:"README.md",icon:.File}]
+    m.search_palette_event(.Enter,mut cmds)
+    assert m.page!=.Settings && m.explorer.session.active() && m.explorer.session.tabs.overlay==.Fullscreen
 }

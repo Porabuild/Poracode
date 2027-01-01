@@ -1,5 +1,6 @@
 import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { dynamicActivate } from "@/renderer/i18n/i18n";
 import type { ThreadPresentationMode } from "@/shared/contracts";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { PresentationModeTabs } from "./PresentationModeTabs";
@@ -23,6 +24,29 @@ function renderTabs(overrides: {
 }
 
 describe("PresentationModeTabs", () => {
+  it.each([
+    ["ja", "チャット", "CLI"],
+    ["vi", "Trò chuyện", "CLI"],
+    ["pl", "Czat", "interfejs wiersza polecenia"],
+  ] as const)("sizes each %s label independently", async (locale, chat, cli) => {
+    await dynamicActivate(locale);
+    try {
+      const wide = renderTabs({});
+      expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([chat, cli]);
+      expect(screen.getByRole("tablist")).toHaveClass(
+        "whitespace-nowrap",
+        "[&_[data-tab-id]]:flex-auto",
+        "[&_[data-tab-id]]:min-w-[68px]",
+      );
+      for (const tab of screen.getAllByRole("tab")) expect(tab).not.toHaveClass("flex-1");
+      wide.unmount();
+      const small = renderTabs({ compact: true, presentationMode: "terminal" });
+      expect(screen.getByText(cli)).toHaveClass("whitespace-nowrap");
+      small.unmount();
+    } finally {
+      await dynamicActivate("en");
+    }
+  });
   it("renders the wide two-tab switcher in the regular layout", () => {
     renderTabs({});
 

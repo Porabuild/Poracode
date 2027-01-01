@@ -207,7 +207,7 @@ msgstr "{0, plural, one {hedef} other {hedef}}"
 #. placeholder {0}: members.size
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 msgid "{0, plural, one {This permanently deletes # thread.} other {This permanently deletes # threads.}}"
-msgstr "{0, plural, one {# sohbet kalıcı olarak silinir.} other {# sohbet kalıcı olarak silinir.}}"
+msgstr "{0, plural, one {# konu kalıcı olarak silinir.} other {# konu kalıcı olarak silinir.}}"
 
 #. placeholder {0}: props.checkpointGuard.sharedThreadCount
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
@@ -573,10 +573,6 @@ msgstr "{0} ay önce"
 msgid "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again."
 msgstr "{agent}, kimlik doğrulamanın başarılı olduğunu bildirdi ancak Poracode bunu doğrulayamadı. {agent} aracısını doğrudan yapılandırıp yeniden deneyin."
 
-#: src/renderer/i18n/i18n.ts
-msgid "{agent}: {status}. Hover for status details."
-msgstr "{agent}: {status}. Durum ayrıntıları için üzerine gelin."
-
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {en fazla # aracı} other {en fazla # aracı}}"
@@ -685,13 +681,9 @@ msgstr "Bu hafta {count, plural, one {# alt ajan çalıştırması} other {# alt
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "Bu hafta {count, plural, one {# workflow çalıştırması} other {# workflow çalıştırması}}"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "{count} changed files"
 msgstr "Değişen dosya sayısı: {count}"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{count} devices"
-msgstr "{count} cihaz"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -810,10 +802,6 @@ msgstr "{label} kullanımı — kullanım panelini aç"
 msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
 msgstr "{label}. {0} uzak deposundan getirilemedi; ileride ve geride sayıları güncel olmayabilir."
 
-#: src/renderer/i18n/i18n.ts
-msgid "{max} limit"
-msgstr "Sınır: {max}"
-
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "{maxLabel} bağlam"
@@ -841,10 +829,6 @@ msgstr "{missingAuthLabel} kimlik doğrulaması gerektiriyor."
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "{models} models"
 msgstr "{models} model"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{months}mo ago"
-msgstr "{months} ay önce"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1035,10 +1019,6 @@ msgstr "{updateLabel} v{resolvedLatest} sürümüne güncellendi."
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used} tokens"
 msgstr "{used} jeton"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{used} used"
-msgstr "{used} kullanıldı"
 
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used}/{budget} tokens"
@@ -1791,7 +1771,7 @@ msgstr "Dosya ekleyin, buraya bırakın veya bir görsel yapıştırın"
 msgid "Add folder"
 msgstr "Klasör ekle"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add local line note"
 msgstr "Satıra yerel not ekle"
 
@@ -1812,7 +1792,7 @@ msgstr "Model ekle"
 msgid "Add model…"
 msgstr "Model ekle…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add note"
 msgstr "Not ekle"
 
@@ -4157,7 +4137,7 @@ msgstr "Dosya seç…"
 msgid "Choose import destination"
 msgstr "İçe aktarma hedefini seç"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Choose option"
 msgstr "Seçenek belirle"
 
@@ -5552,11 +5532,11 @@ msgstr "Çerezler"
 msgid "Copied"
 msgstr "Kopyalandı"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied link"
 msgstr "Bağlantı kopyalandı"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied number"
 msgstr "Numara kopyalandı"
 
@@ -5801,10 +5781,6 @@ msgstr "Pull request bağlanamadı."
 msgid "Could not load pull requests for {0}."
 msgstr "{0} için çekme istekleri yüklenemedi."
 
-#: src/renderer/i18n/i18n.ts
-msgid "Could not load pull requests for {project}."
-msgstr "{project} için çekme istekleri yüklenemedi."
-
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests."
 msgstr "Pull request'ler yüklenemedi."
@@ -5938,7 +5914,7 @@ msgstr "{0} yüklenemedi."
 msgid "Couldn't list repositories."
 msgstr "Depolar listelenemedi."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't load branches."
 msgstr "Dallar yüklenemedi."
 
@@ -6002,7 +5978,7 @@ msgstr "Şubeler okunamadı."
 msgid "Couldn't save memory."
 msgstr "Anı kaydedilemedi."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't save project notes."
 msgstr "Proje notları kaydedilemedi."
 
@@ -6562,7 +6538,7 @@ msgstr "Hata ayıklama ekibi"
 msgid "Decline"
 msgstr "Reddet"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Decrease"
 msgstr "Azalt"
 
@@ -7152,7 +7128,7 @@ msgstr "İstemleri yazmak yerine dikte edin"
 msgid "Dictation preview"
 msgstr "Dikte önizlemesi"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff"
 msgstr "Fark"
 
@@ -7161,7 +7137,7 @@ msgstr "Fark"
 msgid "Diff options"
 msgstr "Fark seçenekleri"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff stats unavailable — retrying"
 msgstr "Fark istatistikleri kullanılamıyor, yeniden deneniyor"
 
@@ -8075,7 +8051,7 @@ msgstr "Geçerli bir mutlak proje yolu girin."
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "Geçerli bir HTTP veya HTTPS URL'si girin."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Enter a valid name."
 msgstr "Geçerli bir ad girin."
 
@@ -8199,7 +8175,7 @@ msgstr "Hatalar"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "Tahm. bitiş {endTimeText} (~{remainingText} kaldı)"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimate completion"
 msgstr "Bitiş zamanını tahmin et"
 
@@ -8220,11 +8196,11 @@ msgstr "Liste fiyatlarına göre tahmin. Kullanımın bir kısmının fiyatı bi
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "Tahminler, milyon token başına kaydedilmiş tarihli USD API liste fiyatlarını uygular; abonelikler, indirimler, araçlar ve vergiler hariçtir."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimating…"
 msgstr "Tahmin ediliyor…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "ETA"
 msgstr "Tahmini bitiş"
 
@@ -9144,11 +9120,11 @@ msgstr "Klasör adı"
 msgid "Folder not found"
 msgstr "Klasör bulunamadı"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path"
 msgstr "Klasör yolu"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path on the project's machine"
 msgstr "Projenin makinesindeki klasör yolu"
 
@@ -9429,7 +9405,7 @@ msgstr "Gemini bu profili GEMINI_CLI_HOME aşağıdaki dizine ayarlanmış olara
 msgid "General"
 msgstr "Genel"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Generate"
 msgstr "Oluştur"
 
@@ -9558,7 +9534,7 @@ msgstr "GitHub yıldızları"
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "GitHub istek sınırına ulaşıldı. Daha sonra tekrar deneyin."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
 msgstr "Ana projeden her yeni çalışma ağacına kopyalanacak Git yok sayılan dosyalar. Gitignore tarzı desenler, her satıra bir tane (ör. .env.*)."
 
@@ -10517,7 +10493,7 @@ msgstr "HTML bloğu tamamlanmamış. Yalnızca kaynak kod gösteriliyor."
 msgid "Incomplete visual block. Showing source only."
 msgstr "Görsel bloğu tamamlanmamış. Yalnızca kaynak gösteriliyor."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Increase"
 msgstr "Artır"
 
@@ -10737,10 +10713,6 @@ msgstr "Grok Build SDK'yı {environment} ortamına yükle"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Install managed skills into {0}."
 msgstr "Yönetilen becerileri {0} konumuna yükle."
-
-#: src/renderer/i18n/i18n.ts
-msgid "Install managed skills into {targetLabel}."
-msgstr "Yönetilen becerileri {targetLabel} hedefine yükle."
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
@@ -10986,7 +10958,7 @@ msgstr "İşler"
 msgid "JSON"
 msgstr "JSON"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Judge with AI"
 msgstr "Yapay zekâ ile değerlendir"
 
@@ -11990,7 +11962,7 @@ msgstr "Tüm görev etiketleri eşleştiğinde manuel rotalar öğrenilmiş yön
 msgid "Mark {0} done"
 msgstr "{0} öğesini tamamlandı olarak işaretle"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Mark {0} viewed"
 msgstr "{0} dosyasını görüntülendi olarak işaretle"
 
@@ -12459,7 +12431,7 @@ msgstr "Deney kazananı {sourceBranch} şubesiyle birleştirildi."
 msgid "Merging is blocked"
 msgstr "Birleştirme engellendi"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Merging winner…"
 msgstr "Kazanan birleştiriliyor…"
 
@@ -13892,7 +13864,7 @@ msgstr "Henüz sonuç yok."
 msgid "No retries"
 msgstr "Yeniden deneme yok"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No review guide yet."
 msgstr "Henüz inceleme kılavuzu yok."
 
@@ -13960,7 +13932,7 @@ msgstr "Konuşma algılanmadı."
 msgid "No staged changes"
 msgstr "Aşamalı değişiklik yok"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No state changes"
 msgstr "Durum değişikliği yok"
 
@@ -14016,7 +13988,7 @@ msgstr "Hiçbir pencere bildirilmedi"
 msgid "No workflow runs found."
 msgstr "İş akışı çalıştırması bulunamadı."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No workspace metadata."
 msgstr "Çalışma alanı meta verisi yok."
 
@@ -15585,7 +15557,7 @@ msgstr "Eklenti"
 msgid "Plugin folder"
 msgstr "Eklenti klasörü"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Plugin name"
 msgstr "Eklenti adı"
 
@@ -15847,7 +15819,7 @@ msgstr "PR kontrolleri"
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "PR verileri kullanılamıyor; önbellekteki sonuçlar güncel olmayabilir."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "PR number or URL"
 msgstr "PR numarası veya URL’si"
 
@@ -16958,7 +16930,7 @@ msgstr "{0} kimlik doğrulama durumu yenileniyor."
 msgid "Refreshing {env} {0} authentication status."
 msgstr "{env} {0} kimlik doğrulama durumu yenileniyor."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Refreshing…"
 msgstr "Yenileniyor…"
 
@@ -18121,7 +18093,7 @@ msgstr "İnceleme rehberi"
 msgid "Review guide instructions"
 msgstr "İnceleme rehberi talimatları"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review guides require a scoped forge connection."
 msgstr "İnceleme kılavuzları için uygun izinlere sahip bir depo hizmeti bağlantısı gerekir."
 
@@ -18168,7 +18140,7 @@ msgstr "İnceleme gerekli"
 msgid "Review submitted"
 msgstr "İnceleme gönderildi"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review thread"
 msgstr "İnceleme dizisi"
 
@@ -18433,7 +18405,7 @@ msgstr "Şimdi çalışıyor"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "Bir çalışma ağacı kaldırılmadan önce çalışır (ör. <0>rm -rf node_modules</0>)."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
 msgstr "Bir çalışma ağacı kaldırılmadan önce çalışır (ör. rm -rf node_modules)."
 
@@ -18441,7 +18413,7 @@ msgstr "Bir çalışma ağacı kaldırılmadan önce çalışır (ör. rm -rf no
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "Yeni bir çalışma ağacı oluşturulduktan sonra terminalde çalışır (örneğin, <0>pnpm install</0>)."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
 msgstr "Yeni bir çalışma ağacı oluşturulduktan sonra terminalde çalışır (örneğin, pnpm install)."
 
@@ -19202,7 +19174,7 @@ msgstr "Gönder"
 msgid "Send a message..."
 msgstr "Mesaj gönder..."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Send error reports to Sentry."
 msgstr "Hata raporlarını Sentry’ye gönder."
 
@@ -20563,7 +20535,7 @@ msgstr "Durum güncellemeleri CLI hook eklentisinden gelir."
 msgid "Status:"
 msgstr "Durum:"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Status: {status}"
 msgstr "Durum: {status}"
 
@@ -21009,7 +20981,7 @@ msgstr "Senkronizasyon seçenekleri"
 msgid "Sync right panel to active thread"
 msgstr "Sağ paneli etkin konuyla senkronize et"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Sync viewed files"
 msgstr "Görüntülenen dosyaları eşitle"
 
@@ -21782,6 +21754,10 @@ msgstr "Üzeri çizili kalem, dosyaları düzenlememesi söylenen rolü belirtir
 msgid "The profile this profile shared a login with ({ownerName}) no longer exists or is not usable. Pick another owner or switch the login source — nothing is lost until you save."
 msgstr "Bu profilin giriş paylaştığı profil ({ownerName}) artık yok veya kullanılamıyor. Başka bir sahip seçin veya giriş kaynağını değiştirin — kaydedene kadar hiçbir şey kaybolmaz."
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "The project changed. Review it before removing it."
+msgstr "Proje değişti. Kaldırmadan önce gözden geçirin."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The project moved or was removed before the thread could launch. Review the project and try again."
 msgstr "İleti dizisi başlatılmadan önce proje taşındı veya kaldırıldı. Projeyi kontrol edip tekrar deneyin."
@@ -22196,10 +22172,6 @@ msgstr "Bu dal zaten depoda checkout edilmiş"
 msgid "This branch is behind {0}."
 msgstr "Bu dal {0} dalının gerisinde."
 
-#: src/renderer/i18n/i18n.ts
-msgid "This branch is behind {baseBranch}."
-msgstr "Bu dal {baseBranch} dalının gerisinde."
-
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
 msgstr "Bu derleme Kilitli Bilgisayar Kullanımı yükleyicisini içermiyor."
@@ -22508,6 +22480,10 @@ msgstr "Bu işlem otomasyonu ve kayıtlı tüm çalıştırma sonuçlarını kal
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "This removes the environment from the host. The server's child workspace is not deleted."
 msgstr "Bu, ortamı ana makineden kaldırır. Sunucunun alt çalışma alanı silinmez."
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "This removes the project from Poracode."
+msgstr "Bu işlem projeyi Poracode’dan kaldırır."
 
 #. placeholder {0}: pendingDelete?.origin
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
@@ -23749,7 +23725,7 @@ msgstr "Sabitlemeyi kaldır"
 msgid "Unpin workflow"
 msgstr "İş akışının sabitlemesini kaldır"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Unplaced review notes"
 msgstr "Yerleştirilmemiş inceleme notları"
 
@@ -24232,7 +24208,7 @@ msgstr "Algılanan oturum kullanılsın mı?"
 msgid "Use Devin's main account"
 msgstr "Devin’in ana hesabını kullan"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Use global"
 msgstr "Genel ayarı kullan"
 
@@ -24465,7 +24441,7 @@ msgstr "İşlenmiş görünümü görüntüle"
 msgid "View result for {name}"
 msgstr "{name} sonucunu görüntüle"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "View results"
 msgstr "Sonuçları görüntüle"
 
@@ -24907,7 +24883,7 @@ msgstr "{elapsed} boyunca çalıştı"
 msgid "Workflow"
 msgstr "İş akışı"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Workflow actions"
 msgstr "İş akışı eylemleri"
 

@@ -734,3 +734,32 @@ test "form document delivery rejects old automation editors and updates only the
         assert !h.model.edit_document(command,later)
     }
 }
+
+test "R4 automation deletion expires after removal, disconnect or denied confirmation" {
+    for mode in ["removed","disconnect","denied"] {
+        let m=provide {std.sys.Host} {automation_ui_model(.Desktop)?}
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+        open_automation_view(mut h,automation_snapshot(automation_task_json(),"",0),automation_runs(""))
+        h.model.automations_action(.Delete {id:automation_task_id()})
+        let revision=h.model.automations.data.view().revision
+        assert !h.model.automations.data.view().deleting.is_empty()
+        if mode=="removed" {
+            let data=h.model.automations.data.view_of_mut()
+            data[0].refresh(mut h.model.connection)
+            let .Some(read)=h.model.connection.take() else {assert false;return}
+            assert read.operation=="automations-snapshot"
+            assert h.model.connection.accept(read,200,automation_snapshot("","",0),"")
+            h.model.update_automations()
+        } else if mode=="disconnect" {
+            h.model.connection.phase=.Disconnected
+            h.model.update_automations()
+            h.model.automations_action(.DeleteConfirm)
+        } else {
+            h.model.connection.scopes=0
+            h.model.automations_action(.DeleteConfirm)
+            assert h.model.automations.data.view().error=="unavailable"
+        }
+        assert h.model.automations.data.view().deleting.is_empty()
+        assert h.model.automations.data.view().revision>revision && h.model.connection.take().is_none()
+    }
+}

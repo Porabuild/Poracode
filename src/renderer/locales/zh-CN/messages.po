@@ -207,7 +207,7 @@ msgstr "{0, plural, one {目标} other {目标}}"
 #. placeholder {0}: members.size
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 msgid "{0, plural, one {This permanently deletes # thread.} other {This permanently deletes # threads.}}"
-msgstr "{0, plural, one {将永久删除 # 个对话。} other {将永久删除 # 个对话。}}"
+msgstr "{0, plural, one {将永久删除 # 个线程。} other {将永久删除 # 个线程。}}"
 
 #. placeholder {0}: props.checkpointGuard.sharedThreadCount
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
@@ -573,10 +573,6 @@ msgstr "{0}个月前"
 msgid "{agent} reported authentication success, but Poracode could not verify it. Configure {agent} directly, then try again."
 msgstr "{agent} 报告身份验证成功，但 Poracode 无法验证。请直接配置 {agent}，然后重试。"
 
-#: src/renderer/i18n/i18n.ts
-msgid "{agent}: {status}. Hover for status details."
-msgstr "{agent}：{status}。悬停查看状态详情。"
-
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {最多 # 个代理} other {最多 # 个代理}}"
@@ -685,13 +681,9 @@ msgstr "本周子代理运行 {count, plural, one {# 次} other {# 次}} (+{delt
 msgid "{count, plural, one {# workflow run} other {# workflow runs}} this week"
 msgstr "本周工作流运行 {count, plural, one {# 次} other {# 次}}"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "{count} changed files"
 msgstr "{count} 个文件已更改"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{count} devices"
-msgstr "{count} 台设备"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
 msgid "{count} saved"
@@ -810,10 +802,6 @@ msgstr "{label}用法 — 打开用法面板"
 msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
 msgstr "{label}。无法从 {0} 获取；领先和落后的数量可能已过期。"
 
-#: src/renderer/i18n/i18n.ts
-msgid "{max} limit"
-msgstr "上限 {max}"
-
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "{maxLabel}上下文"
@@ -841,10 +829,6 @@ msgstr "{missingAuthLabel}需要身份验证。"
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "{models} models"
 msgstr "{models} 个模型"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{months}mo ago"
-msgstr "{months} 个月前"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1035,10 +1019,6 @@ msgstr "{updateLabel}更新为 v{resolvedLatest}。"
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used} tokens"
 msgstr "{used} 令牌"
-
-#: src/renderer/i18n/i18n.ts
-msgid "{used} used"
-msgstr "已使用 {used}"
 
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "{used}/{budget} tokens"
@@ -1791,7 +1771,7 @@ msgstr "添加文件、拖放到此处或粘贴图片"
 msgid "Add folder"
 msgstr "添加文件夹"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add local line note"
 msgstr "添加本地行笔记"
 
@@ -1812,7 +1792,7 @@ msgstr "添加模型"
 msgid "Add model…"
 msgstr "添加模型…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Add note"
 msgstr "添加笔记"
 
@@ -4157,7 +4137,7 @@ msgstr "选择文件…"
 msgid "Choose import destination"
 msgstr "选择导入目标"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Choose option"
 msgstr "选择选项"
 
@@ -5552,11 +5532,11 @@ msgstr "Cookie"
 msgid "Copied"
 msgstr "已复制"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied link"
 msgstr "已复制链接"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Copied number"
 msgstr "已复制编号"
 
@@ -5801,10 +5781,6 @@ msgstr "无法关联拉取请求。"
 msgid "Could not load pull requests for {0}."
 msgstr "无法加载 {0} 的拉取请求。"
 
-#: src/renderer/i18n/i18n.ts
-msgid "Could not load pull requests for {project}."
-msgstr "无法加载 {project} 的拉取请求。"
-
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests."
 msgstr "无法加载拉取请求。"
@@ -5938,7 +5914,7 @@ msgstr "无法安装 {0}。"
 msgid "Couldn't list repositories."
 msgstr "无法列出存储库。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't load branches."
 msgstr "无法加载分支。"
 
@@ -6002,7 +5978,7 @@ msgstr "无法读取分支。"
 msgid "Couldn't save memory."
 msgstr "无法保存记忆。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Couldn't save project notes."
 msgstr "无法保存项目笔记。"
 
@@ -6562,7 +6538,7 @@ msgstr "调试团队"
 msgid "Decline"
 msgstr "拒绝"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Decrease"
 msgstr "减少"
 
@@ -7152,7 +7128,7 @@ msgstr "用语音输入提示，无需打字"
 msgid "Dictation preview"
 msgstr "听写预览"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff"
 msgstr "差异"
 
@@ -7161,7 +7137,7 @@ msgstr "差异"
 msgid "Diff options"
 msgstr "差异选项"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Diff stats unavailable — retrying"
 msgstr "无法获取差异统计，正在重试"
 
@@ -8075,7 +8051,7 @@ msgstr "请输入有效的项目绝对路径。"
 msgid "Enter a valid HTTP or HTTPS URL."
 msgstr "请输入有效的 HTTP 或 HTTPS URL。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Enter a valid name."
 msgstr "请输入有效名称。"
 
@@ -8199,7 +8175,7 @@ msgstr "错误"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "预计结束 {endTimeText}（剩余约 {remainingText}）"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimate completion"
 msgstr "估算完成时间"
 
@@ -8220,11 +8196,11 @@ msgstr "按标价估算。部分用量没有已知价格。"
 msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
 msgstr "估算采用已保存的按日期记录的每百万 Token 美元 API 标价，不含订阅、折扣、工具费用和税费。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Estimating…"
 msgstr "正在估算…"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "ETA"
 msgstr "预计完成时间"
 
@@ -9144,11 +9120,11 @@ msgstr "文件夹名称"
 msgid "Folder not found"
 msgstr "未找到文件夹"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path"
 msgstr "文件夹路径"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Folder path on the project's machine"
 msgstr "项目所在计算机上的文件夹路径"
 
@@ -9429,7 +9405,7 @@ msgstr "Gemini 会将 GEMINI_CLI_HOME 设为下方目录来运行此配置文件
 msgid "General"
 msgstr "一般"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Generate"
 msgstr "生成"
 
@@ -9558,7 +9534,7 @@ msgstr "GitHub 星标"
 msgid "GitHub's rate limit was reached. Try again later."
 msgstr "已达到 GitHub 的请求频率限制。请稍后重试。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."
 msgstr "Gitignored 文件从主项目复制到每个新工作树中。 Gitignore 风格的模式，每行一个（例如 .env.*）。"
 
@@ -10517,7 +10493,7 @@ msgstr "HTML 代码块不完整。仅显示源码。"
 msgid "Incomplete visual block. Showing source only."
 msgstr "可视化代码块尚未完成。仅显示源代码。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Increase"
 msgstr "增加"
 
@@ -10737,10 +10713,6 @@ msgstr "在 {environment} 中安装 Grok Build SDK"
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Install managed skills into {0}."
 msgstr "将托管技能安装到{0}。"
-
-#: src/renderer/i18n/i18n.ts
-msgid "Install managed skills into {targetLabel}."
-msgstr "将托管技能安装到 {targetLabel}。"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
@@ -10986,7 +10958,7 @@ msgstr "作业"
 msgid "JSON"
 msgstr "JSON"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Judge with AI"
 msgstr "用 AI 评判"
 
@@ -11990,7 +11962,7 @@ msgstr "当所有任务标签均匹配时，手动路由会覆盖已学习的路
 msgid "Mark {0} done"
 msgstr "将 {0} 标记为完成"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Mark {0} viewed"
 msgstr "将 {0} 标为已查看"
 
@@ -12458,7 +12430,7 @@ msgstr "已将实验优胜者合并到 {sourceBranch}。"
 msgid "Merging is blocked"
 msgstr "合并被阻止"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Merging winner…"
 msgstr "正在合并胜者…"
 
@@ -13891,7 +13863,7 @@ msgstr "暂无结果。"
 msgid "No retries"
 msgstr "不重试"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No review guide yet."
 msgstr "暂无评审指南。"
 
@@ -13959,7 +13931,7 @@ msgstr "未检测到语音。"
 msgid "No staged changes"
 msgstr "没有暂存的更改"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No state changes"
 msgstr "状态无变化"
 
@@ -14015,7 +13987,7 @@ msgstr "没有报告窗口"
 msgid "No workflow runs found."
 msgstr "未找到工作流运行记录。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "No workspace metadata."
 msgstr "没有工作区元数据。"
 
@@ -15584,7 +15556,7 @@ msgstr "插件"
 msgid "Plugin folder"
 msgstr "插件文件夹"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Plugin name"
 msgstr "插件名称"
 
@@ -15846,7 +15818,7 @@ msgstr "PR 检查项"
 msgid "PR data is unavailable; cached results may be stale."
 msgstr "PR 数据不可用；缓存的结果可能已过期。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "PR number or URL"
 msgstr "PR 编号或网址"
 
@@ -16957,7 +16929,7 @@ msgstr "正在刷新{0}身份验证状态。"
 msgid "Refreshing {env} {0} authentication status."
 msgstr "正在刷新{env}{0}身份验证状态。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Refreshing…"
 msgstr "正在刷新…"
 
@@ -18120,7 +18092,7 @@ msgstr "审查指南"
 msgid "Review guide instructions"
 msgstr "审查指南指令"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review guides require a scoped forge connection."
 msgstr "评审指南需要具备相应权限的代码托管服务连接。"
 
@@ -18167,7 +18139,7 @@ msgstr "需要审查"
 msgid "Review submitted"
 msgstr "已提交评审"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Review thread"
 msgstr "评审讨论串"
 
@@ -18432,7 +18404,7 @@ msgstr "正在运行"
 msgid "Runs before a worktree is removed (e.g., <0>rm -rf node_modules</0>)."
 msgstr "在删除工作树之前运行（例如，<0>rm -rf node_modules</0>）。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs before a worktree is removed (e.g., rm -rf node_modules)."
 msgstr "在删除工作树之前运行（例如，rm -rf node_modules）。"
 
@@ -18440,7 +18412,7 @@ msgstr "在删除工作树之前运行（例如，rm -rf node_modules）。"
 msgid "Runs in a terminal after a new worktree is created (e.g., <0>pnpm install</0>)."
 msgstr "创建新工作树后在终端中运行（例如，<0>pnpm install</0>）。"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Runs in a terminal after a new worktree is created (e.g., pnpm install)."
 msgstr "创建新工作树后在终端中运行（例如，pnpm install）。"
 
@@ -19201,7 +19173,7 @@ msgstr "发送"
 msgid "Send a message..."
 msgstr "发送消息..."
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Send error reports to Sentry."
 msgstr "向 Sentry 发送错误报告。"
 
@@ -20562,7 +20534,7 @@ msgstr "状态更新来自 CLI 挂钩插件。"
 msgid "Status:"
 msgstr "状态："
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Status: {status}"
 msgstr "状态：{status}"
 
@@ -21008,7 +20980,7 @@ msgstr "同步选项"
 msgid "Sync right panel to active thread"
 msgstr "将右侧面板与活动线程同步"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Sync viewed files"
 msgstr "同步已查看的文件"
 
@@ -21781,6 +21753,10 @@ msgstr "铅笔禁用图标表示该角色被告知不要编辑文件：这是角
 msgid "The profile this profile shared a login with ({ownerName}) no longer exists or is not usable. Pick another owner or switch the login source — nothing is lost until you save."
 msgstr "此配置文件曾与之共享登录的配置文件（{ownerName}）已不存在或不可用。请选择其他所有者或更改登录来源——保存之前不会丢失任何内容。"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "The project changed. Review it before removing it."
+msgstr "项目已更改。请先检查再移除。"
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The project moved or was removed before the thread could launch. Review the project and try again."
 msgstr "项目在线程启动前被移动或删除。请检查项目后重试。"
@@ -22195,10 +22171,6 @@ msgstr "此分支已在仓库中检出"
 msgid "This branch is behind {0}."
 msgstr "此分支落后于 {0}。"
 
-#: src/renderer/i18n/i18n.ts
-msgid "This branch is behind {baseBranch}."
-msgstr "此分支落后于 {baseBranch}。"
-
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
 msgstr "此版本未包含锁屏时的计算机操作安装程序。"
@@ -22507,6 +22479,10 @@ msgstr "这将删除该自动化及其所有已保存的运行结果。"
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "This removes the environment from the host. The server's child workspace is not deleted."
 msgstr "这会从主机移除该环境。服务器的子工作区不会被删除。"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+msgid "This removes the project from Poracode."
+msgstr "这将从 Poracode 中移除该项目。"
 
 #. placeholder {0}: pendingDelete?.origin
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
@@ -23748,7 +23724,7 @@ msgstr "取消固定"
 msgid "Unpin workflow"
 msgstr "取消固定工作流"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Unplaced review notes"
 msgstr "未定位的评审笔记"
 
@@ -24231,7 +24207,7 @@ msgstr "使用检测到的会话？"
 msgid "Use Devin's main account"
 msgstr "使用 Devin 的主账户"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Use global"
 msgstr "使用全局设置"
 
@@ -24464,7 +24440,7 @@ msgstr "查看渲染结果"
 msgid "View result for {name}"
 msgstr "查看“{name}”的结果"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "View results"
 msgstr "查看结果"
 
@@ -24906,7 +24882,7 @@ msgstr "已工作 {elapsed}"
 msgid "Workflow"
 msgstr "工作流程"
 
-#: src/renderer/i18n/i18n.ts
+#: src/renderer/i18n/bloodMessages.ts
 msgid "Workflow actions"
 msgstr "工作流操作"
 

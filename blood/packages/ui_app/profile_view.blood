@@ -100,7 +100,7 @@ priv fn pv_device_hint(s:Model, device:protocol.ProfileDevice) -> str {
             let days = diff / day
             if days < 30i64 { return s.catalog.text("{days}d ago").to_owned().replace("{days}", "$days") }
             let months = days / 30i64
-            return s.catalog.text("{months}mo ago").to_owned().replace("{months}", "$months")
+            return s.catalog.text("{0}mo ago").to_owned().replace("{0}", "$months")
         }
     }
     ""
