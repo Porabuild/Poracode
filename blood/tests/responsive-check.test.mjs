@@ -6,21 +6,21 @@ import {
   VIEWPORTS,
   boundsFindings,
   clippedFindings,
-  exitCode,
   flatFill,
+  flatStrip,
   inspectFindings,
-  isCompact,
   layoutFindings,
   modalFillFindings,
   overflowFindings,
+  overhangFindings,
   overlapFindings,
   parseSize,
   primaryFindings,
   revealed,
   scrollCandidate,
   staleFindings,
-  summarize,
 } from "./responsive-check.mjs";
+import { exitCode, isCompact, summarize } from "./live-rules.mjs";
 
 const viewport = { width: 390, height: 844 };
 const desktop = { width: 1280, height: 800 };
@@ -34,9 +34,18 @@ const control = (label, x, y, w = 100, h = 32, extra = {}) => ({
   ...extra,
 });
 const kinds = (findings) => findings.map((f) => f.kind);
+const canvas = (over = {}) => ({
+  name: "#back",
+  width: 780,
+  height: 1688,
+  cssWidth: 390,
+  cssHeight: 844,
+  hidden: false,
+  ...over,
+});
 const metrics = (over = {}) => ({
   containers: [{ name: "body", scrollWidth: 390, clientWidth: 390 }],
-  canvases: [{ name: "#back", width: 780, cssWidth: 390, hidden: false }],
+  canvases: [canvas()],
   ...over,
 });
 
@@ -57,16 +66,26 @@ await test("the matrix covers both sides of the breakpoint and every requested s
   assert.equal(isCompact(768), false);
   assert.deepEqual(parseSize("890x844"), { width: 890, height: 844 });
   assert.throws(() => parseSize("890"));
+  assert.throws(() => parseSize("0x844"));
+  assert.throws(() => parseSize("890x0"));
 });
 
 await test("horizontal overflow and a canvas left at its old size are reported", () => {
   assert.deepEqual(overflowFindings(metrics(), viewport, 2), []);
   const wide = metrics({ containers: [{ name: "body", scrollWidth: 412, clientWidth: 390 }] });
   assert.deepEqual(kinds(overflowFindings(wide, viewport, 2)), ["horizontal-overflow"]);
-  const stale = metrics({
-    canvases: [{ name: "#back", width: 2560, cssWidth: 1280, hidden: false }],
-  });
-  assert.deepEqual(kinds(overflowFindings(stale, viewport, 2)), ["stale-canvas"]);
+  for (const old of [
+    { width: 2560, cssWidth: 1280 },
+    { height: 1000, cssHeight: 500 },
+  ]) {
+    const stale = metrics({ canvases: [canvas(old)] });
+    assert.deepEqual(kinds(overflowFindings(stale, viewport, 2)), ["stale-canvas"]);
+  }
+  const hidden = metrics({ canvases: [canvas({ hidden: true })] });
+  assert.deepEqual(kinds(overflowFindings(hidden, viewport, 2)), ["missing-canvas"]);
+  assert.deepEqual(kinds(overflowFindings(metrics({ canvases: [] }), viewport, 2)), [
+    "missing-canvas",
+  ]);
 });
 
 await test("a control that hangs off either side is outside the viewport", () => {
@@ -84,14 +103,50 @@ await test("a short control is clipped and names itself for the scroll check", (
   assert.deepEqual(clippedFindings([control("Save", 10, 700)], viewport), []);
 });
 
+await test("a split handle is measured by length and place, not thickness", () => {
+  const handle = (x, y, w, h) => ({ role: "separator", label: "Resize", x, y, w, h });
+  assert.deepEqual(clippedFindings([handle(300, 0, 8, 800), handle(0, 400, 390, 6)], viewport), []);
+  for (const broken of [handle(300, 0, 4, 800), handle(388, 0, 8, 800), handle(300, 0, 8, 12)])
+    assert.deepEqual(kinds(clippedFindings([broken], viewport)), ["clipped"]);
+});
+
+await test("a control past the top or bottom edge is reported for the scroll check", () => {
+  assert.deepEqual(overhangFindings([control("Fits", 10, 812)], viewport), []);
+  const [low, high] = overhangFindings(
+    [control("Low", 10, 830), control("High", 10, -8)],
+    viewport,
+  );
+  assert.equal(low.kind, "outside-viewport");
+  assert.equal(low.overhang, true);
+  assert.deepEqual(low.control, { role: "button", label: "Low" });
+  assert.deepEqual(high.box, [10, -8, 100, 32]);
+});
+
+const row = (y, h = 32, x = 8) => control("Plugins", x, y, 333, h);
+const shows = (entry, after, before = []) => revealed(entry, after, before, viewport);
+
 await test("a short box is a scroll candidate and must grow to pass", () => {
-  const cut = [8, 362, 333, 10];
-  assert.equal(scrollCandidate(cut), true);
+  assert.equal(scrollCandidate([8, 362, 333, 10]), true);
   assert.equal(scrollCandidate([8, 362, 10, 32]), false);
   assert.equal(scrollCandidate([8, 362, 333, 32]), false);
-  assert.equal(revealed(cut, { x: 8, y: 300, w: 333, h: 32 }), true);
-  assert.equal(revealed(cut, { x: 8, y: 362, w: 333, h: 10 }), false);
-  assert.equal(revealed(cut, { x: 400, y: 300, w: 333, h: 32 }), false);
+  const cut = { box: [8, 362, 333, 10] };
+  assert.equal(shows(cut, row(300)), true);
+  assert.equal(shows(cut, row(362, 10)), false);
+  assert.equal(shows(cut, row(300, 32, 400)), false);
+});
+
+await test("a namesake elsewhere, or already whole, does not excuse a cut control", () => {
+  const cut = { box: [8, 362, 333, 10] };
+  assert.equal(shows(cut, row(100)), false);
+  assert.equal(shows(cut, row(330), [row(330), row(362, 10)]), false);
+  assert.equal(shows(cut, row(322), [row(330), row(362, 10)]), true);
+});
+
+await test("an overhanging control passes only once scrolled fully into view", () => {
+  const low = { box: [8, 830, 333, 32], overhang: true };
+  assert.equal(shows(low, row(766)), true);
+  assert.equal(shows(low, row(830), [row(830)]), false);
+  assert.equal(shows(low, row(820)), false);
 });
 
 await test("partial intersections overlap, nesting and overlay layers do not", () => {
@@ -104,6 +159,7 @@ await test("partial intersections overlap, nesting and overlay layers do not", (
     [],
   );
   assert.deepEqual(overlapFindings([control("Backdrop", 0, 0, 390, 844), a], viewport), []);
+  assert.deepEqual(kinds(overlapFindings([a, control("Covering", 10, 10)], viewport)), ["overlap"]);
 });
 
 const layout = (compact, names, over = {}) => ({
@@ -154,6 +210,28 @@ await test("a field that hosts a button at its end is not clipped", () => {
   assert.deepEqual(primary([visible], [full]), ["primary-clipped"]);
 });
 
+await test("a composer crushed or cut from above is clipped", () => {
+  assert.deepEqual(primary([field(10, 740, 370, 40)], [field(10, 740, 370, 80)]), [
+    "primary-clipped",
+  ]);
+  assert.deepEqual(primary([field(10, 710, 370, 30)], [field(10, 700, 370, 40)]), [
+    "primary-clipped",
+  ]);
+});
+
+await test("only same-layer controls filling every hidden strip excuse a narrow field", () => {
+  const full = field(10, 700, 370, 80);
+  const middle = field(60, 700, 270, 80);
+  const before = control("Attach", 10, 700, 50, 60);
+  const after = control("Send", 330, 700, 50, 60);
+  assert.deepEqual(primary([middle, before, after], [full]), []);
+  assert.deepEqual(primary([middle, after], [full]), ["primary-clipped"]);
+  const overlay = { ...before, layer: "overlay" };
+  assert.deepEqual(primary([middle, overlay, after], [full]), ["primary-clipped"]);
+  const backdrop = control("Backdrop", 0, 0, 390, 844);
+  assert.deepEqual(primary([middle, after, backdrop], [full]), ["primary-clipped"]);
+});
+
 await test("a compact dialog surface reaches every corner", () => {
   const corners = (rgb) => [
     { name: "top-left", rgb },
@@ -161,9 +239,13 @@ await test("a compact dialog surface reaches every corner", () => {
   ];
   const surface = [20, 20, 24];
   assert.deepEqual(modalFillFindings({ surface, corners: corners([22, 21, 25]) }), []);
-  assert.deepEqual(kinds(modalFillFindings({ surface, corners: corners([8, 8, 10]) })), [
-    "modal-not-fullscreen",
-  ]);
+  for (const bad of [
+    corners([8, 8, 10]),
+    corners([undefined, undefined, undefined]),
+    corners([NaN, 20, 24]),
+    [],
+  ])
+    assert.deepEqual(kinds(modalFillFindings({ surface, corners: bad })), ["modal-not-fullscreen"]);
 });
 
 await test("layout inspect findings gate and contrast stays advisory", () => {
@@ -192,6 +274,38 @@ await test("only ink at the edge makes an edge clip gate", () => {
   assert.deepEqual(kinds(inspectFindings(report, () => false).findings), ["inspect-EDGE_CLIP"]);
 });
 
+await test("panels cross an edge, gradients and solid buttons do not", () => {
+  const run = (length, value) => Array(length).fill([value, value, value]);
+  assert.equal(flatFill([]), false);
+  const gradient = Array.from({ length: 900 }, (_, i) => run(1, Math.floor(i / 4))[0]);
+  assert.equal(flatFill(gradient), false);
+  assert.equal(flatFill([...run(600, 30), ...run(120, 200), ...run(600, 30)]), false);
+  assert.equal(flatFill([...run(600, 30), ...run(20, 200), ...run(600, 60)]), false);
+  assert.equal(flatFill([...run(520, 30), ...run(900, 246), ...run(700, 60)]), true);
+  // A sheet's 11px rim, as seen on the git scene, is not content.
+  assert.equal(
+    flatFill([...run(700, 119), ...run(889, 123), ...run(11, 112), ...run(960, 246)]),
+    true,
+  );
+  assert.equal(flatFill([...run(600, 30), ...run(12, 200), ...run(600, 30)]), false);
+  const glyph = [...run(6, 20), ...run(6, 200)];
+  assert.equal(flatFill([...run(600, 30), ...glyph, ...run(600, 246)]), false);
+  // One surface split by hairlines is not a button on a background.
+  assert.equal(flatFill([...run(99, 30), ...run(1, 90), ...run(99, 30), ...run(99, 30)]), true);
+});
+
+await test("an edge strip is read on every line and stays inside the image", () => {
+  const size = { width: 100, height: 10 };
+  const inked = ([x, y]) => {
+    assert.ok(x >= 0 && x < 100 && y >= 0 && y < 10, "outside the image");
+    return y === 8 && x % 2 ? [0, 0, 0] : [240, 240, 240];
+  };
+  assert.equal(flatStrip({ x: 0, y: 8, w: 200, h: 4 }, size, inked), false);
+  assert.equal(flatStrip({ x: 0, y: 9, w: 200, h: 4 }, size, inked), true);
+  assert.equal(flatStrip({ x: 98, y: 0, w: 4, h: 40 }, size, inked), false);
+  assert.equal(flatStrip({ x: 0, y: undefined, w: 100, h: 2 }, size, inked), false);
+});
+
 await test("a resized page must match a fresh load", () => {
   const fresh = [control("Commit", 260, 780)];
   assert.deepEqual(staleFindings(fresh, [control("Commit", 261, 780)], viewport), []);
@@ -201,10 +315,10 @@ await test("a resized page must match a fresh load", () => {
 });
 
 await test("any finding exits 2, a clean run exits 0, and nothing checked is not a pass", () => {
-  const clean = summarize([{ findings: [] }]);
+  const clean = summarize([[]]);
   assert.equal(clean.status, "pass");
   assert.equal(exitCode(clean), 0);
-  const failed = summarize([{ findings: [{ kind: "overlap" }] }, { findings: [] }]);
+  const failed = summarize([[{ kind: "overlap" }], []]);
   assert.deepEqual(failed, { checked: 2, failed: 1, byKind: { overlap: 1 }, status: "fail" });
   assert.equal(exitCode(failed), 2);
   assert.equal(exitCode(summarize([])), 2);

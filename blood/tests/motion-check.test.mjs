@@ -6,16 +6,16 @@ import {
   analyzeReduced,
   analyzeTransition,
   classify,
-  exitCode,
   metrics,
   referenceDrift,
-  summarize,
 } from "./motion-check.mjs";
+import { exitCode, summarize } from "./live-rules.mjs";
 
-const FRAME_MS = 1000 / 60;
+const FRAME_MS = 1000 / LIMITS.fps;
 
-// A `uidiff motion` summary built from the changed pixel count of every frame.
-function summary(diffs, over = {}) {
+// A `uidiff motion` summary built from the changed pixel count of every frame,
+// and optionally its mean error.
+function summary(diffs, over = {}, maes) {
   const moving = diffs.flatMap((d, i) => (d ? [i] : []));
   const first = moving[0] ?? -1;
   const last = moving.at(-1) ?? -1;
@@ -32,6 +32,7 @@ function summary(diffs, over = {}) {
     frames: diffs.map((d, index) => ({
       index,
       diff_px: d,
+      ...(maes && { mae: maes[index] ?? 0 }),
       moving: d > 0,
       teleport: false,
       step_dist: 0,
@@ -108,6 +109,70 @@ await test("reduced motion must land at once on the same result", () => {
   ]);
 });
 
+const landed = { changed: true, endState: true, endDiff: 0 };
+const instant = { expected: "instant", changed: true, endState: true };
+// A scrim fade that stays under uidiff's per-pixel threshold after it starts.
+const scrim = [0, 0, 3.339, 0.63, 0.683, 0.674, 0.441, 0.547, 0.492, 0.296, 0.199, 0.365];
+
+await test("a fade that only moves the mean error is a reduced-motion leak", () => {
+  const diffs = [0, 0, 50255, 0, 160, 198, ...still(27)];
+  const leak = summary(diffs, {}, scrim);
+  assert.deepEqual(kinds(analyzeReduced(leak, landed)), ["reduced-motion-leak"]);
+  const faint = summary([0, 0, 50255, ...still(30)], {}, [0, 0, 3.339, ...Array(9).fill(0.6)]);
+  assert.deepEqual(kinds(analyzeReduced(faint, landed)), ["reduced-motion-leak"]);
+});
+
+await test("small trailing redraws add up to a reduced-motion leak", () => {
+  // Each is under the noise floor, together they are a quarter of the change.
+  const diffs = [0, 0, 76000, ...Array(30).fill(800), ...still(20)];
+  assert.deepEqual(kinds(analyzeReduced(summary(diffs), landed)), ["reduced-motion-leak"]);
+});
+
+await test("one landing frame followed by faint noise is still instant", () => {
+  const maes = [0, 0, 11.762, 0, 0, 0.009, 0.013, 0.014, 0.007, 0.001];
+  const noisy = summary([0, 0, 196051, ...still(30)], {}, maes);
+  assert.deepEqual(analyzeReduced(noisy, landed), []);
+  assert.deepEqual(analyzeTransition(noisy, instant), []);
+});
+
+await test("a continuous faint fade neither settles nor stays bounded", () => {
+  const diffs = [0, 0, 5000, ...still(68)];
+  const fade = summary(diffs, {}, [0, 0, ...Array(69).fill(0.5)]);
+  assert.deepEqual(kinds(analyzeTransition(fade, instant)), ["not-settled", "too-long"]);
+});
+
+await test("strict teleports spare instant changes and count a snap once", () => {
+  const strict = { teleport_count: 1 };
+  assert.deepEqual(
+    analyzeTransition(summary(snap, strict), { ...instant, strictTeleports: true }),
+    [],
+  );
+  assert.deepEqual(
+    kinds(analyzeTransition(summary(snap, strict), { ...ok, strictTeleports: true })),
+    ["teleport"],
+  );
+});
+
+await test("a small end-state difference fails", () => {
+  assert.deepEqual(kinds(analyzeReduced(summary(snap), { ...landed, endDiff: 0.002 })), [
+    "reduced-motion-end-state",
+  ]);
+  assert.deepEqual(analyzeReduced(summary(snap), { ...landed, endDiff: 0.0001 }), []);
+});
+
+await test("a number that is not finite fails instead of passing every limit", () => {
+  const invalid = ["invalid-metrics"];
+  assert.deepEqual(kinds(analyzeReduced(summary(snap), { ...landed, endDiff: NaN })), invalid);
+  assert.deepEqual(kinds(analyzeTransition(summary([0, NaN, ...still(20)]), ok)), invalid);
+  assert.deepEqual(kinds(analyzeTransition(summary(smooth, { duration_ms: NaN }), ok)), invalid);
+  assert.deepEqual(kinds(analyzeReduced(summary(snap, {}, [0, 0, NaN]), landed)), invalid);
+  assert.deepEqual(kinds(analyzeReduced(summary(snap, { fps: NaN }), landed)), invalid);
+  assert.deepEqual(
+    kinds(analyzeIdle({ animationFrames: 0, draws: undefined, changedFrames: 0 })),
+    invalid,
+  );
+});
+
 await test("painting without input is idle churn", () => {
   assert.deepEqual(analyzeIdle({ animationFrames: 0, draws: 0, changedFrames: 0 }), []);
   assert.deepEqual(kinds(analyzeIdle({ animationFrames: 72, draws: 900, changedFrames: 0 })), [
@@ -128,8 +193,8 @@ await test("an expectation the reference no longer meets is reported", () => {
 
 await test("violations exit 2 and an empty run is not a pass", () => {
   assert.ok(LIMITS.snapShare > LIMITS.teleportShare);
-  assert.equal(exitCode(summarize([{ violations: [] }])), 0);
-  const failed = summarize([{ violations: [{ kind: "no-op" }] }, { violations: [] }]);
+  assert.equal(exitCode(summarize([[]])), 0);
+  const failed = summarize([[{ kind: "no-op" }], []]);
   assert.deepEqual(failed, { checked: 2, failed: 1, byKind: { "no-op": 1 }, status: "fail" });
   assert.equal(exitCode(failed), 2);
   assert.equal(exitCode(summarize([])), 2);

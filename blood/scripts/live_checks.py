@@ -15,16 +15,16 @@ SCENES = tuple(dict.fromkeys(RESPONSIVE_SCENES + MOTION_SCENES))
 # Sizes only the responsive sweep knows, beyond the screenshot comparison ones.
 SIZES = ("375x667", "1280x480", "1920x1080")
 
-# Options of the screenshot comparison that have no meaning for the live checkers.
-OTHER_MODES = ("session", "kit", "surface", "backend", "variant", "guard_kit", "deep",
-               "verify_browser", "verify_fork", "verify_live_chrome", "update_budget")
+# The options these checkers read. Any other one would be silently ignored.
+LIVE_OPTIONS = ("verify_responsive", "verify_motion", "compare_reference", "strict_teleports",
+                "scene", "size", "theme")
 
 
 def add_arguments(parser):
     parser.add_argument("--verify-responsive", action="store_true",
                         help="check layout invariants across viewports and live resizes")
     parser.add_argument("--verify-motion", action="store_true",
-                        help="check transitions, reduced motion and idle repaints at 60 Hz")
+                        help="check transitions, reduced motion and idle repaints at 62.5 Hz")
     parser.add_argument("--compare-reference", action="store_true",
                         help="with --verify-motion, also capture the React PWA transitions")
     parser.add_argument("--strict-teleports", action="store_true",
@@ -48,7 +48,7 @@ def validate(parser, args, sizes):
         if unknown:
             parser.error(f"--size {' '.join(unknown)} requires --verify-responsive")
         return
-    used = [name for name in OTHER_MODES if getattr(args, name)]
+    used = [name for name, value in vars(args).items() if value and name not in LIVE_OPTIONS]
     if used:
         flags = ", ".join("--" + name.replace("_", "-") for name in used)
         parser.error(f"Live checkers do not take {flags}")
@@ -86,7 +86,6 @@ def run(args, themes, *, repo, prepare_reference):
     env = dict(os.environ, PORACODE_TELEMETRY_ENABLED="0", DO_NOT_TRACK="1",
                PORACODE_DISABLE_USAGE_COLLECTION="1")
     if args.compare_reference:
-        (repo / "tmp/blood").mkdir(parents=True, exist_ok=True)
         prepare_reference(env)
     return exit_code([subprocess.run(command, cwd=repo, env=env).returncode
                       for command in commands(args, themes)])

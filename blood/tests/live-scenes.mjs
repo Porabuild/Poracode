@@ -1,7 +1,7 @@
 // How to reach each responsive scene in the seeded mock workspace, and what has
 // to stay reachable there. Control names are shared with the React PWA.
-import { isCompact } from "./responsive-check.mjs";
 import { locate, press, stableFrame } from "./live-app.mjs";
+import { isCompact } from "./live-rules.mjs";
 
 export const THREAD = "Workspace review";
 // The React PWA row nests file, terminal and git buttons, which join its name.

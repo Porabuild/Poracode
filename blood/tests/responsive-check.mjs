@@ -1,6 +1,7 @@
 // Pure responsive-layout invariants. The live runner collects the page state and
 // these functions turn it into findings, so every rule is testable without a browser.
 import { compareGeometry, describeFinding, normalizeLabel } from "./control-geometry.mjs";
+import { isCompact } from "./live-rules.mjs";
 
 export const VIEWPORTS = [
   { size: "375x667", dpr: 3 },
@@ -17,11 +18,14 @@ export const VIEWPORTS = [
   { size: "1920x1080", dpr: 2 },
 ];
 export const RESIZE_CHAIN = ["1280x800", "768x844", "767x844", "390x844", "890x844", "1440x900"];
-export const COMPACT_BELOW = 768;
 export const HEADER_BAND = 48;
 export const INSPECT_GATES = ["EDGE_CLIP", "MISSING_BORDER_SIDE", "VERTICAL_MISALIGN"];
+// Wheel deltas that bring a cut control into view, down first. Rows of one name
+// repeating at the first distance do not also repeat at the second.
+export const SCROLL_STEPS = [64, -64, 40, -40];
 
 const MIN_CONTROL = 16;
+const MIN_HANDLE = 6;
 const EPSILON = 0.5;
 const INTERACTIVE = new Set([
   "button",
@@ -43,11 +47,10 @@ const INTERACTIVE = new Set([
 
 export function parseSize(size) {
   const match = /^(\d+)x(\d+)$/u.exec(size);
-  if (!match) throw Error("Invalid viewport " + size);
-  return { width: Number(match[1]), height: Number(match[2]) };
+  const [width, height] = match ? [Number(match[1]), Number(match[2])] : [];
+  if (!(width > 0 && height > 0)) throw Error("Invalid viewport " + size);
+  return { width, height };
 }
-
-export const isCompact = (width) => width < COMPACT_BELOW;
 
 const right = (c) => c.x + c.w;
 const bottom = (c) => c.y + c.h;
@@ -68,21 +71,34 @@ export function overflowFindings(metrics, viewport, dpr) {
           node.name + " scrolls " + node.scrollWidth + " > " + node.clientWidth,
         ),
       );
-  for (const canvas of metrics.canvases) {
-    if (canvas.hidden) continue;
-    const expected = Math.round(viewport.width * Math.min(dpr, 3));
-    if (Math.abs(canvas.cssWidth - viewport.width) > 1 || Math.abs(canvas.width - expected) > 1)
+  const shown = metrics.canvases.filter((canvas) => !canvas.hidden);
+  if (!shown.length) findings.push(finding("missing-canvas", "no canvas is visible"));
+  for (const canvas of shown) {
+    const fits = [
+      [canvas.cssWidth, canvas.width, viewport.width],
+      [canvas.cssHeight, canvas.height, viewport.height],
+    ].every(
+      ([css, device, size]) =>
+        Math.abs(css - size) <= 1 && Math.abs(device - Math.round(size * Math.min(dpr, 3))) <= 1,
+    );
+    if (!fits)
       findings.push(
         finding(
           "stale-canvas",
           canvas.name +
             " is " +
             canvas.cssWidth +
+            "x" +
+            canvas.cssHeight +
             "px (" +
             canvas.width +
+            "x" +
+            canvas.height +
             " device px) in a " +
             viewport.width +
-            "px viewport at " +
+            "x" +
+            viewport.height +
+            " viewport at " +
             dpr +
             "x",
         ),
@@ -102,18 +118,47 @@ export function boundsFindings(raw, viewport) {
     );
 }
 
+const target = (c) => ({ box: box(c), control: { role: c.role, label: nameOf(c) } });
+
+// A box past the top or bottom edge is fine only in a list that scrolls it back
+// whole, which the live runner tries before it keeps the finding.
+export function overhangFindings(raw, viewport) {
+  return raw
+    .filter((c) => c.y < -EPSILON || bottom(c) > viewport.height + EPSILON)
+    .map((c) =>
+      finding("outside-viewport", describe(c) + " spans y " + c.y + " to " + bottom(c), {
+        ...target(c),
+        overhang: true,
+      }),
+    );
+}
+
+// A split handle is thin by design, so it only has to be long and inside.
+const usableHandle = (c, viewport) =>
+  c.x >= -EPSILON &&
+  c.y >= -EPSILON &&
+  right(c) <= viewport.width + EPSILON &&
+  bottom(c) <= viewport.height + EPSILON &&
+  Math.min(c.w, c.h) >= MIN_HANDLE &&
+  Math.max(c.w, c.h) >= MIN_CONTROL;
+
 // The geometry checker's clipping rule, applied without a reference tree. Each
 // finding names its control so the live runner can try to scroll it into view.
 export function clippedFindings(controls, viewport) {
-  const interactive = controls.filter((c) => INTERACTIVE.has(c.role) || c.role === "separator");
-  return compareGeometry([], interactive, viewport, { minSize: MIN_CONTROL })
+  const interactive = controls.filter((c) => INTERACTIVE.has(c.role));
+  const cut = compareGeometry([], interactive, viewport, { minSize: MIN_CONTROL })
     .findings.filter((f) => f.kind === "clipped")
-    .map((f) =>
-      finding("clipped", describeFinding(f), {
-        box: box(f.after),
-        control: { role: f.after.role, label: f.after.label },
-      }),
+    .map((f) => finding("clipped", describeFinding(f), target(f.after)));
+  const handles = controls
+    .filter((c) => c.role === "separator" && !usableHandle(c, viewport))
+    .map((c) =>
+      finding(
+        "clipped",
+        describe(c) + " is " + c.w.toFixed(1) + " x " + c.h.toFixed(1) + " px",
+        target(c),
+      ),
     );
+  return [...cut, ...handles];
 }
 
 // Blood reports a control inside a scroll area already cut to that area, so the
@@ -121,8 +166,27 @@ export function clippedFindings(controls, viewport) {
 // vertical scroll can only repair a short box.
 export const scrollCandidate = ([, , w, h]) => w >= MIN_CONTROL && h < MIN_CONTROL;
 
-export const revealed = ([x, , w, h], after) =>
-  Math.abs(after.x - x) <= 1 && after.w >= w - 1 && after.h >= MIN_CONTROL && after.h > h;
+// Whether `after`, seen once the list scrolled, is the cut control now whole.
+export function revealed(entry, after, before, viewport) {
+  const [x, y, w, h] = entry.box;
+  // One step moves a row this far at most. A namesake farther away is another control.
+  const reach = Math.max(...SCROLL_STEPS) + 1;
+  if (!(Math.abs(after.x - x) <= 1 && after.w >= w - 1 && Math.abs(after.y - y) <= reach))
+    return false;
+  // A namesake that was already whole at that spot proves nothing.
+  const sitting = before.some(
+    (c) =>
+      c.role === after.role &&
+      nameOf(c) === nameOf(after) &&
+      Math.abs(c.x - after.x) <= 1 &&
+      Math.abs(c.y - after.y) <= 1 &&
+      c.h >= MIN_CONTROL,
+  );
+  if (sitting) return false;
+  return entry.overhang
+    ? after.y >= -EPSILON && bottom(after) <= viewport.height + EPSILON && after.h >= h - 1
+    : after.h >= MIN_CONTROL && after.h > h;
+}
 
 const contains = (outer, inner, slack = 1) =>
   inner.x >= outer.x - slack &&
@@ -144,7 +208,8 @@ export function overlapFindings(controls, viewport) {
       if ((a.layer ?? "base") !== (b.layer ?? "base")) continue;
       const w = Math.min(right(a), right(b)) - Math.max(a.x, b.x);
       const h = Math.min(bottom(a), bottom(b)) - Math.max(a.y, b.y);
-      if (w <= 1 || h <= 1 || contains(a, b) || contains(b, a)) continue;
+      // Nesting is by design. Two targets on one box are not nesting.
+      if (w <= 1 || h <= 1 || contains(a, b) !== contains(b, a)) continue;
       findings.push(
         finding(
           "overlap",
@@ -199,27 +264,32 @@ export function layoutFindings(state, viewport, { desktopSidebar = false } = {})
 }
 
 const matches = (requirement, c) =>
-  (requirement.role === c.role ||
-    (Array.isArray(requirement.role) && requirement.role.includes(c.role))) &&
+  requirement.role === c.role &&
   (requirement.name instanceof RegExp
     ? requirement.name.test(nameOf(c))
     : normalizeLabel(requirement.name) === normalizeLabel(nameOf(c)));
 
 // A field often hosts a button at its end and reports only the part beside it.
-// The hidden strip is accounted for when such a control fills it.
-function hostsInlineControl(visible, full, controls) {
+// Every hidden strip must be filled by such a control in the same layer.
+function hostsInlineControl(visible, full, controls, viewport) {
+  const beside = controls.filter(
+    (c) =>
+      c !== visible &&
+      (c.layer ?? "base") === (visible.layer ?? "base") &&
+      !isBackdrop(c, viewport),
+  );
   return [
     [right(visible), right(full)],
     [full.x, visible.x],
-  ].some(([from, to]) => {
-    if (to - from <= 1) return false;
-    return controls.some((c) => {
-      if (c === visible) return false;
-      const w = Math.min(right(c), to) - Math.max(c.x, from);
-      const h = Math.min(bottom(c), bottom(full)) - Math.max(c.y, full.y);
-      return w >= (to - from) * 0.8 && h >= full.h * 0.5;
-    });
-  });
+  ]
+    .filter(([from, to]) => to - from > 1)
+    .every(([from, to]) =>
+      beside.some((c) => {
+        const w = Math.min(right(c), to) - Math.max(c.x, from);
+        const h = Math.min(bottom(c), bottom(full)) - Math.max(c.y, full.y);
+        return w >= (to - from) * 0.8 && h >= full.h * 0.5;
+      }),
+    );
 }
 
 // Composer, footer and primary actions stay fully inside the viewport and clear
@@ -227,14 +297,17 @@ function hostsInlineControl(visible, full, controls) {
 export function primaryFindings(controls, raw, requirements, viewport) {
   const findings = [];
   for (const requirement of requirements) {
-    const label = String(requirement.role) + " " + String(requirement.name);
+    const label = requirement.role + " " + String(requirement.name);
     const visible = controls.find((c) => matches(requirement, c));
     if (!visible) {
       findings.push(finding("primary-missing", label + " is not reachable"));
       continue;
     }
+    // The tightest unclipped box around what is visible.
     const full =
-      raw.find((c) => matches(requirement, c) && Math.abs(c.y - visible.y) < 2) ?? visible;
+      raw
+        .filter((c) => matches(requirement, c) && contains(c, visible))
+        .sort((a, b) => a.w * a.h - b.w * b.h)[0] ?? visible;
     if (
       full.x < -EPSILON ||
       full.y < -EPSILON ||
@@ -243,8 +316,9 @@ export function primaryFindings(controls, raw, requirements, viewport) {
     )
       findings.push(finding("primary-outside", label + " leaves the viewport", { box: box(full) }));
     else if (
+      visible.h < full.h * 0.9 ||
       visible.h < Math.min(full.h, MIN_CONTROL) ||
-      (visible.w < full.w * 0.9 && !hostsInlineControl(visible, full, controls))
+      (visible.w < full.w * 0.9 && !hostsInlineControl(visible, full, controls, viewport))
     )
       findings.push(finding("primary-clipped", label + " is clipped", { box: box(visible) }));
     if (requirement.minWidth && visible.w < requirement.minWidth)
@@ -281,35 +355,72 @@ export function primaryFindings(controls, raw, requirements, viewport) {
 // A compact modal fills the screen: its surface reaches all four corners. A
 // centered card leaves the dimmed page showing there instead.
 export function modalFillFindings({ surface, corners }) {
+  // A sample outside the image reads as undefined, which must not pass.
   const off = corners.filter((corner) =>
-    corner.rgb.some((value, i) => Math.abs(value - surface[i]) > 4),
+    corner.rgb.some((value, i) => !(Math.abs(value - surface[i]) <= 4)),
   );
-  return off.length
-    ? [
-        finding(
-          "modal-not-fullscreen",
-          "dialog surface rgb(" +
-            surface.join(",") +
-            ") does not reach " +
-            off.map((c) => c.name).join(", "),
-        ),
-      ]
-    : [];
+  if (corners.length && !off.length) return [];
+  return [
+    finding(
+      "modal-not-fullscreen",
+      "dialog surface rgb(" +
+        surface.join(",") +
+        ") does not reach " +
+        (off.map((c) => c.name).join(", ") || "any sampled corner"),
+    ),
+  ];
 }
 
+const sameColor = (a, b) => a.every((v, c) => Math.abs(v - b[c]) <= 2);
+
 // uidiff takes the background from the border, so a full-height sheet beside a
-// scrim reads as content cut at the edge. A cut glyph or border leaves short
-// runs of color along that edge; flat surfaces leave only long ones.
-export function flatFill(line, { run = 8, stray = 3 } = {}) {
+// scrim reads as content cut at the edge. Such panels cross the edge as long flat
+// runs. Glyphs and borders leave short ones, and a gradient breaks apart because
+// each run is measured from its first pixel.
+export function flatFill(line, { panel = 32, seam = 16, stray = 3 } = {}) {
+  if (!line.length) return false;
+  const runs = [];
   let start = 0;
-  let short = 0;
   for (let i = 1; i <= line.length; i++) {
-    const same = i < line.length && line[i].every((v, c) => Math.abs(v - line[i - 1][c]) <= 2);
-    if (same) continue;
-    if (i - start < run) short += i - start;
+    if (i < line.length && sameColor(line[i], line[start])) continue;
+    runs.push({ color: line[start], length: i - start });
     start = i;
   }
-  return short <= stray;
+  const wide = (run) => run?.length >= panel;
+  // One narrow run between two different panels is a sheet's shadow or rim.
+  const rim = (run, i) =>
+    run.length < seam &&
+    wide(runs[i - 1]) &&
+    wide(runs[i + 1]) &&
+    !sameColor(runs[i - 1].color, runs[i + 1].color);
+  const short = runs.reduce((n, run, i) => (wide(run) || rim(run, i) ? n : n + run.length), 0);
+  // A solid button sits on one background, seen on both sides of it.
+  const panels = runs.filter(wide);
+  const sitting = panels.some(
+    ({ color }, i) =>
+      i > 1 && sameColor(panels[i - 2].color, color) && !sameColor(panels[i - 1].color, color),
+  );
+  return short <= stray && !sitting;
+}
+
+// Every pixel line of an edge finding's strip, clamped to the image.
+function stripLines({ x, y, w, h }, { width, height }) {
+  const span = (from, length, size) => {
+    const clamp = (v) => Math.min(Math.max(v, 0), size - 1);
+    const first = clamp(from);
+    const count = clamp(from + length - 1) - first + 1;
+    return Array.from({ length: count }, (_, i) => first + i);
+  };
+  const xs = span(x, w, width);
+  const ys = span(y, h, height);
+  return w >= h
+    ? ys.map((row) => xs.map((col) => [col, row]))
+    : xs.map((col) => ys.map((row) => [col, row]));
+}
+
+export function flatStrip(edge, size, pixel) {
+  const lines = stripLines(edge, size);
+  return lines.length > 0 && lines.every((line) => flatFill(line.map(pixel)));
 }
 
 export function inspectFindings(report, isFlatEdge = () => false) {
@@ -330,20 +441,3 @@ export function staleFindings(fresh, resized, viewport) {
     .filter((f) => f.kind !== "clipped")
     .map((f) => finding("stale-layout", describeFinding(f)));
 }
-
-export function summarize(results) {
-  const byKind = {};
-  let failed = 0;
-  for (const result of results) {
-    if (result.findings.length) failed++;
-    for (const f of result.findings) byKind[f.kind] = (byKind[f.kind] ?? 0) + 1;
-  }
-  return {
-    checked: results.length,
-    failed,
-    byKind,
-    status: failed ? "fail" : results.length ? "pass" : "empty",
-  };
-}
-
-export const exitCode = (summary) => (summary.status === "pass" ? 0 : 2);

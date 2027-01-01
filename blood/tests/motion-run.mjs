@@ -4,7 +4,8 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { repo } from "./host.mjs";
 import { liveApp, requireBuilds } from "./live-app.mjs";
-import { contactGrid, uidiffJson, uidiffVersion } from "./live-report.mjs";
+import { contactGrid, formatUnreachable, uidiffJson, uidiffVersion } from "./live-report.mjs";
+import { exitCode, summarize } from "./live-rules.mjs";
 import {
   GROUPS,
   IDLE_STATES,
@@ -20,15 +21,14 @@ import {
   analyzeReduced,
   analyzeTransition,
   classify,
-  exitCode,
   metrics,
   referenceDrift,
-  summarize,
 } from "./motion-check.mjs";
 
 const OUT = join(repo, "tmp/pr-shots/blood/motion");
 const VIEWPORT = { width: 1280, height: 800, dpr: 1 };
 const RUNTIME_PROBE = "dialog-open";
+const RUNTIME_CHECK = "reduced-motion-runtime";
 
 const options = {
   scenes: [],
@@ -67,21 +67,20 @@ const describe = (shot) => ({ metrics: metrics(shot.summary), keyframes: path(sh
 
 // A control that cannot be reached is a finding about the client, and the other
 // checks still run. Anything else is a harness error.
+async function unreachable(error, client, entry, file) {
+  if (error.name !== "TimeoutError") throw error;
+  await mkdir(dirname(file), { recursive: true });
+  await client.page.screenshot({ path: file });
+  const violations = [{ kind: "unreachable", detail: formatUnreachable(error) }];
+  report({ ...entry, violations }, file);
+}
+
 async function shoot(client, transition, check, theme, dir, extra = {}) {
   try {
-    return await capture(client, transition, dir, { ...options, ...extra });
+    return await capture(client, transition, dir, { keep: options.keep, ...extra });
   } catch (error) {
-    if (error.name !== "TimeoutError") throw error;
-    const file = dir + "-unreachable.png";
-    await mkdir(dirname(file), { recursive: true });
-    await client.page.screenshot({ path: file });
-    const lines = error.message.split("\n");
-    const waiting = lines.find((line) => line.includes("waiting for"));
-    const detail = [lines[0], waiting?.trim()].filter(Boolean).join(" ").slice(0, 300);
-    report(
-      { check, id: transition.id, theme, violations: [{ kind: "unreachable", detail }] },
-      file,
-    );
+    const entry = { check, id: transition.id, theme };
+    await unreachable(error, client, entry, dir + "-unreachable.png");
     return null;
   }
 }
@@ -91,35 +90,42 @@ async function checkTransition(clients, transition, theme) {
 
   const normal = await shoot(clients.blood, transition, "transition", theme, dir("blood"));
   if (!normal) return;
-  report(
-    {
-      check: "transition",
-      id: transition.id,
-      theme,
-      expected: transition.expected,
-      endState: normal.endState,
-      ...describe(normal),
-      violations: analyzeTransition(normal.summary, {
+  try {
+    report(
+      {
+        check: "transition",
+        id: transition.id,
+        theme,
         expected: transition.expected,
-        changed: normal.changed,
         endState: normal.endState,
-        strictTeleports: options.strictTeleports,
-      }),
-    },
-    normal.keyframes,
-  );
+        ...describe(normal),
+        violations: analyzeTransition(normal.summary, {
+          expected: transition.expected,
+          changed: normal.changed,
+          endState: normal.endState,
+          strictTeleports: options.strictTeleports,
+        }),
+      },
+      normal.keyframes,
+    );
 
-  const reduced = await shoot(
-    clients.bloodReduced,
-    transition,
-    "reduced-motion",
-    theme,
-    dir("blood-reduced"),
-  );
-  if (reduced) await checkReduced(transition, theme, normal, reduced);
-  if (options.compareReference) await checkReference(clients, transition, theme, normal, dir);
-  await normal.discard();
-  await reduced?.discard();
+    const reduced = await shoot(
+      clients.bloodReduced,
+      transition,
+      "reduced-motion",
+      theme,
+      dir("blood-reduced"),
+    );
+    if (reduced)
+      try {
+        await checkReduced(transition, theme, normal, reduced);
+      } finally {
+        await reduced.discard();
+      }
+    if (options.compareReference) await checkReference(clients, transition, theme, normal, dir);
+  } finally {
+    await normal.discard();
+  }
 }
 
 async function checkReduced(transition, theme, normal, reduced) {
@@ -145,6 +151,14 @@ async function checkReduced(transition, theme, normal, reduced) {
 async function checkReference(clients, transition, theme, normal, dir) {
   const reference = await shoot(clients.reference, transition, "reference", theme, dir("react"));
   if (!reference) return;
+  try {
+    reportReference(transition, theme, normal, reference);
+  } finally {
+    await reference.discard();
+  }
+}
+
+function reportReference(transition, theme, normal, reference) {
   const drift = referenceDrift(transition.expected, reference.summary);
   // Frame-by-frame overlap across two renderers is informative, not a gate.
   const sequence = uidiffJson([
@@ -183,7 +197,6 @@ async function checkReference(clients, transition, theme, normal, dir) {
     },
     reference.keyframes,
   );
-  await reference.discard();
 }
 
 // The media preference can change while the app is running.
@@ -194,31 +207,84 @@ async function checkRuntimeToggle(clients, theme) {
     ...(clients.reference ? [["react", clients.reference]] : []),
   ];
   for (const [name, client] of subjects) {
-    const shot = await shoot(
-      client,
-      transition,
-      "reduced-motion-runtime",
-      theme,
-      join(OUT, theme, "runtime-toggle", name),
-      { beforeTrigger: (page) => page.emulateMedia({ reducedMotion: "reduce" }) },
-    );
+    const dir = join(OUT, theme, "runtime-toggle", name);
+    // Earlier transitions leave the app on other pages, so the result to match is
+    // captured from the same state, right before.
+    const full = await shoot(client, transition, RUNTIME_CHECK, theme, dir + "-full");
+    if (!full) continue;
+    try {
+      await checkToggled(client, name, transition, theme, full, dir);
+    } finally {
+      await full.discard();
+    }
+  }
+}
+
+async function checkToggled(client, name, transition, theme, full, dir) {
+  let shot;
+  try {
+    shot = await shoot(client, transition, RUNTIME_CHECK, theme, dir, {
+      beforeTrigger: (page) => page.emulateMedia({ reducedMotion: "reduce" }),
+    });
+  } finally {
     await client.page.emulateMedia({ reducedMotion: "no-preference" });
-    if (!shot) continue;
+  }
+  if (!shot) return;
+  try {
+    const endDiff = await differingShare(full.final, shot.final);
     report(
       {
-        check: "reduced-motion-runtime",
+        check: RUNTIME_CHECK,
         id: name + "-" + transition.id,
         theme,
+        endState: shot.endState,
+        endDiff,
         ...describe(shot),
         violations: analyzeReduced(shot.summary, {
           changed: shot.changed,
           endState: shot.endState,
+          // The reference can redraw glyph edges behind the scrim differently from
+          // run to run, so its difference is recorded and only Blood's is gated.
+          ...(name === "blood" ? { endDiff } : {}),
         }),
       },
       shot.keyframes,
     );
+  } finally {
     await shot.discard();
   }
+}
+
+// Reports what the page threw while it was checked, then closes it.
+async function retire(client, name, theme) {
+  if (!client) return;
+  if (client.failures.length)
+    report({
+      check: "page-error",
+      id: name,
+      theme,
+      violations: client.failures.map((detail) => ({ kind: "page-error", detail })),
+    });
+  await client.close();
+}
+
+// The fake clock would hide real frame scheduling, so idle gets its own page.
+async function checkIdle(open, base, theme) {
+  const idle = await open({ ...base, init: idleProbe });
+  for (const state of idleStates) {
+    const entry = { check: "idle", id: state.id, theme };
+    await idle.reset();
+    try {
+      await state.reach(idle.page);
+    } catch (error) {
+      const file = join(OUT, theme, "idle-" + state.id + "-unreachable.png");
+      await unreachable(error, idle, entry, file);
+      continue;
+    }
+    const observed = await observeIdle(idle);
+    report({ ...entry, ...observed, violations: analyzeIdle(observed) });
+  }
+  await retire(idle, "idle", theme);
 }
 
 await requireBuilds({ reference: options.compareReference });
@@ -237,33 +303,20 @@ await liveApp(async ({ open }) => {
     };
     for (const transition of transitions) await checkTransition(clients, transition, theme);
     await checkRuntimeToggle(clients, theme);
-    // The fake clock would hide real frame scheduling, so idle gets its own page.
-    const idle = await open({ ...base, init: idleProbe });
-    for (const state of idleStates) {
-      const observed = await observeIdle(idle, state);
-      report({
-        check: "idle",
-        id: state.id,
-        theme,
-        ...observed,
-        violations: analyzeIdle(observed),
-      });
-    }
-    for (const client of [clients.blood, clients.bloodReduced, clients.reference, idle])
-      if (client?.failures.length)
-        report({
-          check: "page-error",
-          id: "client",
-          theme,
-          violations: client.failures.map((detail) => ({ kind: "page-error", detail })),
-        });
+    await retire(clients.blood, "blood", theme);
+    await retire(clients.bloodReduced, "blood-reduced", theme);
+    await retire(clients.reference, "reference", theme);
+    await checkIdle(open, base, theme);
   }
 });
 
-const summary = summarize(entries);
-const contact = failingCards.length
-  ? path(await contactGrid(join(OUT, "motion-contact.png"), failingCards, { columns: 2 }))
-  : null;
+const summary = summarize(entries.map((entry) => entry.violations));
+const sheet = await contactGrid(join(OUT, "motion-contact.png"), failingCards, {
+  columns: 2,
+  cardWidth: 640,
+  imageHeight: 220,
+});
+const contact = sheet && path(sheet);
 const reportFile = join(OUT, "motion-report.json");
 await writeFile(
   reportFile,

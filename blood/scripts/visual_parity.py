@@ -30,6 +30,7 @@ KIT_SCENES = tuple(KIT_REGISTRY)
 KIT_SURFACES = ("electron", "desktop-pwa", "mobile-pwa")
 SIZES = ("1440x900", "1280x800", "390x844")
 BREAKPOINTS = ("767x844", "768x844", "889x844", "890x844")
+SCREENSHOT_SIZES = (*SIZES, *BREAKPOINTS, "540x720")
 
 
 def run(args, *, env, label):
@@ -46,6 +47,7 @@ def run(args, *, env, label):
 def prepare_reference(env):
     # A previous build can outlive a renderer fix in the same worktree.
     # Never use the stale client as the visual reference after a style change.
+    TMP.mkdir(exist_ok=True, parents=True)
     index = TMP / "pwa/index.html"
     sources = (REPO / "src/renderer", REPO / "src/shared")
     if not index.is_file() or any(
@@ -181,7 +183,7 @@ def full_app(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", type=Path)
-    parser.add_argument("--size", choices=(*SIZES,*BREAKPOINTS,"540x720",*live_checks.SIZES), nargs="+")
+    parser.add_argument("--size", choices=(*SCREENSHOT_SIZES, *live_checks.SIZES), nargs="+")
     parser.add_argument("--kit", action="store_true", help="compare every isolated kit fixture")
     parser.add_argument("--surface", choices=KIT_SURFACES, nargs="+")
     parser.add_argument("--backend", choices=("webgpu", "canvas"), nargs="+")
@@ -197,7 +199,7 @@ def main():
     live_checks.add_arguments(parser)
     args = parser.parse_args()
     themes, args.theme = args.theme, args.theme or ["dark", "light"]
-    live_checks.validate(parser, args, (*SIZES, *BREAKPOINTS, "540x720"))
+    live_checks.validate(parser, args, SCREENSHOT_SIZES)
     if live_checks.selected(args):
         raise SystemExit(live_checks.run(args, themes, repo=REPO, prepare_reference=prepare_reference))
     if any(s not in (*SCENES, *DEEP, *KIT_SCENES) for s in args.scene or []):

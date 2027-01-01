@@ -2,7 +2,8 @@
 // probes. The live runner collects the numbers; nothing here needs a browser.
 
 export const LIMITS = Object.freeze({
-  fps: 60,
+  // One captured frame per fake animation frame, which fires every 16 ms.
+  fps: 62.5,
   maxJump: 15,
   maxStutterFrames: 2,
   maxDurationMs: 800,
@@ -16,25 +17,66 @@ export const LIMITS = Object.freeze({
   reducedDurationMs: 50,
   // A later redraw below this share of the change is not motion.
   noiseShare: 0.01,
+  // Under reduced motion, later redraws adding up to this share are motion.
+  lateShare: 0.05,
   // Share of pixels allowed to differ between the two final frames.
-  endStateDiff: 0.005,
+  endStateDiff: 0.0005,
   idleAnimationFrames: 2,
 });
 
 const violation = (kind, detail) => ({ kind, detail });
+const percent = (share) => Math.round(share * 100) + "%";
+
+// A missing or NaN number compares false against every limit, so it would pass.
+function unmeasured(values) {
+  const names = Object.keys(values).filter((name) => !Number.isFinite(values[name]));
+  return names.length ? violation("invalid-metrics", "not a number: " + names.join(", ")) : null;
+}
+
+function invalidSummary(summary) {
+  const { total_frames, moving_frames, stutter_frames, teleport_count, duration_ms } = summary;
+  const values = {
+    total_frames,
+    moving_frames,
+    stutter_frames,
+    teleport_count,
+    duration_ms,
+    fps: summary.fps ?? LIMITS.fps,
+  };
+  for (const f of summary.frames) {
+    if (!Number.isFinite(f.diff_px)) values["frame " + f.index + " diff_px"] = f.diff_px;
+    if (f.mae !== undefined && !Number.isFinite(f.mae)) values["frame " + f.index + " mae"] = f.mae;
+  }
+  return unmeasured(values);
+}
+
+const totalOf = (frames, key) => frames.reduce((sum, f) => sum + (f[key] ?? 0), 0);
+
+const spanMs = (summary, frames) =>
+  frames.length
+    ? ((frames.at(-1).index - frames[0].index + 1) * 1000) / (summary.fps ?? LIMITS.fps)
+    : 0;
 
 // uidiff's teleport flag follows the centroid of the whole foreground, which
 // fades move too. The share of changed pixels says whether a jump mattered.
-export function shape(summary) {
-  const moving = summary.frames.filter((f) => f.diff_px > 0);
-  const total = moving.reduce((sum, f) => sum + f.diff_px, 0);
-  const peak = moving.reduce((best, f) => (f.diff_px > (best?.diff_px ?? 0) ? f : best), null);
-  const last = summary.frames.findLast((f) => f.moving || f.diff_px > 0);
+function shape(summary) {
+  const total = totalOf(summary.frames, "diff_px");
+  const totalMae = totalOf(summary.frames, "mae");
+  // A fade too faint for uidiff's pixel threshold changes only the mean error.
+  const fades = (f) => f.mae > 0 && f.mae >= totalMae * LIMITS.noiseShare;
+  const changing = summary.frames.filter((f) => f.moving || f.diff_px > 0 || fades(f));
+  const peak = summary.frames.reduce(
+    (best, f) => (f.diff_px > (best?.diff_px ?? 0) ? f : best),
+    null,
+  );
   return {
     total,
+    totalMae,
+    fades,
     peakShare: total ? peak.diff_px / total : 0,
     peakFrame: peak?.index ?? -1,
-    lastMovingFrame: last?.index ?? -1,
+    lastMovingFrame: changing.at(-1)?.index ?? -1,
+    duration: spanMs(summary, changing),
     dominantTeleports: summary.frames.filter(
       (f) => f.teleport && total && f.diff_px / total >= LIMITS.teleportShare,
     ),
@@ -46,6 +88,7 @@ export function metrics(summary) {
   return {
     total_frames: summary.total_frames,
     duration_ms: Math.round(summary.duration_ms * 10) / 10,
+    active_ms: Math.round(s.duration * 10) / 10,
     start_delay_ms: Math.round(summary.start_delay_ms * 10) / 10,
     moving_frames: summary.moving_frames,
     stutter_frames: summary.stutter_frames,
@@ -63,22 +106,18 @@ export function classify(summary) {
   return shape(summary).peakShare >= LIMITS.snapShare ? "instant" : "animated";
 }
 
-function settlement(summary, violations) {
-  const s = shape(summary);
-  const still = summary.total_frames - 1 - s.lastMovingFrame;
-  if (s.lastMovingFrame >= 0 && still < LIMITS.settleFrames)
+function settlement(summary, { lastMovingFrame, duration }, violations) {
+  const still = summary.total_frames - 1 - lastMovingFrame;
+  if (lastMovingFrame >= 0 && still < LIMITS.settleFrames)
     violations.push(
       violation(
         "not-settled",
-        "still changing at frame " + s.lastMovingFrame + " of " + summary.total_frames,
+        "still changing at frame " + lastMovingFrame + " of " + summary.total_frames,
       ),
     );
-  if (summary.duration_ms > LIMITS.maxDurationMs)
+  if (duration > LIMITS.maxDurationMs)
     violations.push(
-      violation(
-        "too-long",
-        Math.round(summary.duration_ms) + "ms exceeds " + LIMITS.maxDurationMs + "ms",
-      ),
+      violation("too-long", Math.round(duration) + "ms exceeds " + LIMITS.maxDurationMs + "ms"),
     );
 }
 
@@ -89,16 +128,16 @@ function liveness(summary, { changed, endState }, violations) {
 }
 
 // `expected` is "animated" or "instant", matching how the React PWA presents the
-// same change. `strictTeleports` gates every teleport uidiff reports.
+// same change. `strictTeleports` gates every teleport uidiff reports in an
+// animated one.
 export function analyzeTransition(summary, { expected, changed, endState, strictTeleports }) {
+  const invalid = invalidSummary(summary);
+  if (invalid) return [invalid];
   const violations = [];
   liveness(summary, { changed, endState }, violations);
-  settlement(summary, violations);
   const s = shape(summary);
-  if (strictTeleports && summary.teleport_count > 0)
-    violations.push(violation("teleport", summary.teleport_count + " uidiff teleport frames"));
+  settlement(summary, s, violations);
   if (expected !== "animated" || !summary.moving_frames) return violations;
-  const percent = (share) => Math.round(share * 100) + "%";
   if (s.peakShare >= LIMITS.snapShare)
     violations.push(
       violation(
@@ -106,7 +145,9 @@ export function analyzeTransition(summary, { expected, changed, endState, strict
         "snaps: frame " + s.peakFrame + " carries " + percent(s.peakShare) + " of the change",
       ),
     );
-  else if (!strictTeleports && s.dominantTeleports.length)
+  else if (strictTeleports && summary.teleport_count > 0)
+    violations.push(violation("teleport", summary.teleport_count + " uidiff teleport frames"));
+  else if (s.dominantTeleports.length)
     violations.push(
       violation(
         "teleport",
@@ -128,32 +169,52 @@ export function analyzeTransition(summary, { expected, changed, endState, strict
 }
 
 // Frames that carry a visible part of the change, and the time they span.
-export function visibleMotion(summary) {
-  const { total } = shape(summary);
+function visibleMotion(summary, { total, fades }) {
   const frames = summary.frames.filter(
-    (f) => f.diff_px > 0 && f.diff_px >= total * LIMITS.noiseShare,
+    (f) => (f.diff_px > 0 && f.diff_px >= total * LIMITS.noiseShare) || fades(f),
   );
-  const span = frames.length ? frames.at(-1).index - frames[0].index + 1 : 0;
-  return { frames: frames.length, duration: (span * 1000) / LIMITS.fps };
+  const first = frames[0] ?? summary.frames.find((f) => f.diff_px > 0 || f.mae > 0);
+  return { frames: frames.length, duration: spanMs(summary, frames), start: first?.index ?? 0 };
+}
+
+// Share of the change that still arrives after it should have landed. Redraws too
+// small to count one by one add up here.
+function lateChange(summary, { total, totalMae }, start) {
+  const late = summary.frames.filter((f) => f.index >= start + LIMITS.reducedMovingFrames);
+  return Math.max(
+    total ? totalOf(late, "diff_px") / total : 0,
+    totalMae ? totalOf(late, "mae") / totalMae : 0,
+  );
 }
 
 // Under prefers-reduced-motion the change lands at once and stays.
 export function analyzeReduced(summary, { changed, endState, endDiff }) {
+  const invalid =
+    invalidSummary(summary) ?? (endDiff === undefined ? null : unmeasured({ endDiff }));
+  if (invalid) return [invalid];
   const violations = [];
   liveness(summary, { changed, endState }, violations);
-  settlement(summary, violations);
-  const motion = visibleMotion(summary);
-  if (motion.frames > LIMITS.reducedMovingFrames || motion.duration > LIMITS.reducedDurationMs)
+  const s = shape(summary);
+  settlement(summary, s, violations);
+  const motion = visibleMotion(summary, s);
+  const late = lateChange(summary, s, motion.start);
+  if (
+    motion.frames > LIMITS.reducedMovingFrames ||
+    motion.duration > LIMITS.reducedDurationMs ||
+    late >= LIMITS.lateShare
+  )
     violations.push(
       violation(
         "reduced-motion-leak",
         motion.frames +
           " moving frames over " +
           Math.round(motion.duration) +
-          "ms with reduced motion",
+          "ms, " +
+          percent(late) +
+          " of the change late",
       ),
     );
-  if (endDiff !== undefined && endDiff > LIMITS.endStateDiff)
+  if (endDiff > LIMITS.endStateDiff)
     violations.push(
       violation(
         "reduced-motion-end-state",
@@ -165,15 +226,17 @@ export function analyzeReduced(summary, { changed, endState, endDiff }) {
 
 // With no input nothing may keep painting.
 export function analyzeIdle({ animationFrames, draws, changedFrames }) {
+  const invalid = unmeasured({ animationFrames, draws, changedFrames });
+  if (invalid) return [invalid];
   const violations = [];
   if (animationFrames > LIMITS.idleAnimationFrames)
     violations.push(
       violation("idle-churn", animationFrames + " animation frames requested while idle"),
     );
+  else if (draws > 0)
+    violations.push(violation("idle-churn", draws + " canvas or GPU submissions while idle"));
   if (changedFrames > 0)
     violations.push(violation("idle-repaint", changedFrames + " idle captures changed"));
-  if (draws > 0 && animationFrames <= LIMITS.idleAnimationFrames)
-    violations.push(violation("idle-churn", draws + " canvas or GPU submissions while idle"));
   return violations;
 }
 
@@ -184,20 +247,3 @@ export function referenceDrift(expected, summary) {
     ? null
     : "expected " + expected + " motion, the reference is " + actual;
 }
-
-export function summarize(entries) {
-  const byKind = {};
-  let failed = 0;
-  for (const entry of entries) {
-    if (entry.violations.length) failed++;
-    for (const v of entry.violations) byKind[v.kind] = (byKind[v.kind] ?? 0) + 1;
-  }
-  return {
-    checked: entries.length,
-    failed,
-    byKind,
-    status: failed ? "fail" : entries.length ? "pass" : "empty",
-  };
-}
-
-export const exitCode = (summary) => (summary.status === "pass" ? 0 : 2);
