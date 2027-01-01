@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import bloodFrontend from "../build/blood-frontend.cjs";
@@ -18,6 +19,7 @@ import {
   checkBloodFrontend,
   main,
   parseArgs,
+  probeFrontendHello,
   resolveSourcePath,
   stageBloodFrontend,
   validateFrontendHello,
@@ -26,8 +28,7 @@ import {
 } from "./prepare-blood-frontend.mjs";
 
 function scratch(t) {
-  mkdirSync("tmp", { recursive: true });
-  const dir = realpathSync.native(mkdtempSync(resolve("tmp/blood-frontend-test-")));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "blood-frontend-test-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -643,5 +644,33 @@ void test("stageBloodFrontend rejects thin darwin-universal binaries and symlink
         }),
       /source cannot be a symlink/u,
     );
+  }
+});
+
+void test("the frontend probe cannot inherit or log bootstrap credentials", () => {
+  const key = "PORACODE_PAIRING_TOKEN";
+  const old = process.env[key];
+  process.env[key] = "private-marker";
+  try {
+    let received;
+    assert.throws(
+      () =>
+        probeFrontendHello("app", "darwin-arm64", {
+          run(_file, _args, options) {
+            received = options;
+            throw new Error("nonce=private-marker");
+          },
+        }),
+      { message: "Blood frontend --hello failed." },
+    );
+    assert.equal(received.env[key], undefined);
+    assert.deepEqual(received.stdio, ["ignore", "pipe", "pipe"]);
+    assert.throws(
+      () => probeFrontendHello("app", "darwin-arm64", { run: () => "token=private-marker" }),
+      { message: "Blood frontend --hello returned invalid JSON." },
+    );
+  } finally {
+    if (old === undefined) delete process.env[key];
+    else process.env[key] = old;
   }
 });

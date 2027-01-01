@@ -1,3 +1,11 @@
+import {
+  bloodRequested,
+  configureProgramPaths,
+  verifiedBloodPlan,
+} from "@/shared/native/bloodPlan";
+import { launchEnvironment } from "@/shared/native/launchEnvironment";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -111,14 +119,31 @@ export function resolveReleaseProgram(
   ].find((path) => existsSync(path));
 }
 
-function releaseProgram(): { readonly path: string; readonly env: NodeJS.ProcessEnv } {
+async function releaseProgram(baseDir?: string) {
   const path = resolveReleaseProgram(__dirname);
   if (path === undefined)
     throw new Error(
       "This runtime has no poracode program. It answers serve, pair --json and status --json. " +
         "In a checkout, bun run prepare:cli builds the program.",
     );
-  return { path, env: { PORACODE_APP_VERSION: resolveServerVersion().version, ...process.env } };
+  const env: NodeJS.ProcessEnv = {
+    PORACODE_APP_VERSION: resolveServerVersion().version,
+    ...launchEnvironment(process.env),
+  };
+  const resources = resolveOptionalServerInstallLayout({ libDir: __dirname })?.resourcesDir;
+  const verifier = tryResolveHostdBinary();
+  if (
+    resources &&
+    verifier &&
+    bloodRequested(resolveHostRootPaths(baseDir ? resolve(baseDir) : profileNamespace()).dataRoot)
+  ) {
+    const plan = await verifiedBloodPlan(verifier, resources);
+    configureProgramPaths(env, plan.paths);
+    env.PORACODE_HELPER_RESOURCES = resources;
+    if (plan.paths?.cli) return { path: plan.paths.cli, env };
+    env.PORACODE_HELPER_FALLBACK = plan.failure ?? "invalid";
+  }
+  return { path, env };
 }
 
 /** The migrations a database gets from this release, as upgraders read them. */
@@ -129,8 +154,8 @@ export function releaseMigrations() {
   };
 }
 
-function printDoctorReport(): void {
-  const { path, env } = releaseProgram();
+async function printDoctorReport(baseDir?: string) {
+  const { path, env } = await releaseProgram(baseDir);
   const run = spawnSync(path, ["doctor", "--json"], {
     env,
     encoding: "utf8",
@@ -143,8 +168,8 @@ function printDoctorReport(): void {
   process.exitCode = run.status ?? 1;
 }
 
-function runProgram(args: readonly string[]): void {
-  const { path: program, env } = releaseProgram();
+async function runProgram(args: readonly string[], baseDir?: string) {
+  const { path: program, env } = await releaseProgram(baseDir);
   const child = spawn(program, args, { stdio: "inherit", env });
   // The terminal signals the whole group; a service manager only this process.
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -387,12 +412,9 @@ export function runServer(args: readonly string[] = process.argv.slice(2)): void
   const own = takeBaseDir(args);
   const invocation = readServerInvocation(own.args);
   if (invocation.kind === "program" || invocation.kind === "doctor") {
-    try {
-      if (invocation.kind === "doctor") printDoctorReport();
-      else runProgram(args);
-    } catch (error) {
-      reportRefusal(error);
-    }
+    void (
+      invocation.kind === "doctor" ? printDoctorReport(own.baseDir) : runProgram(args, own.baseDir)
+    ).catch(reportRefusal);
     return;
   }
   if (own.baseDir !== undefined) process.env.PORACODE_BASE_DIR = resolve(own.baseDir);

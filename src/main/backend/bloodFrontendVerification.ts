@@ -1,3 +1,4 @@
+import { launchEnvironment } from "@/shared/native/launchEnvironment";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import {
@@ -61,10 +62,10 @@ export function spawnErrorToFallbackReason(error: unknown): FrontendFallbackReas
 // A delegated UI (including its --hello probe) gets no parent authority.
 // Clear inherited launch flags before adding this generation's exact values.
 export function frontendEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env = { ...source };
+  const env = launchEnvironment(source);
   for (const key of Object.keys(env)) {
     if (
-      /^PORACODE_(?:SECRET_STORAGE_KEY|ATTACH_URL|DEVICE_WORKSPACE_AGENT_KEY|.*_(?:TOKEN|SECRET|NONCE)|HOST_OWNER_LEASE|OWNER_GENERATION|BLOOD_FRONTEND_(?:MANAGED|PROTOCOL_VERSION|START_HIDDEN))$/iu.test(
+      /^PORACODE_(?:HOST_OWNER_LEASE|OWNER_GENERATION|BLOOD_FRONTEND_(?:MANAGED|PROTOCOL_VERSION|START_HIDDEN))$/iu.test(
         key,
       )
     )
@@ -484,9 +485,7 @@ export async function probeBloodFrontendHello(
     return {
       ok: false,
       reason: "invalid",
-      detail: code
-        ? `Blood Frontend --hello failed with code ${code}.`
-        : "Blood Frontend --hello failed.",
+      detail: "Blood Frontend --hello failed.",
     };
   }
 

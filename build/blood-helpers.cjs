@@ -10,9 +10,7 @@ const slots = [
   { slot: "credstore", dir: "credstore", platforms: everywhere },
   { slot: "usage-scanner", dir: "wsl-helpers/usage-scanner", platforms: everywhere },
   { slot: "relay", dir: "relay", platforms: everywhere },
-  // Staged for qualification only. The Rust host retains its existing default.
   { slot: "computer-use", dir: "computer-use-helper", platforms: everywhere },
-  // Staged for qualification only. The Rust host retains its existing default.
   {
     slot: "hostd",
     dir: "hostd",
@@ -30,8 +28,8 @@ const slots = [
   { slot: "service-launcher", dir: "service-launcher", platforms: ["win32"] },
   { slot: "pty-job-owner", dir: "pty-job-owner", platforms: ["win32"] },
 ];
-// The only CLI. Every package takes it from the same archives, also without the
-// helpers above, and keeps it in resources/cli.
+// Keep the verified backend CLI with its manifest even when the public
+// launcher is moved to bin/ or packaged without its staging manifest.
 const cliSlot = { slot: "cli", dir: "cli", platforms: everywhere };
 // Started without a console. The others are run by a hidden parent.
 const windowsGui = new Set([
@@ -64,7 +62,7 @@ function layout(platform, arches, wsl = false) {
   // A native Windows ARM build must not run a helper reporting x64.
   if (platform === "win32") assert.deepEqual(arches, ["x64"]);
   else assert(!wsl, "Only a Windows package carries programs for WSL");
-  return entries(slots, platform, arches, wsl);
+  return entries([...slots, cliSlot], platform, arches, wsl);
 }
 
 const cliLayout = (platform, arches) => entries([cliSlot], platform, arches, false);
@@ -112,13 +110,8 @@ function hasWsl(root) {
 // What a tree holds: the helpers, the CLI or both.
 function contents(root, platform, arches) {
   const names = readdirSync(root);
-  const cli = names.includes("cli");
-  const helpers = !cli || names.length > 1;
-  const wsl = platform === "win32" && hasWsl(root);
-  return [
-    ...(helpers ? layout(platform, arches, wsl) : []),
-    ...(cli ? cliLayout(platform, arches) : []),
-  ];
+  if (names.length === 1 && names[0] === "cli") return cliLayout(platform, arches);
+  return layout(platform, arches, platform === "win32" && hasWsl(root));
 }
 
 function verifyBlood(root, platform, arches, { refresh = false, requireHelpers = false } = {}) {

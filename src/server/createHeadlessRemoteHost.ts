@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
 import { resolveBundledWebClientDir } from "@/shared/host/remote/bundledWebClient";
 import {
@@ -19,6 +19,12 @@ import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
 import { resolveHostRootPaths, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import type { SupervisorEvent } from "@/shared/ipc";
 import type { HostBuildIdentity } from "@/shared/hostControlProtocol";
+import {
+  configureProgramPaths,
+  verifiedBloodPlan,
+  bloodRequested,
+} from "@/shared/native/bloodPlan";
+import { launchEnvironment } from "@/shared/native/launchEnvironment";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
 import { HeadlessCompositionShutdownError } from "./headlessCompositionShutdownError";
@@ -193,21 +199,45 @@ export async function createHeadlessRemoteHost(
     );
   }
   if (activeHeadlessHost) throw new Error("This process already owns a headless host.");
-  const binary = tryResolveHostdBinary();
-  if (!binary) {
+  const rust = tryResolveHostdBinary();
+  if (!rust) {
     throw new Error("Could not locate the poracode-hostd binary.");
   }
 
   const paths = resolveHostRootPaths(options.baseDir ?? resolvePoracodeBaseDir());
   activeHeadlessHost = true;
+  const resources = dirname(options.wslHelpersDir);
+  const plan = bloodRequested(paths.dataRoot)
+    ? await verifiedBloodPlan(rust, resources)
+    : undefined;
+  try {
+    return await startHost(options, paths, plan?.paths?.hostd ?? rust, plan);
+  } catch (error) {
+    if (
+      !plan?.paths?.hostd ||
+      error instanceof HeadlessCompositionShutdownError ||
+      options.signal?.aborted
+    )
+      throw error;
+    // startHost has joined the failed owner, including its data fence.
+    activeHeadlessHost = true;
+    return startHost(options, paths, rust, { failure: "initialization" });
+  }
+}
 
+async function startHost(
+  options: HeadlessRemoteHostOptions,
+  paths: HostRootPaths,
+  binary: string,
+  plan?: Awaited<ReturnType<typeof verifiedBloodPlan>>,
+): Promise<HeadlessRemoteHost> {
   let child: ChildProcess | null = null;
   let readyInfo: HeadlessServerInfo | null = null;
   const readyPromise = Promise.withResolvers<HeadlessServerInfo>();
   void readyPromise.promise.catch(() => undefined);
 
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...launchEnvironment(process.env),
     ...(options.environmentKey !== undefined
       ? { PORACODE_SECRET_STORAGE_KEY: options.environmentKey }
       : {}),
@@ -224,6 +254,14 @@ export async function createHeadlessRemoteHost(
       : {}),
   };
 
+  if (plan || process.env.PORACODE_HELPER_BACKEND === "rust") {
+    configureProgramPaths(env, plan?.paths);
+    if (!plan?.paths && options.computerUseHelperRoot)
+      env.PORACODE_COMPUTER_USE_HELPER_ROOT = options.computerUseHelperRoot;
+    env.PORACODE_HELPER_RESOURCES = dirname(options.wslHelpersDir);
+    delete env.PORACODE_HELPER_FALLBACK;
+    if (plan?.failure) env.PORACODE_HELPER_FALLBACK = plan.failure;
+  }
   const cleanupChild = async (): Promise<void> => {
     const proc = child;
     child = null;
@@ -260,7 +298,9 @@ export async function createHeadlessRemoteHost(
   };
 
   try {
+    options.signal?.throwIfAborted();
     const args = buildHostdServeArgs(paths, options);
+    if (plan?.paths?.["hostdb-writer"]) args.push("--hostdb-writer", plan.paths["hostdb-writer"]);
     const proc = spawn(binary, args, {
       stdio: ["pipe", "pipe", "pipe"],
       env,
@@ -268,12 +308,9 @@ export async function createHeadlessRemoteHost(
     });
     child = proc;
 
-    const maxDiagnosticChars = 16_384;
     const maxStartupLineChars = 65_536;
-    let stderrTail = "";
-    proc.stderr?.on("data", (chunk: Buffer | string) => {
-      if (!readyInfo) stderrTail = (stderrTail + chunk.toString("utf8")).slice(-maxDiagnosticChars);
-    });
+    // Never echo host output. A truncated line may be just a token fragment.
+    proc.stderr?.resume();
 
     let stdoutBuffer = "";
     let skippingLine = false;
@@ -284,7 +321,7 @@ export async function createHeadlessRemoteHost(
           finishReject(new Error("Headless startup was aborted."));
         };
         const timeout = setTimeout(() => {
-          finishReject(new Error(`poracode-hostd --serve startup timed out: ${stderrTail}`));
+          finishReject(new Error(`poracode-hostd --serve startup timed out.`));
         }, 20_000);
         timeout.unref();
 
@@ -335,6 +372,7 @@ export async function createHeadlessRemoteHost(
             if (!line) continue;
             try {
               const msg = JSON.parse(line) as {
+                experimentalRuntime?: { activeBackend?: string };
                 type?: string;
                 host?: string;
                 port?: number;
@@ -347,7 +385,17 @@ export async function createHeadlessRemoteHost(
                   staging: true,
                 });
               } else if (msg.type === "ready" && msg.host && typeof msg.port === "number") {
-                stderrTail = "";
+                if (
+                  plan?.paths &&
+                  (msg.experimentalRuntime?.activeBackend !== "blood" ||
+                    !msg.ownerGeneration ||
+                    !Number.isInteger(msg.port) ||
+                    msg.port <= 0 ||
+                    msg.port > 65535)
+                ) {
+                  finishReject(new Error("Blood host readiness failed validation."));
+                  return;
+                }
                 readyInfo = buildInfo(msg.host, msg.port, msg.tls === true, options);
                 readyPromise.resolve(readyInfo);
                 finishResolve({
@@ -364,9 +412,7 @@ export async function createHeadlessRemoteHost(
 
         proc.once("error", (err) => finishReject(err));
         proc.once("exit", (code, signal) => {
-          const err = new Error(
-            `poracode-hostd --serve exited (code=${code}, signal=${signal}): ${stderrTail}`,
-          );
+          const err = new Error(`poracode-hostd --serve exited (code=${code}, signal=${signal}).`);
           readyPromise.reject(err);
           finishReject(err);
         });

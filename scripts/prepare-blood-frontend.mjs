@@ -4,6 +4,7 @@
 // digest-pinned manifest.json. Exits 0 cleanly without creating the directory
 // when no binary source is supplied and --require is not set.
 
+import { launchEnvironment } from "../src/shared/native/launchEnvironment.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -154,25 +155,21 @@ export function probeFrontendHello(binaryPath, target, { run = execFileSync } = 
   let stdout;
   try {
     stdout = run(binaryPath, ["--hello"], {
+      env: launchEnvironment(process.env),
+      stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
       timeout: 5000,
       maxBuffer: 64 * 1024,
       windowsHide: true,
     });
-  } catch (error) {
-    throw new Error(
-      `Blood frontend --hello failed for ${binaryPath}: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
+  } catch {
+    throw new Error("Blood frontend --hello failed.");
   }
   let parsed;
   try {
     parsed = JSON.parse(stdout);
-  } catch (error) {
-    throw new Error(
-      `Blood frontend --hello returned invalid JSON for ${binaryPath}: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
+  } catch {
+    throw new Error("Blood frontend --hello returned invalid JSON.");
   }
   return validateFrontendHello(parsed, platform, arch);
 }

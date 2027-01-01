@@ -89,6 +89,7 @@ interface CreateLocalIpcHandlersOptions {
   /** Main-local Locked Computer Use administrator prompt controller; null when unavailable. */
   lockedComputerUse?(): LockedComputerUseController | null;
   /** Desktop-owned Blood Frontend runtime projection merged into shared settings reads. */
+  frontendPreference?: import("../backend/desktopFrontendPreference").DesktopFrontendPreference;
   getBloodFrontendStatus?(): BloodFrontendRuntimeStatus | null;
   /** Title bar height (px) passed to setTitleBarOverlay on Windows and Linux. */
   windowChromeHeight?: number;
@@ -315,12 +316,32 @@ export function createLocalIpcHandlers(
         settings.experimentalRuntime,
         frontendStatus,
       );
-      if (!experimentalRuntime) return settings;
-      return { ...settings, experimentalRuntime };
+      return {
+        ...settings,
+        ...(experimentalRuntime ? { experimentalRuntime } : {}),
+        ...(options.frontendPreference
+          ? { bloodFrontend: options.frontendPreference.enabled }
+          : {}),
+      };
     },
     setSharedSettings: (settings) => callService("setSharedSettings", settings),
-    settingsTransactionMutate: (payload) => callService("settingsTransactionMutate", payload),
-    settingsTransactionSnapshot: () => callService("settingsTransactionSnapshot", {}),
+    settingsTransactionMutate: async (payload) => {
+      if (
+        options.frontendPreference &&
+        payload.edits.some(
+          (edit) => edit.subject.kind === "field" && edit.subject.field === "bloodFrontend",
+        )
+      )
+        return options.frontendPreference.mutate(
+          payload,
+          await callService("settingsTransactionSnapshot", {}),
+        );
+      return callService("settingsTransactionMutate", payload);
+    },
+    settingsTransactionSnapshot: async () => {
+      const snapshot = await callService("settingsTransactionSnapshot", {});
+      return options.frontendPreference?.project(snapshot) ?? snapshot;
+    },
     setAgentSecretSetting: (payload) => callService("setAgentSecretSetting", payload),
     removeCrossagentRoutingOverride: (payload) =>
       callService("removeCrossagentRoutingOverride", payload),

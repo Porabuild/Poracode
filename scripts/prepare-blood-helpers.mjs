@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { launchEnvironment } from "../src/shared/native/launchEnvironment.ts";
 import blood from "../build/blood-helpers.cjs";
 import {
   EXECD_SERVICE_HELPER_VERSION,
@@ -241,8 +242,21 @@ function isWindowsX64Image(bytes) {
 function inspect(path, slot, platform, arch, filename = "", role = false) {
   checkLinks(path, platform, arch, slot, filename);
   if (role) return null;
+  try {
+    return inspectProgram(path, slot, platform, arch);
+  } catch {
+    throw new Error(`Blood ${slot} handshake failed for ${platform}-${arch}.`);
+  }
+}
+
+function inspectProgram(path, slot, platform, arch) {
   const run = (file, args, options) => {
-    const opts = { ...options, maxBuffer: 64 * 1024 };
+    const opts = {
+      ...options,
+      maxBuffer: 64 * 1024,
+      env: launchEnvironment(process.env),
+      stdio: ["ignore", "pipe", "pipe"],
+    };
     if (platform === "darwin")
       return execFileSync(
         "/usr/bin/arch",
@@ -413,18 +427,35 @@ export function checkHostSelection(resources, platform = process.platform, arch 
     platform === "darwin" && existsSync(universal)
       ? universal
       : join(resources, "hostd", platform + "-" + arch, name);
-  const plan = () =>
-    JSON.parse(
-      execFileSync(hostd, ["--helper-plan-v1", resources], {
-        encoding: "utf8",
-        timeout: 30_000,
-        windowsHide: true,
-      }),
-    ).status;
+  const plan = () => {
+    try {
+      const result = JSON.parse(
+        execFileSync(hostd, ["--helper-plan-v1", resources], {
+          encoding: "utf8",
+          timeout: 30000,
+          windowsHide: true,
+          maxBuffer: 65536,
+          env: launchEnvironment(process.env),
+          stdio: ["ignore", "pipe", "pipe"],
+        }),
+      );
+      assert(result?.status);
+      return result.status;
+    } catch {
+      throw new Error("Blood helper preflight failed.");
+    }
+  };
   let status = plan();
   // Virus scanners read new programs when they first start.
   if (status.fallbackReason === "timeout") status = plan();
-  assert.equal(status.activeBackend, "blood", JSON.stringify(status));
+  if (status.activeBackend !== "blood") {
+    const fallbackReason = ["missing", "invalid", "timeout", "unavailable"].includes(
+      status.fallbackReason,
+    )
+      ? status.fallbackReason
+      : "invalid";
+    throw new Error("Blood helper selection failed " + JSON.stringify({ fallbackReason }));
+  }
 }
 
 if (isMain(import.meta.url)) {
@@ -453,10 +484,7 @@ if (isMain(import.meta.url)) {
       );
     } else assert.deepEqual(args, ["--from-bin"]);
     publishBlood(join(repoRoot, "resources"), (root) =>
-      assembleBlood(root, [
-        ...blood.layout(process.platform, hostArches),
-        ...blood.cliLayout(process.platform, hostArches),
-      ]),
+      assembleBlood(root, blood.layout(process.platform, hostArches)),
     );
     console.log("Verified Blood helpers in " + destination);
   }

@@ -9,6 +9,7 @@
 //   desktopAppIpc           managed IPC registration
 //   desktopAppLifecycle     tray, owner publication, before-quit join
 //   hostServices            the shared Electron-free service composition
+import { DesktopFrontendPreference, FRONTEND_STATE_KEY } from "./backend/desktopFrontendPreference";
 import { join } from "node:path";
 import { app, globalShortcut, Menu } from "electron";
 import { DESKTOP_HOST_CONTROL_VERSION } from "@/shared/desktopHostControl";
@@ -69,6 +70,7 @@ import {
 } from "@/shared/sshRemoteScripts";
 
 export interface LaunchManagedBloodFrontendDeps {
+  readonly preference?: DesktopFrontendPreference;
   readonly bloodFrontend: Pick<DesktopBloodFrontend, "launch" | "recordFallback">;
   readonly backendHost: {
     callService(
@@ -91,22 +93,22 @@ export async function launchManagedBloodFrontend(
   deps: LaunchManagedBloodFrontendDeps,
 ): Promise<void> {
   let pairingUrl: string | undefined;
-  let bootstrapError: string | undefined;
+  let bootstrapFailed = false;
   try {
     const bootstrap = await deps.backendHost.callService("getManagedLoopbackBootstrap", {});
     const candidate = typeof bootstrap?.pairingUrl === "string" ? bootstrap.pairingUrl.trim() : "";
     if (candidate) {
       pairingUrl = candidate;
     }
-  } catch (error) {
-    bootstrapError = error instanceof Error ? error.message : String(error);
+  } catch {
+    bootstrapFailed = true;
   }
 
   if (deps.isQuitting()) return;
 
   if (!pairingUrl) {
-    const detail = bootstrapError
-      ? `Managed loopback bootstrap failed: ${bootstrapError}`
+    const detail = bootstrapFailed
+      ? "Managed loopback bootstrap failed."
       : "Managed loopback bootstrap did not provide a pairing URL.";
     if (deps.bloodFrontend.recordFallback("handshake", detail)) deps.showAndFocusElectronWindow();
     else deps.openElectronStartupWindow();
@@ -118,6 +120,7 @@ export async function launchManagedBloodFrontend(
     rootDir: deps.rootDir,
     channel: deps.channel,
     pairingUrl,
+    ...(deps.preference ? { preference: deps.preference } : {}),
     showOnReady: deps.showOnReady,
     ...(deps.assignWindowsJobPid ? { assignWindowsJobPid: deps.assignWindowsJobPid } : {}),
     onFallback: ({ afterReady, wasVisible }) => {
@@ -292,6 +295,12 @@ export async function startDesktopApp(): Promise<void> {
   };
 
   await backend.preloadShellState();
+  await backend.shellState.preload([FRONTEND_STATE_KEY]);
+  const frontendPreference = new DesktopFrontendPreference(
+    backend.shellState,
+    shell.initialSettings.bloodFrontend,
+  );
+  shell.bloodFrontend.restoreChoice(frontendPreference.enabled);
 
   // Seam 4: host services — the SAME composition the standalone server runs,
   // plus the native-shell browser panel and computer-use overlay.
@@ -341,6 +350,7 @@ export async function startDesktopApp(): Promise<void> {
   );
 
   registerDesktopIpc({
+    frontendPreference,
     backendHost,
     autoUpdater,
     quickComposerShortcutManager: desktopApp.quickComposerShortcutManager,
@@ -402,6 +412,7 @@ export async function startDesktopApp(): Promise<void> {
   // falls back to the Electron window without restarting the backend host.
   if (shell.bloodFrontend.shouldLaunch() && !desktopApp.isQuitting) {
     await launchManagedBloodFrontend({
+      preference: frontendPreference,
       bloodFrontend: shell.bloodFrontend,
       backendHost,
       ownerLease,

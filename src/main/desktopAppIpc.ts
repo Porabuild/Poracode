@@ -34,6 +34,7 @@ import {
 } from "./desktopAppWindows";
 
 export interface DesktopIpcDeps {
+  readonly frontendPreference: import("./backend/desktopFrontendPreference").DesktopFrontendPreference;
   readonly backendHost: BackendHostClient;
   readonly autoUpdater: AutoUpdaterController;
   /** Created by the caller before this registration runs. */
@@ -66,6 +67,7 @@ export function registerDesktopIpc(deps: DesktopIpcDeps): void {
       hostOffersOsNotifications: () =>
         desktopApp.hostServices?.capabilities.osNotifications === true,
       lockedComputerUse: () => desktopApp.lockedComputerUseAdmin ?? null,
+      frontendPreference: deps.frontendPreference,
       getBloodFrontendStatus: () => desktopApp.bloodFrontend?.status() ?? null,
       windowChromeHeight: WINDOW_CHROME_HEIGHT,
     }),

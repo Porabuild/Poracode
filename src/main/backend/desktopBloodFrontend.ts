@@ -1,3 +1,5 @@
+import { delegatedDesktopSettings } from "./delegatedDesktopSettings";
+import type { DesktopFrontendPreference } from "./desktopFrontendPreference";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface, type Interface } from "node:readline";
 import {
@@ -29,7 +31,7 @@ import {
 export type { HelloExecFn } from "./bloodFrontendVerification";
 
 const MAX_HANDSHAKE_STDOUT_BYTES = 64 * 1024;
-const MAX_STDERR_TAIL_CHARS = 2048;
+
 const DEFAULT_DISPOSE_GRACE_MS = 1500;
 const KILL_HARD_WAIT_MS = 500;
 
@@ -63,6 +65,7 @@ export interface LaunchBloodFrontendOptions {
    * `bootstrap` JSON line (never passed via CLI argv or environment).
    */
   readonly pairingUrl?: string;
+  readonly preference?: DesktopFrontendPreference;
   /** False for start-minimized / login launches so Blood Frontend starts hidden in tray. */
   readonly showOnReady?: boolean;
   readonly assignWindowsJobPid?: (pid: number) => Promise<void>;
@@ -93,16 +96,10 @@ export interface ResolveDesktopBloodFrontendOptions {
   readonly now?: () => number;
 }
 
-function summarizeStderr(stderrTail: string): string | undefined {
-  const compact = stderrTail.trim().replace(/\s+/g, " ");
-  if (!compact) return undefined;
-  return compact.length > 240 ? `${compact.slice(0, 237)}...` : compact;
-}
-
 function formatExitDetail(
   code: number | null,
   signal: NodeJS.Signals | null,
-  stderrTail: string,
+
   duringStabilityWindow: boolean,
 ): string {
   const exitPart =
@@ -111,11 +108,9 @@ function formatExitDetail(
       : signal !== null
         ? `terminated by signal ${signal}`
         : "exited unexpectedly";
-  const prefix = duringStabilityWindow
+  return duringStabilityWindow
     ? `Blood Frontend ${exitPart} during startup stability window.`
     : `Blood Frontend ${exitPart}.`;
-  const tail = summarizeStderr(stderrTail);
-  return tail ? `${prefix} ${tail}` : prefix;
 }
 
 function terminateChildBounded(
@@ -228,11 +223,35 @@ interface DesktopBloodFrontendConfig {
  * (never auto-relaunching Blood Frontend in a loop).
  */
 export class DesktopBloodFrontend {
-  readonly requestedFrontend: FrontendRuntime;
+  private requested: FrontendRuntime;
+  get requestedFrontend() {
+    return this.requested;
+  }
+  private readonly verificationFailure: FrontendFallbackReason | undefined;
+  private readonly verificationDetail: string | undefined;
+  /** Called after the backend has loaded profile-scoped shell state, before
+   * choosing a window. An explicit environment selection always wins. */
+  restoreChoice(enabled: boolean) {
+    if (this.frontendEnvironmentOverride || this.launchAttempted || this.disposing) return;
+    this.requested = enabled ? "blood" : "electron";
+    this.fallbackReason = enabled ? this.verificationFailure : undefined;
+    this.fallbackDetail = enabled ? this.verificationDetail : undefined;
+    this.state = this.fallbackReason ? "fallback" : "idle";
+  }
   readonly frontendEnvironmentOverride: boolean;
   readonly frontendAvailable: boolean;
   readonly frontendVersion: string | undefined;
 
+  private bridge: { close(): void } | null = null;
+  private hostLost = false;
+
+  /** The old loopback port must never be reused after a host replacement. */
+  hostExited() {
+    if (!this.isActive && !this.isLaunching) return;
+    this.hostLost = true;
+    this.bridge?.close();
+    this.onControlError?.();
+  }
   private readonly binaryPath: string | undefined;
   private readonly env: NodeJS.ProcessEnv;
   private readonly handshakeTimeoutMs: number;
@@ -260,14 +279,18 @@ export class DesktopBloodFrontend {
   private cancelPendingLaunch: (() => void) | null = null;
 
   constructor(config: DesktopBloodFrontendConfig) {
-    this.requestedFrontend = config.requestedFrontend;
+    this.requested = config.requestedFrontend;
+    this.verificationFailure = config.initialFallbackReason;
+    this.verificationDetail = config.initialFallbackDetail;
     this.frontendEnvironmentOverride = config.frontendEnvironmentOverride;
     this.frontendAvailable = config.frontendAvailable;
     this.binaryPath = config.binaryPath;
     this.frontendVersion = config.frontendVersion;
-    this.fallbackReason = config.initialFallbackReason;
-    this.fallbackDetail = config.initialFallbackDetail;
-    this.state = config.initialFallbackReason ? "fallback" : "idle";
+    if (this.requested === "blood") {
+      this.fallbackReason = config.initialFallbackReason;
+      this.fallbackDetail = config.initialFallbackDetail;
+    }
+    this.state = this.fallbackReason ? "fallback" : "idle";
     this.env = config.env;
     this.handshakeTimeoutMs = config.handshakeTimeoutMs;
     this.stabilityWindowMs = config.stabilityWindowMs;
@@ -367,12 +390,44 @@ export class DesktopBloodFrontend {
     // exclusive host owner lease before spawning a delegated UI child.
     options.ownerLease.assertActive();
 
+    let pairingUrl = options.pairingUrl;
+    if (options.preference && pairingUrl) {
+      this.launchAttempted = true;
+      this.state = "launching";
+      try {
+        const bridge = await delegatedDesktopSettings(
+          pairingUrl,
+          options.preference,
+          this.status(),
+        );
+        this.bridge = bridge;
+        if (this.disposing) {
+          bridge.close();
+          return { launched: false };
+        }
+        if (this.hostLost) throw new Error("Desktop host ended.");
+        options.ownerLease.assertActive();
+        pairingUrl = bridge.pairingUrl;
+      } catch {
+        const detail = "Blood Frontend settings delegation failed.";
+        this.latchFallback("handshake", detail, false, options.onFallback);
+        return { launched: false, reason: "handshake", detail };
+      }
+    }
+
     const bootstrapCommand =
-      options.pairingUrl !== undefined
+      pairingUrl !== undefined
         ? bloodFrontendCommandSchema.safeParse({
             type: "bootstrap",
             protocolVersion: BLOOD_FRONTEND_PROTOCOL_VERSION,
-            pairingUrl: options.pairingUrl,
+            pairingUrl,
+            experimentalRuntime: {
+              frontendAvailable: this.frontendAvailable,
+              activeFrontend: "blood",
+              requestedFrontend: this.requestedFrontend,
+              frontendEnvironmentOverride: this.frontendEnvironmentOverride,
+              frontendVersion: this.frontendVersion,
+            },
           })
         : null;
     const bootstrapLine = bootstrapCommand?.success ? JSON.stringify(bootstrapCommand.data) : "";
@@ -429,8 +484,7 @@ export class DesktopBloodFrontend {
       });
     } catch (error) {
       const reason = spawnErrorToFallbackReason(error);
-      const detail =
-        error instanceof Error ? error.message : "Failed to spawn Blood Frontend process.";
+      const detail = "Failed to spawn Blood Frontend process.";
       this.latchFallback(reason, detail, false, options.onFallback);
       return { launched: false, reason, detail };
     }
@@ -441,12 +495,8 @@ export class DesktopBloodFrontend {
       void options.assignWindowsJobPid(child.pid).catch(() => undefined);
     }
 
-    let stderrTail = "";
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      // A refused bootstrap can echo its single-use operator credential.
-      if (bootstrapCommand) return;
-      stderrTail = `${stderrTail}${String(chunk)}`.slice(-MAX_STDERR_TAIL_CHARS);
-    });
+    // An error can echo an entire bootstrap or just a credential fragment.
+    child.stderr?.resume();
 
     return new Promise<LaunchBloodFrontendResult>((resolveLaunch) => {
       let launchSettled = false;
@@ -598,15 +648,16 @@ export class DesktopBloodFrontend {
         if (!launchSettled) {
           failDuringLaunch(
             spawnErrorToFallbackReason(error),
-            error.message || "Blood Frontend failed to launch.",
+            "Blood Frontend failed to launch.",
             false,
           );
         }
       });
 
       child.once("exit", (code, signal) => {
+        this.bridge?.close();
         if (!launchSettled) {
-          failDuringLaunch("crashed", formatExitDetail(code, signal, stderrTail, false), false);
+          failDuringLaunch("crashed", formatExitDetail(code, signal, false), false);
           return;
         }
 
@@ -622,7 +673,7 @@ export class DesktopBloodFrontend {
         if (aliveMs < this.stabilityWindowMs) {
           this.latchFallback(
             "crashed",
-            formatExitDetail(code, signal, stderrTail, true),
+            formatExitDetail(code, signal, true),
             true,
             options.onFallback,
           );
@@ -638,7 +689,7 @@ export class DesktopBloodFrontend {
 
         this.latchFallback(
           "crashed",
-          formatExitDetail(code, signal, stderrTail, false),
+          formatExitDetail(code, signal, false),
           true,
           options.onFallback,
         );
@@ -672,6 +723,7 @@ export class DesktopBloodFrontend {
   dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposing = true;
+    this.bridge?.close();
     this.cancelPendingLaunch?.();
     if (this.handshakeTimer) {
       clearTimeout(this.handshakeTimer);
@@ -710,6 +762,7 @@ export class DesktopBloodFrontend {
     afterReady: boolean,
     onFallback?: (event: BloodFrontendFallbackEvent) => void,
   ): void {
+    this.bridge?.close();
     const wasVisible = this.wasShown || this.pendingFocus;
     this.pendingFocus = false;
     if (!this.fallbackReason) {
@@ -758,32 +811,21 @@ export async function resolveDesktopBloodFrontend(
     now: options.now ?? Date.now,
   };
 
-  // Full SHA-256 hashing and the `--hello` subprocess probe only run when Blood
-  // Frontend is actually requested, so default Electron launches never block on
-  // hashing a large staged binary or waiting on a 4.5s subprocess timeout.
-  const verifyForLaunch = requestedFrontend === "blood";
+  // An installed but invalid frontend must never enable the switch.
+
   const envBin = env.PORACODE_BLOOD_FRONTEND_BIN?.trim();
   const located = envBin
     ? verifyEnvOverrideBinary(envBin)
     : await verifyStagedBinary(options.resourcesDir, platform, arch, {
-        verifyChecksum: verifyForLaunch,
+        verifyChecksum: true,
       });
 
   if (!located.ok) {
     return new DesktopBloodFrontend({
       ...baseConfig,
       frontendAvailable: false,
-      ...(verifyForLaunch
-        ? { initialFallbackReason: located.reason, initialFallbackDetail: located.detail }
-        : {}),
-    });
-  }
-
-  if (!verifyForLaunch) {
-    return new DesktopBloodFrontend({
-      ...baseConfig,
-      frontendAvailable: true,
-      ...(located.manifestVersion ? { frontendVersion: located.manifestVersion } : {}),
+      initialFallbackReason: located.reason,
+      initialFallbackDetail: located.detail,
     });
   }
 

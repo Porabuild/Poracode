@@ -396,6 +396,7 @@ export function createDesktopBackendHost(deps: DesktopBackendHostDeps): DesktopB
     },
     onThreadActivity: (changes) => applyThreadActivity(changes),
     onReset: handleBackendReset,
+    onHostExit: () => desktopApp.bloodFrontend?.hostExited(),
     handleNativeRequest: createNativeRequestHandler(() => backendHost, deps),
     onNativeEvent: createNativeEventHandler(trayFeed),
   });
