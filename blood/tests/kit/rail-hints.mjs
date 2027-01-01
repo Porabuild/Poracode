@@ -177,6 +177,7 @@ export async function inspectRailHints(job, states) {
     const passed =
       material &&
       (match || tint !== null) &&
+      !report.typography?.status &&
       (report.status === 0 || column !== null) &&
       ink.every((n) => n > 5 * job.dpr ** 2);
     const iou = report.perceptual.summary.fg_iou;

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import sharp from "sharp";
 import { sheet, webScale } from "./compare.mjs";
+import { compare as compareKit } from "./kit/compare.mjs";
 import {
   inspectStates,
   inspectCapture,
@@ -57,6 +58,7 @@ async function pair(t, width = 380, height = 160) {
     await after.save(files[1]);
     for (const [i, tree] of [left, right].entries())
       await writeFile(files[i].replace(/\.png$/u, ".json"), JSON.stringify(tree));
+    for (const file of files) await writeFile(file.replace(/\.png$/u, ".layout.json"), "[]");
     return inspectPair(files, join(dir, "out"), scale);
   };
   return {
@@ -508,6 +510,7 @@ await test("two independently positioned controls keep the shared ink drift and 
   const current = await inspectCapture(files, dir, 2);
   assert.equal(current.colors.tokens.control_count, 2);
   assert.equal(current.colors.counts.CONTROL_FG_DRIFT, 2);
+  assert.equal(current.controlColors.filter((f) => f.kind === "CONTROL_FG_DRIFT").length, 2);
   assert.equal(current.colors.colorExit, 2);
   assert.ok(
     current.colors.tokens.color_map.some((entry) => entry.channel === "fg" && entry.count === 2),
@@ -781,4 +784,91 @@ await test("clean pristine frame is eligible without a baseline, but an empty ho
   });
   assert.equal(hidden.status, 2);
   assert.equal(hidden.fill.reason, "Empty visible fill");
+});
+
+await test("one-pixel light border, sidebar fill and type changes survive all the way to the scene budget", async (t) => {
+  const { ref, after, check, files, dir } = await pair(t);
+  const tree = [{ role: "button", label: "Sidebar", x: 20, y: 20, w: 140, h: 48 }];
+  function draw(canvas, border, fill) {
+    canvas.paint(0, 0, 380, 160, 0xffffff);
+    canvas.paint(20, 20, 140, 48, border);
+    canvas.paint(21, 21, 138, 46, fill);
+    canvas.paint(40, 38, 66, 8, 0x181818);
+  }
+  for (const canvas of [ref, after]) draw(canvas, 0xd4d4d4, 0xfafafa);
+  await check(tree, tree);
+  const name = "test-typography-" + process.pid;
+  const options = { budgetKey: name + "/light/380x160/desktop-pwa" };
+  t.after(() =>
+    rm(
+      join(
+        import.meta.dirname,
+        "../../tmp/pr-shots/blood/sheets",
+        name + "-light-380x160-desktop-pwa.png",
+      ),
+      { force: true },
+    ),
+  );
+  const same = await inspectCapture(files, dir, 1, options);
+  assert.deepEqual(same.controlColors, []);
+  assert.equal(same.status, 0);
+  const run = {
+    text: "hello.txt",
+    x: 40,
+    y: 38,
+    w: 66,
+    h: 12,
+    fontStyle: "italic",
+    fontSize: 12,
+    renderedFamily: "Geist",
+    fontWeight: 500,
+    letterSpacing: 0,
+    lineHeight: 16,
+    tabularNums: false,
+  };
+  for (const [i, file] of files.entries())
+    await writeFile(
+      file.replace(/\.png$/u, ".layout.json"),
+      JSON.stringify([{ ...run, fontStyle: i ? "normal" : "italic" }]),
+    );
+  const typeOnly = await inspectCapture(files, dir, 1, options);
+  assert.equal(typeOnly.pixelStatus, 0);
+  assert.equal(typeOnly.status, 2);
+  assert.equal(typeOnly.typography.findings[0].kind, "font_style");
+  assert.ok(typeOnly.budget.failures.some((f) => f.includes("max_typography_findings")));
+  const kit = await compareKit({
+    dir,
+    scene: "kit-surfaces",
+    variant: "main",
+    ref: files[0],
+    after: files[1],
+    width: 380,
+    height: 160,
+    dpr: 1,
+    surface: "desktop-pwa",
+    theme: "light",
+    backend: "canvas",
+    states: [],
+  });
+  assert.equal(kit.visualExit, 2);
+  assert.equal(kit.typography.findings[0].kind, "font_style");
+  assert.equal(kit.strictExit, 0);
+  assert.equal(kit.colorExit, 0);
+  draw(after, 0xbfbfbf, 0xeeeeee);
+  await after.save(files[1]);
+  await inspectCapture(files, dir, 1, options);
+  const report = JSON.parse(await readFile(join(dir, "geometry.json")));
+  for (const channel of ["BORDER", "BG"]) {
+    assert.ok(
+      report.controlColors.some(
+        (row) => row.kind === "CONTROL_" + channel + "_DRIFT" && row.name === "Sidebar",
+      ),
+    );
+    assert.ok(
+      report.budget.failures.some((f) =>
+        f.includes("max_control_" + channel.toLowerCase() + "_drifts"),
+      ),
+    );
+  }
+  assert.equal(report.status, 2);
 });

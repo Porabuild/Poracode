@@ -1,3 +1,4 @@
+import { observeTextLayout } from "./text-layout.js";
 import { start } from "./host.js";
 import { observeViewport } from "./viewport.js";
 
@@ -15,7 +16,7 @@ const disconnect = observeViewport(document.getElementById("surface"));
 await Promise.all(
   ["Geist", "GeistMono", "GeistTabular"].map((name) => document.fonts.load("14px " + name)),
 );
-const stop = await start({ spec, dark: spec.dark });
+const stop = await start({ spec, dark: spec.dark, ...observeTextLayout() });
 addEventListener(
   "pagehide",
   () => {

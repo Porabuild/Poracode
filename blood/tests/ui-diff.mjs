@@ -6,6 +6,7 @@ import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { inspectTypography } from "./control-typography.mjs";
 import { sceneReport } from "./scene-report.mjs";
 import { compareFill } from "./state-fill.mjs";
 
@@ -162,6 +163,8 @@ export async function inspectColors(files, dir, dpr, region = null, failOn = "co
   const tokens = tokenReport(cli, files, [
     ...treeArgs(files, dpr, region),
     ...cropArgs(region),
+    "--max-oklab-de",
+    "2.5",
     "--max-regions",
     "0",
     "--out",
@@ -388,7 +391,11 @@ export async function inspectCapture(files, dir, dpr, options = {}) {
     dpr,
     results.perceptual.summary,
     results.pixelStatus,
-    options,
+    {
+      ...options,
+      colors: results.colors,
+      typography: await inspectTypography(files, !!options.budgetKey),
+    },
   );
   return {
     ...results,

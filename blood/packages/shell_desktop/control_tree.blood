@@ -83,7 +83,7 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui
 
 /// poraui.capture leaves the app at its final scripted state. Measure that
 /// state using the native Retina font and clip pipeline, never outline text.
-pub fn write_controls(mut model: ui_app.Model, size: poraui.capture.Size, path: str)
+pub fn write_controls(mut model: ui_app.Model, size: poraui.capture.Size, path: str, image:str="")
     needs { ui.WindowHost, std.sys.Fs } fails { Startup } {
     let w = size.width.to_f32()
     let h = size.height.to_f32()
@@ -96,6 +96,148 @@ pub fn write_controls(mut model: ui_app.Model, size: poraui.capture.Size, path: 
     scene.prefer(.Instant)
     scene.input(mut model,.Tick(1000000000))
     let _ = scene.step_host_with(model,mut platform) { state,mut v => ui.App.draw(state,mut v) }
+    let stem=if image.is_empty() {path[0..path.len()-5]} else {image[0..image.len()-4]}
+    let layout=std.json.encode(text_layout(scene,platform.core.fb,model,w,h))
+    std.sys.Fs.write_atomic("${stem}.layout.json",layout) catch { std.sys.IoError { .. } => fail .Install }
     let data = std.json.encode(controls(scene,w,h,model.profile.open,model.composer.menu,model.usage_prefs_ui.visibility_open))
     std.sys.Fs.write_atomic(path,data) catch { std.sys.IoError { .. } => fail .Install }
+}
+
+@derive(std.Json)
+priv struct LayoutRun {
+    text:str
+    x:f32
+    y:f32
+    w:f32
+    h:f32
+    fontFamily:str
+    renderedFamily:str
+    fontStyle:str
+    fontWeight:u16
+    fontSize:f32
+    lineHeight:Option<f32>
+    letterSpacing:f32
+    tabularNums:bool
+}
+
+// The user slots mirror install_families in fonts.blood. Unregistered
+// built-in slots use platform faces even when a preference was requested.
+priv fn layout_family(face:u8,settings:state.Appearance,terminal:str) -> str {
+    if face==ui_app.EDITOR_SOURCE_FACE {return editor_family()}
+    if face==ui_app.TERMINAL_FACE {return terminal.clone()}
+    if face>=ui.FACE_USER {
+        if face==ui.FACE_USER+ui.FACE_MONO || face==ui.FACE_USER+ui.FACE_TABULAR_MONO {
+            if safe_family(settings.code_font) {return settings.code_font.trim()}
+            return "Geist Mono"
+        }
+        if face<ui.FACE_USER+ui_app.TABULAR_OFFSET && safe_family(settings.ui_font) {
+            return settings.ui_font.trim()
+        }
+        return "Geist"
+    }
+    let mono=face==ui.FACE_MONO
+    match std.os.target() {
+        .MacOs=>if mono {"SF Mono"} else {"SF Pro"}
+        .Windows=>if mono {"Consolas"} else {"Segoe UI"}
+        _=>if mono {"monospace"} else {"sans-serif"}
+    }
+}
+
+priv fn layout_run(run:ui.engine.TextRun, text:str,settings:state.Appearance,terminal:str) -> LayoutRun {
+    let rect=std.simd.f32x4.to_array(run.rect)
+    let shift=std.simd.f32x2.to_array(run.shift)
+    let face=run.face
+    let preview=face==ui_app.EDITOR_PREVIEW_FACE
+    let heading=face==ui_app.HEADING_FACE
+    let figures=face>=ui.FACE_USER+ui_app.TABULAR_OFFSET && face<ui_app.EDITOR_PREVIEW_FACE && !heading
+    let base=if preview {ui.FACE_MEDIUM} else if heading {ui.FACE_SEMIBOLD}
+        else if figures {face-ui.FACE_USER-ui_app.TABULAR_OFFSET}
+        else if face>=ui.FACE_USER {face-ui.FACE_USER} else {face}
+    let weight:u16=match base {
+        ui.FACE_LIGHT=>300
+        ui.FACE_MEDIUM=>500
+        ui.FACE_SEMIBOLD=>600
+        ui.FACE_BOLD=>700
+        _=>400
+    }
+    // ui.Font.run_style packs features and pitch into indexed clip lane 1.
+    // The alternate heading cut bakes tracking into glyph advances instead.
+    let lanes=std.simd.f32x4.to_array(run.clip)
+    let banded=(run.align & ui.engine.RUN_BANDED)!=0
+    let bits=if banded {lanes[1].to_bits()} else {0u32}
+    let scale=if banded && lanes[2]>0.0 {lanes[2]} else {1.0f32}
+    let size=run.size_pt()*scale
+    let pitch=((bits>>19u32)&4095u32).to_f32()/16.0
+    let magnitude=(bits>>8u32)&511u32
+    let units=if magnitude<=256 {magnitude} else {256u32+3u32*(magnitude-256u32)}
+    let tracking=if heading {0.12f32} else {units.to_f32()/4096.0*(if (bits&0x40000u32)!=0 {-1.0f32} else {1.0f32})}
+    let family=layout_family(face,settings,terminal)
+    LayoutRun {
+        text:text.trim(),x:rect[0]+shift[0],y:rect[1]+shift[1],w:rect[2],h:rect[3]
+        fontFamily:family.clone(),renderedFamily:move family,fontStyle:if preview {"italic"} else {"normal"}
+        fontWeight:weight,fontSize:size,lineHeight:if pitch>0.0 {.Some(pitch)} else {.None}
+        letterSpacing:size*tracking,tabularNums:figures || base==ui.FACE_TABULAR_MONO || (bits&0x20000u32)!=0
+    }
+}
+
+priv fn in_frame(row:LayoutRun,run:ui.engine.TextRun,clips:[ui.engine.ClipRect],w:f32,h:f32) -> bool {
+    if row.w<=0.0 || row.h<=0.0 || row.x>=w || row.y>=h || row.x+row.w<=0.0 || row.y+row.h<=0.0 {return false}
+    let clip=std.simd.f32x4.to_array(run.clip)
+    if (run.align & ui.engine.RUN_CLIP_INDEX)!=0 {
+        let slot=clip[0].to_bits()
+        if slot==ui.engine.NO_CLIP {return true}
+        if slot.to_u64()>=clips.len() {return false}
+        clip=std.simd.f32x4.to_array(clips[slot.to_u64()].rect)
+    }
+    if clip==[0.0f32,0.0,0.0,0.0] {return true}
+    clip[2]>0.0 && clip[3]>0.0 && row.x<clip[0]+clip[2] && row.y<clip[1]+clip[3] &&
+        row.x+row.w>clip[0] && row.y+row.h>clip[1]
+}
+
+priv fn text_layout(scene:ui.Scene<ui_app.Msg>,fb:ui.engine.FrameBuffers,model:ui_app.Model,w:f32,h:f32) -> Vec<LayoutRun> {
+    let decl=scene.slab.v.decl
+    let bytes=if fb.text.is_empty() {decl.bytes.view_of()} else {fb.text.view_of()}
+    let rows:Vec<LayoutRun>=[]
+    for run in fb.runs {
+        let start=run.byte_off.to_u64()
+        let end=start+run.byte_len.to_u64()
+        if start>=end || end>bytes.len() || run.size_milli==0 || run.rgba[3]==0 {continue}
+        // Never read credentials, pairing grants or private request answers.
+        if scene.slab.v.fields.any({ field =>
+            let i=field.node.to_u64()
+            let at=decl.text_at[i].to_u64()
+            at<end && start<at+decl.text_len[i].to_u64() &&
+                (field.id==ui_app.pair_token_id() || (model.is_prompt(field.id) && field.value_len>0) || model.request_private_input(field.id) || ui_app.server_callback_field(field.id.bits))
+        }) {continue}
+        let text=std.text.from_utf8_slice(bytes[start..end]) ?? ""
+        if text.trim_view().is_empty() {continue}
+        let row=layout_run(run,text,model.appearance,model.terminal_prefs.values.font_family)
+        if in_frame(row,run,fb.clips.view_of(),w,h) {rows.push(move row)}
+    }
+    move rows
+}
+
+test "painted typography projects special faces, preferences, scale, tracking and pitch" {
+    let box=ui.Rect {x:4.0,y:8.0,w:80.0,h:22.0}
+    let base=ui.engine.text_run(box,box,0,6,12.0,ui_app.HEADING_FACE,0,0,0,0,255)
+    let settings=state.Appearance {ui_font:"Inter",code_font:"Fira Code"}
+    let heading=layout_run(base,"EDITOR",settings,"")
+    assert heading.fontWeight==600 && heading.renderedFamily=="Geist"
+    assert std.f32.abs(heading.letterSpacing-1.44)<0.001 && !heading.tabularNums
+    let preview=layout_run(ui.engine.TextRun {face:ui_app.EDITOR_PREVIEW_FACE,..base},"hello.txt",settings,"")
+    assert preview.fontStyle=="italic" && preview.fontWeight==500 && preview.renderedFamily=="Geist"
+    assert layout_family(ui_app.EDITOR_SOURCE_FACE,settings,"")==editor_family()
+    assert layout_family(ui.FACE_USER+ui.FACE_MONO,settings,"")=="Fira Code"
+    assert layout_family(ui.FACE_USER,settings,"")=="Inter"
+    assert layout_family(ui.FACE_USER+ui.FACE_MONO,state.Appearance {},"")=="Geist Mono"
+    assert layout_family(ui.FACE_REGULAR,state.Appearance {ui_font:"system"},"")!="Geist"
+    let style=(320u32<<19u32) | (128u32<<8u32)
+    let digits=layout_run(ui.engine.TextRun {
+        face:ui.FACE_USER+ui_app.TABULAR_OFFSET+ui.FACE_MEDIUM
+        align:ui.engine.RUN_BANDED | ui.engine.RUN_CLIP_INDEX
+        clip:std.simd.f32x4.from_array([std.f32.from_bits(ui.engine.NO_CLIP),std.f32.from_bits(style),2.0,0.0]),..base
+    },"123",settings,"")
+    assert digits.tabularNums && digits.fontWeight==500 && digits.lineHeight==.Some(20.0)
+    assert digits.fontSize==24.0 && digits.letterSpacing==0.75
+    assert std.json.encode(preview).contains("\"fontStyle\":\"italic\"")
 }

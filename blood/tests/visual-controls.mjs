@@ -211,28 +211,144 @@ export async function captureControls(page, image, reference) {
       controls.push({ role, label: label || unfiltered, text, ...rectOf(box) });
     }
     const layout = [];
+    const fonts = new Map();
+    const nodes = [];
+    const add = (run, node) => {
+      // A fallback for a different script must not poison the Latin cache.
+      const script = run.text.replace(/[\x20-\x7e]/gu, "");
+      const key = JSON.stringify([
+        run.fontFamily,
+        run.fontStyle,
+        run.fontWeight,
+        run.fontSize,
+        run.tabularNums,
+        script,
+        node?.nodeName,
+      ]);
+      if (!fonts.has(key)) {
+        fonts.set(key, nodes.length);
+        nodes.push(node);
+      }
+      layout.push({ ...run, slot: fonts.get(key) });
+    };
+    if (!react) {
+      if (document.querySelector("#surface") && !window.__bloodTextLayout)
+        throw Error("Blood visual capture requires the text layout hook");
+      for (const run of window.__bloodTextLayout?.() ?? []) {
+        if (isOnscreen(new DOMRect(run.x, run.y, run.w, run.h)))
+          add({ ...run, text: read(run.text) }, null);
+      }
+    }
+    const candidates = [];
     if (react) {
       const cursor = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       while (cursor.nextNode()) {
-        const t = cursor.currentNode;
-        if (!read(t.data) || !visible(t.parentElement)) continue;
+        const node = cursor.currentNode;
+        const el = node.parentElement;
+        // Monaco's painted lines and gutter can be aria-hidden. The text
+        // plane follows paint visibility independently of accessibility.
+        if (
+          !read(node.data) ||
+          el.closest(
+            "input,textarea,select,script,style,.sr-only,[hidden],[data-private],[data-sensitive]",
+          ) ||
+          !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        )
+          continue;
         const range = document.createRange();
-        range.selectNodeContents(t);
-        const rect = range.getBoundingClientRect();
-        if (!isOnscreen(rect)) continue;
-        const style = getComputedStyle(t.parentElement);
-        layout.push({
-          text: read(t.data),
-          ...rectOf(rect),
-          font: style.font,
-          color: style.color,
-          lineHeight: style.lineHeight,
-          letterSpacing: style.letterSpacing,
-        });
+        range.selectNodeContents(node);
+        const box = range.getBoundingClientRect();
+        if (isOnscreen(box)) candidates.push({ el, node, box });
       }
     }
+    // Textareas can retain their initial value in a hidden child text node.
+    // Read only the current visible field, never password/masked or private data.
+    for (const el of document.querySelectorAll("input,textarea")) {
+      if (
+        !["text", "search", "textarea"].includes(el.type) ||
+        !visible(el) ||
+        el.closest("[data-private],[data-sensitive],.sr-only") ||
+        !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      )
+        continue;
+      const box = el.getBoundingClientRect();
+      if (!isOnscreen(box) || box.width <= 1 || box.height <= 1) continue;
+      const identity = [
+        el.name,
+        el.id,
+        el.ariaLabel,
+        el.autocomplete,
+        el.placeholder,
+        el.title,
+        ...Array.from(el.ariaLabelledByElements ?? [], (label) => label.textContent),
+        ...Array.from(el.labels ?? [], (label) => label.innerText),
+      ].join(" ");
+      if (
+        /password|passcode|passphrase|secret|token|private|api[-_ ]?key|one-time-code|credit.card|cc-|credential|authorization|callback|\bpin\b/iu.test(
+          identity,
+        ) ||
+        (el.value && el.matches("[data-composer]"))
+      )
+        continue;
+      candidates.push({ el, node: el, box });
+    }
+    const bounds = await intersections([...new Set(candidates.map(({ el }) => el))]);
+    for (const { el, node, box } of candidates) {
+      const clip = bounds.get(el);
+      if (
+        !isOnscreen(clip) ||
+        box.bottom <= clip.top ||
+        box.top >= clip.bottom ||
+        box.right <= clip.left ||
+        box.left >= clip.right ||
+        covered(el, box)
+      )
+        continue;
+      const field = node === el;
+      const placeholder = field && !el.value;
+      if (placeholder && !el.matches(":placeholder-shown")) continue;
+      const style = getComputedStyle(el, placeholder ? "::placeholder" : null);
+      if (
+        (style.webkitTextSecurity && style.webkitTextSecurity !== "none") ||
+        style.opacity === "0" ||
+        style.color === "rgba(0, 0, 0, 0)" ||
+        style.webkitTextFillColor === "rgba(0, 0, 0, 0)"
+      )
+        continue;
+      const lineHeight = parseFloat(style.lineHeight) || null;
+      const metrics = {
+        fontFamily: style.fontFamily,
+        fontStyle: style.fontStyle,
+        fontWeight: Number(style.fontWeight),
+        fontSize: parseFloat(style.fontSize),
+        lineHeight,
+        letterSpacing: parseFloat(style.letterSpacing) || 0,
+        tabularNums:
+          style.fontVariantNumeric.includes("tabular-nums") ||
+          /"tnum"(?!\s+0)/u.test(style.fontFeatureSettings),
+      };
+      if (el instanceof HTMLTextAreaElement) {
+        const pitch = lineHeight ?? metrics.fontSize * 1.2;
+        const css = getComputedStyle(el);
+        const top = box.top + el.clientTop + parseFloat(css.paddingTop);
+        const bottom = box.top + el.clientTop + el.clientHeight - parseFloat(css.paddingBottom);
+        let y = top - el.scrollTop;
+        for (const line of (el.value || el.placeholder).split("\n")) {
+          if (y >= Math.min(clip.bottom, bottom)) break;
+          if (read(line) && y + pitch > Math.max(clip.top, top))
+            add({ text: read(line), x: clip.left, y, w: clip.width, h: pitch, ...metrics }, node);
+          y += pitch;
+        }
+      } else {
+        const text = read(field ? el.value || el.placeholder : node.data);
+        if (text) add({ text, ...rectOf(box), ...metrics }, node);
+      }
+    }
+    // CDP needs live node identities. Keep these out of the serialized evidence.
+    window.__visualFontNodes = nodes;
     return { controls, layout, raw };
   }, reference);
+  await renderedFonts(page, snapshot.layout);
   await writeFile(
     image.replace(/\.png$/u, ".json"),
     JSON.stringify(snapshot.controls, null, 2) + "\n",
@@ -241,11 +357,88 @@ export async function captureControls(page, image, reference) {
     image.replace(/\.png$/u, ".raw.json"),
     JSON.stringify(snapshot.raw, null, 2) + "\n",
   );
-  if (reference)
-    await writeFile(
-      image.replace(/\.png$/u, ".layout.json"),
-      JSON.stringify(snapshot.layout, null, 2) + "\n",
-    );
+  await writeFile(
+    image.replace(/\.png$/u, ".layout.json"),
+    JSON.stringify(snapshot.layout, null, 2) + "\n",
+  );
+}
+
+// Look up one actual painted node per signature. Canvas runs and Chromium
+// fields with anonymous UA text use an offscreen sample of the same style.
+async function renderedFonts(page, layout) {
+  let session;
+  try {
+    session = await page.context().newCDPSession(page);
+    await session.send("DOM.enable");
+    await session.send("CSS.enable");
+    await session.send("DOM.getDocument", { depth: 0 });
+    const lookup = async (slot) => {
+      const { result } = await session.send("Runtime.evaluate", {
+        expression: `window.__visualFontNodes[${slot}]`,
+      });
+      if (!result.objectId) return null;
+      const { nodeId } = await session.send("DOM.requestNode", { objectId: result.objectId });
+      if (!nodeId) return null;
+      // Chromium paints a textarea inside a user-agent shadow div.
+      let target = nodeId;
+      if (result.description?.startsWith("textarea")) {
+        const { node } = await session.send("DOM.describeNode", { nodeId, depth: 2, pierce: true });
+        const editor = node.shadowRoots?.[0]?.children?.at(-1);
+        if (editor) {
+          const { nodeIds } = await session.send("DOM.pushNodesByBackendIdsToFrontend", {
+            backendNodeIds: [editor.backendNodeId],
+          });
+          target = nodeIds[0] || nodeId;
+        }
+      }
+      const { fonts } = await session.send("CSS.getPlatformFontsForNode", { nodeId: target });
+      return fonts.sort((a, b) => b.glyphCount - a.glyphCount)[0]?.familyName;
+    };
+    const samples = [...new Map(layout.map((run) => [run.slot, run])).values()];
+    const families = await Promise.all(samples.map((run) => lookup(run.slot)));
+    const missing = samples.filter((run) => !families[run.slot]);
+    if (missing.length) {
+      await page.evaluate((runs) => {
+        const holder = document.createElement("div");
+        holder.style.cssText =
+          "position:fixed;left:-10000px;top:0;pointer-events:none;contain:strict;width:1px;height:1px";
+        holder.ariaHidden = "true";
+        window.__visualFontSamples = holder;
+        for (const run of runs) {
+          const el = document.createElement("span");
+          Object.assign(el.style, {
+            fontFamily: run.fontFamily,
+            fontStyle: run.fontStyle,
+            fontWeight: run.fontWeight,
+            fontSize: run.fontSize + "px",
+            whiteSpace: "pre",
+          });
+          el.textContent = run.text;
+          holder.append(el);
+          window.__visualFontNodes[run.slot] = el.firstChild;
+        }
+        document.body.append(holder);
+        holder.getBoundingClientRect();
+      }, missing);
+      await Promise.all(
+        missing.map(async ({ slot }) => {
+          families[slot] = await lookup(slot);
+        }),
+      );
+    }
+    for (const run of layout) {
+      run.renderedFamily = families[run.slot];
+      if (!run.renderedFamily) throw Error("No rasterized family for " + run.fontFamily);
+      delete run.slot;
+    }
+  } finally {
+    await session?.detach();
+    await page.evaluate(() => {
+      window.__visualFontSamples?.remove();
+      delete window.__visualFontSamples;
+      delete window.__visualFontNodes;
+    });
+  }
 }
 
 // A background pane can expose a button called Terminal, Git or Search

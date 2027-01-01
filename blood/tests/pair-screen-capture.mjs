@@ -23,6 +23,10 @@ async function capture(browser, endpoint, reference, viewport, theme, scene, dir
     reducedMotion: "reduce",
     serviceWorkers: "block",
   });
+  if (!reference)
+    await page.addInitScript(() => {
+      window.__captureBloodLayout = true;
+    });
   const errors = [];
   page.setDefaultTimeout(7500);
   page.on("pageerror", (error) => errors.push(error.name));

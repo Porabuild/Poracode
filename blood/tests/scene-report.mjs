@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { compareGeometry } from "./control-geometry.mjs";
-import { contactSheet } from "./contact-sheet.mjs";
+import { describeTypographyFinding } from "./control-typography.mjs";
+import { contactSheet, describeControlColor } from "./contact-sheet.mjs";
 import { compareFill } from "./state-fill.mjs";
 import { sceneBudget } from "./visual-budget.mjs";
 
@@ -65,6 +66,8 @@ export function sceneOptions(
 export async function sceneReport(files, dir, dpr, summary, status, options = {}) {
   const {
     budgetKey: key,
+    colors,
+    typography,
     referenceLabel,
     updateBudget = false,
     hints,
@@ -103,7 +106,21 @@ export async function sceneReport(files, dir, dpr, summary, status, options = {}
     }
   }
   const geometry = compareGeometry(...trees, { width: width / dpr, height: height / dpr });
-  const result = { geometry, status: Math.max(status, geometry.status) };
+  const controlColors = colors.tokens.control_findings;
+  const result = {
+    geometry,
+    typography,
+    controlColors,
+    status: Math.max(
+      status,
+      geometry.status,
+      typography?.status ?? 0,
+      controlColors.length ? 2 : 0,
+    ),
+  };
+  const diagnostics = [...(typography?.findings ?? []), ...controlColors];
+  for (const f of typography?.findings ?? []) console.log(key ?? dir, describeTypographyFinding(f));
+  for (const f of controlColors) console.log(key ?? dir, describeControlColor(f));
   const notes = [];
   if (hover) {
     if (hover.targets.every(Boolean)) {
@@ -132,6 +149,10 @@ export async function sceneReport(files, dir, dpr, summary, status, options = {}
     );
     const metrics = {
       min_iou: summary.fg_iou,
+      max_typography_findings: typography.findings.length,
+      max_control_border_drifts: colors.counts.CONTROL_BORDER_DRIFT,
+      max_control_bg_drifts: colors.counts.CONTROL_BG_DRIFT,
+      max_control_fg_drifts: colors.counts.CONTROL_FG_DRIFT,
       max_missing_controls: geometry.missing,
       max_geometry_drift_px: geometry.maxDrift,
       max_clipped_controls: geometry.clipped,
@@ -151,6 +172,8 @@ export async function sceneReport(files, dir, dpr, summary, status, options = {}
         geometry.findings,
         [...notes, ...result.budget.failures],
         referenceLabel,
+        0,
+        diagnostics,
       );
     else await rm(sheet, { force: true });
     console.log("Visual", key, notes.join(" "), result.budget.failures.join(", "));

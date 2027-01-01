@@ -75,6 +75,7 @@ export async function reviewedEdge(job, report) {
   if (
     key !== edgeReview.key ||
     job.dpr !== 3 ||
+    report.typography?.status ||
     report.review.status !== 2 ||
     report.strict.status !== 0 ||
     report.perceptual.status !== 0 ||
@@ -214,6 +215,7 @@ export async function compare(job) {
     backend,
     dpr,
     visualExit: exit,
+    ...(report.typography ? { typography: report.typography } : {}),
     ...(edge ? { reviewedEdge: edge } : {}),
     stateExit,
     referenceStateExit,
@@ -261,6 +263,7 @@ export async function compare(job) {
       "IoU=" + summary.fg_iou,
       "strict=" + report.perceptualExit,
       "colors=" + report.colors.colorExit,
+      "typography=" + (report.typography?.status ?? "unavailable"),
       "missing=" + summary.missing_count,
       "extra=" + summary.extra_count,
       "shifted=" + summary.shifted_count,
