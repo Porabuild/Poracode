@@ -1,8 +1,21 @@
 namespace ui_app
 
-priv fn settings_row_target(page:ui.Id,anchor:str,windows:bool)->ui.Id {
+/// The control a settings search hit or a palette jump lands on.
+priv fn settings_focus(anchor:str,windows:bool=false) -> ui.Id {
+    let page=ui.Id.root().child("surface").child("settings").child("detail").child("page")
     let terminal=if windows {page.child("terminal").child("scopes").child("device")} else {page.child("terminal")}
     match anchor {
+        "privacy.productAnalytics"=>page.child("privacy").child("rows").child("productAnalytics").child("toggle").child("action")
+        "privacy.crashReports"=>page.child("privacy").child("rows").child("crashReports").child("toggle").child("action")
+        "privacy.nativeCrashDumps"=>page.child("privacy").child("rows").child("nativeCrashDumps").child("toggle").child("action")
+        "experimental.backend" | "experimental.frontend"=>page.child("runtimes").child("rows").child(anchor).child("toggle").child("action")
+        "general.language" | "general.commitPrLanguage"=>page.child("language").child("rows").child(anchor).child("value").child("action")
+        "general.defaultNewThread"=>page.child("workspace-interface").child("rows").child(anchor).child("value").child("action")
+        "general.rightPanelFollowsThread"=>page.child("workspace-interface").child("rows").child(anchor).child("toggle").child("action")
+        "general.preventSleep" | "general.preventScreenLock"=>page.child("system").child("rows").child(anchor).child("value").child("action")
+        "general.closeToTray" | "general.launchAtStartup" | "general.startMinimized" | "general.editorLsp"=>
+            page.child("system").child("rows").child(anchor).child("toggle").child("action")
+        "plugins.marketplace"=>page.child(anchor).child("tools").child("search").child("search-input").child("edit")
         "appearance.mode"=>page.child("appearance").child("sections").child("scheme").child("cards").index(0).child("card").child("action")
         "terminal.terminalPosition"=>terminal.child("client").child("panel").child("rows").child("position").child("select").child("field").child("control").child("action")
         "terminal.cliPickerTarget"=>terminal.child("client").child("panel").child("rows").child("cli-target").child("select").child("field").child("control").child("action")
@@ -13,7 +26,7 @@ priv fn settings_row_target(page:ui.Id,anchor:str,windows:bool)->ui.Id {
         "general.homeScope"=>page.child("workspace-interface").child("rows").child("general.homeScope").child("toggle").child("action")
         "git.gitReviewMode"=>page.child("git").child("sections").child("device").child("group").child("review-mode").child("control").child("action")
         "skills.manage"=>page.child("skills").child("body").child("toolbar").child("actions").child("add").child("action")
-        "mcpServers.manage"=>page.child("mcp-servers").child("sections").child("manager").child("toolbar").child("add").child("action")
+        "mcpServers.manage"=>page.child("mcp-servers").child("sections").child("manager").child("toolbar").child("search").child("edit")
         "mcpServers.projects"=>page.child("mcp-servers").child("sections").child("projects").child("row").child("choose").child("action")
         "usage.displayMode"=>page.child("usage").child("scopes").child("device").child("display").child("group").child("display-mode").child("select").child("field").child("control").child("action")
         "usage.autoRefreshMinutes"=>page.child("usage").child("scopes").child("host").child("body").child("refresh").child("group").child("interval").child("number").child("edit")

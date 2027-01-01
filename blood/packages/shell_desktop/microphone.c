@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -338,7 +339,6 @@ int32_t pc_mic_read(uint64_t handle, uint8_t *out, size_t capacity) {
     return poll_capture((Mic *)(uintptr_t)handle, out);
 }
 
-#include <stdio.h>
 // Return pairs of NUL-terminated device identifiers and labels. These use
 // exactly the identifiers accepted by start_capture, never shell commands.
 static void mic_pair(uint8_t *out,size_t cap,size_t *pos,const char *id,const char *label) {
@@ -350,6 +350,7 @@ static void mic_pair(uint8_t *out,size_t cap,size_t *pos,const char *id,const ch
     *pos+=a+b;
 }
 uint32_t pc_mic_devices(uint8_t *out,size_t cap) {
+    if (!out || !cap) return 0;
     size_t pos=0;
 #if defined(__APPLE__)
     Class cls=objc_getClass("AVCaptureDevice");

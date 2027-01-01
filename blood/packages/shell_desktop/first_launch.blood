@@ -22,6 +22,6 @@ priv fn settle_welcome(mut model: ui_app.Model, base: str) -> bool needs {std.sy
     let gate = model.welcome_gate.view()
     if !gate.active || !gate.mounted || gate.visible { return false }
     model.welcome_gate_action(.FinishTransition)
-    let _ = try std.sys.Fs.remove(welcome_marker(base))
+    if !base.is_empty() { let _ = try std.sys.Fs.remove(welcome_marker(base)) }
     true
 }

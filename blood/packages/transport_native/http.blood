@@ -235,6 +235,18 @@ pub fn http_bytes(req:protocol.Request,content:[u8]) -> Reply needs {Network,std
 /// This bounds how many bytes an in-flight cancellation can race.
 pub fn http_while(req:protocol.Request,content:[u8],allowed:() -> bool) -> Reply
     needs {Network,std.sys.Clock} fails {Failure} {
+    exchange(req,content,allowed,false)?
+}
+
+/// `http` that also asks `allowed` while the reply is awaited, so a closing app
+/// does not wait out the deadline for a peer that stopped answering.
+pub fn http_until(req:protocol.Request,allowed:() -> bool) -> Reply
+    needs {Network,std.sys.Clock} fails {Failure} {
+    exchange(req,[],allowed,true)?
+}
+
+priv fn exchange(req:protocol.Request,content:[u8],allowed:() -> bool,watched:bool) -> Reply
+    needs {Network,std.sys.Clock} fails {Failure} {
     if !allowed() {fail .Closed}
     if req.upload is .Some(part) {
         if content.len()!=part.count {fail .Invalid}
@@ -254,6 +266,7 @@ pub fn http_while(req:protocol.Request,content:[u8],allowed:() -> bool) -> Reply
         offset=end
     }
     let reader = Input { deadline: std.sys.Clock.now() + 30000000000 }
+    if watched { await_reply(mut reader, mut stream, allowed)? }
     let head = read_head(mut reader, mut stream)?
     let body = reader.body(mut stream, head)?
     Reply { status: head.status, body: move body, fingerprint: stream.fingerprint(), version: stream.version() }
@@ -281,18 +294,24 @@ pub fn https_public(host: str, head: str, body: [u8], timeout_ms: u64, limit: u6
         offset = end
     }
     let reader = Input { deadline, limit }
+    await_reply(mut reader, mut stream, allowed)?
+    let answer = read_head(mut reader, mut stream)?
+    if redirected(answer.status) { fail .Invalid }
+    let data = reader.body(mut stream, answer)?
+    Reply { status: answer.status, body: move data, fingerprint: stream.fingerprint(), version: stream.version() }
+}
+
+/// Wait for the first bytes of a reply in short slices.
+priv fn await_reply(mut reader: Input, mut stream: Stream, allowed: () -> bool)
+    needs { Network, std.sys.Clock } fails { Failure } {
     loop {
         match try stream.read(mut reader.data, PUBLIC_POLL_MS) {
             .Ok(count) => { reader.end = count; break }
             .Err(error) => if error != .Timeout { fail error }
         }
         if !allowed() { fail .Closed }
-        if std.sys.Clock.now() >= deadline { fail .Timeout }
+        if std.sys.Clock.now() >= reader.deadline { fail .Timeout }
     }
-    let answer = read_head(mut reader, mut stream)?
-    if redirected(answer.status) { fail .Invalid }
-    let data = reader.body(mut stream, answer)?
-    Reply { status: answer.status, body: move data, fingerprint: stream.fingerprint(), version: stream.version() }
 }
 
 priv fn redirected(code: u64) -> bool { code >= 300 && code < 400 }

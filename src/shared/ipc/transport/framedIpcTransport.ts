@@ -62,6 +62,12 @@ export interface FramedIpcTransportOptions {
   readonly protocolVersion?: number;
   /** Maximum JSON payload bytes accepted or produced. Defaults to 16 MiB. */
   readonly maxFrameBytes?: number;
+  /**
+   * Largest inbound payload accepted before the peer's hello. A listener that
+   * checks a token sets it so an unauthenticated peer cannot make it allocate a
+   * full frame. Defaults to `maxFrameBytes`.
+   */
+  readonly maxHandshakeFrameBytes?: number;
   /** Session token presented in this side's hello frame. */
   readonly token?: string;
   /**
@@ -166,6 +172,7 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
   readonly ready: Promise<FramedIpcHello>;
 
   private readonly socket: Duplex;
+  private readonly maxHandshakeFrameBytes: number;
   private readonly expectedPeerRole: FramedIpcRole;
   private readonly expectedToken: string | undefined;
   private readonly readyDeferred = Promise.withResolvers<FramedIpcHello>();
@@ -197,6 +204,10 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
     this.role = options.role;
     this.protocolVersion = protocolVersion;
     this.maxFrameBytes = maxFrameBytes;
+    this.maxHandshakeFrameBytes = Math.min(
+      options.maxHandshakeFrameBytes ?? maxFrameBytes,
+      maxFrameBytes,
+    );
     this.token = options.token;
     this.expectedToken = options.expectedToken;
     this.expectedPeerRole = peerRoleOf(options.role);
@@ -367,13 +378,14 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
         if (this.headerBytes < FRAMED_IPC_FRAME_HEADER_BYTES) return;
         this.headerBytes = 0;
         const length = this.header.readUInt32BE(0);
-        if (length > this.maxFrameBytes) {
+        const limit = this.handshakeComplete ? this.maxFrameBytes : this.maxHandshakeFrameBytes;
+        if (length > limit) {
           this.fail(
             new Error(
               "Framed IPC frame payload of " +
                 length +
                 " bytes exceeds the " +
-                this.maxFrameBytes +
+                limit +
                 "-byte limit.",
             ),
           );

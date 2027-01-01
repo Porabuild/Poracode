@@ -16,7 +16,8 @@ priv enum DeviceJob {
     Preference { revision:u64,change:str }
     Preview {id:u32,size:u64,quick:bool}
     Picture {source:ui_app.PictureSource,lease:u64,serial:u64,base64:str}
-    TranscriptPicture {key:str,src:str}
+    TranscriptPicture {key:str,src:str,serial:u64}
+    Disconnect {id:str}
     SaveCapture {directory:str,mime:str,base64:str,captured_at:f64}
     ToolAccess {job:state.ToolAccessJob}
     ReadServers {ticket:u64,path:str}
@@ -38,6 +39,8 @@ priv fn local_value(path:str,limit:u64) -> str needs { std.sys.Fs } {
     let .Ok(bytes)=try std.sys.Fs.read_regular_bounded_nofollow(path,limit) else { return "" }
     bytes.to_str() ?? ""
 }
+
+const DEVICE_JOBS:u64=16
 
 priv const UNSENT_DRAFTS:str="composer-drafts.json"
 priv const SIDEBAR_MEMORY:str="sidebar.json"
@@ -75,11 +78,27 @@ priv fn public_notes() -> str needs { transport_native.Network,std.sys.Clock } {
     if checked.is_some() { move body } else { "" }
 }
 
+/// A peer that stops answering holds only its own worker: drafts, pictures and
+/// settings keep moving on this one.
 priv fn device_worker(window:u64,base:str,watch:transport_native.Observer,local:bool,
     jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<DesktopChannel>>,files:std.sync.Mutex<LocalFiles>)
+    needs { std.sys.Fs,std.sys.Clock,std.tasks.Tasks,transport_native.Network,Wake,FontInventory,LocalListeners,Microphone } {
+    let pairings=std.sync.Channel.new<PeerJob>(8)
+    defer {std.sync.Channel.release(move pairings)}
+    scope {
+        let peer=fork {peer_worker(window,pairings,out)}
+        serve_device(window,base,watch,local,jobs,out,control,files,pairings)
+        pairings.close()
+        std.tasks.Task.join_ok(move peer)
+    }
+}
+
+priv fn serve_device(window:u64,base:str,watch:transport_native.Observer,local:bool,
+    jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<DesktopChannel>>,files:std.sync.Mutex<LocalFiles>,
+    pairings:std.sync.Channel<PeerJob>)
     needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake,FontInventory,LocalListeners,Microphone } {
-    let peers:Vec<UsagePeer>=[]
-    defer {for peer in peers {disconnect_peer(control,peer.id)}}
+    let tunnels:Vec<PeerTunnel>=[]
+    defer {for tunnel in tunnels {disconnect_peer(control,tunnel.id)}}
     let last=DeviceProjection {}
     let observing=local
     loop {
@@ -100,10 +119,20 @@ priv fn device_worker(window:u64,base:str,watch:transport_native.Observer,local:
         }
         match job {
             .Settings(job)=>{
-                if !jobs.is_closed() {let _=emit(window,out,settings_job(control,job,mut peers))}
+                if jobs.is_closed() {continue}
+                if job.key!="connect" {let _=emit(window,out,settings_job(control,job))}
+                else if open_tunnel(control,job,mut tunnels,pairings,{=>!jobs.is_closed()}) is .Some(failed) {
+                    let _=emit(window,out,move failed)
+                }
             }
             .Usage(job)=>{
-                if !jobs.is_closed() {let _=emit(window,out,usage_job(mut peers,job))}
+                if jobs.is_closed() {continue}
+                let failed=Delivery {epoch:0,peer:job.host.clone(),serial:job.request,status:503}
+                if pairings.try_send(.Usage(move job)).is_err() {let _=emit(window,out,move failed)}
+            }
+            .Disconnect {id}=>{
+                // A closing worker disconnects every remaining tunnel below.
+                if !jobs.is_closed() {drop_tunnel(control,id,mut tunnels)}
             }
             .Fonts(request)=>{let _=emit(window,out,installed_families(request))}
             .ToolAccess(job)=>{
@@ -176,10 +205,10 @@ priv fn device_worker(window:u64,base:str,watch:transport_native.Observer,local:
             .SaveCapture {directory,mime,base64,captured_at}=>{
                 let _=save_device_capture(directory,mime,base64,captured_at)
             }
-            .TranscriptPicture {key,src}=>{
+            .TranscriptPicture {key,src,serial}=>{
                 if jobs.is_closed() {continue}
                 let picture=load_transcript_picture(src)
-                let _=emit(window,out,Delivery {epoch:0,serial:0,status:200,transcript_picture:key.clone(),
+                let _=emit(window,out,Delivery {epoch:0,serial,status:200,transcript_picture:key.clone(),
                     picture:move picture})
             }
             .ReadNews=>{

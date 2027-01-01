@@ -36,8 +36,7 @@ priv fn settings_delivery(mut model:ui_app.Model,reply:Delivery,delegated:bool)-
             let changed:Option<state.Catalog> = try dictionary(updated)
             if changed is .Some(labels) {
                 model.catalog=labels.clone()
-                let windows=model.settings_windows_host()
-                model.directory.refresh(model.connection,model.catalog,model.managed,.Some(windows))
+                model.refresh_settings_directory()
                 message_times(mut model)
             } else {model.prefs.failed=true}
         }

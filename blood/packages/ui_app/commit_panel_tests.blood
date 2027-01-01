@@ -14,7 +14,6 @@ priv fn review_fixture(surface:Surface) -> Model needs {std.sys.Fs}
     model.refresh_repository()
     let snapshot=r#"{"isRepo":true,"branch":"main","tracking":"","hasRemote":false,"remoteInfo":null,"ahead":0,"behind":0,"totalInsertions":1,"totalDeletions":1,"staged":[],"unstaged":[{"path":"lib/example.ts","status":"M","staged":false,"insertions":1,"deletions":1}]}"#
     model.git.repo.snapshot.status=protocol.git_status(std.json.Cursor.new(snapshot))?
-    settle_branch_pr(mut model)?
     move model
 }
 

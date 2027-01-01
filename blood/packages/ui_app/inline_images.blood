@@ -82,10 +82,12 @@ fn Model.refresh_inline_images(mut s: Model) {
     if s.image_viewer.inline_thread != thread {
         s.image_viewer.inline_thread = thread.clone()
         s.image_viewer.inline.clear()
+        s.image_viewer.pictures_revision += 1
         for item in mut s.connection.timeline.items { item.pictures_at = .None }
     }
     if !(s.connection.timeline.items.any { item => item.pictures_at != .Some(item.revision) }) { return }
     let resolvers = image_viewer_build_resolvers(s, thread)
+    s.image_viewer.pictures_revision += 1
     for item in mut s.connection.timeline.items {
         if item.pictures_at == .Some(item.revision) { continue }
         item.pictures_at = .Some(item.revision)

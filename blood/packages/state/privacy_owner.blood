@@ -80,23 +80,23 @@ pub fn PrivacyConsentState.edit_owner(mut p:PrivacyConsentState,field:str,revisi
         _=>return false
     }
     if !next.set_setting(field,enabled) {return false}
-    let edit=field_set_edit("privacy",p.owner.expected,next.stored().wire())
+    p.queue_owner(next.stored())
+    true
+}
+
+priv fn PrivacyConsentState.queue_owner(mut p:PrivacyConsentState,next:PrivacySettings) {
+    let edit=field_set_edit("privacy",p.owner.expected,next.wire())
     p.owner.outgoing=settings_transaction(p.owner.authority,edit)
     p.owner.revision+=1
     p.owner.pending=true
     p.owner.failed=false
-    true
 }
 
 /// Only an owner receipt can change effective consent.
 pub fn PrivacyConsentState.commit_consent(mut p:PrivacyConsentState,next:PrivacySettings)->bool {
     if !p.hydrated || p.hard_disabled || p.is_dev || p.owner.pending || p.owner.authority.is_empty() ||
         !next.consent_decided || (next.native_crash_dumps && !next.crash_reports) {return false}
-    let edit=field_set_edit("privacy",p.owner.expected,next.wire())
-    p.owner.outgoing=settings_transaction(p.owner.authority,edit)
-    p.owner.revision+=1
-    p.owner.pending=true
-    p.owner.failed=false
+    p.queue_owner(next)
     true
 }
 
@@ -111,6 +111,8 @@ pub fn PrivacyConsentState.owner_result(mut p:PrivacyConsentState,id:u64,ok:bool
     p.owner.revision+=1
     p.owner.failed=true
     p.hydrated=false
+    // Closed until a receipt that parses says otherwise.
+    analytics_set_consent(mut p.analytics,false)
     let row=std.json.Cursor.new(raw)
     let authority=row.str_or("authorityId","")??""
     let rev=row.str_or("revision","")??""
@@ -153,5 +155,19 @@ test "all prompt decisions wait for the local privacy owner and reject stale con
         assert p.settings==choice
         p.hard_disabled=true
         assert !p.commit_consent(choice)
+    }
+}
+
+test "a failed or unreadable owner receipt stops analytics and drops queued events" {
+    for raw in ["","{}",r#"{"authorityId":"desktop","revision":"r3"}"#] {
+        let p=privacy_consent_new()
+        p.read_owner()
+        p.owner_result(p.owner.revision,true,
+            r#"{"authorityId":"desktop","revision":"r2","privacy":{"productAnalytics":true,"consentDecided":true}}"#)
+        p.analytics.enabled=true
+        assert p.analytics.consented && analytics_enqueue(mut p.analytics,"opened")
+        p.read_owner()
+        p.owner_result(p.owner.revision,false,raw)
+        assert p.owner.failed && !p.analytics.consented && p.analytics.pending.is_empty()
     }
 }

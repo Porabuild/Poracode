@@ -16,8 +16,23 @@ function owner() {
       name === "settingsTransactionSnapshot"
         ? {
             authorityId,
-            revisions: {},
-            settings: { themeMode: "dark", privacy: { productAnalytics: true }, secretKey: "x" },
+            revisions: Object.fromEntries(
+              [
+                ["field", "themeMode"],
+                ["field", "privacy"],
+                ["field", "secretKey"],
+                ["agent-setting", "codex", "OPENAI_API_KEY"],
+                ["list-entry", "mcpServers", "private-server"],
+                ["entry", "browser", "allowDataAccess"],
+                ["entry", "browser", "allowEval"],
+              ].map((subject) => [JSON.stringify(subject), "missing"]),
+            ),
+            settings: {
+              themeMode: "dark",
+              browser: { allowDataAccess: false, allowEval: true },
+              privacy: { productAnalytics: true },
+              secretKey: "x",
+            },
           }
         : { status: "committed" },
     ),
@@ -41,7 +56,14 @@ it("projects only borrowed settings and never consent", async () => {
     owner(),
     request("call-service", { name: "settingsTransactionSnapshot", payload: {} }),
   );
-  expect(result).toEqual({ authorityId, revisions: {}, settings: { themeMode: "dark" } });
+  expect(result).toEqual({
+    authorityId,
+    revisions: {
+      '["field","themeMode"]': "missing",
+      '["entry","browser","allowDataAccess"]': "missing",
+    },
+    settings: { themeMode: "dark", browser: { allowDataAccess: false } },
+  });
 });
 
 it("refuses consent writes, lifecycle operations and unlisted services", async () => {
@@ -94,7 +116,18 @@ it("serves one authenticated desktop and rejects a wrong capability", async () =
   }
 });
 
-it("queues a call that arrives while an earlier one is still running", async () => {
+async function desktopPeer(port: number, token: string) {
+  const desktop = new FramedIpcTransport(connect(port, "127.0.0.1"), { role: "host", token });
+  await desktop.ready;
+  const replies: unknown[] = [];
+  desktop.onMessage((message) => replies.push(message));
+  return { desktop, replies };
+}
+
+const projects = (id: string) =>
+  request("call-database", { name: "dbGetProjects", payload: {} }, id);
+
+it("answers a later call while an earlier one is still running", async () => {
   let release!: () => void;
   const slow = new Promise<void>((resolve) => {
     release = resolve;
@@ -106,23 +139,75 @@ it("queues a call that arrives while an earlier one is still running", async () 
   });
   const { grant, close } = await openBloodControl(host, () => {});
   try {
-    const desktop = new FramedIpcTransport(connect(grant.port, "127.0.0.1"), {
-      role: "host",
-      token: grant.token,
-    });
-    await desktop.ready;
-    const replies: unknown[] = [];
-    desktop.onMessage((message) => replies.push(message));
-    desktop.send(request("call-database", { name: "dbGetProjects", payload: {} }, "a"));
-    desktop.send(request("call-database", { name: "dbGetProjects", payload: {} }, "b"));
+    const { desktop, replies } = await desktopPeer(grant.port, grant.token);
+    desktop.send(projects("a"));
+    desktop.send(projects("b"));
+    await vi.waitFor(() => expect(replies).toMatchObject([{ replyTo: "b", ok: true }]));
     release();
-    await vi.waitFor(() => expect(replies).toHaveLength(2));
-    expect(replies).toMatchObject([
-      { replyTo: "a", ok: true },
-      { replyTo: "b", ok: true },
-    ]);
+    await vi.waitFor(() => expect(replies).toMatchObject([{ replyTo: "b" }, { replyTo: "a" }]));
     expect(desktop.isConnected).toBe(true);
     desktop.close();
+  } finally {
+    close();
+  }
+});
+
+it("names a failed call without leaking its cause", async () => {
+  const host = owner();
+  vi.mocked(host.callDatabase).mockRejectedValueOnce(new Error("/private/path"));
+  const { grant, close } = await openBloodControl(host, () => {});
+  try {
+    const { desktop, replies } = await desktopPeer(grant.port, grant.token);
+    desktop.send(projects("a"));
+    await vi.waitFor(() =>
+      expect(replies).toEqual([
+        {
+          version: BACKEND_HOST_PROTOCOL_VERSION,
+          kind: "reply",
+          replyTo: "a",
+          ok: false,
+          error: "Desktop operation failed",
+        },
+      ]),
+    );
+    desktop.close();
+  } finally {
+    close();
+  }
+});
+
+it("keeps an authenticated idle desktop and drops peers that never finish a hello", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { grant, close } = await openBloodControl(owner(), () => {});
+  try {
+    const silent = connect(grant.port, "127.0.0.1");
+    await once(silent, "data");
+    const dropped = once(silent, "close");
+    await vi.advanceTimersByTimeAsync(5000);
+    await dropped;
+
+    const { desktop, replies } = await desktopPeer(grant.port, grant.token);
+    await vi.advanceTimersByTimeAsync(60_000);
+    desktop.send(projects("later"));
+    await vi.waitFor(() => expect(replies).toMatchObject([{ replyTo: "later", ok: true }]));
+    desktop.close();
+  } finally {
+    close();
+    vi.useRealTimers();
+  }
+});
+
+it("refuses a large frame before the token is checked", async () => {
+  const { grant, close } = await openBloodControl(owner(), () => {});
+  try {
+    const intruder = connect(grant.port, "127.0.0.1");
+    await once(intruder, "data");
+    const dropped = once(intruder, "close");
+    const header = Buffer.alloc(5);
+    header.writeUInt32BE(1024 * 1024, 0);
+    header[4] = 1;
+    intruder.write(header);
+    await expect(dropped).resolves.toBeDefined();
   } finally {
     close();
   }

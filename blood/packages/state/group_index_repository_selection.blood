@@ -160,10 +160,13 @@ pub fn group_index_default_selection(data: protocol.GroupIndexRepositories) -> V
     []
 }
 
+/// Whether `branch` names a checked-out branch rather than a detached head.
+pub fn group_index_on_branch(branch: str) -> bool {
+    !(branch.is_empty() || branch == "HEAD" || branch == "detached" || branch == "(detached)")
+}
+
 pub fn group_index_checked_out_branch(branch: str) -> str {
-    if branch.is_empty() || branch == "HEAD" || branch == "detached" || branch == "(detached)" {
-        return ""
-    }
+    if !group_index_on_branch(branch) { return "" }
     branch.clone()
 }
 

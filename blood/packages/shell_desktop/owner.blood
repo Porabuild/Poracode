@@ -97,7 +97,6 @@ priv fn hydrate_device(mut model:ui_app.Model,preferences:str)
 pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
     needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks, ManagedStdin, UpdateFiles }
     fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
-    mark_first_launch(p.root, p.base)
     let lease = spawn_helper(p, "poracode-hostd", ["--own-desktop-v2", p.root.clone(), "$SCHEMA", REGISTRY_DIGEST])?
     defer { retire(move lease) }
     let line=read_line(mut lease)?
@@ -117,6 +116,8 @@ pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
     restore_releases(mut model,p.base)
     restore_panel_split(mut model,p.base)
     if lease.try_wait()?.is_some() { fail .Admission }
+    // Under the live lease, and before the backend creates the database.
+    mark_first_launch(p.root, p.base)
     let backend = spawn_helper(p, "poracode-hostd", backend_args(p, generation))?
     defer { retire(move backend) }
     let channel = admit(mut model,read_line(mut backend)?,generation,p,key)?

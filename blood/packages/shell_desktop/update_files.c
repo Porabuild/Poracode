@@ -48,6 +48,7 @@ typedef struct {
 #endif
 
 uint32_t pc_update_os_release(uint8_t *out,size_t cap) {
+    if (!out || !cap) return 0;
 #ifndef _WIN32
     struct utsname version;
     if (uname(&version)) return 0;

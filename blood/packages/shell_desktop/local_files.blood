@@ -146,13 +146,7 @@ priv fn read_file(store:std.sync.Mutex<LocalFiles>,part:protocol.UploadRange) ->
 priv fn render_file(store:std.sync.Mutex<LocalFiles>,id:u32,size:u64) -> Option<image.Image> needs {std.sys.Fs} {
     let part=protocol.UploadRange { handle:id,offset:0,count:size,total:size }
     let .Some(bytes)=read_file(store,part) else {return .None}
-    let .Ok(pixels)=try image.decode(bytes.view_of(),image.Caps {max_pixels:16777216}) else {return .None}
-    let longest=std.num.max(pixels.w,pixels.h)
-    if longest<=1280 {return .Some(move pixels)}
-    let w=std.num.max(1u32,pixels.w*1280/longest)
-    let h=std.num.max(1u32,pixels.h*1280/longest)
-    let scaled:Option<image.Image> = try image.resize(pixels,w,h)
-    move scaled
+    decode_scaled_image(bytes.view_of())
 }
 
 priv fn pick_into(mut model:ui_app.Model,store:std.sync.Mutex<LocalFiles>,grant:u32,jobs:std.sync.Channel<DeviceJob>)

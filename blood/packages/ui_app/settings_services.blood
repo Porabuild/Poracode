@@ -1,5 +1,8 @@
 namespace ui_app
 
+/// Re-reads while the host's server starts, one second apart.
+priv const PAIRING_POLLS: u8 = 20
+
 pub struct SettingsServices {
     pub revision:u64=0
     pub owner:Option<state.CatalogAuthority>=.None
@@ -15,6 +18,12 @@ pub struct SettingsServices {
     pub token:u64=0
     pub mutation:bool=false
     pub microphones:Vec<ServiceRow>=[]
+    pub requested:bool=false
+    pub status:str=""
+    pub poll_at:u64=0
+    pub polls:u8=0
+    /// Registry agents installed from this page. The live agent list covers the rest.
+    pub installed:Vec<str>=[]
 }
 
 pub struct ServiceRow {
@@ -39,7 +48,7 @@ fn Model.leave_services(mut s:Model) {
 fn Model.enter_services(mut s:Model) {
     let page=s.directory.active.clone()
     if page!="audio" && page!="acpRegistry" && page!="remoteServers" && page!="remoteAccess" &&
-        page!="browser" && page!="general" {return}
+        page!="browser" {return}
     s.leave_services()
     let owner=state.CatalogAuthority.capture(s.connection)
     {
@@ -47,22 +56,19 @@ fn Model.enter_services(mut s:Model) {
         p[0].page=page.clone()
         p[0].owner=.Some(owner)
     }
-    if page!="general" {s.settings_service("refresh",0,s.services.view().revision)}
+    s.settings_service("refresh",0,s.services.view().revision)
 }
 
 fn Model.settings_service(mut s:Model,key:str,index:u64,revision:u64) {
     let services=s.services.view()
-    if services.page!=s.directory.active || services.revision!=revision || services.pending ||
+    if services.page!=s.directory.active || services.revision!=revision ||
         s.directory.suspended || s.page!=.Settings || s.connection.phase!=.Live {return}
     let .Some(owner)=services.owner else {return}
     if !owner.matches(s.connection) {return}
     let page=services.page.clone()
-    if key=="general.homeScope" && page=="general" {
-        let enabled=std.json.Cursor.new(s.prefs.local).bool_or("homeScopeEnabled",true)??true
-        let _=s.prefs.start(mut s.connection,"homeScopeEnabled",std.json.encode(!enabled))
-        return
-    }
+    // Audio choices are preferences. They do not wait for the microphone list.
     if page=="audio" && key!="refresh" {
+        if s.prefs.pending {return}
         let audio=s.audio.clone()
         match key {
             "audio.showVoiceInputButton"=>audio.showVoiceInputButton=!audio.showVoiceInputButton
@@ -82,6 +88,8 @@ fn Model.settings_service(mut s:Model,key:str,index:u64,revision:u64) {
         let _=s.prefs.start(mut s.connection,"audio",std.json.encode(audio))
         return
     }
+    // Only the desktop window can list this device's microphones.
+    if services.pending || (page=="audio" && s.surface!=.Desktop) {return}
     if page=="acpRegistry" {
         let method=match key {
             "refresh"=>"listAcpRegistry"
@@ -89,6 +97,7 @@ fn Model.settings_service(mut s:Model,key:str,index:u64,revision:u64) {
             "update"=>"updateAcpRegistryAgent"
             _=>return
         }
+        if key=="refresh" && !s.connection.can_call(method) {return}
         let payload=if key=="refresh" {"{}"} else {
             if index>=services.rows.len() {return}
             "{\"agentId\":${std.json.encode(services.rows[index].id)}}"
@@ -98,6 +107,7 @@ fn Model.settings_service(mut s:Model,key:str,index:u64,revision:u64) {
         p[0].token=token
         p[0].pending=token!=0
         p[0].failed=token==0
+        p[0].requested=true
         p[0].mutation=key!="refresh"
         p[0].revision+=1
         return
@@ -119,6 +129,8 @@ fn Model.settings_service(mut s:Model,key:str,index:u64,revision:u64) {
     p[0].revision+=1
     p[0].pending=true
     p[0].failed=false
+    p[0].requested=true
+    p[0].mutation=key=="connect"
     p[0].selected=move value
     p[0].outgoing=if key=="refresh" {page.clone()} else {key.clone()}
 }
@@ -144,7 +156,15 @@ priv fn read_services(page:str,data:str)->Vec<ServiceRow> fails {std.json.Bad} {
     move rows
 }
 
+priv fn installed_agents(data:str)->Vec<str> fails {std.json.Bad} {
+    let list=std.json.Cursor.new(data).field("installed")?
+    let ids:Vec<str>=[]
+    while list.next_elem()? is .Some(item) {ids.push(item.field("id")?.as_str()?.clone())}
+    move ids
+}
+
 pub fn Model.service_result(mut s:Model,id:u64,ok:bool,raw:str) {
+    let now=s.connection.clock()
     let p=s.services.view_of_mut()
     if p[0].revision!=id || !p[0].pending || p[0].page!=s.directory.active || s.page!=.Settings {return}
     let .Some(owner)=p[0].owner else {return}
@@ -152,7 +172,8 @@ pub fn Model.service_result(mut s:Model,id:u64,ok:bool,raw:str) {
     p[0].pending=false
     p[0].revision+=1
     p[0].failed=!ok
-    if !ok {return}
+    // A finished tunnel leaves the discovered hosts on screen.
+    if !ok || (p[0].page=="remoteServers" && p[0].mutation) {return}
     let doc=std.json.Cursor.new(raw)
     match p[0].page {
         "browser"=>p[0].enabled=doc.bool_or("allowDataAccess",false)??false
@@ -162,6 +183,11 @@ pub fn Model.service_result(mut s:Model,id:u64,ok:bool,raw:str) {
             p[0].lan=doc.bool_or("lanAllowed",false)??false
             p[0].link=doc.str_or("pairingUrl","")??""
             p[0].failed=status=="error" || status.is_empty()
+            // The pairing link appears a moment after the server starts.
+            let waiting=status=="starting" && p[0].link.is_empty() && p[0].polls<PAIRING_POLLS
+            p[0].poll_at=if waiting {now+1000} else {0u64}
+            p[0].polls=if waiting {p[0].polls+1} else {0u8}
+            p[0].status=status.clone()
         }
         "audio"=>p[0].microphones=read_services("audio",raw)??[]
         "remoteServers" | "acpRegistry"=>{
@@ -180,11 +206,37 @@ fn Model.sync_services(mut s:Model) {
         if s.connection.phase==.Live {s.enter_services()}
         return
     }
+    // The registry list waits until the session can answer it.
+    if p.page=="acpRegistry" && !p.requested && s.connection.can_call("listAcpRegistry") {
+        s.settings_service("refresh",0,p.revision)
+        return
+    }
     if p.token==0 {return}
     let .Some(reply)=s.connection.receipt(p.token) else {return}
     let revision=p.revision
-    if p.mutation && reply.ok() {s.enter_services();return}
+    if p.mutation && reply.ok() {
+        let installed=installed_agents(reply.data)??[]
+        s.enter_services()
+        let box=s.services.view_of_mut()
+        box[0].installed=move installed
+        return
+    }
     s.service_result(revision,reply.ok(),reply.data)
     let box=s.services.view_of_mut()
     box[0].token=0
+}
+
+fn Model.services_deadline(s:Model)->u64 {
+    let p=s.services.view()
+    if p.page=="remoteAccess" && !p.pending {p.poll_at} else {0u64}
+}
+
+fn Model.services_tick(mut s:Model,now:u64) {
+    let due=s.services_deadline()
+    if due==0 || due>now {return}
+    {
+        let p=s.services.view_of_mut()
+        p[0].poll_at=0
+    }
+    s.settings_service("refresh",0,s.services.view().revision)
 }

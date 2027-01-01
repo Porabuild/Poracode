@@ -13,7 +13,7 @@ priv fn terminal_save_host(mut s:Model,key:str,value:str) -> bool {
     if s.prefs.pending {return false}
     if !s.connection.permits("settings-write") {return false}
     let values=s.terminal_prefs.values
-    if s.remote_session && (!values.host_settings_present || !values.windows_fields_present) {return false}
+    if appearance_remote(s) && (!values.host_settings_present || !values.windows_fields_present) {return false}
     if !s.prefs.start(mut s.connection,key,value) {
         s.prefs.failed=true
         return false
@@ -226,7 +226,7 @@ pub fn Model.terminal_prefs_action(mut s:Model,action:TerminalPrefsAction,mut cm
         }
         .ShellArgs { value }=>{
             let values=s.terminal_prefs.values
-            if s.remote_session && (!values.host_settings_present || !values.windows_fields_present) {return}
+            if appearance_remote(s) && (!values.host_settings_present || !values.windows_fields_present) {return}
             if !s.connection.permits("settings-write") {return}
             if protocol.utf16_len(value)>protocol.TERMINAL_SHELL_ARGUMENTS_MAX {return}
             if value==s.terminal_prefs.values.windows_shell_arguments {

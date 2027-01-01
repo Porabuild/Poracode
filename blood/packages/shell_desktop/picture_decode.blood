@@ -1,0 +1,30 @@
+/// Decode a local picture once, no larger than the texture edge.
+namespace shell_desktop
+
+priv const PICTURE_EDGE: u32 = 1280
+priv const PICTURE_PIXELS: u64 = 16777216
+
+@derive(Copy)
+priv struct PictureSize {
+    w: u32
+    h: u32
+}
+
+/// Fit a decoded picture inside the texture edge. The products are u64: a very
+/// wide or tall strip would overflow u32 before the divide.
+priv fn bounded_picture_size(width: u32, height: u32) -> Option<PictureSize> {
+    if width == 0 || height == 0 { return .None }
+    let longest = std.num.max(width, height)
+    if longest <= PICTURE_EDGE { return .Some(PictureSize {w: width, h: height}) }
+    let w = std.num.max(1u64, width.to_u64() * PICTURE_EDGE.to_u64() / longest.to_u64())
+    let h = std.num.max(1u64, height.to_u64() * PICTURE_EDGE.to_u64() / longest.to_u64())
+    .Some(PictureSize {w: w.to_u32(), h: h.to_u32()})
+}
+
+priv fn decode_scaled_image(bytes: [u8]) -> Option<image.Image> {
+    let .Ok(pixels) = try image.decode(bytes, image.Caps {max_pixels: PICTURE_PIXELS}) else { return .None }
+    let .Some(size) = bounded_picture_size(pixels.w, pixels.h) else { return .None }
+    if size.w == pixels.w && size.h == pixels.h { return .Some(move pixels) }
+    let scaled: Option<image.Image> = try image.resize(pixels, size.w, size.h)
+    move scaled
+}

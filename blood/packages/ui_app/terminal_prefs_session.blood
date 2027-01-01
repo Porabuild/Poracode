@@ -3,7 +3,7 @@ namespace ui_app
 priv fn terminal_blank_anchor() -> ui.Rect { ui.Rect.new(0.0,0.0,240.0,36.0) }
 
 pub fn Model.terminal_prefs_values(mut s:Model) {
-    let mode=if s.remote_session {"remote"} else {"local"}
+    let mode=if appearance_remote(s) {"remote"} else {"local"}
     let font_revision=s.terminal_prefs.font_revision
     let changed=s.terminal_prefs.sync_values(s.prefs.local,s.connection.settings,mode,s.prefs.revision,s.prefs.pending,s.prefs.key)
     if font_revision!=s.terminal_prefs.font_revision {
@@ -68,7 +68,7 @@ pub fn Model.terminal_prefs_update(mut s:Model) {
     s.terminal_prefs_values()
     let should=terminal_shells_should_probe(s)
     let scope=terminal_shells_scope(s)
-    let remote_mode=if s.remote_session {"remote"} else {"local"}
+    let remote_mode=if appearance_remote(s) {"remote"} else {"local"}
     s.terminal_prefs.sync_shells(mut s.connection,should,remote_mode,scope)
     if !s.prefs.pending && s.terminal_prefs.shell_args_has_queued {
         let next=s.terminal_prefs.shell_args_queued.clone()

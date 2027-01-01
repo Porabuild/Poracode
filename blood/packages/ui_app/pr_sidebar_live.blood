@@ -6,7 +6,10 @@ namespace ui_app
 pub const PR_BRANCH_REFRESH_MS: u64 = 60000
 
 pub struct PrBranchSync {
-    pub target: str = ""
+    /// The project, checkout and branch the reads were issued for.
+    pub project: str = ""
+    pub location: str = ""
+    pub branch: str = ""
     pub pr: Option<protocol.PrData> = .None
     pub token: u64 = 0
     pub details_token: u64 = 0
@@ -14,15 +17,22 @@ pub struct PrBranchSync {
     pub owner: Option<state.CatalogAuthority> = .None
 }
 
-priv fn Model.pr_branch_target(s: Model) -> str {
-    if !s.git.visible || s.connection.phase != .Live { return "" }
+/// Only a checked-out branch of a repository with a remote can have a pull request.
+priv fn Model.pr_branch_eligible(s: Model) -> bool {
     let repo = s.git.repo
-    let branch = repo.snapshot.status.branch
-    if repo.project.is_empty() || repo.location.is_empty() || branch.is_empty() { return "" }
-    "${s.connection.host_id}\n${repo.project}\n${repo.location}\n$branch"
+    !repo.project.is_empty() && !repo.location.is_empty() && repo.snapshot.status.repo &&
+        repo.snapshot.status.has_remote && state.group_index_on_branch(repo.snapshot.status.branch)
 }
 
-priv fn Model.pr_branch_release(mut s: Model) {
+/// Compared field by field, so an unchanged frame allocates nothing.
+priv fn Model.pr_branch_shown(s: Model) -> bool {
+    let held = s.pr_flow.view().sidebar.view().branch
+    let repo = s.git.repo
+    s.pr_branch_eligible() && held.project == repo.project && held.location == repo.location &&
+        held.branch == repo.snapshot.status.branch && (held.owner is .Some(owner) && owner.matches(s.connection))
+}
+
+fn Model.pr_branch_release(mut s: Model) {
     let sidebar = s.pr_flow.view().sidebar.view()
     let token = sidebar.branch.token
     let details = sidebar.branch.details_token
@@ -39,42 +49,42 @@ priv fn Model.pr_branch_release(mut s: Model) {
 /// The next refresh, or zero while it could not run: nothing shown, a read in
 /// flight or no host able to answer. A deadline left in the past would spin.
 pub fn Model.pr_branch_deadline(s: Model) -> u64 {
-    if !s.git.visible || !s.connection.can_call("ghGetPrForBranch") { return 0 }
-    let branch = s.pr_flow.view().sidebar.view().branch
-    if branch.target.is_empty() || branch.target != s.pr_branch_target() ||
-        branch.token != 0 || branch.details_token != 0 { return 0 }
-    branch.due_ms
+    if !s.git.visible || !s.connection.can_call("ghGetPrForBranch") || !s.pr_branch_shown() { return 0 }
+    let held = s.pr_flow.view().sidebar.view().branch
+    if held.token != 0 || held.details_token != 0 { return 0 }
+    held.due_ms
 }
 
 pub fn Model.sync_branch_pr(mut s: Model) {
-    let target = s.pr_branch_target()
-    let current = s.pr_flow.view().sidebar.view().branch.target
-    if target != current {
-        // A hidden or offline sidebar keeps what it had until it is shown again.
-        if target.is_empty() { return }
+    // A hidden or offline sidebar keeps what it had until it is shown again.
+    if !s.git.visible || s.connection.phase != .Live { return }
+    if !s.pr_branch_eligible() {
+        // A detached head or a folder without a remote has no branch pull request.
+        if s.pr_flow.view().sidebar.view().branch.owner.is_some() {
+            s.pr_branch_release()
+            s.pr_branch_clear()
+        }
+        return
+    }
+    if !s.pr_branch_shown() {
+        // Another branch, or a reconnect that invalidated the reads.
         s.pr_branch_release()
         s.pr_branch_clear()
         let owner = state.CatalogAuthority.capture(s.connection)
+        let project = s.git.repo.project.clone()
+        let location = s.git.repo.location.clone()
+        let branch = s.git.repo.snapshot.status.branch.clone()
         let pf = s.pr_flow.view_of_mut()
         let sb = pf[0].sidebar.view_of_mut()
-        sb[0].branch.target = target.clone()
-        sb[0].branch.owner = .Some(owner)
-    }
-    if target.is_empty() { return }
-    let owner_ok = if s.pr_flow.view().sidebar.view().branch.owner is .Some(owner) {
-        owner.matches(s.connection)
-    } else { false }
-    if !owner_ok {
-        // A reconnect invalidated the reads. Start over on the new session.
-        let pf = s.pr_flow.view_of_mut()
-        let sb = pf[0].sidebar.view_of_mut()
-        sb[0].branch = PrBranchSync {}
-        return
+        sb[0].branch.project = move project
+        sb[0].branch.location = move location
+        sb[0].branch.branch = move branch
+        sb[0].branch.owner = .Some(move owner)
     }
     s.pr_branch_receive()
     let now = s.connection.clock()
-    let branch = s.pr_flow.view().sidebar.view().branch
-    if branch.token != 0 || branch.details_token != 0 || now < branch.due_ms ||
+    let held = s.pr_flow.view().sidebar.view().branch
+    if held.token != 0 || held.details_token != 0 || now < held.due_ms ||
         !s.connection.can_call("ghGetPrForBranch") { return }
     let payload = "{\"projectLocation\":${s.git.repo.location},\"branch\":${std.json.encode(s.git.repo.snapshot.status.branch)}}"
     let token = s.connection.call("ghGetPrForBranch", payload) ?? 0
@@ -135,15 +145,18 @@ priv fn Model.pr_branch_receive(mut s: Model) {
     }
     let details_token = s.pr_flow.view().sidebar.view().branch.details_token
     if details_token != 0 && s.connection.receipt(details_token) is .Some(reply) {
+        // The pull request waits here only until its details arrive.
+        let waiting = s.pr_flow.view().sidebar.view().branch.pr.clone()
         {
             let pf = s.pr_flow.view_of_mut()
             let sb = pf[0].sidebar.view_of_mut()
             sb[0].branch.details_token = 0
+            sb[0].branch.pr = .None
         }
         if !reply.ok() { return }
         let parsed: Option<protocol.DetailsResult> = try protocol.decode_details(reply.data)
         let .Some(result) = parsed else { return }
-        let .Some(pr) = s.pr_flow.view().sidebar.view().branch.pr.clone() else { return }
+        let .Some(pr) = waiting else { return }
         if result.details.number != pr.number { return }
         s.pr_branch_publish(.Some(move pr), .Some(result.details.clone()))
     }

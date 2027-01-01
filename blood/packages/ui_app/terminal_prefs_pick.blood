@@ -11,17 +11,11 @@ pub fn terminal_font_anchor_id(base:ui.Id) -> ui.Id {
 }
 
 pub fn Model.terminal_prefs_windows(s:Model) -> bool {
-    if s.remote_session {
-        if s.connection.descriptor is .Some(host) {
-            return host.platform=="win32"
-        }
-        return false
-    }
-    s.platform=="win32"
+    s.settings_windows_host()
 }
 
 priv fn terminal_shells_scope(s:Model) -> str {
-    if s.remote_session {
+    if appearance_remote(s) {
         let platform=if s.connection.descriptor is .Some(host) {host.platform.clone()} else {""}
         "remote:${s.connection.host_id}:${s.connection.epoch}:$platform"
     } else {
@@ -31,7 +25,7 @@ priv fn terminal_shells_scope(s:Model) -> str {
 
 priv fn terminal_shells_should_probe(s:Model) -> bool {
     if !s.terminal_prefs_windows() {return false}
-    if s.remote_session {
+    if appearance_remote(s) {
         let values=s.terminal_prefs.values
         if !values.host_settings_present || !values.windows_fields_present {return false}
     }

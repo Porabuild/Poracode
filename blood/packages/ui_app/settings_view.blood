@@ -98,12 +98,18 @@ pub fn Model.resume_wide_settings(mut s:Model,scene:ui.Scene<Msg>) -> bool {
     true
 }
 
+/// The sidebar and its search follow what this host and window can really change.
+pub fn Model.refresh_settings_directory(mut s:Model) {
+    let windows=s.settings_windows_host()
+    s.directory.material=s.native_material
+    s.directory.refresh(s.connection,s.catalog,s.local_runtime(),.Some(windows))
+}
+
 pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
     s.close_navigation()
     if s.workflow.open { s.workflow_action(.Close) }
     if s.page!=.Settings {s.return_page=s.page}
-    let windows=s.settings_windows_host()
-    s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed,.Some(windows))
+    s.refresh_settings_directory()
     s.links.refresh(s.directory,s.prefs,s.catalog)
     s.pin_selector.open=false
     if s.directory.index(section).is_none() {return}
@@ -146,7 +152,7 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
         .Search(value)=>{
             s.directory.generation+=1
             s.directory.filter(value)
-            s.directory.matches=state.search_settings(value,s.catalog,state.SettingsSearchOptions {remote_session:!s.directory.local,windows:s.directory.windows})
+            s.directory.matches=state.search_settings(value,s.catalog,s.directory.search_options())
         }
         .Plugin(event)=>s.plugin_action(event)
         .Runtime {frontend,revision,epoch}=>s.toggle_runtime(frontend,revision,epoch)
@@ -198,24 +204,6 @@ priv fn option_icon(id:str) -> poraui.theme.IconName {
         "mcpServers" => .Cable, "plugins" => .Puzzle, "crews" => .Users, "usage" => .Gauge
         "import" => .Download, "remoteAccess" => .Monitor, "remoteServers" => .Server
         "changelog" => .Megaphone, "about" => .Info, _ => .Bot
-    }
-}
-
-priv fn settings_focus(anchor:str,windows:bool=false) -> ui.Id {
-    let page=ui.Id.root().child("surface").child("settings").child("detail").child("page")
-    match anchor {
-        "privacy.productAnalytics"=>page.child("privacy").child("rows").child("productAnalytics").child("toggle").child("action")
-        "privacy.crashReports"=>page.child("privacy").child("rows").child("crashReports").child("toggle").child("action")
-        "privacy.nativeCrashDumps"=>page.child("privacy").child("rows").child("nativeCrashDumps").child("toggle").child("action")
-        "experimental.backend" | "experimental.frontend"=>page.child("runtimes").child("rows").child(anchor).child("toggle").child("action")
-        "general.language" | "general.commitPrLanguage"=>page.child("language").child("rows").child(anchor).child("value").child("action")
-        "general.defaultNewThread"=>page.child("workspace-interface").child("rows").child(anchor).child("value").child("action")
-        "general.rightPanelFollowsThread"=>page.child("workspace-interface").child("rows").child(anchor).child("toggle").child("action")
-        "general.preventSleep" | "general.preventScreenLock"=>page.child("system").child("rows").child(anchor).child("value").child("action")
-        "general.closeToTray" | "general.launchAtStartup" | "general.startMinimized" | "general.editorLsp"=>
-            page.child("system").child("rows").child(anchor).child("toggle").child("action")
-        "plugins.marketplace"=>page.child(anchor).child("tools").child("search").child("search-input").child("edit")
-        _=>settings_row_target(page,anchor,windows)
     }
 }
 

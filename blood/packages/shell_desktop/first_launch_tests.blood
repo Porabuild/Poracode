@@ -27,3 +27,16 @@ test "the welcome overlay is offered once, and only to a profile without a datab
         assert !std.sys.Fs.exists(welcome_marker(base))?
     }
 }
+
+test "a session without a profile never removes a marker from its working directory" {
+    provide { std.sys.Host } {
+        let stray = welcome_marker("")
+        std.sys.Fs.write_atomic(stray, "1")?
+        defer { let _ = try std.sys.Fs.remove(stray) }
+        let model = ui_app.new(.Desktop, true)
+        model.welcome_gate_action(.StartFirstLaunch {local_backend: true})
+        model.welcome_gate_action(.MarkSeen)
+        assert settle_welcome(mut model, "")
+        assert std.sys.Fs.exists(stray)?
+    }
+}

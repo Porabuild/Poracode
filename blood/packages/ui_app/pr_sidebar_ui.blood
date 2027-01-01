@@ -68,6 +68,7 @@ pub fn PrSidebarUi.has_work(sb: PrSidebarUi) -> bool {
 }
 
 pub fn Model.pr_sidebar_reset(mut s: Model) {
+    s.pr_branch_release()
     let pf = s.pr_flow.view_of_mut()
     let sb = pf[0].sidebar.view_of_mut()
     sb[0].create.close(mut s.connection)
@@ -77,8 +78,6 @@ pub fn Model.pr_sidebar_reset(mut s: Model) {
     sb[0].agent_sync.close(mut s.connection)
     sb[0].status_hover.cleanup()
     sb[0].checks_hover.cleanup()
-    s.connection.release_read(sb[0].branch.token)
-    s.connection.release_read(sb[0].branch.details_token)
     sb[0] = pr_sidebar_ui_new()
 }
 

@@ -59,8 +59,7 @@ pub fn Model.open_search_palette(mut s: Model, origin: str) {
     s.search_ui.owner=.Some(state.CatalogAuthority.capture(s.connection))
     s.search_ui.origin=s.keys.focus
     s.search_ui.commands=eligible_commands(s,s.keys.focus)
-    let windows = s.settings_windows_host()
-    s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed,.Some(windows))
+    s.refresh_settings_directory()
     let excluded: Vec<str> = []
     for project in s.connection.workspace.projects {
         if protocol.parse_project_disabled(project.raw) {

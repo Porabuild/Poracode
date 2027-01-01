@@ -62,15 +62,25 @@ priv fn native_activity(s:DesktopActivity) -> KeepAwakeActivity {
 
 // Return the linear stream to its one owner even when the operation fails.
 // Only the device worker borrows this slot during the interactive session.
+priv fn on_channel(control:std.sync.Mutex<Option<DesktopChannel>>,
+    run:(mut DesktopChannel)->()) needs {transport_native.Network} {
+    control.with {mut socket=>
+        if socket.take() is .Some(channel) {
+            run(mut channel)
+            match std.mem.replace(mut socket,.Some(move channel)) {
+                .Some(stale)=>close_channel(move stale)
+                .None=>()
+            }
+        }
+    }
+}
+
 priv fn with_channel(control:std.sync.Mutex<Option<DesktopChannel>>,rejected:Delivery,
     run:(mut DesktopChannel)->Delivery) -> Delivery needs {transport_native.Network} {
-    control.with {mut socket=>
-        let .Some(channel)=socket.take() else {return rejected.clone()}
-        let result=run(mut channel)
-        match std.mem.replace(mut socket,.Some(move channel)) {
-            .Some(stale)=>close_channel(move stale)
-            .None=>()
-        }
-        move result
+    let result=rejected.clone()
+    on_channel(control) {mut channel=>
+        let reply=run(mut channel)
+        result=move reply
     }
+    move result
 }

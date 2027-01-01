@@ -53,6 +53,24 @@ priv fn frame(mut stream: transport_native.Stream, start: u64) -> str
     std.text.from_utf8(bytes)?
 }
 
+priv fn frame_while(mut stream: transport_native.Stream, start: u64, allowed: () -> bool) -> str
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Startup, transport_native.Failure, std.Malformed } {
+    let header = [0u8; 5]
+    let got = 0u64
+    while got == 0 {
+        if std.sys.Clock.now() - start >= 30000000000 || !allowed() { fail .Deadline }
+        match try stream.read(mut header[0..5], 250) {
+            .Ok(count) => { if count == 0 { fail .IPC }; got = count }
+            .Err(error) => if error != .Timeout { fail error }
+        }
+    }
+    receive(mut stream, mut header[got..5], start)?
+    let bytes = Vec.filled<u8>(frame_size(header)?, 0)
+    receive(mut stream, mut bytes, start)?
+    std.text.from_utf8(bytes)?
+}
+
 pub fn control(ready: str, generation: str) -> DesktopChannel
     needs { transport_native.Network, std.sys.Clock }
     fails { Startup, transport_native.Failure, std.Malformed, std.json.Bad } {
@@ -82,10 +100,18 @@ priv fn connect_control(port:u64,token:str)->DesktopChannel
 pub fn request(mut channel: DesktopChannel, id: str, op: str, payload: str) -> str
     needs { transport_native.Network, std.sys.Clock }
     fails { Startup, transport_native.Failure, std.Malformed, std.json.Bad } {
+    request_while(mut channel, id, op, payload, {=> true})?
+}
+
+/// A request a closing app can abandon. `allowed` is asked only between frames,
+/// so the stream stays framed and the late answer is skipped by its id.
+priv fn request_while(mut channel: DesktopChannel, id: str, op: str, payload: str, allowed: () -> bool) -> str
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Startup, transport_native.Failure, std.Malformed, std.json.Bad } {
     let start = std.sys.Clock.now()
     send(mut channel.stream, "{\"version\":$BACKEND_HOST_PROTOCOL_VERSION,\"id\":${std.json.encode(id)},\"operation\":${std.json.encode(op)},\"payload\":$payload}")?
     for _i in 0..1024 {
-        let data = frame(mut channel.stream, start)?
+        let data = frame_while(mut channel.stream, start, allowed)?
         let row = std.json.Cursor.new(data)
         if row.field("version")?.as_u64()? != BACKEND_HOST_PROTOCOL_VERSION { fail .IPC }
         if row.field("kind")?.as_str()? != "reply" { activity_event(mut channel.activity,row)?;continue }

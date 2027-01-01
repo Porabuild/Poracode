@@ -1,0 +1,77 @@
+/// Pairing and usage reads against tunneled hosts, away from the device queue
+/// and from the desktop control channel.
+namespace shell_desktop
+
+priv struct PeerTunnel {
+    id: str
+    label: str
+}
+
+priv enum PeerJob {
+    Pair {request:u64,id:str,label:str,data:str}
+    Usage {job:state.UsageHostRequest}
+}
+
+/// The desktop owns SSH, so the tunnel opens on the control channel. Pairing
+/// with the peer itself is handed to the peer worker.
+priv fn open_tunnel(control:std.sync.Mutex<Option<DesktopChannel>>,job:ui_app.ServiceJob,mut tunnels:Vec<PeerTunnel>,
+    pairings:std.sync.Channel<PeerJob>,allowed:() -> bool) -> Option<Delivery>
+    needs {transport_native.Network,std.sys.Clock} {
+    let failed=Delivery {epoch:0,serial:job.id,status:503,service:true}
+    if tunnels.len()>=8 || job.value.is_empty() || (tunnels.any {t=>t.label==job.value}) {return .Some(move failed)}
+    let uid=voice_id()
+    if uid.is_empty() {return .Some(move failed)}
+    let alias=std.json.encode(job.value)
+    let config="{\"id\":\"$uid\",\"label\":$alias,\"target\":$alias}"
+    let payload="{\"name\":\"sshConnect\",\"payload\":{\"connection\":$config,\"issuePairingCredential\":true}}"
+    let opened=with_channel(control,failed) {mut channel=>
+        let reply:Option<str>=try request_while(mut channel,"settings-${job.id}","call-service",payload,allowed)
+        match reply {
+            .Some(data)=>Delivery {epoch:0,serial:job.id,status:200,service:true,data:move data}
+            .None=>failed.clone()
+        }
+    }
+    if opened.status!=200 && allowed() {return .Some(move failed)}
+    // An abandoned connect may still finish, so exit disconnects it too.
+    tunnels.push(PeerTunnel {id:uid.clone(),label:job.value.clone()})
+    if opened.status!=200 {return .Some(move failed)}
+    let pair:PeerJob=.Pair {request:job.id,id:uid.clone(),label:job.value.clone(),data:opened.data.clone()}
+    if pairings.try_send(move pair).is_err() {
+        drop_tunnel(control,uid,mut tunnels)
+        return .Some(move failed)
+    }
+    .None
+}
+
+priv fn drop_tunnel(control:std.sync.Mutex<Option<DesktopChannel>>,id:str,mut tunnels:Vec<PeerTunnel>)
+    needs {transport_native.Network,std.sys.Clock} {
+    for i in 0..tunnels.len() {
+        if tunnels[i].id!=id {continue}
+        disconnect_peer(control,id)
+        let _=tunnels.try_remove(i)
+        return
+    }
+}
+
+priv fn peer_worker(window:u64,jobs:std.sync.Channel<PeerJob>,out:std.sync.Channel<Delivery>)
+    needs {transport_native.Network,std.sys.Clock,Wake} {
+    let peers:Vec<UsagePeer>=[]
+    loop {
+        let .Ok(job)=try jobs.recv() else {return}
+        if jobs.is_closed() {return}
+        match job {
+            .Pair {request,id,label,data}=>{
+                let paired:Option<UsagePeer>=try pair_usage(data,id,label,{=>!jobs.is_closed()})
+                let reply=match paired {
+                    .Some(peer)=>{
+                        peers.push(move peer)
+                        Delivery {epoch:0,serial:request,status:200,service:true,peer:id.clone(),peer_label:label.clone()}
+                    }
+                    .None=>Delivery {epoch:0,serial:request,status:503,service:true,peer_rollback:id.clone()}
+                }
+                let _=emit(window,out,move reply)
+            }
+            .Usage(job)=>{let _=emit(window,out,usage_job(mut peers,job,{=>!jobs.is_closed()}))}
+        }
+    }
+}

@@ -9,6 +9,8 @@ pub struct SettingsSearchEntry {
     pub dev_only: bool = false
     pub desktop_only: bool = false
     pub windows_only: bool = false
+    /// The row exists only where the window has a native material behind it.
+    pub material_only: bool = false
 }
 
 @derive(Copy)
@@ -16,6 +18,7 @@ pub struct SettingsSearchOptions {
     pub dev_mode: bool = false
     pub remote_session: bool = false
     pub windows: bool = false
+    pub material: bool = true
 }
 
 pub struct SettingsSearchHit {
@@ -36,7 +39,8 @@ priv fn truncate_snippet(text: str, max_len: u64 = 64) -> str {
 pub fn settings_search_entry_available(entry: SettingsSearchEntry, opts: SettingsSearchOptions) -> bool {
     (!entry.dev_only || opts.dev_mode) &&
     (!entry.desktop_only || !opts.remote_session) &&
-    (!entry.windows_only || opts.windows)
+    (!entry.windows_only || opts.windows) &&
+    (!entry.material_only || opts.material)
 }
 
 /// Static index of Settings rows powering sidebar "Search settings".
@@ -60,7 +64,7 @@ pub fn settings_search_catalog() -> Vec<SettingsSearchEntry> {
         SettingsSearchEntry { section: "audio", anchor: "audio.voiceInputModel", title: "Voice input model", description: "Trade speed for transcription accuracy.", keywords: "whisper transcription speech model tiny base quality speed" }
         SettingsSearchEntry { section: "appearance", anchor: "appearance.mode", title: "Color scheme", description: "Match your system, or force light or dark.", keywords: "mode theme light dark appearance system auto color scheme" }
         SettingsSearchEntry { section: "appearance", anchor: "appearance.translucentSidebar", title: "Translucent sidebar", keywords: "transparency blur vibrancy acrylic glass frosted material translucent" }
-        SettingsSearchEntry { section: "appearance", anchor: "appearance.sidebarFrosting", title: "Sidebar frosting", keywords: "tint glass blur opacity translucency slider acrylic vibrancy", desktop_only: true }
+        SettingsSearchEntry { section: "appearance", anchor: "appearance.sidebarFrosting", title: "Sidebar frosting", keywords: "tint glass blur opacity translucency slider acrylic vibrancy", desktop_only: true, material_only: true }
         SettingsSearchEntry { section: "appearance", anchor: "appearance.colorfulProjectBadges", title: "Colorful project badges", description: "Tint default project badges instead of using neutral tiles.", keywords: "project icon avatar badge monogram letter color colorful tint neutral sidebar" }
         SettingsSearchEntry { section: "privacy", anchor: "privacy.nativeCrashDumps", title: "Include native crash dumps", description: "Sends memory snapshots to Sentry that may contain sensitive data.", keywords: "native crash dump minidump memory snapshot sentry diagnostics sensitive", desktop_only: true }
         SettingsSearchEntry { section: "terminal", anchor: "terminal.terminalPosition", title: "Terminal position", description: "Where the terminal panel appears.", keywords: "terminal panel location placement layout bottom right" }

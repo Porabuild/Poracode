@@ -21,6 +21,7 @@ priv struct Delivery {
     service:bool=false
     peer:str=""
     peer_label:str=""
+    peer_rollback:str=""
     picker:bool=false
     privacy:bool=false
     preferences:bool = false

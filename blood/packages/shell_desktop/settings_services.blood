@@ -19,19 +19,19 @@ priv fn microphone_list() -> str needs {Microphone} {
     move rows
 }
 
-priv fn settings_job(control:std.sync.Mutex<Option<DesktopChannel>>,job:ui_app.ServiceJob,mut peers:Vec<UsagePeer>)->Delivery
+priv fn settings_job(control:std.sync.Mutex<Option<DesktopChannel>>,job:ui_app.ServiceJob)->Delivery
     needs {transport_native.Network,std.sys.Clock,Microphone} {
     let failed=Delivery {epoch:0,serial:job.id,status:503,service:true}
     if job.key=="audio" {return Delivery {data:microphone_list(),status:200,..failed}}
     with_channel(control,failed) {mut channel=>
-        let reply:Option<Delivery>=try settings_call(mut channel,job,mut peers)
+        let reply:Option<Delivery>=try settings_call(mut channel,job)
         reply??failed.clone()
     }
 }
 
-priv fn settings_call(mut channel:DesktopChannel,job:ui_app.ServiceJob,mut peers:Vec<UsagePeer>)->Delivery
+priv fn settings_call(mut channel:DesktopChannel,job:ui_app.ServiceJob)->Delivery
     needs {transport_native.Network,std.sys.Clock}
-    fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad,protocol.Rejection,protocol.InvalidLink} {
+    fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad,protocol.Rejection} {
     let result=Delivery {epoch:0,serial:job.id,status:200,service:true}
     let id="settings-${job.id}"
     if job.key=="browser" || job.key=="browser.allowDataAccess" {
@@ -42,24 +42,7 @@ priv fn settings_call(mut channel:DesktopChannel,job:ui_app.ServiceJob,mut peers
             if std.json.Cursor.new(reply).str_or("status","")?!="committed" {fail .IPC}
             saved=snapshot(mut channel,"fresh-$id")?
         }
-        let settings=std.json.Cursor.new(saved).field("settings")?
-        let enabled=settings.field("browser")?.bool_or("allowDataAccess",false)?
-        result.data="{\"allowDataAccess\":$enabled}"
-        return move result
-    }
-    if job.key=="connect" {
-        if peers.len()>=8 || job.value.is_empty() || (peers.any {p=>p.label==job.value}) {fail .Admission}
-        let alias=std.json.encode(job.value)
-        let uid=voice_id()
-        if uid.is_empty() {fail .IPC}
-        let config="{\"id\":\"$uid\",\"label\":$alias,\"target\":$alias}"
-        let data=request(mut channel,id,"call-service","{\"name\":\"sshConnect\",\"payload\":{\"connection\":$config,\"issuePairingCredential\":true}}")?
-        errdefer {let _=disconnect_call(mut channel,uid)??""}
-        let peer=pair_usage(data,uid,job.value)?
-        result.peer=uid.clone()
-        result.peer_label=job.value.clone()
-        peers.push(move peer)
-        result.data="[]"
+        result.data=browser_access(saved)?
         return move result
     }
     let method=match job.key {
@@ -83,11 +66,15 @@ priv fn settings_call(mut channel:DesktopChannel,job:ui_app.ServiceJob,mut peers
     move result
 }
 
+/// A fresh profile has no browser settings yet.
+priv fn browser_access(saved:str)->str fails {std.json.Bad} {
+    let settings=std.json.Cursor.new(saved).field("settings")?
+    let enabled=if settings.get_field("browser")? is .Some(browser) {browser.bool_or("allowDataAccess",false)?}
+        else {false}
+    "{\"allowDataAccess\":$enabled}"
+}
+
 priv fn browser_change(saved:str,value:str)->str fails {std.json.Bad,Startup} {
     if value!="true" && value!="false" {fail .Admission}
-    let row=std.json.Cursor.new(saved)
-    let authority=std.json.encode(row.field("authorityId")?.as_str()?)
-    let subject="{\"kind\":\"entry\",\"field\":\"browser\",\"key\":\"allowDataAccess\"}"
-    let revision=std.json.encode(row.field("revisions")?.str_or("[\"entry\",\"browser\",\"allowDataAccess\"]","missing")?)
-    "{\"version\":1,\"authorityId\":$authority,\"edits\":[{\"operation\":\"set\",\"subject\":$subject,\"expectedRevision\":$revision,\"value\":$value}]}"
+    state.entry_transaction(std.json.Cursor.new(saved),"browser","allowDataAccess",value)?
 }

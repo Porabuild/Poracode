@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { BACKEND_HOST_PROTOCOL_VERSION, isBackendHostRequest } from "@/shared/backendHostProtocol";
 import { FramedIpcTransport } from "@/shared/ipc/transport/framedIpcTransport";
 import { ipcProcedureMap } from "@/shared/ipc/procedureMap";
-import { settingsMutationSchema } from "@/shared/settingsTransactions";
+import { settingsMutationSchema, type SettingsSnapshot } from "@/shared/settingsTransactions";
 import type { BackendHostClient } from "./BackendHostClient";
 
 export type BloodOwner = Pick<BackendHostClient, "call" | "callDatabase" | "callService">;
@@ -86,6 +86,34 @@ const readOnly = new Set([
   "crossagentRoutingOverrides",
 ]);
 
+function borrowedEntry(field: string, key: unknown): boolean {
+  return entries.has(field) && (field !== "browser" || key === "allowDataAccess");
+}
+
+/** Revision keys name their subject, so they are filtered like the values. */
+function borrowedRevision(subjectId: string): boolean {
+  const [kind, field, key] = JSON.parse(subjectId) as string[];
+  if (field === undefined) return false;
+  if (kind === "field") return fields.has(field);
+  return kind === "entry" && borrowedEntry(field, key);
+}
+
+function borrowedSnapshot({ authorityId, revisions, settings }: SettingsSnapshot) {
+  const borrowed: Record<string, unknown> = Object.fromEntries(
+    Object.entries(settings).filter(
+      ([key]) => fields.has(key) || entries.has(key) || readOnly.has(key),
+    ),
+  );
+  if (settings.browser) borrowed.browser = { allowDataAccess: settings.browser.allowDataAccess };
+  return {
+    authorityId,
+    revisions: Object.fromEntries(
+      Object.entries(revisions).filter(([subjectId]) => borrowedRevision(subjectId)),
+    ),
+    settings: borrowed,
+  };
+}
+
 export async function forwardBloodControl(owner: BloodOwner, input: unknown): Promise<unknown> {
   if (!isBackendHostRequest(input)) throw new Error("Invalid control request");
   if (input.operation === "call-supervisor") {
@@ -103,27 +131,15 @@ export async function forwardBloodControl(owner: BloodOwner, input: unknown): Pr
   if (input.operation === "call-service") {
     const { name, payload } = input.payload;
     switch (name) {
-      case "settingsTransactionSnapshot": {
-        const { authorityId, revisions, settings } = await owner.callService(name, {});
-        return {
-          authorityId,
-          revisions,
-          settings: Object.fromEntries(
-            Object.entries(settings).filter(
-              ([key]) => fields.has(key) || entries.has(key) || readOnly.has(key),
-            ),
-          ),
-        };
-      }
+      case "settingsTransactionSnapshot":
+        return borrowedSnapshot(await owner.callService(name, {}));
       case "settingsTransactionMutate": {
         const mutation = settingsMutationSchema.parse(payload);
         if (
           !mutation.edits.every(({ subject }) =>
             subject.kind === "field"
               ? fields.has(subject.field)
-              : subject.kind === "entry" &&
-                entries.has(subject.field) &&
-                (subject.field !== "browser" || subject.key === "allowDataAccess"),
+              : subject.kind === "entry" && borrowedEntry(subject.field, subject.key),
           )
         )
           break;
@@ -157,38 +173,54 @@ export async function openBloodControl(owner: BloodOwner, assertActive: () => vo
       socket.destroy();
       return;
     }
-    const peer = new FramedIpcTransport(socket, { role: "supervisor", expectedToken: token });
+    const peer = new FramedIpcTransport(socket, {
+      role: "supervisor",
+      expectedToken: token,
+      // A hello is about 150 bytes. Nothing larger is buffered before the token check.
+      maxHandshakeFrameBytes: 1024,
+    });
     peers.add(peer);
-    socket.setTimeout(5000, () => peer.close());
-    peer.onClose(() => peers.delete(peer));
-    // The child can give up on a slow call and send its next one, so calls queue.
-    let pending = 0;
-    let tail = Promise.resolve();
-    peer.onMessage((input) => {
-      if (pending >= 8 || (selected && selected !== peer) || !isBackendHostRequest(input)) {
+    // Wall clock, not idle time: a peer that trickles bytes cannot keep its slot.
+    const handshake = setTimeout(() => peer.close(), 5000);
+    handshake.unref();
+    peer.onClose(() => {
+      clearTimeout(handshake);
+      peers.delete(peer);
+    });
+    peer.once("ready", () => {
+      clearTimeout(handshake);
+      if (selected) {
         peer.close();
         return;
       }
-      if (!selected) {
-        selected = peer;
-        socket.setTimeout(0);
-        server.close();
-        for (const other of peers) if (other !== peer) other.close();
+      selected = peer;
+      server.close();
+      for (const other of peers) if (other !== peer) other.close();
+    });
+    let pending = 0;
+    // Calls run side by side, so a slow one never holds up the rest.
+    peer.onMessage((input) => {
+      if (peer !== selected || pending >= 8 || !isBackendHostRequest(input)) {
+        peer.close();
+        return;
       }
       pending += 1;
       const reply = { version: BACKEND_HOST_PROTOCOL_VERSION, kind: "reply", replyTo: input.id };
-      tail = tail
+      void Promise.resolve()
         .then(() => {
           assertActive();
           return forwardBloodControl(owner, input);
         })
         .then(
           (data) => ({ ...reply, ok: true, data }),
-          () => ({ ...reply, ok: false }),
+          () => ({ ...reply, ok: false, error: "Desktop operation failed" }),
         )
         .then((message) => {
           pending -= 1;
-          if (peer.isConnected) peer.send(message);
+          if (peer.isConnected)
+            peer.send(message, (error) => {
+              if (error) peer.close();
+            });
         })
         .catch(() => peer.close());
     });

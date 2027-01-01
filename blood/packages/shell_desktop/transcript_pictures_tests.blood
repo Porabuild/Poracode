@@ -17,6 +17,36 @@ test "local picture addresses resolve to paths and refuse network shares" {
     assert transcript_picture_path("https://example.com/a.png", false) == ""
 }
 
+test "a cache-busting query or fragment is not part of the file name" {
+    assert transcript_picture_path("poracode-local://local/tmp/a.png?rev=item-7", false) == "/tmp/a.png"
+    assert transcript_picture_path("poracode-local://local/tmp/a.png#crop", false) == "/tmp/a.png"
+    assert transcript_picture_path("poracode-local://local/C:/work/a.png?rev=1", true) == "C:/work/a.png"
+    assert transcript_picture_path("poracode-local://local/tmp/why%3F%231.png?rev=2", false) == "/tmp/why?#1.png"
+    assert transcript_picture_path("poracode-local://local/1:/work/a.png", true) == ""
+    assert transcript_picture_path("poracode-local://local/%3F:/work/a.png", true) == ""
+}
+
+test "scaled picture sizes stay inside the edge for extreme shapes" {
+    assert bounded_picture_size(0, 10).is_none() && bounded_picture_size(10, 0).is_none()
+    let .Some(small) = bounded_picture_size(640, 480) else { assert false; return }
+    assert small.w == 640 && small.h == 480
+    let .Some(strip) = bounded_picture_size(4000000, 1) else { assert false; return }
+    assert strip.w == 1280 && strip.h == 1
+    let .Some(column) = bounded_picture_size(1, 4000000) else { assert false; return }
+    assert column.w == 1 && column.h == 1280
+}
+
+test "a late decode does not settle a newer load for the same picture" {
+    let loads = PictureLoads {}
+    loads.entries.push(PictureLoad {key: "a", image: ui.ImageId.none(), pending: true, serial: 2})
+    assert awaiting_load(loads, "a", 1).is_none()
+    assert awaiting_load(loads, "b", 2).is_none()
+    let .Some(index) = awaiting_load(loads, "a", 2) else { assert false; return }
+    assert index == 0
+    loads.entries[0].pending = false
+    assert awaiting_load(loads, "a", 2).is_none()
+}
+
 test "embedded pictures decode and malformed ones are refused" {
     let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
     let loaded = provide { std.sys.Host } { load_transcript_picture(png) }
@@ -28,4 +58,16 @@ test "embedded pictures decode and malformed ones are refused" {
     assert plain.is_none()
     let missing = provide { std.sys.Host } { transcript_picture_bytes("poracode-local://local/definitely/not/here.png") }
     assert missing.is_none()
+}
+
+test "an unchanged transcript is not rescanned unless a full queue left work behind" {
+    let model = provide { std.sys.Host } { ui_app.prepared_composer_model(.Desktop, true)? }
+    let stamp = model.wanted_stamp()
+    let loads = PictureLoads {}
+    assert picture_loads_due(loads, stamp, 0)
+    loads.seen = .Some(stamp)
+    assert !picture_loads_due(loads, stamp, 0)
+    loads.starved = true
+    assert !picture_loads_due(loads, stamp, 8)
+    assert picture_loads_due(loads, stamp, 7)
 }

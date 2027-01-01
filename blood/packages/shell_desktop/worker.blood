@@ -13,10 +13,7 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
     offer_welcome(mut model,base,!dry && !delegated)
     poraui.scene.reserve_motion(mut scene)
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
-    let release=[0u8;128]
-    let length=UpdateFiles.os_release(mut release).to_u64()
-    let os_release=std.text.from_utf8_slice(release[0..length])??""
-    model.native_material=supports_native_window_material(model.platform,os_release)
+    model.native_material=supports_native_window_material(model.platform,host_os_release())
     let style=WindowStyle {}
     let sandbox_origin:Option<str>=.None
     let sandbox_epoch=0u64
@@ -163,6 +160,7 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
                 }
                 continue
             }
+            if !reply.peer_rollback.is_empty() {let _=jobs.try_send(.Disconnect {id:reply.peer_rollback.clone()})}
             if settings_delivery(mut model,reply,delegated) {scene.invalidate();continue}
             if reply.public_news {
                 if reply.status==507 {model.news.device.failed=true}
@@ -217,8 +215,12 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
             scene.invalidate()
         }
         if jobs.len()<16 && model.take_service() is .Some(job) {
-            if (model.managed && !model.remote_session) || job.key=="audio" {let _=jobs.try_send(.Settings(move job))}
-            else {model.service_result(job.id,false,"")}
+            let id=job.id
+            let owned=(model.managed && !model.remote_session) || job.key=="audio"
+            if !owned || jobs.try_send(.Settings(move job)).is_err() {
+                model.service_result(id,false,"")
+                scene.invalidate()
+            }
         }
         if jobs.len()<16 && model.managed && !model.remote_session && model.take_usage_host_request() is .Some(job) {
             let _=jobs.try_send(.Usage(move job))

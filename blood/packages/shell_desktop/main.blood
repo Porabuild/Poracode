@@ -99,11 +99,9 @@ priv fn launch() -> u8
         let delegated=delegated_control(boot.line)?
         defer {close_delegated(move delegated)}
         if (delegated.with {mut socket=>socket.is_some()}) {
-            let saved=with_channel(delegated,Delivery {epoch:0,serial:0,status:503}) {mut channel=>
-                let data=snapshot(mut channel,"device-initial")??""
-                Delivery {epoch:0,serial:0,status:200,data:move data}
-            }
-            hydrate_device(mut model,protocol.field_json(std.json.Cursor.new(saved.data),"settings")?)?
+            let saved=""
+            on_channel(delegated) {mut channel=>saved=snapshot(mut channel,"device-initial")??""}
+            hydrate_device(mut model,protocol.field_json(std.json.Cursor.new(saved),"settings")?)?
         }
         if (try model.connection.start(move link, "desktop")).is_err() { fail .Bootstrap }
         let session = ManagedSession {

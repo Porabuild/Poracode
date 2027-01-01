@@ -1,0 +1,24 @@
+namespace shell_desktop
+
+test "browser access reads as off on a profile without browser settings" {
+    assert browser_access(r#"{"settings":{}}"#)? == "{\"allowDataAccess\":false}"
+    assert browser_access(r#"{"settings":{"browser":{"allowDataAccess":true}}}"#)? == "{\"allowDataAccess\":true}"
+}
+
+test "a tunnel that cannot open leaves nothing behind unless the app is closing" {
+    provide {std.sys.Host,transport_native.Network} {
+        let control=std.sync.Mutex.new<Option<DesktopChannel>>(.None)
+        defer {release_control(move control)}
+        let pairings=std.sync.Channel.new<PeerJob>(1)
+        defer {std.sync.Channel.release(move pairings)}
+        let tunnels:Vec<PeerTunnel>=[]
+        let job=ui_app.ServiceJob {id:7,key:"connect",value:"build"}
+        let .Some(refused)=open_tunnel(control,job,mut tunnels,pairings,{=>true}) else {assert false;return}
+        assert refused.status==503 && refused.serial==7 && refused.service && tunnels.is_empty()
+        // A connect abandoned on close is still disconnected at exit.
+        assert open_tunnel(control,job,mut tunnels,pairings,{=>false}).is_some()
+        assert tunnels.len()==1 && pairings.len()==0
+        assert open_tunnel(control,job,mut tunnels,pairings,{=>true}).is_some()
+        assert tunnels.len()==1
+    }
+}

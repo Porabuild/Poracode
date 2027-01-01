@@ -46,7 +46,7 @@ pub fn Model.git_flow_build_context(s: Model) -> state.GitFlowActionContext {
     let source = s.git_source_branch()
     let target = if source.starts_with("origin/") { source[7..source.len()].clone() } else { source.clone() }
     let root = if s.git.repo.root.is_empty() { s.git.repo.location.clone() } else { s.git.repo.root.clone() }
-    let kind = std.json.Cursor.new(root).str_or("kind", "") ?? ""
+    let wsl = protocol.project_location_is_wsl(root)
     state.GitFlowActionContext {
         key: key.clone(), project_id: s.git.repo.project.clone()
         location: move root, worktree_location: s.git.repo.location.clone()
@@ -55,12 +55,13 @@ pub fn Model.git_flow_build_context(s: Model) -> state.GitFlowActionContext {
         default_pr_target_branch:if target.is_empty() {.None} else {.Some(move target)}
         effective_pr_key: state.git_refresh_pr_key(s.git.repo.project, s.git.repo.worktree)
         has_remote, has_tracking, is_worktree_status: !s.git.repo.worktree.is_empty()
-        is_wsl: kind == "wsl", settings_json: s.connection.settings.clone()
+        is_wsl: wsl, settings_json: s.connection.settings.clone()
         language: s.git_language(), agents
     }
 }
 
 pub fn Model.git_flow_reset(mut s: Model) {
+    s.git_source_release()
     let gf = s.git.flow.view_of_mut()
     state.remote_git_reconcile_dispose(mut gf[0].reconcile, mut s.connection)
     state.git_cache_store_reset(mut gf[0].cache)

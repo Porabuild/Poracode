@@ -381,8 +381,7 @@ pub fn Model.reconcile(mut s: Model) {
     if s.connection.phase == .Live {s.prefs.complete(mut s.connection)}
     s.update_plugins()
     if s.connection.phase == .Live {
-        let windows=s.settings_windows_host()
-        s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed,.Some(windows))
+        s.refresh_settings_directory()
         s.links.refresh(s.directory,s.prefs,s.catalog)
         if s.media.menu {s.refresh_additions()}
         if s.page==.Settings {s.populate_options()}
