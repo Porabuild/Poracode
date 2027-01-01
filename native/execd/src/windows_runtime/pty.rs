@@ -1823,7 +1823,10 @@ mod reconciliation_tests {
         let suspended = || {
             ChildGuard(
                 std::process::Command::new(std::env::current_exe().unwrap())
-                    .arg("--list")
+                    .args([
+                        "--exact",
+                        "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
+                    ])
                     .creation_flags(DETACHED_PROCESS.0 | CREATE_SUSPENDED.0)
                     .spawn()
                     .unwrap(),

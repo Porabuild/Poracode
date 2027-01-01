@@ -151,7 +151,9 @@ fn install(root: &Path, fail: Option<(&str, &str)>) -> Result<(), Box<dyn Error>
             )
         };
         let script = format!("#!/bin/sh\n{body}\n");
-        crate::write_test_script(&program, &script, 0o700)?;
+        if !program.try_exists()? || fs::read_to_string(&program)? != script {
+            crate::write_test_script(&program, &script)?;
+        }
         let mut manifest = frame(spec, false);
         let mut artifact = json!({"sha256":Sha256::digest(script.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>(),"bytes":script.len()});
         let target = spec.host().target();
@@ -308,7 +310,7 @@ fn the_rust_inventory_starts_only_what_the_host_starts_itself() -> Result<(), Bo
         let program = spec.path(temp.path());
         fs::create_dir_all(program.parent().unwrap_or(temp.path()))?;
         let script = format!("#!/bin/sh\n: > '{}/{}'\n", started.display(), spec.slot);
-        crate::write_test_script(&program, &script, 0o755)?;
+        crate::write_test_script(&program, &script)?;
     }
     let mut plan = Selection::resolve(Some(temp.path().to_owned()), false, None);
     plan.available = true;

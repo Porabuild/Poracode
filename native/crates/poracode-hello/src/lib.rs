@@ -186,7 +186,7 @@ fn main() {
 // even with close-on-exec. Linux rejects that script with ETXTBSY. Let only a
 // separate shell open it for writing and wait for that shell to exit.
 #[cfg(all(test, unix))]
-fn write_test_script(path: &Path, script: &str, mode: u32) -> io::Result<()> {
+fn write_test_script(path: &Path, script: &str) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let status = std::process::Command::new("/bin/sh")
@@ -199,7 +199,7 @@ fn write_test_script(path: &Path, script: &str, mode: u32) -> io::Result<()> {
             path.display()
         )));
     }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
 }
 
 #[cfg(all(test, unix))]
@@ -210,7 +210,7 @@ mod probe_tests {
 
     fn script(directory: &Path, body: &str) -> std::path::PathBuf {
         let path = directory.join("helper");
-        write_test_script(&path, &format!("#!/bin/sh\n{body}\n"), 0o700).unwrap();
+        write_test_script(&path, &format!("#!/bin/sh\n{body}\n")).unwrap();
         path
     }
 
