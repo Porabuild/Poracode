@@ -168,13 +168,14 @@ priv fn select_helpers(settings_raw: str, backend: Option<bool>, launch: hello.L
     hello.resolve(move resources, requested, forced)
 }
 
-priv extern service ProcessMemory {
-    fn resident_bytes() -> u64 = "pc_hd_rss"
+priv service ProcessMemory { fn sample() -> u64 }
+priv layer TransportMemory: ProcessMemory needs { hostd_transport.NetNative } {
+    fn sample() -> u64 { hostd_transport.NetNative.process_rss() }
 }
 
 // Sample once per owner tick, never under an HTTP worker's context lock.
 priv fn sample_memory(ctx: hostd_http_v3.ServerContext) needs { ProcessMemory } {
-    let n = ProcessMemory.resident_bytes()
+    let n = ProcessMemory.sample()
     if n > 0 { ctx.rss.with_mutex { mut bytes => { bytes = n } } }
 }
 

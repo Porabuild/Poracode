@@ -3,7 +3,7 @@ namespace hostd_bin
 pub fn main() -> u8 {
     provide {
         std.os.Libc, childio.Input, provider_transport.HostOutput, forge_http.Native, transport.Native,
-        supervisor_host_providers.StreamSocket, Thumbnail, WindowsPath, DeviceStatus, MdnsSocket, ProcessMemory, OwnerFile, Snapshot, ImagePath, Endpoint, hostdb.custody.Files, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks,
+        supervisor_host_providers.StreamSocket, Thumbnail, WindowsPath, DeviceStatus, MdnsSocket, OwnerFile, Snapshot, ImagePath, Endpoint, hostdb.custody.Files, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks,
         hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostdb.imports.Gunzip,
         oscrypto.Native, oscrypto.Digests,
         provider_child.Native, paths.Native, hello.Platform,
@@ -63,7 +63,7 @@ pub fn main() -> u8 {
                     1
                 }
             },
-            .Serve(opts) => run_serve(opts, backend),
+            .Serve(opts) => provide { TransportMemory } { run_serve(opts, backend) },
             .SshProbe { port } => run_ssh_probe_cli(port),
             .Submode { flag, args } => {
                 if flag == "--local-image-thumb-v1" {

@@ -57,17 +57,8 @@ priv fn stop_cu(move runtime: Option<CuRuntime>)
     }
 }
 
-priv fn cu_hook(runtime: Option<CuRuntime>) -> hostd_desktop_ipc.ComputerUseRpcHook
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.ProcSys, provider_child.Native } {
-    let .Some(cu) = runtime else { return hostd_desktop_ipc.ComputerUseRpcHook {} }
-    let status = hostd_computer_use.locked_use_status(cu.service.locked_use, false, hostd_core.now_unix_ms())
-    hostd_desktop_ipc.ComputerUseRpcHook {
-        available: true,
-        status: hostd_desktop_ipc.LockedComputerUseStatus {
-            platform_supported: status.platform_supported, installed: status.installed, needs_repair: status.needs_repair,
-            signed: status.signed, paused: status.paused, active: status.active,
-        },
-    }
+priv fn cu_hook(_runtime: Option<CuRuntime>) -> hostd_desktop_ipc.ComputerUseRpcHook {
+    hostd_desktop_ipc.ComputerUseRpcHook {}
 }
 
 priv fn cu_session(ctx: hostd_http_v3.ServerContext, thread_id: str, launch: hostdb.J, payload: hostdb.J)

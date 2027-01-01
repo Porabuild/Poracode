@@ -73,58 +73,11 @@ pub fn is_service_procedure(name: str) -> bool {
     false
 }
 
-@derive(Copy)
-pub struct LockedComputerUseStatus {
-    pub platform_supported: bool = false
-    pub installed: bool = false
-    pub needs_repair: bool = false
-    pub signed: bool = false
-    pub paused: bool = false
-    pub active: bool = false
-}
-
-pub fn LockedComputerUseStatus.to_json(st: LockedComputerUseStatus) -> str {
-    "{\"platformSupported\":${st.platform_supported},\"installed\":${st.installed},\"needsRepair\":${st.needs_repair},\"signed\":${st.signed},\"paused\":${st.paused},\"active\":${st.active}}"
-}
-
-// Coordination hook for Phase 2D-3 (@lane-a-devices-cu):
-// 1. interruptComputerUse { threadIds?: string[] } -> null
-// 2. getLockedComputerUseStatus {} -> LockedComputerUseStatus
-// 3. prepareLockedComputerUseUninstall {} -> LockedComputerUseStatus
-// 4. refreshLockedComputerUseStatus {} -> LockedComputerUseStatus
-@derive(Copy)
-pub struct ComputerUseRpcHook {
-    pub available: bool = false
-    pub status: LockedComputerUseStatus = LockedComputerUseStatus {}
-}
-
 pub struct DesktopPresenceState {
     pub home_dir: Option<str> = .None
     pub renderer_window_present: bool = false
     pub update_status_json: str = "null"
     pub git_supplemental_json: Option<str> = .None
-}
-
-pub fn validate_cu_thread_ids(payload: hostdb.J) -> Result<Vec<str>, str> {
-    let ids: Vec<str> = []
-    match payload.get("threadIds") {
-        .None | .Some(.Null) => .Ok(ids),
-        .Some(.Arr(arr)) => {
-            for item in arr {
-                match item {
-                    .Str(s) => {
-                        if s.is_empty() {
-                            return .Err("interruptComputerUse threadIds entries must be non-empty strings.")
-                        }
-                        ids.push(s.clone())
-                    },
-                    _ => return .Err("interruptComputerUse threadIds entries must be non-empty strings."),
-                }
-            }
-            .Ok(ids)
-        },
-        .Some(_) => .Err("interruptComputerUse threadIds must be an array of strings."),
-    }
 }
 
 pub fn settings_write_err_msg(e: hostd_db.SettingsWriteErr) -> str {
@@ -146,7 +99,6 @@ priv fn db_service_call(ctx: hostd_http_v3.ServerContext, op: str, move params: 
 pub fn dispatch_service_rpc(
     ctx: hostd_http_v3.ServerContext,
     mut presence: DesktopPresenceState,
-    cu_hook: ComputerUseRpcHook,
     mut ra: DesktopRemoteAccessController,
     name: str,
     payload: hostdb.J,
@@ -354,13 +306,9 @@ pub fn dispatch_service_rpc(
             .Ok("null")
         },
         // --- Computer Use (4) ---
-        "interruptComputerUse" => {
-            let _ = validate_cu_thread_ids(payload)?
-            .Ok("null")
-        },
-        "getLockedComputerUseStatus" | "prepareLockedComputerUseUninstall" | "refreshLockedComputerUseStatus" => {
-            .Ok(cu_hook.status.to_json())
-        },
+        "interruptComputerUse" | "getLockedComputerUseStatus" |
+        "prepareLockedComputerUseUninstall" | "refreshLockedComputerUseStatus" =>
+            hostd_http_v3.computer_use_rpc(ctx, name, payload, now_ms),
         _ => .Err("Unknown service procedure: $name"),
     }
 }
