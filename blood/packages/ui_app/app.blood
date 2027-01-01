@@ -230,6 +230,9 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.git.visible=false
             }
             s.repository_action(event)
+            if event is .Show(.Branch) | .BranchEditor {..} {
+                cmds.focus(branch_field(s.git.dialog==.CreateBranch))
+            }
             let _ = state.mobile_workspace_select_tab(mut s.mobile_pages.workspace, s.git.files)
         }
         .ReviewNote(action)=>s.review_action(action)
@@ -345,12 +348,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SkillPage(event)=>s.skill_page_action(event)
         .MemoryPage(event)=>s.memory_page_action(mut cmds,event)
-        .ServerPage(event)=>{
-            if event is .CancelDelete && s.server_removal is .Some(target) && !target.origin.is_none() {
-                cmds.focus(target.origin)
-            }
-            s.server_page_action(event)
-        }
+        .ServerPage(event)=>s.server_page_dispatch(event,mut cmds)
         .CrewMenu(event)=>s.crew_menu_event(event,mut cmds)
         .CrewPage(action)=>{
             if action is .NewMenuClose {cmds.focus(crew_template_trigger())}
@@ -544,6 +542,13 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             s.checkout.menu=false
             if s.add_project {s.close_create_menu();return}
+            if s.git.dialog==.Branch || s.git.dialog==.CreateBranch {
+                if !s.git.branch_trigger.is_none() {cmds.focus(s.git.branch_trigger)}
+                s.git.branch_query=""
+                s.git.branch_rows.clear()
+                s.git.names=""
+                s.git.invalid=false
+            }
             s.git.dialog = .Closed
             s.git.removal = .None
             s.close_navigation()

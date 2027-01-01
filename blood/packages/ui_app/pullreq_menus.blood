@@ -19,10 +19,8 @@ priv fn menu_title(s: Model, mut v: ui.View<Msg>, text: str, t: poraui.theme.The
 
 priv fn menu_choice(s: Model, mut v: ui.View<Msg>, key: str, label: str, t: poraui.theme.Theme,
     small: bool, active: bool, disabled: bool, move msg: Msg) {
-    action(mut v, key, label, label, t, ActionStyle {
-        height: if small { 44.0 } else { 32.0 }, active, disabled, size: 12.5
-        trailing: if active { .Some(.Check) } else { .None }
-    }, move msg)
+    let row=menu_option(menu_row_style(s,small),active)
+    action(mut v,key,label,label,menu_choice_theme(s,t,small),ActionStyle {active,disabled,..row},move msg)
 }
 
 priv fn filter_menu(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, width: f32) {

@@ -10,7 +10,8 @@ priv fn project_item(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,i:u64,small
     let row=menu_row_style(s,small)
     let fill=if small && selected {poraui.ink(t.default)} else {ui.Color.clear()}
     v.stack("pick",ui.Box {h:.Fixed(row.height)}) {mut v=>
-        let hit=v.style(ui.Style {bg:.Some(fill),hover_bg:.Some(poraui.ink(t.default)),radius:8.0,
+        let hit=v.style(ui.Style {bg:.Some(fill),hover_bg:.Some(poraui.ink(t.default_hover ?? t.default)),radius:row.radius,
+            pressed_bg:.Some(poraui.ink(t.surface_secondary)),
             color:.Some(ui.Color.clear()),pad:ui.Insets.zero()})
         v.button_box("action",label,.Fill,.Fill,hit,.ProjectChoice {index:i,revision:menu.revision})
         if !small {v.describe(ui.SELECTABLE | if selected {ui.SELECTED} else {0u8},s.catalog.text("Switch project"))}

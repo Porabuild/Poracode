@@ -291,6 +291,7 @@ pub struct Model {
     pub usage_prefs:state.UsagePrefs=state.UsagePrefs.new()
     pub usage_prefs_ui:UsagePrefsUi=UsagePrefsUi.new()
     pub profile:Profile = Profile {}
+    pub editor_scope_anchor:ui.Rect=ui.Rect.zero()
     pub import_source_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
     pub import_destination_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
     pub wsls:state.WslSources=state.WslSources.new()

@@ -150,6 +150,7 @@ priv fn view_project_error(form:state.ProjectForm) -> view str from {form} {
 
 priv fn project_entries(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) {
     let form=s.project_form
+    let colors=menu_choice_theme(s,t,small)
     let row=menu_row_style(s,small)
     if form.available(s.connection) {
         if form.local && form.selecting_runtime {
@@ -160,18 +161,18 @@ priv fn project_entries(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bo
             for (key,name,icon,page) in [("new","New project",poraui.theme.IconName.FilePlus,state.ProjectFormPage.New),
                 ("clone","Clone a repository",.GitBranch,.Clone)] {
                 let label=s.catalog.text(name)
-                action(mut v,key,label,label,t,ActionStyle {icon:.Some(icon),muted_icon:true,..row},.ProjectForm(.Begin(page)))
+                action(mut v,key,label,label,colors,ActionStyle {icon:.Some(icon),muted_icon:true,..row},.ProjectForm(.Begin(page)))
             }
         }
         let label=s.catalog.text("Add folder")
         let detail=if form.local {""} else {protocol.workspace_picker_desktop_title(s.connection.label)}
         let multiple=form.local && !s.wsls.names.is_empty() && s.wsls.live_for(s.connection)
         let spoken=if small || detail.is_empty() {label.to_owned()} else {"$label $detail"}
-        hinted_action(mut v,"existing",spoken,t,label,detail,ActionStyle {icon:.Some(.FolderOpen),muted_icon:true,
+        hinted_action(mut v,"existing",spoken,colors,label,detail,ActionStyle {icon:.Some(.FolderOpen),muted_icon:true,
             trailing:if multiple {.Some(.ChevronRight)} else {.None},..row},false,.ProjectForm(.Begin(.Existing)))
     }
     let remote=s.catalog.text("Add remote connection")
-    action(mut v,"remote",remote,remote,t,ActionStyle {icon:.Some(.Server),muted_icon:true,..row},.ProjectForm(.Environments))
+    action(mut v,"remote",remote,remote,colors,ActionStyle {icon:.Some(.Server),muted_icon:true,..row},.ProjectForm(.Environments))
 }
 
 priv fn project_parent(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) {
@@ -205,11 +206,13 @@ priv fn project_parent(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32
 }
 
 priv fn runtime_entries(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let colors=menu_choice_theme(s,t,false)
+    let row=menu_row_style(s,false)
     let n=if s.wsls.live_for(s.connection) {s.wsls.names.len()} else {0u64}
     for i in 0..(n+1) {
         let label:view str=if i==0 {s.catalog.text("Local")} else {s.wsls.names[i-1]}
         v.row_ix(i,ui.Box {}) {mut v=>
-            action(mut v,"runtime",label,label,t,ActionStyle {icon:.Some(.Monitor),..menu_row_style(s,false)},.ProjectForm(.UseRuntime(i)))
+            action(mut v,"runtime",label,label,colors,ActionStyle {icon:.Some(.Monitor),..row},.ProjectForm(.UseRuntime(i)))
         }
     }
 }

@@ -68,7 +68,10 @@ pub fn workspace_switcher_overlay(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
     let active_index = state.Workspaces.active_index(s.workspaces) ?? 0u64
     let count = names.len().to_f32()
-    let height = 10.0 + 34.0 * count
+    let small=compact(s.surface,v.width())
+    let option=menu_row_style(s,small)
+    let colors=menu_choice_theme(s,t,small)
+    let height=10.0+(option.height+2.0)*count
     app_popover(s,mut v, "workspace-switcher", popover_theme(s, t), poraui.Popover {
         anchor: s.workspaces_ui.switcher_anchor, width: 224.0, height, padding: 6.0
         placement: .TopStart, offset: 6.0
@@ -78,11 +81,7 @@ pub fn workspace_switcher_overlay(s: Model, mut v: ui.View<Msg>) {
                 let item = names[i]
                 let selected = i == active_index
                 v.row_ix(i, ui.Box {}) { mut v =>
-                    action_with_leading(mut v, "option", item.name, item.name, t, ActionStyle {
-                        active: selected, toggle: .Some(selected), height: 32.0, size: 13.0
-                        radius: 8.0, gap: 8.0, inset: 8.0, glyph: 16.0
-                        trailing: if selected { .Some(.Check) } else { .None }
-                    }, .Workspaces(.PickSwitcher { id: item.id.clone() })) { mut v =>
+                    action_with_leading(mut v, "option", item.name, item.name, colors, ActionStyle {active:selected,..menu_option(option,selected)}, .Workspaces(.PickSwitcher { id: item.id.clone() })) { mut v =>
                         v.decorative()
                         workspace_icon(mut v, "icon", item.icon, 16.0, t.muted)
                     }
@@ -316,7 +315,10 @@ pub fn workspaces_modals(s: Model, mut v: ui.View<Msg>) {
             let row = s.workspaces.rows[index]
             let anchor = s.workspaces_ui.project_anchor(pick) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
             let option_count = s.workspaces.filter.names.len() + 1
-            let height = 10.0 + 34.0 * option_count.to_f32()
+            let small=compact(s.surface,v.width())
+            let option=menu_row_style(s,small)
+            let colors=menu_choice_theme(s,t,small)
+            let height=10.0+(option.height+2.0)*option_count.to_f32()
             app_popover(s,mut v, "workspace-project-picker", popover_theme(s, t), poraui.Popover {
                 anchor, width: 220.0, height, padding: 6.0, placement: .BottomStart, offset: 6.0
             }, .Workspaces(.CloseProjectPicker)) { mut v =>
@@ -325,11 +327,7 @@ pub fn workspaces_modals(s: Model, mut v: ui.View<Msg>) {
                         let item = s.workspaces.filter.names[i]
                         let selected = row.workspace_id == item.id
                         v.row_ix(i, ui.Box {}) { mut v =>
-                            action_with_leading(mut v, "option", item.name, item.name, t, ActionStyle {
-                                active: selected, toggle: .Some(selected), height: 32.0, size: 13.0
-                                radius: 8.0, gap: 8.0, inset: 8.0, glyph: 16.0
-                                trailing: if selected { .Some(.Check) } else { .None }
-                            }, .Workspaces(.PickProjectWorkspace { project_id: row.id.clone(), workspace_id: item.id.clone() })) { mut v =>
+                            action_with_leading(mut v, "option", item.name, item.name, colors, ActionStyle {active:selected,..menu_option(option,selected)}, .Workspaces(.PickProjectWorkspace { project_id: row.id.clone(), workspace_id: item.id.clone() })) { mut v =>
                                 v.decorative()
                                 workspace_icon(mut v, "icon", item.icon, 16.0, t.muted)
                             }
@@ -338,11 +336,7 @@ pub fn workspaces_modals(s: Model, mut v: ui.View<Msg>) {
                     let all_label = s.catalog.text("All workspaces").to_owned()
                     let all_selected = row.workspace_id.is_empty()
                     v.row_ix(s.workspaces.filter.names.len(), ui.Box {}) { mut v =>
-                        action_with_leading(mut v, "option", all_label.clone(), all_label, t, ActionStyle {
-                            active: all_selected, toggle: .Some(all_selected), height: 32.0, size: 13.0
-                            radius: 8.0, gap: 8.0, inset: 8.0, glyph: 16.0
-                            trailing: if all_selected { .Some(.Check) } else { .None }
-                        }, .Workspaces(.PickProjectWorkspace { project_id: row.id.clone(), workspace_id: "" })) { mut v =>
+                        action_with_leading(mut v, "option", all_label.clone(), all_label, colors, ActionStyle {active:all_selected,..menu_option(option,all_selected)}, .Workspaces(.PickProjectWorkspace { project_id: row.id.clone(), workspace_id: "" })) { mut v =>
                             v.decorative()
                             draw_icon(mut v, "icon", .Layers, 16.0, t.muted, "")
                         }

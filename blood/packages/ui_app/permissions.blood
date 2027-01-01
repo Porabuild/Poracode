@@ -13,19 +13,19 @@ fn permission_picker(s:Model,mut v:ui.View<Msg>,slot:state.RuntimeKey,t:poraui.t
     let current=s.composer.current.selection.approval
     let surface=c.providers[slot.provider].surfaces[slot.surface]
     let pair=surface.permission_pair(s.composer.current.selection,c.show_all_permissions)
+    let row=menu_row_style(s,small)
     if pair!=.Separate {
         if pair==.Trusted {return}
         let defaults=pair==.Default
         let label=s.catalog.text(if defaults {"Default permissions"} else {"Custom"})
         let name:view str=if defaults {s.catalog.default_permission_label} else {label}
         let detail:view str=if defaults {s.catalog.text("Use config")} else {""}
-        let row=menu_row_style(s,small)
         hinted_action(mut v,"current",name,t,label,detail,ActionStyle {
             trailing:.Some(.Check),trailing_size:if small {16.0} else {14.0},face:ui.FACE_MEDIUM,
-            active:small,radius:8.0,toggle:.Some(true),..row
+            active:small,toggle:.Some(true),..row
         },true,.Dismiss)
         hinted_action(mut v,"trusted",s.catalog.trusted_label,t,s.catalog.text("Trusted"),s.catalog.text("No prompts"),
-            ActionStyle {radius:8.0,toggle:.Some(false),..row},!small,.PermissionPair {slot,expected:pair})
+            ActionStyle {toggle:.Some(false),..row},!small,.PermissionPair {slot,expected:pair})
         return
     }
     for i in 0..surface.policies.len() {
@@ -36,7 +36,7 @@ fn permission_picker(s:Model,mut v:ui.View<Msg>,slot:state.RuntimeKey,t:poraui.t
         v.row_ix(i,ui.Box {}) {mut v=>
             action(mut v,"pick",label,label,t,ActionStyle {
                 trailing:if selected {.Some(.Check)} else {.None},trailing_size:if small {16.0} else {14.0}
-                active:small && selected,radius:8.0,toggle:.Some(selected),..menu_row_style(s,small)
+                active:small && selected,toggle:.Some(selected),..row
             },.Permission {slot,index:i})
         }
     }
@@ -49,7 +49,7 @@ fn permission_picker(s:Model,mut v:ui.View<Msg>,slot:state.RuntimeKey,t:poraui.t
         v.row_at("sandbox",i,ui.Box {}) {mut v=>
             action(mut v,"pick",option.label,option.label,t,ActionStyle {
                 trailing:if active {.Some(.Check)} else {.None},trailing_size:if small {16.0} else {14.0}
-                active:small && active,radius:8.0,toggle:.Some(active),icon:.Some(.Folder),..menu_row_style(s,small)
+                active:small && active,toggle:.Some(active),icon:.Some(.Folder),..row
             },.Sandbox {slot,index:i})
         }
     }
