@@ -2,7 +2,7 @@ namespace shell_desktop
 
 /// Only a managed client owns this private pipe. Neither a paired server
 /// nor a browser sends an IPC method or a database command to this worker.
-priv fn read_learning(control:std.sync.Mutex<Option<transport_native.Stream>>,job:state.LearningJob) -> Delivery
+priv fn read_learning(control:std.sync.Mutex<Option<DesktopChannel>>,job:state.LearningJob) -> Delivery
     needs {transport_native.Network,std.sys.Clock} {
     let rejected=Delivery {epoch:0,serial:job.revision,status:503,learning:true}
     let .Ok(payload)=try protocol.learning_request(job.kind,job.thread) else {return move rejected}
@@ -11,7 +11,7 @@ priv fn read_learning(control:std.sync.Mutex<Option<transport_native.Stream>>,jo
         let .Some(channel)=socket.take() else {return rejected.clone()}
         let result:Option<str> = try request(mut channel,"composer-learning-${job.revision}","call-database",command)
         match std.mem.replace(mut socket,.Some(move channel)) {
-            .Some(stale)=>transport_native.Stream.close(move stale)
+            .Some(stale)=>close_channel(move stale)
             .None=>()
         }
         let .Some(raw)=result else {return rejected.clone()}

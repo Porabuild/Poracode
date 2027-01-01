@@ -1,0 +1,159 @@
+namespace shell_desktop
+
+priv struct Tray {
+    owned:bool=false
+    local:bool=false
+    nightly:bool=false
+    login_allowed:bool=false
+    startup:bool=false
+    hidden:bool=false
+    available:bool=false
+    policy:DesktopPolicy=DesktopPolicy {}
+    read:bool=false
+    poll:u64=0
+    activity:KeepAwakeActivity=KeepAwakeActivity {}
+    refresh:bool=false
+    applied:Option<bool>=.None
+    power:u32=0
+    retry:u64=0
+    generation:u32=0
+    epoch:u64=0
+    socket:u64=0
+    live:bool=false
+    sequence:u64=0
+    revision:u64=0
+    shortcut:str=""
+    due:u64=0
+    menu:TrayModel=TrayModel {}
+}
+
+priv fn tray_start(host:u64,delegated:bool,owner:bool,assets:str,nightly:bool,startup:bool,dry:bool) -> Tray
+    needs {Installation,std.sys.Env} {
+    let owned=!delegated && !dry
+    let local=owned && owner
+    let login_allowed=local && std.sys.Env.var("PORACODE_BASE_DIR").is_none() && std.sys.Env.var("CI").is_none()
+    if !dry {Installation.tray_start(host,if owned {1u32} else {0u32},if nightly {1u32} else {0u32},assets)}
+    Tray {owned,local,nightly,login_allowed,startup,refresh:local}
+}
+
+priv fn tray_schedule(mut t:Tray,c:state.Connection,key:str,now:u64) {
+    if !t.owned {return}
+    let live=c.phase==.Live
+    if t.generation==0 || t.epoch!=c.epoch || t.socket!=c.socket || live!=t.live {
+        t.due=now
+    } else if t.due==0 && (t.sequence!=c.workspace.seq || t.revision!=c.revision || t.shortcut!=key) {
+        t.due=now+25
+    }
+}
+
+priv fn tray_rebuild(mut t:Tray,m:ui_app.Model,key:str,now:u64) needs {Installation} {
+    let c=m.connection
+    tray_schedule(mut t,c,key,now)
+    if t.due==0 || now<t.due {return}
+    t.due=0
+    let live=c.phase==.Live
+    let same=t.epoch==c.epoch && t.socket==c.socket && live==t.live && t.generation!=0
+    t.epoch=c.epoch
+    t.socket=c.socket
+    t.live=live
+    t.sequence=c.workspace.seq
+    t.revision=c.revision
+    t.shortcut=key.clone()
+    let menu=tray_model(c.workspace,live,key,t.nightly)
+    let count=menu.attention.len()
+    let alert=same && !m.notices.focused && tray_new_attention(t.menu.attention,menu.attention)
+    if !same || alert || count!=t.menu.attention.len() {
+        Installation.badge(count.to_u32(),if alert {1u32} else {0u32})
+    }
+    if !same || menu.rows!=t.menu.rows {
+        t.generation=if t.generation>=2147483647 {1u32} else {t.generation+1}
+        Installation.tray_begin(t.generation)
+        for row in menu.rows {Installation.tray_item(row.kind,row.label)}
+        Installation.tray_commit()
+    }
+    t.menu=move menu
+}
+
+priv fn tray_new_attention(old:Vec<str>,next:Vec<str>) -> bool {
+    if next.is_empty() || old==next {return false}
+    let prior=Set.new<str>()
+    for id in old {let _=prior.insert(id.clone())}
+    next.any {id=>!prior.contains(id)}
+}
+
+priv fn tray_tick(mut t:Tray,mut m:ui_app.Model,mut sh:ui.Window,key:str,now:u64,
+    jobs:std.sync.Channel<DeviceJob>) -> bool needs {Installation,ui.WindowHost} {
+    let flags=Installation.tray_poll()
+    let changed=desktop_theme(mut m,flags&3)
+    if !t.owned {return changed}
+    t.available=(flags&4)!=0
+    if t.local && (t.refresh || now>=t.poll) && !t.read && jobs.try_send(.ReadDesktopPolicy(t.refresh)).is_ok() {
+        t.poll=0
+        t.read=true
+        t.refresh=false
+    }
+    if t.startup && !t.read && !t.refresh {
+        t.startup=false
+        t.hidden=t.available && t.policy.login==.Some(true) && t.policy.minimized
+        if !t.hidden {reveal_main(mut sh);changed=true}
+    }
+    if t.hidden && !t.available {t.hidden=false;reveal_main(mut sh);changed=true}
+    tray_rebuild(mut t,m,if (flags&8)!=0 {""} else {key},now)
+    let activity=KeepAwakeActivity {
+        working_thread_count:std.num.max(t.menu.working,t.activity.working_thread_count)
+        computer_use_active:t.activity.computer_use_active
+    }
+    let power=sleep_mask(t.policy.sleep,activity)
+    if t.power==power {t.retry=0}
+    else if t.retry==0 || t.retry<=now {
+        t.power=Installation.power(power)
+        t.retry=if t.power==power {0u64} else {now+30000}
+    }
+    changed
+}
+
+priv fn tray_activate(t:Tray,mut m:ui_app.Model,generation:u32,index:u64) -> u32 {
+    if !t.owned || generation!=t.generation || index>=t.menu.rows.len() {return 0}
+    let row=t.menu.rows[index]
+    if row.action==TRAY_THREAD {
+        if t.epoch!=m.connection.epoch || t.socket!=m.connection.socket || !t.live {return 0}
+        let _=tray_open(mut m,row.thread)
+        return TRAY_SHOW
+    }
+    row.action
+}
+
+priv fn tray_events(mut t:Tray,mut m:ui_app.Model,mut sh:ui.Window,batch:[ui.engine.HostEvent],alive:bool) -> bool
+    needs {ui.WindowHost,Installation} {
+    let close=MainWindowCloseLifecycle {}
+    let hidden=false
+    for event in batch {
+        if event.kind==ui.engine.EV_QUIT {
+            if main_window_handle_close(mut close,(event.mods&ui.QUIT_APP)!=0,
+                t.owned && t.policy.close_to_tray && t.available)!=.HideToTray {return false}
+            hidden=true
+            t.hidden=true
+            desktop_blur(mut m)
+            sh.set_visible(false)
+        } else if event.kind==ui.engine.EV_BLUR {desktop_blur(mut m)}
+        else if event.kind==ui.engine.EV_FOCUS {
+            m.notices.focused=true
+            t.hidden=false
+            if t.local {t.refresh=true}
+        } else if event.kind==ui.EV_REOPEN || event.kind==TRAY_EVENT {
+            let action=if event.kind==ui.EV_REOPEN {TRAY_SHOW}
+                else {tray_activate(t,mut m,event.b.to_u32(),event.a.to_u64())}
+            if action==TRAY_EXIT {return false}
+            if action==TRAY_QUICK {
+                if m.quick.visible {m.quick_requested=true} else {m.quick_action(.Toggle)}
+            }
+            if action==TRAY_SHOW {t.hidden=false;t.startup=false;reveal_main(mut sh)}
+        }
+    }
+    alive || hidden
+}
+
+priv fn reveal_main(mut sh:ui.Window) needs {Installation,ui.WindowHost} {
+    Installation.restore_main()
+    sh.set_visible(true)
+}

@@ -1,39 +1,34 @@
 namespace shell_desktop
 
-priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, delegated: bool, watch: transport_native.Watch,
+priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, mut tray:Tray, base:str, dry:bool, delegated: bool, watch: transport_native.Watch,
     inbox: std.sync.Channel<LinkTask>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>,
     files:std.sync.Mutex<LocalFiles>,feedback_files:std.sync.Mutex<FeedbackFiles>,reports:std.sync.Channel<FeedbackJob>,source:SpeechRequest,speech:std.sync.Channel<SpeechRequest>,
     recorder:std.sync.Mutex<SpeechControl>,sound:str) -> u8
     needs { std.sys.Stdio, Notifier, ui.WindowHost, transport_native.Network, std.sys.Clock, std.sys.Fs, Installation, std.sys.Env } {
     let scene = ui.Scene.open<ui_app.Msg>(1024, 1440.0, 900.0)
     defer scene.close()
+    defer {if tray.local {save_bounds(sh,base,scene.slab.v.vw,scene.slab.v.vh)}}
     scene.escape_keeps_pointer_focus=true
     poraui.scene.reserve_motion(mut scene)
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
     model.native_material=supports_native_window_material(model.platform,"")
     let style=WindowStyle {}
-    let sleep_guard=SleepPolicyGuard.new(model.platform)
-    defer {
-        let _=sleep_guard.sleep.dispose()
-        let _=sleep_guard.screen_lock.dispose()
-    }
-    let close_lifecycle=MainWindowCloseLifecycle {}
-    let focus_gate=WindowFocusGate {}
     let sandbox_origin:Option<str>=.None
     let sandbox_epoch=0u64
     let stream_epoch=0u64
     let stream_serial=0u64
-    let hotkeys=quick_keys_register(mut sh,model.keys)
+    let hotkeys=if tray.owned {quick_keys_register(mut sh,model.keys)} else {QuickKeys {}}
     defer { quick_keys_release(mut sh,mut hotkeys) }
-    let key_host=KeybindingsHost {}
+    let key_host=KeybindingsHost {external:!tray.owned}
     let feedback_tracked=0u64
     model.quick_hotkeys=hotkeys.active.len().to_u32()
     let quick=quick_window()
     defer { quick_window_close(mut quick) }
     let notices=NoticeReader {}
-    let alerts=start_notices(mut model,sh.host_handle(),sound)
-    defer {Notifier.shutdown()}
+    let alerts=if dry || delegated {DesktopNotices {}} else {start_notices(mut model,sh.host_handle(),sound)}
+    defer {if !dry && !delegated {Notifier.shutdown();Notifier.release()}}
     let trace_frames=std.sys.Env.var("PORACODE_BLOOD_TRACE_FRAMES")==.Some("1")
+    let edit_focus=ui.Id.none()
     let ready_sent = false
     let armed = false
     let reading_notes=false
@@ -42,6 +37,19 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, delegated: bool, watch:
         let changed=out.len()>0
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
+            if tray.local && reply.policy is .Some(settings) {
+                tray.policy=settings.clone()
+                let _=login_sync(mut tray.applied,settings.login,tray.login_allowed) {enabled=>
+                    Installation.login(if enabled {1u32} else {0u32})==1
+                }
+                tray.retry=0
+            }
+            if reply.policy_read {
+                tray.read=false
+                tray.activity=reply.activity
+                tray.poll=std.sys.Clock.now()/1000000+1000
+                continue
+            }
             if reply.listener is .Some(kind) {
                 if listener_reply(mut model,reply,kind) {scene.invalidate()}
                 continue
@@ -104,7 +112,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, delegated: bool, watch:
             }
             if reply.keybindings {
                 let updated=keybindings_apply_reply(key_host,mut hotkeys,mut model,reply) {add,id,key=>
-                    if add {sh.register_hotkey(id,key.code,key.mods)} else {sh.unregister_hotkey(id)}
+                    quick_key_change(mut sh,add,id,key)
                 }
                 if updated {scene.invalidate()}
                 continue
@@ -179,7 +187,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, delegated: bool, watch:
             if reply.managed_command is .Some(cmd) {
                 match cmd {
                     .Focus => {
-                        sh.set_visible(true)
+                        reveal_main(mut sh)
                         model.notices.focused = true
                         scene.invalidate()
                     }
@@ -212,7 +220,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, delegated: bool, watch:
             if model.gh_actions.open {model.gh_actions.set_notice(model.catalog.text("Error").to_owned(),true)}
             scene.invalidate()
         }
-        if drain_edit_menu(mut model, mut sh) {scene.invalidate()}
+        if drain_edit_menu(mut model, mut sh,mut scene) {scene.invalidate()}
         if !model.selection.source.is_empty() {
             let text = std.mem.replace(mut model.selection.source,"")
             let serial = model.selection.serial
@@ -274,14 +282,14 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, delegated: bool, watch:
         if theme_io(mut model,jobs) {scene.invalidate()}
         if file_actions(mut model,mut sh,files,jobs) {scene.invalidate()}
         let kb=keybindings_pump(mut key_host,mut hotkeys,mut model) {add,id,key=>
-            if add {sh.register_hotkey(id,key.code,key.mods)} else {sh.unregister_hotkey(id)}
+            quick_key_change(mut sh,add,id,key)
         }
         if kb.write is .Some(req) {
             let rev=req.revision
             if jobs.len()>=16 || jobs.try_send(.SaveKeybindings(move req)).is_err() {
                 let _=keybindings_apply_reply(key_host,mut hotkeys,mut model,
                     Delivery {epoch:0,serial:rev,status:507,keybindings:true}) {add,id,key=>
-                    if add {sh.register_hotkey(id,key.code,key.mods)} else {sh.unregister_hotkey(id)}
+                    quick_key_change(mut sh,add,id,key)
                 }
             }
         }
@@ -306,6 +314,10 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, delegated: bool, watch:
         if model.releases.reload {
             if reading_notes || jobs.try_send(.Releases).is_ok() { reading_notes=true; model.releases.reload=false }
         }
+        if !dry && tray_tick(mut tray,mut model,mut sh,hotkeys.accelerator,std.sys.Clock.now()/1000000,jobs) {
+            scene.invalidate()
+            quick.scene.invalidate()
+        }
         if sync_window_style(mut style,mut sh,mut model) {scene.invalidate()}
         let port_revision=model.ports.revision
         let recording_seconds=model.voice.elapsed
@@ -321,7 +333,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, delegated: bool, watch:
         if !model.unsent.store.changes.is_empty() && jobs.len()<16 &&
             jobs.try_send(.UnsentDrafts(model.unsent.store.document())).is_ok() {model.unsent.store.changes.clear()}
         let _=model.sync_news(scene.slab.v.vw,now)
-        if alerts.pump(mut model,mut sh) {scene.invalidate()}
+        if !dry && !delegated && alerts.pump(mut model,mut sh) {scene.invalidate()}
         if prior_notices!=model.notices.revision || news!=model.news.revision {scene.invalidate()}
         if port_revision!=model.ports.revision || recording_seconds!=model.voice.elapsed || pre_tick!=model.pullreq.view().revision || copy_due!=model.profile.copied_until {scene.invalidate()}
         if quick_window_pump(mut quick,mut sh,mut model,changed,files,jobs) {scene.invalidate()}
@@ -333,6 +345,10 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, delegated: bool, watch:
         picture_requests(mut model,mut sh,jobs)
         ui_app.prepare_frame(mut model,mut scene)
         let frame = scene.step_host(model, mut sh)
+        if !edit_focus.is_none() && scene.rect_of(edit_focus).is_some() {
+            if model.edit_menu_open() {scene.input(mut model,.Focus(edit_focus))}
+            edit_focus=ui.Id.none()
+        }
         announce_notices(mut notices,sh,scene.a11y)
         model.fit_terminal(scene)
         if model.fit_pictures(scene) {scene.invalidate()}
@@ -390,27 +406,16 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, delegated: bool, watch:
             sandbox_origin=.None
             sandbox_epoch=0
         }
-        if !sh.is_open() {
-            let _=main_window_handle_close(mut close_lifecycle,false,false)
-            window_focus_keep_hidden(mut focus_gate)
-        }
-        if model.connection.phase==.Live && sleep_guard.last_revision!=model.connection.workspace.seq {
-            let working=0u64
-            for t in model.connection.workspace.threads {
-                if t.status=="working" { working+=1 }
-            }
-            let _=sleep_guard.sync_policy(
-                model.connection.workspace.seq,
-                SleepPolicySettings {},
-                KeepAwakeActivity { working_thread_count: working, computer_use_active: false },
-            )
-        }
-        let due = quick_wait(model.deadline(),quick_deadline(quick,model))
+        let due=quick_wait(quick_wait(model.deadline(),quick_deadline(quick,model)),quick_wait(tray.due,quick_wait(tray.retry,tray.poll)))
         let wait = if changed_news || out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
             else { due.saturating_sub(std.sys.Clock.now()/1000000) }
         for i in 0..events.len() {events[i].kind=0}
-        if !sh.poll_inputs(wait, mut events, mut scene, mut model, ui.OutlineText {}) { break }
-        if focus_change(events) is .Some(focused) {model.notices.focused=focused}
+        let interval=if model.platform=="linux" && !dry {std.num.min(wait,100u64)} else {wait}
+        let alive=sh.poll_inputs(interval, mut events, mut scene, mut model, ui.OutlineText {})
+        if !tray_events(mut tray,mut model,mut sh,events,alive) {break}
+        let edit=native_edit_input(mut model,mut scene,events)
+        if !edit.is_none() {edit_focus=edit}
+        if (events.any {e=>e.kind==TRAY_EVENT || e.kind==ui.EV_REOPEN || e.kind==ui.engine.EV_BLUR}) {scene.invalidate()}
     }
     0
 }

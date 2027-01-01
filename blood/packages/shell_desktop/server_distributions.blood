@@ -2,13 +2,13 @@ namespace shell_desktop
 
 /// Discovery is always delegated through the existing desktop control
 /// channel. Never execute a shell or invoke an agent to enumerate targets.
-priv fn distributions(control:std.sync.Mutex<Option<transport_native.Stream>>,serial:u64,epoch:u64) -> Delivery
+priv fn distributions(control:std.sync.Mutex<Option<DesktopChannel>>,serial:u64,epoch:u64) -> Delivery
     needs {transport_native.Network,std.sys.Clock} {
     let delivery=Delivery {serial,epoch,status:503,wsls:true}
     windows_read(control,move delivery,"distributions-$serial","listWslDistros","{}")
 }
 
-priv fn resolve_clone_parent(control:std.sync.Mutex<Option<transport_native.Stream>>,check:state.CloneParent) -> Delivery
+priv fn resolve_clone_parent(control:std.sync.Mutex<Option<DesktopChannel>>,check:state.CloneParent) -> Delivery
     needs {transport_native.Network,std.sys.Clock} {
     let delivery=Delivery {serial:check.id,epoch:check.epoch,status:503,clone_parent:true}
     let fields="{\"distro\":${std.json.encode(check.distro)}"
@@ -17,7 +17,7 @@ priv fn resolve_clone_parent(control:std.sync.Mutex<Option<transport_native.Stre
     windows_read(control,move delivery,"project-parent-${check.id}","resolveWslProjectParent",fields)
 }
 
-priv fn windows_read(control:std.sync.Mutex<Option<transport_native.Stream>>,move rejected:Delivery,
+priv fn windows_read(control:std.sync.Mutex<Option<DesktopChannel>>,move rejected:Delivery,
     id:str,method:str,fields:str) -> Delivery needs {transport_native.Network,std.sys.Clock} {
     if !(std.os.target() is .Windows) {return move rejected}
     let body="{\"id\":${std.json.encode(id)},\"type\":${std.json.encode(method)},\"payload\":$fields}"
@@ -25,7 +25,7 @@ priv fn windows_read(control:std.sync.Mutex<Option<transport_native.Stream>>,mov
         let .Some(channel)=socket.take() else {return rejected.clone()}
         let result:Option<str>=try request(mut channel,id,"call-supervisor",body)
         match std.mem.replace(mut socket,.Some(move channel)) {
-            .Some(stale)=>transport_native.Stream.close(move stale)
+            .Some(stale)=>close_channel(move stale)
             .None=>()
         }
         let .Some(response)=result else {return rejected.clone()}

@@ -1,0 +1,115 @@
+namespace shell_desktop
+
+// Project this subset only on the private owner channel. Even a fully
+// paired remote workspace cannot install a login item on this machine.
+priv struct DesktopPolicy {
+    close_to_tray:bool=true
+    login:Option<bool>=.None
+    minimized:bool=false
+    sleep:SleepPolicySettings=SleepPolicySettings {}
+}
+
+priv fn desktop_policy(raw:str) -> DesktopPolicy {
+    let source=std.json.Cursor.new(raw)
+    let login:Option<bool>=try {source.field("launchAtStartup")?.as_bool()?}
+    let system:Option<Vec<str>>=try {source.field("preventSleepWhen")?.decode<Vec<str>>()?}
+    let screen:Option<Vec<str>>=try {source.field("preventScreenLockWhen")?.decode<Vec<str>>()?}
+    DesktopPolicy {
+        close_to_tray:source.bool_or("closeToTray",true)??true
+        login
+        minimized:source.bool_or("startMinimized",false)??false
+        sleep:SleepPolicySettings {
+            prevent_sleep_when:system??["working","remote-access"]
+            prevent_screen_lock_when:screen??[]
+            remote_access_enabled:source.bool_or("remoteAccessEnabled",false)??false
+        }
+    }
+}
+
+priv fn policy_read(refresh:bool,control:std.sync.Mutex<Option<DesktopChannel>>) -> Delivery
+    needs {transport_native.Network,std.sys.Clock} {
+    let reply=Delivery {epoch:0,serial:0,status:503,policy_read:true}
+    control.with {mut socket=>
+        let .Some(channel)=socket.take() else {return}
+        let data:Option<str>=if refresh || channel.activity.refresh {
+            channel.activity.refresh=false
+            let raw:Option<str>=try snapshot(mut channel,"desktop-policy")
+            if raw.is_none() {channel.activity.refresh=true}
+            move raw
+        } else {
+            let polled:Option<()>=try poll_activity(mut channel)
+            if polled.is_none() {channel.activity=DesktopActivity {refresh:true}}
+            .None
+        }
+        reply.activity=native_activity(channel.activity)
+        match std.mem.replace(mut socket,.Some(move channel)) {
+            .Some(stale)=>close_channel(move stale)
+            .None=>()
+        }
+        if data is .Some(doc) && (try protocol.field_json(std.json.Cursor.new(doc),"settings")) is .Ok(raw) {
+            reply.policy=.Some(desktop_policy(raw))
+            reply.status=200
+        }
+    }
+    move reply
+}
+
+priv fn login_sync(mut applied:Option<bool>,requested:Option<bool>,allowed:bool,write:(bool)->bool) -> bool {
+    if !allowed || requested==applied {return false}
+    let .Some(enabled)=requested else {return false}
+    if !write(enabled) {return false}
+    applied=.Some(enabled)
+    true
+}
+
+priv fn sleep_mask(settings:SleepPolicySettings,activity:KeepAwakeActivity) -> u32 {
+    let system=should_prevent_system_sleep(settings,activity)
+    let screen=should_prevent_screen_lock(settings,activity)
+    (if system {1u32} else {0u32}) | (if screen {2u32} else {0u32})
+}
+
+priv fn desktop_args(args:[str]) -> Vec<str> {
+    let rest:Vec<str>=[]
+    for arg in args {
+        if arg=="--startup" || desktop_link(arg) {continue}
+        rest.push(arg.clone())
+    }
+    move rest
+}
+
+priv fn desktop_link(arg:str) -> bool {
+    if arg.len()<11 || arg.len()>8192 || !std.text.ascii_lower_str(arg).starts_with("poracode://") {return false}
+    for i in 11..arg.len() {
+        let c=arg.byte(i)
+        if c<=32 || c==127 || c==92 {return false}
+    }
+    true
+}
+
+priv fn desktop_theme(mut m:ui_app.Model,appearance:u32) -> bool {
+    if appearance!=1 && appearance!=2 {return false}
+    let dark=appearance==2
+    if m.appearance_ui.system_dark==dark {return false}
+    m.appearance_ui.system_dark=dark
+    if m.appearance.mode!="system" {return false}
+    m.apply_theme()
+    true
+}
+
+priv fn desktop_blur(mut m:ui_app.Model) {
+    m.close_edit_menu()
+    m.context_menu=ui_app.ContextMenu {}
+    m.project_context=ui_app.ProjectContext {}
+    m.terminal_hub.menu_tab=""
+    m.notices.focused=false
+}
+
+priv fn desktop_focus_owner(base:str) -> bool needs {Installation,std.sys.Fs} {
+    let raw=local_value("$base.host-owner.json",8192)
+    let owner=std.json.Cursor.new(raw)
+    if (owner.str_or("profileNamespace","")??"")!=base || (owner.str_or("kind","")??"")!="desktop" ||
+        (owner.str_or("phase","")??"")!="ready" {return false}
+    let parsed:Option<u64>=try {owner.field("pid")?.as_u64()?}
+    let id=parsed??0u64
+    id>1 && id<=4294967295 && Installation.focus_owner(id.to_u32())!=0
+}

@@ -40,6 +40,7 @@ pub fn read_shortcuts(mut model: ui_app.Model, base: str) needs { std.sys.Fs }
 @derive(Copy)
 priv struct KeybindingsHost {
     suspended: bool = false
+    external: bool = false
 }
 
 priv struct KeybindingsPumpResult {
@@ -62,26 +63,26 @@ priv fn keybindings_pump(mut host: KeybindingsHost, mut hotkeys: QuickKeys, mut 
     }
     if model.take_keybindings_save() is .Some(req) {
         let candidate = ui_app.ShortcutMap.compile(model.keys.platform, req.entries.clone())
-        let allowed = if host.suspended {
+        let allowed = if host.suspended || host.external {
             quick_bindings(candidate).is_some()
         } else {
             apply_quick_keys(mut hotkeys, candidate, change)
         }
         if !allowed {
             let _ = model.keybindings_save_result(req.revision, ui_app.KeybindingsSaveReply { unavailable: true })
-            if !host.suspended {
+            if !host.suspended && !host.external {
                 let _ = apply_quick_keys(mut hotkeys, model.keys, change)
                 model.quick_hotkeys = hotkeys.active.len().to_u32()
             }
             result.changed = true
             return move result
         }
-        if !host.suspended { model.quick_hotkeys = hotkeys.active.len().to_u32() }
+        if !host.suspended && !host.external { model.quick_hotkeys = hotkeys.active.len().to_u32() }
         result.write = .Some(move req)
         result.changed = true
         return move result
     }
-    if suspend is .Some(false) {
+    if !host.external && suspend==.Some(false) {
         let _ = apply_quick_keys(mut hotkeys, model.keys, change)
         model.quick_hotkeys = hotkeys.active.len().to_u32()
         result.changed = true
@@ -114,7 +115,7 @@ priv fn keybindings_apply_reply(host: KeybindingsHost, mut hotkeys: QuickKeys, m
         let parsed: Option<Vec<protocol.Shortcut>> = try protocol.shortcuts(reply.pin)
         if parsed is .Some(bindings) {
             let applied = model.keybindings_save_result(reply.serial, ui_app.KeybindingsSaveReply { ok: true, path: reply.data.clone(), bindings })
-            if !host.suspended {
+            if !host.suspended && !host.external {
                 let _ = apply_quick_keys(mut hotkeys, model.keys, change)
                 model.quick_hotkeys = hotkeys.active.len().to_u32()
             }
@@ -122,7 +123,7 @@ priv fn keybindings_apply_reply(host: KeybindingsHost, mut hotkeys: QuickKeys, m
         }
     }
     let rolled = model.keybindings_save_result(reply.serial, ui_app.KeybindingsSaveReply {})
-    if !host.suspended {
+    if !host.suspended && !host.external {
         let _ = apply_quick_keys(mut hotkeys, model.keys, change)
         model.quick_hotkeys = hotkeys.active.len().to_u32()
     }

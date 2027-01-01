@@ -1,0 +1,124 @@
+namespace shell_desktop
+
+// Blood host coordinates are already logical points in sixteenths. Never
+// multiply by backing scale. Only the topmost admitted field may open a menu.
+priv fn edit_point(event:ui.engine.HostEvent) -> Option<(f32,f32)> {
+    if event.kind!=ui.engine.EV_DOWN || ui.engine.button_from_mods(event.mods)!=.Right {return .None}
+    .Some((event.a.to_f32()/16.0,event.b.to_f32()/16.0))
+}
+
+priv fn native_edit_candidate(value:str,sel:ui.doc.Selection,key:str,readonly:bool) -> protocol.EditEditableCandidate {
+    let a=protocol.edit_actions_byte_to_utf16(value,sel.anchor)
+    let b=protocol.edit_actions_byte_to_utf16(value,sel.caret)
+    protocol.EditEditableCandidate {
+        key:key.clone(),value:value.clone(),read_only:readonly,field_kind:"textarea"
+        start:std.num.min(a,b),end:std.num.max(a,b),direction:if a>b {"backward"} else {"forward"}
+    }
+}
+
+priv fn native_edit_open(mut m:ui_app.Model,scene:ui.Scene<ui_app.Msg>,x:f32,y:f32) -> ui.Id {
+    if m.connection.phase!=.Live || m.edit_menu_open() || m.context_menu_open() ||
+        m.project_context_visible() || !m.terminal_hub.menu_tab.is_empty() {return ui.Id.none()}
+    let capacity=std.num.max<u64>(scene.slab.v.decl.len(),scene.slab.shown.ghost_cap)
+    let mirror=ui.engine.Projected {hits:Vec.with_capacity<ui.engine.Hit>(capacity),runs:[],quads:[]}
+    scene.project_controls(mut mirror)
+    mirror.hits.reverse()
+    for hit in mirror.hits {
+        let r=hit.at
+        if x<r.x || y<r.y || x>=r.x+r.w || y>=r.y+r.h {continue}
+        let id=hit.id
+        if id==ui_app.pair_token_id() || m.request_private_input(id) || ui_app.server_callback_field(id.bits) {
+            return ui.Id.none()
+        }
+        for f in scene.slab.v.fields {
+            if f.id!=id || f.value_len>1048576 {continue}
+            let i=f.node.to_u64()
+            let decl=scene.slab.v.decl
+            if i>=decl.len() || decl.id[i]!=id || f.value_len>decl.text_len[i] {return ui.Id.none()}
+            let start=decl.text_at[i].to_u64()
+            let end=start+f.value_len.to_u64()
+            if end>decl.bytes.len() {return ui.Id.none()}
+            let value=std.text.from_utf8_slice(decl.bytes[start..end])??""
+            if value.len()!=f.value_len.to_u64() {return ui.Id.none()}
+            let field=native_edit_candidate(value,f.selection,"${id.bits}-${f.text_rev}",f.read_only)
+            let cmds=ui.Cmds.new<ui_app.Msg>()
+            m.edit_menu_event(.Open {input:protocol.EditContextInput {
+                x:x.to_f64(),y:y.to_f64(),editable:.Some(move field)
+            }},mut cmds)
+            if cmds.pop() is .Some(.Focus(key)) {return key}
+            return ui.Id.none()
+        }
+        if hit.blocks || hit.kind is .Button {break}
+    }
+    ui.Id.none()
+}
+
+priv fn native_edit_input(mut m:ui_app.Model,mut scene:ui.Scene<ui_app.Msg>,events:[ui.engine.HostEvent]) -> ui.Id {
+    for event in events {
+        if event.kind==ui.engine.EV_BLUR {return ui.Id.none()}
+    }
+    for event in events {
+        if edit_point(event) is .Some(point) {
+            let (x,y)=point
+            let focus=native_edit_open(mut m,scene,x,y)
+            if m.edit_menu_open() {scene.invalidate()}
+            return focus
+        }
+    }
+    ui.Id.none()
+}
+
+priv fn native_edit_apply(mut m:ui_app.Model,mut scene:ui.Scene<ui_app.Msg>,mut sh:ui.Window,
+    command:str,text:str,start:u64=0,end:u64=0) -> bool needs {ui.WindowHost} {
+    let session=m.edit_menu.view()
+    if !state.edit_actions_owner_matches(session.owner,m.edit_menu_owner()) {return false}
+    let .Some(live)=session.live else {return false}
+    let .Some(i)=scene.slab.v.fields.find_index {f=>live.key=="${f.id.bits}-${f.text_rev}"} else {return false}
+    let f=scene.slab.v.fields[i]
+    let id=f.id
+    let multiline=f.kind is .MultiLine
+    let selection=f.selection
+    let rev=f.text_rev
+    let value=live.value
+    if command=="copy" || command=="cut" {
+        let left=std.num.min(selection.anchor,selection.caret)
+        let right=std.num.max(selection.anchor,selection.caret)
+        if left>=right || right>value.len() || !sh.clipboard_write(value[left..right]) {return false}
+        if command=="copy" {return true}
+    }
+    let change=ui.FieldChange {operation:.Select,selection,basis:.Some(rev)}
+    match command {
+        "undo"=>change.operation=.Undo
+        "redo"=>change.operation=.Redo
+        "delete"|"cut"=>change.operation=.Cut
+        "paste"=>{
+            let pasted=sh.clipboard_read()??""
+            if pasted.is_empty() {return false}
+            change.operation=.Paste
+            change.text=move pasted
+        }
+        "selectAll"=>change.selection=ui.doc.Selection {anchor:0,caret:f.value_len.to_u64()}
+        "replace"=>{
+            let at=declared_value(scene,i)
+            if at.len()!=f.value_len.to_u64() {return false}
+            change.selection=ui.doc.Selection {anchor:protocol.edit_actions_utf16_to_byte(at,start),
+                caret:protocol.edit_actions_utf16_to_byte(at,end)}
+            change.operation=if text.is_empty() {.Cut} else {.Paste}
+            change.text=text.clone()
+        }
+        _=>return false
+    }
+    scene.input(mut m,.Focus(id))
+    if multiline {m.edit_document(id,change)} else {scene.edit_field(mut m,id,change)}
+}
+
+priv fn declared_value(scene:ui.Scene<ui_app.Msg>,i:u64) -> str {
+    let f=scene.slab.v.fields[i]
+    let node=f.node.to_u64()
+    let decl=scene.slab.v.decl
+    if node>=decl.len() || decl.id[node]!=f.id || decl.text_len[node]<f.value_len {return ""}
+    let start=decl.text_at[node].to_u64()
+    let end=start+f.value_len.to_u64()
+    if end>decl.bytes.len() {return ""}
+    std.text.from_utf8_slice(decl.bytes[start..end])??""
+}

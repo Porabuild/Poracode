@@ -1,12 +1,12 @@
 namespace shell_desktop
 
-pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
+pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<DesktopChannel>>) -> u8
     needs { Wake, Notifier, FontInventory, LocalListeners, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env, std.sys.Stdio, ManagedStdin }
     fails { Startup, transport_native.Failure, std.sys.IoError } {
     interactive_with_session(mut model, lease, backend, base, control, .None)?
 }
 
-pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>,move managed:Option<ManagedSession>) -> u8
+pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<DesktopChannel>>,move managed:Option<ManagedSession>) -> u8
     needs { Wake, Notifier, FontInventory, LocalListeners, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env, std.sys.Stdio, ManagedStdin }
     fails { Startup, transport_native.Failure, std.sys.IoError } {
     let managed_active = false
@@ -20,9 +20,14 @@ pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u3
         initial_stdin = move remainder
         initial_eof = eof
     }
-    let sh = ui.Window.open(1440.0, 900.0, "Poracode", if model.theme.is_dark() { .Dark } else { .Light }, .Standard { start_hidden })
+    let dry=std.sys.Env.var("PORACODE_BLOOD_OS_DRY_RUN")==.Some("1")
+    let nightly=std.sys.Env.var("PORACODE_CHANNEL")==.Some("nightly")
+    let startup=!dry && !managed_active && backend!=0 && std.os.args().contains("--startup")
+    if startup {start_hidden=true}
+    let sh = ui.Window.open(1440.0, 900.0, if nightly {"Poracode Nightly"} else {"Poracode"}, if model.theme.is_dark() { .Dark } else { .Light }, .Standard { start_hidden })
     if !sh.is_open() { fail .Install }
     defer sh.close()
+    if backend!=0 && !managed_active {restore_bounds(mut sh,base)}
     let handle = sh.host_handle()
     let parent = transport_native.Watch.open(if managed_active {lease} else {0u32}, 0)?
     defer { transport_native.Watch.close(move parent) }
@@ -51,6 +56,8 @@ pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u3
     defer {std.sync.Channel.release(move reports)}
     let install=install_dir()?
     let assets=asset_dir()?
+    let tray=tray_start(handle,managed_active,backend!=0,assets,nightly,startup,dry)
+    defer {if !dry {Installation.tray_stop()}}
     let speech_suffix=if std.os.target() is .Windows {".exe"} else {""}
     let speech_root=if std.sys.Fs.exists(local_path(install,"libexec/poracode-speech$speech_suffix")) ?? false {
         install.clone()
@@ -72,7 +79,7 @@ pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u3
         let feedback=fork {feedback_worker(handle,reports,out,feedback_files)}
         let dictation=fork {speech_worker(handle,speech,out,recorder)}
         let stdin_ctrl=fork {managed_stdin_worker(handle,stdin_gate,initial_box,initial_eof,out)}
-        let status = pump(mut sh, mut model, managed_active, watch, inbox, out,jobs,files,feedback_files,reports,source,speech,recorder,local_path(assets,"notification.mp3"))
+        let status = pump(mut sh, mut model, mut tray, base, dry, managed_active, watch, inbox, out,jobs,files,feedback_files,reports,source,speech,recorder,local_path(assets,"notification.mp3"))
         recorder.with {mut current=>current.active=0}
         if stdin_gate != 0 { ManagedStdin.signal(stdin_gate) }
         speech.close()

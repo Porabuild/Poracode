@@ -3,6 +3,8 @@ namespace shell_desktop
 /// The OS receives a numeric ticket and display text. Thread, project and
 /// host identity stay in the model.
 pub extern service Notifier {
+    fn fallback(id:u64,title:[u8],body:[u8]) -> u32 = "pc_tray_notice"
+    fn release() = "pc_notice_release"
     fn open(host:u64) -> u32 = "pc_notice_open"
     fn show(id:u64,title:[u8],body:[u8],sound:u32) -> u32 = "pc_notice_show"
     fn close(id:u64) = "pc_notice_close"
@@ -15,6 +17,7 @@ pub extern service Notifier {
 struct DesktopNotices {
     host:u64=0
     sound:str=""
+    fallback:bool=false
     shown:Vec<u64>=[]
 }
 
@@ -60,26 +63,32 @@ priv fn start_notices(mut model:ui_app.Model,host:u64,sound:str) -> DesktopNotic
     // The first focus event arrives with the window. Until then the app may
     // have been launched behind another one.
     model.notices.focused=false
-    model.notices.available=Notifier.open(host)==1
-    DesktopNotices {host,sound:sound.clone()}
+    let native=Notifier.open(host)==1
+    let fallback=!native && Notifier.fallback(0,[],[])==1
+    model.notices.available=native || fallback
+    DesktopNotices {host,fallback,sound:sound.clone()}
 }
 
 /// Deliver what the model queued and take the user's answers. The OS stays
 /// silent: the app plays its own sound, and only for something it showed.
-fn DesktopNotices.pump(mut n:DesktopNotices,mut model:ui_app.Model,mut sh:ui.Window) -> bool needs {Notifier,ui.WindowHost} {
+fn DesktopNotices.pump(mut n:DesktopNotices,mut model:ui_app.Model,mut sh:ui.Window) -> bool needs {Notifier,ui.WindowHost,Installation} {
     let changed=false
     loop {
         let .Some(reply)=notice_answer(Notifier.next(n.host)) else {break}
-        if n.answer(mut model,reply) {sh.set_visible(true)}
+        if n.answer(mut model,reply) {reveal_main(mut sh)}
         changed=true
     }
     let stale=n.retire(model)
-    for id in stale {Notifier.close(id)}
+    for id in stale {
+        if n.fallback {let _=Notifier.fallback(id,[],[])} else {Notifier.close(id)}
+    }
     while model.notices.take_effect(model.connection) is .Some(effect) {
         if effect.id!=0 {
             let title=std.bytes.of_str(effect.title)
             let body=std.bytes.of_str(effect.body)
-            if Notifier.show(effect.id,title.view_of(),body.view_of(),0)!=1 {
+            let accepted=if n.fallback {Notifier.fallback(effect.id,title.view_of(),body.view_of())}
+                else {Notifier.show(effect.id,title.view_of(),body.view_of(),0)}
+            if accepted!=1 {
                 model.notices.dismiss(effect.id)
                 continue
             }

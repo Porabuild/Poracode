@@ -1,6 +1,7 @@
 namespace shell_desktop
 
 priv enum DeviceJob {
+    ReadDesktopPolicy {refresh:bool}
     Releases
     ReadNews
     WriteNews {value:str,cache:bool}
@@ -70,7 +71,7 @@ priv fn public_notes() -> str needs { transport_native.Network,std.sys.Clock } {
     if checked.is_some() { move body } else { "" }
 }
 
-priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<transport_native.Stream>>,files:std.sync.Mutex<LocalFiles>)
+priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<DesktopChannel>>,files:std.sync.Mutex<LocalFiles>)
     needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake,FontInventory,LocalListeners } {
     loop {
         let .Ok(job)=try jobs.recv() else { return }
@@ -132,6 +133,7 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             .Learning(job)=>{
                 if !jobs.is_closed() {let _=emit(window,out,read_learning(control,job))}
             }
+            .ReadDesktopPolicy(refresh)=>{if !jobs.is_closed() {let _=emit(window,out,policy_read(refresh,control))}}
             .Preference {revision,change}=>{
                 let _ = emit(window,out,update_preferences(control,revision,change))
             }

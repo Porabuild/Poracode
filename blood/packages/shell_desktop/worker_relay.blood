@@ -15,6 +15,9 @@ priv struct Delivery {
     public_news:bool=false
     unsent_drafts:bool=false
     public_notes:bool = false
+    activity:KeepAwakeActivity=KeepAwakeActivity {}
+    policy_read:bool=false
+    policy:Option<DesktopPolicy>=.None
     preferences:bool = false
     learning:bool=false
     wsls:bool=false
@@ -146,7 +149,7 @@ priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Ch
     }
 }
 
-priv fn drain_edit_menu(mut model: ui_app.Model, mut sh: ui.Window) -> bool
+priv fn drain_edit_menu(mut model: ui_app.Model, mut sh: ui.Window, mut scene:ui.Scene<ui_app.Msg>) -> bool
     needs { ui.WindowHost, Installation } {
     let changed = false
     for _pass in 0..4 {
@@ -166,9 +169,18 @@ priv fn drain_edit_menu(mut model: ui_app.Model, mut sh: ui.Window) -> bool
         let fail_text = model.catalog.text("Error").to_owned()
         for effect in move effects {
             match move effect {
-                .Command { ticket, .. } => {
+                .Command { ticket,command,value,.. } => {
+                    let ok=native_edit_apply(mut model,mut scene,mut sh,command,value)
                     let sess = model.edit_menu.view_of_mut()
-                    let _ = state.edit_actions_complete_command(mut sess[0], ticket, false)
+                    // Never let a DOM fallback delete a selection after a failed clipboard write.
+                    if !ok {sess[0].live=.None}
+                    let _ = state.edit_actions_complete_command(mut sess[0], ticket, ok)
+                }
+                .SelectAllInput {..}=>{
+                    let _=native_edit_apply(mut model,mut scene,mut sh,"selectAll","")
+                }
+                .ReplaceInputRange {start,end,insert,..}=>{
+                    let _=native_edit_apply(mut model,mut scene,mut sh,"replace",insert,start,end)
                 }
                 .ReadClipboard { ticket } => {
                     let text = sh.clipboard_read() ?? ""

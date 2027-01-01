@@ -1,0 +1,70 @@
+namespace shell_desktop
+
+// Native events share the authenticated control stream with replies. Only
+// the storage worker consumes it after bootstrap. Preserve interleaved power
+// events even while waiting for an unrelated settings or filesystem reply.
+pub linear struct DesktopChannel {
+    stream:transport_native.Stream
+    activity:DesktopActivity=DesktopActivity {}
+}
+
+priv fn close_channel(move c:DesktopChannel) needs {transport_native.Network} {
+    let DesktopChannel {stream,..}=move c
+    transport_native.Stream.close(move stream)
+}
+
+priv struct DesktopActivity {
+    working:Set<str>=Set.new()
+    sessions:Set<str>=Set.new()
+    refresh:bool=false
+}
+
+priv fn activity_change(mut ids:Set<str>,source:std.json.Cursor) fails {std.json.Bad} {
+    let id=source.field("threadId")?.as_str()?
+    if id.is_empty() || id.len()>512 {return}
+    if source.field("active")?.as_bool()? {
+        if ids.len()<16384 {let _=ids.insert(move id)}
+    } else {let _=ids.remove(id)}
+}
+
+priv fn activity_event(mut state:DesktopActivity,row:std.json.Cursor) fails {std.json.Bad} {
+    if row.field("version")?.as_u64()?!=BACKEND_HOST_PROTOCOL_VERSION {return}
+    let kind=row.field("kind")?.as_str()?
+    if kind=="supervisor-reset" {state=DesktopActivity {refresh:true};return}
+    if kind=="native-thread-activity" {
+        let changes=row.field("changes")?
+        while changes.next_elem()? is .Some(change) {activity_change(mut state.working,change)?}
+    } else if kind=="native-event" {
+        let event=row.field("event")?
+        let name=event.field("type")?.as_str()?
+        if name=="shared-settings-changed" {state.refresh=true}
+        if name=="computer-use-activity" {
+            let item=event.field("event")?
+            if item.str_or("kind","")?=="session" {activity_change(mut state.sessions,item)?}
+        }
+    }
+}
+
+priv fn native_activity(s:DesktopActivity) -> KeepAwakeActivity {
+    let active=false
+    for id in s.sessions.items_view() {if s.working.contains(id) {active=true;break}}
+    KeepAwakeActivity {working_thread_count:s.working.len(),computer_use_active:active}
+}
+
+priv fn poll_activity(mut c:DesktopChannel) needs {transport_native.Network,std.sys.Clock}
+    fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad} {
+    // At most a millisecond waiting for the first byte. Once a frame starts,
+    // use exactly the same framing limits and deadline as a normal reply.
+    let start=std.sys.Clock.now()
+    for _i in 0..32 {
+        let header=[0u8;5]
+        let n=c.stream.read(mut header,1) catch {transport_native.Failure.Timeout=>return, _=>?}
+        if n==0 {fail .IPC}
+        receive(mut c.stream,mut header[n..5],start)?
+        let bytes=Vec.filled<u8>(frame_size(header)?,0)
+        receive(mut c.stream,mut bytes,start)?
+        let raw=std.text.from_utf8(bytes)?
+        activity_event(mut c.activity,std.json.Cursor.new(raw))?
+        if std.sys.Clock.now()-start>10000000 {break}
+    }
+}

@@ -1,0 +1,211 @@
+namespace shell_desktop
+
+priv fn tray_thread(id:str,status:str) -> state.Thread {
+    state.Thread {id:id.clone(),project:"p",project_name:"Repo",title:"Same",status:status.clone(),
+        provider:"",presentation:"gui",attention:"none",updated:id.clone(),raw:"{}"}
+}
+
+test "desktop tray groups active threads, orders newest first and nests overflow by section" {
+    let w=state.Workspace {}
+    for status in ["working","idle"] {
+        for i in 1..6 {w.threads.push(tray_thread("$status-$i",status))}
+    }
+    let finished=tray_thread("done","finished")
+    finished.worktree_branch="dev"
+    w.threads.push(move finished)
+    w.threads.push(tray_thread("ask","needs_reply"))
+    w.threads.push(tray_thread("approve","needs_approval"))
+    let hidden=tray_thread("hidden","finished")
+    hidden.archived=true
+    w.threads.push(hidden.clone())
+    hidden.archived=false
+    hidden.done=true
+    w.threads.push(move hidden)
+    let menu=tray_model(w,true,"Ctrl+Alt+Space",true)
+    assert menu.attention==["done","ask","approve"] && menu.working==5
+    assert menu.rows[0].label=="Needs attention" && menu.rows[0].kind==1
+    assert menu.rows[4].label=="Unread" && menu.rows[5].label=="Same — dev"
+    assert menu.rows[7].label=="Working" && menu.rows[8].thread=="working-5"
+    assert menu.rows[11].label=="More" && menu.rows[12].kind==4
+    assert menu.rows[15].label=="Recent" && menu.rows[16].thread=="idle-5"
+    assert menu.rows[19].kind==3 && menu.rows[20].thread=="idle-2"
+    assert menu.rows[22].kind==2 && menu.rows[23].label=="New Task (Ctrl+Alt+Space)"
+    assert menu.rows[25].label=="Open Poracode Nightly" && menu.rows[27].action==TRAY_EXIT
+    assert tray_model(w,true,"Ctrl+Alt+Space",true).rows==menu.rows
+    assert tray_model(w,true,"",true).rows!=menu.rows
+    let offline=tray_model(w,false,"",false)
+    assert offline.rows.len()==5 && offline.rows[0].label=="New Task" && offline.rows[2].label=="Open Poracode"
+    assert offline.attention.is_empty()
+}
+
+test "desktop tray limits UTF-16 labels without splitting a grapheme or injecting controls" {
+    let raw="012345678901234567890123456789012345678901234567890123456789"
+    assert protocol.utf16_len(tray_label(raw,""))==48
+    let label=tray_label(raw,raw)
+    assert protocol.utf16_len(label)==72 && label.ends_with("0123456789012345678901234567890…")
+    let (name,n)=tray_text("xy🌱z",4)
+    assert name=="xy…" && n==3
+    assert tray_label("one\tline","b\nc")=="one line — b c"
+}
+
+test "desktop tray coalesces changes and invalidates immediately on reconnect" {
+    let t=Tray {owned:true,generation:1}
+    let c=state.Connection.new()
+    tray_schedule(mut t,c,"",100)
+    assert t.due==0
+    tray_schedule(mut t,c,"Ctrl+Space",101)
+    assert t.due==126
+    c.workspace.seq+=1
+    tray_schedule(mut t,c,"",110)
+    assert t.due==126
+    c.epoch+=1
+    tray_schedule(mut t,c,"",111)
+    assert t.due==111
+    let delegated=Tray {}
+    tray_schedule(mut delegated,c,"",111)
+    assert delegated.due==0
+}
+
+test "desktop tray thread tickets survive reorder but never cross host reconnect or managed ownership" {
+    let m=provide {std.sys.Host} {ui_app.prepared_composer_model(.Desktop,true)?}
+    let id=m.connection.workspace.threads[0].id.clone()
+    let t=Tray {owned:true,generation:2,epoch:m.connection.epoch,socket:m.connection.socket,live:true}
+    t.menu.rows.push(TrayRow {action:TRAY_THREAD,thread:id.clone()})
+    assert tray_activate(t,mut m,1,0)==0 && tray_activate(t,mut m,2,1)==0
+    t.socket+=1
+    assert tray_activate(t,mut m,2,0)==0
+    t.socket=m.connection.socket
+    t.owned=false
+    assert tray_activate(t,mut m,2,0)==0
+    t.owned=true
+    m.connection.workspace.threads.reverse()
+    assert tray_activate(t,mut m,2,0)==TRAY_SHOW
+    assert m.connection.timeline.thread==id && m.page==.Conversation
+}
+
+test "desktop tray badges alert only on a newly waiting thread even at constant count" {
+    assert !tray_new_attention(["a","b"],["b","a"])
+    assert !tray_new_attention(["a","b"],["a"])
+    assert tray_new_attention(["a"],["b"])
+    assert !tray_new_attention(["a"],[])
+}
+
+test "desktop tray live system appearance respects explicit choices" {
+    let m=ui_app.new(.Desktop,true)
+    m.appearance.mode="system"
+    assert !desktop_theme(mut m,0)
+    assert desktop_theme(mut m,1) && !m.theme.is_dark()
+    assert !desktop_theme(mut m,1)
+    assert desktop_theme(mut m,2) && m.theme.is_dark()
+    m.appearance.mode="dark"
+    assert !desktop_theme(mut m,1) && !m.appearance_ui.system_dark && m.theme.is_dark()
+    m.appearance.mode="light"
+    m.apply_theme()
+    assert !desktop_theme(mut m,2) && !m.theme.is_dark() && m.appearance_ui.system_dark
+}
+
+test "desktop tray private policy toggles two independent sleep assertions and login is idempotent" {
+    let p=desktop_policy(r#"{"launchAtStartup":true,"startMinimized":true,"closeToTray":false,"preventSleepWhen":["working"],"preventScreenLockWhen":["computer-use"]}"#)
+    assert !p.close_to_tray && p.minimized && p.login==.Some(true)
+    assert sleep_mask(p.sleep,KeepAwakeActivity {})==0
+    assert sleep_mask(p.sleep,KeepAwakeActivity {working_thread_count:1})==1
+    assert sleep_mask(p.sleep,KeepAwakeActivity {computer_use_active:true})==2
+    assert sleep_mask(p.sleep,KeepAwakeActivity {working_thread_count:2,computer_use_active:true})==3
+    let applied:Option<bool>=.None
+    let writes:Vec<bool>=[]
+    assert !login_sync(mut applied,p.login,false,{value=>writes.push(value);true})
+    assert !login_sync(mut applied,desktop_policy("{}").login,true,{value=>writes.push(value);true})
+    assert writes.is_empty()
+    assert !login_sync(mut applied,p.login,true,{value=>writes.push(value);false})
+    assert applied.is_none()
+    assert login_sync(mut applied,p.login,true,{value=>writes.push(value);true})
+    assert !login_sync(mut applied,p.login,true,{value=>writes.push(value);true})
+    assert login_sync(mut applied,.Some(false),true,{value=>writes.push(value);true})
+    assert writes==[true,true,false]
+}
+
+test "desktop tray startup and focus links are never executed or sent to the host" {
+    assert desktop_args(["--startup","poracode://thread/one","--scene","pair"])==["--scene","pair"]
+    assert !desktop_link("https://example.test") && !desktop_link("poracode://bad\narg")
+    assert !desktop_link("poracode:bad") && desktop_link("PORACODE://open")
+    assert open_document("/tmp/report.PDF") && !open_document("/tmp/report.pdf.exe")
+}
+
+test "desktop tray restores v1 geometry inside a smaller monitor and rejects incompatible snapshots" {
+    assert saved_bounds("").is_none() && saved_bounds(r#"{"x":42,"height":-1}"#).is_none()
+    let before=WindowRect {x:7000,y:500,width:1440,height:900}
+    let .Some(r)=saved_bounds(std.json.encode(before)) else {assert false;return}
+    assert clamp_bounds(r,ui.Rect.new(-1100.0,20.0,1100.0,700.0))==WindowRect {x: -1100,y:20,width:1100,height:700}
+}
+
+test "desktop tray edit bridge uses logical pointer coordinates and reversed Unicode selection" {
+    let ev=ui.engine.HostEvent {kind:ui.engine.EV_DOWN,mods:65536,a:1600,b:800,t_ns:0}
+    assert edit_point(ev)==.Some((100.0f32,50.0f32))
+    ev.mods=0
+    assert edit_point(ev).is_none()
+    let candidate=native_edit_candidate("x🌱y",ui.doc.Selection {anchor:5,caret:1},"k",false)
+    assert candidate.start==1 && candidate.end==3 && candidate.direction=="backward"
+    let m=ui_app.new(.Desktop,false)
+    m.notices.focused=true
+    m.terminal_hub.menu_tab="tab"
+    desktop_blur(mut m)
+    assert !m.notices.focused && m.terminal_hub.menu_tab.is_empty()
+}
+
+test "desktop tray private stream joins computer-use sessions to working threads and clears on restart" {
+    let a=DesktopActivity {}
+    let version=BACKEND_HOST_PROTOCOL_VERSION
+    activity_event(mut a,std.json.Cursor.new("{\"version\":$version,\"kind\":\"native-thread-activity\",\"changes\":[{\"threadId\":\"one\",\"active\":true}]}"))?
+    assert native_activity(a).working_thread_count==1 && !native_activity(a).computer_use_active
+    let event="{\"version\":$version,\"kind\":\"native-event\",\"event\":{\"type\":\"computer-use-activity\",\"event\":{\"kind\":\"session\",\"active\":true,\"threadId\":\"one\"}}}"
+    activity_event(mut a,std.json.Cursor.new(event.replace("one","two")))?
+    assert !native_activity(a).computer_use_active
+    activity_event(mut a,std.json.Cursor.new(event))?
+    assert native_activity(a).computer_use_active
+    activity_event(mut a,std.json.Cursor.new(event.replace("true","false")))?
+    assert !native_activity(a).computer_use_active
+    activity_event(mut a,std.json.Cursor.new("{\"version\":$version,\"kind\":\"supervisor-reset\"}"))?
+    assert a.refresh && native_activity(a)==KeepAwakeActivity {}
+}
+
+test "desktop tray headless window hides only with a live restore path and Exit bypasses close" {
+    provide {ui.WindowHost,Installation} {
+        let sh=ui.Window.headless(.Dark)
+        let m=ui_app.new(.Desktop,true)
+        let t=Tray {owned:true,generation:4}
+        let batch=[ui.engine.HostEvent {kind:ui.engine.EV_QUIT,mods:0,a:0,b:0,t_ns:0}]
+        assert !tray_events(mut t,mut m,mut sh,batch,false) && !t.hidden
+        t.available=true
+        t.policy.close_to_tray=false
+        assert !tray_events(mut t,mut m,mut sh,batch,false) && !t.hidden
+        t.policy.close_to_tray=true
+        assert tray_events(mut t,mut m,mut sh,batch,false) && t.hidden && !m.notices.focused
+        batch[0].mods=ui.QUIT_APP
+        assert !tray_events(mut t,mut m,mut sh,batch,false)
+        t.menu.rows.push(TrayRow {action:TRAY_EXIT})
+        batch[0]=ui.engine.HostEvent {kind:TRAY_EVENT,mods:0,a:0,b:4,t_ns:0}
+        assert !tray_events(mut t,mut m,mut sh,batch,true)
+        t.owned=false
+        assert tray_events(mut t,mut m,mut sh,batch,true)
+        sh.close()
+    }
+}
+
+test "desktop tray delegated shortcut recording never registers or rejects the Electron binding" {
+    let model=ui_app.for_platform(.Desktop,true,"win32")
+    model.key_store=state.key_catalog_store_loaded("keybindings.json",model.keys.file)
+    let host=KeybindingsHost {external:true}
+    let hotkeys=QuickKeys {}
+    model.shortcut_settings_enter()
+    let cmds=ui.Cmds.new<ui_app.Msg>()
+    let .Some(row)=protocol.key_catalog_find(model.shortcut_settings.all_rows,"quick-composer.toggle") else {
+        assert false
+        return
+    }
+    model.shortcut_settings_action(.StartReplace {row_id:row.id.clone(),binding_index:0},mut cmds)
+    let _=keybindings_pump(mut host,mut hotkeys,mut model) {_add,_id,_key=>assert false;false}
+    model.shortcut_settings_action(.CaptureKey {key:.Char(107),mods:ui.Mods {cmd:true,shift:true}},mut cmds)
+    model.shortcut_settings_action(.Commit,mut cmds)
+    let saved=keybindings_pump(mut host,mut hotkeys,mut model) {_add,_id,_key=>assert false;false}
+    assert saved.write.is_some() && hotkeys.active.is_empty() && model.quick_hotkeys==0
+}

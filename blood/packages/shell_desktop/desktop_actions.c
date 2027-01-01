@@ -9,6 +9,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <wchar.h>
 
 static int native_path(wchar_t *out, const uint8_t *input, size_t n) {
@@ -99,4 +100,22 @@ uint32_t pc_launch_local(const uint8_t *program, size_t pn, const uint8_t *targe
     free(exe);
     free(path);
     return ok;
+}
+
+// Only the explicit local --open-path action reaches this function. Blood
+// validates the normalized absolute path, file type and document extension.
+uint32_t pc_open_path(const uint8_t *input, size_t n) {
+#ifdef _WIN32
+    wchar_t path[32768];
+    return native_path(path,input,n) &&
+        (INT_PTR)ShellExecuteW(NULL,L"open",path,NULL,NULL,SW_SHOWNORMAL)>32;
+#else
+    char path[32768];
+    if (!native_path(path,input,n)) return 0;
+#ifdef __APPLE__
+    return launch("/usr/bin/open",path,0);
+#else
+    return launch("/usr/bin/xdg-open",path,0);
+#endif
+#endif
 }

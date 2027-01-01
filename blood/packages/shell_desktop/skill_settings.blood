@@ -31,7 +31,7 @@ priv fn skill_request(job:ui_app.SkillDeviceJob) -> str fails {std.json.Bad,prot
     "{\"name\":\"memoryCommand\",\"payload\":${job.payload}}"
 }
 
-priv fn skill_command(control:std.sync.Mutex<Option<transport_native.Stream>>,job:ui_app.SkillDeviceJob) -> Delivery
+priv fn skill_command(control:std.sync.Mutex<Option<DesktopChannel>>,job:ui_app.SkillDeviceJob) -> Delivery
     needs {transport_native.Network,std.sys.Clock} {
     let rejected=Delivery {epoch:job.epoch,serial:job.id,skill_command:true,status:503}
     let command:Option<str>=try skill_request(job)
@@ -40,7 +40,7 @@ priv fn skill_command(control:std.sync.Mutex<Option<transport_native.Stream>>,jo
         let .Some(channel)=socket.take() else {return rejected.clone()}
         let result:Option<str>=try request(mut channel,"skill-settings-${job.id}","call-database",body)
         match std.mem.replace(mut socket,.Some(move channel)) {
-            .Some(stale)=>transport_native.Stream.close(move stale)
+            .Some(stale)=>close_channel(move stale)
             .None=>()
         }
         let .Some(data)=result else {return rejected.clone()}
