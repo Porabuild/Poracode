@@ -1,8 +1,8 @@
 diff --git a/packages/tui/src/mini/footer.permission.tsx b/packages/tui/src/mini/footer.permission.tsx
-index 235aa5a..bd5e1b1 100644
+index 1741b59..9a5c6a1 100644
 --- a/packages/tui/src/mini/footer.permission.tsx
 +++ b/packages/tui/src/mini/footer.permission.tsx
-@@ -111,7 +111,7 @@ export function RejectField(props: {
+@@ -112,7 +112,7 @@ export function RejectField(props: {
        minHeight={1}
        maxHeight={3}
        wrapMode="word"
@@ -11,7 +11,7 @@ index 235aa5a..bd5e1b1 100644
        placeholderColor={props.theme.muted}
        textColor={props.theme.formfieldText}
        focusedTextColor={props.theme.formfieldFocusedText}
-@@ -323,7 +323,7 @@ export function RunPermissionBody(props: {
+@@ -324,7 +324,7 @@ export function RunPermissionBody(props: {
            {title()}
          </text>
          <Show when={!compact() && stage() === "reject"}>

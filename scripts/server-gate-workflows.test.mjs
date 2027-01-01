@@ -166,7 +166,7 @@ void test("Windows setup excludes the actual npm cache and canonical temp before
   );
   const steps = action.runs.steps;
   const defenderIndex = steps.findIndex(
-    (step) => step.name === "Exclude build folders from Defender scanning (Windows)",
+    (step) => step.uses === "./.github/actions/windows-defender-exclusions",
   );
   const setupNodeIndex = steps.findIndex((step) => step.uses?.startsWith("actions/setup-node@"));
   const cacheIndexes = steps.flatMap((step, index) =>
@@ -178,7 +178,19 @@ void test("Windows setup excludes the actual npm cache and canonical temp before
   assert.ok(defenderIndex > setupNodeIndex, "npm must be available before locating its cache");
   for (const cacheIndex of cacheIndexes)
     assert.ok(defenderIndex < cacheIndex, "exclusions must precede every cache restore");
-  const defender = steps[defenderIndex];
+  assert.equal(steps[defenderIndex].with["node-caches"], "true");
+  const shared = parse(
+    await readFile(
+      new URL("../.github/actions/windows-defender-exclusions/action.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  assert.equal(shared.inputs["node-caches"].default, "false");
+  const [defender] = shared.runs.steps;
+  assert.equal(defender.if, "runner.os == 'Windows'");
+  assert.equal(defender.env.NODE_CACHES, "${{ inputs.node-caches }}");
+  assert.match(defender.run, /if \(\$env:NODE_CACHES -eq 'true'\) \{\s+\$npmCache/u);
+  assert.match(defender.run, /Add-MpPreference -ExclusionPath \$paths/u);
   assert.match(defender.run, /\$npmCache = \(& npm config get cache\)\.Trim\(\)/u);
   assert.match(defender.run, /Join-Path \$env:LOCALAPPDATA 'Temp'/u);
   assert.match(defender.run, /\$npmCache,/u);
@@ -1793,6 +1805,42 @@ void test("only fully superseded Rust dependency generations are pruned", () => 
   ].map((extra, i) => ({ ...previous, id: i + 3, ...extra }));
   assert.deepEqual(supersededRustCaches([latest, ...keep, previous]), [previous]);
   assert.deepEqual(supersededRustCaches([previous, { ...latest, size_in_bytes: 0 }]), []);
+});
+
+void test("Blood pruning follows the configured job and shared cache keys", async () => {
+  const jobs = (await readWorkflow("_blood-helpers.yml")).jobs;
+  const old = [];
+  const current = [];
+  for (const [job, os, arch] of [
+    ["helpers", "Linux", "arm64"],
+    ["helpers", "Linux", "x64"],
+    ["helpers", "Darwin", "arm64"],
+    ["windows_helpers", "Windows_NT", "x64"],
+    ["windows_writer", "Windows_NT", "x64"],
+  ]) {
+    const cache = jobs[job].steps.find((step) => step.id === "rust-cache").with;
+    const prefix = [cache["prefix-key"], cache["shared-key"] ?? job, os, arch, "40524fec"].join(
+      "-",
+    );
+    const entry = {
+      ref: "refs/heads/master",
+      version: "format",
+      size_in_bytes: 123,
+      id: old.length + 1,
+      key: prefix + "-3e757b65",
+      created_at: "2026-12-21T20:00:00Z",
+      last_accessed_at: "2026-12-22T11:48:00Z",
+    };
+    old.push(entry);
+    current.push({
+      ...entry,
+      id: entry.id + 10,
+      key: prefix + "-994680aa",
+      created_at: "2026-12-22T12:13:00Z",
+    });
+  }
+  assert.deepEqual(supersededRustCaches(old), []);
+  assert.deepEqual(supersededRustCaches([...old, ...current]), old);
 });
 
 void test("CI caches write only on master, destroyed/doomed merge groups cancel fast, and Android uses Google Maven mirror", async () => {

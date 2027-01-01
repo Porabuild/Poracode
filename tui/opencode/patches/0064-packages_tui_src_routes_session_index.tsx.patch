@@ -1,0 +1,385 @@
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index f175fcb..1da4d9f 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -21,7 +21,7 @@ import { useData } from "../../context/data"
+ import { SplitBorder } from "../../ui/border"
+ import { useSessionLinks } from "../../ui/session-link"
+ import { useInlineMath } from "../../ui/inline-math"
+-import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
++import { useIsPoracode, useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
+ import { Spinner, SPINNER_FRAMES } from "../../component/spinner"
+ import { PatchDiff } from "../../component/patch-diff"
+ import { useTheme, useThemes } from "../../context/theme"
+@@ -76,7 +76,6 @@ import { TodoItem } from "../../component/todo-item"
+ import { DialogImagePreview } from "../../component/dialog-image-preview"
+ import { createMediaSource } from "../../component/media-source"
+ import { statusLabel } from "../../component/dialog-workspace-file-changes"
+-import { DialogMessage } from "./dialog-message"
+ import { DialogFork } from "./dialog-fork"
+ import { DialogTimeline } from "./dialog-timeline"
+ import { DialogGoUpsell } from "../../component/dialog-go-upsell"
+@@ -100,6 +99,7 @@ import { PermissionPrompt } from "./permission"
+ import { FormPrompt } from "./form"
+ import { DialogExportOptions } from "../../ui/dialog-export-options"
+ import { DialogExportResult } from "../../ui/dialog-export-result"
++import { tint } from "../../theme/color"
+ import { useCompactionFoldExperiment, useConfig, useNewDesigns, useSessionFindExperiment } from "../../config"
+ import { useRichMedia } from "../../config/flag"
+ import { useMedia } from "../../context/media"
+@@ -129,6 +129,7 @@ import {
+ } from "./rows"
+ import { switchLabel } from "../../util/model"
+ import { findMessageBoundary, messageNavigationSlack } from "./message-navigation"
++import { stickyPromptID } from "./sticky-prompt"
+ import { stringWidth } from "../../util/string-width"
+ import { useArgs } from "../../context/args"
+ import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
+@@ -155,6 +156,7 @@ import { SessionGroupView, type ToolRef } from "./group-view"
+ import { createSessionGallery, galleryMessages, inPart } from "./gallery"
+ import { useEntryAnchor } from "./anchor-view"
+ import { containsAnchor, createTimelineAnchors, groupID } from "./anchors"
++import { TranscriptRowSlot, useMessageActions } from "./transcript-slot"
+ import { rowsAfter, rowsBefore, rowWeight } from "./mount-budget"
+ import { findMatches, findParts, findPattern, sameFindMatch, type FindMatch } from "./find"
+ import { FindBar, FindText, useFindHighlight } from "./find-view"
+@@ -240,7 +242,13 @@ export function Session(props: {
+   if (!embedded()) {
+     createEffect(() => {
+       const title = Locale.truncate(session()?.title ?? "", 50)
+-      epilogue.session({ title, sessionID: session()?.id })
++      // poracode: follow the live width and carry the theme's dot and shadow colours.
++      epilogue.session({
++        title,
++        sessionID: session()?.id,
++        width: dimensions().width,
++        colors: { brand: theme.text.brand, shadow: tint(theme.background.base, theme.text.base, 0.25) },
++      })
+     })
+     onCleanup(() => epilogue.session())
+   }
+@@ -525,6 +533,8 @@ export function Session(props: {
+     firstJump()?.()
+     if (!scroll || scroll.isDestroyed) return
+     scroll.verticalScrollBar.off("change", updateAwayFromBottom)
++    scroll.verticalScrollBar.off("change", updateStickyPrompt)
++    scroll.content.off("resize", updateStickyPrompt)
+     scroll.content.off("resize", contentResized)
+     saveScrollAnchor(true)
+   })
+@@ -573,6 +583,10 @@ export function Session(props: {
+   )
+   const visibleEnd = createMemo(() => Math.max(hidden(), Math.min(visibleRowsEnd() ?? rows.length, rows.length)))
+   const visibleRows = createMemo(() => rows.slice(hidden(), visibleEnd()))
++  // poracode: the transcript tail, ignoring turn footers; plugin rows keep it open while it grows.
++  const liveRow = createMemo(() =>
++    rows.findLastIndex((row) => row.type !== "assistant-footer" && row.type !== "turn-usage"),
++  )
+   const prependHistory = createHistoryPrepend({
+     sessionID: () => currentSessionID(),
+     more: hasMoreHistory,
+@@ -816,7 +830,9 @@ export function Session(props: {
+     { initial: {} },
+   )
+   const handledLimits = new Set<string>()
+-  if (!embedded()) useUsageAlerts(currentSessionID)
++  // poracode: account limits and provider setup belong to the host.
++  const poracode = useIsPoracode()
++  if (!poracode && !embedded()) useUsageAlerts(currentSessionID)
+   let sessionDisposed = false
+   onCleanup(() => {
+     sessionDisposed = true
+@@ -857,7 +873,7 @@ export function Session(props: {
+       const current = prompt()
+       if (!empty(current) || current.mode !== "normal") return
+       if (restored) current.set(restored)
+-      if (type !== "provider.free-limit" || dialog.stack.length > 0) return
++      if (poracode || type !== "provider.free-limit" || dialog.stack.length > 0) return
+       if (goUpsell.dontShow || goUpsellMemory.dontShow) return
+       const now = Date.now()
+       const seen = Math.max(goUpsell.lastSeenAt ?? 0, goUpsellMemory.lastSeenAt ?? 0)
+@@ -1070,6 +1086,41 @@ export function Session(props: {
+       alignMessage(messageID, Math.max(0, y - (message?.type === "assistant" ? 1 : 0)))
+     })
+ 
++  // poracode: the prompt whose rows have scrolled out of view, for the
++  // session.transcript.top slot. Anchor y values are screen-absolute and
++  // move with the scroll, so recompute once layout settles.
++  const [stickyPrompt, setStickyPrompt] = createSignal<string>()
++  const updateStickyPrompt = () =>
++    afterLayout(() => {
++      if (!scroll || scroll.isDestroyed) return setStickyPrompt(undefined)
++      const bounds = new Map<string, { y: number; height: number }>()
++      for (const anchor of anchors.list()) {
++        if (anchor.target.type !== "part") continue
++        const id = anchor.target.ref.messageID
++        const y = anchor.node.y
++        const bottom = y + anchor.node.height
++        const current = bounds.get(id)
++        if (!current) {
++          bounds.set(id, { y, height: anchor.node.height })
++        } else {
++          const top = Math.min(current.y, y)
++          bounds.set(id, { y: top, height: Math.max(current.y + current.height, bottom) - top })
++        }
++      }
++      setStickyPrompt(
++        stickyPromptID({
++          scrollTop: scroll.scrollTop,
++          viewportY: scroll.viewport.y,
++          positions: anchors.messagePositions(),
++          anchorFor: (id) => bounds.get(id),
++          messages: messages(),
++        }),
++      )
++    })
++  createEffect(() => {
++    messages()
++    updateStickyPrompt()
++  })
+   // Find, like the web app's: plain case-insensitive text over the loaded prompts and assistant
+   // text. A new query selects the first match; a selected match that goes away falls back to it.
+   const findEnabled = useSessionFindExperiment()
+@@ -1877,12 +1928,23 @@ export function Session(props: {
+   const terminalWidth = createMemo(() => dimensions().width)
+   const terminalHeight = createMemo(() => dimensions().height)
+ 
++  const setDisclosure = (key: string, expanded: boolean, anchor: Renderable | null | undefined, ending: boolean) => {
++    // poracode: match the host's disclosure anchoring, including partially visible headers.
++    if (anchor && anchor.y < scroll.viewport.y) scroll.scrollChildIntoView(anchor, { align: "start" })
++    else if (anchor && !(ending && !isAwayFromBottom())) afterLayout(scroll.anchor(anchor))
++    sessionTabs.setGroupExpanded(sessionID, key, expanded)
++    afterLayout(updateAwayFromBottom)
++  }
++
+   return (
+     <context.Provider
+       value={{
+         anchors,
+         groupExpanded,
+         setGroupExpanded,
++        // poracode: plugin rows keep disclosure in the same per-session store.
++        savedDisclosure: (key) => sessionTabs.groupExpanded(sessionID, key),
++        setDisclosure,
+         get width() {
+           return contentWidth()
+         },
+@@ -2091,6 +2153,8 @@ export function Session(props: {
+                   scroll = r
+                   props.scrollRef?.(r)
+                   scroll.verticalScrollBar.on("change", updateAwayFromBottom)
++                  scroll.verticalScrollBar.on("change", updateStickyPrompt)
++                  scroll.content.on("resize", updateStickyPrompt)
+                   scroll.content.on("resize", contentResized)
+                 }}
+                 viewportOptions={{
+@@ -2123,6 +2187,7 @@ export function Session(props: {
+                       row={row}
+                       message={(messageID) => data.session.message.get(currentSessionID(), messageID)}
+                       boundaryID={boundaries()[index() + hidden()]}
++                      live={index() + hidden() === liveRow()}
+                     />
+                   )}
+                 </For>
+@@ -2137,6 +2202,22 @@ export function Session(props: {
+                   {(height) => <box id={slackID} height={height()} flexShrink={0} />}
+                 </Show>
+               </scrollbox>
++              {/* poracode: pinned prompt header while its rows are scrolled out of view. */}
++              <box position="absolute" top={0} left={0} width="100%" zIndex={1}>
++                <Slot
++                  path="session.transcript.top"
++                  input={{
++                    sessionID: currentSessionID(),
++                    get messageID() {
++                      return stickyPrompt()
++                    },
++                    get width() {
++                      return contentWidth()
++                    },
++                    jump: (messageID: string) => jumpToMessage(messageID),
++                  }}
++                />
++              </box>
+             </box>
+             <box height={1} flexShrink={0} flexDirection="row" justifyContent="flex-end">
+               <Show when={firstJump()}>
+@@ -2271,33 +2352,49 @@ type SessionRowViewProps = {
+   row: SessionRow
+   message: (messageID: string) => SessionMessageInfo | undefined
+   boundaryID?: string
++  live?: boolean
+ }
+ 
+ function SessionRowView(props: SessionRowViewProps) {
+   const data = useData()
+   const [target, setTarget] = createSignal<BoxRenderable>()
++  const [hidden, setHidden] = createSignal(false)
+   useEntryAnchor({
+     entry: () => (props.row.type === "group" ? undefined : props.row),
+     node: target,
+   })
+   return (
+-    <box ref={setTarget} id={sessionRowID(props.row, props.boundaryID)} marginTop={1} flexShrink={0}>
+-      <Switch>
+-        <Match when={props.row.type === "group" ? props.row : undefined}>
+-          {(row) => (
+-            <SessionGroupView
+-              row={row()}
+-              message={props.message}
+-              entry={(entry, images) => <SessionEntryView row={entry} message={props.message} images={images} />}
+-              images={(tools) => <ToolImages tools={tools()} />}
+-              running={(sessionID) => data.session.status(sessionID) === "running"}
+-            />
+-          )}
+-        </Match>
+-        <Match when={props.row.type !== "group" ? props.row : undefined}>
+-          {(row) => <SessionEntryView row={row()} message={props.message} />}
+-        </Match>
+-      </Switch>
++    <box
++      ref={setTarget}
++      id={sessionRowID(props.row, props.boundaryID)}
++      marginTop={hidden() ? 0 : 1}
++      flexShrink={0}
++    >
++      {/* poracode: rows publish the session.transcript.row slot. */}
++      <TranscriptRowSlot
++        row={props.row}
++        live={props.live === true}
++        hide={setHidden}
++        entry={(entry) => <SessionEntryView row={entry} message={props.message} />}
++        render={() => (
++          <Switch>
++            <Match when={props.row.type === "group" ? props.row : undefined}>
++              {(row) => (
++                <SessionGroupView
++                  row={row()}
++                  message={props.message}
++                  entry={(entry, images) => <SessionEntryView row={entry} message={props.message} images={images} />}
++                  images={(tools) => <ToolImages tools={tools()} />}
++                  running={(sessionID) => data.session.status(sessionID) === "running"}
++                />
++              )}
++            </Match>
++            <Match when={props.row.type !== "group" ? props.row : undefined}>
++              {(row) => <SessionEntryView row={row()} message={props.message} />}
++            </Match>
++          </Switch>
++        )}
++      />
+     </box>
+   )
+ }
+@@ -2658,7 +2755,8 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
+   const duration = createMemo(() => SessionTurn.duration(messages(), props.message, turn()))
+   const tokensPerSecond = createMemo(() => SessionTurn.tokensPerSecond(messages(), props.message, turn()))
+   const interrupted = createMemo(() => props.message.error?.message === "Step interrupted")
+-  const freeLimit = createMemo(() => props.message.error?.type === "provider.free-limit")
++  const poracode = useIsPoracode()
++  const freeLimit = createMemo(() => !poracode && props.message.error?.type === "provider.free-limit")
+   const limitNotice = useLimitNotice(() => props.message)
+   return (
+     <>
+@@ -2673,7 +2771,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
+           <Match when={freeLimit()}>
+             <FreeLimitNotice />
+           </Match>
+-          <Match when={limitNotice()}>{(notice) => <UsageLimitNotice notice={notice()} />}</Match>
++          <Match when={!poracode && limitNotice()}>{(notice) => <UsageLimitNotice notice={notice()} />}</Match>
+         </Switch>
+       </Show>
+       <AssistantRetry retry={props.message.retry} />
+@@ -3044,32 +3142,22 @@ function ShellMessage(props: { message: Extract<SessionMessageInfo, { type: "she
+ 
+ function UserMessage(props: { message: SessionMessageUser }) {
+   const ctx = use()
+-  const newDesigns = useNewDesigns()
++  const renderer = useRenderer()
+   const richMedia = useRichMedia()
+   const data = useData()
+   const local = useLocal()
+   // Opted-in reads leave stored files as `media:` refs, a PromptAttachment variant the generated message type omits.
+   const files = createMemo(() => deduplicateVisibleImages<PromptAttachment>(props.message.files ?? []))
+   const skills = createMemo(() => props.message.skills ?? [])
+-  const images = createMemo(() =>
+-    files().flatMap((file) =>
+-      file.mime.startsWith("image/")
+-        ? [{ uri: "uri" in file ? file.uri : `data:${file.mime};base64,${file.data}` }]
+-        : [],
+-    ),
+-  )
++  const images = createMemo(() => userMessageImages(props.message))
+   const themes = useThemes()
+   const theme = useTheme()
+   const mode = themes.mode
+   const [hover, setHover] = createSignal(false)
+   const color = createMemo(() => local.agent.color(data.session.get(ctx.sessionID)?.agent ?? "build"))
+   const delivery = createMemo(() => ctx.pendingDelivery(props.message.id))
+-  const dialog = useDialog()
+-  const renderer = useRenderer()
+-
+-  const updatePendingSteer = async (action: "queue" | "cancel") => {
+-    if (await ctx.mutatePending(action, props.message.id)) dialog.clear()
+-  }
++  // poracode: shared with plugin-rendered user messages.
++  const openActions = useMessageActions()
+ 
+   return (
+     <Show when={props.message.text.trim() || files().length || skills().length}>
+@@ -3090,28 +3178,7 @@ function UserMessage(props: { message: SessionMessageUser }) {
+             setHover(false)
+           }}
+           onMouseUp={(event) => {
+-            if (renderer.getSelection()?.getSelectedText()) return
+-            // The app opens the clicked link.
+-            if (clickedLink(renderer, event)) return
+-            if (delivery() === "steer") {
+-              dialog.replace(() => (
+-                <DialogSelect
+-                  title="Pending steer"
+-                  renderFilter={!newDesigns()}
+-                  options={[
+-                    { title: "Move to queue", value: "queue" as const },
+-                    { title: "Delete", value: "cancel" as const },
+-                  ]}
+-                  onSelect={(option) => {
+-                    void updatePendingSteer(option.value)
+-                  }}
+-                />
+-              ))
+-              return
+-            }
+-            // The dialog outlives this row, whose props go stale when a resync drops the message.
+-            const messageID = props.message.id
+-            dialog.replace(() => <DialogMessage messageID={messageID} sessionID={ctx.sessionID} />)
++            if (!clickedLink(renderer, event)) openActions(props.message.id)
+           }}
+           paddingTop={1}
+           paddingBottom={1}
+@@ -3343,6 +3410,15 @@ function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string;
+   ]
+ }
+ 
++// poracode: shared with plugin-rendered user messages.
++export function userMessageImages(message: SessionMessageUser) {
++  return deduplicateVisibleImages<PromptAttachment>(message.files ?? []).flatMap((file) =>
++    file.mime.startsWith("image/")
++      ? [{ uri: "uri" in file ? file.uri : `data:${file.mime};base64,${file.data}` }]
++      : [],
++  )
++}
++
+ function ToolImages(props: { tools: readonly ToolRef[] }) {
+   const richMedia = useRichMedia()
+   const images = createMemo(() => props.tools.flatMap((tool) => inlineToolImages(tool.part)))
+@@ -3355,7 +3431,8 @@ function ToolImages(props: { tools: readonly ToolRef[] }) {
+   )
+ }
+ 
+-function SessionImages(props: { images: readonly { uri: string }[]; paddingLeft?: number }) {
++// poracode: shared with plugin-rendered user messages.
++export function SessionImages(props: { images: readonly { uri: string }[]; paddingLeft?: number }) {
+   const ctx = use()
+   const dialog = useDialog()
+   const images = createMemo(() => (ctx.config.session?.image_preview ? props.images : []))

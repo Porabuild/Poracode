@@ -99,6 +99,7 @@ export interface ChromiumImportServiceOptions {
   dpapiDecrypt?: DpapiDecryptor;
   databaseFactory?: BrowserImportDatabaseFactory;
   hostDbWriterBinary?: string;
+  resolveWriter?: () => string | undefined;
 }
 
 interface DiscoveredSource {
@@ -158,7 +159,7 @@ export class ChromiumImportService {
   private readonly platform: NodeJS.Platform;
   private readonly dpapiDecrypt: DpapiDecryptor;
   private readonly databaseFactory: BrowserImportDatabaseFactory | undefined;
-  private readonly hostDbWriterBinary: string | undefined;
+  private readonly resolveWriter: () => string | undefined;
 
   constructor(
     private readonly session: BrowserImportCookieSession,
@@ -175,7 +176,7 @@ export class ChromiumImportService {
     this.platform = options.platform ?? process.platform;
     this.dpapiDecrypt = options.dpapiDecrypt ?? decryptDpapiWithPowerShell;
     this.databaseFactory = options.databaseFactory;
-    this.hostDbWriterBinary = options.hostDbWriterBinary;
+    this.resolveWriter = options.resolveWriter ?? (() => options.hostDbWriterBinary);
   }
 
   async listSources(): Promise<BrowserImportSourceInfo[]> {
@@ -560,7 +561,7 @@ export class ChromiumImportService {
   }
 
   private resolveWriterBinary(): string {
-    const binary = this.hostDbWriterBinary ?? tryResolveHostDbWriterBinary();
+    const binary = this.resolveWriter() ?? tryResolveHostDbWriterBinary();
     if (!binary) {
       throw new Error("Missing poracode-hostdb-writer binary for Chromium import.");
     }

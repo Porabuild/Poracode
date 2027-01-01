@@ -1,3 +1,4 @@
+import { mergeBloodFrontendRuntime } from "@/shared/experimentalRuntime";
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import {
@@ -15,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bloodFrontendBinaryName, type BloodFrontendTarget } from "@/shared/bloodFrontend";
 import {
   DesktopBloodFrontend,
-  mergeBloodFrontendRuntime,
+  electronFrontendStatus,
   resolveDesktopBloodFrontend,
   type BloodFrontendFallbackEvent,
   type HelloExecFn,
@@ -187,7 +188,38 @@ describe("resolveDesktopBloodFrontend discovery & validation", () => {
     expect(controller.status().frontendFallbackDetail).toMatch(/not present/i);
   });
 
-  it("probes manifest availability without hashing or spawning --hello when saved is false", async () => {
+  it("reports installation synchronously on Electron without reading the full binary or assets", () => {
+    const dir = createTempDir("bf-installed-");
+    expect(electronFrontendStatus(dir, {}).frontendAvailable).toBe(false);
+    const { binaryPath, root } = stageBundle(dir, {
+      artifactOverrides: { sha256: "0".repeat(64) },
+    });
+    writeFileSync(join(root, "assets"), "invalid asset directory");
+    expect(electronFrontendStatus(dir, {})).toEqual({
+      frontendAvailable: true,
+      requestedFrontend: "electron",
+      activeFrontend: "electron",
+      frontendEnvironmentOverride: false,
+      frontendVersion: "0.4.0",
+    });
+    expect(
+      electronFrontendStatus(dir, { PORACODE_FRONTEND: "electron" }).frontendEnvironmentOverride,
+    ).toBe(true);
+    expect(electronFrontendStatus(dir, { PORACODE_BLOOD_FRONTEND_BIN: binaryPath })).toStrictEqual({
+      frontendAvailable: true,
+      requestedFrontend: "electron",
+      activeFrontend: "electron",
+      frontendEnvironmentOverride: false,
+    });
+    expect(
+      electronFrontendStatus(dir, { PORACODE_BLOOD_FRONTEND_BIN: join(dir, "missing") })
+        .frontendAvailable,
+    ).toBe(false);
+    rmSync(binaryPath);
+    expect(electronFrontendStatus(dir, {}).frontendAvailable).toBe(false);
+  });
+
+  it("rejects a corrupt frontend on explicit verification even when saved is false", async () => {
     const resourcesDir = createTempDir("bf-probe-");
     stageBundle(resourcesDir, { artifactOverrides: { sha256: "0".repeat(64) } });
     const execHello = vi.fn<HelloExecFn>(validHelloReply());
@@ -201,11 +233,10 @@ describe("resolveDesktopBloodFrontend discovery & validation", () => {
     expect(execHello).not.toHaveBeenCalled();
     expect(controller.shouldLaunch()).toBe(false);
     expect(controller.status()).toEqual({
-      frontendAvailable: true,
+      frontendAvailable: false,
       requestedFrontend: "electron",
       activeFrontend: "electron",
       frontendEnvironmentOverride: false,
-      frontendVersion: "0.4.0",
     });
   });
 
@@ -853,7 +884,7 @@ setInterval(() => {}, 10000);
     const stubScript = join(dir, "early-crash.cjs");
     writeFileSync(
       stubScript,
-      `process.stderr.write("gpu init failed\\n"); process.exit(2);\n`,
+      `process.stderr.write("nonce=private-marker\\n"); process.exit(2);\n`,
       "utf8",
     );
     const { spawner } = createNodeStubSpawner(stubScript);
@@ -876,7 +907,7 @@ setInterval(() => {}, 10000);
 
     expect(result).toMatchObject({ launched: false, reason: "crashed" });
     expect(controller.status().frontendFallbackReason).toBe("crashed");
-    expect(controller.status().frontendFallbackDetail).toContain("gpu init failed");
+    expect(controller.status().frontendFallbackDetail).toBe("Blood Frontend exited with code 2.");
     expect(onFallback).toHaveBeenCalledOnce();
     expect(onFallback.mock.calls[0]![0]).toMatchObject({ reason: "crashed", afterReady: false });
   });
@@ -1300,7 +1331,18 @@ setInterval(() => {}, 10000);
     await vi.waitFor(() => {
       const lines = readFileSync(stdinLog, "utf8").trim().split("\n");
       expect(lines).toEqual([
-        JSON.stringify({ type: "bootstrap", protocolVersion: 1, pairingUrl }),
+        JSON.stringify({
+          type: "bootstrap",
+          protocolVersion: 1,
+          experimentalRuntime: {
+            frontendAvailable: true,
+            activeFrontend: "blood",
+            requestedFrontend: "blood",
+            frontendEnvironmentOverride: false,
+            frontendVersion: "0.4.0",
+          },
+          pairingUrl,
+        }),
         JSON.stringify({ type: "focus" }),
       ]);
     });

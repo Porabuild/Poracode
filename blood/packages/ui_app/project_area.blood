@@ -73,6 +73,7 @@ priv fn sync_script(mut fields:Vec<ScriptBuffer>,p:state.ProjectOptions,field:Pr
 }
 
 fn Model.sync_project_areas(mut s:Model) {
+    s.project_options.sync_titles(s.catalog)
     let p=s.project_options
     if !p.open || p.data.is_none() || p.epoch!=s.connection.epoch || p.host_id!=s.connection.host_id ||
        (s.appearance_ui.phone && !p.compact_section) {

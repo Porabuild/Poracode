@@ -85,6 +85,7 @@ interface BrowserPanelManagerOptions {
   isExtracted?: () => boolean;
   focusExtractedWindow?: () => void;
   browserSession?: Session;
+  resolveWriter?: () => string | undefined;
   /** Creates a host window when automation starts without one; headless tabs
    * mount only in a host renderer. */
   ensureHostWindow?: () => void;
@@ -149,7 +150,11 @@ export class BrowserPanelManager {
         })
       : null;
     this.importer = options.browserSession
-      ? new ChromiumImportService(options.browserSession, this.credentials)
+      ? new ChromiumImportService(
+          options.browserSession,
+          this.credentials,
+          options.resolveWriter ? { resolveWriter: options.resolveWriter } : {},
+        )
       : null;
     this.unsubscribePicker = onPickerCommit((commit) => {
       void this.onPickerCommit(commit);

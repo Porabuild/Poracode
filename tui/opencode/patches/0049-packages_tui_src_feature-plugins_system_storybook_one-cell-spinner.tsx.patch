@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/feature-plugins/system/storybook/one-cell-spinner.tsx b/packages/tui/src/feature-plugins/system/storybook/one-cell-spinner.tsx
-index e4c99d6..b7b4e01 100644
+index 6f402cb..49dad53 100644
 --- a/packages/tui/src/feature-plugins/system/storybook/one-cell-spinner.tsx
 +++ b/packages/tui/src/feature-plugins/system/storybook/one-cell-spinner.tsx
 @@ -32,7 +32,7 @@ function OneCellSpinnerStory(props: { context: Plugin.Context }) {

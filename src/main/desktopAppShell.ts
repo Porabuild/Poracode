@@ -24,10 +24,6 @@ import { shouldStartMinimized, syncWindowsStartupRegistration } from "./startupS
 import { shouldPreventScreenLock, shouldPreventSystemSleep } from "./sleepPolicy";
 import { safeStorageHealth } from "./safeStorageHealth";
 import { resolveDesktopHelpers, type DesktopHelperBackend } from "./backend/desktopHelperBackend";
-import {
-  resolveDesktopBloodFrontend,
-  type DesktopBloodFrontend,
-} from "./backend/desktopBloodFrontend";
 import { transformNativeCredentialKey } from "./backend/nativeCredentialCodec";
 import { desktopApp, isDev, requirePoracodePaths } from "./desktopAppState";
 import type { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
@@ -211,7 +207,6 @@ export interface DesktopNativeShellBootstrap {
   readonly jobObjectReady: Promise<void>;
   readonly secretStorageKey: string;
   readonly helperBackend: DesktopHelperBackend;
-  readonly bloodFrontend: DesktopBloodFrontend;
   readonly dirs: DesktopResourceDirs;
 }
 
@@ -484,15 +479,11 @@ export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBoo
   }
   const dirs = resolveDesktopResourceDirs();
   const resourcesRoot = bundledOrResourcesDir("");
-  const [resolvedHelpers, bloodFrontend] = await Promise.all([
-    resolveDesktopHelpers(dirs.backendHostPath, resourcesRoot, initialSettings.bloodHelpersBackend),
-    resolveDesktopBloodFrontend({
-      resourcesDir: resourcesRoot,
-      savedBloodFrontend: initialSettings.bloodFrontend,
-    }),
-  ]);
-  helperBackend = resolvedHelpers;
-  desktopApp.bloodFrontend = bloodFrontend;
+  helperBackend = await resolveDesktopHelpers(
+    dirs.backendHostPath,
+    resourcesRoot,
+    initialSettings.bloodHelpersBackend,
+  );
   lease.assertActive();
   const secretStorageKey = await resolveDesktopSecretStorageKey(lease, helperBackend);
   // Configure the same key in main so it can seal captured secrets (e.g. usage
@@ -507,6 +498,5 @@ export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBoo
     secretStorageKey,
     dirs,
     helperBackend,
-    bloodFrontend,
   };
 }

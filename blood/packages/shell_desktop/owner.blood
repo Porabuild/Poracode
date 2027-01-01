@@ -65,15 +65,16 @@ pub fn backend_args(p: Paths, generation: str) -> Vec<str> {
     ]
 }
 
-priv fn admit(mut model:ui_app.Model, line:str,generation:str,p:Paths,key:str) -> transport_native.Stream
+priv fn admit(mut model:ui_app.Model, line:str,generation:str,p:Paths,key:str) -> DesktopChannel
     needs { std.sys.Clock,std.sys.Env,std.sys.Fs,Installation,transport_native.Network }
     fails { Startup,std.sys.IoError,std.Malformed,std.json.Bad,protocol.InvalidLink,transport_native.Failure } {
     let channel = control(line, generation)?
-    errdefer { transport_native.Stream.close(move channel) }
+    errdefer { close_channel(move channel) }
     let link = bootstrap(mut channel, p, generation, key)?
     errdefer { let _ = request(mut channel, "4", "dispose", "{}") ?? "" }
     let saved=snapshot(mut channel,"5")?
     let preferences=protocol.field_json(std.json.Cursor.new(saved),"settings")?
+    channel.activity.policy=desktop_policy(preferences)
     if !model.prefs.accept_local(preferences) {fail .IPC}
     model.device_values()
     model.preferences = protocol.composer_preferences(preferences) ?? "{}"
@@ -90,7 +91,11 @@ pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
     fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
     let lease = spawn_helper(p, "poracode-hostd", ["--own-desktop-v2", p.root.clone(), "$SCHEMA", REGISTRY_DIGEST])?
     defer { retire(move lease) }
-    let generation = admission(read_line(mut lease)?)?
+    let line=read_line(mut lease)?
+    if (std.json.Cursor.new(line).str_or("code","")??"")=="owner-busy" &&
+        std.sys.Env.var("PORACODE_BLOOD_OS_DRY_RUN")!=.Some("1") &&
+        desktop_focus_allowed(std.os.args()) && desktop_focus_owner(p.base) {return 0}
+    let generation = admission(line)?
     publish(p, generation, "preparing")?
     defer {
         if (lease.try_wait() ?? .None).is_none() {
@@ -106,7 +111,7 @@ pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
     let backend = spawn_helper(p, "poracode-hostd", backend_args(p, generation))?
     defer { retire(move backend) }
     let channel = admit(mut model,read_line(mut backend)?,generation,p,key)?
-    let authority=std.sync.Mutex.new<Option<transport_native.Stream>>(.Some(move channel))
+    let authority=std.sync.Mutex.new<Option<DesktopChannel>>(.Some(move channel))
     defer {release_control(move authority)}
     if lease.try_wait()?.is_some() || backend.try_wait()?.is_some() { fail .Admission }
     publish(p, generation, "ready")?

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isBloodHelperPath } from "@/shared/native/launchEnvironment";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import { CHROME_NATIVE_HOST_NAME } from "@/shared/chromeSidebarProtocol";
 
@@ -95,12 +96,12 @@ function chromeNativeHostBinaryCandidates(): string[] {
 
 /**
  * Resolve the staged Rust native host without running cargo.
- * `PORACODE_CHROME_NATIVE_HOST_BIN` wins; a missing override returns
- * `undefined` rather than falling through to another tree.
+ * An ordinary developer override wins. A missing override returns `undefined`.
+ * Only an explicit registration can select a staged Blood host.
  */
 export function tryResolveChromeNativeHostBinary(): string | undefined {
   const override = process.env.PORACODE_CHROME_NATIVE_HOST_BIN?.trim();
-  if (override) return existsSync(override) ? override : undefined;
+  if (override && !isBloodHelperPath(override)) return existsSync(override) ? override : undefined;
   for (const candidate of chromeNativeHostBinaryCandidates()) {
     if (existsSync(candidate)) return candidate;
   }

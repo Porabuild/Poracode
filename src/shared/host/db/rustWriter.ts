@@ -1,4 +1,5 @@
 import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
+import { isBloodHelperPath } from "@/shared/native/launchEnvironment";
 import { LATEST_SCHEMA_VERSION } from "./databaseRegistry";
 import { writerResponseLines } from "./writerResponseLines";
 /**
@@ -194,7 +195,7 @@ export function resolveHostDbWriterBinary(options?: { readonly resetCache?: bool
   if (options?.resetCache) resolvedBinary = undefined;
   if (resolvedBinary) return resolvedBinary;
   const override = process.env.PORACODE_HOSTDB_WRITER_BIN?.trim();
-  if (override) {
+  if (override && !isBloodHelperPath(override)) {
     if (!existsSync(override))
       throw new Error(
         `PORACODE_HOSTDB_WRITER_BIN points to a file that does not exist: ${override}`,
@@ -224,7 +225,7 @@ export function resolveHostDbWriterBinary(options?: { readonly resetCache?: bool
  */
 export function tryResolveHostDbWriterBinary(): string | undefined {
   const override = process.env.PORACODE_HOSTDB_WRITER_BIN?.trim();
-  if (override) return existsSync(override) ? override : undefined;
+  if (override && !isBloodHelperPath(override)) return existsSync(override) ? override : undefined;
   for (const candidate of candidateBinaryPaths()) {
     if (existsSync(candidate)) return candidate;
   }

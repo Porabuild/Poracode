@@ -1,21 +1,7 @@
 namespace ui_app
 
-priv fn list_head(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, show_title: bool) {
+priv fn list_head(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let p = s.pullreq.view()
-    if show_title && !small {
-        let title=std.text.upper(s.catalog.text("Pull requests").to_owned())
-        let title_w=std.f32.min(188.0,std.f32.max(114.4,v.measure_text(title,ui.Font {size_pt:12.0,face:ui.FACE_SEMIBOLD})+4.0))
-        v.row("head",ui.Box {h:.Fixed(32.0),align:.Center,gap:6.0,pad:ui.Insets {
-            left:if s.surface==.Desktop {86.0} else {8.0},top:if s.surface==.Desktop {6.0} else {0.0}
-        }}) {mut v=>
-            poraui.text(mut v,"title",title,t,poraui.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fixed(title_w),muted:true})
-            let control=ActionStyle {width:24.0,height:24.0,center:true,label:false,glyph:14.0,inset:0.0,muted:true}
-            action(mut v,"sort",s.catalog.text("Sort pull requests"),"",t,ActionStyle {icon:.Some(.ArrowUpDown),..control},
-                .PullRequests(.OpenMenu {menu:"sort"}))
-            action(mut v,"refresh",s.catalog.text("Refresh"),"",t,ActionStyle {icon:.Some(.RefreshCw),disabled:p.loading,..control},
-                .PullRequests(.RefreshList))
-        }
-    }
     let count = protocol.filter_badge_count(p.list_state, p.filters)
     let summary = protocol.PrListState.label(p.list_state)
     let summary_text = s.catalog.text(match summary {

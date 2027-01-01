@@ -1,0 +1,24 @@
+diff --git a/packages/theme/src/tui/resolve.ts b/packages/theme/src/tui/resolve.ts
+index a351532..c16ae23 100644
+--- a/packages/theme/src/tui/resolve.ts
++++ b/packages/theme/src/tui/resolve.ts
+@@ -144,7 +144,9 @@ function resolveView(
+   hueSteps: Pick<ResolvedThemeTokens, "source" | "increase" | "decrease">,
+ ): ResolvedThemeTokens {
+   const source: Record<string, unknown> = { hue, ...definition }
+-  const resolved = createResolver(source)(source, "theme") as ResolvedThemeTokens
++  const resolved = createResolver(source)(source, "theme") as Omit<ResolvedThemeTokens, "text"> & {
++    text: Omit<ResolvedThemeTokens["text"], "brand"> & { readonly brand?: RGBA }
++  }
+   // Themes may leave any find color unset.
+   const find: { text?: { current?: RGBA }; background?: { match?: RGBA; current?: RGBA } } | undefined = resolved.find
+   return {
+@@ -153,6 +155,8 @@ function resolveView(
+     categorical,
+     text: {
+       ...resolved.text,
++      // poracode: legacy and custom themes inherit a semantic brand color.
++      brand: resolved.text.brand ?? resolved.text.action.primary.selected,
+       action: statefulActions(resolved.text.action),
+       formfield: statefulColor(resolved.text.formfield),
+     },

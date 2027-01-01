@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { app, dialog, type WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BloodFrontendRuntimeStatus } from "@/shared/experimentalRuntime";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { createLocalIpcHandlers } from "./localHandlers";
 import { prewarmManagedLoopbackBootstrap } from "../backend/managedLoopbackBootstrapPrewarm";
@@ -358,7 +359,7 @@ describe("setWindowChrome", () => {
     expect(controller.uninstall).toHaveBeenCalledOnce();
   });
 
-  it("merges desktop Blood Frontend status into getSharedSettings without altering hostd backend fields", async () => {
+  it("reads frontend status synchronously and rejects forced edits without a second lookup", async () => {
     const callService = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
       bloodFrontend: true,
       experimentalRuntime: {
@@ -369,6 +370,15 @@ describe("setWindowChrome", () => {
         frontendAvailable: false,
         helpers: [],
       },
+    }));
+    const getBloodFrontendStatus = vi.fn<() => BloodFrontendRuntimeStatus>(() => ({
+      frontendAvailable: true,
+      requestedFrontend: "blood",
+      activeFrontend: "electron",
+      frontendEnvironmentOverride: false,
+      frontendFallbackReason: "timeout",
+      frontendFallbackDetail: "Blood Frontend did not signal ready within 5000ms.",
+      frontendVersion: "0.4.0",
     }));
     const local = createLocalIpcHandlers({
       getMainWindow: () => ({}) as never,
@@ -390,15 +400,8 @@ describe("setWindowChrome", () => {
       } as never,
       backendServices: { callService } as never,
       revertCheckpoint: vi.fn<() => Promise<never>>(),
-      getBloodFrontendStatus: () => ({
-        frontendAvailable: true,
-        requestedFrontend: "blood",
-        activeFrontend: "electron",
-        frontendEnvironmentOverride: false,
-        frontendFallbackReason: "timeout",
-        frontendFallbackDetail: "Blood Frontend did not signal ready within 5000ms.",
-        frontendVersion: "0.4.0",
-      }),
+      frontendPreference: { enabled: true } as never,
+      getBloodFrontendStatus,
     });
 
     const settings = await local.getSharedSettings({});
@@ -416,5 +419,26 @@ describe("setWindowChrome", () => {
       frontendVersion: "0.4.0",
       helpers: [],
     });
+    vi.stubEnv("PORACODE_FRONTEND", "blood");
+    try {
+      await expect(
+        local.settingsTransactionMutate({
+          version: 1,
+          authorityId: "owner",
+          edits: [
+            {
+              operation: "set",
+              subject: { kind: "field", field: "bloodFrontend" },
+              value: false,
+              expectedRevision: "missing",
+            },
+          ],
+        }),
+      ).rejects.toThrow("controlled by the environment");
+      expect(callService).toHaveBeenCalledOnce();
+      expect(getBloodFrontendStatus).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

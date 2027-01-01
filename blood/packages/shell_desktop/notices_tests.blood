@@ -9,14 +9,21 @@ test "an OS answer names its ticket and whether the user opened it" {
 }
 
 test "the newest focus event in a batch decides, and a batch without one changes nothing" {
-    let batch=[ui.engine.HostEvent {kind:0,mods:0,a:0,b:0,t_ns:0}; 4]
-    assert focus_change(batch).is_none()
-    batch[0].kind=ui.engine.EV_BLUR
-    assert focus_change(batch)==.Some(false)
-    batch[2].kind=ui.engine.EV_FOCUS
-    assert focus_change(batch)==.Some(true)
-    batch[3].kind=ui.engine.EV_BLUR
-    assert focus_change(batch)==.Some(false)
+    provide {ui.WindowHost,Installation} {
+        let sh=ui.Window.headless(.Dark)
+        let model=ui_app.new(.Desktop,true)
+        let tray=Tray {}
+        let batch=[ui.engine.HostEvent {kind:0,mods:0,a:0,b:0,t_ns:0}; 4]
+        model.notices.focused=true
+        assert tray_events(mut tray,mut model,mut sh,batch,true) && model.notices.focused
+        batch[0].kind=ui.engine.EV_BLUR
+        assert tray_events(mut tray,mut model,mut sh,batch,true) && !model.notices.focused
+        batch[2].kind=ui.engine.EV_FOCUS
+        assert tray_events(mut tray,mut model,mut sh,batch,true) && model.notices.focused
+        batch[3].kind=ui.engine.EV_BLUR
+        assert tray_events(mut tray,mut model,mut sh,batch,true) && !model.notices.focused
+        sh.close()
+    }
 }
 
 test "tickets of a lost connection are retired once and a late click never raises the window" {

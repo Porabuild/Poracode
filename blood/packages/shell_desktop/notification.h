@@ -16,6 +16,7 @@ uint32_t pc_notice_open(uint64_t host);
 /* UI thread. Next queued answer for host as ident*2+clicked, or 0. */
 uint64_t pc_notice_next(uint64_t host);
 /* UI thread. Restart the bundled sound at the app's volume. 1 when playing. */
+void pc_notice_release(void);
 uint32_t pc_notice_sound(const uint8_t *path, uint64_t length);
 /* Implemented by the parent C bridge. Thread safe, no UI calls in callbacks.
    An adapter must invoke this at most once per successfully submitted ticket.

@@ -79,6 +79,18 @@ export function requiredServerTarballMembers(overlayRoot, targets, env = process
 
     const [platform, arch] = target.replace(/^linuxmusl-/u, "linux-").split("-");
     if (blood.includeBlood(env, platform, arch)) {
+      // The Linux server stages the Rust GUI driver for its build host
+      // only. Dual-CPU archives still require both verified Blood drivers.
+      if (
+        platform !== "linux" ||
+        arch !== "arm64" ||
+        !targets.some((id) => /^linux(?:musl)?-x64$/u.test(id))
+      ) {
+        required.add("resources/computer-use-helper/manifest.json");
+        required.add(
+          `resources/computer-use-helper/${helperTarget}/poracode-computer-use${helperExtension}`,
+        );
+      }
       // A Windows server also installs the programs for its WSL distributions.
       for (const { dir, files } of blood.layout(platform, [arch], platform === "win32")) {
         required.add(`resources/blood-helpers/${dir}/manifest.json`);

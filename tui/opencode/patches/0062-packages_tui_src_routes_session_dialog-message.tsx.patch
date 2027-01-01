@@ -1,0 +1,29 @@
+diff --git a/packages/tui/src/routes/session/dialog-message.tsx b/packages/tui/src/routes/session/dialog-message.tsx
+index ccbdac2..a432f45 100644
+--- a/packages/tui/src/routes/session/dialog-message.tsx
++++ b/packages/tui/src/routes/session/dialog-message.tsx
+@@ -1,6 +1,7 @@
+ import { createMemo } from "solid-js"
+ import { useRenderer } from "@opentui/solid"
+ import type { DialogContext } from "../../ui/dialog"
++import { useIsPoracode } from "../../context/runtime"
+ import { useData } from "../../context/data"
+ import { DialogSelect } from "../../ui/dialog-select"
+ import { useClipboard } from "../../context/clipboard"
+@@ -12,6 +13,7 @@ import { usePromptRestore } from "../../prompt/restore"
+ import { appendToSessionPrompt } from "../../component/prompt/draft-stash"
+ 
+ export function DialogMessage(props: { messageID: string; sessionID: string }) {
++  const poracode = useIsPoracode()
+   const data = useData()
+   const clipboard = useClipboard()
+   const toast = useToast()
+@@ -57,6 +59,8 @@ export function DialogMessage(props: { messageID: string; sessionID: string }) {
+           onSelect: (dialog) => revert(dialog),
+         },
+         {
++          // poracode: the host only supports full checkpoint reverts.
++          disabled: poracode,
+           title: "Revert (keep files)",
+           value: "session.revert.keep-files",
+           description: pendingFiles() ? "file revert pending" : "undo messages only",

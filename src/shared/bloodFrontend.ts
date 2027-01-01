@@ -73,6 +73,17 @@ export const bloodFrontendCommandSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("bootstrap"),
     protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
+    // Additive in v1. The delegated child can project only its own desktop
+    // status onto settings. Older clients ignore unknown bootstrap fields.
+    experimentalRuntime: z
+      .object({
+        frontendAvailable: z.literal(true),
+        activeFrontend: z.literal("blood"),
+        requestedFrontend: z.literal("blood"),
+        frontendEnvironmentOverride: z.boolean(),
+        frontendVersion: z.string().regex(BLOOD_FRONTEND_SEMVER_RE).optional(),
+      })
+      .optional(),
     pairingUrl: z
       .string()
       .max(BLOOD_FRONTEND_STDIN_LINE_MAX)

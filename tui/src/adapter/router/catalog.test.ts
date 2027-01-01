@@ -324,7 +324,9 @@ test("refreshes provider and model queries from a platform status snapshot", asy
       connections: [{ type: "env", name: "codex" }],
     },
   ]);
-  expect(hasConnectedProvider(integrations.data)).toBe(true);
+  expect(hasConnectedProvider({ integrations: integrations.data, providers: [], models: [] })).toBe(
+    true,
+  );
 
   value.handleRemoteEvent({
     type: "agent-status-updated",

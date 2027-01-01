@@ -11,7 +11,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 import blood from "../build/blood-helpers.cjs";
@@ -33,8 +34,7 @@ import { affectsBloodHelpers } from "./ci-change-scope.mjs";
 const ledger = JSON.parse(readFileSync("blood-helpers/parity/ledger.json", "utf8"));
 
 function scratch(t) {
-  mkdirSync("tmp", { recursive: true });
-  const dir = realpathSync.native(mkdtempSync(resolve("tmp/blood-stage-")));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "blood-stage-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -354,7 +354,7 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
   writeFileSync(join(rust, "manifest.json"), "rust generation");
   const dest = join(root, "blood-helpers");
   publishBlood(root, (next) => fixture(next, "linux", ["x64"]));
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 13);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 14);
   assert.throws(
     () =>
       publishBlood(root, () => {
@@ -362,7 +362,7 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
       }),
     /failed stage/u,
   );
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 13);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 14);
   assert.equal(readFileSync(join(legacy, "manifest.json"), "utf8"), old);
   assert(existsSync(join(dest, "computer-use-helper", "linux-x64", "poracode-computer-use")));
   assert(existsSync(join(dest, "hostd", "linux-x64", "poracode-hostd")));
@@ -380,7 +380,7 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
     assert.throws(() => checkBlood(dest, "linux", ["x64"]));
   }
   writeFileSync(hostdManifest, JSON.stringify(currentHostd));
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 13);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 14);
   writeFileSync(join(dest, "extra"), "unexpected");
   assert.throws(() => checkBlood(dest, "linux", ["x64"]), /Unexpected Blood resources/u);
   assert.equal(readFileSync(join(rust, "manifest.json"), "utf8"), "rust generation");
@@ -413,9 +413,15 @@ void test("each system ships exactly the programs it can run", () => {
     "hook",
     "chrome-native-host",
     "hostdb-writer",
+    "cli",
   ]);
-  assert.deepEqual(names("linux", ["x64"]), [...shared, "wslfs", "wslexec"]);
-  assert.deepEqual(names("win32", ["x64"]), [...shared, "service-launcher", "pty-job-owner"]);
+  assert.deepEqual(names("linux", ["x64"]), [...shared.slice(0, -1), "wslfs", "wslexec", "cli"]);
+  assert.deepEqual(names("win32", ["x64"]), [
+    ...shared.slice(0, -1),
+    "service-launcher",
+    "pty-job-owner",
+    "cli",
+  ]);
   assert.throws(() => blood.layout("linux", ["x64"], true), /Only a Windows package/u);
   assert.throws(() => blood.layout("win32", ["arm64"]));
   assert.deepEqual(blood.cliLayout("darwin", ["arm64", "x64"])[0].files, [
@@ -447,9 +453,11 @@ void test("every package takes the CLI from the archives, with or without the ot
   assert.equal(cliTarget("win32", "arm64"), "win32-x64");
   stageCliFromArchives(root, root, ["win32-x64"]);
   assert.deepEqual(readdirSync(join(root, "cli")).sort(), ["manifest.json", "win32-x64"]);
-  // The opt-in helpers come without another copy of it.
+  // The verified backend copy survives relocation of the public launcher.
   installBlood(root, root, "linux", ["x64"]);
-  assert(!existsSync(join(root, "blood-helpers/cli")));
+  assert(existsSync(join(root, "blood-helpers/cli/linux-x64/poracode-cli")));
+  rmSync(join(root, "blood-helpers/cli"), { recursive: true });
+  assert.throws(() => checkBlood(join(root, "blood-helpers"), "linux", ["x64"]), /cli/u);
   appendFileSync(join(root, "linux-arm64/cli/linux-arm64/poracode-cli"), "changed");
   pack(root, "linux-arm64");
   assert.throws(() => stageCliFromArchives(root, root, ["linux-arm64"]), /Wrong Blood size/u);
@@ -464,7 +472,7 @@ void test("a Windows package adds the WSL programs of both Linux archives", (t) 
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "win32", ["x64"]);
   const guest = files.filter((path) => !path.endsWith(".exe"));
-  assert.equal(files.length, 21);
+  assert.equal(files.length, 22);
   assert(existsSync(join(dest, "hostd/win32-x64/poracode-profile-owner.exe")));
   assert(existsSync(join(dest, "hostd/win32-x64/poracode-shell-listener.exe")));
   assert.deepEqual(
@@ -486,7 +494,7 @@ void test("Linux server combines exact x64 and arm64 manifests without losing ei
   installBlood(root, root, "linux", ["arm64", "x64"]);
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "linux", ["x64", "arm64"]);
-  assert.equal(files.length, 26);
+  assert.equal(files.length, 28);
   appendFileSync(files[0], "changed");
   assert.throws(() => checkBlood(dest, "linux", ["x64", "arm64"]), /Wrong Blood size/u);
 });
@@ -557,7 +565,7 @@ void test("Windows uses GUI programs without a console and rejects changed bytes
   const root = scratch(t);
   fixture(root, "win32", ["x64"]);
   const files = checkBlood(root, "win32", ["x64"]);
-  assert.equal(files.length, 15);
+  assert.equal(files.length, 16);
   for (const slot of blood.windowsGui) {
     const file = join(root, slot + ".exe");
     writeFileSync(file, pe(3));
@@ -578,7 +586,7 @@ void test("Windows uses GUI programs without a console and rejects changed bytes
   appendFileSync(roleBin, "tampered");
   assert.throws(() => checkBlood(root, "win32", ["x64"]), /Wrong Blood size/u);
   writeFileSync(roleBin, pe(2));
-  assert.equal(checkBlood(root, "win32", ["x64"]).length, 15);
+  assert.equal(checkBlood(root, "win32", ["x64"]).length, 16);
   appendFileSync(files[0], "changed");
   assert.throws(() => checkBlood(root, "win32", ["x64"]), /Wrong Blood size/u);
   assert(!existsSync(join(root, "execd", "win32-arm64")));
@@ -657,6 +665,121 @@ void test("helper-scoped Linux musl validation and CLI prefix unit tests pass", 
   );
 });
 
+void test("Blood CI compares every writer part and propagates parallel failures", () => {
+  execFileSync(
+    process.platform === "win32" ? "python" : "python3",
+    ["-B", "blood-helpers/scripts/test_ci_writer.py"],
+    { stdio: "pipe" },
+  );
+});
+
+void test("Blood CI uses one Windows writer and checks the combined coverage", () => {
+  const { helpers, windows_helpers, windows_writer, writer_shards, writer_coverage } = parse(
+    readFileSync(".github/workflows/_blood-helpers.yml", "utf8"),
+  ).jobs;
+  assert.equal(helpers.needs, undefined);
+  assert.equal(windows_writer.if, "${{ !inputs.release && !inputs.cli_only }}");
+  assert.equal(windows_helpers.needs, "windows_writer");
+  assert.match(
+    windows_helpers.if,
+    /inputs\.release \|\| inputs\.cli_only \|\| needs\.windows_writer\.result == 'success'/u,
+  );
+  assert.equal(writer_shards.needs, "windows_writer");
+  assert.equal(writer_shards.strategy["fail-fast"], false);
+  assert.deepEqual(writer_shards.strategy.matrix.group, [0, 1, 2]);
+  assert(
+    writer_shards.steps.some((step) =>
+      step.run?.includes("--verify-hostdb --writer-shard ${{ matrix.group }}"),
+    ),
+  );
+  assert.equal(writer_coverage.needs, "writer_shards");
+  assert.equal(writer_coverage["runs-on"], "ubuntu-24.04");
+  assert(
+    writer_coverage.steps.some((step) =>
+      step.run?.includes("ci_writer.py --platform win32 tmp/writer-results"),
+    ),
+  );
+  const producer = windows_writer.steps.find((step) =>
+    step.run?.includes("tar -cf tmp/writer.tar"),
+  );
+  assert.match(producer.run, /--install --windows-writer/u);
+  assert.doesNotMatch(producer.run, /blood-toolchain/u);
+  for (const job of [windows_writer, writer_shards]) {
+    assert.equal(job.env.BUN_INSTALL_GLOBAL_STORE, undefined);
+    assert(!job.steps.some((step) => /setup-(bun|node)/u.test(step.uses ?? "")));
+    const folders = job.steps.findIndex(
+      (step) => step.uses === "./.github/actions/windows-defender-exclusions",
+    );
+    assert(folders >= 0 && folders < job.steps.findIndex((step) => step.id === "rust-cache"));
+  }
+  for (const job of [windows_helpers, writer_shards]) {
+    assert(
+      job.steps.some(
+        (step) =>
+          step.uses?.startsWith("actions/download-artifact@") &&
+          step.with.name === "windows-writer",
+      ),
+    );
+  }
+});
+
+void test("Blood caches isolate Cargo targets and discard partial linking inputs", () => {
+  const { helpers, windows_helpers, windows_writer, writer_shards } = parse(
+    readFileSync(".github/workflows/_blood-helpers.yml", "utf8"),
+  ).jobs;
+  const targets = [
+    "target",
+    "target-blood-deps",
+    "target-blood-cli",
+    "target-blood-hostdb",
+    "target-blood-hostd",
+  ];
+  for (const job of [windows_writer, writer_shards, helpers, windows_helpers]) {
+    const writer = job === windows_writer || job === writer_shards;
+    const index = job.steps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    const cache = job.steps[index];
+    assert.equal(cache.id, "rust-cache");
+    assert.equal(cache.with["prefix-key"], writer ? "blood-writer-v1" : "blood-v1");
+    assert.equal(cache.with["shared-key"], writer ? "blood-writer" : undefined);
+    assert.deepEqual(
+      cache.with.workspaces.trim().split("\n"),
+      (writer ? ["target-blood-hostdb"] : targets).map((target) => "native -> " + target),
+    );
+    assert.equal(
+      cache.with["save-if"],
+      job === writer_shards
+        ? false
+        : writer
+          ? "${{ github.ref == 'refs/heads/master' }}"
+          : "${{ github.ref == 'refs/heads/master' && !inputs.release }}",
+    );
+    if (!writer) assert.equal(cache.if, "${{ !inputs.cli_only }}");
+    const cleanup = job.steps[index + 1];
+    assert.equal(
+      cleanup.if,
+      "${{ !inputs.cli_only && steps.rust-cache.outputs.cache-hit != 'true' }}",
+    );
+    assert.equal(cleanup.shell, "bash");
+    assert.equal(
+      cleanup.run,
+      "rm -rf native/target-blood-deps native/target-blood-cli native/target-blood-hostdb",
+    );
+    const compiler = job.steps.filter(
+      (step) =>
+        step.uses?.startsWith("actions/cache@") && step.with.path.includes("blood-toolchain"),
+    );
+    assert.equal(compiler.length, 1);
+    assert.equal(
+      compiler[0].with.key,
+      "blood-toolchain-0.0.28-${{ runner.os }}-${{ runner.arch }}",
+    );
+    assert.deepEqual(compiler[0].with.path.trim().split("\n"), [
+      "tmp/blood-toolchain/*.tar.gz",
+      "tmp/blood-toolchain/*.zip",
+    ]);
+  }
+});
+
 void test("computer-use reference and contract edits qualify the Blood helper", () => {
   for (const path of [
     "native/computer-use-helper/src/host/dispatcher.rs",
@@ -678,7 +801,7 @@ void test("computer-use reference and contract edits qualify the Blood helper", 
 void test("computer-use qualification runs on the Nightly inputs before signing", () => {
   const { steps } = parse(readFileSync(".github/workflows/_blood-helpers.yml", "utf8")).jobs
     .helpers;
-  const stage = steps.findIndex((step) => step.run?.includes("computer-use-helper/stage.py"));
+  const stage = steps.findIndex((step) => step.run?.includes("--computer-use"));
   const verify = steps.findIndex((step) =>
     step.run?.includes("computer-use-helper/tests/test_evidence.py"),
   );
@@ -688,6 +811,11 @@ void test("computer-use qualification runs on the Nightly inputs before signing"
   assert.equal(steps[stage].if, "${{ !inputs.cli_only }}");
   assert.doesNotMatch(steps[stage].run, /inputs\.release/u);
   assert.match(steps[stage].run, /--verify --receipt/u);
+  assert.equal(steps[stage].env.QUALIFY, "${{ !inputs.release }}");
+  assert.match(
+    readFileSync("scripts/build-blood-helpers.py", "utf8"),
+    /computer-use-helper\/stage\.py"[\s\S]*?"--installed", \*args\.computer_use/u,
+  );
   assert.equal(steps[verify].if, "${{ !inputs.cli_only }}");
   assert.match(steps[verify].run, /check_parity\.py --recorded --platform darwin computer-use/u);
 });
@@ -734,9 +862,10 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     ]),
   );
   const workflow = (file) => parse(readFileSync(".github/workflows/" + file + ".yml", "utf8"));
-  const build = workflow("_blood-helpers").jobs.helpers;
+  const { helpers: build, windows_helpers: windows } = workflow("_blood-helpers").jobs;
+  assert.deepEqual(windows.steps, build.steps);
   const rows = [...build.strategy.matrix.include.matchAll(/'(\[[^']+\])'/gu)].map((match) =>
-    JSON.parse(match[1]).map((row) => row.target),
+    [...JSON.parse(match[1]), ...windows.strategy.matrix.include].map((row) => row.target),
   );
   assert.deepEqual(rows, [
     ["linux-x64", "darwin-universal", "win32-x64"],
@@ -751,15 +880,13 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     rows[0].toSorted(),
   );
   assert(build.steps.some((step) => step.run?.includes("build-blood-helpers.py --install")));
-  const desktop = build.steps.find((step) => step.run?.includes("computer-use-helper/stage.py"));
+  const desktop = build.steps.find((step) => step.run?.includes("--computer-use"));
   assert.match(desktop.run, /--verify --receipt/u);
-  assert(desktop.run.indexOf("computer-use-helper/stage.py") < desktop.run.indexOf("--from-bin"));
+  assert(desktop.run.indexOf("--computer-use") < desktop.run.indexOf("--from-bin"));
   const resolver = build.steps.findIndex((step) =>
     step.run?.includes("build-blood-helpers.py --verify-staged"),
   );
-  const verifyHostd = build.steps.findIndex((step) =>
-    step.run?.includes("build-blood-helpers.py --verify-hostd"),
-  );
+  const verifyHostd = build.steps.findIndex((step) => step.run?.includes("--qualify"));
   assert(
     verifyHostd >= 0 &&
       verifyHostd < build.steps.findIndex((step) => step.run?.includes("tar -cf")),
@@ -795,7 +922,9 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
   assert.equal(stable.blood_helpers, undefined);
   assert.deepEqual([stable.cli.with.release, stable.cli.with.cli_only], [true, true]);
   for (const job of [stable.build, stable.server_artifact]) assert(job.needs.includes("cli"));
-  const cacheStep = build.steps.find((step) => step.uses?.startsWith("actions/cache@"));
+  const cacheStep = build.steps.find(
+    (step) => step.uses?.startsWith("actions/cache@") && step.with.path === "tmp/blood-deps",
+  );
   assert.match(cacheStep.with.key, /inputs\.cli_only/u);
   assert.doesNotMatch(cacheStep.with.key, /\*release\.py/u);
   const packages = [

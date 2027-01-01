@@ -4,7 +4,11 @@
 #include "../packages/shell_desktop/external.c"
 
 static void check(const char *url, int expected) {
-    assert(authorization_allowed((const uint8_t *)url, strlen(url)) == expected);
+    assert(web_allowed((const uint8_t *)url, strlen(url), 0) == expected);
+}
+
+static void check_general(const char *url, int expected) {
+    assert(web_allowed((const uint8_t *)url, strlen(url), 1) == expected);
 }
 
 static void check_mail(const char *url, int expected) {
@@ -12,6 +16,19 @@ static void check_mail(const char *url, int expected) {
 }
 
 int main(void) {
+    check_general("http://example.test:8080/a?query=test", 1);
+    check_general("https://example.test/a@b", 1);
+    check_general("http://user@example.test/", 0);
+    check_general("https://user:pass@example.test", 0);
+    check_general("http://example.test:\t80", 0);
+    check_general("http://example.test/\x01", 0);
+    check_general("https://example.test/%0d", 0);
+    check_general("http://example.test:0/", 0);
+    check_general("http://example.test:65536/", 0);
+    check_general("http://example.test:bad/", 0);
+    check_general("file:///example", 0);
+    check_general("data:text/html,test", 0);
+    check_general("javascript:void(0)", 0);
     check_mail("mailto:user@example.com", 1);
     check_mail("mailto:user+tag@example.com?subject=Hi&body=Text", 1);
     check_mail("mailto:user@example.com?attach=file:///tmp/note", 0);
@@ -38,8 +55,8 @@ int main(void) {
     check("file:///example", 0);
     check("data:text/html,test", 0);
     check("javascript:void(0)", 0);
-    assert(!authorization_allowed(NULL, 120));
-    assert(!authorization_allowed((const uint8_t *)"https://a", AUTH_LINK_MAX + 1));
+    assert(!web_allowed(NULL, 120, 0));
+    assert(!web_allowed((const uint8_t *)"https://a", AUTH_LINK_MAX + 1, 0));
     puts("PASS native authorization URL policy");
     return 0;
 }

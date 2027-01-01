@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/feature-plugins/system/stats.tsx b/packages/tui/src/feature-plugins/system/stats.tsx
-index 09d79e4..fb4fb9d 100644
+index fbf61f4..d82c25f 100644
 --- a/packages/tui/src/feature-plugins/system/stats.tsx
 +++ b/packages/tui/src/feature-plugins/system/stats.tsx
 @@ -8,6 +8,7 @@ import { Logo } from "../../component/logo"

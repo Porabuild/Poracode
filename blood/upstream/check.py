@@ -25,7 +25,7 @@ def markers():
         base = ROOT / folder
         for path in sorted(base.rglob("*")) if base.is_dir() else (base,):
             if path.is_symlink() or not path.is_file() or path.suffix not in {
-                ".blood", ".py", ".js", ".mjs", ".c", ".h", ".sh", ".css", ".ts", ""
+                ".blood", ".py", ".js", ".mjs", ".c", ".m", ".h", ".sh", ".css", ".ts", ""
             }:
                 continue
             rel = path.relative_to(ROOT).as_posix()
