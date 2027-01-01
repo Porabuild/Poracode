@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { compareGeometry } from "./control-geometry.mjs";
+import { describeTypographyFinding, inspectTypography } from "./control-typography.mjs";
 import { contactSheet } from "./contact-sheet.mjs";
 import { compareFill } from "./state-fill.mjs";
 import { sceneBudget } from "./visual-budget.mjs";
@@ -62,19 +63,29 @@ export function sceneOptions(
   };
 }
 
+const describeControlColor = (f) =>
+  `${f.kind} ${JSON.stringify(f.name)} Blood=${f.after_hex} vs reference=${f.ref_hex} OKLab ΔE ${f.oklab_de.toFixed(2)}`;
+
 export async function sceneReport(files, dir, dpr, summary, status, options = {}) {
   const {
     budgetKey: key,
+    colors,
+    requireTypography = false,
     referenceLabel,
     updateBudget = false,
     hints,
     hover,
     extraRefControls = [],
   } = options;
-  const trees = await Promise.all(
-    files.map(async (file) => JSON.parse(await readFile(file.replace(/\.png$/u, ".json"), "utf8"))),
-  );
-  const { width, height } = await sharp(files[1]).metadata();
+  const [trees, typography, { width, height }] = await Promise.all([
+    Promise.all(
+      files.map(async (file) =>
+        JSON.parse(await readFile(file.replace(/\.png$/u, ".json"), "utf8")),
+      ),
+    ),
+    inspectTypography(files, !!(key || requireTypography)),
+    sharp(files[1]).metadata(),
+  ]);
   for (const action of extraRefControls)
     if (!trees[0].some((c) => c.role === action.role && c.label === action.label))
       trees[0].push(action);
@@ -103,7 +114,29 @@ export async function sceneReport(files, dir, dpr, summary, status, options = {}
     }
   }
   const geometry = compareGeometry(...trees, { width: width / dpr, height: height / dpr });
-  const result = { geometry, status: Math.max(status, geometry.status) };
+  const controlColors = colors.tokens.control_findings;
+  const result = {
+    geometry,
+    typography,
+    controlColors,
+    status: Math.max(
+      status,
+      geometry.status,
+      typography?.status ?? 0,
+      controlColors.length ? 2 : 0,
+    ),
+  };
+  // The sheet shows the first finding of each kind; the log carries all.
+  const callouts = new Map();
+  for (const [findings, describe] of [
+    [typography?.findings ?? [], describeTypographyFinding],
+    [controlColors, describeControlColor],
+  ])
+    for (const f of findings) {
+      const line = describe(f);
+      console.log(key ?? dir, line);
+      if (!callouts.has(f.kind)) callouts.set(f.kind, line);
+    }
   const notes = [];
   if (hover) {
     if (hover.targets.every(Boolean)) {
@@ -132,6 +165,10 @@ export async function sceneReport(files, dir, dpr, summary, status, options = {}
     );
     const metrics = {
       min_iou: summary.fg_iou,
+      max_typography_findings: typography.findings.length,
+      max_control_border_drifts: colors.counts.CONTROL_BORDER_DRIFT,
+      max_control_bg_drifts: colors.counts.CONTROL_BG_DRIFT,
+      max_control_fg_drifts: colors.counts.CONTROL_FG_DRIFT,
       max_missing_controls: geometry.missing,
       max_geometry_drift_px: geometry.maxDrift,
       max_clipped_controls: geometry.clipped,
@@ -151,6 +188,8 @@ export async function sceneReport(files, dir, dpr, summary, status, options = {}
         geometry.findings,
         [...notes, ...result.budget.failures],
         referenceLabel,
+        0,
+        [...callouts.values()],
       );
     else await rm(sheet, { force: true });
     console.log("Visual", key, notes.join(" "), result.budget.failures.join(", "));

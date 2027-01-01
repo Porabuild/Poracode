@@ -63,9 +63,10 @@ def bind_kit_fonts(root):
     controls = shell / "control_tree.blood"
     content = build.replace(controls.read_text(), "needs { ui.WindowHost, std.sys.Fs } fails",
                             "needs { ui.WindowHost, Installation, std.sys.Fs } fails")
-    controls.write_text(build.replace(content, "    defer platform.close()", """    defer platform.close()
-    model.appearance_ui.faces=install_families(mut platform,model.appearance,install_dir()?)
-    if model.appearance_ui.faces!=BUNDLED_FACES {fail .Install}"""))
+    controls.write_text(build.replace(content, "    let requested:u16=0", """    let families=install_families(mut platform,model.appearance,install_dir()?)
+    model.appearance_ui.faces=families.faces
+    if families.faces!=BUNDLED_FACES {fail .Install}
+    let requested=families.requested"""))
     capture = shell / "capture.blood"
     content = build.replace(capture.read_text(), "needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }",
                             "needs { ui.WindowHost, Installation, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }")

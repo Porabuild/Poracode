@@ -46,7 +46,12 @@ try {
   await Promise.all(
     ["Geist", "GeistMono", "GeistTabular"].map((name) => document.fonts.load(`14px ${name}`)),
   );
+  const layout =
+    window.__captureBloodLayout === true
+      ? (await import("./text-layout.js")).observeTextLayout()
+      : undefined;
   const stop = await start({
+    ...layout,
     dark,
     links,
     appearance,

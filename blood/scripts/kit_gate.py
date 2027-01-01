@@ -630,6 +630,7 @@ def receipt_inputs():
         ROOT.parent / "src/renderer/utils/projectIcons.ts",ROOT.parent / "src/renderer/utils/projectIconColors.ts",
         ROOT / "tests/state-fill.mjs", ROOT / "tests/control-geometry.mjs",
         ROOT / "tests/scene-report.mjs", ROOT / "tests/ui-diff.mjs", ROOT / "tests/visual-controls.mjs",
+        ROOT / "tests/control-typography.mjs", ROOT / "tests/contact-sheet.mjs",
         ROOT / "packages/shell_desktop/control_tree.blood", ROOT / "packages/shell_desktop/fonts.blood",
         ROOT / "packages/protocol/theme_defaults_generated.blood",
     ]

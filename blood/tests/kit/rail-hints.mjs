@@ -154,7 +154,9 @@ export async function inspectRailHints(job, states) {
     const box = JSON.parse(await readFile(join(dirs[0], "hint-box.json"), "utf8"));
     const location = join(job.dir, "hints", slot);
     const files = dirs.map((dir) => join(dir, "hint.png"));
-    const report = await inspectCapture(files, location, job.dpr);
+    const report = await inspectCapture(files, location, job.dpr, {
+      requireTypography: job.requireTypography,
+    });
     const ink = [],
       tints = [];
     for (const dir of dirs) {

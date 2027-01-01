@@ -12,6 +12,7 @@ export async function contactSheet(
   notes = [],
   reference = "Electron",
   chromeScale = 0,
+  callouts = [],
 ) {
   const width = 660;
   const { width: w, height: h } = await sharp(images[0]).metadata();
@@ -26,7 +27,9 @@ export async function contactSheet(
       top.push(kind + " " + (names.length ? names.slice(0, 5).join(", ") : group[0].control));
     } else top.push(describeFinding(group[0]));
   }
-  const rows = [...notes, ...top].slice(0, 10);
+  // Notes carry the verdict and are never cut. Callouts keep their own lines
+  // even when geometry exhausts the sheet.
+  const rows = [...notes, ...top].slice(0, Math.max(10, notes.length)).concat(callouts);
   const labels = [reference, "Blood", "uidiff · strict-ui"];
   const text = (x, y, s, color = "#f7f7ff", size = 21) =>
     '<text x="' +

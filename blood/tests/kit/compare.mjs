@@ -75,6 +75,8 @@ export async function reviewedEdge(job, report) {
   if (
     key !== edgeReview.key ||
     job.dpr !== 3 ||
+    report.typography?.status ||
+    report.geometry?.status ||
     report.review.status !== 2 ||
     report.strict.status !== 0 ||
     report.perceptual.status !== 0 ||
@@ -155,7 +157,9 @@ export async function compare(job) {
     .toFile(join(dir, "comparison.png"));
   const out = join(dir, "uidiff");
   await mkdir(out, { recursive: true });
-  const report = await inspectCapture([ref, after], out, dpr);
+  const report = await inspectCapture([ref, after], out, dpr, {
+    requireTypography: job.requireTypography,
+  });
   const summary = report.perceptual.summary;
   const maxSwatchDelta = scene === "kit-tokens" ? await swatches(job) : null;
   const ink = scene === "kit-chrome" && variant === "icons" ? await inspectIconInk(job) : null;
@@ -214,6 +218,7 @@ export async function compare(job) {
     backend,
     dpr,
     visualExit: exit,
+    ...(report.typography ? { typography: report.typography } : {}),
     ...(edge ? { reviewedEdge: edge } : {}),
     stateExit,
     referenceStateExit,
@@ -261,6 +266,7 @@ export async function compare(job) {
       "IoU=" + summary.fg_iou,
       "strict=" + report.perceptualExit,
       "colors=" + report.colors.colorExit,
+      "typography=" + (report.typography?.status ?? "unavailable"),
       "missing=" + summary.missing_count,
       "extra=" + summary.extra_count,
       "shifted=" + summary.shifted_count,

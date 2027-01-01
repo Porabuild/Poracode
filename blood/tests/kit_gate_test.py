@@ -374,6 +374,12 @@ class KitGateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"interactive controls"):
             kit.verify_receipt_data(self.snapshot,self.registry,"inputs")
 
+    def test_every_parity_gate_module_invalidates_cached_receipts(self):
+        inputs=set(kit.receipt_inputs())
+        for name in ("control-typography","contact-sheet","control-geometry","scene-report",
+                     "ui-diff","visual-controls","state-fill"):
+            self.assertIn(kit.ROOT/"tests"/(name+".mjs"),inputs)
+
 
 if __name__=="__main__":
     unittest.main()

@@ -431,6 +431,7 @@ async function browserClient(
           },
         });
         Object.defineProperty(window, "capturedCopies", { value: copies });
+        window.__captureBloodLayout = true;
       });
     await page.context().grantPermissions(["local-network-access"], { origin: url.origin });
     await page.route("**/*", async (route) => {

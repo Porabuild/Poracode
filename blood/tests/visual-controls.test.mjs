@@ -282,3 +282,175 @@ await test("resizable separators keep their accessible name, static separators s
     assert.equal(tree[0].h, 10);
   }
 });
+
+await test("layout captures rasterized fonts, editor lines, visible values and placeholders without private text", async (t) => {
+  const root = new URL("../../tmp/blood/", import.meta.url);
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(new URL("layout-", root));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<style>
+    body { font: 14px/20px DefinitelyMissing, monospace }
+    input,textarea {font:inherit}
+    input::placeholder {font-style: italic}
+    h2 {font:600 12px/18px sans-serif;letter-spacing:1.44px}
+    [role=tab] {font:italic 500 13px/18px sans-serif}
+    .cm-line {font-variant-numeric:tabular-nums}
+  </style>
+  <div role="tab">hello.txt</div><h2>EDITOR</h2>
+  <div class="cm-line">123</div><div class="view-line" aria-hidden="true">let x</div>
+  <input value="Find me"><input placeholder="Search files">
+  <textarea rows="2">first line
+second line
+NOT_VISIBLE</textarea>
+  <input type="password" value="NEVER"><textarea aria-label="Private key">NEVER</textarea>
+  <input autocomplete="one-time-code" value="NEVER">
+  <input style="-webkit-text-security:disc" value="NEVER">
+  <input hidden value="NEVER"><input style="opacity:0" value="NEVER">
+  <input type="checkbox" value="NEVER"><span style="display:none">NEVER</span>`);
+  await captureControls(page, join(dir, "react.png"), true);
+  const runs = JSON.parse(await readFile(join(dir, "react.layout.json")));
+  const byText = (text) => runs.find((r) => r.text === text);
+  assert.equal(byText("hello.txt").fontStyle, "italic");
+  assert.equal(byText("EDITOR").letterSpacing, 1.44);
+  assert.equal(byText("EDITOR").fontWeight, 600);
+  assert.equal(byText("123").tabularNums, true);
+  assert.equal(byText("let x").lineHeight, 20);
+  assert.equal(byText("Search files").fontStyle, "italic");
+  for (const text of ["Find me", "first line", "second line", "let x"]) {
+    const run = byText(text);
+    assert.match(run.fontFamily, /DefinitelyMissing/u);
+    assert.ok(run.renderedFamily && !run.renderedFamily.includes("Missing"));
+    assert.equal(run.fontSize, 14);
+  }
+  assert.ok(!byText("NOT_VISIBLE"));
+  for (const ext of ["json", "raw.json", "layout.json"])
+    assert.doesNotMatch(await readFile(join(dir, "react." + ext), "utf8"), /NEVER/u);
+  await page.evaluate(() => {
+    window.__bloodTextLayout = () => [
+      {
+        text: "Canvas",
+        x: 2,
+        y: 4,
+        w: 100,
+        h: 18,
+        fontSize: 12,
+        lineHeight: 18,
+        fontFamily: "DefinitelyMissing, monospace",
+        fontStyle: "italic",
+        fontWeight: 500,
+        letterSpacing: 0,
+        tabularNums: false,
+      },
+    ];
+  });
+  await captureControls(page, join(dir, "wasm.png"), false);
+  const wasm = JSON.parse(await readFile(join(dir, "wasm.layout.json")));
+  assert.ok(wasm.some((r) => r.text === "first line"));
+  assert.equal(
+    wasm.find((r) => r.text === "Canvas").renderedFamily,
+    byText("let x").renderedFamily,
+  );
+  assert.equal(await page.evaluate(() => "__visualFontNodes" in window), false);
+});
+
+async function fontPage(t, html) {
+  const root = new URL("../../tmp/blood/", import.meta.url);
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(new URL("control-fonts-", root));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(html);
+  const read = async (name) => JSON.parse(await readFile(join(dir, name + ".layout.json")));
+  return { dir, page, read };
+}
+
+// Route the capture's CDP session through `intercept` before each command.
+function interceptSession(page, intercept) {
+  const context = page.context();
+  const open = context.newCDPSession.bind(context);
+  context.newCDPSession = async (target) => {
+    const session = await open(target);
+    return {
+      send: async (method, params) => {
+        await intercept(method);
+        return session.send(method, params);
+      },
+      detach: () => session.detach(),
+    };
+  };
+}
+
+await test("a node detached mid-capture is sampled offscreen, transport errors still throw", async (t) => {
+  const { dir, page, read } = await fontPage(
+    t,
+    `<div id="gone" style="font:italic 14px serif">Vanishing</div><div>Stays</div>`,
+  );
+  let detached = 0;
+  let failure;
+  interceptSession(page, async (method) => {
+    if (method !== "CSS.getPlatformFontsForNode") return;
+    if (failure) throw Error(failure);
+    const removed = await page.evaluate(() => {
+      const node = document.querySelector("#gone");
+      node?.remove();
+      return Boolean(node);
+    });
+    // Lookups run concurrently, so add only after the await.
+    if (removed) detached++;
+  });
+  await captureControls(page, join(dir, "detached.png"), true);
+  const runs = await read("detached");
+  assert.equal(detached, 1);
+  assert.deepEqual(
+    runs.map((run) => [run.text, Boolean(run.renderedFamily)]),
+    [
+      ["Vanishing", true],
+      ["Stays", true],
+    ],
+  );
+  failure = "Target closed";
+  await assert.rejects(captureControls(page, join(dir, "closed.png"), true), /Target closed/u);
+  assert.equal(
+    await page.evaluate(() => "__visualFontNodes" in window || "__visualFontSamples" in window),
+    false,
+  );
+});
+
+await test("offscreen textarea scripts do not change the family of a visible line", async (t) => {
+  const font = "font:14px/20px Menlo, Consolas, monospace";
+  const { dir, page, read } = await fontPage(
+    t,
+    `<div style="${font}">control</div>
+     <textarea rows="1" style="${font};width:600px">plain ascii
+${"\u4e2d\u6587".repeat(30)}</textarea>`,
+  );
+  await captureControls(page, join(dir, "scripts.png"), true);
+  const runs = await read("scripts");
+  const byText = (text) => runs.find((run) => run.text === text);
+  assert.equal(runs.length, 2);
+  assert.equal(byText("plain ascii").renderedFamily, byText("control").renderedFamily);
+});
+
+await test("the composer draft stays out of the evidence and tree-only captures skip fonts", async (t) => {
+  const { dir, page, read } = await fontPage(
+    t,
+    `<div data-composer-input-anchor><div contenteditable="true"><p>unsent draft</p></div></div>
+     <button>Send</button>`,
+  );
+  await captureControls(page, join(dir, "composer.png"), true);
+  assert.deepEqual(
+    (await read("composer")).map((run) => run.text),
+    ["Send"],
+  );
+  for (const kind of [".json", ".raw.json", ".layout.json"])
+    assert.doesNotMatch(await readFile(join(dir, "composer" + kind), "utf8"), /unsent draft/u);
+  interceptSession(page, () => assert.fail("A tree-only capture opened a font session"));
+  await captureControls(page, join(dir, "composer.png"), true, { layout: false });
+  assert.ok((await readFile(join(dir, "composer.json"), "utf8")).includes("Send"));
+  await assert.rejects(read("composer"), { code: "ENOENT" });
+});

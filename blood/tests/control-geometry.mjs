@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 
-const normalize = (s) => s.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-const byPosition = (a, b) => a.y - b.y || a.x - b.x || a.w - b.w || a.h - b.h;
+export const normalizeLabel = (s) => s.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+export const byPosition = (a, b) => a.y - b.y || a.x - b.x || a.w - b.w || a.h - b.h;
 const describe = (c) => c.role + " " + JSON.stringify(c.name);
 const right = (c) => c.x + c.w;
 const bottom = (c) => c.y + c.h;
@@ -15,7 +15,7 @@ function inventory(tree) {
       [c.x, c.y, c.w, c.h].every(Number.isFinite) && c.w >= 0 && c.h >= 0,
       "Invalid control box",
     );
-    const id = JSON.stringify([normalize(c.role), normalize(c.name)]);
+    const id = JSON.stringify([normalizeLabel(c.role), normalizeLabel(c.name)]);
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push(c);
   }
@@ -23,47 +23,54 @@ function inventory(tree) {
   return groups;
 }
 
-// Preserve multiplicity. Pair exact slots first so an absent repeated label
-// doesn't shift every following row. Break equal distances in reading order.
+// Preserve multiplicity among boxes sharing a label. Consume exact slots first
+// so an absent repeated row doesn't shift every following one, then the closest
+// remaining pairs, breaking equal distances by `extent` and reading order.
+// Yields [ref, candidate], with no candidate for an unmatched ref. Consumed
+// candidates leave `pool` or become null.
+export function* pairBoxes(refs, pool, extent = () => 0) {
+  const pending = [];
+  for (const ref of refs) {
+    const i = pool.findIndex((after) => after && byPosition(ref, after) === 0);
+    if (i >= 0) yield [ref, pool.splice(i, 1)[0]];
+    else pending.push(ref);
+  }
+  const edges = pending.flatMap((ref, i) =>
+    pool.map((after, j) => ({
+      i,
+      j,
+      distance: Math.abs(ref.x - after.x) + Math.abs(ref.y - after.y),
+      extent: extent(ref, after),
+    })),
+  );
+  edges.sort((a, b) => a.distance - b.distance || a.extent - b.extent || a.i - b.i || a.j - b.j);
+  for (const { i, j } of edges) {
+    if (!pending[i] || !pool[j]) continue;
+    yield [pending[i], pool[j]];
+    pending[i] = pool[j] = null;
+  }
+  for (const ref of pending) if (ref) yield [ref];
+}
+
 function match(reference, after, findings) {
   const pairs = [];
   for (const [key, rows] of reference) {
-    const pool = after.get(key) ?? [];
-    const pending = [];
-    for (const c of rows) {
-      const i = pool.findIndex((a) => byPosition(c, a) === 0);
-      if (i >= 0) pairs.push({ ref: c, after: pool.splice(i, 1)[0] });
-      else pending.push(c);
-    }
-    const edges = pending.flatMap((c, i) =>
-      pool.map((a, j) => ({
-        i,
-        j,
-        distance: Math.abs(c.x - a.x) + Math.abs(c.y - a.y),
-      })),
-    );
-    edges.sort((a, b) => a.distance - b.distance || a.i - b.i || a.j - b.j);
-    for (const { i, j } of edges) {
-      if (!pending[i] || !pool[j]) continue;
-      const ref = pending[i],
-        candidate = pool[j];
+    for (const [ref, candidate] of pairBoxes(rows, after.get(key) ?? [])) {
+      if (!candidate) findings.push({ kind: "missing", control: describe(ref), ref });
       // A shared empty accessible name establishes only a role count.
       // Keep disjoint slots visible as an inventory failure without
       // measuring a sidebar wrapper against an unrelated transcript row.
-      if (
-        !normalize(ref.name) &&
+      else if (
+        !normalizeLabel(ref.name) &&
+        byPosition(ref, candidate) !== 0 &&
         (right(ref) <= candidate.x ||
           right(candidate) <= ref.x ||
           bottom(ref) <= candidate.y ||
           bottom(candidate) <= ref.y)
-      ) {
+      )
         findings.push({ kind: "ambiguous", control: describe(ref), ref, after: candidate });
-      } else pairs.push({ ref, after: candidate });
-      pending[i] = null;
-      pool[j] = null;
+      else pairs.push({ ref, after: candidate });
     }
-    for (const c of pending)
-      if (c) findings.push({ kind: "missing", control: describe(c), ref: c });
   }
   for (const rows of after.values())
     for (const c of rows) if (c) findings.push({ kind: "extra", control: describe(c), after: c });

@@ -25,6 +25,12 @@ priv fn choice_role(role:ui.engine.Role,flags:u8,value:str) -> str {
     "button"
 }
 
+/// Fields whose contents never leave the app: credentials, pairing grants and
+/// private request answers.
+priv fn is_private_field(m:ui_app.Model,id:ui.Id) -> bool {
+    id==ui_app.pair_token_id() || m.request_private_input(id) || ui_app.server_callback_field(id.bits)
+}
+
 /// Project the same visible hit rectangles and semantic names as ui.web.
 /// Exclude field values and inherited controls underneath modal backdrops.
 // UPSTREAM(blood/web-semantic-roles): controls projects the visible native owners and excludes sensitive edit values.
@@ -83,19 +89,167 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui
 
 /// poraui.capture leaves the app at its final scripted state. Measure that
 /// state using the native Retina font and clip pipeline, never outline text.
+/// Typography evidence is written beside `path` as `<stem>.layout.json`.
 pub fn write_controls(mut model: ui_app.Model, size: poraui.capture.Size, path: str)
     needs { ui.WindowHost, std.sys.Fs } fails { Startup } {
+    if !path.ends_with(".json") { fail .Install }
     let w = size.width.to_f32()
     let h = size.height.to_f32()
     let platform = ui.Window.open(w,h,"Poracode",if model.theme.is_dark() { .Dark } else { .Light },
         .Headless { scale:.Retina2x })
     if !platform.is_open() { fail .Install }
     defer platform.close()
+    // The product capture registers no user faces. The kit build binds them here.
+    let requested:u16=0
     let scene = ui.Scene.open<ui_app.Msg>(512,w,h)
     defer scene.close()
     scene.prefer(.Instant)
     scene.input(mut model,.Tick(1000000000))
     let _ = scene.step_host_with(model,mut platform) { state,mut v => ui.App.draw(state,mut v) }
+    let stem=path[0..path.len()-5]
+    let layout=std.json.encode(text_layout(scene,platform.core.fb,model,w,h,requested))
+    std.sys.Fs.write_atomic("${stem}.layout.json",layout) catch { std.sys.IoError { .. } => fail .Install }
     let data = std.json.encode(controls(scene,w,h,model.profile.open,model.composer.menu,model.usage_prefs_ui.visibility_open))
     std.sys.Fs.write_atomic(path,data) catch { std.sys.IoError { .. } => fail .Install }
+}
+
+@derive(std.Json)
+priv struct LayoutRun {
+    text:str
+    x:f32
+    y:f32
+    w:f32
+    h:f32
+    fontFamily:str
+    renderedFamily:str
+    fontStyle:str
+    fontWeight:u16
+    fontSize:f32
+    lineHeight:Option<f32>
+    letterSpacing:f32
+    tabularNums:bool
+}
+
+priv fn layout_run(run:ui.engine.TextRun,text:str,settings:state.Appearance,terminal:str,requested:u16) -> LayoutRun {
+    let rect=std.simd.f32x4.to_array(run.rect)
+    let shift=std.simd.f32x2.to_array(run.shift)
+    let face=run.face
+    let preview=face==ui_app.EDITOR_PREVIEW_FACE
+    let heading=face==ui_app.HEADING_FACE
+    let figures=face>=ui.FACE_USER+ui_app.TABULAR_OFFSET && face<ui_app.EDITOR_PREVIEW_FACE && !heading
+    let base=if preview {ui.FACE_MEDIUM} else if heading {ui.FACE_SEMIBOLD}
+        else if figures {face-ui.FACE_USER-ui_app.TABULAR_OFFSET}
+        else if face>=ui.FACE_USER {face-ui.FACE_USER} else {face}
+    let weight:u16=match base {
+        ui.FACE_LIGHT=>300
+        ui.FACE_MEDIUM=>500
+        ui.FACE_SEMIBOLD=>600
+        ui.FACE_BOLD=>700
+        _=>400
+    }
+    // ui.Font.run_style packs features and pitch into indexed clip lane 1.
+    // The alternate heading cut bakes tracking into glyph advances instead.
+    let lanes=std.simd.f32x4.to_array(run.clip)
+    let banded=(run.align & ui.engine.RUN_BANDED)!=0
+    let bits=if banded {lanes[1].to_bits()} else {0u32}
+    let scale=if banded && lanes[2]>0.0 {lanes[2]} else {1.0f32}
+    let size=run.size_pt()*scale
+    let pitch=((bits>>19u32)&4095u32).to_f32()/16.0
+    let magnitude=(bits>>8u32)&511u32
+    let units=if magnitude<=256 {magnitude} else {256u32+3u32*(magnitude-256u32)}
+    let tracking=if heading {0.12f32} else {units.to_f32()/4096.0*(if (bits&0x40000u32)!=0 {-1.0f32} else {1.0f32})}
+    let family=painted_family(face,settings,terminal,requested,host_os())
+    LayoutRun {
+        text:text.trim(),x:rect[0]+shift[0],y:rect[1]+shift[1],w:rect[2],h:rect[3]
+        fontFamily:family.requested.clone(),renderedFamily:family.rendered.clone()
+        fontStyle:if preview {"italic"} else {"normal"}
+        fontWeight:weight,fontSize:size,lineHeight:if pitch>0.0 {.Some(pitch)} else {.None}
+        letterSpacing:size*tracking,tabularNums:figures || base==ui.FACE_TABULAR_MONO || (bits&0x20000u32)!=0
+    }
+}
+
+priv fn overlap(a:ui.Rect,b:ui.Rect) -> Option<ui.Rect> {
+    let x=std.num.max(a.x,b.x)
+    let y=std.num.max(a.y,b.y)
+    let right=std.num.min(a.x+a.w,b.x+b.w)
+    let bottom=std.num.min(a.y+a.h,b.y+b.h)
+    if right>x && bottom>y {return .Some(ui.Rect {x,y,w:right-x,h:bottom-y})}
+    .None
+}
+
+/// The part of a run's box that is inside both its clip and the viewport.
+priv fn painted_area(run:ui.engine.TextRun,clips:[ui.engine.ClipRect],w:f32,h:f32) -> Option<ui.Rect> {
+    let rect=std.simd.f32x4.to_array(run.rect)
+    let shift=std.simd.f32x2.to_array(run.shift)
+    let bounds=ui.Rect {x:rect[0]+shift[0],y:rect[1]+shift[1],w:rect[2],h:rect[3]}
+    let .Some(seen)=overlap(bounds,ui.Rect {x:0.0,y:0.0,w,h}) else {return .None}
+    let clip=std.simd.f32x4.to_array(run.clip)
+    if (run.align & ui.engine.RUN_CLIP_INDEX)!=0 {
+        let slot=clip[0].to_bits()
+        if slot==ui.engine.NO_CLIP {return .Some(seen)}
+        if slot.to_u64()>=clips.len() {return .None}
+        clip=std.simd.f32x4.to_array(clips[slot.to_u64()].rect)
+    }
+    if clip==[0.0f32,0.0,0.0,0.0] {return .Some(seen)}
+    overlap(seen,ui.Rect {x:clip[0],y:clip[1],w:clip[2],h:clip[3]})
+}
+
+/// A buffer run spans every line of its editor, while the browser clients
+/// report one row per line. Split it the way the host draws it, one box per
+/// line pitch, and keep the lines that reach the painted area. Soft-wrapped
+/// lines are not split, so rows after a wrapped one sit a pitch high.
+priv fn push_rows(mut rows:Vec<LayoutRun>,run:ui.engine.TextRun,text:str,area:ui.Rect,
+    settings:state.Appearance,terminal:str,requested:u16) {
+    if !text.contains("\n") {
+        rows.push(layout_run(run,text,settings,terminal,requested))
+        return
+    }
+    let indexed=ui.engine.RUN_BANDED | ui.engine.RUN_CLIP_INDEX
+    let untrimmed=(run.align & indexed)==indexed
+        && (std.simd.f32x4.to_array(run.clip)[1].to_bits() & 0x80000000u32)!=0u32
+    let lines=text.split("\n")
+    for i in 0..lines.len() {
+        if lines[i].trim_view().is_empty() {continue}
+        let row=layout_run(run,lines[i],settings,terminal,requested)
+        let pitch=row.lineHeight ?? row.fontSize*1.2
+        // The host drops a later line that does not fit its run box. A trimmed
+        // block ends at the last line's natural height, at least the font size.
+        let tail=if untrimmed || row.lineHeight.is_none() {pitch} else {std.f32.min(pitch,row.fontSize)}
+        if i>0 && i.to_f32()*pitch+tail>row.h+0.5 {break}
+        row.y=row.y+i.to_f32()*pitch
+        row.h=pitch
+        if overlap(ui.Rect {x:row.x,y:row.y,w:row.w,h:row.h},area).is_some() {rows.push(move row)}
+    }
+}
+
+@derive(Copy)
+priv struct ByteRange {
+    from:u64
+    to:u64
+}
+
+priv fn text_layout(scene:ui.Scene<ui_app.Msg>,fb:ui.engine.FrameBuffers,model:ui_app.Model,w:f32,h:f32,
+    requested:u16) -> Vec<LayoutRun> {
+    let decl=scene.slab.v.decl
+    let bytes=if fb.text.is_empty() {decl.bytes.view_of()} else {fb.text.view_of()}
+    // Never read credentials, pairing grants, private request answers or drafts.
+    let hidden:Vec<ByteRange>=[]
+    for field in scene.slab.v.fields {
+        if !is_private_field(model,field.id) && !(model.is_prompt(field.id) && field.value_len>0) {continue}
+        let i=field.node.to_u64()
+        let from=decl.text_at[i].to_u64()
+        hidden.push(ByteRange {from,to:from+decl.text_len[i].to_u64()})
+    }
+    let rows:Vec<LayoutRun>=[]
+    for run in fb.runs {
+        let start=run.byte_off.to_u64()
+        let end=start+run.byte_len.to_u64()
+        if start>=end || end>bytes.len() || run.size_milli==0 || run.rgba[3]==0 {continue}
+        if hidden.any({ range => range.from<end && start<range.to }) {continue}
+        let .Some(area)=painted_area(run,fb.clips.view_of(),w,h) else {continue}
+        let text=std.text.from_utf8_slice(bytes[start..end]) ?? ""
+        if text.trim_view().is_empty() {continue}
+        push_rows(mut rows,run,text,area,model.appearance,model.terminal_prefs.values.font_family,requested)
+    }
+    move rows
 }

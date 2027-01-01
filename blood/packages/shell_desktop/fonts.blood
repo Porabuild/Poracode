@@ -53,6 +53,67 @@ fn preview_font(root:str) -> str {
 priv const BUNDLED_FIGURES:u16=47u16<<ui_app.TABULAR_OFFSET
 priv const BUNDLED_FACES:u16=127u16 | BUNDLED_FIGURES | ui_app.HEADING_MASK | ui_app.EDITOR_PREVIEW_MASK | ui_app.EDITOR_SOURCE_MASK
 
+/// The trimmed preference behind a face: mono faces follow the code font.
+priv fn preference(face:u8,settings:state.Appearance) -> str {
+    if face==ui.FACE_MONO || face==ui.FACE_TABULAR_MONO {settings.code_font.trim()} else {settings.ui_font.trim()}
+}
+
+fn host_os() -> str {
+    match std.os.target() {.MacOs=>"darwin",.Windows=>"win32",_=>"linux"}
+}
+
+/// The platform family behind a slot no window registered.
+priv fn system_family(face:u8,os:str) -> str {
+    // Windows and Linux draw tabular figures from their mono face; macOS uses SF Pro's.
+    let mono=face==ui.FACE_MONO || (face==ui.FACE_TABULAR_MONO && os!="darwin")
+    match os {
+        "darwin"=>if mono {"SF Mono"} else {"SF Pro"}
+        // The engine's Windows mono face falls back to Consolas without Cascadia.
+        "win32"=>if mono {"Cascadia Mono"} else {"Segoe UI"}
+        _=>if mono {"monospace"} else {"sans-serif"}
+    }
+}
+
+/// What a painted face asked for and what the window drew it with.
+priv struct PaintedFamily {
+    requested:str
+    rendered:str
+}
+
+/// Mirrors the slots install_families fills. `requested` is its mask of slots
+/// bound to the preference; built-in slots always draw with platform faces.
+priv fn painted_family(face:u8,settings:state.Appearance,terminal:str,requested:u16,os:str) -> PaintedFamily {
+    if face==ui_app.EDITOR_SOURCE_FACE {
+        return PaintedFamily {requested:editor_family(),rendered:editor_family()}
+    }
+    if face==ui_app.TERMINAL_FACE {
+        let name=terminal.trim()
+        let family=if safe_family(name) {name.clone()} else {system_family(ui.FACE_MONO,os)}
+        return PaintedFamily {requested:family.clone(),rendered:family.clone()}
+    }
+    if face>=ui.FACE_USER {
+        let slot=face-ui.FACE_USER
+        // Only the base slots can hold a preference. Figure, heading and preview
+        // cuts are registered over the packaged faces alone.
+        let name=preference(slot,settings)
+        let bundled=if slot==ui.FACE_MONO || slot==ui.FACE_TABULAR_MONO {"Geist Mono"} else {"Geist"}
+        let wanted=if safe_family(name) {name.clone()} else {bundled.clone()}
+        let bound=slot<=ui.FACE_TABULAR_MONO && safe_family(name) && (requested & (1u16<<slot))!=0
+        return PaintedFamily {requested:wanted.clone(),rendered:if bound {wanted.clone()} else {bundled.clone()}}
+    }
+    let system=system_family(face,os)
+    let name=preference(face,settings)
+    PaintedFamily {requested:if safe_family(name) {name.clone()} else {system.clone()},rendered:system.clone()}
+}
+
+/// Registered user slots: `faces` holds every filled one, `requested` those
+/// bound to the family the preference named rather than a packaged cut.
+@derive(Copy)
+priv struct Families {
+    faces:u16=0
+    requested:u16=0
+}
+
 // Only an unavailable requested family falls back to the packaged cuts.
 // An explicit system preference uses the renderer's unregistered slots.
 priv fn bundled_fallback(root:str,face:u8,name:str,installed:bool) -> str {
@@ -60,16 +121,16 @@ priv fn bundled_fallback(root:str,face:u8,name:str,installed:bool) -> str {
     bundled_face(root,face)
 }
 
-priv fn install_families(mut window:ui.Window,settings:state.Appearance,root:str) -> u16 needs {ui.WindowHost} {
+priv fn install_families(mut window:ui.Window,settings:state.Appearance,root:str) -> Families needs {ui.WindowHost} {
     let mask=0u16
+    let requested=0u16
     for i in 0..7u64 {
         let face=i.to_u8()
-        let mono=face==ui.FACE_MONO || face==ui.FACE_TABULAR_MONO
-        let name=if mono {settings.code_font.trim()} else {settings.ui_font.trim()}
+        let name=preference(face,settings)
         let weight=if face<=ui.FACE_BOLD {face} else {0u8}
         let slot=ui.FACE_USER+face
         let installed=safe_family(name) && window.font(slot,name,weight)
-        if installed {mask=mask | (1u16<<face)}
+        if installed {mask=mask | (1u16<<face);requested=requested | (1u16<<face)}
         let path=bundled_fallback(root,face,name,installed)
         if path.is_empty() || !window.font(slot,path,0) {continue}
         mask=mask | (1u16<<face)
@@ -88,7 +149,7 @@ priv fn install_families(mut window:ui.Window,settings:state.Appearance,root:str
     if settings.code_font.trim_view().is_empty() && window.font(ui_app.EDITOR_SOURCE_FACE,editor_family(),0) {
         mask=mask | ui_app.EDITOR_SOURCE_MASK
     }
-    mask
+    Families {faces:mask,requested}
 }
 
 test "only packaged faces use file paths and each UI weight selects its own static instance" {
@@ -161,7 +222,7 @@ priv fn sync_window_style(mut style:WindowStyle,mut window:ui.Window,mut model:u
     style.revision=model.appearance.revision
     if opened || style.family!=model.appearance.ui_font || style.fixed!=model.appearance.code_font {
         let root=asset_dir()??""
-        style.faces=install_families(mut window,model.appearance,root)
+        style.faces=install_families(mut window,model.appearance,root).faces
         model.appearance_ui.faces=style.faces
         style.family=model.appearance.ui_font.clone()
         style.fixed=model.appearance.code_font.clone()
