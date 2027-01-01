@@ -1,3 +1,4 @@
+import { mergeBloodFrontendRuntime } from "@/shared/experimentalRuntime";
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import {
@@ -15,7 +16,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bloodFrontendBinaryName, type BloodFrontendTarget } from "@/shared/bloodFrontend";
 import {
   DesktopBloodFrontend,
-  mergeBloodFrontendRuntime,
   resolveDesktopBloodFrontend,
   type BloodFrontendFallbackEvent,
   type HelloExecFn,

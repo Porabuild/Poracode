@@ -52,7 +52,9 @@ describe("desktop frontend choice", () => {
       ],
     } as const;
     const save = () => react.mutate({ ...mutation, edits: [...mutation.edits] }, snapshot);
-    expect((await save()).status).toBe("committed");
+    const first = save();
+    await expect(save()).resolves.toMatchObject({ status: "overloaded", reason: "queue-full" });
+    expect((await first).status).toBe("committed");
     expect((await save()).status).toBe("conflict");
     const blood = load();
     expect(blood.enabled).toBe(true);
@@ -83,7 +85,11 @@ describe("desktop frontend choice", () => {
           JSON.stringify({
             settings: {
               bloodFrontend: false,
-              experimentalRuntime: { activeBackend: "blood", frontendAvailable: false },
+              experimentalRuntime: {
+                activeBackend: "blood",
+                frontendAvailable: false,
+                frontendFallbackReason: "invalid",
+              },
             },
             version: 42,
           }),
@@ -119,6 +125,7 @@ describe("desktop frontend choice", () => {
           },
         },
       });
+      expect(read.settings.experimentalRuntime).not.toHaveProperty("frontendFallbackReason");
       const result = await (
         await fetch(settings, {
           method: "POST",

@@ -1,9 +1,5 @@
-import {
-  bloodRequested,
-  configureProgramPaths,
-  verifiedBloodPlan,
-} from "@/shared/native/bloodPlan";
-import { launchEnvironment } from "@/shared/native/launchEnvironment";
+import { bloodRequested, applyBloodPlanEnv, verifiedBloodPlan } from "@/shared/native/bloodPlan";
+import { hostLaunchEnvironment } from "@/shared/native/launchEnvironment";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { spawn, spawnSync } from "node:child_process";
@@ -119,8 +115,8 @@ export function resolveReleaseProgram(
   ].find((path) => existsSync(path));
 }
 
-async function releaseProgram(baseDir?: string) {
-  const path = resolveReleaseProgram(__dirname);
+export async function releaseProgram(baseDir?: string, libDir = __dirname) {
+  const path = resolveReleaseProgram(libDir);
   if (path === undefined)
     throw new Error(
       "This runtime has no poracode program. It answers serve, pair --json and status --json. " +
@@ -128,22 +124,18 @@ async function releaseProgram(baseDir?: string) {
     );
   const env: NodeJS.ProcessEnv = {
     PORACODE_APP_VERSION: resolveServerVersion().version,
-    ...launchEnvironment(process.env),
+    ...hostLaunchEnvironment(process.env),
   };
-  const resources = resolveOptionalServerInstallLayout({ libDir: __dirname })?.resourcesDir;
+  const resources = resolveOptionalServerInstallLayout({ libDir })?.resourcesDir;
   const verifier = tryResolveHostdBinary();
-  if (
+  const plan =
     resources &&
     verifier &&
     bloodRequested(resolveHostRootPaths(baseDir ? resolve(baseDir) : profileNamespace()).dataRoot)
-  ) {
-    const plan = await verifiedBloodPlan(verifier, resources);
-    configureProgramPaths(env, plan.paths);
-    env.PORACODE_HELPER_RESOURCES = resources;
-    if (plan.paths?.cli) return { path: plan.paths.cli, env };
-    env.PORACODE_HELPER_FALLBACK = plan.failure ?? "invalid";
-  }
-  return { path, env };
+      ? await verifiedBloodPlan(verifier, resources)
+      : undefined;
+  applyBloodPlanEnv(env, "cli", resources, plan);
+  return { path: plan?.paths?.cli ?? path, env };
 }
 
 /** The migrations a database gets from this release, as upgraders read them. */

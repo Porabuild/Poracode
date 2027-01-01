@@ -1,5 +1,6 @@
 import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultSharedSettings } from "@/shared/settings";
 import { IPC_EVENT_CHANNELS } from "@/shared/ipc";
 import type { RemoteThreadCommand } from "@/shared/contracts";
 import type { BackendNativeEvent, BackendNativeRequest } from "@/shared/backendHostProtocol";
@@ -124,8 +125,11 @@ const PAYLOAD: RemoteThreadCommand = {
   worktreePath: "C:/repo/wt",
 };
 
-function createHost(): ReturnType<typeof createDesktopBackendHost> {
+function createHost(
+  getFrontendPreference = (): { enabled: boolean } | undefined => undefined,
+): ReturnType<typeof createDesktopBackendHost> {
   return createDesktopBackendHost({
+    getFrontendPreference,
     backendHostPath: "C:/poracode-backend-host-test/backendHost.cjs",
     initialize: vi.fn<() => void>() as never,
     getAutoUpdater: vi.fn<() => void>() as never,
@@ -392,3 +396,27 @@ function foreignThreadReference(): string {
     grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
   });
 }
+
+it("projects the current frontend choice onto unrelated host setting updates", () => {
+  const send = vi.fn<(...args: unknown[]) => void>();
+  const previous = desktopApp.mainWindow;
+  desktopApp.mainWindow = { isDestroyed: () => false, webContents: { send } } as never;
+  try {
+    const preference = { enabled: true };
+    createHost(() => preference);
+    const emit = hoisted.clientOptions!.onNativeEvent as (event: BackendNativeEvent) => void;
+    const settings = { ...defaultSharedSettings, bloodFrontend: false };
+    for (const enabled of [true, false]) {
+      preference.enabled = enabled;
+      emit({ type: "shared-settings-changed", settings, pluginInventoryChanged: true });
+      expect(send).toHaveBeenLastCalledWith(
+        IPC_EVENT_CHANNELS.sharedSettingsChanged,
+        { ...settings, bloodFrontend: enabled },
+        true,
+      );
+      expect(settings.bloodFrontend).toBe(false);
+    }
+  } finally {
+    desktopApp.mainWindow = previous;
+  }
+});

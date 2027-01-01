@@ -9,7 +9,7 @@
 //   desktopAppIpc           managed IPC registration
 //   desktopAppLifecycle     tray, owner publication, before-quit join
 //   hostServices            the shared Electron-free service composition
-import { DesktopFrontendPreference, FRONTEND_STATE_KEY } from "./backend/desktopFrontendPreference";
+import { DesktopFrontendPreference } from "./backend/desktopFrontendPreference";
 import { join } from "node:path";
 import { app, globalShortcut, Menu } from "electron";
 import { DESKTOP_HOST_CONTROL_VERSION } from "@/shared/desktopHostControl";
@@ -183,7 +183,9 @@ export async function startDesktopApp(): Promise<void> {
   }
   ownerLease.assertActive();
   const computerUseAvailable = isComputerUseBackendAvailable(dirs.computerUseHelperRoot);
+  let frontendPreference: DesktopFrontendPreference | undefined;
   const backend = createDesktopBackendHost({
+    getFrontendPreference: () => frontendPreference,
     backendHostPath: dirs.backendHostPath,
     helperBackend: shell.helperBackend,
     initialize: buildDesktopBackendInitialize({
@@ -295,12 +297,16 @@ export async function startDesktopApp(): Promise<void> {
   };
 
   await backend.preloadShellState();
-  await backend.shellState.preload([FRONTEND_STATE_KEY]);
-  const frontendPreference = new DesktopFrontendPreference(
+  frontendPreference = new DesktopFrontendPreference(
     backend.shellState,
     shell.initialSettings.bloodFrontend,
   );
-  shell.bloodFrontend.restoreChoice(frontendPreference.enabled);
+  const savedFrontend = frontendPreference.enabled;
+  const bloodFrontendReady = shell.bloodFrontendReady.then((frontend) => {
+    frontend.restoreChoice(savedFrontend);
+    return frontend;
+  });
+  void bloodFrontendReady.catch(() => undefined);
 
   // Seam 4: host services — the SAME composition the standalone server runs,
   // plus the native-shell browser panel and computer-use overlay.
@@ -350,6 +356,7 @@ export async function startDesktopApp(): Promise<void> {
   );
 
   registerDesktopIpc({
+    bloodFrontendReady,
     frontendPreference,
     backendHost,
     autoUpdater,
@@ -378,7 +385,16 @@ export async function startDesktopApp(): Promise<void> {
     }
   };
 
-  if (!shell.bloodFrontend.shouldLaunch()) {
+  const requested =
+    process.env.PORACODE_FRONTEND === "blood" ||
+    (savedFrontend && process.env.PORACODE_FRONTEND !== "electron");
+  const bloodFrontend = requested ? await bloodFrontendReady : null;
+  if (desktopApp.isQuitting) {
+    await bloodFrontend?.dispose();
+    return;
+  }
+  desktopApp.bloodFrontend = bloodFrontend;
+  if (!bloodFrontend?.shouldLaunch()) {
     openElectronStartupWindow();
   }
 
@@ -410,10 +426,10 @@ export async function startDesktopApp(): Promise<void> {
   // Launch the optional Blood Frontend only after the single host owner lease
   // is ready and published. Any bootstrap failure, handshake timeout, or crash
   // falls back to the Electron window without restarting the backend host.
-  if (shell.bloodFrontend.shouldLaunch() && !desktopApp.isQuitting) {
+  if (bloodFrontend?.shouldLaunch() && !desktopApp.isQuitting) {
     await launchManagedBloodFrontend({
       preference: frontendPreference,
-      bloodFrontend: shell.bloodFrontend,
+      bloodFrontend,
       backendHost,
       ownerLease,
       rootDir: shell.paths.baseDir,

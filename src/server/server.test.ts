@@ -1,11 +1,13 @@
+import * as selection from "@/shared/native/bloodPlan";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   readServerInvocation,
   releaseMigrations,
+  releaseProgram,
   resolveReleaseProgram,
   takeBaseDir,
 } from "./server";
@@ -129,4 +131,61 @@ describe("profile of a release", () => {
     expect(() => assertChannelProfile(nightly, stable, release)).toThrow("the other channel");
     expect(() => assertChannelProfile("unknown", other, release)).not.toThrow();
   });
+});
+
+describe("releaseProgram", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+  it.each(["rust", "blood"] as const)(
+    "pins %s and preserves user credentials for the CLI",
+    async (backend) => {
+      const program = file("bin", process.platform === "win32" ? "poracode.exe" : "poracode");
+      const keep = {
+        OPENAI_API_KEY: "provider",
+        GEMINI_API_KEY: "key",
+        GH_TOKEN: "gh",
+        NPM_TOKEN: "npm",
+        AWS_SECRET_ACCESS_KEY: "aws",
+        PORACODE_REMOTE_ACCESS_PAIRING_APP_URL: "https://pair.example",
+        PORACODE_SECRET_STORAGE_KEY: "operator",
+        PORACODE_REMOTE_RELAY_SECRET: "configured",
+      };
+      for (const [key, value] of Object.entries(keep)) vi.stubEnv(key, value);
+      vi.stubEnv("PORACODE_HELPER_BACKEND", backend);
+      vi.stubEnv("PORACODE_HOSTD_BIN", process.execPath);
+      vi.stubEnv("PORACODE_HELPER_FALLBACK", "credentials");
+      vi.stubEnv("poracode_helper_fallback", "timeout");
+      vi.stubEnv("poracode_cli_bin", "old");
+      vi.stubEnv("poracode_hook_bin", "old");
+      vi.stubEnv("poracode_pairing_token", "private-marker");
+      const paths = {
+        cli: "blood/cli",
+        hostd: "blood/hostd",
+        execd: "execd",
+        credstore: "credstore",
+        "mcp-relay": "mcp",
+        "git-helper": "git",
+        "usage-scanner": "scan",
+        hook: "hook",
+        "chrome-native-host": "chrome",
+        relay: "relay",
+      };
+      const verify = vi.spyOn(selection, "verifiedBloodPlan").mockResolvedValue({ paths });
+      const result = await releaseProgram(join(release, "profile"), join(release, "lib"));
+      expect(result.env).toMatchObject(keep);
+      expect(result.env.PORACODE_HELPER_FALLBACK).toBeUndefined();
+      expect(result.env.poracode_helper_fallback).toBeUndefined();
+      expect(result.env.poracode_cli_bin).toBeUndefined();
+      expect(result.env.poracode_pairing_token).toBeUndefined();
+      const selected = backend === "blood" ? paths : undefined;
+      expect(verify).toHaveBeenCalledTimes(selected ? 1 : 0);
+      expect(result.path).toBe(selected?.cli ?? program);
+      expect(result.env.PORACODE_HOSTD_BIN).toBe(selected?.hostd);
+      expect(result.env.PORACODE_CLI_BIN).toBe(selected?.cli);
+      expect(result.env.PORACODE_HOOK_BIN).toBe(selected?.hook);
+      expect(result.env.poracode_hook_bin).toBeUndefined();
+    },
+  );
 });

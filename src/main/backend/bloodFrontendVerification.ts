@@ -182,7 +182,7 @@ function executableError(path: string): BinaryLocationFailure | null {
   return null;
 }
 
-function verifyStagedAssets(root: string, verifyNested: boolean): BinaryLocationFailure | null {
+function verifyStagedAssets(root: string): BinaryLocationFailure | null {
   const assetsRoot = join(root, "assets");
   let assetsStat: ReturnType<typeof lstatSync>;
   try {
@@ -202,7 +202,6 @@ function verifyStagedAssets(root: string, verifyNested: boolean): BinaryLocation
       detail: "Blood Frontend staged assets root must be a regular directory.",
     };
   }
-  if (!verifyNested) return null;
 
   let entries: string[];
   try {
@@ -247,7 +246,6 @@ export async function verifyStagedBinary(
   resourcesDir: string,
   platform: NodeJS.Platform,
   arch: string,
-  options: { readonly verifyChecksum: boolean },
 ): Promise<BinaryLocationResult> {
   const root = resolve(resourcesDir, "blood-frontend");
   let rootStat: ReturnType<typeof lstatSync>;
@@ -402,27 +400,25 @@ export async function verifyStagedBinary(
   const permissionError = executableError(binaryPath);
   if (permissionError) return permissionError;
 
-  if (options.verifyChecksum) {
-    let actualSha256: string;
-    try {
-      actualSha256 = await sha256File(binaryPath);
-    } catch {
-      return {
-        ok: false,
-        reason: "invalid",
-        detail: `Failed to read Blood Frontend binary for ${selectedTarget}.`,
-      };
-    }
-    if (actualSha256 !== artifact.sha256) {
-      return {
-        ok: false,
-        reason: "invalid",
-        detail: `Blood Frontend binary SHA-256 mismatch for ${selectedTarget}.`,
-      };
-    }
+  let actualSha256: string;
+  try {
+    actualSha256 = await sha256File(binaryPath);
+  } catch {
+    return {
+      ok: false,
+      reason: "invalid",
+      detail: `Failed to read Blood Frontend binary for ${selectedTarget}.`,
+    };
+  }
+  if (actualSha256 !== artifact.sha256) {
+    return {
+      ok: false,
+      reason: "invalid",
+      detail: `Blood Frontend binary SHA-256 mismatch for ${selectedTarget}.`,
+    };
   }
 
-  const assetsError = verifyStagedAssets(root, options.verifyChecksum);
+  const assetsError = verifyStagedAssets(root);
   if (assetsError) {
     return assetsError;
   }

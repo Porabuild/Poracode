@@ -358,7 +358,8 @@ describe("setWindowChrome", () => {
     expect(controller.uninstall).toHaveBeenCalledOnce();
   });
 
-  it("merges desktop Blood Frontend status into getSharedSettings without altering hostd backend fields", async () => {
+  it("merges async frontend status and rejects local edits under an environment override", async () => {
+    let forced = false;
     const callService = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
       bloodFrontend: true,
       experimentalRuntime: {
@@ -390,11 +391,12 @@ describe("setWindowChrome", () => {
       } as never,
       backendServices: { callService } as never,
       revertCheckpoint: vi.fn<() => Promise<never>>(),
-      getBloodFrontendStatus: () => ({
+      frontendPreference: { enabled: true } as never,
+      getBloodFrontendStatus: async () => ({
         frontendAvailable: true,
         requestedFrontend: "blood",
         activeFrontend: "electron",
-        frontendEnvironmentOverride: false,
+        frontendEnvironmentOverride: forced,
         frontendFallbackReason: "timeout",
         frontendFallbackDetail: "Blood Frontend did not signal ready within 5000ms.",
         frontendVersion: "0.4.0",
@@ -416,5 +418,21 @@ describe("setWindowChrome", () => {
       frontendVersion: "0.4.0",
       helpers: [],
     });
+    forced = true;
+    await expect(
+      local.settingsTransactionMutate({
+        version: 1,
+        authorityId: "owner",
+        edits: [
+          {
+            operation: "set",
+            subject: { kind: "field", field: "bloodFrontend" },
+            value: false,
+            expectedRevision: "missing",
+          },
+        ],
+      }),
+    ).rejects.toThrow("controlled by the environment");
+    expect(callService).toHaveBeenCalledOnce();
   });
 });

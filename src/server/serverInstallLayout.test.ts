@@ -157,6 +157,25 @@ describe("resolveServerResourceDirs", () => {
     ).toThrow(/wsl-helpers/u);
   });
 
+  it("ignores an inherited experimental helper root before resolving the Rust fallback", () => {
+    const { libDir } = makePrefixShape({});
+    const layout = resolveServerInstallLayout({ libDir });
+    const fallback = join(layout.resourcesDir, "computer-use-helper");
+    mkdirSync(fallback);
+    expect(
+      resolveServerResourceDirs({
+        layout,
+        env: {
+          [COMPUTER_USE_HELPER_ROOT_ENV]: join(
+            layout.resourcesDir,
+            "blood-helpers",
+            "computer-use-helper",
+          ),
+        },
+      }).computerUseHelperRoot,
+    ).toBe(fallback);
+  });
+
   it("honors explicit declarations over the layout", () => {
     const { libDir } = makePrefixShape({});
     const declared = makeTempRoot("poracode-declared-");

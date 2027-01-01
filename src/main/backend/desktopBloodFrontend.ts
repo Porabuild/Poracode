@@ -12,7 +12,7 @@ import {
   bloodFrontendReadyMessageSchema,
 } from "@/shared/bloodFrontend";
 import type {
-  ExperimentalRuntime,
+  BloodFrontendRuntimeStatus,
   FrontendFallbackReason,
   FrontendRuntime,
 } from "@/shared/experimentalRuntime";
@@ -34,16 +34,6 @@ const MAX_HANDSHAKE_STDOUT_BYTES = 64 * 1024;
 
 const DEFAULT_DISPOSE_GRACE_MS = 1500;
 const KILL_HARD_WAIT_MS = 500;
-
-export interface BloodFrontendRuntimeStatus {
-  readonly frontendAvailable: boolean;
-  readonly requestedFrontend: FrontendRuntime;
-  readonly activeFrontend: FrontendRuntime;
-  readonly frontendEnvironmentOverride: boolean;
-  readonly frontendFallbackReason?: FrontendFallbackReason;
-  readonly frontendFallbackDetail?: string;
-  readonly frontendVersion?: string;
-}
 
 export interface BloodFrontendFallbackEvent {
   readonly reason: FrontendFallbackReason;
@@ -406,12 +396,20 @@ export class DesktopBloodFrontend {
           return { launched: false };
         }
         if (this.hostLost) throw new Error("Desktop host ended.");
-        options.ownerLease.assertActive();
         pairingUrl = bridge.pairingUrl;
       } catch {
+        if (this.disposing) return { launched: false };
         const detail = "Blood Frontend settings delegation failed.";
         this.latchFallback("handshake", detail, false, options.onFallback);
         return { launched: false, reason: "handshake", detail };
+      }
+      // Lease loss is fatal to the desktop, not a UI handshake failure.
+      try {
+        options.ownerLease.assertActive();
+      } catch (error) {
+        this.bridge?.close();
+        this.state = "disposed";
+        throw error;
       }
     }
 
@@ -816,9 +814,7 @@ export async function resolveDesktopBloodFrontend(
   const envBin = env.PORACODE_BLOOD_FRONTEND_BIN?.trim();
   const located = envBin
     ? verifyEnvOverrideBinary(envBin)
-    : await verifyStagedBinary(options.resourcesDir, platform, arch, {
-        verifyChecksum: true,
-      });
+    : await verifyStagedBinary(options.resourcesDir, platform, arch);
 
   if (!located.ok) {
     return new DesktopBloodFrontend({
@@ -852,54 +848,4 @@ export async function resolveDesktopBloodFrontend(
     binaryPath: located.binaryPath,
     frontendVersion: hello.hello.frontendVersion,
   });
-}
-
-/**
- * Merges desktop-owned Blood Frontend runtime projection onto the hostd-returned
- * `experimentalRuntime` without overwriting any backend helper fields.
- */
-export function mergeBloodFrontendRuntime(
-  base: ExperimentalRuntime | undefined,
-  frontend: BloodFrontendRuntimeStatus | null | undefined,
-): ExperimentalRuntime | undefined {
-  if (!frontend) return base;
-  const shouldSynthesize =
-    frontend.frontendAvailable ||
-    frontend.frontendFallbackReason !== undefined ||
-    frontend.activeFrontend === "blood" ||
-    frontend.frontendEnvironmentOverride;
-  if (!base && !shouldSynthesize) return undefined;
-
-  const {
-    frontendAvailable: _fa,
-    requestedFrontend: _rf,
-    activeFrontend: _af,
-    frontendEnvironmentOverride: _feo,
-    frontendFallbackReason: _ffr,
-    frontendFallbackDetail: _ffd,
-    frontendVersion: _fv,
-    ...backendFields
-  } = base ?? {
-    requestedBackend: "rust" as const,
-    activeBackend: "rust" as const,
-    available: false,
-    environmentOverride: false,
-    frontendAvailable: false,
-    helpers: [],
-  };
-
-  return {
-    ...backendFields,
-    frontendAvailable: frontend.frontendAvailable,
-    requestedFrontend: frontend.requestedFrontend,
-    activeFrontend: frontend.activeFrontend,
-    frontendEnvironmentOverride: frontend.frontendEnvironmentOverride,
-    ...(frontend.frontendFallbackReason
-      ? { frontendFallbackReason: frontend.frontendFallbackReason }
-      : {}),
-    ...(frontend.frontendFallbackDetail
-      ? { frontendFallbackDetail: frontend.frontendFallbackDetail }
-      : {}),
-    ...(frontend.frontendVersion ? { frontendVersion: frontend.frontendVersion } : {}),
-  };
 }

@@ -1,7 +1,7 @@
 import { dirname, join } from "node:path";
 import type { ExperimentalRuntime, HelperBackend } from "@/shared/experimentalRuntime";
 import {
-  configureProgramPaths,
+  applyBloodPlanEnv,
   installed,
   verifiedBloodPlan,
   type Paths,
@@ -93,25 +93,12 @@ export class DesktopHelperBackend {
   }
 
   configure(args: string[], env: NodeJS.ProcessEnv) {
-    const pinPaths = this.pinsHelperPaths(env);
-    // Node sorts environment keys on Windows and keeps the first spelling.
-    for (const key of Object.keys(env)) {
-      if (
-        [
-          "PORACODE_HELPER_BACKEND",
-          "PORACODE_HELPER_FALLBACK",
-          "PORACODE_DESKTOP_HELPER_BACKEND",
-          "PORACODE_HELPER_RESOURCES",
-        ].includes(key.toUpperCase())
-      )
-        delete env[key];
-    }
-    if (this.environmentOverride) env.PORACODE_HELPER_BACKEND = this.requested;
-    env.PORACODE_DESKTOP_HELPER_BACKEND = this.requested;
-    env.PORACODE_HELPER_RESOURCES = this.resources;
-    if (this.failure) env.PORACODE_HELPER_FALLBACK = this.failure;
     const paths = this.paths;
-    if (pinPaths) configureProgramPaths(env, paths);
+    const plan = paths ? { paths } : this.failure ? { failure: this.failure } : undefined;
+    applyBloodPlanEnv(env, "host", this.resources, plan, {
+      requested: this.requested,
+      override: this.environmentOverride,
+    });
     if (!paths) return;
     if (this.writer) args.push("--hostdb-writer", this.writer);
     args.push(
@@ -130,6 +117,8 @@ export async function resolveDesktopHelpers(
   resources: string,
   saved: HelperBackend,
 ): Promise<DesktopHelperBackend> {
+  if (process.env.PORACODE_PINNED_SERVICE_V2 === "1")
+    return new DesktopHelperBackend(resources, "rust");
   const override = process.env.PORACODE_HELPER_BACKEND;
   const requested = override === "rust" || override === "blood" ? override : saved;
   if (requested !== "blood") return new DesktopHelperBackend(resources, "rust");

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { settingsValueRevision } from "@/shared/hostOwnership/settingsSubjects";
 import {
   settingsSubjectId,
   type SettingsMutation,
@@ -26,12 +26,7 @@ export class DesktopFrontendPreference {
   }
 
   private get revision() {
-    return (
-      "s1:" +
-      createHash("sha256")
-        .update(JSON.stringify([id, this.enabled]))
-        .digest("hex")
-    );
+    return settingsValueRevision(subject, this.enabled);
   }
 
   project(snapshot: SettingsSnapshot): SettingsSnapshot {
@@ -66,22 +61,25 @@ export class DesktopFrontendPreference {
     )
       throw new Error("Invalid desktop frontend preference.");
     const { authorityId, sequence } = snapshot;
-    if (edit.authorityId !== authorityId || item.expectedRevision !== this.revision)
+    if (this.pending) return { status: "overloaded", authorityId, sequence, reason: "queue-full" };
+    const revision = this.revision;
+    if (edit.authorityId !== authorityId || item.expectedRevision !== revision)
       return {
         status: "conflict",
         reason: edit.authorityId !== authorityId ? "authority-changed" : "revision-changed",
         authorityId,
         sequence,
-        current: [{ subject, revision: this.revision, value: this.enabled }],
-        revisions: { [id]: this.revision },
+        current: [{ subject, revision, value: this.enabled }],
+        revisions: { [id]: revision },
       };
     await this.save(item.value);
+    const committedRevision = this.revision;
     return {
       status: "committed",
       authorityId,
       sequence,
-      changes: [{ subject, revision: this.revision, value: this.enabled }],
-      revisions: { [id]: this.revision },
+      changes: [{ subject, revision: committedRevision, value: this.enabled }],
+      revisions: { [id]: committedRevision },
     };
   }
 }

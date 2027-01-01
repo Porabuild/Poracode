@@ -87,7 +87,10 @@ export function settingsSubjectRevision(
   settings: SharedSettings,
   subject: SettingsSubject,
 ): string {
-  const value = getSettingsSubjectValue(settings, subject);
+  return settingsValueRevision(subject, getSettingsSubjectValue(settings, subject));
+}
+
+export function settingsValueRevision(subject: SettingsSubject, value: unknown): string {
   return value === undefined
     ? SETTINGS_MISSING_REVISION
     : `s1:${createHash("sha256")

@@ -59,7 +59,7 @@ import {
 import {
   mergeBloodFrontendRuntime,
   type BloodFrontendRuntimeStatus,
-} from "../backend/desktopBloodFrontend";
+} from "@/shared/experimentalRuntime";
 
 interface CreateLocalIpcHandlersOptions {
   getMainWindow(): BrowserWindow | null;
@@ -90,7 +90,10 @@ interface CreateLocalIpcHandlersOptions {
   lockedComputerUse?(): LockedComputerUseController | null;
   /** Desktop-owned Blood Frontend runtime projection merged into shared settings reads. */
   frontendPreference?: import("../backend/desktopFrontendPreference").DesktopFrontendPreference;
-  getBloodFrontendStatus?(): BloodFrontendRuntimeStatus | null;
+  getBloodFrontendStatus?():
+    | BloodFrontendRuntimeStatus
+    | null
+    | Promise<BloodFrontendRuntimeStatus | null>;
   /** Title bar height (px) passed to setTitleBarOverlay on Windows and Linux. */
   windowChromeHeight?: number;
 }
@@ -311,7 +314,7 @@ export function createLocalIpcHandlers(
     },
     getSharedSettings: async () => {
       const settings = await callService("getSharedSettings", {});
-      const frontendStatus = options.getBloodFrontendStatus?.() ?? null;
+      const frontendStatus = await options.getBloodFrontendStatus?.();
       const experimentalRuntime = mergeBloodFrontendRuntime(
         settings.experimentalRuntime,
         frontendStatus,
@@ -331,11 +334,14 @@ export function createLocalIpcHandlers(
         payload.edits.some(
           (edit) => edit.subject.kind === "field" && edit.subject.field === "bloodFrontend",
         )
-      )
+      ) {
+        if ((await options.getBloodFrontendStatus?.())?.frontendEnvironmentOverride)
+          throw new Error("Desktop frontend selection is controlled by the environment.");
         return options.frontendPreference.mutate(
           payload,
           await callService("settingsTransactionSnapshot", {}),
         );
+      }
       return callService("settingsTransactionMutate", payload);
     },
     settingsTransactionSnapshot: async () => {

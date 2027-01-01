@@ -34,6 +34,9 @@ import {
 } from "./desktopAppWindows";
 
 export interface DesktopIpcDeps {
+  readonly bloodFrontendReady: Promise<
+    import("./backend/desktopBloodFrontend").DesktopBloodFrontend
+  >;
   readonly frontendPreference: import("./backend/desktopFrontendPreference").DesktopFrontendPreference;
   readonly backendHost: BackendHostClient;
   readonly autoUpdater: AutoUpdaterController;
@@ -68,7 +71,7 @@ export function registerDesktopIpc(deps: DesktopIpcDeps): void {
         desktopApp.hostServices?.capabilities.osNotifications === true,
       lockedComputerUse: () => desktopApp.lockedComputerUseAdmin ?? null,
       frontendPreference: deps.frontendPreference,
-      getBloodFrontendStatus: () => desktopApp.bloodFrontend?.status() ?? null,
+      getBloodFrontendStatus: async () => (await deps.bloodFrontendReady).status(),
       windowChromeHeight: WINDOW_CHROME_HEIGHT,
     }),
     callSupervisor: (name, payload) => deps.backendHost.call(name, payload),

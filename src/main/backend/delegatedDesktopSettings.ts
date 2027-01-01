@@ -12,23 +12,19 @@ import {
   BLOOD_FRONTEND_PROTOCOL_VERSION,
 } from "@/shared/bloodFrontend";
 import type { DesktopFrontendPreference } from "./desktopFrontendPreference";
-import type { BloodFrontendRuntimeStatus } from "./desktopBloodFrontend";
+import {
+  mergeBloodFrontendRuntime,
+  readExperimentalRuntime,
+  type BloodFrontendRuntimeStatus,
+} from "@/shared/experimentalRuntime";
+import { readBoundedNodeRequestBody } from "@/shared/http";
 
 // v1 clients read the host directly, ignoring optional bootstrap metadata.
 // Present the desktop-only fields on their authenticated settings replies.
 // Only the grant issued for this bootstrap may access the projection. Hostd
 // still authorizes each operation, including the operate scope on writes.
 const fingerprint = (text: string) => createHash("sha256").update(text).digest("hex");
-async function body(message: IncomingMessage, limit: number) {
-  const chunks: Buffer[] = [];
-  let length = 0;
-  for await (const chunk of message) {
-    length += chunk.length;
-    if (length > limit) throw new Error("Oversized desktop message.");
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks, length);
-}
+const oversized = () => new Error("Oversized desktop message.");
 
 export async function delegatedDesktopSettings(
   pairingUrl: string,
@@ -83,7 +79,11 @@ export async function delegatedDesktopSettings(
         return;
       }
       if (req.method === "POST") {
-        bytes = await body(req, exchange ? 65536 : 16 * 1024 * 1024);
+        bytes = await readBoundedNodeRequestBody(
+          req,
+          exchange ? 65536 : 16 * 1024 * 1024,
+          oversized,
+        );
         const data = JSON.parse(bytes.toString()) as Record<string, unknown>;
         if (exchange) {
           const expected =
@@ -132,7 +132,11 @@ export async function delegatedDesktopSettings(
       reply.pipe(res);
       return;
     }
-    const contents = await body(reply, exchange ? 65536 : 16 * 1024 * 1024);
+    const contents = await readBoundedNodeRequestBody(
+      reply,
+      exchange ? 65536 : 16 * 1024 * 1024,
+      oversized,
+    );
     if (closed) return;
     const value = JSON.parse(contents.toString()) as Record<string, unknown>;
     let response = contents;
@@ -147,11 +151,10 @@ export async function delegatedDesktopSettings(
       if (!view || typeof view !== "object") throw new Error("Invalid desktop settings.");
       if (choice !== undefined) await preference.save(choice);
       view.bloodFrontend = preference.enabled;
-      view.experimentalRuntime = {
-        ...(view.experimentalRuntime as object),
-        ...status,
-        activeFrontend: "blood",
-      };
+      view.experimentalRuntime = mergeBloodFrontendRuntime(
+        readExperimentalRuntime(view.experimentalRuntime),
+        { ...status, activeFrontend: "blood" },
+      );
       response = Buffer.from(JSON.stringify(value));
     }
     res

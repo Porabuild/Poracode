@@ -211,7 +211,7 @@ export interface DesktopNativeShellBootstrap {
   readonly jobObjectReady: Promise<void>;
   readonly secretStorageKey: string;
   readonly helperBackend: DesktopHelperBackend;
-  readonly bloodFrontend: DesktopBloodFrontend;
+  readonly bloodFrontendReady: Promise<DesktopBloodFrontend>;
   readonly dirs: DesktopResourceDirs;
 }
 
@@ -484,15 +484,18 @@ export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBoo
   }
   const dirs = resolveDesktopResourceDirs();
   const resourcesRoot = bundledOrResourcesDir("");
-  const [resolvedHelpers, bloodFrontend] = await Promise.all([
-    resolveDesktopHelpers(dirs.backendHostPath, resourcesRoot, initialSettings.bloodHelpersBackend),
-    resolveDesktopBloodFrontend({
-      resourcesDir: resourcesRoot,
-      savedBloodFrontend: initialSettings.bloodFrontend,
-    }),
-  ]);
-  helperBackend = resolvedHelpers;
-  desktopApp.bloodFrontend = bloodFrontend;
+  // Hashing and probing an optional UI must not delay custody or host startup.
+  const bloodFrontendReady = resolveDesktopBloodFrontend({
+    resourcesDir: resourcesRoot,
+    savedBloodFrontend: initialSettings.bloodFrontend,
+  });
+  // Observe a failure even if startup exits before the controller is consumed.
+  void bloodFrontendReady.catch(() => undefined);
+  helperBackend = await resolveDesktopHelpers(
+    dirs.backendHostPath,
+    resourcesRoot,
+    initialSettings.bloodHelpersBackend,
+  );
   lease.assertActive();
   const secretStorageKey = await resolveDesktopSecretStorageKey(lease, helperBackend);
   // Configure the same key in main so it can seal captured secrets (e.g. usage
@@ -507,6 +510,6 @@ export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBoo
     secretStorageKey,
     dirs,
     helperBackend,
-    bloodFrontend,
+    bloodFrontendReady,
   };
 }

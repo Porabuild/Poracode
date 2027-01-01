@@ -56,9 +56,7 @@ describe("bloodFrontendVerification runtime assets and hello checks", () => {
     const resourcesDir = createTempDir("bfv-assets-ok-");
     const { root, binaryPath } = stageFixture(resourcesDir, "darwin", "darwin-universal");
 
-    const binaryOnly = await verifyStagedBinary(resourcesDir, "darwin", "arm64", {
-      verifyChecksum: true,
-    });
+    const binaryOnly = await verifyStagedBinary(resourcesDir, "darwin", "arm64");
     expect(binaryOnly).toEqual({ ok: true, binaryPath, manifestVersion: "0.4.0" });
 
     mkdirSync(join(root, "assets", "locales"), { recursive: true });
@@ -67,9 +65,7 @@ describe("bloodFrontendVerification runtime assets and hello checks", () => {
     writeFileSync(join(root, "assets", "locales", "en.json"), "{}");
     writeFileSync(join(root, "assets", "fonts", "Geist.ttf"), "font");
 
-    const withAssets = await verifyStagedBinary(resourcesDir, "darwin", "arm64", {
-      verifyChecksum: true,
-    });
+    const withAssets = await verifyStagedBinary(resourcesDir, "darwin", "arm64");
     expect(withAssets).toEqual({ ok: true, binaryPath, manifestVersion: "0.4.0" });
   });
 
@@ -81,9 +77,7 @@ describe("bloodFrontendVerification runtime assets and hello checks", () => {
       const outsideDir = createTempDir("bfv-outside-assets-");
       symlinkSync(outsideDir, join(linkedRoot, "assets"));
 
-      const rootLinkResult = await verifyStagedBinary(rootLinkResources, "linux", "x64", {
-        verifyChecksum: false,
-      });
+      const rootLinkResult = await verifyStagedBinary(rootLinkResources, "linux", "x64");
       expect(rootLinkResult).toMatchObject({ ok: false, reason: "invalid" });
 
       const nestedLinkResources = createTempDir("bfv-assets-nested-link-");
@@ -93,9 +87,7 @@ describe("bloodFrontendVerification runtime assets and hello checks", () => {
       writeFileSync(outsideFile, "{}");
       symlinkSync(outsideFile, join(nestedRoot, "assets", "locales", "en.json"));
 
-      const nestedLinkResult = await verifyStagedBinary(nestedLinkResources, "linux", "x64", {
-        verifyChecksum: true,
-      });
+      const nestedLinkResult = await verifyStagedBinary(nestedLinkResources, "linux", "x64");
       expect(nestedLinkResult).toMatchObject({
         ok: false,
         reason: "invalid",

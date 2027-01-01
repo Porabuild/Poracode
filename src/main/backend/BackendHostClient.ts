@@ -6,7 +6,8 @@ import { resolveBundledWebClientDir } from "@/shared/host/remote/bundledWebClien
 import type { ChildProcess } from "node:child_process";
 import { constants as osConstants, setPriority } from "node:os";
 import { dirname, resolve as resolvePath } from "node:path";
-import { launchEnvironment } from "@/shared/native/launchEnvironment";
+import { applyBloodPlanEnv } from "@/shared/native/bloodPlan";
+import { hostLaunchEnvironment } from "@/shared/native/launchEnvironment";
 import {
   BACKEND_HOST_DISPOSE_TIMEOUT_MS as DISPOSE_TIMEOUT_MS,
   BACKEND_HOST_FORCE_KILL_GRACE_MS as DISPOSE_FORCE_KILL_GRACE_MS,
@@ -236,13 +237,13 @@ export class BackendHostClient {
     let child: ChildProcess | null;
     try {
       const args = this.buildHostdArgs();
-      const env = launchEnvironment(process.env);
+      const env = hostLaunchEnvironment(process.env, { storageKeyProvided: true });
       if (this.options.helperBackend) {
         if (this.options.initialize.supervisor.isDev) env.PORACODE_IS_DEV = "1";
         if (this.options.initialize.desktop?.channel === "nightly")
           env.PORACODE_CHANNEL = "nightly";
         this.options.helperBackend.configure(args, env);
-      }
+      } else applyBloodPlanEnv(env, "host", undefined, undefined);
       child = launchFramedChild(
         this.options.helperBackend?.hostd ?? this.options.backendHostPath,
         env,
@@ -340,9 +341,16 @@ export class BackendHostClient {
     const init = this.options.initialize;
     const helperRootDir = this.options.helperBackend?.computerUseRoot;
     if (!helperRootDir || !init.desktop?.computerUse) return init;
+    const computerUse = init.desktop.computerUse;
+    const lockedUseResourcesDir =
+      computerUse.lockedUseResourcesDir ??
+      resolvePath(dirname(computerUse.helperRootDir), "locked-computer-use");
     return {
       ...init,
-      desktop: { ...init.desktop, computerUse: { ...init.desktop.computerUse, helperRootDir } },
+      desktop: {
+        ...init.desktop,
+        computerUse: { ...computerUse, helperRootDir, lockedUseResourcesDir },
+      },
     };
   }
 

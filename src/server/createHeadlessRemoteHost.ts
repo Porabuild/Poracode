@@ -19,12 +19,8 @@ import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
 import { resolveHostRootPaths, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import type { SupervisorEvent } from "@/shared/ipc";
 import type { HostBuildIdentity } from "@/shared/hostControlProtocol";
-import {
-  configureProgramPaths,
-  verifiedBloodPlan,
-  bloodRequested,
-} from "@/shared/native/bloodPlan";
-import { launchEnvironment } from "@/shared/native/launchEnvironment";
+import { applyBloodPlanEnv, verifiedBloodPlan, bloodRequested } from "@/shared/native/bloodPlan";
+import { hostLaunchEnvironment, isBloodHelperPath } from "@/shared/native/launchEnvironment";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
 import { HeadlessCompositionShutdownError } from "./headlessCompositionShutdownError";
@@ -237,15 +233,15 @@ async function startHost(
   void readyPromise.promise.catch(() => undefined);
 
   const env: NodeJS.ProcessEnv = {
-    ...launchEnvironment(process.env),
+    ...hostLaunchEnvironment(process.env, {
+      storageKeyProvided: options.environmentKey !== undefined,
+      relaySecretProvided: !!options.relaySecret,
+    }),
     ...(options.environmentKey !== undefined
       ? { PORACODE_SECRET_STORAGE_KEY: options.environmentKey }
       : {}),
     ...(options.agentPluginsDir !== undefined
       ? { PORACODE_AGENT_PLUGINS_DIR: options.agentPluginsDir }
-      : {}),
-    ...(options.computerUseHelperRoot !== undefined
-      ? { PORACODE_COMPUTER_USE_HELPER_ROOT: options.computerUseHelperRoot }
       : {}),
     ...(options.relaySecret ? { PORACODE_REMOTE_RELAY_SECRET: options.relaySecret } : {}),
     // The host only answers to names it knows, so it needs the advertised one.
@@ -254,15 +250,19 @@ async function startHost(
       : {}),
   };
 
-  if (plan || process.env.PORACODE_HELPER_BACKEND === "rust") {
-    configureProgramPaths(env, plan?.paths);
-    if (!plan?.paths && options.computerUseHelperRoot)
-      env.PORACODE_COMPUTER_USE_HELPER_ROOT = options.computerUseHelperRoot;
-    env.PORACODE_HELPER_RESOURCES = dirname(options.wslHelpersDir);
-    delete env.PORACODE_HELPER_FALLBACK;
-    if (plan?.failure) env.PORACODE_HELPER_FALLBACK = plan.failure;
-  }
-  const cleanupChild = async (): Promise<void> => {
+  applyBloodPlanEnv(env, "host", dirname(options.wslHelpersDir), plan);
+  if (
+    !plan?.paths &&
+    options.computerUseHelperRoot &&
+    !isBloodHelperPath(options.computerUseHelperRoot)
+  )
+    env.PORACODE_COMPUTER_USE_HELPER_ROOT = options.computerUseHelperRoot;
+
+  // A failed post-staging readiness check can race dispose. Share one join
+  // so a late dispose cannot release a subsequent owner's admission.
+  let cleanup: Promise<void> | undefined;
+  const cleanupChild = () => (cleanup ??= stopChild());
+  async function stopChild(): Promise<void> {
     const proc = child;
     child = null;
     try {
@@ -295,7 +295,7 @@ async function startHost(
     } finally {
       activeHeadlessHost = false;
     }
-  };
+  }
 
   try {
     options.signal?.throwIfAborted();
@@ -346,7 +346,7 @@ async function startHost(
         options.signal?.addEventListener("abort", onAbort, { once: true });
 
         proc.stdout?.on("data", (chunk: Buffer | string) => {
-          if (readyInfo) return;
+          if (readyInfo || cleanup) return;
           const data = chunk.toString("utf8");
           let offset = 0;
           while (offset < data.length) {
@@ -384,18 +384,25 @@ async function startHost(
                   ownerGeneration: msg.ownerGeneration ?? randomUUID(),
                   staging: true,
                 });
-              } else if (msg.type === "ready" && msg.host && typeof msg.port === "number") {
+              } else if (msg.type === "ready") {
                 if (
                   plan?.paths &&
                   (msg.experimentalRuntime?.activeBackend !== "blood" ||
                     !msg.ownerGeneration ||
+                    typeof msg.host !== "string" ||
+                    !msg.host ||
+                    typeof msg.port !== "number" ||
                     !Number.isInteger(msg.port) ||
                     msg.port <= 0 ||
                     msg.port > 65535)
                 ) {
-                  finishReject(new Error("Blood host readiness failed validation."));
+                  const error = new Error("Blood host readiness failed validation.");
+                  if (settled) void cleanupChild().catch(() => undefined);
+                  readyPromise.reject(error);
+                  finishReject(error);
                   return;
                 }
+                if (!msg.host || typeof msg.port !== "number") continue;
                 readyInfo = buildInfo(msg.host, msg.port, msg.tls === true, options);
                 readyPromise.resolve(readyInfo);
                 finishResolve({
@@ -461,7 +468,7 @@ async function startHost(
     options.signal?.addEventListener("abort", onAbortAfterStart, { once: true });
 
     const onHostdPostStartupExit = () => {
-      if (!disposePromise) {
+      if (!disposePromise && !cleanup) {
         options.requestShutdown?.();
       }
     };

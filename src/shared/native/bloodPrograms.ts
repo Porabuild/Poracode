@@ -1,20 +1,24 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, lstatSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, isAbsolute, resolve } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
   COMPUTER_USE_HELPER_PROTOCOL_VERSION,
   computerUseHelperHelloSchema,
 } from "../contracts/computerUse";
-import { HOSTDB_WRITER_PROTOCOL_VERSION } from "../contracts/hostdbWriterArtifact";
+import {
+  HOSTDB_WRITER_PROTOCOL_VERSION,
+  HOSTDB_WRITER_MANIFEST_VERSION,
+  HOSTDB_WRITER_MAX_BYTES,
+} from "../contracts/hostdbWriterArtifact";
 import { computeDatabaseRegistryDigest, LATEST_SCHEMA_VERSION } from "../host/db/databaseRegistry";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "../remote/protocol/core";
 import { launchEnvironment } from "./launchEnvironment";
 
 const run = promisify(execFile);
-const specs = {
+export const specs = {
   hostd: { version: "0.2.0", protocol: 1 },
   "hostdb-writer": { version: "0.2.0", protocol: HOSTDB_WRITER_PROTOCOL_VERSION },
   "computer-use": { version: "0.5.1", protocol: COMPUTER_USE_HELPER_PROTOCOL_VERSION },
@@ -23,23 +27,39 @@ const specs = {
 type Program = keyof typeof specs;
 export const programs = Object.keys(specs) as Program[];
 
-export function programPath(
+const nestedSlots = new Set([
+  "hook",
+  "usage-scanner",
+  "git-helper",
+  "mcp-relay",
+  "wslfs",
+  "wslexec",
+]);
+export function bloodBinaryPath(
   resources: string,
-  slot: Program,
+  slot: string,
   platform = process.platform,
   arch: string = process.arch,
 ) {
-  const target = platform === "darwin" ? "darwin-universal" : `${platform}-${arch}`;
-  const folder = join("blood-helpers", slot === "computer-use" ? "computer-use-helper" : slot);
-  return join(resources, folder, target, `poracode-${slot}${platform === "win32" ? ".exe" : ""}`);
+  const target =
+    platform === "darwin" && slot !== "execd" ? "darwin-universal" : `${platform}-${arch}`;
+  const folder = nestedSlots.has(slot)
+    ? join("wsl-helpers", slot)
+    : slot === "computer-use"
+      ? "computer-use-helper"
+      : slot;
+  const stem = slot === "execd" || slot === "service-launcher" ? `${slot}-v1` : `poracode-${slot}`;
+  return join(
+    resources,
+    "blood-helpers",
+    folder,
+    target,
+    platform === "win32" ? stem + ".exe" : stem,
+  );
 }
 
 const recordSchema = z.object({
-  bytes: z
-    .number()
-    .int()
-    .positive()
-    .max(64 * 1024 * 1024),
+  bytes: z.number().int().positive().max(HOSTDB_WRITER_MAX_BYTES),
   sha256: z.string().regex(/^[0-9a-f]{64}$/u),
   relativePath: z.string().optional(),
 });
@@ -56,7 +76,7 @@ function requireValid(condition: unknown): asserts condition {
   if (!condition) throw new Error("Invalid Blood program.");
 }
 
-function probeOptions() {
+export function probeOptions() {
   return {
     env: launchEnvironment(process.env),
     timeout: 4500,
@@ -74,32 +94,20 @@ export async function verifyProgramSignatures(files: readonly string[]) {
       ["--verify", "--strict", "--all-architectures", ...files],
       probeOptions(),
     );
-  } else if (process.platform === "win32") {
-    const system = process.env.SystemRoot;
-    requireValid(system);
-    const options = probeOptions();
-    options.env.PORACODE_VERIFY_FILES = JSON.stringify(files);
-    await run(
-      join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$ErrorActionPreference='Stop'; foreach ($file in (ConvertFrom-Json $env:PORACODE_VERIFY_FILES)) { if ((Get-AuthenticodeSignature -LiteralPath $file).Status -ne 'Valid') { exit 1 } }",
-      ],
-      options,
-    );
   }
 }
 
 // The v1 native plan predates these four programs. Never take their paths
 // from that reply. Validate the same target records as the packager.
 export async function verifyProgram(resources: string, slot: Program) {
-  const path = programPath(resources, slot);
+  requireValid(isAbsolute(resources));
+  const root = resolve(resources);
+  requireValid(lstatSync(root).isDirectory());
+  const path = bloodBinaryPath(root, slot);
   const dir = dirname(dirname(path));
   const target =
     process.platform === "darwin" ? "darwin-universal" : `${process.platform}-${process.arch}`;
-  for (let parent = dirname(path); parent !== resources; parent = dirname(parent)) {
+  for (let parent = dirname(path); parent !== root; parent = dirname(parent)) {
     requireValid(parent !== dirname(parent) && lstatSync(parent).isDirectory());
   }
   const file = join(dir, "manifest.json");
@@ -148,7 +156,7 @@ export async function verifyProgram(resources: string, slot: Program) {
     }
     case "hostdb-writer":
       requireValid(
-        manifest.formatVersion === 1 &&
+        manifest.formatVersion === HOSTDB_WRITER_MANIFEST_VERSION &&
           hello.latestSchemaVersion === LATEST_SCHEMA_VERSION &&
           manifest.latestSchemaVersion === LATEST_SCHEMA_VERSION &&
           hello.registryDigest === computeDatabaseRegistryDigest() &&

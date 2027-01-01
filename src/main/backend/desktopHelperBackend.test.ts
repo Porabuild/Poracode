@@ -272,7 +272,22 @@ describe("desktop helper backend", () => {
           stagePrograms(paths);
         }
         const hostd = join(root, "hostd");
-        const selected = await resolveDesktopHelpers(hostd, root, "blood");
+        const selected = await resolveDesktopHelpers(hostd, root + "/", "blood");
+        const probe = vi.spyOn(programs, "verifyProgram");
+        for (const [code, reason] of [
+          ["ETIMEDOUT", "timeout"],
+          ["EPERM", "invalid"],
+        ]) {
+          probe.mockRejectedValueOnce(Object.assign(new Error("private-marker"), { code }));
+          const retired = await resolveDesktopHelpers(hostd, root, "blood");
+          expect(retired.status()).toMatchObject({
+            activeBackend: "rust",
+            fallbackReason: reason,
+            failedHelper: programs.programs[0],
+          });
+          expect(JSON.stringify(retired.status())).not.toContain("private-marker");
+        }
+        probe.mockRestore();
         expect(selected.hostd).toBe(paths.hostd);
         expect(selected.writer).toBe(paths["hostdb-writer"]);
         expect(selected.status().helpers).toHaveLength(slots.length + 4);

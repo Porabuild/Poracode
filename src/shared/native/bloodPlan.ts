@@ -1,12 +1,21 @@
 import { execFile } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { dirname, isAbsolute, join, sep, resolve } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { experimentalRuntimeSchema, type ExperimentalRuntime } from "@/shared/experimentalRuntime";
+import {
+  experimentalRuntimeSchema,
+  type ExperimentalRuntime,
+  type HelperBackend,
+} from "@/shared/experimentalRuntime";
 
-import { launchEnvironment } from "./launchEnvironment";
-import { programs, programPath, verifyProgram, verifyProgramSignatures } from "./bloodPrograms";
+import {
+  programs,
+  bloodBinaryPath,
+  probeOptions,
+  verifyProgram,
+  verifyProgramSignatures,
+} from "./bloodPrograms";
 const run = promisify(execFile);
 const pathsSchema = z.object({
   execd: z.string(),
@@ -34,35 +43,18 @@ const replySchema = z.object({ status: experimentalRuntimeSchema, paths: pathsSc
 export type Paths = z.infer<typeof pathsSchema> &
   Partial<Record<(typeof programs)[number], string>>;
 
-const nestedSlots = new Set<Slot>([
-  "hook",
-  "usage-scanner",
-  "git-helper",
-  "mcp-relay",
-  "wslfs",
-  "wslexec",
-]);
-function expectedHelper(resources: string, slot: Slot, platform: NodeJS.Platform, arch: string) {
-  const target =
-    platform === "darwin" && slot !== "execd" ? "darwin-universal" : `${platform}-${arch}`;
-  const folder = nestedSlots.has(slot) ? join("wsl-helpers", slot) : slot;
-  const stem = slot === "execd" || slot === "service-launcher" ? `${slot}-v1` : `poracode-${slot}`;
-  return join(
-    resources,
-    "blood-helpers",
-    folder,
-    target,
-    platform === "win32" ? `${stem}.exe` : stem,
+function present(file: string) {
+  return (
+    lstatSync(file).isFile() && lstatSync(join(dirname(dirname(file)), "manifest.json")).isFile()
   );
 }
 
 // The default Rust launch checks presence without executing unselected helpers.
 export function installed(resources: string): boolean {
+  if (!isAbsolute(resources)) return false;
+  const root = resolve(resources);
   try {
-    return localFiles(resources).every((file) => {
-      const dir = dirname(dirname(file));
-      return lstatSync(file).isFile() && lstatSync(join(dir, "manifest.json")).isFile();
-    });
+    return lstatSync(root).isDirectory() && localFiles(root).every(present);
   } catch {
     return false;
   }
@@ -80,7 +72,7 @@ export function completeSet(
   return [...everywhere, ...(platformSlots[platform] ?? [])].every((slot) => {
     const path = paths[slot];
     return (
-      path?.replaceAll("/", sep) === expectedHelper(resources, slot, platform, arch) &&
+      path?.replaceAll("/", sep) === bloodBinaryPath(resources, slot, platform, arch) &&
       status.helpers.some(
         (helper) =>
           helper.helper === `poracode-${slot}` &&
@@ -94,90 +86,128 @@ export function completeSet(
 function localFiles(resources: string) {
   return [
     ...[...everywhere, ...(platformSlots[process.platform] ?? [])].map((slot) =>
-      expectedHelper(resources, slot, process.platform, process.arch),
+      bloodBinaryPath(resources, slot, process.platform, process.arch),
     ),
-    ...programs.map((slot) => programPath(resources, slot)),
+    ...programs.map((slot) => bloodBinaryPath(resources, slot)),
   ];
 }
 
-export async function verifiedBloodPlan(
-  hostd: string,
-  resources: string,
-): Promise<{
+export interface BloodPlan {
   paths?: Paths;
   status?: ExperimentalRuntime;
-  failure?: ExperimentalRuntime["fallbackReason"];
-}> {
-  if (!isAbsolute(resources) || !installed(resources)) return { failure: "missing" };
+  failure?: NonNullable<ExperimentalRuntime["fallbackReason"]>;
+}
+
+function probeFailure(error: unknown): "missing" | "timeout" | "invalid" {
+  const info = error as NodeJS.ErrnoException & { killed?: boolean };
+  if (info?.code === "ENOENT") return "missing";
+  return info?.code === "ETIMEDOUT" || info?.killed ? "timeout" : "invalid";
+}
+
+async function nativePlan(hostd: string, root: string) {
+  const { stdout } = await run(hostd, ["--helper-plan-v1", root], probeOptions());
+  return replySchema.parse(JSON.parse(stdout));
+}
+
+export async function verifiedBloodPlan(hostd: string, resources: string): Promise<BloodPlan> {
+  if (!isAbsolute(resources)) return { failure: "invalid" };
+  const root = resolve(resources);
   try {
-    await verifyProgramSignatures(localFiles(resources));
-    const { stdout } = await run(hostd, ["--helper-plan-v1", resources], {
-      env: launchEnvironment(process.env),
-      timeout: 4500,
-      killSignal: "SIGKILL",
-      maxBuffer: 64 * 1024,
-      windowsHide: true,
-      encoding: "utf8",
-    });
-    const reply = replySchema.parse(JSON.parse(stdout));
-    const { status, paths } = reply;
+    if (!lstatSync(root).isDirectory()) return { failure: "invalid" };
+    const files = localFiles(root);
+    if (!files.every(present)) return { failure: "invalid" };
+    await verifyProgramSignatures(files);
+    // Join all bounded probes even when one fails, before admitting a fallback.
+    const [native, extra] = await Promise.all([
+      nativePlan(hostd, root).catch((error: unknown) => ({ failure: probeFailure(error) })),
+      Promise.allSettled(programs.map((slot) => verifyProgram(root, slot))),
+    ]);
+    if ("failure" in native) return native;
+    const { status, paths } = native;
     if (
       status.activeBackend !== "blood" ||
       !status.available ||
-      !completeSet(reply, resources, process.platform)
+      !completeSet(native, root, process.platform)
     )
       return { status, failure: status.fallbackReason ?? "invalid" };
-    const extra = await Promise.allSettled(programs.map((slot) => verifyProgram(resources, slot)));
-    const verified: ExperimentalRuntime["helpers"] = [];
-    for (const result of extra) {
-      if (result.status === "rejected") return { failure: "invalid" };
-      verified.push(result.value);
+    const helpers = [...status.helpers];
+    const verified: Paths = { ...paths };
+    for (const [index, result] of extra.entries()) {
+      const slot = programs[index]!;
+      if (result.status === "rejected")
+        return { failure: probeFailure(result.reason), status: { ...status, failedHelper: slot } };
+      verified[slot] = bloodBinaryPath(root, slot);
+      helpers.push(result.value);
     }
-    return {
-      paths: {
-        ...paths,
-        ...Object.fromEntries(programs.map((slot) => [slot, programPath(resources, slot)])),
-      },
-      status: { ...status, helpers: [...status.helpers, ...verified] },
-    };
-  } catch {
-    return { failure: "invalid" };
+    return { paths: verified, status: { ...status, helpers } };
+  } catch (error) {
+    return { failure: probeFailure(error) };
   }
 }
 
-const overrides = {
+const hostOverrides = {
   PORACODE_EXECD_PATH: "execd",
   PORACODE_EXECD_BIN: "execd",
   PORACODE_CREDSTORE_BIN: "credstore",
   PORACODE_MCP_RELAY_BIN: "mcp-relay",
   PORACODE_GIT_HELPER_BIN: "git-helper",
   PORACODE_USAGE_SCANNER_BIN: "usage-scanner",
+  PORACODE_RELAY_BIN: "relay",
+} as const;
+const cliOverrides = {
   PORACODE_HOSTD_BIN: "hostd",
   PORACODE_HOSTDB_WRITER_BIN: "hostdb-writer",
   PORACODE_COMPUTER_USE_HELPER_BIN: "computer-use",
   PORACODE_CLI_BIN: "cli",
   PORACODE_HOOK_BIN: "hook",
   PORACODE_CHROME_NATIVE_HOST_BIN: "chrome-native-host",
-  PORACODE_RELAY_BIN: "relay",
 } as const;
 
-export function configureProgramPaths(env: NodeJS.ProcessEnv, paths: Paths | undefined) {
+// Node sorts environment keys on Windows and keeps the first spelling.
+// CLI discovery overrides must never reach hostd's terminal descendants.
+export function applyBloodPlanEnv(
+  env: NodeJS.ProcessEnv,
+  target: "host" | "cli",
+  resources: string | undefined,
+  plan: BloodPlan | undefined,
+  desktop?: { requested: HelperBackend; override: boolean },
+) {
+  const pinned = env.PORACODE_PINNED_SERVICE_V2 === "1";
+  let forced = env.PORACODE_HELPER_BACKEND;
+  if (desktop) forced = desktop.override ? desktop.requested : undefined;
+  if (pinned) forced = "rust";
+  const pin =
+    !!plan || forced === "rust" || forced === "blood" || env.PORACODE_HELPER_BACKEND === "rust";
   for (const key of Object.keys(env)) {
+    const name = key.toUpperCase();
     if (
-      Object.hasOwn(overrides, key.toUpperCase()) ||
-      key.toUpperCase() === "PORACODE_COMPUTER_USE_HELPER_ROOT"
+      [
+        "PORACODE_HELPER_FALLBACK",
+        "PORACODE_HELPER_RESOURCES",
+        "PORACODE_DESKTOP_HELPER_BACKEND",
+        "PORACODE_HELPER_BACKEND",
+      ].includes(name) ||
+      ((target === "host" || pin) &&
+        (Object.hasOwn(cliOverrides, name) || name === "PORACODE_COMPUTER_USE_HELPER_ROOT")) ||
+      (pin && Object.hasOwn(hostOverrides, name))
     )
       delete env[key];
   }
+  if (forced === "rust" || forced === "blood") env.PORACODE_HELPER_BACKEND = forced;
+  if (desktop) env.PORACODE_DESKTOP_HELPER_BACKEND = pinned ? "rust" : desktop.requested;
+  if (resources && (pin || desktop)) env.PORACODE_HELPER_RESOURCES = resources;
+  if (forced === "rust") return;
+  if (plan?.failure) env.PORACODE_HELPER_FALLBACK = plan.failure;
+  const paths = plan?.paths;
   if (!paths) return;
-  for (const [key, slot] of Object.entries(overrides)) {
-    if (paths[slot]) env[key] = paths[slot];
-  }
+  const overrides = target === "cli" ? { ...hostOverrides, ...cliOverrides } : hostOverrides;
+  for (const [key, slot] of Object.entries(overrides)) if (paths[slot]) env[key] = paths[slot];
   if (paths["computer-use"])
     env.PORACODE_COMPUTER_USE_HELPER_ROOT = dirname(dirname(paths["computer-use"]));
 }
 
 export function bloodRequested(root: string) {
+  if (process.env.PORACODE_PINNED_SERVICE_V2 === "1") return false;
   const override = process.env.PORACODE_HELPER_BACKEND;
   if (override === "rust" || override === "blood") return override === "blood";
   try {

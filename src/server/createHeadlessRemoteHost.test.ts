@@ -112,7 +112,9 @@ describe("createHeadlessRemoteHost", () => {
       const [first, second] = start.mock.calls;
       expect(first![0]).toBe("blood/hostd");
       expect(first![1]).toContain("blood/writer");
-      expect(first![2]?.env?.PORACODE_CLI_BIN).toBe("blood/cli");
+      expect(first![2]?.env?.PORACODE_CLI_BIN).toBeUndefined();
+      expect(first![2]?.env?.PORACODE_HOSTD_BIN).toBeUndefined();
+      expect(first![2]?.env?.PORACODE_COMPUTER_USE_HELPER_ROOT).toBe(join("blood", "cu"));
       expect(second![0]).toBe(process.execPath);
       expect(second![2]?.env?.PORACODE_HELPER_FALLBACK).toBe("initialization");
       expect(second![2]?.env?.PORACODE_CLI_BIN).toBeUndefined();
@@ -120,6 +122,78 @@ describe("createHeadlessRemoteHost", () => {
       expect(JSON.stringify(start.mock.calls)).not.toContain("private-marker");
     } finally {
       plan.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("rejects a bad ready record after staging and joins the host on disposal", async () => {
+    const { spawn } = await vi.importActual<typeof childProcess>("node:child_process");
+    const plan = vi.spyOn(selection, "verifiedBloodPlan").mockResolvedValue({
+      paths: {
+        hostd: "blood/hostd",
+        execd: "execd",
+        credstore: "credstore",
+        "mcp-relay": "mcp",
+        "git-helper": "git",
+        "usage-scanner": "scan",
+        hook: "hook",
+        "chrome-native-host": "chrome",
+        relay: "relay",
+      },
+    });
+    vi.stubEnv("PORACODE_HELPER_BACKEND", "blood");
+    vi.stubEnv("PORACODE_HOSTD_BIN", process.execPath);
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        `
+      console.log(JSON.stringify({type:"staging",ownerGeneration:"fixture"}));
+      console.log(JSON.stringify({type:"ready",host:"127.0.0.1",port:1234}));
+      process.stdin.resume();
+    `,
+      ],
+      { stdio: "pipe" },
+    );
+    vi.mocked(childProcess.spawn).mockImplementationOnce(() => child);
+    try {
+      const host = await createHeadlessRemoteHost(baseOptions(scratchProfile(), { staging: true }));
+      hosts.push(host);
+      await expect(host.start()).rejects.toThrow("readiness failed validation");
+      await vi.waitFor(() => expect(child.exitCode).toBe(0));
+      await host.dispose();
+    } finally {
+      if (child.exitCode === null) child.kill();
+      plan.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("forwards operator configuration and provider keys while removing inherited host channels", async () => {
+    const settings = {
+      OPENAI_API_KEY: "fixture",
+      GH_TOKEN: "gh",
+      PORACODE_REMOTE_ACCESS_PAIRING_APP_URL: "https://pair.example",
+      PORACODE_REMOTE_RELAY_SECRET: "relay",
+      PORACODE_SECRET_STORAGE_KEY: "configured",
+    };
+    for (const [key, value] of Object.entries(settings)) vi.stubEnv(key, value);
+    vi.stubEnv("poracode_hostd_hook_secret", "stale");
+    vi.stubEnv("poracode_helper_fallback", "missing");
+    vi.stubEnv("poracode_cli_bin", "old");
+    try {
+      const { env } = await hostdSpawn({
+        appVersion: "test",
+        supervisorPath: "test",
+        wslHelpersDir: "test",
+        baseDir: scratchProfile(),
+        port: 0,
+      });
+      expect(env).toMatchObject(settings);
+      expect(env.poracode_hostd_hook_secret).toBeUndefined();
+      expect(env.poracode_helper_fallback).toBeUndefined();
+      expect(env.poracode_cli_bin).toBeUndefined();
+    } finally {
       vi.unstubAllEnvs();
     }
   });

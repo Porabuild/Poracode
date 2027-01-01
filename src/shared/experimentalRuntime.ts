@@ -62,3 +62,71 @@ export function pendingFrontendRestart(saved: boolean, status: ExperimentalRunti
   if (desired === active) return false;
   return desired === "electron" || (status.frontendAvailable && !status.frontendFallbackReason);
 }
+
+const defaultExperimentalRuntime: ExperimentalRuntime = {
+  requestedBackend: "rust",
+  activeBackend: "rust",
+  available: false,
+  environmentOverride: false,
+  frontendAvailable: false,
+  helpers: [],
+};
+
+/** Earlier delegated hosts may supply only a subset of the launch report. */
+export function readExperimentalRuntime(value: unknown) {
+  if (!value || typeof value !== "object") return undefined;
+  return experimentalRuntimeSchema.safeParse({ ...defaultExperimentalRuntime, ...value }).data;
+}
+
+export interface BloodFrontendRuntimeStatus {
+  readonly frontendAvailable: boolean;
+  readonly requestedFrontend: FrontendRuntime;
+  readonly activeFrontend: FrontendRuntime;
+  readonly frontendEnvironmentOverride: boolean;
+  readonly frontendFallbackReason?: FrontendFallbackReason;
+  readonly frontendFallbackDetail?: string;
+  readonly frontendVersion?: string;
+}
+
+/**
+ * Merges desktop-owned Blood Frontend runtime projection onto the hostd-returned
+ * `experimentalRuntime` without overwriting any backend helper fields.
+ */
+export function mergeBloodFrontendRuntime(
+  base: ExperimentalRuntime | undefined,
+  frontend: BloodFrontendRuntimeStatus | null | undefined,
+): ExperimentalRuntime | undefined {
+  if (!frontend) return base;
+  const shouldSynthesize =
+    frontend.frontendAvailable ||
+    frontend.frontendFallbackReason !== undefined ||
+    frontend.activeFrontend === "blood" ||
+    frontend.frontendEnvironmentOverride;
+  if (!base && !shouldSynthesize) return undefined;
+
+  const {
+    frontendAvailable: _fa,
+    requestedFrontend: _rf,
+    activeFrontend: _af,
+    frontendEnvironmentOverride: _feo,
+    frontendFallbackReason: _ffr,
+    frontendFallbackDetail: _ffd,
+    frontendVersion: _fv,
+    ...backendFields
+  } = base ?? defaultExperimentalRuntime;
+
+  return {
+    ...backendFields,
+    frontendAvailable: frontend.frontendAvailable,
+    requestedFrontend: frontend.requestedFrontend,
+    activeFrontend: frontend.activeFrontend,
+    frontendEnvironmentOverride: frontend.frontendEnvironmentOverride,
+    ...(frontend.frontendFallbackReason
+      ? { frontendFallbackReason: frontend.frontendFallbackReason }
+      : {}),
+    ...(frontend.frontendFallbackDetail
+      ? { frontendFallbackDetail: frontend.frontendFallbackDetail }
+      : {}),
+    ...(frontend.frontendVersion ? { frontendVersion: frontend.frontendVersion } : {}),
+  };
+}
