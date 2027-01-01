@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-
-// The script runs on import, so the PowerShell of the sign-in is read from its source.
-const source = readFileSync(new URL("./service-qualification.mjs", import.meta.url), "utf8");
-const setup = /const setup = String\.raw`([^`]*)`/u.exec(source)?.[1] ?? "";
+import { asOrdinaryUser, ORDINARY_USER_SIGNIN_SCRIPT as setup } from "./service-qualification.mjs";
 
 function inOrder(text, ...parts) {
   let from = 0;
@@ -15,6 +15,23 @@ function inOrder(text, ...parts) {
   }
 }
 
+/** Every logoff of a script with its arguments, if it has any. Comments are not commands. */
+const logoffCalls = (script) =>
+  script
+    .replace(/^\s*#.*$/gmu, "")
+    .match(/\blogoff\b[^\r\n};]*/gu)
+    ?.map((call) => call.trim());
+
+void test("running the file starts the qualification", () => {
+  // A guard that never matches would let CI pass without checking anything.
+  const run = spawnSync(process.execPath, ["scripts/service-qualification.mjs"], {
+    cwd: new URL("..", import.meta.url),
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /Usage: service-qualification\.mjs/u);
+});
+
 void test("mstsc starts only once Remote Desktop listens", () => {
   inOrder(
     setup,
@@ -23,6 +40,11 @@ void test("mstsc starts only once Remote Desktop listens", () => {
     "throw 'Remote Desktop did not listen on port 3389.'",
     "Start-Process mstsc",
   );
+});
+
+void test("mstsc and its stored credential name the same address", () => {
+  inOrder(setup, "$address = '127.0.0.2'", '"TERMSRV/$address"', '-ArgumentList "/v:$address"');
+  assert.equal(setup.split("127.0.0.2").length, 2);
 });
 
 void test("cmdkey gets a password without '/' and its failure stops the sign-in", () => {
@@ -40,12 +62,27 @@ void test("a failed sign-in is described, then cleaned up without ending the run
     "throw $failure",
     "} finally {",
     "logoff $Matches[1]",
-    "Stop-Process -Id $client.Id",
+    "Stop-Process -Id $client.Id -Force -ErrorAction SilentlyContinue",
     "cmdkey /delete:$target",
     "schtasks /delete",
     "Remove-LocalUser",
   );
   // A logoff without a session number ends the session that runs the job.
-  const commands = setup.replace(/^\s*#.*$/gmu, "");
-  assert.deepEqual(commands.match(/\blogoff [^\s}]+/gu), ["logoff $Matches[1]"]);
+  assert.deepEqual(logoffCalls(setup), ["logoff $Matches[1]"]);
+  for (const bare of ["logoff", "logoff\n", "if ($x) { logoff }", "logoff; exit"])
+    assert.deepEqual(logoffCalls(bare), ["logoff"], bare);
+});
+
+void test("the shared folder is removed when preparing the ordinary user fails", () => {
+  const root = mkdtempSync(join(tmpdir(), "poracode-service-test-"));
+  const previous = process.env.PUBLIC;
+  process.env.PUBLIC = root;
+  try {
+    assert.throws(() => asOrdinaryUser(join(root, "missing.tar.gz")), { code: "ENOENT" });
+    assert.deepEqual(readdirSync(root), []);
+  } finally {
+    if (previous === undefined) delete process.env.PUBLIC;
+    else process.env.PUBLIC = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
