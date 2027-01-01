@@ -163,7 +163,10 @@ void test("both execd probes use the Rosetta deadline and preserve nested failur
     () => inspectHandshake("execd", "execd", "darwin", arch, run),
     (error) => {
       assert.equal(error.cause.cause, failure);
-      assert.match(error.message, /code=ETIMEDOUT/u);
+      assert.equal(
+        error.message,
+        `Blood execd handshake failed for darwin-${arch}: code=ETIMEDOUT`,
+      );
       return true;
     },
   );
@@ -174,11 +177,17 @@ void test("both execd probes use the Rosetta deadline and preserve nested failur
 });
 
 void test("handshake errors retain the cause and report only safe failure details", () => {
-  for (const [fields, detail] of [
-    [{ code: "ETIMEDOUT", signal: "SIGTERM", status: null }, "code=ETIMEDOUT signal=SIGTERM"],
-    [{ status: 7 }, "status=7"],
+  const launchError = (fields) => Object.assign(new Error("private stderr"), fields);
+  for (const [failure, detail] of [
+    [
+      launchError({ code: "ETIMEDOUT", signal: "SIGTERM", status: null }),
+      "code=ETIMEDOUT signal=SIGTERM",
+    ],
+    [launchError({ signal: "SIGKILL" }), "signal=SIGKILL"],
+    [launchError({ status: 7 }), "status=7"],
+    [new assert.AssertionError({ message: "private payload" }), "invalid handshake response"],
+    [null, "invalid handshake response"],
   ]) {
-    const failure = Object.assign(new Error("private stderr"), fields);
     const run = () => {
       throw failure;
     };

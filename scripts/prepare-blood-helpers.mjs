@@ -249,7 +249,9 @@ class BloodHandshakeError extends Error {}
 function handshakeFailure(error) {
   // The execd verifier wraps launch and JSON errors. Neither stderr nor the
   // malformed payload that JSON.parse can quote belongs in the build log.
-  const cause = error.cause ?? error;
+  const cause = error && typeof error === "object" ? (error.cause ?? error) : error;
+  if (!cause || typeof cause !== "object" || cause instanceof assert.AssertionError)
+    return "invalid handshake response";
   if (cause instanceof SyntaxError) return "invalid JSON";
   const details = [];
   if (cause.code) details.push(`code=${cause.code}`);
