@@ -3,17 +3,3 @@ namespace hostd_desktop_ipc
 pub fn is_thread_exclusive_procedure(proc_type: str) -> bool {
     hostd_http_v3.thread_exclusive(proc_type)
 }
-
-pub fn checkpoint_files_intact(frozen: hostdb.J, current: hostdb.J) -> bool {
-    frozen.serde() == current.serde()
-}
-
-pub struct CheckpointRevertRequest {
-    pub thread_id: str
-    pub checkpoint_item_id: str
-    pub operation_key: str
-}
-
-pub fn map_revert_provider_error(timed_out: bool) -> str {
-    if timed_out { "providerAmbiguous" } else { "providerFailed" }
-}

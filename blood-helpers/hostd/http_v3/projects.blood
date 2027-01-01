@@ -1,7 +1,7 @@
 namespace hostd_http_v3
 
 pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative } {
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
     let (sid, _) = match require_auth(ctx, req, "projects:manage", now_ms) {
         .Ok(v) => v,
         .Err(r) => return r
@@ -50,6 +50,8 @@ pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpReque
     let effect_started = retirement.copy_at("threads").len() > 0
     let outcome: Result<hostd_repositories.ProjectCommandResult, hostd_repositories.DomainError> = if kind == "relocate" {
         relocate_project(ctx, body)
+    } else if kind == "add-existing" && missing_project_directory(body) {
+        .Err(hostd_repositories.domain_err(400, "invalid_project", "Project directory does not exist."))
     } else {
         ctx.db.with_mutex { mut db => {
             ctx.bus.with_mutex { mut bus => hostd_repositories.run_project_command_tracked(mut db, mut bus, ctx.removals, body, now_ms, retirement, mut effect_started) }
@@ -86,6 +88,15 @@ pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpReque
     let reply_json = reply.serde()
     ctx.db.with_mutex { mut db => receipt.complete_tracked(mut db, ctx.unsaved_settlements, reply_json) }
     hostd_transport.json_response(200, reply_json, req.keep_alive)
+}
+
+// Only check new registrations. A command replay must return its original
+// receipt even if the directory has since moved.
+priv fn missing_project_directory(body: hostdb.J) -> bool needs { hostd_core.FsNative } {
+    let path = body.text_at("path")
+    let windows = std.os.target() is .Windows
+    hostd_repositories.validate_project_path(path, windows).is_ok() &&
+        !hostd_repositories.derive_location(path, windows).is_text("kind", "wsl") && !native_directory(path)
 }
 
 // Git repair can wait on another process. Check ownership on both sides

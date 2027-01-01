@@ -41,9 +41,11 @@ pub fn DesktopHostRouter.handle_dispose(mut r: DesktopHostRouter, ctx: hostd_htt
     ctx.shutdown.with_mutex { mut s => { s = true } }
 }
 
-pub fn DesktopHostRouter.handle_v19_message(
+priv fn DesktopHostRouter.handle_v19_message(
     mut r: DesktopHostRouter,
     ctx: hostd_http_v3.ServerContext,
+    jobs: std.sync.Channel<ActionJob>,
+    mut budget: ActionBudget,
     raw: str,
     now_ms: u64
 ) -> RouteResult
@@ -59,7 +61,7 @@ pub fn DesktopHostRouter.handle_v19_message(
             return RouteResult { frames, close_conn: fatal }
         }
     }
-    let id = req.id
+    let id = req.id.clone()
     match req.op {
         .Initialize { payload } => {
             if r.initialized {
@@ -116,10 +118,7 @@ pub fn DesktopHostRouter.handle_v19_message(
             if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
             if !public_procedure(proc_type) { return RouteResult { frames: [format_reply_err(id, "Internal operation.")] } }
             if proc_type == "gitCommit" && (payload.is_true("addAll") || payload.has("reapplyStashCommit")) {
-                return match hostd_http_v3.workspace_action(ctx, proc_type, payload) {
-                    .Ok(value) => RouteResult { frames: [format_reply_ok(id, value.serde())] },
-                    .Err(err) => RouteResult { frames: [format_reply_err(id, err.message)] },
-                }
+                return enqueue_action(jobs, mut budget, ctx.checkpoint_writers, req, raw.len(), now_ms)
             }
             let tid = payload.text_at("threadId")
             let exclusive = !tid.is_empty() && is_thread_exclusive_procedure(proc_type)
@@ -153,12 +152,9 @@ pub fn DesktopHostRouter.handle_v19_message(
                 .Err(err) => RouteResult { frames: [format_reply_err(id, err.to_message())] },
             }
         },
-        .RevertCheckpoint { thread_id, checkpoint_item_id, operation_key } => {
+        .RevertCheckpoint { .. } => {
             if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
-            match hostd_http_v3.revert_checkpoint(ctx, thread_id, checkpoint_item_id, operation_key) {
-                .Ok(res) => RouteResult { frames: [format_reply_ok(id, res.serde())] },
-                .Err(err) => RouteResult { frames: [format_reply_err(id, err.message)] },
-            }
+            enqueue_action(jobs, mut budget, ctx.checkpoint_writers, req, raw.len(), now_ms)
         },
         .CallService { name, payload } => {
             match dispatch_service_rpc(ctx, mut r.presence, r.cu_hook, mut r.remote_access, name, payload, now_ms) {
@@ -185,7 +181,7 @@ pub fn serve_desktop_v19_connection(
     expected_token: Option<str>,
     ctx: hostd_http_v3.ServerContext,
     mut router: DesktopHostRouter
-) needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
     defer conn.close()
     let cfg = desktop_handshake_config(expected_token, conn.is_pipe)
     let .Some(hello_bytes) = encode_json_frame(local_hello_frame(cfg.local_role)) else { return }
@@ -197,35 +193,39 @@ pub fn serve_desktop_v19_connection(
         let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 0)
         let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 5000)
     }
-    while true {
-        if (ctx.shutdown.with_mutex { mut s => s }) {
-            router.handle_dispose(ctx)
-            return
-        }
+    let jobs: std.sync.Channel<ActionJob> = std.sync.Channel.new(ACTION_LIMIT)
+    let replies: std.sync.Channel<ActionReply> = std.sync.Channel.new(ACTION_LIMIT)
+    scope {
+        let worker = fork { action_worker(ctx, jobs, replies) }
+        desktop_loop(conn, ctx, mut router, jobs, replies)
+        router.handle_dispose(ctx)
+        jobs.close()
+        std.tasks.Task.join_ok(move worker)
+    }
+    replies.close()
+    std.sync.Channel.release(move replies)
+    std.sync.Channel.release(move jobs)
+}
+
+priv fn desktop_loop(conn: hostd_transport.Conn, ctx: hostd_http_v3.ServerContext, mut router: DesktopHostRouter,
+    jobs: std.sync.Channel<ActionJob>, replies: std.sync.Channel<ActionReply>)
+    needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative,
+        hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+    let budget = ActionBudget {}
+    while !(ctx.shutdown.with_mutex { mut stop => stop }) {
         if router.initialized {
-            if !drain_native_events(ctx, conn, mut router) || !drain_supervisor(ctx, conn, mut router) || !service_browser(ctx, conn, mut router) { router.handle_dispose(ctx); return }
+            if !drain_native_events(ctx, conn, mut router) || !drain_supervisor(ctx, conn, mut router) ||
+                !service_browser(ctx, conn, mut router) || !drain_actions(conn, replies, mut budget) { return }
             if should_poll_ipc_conn(conn.is_pipe, std.os.target() is .Windows) {
                 if hostd_transport.NetNative.tcp_poll2(conn.fd, -1, 25) == 0 { continue }
             }
         }
-        let .Some(msg) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_FRAME_BYTES, .None) else {
-            router.handle_dispose(ctx)
-            return
-        }
-        let outcome = router.handle_v19_message(ctx, msg, hostd_core.now_unix_ms())
+        let .Some(msg) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_FRAME_BYTES, .None) else { return }
+        let outcome = router.handle_v19_message(ctx, jobs, mut budget, msg, hostd_core.now_unix_ms())
         for frame_json in outcome.frames {
-            let .Some(frame) = encode_json_frame(frame_json) else {
-                router.handle_dispose(ctx)
-                return
-            }
-            if !conn.write_all(frame) {
-                router.handle_dispose(ctx)
-                return
-            }
+            let .Some(frame) = encode_json_frame(frame_json) else { return }
+            if !conn.write_all(frame) { return }
         }
-        if outcome.close_conn {
-            router.handle_dispose(ctx)
-            return
-        }
+        if outcome.close_conn { return }
     }
 }

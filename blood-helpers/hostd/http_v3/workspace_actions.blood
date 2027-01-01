@@ -13,13 +13,7 @@ pub fn workspace_action(ctx: ServerContext, method: str, payload: hostdb.J)
     }
     if method.starts_with("forge") || method.starts_with("gh") { return review_call(ctx, method, payload) }
     if method == "getProviderUsage" || method == "refreshProviderUsage" {
-        let req = local_request(payload)
-        if method == "refreshProviderUsage" {
-            let _ = hostd_repositories.call_owner(ctx.removals, "getProviderUsage", payload)?
-        }
-        let response = usage_route(ctx, req)
-        let .Some(data) = hostdb.read_json(std.text.from_utf8_lossy(response.body)) else { return .Err(bridge_failure("Invalid usage response.")) }
-        if response.status != 200 { return .Err(bridge_failure("Usage unavailable.")) }
+        let data = provider_usage(ctx, payload, method == "refreshProviderUsage")?
         if payload.array_at("providerIds") is .Some(ids) {
             let rows = hostdb.J.array()
             for row in data.array_at("snapshots") ?? [] {
@@ -39,12 +33,10 @@ pub fn workspace_action(ctx: ServerContext, method: str, payload: hostdb.J)
     let location = job.copy_at("projectLocation")
     let query = hostdb.record([("projectLocation", location)])
     if method == "gitRevert" {
-        let path = job.text_at("filePath")
-        if path.is_empty() || path.contains("\0") || path.starts_with("/") || hostd_core.has_parent_segment(path) {
-            return .Err(procedure_invalid())
-        }
+        let norm = revert_path(job.text_at("filePath"))?
+        job.set_text("filePath", norm)
         let status = hostd_repositories.call_owner(ctx.removals, "revertStatus", job)?
-        let untracked = "? $path\0"
+        let untracked = "? $norm\0"
         let clean = (status.as_str() ?? "") == untracked
         return hostd_repositories.call_owner(ctx.removals, if clean { "revertUntracked" } else { "gitRevert" }, job)
     }
@@ -74,30 +66,19 @@ pub fn workspace_action(ctx: ServerContext, method: str, payload: hostdb.J)
     .Ok(result)
 }
 
-priv fn local_request(body: hostdb.J) -> hostd_transport.HttpRequest {
-    hostd_transport.HttpRequest { method: "POST", path: "", target: "", query: "", version: "HTTP/1.1",
-        headers: Map.new(), keep_alive: false, body: std.bytes.of_str(body.serde()) }
+priv fn revert_path(path: str) -> Result<str, hostd_repositories.DomainError> {
+    let norm = path.replace("\\", "/")
+    if norm.is_empty() || norm.contains("\0") || norm.starts_with("/") || hostd_core.has_parent_segment(norm) ||
+        (norm.len() >= 2 && norm.byte(1) == 58) || (std.os.target() is .Windows && norm.contains(":")) {
+        return .Err(procedure_invalid())
+    }
+    .Ok(norm)
 }
 
-// The same snapshot operation assigns the device ID and projects device
-// scope, dates and identity for the desktop and paired profile views.
-pub fn desktop_profile(ctx: ServerContext, name: str, payload: hostdb.J, now: u64)
-    -> Result<str, str> needs { hostdb.Engine, oscrypto.Native } {
-    let id = match name {
-        "getProfileDevices" => "profile-devices",
-        "getProfileTokenStats" => "profile-token-stats",
-        "getProfileCoreStats" => "profile-core-stats",
-        _ => "profile-identity",
+test "Git revert accepts only relative paths and uses porcelain separators" {
+    for invalid in ["\\abs", "C:\\abs", "D:relative", "/abs", "dir\\..\\file"] {
+        assert revert_path(invalid).is_err()
     }
-    let body = if name == "getProfileIdentity" || name == "getProfileDevices" { hostdb.J.object() } else { payload.clone() }
-    let req = local_request(body)
-    if name == "setProfileIdentity" && !body.has("name") { return .Err("Profile name is required.") }
-    if name == "setProfileIdentity" || id.ends_with("-stats") {
-        let .Ok(valid) = checked_domain_body(id, req) else { return .Err("Invalid profile request.") }
-        body = valid
-    }
-    let response = profile_route(ctx, req, id, body, now)
-    let text = std.text.from_utf8_lossy(response.body)
-    if response.status != 200 { return .Err((hostdb.read_json(text) ?? hostdb.J.Null).copy_at("error").text_at("message")) }
-    .Ok(text)
+    let .Ok(norm) = revert_path("dir\\new.txt") else { assert false; return }
+    assert "? $norm\0" == "? dir/new.txt\0"
 }

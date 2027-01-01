@@ -27,6 +27,9 @@ priv fn environment_change(ctx: ServerContext, req: hostd_transport.HttpRequest,
         if hostd_environment_proxy.check_id_collisions(native, node).is_err() {
             return hostd_transport.error_response(409, "environment_exists", "Environment already exists.", req.keep_alive)
         }
+        if native.len() + node.len() > hostd_environment_proxy.MAX_ENVIRONMENTS {
+            return hostd_transport.error_response(503, "environment_store_error", "Environment record limit reached.", req.keep_alive)
+        }
         if previous is .Some(before) && !saved.is_null() {
             let comparable = saved.clone()
             for field in ["updatedAt", "revision"] { comparable.set(field, before.copy_at(field)) }

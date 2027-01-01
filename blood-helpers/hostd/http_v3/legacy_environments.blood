@@ -42,8 +42,12 @@ priv fn legacy_change(ctx: ServerContext, req: hostd_transport.HttpRequest, env_
         if ssh.closing || ctx.shutdown.with_mutex({ mut stop => stop }) { return unavailable }
         let (_, native) = match load_merged_stores(ctx.root) { .Ok(pair) => pair, .Err(r) => return r }
         let records = hostdb.J.object()
-        for (key, value) in native { records.set(key, value.clone()) }
-        let previous = records.copy_at(env_id)
+        let canonical = env_id.clone()
+        for (key, value) in native {
+            if std.text.eq_ignore_ascii_case(key, env_id) { canonical = key.clone() }
+            records.set(key, value.clone())
+        }
+        let previous = records.copy_at(canonical)
         let deleted = hostd_transport.json_response(200, r#"{"ok":true}"#, req.keep_alive)
         if !previous.is_object() {
             if tail == "/delete" { return deleted }
@@ -58,7 +62,7 @@ priv fn legacy_change(ctx: ServerContext, req: hostd_transport.HttpRequest, env_
             }
         }
         let next = previous.clone()
-        if tail == "/delete" { records.drop(env_id) }
+        if tail == "/delete" { records.drop(canonical) }
         else {
             if tail.is_empty() {
                 let patch = body.copy_at("patch")
@@ -85,7 +89,7 @@ priv fn legacy_change(ctx: ServerContext, req: hostd_transport.HttpRequest, env_
             } else { next.set_text("state", "disconnected") }
             next.set("revision", .unsigned(revision + 1))
             next.set_text("updatedAt", hostd_core.now_iso(now))
-            records.set(env_id, next.clone())
+            records.set(canonical, next.clone())
         }
         let doc = hostdb.record([("formatVersion", .Int(1)), ("environments", records)]).serde()
         let path = std.path.join(ctx.root, hostd_environment_proxy.NATIVE_ENV_FILE)

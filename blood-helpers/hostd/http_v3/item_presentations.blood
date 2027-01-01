@@ -130,7 +130,12 @@ priv fn item_presentations(ctx: ServerContext, req: hostd_transport.HttpRequest,
     }
     let text = hostdb.record([("version", .unsigned(version)), ("items", entries)]).serde()
     for key in ["maxBytes", "maxDecodeBytes"] {
-        if req.query_param(key) is .Some(raw) && hostdb.read_json(raw) is .Some(n) && (n.as_int() ?? 0) < text.len().to_i64() {
+        let .Some(raw) = req.query_param(key) else { continue }
+        let .Some(n) = hostdb.read_json(raw) else { continue }
+        let .Some(limit) = n.as_int() else { continue }
+        if limit < 0 { continue }
+        let used = if key == "maxDecodeBytes" { hostd_core.utf16_len(text) * 2 } else { text.len() }
+        if used.to_i64() > limit {
             return hostd_transport.error_response(413, "presentation_too_large", "Presentation exceeds the negotiated response budget.", req.keep_alive)
         }
     }

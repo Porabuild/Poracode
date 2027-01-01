@@ -26,18 +26,6 @@ priv fn dispatch_v3_supervisor_routes(
         }
     }
     if req.method != "POST" { return .None }
-    if path == "/api/projects/command" {
-        if require_auth(ctx, req, "projects:manage", now) is .Err(r) { return .Some(r) }
-        if require_protocol_version(req) is .Err(r) { return .Some(r) }
-        if parse_json_body(req) is .Ok(command) && command.is_text("kind", "add-existing") {
-            let folder = command.text_at("path")
-            if hostd_repositories.validate_project_path(folder, std.os.target() is .Windows) is .Ok(_) &&
-                !hostd_repositories.derive_location(folder, std.os.target() is .Windows).is_text("kind", "wsl") && !native_directory(folder) {
-                return .Some(hostd_transport.error_response(400, "invalid_project", "Project directory does not exist.", req.keep_alive))
-            }
-        }
-        return .None
-    }
     let method = match path {
         "/api/git/call" | "/api/v1/thread-runtime/procedure" => "procedure",
         "/api/terminal/start" => "startShell",
@@ -148,7 +136,7 @@ priv fn dispatch_v3_supervisor_routes(
     if !proc_call && method == "itemPresentations" { return .Some(item_presentations(ctx, req, tid, payload)) }
     if !proc_call && method == "checkpointRevert" {
         let key = match parse_command_id(req) { .Ok(cmd) => payload.owned_at("operationKey") ?? cmd ?? "", .Err(r) => return .Some(r) }
-        return .Some(match revert_checkpoint(ctx, tid, payload.text_at("checkpointItemId").trim(), key) {
+        return .Some(match revert_checkpoint(ctx, tid, payload.text_at("checkpointItemId"), key) {
             .Ok(result) => domain_ok(req, result),
             .Err(err) => domain_err_response(err, req.keep_alive),
         })

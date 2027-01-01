@@ -223,8 +223,11 @@ priv fn checked_repository_patch(patch: hostdb.J) -> Result<hostdb.J, hostd_repo
             if v.as_str() is .Some(text) {
                 if text.contains("\0") { return .Err(bad) }
                 if key == "baseBranch" {
-                    if text.starts_with("-") { return .Err(bad) }
+                    let trimmed = text.trim()
+                    if trimmed.starts_with("-") { return .Err(bad) }
                     for i in 0..text.len() { if text.byte(i) < 32 || text.byte(i) == 127 { return .Err(bad) } }
+                    if trimmed.is_empty() { out.set(key, .Null) } else { out.set_text(key, trimmed) }
+                    continue
                 }
                 if text.trim().is_empty() { out.set(key, .Null); continue }
             }

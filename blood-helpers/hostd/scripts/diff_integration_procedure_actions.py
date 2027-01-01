@@ -134,7 +134,20 @@ def checkpoint(c, root, project, desktop_request=None):
     file.write_text("after")
     body = dict(operationKey=str(uuid.uuid4()), checkpointItemId="u1")
     if desktop_request:
-        first = desktop_request("revert-checkpoint", dict(name="revertCheckpoint", payload=dict(body, threadId="t7")))
+        with closing(c.ws()) as peer:
+            target = dict(body, threadId="t7", checkpointItemId=" u1 ")
+            first = desktop_request("revert-checkpoint", dict(name="revertCheckpoint", payload=target))
+            truncated = None
+            for _ in range(32):
+                notice = json.loads(peer.recv_frame()[1]).get("event", {})
+                if notice.get("type") == "thread-runtime-event" and notice.get("threadId") == "t7":
+                    truncated = notice["event"]
+                if notice.get("type") == "remote-threads-changed" and "t7" in notice["threadIds"]:
+                    break
+            else:
+                raise AssertionError("Missing thread invalidation")
+            assert truncated == dict(type="runtime.truncated", threadId="t7", itemId="u1",
+                                     removedCompletedTurnAnchors=first["removedCompletedTurnAnchors"]), truncated
     else:
         first = c.call(rel + "checkpoint-revert", body)
     assert first["filesPhase"] == "completed" and not first["replayed"], first
@@ -270,22 +283,46 @@ def listener_close(binary):
 
 
 def desktop(binary):
-    with host(binary, flags=["--desktop-ipc", "--helper-backend", "blood"]) as (c, project, root):
+    # Interpose only in the disposable owner's PATH. The marker is created
+    # inside Git, so the second request cannot win a race before work starts.
+    wrapper = f"#!{sys.executable}\n" + r"""
+import os, sys, time
+from pathlib import Path
+home = Path(__file__).parent
+hold = home / "hold"
+if hold.exists() and sys.argv[1] == hold.read_text():
+    (home / "entered").touch()
+    deadline = time.monotonic() + 8
+    while hold.exists():
+        if time.monotonic() >= deadline:
+            sys.exit(71)
+        time.sleep(.01)
+os.execv("/usr/bin/git", ["git", *sys.argv[1:]])
+"""
+    flags = ["--desktop-ipc", "--helper-backend", "blood"]
+    with host(binary, flags=flags, agent=("git", wrapper)) as (c, project, root):
         ipc = c.ready["desktopIpc"]
         with socket.create_connection((ipc["host"], ipc["port"]), timeout=8) as sock:
             hello = ipc_recv(sock)
             ipc_send(sock, {**hello, "role": "main", "token": ipc["token"]})
             events = []
 
-            def request(op, body):
+            def send(op, body):
                 ticket = str(uuid.uuid4())
                 ipc_send(sock, dict(version=19, id=ticket, operation=op, payload=body))
+                return ticket
+
+            def receive(ticket):
                 while True:
                     message = ipc_recv(sock)
                     if message.get("replyTo") == ticket:
                         assert message["ok"], message
                         return message["data"]
+                    assert "replyTo" not in message, message
                     events.append(message)
+
+            def request(op, body):
+                return receive(send(op, body))
 
             def service(method, **payload):
                 return request("call-service", dict(name=method, payload=payload))
@@ -302,7 +339,25 @@ def desktop(binary):
             changed = service("setProfileIdentity", name="Fixture", handle="fixture", avatarColor="blue")
             assert service("getProfileIdentity")["identity"]["name"] == changed["identity"]["name"] == "Fixture"
             assert c.call("/api/profile/core-stats", dict(utcOffsetMinutes=60, scope="device", window="7d"))["identity"]["name"] == "Fixture"
-            checkpoint(c, root, project, request)
+            def while_git_held(op, body):
+                hold, entered = root.parent / "hold", root.parent / "entered"
+                entered.unlink(missing_ok=True)
+                hold.write_text("add" if op == "call-supervisor" else "for-each-ref")
+                try:
+                    pending = send(op, body)
+                    wait_for(entered.exists)
+                    assert service("getProfileIdentity")["device"]["id"] == identity["device"]["id"]
+                    assert hold.exists()
+                finally:
+                    hold.unlink(missing_ok=True)
+                # No further input should be required to flush the reply.
+                return receive(pending)
+
+            configure(Path(project["location"]["path"]))
+            commit = dict(projectLocation=project["location"], message="ipc test", addAll=True)
+            result = while_git_held("call-supervisor", dict(id=str(uuid.uuid4()), type="gitCommit", payload=commit))
+            assert result["message"] == "ipc test" and result["hash"]
+            checkpoint(c, root, project, while_git_held)
             for internal in ["repositorySetup", "applySavedStash", "revertUntracked", "reviewCommand"]:
                 ticket = str(uuid.uuid4())
                 ipc_send(sock, dict(version=19, id=ticket, operation="call-supervisor",
@@ -316,7 +371,7 @@ def desktop(binary):
             service("refreshRemoteAccessPairing")
             service("getProfileIdentity")
             assert "remote-access-pairing-changed" in str(events), events
-            print(binary, "desktop identity, stats and event delivery passed", flush=True)
+            print(binary, "desktop identity, stats, event delivery and non-blocking Git/revert passed", flush=True)
 
 
 if __name__ == "__main__":
