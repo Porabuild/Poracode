@@ -115,3 +115,46 @@ test "HTTP emits bounded project-command result header and rejects invalid value
     wrong_op.operation = "thread-command"
     assert (try header(wrong_op, target)).is_err()
 }
+
+priv fn cancelled_exchange(port:u16, gate:std.sync.Channel<u8>) -> bool needs {Network,std.sys.Clock} {
+    let req=protocol.Request {
+        endpoint:"http://127.0.0.1:$port", path:"/api/snapshot", method:"GET"
+        operation:"shell-snapshot", serial:1, epoch:1
+    }
+    match try http_until(req,{=>!gate.is_closed()}) {
+        .Err(failure)=>failure==.Closed
+        .Ok(_)=>false
+    }
+}
+
+/// Headers and part of the body, then silence on an open connection.
+priv fn stall_mid_body(listener:std.os.Fd, gate:std.sync.Channel<u8>, done:std.sync.Channel<u8>)
+    needs {std.sys.Net,std.sys.Clock} fails {std.sys.IoError} {
+    let peer=std.sys.Net.accept(listener)?
+    defer {std.sys.Net.close_quiet(move peer)}
+    std.sys.Net.send(peer,std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc").view_of())?
+    std.sys.Clock.sleep(std.time.millis(600))
+    gate.close()
+    // The client must give up on its own; closing early would end its read.
+    let _:Option<u8>=try done.recv()
+}
+
+test "a watched exchange is cancelled while a peer stalls in the middle of a body" {
+    provide {std.sys.Host,Network,std.tasks.PoolTasks} {
+        let loopback=std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001),0)
+        let listener=std.sys.Net.listen(loopback,std.sys.ListenOptions {})?
+        defer {std.sys.Net.close_quiet(move listener)}
+        let port=std.sys.Net.local_port(listener)?
+        let gate=std.sync.Channel.new<u8>(1)
+        defer {std.sync.Channel.release(move gate)}
+        let done=std.sync.Channel.new<u8>(1)
+        defer {std.sync.Channel.release(move done)}
+        scope {
+            let server=fork {let _:Option<()>=try stall_mid_body(listener,gate,done)}
+            let cancelled=cancelled_exchange(port,gate)
+            done.close()
+            std.tasks.Task.join_ok(move server)
+            assert cancelled
+        }
+    }
+}

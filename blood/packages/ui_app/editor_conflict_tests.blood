@@ -1,0 +1,25 @@
+namespace ui_app
+
+test "conflict actions follow the document text through loading, typing and resolving" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.connection.scopes=protocol.ALL_SCOPES
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    h.model.open_editor("one.txt",.Modal)
+    let .Some(read)=h.model.connection.take() else {assert false;return}
+    assert protocol.call_name(read.body)?=="readProjectFile"
+    let content="<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\n"
+    let body="{\"result\":{\"path\":\"one.txt\",\"content\":${std.json.encode(content)},\"modifiedAtMs\":2.25,\"status\":\"ready\"}}"
+    assert h.model.connection.accept(read,200,body,"")
+    h.model.update_editor()
+    h.redraw()
+    assert h.model.explorer.ui.conflicts.len()==1
+    let id=inline_editor_id(h.model.explorer.generation)
+    let typed=ui.FieldChange {operation:.Type,text:"note\n",selection:ui.doc.Selection {anchor:0,caret:0}}
+    assert h.model.edit_document(id,typed)
+    assert h.model.explorer.ui.conflicts.len()==1 && h.model.explorer.ui.conflicts[0].start_line==2
+    assert h.model.editor_resolve_merge_conflict(0,.Incoming)
+    h.redraw()
+    assert h.model.explorer.ui.conflicts.is_empty()
+    assert h.model.explorer.editor.value()=="note\ntheirs\n"
+}

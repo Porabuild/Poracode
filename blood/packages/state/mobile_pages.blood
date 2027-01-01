@@ -172,7 +172,7 @@ pub struct MobileNotesTarget {
     pub available: bool = false
 }
 
-priv fn mobile_project_remote_server(project: Project) -> str {
+pub fn mobile_project_remote_server(project: Project) -> str {
     let source = std.json.Cursor.new(project.raw)
     let raw = source.str_or("remoteServerId", "") ?? ""
     if !raw.is_empty() { return raw }

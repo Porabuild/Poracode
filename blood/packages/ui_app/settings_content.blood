@@ -48,6 +48,14 @@ priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,grouped:bool=fals
         }
         return
     }
+    // Search jumps to this switch, so it keeps a stable id.
+    if grouped && field.field=="homeScopeEnabled" {
+        scoped_setting_row(s,mut v,"general.homeScope",label,s.catalog.text(field.description),phone,false) {mut v=>
+            app_switch(s,mut v,"toggle",label,field.checked,t,poraui.Choice {compact:true,disabled},
+                .Options(.Commit {index,revision,target:0}))
+        }
+        return
+    }
     let pad=if grouped {row_padding(s,phone)} else {
         let row_x:f32=if s.appearance.density=="compact" {10.0} else if s.appearance.density=="spacious" {14.0} else {12.0}
         let row_y:f32=if s.appearance.density=="compact" {9.0} else if s.appearance.density=="spacious" {15.0} else {12.0}
@@ -178,6 +186,10 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     } else if s.prefs.failed {
         poraui.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
     }
+    if d.active=="remoteAccess" || d.active=="remoteServers" || d.active=="acpRegistry" || d.active=="browser" {
+        service_content(s,mut v)
+        return
+    }
     if d.active=="experimental" {experimental_settings(s,mut v);return}
     if d.active=="crews" {crew_page_content(s,mut v,width);return}
     if d.active=="skills" {skill_page_content(s,mut v,width);return}
@@ -198,7 +210,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.active=="notifications" {notification_prefs_content(s,mut v,width);return}
     if d.active=="workspaces" {workspaces_content(s,mut v,width);return}
     if d.active=="shortcuts" {shortcut_settings_content(s,mut v,width);return}
-    if d.active=="audio" {speech_setup_audio_content(s,mut v,width);return}
+    if d.active=="audio" {audio_controls(s,mut v);speech_setup_audio_content(s,mut v,width);return}
     if d.active=="import" {session_import_content(s,mut v,width);return}
     if d.active=="general" {
         general_settings_sections(s,mut v,width)
@@ -210,7 +222,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
         setting(s,mut v,i,width)
     }
     if d.active=="changelog" { release_history(s,mut v);return }
-    if d.active=="agentsGeneral" {agent_rows(s,mut v,t);return}
+    if d.active=="agentsGeneral" {registry_link(s,mut v,t);agent_rows(s,mut v,t);return}
     if d.index(d.active) is .Some(page) && d.pages[page].agent is .Some(i) { agent_options(s,mut v,i) }
 }
 

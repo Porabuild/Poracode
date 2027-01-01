@@ -7,6 +7,7 @@ pub enum EditorAction {
     Retry
     Back {small:bool}
     TogglePreview
+    Resolve {instance:u64,revision:u64,index:u64,choice:state.MergeConflictChoice}
     Query {text:str}
     Pick {index:u64,generation:u64}
     Select {index:u64,revision:u64}
@@ -32,6 +33,12 @@ pub struct EditorSurface {
     pub preview_owner:str=""
     pub cache:std.OrderedMap<str,poraui.TextAreaState>=std.OrderedMap.new<str,poraui.TextAreaState>()
     pub active_instance:u64=0
+    /// Conflict blocks of the shown document, parsed only when its text changes.
+    pub conflicts:Vec<state.MergeConflictBlock>=[]
+}
+
+fn editor_conflicts(text:str) -> Vec<state.MergeConflictBlock> {
+    if text.contains("<<<<<<<") {state.parse_merge_conflicts(text)} else {[]}
 }
 
 /// A loaded document has one native edit history. A background read can
@@ -76,6 +83,7 @@ pub fn Explorer.project_edits(mut e:Explorer) {
         e.editor=e.ui.cache.remove(next)??poraui.TextAreaState.new("")
         e.lines=""
         e.ui.preview=.None
+        e.ui.conflicts.clear()
     }
     let .Some(buffer)=tabs.buffer(next) else {return}
     if buffer.awaiting_owner || buffer.loading || buffer.status!="ready" {return}
@@ -87,6 +95,7 @@ pub fn Explorer.project_edits(mut e:Explorer) {
             e.ui.preview=.None
         }
         if e.lines.is_empty() {e.lines=line_numbers(buffer.text)}
+        e.ui.conflicts=editor_conflicts(buffer.text)
         e.ui.active_instance=buffer.instance
         e.refresh_gutter()
     }
@@ -166,6 +175,11 @@ pub fn Model.editor_resolve_merge_conflict(mut s:Model,block_index:u64,choice:st
     if s.explorer.open_path.is_empty() {return false}
     let path=s.explorer.open_path.clone()
     if !s.explorer.session.resolve_merge_conflict(path,block_index,choice) {return false}
+    if s.explorer.session.tabs.buffer(path) is .Some(buffer) {
+        let text=buffer.text.clone()
+        s.explorer.sync_language(path,text)
+    }
+    s.explorer.ui.active_instance=0
     s.explorer.project_edits()
     true
 }
@@ -178,6 +192,11 @@ pub fn Model.editor_action(mut s:Model,action:EditorAction) {
     let generation=s.explorer.session.tabs.revision
     match action {
         .Enter=>()
+        .Resolve {instance,revision,index,choice}=>{
+            if revision==generation && instance==s.explorer.ui.active_instance && s.explorer.can_edit() {
+                let _=s.editor_resolve_merge_conflict(index,choice)
+            }
+        }
         .Expand=>{
             s.explorer.ui.tree_toggled=false
             s.explorer.session.expand(mut s.connection)

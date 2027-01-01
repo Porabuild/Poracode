@@ -7,6 +7,8 @@ pub struct Repository {
     pub project: str = ""
     pub worktree: str = ""
     pub location: str = ""
+    /// The project's own checkout, which `location` leaves for a worktree.
+    pub root: str = ""
     pub snapshot: protocol.RepoSnapshot = protocol.RepoSnapshot {}
     pub patch: Patch = Patch {}
     pub revision: u64 = 0
@@ -59,6 +61,7 @@ pub fn Repository.target(mut repo: Repository, host: str, project: Project, work
     let active = if host == repo.host { repo.active } else { 0u64 }
     repo = Repository {
         host: host.clone(), project: project.id.clone(), worktree: worktree.clone(), location: move address
+        root: project.location.clone()
         bound: repo.bound + 1, active, loading: active != 0, dirty: true, revision: repo.revision + 1
         journal_epoch: if active==0 {0u64} else {repo.journal_epoch}
     }

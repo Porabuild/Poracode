@@ -1,0 +1,46 @@
+namespace shell_desktop
+
+priv fn settings_delivery(mut model:ui_app.Model,reply:Delivery,delegated:bool)->bool
+    needs {std.sys.Fs,std.sys.Env,Installation,std.sys.Clock} {
+    if reply.service {
+        if !reply.peer.is_empty() {
+            let hosts=model.usage_prefs.hosts.clone()
+            hosts.push(state.UsageHost {id:reply.peer.clone(),label:reply.peer_label.clone()})
+            model.usage_prefs_set_hosts(hosts)
+        }
+        model.service_result(reply.serial,reply.status==200,reply.data)
+        return true
+    }
+    if !reply.peer.is_empty() {
+        if reply.status==200 {let _=model.usage_prefs_host_complete(reply.peer,reply.serial,reply.data)}
+        else {let _=model.usage_prefs_host_fail(reply.peer,reply.serial,false)}
+        return true
+    }
+    if reply.picker && delegated {
+        let merged=if reply.data.is_empty() {""} else {state.merge(model.prefs.local,reply.data)??""}
+        if reply.serial==0 {
+            if !model.prefs.pending && !merged.is_empty() && model.prefs.accept_local(merged) {model.device_values()}
+        } else {model.device_result(reply.serial,reply.status==200,merged)}
+        return true
+    }
+    if reply.privacy {
+        let p=model.privacy_consent.view_of_mut()
+        p[0].owner_result(reply.serial,reply.status==200,reply.data)
+        return true
+    }
+    if reply.preferences {
+        let lang=std.json.Cursor.new(model.prefs.local).str_or("locale","system")??"system"
+        model.device_result(reply.serial,reply.status==200,reply.data)
+        let updated=std.json.Cursor.new(model.prefs.local).str_or("locale","system")??"system"
+        if lang!=updated {
+            let changed:Option<state.Catalog> = try dictionary(updated)
+            if changed is .Some(labels) {
+                model.catalog=labels.clone()
+                model.refresh_settings_directory()
+                message_times(mut model)
+            } else {model.prefs.failed=true}
+        }
+        return true
+    }
+    false
+}

@@ -1,0 +1,121 @@
+/// Which transcript pictures a shell should decode. Embedded pictures and, on the
+/// machine that owns them, local files load; remote addresses never do, since a
+/// fetch would tell whoever wrote the address that the transcript was opened.
+namespace ui_app
+
+pub const IMAGE_TEXTURE_LIMIT: u64 = 24
+
+priv fn embedded_picture(src: str) -> bool {
+    src.starts_with("data:image/") && !src.starts_with("data:image/svg")
+}
+
+priv fn local_picture(src: str) -> bool {
+    src.starts_with("poracode-local://local/") || src.starts_with("lightcode-local://local/")
+}
+
+/// A file path in a transcript names a file on the host that wrote it. A thread
+/// mirrored from a paired server must not open the same path on this machine.
+pub fn Model.local_thread_pictures_allowed(s: Model, thread_id: str) -> bool {
+    if !s.local_runtime() || thread_id.is_empty() { return false }
+    for row in s.connection.workspace.threads {
+        if row.id != thread_id { continue }
+        if !row.remote_server.is_empty() { return false }
+        for project in s.connection.workspace.projects {
+            if project.id == row.project { return state.mobile_project_remote_server(project).is_empty() }
+        }
+        return true
+    }
+    false
+}
+
+priv fn loadable_picture(src: str, local: bool) -> bool {
+    embedded_picture(src) || (local && local_picture(src))
+}
+
+priv fn want_picture(mut out: Vec<str>, slide: ImageViewerSlideData, local: bool) {
+    if out.len() >= IMAGE_TEXTURE_LIMIT || !loadable_picture(slide.src, local) || out.contains(slide.key) { return }
+    out.push(slide.key.clone())
+}
+
+/// Everything the wanted set is read from. While the stamp is unchanged the last
+/// answer still stands, so an idle frame neither scans nor allocates.
+@derive(Copy, Eq)
+pub struct WantedStamp {
+    pictures: u64
+    connection: u64
+    nonce: u64
+    index: u64
+    slides: u64
+    items: u64
+    open: bool
+    local: bool
+    shown: bool
+}
+
+pub fn Model.wanted_stamp(s: Model) -> WantedStamp {
+    WantedStamp {
+        pictures: s.image_viewer.pictures_revision
+        connection: s.connection.revision
+        nonce: s.image_viewer.nonce
+        index: s.image_viewer.index
+        slides: s.image_viewer.slides.len()
+        items: s.connection.timeline.items.len()
+        open: s.image_viewer.open
+        local: s.local_runtime()
+        shown: s.image_viewer.inline_thread == s.connection.timeline.thread
+    }
+}
+
+/// The open viewer comes first, nearest slide outwards, then the newest
+/// transcript pictures.
+pub fn Model.wanted_image_keys(s: Model) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.image_viewer.open {
+        let local = s.local_thread_pictures_allowed(s.image_viewer.thread_id)
+        let slides = s.image_viewer.slides
+        for distance in 0..slides.len() {
+            if out.len() >= IMAGE_TEXTURE_LIMIT { break }
+            let after = s.image_viewer.index + distance
+            if after < slides.len() { want_picture(mut out, slides[after], local) }
+            if distance > 0 && distance <= s.image_viewer.index {
+                want_picture(mut out, slides[s.image_viewer.index - distance], local)
+            }
+        }
+    }
+    if s.image_viewer.inline.is_empty() ||
+        s.image_viewer.inline_thread != s.connection.timeline.thread { return out }
+    let local = s.local_thread_pictures_allowed(s.connection.timeline.thread)
+    let at = s.connection.timeline.items.len()
+    while at > 0 && out.len() < IMAGE_TEXTURE_LIMIT {
+        at -= 1
+        if !s.connection.timeline.items[at].pictured { continue }
+        let .Some(entry) = s.image_viewer.inline.get_view(s.connection.timeline.items[at].id) else { continue }
+        for slide in entry.images { want_picture(mut out, slide, local) }
+    }
+    move out
+}
+
+/// The source behind a wanted key. Embedded sources can be megabytes long, so
+/// callers copy one only when they start decoding it.
+pub fn Model.image_source(s: Model, key: str) -> view str from { s } {
+    if s.image_viewer.open {
+        let local = s.local_thread_pictures_allowed(s.image_viewer.thread_id)
+        for slide in s.image_viewer.slides {
+            if slide.key == key && loadable_picture(slide.src, local) { return slide.src }
+        }
+    }
+    if s.image_viewer.inline_thread != s.connection.timeline.thread { return "" }
+    let local = s.local_thread_pictures_allowed(s.connection.timeline.thread)
+    for item in s.connection.timeline.items {
+        if !item.pictured { continue }
+        let .Some(entry) = s.image_viewer.inline.get_view(item.id) else { continue }
+        for slide in entry.images {
+            if slide.key == key && loadable_picture(slide.src, local) { return slide.src }
+        }
+    }
+    ""
+}
+
+pub fn Model.remove_image_viewer_texture(mut s: Model, key: str) {
+    let _ = s.image_viewer.textures.remove(key)
+}

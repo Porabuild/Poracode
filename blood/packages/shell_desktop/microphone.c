@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -336,4 +337,57 @@ uint64_t pc_mic_start(const uint8_t *id, size_t n, uint32_t *status, size_t leng
 int32_t pc_mic_read(uint64_t handle, uint8_t *out, size_t capacity) {
     if (!handle || !out || capacity < BLOCK_BYTES) return -1;
     return poll_capture((Mic *)(uintptr_t)handle, out);
+}
+
+// Return pairs of NUL-terminated device identifiers and labels. These use
+// exactly the identifiers accepted by start_capture, never shell commands.
+static void mic_pair(uint8_t *out,size_t cap,size_t *pos,const char *id,const char *label) {
+    if (!id || !label || !*id || !*label) return;
+    size_t a=strlen(id)+1,b=strlen(label)+1;
+    if (a>1025 || b>1025 || a+b>cap-*pos) return;
+    memcpy(out+*pos,id,a);
+    memcpy(out+*pos+a,label,b);
+    *pos+=a+b;
+}
+uint32_t pc_mic_devices(uint8_t *out,size_t cap) {
+    if (!out || !cap) return 0;
+    size_t pos=0;
+#if defined(__APPLE__)
+    Class cls=objc_getClass("AVCaptureDevice");
+    id pool=((id (*)(Class,SEL))objc_msgSend)(objc_getClass("NSAutoreleasePool"),sel_registerName("new"));
+    id items=((id (*)(Class,SEL,const void *))objc_msgSend)(cls,sel_registerName("devicesWithMediaType:"),AVMediaTypeAudio);
+    unsigned long count=((unsigned long (*)(id,SEL))objc_msgSend)(items,sel_registerName("count"));
+    for (unsigned long i=0;i<count && i<128;i++) {
+        id device=((id (*)(id,SEL,unsigned long))objc_msgSend)(items,sel_registerName("objectAtIndex:"),i);
+        id uid=((id (*)(id,SEL))objc_msgSend)(device,sel_registerName("uniqueID"));
+        id name=((id (*)(id,SEL))objc_msgSend)(device,sel_registerName("localizedName"));
+        mic_pair(out,cap,&pos,((const char *(*)(id,SEL))objc_msgSend)(uid,sel_registerName("UTF8String")),
+            ((const char *(*)(id,SEL))objc_msgSend)(name,sel_registerName("UTF8String")));
+    }
+    ((void (*)(id,SEL))objc_msgSend)(pool,sel_registerName("drain"));
+#elif defined(_WIN32)
+    UINT count=waveInGetNumDevs();
+    for (UINT i=0;i<count && i<128;i++) {
+        WAVEINCAPSW caps;
+        char key[32],label[256];
+        if (waveInGetDevCapsW(i,&caps,sizeof(caps))!=MMSYSERR_NOERROR) continue;
+        snprintf(key,sizeof(key),"winmm:%u",i);
+        if (WideCharToMultiByte(CP_UTF8,0,caps.szPname,-1,label,sizeof(label),NULL,NULL)>0)
+            mic_pair(out,cap,&pos,key,label);
+    }
+#else
+    FILE *f=fopen("/proc/asound/pcm","r");
+    if (f) {
+        char line[1024], key[48];
+        unsigned card,device;
+        while (fgets(line,sizeof(line),f)) {
+            if (!strstr(line,"capture") || sscanf(line,"%u-%u:",&card,&device)!=2) continue;
+            snprintf(key,sizeof(key),"hw:%u,%u",card,device);
+            line[strcspn(line,"\r\n")]=0;
+            mic_pair(out,cap,&pos,key,line);
+        }
+        fclose(f);
+    }
+#endif
+    return (uint32_t)pos;
 }

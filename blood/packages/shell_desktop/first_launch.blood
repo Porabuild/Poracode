@@ -1,0 +1,27 @@
+/// The welcome overlay belongs to a profile that has never held a database. The
+/// marker sits beside the profile, outside the directory the host owns, and
+/// survives a quit until the user has answered.
+namespace shell_desktop
+
+priv fn welcome_marker(base: str) -> str { "$base.blood-welcome-pending" }
+
+/// Call before the host starts, which creates the database.
+priv fn mark_first_launch(root: str, base: str) needs {std.sys.Fs} {
+    if base.is_empty() || (std.sys.Fs.exists(local_path(root, "state.sqlite")) ?? true) { return }
+    let _ = try std.sys.Fs.write_atomic(welcome_marker(base), "1")
+}
+
+priv fn offer_welcome(mut model: ui_app.Model, base: str, allowed: bool) needs {std.sys.Fs} {
+    if !allowed || base.is_empty() || model.remote_session ||
+        !(std.sys.Fs.exists(welcome_marker(base)) ?? false) { return }
+    model.welcome_gate_action(.StartFirstLaunch {local_backend: true})
+}
+
+/// The overlay stays mounted until its exit is acknowledged.
+priv fn settle_welcome(mut model: ui_app.Model, base: str) -> bool needs {std.sys.Fs} {
+    let gate = model.welcome_gate.view()
+    if !gate.active || !gate.mounted || gate.visible { return false }
+    model.welcome_gate_action(.FinishTransition)
+    if !base.is_empty() { let _ = try std.sys.Fs.remove(welcome_marker(base)) }
+    true
+}

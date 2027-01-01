@@ -30,7 +30,7 @@ pub fn Socket.open(req: protocol.Request) -> Socket needs { Network, std.sys.Clo
     errdefer { Stream.close(move stream) }
     stream.write(request)?
     let input = Input { deadline: std.sys.Clock.now() + 15000000000 }
-    let response = read_head(mut input, mut stream)?
+    let response = read_head(mut input, mut stream, {=>true}, false)?
     if response.status != 101 || !response.upgrade || !response.connection_upgrade ||
         response.accept != expected_accept(key)? || response.chunked || response.length.is_some() {
         fail .Invalid
@@ -76,7 +76,7 @@ priv fn frame_length(mut ws: Socket, small: u8) -> u64 needs { Network, std.sys.
     let n = 0u64
     let size = if small == 126 { 2u64 } else { 8u64 }
     for _i in 0..size {
-        n = n * 256 + read_byte(mut ws.reader, mut ws.stream)?.to_u64()
+        n = n * 256 + read_byte(mut ws.reader, mut ws.stream, {=>true}, false)?.to_u64()
         if n > 16777216 { fail .Limit }
     }
     if n < 126 || (size == 8 && n <= 65535) { fail .Invalid }
@@ -86,9 +86,9 @@ priv fn frame_length(mut ws: Socket, small: u8) -> u64 needs { Network, std.sys.
 pub fn Socket.receive(mut ws: Socket, timeout_ms: u32) -> str needs { Network, std.sys.Clock } fails { Failure } {
     ws.reader.deadline = if timeout_ms == 0 { 0u64 } else { std.sys.Clock.now() + timeout_ms.to_u64() * 1000000 }
     loop {
-        let first = read_byte(mut ws.reader, mut ws.stream)?
+        let first = read_byte(mut ws.reader, mut ws.stream, {=>true}, false)?
         if ws.reader.deadline == 0 { ws.reader.deadline = std.sys.Clock.now() + 15000000000 }
-        let second = read_byte(mut ws.reader, mut ws.stream)?
+        let second = read_byte(mut ws.reader, mut ws.stream, {=>true}, false)?
         let opcode = first & 15
         let final_frame = (first & 128) != 0
         if (first & 112) != 0 || (second & 128) != 0 { fail .Invalid }
@@ -96,7 +96,7 @@ pub fn Socket.receive(mut ws: Socket, timeout_ms: u32) -> str needs { Network, s
         if opcode >= 8 {
             if len > 125 || !final_frame { fail .Invalid }
             let payload = std.bytes.Bytes.new()
-            read_count(mut ws.reader, mut ws.stream, mut payload, len)?
+            read_count(mut ws.reader, mut ws.stream, mut payload, len, {=>true}, false)?
             if opcode == 8 {
                 if len == 1 { fail .Invalid }
                 control_frame(mut ws.stream, 8, payload.view_of())?
@@ -109,7 +109,7 @@ pub fn Socket.receive(mut ws: Socket, timeout_ms: u32) -> str needs { Network, s
         }
         if (opcode != 0 && opcode != 1) || (opcode == 0) != ws.fragmented { fail .Invalid }
         if ws.fragment.len() + len > 16777216 { fail .Limit }
-        read_count(mut ws.reader, mut ws.stream, mut ws.fragment, len)?
+        read_count(mut ws.reader, mut ws.stream, mut ws.fragment, len, {=>true}, false)?
         ws.fragmented = !final_frame
         if final_frame {
             let text = ws.fragment.to_str() catch { std.Malformed { .. } => fail .Invalid }

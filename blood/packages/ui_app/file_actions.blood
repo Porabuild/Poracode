@@ -62,17 +62,23 @@ priv fn line_numbers(text: str) -> str {
     move labels
 }
 
+/// Tell every ready language server about the new document text.
+fn Explorer.sync_language(mut e:Explorer,path:str,text:str) {
+    for i in 0..e.lsp.sessions.len() {
+        if e.lsp.sessions[i].phase == .Ready {
+            e.lsp.sessions[i].doc_sync.on_model_change(1,path,text)
+        }
+    }
+}
+
 pub fn Explorer.edit(mut e: Explorer, change: ui.FieldChange) -> bool {
     if !e.can_edit() || !e.editor.apply(change) { return false }
     if !(change.operation is .Select) {
         let value=e.editor.value().to_owned()
         if !e.session.set_text(e.open_path,value) {return false}
         e.lines=line_numbers(value)
-        for i in 0..e.lsp.sessions.len() {
-            if e.lsp.sessions[i].phase == .Ready {
-                e.lsp.sessions[i].doc_sync.on_model_change(1, e.open_path, value)
-            }
-        }
+        let path=e.open_path.clone()
+        e.sync_language(path,value)
         e.project_edits()
     }
     true

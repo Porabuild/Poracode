@@ -1,0 +1,76 @@
+namespace ui_app
+
+priv fn anchor_model(surface:Surface,platform:str,paired:bool,native:bool) -> Model needs {std.sys.Fs}
+    fails {protocol.InvalidLink,protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let model=prepared_composer_model(surface,true)?
+    model.connection.scopes=protocol.ALL_SCOPES
+    model.managed=surface==.Desktop
+    model.remote_session=paired
+    model.native_material=native
+    // The window's own platform matters for a local desktop, the host's otherwise.
+    model.platform=if paired || surface!=.Desktop {"darwin"} else {platform.clone()}
+    if model.connection.descriptor.take() is .Some(host) {
+        let changed=host
+        changed.platform=platform.clone()
+        model.connection.descriptor=.Some(move changed)
+    }
+    // Experimental rows need an offered runtime. A client that is not the local
+    // desktop draws the host's Threads rows only for values the host reports.
+    model.connection.settings=r#"{"bloodFrontend":true,"bloodHelpersBackend":"rust","experimentalRuntime":{"environmentOverride":false,"available":true,"activeBackend":"rust","frontendAvailable":true,"activeFrontend":"blood"},"showAllPermissionModes":false,"autoMarkDoneOnPrMerge":true,"staleThreadUnloadMinutes":60,"autoArchiveDoneAfterDays":3,"windowsShellPath":"auto","windowsInternalShellPath":"auto","windowsShellArguments":"","hostResourceAdmission":{"maxActiveAgentSessions":8,"maxActiveTerminalShells":8,"maxActiveGenerationHelpers":2}}"#
+    move model
+}
+
+priv fn unreachable_anchors(mut h:poraui.scene.Harness<Model,Msg>) -> str {
+    h.model.open_options("general",true)
+    let options=h.model.directory.search_options()
+    let missing=""
+    for entry in state.settings_search_catalog() {
+        if entry.dev_only || !state.settings_search_entry_available(entry,options) {continue}
+        h.model.open_options("general",true)
+        let target=settings_focus(entry.anchor,h.model.directory.windows)
+        // The sidebar drops results without a section, as here.
+        if h.model.directory.index(entry.section).is_none() {continue}
+        // A client other than the local desktop offers only what it can focus.
+        if target.is_none() && !h.model.local_runtime() {continue}
+        h.model.open_options(entry.section,true)
+        h.redraw()
+        let _=h.settle(60)
+        h.redraw()
+        if target.is_none() || h.scene.rect_of(target).is_none() {missing="$missing ${entry.anchor}"}
+    }
+    move missing
+}
+
+test "every Settings search result lands on a rendered control on each platform and client" {
+    for (surface,paired) in [(Surface.Desktop,false),(Surface.Desktop,true),(Surface.Browser,false)] {
+        for platform in ["win32","darwin"] {
+            let model=provide {std.sys.Host} {anchor_model(surface,platform,paired,true)?}
+            let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,4000.0,true)
+            h.redraw()
+            assert h.model.settings_windows_host()==(platform=="win32")
+            assert h.model.terminal_prefs_windows()==(platform=="win32")
+            let missing="$platform $paired:${unreachable_anchors(mut h)}"
+            assert missing=="$platform $paired:"
+        }
+    }
+}
+
+test "narrow windows reach every Settings search result while servers still load" {
+    let model=provide {std.sys.Host} {anchor_model(.Desktop,"darwin",false,true)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,700.0,4000.0,true)
+    h.redraw()
+    h.model.open_options("mcpServers",true)
+    h.redraw()
+    assert !h.model.server_page.loaded
+    let target=settings_focus("mcpServers.manage",false)
+    assert h.scene.rect_of(target).is_some()
+}
+
+test "sidebar frosting is searchable only over a native material" {
+    for native in [true,false] {
+        let model=provide {std.sys.Host} {anchor_model(.Desktop,"darwin",false,native)?}
+        model.open_options("general",true)
+        let hits=state.search_settings("frosting",model.catalog,model.directory.search_options())
+        assert (hits.any {hit=>hit.anchor=="appearance.sidebarFrosting"})==native
+    }
+}

@@ -96,6 +96,14 @@ static char chromeKey;
 }
 @end
 
+uint32_t pc_emoji_panel(void) {
+    if (![NSThread isMainThread] || !NSApp) return 0;
+    @autoreleasepool {
+        [NSApp orderFrontCharacterPalette:nil];
+        return 1;
+    }
+}
+
 uint32_t pc_window_chrome(uint64_t host) {
     if (![NSThread isMainThread]) return 0;
     @autoreleasepool {

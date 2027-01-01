@@ -141,6 +141,7 @@ test "More commit options validates the checkout and dispatches a single commit 
     let model=provide {std.sys.Host} {review_fixture(.Desktop)?}
     model.git.repo.snapshot.status.has_remote=true
     model.git.repo.snapshot.status.branch="topic"
+    settle_branch_pr(mut model)?
     model.git.repo.snapshot.main="main"
     model.git.commit_doc=poraui.TextAreaState.new("Ship changes")
     let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)

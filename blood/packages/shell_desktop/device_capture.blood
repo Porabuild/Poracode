@@ -1,0 +1,45 @@
+/// A device screenshot the user asked for lands in their Downloads folder.
+namespace shell_desktop
+
+priv const CAPTURE_BYTES: u64 = 33554432
+
+/// An existing file is never replaced; later captures take a numbered name.
+priv fn save_device_capture(directory: str, mime: str, base64: str, captured_at: f64) -> bool
+    needs {std.sys.Fs} {
+    let suffix = if mime == "image/png" { "png" } else if mime == "image/jpeg" { "jpg" } else { return false }
+    if directory.is_empty() || base64.len() > CAPTURE_BYTES / 3 * 4 + 4 { return false }
+    let .Ok(bytes) = try std.enc.base64_decode_vec(base64, .Standard) else { return false }
+    if bytes.is_empty() || !(std.sys.Fs.exists(directory) ?? false) { return false }
+    let stamp = std.num.max(0i64, std.f64.floor(captured_at).to_i64())
+    for n in 0..100 {
+        let extra = if n == 0 { "" } else { "-$n" }
+        let path = local_path(directory, "device-screenshot-$stamp$extra.$suffix")
+        // Exclusive create also refuses a link, dangling or not, and a file
+        // that appeared after an earlier look.
+        let .Ok(fd) = try std.sys.Fs.open(path, .CreateNew) else {
+            if (try std.sys.Fs.lstat(path)).is_ok() { continue }
+            return false
+        }
+        let written = (try std.sys.Fs.write_all(fd, bytes.view_of())).is_ok()
+        let closed = (try std.sys.Fs.close(move fd)).is_ok()
+        if written && closed { return true }
+        // Best effort: the failed save is already reported.
+        let _ = try std.sys.Fs.remove(path)
+        return false
+    }
+    false
+}
+
+priv fn downloads_directory() -> str needs {std.sys.Env} {
+    let home = std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? ""
+    if home.is_empty() { "" } else { local_path(home, "Downloads") }
+}
+
+priv fn device_captures(mut model: ui_app.Model, jobs: std.sync.Channel<DeviceJob>) -> bool needs {std.sys.Env} {
+    // A full queue keeps the request for a later turn instead of dropping it.
+    if jobs.len() >= DEVICE_JOBS { return false }
+    let .Some(frame) = model.take_device_capture_download() else { return false }
+    let _ = jobs.try_send(.SaveCapture {directory: downloads_directory(), mime: frame.mime_type.clone(),
+        base64: frame.base64.clone(), captured_at: frame.captured_at})
+    true
+}

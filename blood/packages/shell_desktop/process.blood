@@ -37,6 +37,7 @@ pub extern service Installation {
     fn locale(mut out: [u8]) -> u32 = "pc_preferred_locale"
     fn executable(mut out: [u8]) -> u32 = "pc_executable_path"
     fn arch(mut out: [u8]) -> u32 = "pc_target_arch"
+    fn emoji_panel() -> u32 = "pc_emoji_panel"
     fn window_chrome(handle:u64) -> u32 = "pc_window_chrome"
 }
 

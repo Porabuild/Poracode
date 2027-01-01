@@ -1,0 +1,36 @@
+namespace shell_desktop
+
+test "browser access reads as off on a profile without browser settings" {
+    assert browser_access(r#"{"settings":{}}"#)? == "{\"allowDataAccess\":false}"
+    assert browser_access(r#"{"settings":{"browser":{"allowDataAccess":true}}}"#)? == "{\"allowDataAccess\":true}"
+}
+
+test "a tunnel that cannot open leaves nothing behind unless the app is closing" {
+    provide {std.sys.Host,transport_native.Network} {
+        let control=std.sync.Mutex.new<Option<DesktopChannel>>(.None)
+        defer {release_control(move control)}
+        let pairings=std.sync.Channel.new<PeerJob>(1)
+        defer {std.sync.Channel.release(move pairings)}
+        let tunnels:Vec<PeerTunnel>=[]
+        let job=ui_app.ServiceJob {id:7,key:"connect",value:"build"}
+        let .Some(refused)=open_tunnel(control,job,mut tunnels,pairings,{=>true}) else {assert false;return}
+        assert refused.status==503 && refused.serial==7 && refused.service && tunnels.is_empty()
+        // A connect abandoned on close is still disconnected at exit.
+        assert open_tunnel(control,job,mut tunnels,pairings,{=>false}).is_some()
+        assert tunnels.len()==1 && pairings.len()==0
+        assert open_tunnel(control,job,mut tunnels,pairings,{=>true}).is_some()
+        assert tunnels.len()==1
+    }
+}
+
+test "a rolled back tunnel waits for room in a full job queue" {
+    let jobs=std.sync.Channel.new<DeviceJob>(DEVICE_JOBS)
+    defer {std.sync.Channel.release(move jobs)}
+    for _i in 0..DEVICE_JOBS {assert jobs.try_send(.ReadNews).is_ok()}
+    let pending:Vec<str>=["build"]
+    drain_disconnects(mut pending,jobs)
+    assert pending.len()==1
+    assert jobs.try_recv().is_ok()
+    drain_disconnects(mut pending,jobs)
+    assert pending.is_empty() && jobs.len()==DEVICE_JOBS
+}

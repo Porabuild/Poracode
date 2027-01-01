@@ -54,12 +54,10 @@ priv fn server_page_manager(s: Model, mut v: ui.View<Msg>, width: f32, small: bo
         }
         return
     }
-    if !p.loaded && (p.loading || p.wants_read || p.read_token != 0) {
-        poraui.text(mut v, "loading", s.catalog.text("Loading…"), t,
-            poraui.Text { size: server_page_body_text(small), line_height: 20.0, muted: true, width: .Fill })
-        return
-    }
-    let busy = p.write.active || p.import.busy
+    let loading = !p.loaded && (p.loading || p.wants_read || p.read_token != 0)
+    // Settings search lands on the search field, so the toolbar is mounted
+    // while the servers are still loading.
+    let busy = p.write.active || p.import.busy || loading
     v.col("manager", ui.Box { gap: 20.0 }) { mut v =>
         let scheme=settings_controls(s)
         let h=small_action_size(s.surface,v.width())
@@ -82,66 +80,77 @@ priv fn server_page_manager(s: Model, mut v: ui.View<Msg>, width: f32, small: bo
             }
         }
         v.end(group)
-        if !p.oauth_error.is_empty() && !p.oauth_flow.active {
-            poraui.field_error(mut v,"authorization-error",s.catalog.text("Connection failed."),t)
-            v.describe(poraui.INVALID | ui.READ_ONLY,"")
+        if loading {
+            poraui.text(mut v, "loading", s.catalog.text("Loading…"), t,
+                poraui.Text { size: server_page_body_text(small), line_height: 20.0, muted: true, width: .Fill })
+        } else {
+            server_page_lists(s, mut v, width, small, local)
         }
-        if !p.write_error.is_empty() {
-            poraui.field_error(mut v, "write-error", p.error_message(s.catalog, p.write_error), t)
-        }
-        if !p.import.import_error.is_empty() && !p.import.open {
-            poraui.field_error(mut v, "import-error", p.error_message(s.catalog, p.import.import_error), t)
-        }
-        let rows = p.configured(s.connection, p.query)
-        if !rows.is_empty() {
-            v.col("configured", ui.Box { gap: 8.0 }) { mut v =>
-                v.row("heading", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    poraui.text(mut v, "title", s.catalog.text("Configured MCP servers"), t,
-                        poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), face: ui.FACE_SEMIBOLD })
-                    poraui.text(mut v, "count", "${rows.len()}", t,
-                        poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true })
+    }
+}
+
+priv fn server_page_lists(s: Model, mut v: ui.View<Msg>, width: f32, small: bool, local: bool) {
+    let p = s.server_page
+    let t = page_theme(s)
+    if !p.oauth_error.is_empty() && !p.oauth_flow.active {
+        poraui.field_error(mut v,"authorization-error",s.catalog.text("Connection failed."),t)
+        v.describe(poraui.INVALID | ui.READ_ONLY,"")
+    }
+    if !p.write_error.is_empty() {
+        poraui.field_error(mut v, "write-error", p.error_message(s.catalog, p.write_error), t)
+    }
+    if !p.import.import_error.is_empty() && !p.import.open {
+        poraui.field_error(mut v, "import-error", p.error_message(s.catalog, p.import.import_error), t)
+    }
+    let rows = p.configured(s.connection, p.query)
+    if !rows.is_empty() {
+        v.col("configured", ui.Box { gap: 8.0 }) { mut v =>
+            v.row("heading", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                poraui.text(mut v, "title", s.catalog.text("Configured MCP servers"), t,
+                    poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), face: ui.FACE_SEMIBOLD })
+                poraui.text(mut v, "count", "${rows.len()}", t,
+                    poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true })
+            }
+            v.col("list", ui.Box { gap: 0.0, style: v.style(server_page_surface(t)) }) { mut v =>
+                let divider_h = s.appearance_ui.css.view().metrics.group_divider
+                let divider_style = v.style(ui.Style { bg: .Some(poraui.ink(content_edge(s))) })
+                for i in 0..rows.len() {
+                    if i > 0 { v.row_at("divider", i, ui.Box { w: .Fill, h: .Fixed(divider_h), style: divider_style }) { mut _v => () } }
+                    server_page_configured_row(s, mut v, i, rows[i].scope.clone(), rows[i].server.clone(), width, small)
                 }
+            }
+        }
+    } else if p.global.is_empty() && p.project_servers.is_empty() && protocol.trim_js(p.query).is_empty() {
+        server_page_empty_box(s, mut v, small)
+    }
+    if local && !p.project_scope {
+        let builtins = p.filtered_builtins(p.query)
+        let plugins=!builtins.is_empty() && !(builtins.any {row=>p.plugin_title(row.id).is_empty()})
+        v.col("builtins", ui.Box { gap: 8.0 }) { mut v =>
+            v.row("header", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                poraui.text(mut v, "title", s.catalog.text(if plugins {"Plugin servers"} else {"Built-in MCP servers"}), t,
+                    poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), face: ui.FACE_SEMIBOLD })
+                poraui.text(mut v, "count", "${builtins.len()}", t,
+                    poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true })
+            }
+            poraui.text(mut v, "detail", s.catalog.text(if plugins {"These servers come from plugins. Enable or disable them from Plugins; they cannot be edited here."} else {"Built-in servers are managed by Poracode. They can be disabled globally but cannot be edited or removed."}), t,
+                poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true, width: .Fill })
+            if !builtins.is_empty() {
                 v.col("list", ui.Box { gap: 0.0, style: v.style(server_page_surface(t)) }) { mut v =>
                     let divider_h = s.appearance_ui.css.view().metrics.group_divider
                     let divider_style = v.style(ui.Style { bg: .Some(poraui.ink(content_edge(s))) })
-                    for i in 0..rows.len() {
+                    for i in 0..builtins.len() {
                         if i > 0 { v.row_at("divider", i, ui.Box { w: .Fill, h: .Fixed(divider_h), style: divider_style }) { mut _v => () } }
-                        server_page_configured_row(s, mut v, i, rows[i].scope.clone(), rows[i].server.clone(), width, small)
-                    }
-                }
-            }
-        } else if p.global.is_empty() && p.project_servers.is_empty() && protocol.trim_js(p.query).is_empty() {
-            server_page_empty_box(s, mut v, small)
-        }
-        if local && !p.project_scope {
-            let builtins = p.filtered_builtins(p.query)
-            let plugins=!builtins.is_empty() && !(builtins.any {row=>p.plugin_title(row.id).is_empty()})
-            v.col("builtins", ui.Box { gap: 8.0 }) { mut v =>
-                v.row("header", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    poraui.text(mut v, "title", s.catalog.text(if plugins {"Plugin servers"} else {"Built-in MCP servers"}), t,
-                        poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), face: ui.FACE_SEMIBOLD })
-                    poraui.text(mut v, "count", "${builtins.len()}", t,
-                        poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true })
-                }
-                poraui.text(mut v, "detail", s.catalog.text(if plugins {"These servers come from plugins. Enable or disable them from Plugins; they cannot be edited here."} else {"Built-in servers are managed by Poracode. They can be disabled globally but cannot be edited or removed."}), t,
-                    poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true, width: .Fill })
-                if !builtins.is_empty() {
-                    v.col("list", ui.Box { gap: 0.0, style: v.style(server_page_surface(t)) }) { mut v =>
-                        let divider_h = s.appearance_ui.css.view().metrics.group_divider
-                        let divider_style = v.style(ui.Style { bg: .Some(poraui.ink(content_edge(s))) })
-                        for i in 0..builtins.len() {
-                            if i > 0 { v.row_at("divider", i, ui.Box { w: .Fill, h: .Fixed(divider_h), style: divider_style }) { mut _v => () } }
-                            server_page_builtin_row(s, mut v, i, builtins[i].clone(), small)
-                        }
+                        server_page_builtin_row(s, mut v, i, builtins[i].clone(), small)
                     }
                 }
             }
         }
-        let visible_builtins = local && !p.project_scope && !p.filtered_builtins(p.query).is_empty()
-        if rows.is_empty() && !visible_builtins && !protocol.trim_js(p.query).is_empty() {
-            poraui.text(mut v, "no-results", s.catalog.text("No MCP servers match your search."), t,
-                poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true, width: .Fill, align: .Center })
-        }
+    }
+    let visible_builtins = local && !p.project_scope && !p.filtered_builtins(p.query).is_empty()
+    if rows.is_empty() && !visible_builtins && !protocol.trim_js(p.query).is_empty() {
+        poraui.text(mut v, "no-results", s.catalog.text("No MCP servers match your search."), t,
+            poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true, width: .Fill, align: .Center })
     }
 }
 

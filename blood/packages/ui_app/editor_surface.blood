@@ -293,7 +293,24 @@ priv fn editor_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32
             let _=render_markdown(s,mut v,doc,EDITOR_MARKDOWN,width-32.0)
         }
     } else {
-        editor_input(s,mut v,t,field_h)
+        let conflicted=!e.ui.conflicts.is_empty() && buffer.instance==e.ui.active_instance
+        if conflicted {
+            v.scroll("conflicts",ui.Box {h:.Fixed(84.0),gap:4.0}) {mut v=>
+                for i in 0..e.ui.conflicts.len() {
+                    let block=e.ui.conflicts[i]
+                    v.row_at("block",i,ui.Box {align:.Center,gap:4.0}) {mut v=>
+                        poraui.text(mut v,"lines","${block.start_line}–${block.end_line}",t,poraui.Text {muted:true})
+                        for (key,label,choice) in [("current","Accept Current Change",state.MergeConflictChoice.Current),
+                            ("incoming","Accept Incoming Change",state.MergeConflictChoice.Incoming),
+                            ("both","Accept Both Changes",state.MergeConflictChoice.Both)] {
+                            app_button(s,mut v,key,s.catalog.text(label),t,poraui.Button {size:.Sm,variant:.Secondary,disabled:!e.can_edit()},
+                                .Files(.Editor(.Resolve {instance:buffer.instance,revision:ed.tabs.revision,index:i,choice})))
+                        }
+                    }
+                }
+            }
+        }
+        editor_input(s,mut v,t,if conflicted {std.f32.max(48.0,field_h-84.0)} else {field_h})
     }
     if small && preview {
         v.row("actions",ui.Box {h:.Fixed(56.0),align:.Center,pad:ui.Insets {left:12.0,bottom:8.0}}) {mut v=>

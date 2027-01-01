@@ -1,3 +1,4 @@
+import { openBloodControl, type BloodOwner } from "./bloodControl";
 import { desktopSettingsReceiver, type PrivacyAuthority } from "./bloodPrivacy";
 import { delegatedDesktopSettings } from "./delegatedDesktopSettings";
 import type { DesktopFrontendPreference } from "./desktopFrontendPreference";
@@ -63,6 +64,7 @@ export interface LaunchBloodFrontendOptions {
    */
   readonly pairingUrl?: string;
   readonly preference?: DesktopFrontendPreference;
+  readonly control?: BloodOwner;
   readonly privacy?: PrivacyAuthority;
   /** False for start-minimized / login launches so Blood Frontend starts hidden in tray. */
   readonly showOnReady?: boolean;
@@ -227,13 +229,21 @@ export class DesktopBloodFrontend {
   readonly frontendVersion: string | undefined;
 
   private bridge: { close(): void } | null = null;
+  private control: { close(): void } | null = null;
   private hostLost = false;
+
+  /** The settings bridge and control channel live no longer than the child. */
+  private closeDelegation(): void {
+    this.bridge?.close();
+    this.control?.close();
+    this.control = null;
+  }
 
   /** The old loopback port must never be reused after a host replacement. */
   hostExited() {
     if (!this.isActive && !this.isLaunching) return;
     this.hostLost = true;
-    this.bridge?.close();
+    this.closeDelegation();
     this.onControlError?.();
   }
   private readonly binaryPath: string | undefined;
@@ -387,11 +397,12 @@ export class DesktopBloodFrontend {
     // Single Host Owner Invariant: verify the parent desktop still holds the
     // exclusive host owner lease before spawning a delegated UI child.
     options.ownerLease.assertActive();
+    // Claimed before the first await so one launch runs and host loss is seen.
+    this.launchAttempted = true;
+    this.state = "launching";
 
     let pairingUrl = options.pairingUrl;
     if (options.preference && pairingUrl) {
-      this.launchAttempted = true;
-      this.state = "launching";
       try {
         const bridge = await delegatedDesktopSettings(
           pairingUrl,
@@ -415,7 +426,7 @@ export class DesktopBloodFrontend {
       try {
         options.ownerLease.assertActive();
       } catch (error) {
-        this.bridge?.close();
+        this.closeDelegation();
         this.state = "disposed";
         throw error;
       }
@@ -423,12 +434,40 @@ export class DesktopBloodFrontend {
 
     const initialStatus = options.getUpdateStatus?.();
     const snapshot = bloodFrontendUpdateStatusSchema.safeParse(initialStatus);
+    let desktopControl: Awaited<ReturnType<typeof openBloodControl>>["grant"] | undefined;
+    if (options.control && pairingUrl) {
+      const control = await openBloodControl(options.control, () => {
+        options.ownerLease.assertActive();
+        if (this.hostLost || this.disposing || this.retirement) throw new Error("Inactive desktop");
+      }).catch(() => null);
+      this.control = control;
+      desktopControl = control?.grant;
+      // Quitting while the endpoint opens is not a frontend failure.
+      if (this.disposing) {
+        this.closeDelegation();
+        return { launched: false };
+      }
+      // Lease loss is fatal to the desktop, not a UI handshake failure.
+      try {
+        options.ownerLease.assertActive();
+      } catch (error) {
+        this.closeDelegation();
+        this.state = "disposed";
+        throw error;
+      }
+      if (!control || this.hostLost) {
+        const detail = "Desktop control unavailable.";
+        this.latchFallback("handshake", detail, false, options.onFallback);
+        return { launched: false, reason: "handshake", detail };
+      }
+    }
     const bootstrapCommand =
       pairingUrl !== undefined
         ? bloodFrontendCommandSchema.safeParse({
             type: "bootstrap",
             protocolVersion: BLOOD_FRONTEND_PROTOCOL_VERSION,
             pairingUrl,
+            ...(desktopControl ? { desktopControl } : {}),
             ...(options.appVersion
               ? { appVersion: options.appVersion, channel: options.channel }
               : {}),
@@ -450,13 +489,9 @@ export class DesktopBloodFrontend {
         Buffer.byteLength(bootstrapLine) > BLOOD_FRONTEND_STDIN_LINE_MAX)
     ) {
       const detail = "Blood Frontend bootstrap pairing URL is invalid.";
-      this.launchAttempted = true;
       this.latchFallback("handshake", detail, false, options.onFallback);
       return { launched: false, reason: "handshake", detail };
     }
-
-    this.launchAttempted = true;
-    this.state = "launching";
 
     const startHidden = options.showOnReady === false && !this.pendingFocus;
     if (!startHidden) {
@@ -696,6 +731,7 @@ export class DesktopBloodFrontend {
       }
 
       child.once("error", (error) => {
+        this.closeDelegation();
         if (!launchSettled) {
           failDuringLaunch(
             spawnErrorToFallbackReason(error),
@@ -706,7 +742,7 @@ export class DesktopBloodFrontend {
       });
 
       child.once("exit", (code, signal) => {
-        this.bridge?.close();
+        this.closeDelegation();
         if (!launchSettled) {
           failDuringLaunch("crashed", formatExitDetail(code, signal, false), false);
           return;
@@ -774,7 +810,7 @@ export class DesktopBloodFrontend {
   dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposing = true;
-    this.bridge?.close();
+    this.closeDelegation();
     this.cancelPendingLaunch?.();
     if (this.handshakeTimer) {
       clearTimeout(this.handshakeTimer);
@@ -808,7 +844,7 @@ export class DesktopBloodFrontend {
     afterReady: boolean,
     onFallback?: (event: BloodFrontendFallbackEvent) => void,
   ): void {
-    this.bridge?.close();
+    this.closeDelegation();
     const wasVisible = this.wasShown || this.pendingFocus;
     this.pendingFocus = false;
     if (!this.fallbackReason) {

@@ -24,6 +24,15 @@ pub fn Model.mount_browser(mut s:Model) {
     if s.surface!=.ChatSidebar {s.browser.attached=true}
 }
 
+pub fn Model.edit_open_browser(mut s:Model,url:str,reveal:bool)->bool {
+    if !protocol.edit_actions_url_absolute(url) || !protocol.edit_actions_url_http(url) {return false}
+    let target=s.browser.target()
+    if !s.browser.requested && reveal {s.browser_action(.Toggle(target))}
+    if !s.browser.requested {return false}
+    let generation=s.browser.target().generation
+    s.browser.commands.issue(s.browser.panel,mut s.connection,generation,.Create(url.clone()))
+}
+
 fn Model.sync_browser(mut s:Model) {
     if !s.browser.attached {return}
     let before=s.browser.available(s.connection)

@@ -381,8 +381,7 @@ pub fn Model.reconcile(mut s: Model) {
     if s.connection.phase == .Live {s.prefs.complete(mut s.connection)}
     s.update_plugins()
     if s.connection.phase == .Live {
-        let windows=s.settings_windows_host()
-        s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed,.Some(windows))
+        s.refresh_settings_directory()
         s.links.refresh(s.directory,s.prefs,s.catalog)
         if s.media.menu {s.refresh_additions()}
         if s.page==.Settings {s.populate_options()}
@@ -423,6 +422,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_tree_prefs()
     s.update_helper_models()
     s.update_archive_prefs()
+    s.sync_services()
     s.update_usage_prefs()
     if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
     if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}

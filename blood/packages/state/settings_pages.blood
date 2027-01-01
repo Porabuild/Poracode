@@ -30,6 +30,7 @@ pub struct Directory {
     pub expanded:bool = true
     pub windows:bool = false
     pub local:bool = false
+    pub material:bool = true
     pub paired:bool = false
     pub device_pages:Vec<PhonePage> = []
     pub host_pages:Vec<PhonePage> = []
@@ -115,8 +116,8 @@ pub fn settings_native_remote_shortcut_visible(id:str, manage_remote_environment
     }
 }
 
-priv fn Directory.search_options(d:Directory) -> SettingsSearchOptions {
-    SettingsSearchOptions {remote_session:!d.local,windows:d.windows}
+pub fn Directory.search_options(d:Directory) -> SettingsSearchOptions {
+    SettingsSearchOptions {remote_session:!d.local,windows:d.windows,material:d.material}
 }
 
 /// Settings sidebar search over the visible destination catalog and indexed

@@ -18,6 +18,10 @@ priv struct Delivery {
     activity:KeepAwakeActivity=KeepAwakeActivity {}
     policy_read:bool=false
     policy:Option<DesktopPolicy>=.None
+    service:bool=false
+    peer:str=""
+    peer_label:str=""
+    peer_rollback:str=""
     picker:bool=false
     privacy:bool=false
     preferences:bool = false
@@ -40,6 +44,7 @@ priv struct Delivery {
     voice:Option<SpeechReply> = .None
     picture:Option<image.Image> = .None
     quick_picture:bool=false
+    transcript_picture:str=""
     live:Option<ui_app.PictureSource> = .None
     update:Option<state.UpdateState>=.None
     managed_command: Option<ManagedControlCommand> = .None
@@ -202,9 +207,15 @@ priv fn drain_edit_menu(mut model: ui_app.Model, mut scene:ui.Scene<ui_app.Msg>,
                     let sess = model.edit_menu.view_of_mut()
                     let _ = state.edit_actions_complete_host(mut sess[0], ticket, if ok { "" } else { fail_text })
                 }
-                .ShowEmojiPanel { ticket } | .OpenInAppBrowser { ticket, .. } => {
-                    let sess = model.edit_menu.view_of_mut()
-                    let _ = state.edit_actions_complete_host(mut sess[0], ticket, fail_text)
+                .ShowEmojiPanel {ticket}=>{
+                    let ok=Installation.emoji_panel()==1
+                    let sess=model.edit_menu.view_of_mut()
+                    let _=state.edit_actions_complete_host(mut sess[0],ticket,if ok {""} else {fail_text})
+                }
+                .OpenInAppBrowser {ticket,url,reveal,..}=>{
+                    let ok=model.edit_open_browser(url,reveal)
+                    let sess=model.edit_menu.view_of_mut()
+                    let _=state.edit_actions_complete_host(mut sess[0],ticket,if ok {""} else {fail_text})
                 }
                 .DispatchPasteEvent { ticket, .. } => {
                     let sess = model.edit_menu.view_of_mut()

@@ -1,6 +1,7 @@
 Package {
     name: "transport_native"
     caps: [.Net, .Random, .Clock]
+    test_caps: [.Scheduler]
     deps: [Dep { name: "protocol" }]
     ffi: Ffi {
         symbols: ["pc_stream_*"]

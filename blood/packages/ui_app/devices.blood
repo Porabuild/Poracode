@@ -100,6 +100,8 @@ pub struct DevicesUi {
     pub menu_open: bool = false,
     pub menu_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0),
     pub window_request: Option<str> = .None,
+    /// Set by a shell that can show a device in its own window.
+    pub window_hosting: bool = false,
     pub drag_due_ms: u64 = 0,
     pub capture_requested: bool = false,
     pub capture_download_id: str = "",

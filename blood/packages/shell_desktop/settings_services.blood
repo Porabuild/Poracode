@@ -1,0 +1,80 @@
+namespace shell_desktop
+
+priv fn microphone_list() -> str needs {Microphone} {
+    let buf=Vec.filled<u8>(65536,0)
+    let n=Microphone.devices(mut buf).to_u64()
+    let start=0u64
+    let key=""
+    let rows="["
+    for i in 0..n {
+        if buf[i]!=0 {continue}
+        let value=std.text.from_utf8_slice(buf[start..i])??""
+        start=i+1
+        if key.is_empty() {key=move value;continue}
+        if rows.len()>1 {rows.push(",")}
+        rows.push("{\"id\":${std.json.encode(key)},\"name\":${std.json.encode(value)}}")
+        key=""
+    }
+    rows.push("]")
+    move rows
+}
+
+priv fn settings_job(control:std.sync.Mutex<Option<DesktopChannel>>,job:ui_app.ServiceJob)->Delivery
+    needs {transport_native.Network,std.sys.Clock,Microphone} {
+    let failed=Delivery {epoch:0,serial:job.id,status:503,service:true}
+    if job.key=="audio" {return Delivery {data:microphone_list(),status:200,..failed}}
+    with_channel(control,failed) {mut channel=>
+        let reply:Option<Delivery>=try settings_call(mut channel,job)
+        reply??failed.clone()
+    }
+}
+
+priv fn settings_call(mut channel:DesktopChannel,job:ui_app.ServiceJob)->Delivery
+    needs {transport_native.Network,std.sys.Clock}
+    fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad,protocol.Rejection} {
+    let result=Delivery {epoch:0,serial:job.id,status:200,service:true}
+    let id="settings-${job.id}"
+    if job.key=="browser" || job.key=="browser.allowDataAccess" {
+        let saved=snapshot(mut channel,id)?
+        if job.key!="browser" {
+            let body=browser_change(saved,job.value)?
+            let reply=request(mut channel,"change-$id","call-service","{\"name\":\"settingsTransactionMutate\",\"payload\":$body}")?
+            if std.json.Cursor.new(reply).str_or("status","")?!="committed" {fail .IPC}
+            saved=snapshot(mut channel,"fresh-$id")?
+        }
+        result.data=browser_access(saved)?
+        return move result
+    }
+    let method=match job.key {
+        "remoteServers"=>"sshDiscoverHosts"
+        "remoteAccess"=>"getRemoteAccessPairing"
+        "remoteAccess.enabled"=>"setRemoteAccessEnabled"
+        "remoteAccess.lan"=>"setRemoteAccessLanEnabled"
+        _=>fail .Admission
+    }
+    let payload=if job.value.is_empty() {"{}"} else {
+        if job.value!="true" && job.value!="false" {fail .Admission}
+        "{\"enabled\":${job.value}}"
+    }
+    let data=request(mut channel,id,"call-service","{\"name\":\"$method\",\"payload\":$payload}")?
+    if job.key=="remoteServers" {result.data=move data}
+    else {
+        let saved=snapshot(mut channel,"lan-$id")?
+        let lan=std.json.Cursor.new(saved).field("settings")?.bool_or("remoteAccessLanAllowed",false)?
+        result.data=state.merge(data,"{\"lanAllowed\":$lan}")?
+    }
+    move result
+}
+
+/// A fresh profile has no browser settings yet.
+priv fn browser_access(saved:str)->str fails {std.json.Bad} {
+    let settings=std.json.Cursor.new(saved).field("settings")?
+    let enabled=if settings.get_field("browser")? is .Some(browser) {browser.bool_or("allowDataAccess",false)?}
+        else {false}
+    "{\"allowDataAccess\":$enabled}"
+}
+
+priv fn browser_change(saved:str,value:str)->str fails {std.json.Bad,Startup} {
+    if value!="true" && value!="false" {fail .Admission}
+    state.entry_transaction(std.json.Cursor.new(saved),"browser","allowDataAccess",value)?
+}

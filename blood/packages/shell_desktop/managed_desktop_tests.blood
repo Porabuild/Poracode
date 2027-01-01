@@ -329,3 +329,44 @@ test "managed settings and update replies share one stream and reject malformed 
         assert managed_privacy_reply(r#"{"type":"privacy-v1","id":0}"#).is_none()
     }
 }
+
+priv fn bootstrap_with(extra:str)->str {
+    "{\"type\":\"bootstrap\",\"protocolVersion\":1,\"pairingUrl\":\"http://127.0.0.1:43210/#token=secret-tok\"$extra}"
+}
+
+priv fn control_grant(version:u64,port:u64,token_length:u64)->str {
+    let token=""
+    for _ in 0..token_length {token.push("a")}
+    bootstrap_with(",\"desktopControl\":{\"version\":$version,\"port\":$port,\"token\":\"$token\"}")
+}
+
+priv fn grant_refused(line:str)->bool needs {transport_native.Network,std.sys.Clock}
+    fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad} {
+    let control=delegated_control(line) catch {
+        Startup.Grant => { return true }
+        _ => ?
+    }
+    close_delegated(move control)
+    false
+}
+
+test "a desktop control grant is optional for older parents and refused unless it is version 1" {
+    // The pairing parser ignores the grant, so it reads both bootstrap shapes.
+    assert parse_managed_bootstrap(control_grant(1,4101,64))?.token=="secret-tok"
+    provide {std.sys.Host,transport_native.Network} {
+        let control=delegated_control(bootstrap_with(""))?
+        let absent=match std.sync.Mutex.into_inner(move control) {
+            .Some(channel)=>{
+                close_delegated(std.sync.Mutex.new<Option<DesktopChannel>>(.Some(move channel)))
+                false
+            }
+            .None=>true
+        }
+        assert absent
+        assert grant_refused(control_grant(2,4101,64))?
+        assert grant_refused(control_grant(1,0,64))?
+        assert grant_refused(control_grant(1,65536,64))?
+        assert grant_refused(control_grant(1,4101,63))?
+        assert grant_refused(control_grant(1,4101,65))?
+    }
+}

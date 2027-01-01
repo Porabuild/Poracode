@@ -1,0 +1,105 @@
+namespace ui_app
+
+priv fn texture_test_slide(key: str, src: str) -> ImageViewerSlideData {
+    ImageViewerSlideData { key: key.clone(), src: src.clone(), alt: "", file_name: "", mime: "image/png", width: 0u64, height: 0u64 }
+}
+
+test "pictures load from embedded data and local files, never from remote addresses" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.managed = true
+    m.image_viewer.thread_id = m.connection.workspace.threads[0].id.clone()
+    m.image_viewer.open = true
+    m.image_viewer.slides = [
+        texture_test_slide("data", "data:image/png;base64,AAAA")
+        texture_test_slide("local", "poracode-local://local/tmp/a.png")
+        texture_test_slide("web", "https://example.com/a.png")
+        texture_test_slide("vector", "data:image/svg+xml;utf8,<svg/>")
+    ]
+    m.image_viewer.index = 1
+    let wanted = m.wanted_image_keys()
+    assert wanted.len() == 2 && wanted[0] == "local" && wanted[1] == "data"
+    assert m.image_source("local") == "poracode-local://local/tmp/a.png"
+    assert m.image_source("web") == ""
+
+    // A paired host's paths must not be read from this machine.
+    m.remote_session = true
+    let paired = m.wanted_image_keys()
+    assert paired.len() == 1 && paired[0] == "data"
+    assert m.image_source("local") == ""
+}
+
+test "wanted pictures are capped" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.image_viewer.open = true
+    for i in 0..IMAGE_TEXTURE_LIMIT + 10 {
+        m.image_viewer.slides.push(texture_test_slide("k$i", "data:image/png;base64,AAAA"))
+    }
+    assert m.wanted_image_keys().len() == IMAGE_TEXTURE_LIMIT
+}
+
+test "a thread mirrored from a paired server never opens files on this machine" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.managed = true
+    let thread = m.connection.workspace.threads[0].id.clone()
+    let source = "poracode-local://local/tmp/a.png"
+    m.image_viewer.thread_id = thread.clone()
+    m.image_viewer.slides = [texture_test_slide("local", source)]
+    assert m.local_thread_pictures_allowed(thread)
+    assert !m.local_thread_pictures_allowed("") && !m.local_thread_pictures_allowed("unknown")
+    // A closed viewer loads nothing.
+    assert m.image_source("local") == ""
+    m.image_viewer.open = true
+    assert m.image_source("local") == source
+
+    m.connection.workspace.threads[0].remote_server = "peer"
+    assert !m.local_thread_pictures_allowed(thread)
+    assert m.wanted_image_keys().is_empty() && m.image_source("local") == ""
+    m.connection.workspace.threads[0].remote_server = ""
+    let project = m.connection.workspace.threads[0].project.clone()
+    let mirrored = false
+    for row in mut m.connection.workspace.projects {
+        if row.id != project { continue }
+        row.raw = r#"{"remoteServerId":"peer"}"#
+        mirrored = true
+    }
+    assert mirrored && !m.local_thread_pictures_allowed(thread)
+}
+
+test "inline pictures of another thread stay unloaded" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.managed = true
+    let thread = m.connection.workspace.threads[0].id.clone()
+    m.connection.timeline.thread = thread.clone()
+    m.connection.timeline.items = [state.Item {id: "pictured", kind: "user_message", status: "completed", text: ""}]
+    m.connection.timeline.items[0].pictured = true
+    m.image_viewer.inline.insert("pictured", InlineImages {images: [texture_test_slide("k", "data:image/png;base64,AAAA")]})
+    m.image_viewer.inline_thread = thread.clone()
+    assert m.wanted_image_keys().len() == 1 && !m.image_source("k").is_empty()
+    m.image_viewer.inline_thread = "previous"
+    assert m.wanted_image_keys().is_empty() && m.image_source("k").is_empty()
+}
+
+test "the picture stamp holds while nothing the wanted set reads has changed" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.managed = true
+    m.connection.timeline.thread = m.connection.workspace.threads[0].id.clone()
+    m.refresh_inline_images()
+    let idle = m.wanted_stamp()
+    m.refresh_inline_images()
+    assert m.wanted_stamp() == idle
+
+    m.connection.timeline.items = [state.Item {id: "new", kind: "user_message", status: "completed", text: ""}]
+    m.refresh_inline_images()
+    let grown = m.wanted_stamp()
+    assert grown != idle
+    m.connection.timeline.items[0].revision += 1
+    m.refresh_inline_images()
+    let revised = m.wanted_stamp()
+    assert revised != grown
+
+    m.image_viewer.index = 1
+    assert m.wanted_stamp() != revised
+    m.image_viewer.index = 0
+    m.remote_session = true
+    assert m.wanted_stamp() != revised
+}

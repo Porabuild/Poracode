@@ -25,3 +25,16 @@ test "Agents rows use host identity and reject a stale disable action" {
     assert request.operation=="settings-write"
     assert request.body==r#"{"disabledAgents":["author"]}"#
 }
+
+test "the Agents page opens the registry, which stays out of the sidebar" {
+    let m=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.open_options("agentsGeneral",true)
+    let .Some(index)=m.directory.index("acpRegistry") else {assert false;return}
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    assert h.find("surface/settings/sidebar/sections/#$index/open/action").is_none()
+    assert h.click("surface/settings/detail/page/registry/open/action")
+    h.redraw()
+    assert h.model.directory.active=="acpRegistry"
+}

@@ -1,5 +1,6 @@
 import { mergeBloodFrontendRuntime } from "@/shared/experimentalRuntime";
 import { createHash } from "node:crypto";
+import { connect } from "node:net";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import {
   chmodSync,
@@ -127,6 +128,47 @@ function createNodeStubSpawner(scriptPath: string) {
     return child;
   }) as unknown as typeof spawn;
   return { spawner, calls, children };
+}
+
+function controlOwner() {
+  return {
+    call: vi.fn<() => Promise<never>>(),
+    callDatabase: vi.fn<() => Promise<never>>(),
+    callService: vi.fn<() => Promise<never>>(),
+  };
+}
+
+async function stagedController(prefix: string, script: string) {
+  const dir = createTempDir(prefix);
+  stageBundle(dir);
+  const stubScript = join(dir, "stub.cjs");
+  writeFileSync(stubScript, script.replaceAll("$DIR", JSON.stringify(dir)), "utf8");
+  const stub = createNodeStubSpawner(stubScript);
+  const controller = await resolveDesktopBloodFrontend({
+    resourcesDir: dir,
+    savedBloodFrontend: true,
+    env: {},
+    execHello: validHelloReply(),
+    spawnProcess: stub.spawner,
+  });
+  return { dir, controller, calls: stub.calls };
+}
+
+const controlLaunch = {
+  rootDir: "/tmp/poracode-root",
+  channel: "nightly",
+  pairingUrl: "http://127.0.0.1:4100/#token=abc",
+} as const;
+
+function refused(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect(port, "127.0.0.1");
+    socket.once("error", () => resolve(true));
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(false);
+    });
+  });
 }
 
 function validHelloReply(
@@ -714,6 +756,101 @@ setInterval(() => {}, 10000);
     expect(onFallback).not.toHaveBeenCalled();
     expect(onCleanExit).not.toHaveBeenCalled();
     expect(controller.status().frontendFallbackReason).toBeUndefined();
+  });
+
+  it("does not record a fallback when quitting while desktop control opens", async () => {
+    const dir = createTempDir("bf-quit-control-");
+    stageBundle(dir);
+    const { spawner, calls } = createNodeStubSpawner(join(dir, "unused.cjs"));
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+    const onFallback = vi.fn<(event: BloodFrontendFallbackEvent) => void>();
+
+    const launching = controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "nightly",
+      pairingUrl: "http://127.0.0.1:4100/#token=abc",
+      control: controlOwner(),
+      onFallback,
+    });
+    await controller.dispose();
+
+    await expect(launching).resolves.toEqual({ launched: false });
+    expect(onFallback).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("sees a host exit while desktop control opens without a saved preference", async () => {
+    const { controller, calls } = await stagedController("bf-host-exit-", "process.exit(0);\n");
+    const onFallback = vi.fn<(event: BloodFrontendFallbackEvent) => void>();
+
+    const launching = controller.launch({
+      ...controlLaunch,
+      ownerLease: createFakeLease(),
+      control: controlOwner(),
+      onFallback,
+    });
+    expect(controller.isLaunching).toBe(true);
+    controller.hostExited();
+
+    await expect(launching).resolves.toMatchObject({ launched: false, reason: "handshake" });
+    expect(onFallback).toHaveBeenCalledOnce();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses to spawn when the lease is lost while desktop control opens", async () => {
+    const { controller, calls } = await stagedController("bf-lease-control-", "process.exit(0);\n");
+    let checks = 0;
+    const lease = createFakeLease({
+      assertActive: () => {
+        checks += 1;
+        if (checks > 1) throw new Error("The Poracode owner generation is no longer active.");
+      },
+    });
+
+    await expect(
+      controller.launch({ ...controlLaunch, ownerLease: lease, control: controlOwner() }),
+    ).rejects.toThrow(/no longer active/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("closes the control endpoint when the frontend is disposed", async () => {
+    const { dir, controller } = await stagedController(
+      "bf-control-close-",
+      `
+const fs = require("node:fs");
+const path = require("node:path");
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  fs.appendFileSync(path.join($DIR, "stdin.log"), chunk);
+});
+process.stdin.on("end", () => process.exit(0));
+process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, pid: process.pid }) + "\\n");
+`,
+    );
+
+    await expect(
+      controller.launch({
+        ...controlLaunch,
+        ownerLease: createFakeLease(),
+        control: controlOwner(),
+      }),
+    ).resolves.toMatchObject({ launched: true });
+    let port = 0;
+    await vi.waitFor(() => {
+      const line = readFileSync(join(dir, "stdin.log"), "utf8").split("\n")[0]!;
+      port = (JSON.parse(line) as { desktopControl: { port: number } }).desktopControl.port;
+    });
+
+    await controller.dispose();
+
+    await expect(refused(port)).resolves.toBe(true);
   });
 
   it("passes --start-hidden and env flag for start-minimized / login launches", async () => {

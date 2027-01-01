@@ -27,6 +27,17 @@ pub fn device_transaction(change:str,snapshot:str) -> str fails { std.json.Bad }
     settings_transaction(authority,actions)
 }
 
+/// One compare-and-set of a record entry, against the revision in `snapshot`.
+pub fn entry_transaction(snapshot:std.json.Cursor,field:str,key:str,value:str) -> str fails {std.json.Bad} {
+    let authority=snapshot.field("authorityId")?.as_str()?
+    let name=std.json.encode(field)
+    let entry=std.json.encode(key)
+    let revision=snapshot.field("revisions")?.str_or("[\"entry\",$name,$entry]","missing")?
+    let subject="{\"kind\":\"entry\",\"field\":$name,\"key\":$entry}"
+    settings_transaction(authority,
+        "{\"subject\":$subject,\"operation\":\"set\",\"expectedRevision\":${std.json.encode(revision)},\"value\":$value}")
+}
+
 priv fn settings_transaction(authority:str,actions:str) -> str {
     "{\"version\":1,\"authorityId\":${std.json.encode(authority)},\"edits\":[$actions]}"
 }

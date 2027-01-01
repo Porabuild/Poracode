@@ -35,13 +35,13 @@ priv fn terminal_shell_controls(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool)
     let input_width=std.f32.clamp(width-row_padding(s,phone).left*2.0,80.0,280.0)
     let t=s.theme
     let values=s.terminal_prefs.values
-    if s.remote_session && !values.host_settings_present {
+    if appearance_remote(s) && !values.host_settings_present {
         v.row("unavailable",ui.Box {pad:row_padding(s,phone)}) { mut v =>
             poraui.text(mut v,"status",s.catalog.text("Settings unavailable"),t,poraui.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
         }
         return
     }
-    if s.remote_session && !values.windows_fields_present {
+    if appearance_remote(s) && !values.windows_fields_present {
         v.row("upgrade",ui.Box {pad:row_padding(s,phone)}) { mut v =>
             poraui.text(mut v,"status",s.catalog.text("Update this host to configure Windows shells remotely."),t,
                 poraui.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})

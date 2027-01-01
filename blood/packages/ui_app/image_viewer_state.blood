@@ -38,6 +38,8 @@ pub struct InlineImages {
 pub struct ImageViewerUi {
     pub inline: Map<str, InlineImages> = Map.new()
     pub inline_thread: str = ""
+    /// Bumped whenever `inline` changes.
+    pub pictures_revision: u64 = 0
     pub open: bool = false
     pub nonce: u64 = 0
     pub thread_id: str = ""

@@ -28,7 +28,7 @@ priv fn rect_overlaps_work_area(rect: WindowRect, work_area: WindowRect, min_ove
 /// Windows 11 22H2 (build 22621) is the first build with stable DWM acrylic.
 priv fn is_windows11_acrylic_capable(platform: str, os_release: str) -> bool {
     if platform != "win32" { return false }
-    if os_release.is_empty() { return true }
+    if os_release.is_empty() { return false }
     let parts = os_release.split(".")
     if parts.len() < 3 { return false }
     let build = 0u64

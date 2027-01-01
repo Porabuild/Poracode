@@ -1,0 +1,81 @@
+/// A worktree merges back into the branch it was created from, which only the
+/// host knows. Until its answer arrives the source stays empty, so merge and
+/// pull-from-source cannot target the wrong branch.
+namespace ui_app
+
+pub struct GitSourceBranch {
+    /// The checkout and branch the read was issued for.
+    pub root: str = ""
+    pub checked: str = ""
+    pub branch: str = ""
+    pub token: u64 = 0
+    pub owner: Option<state.CatalogAuthority> = .None
+    /// Repository revision at a failed read, so that a refresh asks again.
+    pub failed: Option<u64> = .None
+}
+
+priv fn Model.git_source_eligible(s: Model) -> bool {
+    let repo = s.git.repo
+    !repo.worktree.is_empty() && !repo.root.is_empty() && repo.snapshot.status.repo &&
+        state.group_index_on_branch(repo.snapshot.status.branch) && s.connection.phase == .Live
+}
+
+/// Compared field by field, so an unchanged frame allocates nothing.
+priv fn Model.git_source_shown(s: Model) -> bool {
+    let source = s.git.flow.view().source
+    let repo = s.git.repo
+    s.git_source_eligible() && source.root == repo.root && source.checked == repo.snapshot.status.branch &&
+        (source.owner is .Some(owner) && owner.matches(s.connection))
+}
+
+/// The main checkout keeps the repository's default branch as its source.
+pub fn Model.git_source_branch(s: Model) -> str {
+    if s.git.repo.worktree.is_empty() { return s.git.repo.snapshot.main.clone() }
+    if !s.git_source_shown() { return "" }
+    s.git.flow.view().source.branch.clone()
+}
+
+fn Model.git_source_release(mut s: Model) {
+    let current = s.git.flow.view().source
+    if current.owner.is_none() { return }
+    // A token from an earlier session may now name another read.
+    let token = if current.owner is .Some(owner) && owner.matches(s.connection) { current.token } else { 0u64 }
+    if token != 0 { s.connection.release_read(token) }
+    let gf = s.git.flow.view_of_mut()
+    gf[0].source = GitSourceBranch {}
+}
+
+pub fn Model.sync_git_source_branch(mut s: Model) {
+    // A hidden panel with nothing in flight has nothing to do.
+    if !s.git.visible && s.git.flow.view().source.token == 0 { return }
+    if !s.git_source_eligible() { s.git_source_release(); return }
+    let shown = s.git_source_shown()
+    let retry = s.git.flow.view().source.failed is .Some(at) && at != s.git.repo.revision
+    if (!shown || retry) && s.git.visible {
+        s.git_source_release()
+        if !s.connection.can_call("gitGetWorktreeSourceBranch") { return }
+        let payload = "{\"projectLocation\":${s.git.repo.root},\"branch\":${std.json.encode(s.git.repo.snapshot.status.branch)}}"
+        // A refused call stores nothing, so the next pass asks again.
+        let token = s.connection.call("gitGetWorktreeSourceBranch", payload) ?? 0
+        if token == 0 { return }
+        let owner = state.CatalogAuthority.capture(s.connection)
+        let root = s.git.repo.root.clone()
+        let checked = s.git.repo.snapshot.status.branch.clone()
+        let gf = s.git.flow.view_of_mut()
+        gf[0].source = GitSourceBranch { root: move root, checked: move checked, token, owner: .Some(move owner) }
+        return
+    }
+    // A hidden panel gives its read back rather than holding an unanswered job.
+    if !shown { s.git_source_release(); return }
+    let token = s.git.flow.view().source.token
+    if token == 0 { return }
+    let .Some(reply) = s.connection.receipt(token) else { return }
+    let branch = if reply.ok() {
+        std.json.Cursor.new(reply.data).str_or("sourceBranch", "") ?? ""
+    } else { "" }
+    let failed: Option<u64> = if reply.ok() { .None } else { .Some(s.git.repo.revision) }
+    let gf = s.git.flow.view_of_mut()
+    gf[0].source.token = 0
+    gf[0].source.branch = move branch
+    gf[0].source.failed = failed
+}

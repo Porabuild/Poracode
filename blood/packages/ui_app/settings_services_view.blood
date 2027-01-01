@@ -1,0 +1,82 @@
+namespace ui_app
+
+priv fn service_msg(s:Model,key:str,index:u64=0)->Msg {
+    .Options(.Service {key:key.clone(),index,revision:s.services.view().revision})
+}
+
+priv fn service_toggle(s:Model,mut v:ui.View<Msg>,key:str,title:str,on:bool,disabled:bool) {
+    let label=s.catalog.text(title)
+    let small=compact(s.surface,v.width())
+    scoped_setting_row(s,mut v,key,label,"",small,false) {mut v=>
+        app_switch(s,mut v,"toggle",label,on,page_theme(s),poraui.Choice {compact:true,disabled},service_msg(s,key))
+    }
+}
+
+priv fn audio_controls(s:Model,mut v:ui.View<Msg>) {
+    service_toggle(s,mut v,"audio.showVoiceInputButton","Show voice input button",s.audio.showVoiceInputButton,s.prefs.pending)
+    let microphones=s.services.view().microphones
+    let mic=if microphones.find_index({row=>row.id==s.audio.microphoneDeviceId}) is .Some(i) {
+        microphones[i].label.clone()
+    } else {s.catalog.text("System default").to_owned()}
+    let model=if s.audio.transcriptionBackend=="hex" {s.audio.hexModel.clone()} else {s.audio.transcriptionModel.clone()}
+    let phone=compact(s.surface,v.width())
+    for (key,title,value) in [("audio.microphoneDevice","Microphone",mic),("audio.voiceInputModel","Voice input model",model)] {
+        let label=s.catalog.text(title)
+        scoped_setting_row(s,mut v,key,label,"",phone,phone) {mut v=>
+            scoped_choice(s,mut v,"value",label,value,s.prefs.pending,phone,180.0,service_msg(s,key))
+        }
+    }
+}
+
+priv fn registry_installed(s:Model,id:str) -> bool {
+    s.services.view().installed.contains(id) ||
+        (s.connection.providers.any {agent=>
+            agent.installed && agent.kind.starts_with("acp-generic:") && agent.kind["acp-generic:".len()..]==id
+        })
+}
+
+priv fn remote_access_content(s:Model,mut v:ui.View<Msg>) {
+    let p=s.services.view()
+    let t=page_theme(s)
+    let status=match p.status {"starting"=>"Starting","ready"=>"Ready","disabled"=>"Off",_=>""}
+    if !status.is_empty() {poraui.text(mut v,"status",s.catalog.text(status),t,poraui.Text {muted:true,width:.Fill})}
+    service_toggle(s,mut v,"remoteAccess.enabled","Remote Access",p.enabled,p.pending || p.failed)
+    service_toggle(s,mut v,"remoteAccess.lan","Local network access",p.lan,p.pending || p.failed || p.status=="starting")
+    if !p.link.is_empty() {
+        app_button(s,mut v,"copy",s.catalog.text("Copy pairing link"),t,poraui.Button {variant:.Secondary},service_msg(s,"copy"))
+    }
+}
+
+priv fn service_content(s:Model,mut v:ui.View<Msg>) {
+    let p=s.services.view()
+    let t=page_theme(s)
+    let local=s.local_runtime()
+    if p.page=="remoteServers" {
+        poraui.text(mut v,"current",s.connection.label,t,poraui.Text {width:.Fill})
+    }
+    // These pages change the host computer itself, so a paired client only reads.
+    if !local && (p.page=="remoteServers" || p.page=="remoteAccess" || p.page=="browser") {
+        poraui.text(mut v,"host-only",s.catalog.text("This connection is read-only."),t,poraui.Text {muted:true,width:.Fill})
+        return
+    }
+    if p.page=="remoteAccess" {remote_access_content(s,mut v)}
+    if p.page=="browser" {
+        service_toggle(s,mut v,"browser.allowDataAccess","Allow agents to read/write cookies and storage",p.enabled,p.pending || p.failed)
+    }
+    if p.failed {poraui.field_error(mut v,"error",s.catalog.text("Connection failed."),t)}
+    app_button(s,mut v,"refresh",s.catalog.text("Refresh"),t,poraui.Button {variant:.Secondary,disabled:p.pending},service_msg(s,"refresh"))
+    if (p.page=="remoteServers" || p.page=="acpRegistry") && p.rows.is_empty() && !p.pending && !p.failed {
+        poraui.text(mut v,"empty",s.catalog.text("No results"),t,poraui.Text {muted:true})
+    }
+    for i in 0..p.rows.len() {
+        let item=p.rows[i]
+        let connected=p.page=="remoteServers" && (s.usage_prefs.hosts.any {host=>host.label==item.label})
+        let (key,label)=if p.page=="remoteServers" {("connect",if connected {"Connected"} else {"Connect"})}
+            else if registry_installed(s,item.id) {("update","Update")} else {("install","Install")}
+        v.row_at("entry",i,ui.Box {align:.Center,gap:8.0,pad:row_padding(s,false)}) {mut v=>
+            poraui.text(mut v,"name",item.label,t,poraui.Text {width:.Fill})
+            app_button(s,mut v,key,s.catalog.text(label),t,
+                poraui.Button {variant:.Secondary,size:.Sm,disabled:p.pending || connected},service_msg(s,key,i))
+        }
+    }
+}

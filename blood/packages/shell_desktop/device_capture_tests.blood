@@ -1,0 +1,22 @@
+namespace shell_desktop
+
+test "a device screenshot never replaces a file and refuses other content types" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let area = std.test.TempDir.new_in(std.path.resolve("../tmp/blood")?, "capture-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+        let directory = area.path()
+        assert save_device_capture(directory, "image/png", "iVBORw0KGgo=", 1234.9)
+        assert save_device_capture(directory, "image/png", "iVBORw0KGgo=", 1234.9)
+        assert std.sys.Fs.exists(local_path(directory, "device-screenshot-1234.png"))?
+        assert std.sys.Fs.exists(local_path(directory, "device-screenshot-1234-1.png"))?
+        let taken = local_path(directory, "device-screenshot-7.png")
+        std.sys.Fs.write(taken, [1u8, 2u8])?
+        assert save_device_capture(directory, "image/png", "iVBORw0KGgo=", 7.0)
+        assert std.sys.Fs.read(taken)?.len() == 2
+        assert std.sys.Fs.exists(local_path(directory, "device-screenshot-7-1.png"))?
+        assert !save_device_capture(directory, "text/html", "aGk=", 1.0)
+        assert !save_device_capture(directory, "image/png", "!!!!", 1.0)
+        assert !save_device_capture("", "image/png", "aGk=", 1.0)
+    }
+}

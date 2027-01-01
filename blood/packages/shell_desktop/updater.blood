@@ -57,10 +57,9 @@ priv fn check_release(source:UpdateSource,stream:UpdateStream,mut staged:StagedU
     if reply.status!=200 {return update_failure(reply)}
     let .Some(asset)=read_manifest(reply.data,platform,source.arch) else {return "update.operationFailed"}
     if !asset.minimum_system.is_empty() {
-        let bytes=[0u8;256]
-        let n=UpdateFiles.os_release(mut bytes).to_u64()
-        if n==0 || n>bytes.len() {return "update.operationFailed"}
-        if !supported_system(asset.minimum_system,std.text.from_utf8_slice(bytes[0..n])??"") {return ""}
+        let release=host_os_release()
+        if release.is_empty() {return "update.operationFailed"}
+        if !supported_system(asset.minimum_system,release) {return ""}
     }
     if !tag.is_empty() && asset.version!=tag {return "update.operationFailed"}
     let current=if staged.handle!=0 {staged.version} else {APP_VERSION}

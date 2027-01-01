@@ -14,6 +14,14 @@ pub shareable extern service UpdateFiles {
     fn finish(restart:u32)->u32 = "pc_update_finish"
 }
 
+/// The kernel release, or "" when the system does not report one.
+fn host_os_release() -> str needs {UpdateFiles} {
+    let bytes=[0u8;256]
+    let n=UpdateFiles.os_release(mut bytes).to_u64()
+    if n==0 || n>bytes.len() {return ""}
+    (std.text.from_utf8_slice(bytes[0..n])??"").clone()
+}
+
 priv struct UpdateSource {
     arch:str
     nightly:bool

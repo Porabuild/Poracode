@@ -90,40 +90,6 @@ pub fn PrivacyConsentState.postpone(mut p: PrivacyConsentState) {
     p.dismissed = true
 }
 
-/// Bulk opt-in accepts product analytics and scrubbed crash reports only;
-/// native crash dumps always require explicit opt-in via Save choices.
-pub fn PrivacyConsentState.accept_standard(mut p: PrivacyConsentState) {
-    p.settings = PrivacySettings {
-        product_analytics: true
-        crash_reports: true
-        native_crash_dumps: false
-        consent_decided: true
-    }
-    let eff = p.effective_consent()
-    analytics_set_consent(mut p.analytics, eff.product_analytics)
-}
-
-pub fn PrivacyConsentState.save_choices(mut p: PrivacyConsentState) {
-    p.settings = PrivacySettings {
-        product_analytics: p.draft_analytics
-        crash_reports: p.draft_crash
-        native_crash_dumps: p.draft_crash && p.draft_native_dumps
-        consent_decided: true
-    }
-    let eff = p.effective_consent()
-    analytics_set_consent(mut p.analytics, eff.product_analytics)
-}
-
-pub fn PrivacyConsentState.decline_all(mut p: PrivacyConsentState) {
-    p.settings = PrivacySettings {
-        product_analytics: false
-        crash_reports: false
-        native_crash_dumps: false
-        consent_decided: true
-    }
-    analytics_set_consent(mut p.analytics, false)
-}
-
 pub fn PrivacyConsentState.open_telemetry_doc(mut p: PrivacyConsentState) {
     p.external_url = PORACODE_TELEMETRY_DOC_URL.clone()
 }

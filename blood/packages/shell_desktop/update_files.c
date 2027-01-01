@@ -21,6 +21,7 @@ typedef struct {
     int test, prepared;
 } Stage;
 #else
+#include <sys/utsname.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <limits.h>
@@ -30,7 +31,6 @@ typedef struct {
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
 #include <removefile.h>
-#include <sys/utsname.h>
 #include <sys/wait.h>
 #else
 #include <openssl/evp.h>
@@ -48,7 +48,8 @@ typedef struct {
 #endif
 
 uint32_t pc_update_os_release(uint8_t *out,size_t cap) {
-#ifdef __APPLE__
+    if (!out || !cap) return 0;
+#ifndef _WIN32
     struct utsname version;
     if (uname(&version)) return 0;
     size_t n=strlen(version.release);
@@ -56,9 +57,14 @@ uint32_t pc_update_os_release(uint8_t *out,size_t cap) {
     memcpy(out,version.release,n);
     return (uint32_t)n;
 #else
-    (void)out;
-    (void)cap;
-    return 0;
+    typedef LONG (WINAPI *VersionFn)(OSVERSIONINFOW *);
+    HMODULE mod = GetModuleHandleW(L"ntdll.dll");
+    VersionFn readVersion = mod ? (VersionFn)GetProcAddress(mod,"RtlGetVersion") : NULL;
+    OSVERSIONINFOW info = {0};
+    info.dwOSVersionInfoSize = sizeof(info);
+    if (!readVersion || readVersion(&info) != 0) return 0;
+    int n = snprintf((char *)out,cap,"%lu.%lu.%lu",info.dwMajorVersion,info.dwMinorVersion,info.dwBuildNumber);
+    return n > 0 && (size_t)n < cap ? (uint32_t)n : 0;
 #endif
 }
 

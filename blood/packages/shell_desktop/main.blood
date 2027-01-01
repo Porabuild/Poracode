@@ -96,13 +96,20 @@ priv fn launch() -> u8
         model.remote_session = false
         apply_local_home_location(mut model, platform)
         load_managed_profile_state(mut model, cfg)
+        let delegated=delegated_control(boot.line)?
+        defer {close_delegated(move delegated)}
+        if (delegated.with {mut socket=>socket.is_some()}) {
+            let saved=""
+            on_channel(delegated) {mut channel=>saved=snapshot(mut channel,"device-initial")??""}
+            hydrate_device(mut model,protocol.field_json(std.json.Cursor.new(saved),"settings")?)?
+        }
         if (try model.connection.start(move link, "desktop")).is_err() { fail .Bootstrap }
         let session = ManagedSession {
             start_hidden: cfg.start_hidden
             remainder: move boot.remainder
             eof: boot.eof
         }
-        return interactive_with_session(mut model, cfg.parent_pid, 0, managed_profile_dir(cfg), remote, .Some(move session))?
+        return interactive_with_session(mut model, cfg.parent_pid, 0, managed_profile_dir(cfg), delegated, .Some(move session))?
     }
     if options.scene == "pair" {
         if options.offscreen() {

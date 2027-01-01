@@ -71,6 +71,18 @@ priv fn agent_entry(s:Model,mut v:ui.View<Msg>,index:u64,agent:state.Agent,off:b
     }
 }
 
+/// The registry is reached from the Agents page, as in Electron, not from the sidebar.
+fn registry_link(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let d=s.directory
+    let .Some(index)=d.index("acpRegistry") else {return}
+    let name=option_label(s,d.pages[index])
+    content_group(s,mut v,"registry",ui.Box {w:.Fill}) {mut v=>
+        action(mut v,"open",name,name,t,ActionStyle {
+            trailing:.Some(.ChevronRight),height:36.0,inset:12.0,size:12.0,face:ui.FACE_MEDIUM
+        },.Options(.Select {index,generation:d.generation}))
+    }
+}
+
 fn agent_rows(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let d=s.directory
     let disabled=state.disabled_agents(s.connection)

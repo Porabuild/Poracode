@@ -54,7 +54,7 @@ pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u3
     let device=transport_native.Watch.open(0,0)?
     defer {transport_native.Watch.close(move device)}
     let device_events=device.observer()
-    let jobs=std.sync.Channel.new<DeviceJob>(16)
+    let jobs=std.sync.Channel.new<DeviceJob>(DEVICE_JOBS)
     defer { std.sync.Channel.release(move jobs) }
     let files=file_store()
     defer {close_files(move files)}

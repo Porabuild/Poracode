@@ -4,6 +4,7 @@ namespace shell_desktop
 /// Access may present a system sheet only after a user action.
 pub shareable extern service Microphone {
     fn system_curl(mut path:[u8]) -> u32 = "pc_mic_system_curl"
+    fn devices(mut out:[u8])->u32 = "pc_mic_devices"
     fn access(request:u32) -> u32 = "pc_mic_access"
     fn start(device:[u8],mut result:[u32]) -> u64 = "pc_mic_start"
     fn read(handle:u64,mut out:[u8]) -> i32 = "pc_mic_read"
