@@ -3,6 +3,7 @@ namespace shell_desktop
 /// The OS receives a numeric ticket and display text. Thread, project and
 /// host identity stay in the model.
 pub extern service Notifier {
+    fn release() = "pc_notice_release"
     fn open(host:u64) -> u32 = "pc_notice_open"
     fn show(id:u64,title:[u8],body:[u8],sound:u32) -> u32 = "pc_notice_show"
     fn close(id:u64) = "pc_notice_close"
@@ -25,17 +26,6 @@ struct NoticeAnswer {id:u64,clicked:bool}
 priv fn notice_answer(value:u64) -> Option<NoticeAnswer> {
     if value<2 {return .None}
     .Some(NoticeAnswer {id:value/2,clicked:value%2==1})
-}
-
-/// The last focus change in one batch of window events. The caller clears
-/// the batch first, so an event from an earlier poll cannot count again.
-priv fn focus_change(events:[ui.engine.HostEvent]) -> Option<bool> {
-    let focused:Option<bool> = .None
-    for event in events {
-        if event.kind==ui.engine.EV_FOCUS {focused=.Some(true)}
-        if event.kind==ui.engine.EV_BLUR {focused=.Some(false)}
-    }
-    focused
 }
 
 /// The shown tickets whose thread or connection is gone.
@@ -66,11 +56,11 @@ priv fn start_notices(mut model:ui_app.Model,host:u64,sound:str) -> DesktopNotic
 
 /// Deliver what the model queued and take the user's answers. The OS stays
 /// silent: the app plays its own sound, and only for something it showed.
-fn DesktopNotices.pump(mut n:DesktopNotices,mut model:ui_app.Model,mut sh:ui.Window) -> bool needs {Notifier,ui.WindowHost} {
+fn DesktopNotices.pump(mut n:DesktopNotices,mut model:ui_app.Model,mut sh:ui.Window) -> bool needs {Notifier,ui.WindowHost,Installation} {
     let changed=false
     loop {
         let .Some(reply)=notice_answer(Notifier.next(n.host)) else {break}
-        if n.answer(mut model,reply) {sh.set_visible(true)}
+        if n.answer(mut model,reply) {reveal_main(mut sh)}
         changed=true
     }
     let stale=n.retire(model)
@@ -79,7 +69,8 @@ fn DesktopNotices.pump(mut n:DesktopNotices,mut model:ui_app.Model,mut sh:ui.Win
         if effect.id!=0 {
             let title=std.bytes.of_str(effect.title)
             let body=std.bytes.of_str(effect.body)
-            if Notifier.show(effect.id,title.view_of(),body.view_of(),0)!=1 {
+            let accepted=Notifier.show(effect.id,title.view_of(),body.view_of(),0)
+            if accepted!=1 {
                 model.notices.dismiss(effect.id)
                 continue
             }

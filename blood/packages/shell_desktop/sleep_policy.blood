@@ -7,6 +7,7 @@ pub struct KeepAwakeActivity {
     pub computer_use_active: bool = false
 }
 
+@derive(Eq)
 pub struct SleepPolicySettings {
     pub prevent_sleep_when: Vec<str> = []
     pub prevent_screen_lock_when: Vec<str> = []

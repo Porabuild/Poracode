@@ -4,7 +4,7 @@ pub const MIN_VISIBLE_WINDOW_OVERLAP_PX: i64 = 50
 pub const DEFAULT_WINDOW_CHROME_HEIGHT: u32 = 36
 pub const FIRST_PAINT_GRACE_MS: u64 = 250
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct WindowRect {
     pub x: i64
     pub y: i64

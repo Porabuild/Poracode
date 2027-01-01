@@ -63,7 +63,7 @@ fn routing_guide_change(job:state.CrewRoutingLocalRequest,source:str) -> str fai
     "{\"name\":\"settingsTransactionMutate\",\"payload\":{\"version\":1,\"authorityId\":${std.json.encode(authority)},\"edits\":[$edit]}}"
 }
 
-priv fn routing_call(mut channel:transport_native.Stream,job:state.CrewRoutingLocalRequest) -> str
+priv fn routing_call(mut channel:DesktopChannel,job:state.CrewRoutingLocalRequest) -> str
     needs {transport_native.Network,std.sys.Clock} fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad} {
     let id="crew-${job.id}"
     match job.kind {
@@ -91,16 +91,11 @@ priv fn routing_call(mut channel:transport_native.Stream,job:state.CrewRoutingLo
     }
 }
 
-priv fn routing_worker(control:std.sync.Mutex<Option<transport_native.Stream>>,job:state.CrewRoutingLocalRequest) -> Delivery
+priv fn routing_worker(control:std.sync.Mutex<Option<DesktopChannel>>,job:state.CrewRoutingLocalRequest) -> Delivery
     needs {transport_native.Network,std.sys.Clock} {
     let rejected=Delivery {serial:job.id,epoch:job.epoch,status:503,routing:true}
-    control.with {mut socket=>
-        let .Some(channel)=socket.take() else {return rejected.clone()}
+    with_channel(control,rejected) {mut channel=>
         let result:Option<str>=try routing_call(mut channel,job)
-        match std.mem.replace(mut socket,.Some(move channel)) {
-            .Some(stale)=>transport_native.Stream.close(move stale)
-            .None=>()
-        }
         let .Some(data)=result else {return rejected.clone()}
         if data.is_empty() {return rejected.clone()}
         Delivery {status:200,data:move data,..rejected.clone()}

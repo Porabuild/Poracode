@@ -53,7 +53,7 @@ priv fn frame(mut stream: transport_native.Stream, start: u64) -> str
     std.text.from_utf8(bytes)?
 }
 
-pub fn control(ready: str, generation: str) -> transport_native.Stream
+pub fn control(ready: str, generation: str) -> DesktopChannel
     needs { transport_native.Network, std.sys.Clock }
     fails { Startup, transport_native.Failure, std.Malformed, std.json.Bad } {
     let root = std.json.Cursor.new(ready)
@@ -71,19 +71,19 @@ pub fn control(ready: str, generation: str) -> transport_native.Stream
     let reply = std.json.Cursor.new(hello)
     if reply.field("kind")?.as_str()? != "hello" || reply.field("protocolVersion")?.as_u64()? != 1 ||
         reply.field("role")?.as_str()? != "supervisor" { fail .IPC }
-    move stream
+    DesktopChannel {stream:move stream}
 }
 
-pub fn request(mut stream: transport_native.Stream, id: str, op: str, payload: str) -> str
+pub fn request(mut channel: DesktopChannel, id: str, op: str, payload: str) -> str
     needs { transport_native.Network, std.sys.Clock }
     fails { Startup, transport_native.Failure, std.Malformed, std.json.Bad } {
     let start = std.sys.Clock.now()
-    send(mut stream, "{\"version\":$BACKEND_HOST_PROTOCOL_VERSION,\"id\":${std.json.encode(id)},\"operation\":${std.json.encode(op)},\"payload\":$payload}")?
+    send(mut channel.stream, "{\"version\":$BACKEND_HOST_PROTOCOL_VERSION,\"id\":${std.json.encode(id)},\"operation\":${std.json.encode(op)},\"payload\":$payload}")?
     for _i in 0..1024 {
-        let data = frame(mut stream, start)?
+        let data = frame(mut channel.stream, start)?
         let row = std.json.Cursor.new(data)
         if row.field("version")?.as_u64()? != BACKEND_HOST_PROTOCOL_VERSION { fail .IPC }
-        if row.field("kind")?.as_str()? != "reply" { continue }
+        if row.field("kind")?.as_str()? != "reply" { activity_event(mut channel.activity,row)?;continue }
         if row.field("replyTo")?.as_str()? != id || !row.field("ok")?.as_bool()? { fail .IPC }
         if row.get_field("data")? is .Some(result) { return std.text.from_utf8_slice(result.raw()?)? }
         return "null"
@@ -104,7 +104,7 @@ pub fn initialize(p: Paths, generation: str, key: str) -> str {
     "{\"baseDir\":${std.json.encode(p.root)},\"dbPath\":$db,\"desktop\":$desktop,\"supervisor\":$supervisor}"
 }
 
-pub fn bootstrap(mut channel: transport_native.Stream, p: Paths, generation: str, key: str) -> protocol.Pairing
+pub fn bootstrap(mut channel: DesktopChannel, p: Paths, generation: str, key: str) -> protocol.Pairing
     needs { transport_native.Network, std.sys.Clock }
     fails { Startup, transport_native.Failure, std.Malformed, std.json.Bad, protocol.InvalidLink } {
     let ack = request(mut channel, "1", "initialize", initialize(p, generation, key))?
