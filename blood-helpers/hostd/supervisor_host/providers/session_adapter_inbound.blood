@@ -126,13 +126,26 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                 match reply {
                     .Initialized(_) => events.push(event_json("initialized", "")),
                     .Session(s) => {
+                        adapter.can_load_session = true
                         adapter.remote_session_id = .Some(s.session_id.clone())
                         events.push(event_json("session_ready", s.session_id))
                     },
                     _ => events.push(event_json("rpc_completed", "")),
                 }
             }
-            for _ in step.events { events.push(event_json("muse_event", "")) }
+            for event in step.events {
+                match event {
+                    .TurnStarted { turn_id, .. } => { adapter.active_turn_id = .Some(turn_id.clone()) },
+                    .TurnCompleted(done) => {
+                        adapter.active_turn_id = .None
+                        events.push(event_json(if done.status == .Failed { "turn_error" } else { "turn_completed" }, done.turn_id))
+                    },
+                    .ContentDelta(delta) => {
+                        if delta.stream == .AssistantText { events.push(event_json("text_delta", delta.delta)) }
+                    },
+                    _ => (),
+                }
+            }
         },
         .OpencodeHttpSse => {
             let payload = "$line\n\n"

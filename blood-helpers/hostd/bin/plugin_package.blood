@@ -1,0 +1,108 @@
+namespace hostd_bin
+
+priv fn ensure_plugin_dir(path: str) -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative } {
+    if hostd_core.lstat_info(path) is .Ok(.None) {
+        std.sys.Fs.create_dir_mode(path, 448) catch { _ => return .Err("Cannot create plugin directory.") }
+    }
+    if hostd_core.lstat_info(path) is .Ok(.Some(st)) && st.is_dir() { return .Ok(()) }
+    .Err("Invalid plugin directory.")
+}
+
+priv struct PackageWalk {
+    entries: u64 = 0
+    files: u64 = 0
+    bytes: Vec<u8> = []
+}
+
+priv fn package_walk(root: str, rel: str, target: str, installed: bool, depth: u64, mut walk: PackageWalk)
+    -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative } {
+    let limit = "Plugin package exceeds installation limits."
+    if depth > 128 { return .Err(limit) }
+    let dir = if rel.is_empty() { root.clone() } else { plugin_join(root, rel) }
+    let items = std.sys.Fs.list(dir) catch { _ => return .Err("Cannot read plugin directory.") }
+    if items.len() + walk.entries > 20000 { return .Err(limit) }
+    items.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for item in items {
+        let name = item.name
+        if name == ".git" || name == ".poracode-install.json" {
+            if installed && (name == ".git" || !rel.is_empty()) { return .Err("Plugin contains local files that must be preserved.") }
+            continue
+        }
+        if name.contains("\\") || name.contains(":") || name == ".." || name == "." { return .Err("Invalid plugin path.") }
+        walk.entries += 1
+        let child = if rel.is_empty() { name.clone() } else { "$rel/$name" }
+        let .Ok(.Some(st)) = hostd_core.lstat_info(plugin_join(root, child)) else { return .Err("Cannot inspect plugin file.") }
+        if st.is_dir() {
+            if !target.is_empty() { ensure_plugin_dir(plugin_join(target, child))? }
+            package_walk(root, child, target, installed, depth + 1, mut walk)?
+            continue
+        }
+        if !st.is_file() { return .Err("Linked plugin package files are not supported.") }
+        if walk.files >= 10000 || st.size > 104857600 || walk.bytes.len() + st.size > 104857600 { return .Err(limit) }
+        walk.files += 1
+        let .Some(data) = package_file(root, child, st.size) else { return .Err("Plugin package changed while hashing.") }
+        if data.len() != st.size { return .Err("Plugin package changed while hashing.") }
+        let header = hostdb.J.Arr([.Str(child.clone()), .Int(st.size.to_i64()), .Int(st.executable.to_i64())])
+        walk.bytes.append_move(std.bytes.of_str(header.serde()))
+        if !target.is_empty() {
+            let path = plugin_join(target, child)
+            let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_CREATE_EXCL | hostd_core.OPEN_WRITE | (st.executable.to_u32() << 8))
+            if fd < 0 { return .Err("Cannot create plugin file.") }
+            let saved = hostd_core.write_all_at(fd, 0, data)
+            if hostd_core.FsNative.close(fd) < 0 || !saved { return .Err("Cannot write plugin file.") }
+        }
+        walk.bytes.append_move(move data)
+    }
+    .Ok(())
+}
+
+priv fn package_digest(root: str, target: str, installed: bool) -> Result<str, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native } {
+    let .Ok(.Some(st)) = hostd_core.lstat_info(root) else { return .Err("Invalid plugin directory.") }
+    if !st.is_dir() { return .Err("Invalid plugin directory.") }
+    let walk = PackageWalk {}
+    package_walk(root, "", target, installed, 0, mut walk)?
+    let .Some(digest) = oscrypto.sha256(walk.bytes) else { return .Err("Cannot hash plugin package.") }
+    .Ok(std.enc.hex_str(digest))
+}
+
+priv fn replace_plugin(base: str, name: str, action: str, receipt: hostdb.J, source: str)
+    -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, hostd_core.SignalNative } {
+    if !hostd_admin.is_valid_plugin_name(name) { return .Err("Invalid plugin name.") }
+    let user = plugin_join(base, "plugins")
+    ensure_plugin_dir(user)?
+    let dest = plugin_join(user, name)
+    let .Some(id) = oscrypto.uuid() else { return .Err("Cannot allocate plugin directory.") }
+    let backup = plugin_join(user, ".previous-$id")
+    let stage = plugin_join(user, ".prepare-$id")
+    let existing = action != "install"
+    if existing {
+        let .Some(old) = plugin_doc(dest, ".poracode-install.json") else { return .Err("Plugin is not a catalog installation.") }
+        if old.int_at("formatVersion") != .Some(1) || !old.is_text("pluginName", name) ||
+            !old.is_text("digest", package_digest(dest, "", true)?) {
+            return .Err("Plugin contains local files that must be preserved.")
+        }
+    } else if !(hostd_core.lstat_info(dest) is .Ok(.None)) { return .Err("Plugin already exists.") }
+    if action == "remove-package" {
+        std.sys.Fs.rename(dest, backup) catch { _ => return .Err("Cannot remove plugin.") }
+        std.sys.Fs.remove_tree(backup) catch { _ => return .Err("Cannot remove previous directory.") }
+        return .Ok(())
+    }
+    std.sys.Fs.create_dir_mode(stage, 448) catch { _ => return .Err("Cannot stage plugin.") }
+    defer { let _ = try std.sys.Fs.remove_tree(stage) }
+    if !receipt.is_text("digest", package_digest(source, stage, false)?) {
+        return .Err("Package digest changed since review; re-inspect before installing")
+    }
+    hostd_core.replace_private_text(plugin_join(stage, ".poracode-install.json"), receipt.serde()) catch {
+        _ => return .Err("Cannot store plugin receipt.")
+    }
+    if existing { std.sys.Fs.rename(dest, backup) catch { _ => return .Err("Cannot back up plugin.") } }
+    std.sys.Fs.rename(stage, dest) catch {
+        _ => {
+            if existing { std.sys.Fs.rename(backup, dest) catch { _ => return .Err("Plugin recovery required. Backup retained at $backup.") } }
+            return .Err("Cannot publish plugin.")
+        }
+    }
+    if existing { std.sys.Fs.remove_tree(backup) catch { _ => return .Err("Cannot remove previous directory.") } }
+    .Ok(())
+}

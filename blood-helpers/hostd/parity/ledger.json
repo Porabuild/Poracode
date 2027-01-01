@@ -3130,18 +3130,18 @@
       "routeId": "thread-steer-clear",
       "method": "POST",
       "path": "/api/threads/{threadId}/steer/clear",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::queue_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:thread-steer-set",
       "routeId": "thread-steer-set",
       "method": "POST",
       "path": "/api/threads/{threadId}/steer/set",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::queue_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:thread-transfer-command",
@@ -3270,9 +3270,9 @@
     {
       "id": "http_v3_proc:createFileCheckpoint",
       "name": "createFileCheckpoint",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::checkpoint_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:createProjectEntry",
@@ -3340,9 +3340,9 @@
     {
       "id": "http_v3_proc:editQueuedThreadFollowUp",
       "name": "editQueuedThreadFollowUp",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::queue_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:ensureThreadRunning",
@@ -3361,9 +3361,9 @@
     {
       "id": "http_v3_proc:finalizeFileCheckpoint",
       "name": "finalizeFileCheckpoint",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::checkpoint_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:forgeClosePr",
@@ -3431,9 +3431,9 @@
     {
       "id": "http_v3_proc:forgeGetPrDetails",
       "name": "forgeGetPrDetails",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:forgeGetPrDiff",
@@ -3459,9 +3459,9 @@
     {
       "id": "http_v3_proc:forgeGetPrReviewComments",
       "name": "forgeGetPrReviewComments",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:forgeGetPrReviewGuide",
@@ -3515,23 +3515,23 @@
     {
       "id": "http_v3_proc:forgeListPrs",
       "name": "forgeListPrs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::review_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:forgeListPullRequests",
       "name": "forgeListPullRequests",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::review_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:forgeListPullRequestsInState",
       "name": "forgeListPullRequestsInState",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::review_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:forgeMarkPrReady",
@@ -3564,9 +3564,9 @@
     {
       "id": "http_v3_proc:forgePostPrComment",
       "name": "forgePostPrComment",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:forgeReopenPr",
@@ -3613,16 +3613,16 @@
     {
       "id": "http_v3_proc:forgeSubmitPrReview",
       "name": "forgeSubmitPrReview",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:forgeSubmitPrReviewDraft",
       "name": "forgeSubmitPrReviewDraft",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:forgeUpdatePrBranch",
@@ -3739,9 +3739,9 @@
     {
       "id": "http_v3_proc:getThreadFollowUpQueue",
       "name": "getThreadFollowUpQueue",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::queue_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:ghCancelWorkflowRun",
@@ -3795,9 +3795,9 @@
     {
       "id": "http_v3_proc:ghGetPrDetails",
       "name": "ghGetPrDetails",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:ghGetPrDiff",
@@ -3823,9 +3823,9 @@
     {
       "id": "http_v3_proc:ghGetPrReviewComments",
       "name": "ghGetPrReviewComments",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:ghGetWorkflowDefinition",
@@ -3851,16 +3851,16 @@
     {
       "id": "http_v3_proc:ghListPrs",
       "name": "ghListPrs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::review_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:ghListPullRequests",
       "name": "ghListPullRequests",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::review_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:ghListRepos",
@@ -3907,9 +3907,9 @@
     {
       "id": "http_v3_proc:ghPostPrComment",
       "name": "ghPostPrComment",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:ghReopenPr",
@@ -3928,9 +3928,9 @@
     {
       "id": "http_v3_proc:ghSubmitPrReview",
       "name": "ghSubmitPrReview",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::pull_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:ghUpdatePrBranch",
@@ -4236,9 +4236,9 @@
     {
       "id": "http_v3_proc:listFileCheckpoints",
       "name": "listFileCheckpoints",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::checkpoint_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:listImportableSessions",
@@ -4250,9 +4250,9 @@
     {
       "id": "http_v3_proc:listPlugins",
       "name": "listPlugins",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::plugins_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:listProjectRepositories",
@@ -4264,9 +4264,9 @@
     {
       "id": "http_v3_proc:listProjectTree",
       "name": "listProjectTree",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::editor_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:listSkillMarketplace",
@@ -4341,9 +4341,9 @@
     {
       "id": "http_v3_proc:pauseThreadFollowUps",
       "name": "pauseThreadFollowUps",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::queue_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:pluginAccounts",
@@ -4355,9 +4355,9 @@
     {
       "id": "http_v3_proc:pluginCatalog",
       "name": "pluginCatalog",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::plugins_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:probeMcpServer",
@@ -4369,9 +4369,9 @@
     {
       "id": "http_v3_proc:queueThreadFollowUp",
       "name": "queueThreadFollowUp",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::queue_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:readAbsoluteFile",
@@ -4390,9 +4390,9 @@
     {
       "id": "http_v3_proc:readProjectFile",
       "name": "readProjectFile",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::editor_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:readTerminalScrollback",
@@ -4432,9 +4432,9 @@
     {
       "id": "http_v3_proc:refreshPlugins",
       "name": "refreshPlugins",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::plugins_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:refreshProviderUsage",
@@ -4474,9 +4474,9 @@
     {
       "id": "http_v3_proc:removeQueuedThreadFollowUp",
       "name": "removeQueuedThreadFollowUp",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::queue_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:renameProjectEntry",
@@ -4488,9 +4488,9 @@
     {
       "id": "http_v3_proc:reorderQueuedThreadFollowUp",
       "name": "reorderQueuedThreadFollowUp",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::queue_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:resolveAgentAccount",
@@ -4509,9 +4509,9 @@
     {
       "id": "http_v3_proc:restoreFileCheckpoint",
       "name": "restoreFileCheckpoint",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::checkpoint_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:restoreRepositoryBranch",
@@ -4530,9 +4530,9 @@
     {
       "id": "http_v3_proc:resumeThreadFollowUps",
       "name": "resumeThreadFollowUps",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::queue_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:rollbackThreadConversation",
@@ -4593,9 +4593,9 @@
     {
       "id": "http_v3_proc:steerQueuedThreadFollowUp",
       "name": "steerQueuedThreadFollowUp",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::queued_steer_case",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_proc:subagentSubscribe",
@@ -4670,9 +4670,9 @@
     {
       "id": "http_v3_proc:writeProjectFile",
       "name": "writeProjectFile",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_integration_workspace.py::editor_case",
+      "mutationVerified": true
     }
   ],
   "wsEvents": [

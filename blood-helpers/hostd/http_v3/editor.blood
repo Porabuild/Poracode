@@ -1,0 +1,159 @@
+namespace hostd_http_v3
+
+priv const EDIT_LIMIT: u64 = 1000000
+priv const SAVE_CONFLICT: str = "The file changed on disk. Reload it before saving."
+
+priv fn procedure_invalid() -> hostd_repositories.DomainError {
+    hostd_repositories.domain_err(400, "invalid_request", "Request payload is invalid.")
+}
+
+priv fn bridge_failure(msg: str) -> hostd_repositories.DomainError {
+    if msg == SAVE_CONFLICT { return hostd_repositories.domain_err(409, "file_save_conflict", msg) }
+    hostd_repositories.domain_err(502, "supervisor_bridge_error", msg)
+}
+
+priv fn workspace_location(ctx: ServerContext, payload: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative } {
+    let loc = payload.copy_at("projectLocation")
+    if !loc.is_object() || loc.is_text("kind", "wsl") { return .Err(procedure_invalid()) }
+    match (ctx.db.with_mutex { mut db => hostd_media.authorize_location(db, loc, false) }) {
+        .Ok(v) => .Ok(v),
+        .Err(e) => .Err(hostd_repositories.domain_err(e.status, e.code, e.message)),
+    }
+}
+
+priv fn editor_relative(raw: str) -> Result<str, hostd_repositories.DomainError> {
+    if raw.contains("\0") || raw.len() > 4096 || raw.contains(":") { return .Err(procedure_invalid()) }
+    let path = ""
+    for part in raw.replace("\\", "/").split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { return .Err(bridge_failure("Path traversal is not allowed.")) }
+        if !path.is_empty() { path.push("/") }
+        path.push(part)
+    }
+    .Ok(path)
+}
+
+priv fn editor_binary(path: str) -> bool {
+    let pieces = std.text.ascii_lower_str(path).split(".")
+    if pieces.len() < 2 { return false }
+    match pieces[pieces.len() - 1] {
+        "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "avif" |
+        "mp3" | "wav" | "m4a" | "ogg" | "oga" | "flac" | "aac" | "opus" | "mp4" |
+        "webm" | "mov" | "ogv" | "mkv" => true,
+        _ => false,
+    }
+}
+
+priv fn editor_file(root: str, rel: str, payload: hostdb.J, write: bool)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostd_core.FsNative } {
+    let lexical = std.path.join_in(std.path.host_flavor(), root, rel)
+    let .Some(full) = hostd_core.canonicalize_path(lexical) else {
+        return .Err(bridge_failure("ENOENT: No such file or directory: $rel"))
+    }
+    if !hostd_core.is_contained_path(root, full) { return .Err(bridge_failure("Path escapes the project root.")) }
+    let .Ok(.Some(before)) = hostd_core.lstat_info(full) else { return .Err(bridge_failure(SAVE_CONFLICT)) }
+    if !before.is_file() { return .Err(bridge_failure("Only files can be opened in the editor.")) }
+    let flags = hostd_core.OPEN_READ | hostd_core.OPEN_CANONICAL
+    if write { flags = flags | hostd_core.OPEN_WRITE }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(full), flags)
+    if fd < 0 { return .Err(bridge_failure("Cannot open project file.")) }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(meta) = hostd_core.fstat_info(fd) else { return .Err(bridge_failure(SAVE_CONFLICT)) }
+    if !meta.same_version(before) || !meta.is_file() || hostd_core.canonicalize_path(lexical) != .Some(full) {
+        return .Err(bridge_failure(SAVE_CONFLICT))
+    }
+    let modified = meta.mtime_ns.to_f64() / 1000000.0
+    let out = hostdb.record([("path", .string(rel)), ("modifiedAtMs", .Real(modified))])
+    if write {
+        let .Some(base) = payload.real_at("baseModifiedAtMs") else { return .Err(procedure_invalid()) }
+        if base < 0.0 || payload.str_at("content").is_none() { return .Err(procedure_invalid()) }
+        if modified - base > 1.0 || base - modified > 1.0 { return .Err(bridge_failure(SAVE_CONFLICT)) }
+    }
+    let media = !write && editor_binary(rel)
+    if media || meta.size > EDIT_LIMIT {
+        if write { return .Err(bridge_failure("This file is too large to save from the editor.")) }
+        out.set_text("status", if media { "binary" } else { "too_large" })
+        out.set("sizeBytes", .Int(meta.size.to_i64()))
+        return .Ok(out)
+    }
+    let .Some(bytes) = hostd_core.read_exact_at(fd, 0, meta.size) else { return .Err(bridge_failure(SAVE_CONFLICT)) }
+    for b in bytes {
+        if b == 0 {
+            if write { return .Err(bridge_failure("Binary files cannot be saved from the editor.")) }
+            out.set_text("status", "binary")
+            out.set("sizeBytes", .Int(meta.size.to_i64()))
+            return .Ok(out)
+        }
+    }
+    let .Some(text) = (try std.text.from_utf8(bytes)).ok() else {
+        if write { return .Err(bridge_failure("This file uses an unsupported encoding.")) }
+        out.set_text("status", "unsupported")
+        return .Ok(out)
+    }
+    let bom = text.starts_with("\u{feff}")
+    let crlf = text.contains("\r\n")
+    if !write {
+        out.set_text("status", "ready")
+        out.set_text("content", if bom { text[3..text.len()].clone() } else { text })
+        out.set_text("lineEnding", if crlf { "crlf" } else { "lf" })
+        out.set("hasBom", .Bool(bom))
+        return .Ok(out)
+    }
+    let content = payload.text_at("content").replace("\r\n", "\n").replace("\r", "\n")
+    if crlf { content = content.replace("\n", "\r\n") }
+    if bom { content = "\u{feff}$content" }
+    if content.len() > EDIT_LIMIT || content.contains("\0") { return .Err(procedure_invalid()) }
+    let .Some(latest) = hostd_core.fstat_info(fd) else { return .Err(bridge_failure(SAVE_CONFLICT)) }
+    if !latest.same_version(meta) { return .Err(bridge_failure(SAVE_CONFLICT)) }
+    if !hostd_core.write_all_at(fd, 0, std.bytes.of_str(content)) || hostd_core.FsNative.ftruncate(fd, content.len()) != 1 {
+        let _ = hostd_core.write_all_at(fd, 0, bytes)
+        let _ = hostd_core.FsNative.ftruncate(fd, meta.size)
+        return .Err(bridge_failure("Failed to save project file."))
+    }
+    let .Some(after) = hostd_core.fstat_info(fd) else { return .Err(bridge_failure(SAVE_CONFLICT)) }
+    .Ok(hostdb.record([("modifiedAtMs", .Real(after.mtime_ns.to_f64() / 1000000.0))]))
+}
+
+priv fn editor_call(ctx: ServerContext, payload: hostdb.J, write: bool)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative } {
+    let loc = workspace_location(ctx, payload)?
+    let .Some(root) = hostd_core.canonicalize_path(loc.text_at("path")) else { return .Err(bridge_failure("Failed to resolve project root.")) }
+    let rel = editor_relative(payload.text_at("path"))?
+    if rel.is_empty() { return .Err(procedure_invalid()) }
+    ctx.editor_lock.with_mutex { mut _guard => editor_file(root, rel, payload, write) }
+}
+
+priv fn tree_call(ctx: ServerContext, payload: hostdb.J) -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { hostdb.Engine, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative } {
+    let loc = workspace_location(ctx, payload)?
+    let dir = editor_relative(payload.text_at("directoryPath"))?
+    let request = hostdb.record([("projectLocation", loc), ("directoryPath", .Str(dir.clone()))])
+    let entries = hostd_repositories.call_owner(ctx.removals, "listProjectTree", request)?
+    .Ok(hostdb.record([("directoryPath", .Str(dir)), ("entries", entries)]))
+}
+
+// File tabs use a single bounded request to detect edits from tools that
+// preserve the original modification time. Hash the decoded editor content.
+priv fn editor_revisions(ctx: ServerContext, payload: hostdb.J, batch: hostdb.J)
+    -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, hostd_core.FsNative, oscrypto.Native } {
+    let bad = hostd_repositories.domain_err(400, "invalid_request", "Invalid file revision batch.")
+    let .Some(paths) = batch.array_at("paths") else { return .Err(bad) }
+    if batch.unsigned_at("version") != .Some(1) || paths.is_empty() || paths.len() > 32 { return .Err(bad) }
+    for raw in paths {
+        let .Some(path) = raw.as_str() else { return .Err(bad) }
+        if path.is_empty() || path.len() > 4096 || path.starts_with("/") || path.starts_with("\\") ||
+            path.contains(":") || path.contains("\0") || hostd_core.has_parent_segment(path) { return .Err(bad) }
+    }
+    let revisions = hostdb.J.array()
+    let query = payload.clone()
+    for raw in paths {
+        query.set("path", raw.clone())
+        let .Ok(read) = editor_call(ctx, query, false) else { revisions.push(.Null); continue }
+        let .Some(content) = read.str_at("content") else { revisions.push(.Null); continue }
+        let .Some(hash) = oscrypto.sha256(std.bytes.of_str(content)) else { return .Err(bridge_failure("Cannot calculate file revision.")) }
+        revisions.push(hostdb.record([("path", raw.clone()), ("modifiedAtMs", read.copy_at("modifiedAtMs")),
+            ("sha256", .Str(std.enc.hex_str(hash)))]))
+    }
+    .Ok(hostdb.record([("version", .Int(1)), ("revisions", revisions)]))
+}

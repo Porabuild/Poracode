@@ -14,6 +14,9 @@ priv fn domain_pattern(pattern: str, s: str) -> bool {
         }
         return s.byte(3) <= 53 && (s.byte(0) < 50 || (s.byte(0) == 50 && s.byte(1) <= 51))
     }
+    if pattern == "^[0-9a-f]{7,64}$$" {
+        return s.len() >= 7 && s.len() <= 64 && std.enc.is_lower_hex(s)
+    }
     let sha = pattern.contains("{40}")
     let slug = pattern.contains("{0,31}")
     if sha && s.len() != 40 && s.len() != 64 { return false }

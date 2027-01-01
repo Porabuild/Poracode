@@ -1,0 +1,14 @@
+namespace supervisor_host_providers
+
+// Only fixed provider arguments may reach the login PTY. Never execute
+// loginCommand from a saved status document or the admin request.
+pub fn login_args(kind: str) -> Option<Vec<str>> {
+    match kind {
+        "claude" | "devin" => .Some(["auth", "login"]),
+        "codex" | "muse" | "command-code" | "fx" | "copilot" | "qoder" => .Some(["login"]),
+        "gemini" => .Some(["/auth"]),
+        "qwen" => .Some(["-i", "/auth"]),
+        "kimi" => .Some(["acp", "--login"]),
+        _ => .None,
+    }
+}

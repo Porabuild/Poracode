@@ -1,0 +1,132 @@
+namespace hostd_bin
+
+// One catalog writer per owner. Disk scans and checkout work must not
+// block the supervisor that pumps PTYs and acknowledges turn controls.
+priv fn plugin_loop(move ctx: hostd_http_v3.ServerContext, bundled: str)
+    needs { std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative,
+        hostd_device_workspace.DeviceNative, oscrypto.Native } {
+    defer hostd_http_v3.ServerContext.release(move ctx)
+    while !(ctx.shutdown.with_mutex { mut flag => flag }) {
+        let next: Option<hostd_repositories.SupervisorRequest> = ctx.removals.with_mutex { mut state => {
+            while state.supervisor.plugins.pop_front() is .Some(job) {
+                state.supervisor.bytes = state.supervisor.bytes.saturating_sub(job.size)
+                if state.supervisor.waiting.contains(job.id) { return .Some(move job) }
+            }
+            .None
+        } }
+        let .Some(job) = next else { let _ = hostd_core.SignalNative.wait(40); continue }
+        if hostd_core.now_unix_ms() >= job.deadline { reply(ctx, job.id, .Err(failed("Request expired."))); continue }
+        let result = if job.procedure == "pluginCatalog" { plugin_catalog(ctx, bundled, job.payload) }
+            else { scan_plugins(ctx.root, bundled, job.payload.copy_at("projectLocation").text_at("path")) }
+        match result {
+            .Ok(v) => reply(ctx, job.id, .Ok(move v)),
+            .Err(msg) => reply(ctx, job.id, .Err(hostd_repositories.domain_err(502, "supervisor_bridge_error", msg))),
+        }
+    }
+}
+
+priv fn plugin_join(root: str, rel: str) -> str { std.path.join_in(std.path.host_flavor(), root, rel) }
+
+priv fn plugin_names(dir: str) -> Vec<str> needs { std.sys.Fs, hostd_core.FsNative } {
+    let .Ok(.Some(st)) = hostd_core.lstat_info(dir) else { return [] }
+    if !st.is_dir() { return [] }
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return [] }
+    let names: Vec<str> = []
+    for entry in entries {
+        if entry.name.starts_with(".") { continue }
+        names.push(entry.name.clone())
+        if names.len() >= 4096 { break }
+    }
+    names.sort()
+    names
+}
+
+priv fn package_file(root: str, rel: str, limit: u64) -> Option<Vec<u8>> needs { hostd_core.FsNative } {
+    if rel.is_empty() || rel.contains(":") || rel.contains("\0") || hostd_core.has_parent_segment(rel) ||
+        std.path.is_abs_in(std.path.host_flavor(), rel) { return .None }
+    let base = hostd_core.canonicalize_path(root)?
+    let path = hostd_core.canonicalize_path(plugin_join(base, rel))?
+    if !hostd_core.is_contained_path(base, path) { return .None }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ | hostd_core.OPEN_CANONICAL)
+    if fd < 0 { return .None }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let st = hostd_core.fstat_info(fd)?
+    if !st.is_file() || st.size > limit { return .None }
+    hostd_core.read_exact_at(fd, 0, st.size)
+}
+
+priv fn plugin_doc(root: str, rel: str) -> Option<hostdb.J> needs { hostd_core.FsNative } {
+    let bytes = package_file(root, rel, 1048576)?
+    hostdb.read_json((try std.text.from_utf8(bytes)).ok()?)
+}
+
+priv fn plugin_manifest(dir: str) -> Option<hostdb.J> needs { hostd_core.FsNative } {
+    for name in supervisor_host_providers.manifest_paths() {
+        if plugin_doc(dir, name) is .Some(doc) { return .Some(doc) }
+    }
+    .None
+}
+
+priv fn load_plugin(dir: str, source: str, installing: bool) -> Option<hostdb.J>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let .Ok(.Some(st)) = hostd_core.lstat_info(dir) else { return .None }
+    if !st.is_dir() { return .None }
+    let root = hostd_core.canonicalize_path(dir)?
+    let manifest = plugin_manifest(root)?
+    let name = manifest.text_at("name")
+    if !hostd_admin.is_valid_plugin_name(name) { return .None }
+    let skills = hostdb.J.array()
+    let skill_dir = plugin_join(root, "skills")
+    for folder in plugin_names(skill_dir) {
+        let path = plugin_join(skill_dir, folder)
+        if hostd_core.canonicalize_path(path) is .Some(real) && hostd_core.is_contained_path(root, real)
+            && package_file(root, "skills/$folder/SKILL.md", 1048576).is_some() {
+            skills.push(hostdb.record([("folder", .string(folder)), ("path", .Str(real))]))
+        }
+    }
+    let servers = hostdb.J.array()
+    let doc = plugin_doc(root, "mcp.json") ?? plugin_doc(root, ".mcp.json") ?? manifest.copy_at("mcpServers")
+    if doc.has("mcpServers") { doc = doc.copy_at("mcpServers") }
+    for key in doc.keys() {
+        if key == "$$schema" || !doc.copy_at(key).is_object() { continue }
+        servers.push(hostdb.record([("name", .string(key)), ("entry", doc.copy_at(key))]))
+    }
+    let ext = manifest.copy_at("extensions").copy_at("com.poracode.client")
+    if !ext.is_object() { ext = hostdb.J.object() }
+    let restricted = installing || plugin_doc(root, ".poracode-install.json").is_some()
+    if !ext.has("category") { ext.set_text("category", "developer-tools") }
+    for key in ["communityMaintained", "featured"] { if !ext.has(key) { ext.set(key, .Bool(false)) } }
+    for key in ["defaultEnabled", "alwaysEnabled"] {
+        if restricted || !ext.has(key) { ext.set(key, .Bool(!restricted && key == "defaultEnabled")) }
+    }
+    for key in ["nativePluginNames", "builtInMcpServerIds"] {
+        if restricted || !ext.has(key) { ext.set(key, hostdb.J.array()) }
+    }
+    if !ext.has("skills") { ext.set("skills", hostdb.J.object()) }
+    .Some(hostdb.record([("name", .Str(name)), ("source", .string(source)), ("root", .Str(root)),
+        ("manifest", manifest), ("poracode", ext), ("skills", skills), ("mcpServers", servers), ("diagnostics", hostdb.J.array())]))
+}
+
+priv fn scan_plugins(root: str, bundled: str, project: str) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let user = plugin_join(root, "plugins")
+    let dirs: Vec<(str, str)> = []
+    if !bundled.is_empty() { dirs.push((bundled.clone(), "bundled")) }
+    dirs.push((user.clone(), "user"))
+    if !project.is_empty() && hostd_core.canonicalize_path(project) is .Some(base)
+        && hostd_core.canonicalize_path(plugin_join(project, ".poracode/plugins")) is .Some(dir)
+        && hostd_core.is_contained_path(base, dir) { dirs.push((dir, "project")) }
+    let found = hostdb.J.array()
+    let seen: Set<str> = Set.new()
+    let bytes: u64 = 0
+    for (dir, source) in dirs {
+        for name in plugin_names(dir) {
+            let .Some(plugin) = load_plugin(plugin_join(dir, name), source, false) else { continue }
+            if !seen.insert(plugin.text_at("name")) { continue }
+            bytes += plugin.serde().len()
+            if bytes > 8388608 { return .Err("Plugin inventory exceeds the size limit.") }
+            found.push(move plugin)
+        }
+    }
+    .Ok(hostdb.record([("userPluginsDir", .Str(user)), ("plugins", found)]))
+}

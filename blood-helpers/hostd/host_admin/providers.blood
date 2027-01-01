@@ -137,7 +137,7 @@ priv fn build_sealed_env_from_map(
 }
 
 pub fn handle_providers_inventory(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { std.sys.Clock, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     let wsl_distro = opt_str(command, "wslDistro")
     let .Some(refresh) = command.bool_at("refresh") else { return .Err("Missing refresh flag.") }
     let obs = read_status_cache(svc.base_dir)
@@ -148,7 +148,7 @@ pub fn handle_providers_inventory(svc: HostAdminService, command: hostdb.J) -> R
         if obs.version is .Some(v) && v > 100 {
             return .Err("Saved provider cache v$v needs a compatible host. No refresh was started.")
         }
-        return .Err(supervisor_unavailable("refreshAgentStatuses"))
+        obs.statuses = refresh_rows(svc, command)?
     }
     let native_env = if std.os.target() is .Windows { "windows" } else { "posix" }
     let providers = hostdb.J.array()
@@ -178,6 +178,7 @@ pub fn handle_providers_inventory(svc: HostAdminService, command: hostdb.J) -> R
     let out = hostdb.J.object()
     out.set("formatVersion", .Int(HOST_ADMIN_INVENTORY_FORMAT_VERSION.to_i64()))
     out.set("environment", move env_obj)
+    if refresh { obs_obj = hostdb.record([("source", .Str("refresh"))]) }
     out.set("observation", move obs_obj)
     out.set("providers", move providers)
     out.set_text("configurationScope", "host")

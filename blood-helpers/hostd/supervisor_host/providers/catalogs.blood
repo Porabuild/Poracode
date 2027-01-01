@@ -1,0 +1,18 @@
+namespace supervisor_host_providers
+
+pub fn recommended_catalogs() -> Vec<(str, str)> {
+    [("Claude", "https://github.com/anthropics/claude-plugins-official.git"),
+     ("Codex", "https://github.com/openai/plugins.git"),
+     ("Cursor", "https://github.com/cursor/plugins.git"),
+     ("ZCode", "https://github.com/zai-org/zcode-plugins.git")]
+}
+
+pub fn manifest_paths() -> Vec<str> {
+    ["plugin.json", ".agents/plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json",
+        ".cursor-plugin/plugin.json", ".zcode-plugin/plugin.json", ".agent-plugin/plugin.json"]
+}
+
+pub fn marketplace_paths() -> Vec<str> {
+    ["marketplace.json", ".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json",
+        ".cursor-plugin/marketplace.json", ".zcode-plugin/marketplace.json"]
+}

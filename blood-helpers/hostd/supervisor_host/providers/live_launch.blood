@@ -16,6 +16,7 @@ pub fn structured_env(qualified: str) -> Map<str, str> {
 pub fn structured_args(qualified: str) -> Option<Vec<str>> {
     let kind = base_provider(qualified)
     match kind {
+        "muse" => return .Some(["serve", "--trust-workspace"]),
         "pi" => return .Some(["--mode", "rpc"]),
         "claude" => return .Some(claude_stream.protocol_args()),
         "codex" => return .Some(["app-server"]),
@@ -34,7 +35,7 @@ pub fn structured_args(qualified: str) -> Option<Vec<str>> {
     .None
 }
 
-pub fn ThreadSessionService.open_wire_session(mut svc: ThreadSessionService, thread_id: str, config: hostdb.J, now: u64) -> Result<str, str> {
+pub fn ThreadSessionService.open_wire_session(mut svc: ThreadSessionService, thread_id: str, config: hostdb.J, now: u64) -> Result<str, str> needs { std.sys.Random, std.sys.Clock } {
     let .Some(idx) = find_entry_index(svc, thread_id) else { return .Err("Session closed.") }
     let cwd = svc.entries[idx].worktree_path.clone()
     match svc.entries[idx].adapter.lane {
@@ -45,6 +46,19 @@ pub fn ThreadSessionService.open_wire_session(mut svc: ThreadSessionService, thr
                 else { svc.entries[idx].adapter.acp_client.session_new(cwd, [])? }
             } catch { err => return .Err(err.describe()) }
             .Ok(encode_json_line(move frame))
+        },
+        .MuseMsp => {
+            let model = config.owned_at("model") ?? "default"
+            let remote = svc.entries[idx].adapter.remote_session_id.clone()
+            let frame = if remote is .Some(id) {
+                    try svc.entries[idx].adapter.muse_client.resume_session(muse.MuseResumeSession { session_id: id.clone(), model: .Some(model) })
+                } else {
+                    try svc.entries[idx].adapter.muse_client.start_session(muse.MuseStartSession { workspace_root: cwd, model })
+                }
+            match frame {
+                .Ok(msg) => .Ok(encode_json_line(move msg)),
+                .Err(err) => .Err(err.describe()),
+            }
         },
         .DevinAcp => {
             let frame = svc.entries[idx].adapter.devin_client.start_session(devin.DevinStartSession { cwd }) catch {

@@ -1,63 +1,184 @@
 namespace hostd_admin
 
 pub fn validate_catalog_source(source: hostdb.J) -> Result<(), str> {
-    if !source.is_object() { return .Err("Catalog source must be an object.") }
-    let kind = source.owned_at("kind") ?? ""
+    let kind = req_nonempty_str(source, "type", 32)?
     if kind == "local" {
-        let p = req_nonempty_str(source, "path", 4096)?
-        let is_abs = p.starts_with("/") || (p.len() >= 3 && std.text.is_ascii_alpha(p.byte(0)) && p.byte(1) == 58)
-        if !is_abs { return .Err("Local catalog path must be absolute.") }
+        let path = req_nonempty_str(source, "path", 4096)?
+        if path.contains("\0") || !std.path.is_abs_in(std.path.host_flavor(), path) {
+            return .Err("A local catalog requires an absolute host path.")
+        }
         return .Ok(())
     }
     if kind == "git" {
         let url = req_nonempty_str(source, "url", 4096)?
-        if !url.starts_with("https://") || url.contains("?") || url.contains("#") {
-            return .Err("Git catalog URL must use https:// without query or fragment.")
-        }
-        let rest = url[8..url.len()].clone()
-        let host_end = match (try rest.find("/")).ok() { .Some(sl) => sl, .None => rest.len() }
-        if rest[0..host_end].contains("@") {
-            return .Err("Git catalog URL must not contain embedded credentials.")
-        }
+        let bad = "Catalog repositories require credential-free HTTPS without query or fragment."
+        if !url.starts_with("https://") || url.contains("?") || url.contains("#") || url.contains("\\") { return .Err(bad) }
+        let parts = url.split("/")
+        if parts.len() < 4 || parts[2].is_empty() || parts[2].contains("@") { return .Err(bad) }
+        for i in 0..url.len() { if url.byte(i) <= 32 || url.byte(i) == 127 { return .Err(bad) } }
         return .Ok(())
     }
-    .Err("Unsupported catalog source kind '$kind'.")
+    .Err("Unsupported catalog source type '$kind'.")
 }
 
-pub fn handle_plugins_stub(action: str, command: hostdb.J) -> Result<hostdb.J, str> {
-    match action {
-        "plugins-list" => .Err(supervisor_unavailable("listPlugins")),
-        "plugins-refresh" => .Err(supervisor_unavailable("refreshPlugins")),
-        "catalogs-list" => .Err(supervisor_unavailable("pluginCatalog")),
-        "catalogs-add" => {
-            let .Some(src) = command.get("source") else { return .Err("Missing catalog source.") }
-            validate_catalog_source(src)?
-            .Err(supervisor_unavailable("pluginCatalog"))
-        },
-        "catalogs-inspect" | "catalogs-refresh" | "catalogs-remove" => {
-            let _ = validate_uuid(req_nonempty_str(command, "catalogId", 64)?, "catalogId")?
-            .Err(supervisor_unavailable("pluginCatalog"))
-        },
-        "package-inspect" => {
-            let _ = validate_uuid(req_nonempty_str(command, "catalogId", 64)?, "catalogId")?
-            let _ = req_nonempty_str(command, "entryName", 200)?
-            .Err(supervisor_unavailable("pluginCatalog"))
-        },
-        "package-install" | "package-update" => {
-            let _ = req_sha256_hex(command, "reviewDigest")?
-            .Err(supervisor_unavailable("pluginCatalog"))
-        },
-        "package-remove" => {
-            let pname = req_nonempty_str(command, "pluginName", 64)?
-            if !is_valid_plugin_name(pname) { return .Err("Invalid plugin name.") }
-            .Err(supervisor_unavailable("pluginCatalog"))
-        },
-        "plugin-enabled" => {
-            let pname = req_nonempty_str(command, "pluginName", 64)?
-            if !is_valid_plugin_name(pname) { return .Err("Invalid plugin name.") }
-            if command.bool_at("enabled").is_none() { return .Err("enabled must be a boolean.") }
-            .Err(supervisor_unavailable("pluginCatalog"))
-        },
-        _ => .Err("Unsupported plugin action '$action'."),
+priv fn host_supported(plugin: hostdb.J) -> bool {
+    let platforms = plugin.copy_at("poracode").copy_at("platforms")
+    if platforms.is_null() { return true }
+    let platform = if std.os.target() is .Windows { "win32" } else if std.os.target() is .MacOs { "darwin" } else { "linux" }
+    for value in platforms.as_array() ?? [] { if value.as_str() == .Some(platform) { return true } }
+    false
+}
+
+priv fn summarize_plugins(inventory: hostdb.J, settings: hostdb.J) -> hostdb.J {
+    let rows = hostdb.J.array()
+    let policy = settings.copy_at("installedPlugins")
+    for plugin in inventory.array_at("plugins") ?? [] {
+        let name = plugin.text_at("name")
+        let ext = plugin.copy_at("poracode")
+        let bundled = plugin.is_text("source", "bundled")
+        let always = bundled && ext.is_true("alwaysEnabled")
+        let servers = hostdb.J.array()
+        for server in plugin.array_at("mcpServers") ?? [] { servers.push(server.copy_at("name")) }
+        let built_in = bundled && ext.copy_at("builtInMcpServerIds").len() > 0 && servers.len() == 0
+        let stored = policy.copy_at(name)
+        let enabled = always || (stored.bool_at("enabled") ?? (built_in && ext.bool_at("defaultEnabled") != .Some(false)))
+        rows.push(hostdb.record([("name", .Str(name)), ("version", plugin.copy_at("manifest").copy_at("version")),
+            ("source", plugin.copy_at("source")), ("installed", .Bool(always || built_in || stored.is_object())),
+            ("enabled", .Bool(enabled)), ("hostSupported", .Bool(host_supported(plugin))),
+            ("skillCount", .Int(plugin.copy_at("skills").len().to_i64())), ("mcpServerNames", servers),
+            ("errorCount", .Int(0)), ("warningCount", .Int(0))]))
     }
+    hostdb.record([("formatVersion", .Int(HOST_ADMIN_INVENTORY_FORMAT_VERSION.to_i64())), ("scope", .Str("global")), ("plugins", rows)])
+}
+
+priv fn admin_inspection(cmd: hostdb.J, inspection: hostdb.J) -> hostdb.J {
+    let plugin = inspection.copy_at("plugin")
+    let servers = hostdb.J.array()
+    for server in plugin.array_at("mcpServers") ?? [] {
+        let entry = server.copy_at("entry")
+        let transport = entry.owned_at("type") ?? "stdio"
+        if transport == "http" { transport = "streamable-http" }
+        servers.push(hostdb.record([("name", server.copy_at("name")), ("transport", .Str(transport)),
+            ("environmentNames", .strings(entry.copy_at("env").keys())), ("headerNames", .strings(entry.copy_at("headers").keys()))]))
+    }
+    let skills = hostdb.J.array()
+    for skill in plugin.array_at("skills") ?? [] { skills.push(skill.copy_at("folder")) }
+    hostdb.record([("catalogId", cmd.copy_at("catalogId")), ("entryName", cmd.copy_at("entryName")),
+        ("digest", inspection.copy_at("digest")), ("revision", inspection.copy_at("revision")), ("name", plugin.copy_at("name")),
+        ("version", plugin.copy_at("manifest").copy_at("version")), ("hostSupported", .Bool(host_supported(plugin))),
+        ("defaultEnabled", plugin.copy_at("poracode").copy_at("defaultEnabled")), ("skills", skills),
+        ("mcpServers", servers), ("diagnostics", hostdb.J.array())])
+}
+
+priv fn admin_catalog(cmd: hostdb.J, result: hostdb.J, settings: hostdb.J) -> hostdb.J {
+    let catalogs = hostdb.J.array()
+    for cat in result.array_at("catalogs") ?? [] {
+        let row = cat.clone()
+        row.drop("entries")
+        row.set("entryCount", .Int(cat.copy_at("entries").len().to_i64()))
+        if cmd.is_text("action", "catalogs-inspect") && cat.is_text("id", cmd.text_at("catalogId")) {
+            let entries = hostdb.J.array()
+            for item in cat.array_at("entries") ?? [] {
+                let entry = hostdb.J.object()
+                for key in ["name", "description", "version", "unavailable"] { entry.set(key, item.copy_at(key)) }
+                entries.push(move entry)
+            }
+            row.set("entries", entries)
+        }
+        catalogs.push(move row)
+    }
+    let installs = hostdb.J.array()
+    for item in result.array_at("installations") ?? [] {
+        let row = hostdb.J.object()
+        for key in ["pluginName", "catalogId", "catalogName", "entryName", "revision", "digest", "installedAt"] { row.set(key, item.copy_at(key)) }
+        row.set("enabled", settings.copy_at("installedPlugins").copy_at(item.text_at("pluginName")).copy_at("enabled"))
+        installs.push(move row)
+    }
+    let out = hostdb.record([("formatVersion", .Int(HOST_ADMIN_CATALOG_FORMAT_VERSION.to_i64())), ("scope", .Str("global")),
+        ("command", cmd.clone()), ("catalogs", catalogs), ("installations", installs)])
+    if result.has("inspection") { out.set("inspection", admin_inspection(cmd, result.copy_at("inspection"))) }
+    out
+}
+
+priv fn update_policy(svc: HostAdminService, name: str, action: str, plugin: hostdb.J, enabled: bool)
+    -> Result<(), str> needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let saved: Result<(), str> = svc.settings.with_mutex { mut sa => svc.db.with_mutex { mut db => {
+        let raw = match sa.read(mut db) { .Ok(v) => v, .Err(msg) => return Result.Err(msg) }
+        let .Some(doc) = hostdb.read_json(raw.0) else { return .Err("Stored settings are corrupted.") }
+        let policy = doc.copy_at("installedPlugins")
+        if policy.is_null() { policy = hostdb.J.object() }
+        if !policy.is_object() { return .Err("Invalid saved plugin state.") }
+        if action == "package-remove" { policy.drop(name) }
+        else {
+            let entry = policy.copy_at(name)
+            if entry.is_null() {
+                entry = hostdb.record([("version", .Str(plugin.copy_at("manifest").owned_at("version") ?? "0.0.0")),
+                    ("enabled", .Bool(false)), ("disabledSkillIds", hostdb.J.array()), ("disabledMcpServerNames", hostdb.J.array())])
+            }
+            if !entry.is_object() { return .Err("Invalid saved plugin state.") }
+            if action == "plugin-enabled" { entry.set("enabled", .Bool(enabled)) }
+            policy.set(name, entry)
+        }
+        doc.set("installedPlugins", policy)
+        match sa.write_full(mut db, doc, .None, false) {
+            .Ok(_) => .Ok(()), .Err(e) => .Err(settings_err_text(e)),
+        }
+    } } }
+    saved?
+    svc.bus.with_mutex { mut bus => { let _ = bus.publish("settings-updated", "{\"type\":\"settings-updated\"}") } }
+    .Ok(())
+}
+
+priv fn handle_plugins(svc: HostAdminService, action: str, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock } {
+    if action == "plugins-list" || action == "plugins-refresh" {
+        let inventory = call_supervisor(svc, if action == "plugins-list" { "listPlugins" } else { "refreshPlugins" }, hostdb.J.object())?
+        return .Ok(summarize_plugins(inventory, read_settings_doc(svc.settings, svc.db)?))
+    }
+    let operation = match action {
+        "catalogs-add" => "add", "catalogs-refresh" => "refresh", "catalogs-remove" => "remove-source",
+        "package-inspect" => "inspect", "package-install" => "install", "package-update" => "update",
+        "package-remove" => "remove-package", _ => "list",
+    }
+    let request = hostdb.record([("action", .Str(operation.clone()))])
+    if operation == "add" {
+        validate_catalog_source(command.copy_at("source"))?
+        request.set("source", command.copy_at("source"))
+    } else if action != "catalogs-list" && action != "plugin-enabled" && action != "package-remove" {
+        let _ = validate_uuid(req_nonempty_str(command, "catalogId", 64)?, "catalogId")?
+        request.set("catalogId", command.copy_at("catalogId"))
+    }
+    let name = ""
+    if action.starts_with("package-") || action == "plugin-enabled" {
+        let key = if action == "package-remove" || action == "plugin-enabled" { "pluginName" } else { "entryName" }
+        name = req_nonempty_str(command, key, 200)?
+        if !is_valid_plugin_name(name) { return .Err("Invalid plugin name.") }
+        if action != "plugin-enabled" { request.set_text(key, name) }
+    }
+    let inspection = hostdb.J.Null
+    if operation == "install" || operation == "update" {
+        let digest = req_sha256_hex(command, "reviewDigest")?
+        let inspect = request.clone()
+        inspect.set_text("action", "inspect")
+        inspection = call_supervisor(svc, "pluginCatalog", inspect)?.copy_at("inspection")
+        if !inspection.is_text("digest", digest) { return .Err("Catalog package changed since inspection. Run package inspect again.") }
+        request.set_text("reviewDigest", digest)
+    }
+    let result = call_supervisor(svc, "pluginCatalog", request)?
+    if !inspection.is_null() { result.set("inspection", inspection.clone()) }
+    if action == "plugin-enabled" {
+        let .Some(enabled) = command.bool_at("enabled") else { return .Err("Missing enabled boolean.") }
+        let inventory = call_supervisor(svc, "listPlugins", hostdb.J.object())?
+        let plugin = for p in inventory.array_at("plugins") ?? [] {
+            if p.is_text("name", name) { break p.clone() }
+        } else { return .Err("Plugin not found. Run plugins list.") }
+        if !enabled && plugin.is_text("source", "bundled") && plugin.copy_at("poracode").is_true("alwaysEnabled") {
+            return .Err("This bundled plugin is always enabled and cannot be disabled.")
+        }
+        if enabled && !host_supported(plugin) { return .Err("This plugin does not support the selected host OS.") }
+        update_policy(svc, name, action, plugin, enabled)?
+    } else if action == "package-remove" || !inspection.is_null() {
+        update_policy(svc, name, action, inspection.copy_at("plugin"), false)?
+    }
+    .Ok(admin_catalog(command, result, read_settings_doc(svc.settings, svc.db)?))
 }

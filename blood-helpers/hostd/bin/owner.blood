@@ -11,6 +11,7 @@ priv struct Owner {
     search: supervisor_host_core.BinarySearchSnapshot
     git_sequence: u64 = 0
     git: supervisor_host_workspace.GitAdmissionScheduler = supervisor_host_workspace.GitAdmissionScheduler.new(supervisor_host_workspace.GitAdmissionPolicy {})
+    finished_logins: Map<str, hostdb.J> = Map.new()
     sessions: Map<str, Session> = Map.new()
     scratch: Vec<u8> = Vec.filled<u8>(65536, 0)
 }
@@ -37,6 +38,8 @@ priv struct Session {
     opening: str = ""
     structured: bool = false
     immediate: bool = false
+    login_until: u64 = 0
+    login: bool = false
     agent: bool = false
     closing: bool = false
     deadline: u64 = 0
@@ -50,6 +53,12 @@ priv struct Session {
     acknowledge: bool = false
     sent: u64 = 0
     resumed: bool = false
+    working: bool = false
+    active_turn: str = ""
+    followups: Vec<hostdb.J> = []
+    followups_paused: bool = false
+    pending_steer: hostdb.J = .Null
+    steering_item: str = ""
     steer_ticket: u64 = 0
     steer_deadline: u64 = 0
     prompt: str = ""
@@ -148,11 +157,13 @@ priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>)
 
 priv fn dispatch_job(
     ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
-    mut svc: supervisor_host_providers.ThreadSessionService, job: hostd_repositories.SupervisorRequest,
+    mut svc: supervisor_host_providers.ThreadSessionService, incoming: hostd_repositories.SupervisorRequest,
     mut ex: Executor, recovery: hostd_execd_recovery.ExecdClientConfig
 ) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
-    needs { hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
-    if job.deadline <= hostd_core.now_unix_ms() { return .Err(failed("Request expired.")) }
+    needs { std.sys.Random, hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if incoming.deadline <= hostd_core.now_unix_ms() { return .Err(failed("Request expired.")) }
+    let job = incoming.clone()
+    if login_request(mut owner, mut job, hostd_core.now_unix_ms())? is .Some(done) { return .Ok(.Some(done)) }
     match job.procedure {
         "probeMcpServer" | "beginMcpServerOauth" | "waitMcpServerOauth" | "getMcpOauthStatus" | "clearMcpServerOauth" =>
             mcp_operation(ctx, mut owner, mut pipes, job),
@@ -177,7 +188,7 @@ priv fn dispatch_job(
         },
         "forgeGetPrForBranch" => forge_lookup(ctx, mut owner, mut pipes, job),
         "getProviderUsage" => usage_refresh(ctx, mut owner, mut pipes, job),
-        "retireConfirmed" => {
+        "closeThreadConfirmed" | "retireConfirmed" => {
             let tid = job.payload.text_at("threadId")
             let key = "session:$tid"
             if !owner.sessions.contains(key) {
@@ -210,11 +221,14 @@ priv fn dispatch_job(
             launch.procedure = if job.payload.has("shellId") { "startShell" } else { "startThread" }
             start_session(ctx, mut owner, mut pipes, mut svc, launch, mut ex, recovery)
         },
-        "startShell" | "startThread" | "ensureThreadRunning" => start_session(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery),
+        "startAdminLogin" | "startShell" | "startThread" | "ensureThreadRunning" => start_session(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery),
+        "queueThreadFollowUp" | "getThreadFollowUpQueue" | "pauseThreadFollowUps" | "resumeThreadFollowUps" |
+        "removeQueuedThreadFollowUp" | "editQueuedThreadFollowUp" | "reorderQueuedThreadFollowUp" |
+        "steerQueuedThreadFollowUp" | "clearPendingSteer" |
         "readTerminalScrollback" | "readTerminalSnapshot" | "sendThreadInput" | "setPendingSteer" | "writeTerminal" | "resizeTerminal" | "closeThread" | "interruptThread" => {
             control_session(ctx, mut owner, mut svc, job)
         },
-        "getAgentStatuses" | "detectAgents" | "detectWindowsAgents" => {
+        "refreshAgentStatuses" | "getAgentStatuses" | "detectAgents" | "detectWindowsAgents" => {
             let statuses = inventory(ctx, mut owner, mut pipes)
             if job.procedure == "detectWindowsAgents" { return .Ok(.Some(statuses.copy_at("windows"))) }
             .Ok(.Some(statuses))
@@ -232,7 +246,7 @@ priv fn dispatch_job(
 }
 
 priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: SupervisorOptions, recovery: hostd_execd_recovery.ExecdClientConfig)
-    needs { hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, std.sys.Stdio, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    needs { std.sys.Random, hostd_core.CryptoNative, Endpoint, hostdb.custody.Files, std.sys.Stdio, hostd_device_workspace.DeviceNative, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.ProcSys, provider_child.Native, paths.Native, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
     defer hostd_http_v3.ServerContext.release(move ctx)
     defer ctx.removals.with_mutex { mut state => { state.supervisor.online = false } }
     let owner = Owner { options: options.clone(), search: options.search.clone() }
@@ -270,7 +284,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
     while !(ctx.shutdown.with_mutex { mut s => s }) {
         let clock = hostd_core.now_unix_ms()
         drive_automations(ctx, mut owner, mut pipes, mut svc, mut ex, recovery, clock, clock >= next_tick)
-        if clock >= next_tick { next_tick = clock + 1000 }
+        if clock >= next_tick { expire_logins(mut owner, clock); next_tick = clock + 1000 }
         let pending = ctx.removals.with_mutex { mut state => state.supervisor.pending.len() }
         for _ in 0..std.num.min(pending, 8u64) {
             let .Some(job) = ctx.removals.with_mutex { mut state => state.supervisor.take_request() } else { break }

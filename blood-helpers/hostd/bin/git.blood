@@ -24,7 +24,10 @@ priv fn git_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_reposito
             .Ok(["worktree", "add", "-b", branch, "--", body.text_at("checkoutPath"), body.text_at("baseCommit")])
         },
         "transferHead" => .Ok(["rev-parse", "--verify", "HEAD"]),
+        "reviewCommand" => review_command(body),
+        "reviewOrigin" => .Ok(["remote", "-v"]),
         "watchOrigin" => .Ok(["remote", "get-url", "origin"]),
+        "listProjectTree" => .Ok(["ls-files"]),
         "getGitStatus" => .Ok(["status"]),
         "gitListWorktrees" | "prepareWorktree" => .Ok(["worktree", "list", "--porcelain", "-z"]),
         "relocateProject" => .Ok(["worktree", "repair"]),
@@ -82,12 +85,16 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     needs { hostdb.Engine, std.sys.Process, provider_child.Native, hostd_core.FsNative, paths.Native } {
     let method = job.procedure
     let body = job.payload
-    let args = if method.starts_with("xfer") { transfer_args(method, body)? } else { git_args(method, body)? }
+    let catalog = method == "catalogClone" || method == "catalogHead"
+    let args = if catalog { catalog_args(method, body)? } else if method.starts_with("xfer") { transfer_args(method, body)? } else if method.starts_with("checkpoint") { checkpoint_args(method, body)? } else { git_args(method, body)? }
     if method == "prepareWorktree" && (body.str_at("worktreePath") ?? "").trim().is_empty() {
         return .Err(invalid("worktreePath is required."))
     }
     let id = body.owned_at("projectId") ?? ""
-    let project = if method == "relocateProject" {
+    let project = if catalog {
+        let path = plugin_join(ctx.root, "plugin-catalogs")
+        hostdb.record([("id", .Str("")), ("location", hostdb.record([("path", .Str(path))]))])
+    } else if method == "relocateProject" {
         let path = body.copy_at("newLocation").owned_at("path") ?? ""
         hostd_repositories.validate_project_path(path, std.os.target() is .Windows)?
         let loc = hostd_repositories.derive_location(path, std.os.target() is .Windows)
@@ -144,21 +151,45 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     let status = method == "getGitStatus"
     let request = hostdb.J.object()
     request.set("id", .Int(1))
-    if status {
+    if method == "checkpointWrite" {
+        request.set_text("kind", "checkpoint")
+        request.set_text("rootPath", cwd)
+        request.set("protocolVersion", .Int(6))
+        request.set("refName", body.copy_at("refName"))
+        request.set("message", body.copy_at("message"))
+    } else if method == "listProjectTree" {
+        request.set_text("kind", "listTree")
+        request.set_text("rootPath", cwd)
+        request.set_text("directoryPath", body.text_at("directoryPath"))
+        request.set("protocolVersion", .Int(6))
+    } else if status {
         request.set_text("kind", "statusBatch")
         request.set("protocolVersion", .Int(6))
         request.set("paths", hostdb.J.strings([cwd.clone()]))
         request.set_text("detail", body.str_at("detail") ?? "full")
     } else {
-        let .Some(git) = resolve_command(owner.search, "git") else { return .Err(failed("Git unavailable.")) }
+        let review = method == "reviewCommand"
+        let .Some(git) = resolve_command(owner.search, if review { "gh" } else { "git" }) else { return .Err(failed("Git unavailable.")) }
         request.set_text("kind", "exec")
         request.set_text("command", git)
-        request.set_text("cwd", cwd)
+        request.set_text("cwd", if review { ctx.root.clone() } else { cwd.clone() })
+        if review && body.has("reviewBody") { request.set("input", body.copy_at("reviewBody")) }
         request.set("args", hostdb.J.strings(args))
         request.set("timeout", .Int(10000))
         request.set("maxBuffer", .Int(2097152))
         let env = hostdb.J.object()
-        for (key, value) in owner.search.inherited_env { env.set_text(key, value) }
+        for (key, value) in owner.search.inherited_env {
+            if !catalog || key == "PATH" || key == "SystemRoot" || key == "SYSTEMROOT" || key == "TEMP" || key == "TMPDIR" {
+                env.set_text(key, value)
+            }
+        }
+        if catalog {
+            env.set_text("GIT_CONFIG_NOSYSTEM", "1")
+            env.set_text("GIT_CONFIG_GLOBAL", if std.os.target() is .Windows { "NUL" } else { "/dev/null" })
+            env.set_text("GIT_LFS_SKIP_SMUDGE", "1")
+            env.set_text("GIT_ALLOW_PROTOCOL", "https")
+            request.set("timeout", .Int(60000))
+        }
         if method == "xferRead" || method == "xferStage" || method == "xferWrite" {
             let bundle = body.text_at("bundle")
             env.set_text("GIT_INDEX_FILE", "$bundle.index")
@@ -172,7 +203,7 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     }
     let cmd = std.sys.command(helper)
     cmd.cwd = ctx.root.clone()
-    cmd.args = [if status { "--serve-v3" } else { "--exec-v1" }]
+    cmd.args = [if status || method == "checkpointWrite" || method == "listProjectTree" { "--serve-v3" } else { "--exec-v1" }]
     cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
     let state = Session { ticket: job.id, waiting_launch, method: method.clone(), project: pid, cwd, deadline: job.deadline,
         instance: body.owned_at("worktreePath") ?? body.owned_at("path") ?? "", git_class: .Some(class), before: project,
@@ -198,8 +229,27 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
         return .Err(hostd_repositories.domain_err(422, "git_request_failed", supervisor_host_workspace.redact_git_error(message)))
     }
     let text = response.owned_at("stdout") ?? ""
+    if session.method == "checkpointWrite" {
+        let oid = response.text_at("commit")
+        if oid.len() != 40 && oid.len() != 64 { return .Err(failed("Invalid checkpoint commit.")) }
+        return .Ok(.Str(oid))
+    }
+    if session.method == "checkpointList" { return .Ok(.Str(text)) }
+    if session.method.starts_with("catalog") { return .Ok(.Str(text.trim())) }
+    if session.method.starts_with("checkpoint") { return .Ok(.Str(text.trim())) }
     if session.method.starts_with("xfer") { return .Ok(.Str(text.trim())) }
     match session.method {
+        "listProjectTree" => {
+            let .Some(entries) = response.array_at("treeEntries") else { return .Err(failed("Incomplete project tree.")) }
+            let rows: Vec<hostdb.J> = []
+            for entry in entries { rows.push(entry.clone()) }
+            rows.sort_by { a, b =>
+                if a.str_at("type") == b.str_at("type") {
+                    std.text.cmp(std.text.ascii_lower_str(a.text_at("name")), std.text.ascii_lower_str(b.text_at("name")))
+                } else { std.text.cmp(a.text_at("type"), b.text_at("type")) }
+            }
+            .Ok(.Arr(rows))
+        },
         "getGitStatus" => {
             let status = response.copy_at("statuses").copy_at(session.cwd)
             if !status.is_object() || response.unsigned_at("protocolVersion") != .Some(6) {
@@ -225,6 +275,15 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
             .Ok(status)
         },
         "resolveRepositoryBase" | "transferHead" => .Ok(.Str(text.trim())),
+        "reviewCommand" => .Ok(.Str(text.trim())),
+        "reviewOrigin" => {
+            for line in text.split("\n") {
+                if line.starts_with("origin\t") && line.ends_with(" (fetch)") {
+                    return .Ok(hostdb.record([("remote", .Str(line[7..line.len() - 8].clone()))]))
+                }
+            }
+            .Ok(hostdb.J.object())
+        },
         "watchOrigin" => .Ok(hostdb.record([("remote", .Str(text.trim()))])),
         "gitAddWorktree" => .Ok(hostdb.record([("path", .Str(session.instance.clone()))])),
         "gitCommit" => {

@@ -27,7 +27,8 @@ priv fn start_session(
     mut ex: Executor, recovery: hostd_execd_recovery.ExecdClientConfig
 ) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
     needs { hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native } {
-    let agent = job.procedure != "startShell"
+    let login = job.procedure == "startAdminLogin"
+    let agent = !login && job.procedure != "startShell"
     let body = job.payload
     for field in ["commandOverride", "argsOverride", "env", "extra", "command", "args", "providerSwitch"] {
         if body.has(field) { return .Err(invalid("Process launch overrides are not allowed.")) }
@@ -89,7 +90,7 @@ priv fn start_session(
     let program = if node {
         let .Some(exe) = owner.options.node else { return .Err(failed("Sidecar executable unavailable.")) }
         exe.clone()
-    } else if agent {
+    } else if agent || login {
         let .Some(binary) = agent_command(owner.search, kind) else { return .Err(failed("Agent is not installed.")) }
         binary
     } else if !job.schedule_run.is_empty() {
@@ -100,7 +101,7 @@ priv fn start_session(
         } else { resolve_command(owner.search, "bash") ?? "/bin/sh" }
     } else { owner.options.shell.clone() }
     let .Some(instance) = oscrypto.uuid() else { return .Err(failed("Failed to allocate terminal identity.")) }
-    let session = Session { schedule_run: job.schedule_run.clone(), thread: tid.clone(), project: launch.owned_at("projectId") ?? "", cwd: cwd.clone(),
+    let session = Session { login, login_until: if login { hostd_core.now_unix_ms() + 600000 } else { 0 }, schedule_run: job.schedule_run.clone(), thread: tid.clone(), project: launch.owned_at("projectId") ?? "", cwd: cwd.clone(),
         ticket: job.id, deadline: job.deadline, sidecar: node, resumed: resume.is_some(), instance, cols: cols.to_u64(), rows: rows.to_u64(), structured, agent, prompt }
     let cmd = std.sys.command(program)
     cmd.cwd = cwd.clone()
@@ -144,6 +145,10 @@ priv fn start_session(
         for (k,v) in owner.search.inherited_env { env.insert(k.clone(), v.clone()) }
         env.insert("TERM", "xterm-256color")
         let args: Vec<str> = []
+        if login {
+            let .Some(arguments) = supervisor_host_providers.login_args(kind) else { return .Err(invalid("Unsupported login.")) }
+            args = arguments
+        }
         if !agent && !job.schedule_run.is_empty() {
             // Pass the reviewed script as one argument. Interactive PTY input
             // would echo the private command and leave the shell running.

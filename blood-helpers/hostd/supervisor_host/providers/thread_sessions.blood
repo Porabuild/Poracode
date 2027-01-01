@@ -181,7 +181,7 @@ pub fn ThreadSessionService.begin_prompt(
     expected: custody.ExecutionGeneration,
     prompt: str,
     now_ms: u64
-) -> Result<str, supervisor_host_core.SupervisorError> needs { oscrypto.Native } {
+) -> Result<str, supervisor_host_core.SupervisorError> needs { std.sys.Random, std.sys.Clock } {
     let idx = check_session_gen(svc, thread_id, expected)?
     let frame = match svc.entries[idx].adapter.begin_prompt(prompt, now_ms) {
         .Ok(f) => f,

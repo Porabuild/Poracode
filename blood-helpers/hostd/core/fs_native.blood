@@ -3,6 +3,7 @@ namespace hostd_core
 pub const OPEN_WRITE: u32 = 1
 pub const OPEN_CREATE_EXCL: u32 = 2
 pub const OPEN_READ: u32 = 4
+pub const OPEN_CANONICAL: u32 = 8
 
 pub const FS_KIND_FILE: u64 = 1
 pub const FS_KIND_DIR: u64 = 2
@@ -10,9 +11,9 @@ pub const FS_KIND_SYMLINK: u64 = 3
 
 pub shareable extern service FsNative {
     fn canonicalize(path: [u8], mut out: [u8]) -> i64 = "pc_hd_fs_canonicalize"
-    fn stat(path: [u8], follow: u8, mut out48: [u8]) -> i32 = "pc_hd_fs_stat"
+    fn stat(path: [u8], follow: u8, mut out56: [u8]) -> i32 = "pc_hd_fs_stat"
     fn open_nofollow(path: [u8], flags: u32) -> i64 = "pc_hd_fs_open_nofollow"
-    fn fstat(fd: i64, mut out48: [u8]) -> i32 = "pc_hd_fs_fstat"
+    fn fstat(fd: i64, mut out56: [u8]) -> i32 = "pc_hd_fs_fstat"
     fn pread(fd: i64, offset: u64, mut buf: [u8]) -> i64 = "pc_hd_fs_pread"
     fn pwrite(fd: i64, offset: u64, buf: [u8]) -> i64 = "pc_hd_fs_pwrite"
     fn ftruncate(fd: i64, size: u64) -> i32 = "pc_hd_fs_ftruncate"
@@ -30,6 +31,7 @@ pub struct FsStat {
     pub ino: u64
     pub nlink: u64
     pub mtime_ns: u64
+    pub executable: u64
 }
 
 pub fn FsStat.is_file(s: FsStat) -> bool { s.kind == FS_KIND_FILE }
@@ -48,6 +50,7 @@ priv fn decode_stat(buf: Vec<u8>) -> FsStat {
         ino: std.bytes.load_u64_le(buf, 24),
         nlink: std.bytes.load_u64_le(buf, 32),
         mtime_ns: std.bytes.load_u64_le(buf, 40),
+        executable: std.bytes.load_u64_le(buf, 48),
     }
 }
 
@@ -72,16 +75,16 @@ pub fn stat_info(path: str) -> Result<Option<FsStat>, ()> needs { FsNative } {
 
 priv fn stat_impl(path: str, follow: u8) -> Result<Option<FsStat>, ()> needs { FsNative } {
     if path.is_empty() || path.contains("\0") { return .Err(()) }
-    let buf = Vec.filled<u8>(48, 0)
-    let rc = FsNative.stat(std.bytes.of_str(path), follow, mut buf.items.slice_mut(0, 48))
+    let buf = Vec.filled<u8>(56, 0)
+    let rc = FsNative.stat(std.bytes.of_str(path), follow, mut buf.items.slice_mut(0, 56))
     if rc == 1 { .Ok(.Some(decode_stat(buf))) }
     else if rc == 0 { .Ok(.None) }
     else { .Err(()) }
 }
 
 pub fn fstat_info(fd: i64) -> Option<FsStat> needs { FsNative } {
-    let buf = Vec.filled<u8>(48, 0)
-    if FsNative.fstat(fd, mut buf.items.slice_mut(0, 48)) != 1 { return .None }
+    let buf = Vec.filled<u8>(56, 0)
+    if FsNative.fstat(fd, mut buf.items.slice_mut(0, 56)) != 1 { return .None }
     .Some(decode_stat(buf))
 }
 

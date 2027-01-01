@@ -245,9 +245,10 @@ priv fn serve_with_supervisor(
         hostd_core.log_stderr("Schedule recovery failed: $msg")
         return
     }
+    let bundled = std.sys.Env.var_non_empty("PORACODE_BUNDLED_PLUGINS_DIR") ?? ""
     let job_ch: std.sync.Channel<WorkerJob> = std.sync.Channel.new(MAX_CONN_QUEUE)
     // Fit workers strictly within PoolTasks carrier_limit so low-core Windows runners never starve accept/IPC.
-    let worker_count = compute_worker_count(std.tasks.Tasks.carrier_limit(), 7)
+    let worker_count = compute_worker_count(std.tasks.Tasks.carrier_limit(), 8)
     let idle_limit = std.num.min(MAX_IDLE_HTTP, if worker_count > 2 { worker_count - 2 } else { 1 })
     let idle_slots = std.sync.Shared.new_mutex(IdleHttpSlots { active: 0, limit: idle_limit })
     scope {
@@ -323,6 +324,7 @@ priv fn serve_with_supervisor(
             }
             shutdown.with_mutex { mut s => { s = true } }
         }
+        let plugins = fork { plugin_loop(move ctx.share(), bundled) }
         let oauth = fork { hostd_http_v3.oauth_loop(move ctx.share()) }
         let watches = fork { hostd_http_v3.watch_loop(move ctx.share()) }
         run_supervisor(move ctx.share(), supervisor, cfg)
@@ -330,6 +332,7 @@ priv fn serve_with_supervisor(
         hostd_core.SignalNative.wake()
         std.tasks.Task.join_ok(move controller)
         std.tasks.Task.join_ok(move watches)
+        std.tasks.Task.join_ok(move plugins)
         std.tasks.Task.join_ok(move oauth)
         job_ch.close()
         match move bg_accept { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }

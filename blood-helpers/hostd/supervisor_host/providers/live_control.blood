@@ -3,27 +3,81 @@ namespace supervisor_host_providers
 // Keep the in-flight prompt's reader and numeric request ID. A control
 // response must never finish that prompt or consume its completion.
 pub fn ThreadSessionService.steer_frame(mut svc: ThreadSessionService, thread: str, id: str, prompt: str)
-    -> Result<str, str> {
+    -> Result<Option<str>, str> needs { oscrypto.Native } {
     let .Some(idx) = find_entry_index(svc, thread) else { return .Err("Session closed.") }
-    if svc.entries[idx].adapter.lane != .CodexJsonRpc { return .Err("Live steering unavailable for this runtime.") }
-    let .Some(remote) = svc.entries[idx].adapter.remote_session_id else { return .Err("Session is not open.") }
-    let .Some(turn) = svc.entries[idx].adapter.active_turn_id else { return .Err("No active turn.") }
+    let kind = base_provider(svc.entries[idx].agent_kind)
+    steer_wire(mut svc.entries[idx].adapter, kind, id, prompt)
+}
+
+// None selects the staged interrupt-and-resume path. Never send an
+// additional ordinary prompt on a protocol without concurrent requests.
+priv fn steer_wire(mut adapter: LiveProviderAdapter, kind: str, id: str, prompt: str)
+    -> Result<Option<str>, str> needs { oscrypto.Native } {
+    let full = "Steering queue is full."
     let text = streams.object([("type", .Str("text")), ("text", .Str(prompt.clone()))])
-    let params = streams.object([("threadId", .Str(remote.clone())), ("expectedTurnId", .Str(turn.clone())),
-        ("input", .List(std.buf.one(move text)))])
-    if !svc.entries[idx].adapter.codex_client.waiters.register(id) { return .Err("Steering queue is full.") }
-    .Ok(encode_json_line(streams.request(.Str(id.clone()), "turn/steer", move params)))
+    let input = std.json.Value.List(std.buf.one(move text))
+    if adapter.lane == .PiJsonl {
+        if !adapter.pi_client.oob_waiters.register(id) { return .Err(full) }
+        return .Ok(.Some(encode_json_line(streams.object([("type", .Str("steer")), ("id", .Str(id.clone())), ("message", .Str(prompt.clone()))]))))
+    }
+    let .Some(remote) = adapter.remote_session_id else { return .Ok(.None) }
+    let method = "turn/steer"
+    let params = match adapter.lane {
+        .CodexJsonRpc => {
+            let .Some(turn) = adapter.active_turn_id else { return .Err("No active turn.") }
+            if !adapter.codex_client.waiters.register(id) { return .Err(full) }
+            streams.object([("threadId", .Str(remote.clone())), ("expectedTurnId", .Str(turn.clone())), ("input", move input)])
+        },
+        .MuseMsp => {
+            let .Some(turn) = adapter.active_turn_id else { return .Err("No active turn.") }
+            let .Some(command) = oscrypto.uuid() else { return .Err("Cannot allocate command.") }
+            if !adapter.muse_client.waiters.register(id) { return .Err(full) }
+            adapter.muse_client.record_sent_command(command)
+            streams.object([("commandId", .Str(command)), ("sessionId", .Str(remote.clone())),
+                ("expectedTurnId", .Str(turn.clone())), ("input", move input)])
+        },
+        .DevinAcp | .AcpGeneric => {
+            method = "session/prompt"
+            let meta = match kind {
+                "fx" => streams.object([("fx", streams.object([("steer", .Bool(true))]))]),
+                "factory" | "factory-droid" => streams.object([("factory", streams.object([("delivery", .Str("steer"))]))]),
+                "devin" => streams.object([]),
+                "kimi" => { method = "_session/steering"; streams.object([]) },
+                _ => return .Ok(.None),
+            }
+            let ok = if adapter.lane == .DevinAcp { adapter.devin_client.oob_waiters.register(id) }
+                else { adapter.acp_client.waiters.register(id) }
+            if !ok { return .Err(full) }
+            let fields: Vec<(str, std.json.Value)> = [("sessionId", .Str(remote.clone())), ("prompt", move input)]
+            if method == "session/prompt" { fields.push(("_meta", move meta)) }
+            streams.object(move fields)
+        },
+        _ => return .Ok(.None),
+    }
+    .Ok(.Some(encode_json_line(streams.request(.Str(id.clone()), method, move params))))
 }
 
 pub fn ThreadSessionService.take_steer(mut svc: ThreadSessionService, thread: str, id: str) -> Option<bool> {
     let idx = find_entry_index(svc, thread)?
-    let result = svc.entries[idx].adapter.codex_client.waiters.take(id)?
+    let result = match svc.entries[idx].adapter.lane {
+        .MuseMsp => svc.entries[idx].adapter.muse_client.waiters.take(id)?,
+        .PiJsonl => svc.entries[idx].adapter.pi_client.oob_waiters.take(id)?,
+        .DevinAcp => svc.entries[idx].adapter.devin_client.oob_waiters.take(id)?,
+        .AcpGeneric => svc.entries[idx].adapter.acp_client.waiters.take(id)?,
+        _ => svc.entries[idx].adapter.codex_client.waiters.take(id)?,
+    }
     .Some(result is .Ok(_))
 }
 
 pub fn ThreadSessionService.cancel_steer(mut svc: ThreadSessionService, thread: str, id: str) {
     if find_entry_index(svc, thread) is .Some(idx) {
-        let _ = svc.entries[idx].adapter.codex_client.waiters.cancel(id)
+        let _ = match svc.entries[idx].adapter.lane {
+            .MuseMsp => svc.entries[idx].adapter.muse_client.waiters.cancel(id),
+            .PiJsonl => svc.entries[idx].adapter.pi_client.oob_waiters.cancel(id),
+            .DevinAcp => svc.entries[idx].adapter.devin_client.oob_waiters.cancel(id),
+            .AcpGeneric => svc.entries[idx].adapter.acp_client.waiters.cancel(id),
+            _ => svc.entries[idx].adapter.codex_client.waiters.cancel(id),
+        }
     }
 }
 

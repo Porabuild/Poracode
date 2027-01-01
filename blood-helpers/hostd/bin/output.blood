@@ -11,7 +11,7 @@ priv fn publish_status(ctx: hostd_http_v3.ServerContext, tid: str, status: str, 
 }
 
 priv fn started(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
-    mut s: Session, move reference: Option<hostdb.J>) -> bool needs { hostdb.Engine, oscrypto.Native, std.sys.Clock } {
+    mut s: Session, move reference: Option<hostdb.J>) -> bool needs { std.sys.Random, hostdb.Engine, oscrypto.Native, std.sys.Clock } {
     if s.started || s.closing { return false }
     if !s.prompt.is_empty() {
         let data = if s.structured { s.prompt.clone() } else { "${s.prompt}\r" }
@@ -28,7 +28,7 @@ priv fn started(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_provi
 
 priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
     mut s: Session, line: str, now: u64) -> bool
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.FsNative } {
+    needs { std.sys.Random, hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.FsNative } {
     if s.structured {
         let .Some(gen) = svc.active_generation(s.thread) else { return false }
         let events: Vec<str> = if s.sidecar {
@@ -43,14 +43,24 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
             items
         }
         if s.steer_ticket != 0 && svc.take_steer(s.thread, "poracode-steer-${s.steer_ticket}") is .Some(accepted) {
-            if accepted { reply(ctx, s.steer_ticket, .Ok(.Null)) }
+            if accepted { accept_steer(ctx, mut s) }
             else { reply(ctx, s.steer_ticket, .Err(hostd_repositories.domain_err(409, "steer_rejected", "Steering was rejected."))) }
             s.steer_ticket = 0
+            drain_follow_up(ctx, mut s, mut svc)
         }
         if svc.take_wire_response(s.thread) is .Some(frame) && !queue_frame(mut s, frame) { return false }
         for raw in events {
             let .Some(event) = hostdb.read_json(raw) else { return false }
             let kind = event.owned_at("type") ?? ""
+            if kind == "control_ack" && s.sidecar {
+                if s.steer_ticket != 0 && event.is_text("id", "poracode-steer-${s.steer_ticket}") {
+                    if event.is_true("accepted") { accept_steer(ctx, mut s) }
+                    else { reply(ctx, s.steer_ticket, .Err(hostd_repositories.domain_err(409, "steer_rejected", "Steering was rejected."))) }
+                    s.steer_ticket = 0
+                    drain_follow_up(ctx, mut s, mut svc)
+                }
+                continue
+            }
             if kind == "initialized" {
                 if s.sidecar {
                     let frame = std.mem.replace(mut s.opening, "")
@@ -87,6 +97,12 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                     s.summary = ""
                 }
                 if !publish_status(ctx, s.thread, if failed_turn { "error" } else { "idle" }, .None) { return false }
+                s.working = false
+                if failed_turn && s.pending_steer.is_null() && !s.followups.is_empty() {
+                    s.followups_paused = true
+                    publish_queue(ctx, s)
+                }
+                drain_follow_up(ctx, mut s, mut svc)
                 hostd_http_v3.watch_turn_ended(ctx, s.thread)
             }
         }
@@ -136,6 +152,7 @@ priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     needs { hostdb.Engine, std.sys.Clock } {
     if session.steer_ticket != 0 { uncertain_steer(ctx, session.steer_ticket) }
     if session.ticket != 0 { reply(ctx, session.ticket, .Err(failed("Process closed before confirming the request."))) }
+    if session.login { finish_login(ctx, mut owner, session); return }
     if session.one_shot { return }
     if session.waiting_launch is .Some(waiting) {
         hostd_http_v3.settle_automation(ctx, waiting.schedule_run, .Launch, 1, "Checkout verification ended unexpectedly.", hostd_core.now_unix_ms(), false)

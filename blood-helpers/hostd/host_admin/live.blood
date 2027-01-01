@@ -1,0 +1,49 @@
+namespace hostd_admin
+
+// HTTP and host-control use the same owner. Never hold the database or
+// event bus lock across a call, since the owner may need both to settle it.
+priv fn call_supervisor(svc: HostAdminService, method: str, payload: hostdb.J)
+    -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    match hostd_repositories.call_owner(svc.owner, method, payload) {
+        .Ok(v) => .Ok(v),
+        .Err(err) => .Err(err.message),
+    }
+}
+
+priv fn confirm_close(svc: HostAdminService, tid: str)
+    -> Result<bool, str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let result = call_supervisor(svc, "closeThreadConfirmed", hostdb.record([("threadId", .string(tid))]))?
+    .Ok(result is .Bool(true))
+}
+
+priv fn refresh_rows(svc: HostAdminService, command: hostdb.J) -> Result<Vec<hostdb.J>, str>
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    let distro = opt_str(command, "wslDistro")
+    let distros = hostdb.J.array()
+    if distro is .Some(d) { distros.push(.Str(d.clone())) }
+    let status = call_supervisor(svc, "refreshAgentStatuses", hostdb.record([("wslDistros", distros)]))?
+    let rows: Vec<hostdb.J> = []
+    for key in ["windows", "wsl"] {
+        for row in status.array_at(key) ?? [] {
+            if distro is .Some(d) {
+                if !row.is_text("envKind", "wsl") || !row.is_text("envDistro", d) { continue }
+            } else if row.is_text("envKind", "wsl") { continue }
+            rows.push(row.clone())
+        }
+    }
+    .Ok(rows)
+}
+
+priv fn live_providers(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative, std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative } {
+    let query = command.clone()
+    query.set("refresh", .Bool(true))
+    let result = handle_providers_inventory(svc, query)?
+    .Ok(hostdb.record([("providers", result.copy_at("providers")), ("profiles", result.copy_at("profiles"))]))
+}
+
+priv fn oauth_summary(server: hostdb.J) -> hostdb.J {
+    hostdb.record([("formatVersion", .Int(HOST_ADMIN_INTEGRATION_ACCOUNT_FORMAT_VERSION.to_i64())),
+        ("scope", .Str("saved-user-oauth")), ("sharedServerIds", server.copy_at("sharedServerIds")),
+        ("headerAuthorization", .Bool(has_auth_header(server)))])
+}

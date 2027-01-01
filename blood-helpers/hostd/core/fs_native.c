@@ -42,7 +42,7 @@ static uint64_t filetime_to_unix_ns(FILETIME ft) {
     return (t - EPOCH_DIFF) * 100ULL;
 }
 
-static int fill_stat_from_handle(HANDLE h, uint8_t *out48) {
+static int fill_stat_from_handle(HANDLE h, uint8_t *out56) {
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(h, &info)) return -1;
     uint64_t kind = 4;
@@ -54,12 +54,13 @@ static int fill_stat_from_handle(HANDLE h, uint8_t *out48) {
     uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | (uint64_t)info.nFileIndexLow;
     uint64_t nlink = (uint64_t)info.nNumberOfLinks;
     uint64_t mtime_ns = filetime_to_unix_ns(info.ftLastWriteTime);
-    write_u64_le(out48 + 0, kind);
-    write_u64_le(out48 + 8, size);
-    write_u64_le(out48 + 16, dev);
-    write_u64_le(out48 + 24, ino);
-    write_u64_le(out48 + 32, nlink);
-    write_u64_le(out48 + 40, mtime_ns);
+    write_u64_le(out56 + 0, kind);
+    write_u64_le(out56 + 8, size);
+    write_u64_le(out56 + 16, dev);
+    write_u64_le(out56 + 24, ino);
+    write_u64_le(out56 + 32, nlink);
+    write_u64_le(out56 + 40, mtime_ns);
+    write_u64_le(out56 + 48, 0);
     return 1;
 }
 
@@ -89,8 +90,8 @@ int64_t pc_hd_fs_canonicalize(const uint8_t *path, size_t path_len, uint8_t *out
     return wide_to_utf8(buf, (int)n, out, out_cap);
 }
 
-int32_t pc_hd_fs_stat(const uint8_t *path, size_t path_len, uint8_t follow, uint8_t *out48) {
-    if (!path || path_len == 0 || path_len > 4095 || !out48) return -1;
+int32_t pc_hd_fs_stat(const uint8_t *path, size_t path_len, uint8_t follow, uint8_t *out56) {
+    if (!path || path_len == 0 || path_len > 4095 || !out56) return -1;
     wchar_t wpath[4096];
     if (utf8_to_wide(path, path_len, wpath, 4096) < 0) return -1;
     DWORD flags = FILE_FLAG_BACKUP_SEMANTICS;
@@ -102,7 +103,7 @@ int32_t pc_hd_fs_stat(const uint8_t *path, size_t path_len, uint8_t follow, uint
         if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return 0;
         return -1;
     }
-    int rc = fill_stat_from_handle(h, out48);
+    int rc = fill_stat_from_handle(h, out56);
     CloseHandle(h);
     return rc;
 }
@@ -153,12 +154,26 @@ int64_t pc_hd_fs_open_nofollow(const uint8_t *path, size_t path_len, uint32_t fl
         CloseHandle(h);
         return -1;
     }
+    if (flags & 8u) {
+        // Check the opened handle itself, including intermediate junctions.
+        wchar_t final[4096];
+        DWORD n = GetFinalPathNameByHandleW(h, final, 4096, FILE_NAME_NORMALIZED);
+        if (!n || n >= 4096) { CloseHandle(h); return -1; }
+        wchar_t *actual = final;
+        if (wcsncmp(wpath, L"\\\\?\\", 4) != 0) {
+            if (wcsncmp(final, L"\\\\?\\UNC\\", 8) == 0) {
+                actual += 6;
+                actual[0] = L'\\';
+            } else if (wcsncmp(final, L"\\\\?\\", 4) == 0) actual += 4;
+        }
+        if (wcscmp(actual, wpath) != 0) { CloseHandle(h); return -1; }
+    }
     return (int64_t)(intptr_t)h;
 }
 
-int32_t pc_hd_fs_fstat(int64_t fd, uint8_t *out48) {
-    if (fd <= 0 || !out48) return -1;
-    return fill_stat_from_handle((HANDLE)(intptr_t)fd, out48);
+int32_t pc_hd_fs_fstat(int64_t fd, uint8_t *out56) {
+    if (fd <= 0 || !out56) return -1;
+    return fill_stat_from_handle((HANDLE)(intptr_t)fd, out56);
 }
 
 int64_t pc_hd_fs_pread(int64_t fd, uint64_t offset, uint8_t *buf, size_t len) {
@@ -319,7 +334,7 @@ static char *dup_cstr(const uint8_t *s, size_t len) {
     return p;
 }
 
-static void fill_stat_buf(const struct stat *st, uint8_t *out48) {
+static void fill_stat_buf(const struct stat *st, uint8_t *out56) {
     uint64_t kind = 4;
     if (S_ISLNK(st->st_mode)) kind = 3;
     else if (S_ISDIR(st->st_mode)) kind = 2;
@@ -338,12 +353,13 @@ static void fill_stat_buf(const struct stat *st, uint8_t *out48) {
         mtime_ns = (uint64_t)st->st_mtim.tv_sec * 1000000000ULL + (uint64_t)st->st_mtim.tv_nsec;
     }
 #endif
-    write_u64_le(out48 + 0, kind);
-    write_u64_le(out48 + 8, size);
-    write_u64_le(out48 + 16, dev);
-    write_u64_le(out48 + 24, ino);
-    write_u64_le(out48 + 32, nlink);
-    write_u64_le(out48 + 40, mtime_ns);
+    write_u64_le(out56 + 0, kind);
+    write_u64_le(out56 + 8, size);
+    write_u64_le(out56 + 16, dev);
+    write_u64_le(out56 + 24, ino);
+    write_u64_le(out56 + 32, nlink);
+    write_u64_le(out56 + 40, mtime_ns);
+    write_u64_le(out56 + 48, st->st_mode & 0111);
 }
 
 int64_t pc_hd_fs_canonicalize(const uint8_t *path, size_t path_len, uint8_t *out, size_t out_cap) {
@@ -359,8 +375,8 @@ int64_t pc_hd_fs_canonicalize(const uint8_t *path, size_t path_len, uint8_t *out
     return (int64_t)n;
 }
 
-int32_t pc_hd_fs_stat(const uint8_t *path, size_t path_len, uint8_t follow, uint8_t *out48) {
-    if (!out48) return -1;
+int32_t pc_hd_fs_stat(const uint8_t *path, size_t path_len, uint8_t follow, uint8_t *out56) {
+    if (!out56) return -1;
     char *p = dup_cstr(path, path_len);
     if (!p) return -1;
     struct stat st;
@@ -371,7 +387,7 @@ int32_t pc_hd_fs_stat(const uint8_t *path, size_t path_len, uint8_t follow, uint
         if (saved == ENOENT || saved == ENOTDIR) return 0;
         return -1;
     }
-    fill_stat_buf(&st, out48);
+    fill_stat_buf(&st, out56);
     return 1;
 }
 
@@ -385,18 +401,46 @@ int64_t pc_hd_fs_open_nofollow(const uint8_t *path, size_t path_len, uint32_t fl
     else if (wr) oflags |= O_WRONLY;
     else oflags |= O_RDONLY;
     if (flags & 2u) oflags |= O_CREAT | O_EXCL;
-    int fd = open(p, oflags, 0600);
+    int fd;
+    if (flags & 8u) {
+        // Walk from / with pinned directory descriptors. A rename to a
+        // symlink between canonicalization and opening must fail closed.
+        if (*p != '/') { free(p); return -1; }
+        int dir = open("/", O_DIRECTORY | O_CLOEXEC | O_RDONLY);
+        char *part = p + 1;
+        char *sep;
+        while (dir >= 0 && (sep = strchr(part, '/')) != NULL) {
+            *sep = 0;
+            int next = openat(dir, part, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
+            close(dir);
+            dir = next;
+            part = sep + 1;
+        }
+        if (dir < 0) { free(p); return -1; }
+        fd = openat(dir, part, oflags, 0600);
+        int error = errno;
+        close(dir);
+        errno = error;
+    } else {
+        fd = open(p, oflags, 0600);
+    }
     int saved = errno;
+    if (fd >= 0 && (flags & 2u) && (flags >> 8) &&
+        fchmod(fd, 0600 | ((flags >> 8) & 0111)) != 0) {
+        close(fd);
+        free(p);
+        return -1;
+    }
     free(p);
     if (fd < 0) return saved == EEXIST ? -2 : -1;
     return (int64_t)fd;
 }
 
-int32_t pc_hd_fs_fstat(int64_t fd, uint8_t *out48) {
-    if (fd < 0 || !out48) return -1;
+int32_t pc_hd_fs_fstat(int64_t fd, uint8_t *out56) {
+    if (fd < 0 || !out56) return -1;
     struct stat st;
     if (fstat((int)fd, &st) != 0) return -1;
-    fill_stat_buf(&st, out48);
+    fill_stat_buf(&st, out56);
     return 1;
 }
 
