@@ -81,10 +81,13 @@ pub fn ThreadSessionService.retire_thread_runtime(
         return .Err(supervisor_host_core.sup_err(503, "supervisor_unavailable", "Native supervisor has shut down."))
     }
     if svc.active_generation(thread_id) is .Some(gen) {
+        let idx = check_session_gen(svc, thread_id, gen)?
+        let settled = finish_abandoned_turn(svc.entries[idx], mut db, mut bus)
         svc.stop(thread_id, gen)?
         let ev = inactive_thread_state_event(thread_id, now_ms)
         let _ = db.exec_op_code("persist_thread_state", ev.clone())
         let _ = bus.publish("thread-state", ev.serde())
+        if !settled { return .Err(supervisor_host_core.sup_err(503, "persistence_unavailable", "Failed to settle the unfinished turn.")) }
         return .Ok(svc.thread_scopes_clear(thread_id))
     }
     if !svc.thread_scopes_clear(thread_id) {
@@ -127,4 +130,32 @@ pub fn ThreadSessionService.close_thread_confirmed(
     let retired = svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)?
     let confirmed = retired && !svc.pending_starts.contains(thread_id) && !svc.has_active_session(thread_id)
     .Ok(confirmed)
+}
+
+// A transport can end without a final wire frame (even with exit code zero).
+// Close only the item this live generation actually began streaming.
+priv fn finish_abandoned_turn(entry: LiveSessionEntry, mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData) -> bool needs { hostdb.Engine } {
+    let .Some(turn) = entry.live_turn else { return true }
+    let thread = entry.thread_id.clone()
+    let events = hostdb.J.array()
+    events.push(hostdb.record([("type", .Str("error")), ("threadId", .string(thread)),
+        ("message", .Str("The provider closed before completing the turn."))]))
+    if entry.streaming {
+        let found = try db.conn_handle().find_text("SELECT item_id FROM (SELECT item_id, state FROM thread_runtime_items WHERE thread_id=? AND type='assistant_message' ORDER BY position DESC LIMIT 1) WHERE state <> 'completed'", [.Text(thread)])
+        if found is .Ok(.Some(item)) {
+            events.push(hostdb.record([("type", .Str("item.completed")), ("threadId", .string(thread)), ("itemId", .string(item))]))
+        }
+    }
+    events.push(hostdb.record([("type", .Str("turn.completed")), ("threadId", .string(thread)),
+        ("turnId", .Str(entry.adapter.active_turn_id.clone() ?? turn.clone())), ("state", .Str("failed"))]))
+    let params = hostdb.record([("threadId", .string(thread)), ("events", events.clone())])
+    if !(db.exec_op_code("apply_thread_runtime_events", move params) is .Ok(v) && v.is_text("outcome", "committed")) { return false }
+    if events.as_array() is .Some(batch) {
+        for ev in batch {
+            let frame = hostdb.record([("type", .Str("thread-runtime-event")), ("threadId", .string(thread)), ("event", ev.clone())])
+            let _ = bus.publish("thread-runtime-event", frame.serde())
+        }
+    }
+    true
 }

@@ -121,23 +121,21 @@ pub fn serve_ws_with_terminals(
     let raw_epoch = parse_ws_declared_epoch(req)
     let epoch = ""
     let last_seq: u64 = 0
-    let replay_frames: Vec<str> = []
-    bus.with_mutex { mut b => {
+    let replay = bus.with_mutex { mut b => {
         let declared = if strict_epoch { raw_epoch } else { b.claim_stream_epoch(session_id, raw_epoch, paired) }
         epoch = if paired { b.remote_epoch.clone() } else { b.epoch.clone() }
         last_seq = if paired { b.remote_current_seq() } else { b.current_seq() }
-        replay_frames.push("{\"type\":\"ready\",\"seq\":$last_seq,\"epoch\":${hostd_core.json_escape(epoch)}}")
-        match b.replay_plan(paired, after_seq, declared) {
-            .Replay(events) => {
-                for ev in events { replay_frames.push(ev.to_ws_frame_json()) }
-            },
-            .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
-                replay_frames.push(resync_frame_json(current_seq, cur_epoch, reason))
-            }
-        }
+        b.replay_plan(paired, after_seq, declared)
     } }
-    for frame in replay_frames {
-        if !conn.write_all(encode_text(frame)) { return }
+    let ready = "{\"type\":\"ready\",\"seq\":$last_seq,\"epoch\":${hostd_core.json_escape(epoch)}}"
+    if !conn.write_all(encode_text(ready)) { return }
+    match replay {
+        .Replay(events) => {
+            for ev in events { if !conn.write_all(encode_text(client_event_frame(ev))) { return } }
+        },
+        .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
+            if !conn.write_all(encode_text(resync_frame_json(current_seq, cur_epoch, reason))) { return }
+        }
     }
 
     let recv_buf = std.bytes.Bytes.new()
@@ -171,24 +169,24 @@ pub fn serve_ws_with_terminals(
             return
         }
         let pending: Vec<str> = []
-        bus.with_mutex { mut b => {
+        let updates = bus.with_mutex { mut b => {
             let cur_seq = if paired { b.remote_current_seq() } else { b.current_seq() }
-            if cur_seq > last_seq {
-                match b.replay_plan(paired, .Some(last_seq), .Some(epoch.clone())) {
-                    .Replay(events) => {
-                        for ev in events {
-                            pending.push(ev.to_ws_frame_json())
-                            last_seq = ev.seq
-                        }
-                    },
-                    .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
-                        pending.push(resync_frame_json(current_seq, cur_epoch, reason))
-                        last_seq = current_seq
-                        epoch = cur_epoch
-                    }
-                }
-            }
+            if cur_seq > last_seq { b.replay_plan(paired, .Some(last_seq), .Some(epoch.clone())) }
+            else { hostd_transport.ReplayPlan.Replay([]) }
         } }
+        match updates {
+            .Replay(events) => {
+                for ev in events {
+                    pending.push(client_event_frame(ev))
+                    last_seq = ev.seq
+                }
+            },
+            .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
+                pending.push(resync_frame_json(current_seq, cur_epoch, reason))
+                last_seq = current_seq
+                epoch = cur_epoch
+            }
+        }
         if can_watch && !terminal(.None) { return }
         if registered_relay {
             let relay_out = relay.with_mutex { mut r => r.take_outbound_frames(conn_id) }
@@ -314,4 +312,23 @@ priv fn handle_client_text(
         relay.with_mutex { mut r => r.respond(conn_id, doc) }
     }
     true
+}
+
+// Both replay and live delivery use the local thread identity. A provider's
+// private session id cannot address an event in the remote client's store.
+priv fn client_event_frame(entry: hostd_transport.BusEvent) -> str {
+    if entry.event_type != "thread-runtime-event" && entry.event_type != "thread-runtime-events" {
+        return entry.to_ws_frame_json()
+    }
+    let .Some(payload) = hostdb.read_json(entry.payload_json) else { return entry.to_ws_frame_json() }
+    let .Some(thread) = payload.owned_at("threadId") else { return entry.to_ws_frame_json() }
+    if payload.has("event") {
+        payload.edit("event") { mut event => { if event.is_object() { event.set_text("threadId", thread) } } }
+    }
+    if payload.has("events") { payload.edit("events") { mut events => {
+        for i in 0..events.len() {
+            events.edit_item(i) { mut event => { if event.is_object() { event.set_text("threadId", thread) } } }
+        }
+    } } }
+    hostd_transport.BusEvent { seq: entry.seq, event_type: entry.event_type.clone(), payload_json: payload.serde() }.to_ws_frame_json()
 }

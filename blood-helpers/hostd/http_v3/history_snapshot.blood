@@ -1,0 +1,138 @@
+namespace hostd_http_v3
+
+// Keep the writer's newest-first metadata private. The public page is oldest
+// first, with continuation cursors pointing just before its oldest row.
+priv fn history_page(out: hostdb.J, data: hostdb.J, count: u64, turns: u64) -> str {
+    let page = out.clone()
+    let items = hostdb.J.array()
+    let goal = data.copy_at("goal")
+    let rows = data.array_at("projectedDesc") ?? []
+    let extra = !goal.is_null()
+    for row in rows {
+        if row.str_at("id") == goal.str_at("id") { extra = false; break }
+    }
+    if extra { items.push(move goal) }
+    for i in 0..count { items.push(rows[count - i - 1].clone()) }
+    page.set("runtimeItems", move items)
+    let next: hostdb.J = .Null
+    if data.is_true("itemsOmitted") || count < rows.len() {
+        if count == 0 {
+            if data.int_at("newestCandidatePosition") is .Some(pos) { next = .Int(pos + 1) }
+        } else if data.array_at("keptMeta") is .Some(meta) && count <= meta.len() {
+            next = meta[count - 1].copy_at("position")
+        }
+    }
+    page.set("runtimeNextCursor", move next)
+    let completed = hostdb.J.array()
+    let meta = data.array_at("turnsMeta") ?? []
+    for i in 0..turns {
+        let turn = meta[turns - i - 1].clone()
+        turn.drop("idx")
+        completed.push(move turn)
+    }
+    page.set("completedTurns", move completed)
+    let cursor: hostdb.J = .Null
+    if (data.is_true("turnsOmitted") || turns < meta.len()) && !meta.is_empty() {
+        let idx = meta[turns.saturating_sub(1)].int_at("idx") ?? 0
+        if turns == 0 { idx += 1 }
+        cursor = .Str(hostdb.reads.encode_cursor("ct1.", hostdb.record([("i", .Int(idx))])))
+    }
+    page.set("completedTurnsNextCursor", move cursor)
+    "${page.serde()}\n"
+}
+
+priv fn fit_history(out: hostdb.J, data: hostdb.J, caps: hostdb.reads.Caps, keep: bool) -> hostd_transport.HttpResponse {
+    let rows = data.array_at("projectedDesc") ?? []
+    let turns = data.array_at("turnsMeta") ?? []
+    let full = history_page(out, data, rows.len(), turns.len())
+    if caps.fits(full) { return hostd_transport.json_response(200, full, keep) }
+    let empty = history_page(out, data, 0, 0)
+    if !caps.fits(empty) {
+        return map_catalog_read_result(hostdb.reads.exact_refusal("history", .None, empty, caps), false, 0, keep)
+    }
+    let count: u64 = 0
+    let high = rows.len()
+    while count < high {
+        let mid = (count + high + 1) / 2
+        if caps.fits(history_page(out, data, mid, 0)) { count = mid } else { high = mid - 1 }
+    }
+    if count == 0 && !rows.is_empty() {
+        let one = history_page(out, data, 1, 0)
+        return map_catalog_read_result(hostdb.reads.exact_refusal("runtime_item", rows[0].owned_at("id"), one, caps), false, 0, keep)
+    }
+    if data.array_at("keptMeta") is .Some(meta) && count < meta.len() && meta[count].is_text("kind", "group") {
+        while count > 1 && meta[count - 1].is_text("kind", "group") { count -= 1 }
+    }
+    let low: u64 = 0
+    high = turns.len()
+    while low < high {
+        let mid = (low + high + 1) / 2
+        if caps.fits(history_page(out, data, count, mid)) { low = mid } else { high = mid - 1 }
+    }
+    hostd_transport.json_response(200, history_page(out, data, count, low), keep)
+}
+
+priv fn bounded_history(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, move out: hostdb.J,
+    terminal: bool, omit: bool) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    let cache = req.query_param("historyCache")
+    let rev = req.query_param("historyRevision")
+    if (cache.is_some() && cache != .Some("v1")) || (rev.is_some() && (cache.is_none() || (rev ?? "").is_empty() || (rev ?? "").len() > 160)) {
+        return hostd_transport.error_response(400, "invalid_reads_request", "Invalid history cache declaration.", req.keep_alive)
+    }
+    let compact = req.query_param("projection").is_some()
+    let deferred = req.query_param("deferBodies").is_some()
+    let active = match out.copy_at("thread").text_at("status") {
+        "launching" | "working" | "needs_approval" | "needs_reply" => true,
+        _ => false,
+    }
+    let input = hostdb.record([("caps", resolve_catalog_caps(req)), ("compactDetails", .Bool(compact)),
+        ("completedTurnsLimit", .Int(req_query_i64(req, "completedTurnsLimit") ?? 200)),
+        ("deferFileChangeBodies", .Bool(deferred)), ("deferUnsettledFileChanges", .Bool(deferred && !active)),
+        ("includeTerminalScrollback", .Bool(terminal && !omit)),
+        ("targetTimelineEntryCount", .Int(req_query_i64(req, "targetTimelineEntryCount") ?? 40))])
+    let .Some(caps) = hostdb.reads.read_caps(input) else {
+        return hostd_transport.error_response(400, "invalid_reads_request", "Invalid history budget.", req.keep_alive)
+    }
+    out.set_text("reads", REMOTE_BOUNDED_READS)
+    if compact { out.set_text("historyProjection", "details-v1") }
+    if !terminal && cache.is_some() {
+        let key = hostdb.record([("threadId", .string(id))])
+        let result = ctx.db.with_mutex { mut db => db.exec_op_code("read_history_revision", move key) }
+        if result is .Ok(.Str(stamp)) {
+            let tag = "hc2.$stamp.${hostdb.custody.request_digest(input)}"
+            let same = rev == .Some(tag.clone())
+            out.set("historyCache", hostdb.record([("revision", .Str(tag)), ("unchanged", .Bool(same))]))
+            if same { return fit_history(out, hostdb.J.object(), caps, req.keep_alive) }
+        }
+    }
+    let params = hostdb.record([("threadId", .string(id)), ("input", move input)])
+    let data = match (ctx.db.with_mutex { mut db => db.exec_op_code("read_bounded_snapshot", move params) }) {
+        .Ok(v) => v,
+        .Err((code, msg)) => return hostd_transport.error_response(400, code, msg, req.keep_alive)
+    }
+    if data.has("$$poracodeReadFailure") { return map_catalog_read_result(data, false, 0, req.keep_alive) }
+    if !data.text_at("terminalScrollback").is_empty() { out.set("terminalScrollback", data.lift("terminalScrollback")) }
+    out.set("contextUsage", data.lift("contextUsage"))
+    fit_history(out, data, caps, req.keep_alive)
+}
+
+priv fn history_options(req: hostd_transport.HttpRequest) -> Result<(), hostd_transport.HttpResponse> {
+    let reads = req.query_param("reads")
+    if req.query_param("projection") is .Some(p) && (p != "details-v1" || reads != .Some(REMOTE_BOUNDED_READS)) {
+        return .Err(hostd_transport.error_response(400, "invalid_history_projection", "Compact history requires bounded reads.", req.keep_alive))
+    }
+    if req.query_param("deferBodies") is .Some(d) && (d != "file_change" || req.query_param("projection").is_none()) {
+        return .Err(hostd_transport.error_response(400, "invalid_history_defer_bodies", "Body deferral requires the compact history projection.", req.keep_alive))
+    }
+    if reads.is_some() && reads != .Some(REMOTE_BOUNDED_READS) {
+        return .Err(hostd_transport.error_response(400, "invalid_reads_capability", "Invalid reads capability.", req.keep_alive))
+    }
+    .Ok(())
+}
+
+priv fn history_limit(req: hostd_transport.HttpRequest, bounded: bool) -> i64 {
+    let .Some(raw) = req.query_param("limit") else { return if bounded { 500 } else { 0 } }
+    let limit = (try std.num.parse_i64(raw)).ok() ?? 0
+    if bounded && raw != std.text.show(limit) { return 0 }
+    limit
+}

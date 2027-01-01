@@ -163,7 +163,7 @@ pub fn dispatch_http_with_loopback(
     if norm_path == "/api/files/media" && req.method == "GET" {
         return dispatch_file_media_get(ctx, conn, req, is_loopback, now_ms)
     }
-    let peer_ip = if norm_path == "/oauth/token" { conn.peer_ip() } else if is_loopback { "127.0.0.1" } else { "0.0.0.0" }
+    let peer_ip = if norm_path == "/oauth/token" || norm_path == "/metrics" { conn.peer_ip() } else if is_loopback { "127.0.0.1" } else { "0.0.0.0" }
     let resp = route_request_checked(ctx, move req, is_loopback, peer_ip, now_ms, true)
     let ok = hostd_transport.write_response(conn, resp)
     if !ok || !resp.keep_alive {
@@ -264,7 +264,7 @@ priv fn route_request_inner(ctx: ServerContext, req: hostd_transport.HttpRequest
         return hostd_transport.json_response(200, "{\"ok\":true}", req.keep_alive)
     }
     if path == "/metrics" && req.method == "GET" {
-        if !is_loopback || is_relay_hop(ctx, req, is_loopback) {
+        if !is_loopback || !direct_metrics_peer(ctx.trusted_proxies, peer_ip, req) {
             return hostd_transport.error_response(403, "metrics_loopback_only", "Metrics are available only to loopback clients.", req.keep_alive)
         }
         return hostd_transport.json_response(200, metrics_json(ctx, now_ms), req.keep_alive)

@@ -122,6 +122,9 @@ pub struct LiveProviderAdapter {
     pub codex_client: codex.Client = codex.Client.new()
     pub claude_client: claude_stream.ClaudeStreamClient = claude_stream.ClaudeStreamClient.new()
     pub devin_client: devin.DevinClient = devin.DevinClient.new()
+    muse_streamed: Set<str> = Set.new()
+    muse_model: str = "default"
+    muse_provider: Option<str> = .None
     pub muse_client: muse.MuseClient = muse.MuseClient.new(.Standard)
     pub opencode_client: Option<opencode.OpenCodeClient> = .None
     pub opencode_sse: opencode.SseReader = opencode.SseReader.new()
@@ -150,6 +153,7 @@ pub fn open_adapter_for_plan(
             adapter.acp_client = launch.client()
         },
         .MuseMsp => {
+            adapter.muse_model = spec.model.clone()
             adapter.muse_client = muse.MuseClient.new(spec.muse_mode)
         },
         .OpencodeHttpSse => {

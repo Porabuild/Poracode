@@ -17,6 +17,7 @@ pub struct ServerContext {
     pub host_root_id: str = ""
     pub fencing_epoch: u64 = 0
     pub web: Option<hostd_media.StaticWeb> = .None
+    pub trusted_proxies: str = ""
     pub relay_hop: Option<str> = .None
     pub relay_binding: Option<hostd_transport.RelayBinding> = .None
     pub secret_storage_key: Option<str> = .None
@@ -78,6 +79,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         host_root_id: ctx.host_root_id.clone(),
         fencing_epoch: ctx.fencing_epoch,
         web: ctx.web.clone(),
+        trusted_proxies: ctx.trusted_proxies.clone(),
         relay_hop: ctx.relay_hop.clone(),
         relay_binding: if ctx.relay_binding is .Some(rb) { .Some(rb.clone_binding()) } else { .None },
         secret_storage_key: ctx.secret_storage_key.clone(),

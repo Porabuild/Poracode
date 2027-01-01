@@ -1,0 +1,14 @@
+namespace hostd_http_v3
+
+test "trusted proxies match canonical addresses and only same-family CIDR prefixes" {
+    let .Some(v4) = proxy_address("127.0.0.1", true) else { assert false; return }
+    for ip in ["127.0.0.1", "::ffff:7f00:1", "127.0.0.0/8", "127.0.0.0/31", "127.0.0.1/32", "0.0.0.0/0"] {
+        assert proxy_matches(ip, v4)
+    }
+    for ip in ["127.0.0.2/31", "127.0.0.1/", "127.0.0.1/33", "127.0.0.1/-1", "127.0.0.1/8/8", "::/0", "127.1"] {
+        assert !proxy_matches(ip, v4)
+    }
+    let .Some(v6) = proxy_address("::1", true) else { assert false; return }
+    assert proxy_matches("::/127", v6) && proxy_matches("::1/128", v6)
+    assert !proxy_matches("::2/127", v6) && !proxy_matches("0.0.0.0/0", v6)
+}

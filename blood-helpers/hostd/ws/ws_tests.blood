@@ -332,3 +332,17 @@ test "serve_ws_connection replays lastSeenSeq/lastSeenEpoch, emits resync reason
     std.sync.Shared.release_mutex(move bus)
     }
 }
+
+test "live and replay runtime frames carry the owning thread on nested events" {
+    let entry = hostd_transport.BusEvent { seq: 25, event_type: "thread-runtime-event",
+        payload_json: r#"{"type":"thread-runtime-event","threadId":"local","event":{"type":"content.delta","delta":"hi"}}"# }
+    let .Some(frame) = hostdb.read_json(client_event_frame(entry)) else { assert false; return }
+    assert frame.int_at("seq") == .Some(25)
+    assert frame.copy_at("event").copy_at("event").is_text("threadId", "local")
+    let batch = hostd_transport.BusEvent { seq: 26, event_type: "thread-runtime-events",
+        payload_json: r#"{"type":"thread-runtime-events","threadId":"local","events":[{"type":"item.completed","threadId":"foreign"}]}"# }
+    let .Some(many) = hostdb.read_json(client_event_frame(batch)) else { assert false; return }
+    let payload = many.copy_at("event")
+    let .Some(rows) = payload.array_at("events") else { assert false; return }
+    assert rows[0].is_text("threadId", "local")
+}

@@ -1,0 +1,33 @@
+namespace hostd_http_v3
+
+test "history snapshot maps writer order, turn indices and goal outside the window" {
+    let .Some(data) = hostdb.read_json(r#"{
+        "keptMeta":[{"position":19},{"position":18}],"itemsOmitted":true,
+        "projectedDesc":[{"id":"new"},{"id":"old"}],"goal":{"id":"goal"},
+        "turnsMeta":[{"idx":7,"anchorItemId":"new"},{"idx":6,"anchorItemId":"old"}],"turnsOmitted":true
+    }"#) else { assert false; return }
+    let out = hostdb.record([("snapshotSeq", .Int(5)), ("reads", .Str("bounded-v1"))])
+    let .Some(page) = hostdb.read_json(history_page(out, data, 2, 2)) else { assert false; return }
+    assert page.int_at("snapshotSeq") == .Some(5) && !page.has("keptMeta")
+    let .Some(items) = page.array_at("runtimeItems") else { assert false; return }
+    assert items.len() == 3 && items[0].is_text("id", "goal") && items[1].is_text("id", "old") && items[2].is_text("id", "new")
+    assert page.int_at("runtimeNextCursor") == .Some(18)
+    let .Some(turns) = page.array_at("completedTurns") else { assert false; return }
+    assert turns.len() == 2 && !turns[0].has("idx") && turns[0].is_text("anchorItemId", "old")
+    let .Some(cursor) = hostdb.reads.decode_cursor(page.text_at("completedTurnsNextCursor"), "ct1.") else { assert false; return }
+    assert cursor.int_at("i") == .Some(6)
+}
+
+test "history bounds include the envelope and UTF-16 decode cost" {
+    let .Some(data) = hostdb.read_json(r#"{"projectedDesc":[{"id":"1","text":"🌍"},{"id":"0","text":"older"}],"keptMeta":[{"position":1},{"position":0}]}"#)
+        else { assert false; return }
+    let out = hostdb.record([("snapshotSeq", .Int(11))])
+    let one = history_page(out, data, 1, 0)
+    let caps = hostdb.reads.Caps { wire: 4096, decode: hostdb.js_len(one).to_i64() * 2, pack: 4096 }
+    let reply = fit_history(out, data, caps, true)
+    assert reply.status == 200 && std.text.from_utf8_lossy(reply.body) == one
+    caps.decode -= 2
+    assert fit_history(out, data, caps, true).status == 422
+    caps.wire = 1
+    assert fit_history(out, data, caps, true).status == 503
+}

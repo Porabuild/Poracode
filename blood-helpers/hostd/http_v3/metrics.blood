@@ -1,0 +1,52 @@
+namespace hostd_http_v3
+
+// Use the socket peer only. A forwarded address can never grant access to
+// metrics, even when supplied by a configured loopback reverse proxy.
+priv fn direct_metrics_peer(proxies: str, peer_ip: str, req: hostd_transport.HttpRequest) -> bool {
+    for name in ["x-poracode-relay-request", "x-forwarded-for", "forwarded", "x-real-ip"] {
+        if req.header(name).is_some() { return false }
+    }
+    let .Some(peer) = proxy_address(peer_ip, true) else { return false }
+    for raw in proxies.split(",") {
+        if proxy_matches(raw.trim(), peer) { return false }
+    }
+    true
+}
+
+// Like IpAddr::to_canonical, collapse IPv4-mapped peers and literal proxy
+// addresses. An explicit CIDR keeps the family and width of its network.
+priv fn proxy_address(raw: str, canonical: bool) -> Option<Vec<u8>> {
+    let addr = (try std.sys.IpAddr.parse(raw)).ok()?
+    match addr {
+        .V4(ip) => {
+            let bytes = ip.octets()
+            .Some([bytes[0], bytes[1], bytes[2], bytes[3]])
+        },
+        .V6(ip) => {
+            let bytes = ip.octets()
+            if canonical && bytes[10] == 255 && bytes[11] == 255 {
+                let mapped = for i in 0..10 { if bytes[i] != 0 { break false } } else { true }
+                if mapped { return .Some([bytes[12], bytes[13], bytes[14], bytes[15]]) }
+            }
+            .Some([bytes[i] for i in 0..16])
+        },
+    }
+}
+
+priv fn proxy_matches(entry: str, peer: [u8]) -> bool {
+    let parts = entry.split("/")
+    if parts.is_empty() || parts.len() > 2 { return false }
+    let .Some(net) = proxy_address(parts[0], parts.len() == 1) else { return false }
+    if net.len() != peer.len() { return false }
+    let bits = peer.len() * 8
+    if parts.len() == 2 {
+        let raw = parts[1]
+        for i in 0..raw.len() { if raw.byte(i) < 48 || raw.byte(i) > 57 { return false } }
+        let .Some(prefix) = (try std.num.parse_u64(raw)).ok() else { return false }
+        if raw.is_empty() || prefix > bits { return false }
+        bits = prefix
+    }
+    for i in 0..bits / 8 { if net[i] != peer[i] { return false } }
+    let tail = bits % 8
+    tail == 0 || ((net[bits / 8] ^ peer[bits / 8]).to_u64() >> (8 - tail)) == 0
+}
