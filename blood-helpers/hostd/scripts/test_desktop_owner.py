@@ -37,6 +37,19 @@ class DesktopOwner(unittest.TestCase):
         self.assertTrue(line, "host exited before handshake")
         return json.loads(line)
 
+    def recv_reply(self, channel, request_id, events):
+        for _ in range(32):
+            try:
+                frame = ipc_recv(channel)
+            except (EOFError, socket.timeout) as error:
+                self.fail(f"waiting for reply to {request_id!r}: {error}")
+            if frame.get("kind") == "native-event":
+                events.append(frame["event"])
+                continue
+            self.assertEqual((frame.get("kind"), frame.get("replyTo")), ("reply", request_id))
+            return frame
+        self.fail(f"no reply to {request_id!r} within 32 frames")
+
     def test_delegation(self):
         self.binary = os.environ["PORACODE_HOSTD_BIN"]
         temp = tempfile.TemporaryDirectory()
@@ -84,34 +97,39 @@ class DesktopOwner(unittest.TestCase):
             supervisor["secretStorageKey"] = base64.b64encode(os.urandom(32)).decode()
             init = dict(baseDir=str(root), dbPath=str(root / "state.sqlite"), desktop=desktop, supervisor=supervisor)
             invalid = dict(init, supervisor=dict(supervisor, secretStorageKey="invalid"))
+            events = []
             ipc_send(channel, dict(version=19, operation="initialize", id="bad", payload=invalid))
-            self.assertFalse(ipc_recv(channel)["ok"])
+            self.assertFalse(self.recv_reply(channel, "bad", events)["ok"])
             ipc_send(channel, dict(version=19, operation="initialize", id="1", payload=init))
-            reply = ipc_recv(channel)
+            reply = self.recv_reply(channel, "1", events)
             self.assertTrue(reply["ok"], reply.get("error"))
             self.assertEqual(reply["data"]["localControl"]["ownerGeneration"], generation)
             for name in ("getManagedLoopbackBootstrap", "settingsTransactionSnapshot"):
                 ipc_send(channel, dict(version=19, operation="call-service", id=name, payload=dict(name=name, payload={})))
-                response = ipc_recv(channel)
+                response = self.recv_reply(channel, name, events)
                 self.assertTrue(response["ok"], response.get("error"))
                 self.assertIn("settings" if name == "settingsTransactionSnapshot" else "pairingUrl", response["data"])
             secret = dict(agentKind="custom-agent", key="sdkApiKey", value="disposable-value")
             ipc_send(channel, dict(version=19, operation="call-service", id="secret",
                                    payload=dict(name="setAgentSecretSetting", payload=secret)))
-            reply = ipc_recv(channel)
+            reply = self.recv_reply(channel, "secret", events)
             self.assertTrue(reply["ok"], reply.get("error"))
             self.assertTrue(reply["data"]["storedValue"])
             self.assertNotIn(secret["value"], reply["data"]["storedValue"])
             sealed = reply["data"]["storedValue"]
-            for settings in (dict(themeMode="light"), dict(settings=dict(themeMode="dark"))):
-                ipc_send(channel, dict(version=19, operation="call-service", id="save",
+            for request_id, settings in (("save-light", dict(themeMode="light")),
+                                         ("save-dark", dict(settings=dict(themeMode="dark")))):
+                ipc_send(channel, dict(version=19, operation="call-service", id=request_id,
                                        payload=dict(name="setSharedSettings", payload=settings)))
-                reply = ipc_recv(channel)
+                reply = self.recv_reply(channel, request_id, events)
                 self.assertTrue(reply["ok"], reply.get("error"))
                 self.assertEqual(reply["data"]["themeMode"], settings.get("settings", settings)["themeMode"])
                 self.assertTrue(reply["data"]["agentSettings"]["custom-agent"]["sdkApiKey"] == sealed)
             ipc_send(channel, dict(version=19, operation="dispose", id="4", payload={}))
-            self.assertTrue(ipc_recv(channel)["ok"])
+            self.assertTrue(self.recv_reply(channel, "4", events)["ok"])
+            # v19 maps settings-changed and settings-updated to shared-settings-changed.
+            updates = [event for event in events if event["type"] == "shared-settings-changed"]
+            self.assertEqual(len(updates), 3)  # Secret write and both theme saves.
         self.stop(host)
         self.assertEqual(host.returncode, 0)
         self.assertEqual(json.loads(record.read_text())["generation"], generation)
