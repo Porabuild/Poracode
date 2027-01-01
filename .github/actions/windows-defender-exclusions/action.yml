@@ -1,0 +1,41 @@
+name: Windows build folder exclusions
+description: Configure the build directories used on disposable Windows runners
+inputs:
+  node-caches:
+    description: Include npm, Bun and Electron caches after Node setup
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Exclude build folders from Defender scanning (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        NODE_CACHES: ${{ inputs.node-caches }}
+      run: |
+        $paths = @(
+          $env:GITHUB_WORKSPACE,
+          $env:RUNNER_TEMP,
+          $env:RUNNER_TOOL_CACHE,
+          $env:TEMP,
+          (Join-Path $env:LOCALAPPDATA 'Temp'),
+          (Join-Path $env:USERPROFILE '.cargo')
+        ) | Where-Object { $_ }
+        if ($env:NODE_CACHES -eq 'true') {
+          $npmCache = (& npm config get cache).Trim()
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($npmCache)) {
+            throw "Could not locate the npm download cache"
+          }
+          $paths += @(
+            $npmCache,
+            (Join-Path $env:LOCALAPPDATA 'electron'),
+            (Join-Path $env:LOCALAPPDATA 'electron-builder'),
+            (Join-Path $env:USERPROFILE '.bun')
+          )
+        }
+        try {
+          Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+          Write-Host "Defender exclusions: $($paths -join ', ')"
+        } catch {
+          Write-Host "::warning::Could not add Defender exclusions: $($_.Exception.Message)"
+        }

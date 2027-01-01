@@ -685,13 +685,24 @@ void test("Blood CI uses one Windows writer and checks the combined coverage", (
     ),
   );
   assert.equal(writer_coverage.needs, "writer_shards");
+  assert.equal(writer_coverage["runs-on"], "ubuntu-24.04");
   assert(
-    writer_coverage.steps.some((step) => step.run?.includes("ci_writer.py tmp/writer-results")),
+    writer_coverage.steps.some((step) =>
+      step.run?.includes("ci_writer.py --platform win32 tmp/writer-results"),
+    ),
   );
-  for (const job of [windows_writer, writer_shards, helpers, windows_helpers]) {
-    const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    assert.equal(cache.with.workspaces, "native");
-    assert(cache.with["save-if"].includes("github.ref == 'refs/heads/master'"));
+  const producer = windows_writer.steps.find((step) =>
+    step.run?.includes("tar -cf tmp/writer.tar"),
+  );
+  assert.match(producer.run, /--install --windows-writer/u);
+  assert.doesNotMatch(producer.run, /blood-toolchain/u);
+  for (const job of [windows_writer, writer_shards]) {
+    assert.equal(job.env.BUN_INSTALL_GLOBAL_STORE, undefined);
+    assert(!job.steps.some((step) => /setup-(bun|node)/u.test(step.uses ?? "")));
+    const folders = job.steps.findIndex(
+      (step) => step.uses === "./.github/actions/windows-defender-exclusions",
+    );
+    assert(folders >= 0 && folders < job.steps.findIndex((step) => step.id === "rust-cache"));
   }
   for (const job of [windows_helpers, writer_shards]) {
     assert(
@@ -701,6 +712,63 @@ void test("Blood CI uses one Windows writer and checks the combined coverage", (
           step.with.name === "windows-writer",
       ),
     );
+  }
+});
+
+void test("Blood caches isolate Cargo targets and discard partial linking inputs", () => {
+  const { helpers, windows_helpers, windows_writer, writer_shards } = parse(
+    readFileSync(".github/workflows/_blood-helpers.yml", "utf8"),
+  ).jobs;
+  const targets = [
+    "target",
+    "target-blood-deps",
+    "target-blood-cli",
+    "target-blood-hostdb",
+    "target-blood-hostd",
+  ];
+  for (const job of [windows_writer, writer_shards, helpers, windows_helpers]) {
+    const writer = job === windows_writer || job === writer_shards;
+    const index = job.steps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    const cache = job.steps[index];
+    assert.equal(cache.id, "rust-cache");
+    assert.equal(cache.with["prefix-key"], writer ? "blood-writer-v1" : "blood-v1");
+    assert.equal(cache.with["shared-key"], writer ? "blood-writer" : undefined);
+    assert.deepEqual(
+      cache.with.workspaces.trim().split("\n"),
+      (writer ? ["target-blood-hostdb"] : targets).map((target) => "native -> " + target),
+    );
+    assert.equal(
+      cache.with["save-if"],
+      job === writer_shards
+        ? false
+        : writer
+          ? "${{ github.ref == 'refs/heads/master' }}"
+          : "${{ github.ref == 'refs/heads/master' && !inputs.release }}",
+    );
+    if (!writer) assert.equal(cache.if, "${{ !inputs.cli_only }}");
+    const cleanup = job.steps[index + 1];
+    assert.equal(
+      cleanup.if,
+      "${{ !inputs.cli_only && steps.rust-cache.outputs.cache-hit != 'true' }}",
+    );
+    assert.equal(cleanup.shell, "bash");
+    assert.equal(
+      cleanup.run,
+      "rm -rf native/target-blood-deps native/target-blood-cli native/target-blood-hostdb",
+    );
+    const compiler = job.steps.filter(
+      (step) =>
+        step.uses?.startsWith("actions/cache@") && step.with.path.includes("blood-toolchain"),
+    );
+    assert.equal(compiler.length, 1);
+    assert.equal(
+      compiler[0].with.key,
+      "blood-toolchain-0.0.28-${{ runner.os }}-${{ runner.arch }}",
+    );
+    assert.deepEqual(compiler[0].with.path.trim().split("\n"), [
+      "tmp/blood-toolchain/*.tar.gz",
+      "tmp/blood-toolchain/*.zip",
+    ]);
   }
 });
 
@@ -846,7 +914,9 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
   assert.equal(stable.blood_helpers, undefined);
   assert.deepEqual([stable.cli.with.release, stable.cli.with.cli_only], [true, true]);
   for (const job of [stable.build, stable.server_artifact]) assert(job.needs.includes("cli"));
-  const cacheStep = build.steps.find((step) => step.uses?.startsWith("actions/cache@"));
+  const cacheStep = build.steps.find(
+    (step) => step.uses?.startsWith("actions/cache@") && step.with.path === "tmp/blood-deps",
+  );
   assert.match(cacheStep.with.key, /inputs\.cli_only/u);
   assert.doesNotMatch(cacheStep.with.key, /\*release\.py/u);
   const packages = [

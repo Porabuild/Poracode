@@ -16,36 +16,10 @@ runs:
       shell: bash
       run: |
         node -e "require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + require('./package.json').devDependencies.bun + '\n')"
-    # Defender's real-time scan of every written file made Windows jobs several
-    # times slower than Linux (npm installs and the cache restore below). On these
-    # single-use hosted runners, exclude the workspace, temp folders and package
-    # and toolchain caches; scanning stays on everywhere else.
-    - name: Exclude build folders from Defender scanning (Windows)
+    - uses: ./.github/actions/windows-defender-exclusions
       if: runner.os == 'Windows'
-      shell: pwsh
-      run: |
-        $npmCache = (& npm config get cache).Trim()
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($npmCache)) {
-          throw "Could not locate the npm download cache"
-        }
-        $paths = @(
-          $env:GITHUB_WORKSPACE,
-          $env:RUNNER_TEMP,
-          $env:RUNNER_TOOL_CACHE,
-          $env:TEMP,
-          (Join-Path $env:LOCALAPPDATA 'Temp'),
-          $npmCache,
-          (Join-Path $env:LOCALAPPDATA 'electron'),
-          (Join-Path $env:LOCALAPPDATA 'electron-builder'),
-          (Join-Path $env:USERPROFILE '.bun'),
-          (Join-Path $env:USERPROFILE '.cargo')
-        ) | Where-Object { $_ }
-        try {
-          Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
-          Write-Host "Defender exclusions: $($paths -join ', ')"
-        } catch {
-          Write-Host "::warning::Could not add Defender exclusions: $($_.Exception.Message)"
-        }
+      with:
+        node-caches: "true"
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: github.ref == 'refs/heads/master'
       with:

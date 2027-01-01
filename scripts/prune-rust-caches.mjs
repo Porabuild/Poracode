@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 // Swatinem/rust-cache v2.9.3 ends each key with environment and dependency
 // hashes. Only the latter may differ within one restore prefix and cache version.
 const rustKey =
-  /^(server-fast-ci-server-host|v0-rust-release-host|web-build-ci-typecheck|test-helpers-ci-test_native_helpers|git-helper-ci-git_helper|host-services-ci-host_services|rust-helper-ci-rust_helper|v0-rust-mcp_relay)-(Linux|Darwin|Windows_NT)-(x64|arm64)-[a-f0-9]{8}-[a-f0-9]{8}$/u;
+  /^(blood-v1-helpers|blood-v1-windows_helpers|blood-writer-v1-blood-writer|server-fast-ci-server-host|v0-rust-release-host|web-build-ci-typecheck|test-helpers-ci-test_native_helpers|git-helper-ci-git_helper|host-services-ci-host_services|rust-helper-ci-rust_helper|v0-rust-mcp_relay)-(Linux|Darwin|Windows_NT)-(x64|arm64)-[a-f0-9]{8}-[a-f0-9]{8}$/u;
 
 export function supersededRustCaches(caches) {
   const groups = new Map();

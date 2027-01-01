@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT / "blood-helpers"
 NATIVE = ROOT / "native"
 CACHE = ROOT / "tmp/blood-deps"
-TARGET = NATIVE / "target/blood-deps"
+TARGET = NATIVE / "target-blood-deps"
 CPU = {"x86_64": "x86_64", "amd64": "x86_64", "arm64": "aarch64", "aarch64": "aarch64"}[platform.machine().lower()]
 VERSION = "0.0.28"
 TOOLCHAINS = {
@@ -209,7 +209,7 @@ def verify_cli():
         env["BLOOD_MUSL_PREFIX"] = str(linux_prefix(cli_only=True))
     # The MCP relay turns on `preserve_order` of serde_json, as the host does for the released CLI.
     # A target folder of its own holds exactly one copy of each library.
-    target = TARGET.with_name("blood-cli")
+    target = TARGET.with_name("target-blood-cli")
     env |= dict(CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
     group = ("--locked", "--profile", "ci-release", "--target", triple, "-p", "poracode-cli", "-p", "poracode-mcp-relay")
     run("cargo", "build", *group, cwd=NATIVE, **env)
@@ -336,7 +336,7 @@ def verify_hostd():
         "linux": (CPU + "-unknown-linux-musl", {f"CC_{CPU}_unknown_linux_musl": "musl-gcc"}),
         "win32": ("x86_64-pc-windows-msvc", {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+crt-static"}),
     }[sys.platform]
-    target = TARGET.with_name("blood-hostd")
+    target = TARGET.with_name("target-blood-hostd")
     env |= dict(CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
     run("cargo", "build", "--locked", "--profile", "ci-release", "--target", triple, "-p", "poracode-hostd", cwd=NATIVE, **env)
     ext = ".exe" if os.name == "nt" else ""
@@ -369,8 +369,8 @@ def build_cli():
     run(sys.executable, "scripts/macos_universal.py", "--cli")
 
 
-def verify_hostdb(*, parallel=False, shard=None):
-    """Compare the storage writer that was just built with the Rust one of this system."""
+def build_hostdb_reference(*, stage_sources=False):
+    """Build the same reference for the Windows producer and the comparison jobs."""
     triple, env = {
         "darwin": ("aarch64-apple-darwin", {"MACOSX_DEPLOYMENT_TARGET": "15.0"}),
         # The error texts of musl differ from the ones of glibc, and the Blood program uses musl.
@@ -381,20 +381,36 @@ def verify_hostdb(*, parallel=False, shard=None):
         # The system drive of the hosted machines is several times slower than this folder.
         env |= dict.fromkeys(("TEMP", "TMP"), os.environ["RUNNER_TEMP"])
     # A target folder of its own holds exactly one copy of each library.
-    target = TARGET.with_name("blood-hostdb")
+    target = TARGET.with_name("target-blood-hostdb")
     env |= dict(CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
-    run("cargo", "build", "--locked", "--profile", "ci-release", "--target", triple, "-p", "poracode-hostdb-writer", cwd=NATIVE, **env)
-    env["RUST_BIN_DIR"] = str(target / triple / "ci-release")
+
+    def writer():
+        run("cargo", "build", "--locked", "--profile", "ci-release", "--target", triple,
+            "-p", "poracode-hostdb-writer", cwd=NATIVE, **env)
+
+    if stage_sources:
+        # sqlite_deps.py takes SQLite from this writer build. Its zlib C sources
+        # belong to a different crate, so unpack the locked dependency graph too.
+        def sources():
+            sp.run(["cargo", "metadata", "--locked", "--format-version=1"], cwd=NATIVE,
+                   env={**os.environ, **env}, stdout=sp.DEVNULL, check=True)
+
+        together({"Rust writer": writer, "unpack locked sources": sources})
+    else:
+        writer()
+    return dict(env, RUST_BIN_DIR=str(target / triple / "ci-release"))
+
+
+def verify_hostdb(*, parallel=False, shard=None):
+    """Compare the storage writer that was just built with the Rust one of this system."""
+    env = build_hostdb_reference()
     with linux_linker() if sys.platform == "linux" else contextlib.nullcontext() as linker:
         env["BLOOD_CC"] = linker or shutil.which("clang") or "clang"
         driver = (sys.executable, "scripts/ci_writer.py")
         if shard is not None:
             run(*driver, ROOT / "tmp/writer-results", "--group", str(shard), **env)
         elif parallel:
-            with tempfile.TemporaryDirectory(prefix="writer-results-") as reports:
-                together({f"writer-{i}": lambda i=i: run(*driver, reports, "--group", str(i), **env)
-                          for i in range(3 if os.name == "nt" else 2)})
-                run(*driver, reports, **env)
+            run(*driver, "--parallel", **env)
         else:
             run(sys.executable, "scripts/verify_hostdb_writer.py", **env)
         if shard in (None, 0):
@@ -424,13 +440,12 @@ def windows_deps():
 
 def build(*, prepared_writer=False, compare=False):
     if sys.platform == "darwin":
-        # UPSTREAM(blood/macos-deployment-floor): match the minimum that Blood writes.
-        os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
         native = cargo("aarch64-apple-darwin", "git-helper", "execd")
-        intel = cargo("x86_64-apple-darwin", "credstore", "usage-scanner", "relay", "git-helper", "mcp-relay", "execd",
-                      "hook", "chrome-native-host", "hostdb-writer", "cli")
         run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native))
+
         def finish():
+            intel = cargo("x86_64-apple-darwin", "credstore", "usage-scanner", "relay", "git-helper", "mcp-relay",
+                          "execd", "hook", "chrome-native-host", "hostdb-writer", "cli")
             run(sys.executable, "scripts/macos_universal.py", intel)
             build_hostd(native=native, intel=intel)
     elif sys.platform == "linux":
@@ -439,6 +454,7 @@ def build(*, prepared_writer=False, compare=False):
         with linux_linker() as clang:
             run(sys.executable, "scripts/build.py", "--linux-musl-prefix", prefix, RUST_BIN_DIR=str(native),
                 BLOOD_CC=clang, BLOOD_MUSL_CC="clang")
+
         def finish():
             build_hostd(musl_prefix=prefix)
     else:
@@ -447,7 +463,6 @@ def build(*, prepared_writer=False, compare=False):
         selected = []
         if prepared_writer:
             # The exact PE image already being exercised by the three Windows shards.
-            sys.path.insert(0, str(WORKSPACE / "scripts"))
             from lab import supported
             selected = [h for h in supported() if h != "hostdb-writer"]
             if not (WORKSPACE / "bin/poracode-hostdb-writer.exe").is_file():
@@ -478,8 +493,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument("--cli", action="store_true", help="Build only the CLI")
-    parser.add_argument("--parallel", action="store_true", help="Run independent writer groups concurrently")
-    parser.add_argument("--writer-shard", type=int, choices=range(3))
+    writer_mode = parser.add_mutually_exclusive_group()
+    writer_mode.add_argument("--parallel", action="store_true", help="Run independent writer groups concurrently")
+    writer_mode.add_argument("--writer-shard", type=int)
     parser.add_argument("--windows-writer", action="store_true", help="Build the Windows writer shared by the CI jobs")
     parser.add_argument("--computer-use", nargs=argparse.REMAINDER, help="Run computer-use qualification alongside the build")
     parser.add_argument("--qualify", action="store_true", help="Compare helpers as they become available in CI")
@@ -501,6 +517,8 @@ if __name__ == "__main__":
         parser.error("--qualify requires a full install")
     if os.name == "nt":
         prefer_msvc_linker()
+        if args.qualify:
+            sys.path.insert(0, str(WORKSPACE / "scripts"))
     if args.verify_staged:
         run("cargo", "test", "--locked", "--profile", "ci-release", "-p", "poracode-hello", "--lib",
             "backend::tests::staged_bundle_matches_host_contract", "--", "--ignored", "--exact", cwd=NATIVE)
@@ -517,10 +535,14 @@ if __name__ == "__main__":
         # A developer machine without the compiler gets the same pinned one as CI.
         known = os.environ.get("BLOOD") or shutil.which("blood") or (Path.home() / ".blood/bin/blood").is_file() or (ROOT / "tmp/blood-toolchain").is_dir()
         compiler(args.install or (args.cli and not known))
+        if sys.platform == "darwin" and not args.cli:
+            # UPSTREAM(blood/macos-deployment-floor): set once before starting workers.
+            os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
         if args.cli:
             build_cli()
         elif args.windows_writer:
-            run(sys.executable, "scripts/build.py", "hostdb-writer", RUST_BIN_DIR=str(windows_deps()),
+            env = build_hostdb_reference(stage_sources=True)
+            run(sys.executable, "scripts/build.py", "hostdb-writer", RUST_BIN_DIR=env["RUST_BIN_DIR"],
                 BLOOD_CC=shutil.which("clang.exe") or "clang.exe")
         elif args.computer_use is not None:
             # stage.py has a private workspace and Cargo target and publishes only
