@@ -21,6 +21,7 @@ import { terminateChildProcessTree } from "@/shared/processTree";
 import {
   defaultExecHello,
   frontendEnvironment,
+  inspectStagedBinary,
   probeBloodFrontendHello,
   spawnErrorToFallbackReason,
   verifyEnvOverrideBinary,
@@ -213,21 +214,7 @@ interface DesktopBloodFrontendConfig {
  * (never auto-relaunching Blood Frontend in a loop).
  */
 export class DesktopBloodFrontend {
-  private requested: FrontendRuntime;
-  get requestedFrontend() {
-    return this.requested;
-  }
-  private readonly verificationFailure: FrontendFallbackReason | undefined;
-  private readonly verificationDetail: string | undefined;
-  /** Called after the backend has loaded profile-scoped shell state, before
-   * choosing a window. An explicit environment selection always wins. */
-  restoreChoice(enabled: boolean) {
-    if (this.frontendEnvironmentOverride || this.launchAttempted || this.disposing) return;
-    this.requested = enabled ? "blood" : "electron";
-    this.fallbackReason = enabled ? this.verificationFailure : undefined;
-    this.fallbackDetail = enabled ? this.verificationDetail : undefined;
-    this.state = this.fallbackReason ? "fallback" : "idle";
-  }
+  readonly requestedFrontend: FrontendRuntime;
   readonly frontendEnvironmentOverride: boolean;
   readonly frontendAvailable: boolean;
   readonly frontendVersion: string | undefined;
@@ -269,14 +256,12 @@ export class DesktopBloodFrontend {
   private cancelPendingLaunch: (() => void) | null = null;
 
   constructor(config: DesktopBloodFrontendConfig) {
-    this.requested = config.requestedFrontend;
-    this.verificationFailure = config.initialFallbackReason;
-    this.verificationDetail = config.initialFallbackDetail;
+    this.requestedFrontend = config.requestedFrontend;
     this.frontendEnvironmentOverride = config.frontendEnvironmentOverride;
     this.frontendAvailable = config.frontendAvailable;
     this.binaryPath = config.binaryPath;
     this.frontendVersion = config.frontendVersion;
-    if (this.requested === "blood") {
+    if (this.requestedFrontend === "blood") {
       this.fallbackReason = config.initialFallbackReason;
       this.fallbackDetail = config.initialFallbackDetail;
     }
@@ -781,6 +766,32 @@ export class DesktopBloodFrontend {
   }
 }
 
+export function frontendOverride(
+  env: NodeJS.ProcessEnv = process.env,
+): FrontendRuntime | undefined {
+  const value = env.PORACODE_FRONTEND;
+  return value === "electron" || value === "blood" ? value : undefined;
+}
+
+export function electronFrontendStatus(
+  resourcesDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): BloodFrontendRuntimeStatus {
+  const override = env.PORACODE_BLOOD_FRONTEND_BIN?.trim();
+  const installed = override
+    ? verifyEnvOverrideBinary(override)
+    : inspectStagedBinary(resourcesDir, process.platform, process.arch);
+  return {
+    activeFrontend: "electron",
+    requestedFrontend: "electron",
+    frontendEnvironmentOverride: frontendOverride(env) !== undefined,
+    frontendAvailable: installed.ok,
+    ...(installed.ok && installed.manifestVersion
+      ? { frontendVersion: installed.manifestVersion }
+      : {}),
+  };
+}
+
 export async function resolveDesktopBloodFrontend(
   options: ResolveDesktopBloodFrontendOptions,
 ): Promise<DesktopBloodFrontend> {
@@ -790,13 +801,10 @@ export async function resolveDesktopBloodFrontend(
   const helloTimeoutMs = options.helloTimeoutMs ?? BLOOD_FRONTEND_HELLO_TIMEOUT_MS;
   const execHello = options.execHello ?? defaultExecHello;
 
-  const envFrontend = env.PORACODE_FRONTEND;
-  const frontendEnvironmentOverride = envFrontend === "electron" || envFrontend === "blood";
-  const requestedFrontend: FrontendRuntime = frontendEnvironmentOverride
-    ? envFrontend
-    : options.savedBloodFrontend
-      ? "blood"
-      : "electron";
+  const envFrontend = frontendOverride(env);
+  const frontendEnvironmentOverride = envFrontend !== undefined;
+  const requestedFrontend: FrontendRuntime =
+    envFrontend ?? (options.savedBloodFrontend ? "blood" : "electron");
 
   const baseConfig = {
     requestedFrontend,
@@ -808,8 +816,6 @@ export async function resolveDesktopBloodFrontend(
     spawnProcess: options.spawnProcess ?? spawn,
     now: options.now ?? Date.now,
   };
-
-  // An installed but invalid frontend must never enable the switch.
 
   const envBin = env.PORACODE_BLOOD_FRONTEND_BIN?.trim();
   const located = envBin

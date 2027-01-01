@@ -1,3 +1,4 @@
+import { frontendOverride } from "../backend/desktopBloodFrontend";
 import { mkdir } from "node:fs/promises";
 import { closeLocalPort, listLocalPorts } from "@/shared/host/localPorts";
 import {
@@ -90,10 +91,7 @@ interface CreateLocalIpcHandlersOptions {
   lockedComputerUse?(): LockedComputerUseController | null;
   /** Desktop-owned Blood Frontend runtime projection merged into shared settings reads. */
   frontendPreference?: import("../backend/desktopFrontendPreference").DesktopFrontendPreference;
-  getBloodFrontendStatus?():
-    | BloodFrontendRuntimeStatus
-    | null
-    | Promise<BloodFrontendRuntimeStatus | null>;
+  getBloodFrontendStatus?(): BloodFrontendRuntimeStatus | null;
   /** Title bar height (px) passed to setTitleBarOverlay on Windows and Linux. */
   windowChromeHeight?: number;
 }
@@ -314,7 +312,7 @@ export function createLocalIpcHandlers(
     },
     getSharedSettings: async () => {
       const settings = await callService("getSharedSettings", {});
-      const frontendStatus = await options.getBloodFrontendStatus?.();
+      const frontendStatus = options.getBloodFrontendStatus?.();
       const experimentalRuntime = mergeBloodFrontendRuntime(
         settings.experimentalRuntime,
         frontendStatus,
@@ -335,7 +333,7 @@ export function createLocalIpcHandlers(
           (edit) => edit.subject.kind === "field" && edit.subject.field === "bloodFrontend",
         )
       ) {
-        if ((await options.getBloodFrontendStatus?.())?.frontendEnvironmentOverride)
+        if (frontendOverride(process.env))
           throw new Error("Desktop frontend selection is controlled by the environment.");
         return options.frontendPreference.mutate(
           payload,

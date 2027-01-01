@@ -125,3 +125,42 @@ it("never uses a staged Blood host as the native plan verifier or fallback", () 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.each(["rust", "blood"])(
+  "canonicalizes a lowercase %s override from a copied Windows environment",
+  (backend) => {
+    const env: NodeJS.ProcessEnv = {
+      poracode_helper_backend: backend,
+      poracode_execd_path: "stale",
+    };
+    applyBloodPlanEnv(env, "host", undefined, undefined);
+    expect(env).toEqual({ PORACODE_HELPER_BACKEND: backend });
+  },
+);
+
+it("retains a lowercase pinned-service flag and gives it precedence over Blood", () => {
+  const env: NodeJS.ProcessEnv = {
+    poracode_helper_backend: "blood",
+    poracode_pinned_service_v2: "1",
+  };
+  applyBloodPlanEnv(env, "cli", undefined, undefined);
+  expect(env).toEqual({ PORACODE_HELPER_BACKEND: "rust", PORACODE_PINNED_SERVICE_V2: "1" });
+});
+
+it.each(["host", "cli"] as const)(
+  "removes inherited Blood paths on an unpinned %s launch",
+  (target) => {
+    const env: NodeJS.ProcessEnv = {
+      poracode_execd_bin: "/dev/execd",
+      PORACODE_EXECD_PATH: "/resources/blood-helpers/execd/one",
+      poracode_cli_bin: "C:\\Resources\\BLOOD-HELPERS\\cli\\two.exe",
+      PORACODE_COMPUTER_USE_HELPER_ROOT: "/resources/blood-helpers/computer-use-helper",
+      PORACODE_HOSTD_BIN: "/dev/hostd",
+    };
+    applyBloodPlanEnv(env, target, undefined, undefined);
+    expect(env).toEqual({
+      poracode_execd_bin: "/dev/execd",
+      ...(target === "cli" ? { PORACODE_HOSTD_BIN: "/dev/hostd" } : {}),
+    });
+  },
+);

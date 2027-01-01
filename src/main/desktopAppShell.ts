@@ -24,10 +24,6 @@ import { shouldStartMinimized, syncWindowsStartupRegistration } from "./startupS
 import { shouldPreventScreenLock, shouldPreventSystemSleep } from "./sleepPolicy";
 import { safeStorageHealth } from "./safeStorageHealth";
 import { resolveDesktopHelpers, type DesktopHelperBackend } from "./backend/desktopHelperBackend";
-import {
-  resolveDesktopBloodFrontend,
-  type DesktopBloodFrontend,
-} from "./backend/desktopBloodFrontend";
 import { transformNativeCredentialKey } from "./backend/nativeCredentialCodec";
 import { desktopApp, isDev, requirePoracodePaths } from "./desktopAppState";
 import type { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
@@ -211,7 +207,6 @@ export interface DesktopNativeShellBootstrap {
   readonly jobObjectReady: Promise<void>;
   readonly secretStorageKey: string;
   readonly helperBackend: DesktopHelperBackend;
-  readonly bloodFrontendReady: Promise<DesktopBloodFrontend>;
   readonly dirs: DesktopResourceDirs;
 }
 
@@ -484,13 +479,6 @@ export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBoo
   }
   const dirs = resolveDesktopResourceDirs();
   const resourcesRoot = bundledOrResourcesDir("");
-  // Hashing and probing an optional UI must not delay custody or host startup.
-  const bloodFrontendReady = resolveDesktopBloodFrontend({
-    resourcesDir: resourcesRoot,
-    savedBloodFrontend: initialSettings.bloodFrontend,
-  });
-  // Observe a failure even if startup exits before the controller is consumed.
-  void bloodFrontendReady.catch(() => undefined);
   helperBackend = await resolveDesktopHelpers(
     dirs.backendHostPath,
     resourcesRoot,
@@ -510,6 +498,5 @@ export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBoo
     secretStorageKey,
     dirs,
     helperBackend,
-    bloodFrontendReady,
   };
 }

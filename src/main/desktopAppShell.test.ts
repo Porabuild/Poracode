@@ -419,16 +419,15 @@ describe("desktopAppShell committed settings cache", () => {
     },
   );
 
-  it("unlocks the shell without waiting for the optional frontend probe", async () => {
+  it("unlocks the shell without starting the optional frontend probe", async () => {
     const dataRoot = promotedFreshRoot();
     const frontend = await import("./backend/desktopBloodFrontend");
-    const probe = Promise.withResolvers<InstanceType<typeof frontend.DesktopBloodFrontend>>();
-    const spy = vi.spyOn(frontend, "resolveDesktopBloodFrontend").mockReturnValue(probe.promise);
+    const spy = vi.spyOn(frontend, "resolveDesktopBloodFrontend");
     try {
       hoisted.tryResolveCredStoreBinary.mockReturnValue("/fake/poracode-credstore");
       hoisted.credStoreStatus.mockResolvedValue({ available: true, backend: "macos-keychain" });
-      const shell = await (await loadShell()).prepareDesktopNativeShell();
-      expect(shell.bloodFrontendReady).toBe(probe.promise);
+      await (await loadShell()).prepareDesktopNativeShell();
+      expect(spy).not.toHaveBeenCalled();
       expect(hoisted.getOwnedSecretStorageKey).toHaveBeenCalledOnce();
     } finally {
       spy.mockRestore();

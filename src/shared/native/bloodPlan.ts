@@ -3,6 +3,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, sep, resolve } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { isBloodHelperPath } from "./launchEnvironment";
 import {
   experimentalRuntimeSchema,
   type ExperimentalRuntime,
@@ -163,6 +164,12 @@ const cliOverrides = {
   PORACODE_CHROME_NATIVE_HOST_BIN: "chrome-native-host",
 } as const;
 
+// Spreading process.env loses Windows' case-insensitive lookup.
+function launchValue(env: NodeJS.ProcessEnv, name: string) {
+  const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === name);
+  return env[name] ?? (key ? env[key] : undefined);
+}
+
 // Node sorts environment keys on Windows and keeps the first spelling.
 // CLI discovery overrides must never reach hostd's terminal descendants.
 export function applyBloodPlanEnv(
@@ -172,27 +179,32 @@ export function applyBloodPlanEnv(
   plan: BloodPlan | undefined,
   desktop?: { requested: HelperBackend; override: boolean },
 ) {
-  const pinned = env.PORACODE_PINNED_SERVICE_V2 === "1";
-  let forced = env.PORACODE_HELPER_BACKEND;
+  const service = launchValue(env, "PORACODE_PINNED_SERVICE_V2");
+  const pinned = service === "1";
+  const backend = launchValue(env, "PORACODE_HELPER_BACKEND");
+  let forced = backend;
   if (desktop) forced = desktop.override ? desktop.requested : undefined;
   if (pinned) forced = "rust";
-  const pin =
-    !!plan || forced === "rust" || forced === "blood" || env.PORACODE_HELPER_BACKEND === "rust";
+  const pin = !!plan || forced === "rust" || forced === "blood" || backend === "rust";
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
+    const cliPath =
+      Object.hasOwn(cliOverrides, name) || name === "PORACODE_COMPUTER_USE_HELPER_ROOT";
+    const helperPath = cliPath || Object.hasOwn(hostOverrides, name);
     if (
       [
+        "PORACODE_PINNED_SERVICE_V2",
         "PORACODE_HELPER_FALLBACK",
         "PORACODE_HELPER_RESOURCES",
         "PORACODE_DESKTOP_HELPER_BACKEND",
         "PORACODE_HELPER_BACKEND",
       ].includes(name) ||
-      ((target === "host" || pin) &&
-        (Object.hasOwn(cliOverrides, name) || name === "PORACODE_COMPUTER_USE_HELPER_ROOT")) ||
-      (pin && Object.hasOwn(hostOverrides, name))
+      (target === "host" && cliPath) ||
+      (helperPath && (pin || isBloodHelperPath(env[key])))
     )
       delete env[key];
   }
+  if (service !== undefined) env.PORACODE_PINNED_SERVICE_V2 = service;
   if (forced === "rust" || forced === "blood") env.PORACODE_HELPER_BACKEND = forced;
   if (desktop) env.PORACODE_DESKTOP_HELPER_BACKEND = pinned ? "rust" : desktop.requested;
   if (resources && (pin || desktop)) env.PORACODE_HELPER_RESOURCES = resources;

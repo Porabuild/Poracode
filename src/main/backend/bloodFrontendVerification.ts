@@ -242,11 +242,15 @@ function verifyStagedAssets(root: string): BinaryLocationFailure | null {
   return null;
 }
 
-export async function verifyStagedBinary(
+// The desktop can report installation without hashing a large binary,
+// walking the asset tree or executing an unselected frontend.
+export function inspectStagedBinary(
   resourcesDir: string,
   platform: NodeJS.Platform,
   arch: string,
-): Promise<BinaryLocationResult> {
+):
+  | BinaryLocationFailure
+  | (BinaryLocationSuccess & { root: string; selectedTarget: string; sha256: string }) {
   const root = resolve(resourcesDir, "blood-frontend");
   let rootStat: ReturnType<typeof lstatSync>;
   try {
@@ -400,6 +404,24 @@ export async function verifyStagedBinary(
   const permissionError = executableError(binaryPath);
   if (permissionError) return permissionError;
 
+  return {
+    ok: true,
+    binaryPath,
+    root,
+    selectedTarget,
+    sha256: artifact.sha256,
+    manifestVersion: manifest.frontendVersion,
+  };
+}
+
+export async function verifyStagedBinary(
+  resourcesDir: string,
+  platform: NodeJS.Platform,
+  arch: string,
+): Promise<BinaryLocationResult> {
+  const located = inspectStagedBinary(resourcesDir, platform, arch);
+  if (!located.ok) return located;
+  const { root, selectedTarget, binaryPath, sha256 } = located;
   let actualSha256: string;
   try {
     actualSha256 = await sha256File(binaryPath);
@@ -410,7 +432,7 @@ export async function verifyStagedBinary(
       detail: `Failed to read Blood Frontend binary for ${selectedTarget}.`,
     };
   }
-  if (actualSha256 !== artifact.sha256) {
+  if (actualSha256 !== sha256) {
     return {
       ok: false,
       reason: "invalid",
@@ -423,7 +445,11 @@ export async function verifyStagedBinary(
     return assetsError;
   }
 
-  return { ok: true, binaryPath, manifestVersion: manifest.frontendVersion };
+  return {
+    ok: true,
+    binaryPath,
+    ...(located.manifestVersion ? { manifestVersion: located.manifestVersion } : {}),
+  };
 }
 
 export async function probeBloodFrontendHello(

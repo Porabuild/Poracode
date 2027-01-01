@@ -138,9 +138,14 @@ describe("releaseProgram", () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
-  it.each(["rust", "blood"] as const)(
-    "pins %s and preserves user credentials for the CLI",
-    async (backend) => {
+  it.each([
+    ["rust", "cli"],
+    ["blood", "cli"],
+    ["rust", "host"],
+    ["blood", "host"],
+  ] as const)(
+    "pins %s and preserves credentials for the %s environment",
+    async (backend, target) => {
       const program = file("bin", process.platform === "win32" ? "poracode.exe" : "poracode");
       const keep = {
         OPENAI_API_KEY: "provider",
@@ -160,6 +165,7 @@ describe("releaseProgram", () => {
       vi.stubEnv("poracode_cli_bin", "old");
       vi.stubEnv("poracode_hook_bin", "old");
       vi.stubEnv("poracode_pairing_token", "private-marker");
+      vi.stubEnv("PORACODE_HOOK_SECRET", "private-marker");
       const paths = {
         cli: "blood/cli",
         hostd: "blood/hostd",
@@ -173,18 +179,21 @@ describe("releaseProgram", () => {
         relay: "relay",
       };
       const verify = vi.spyOn(selection, "verifiedBloodPlan").mockResolvedValue({ paths });
-      const result = await releaseProgram(join(release, "profile"), join(release, "lib"));
+      const result = await releaseProgram(target, join(release, "profile"), join(release, "lib"));
       expect(result.env).toMatchObject(keep);
       expect(result.env.PORACODE_HELPER_FALLBACK).toBeUndefined();
       expect(result.env.poracode_helper_fallback).toBeUndefined();
       expect(result.env.poracode_cli_bin).toBeUndefined();
       expect(result.env.poracode_pairing_token).toBeUndefined();
+      expect(result.env.PORACODE_HOOK_SECRET).toBeUndefined();
       const selected = backend === "blood" ? paths : undefined;
       expect(verify).toHaveBeenCalledTimes(selected ? 1 : 0);
       expect(result.path).toBe(selected?.cli ?? program);
-      expect(result.env.PORACODE_HOSTD_BIN).toBe(selected?.hostd);
-      expect(result.env.PORACODE_CLI_BIN).toBe(selected?.cli);
-      expect(result.env.PORACODE_HOOK_BIN).toBe(selected?.hook);
+      expect(result.env.PORACODE_EXECD_BIN).toBe(selected?.execd);
+      const doctor = target === "cli" ? selected : undefined;
+      expect(result.env.PORACODE_HOSTD_BIN).toBe(doctor?.hostd);
+      expect(result.env.PORACODE_CLI_BIN).toBe(doctor?.cli);
+      expect(result.env.PORACODE_HOOK_BIN).toBe(doctor?.hook);
       expect(result.env.poracode_hook_bin).toBeUndefined();
     },
   );

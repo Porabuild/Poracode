@@ -1593,6 +1593,7 @@ describe("BackendHostClient", () => {
     "PORACODE_HOSTD_RELAY_ORIGIN_SECRET",
     "PORACODE_HOSTD_RELAY_SECRET",
     "poracode_hostd_hook_secret",
+    "poracode_hook_secret",
     "PORACODE_BROWSER_MCP_TOKEN",
     "PORACODE_DEVICE_WORKSPACE_AGENT_KEY",
     "PORACODE_ATTACH_URL",

@@ -16,7 +16,7 @@ export function launchEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
 // Host and CLI processes need operator configuration and provider credentials.
 // Only discard private channels inherited from the launching instance.
 const privateHostKeys =
-  /^PORACODE_(?:HOSTD_(?:FRAMED_IPC_TOKEN|SUPERVISOR_FRAMED_TOKEN|HOOK_SECRET|RELAY_(?:ORIGIN_)?SECRET)|ATTACH_URL|PAIRING_(?:URL|TOKEN)|DEVICE_WORKSPACE_AGENT_KEY|(?:.*_)?MCP_TOKEN|(?:.*_)?NONCE)$/iu;
+  /^PORACODE_(?:HOOK_SECRET|HOSTD_(?:FRAMED_IPC_TOKEN|SUPERVISOR_FRAMED_TOKEN|HOOK_SECRET|RELAY_(?:ORIGIN_)?SECRET)|ATTACH_URL|PAIRING_(?:URL|TOKEN)|DEVICE_WORKSPACE_AGENT_KEY|(?:.*_)?MCP_TOKEN|(?:.*_)?NONCE)$/iu;
 
 export function hostLaunchEnvironment(
   source: NodeJS.ProcessEnv,

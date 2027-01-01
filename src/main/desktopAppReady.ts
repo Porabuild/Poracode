@@ -53,9 +53,12 @@ import {
   registerDesktopAppLifecycle,
 } from "./desktopAppLifecycle";
 import { captureMainException } from "./diagnostics/sentry";
-import type {
-  DesktopBloodFrontend,
-  LaunchBloodFrontendOptions,
+import {
+  type DesktopBloodFrontend,
+  type LaunchBloodFrontendOptions,
+  electronFrontendStatus,
+  frontendOverride,
+  resolveDesktopBloodFrontend,
 } from "./backend/desktopBloodFrontend";
 import type { ManagedLoopbackBootstrap } from "@/shared/managedLoopback";
 import { safeStorageHealth } from "./safeStorageHealth";
@@ -301,23 +304,25 @@ export async function startDesktopApp(): Promise<void> {
     backend.shellState,
     shell.initialSettings.bloodFrontend,
   );
-  const savedFrontend = frontendPreference.enabled;
-  const bloodFrontendReady = shell.bloodFrontendReady.then((frontend) => {
-    frontend.restoreChoice(savedFrontend);
-    return frontend;
-  });
-  void bloodFrontendReady.catch(() => undefined);
+  const savedBloodFrontend = frontendPreference.enabled;
+  const resourcesDir = shell.helperBackend.resources;
+  const requested = frontendOverride() ?? (savedBloodFrontend ? "blood" : "electron");
 
   // Seam 4: host services — the SAME composition the standalone server runs,
   // plus the native-shell browser panel and computer-use overlay.
-  const hostShell = await createDesktopHostServices({
-    paths: shell.paths,
-    dirs,
-    shellState: backend.shellState,
-    backendHost,
-    helperBackend: shell.helperBackend,
-    computerUseAvailable,
-  });
+  const [hostShell, bloodFrontend] = await Promise.all([
+    createDesktopHostServices({
+      paths: shell.paths,
+      dirs,
+      shellState: backend.shellState,
+      backendHost,
+      helperBackend: shell.helperBackend,
+      computerUseAvailable,
+    }),
+    requested === "blood"
+      ? resolveDesktopBloodFrontend({ resourcesDir, savedBloodFrontend })
+      : null,
+  ]);
   browserControl = hostShell.browser;
 
   desktopApp.quickComposerShortcutManager = new QuickComposerShortcutManager(
@@ -355,8 +360,10 @@ export async function startDesktopApp(): Promise<void> {
     createQuickComposerLifecycleHost((showOnReady) => ensureMainWindow(showOnReady)),
   );
 
+  let installed: ReturnType<typeof electronFrontendStatus> | undefined;
   registerDesktopIpc({
-    bloodFrontendReady,
+    getBloodFrontendStatus: () =>
+      bloodFrontend?.status() ?? (installed ??= electronFrontendStatus(resourcesDir)),
     frontendPreference,
     backendHost,
     autoUpdater,
@@ -385,10 +392,6 @@ export async function startDesktopApp(): Promise<void> {
     }
   };
 
-  const requested =
-    process.env.PORACODE_FRONTEND === "blood" ||
-    (savedFrontend && process.env.PORACODE_FRONTEND !== "electron");
-  const bloodFrontend = requested ? await bloodFrontendReady : null;
   if (desktopApp.isQuitting) {
     await bloodFrontend?.dispose();
     return;

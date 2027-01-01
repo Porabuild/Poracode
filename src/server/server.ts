@@ -115,7 +115,7 @@ export function resolveReleaseProgram(
   ].find((path) => existsSync(path));
 }
 
-export async function releaseProgram(baseDir?: string, libDir = __dirname) {
+export async function releaseProgram(target: "cli" | "host", baseDir?: string, libDir = __dirname) {
   const path = resolveReleaseProgram(libDir);
   if (path === undefined)
     throw new Error(
@@ -134,7 +134,7 @@ export async function releaseProgram(baseDir?: string, libDir = __dirname) {
     bloodRequested(resolveHostRootPaths(baseDir ? resolve(baseDir) : profileNamespace()).dataRoot)
       ? await verifiedBloodPlan(verifier, resources)
       : undefined;
-  applyBloodPlanEnv(env, "cli", resources, plan);
+  applyBloodPlanEnv(env, target, resources, plan);
   return { path: plan?.paths?.cli ?? path, env };
 }
 
@@ -147,7 +147,7 @@ export function releaseMigrations() {
 }
 
 async function printDoctorReport(baseDir?: string) {
-  const { path, env } = await releaseProgram(baseDir);
+  const { path, env } = await releaseProgram("cli", baseDir);
   const run = spawnSync(path, ["doctor", "--json"], {
     env,
     encoding: "utf8",
@@ -161,7 +161,8 @@ async function printDoctorReport(baseDir?: string) {
 }
 
 async function runProgram(args: readonly string[], baseDir?: string) {
-  const { path: program, env } = await releaseProgram(baseDir);
+  // Normal CLI commands can start hostd, whose terminals inherit these paths.
+  const { path: program, env } = await releaseProgram("host", baseDir);
   const child = spawn(program, args, { stdio: "inherit", env });
   // The terminal signals the whole group; a service manager only this process.
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;

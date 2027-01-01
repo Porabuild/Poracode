@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bloodFrontendBinaryName, type BloodFrontendTarget } from "@/shared/bloodFrontend";
 import {
   DesktopBloodFrontend,
+  electronFrontendStatus,
   resolveDesktopBloodFrontend,
   type BloodFrontendFallbackEvent,
   type HelloExecFn,
@@ -187,7 +188,28 @@ describe("resolveDesktopBloodFrontend discovery & validation", () => {
     expect(controller.status().frontendFallbackDetail).toMatch(/not present/i);
   });
 
-  it("does not offer a corrupt frontend even when saved is false", async () => {
+  it("reports installation synchronously on Electron without reading the full binary or assets", () => {
+    const dir = createTempDir("bf-installed-");
+    expect(electronFrontendStatus(dir, {}).frontendAvailable).toBe(false);
+    const { binaryPath, root } = stageBundle(dir, {
+      artifactOverrides: { sha256: "0".repeat(64) },
+    });
+    writeFileSync(join(root, "assets"), "invalid asset directory");
+    expect(electronFrontendStatus(dir, {})).toEqual({
+      frontendAvailable: true,
+      requestedFrontend: "electron",
+      activeFrontend: "electron",
+      frontendEnvironmentOverride: false,
+      frontendVersion: "0.4.0",
+    });
+    expect(
+      electronFrontendStatus(dir, { PORACODE_FRONTEND: "electron" }).frontendEnvironmentOverride,
+    ).toBe(true);
+    rmSync(binaryPath);
+    expect(electronFrontendStatus(dir, {}).frontendAvailable).toBe(false);
+  });
+
+  it("rejects a corrupt frontend on explicit verification even when saved is false", async () => {
     const resourcesDir = createTempDir("bf-probe-");
     stageBundle(resourcesDir, { artifactOverrides: { sha256: "0".repeat(64) } });
     const execHello = vi.fn<HelloExecFn>(validHelloReply());
