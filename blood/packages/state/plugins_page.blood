@@ -10,6 +10,9 @@ pub struct PluginsPage {
     pub location:str=""
     pub rows:Vec<protocol.PluginPackage>=[]
     pub matches:Vec<u64>=[]
+    pub groups:Vec<PluginGroup>=[]
+    pub category:str=""
+    pub shortcuts:Vec<u64>=[]
     pub query:str=""
     pub limit:u64=32
     pub generation:u64=0
@@ -28,10 +31,14 @@ pub fn PluginsPage.leave(mut page:PluginsPage,mut c:Connection) {
 pub fn PluginsPage.filter(mut page:PluginsPage,value:str) {
     page.query=value.clone()
     page.matches.clear()
+    page.groups.clear()
+    page.shortcuts.clear()
+    page.expanded=.None
     page.limit=32
     let needle=std.text.lower(value.trim())
     for i in 0..page.rows.len() {
         let row=page.rows[i]
+        if row.installed && page.shortcuts.len()<16 {page.shortcuts.push(i)}
         if page.installed_only && !row.installed {continue}
         if needle.is_empty() || std.text.lower("${row.name} ${row.title} ${row.description}").contains(needle) ||
             (row.skills.any {skill=>std.text.lower(skill).contains(needle)}) ||
@@ -39,10 +46,12 @@ pub fn PluginsPage.filter(mut page:PluginsPage,value:str) {
             page.matches.push(i)
         }
     }
+    page.group_plugins()
     page.market.matches.clear()
     if page.market.open {
         for i in 0..page.market.entries.len() {
             let item=page.market.entries[i]
+            if !page.market.source.is_empty() && item.catalog_id!=page.market.source {continue}
             if needle.is_empty() || std.text.lower("${item.catalog} ${item.name} ${item.description}").contains(needle) {
                 page.market.matches.push(i)
             }
@@ -97,15 +106,19 @@ pub fn PluginsPage.update(mut page:PluginsPage,mut c:Connection,project:str,loca
         let decoded:Option<Vec<protocol.PluginPackage>>=try protocol.plugin_packages(reply.data,platform,kind)
         let .Some(rows)=decoded else {return}
         page.rows=move rows
-        let query=page.query.clone()
-        page.filter(query)
+        // List cached catalog data alongside the local scan. Refreshing
+        // sources and inspecting packages still require the marketplace.
+        if !page.market.open && c.can_call("pluginCatalog") {page.open_market(mut c,false,false)}
         changed=true
         page.failed=false
     }
     if changed && !page.installed.is_empty() {
         let applied:Option<()>=try protocol.plugin_apply_settings(mut page.rows,page.installed)
         if applied.is_none() {page.failed=true}
-        if page.installed_only {let query=page.query.clone();page.filter(query)}
+        let detail=page.expanded
+        let query=page.query.clone()
+        page.filter(query)
+        if detail is .Some(i) && page.matches.contains(i) {page.expanded=detail}
     }
 }
 
@@ -113,4 +126,43 @@ pub fn PluginsPage.writable(page:PluginsPage,c:Connection,p:Preferences) -> bool
     page.owner is .Some(owner) && owner.matches(c) && c.phase==.Live && !c.awaiting_baseline() &&
         page.model==c.model_revision && page.read==0 && !page.failed && !page.installed.is_empty() &&
         c.permits("settings-write") && !p.pending
+}
+
+pub struct PluginGroup {
+    pub title:str
+    pub start:u64
+    pub count:u64
+}
+
+/// Order the matched indices, leaving the host scan and mutation targets intact.
+priv fn PluginsPage.group_plugins(mut page:PluginsPage) {
+    if page.installed_only {return}
+    let sorted:Vec<u64>=[]
+    let known=Set.new<u64>()
+    for (key,title) in [
+        ("developer-tools","Developer tools"),("productivity","Productivity"),("data-analytics","Data and databases")
+        ("monitoring","Monitoring"),("security","Security"),("design","Design and creativity"),("deployment","Deployment")
+        ("communication","Communication"),("learning-research","Learning and research"),("finance","Finance")
+        ("automation","Automation"),("testing","Testing"),("location","Location and maps"),("migration","Migration")
+        ("business-operations","Business and operations")
+    ] {
+        let start=sorted.len()
+        let count=0u64
+        for index in page.matches {
+            if page.rows[index].category!=key {continue}
+            count+=1
+            let _=known.insert(index)
+            if page.category.is_empty() || page.category==title {sorted.push(index)}
+        }
+        if count>0 {page.groups.push(PluginGroup {title:title.clone(),start,count})}
+    }
+    if known.len()<page.matches.len() {
+        page.groups.push(PluginGroup {title:"Other",start:sorted.len(),count:page.matches.len()-known.len()})
+        if page.category.is_empty() || page.category=="Other" {
+            for index in page.matches {
+                if !known.contains(index) {sorted.push(index)}
+            }
+        }
+    }
+    page.matches=move sorted
 }

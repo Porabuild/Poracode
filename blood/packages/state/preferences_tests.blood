@@ -88,3 +88,28 @@ test "appearance form rejects stale menus, out of range fonts and concurrent sub
     form.submit(mut prefs,mut c,before,1,20)
     assert !prefs.pending
 }
+
+test "desktop system edits are scoped, revision checked and keep wake conditions independent" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    assert prefs.accept_local(r#"{"locale":"en","preventSleepWhen":["working"],"preventScreenLockWhen":[]}"#)
+    let form=SettingsForm {}
+    form.populate(c,prefs,"general",true,true)
+    assert form.rows.any {row=>row.field=="launchAtStartup" && row.checked}
+    let .Some(index)=form.rows.find_index {row=>row.field=="preventSleepWhen"} else {assert false;return}
+    let row=form.rows[index]
+    assert awake_change(row,0)=="[]"
+    assert awake_change(row,2)==r#"["working","remote-access"]"#
+    assert awake_change(row,3)==r#"["always"]"#
+    form.submit(mut prefs,mut c,form.revision,index,3)
+    let change=prefs.take()
+    let snapshot=r#"{"authorityId":"desktop","settings":{"preventSleepWhen":["working"]},"revisions":{}}"#
+    let body=device_transaction(change,snapshot)?
+    assert body.contains("preventSleepWhen") && !body.contains("preventScreenLockWhen")
+    assert device_transaction(change,snapshot.replace("working","remote-access"))?==""
+    assert prefs.commit_local(prefs.revision,true,r#"{"preventSleepWhen":["always"],"preventScreenLockWhen":[]}"#)
+    form.populate(c,prefs,"general",true,true)
+    assert awake_change(form.rows[index],1)==r#"["computer-use"]"#
+    form.populate(c,prefs,"general")
+    assert !form.rows.any {item=>system_field(item.field)}
+}

@@ -10,10 +10,11 @@ pub fn choice_dialog(s:Model,mut v:ui.View<Msg>,index:u64) {
         v.scroll("choices",ui.Box {max_h:max_height,gap:4.0}) { mut v =>
             for i in 0..field.items.len() {
                 let name=s.catalog.text(field.items[i].name)
+                let selected=if state.system_field(field.field) {field.items[i].checked} else {field.selected==i}
                 v.col_ix(i,ui.Box {}) { mut v =>
                     action(mut v,"pick",name,name,t,ActionStyle {
-                        active:field.selected==i,height:if small {48.0} else {34.0},size:14.0
-                        trailing:if field.selected==i {.Some(.Check)} else {.None}
+                        active:selected,height:if small {48.0} else {34.0},size:14.0
+                        trailing:if selected {.Some(.Check)} else {.None}
                     },.Options(.Commit {index,revision:s.form.revision,target:i}))
                 }
             }
@@ -33,7 +34,7 @@ priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,grouped:bool=fals
         let anchor=match field.field {
             "locale"=>"general.language","gitTextLanguage"=>"general.commitPrLanguage",_=>"general.defaultNewThread"
         }
-        scoped_setting_row(s,mut v,anchor,label,s.catalog.text(field.description),phone,settings_stack(s,width,control,phone)) {mut v=>
+        scoped_setting_row(s,mut v,anchor,label,s.catalog.text(field.description),phone,if phone {settings_stack(s,width,control,phone)} else {width<control+100.0}) {mut v=>
             scoped_choice(s,mut v,"value",label,s.catalog.text(field.value),disabled,phone,control,.Options(.Pick {index,revision}))
         }
         return
@@ -175,7 +176,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.active=="ai" {helper_models_content(s,mut v,width);return}
     if d.active=="memory" {memory_page_content(s,mut v,width);return}
     if d.active=="mcpServers" {server_page_content(s,mut v,width);return}
-    if d.active=="plugins" {plugins_settings(s,mut v,t);return}
+    if d.active=="plugins" {plugins_settings(s,mut v,t,width);return}
     if d.active=="privacy" {privacy_settings_content(s,mut v,t);return}
     if d.active=="about" {about_settings_content(s,mut v,t);return}
     if d.active=="profile" {profile_view(s,mut v,width);return}
@@ -237,7 +238,7 @@ priv fn general_settings_sections(s:Model,mut v:ui.View<Msg>,width:f32) {
             let count=0u64
             for i in 0..s.form.rows.len() {
                 let field=s.form.rows[i].field
-                if field=="locale" || field=="gitTextLanguage" || field=="newsLineEnabled" || field=="newsLineActivity" {continue}
+                if state.system_field(field) || field=="locale" || field=="gitTextLanguage" || field=="newsLineEnabled" || field=="newsLineActivity" {continue}
                 let phone=compact(s.surface,v.width())
                 if field=="newThreadMode" && phone {continue}
                 if count>0 {content_divider(s,mut v,"divider")}
@@ -259,6 +260,7 @@ priv fn general_settings_sections(s:Model,mut v:ui.View<Msg>,width:f32) {
             news_preferences(s,mut v,true)
         }
     }
+    if s.local_runtime() {system_settings(s,mut v,width)}
 }
 
 priv fn news_preferences(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {

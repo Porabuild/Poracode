@@ -29,6 +29,33 @@ priv fn git_layout(s:Model,mut v:ui.View<Msg>,width:f32) {
 
 priv fn repo_wrap(s:Model) -> bool {s.git.wrap??s.code_wrap}
 
+/// Semantic fills also appear as small change counts. Keep their hue
+/// but increase contrast when the fill token is too faint as text.
+fn review_ink(t:poraui.theme.Theme,color:poraui.core.RgbaColor) -> poraui.core.RgbaColor {
+    let base=packed_channels(t.surface)
+    if protocol.contrast(packed_channels(color),base)>=4.5 {return color}
+    for strength in [0.25f32,0.5,0.75] {
+        let ink=poraui.core.mix_oklab(color,t.foreground,strength)
+        if protocol.contrast(packed_channels(ink),base)>=4.5 {return ink}
+    }
+    t.foreground
+}
+
+priv fn patch_paint(s:Model) -> Option<poradiff.ui.DiffPaint> {
+    if s.appearance.preset!=protocol.DEFAULT_THEME_ID {return .None}
+    let p=s.appearance_ui.css.view().paint
+    .Some(poradiff.ui.DiffPaint {
+        added:poradiff.ui.RowPaint {
+            background:p.diff_add_row,gutter:p.diff_add_gutter
+            highlight:p.diff_add_highlight
+        }
+        removed:poradiff.ui.RowPaint {
+            background:p.diff_del_row,gutter:p.diff_del_gutter
+            highlight:p.diff_del_highlight
+        }
+    })
+}
+
 /// Poradiff paints tinted addition and deletion gutters. Use the generated
 /// stronger muted ink where the normal page text misses the contrast floor.
 priv fn patch_theme(s:Model,t:poraui.theme.Theme) -> poraui.theme.Theme {
@@ -37,6 +64,10 @@ priv fn patch_theme(s:Model,t:poraui.theme.Theme) -> poraui.theme.Theme {
     let negative=packed_channels(poraui.core.mix_oklab(t.surface,t.danger,amount))
     for ink in [t.muted,poraui.core.rgba32(s.appearance_ui.css.view().paint.overlay_muted)] {
         let rgb=packed_channels(ink)
+        if patch_paint(s) is .Some(paint) {
+            if protocol.contrast(rgb,packed_channels(poraui.core.rgba32(paint.added.gutter)))<4.5 ||
+                protocol.contrast(rgb,packed_channels(poraui.core.rgba32(paint.removed.gutter)))<4.5 {continue}
+        }
         if protocol.contrast(rgb,positive)>=4.5 && protocol.contrast(rgb,negative)>=4.5 {
             return poraui.theme.Theme {muted:ink,..t}
         }
@@ -53,7 +84,7 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,base:poraui.theme.Theme,width:
     let n=std.num.min(s.git.limit,count)
     let metrics=poradiff.ui.Metrics {
         height:if phone {19.2} else {20.0},gutter:34.0
-        compact:width<640.0,column:patch.column
+        compact:width<640.0,column:patch.column,paint:patch_paint(s)
     }
     // The full review and the phone page share the same 120-row switch.
     // The viewport, not a growing page limit, bounds the retained scene.

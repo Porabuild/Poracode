@@ -83,7 +83,7 @@ priv fn detail_tools(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool)
     }
     if detail_automation_available(s) {
         action(mut v,"automation",s.catalog.text("PR automation"),"",t,
-            ActionStyle {icon:.Some(.Workflow),expanded:watch.popover_open,active:watch.popover_open || watch.mode()!="off",..icon},
+            ActionStyle {icon:.Some(.Workflow),muted:!watch.popover_open && watch.mode()=="off",expanded:watch.popover_open,active:watch.popover_open || watch.mode()!="off",..icon},
             .PullRequests(.Automation {generation:gen,mode:"toggle"}))
     }
 }

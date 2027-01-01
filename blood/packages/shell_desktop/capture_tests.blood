@@ -5,7 +5,7 @@ test "capturing a host-backed settings page requires the requested section even 
     model.page=.Settings
     let targets=[("settings-ai","ai"),("settings-worktrees","worktrees"),
         ("settings-archived","archived"),("settings-search","search"),
-        ("settings-usage","usage"),
+        ("settings-usage","usage"),("settings-plugins","plugins"),("settings-experimental","experimental"),
         ("settings-terminal","terminal"),("settings-git","git"),("settings-threads","threads"),("settings-skills","skills"),
         ("settings-mcp-import","mcpServers"),("settings-mcp","mcpServers"),("settings-profile-costs","profile"),
         ("settings-profile","profile"),("settings-profile-share","profile"),("settings-memory","memory")]

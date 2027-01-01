@@ -299,6 +299,8 @@ export function mountControls(element) {
           </Checkbox>
         </div>
         <ToggleSwitch aria-label="Toggle" />
+        <ToggleSwitch aria-label="Unavailable" isDisabled />
+        <ToggleSwitch aria-label="Selected unavailable" isSelected isDisabled />
       </>,
     ),
   );
@@ -365,6 +367,8 @@ export function mountControls(element) {
     track: get(".switch__control"),
     thumb: get(".switch__thumb"),
     switchNode: get(".switch"),
+    disabledThumb: get(".switch[data-disabled]:not([data-selected]) .switch__thumb"),
+    selectedDisabledThumb: get(".switch[data-disabled][data-selected] .switch__thumb"),
     searchGroup: get('[data-slot="search-field-group"]'),
     searchIcon: get('[data-slot="search-field-search-icon"]'),
     searchEdit: get('[data-slot="search-field-input"]'),

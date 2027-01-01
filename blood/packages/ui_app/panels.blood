@@ -175,7 +175,13 @@ fn app_drawer(s:Model,mut v:ui.View<Msg>,key:str,side:poraui.DrawerSide,
     spec:poraui.Panel,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
     let t=drawer_theme(s)
     let panel=poraui.Panel {display_scrim:s.surface==.Browser,..spec}
-    poraui.drawer(mut v,key,"",side,t,panel,move dismiss,body)
+    if panel.full_viewport {
+        // A covering panel keeps the drawer's dismissal and focus ownership
+        // without reserving the side gutter on a narrow desktop window.
+        poraui.modal(mut v,key,"",t,poraui.Panel {
+            custom_header:true,dismiss_outside:false,elevation:.Some(poraui.theme.Elevation {}),..panel
+        },move dismiss,body)
+    } else {poraui.drawer(mut v,key,"",side,t,panel,move dismiss,body)}
 }
 
 pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t: poraui.theme.Theme,

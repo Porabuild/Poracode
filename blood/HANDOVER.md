@@ -16,6 +16,12 @@ python3 blood/scripts/resume.py --pending suite --match Terminal
 
 Read `AGENTS.md` and `blood/AGENTS.md`. The current checkout, its uncommitted changes and both parity ledgers are authoritative for progress. This note records the last review. The live command prints the actual HEAD, modified and untracked paths, local test locks, kit fingerprint status and exact counts by domain. It also supports `--json`. A partial or planned entry still needs proof. Never restore over newer work or stage someone else's changes.
 
+### Wave 6A checkpoint (2027-01-01)
+
+Based on `e13a1d46bee`. The six kit scenes passed all 160 comparisons and 4,284 Blood interaction checks on uidiff 1.2.5/r2. Keep whole-page parity open. Across 64 pairs the Stage 2 baseline and this run had 46 → 14 introduced contrast findings, 6 → 2 background shifts, 10 → 0 edge clips and 29 → 34 low-contrast warnings. Color passes rose from 11 to 15. Both remaining background shifts occur on narrow dark Electron Diff and Editor. The reference clips the left side of the panel. Keep the candidate controls reachable.
+
+Run `python3 blood/scripts/visual_parity.py --scene settings-general settings-plugins settings-experimental --theme dark light --size 1440x900 390x844` with an isolated mock owner. Repeat for `draft thread`, `diff editor-git` and `pr-changes`. Use a second capture for the three-panel kit sheets on a clean workspace. The guarded workspace passed 8,732 tests. The Node run failed 9 of 511 tests. Eight failures also reproduced on the base, including PR tab geometry and a masked grapheme edit. The project and effort picker failure was intermittent. Do not count a passing rerun as a fix.
+
 ### Settings, review and editor follow-up (2026-12-31)
 
 The `feat/blood-ui-views-and-experimental` worktree starts at `9db16845093`. Its clients use Blood 0.0.28 and PoraUI v0.4.0. The guarded workspace run passed 8,715/8,715 with no refusals or skips. The 59 targeted Node tests include paired desktop and compact browser settings writes, language persistence, real Git operations, review comments, and the 13 shipped catalogs.

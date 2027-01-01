@@ -3653,7 +3653,7 @@
     {
       "id": "shell:src/main/backend/BackendHostClient.ts",
       "source": "src/main/backend/BackendHostClient.ts",
-      "digest": "2cd9ab14a9d528761f2e57067a6e1473aa75a0d56fa76e10dc527f5a9809fbea",
+      "digest": "512ca01843d1b0a861c328081f1ca148679b17c3dc9d36a8eb715b7bcfdfc79a",
       "exports": [
         "BACKEND_HOST_INITIALIZATION_DEADLINE_MS",
         "BACKEND_HOST_INIT_WAIT_TIMEOUT_MS",
@@ -3686,10 +3686,11 @@
     {
       "id": "shell:src/main/backend/bloodFrontendVerification.ts",
       "source": "src/main/backend/bloodFrontendVerification.ts",
-      "digest": "7b578d1eebf587bc7048b85e6cead3420544369b9ff87c84f9d95cf255168469",
+      "digest": "81edc22f83fcaee85eee78cf223767622fbf5aa90878487ec0b67c81dbcb9a96",
       "exports": [
         "defaultExecHello",
         "errorCode",
+        "frontendEnvironment",
         "probeBloodFrontendHello",
         "spawnErrorToFallbackReason",
         "verifyEnvOverrideBinary",
@@ -3731,7 +3732,7 @@
     {
       "id": "shell:src/main/backend/desktopBloodFrontend.ts",
       "source": "src/main/backend/desktopBloodFrontend.ts",
-      "digest": "57dfeea9496e4fc36f506fb31ffd14b4bf672c1c99192b29028693ff53b4575d",
+      "digest": "0da4f60381427354b147993cb953f48d2a08beffc646ee1627fb8cbc2ffba0b3",
       "exports": [
         "DesktopBloodFrontend",
         "mergeBloodFrontendRuntime",
@@ -3743,7 +3744,7 @@
     {
       "id": "shell:src/main/backend/desktopHelperBackend.ts",
       "source": "src/main/backend/desktopHelperBackend.ts",
-      "digest": "b22f70b6bba6c695a80bcf7f9df2d7bb6209b1be6e9bd7de1f56fb1be9eb63d4",
+      "digest": "f290c06499018d027c902c3a87045b60b906210629c1be4e0738f36d99be1222",
       "exports": ["DesktopHelperBackend", "completeSet", "resolveDesktopHelpers"],
       "status": "planned",
       "proofs": []
@@ -4397,7 +4398,7 @@
     {
       "id": "shell:src/main/desktopAppLifecycle.ts",
       "source": "src/main/desktopAppLifecycle.ts",
-      "digest": "8a55f7c36212ea865820bbb55c2647264c48c5e1a970dbe617a3166fe856d879",
+      "digest": "9e7ff8175626b80be0bde34d5d280e70e3bfd65c7828febbc236c3f0af80e83a",
       "exports": [
         "createDesktopTray",
         "publishDesktopOwnerServices",
@@ -4409,7 +4410,7 @@
     {
       "id": "shell:src/main/desktopAppReady.ts",
       "source": "src/main/desktopAppReady.ts",
-      "digest": "9c353afb27c43ad81709e472f6eb6df89ed7e02c1912cb9f0e1d4e1924ab2074",
+      "digest": "afb766701dbc4541f782663865ea987e8b5363a56be9fb41bba89acd6a5370bf",
       "exports": ["launchManagedBloodFrontend", "startDesktopApp"],
       "status": "partial",
       "proofs": ["managed"]
@@ -4698,7 +4699,7 @@
     {
       "id": "shell:src/main/main.ts",
       "source": "src/main/main.ts",
-      "digest": "f861ac5d911185ff8c0a490c5d490a502a4a08b01583c5e04a2dc88cfda8e245",
+      "digest": "1224268671995147bea46df99dd8014f723aa071b571a50d2b4c15ca4afd7fb9",
       "exports": [],
       "status": "planned",
       "proofs": []

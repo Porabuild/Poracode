@@ -73,6 +73,14 @@ pub struct ThemePaint {
     pub project_icon_blue:u32
     pub project_icon_violet:u32
     pub project_icon_pink:u32
+    pub diff_add_row:u32
+    pub diff_add_gutter:u32
+    pub diff_add_highlight:u32
+    pub diff_del_row:u32
+    pub diff_del_gutter:u32
+    pub diff_del_highlight:u32
+    pub editor_add_rail:u32
+    pub editor_delete_rail:u32
     pub info:u32
     pub backdrop_scrim:u32
     pub sidebar_bg:u32
@@ -173,6 +181,8 @@ pub struct ThemePaint {
     pub switch_track:u32
     pub switch_track_hover:u32
     pub switch_thumb:u32
+    pub switch_thumb_disabled:u32
+    pub switch_thumb_selected_disabled:u32
     pub search_placeholder:u32
     pub search_glyph:u32
     pub trigger_glyph:u32
@@ -594,6 +604,14 @@ priv fn css_paint_0() -> ThemePaint {
         project_icon_blue:0x5FA1F3FFu32
         project_icon_violet:0xA58CFCFFu32
         project_icon_pink:0xF07EC2FFu32
+        diff_add_row:0x18271FFFu32
+        diff_add_gutter:0x284228FFu32
+        diff_add_highlight:0x2F5732FFu32
+        diff_del_row:0x23191CFFu32
+        diff_del_gutter:0x4F2828FFu32
+        diff_del_highlight:0x713431FFu32
+        editor_add_rail:0x40C8AEFFu32
+        editor_delete_rail:0xEF4444FFu32
         info:0x8892EFFFu32
         backdrop_scrim:0x00000099u32
         sidebar_bg:0x0E0E14FFu32
@@ -694,6 +712,8 @@ priv fn css_paint_0() -> ThemePaint {
         switch_track:0x4A4A50FFu32
         switch_track_hover:0x4A4A50CCu32
         switch_thumb:0xFFFFFFFFu32
+        switch_thumb_disabled:0xFCFCFC33u32
+        switch_thumb_selected_disabled:0x0A0A1266u32
         search_placeholder:0xFAFAFA80u32
         search_glyph:0x99999CFFu32
         trigger_glyph:0x99999CFFu32
@@ -808,6 +828,14 @@ priv fn css_paint_1() -> ThemePaint {
         project_icon_blue:0x186BC5FFu32
         project_icon_violet:0x724DCEFFu32
         project_icon_pink:0xBC378DFFu32
+        diff_add_row:0xDAFBE1FFu32
+        diff_add_gutter:0xACEEBBFFu32
+        diff_add_highlight:0xACEEBBFFu32
+        diff_del_row:0xFFEBE9FFu32
+        diff_del_gutter:0xFFCECBFFu32
+        diff_del_highlight:0xFFCECBFFu32
+        editor_add_rail:0x40C8AEFFu32
+        editor_delete_rail:0xEF4444FFu32
         info:0x5F6CD9FFu32
         backdrop_scrim:0x00000080u32
         sidebar_bg:0xECECEFFFu32
@@ -908,6 +936,8 @@ priv fn css_paint_1() -> ThemePaint {
         switch_track:0x727275FFu32
         switch_track_hover:0x67676AFFu32
         switch_thumb:0xFFFFFFFFu32
+        switch_thumb_disabled:0x18181B33u32
+        switch_thumb_selected_disabled:0xFCFCFC66u32
         search_placeholder:0x18181B80u32
         search_glyph:0x565659FFu32
         trigger_glyph:0x565659FFu32
@@ -1022,6 +1052,14 @@ priv fn css_paint_2() -> ThemePaint {
         project_icon_blue:0x5FA1F3FFu32
         project_icon_violet:0xA58CFCFFu32
         project_icon_pink:0xF07EC2FFu32
+        diff_add_row:0x18271FFFu32
+        diff_add_gutter:0x284228FFu32
+        diff_add_highlight:0x2F5732FFu32
+        diff_del_row:0x23191CFFu32
+        diff_del_gutter:0x4F2828FFu32
+        diff_del_highlight:0x713431FFu32
+        editor_add_rail:0x40C8AEFFu32
+        editor_delete_rail:0xEF4444FFu32
         info:0x8892EFFFu32
         backdrop_scrim:0x00000099u32
         sidebar_bg:0x0E0E14FFu32
@@ -1122,6 +1160,8 @@ priv fn css_paint_2() -> ThemePaint {
         switch_track:0x4A4A50FFu32
         switch_track_hover:0x4A4A50CCu32
         switch_thumb:0xFFFFFFFFu32
+        switch_thumb_disabled:0xFCFCFC33u32
+        switch_thumb_selected_disabled:0x0A0A1266u32
         search_placeholder:0xFAFAFA80u32
         search_glyph:0x99999CFFu32
         trigger_glyph:0x99999CFFu32
@@ -1236,6 +1276,14 @@ priv fn css_paint_3() -> ThemePaint {
         project_icon_blue:0x186BC5FFu32
         project_icon_violet:0x724DCEFFu32
         project_icon_pink:0xBC378DFFu32
+        diff_add_row:0xDAFBE1FFu32
+        diff_add_gutter:0xACEEBBFFu32
+        diff_add_highlight:0xACEEBBFFu32
+        diff_del_row:0xFFEBE9FFu32
+        diff_del_gutter:0xFFCECBFFu32
+        diff_del_highlight:0xFFCECBFFu32
+        editor_add_rail:0x40C8AEFFu32
+        editor_delete_rail:0xEF4444FFu32
         info:0x5F6CD9FFu32
         backdrop_scrim:0x00000080u32
         sidebar_bg:0xECECEFFFu32
@@ -1336,6 +1384,8 @@ priv fn css_paint_3() -> ThemePaint {
         switch_track:0x727275FFu32
         switch_track_hover:0x67676AFFu32
         switch_thumb:0xFFFFFFFFu32
+        switch_thumb_disabled:0x18181B33u32
+        switch_thumb_selected_disabled:0xFCFCFC66u32
         search_placeholder:0x18181B80u32
         search_glyph:0x565659FFu32
         trigger_glyph:0x565659FFu32

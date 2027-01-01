@@ -1,0 +1,47 @@
+namespace state
+
+/// These fields belong to the desktop settings transaction. Never send
+/// them to a paired owner, even when it also advertises settings-write.
+pub fn system_field(key:str) -> bool {
+    match key {
+        "launchAtStartup" | "startMinimized" | "closeToTray" | "preventSleepWhen" |
+        "preventScreenLockWhen" | "editorLspEnabled"=>true
+        _=>false
+    }
+}
+
+fn SettingsForm.system_rows(mut form:SettingsForm,local:std.json.Cursor,windows:bool) {
+    if windows {
+        form.flag("launchAtStartup","Launch at startup",local,true,"Start Poracode when signing in to Windows.")
+        form.flag("startMinimized","Start minimized",local,true,"Launch directly into the system tray.")
+    }
+    form.flag("closeToTray","Close to tray",local,true,"Keep running in the system tray when closing the window.")
+    for (field,title,description) in [
+        ("preventSleepWhen","Prevent system sleep","Keep the system awake while selected conditions are active.")
+        ("preventScreenLockWhen","Prevent screen lock","Keep the display awake while selected conditions are active.")
+    ] {
+        let saved:Option<Vec<str>>=.None
+        if (local.opt_field(field)??.None) is .Some(raw) {saved=try raw.decode<Vec<str>>()}
+        let current=saved??(if field=="preventSleepWhen" {["working","remote-access"]} else {[]})
+        let row=SettingRow {field:field.clone(),label:title.clone(),description:description.clone(),kind:.Options}
+        for (id,name) in [("working","Working"),("computer-use","Computer Use"),("remote-access","Remote access"),("always","Always")] {
+            row.items.push(Preset {id:id.clone(),name:name.clone(),checked:current.contains(id)})
+        }
+        form.rows.push(move row)
+    }
+    form.flag("editorLspEnabled","Editor LSP",local,false,"Language server completions, types, and diagnostics.")
+}
+
+/// Selecting Always clears the conditional choices and vice versa.
+fn awake_change(row:SettingRow,target:u64) -> str {
+    let values:Vec<str>=[]
+    for i in 0..row.items.len() {
+        let item=row.items[i]
+        if i==target {
+            if !item.checked {values.push(item.id.clone())}
+        } else if item.checked && item.id!="always" && row.items[target].id!="always" {
+            values.push(item.id.clone())
+        }
+    }
+    std.json.encode(values)
+}

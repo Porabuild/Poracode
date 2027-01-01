@@ -383,7 +383,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
         s.links.refresh(s.directory,s.prefs,s.catalog)
         if s.media.menu {s.refresh_additions()}
-        if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}
+        if s.page==.Settings {s.populate_options()}
         s.terminal_prefs_update()
     }
     s.update_workspaces()

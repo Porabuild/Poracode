@@ -24,6 +24,7 @@ pub struct MarketReceipt {
 
 pub struct MarketSource {
     pub id:str
+    pub name:str=""
     pub refreshed_at:u64
 }
 
@@ -48,7 +49,7 @@ pub fn marketplace_entries(raw:str) -> MarketInventory fails {std.json.Bad,Rejec
     while sources.next_elem()? is .Some(source) {
         let catalog=required(source,"id")?
         let title=required(source,"name")?
-        result.sources.push(MarketSource {id:catalog.clone(),refreshed_at:source.field("refreshedAt")?.as_u64()?})
+        result.sources.push(MarketSource {id:catalog.clone(),name:title.clone(),refreshed_at:source.field("refreshedAt")?.as_u64()?})
         let entries=source.field("entries")?
         while entries.next_elem()? is .Some(entry) {
             let name=required(entry,"name")?

@@ -73,3 +73,25 @@ test "marketplace repairs an unloaded same-source installation and blocks foreig
     page.market.entries[0].installed=false
     assert page.receipt_collision() && !page.installable()
 }
+
+test "marketplace preview lists cached sources without refreshing them and filters stable package indices" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.settings=r#"{"installedPlugins":{}}"#
+    c.scopes=protocol.ALL_SCOPES
+    let page=PluginsPage {owner:.Some(CatalogAuthority.capture(c)),installed:"{}",model:c.model_revision}
+    page.open_market(mut c,false,false)
+    let .Some(list)=c.take() else {assert false;return}
+    let catalog=r#"{"catalogs":[{"id":"1ac6d125-519d-4cfd-a568-d430e6aef34e","source":{"type":"local","path":"/catalog"},"revision":"123","name":"Source","refreshedAt":0,"entries":[]}],"installations":[]}"#
+    assert c.accept(list,200,"{\"result\":$catalog}","")
+    page.update(mut c,"","")
+    assert !page.market.open && !page.market.failed && c.take().is_none()
+    let data=r#"{"plugins":[{"name":"first","source":"user","manifest":{},"poracode":{"category":"unknown"},"skills":[],"mcpServers":[]},{"name":"second","source":"user","manifest":{},"poracode":{"category":"developer-tools"},"skills":[],"mcpServers":[]}]}"#
+    page.rows=protocol.plugin_packages(data,"","")?
+    page.filter("")
+    assert page.matches==[1u64,0] && page.groups[0].title=="Developer tools"
+    page.category="Other"
+    page.filter("")
+    assert page.matches==[0u64] && page.groups[1].start==0
+    page.leave(mut c)
+    assert page.groups.is_empty() && page.shortcuts.is_empty() && page.category.is_empty()
+}

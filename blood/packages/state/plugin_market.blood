@@ -4,6 +4,9 @@ namespace state
 /// Any new scan, host change or dismissal removes the review.
 pub struct PluginMarket {
     pub open:bool=false
+    pub choosing:bool=false
+    pub source:str=""
+    pub sources:Vec<protocol.MarketSource>=[]
     pub entries:Vec<protocol.MarketplaceEntry>=[]
     pub receipts:Vec<protocol.MarketReceipt>=[]
     pub refresh_ids:Vec<str>=[]
@@ -18,11 +21,11 @@ pub struct PluginMarket {
     pub writing:bool=false
 }
 
-pub fn PluginsPage.open_market(mut page:PluginsPage,mut c:Connection,force:bool=false) {
+pub fn PluginsPage.open_market(mut page:PluginsPage,mut c:Connection,force:bool=false,browse:bool=true) {
     if page.market.writing || !(page.owner is .Some(owner) && owner.matches(c)) {return}
     if page.market.read!=0 {c.release_read(page.market.read)}
     let read=c.call("pluginCatalog",r#"{"action":"list"}"#)??0
-    page.market=PluginMarket {open:true,read,failed:read==0,force_refresh:force}
+    page.market=PluginMarket {open:browse,read,failed:read==0,force_refresh:force}
     page.generation+=1
 }
 
@@ -107,11 +110,12 @@ fn PluginsPage.update_market(mut page:PluginsPage,mut c:Connection) {
     } else {
         let result:Option<protocol.MarketInventory>=try protocol.marketplace_entries(reply.data)
         let .Some(snapshot)=result else {return}
-        if !page.market.refreshing {
+        if page.market.open && !page.market.refreshing {
             for source in snapshot.sources {
                 if source.refreshed_at==0 || page.market.force_refresh {page.market.refresh_ids.push(source.id.clone())}
             }
         }
+        page.market.sources=move snapshot.sources
         page.market.entries=move snapshot.entries
         page.market.receipts=move snapshot.receipts
         let query=page.query.clone()

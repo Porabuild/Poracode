@@ -132,6 +132,14 @@ test "Git and PR diff digits remain readable on both addition and deletion gutte
         for surface in [Surface.Desktop,.Browser] {
             let model=new(surface,dark)
             let t=patch_theme(model,page_theme(model))
+            for ink in [t.success,t.danger] {
+                assert protocol.contrast(packed_channels(review_ink(t,ink)),packed_channels(t.surface))>=4.5
+            }
+            let .Some(paint)=patch_paint(model) else {assert false;return}
+            for row in [paint.added,paint.removed] {
+                assert protocol.contrast(packed_channels(poraui.core.rgba32(row.gutter)),packed_channels(t.muted))>=4.5
+                assert protocol.contrast(packed_channels(poraui.core.rgba32(row.background)),packed_channels(t.foreground))>=4.5
+            }
             let amount=if dark {0.32f32} else {0.35f32}
             for tint in [t.success,t.danger] {
                 let rail=poraui.core.mix_oklab(t.surface,tint,amount)

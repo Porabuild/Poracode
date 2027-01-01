@@ -115,3 +115,26 @@ test "General centers the 920px desktop body and keeps the compact shortcut butt
     let .Some(box)=h.find("surface/settings/detail/page/workspace-interface/rows/pin-control/count/action") else {assert false;return}
     assert box.h==44.0 && box.w==72.0 && std.f32.abs(box.x-291.8)<0.1
 }
+
+test "System choices are local desktop only and preserve other device fields" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let m=provide {std.sys.Host} {ready_model(surface)?}
+        m.managed=surface==.Desktop
+        m.remote_session=!m.managed
+        m.platform="darwin"
+        assert m.prefs.accept_local(r#"{"closeToTray":true,"locale":"en","preventSleepWhen":["working"]}"#)
+        m.open_options("general",true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,1200.0,true)
+        h.redraw()
+        let rows="surface/settings/detail/page/system/rows"
+        if surface==.Browser {assert h.find(rows).is_none();continue}
+        assert h.find("$rows/general.launchAtStartup").is_none()
+        assert h.find("$rows/general.editorLsp").is_some()
+        assert h.click("$rows/general.closeToTray/toggle/action")
+        assert h.model.prefs.outgoing==r#"{"closeToTray":false}"#
+        assert h.model.connection.take().is_none()
+        h.model.device_result(h.model.prefs.revision,false,"")
+        assert h.model.prefs.failed && !h.model.prefs.pending
+        assert std.json.Cursor.new(h.model.prefs.local).field("locale")?.as_str()?=="en"
+    }
+}

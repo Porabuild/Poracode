@@ -38734,6 +38734,7 @@
     "complete": false,
     "features": ["catalog:settings:experimental", "view:SettingsOverlay"],
     "implementation": [
+      "packages/shell_desktop/capture.blood",
       "packages/state/experimental.blood",
       "packages/state/settings_pages.blood",
       "packages/state/compact_settings.blood",
@@ -38744,6 +38745,7 @@
       "packages/ui_app/settings_content.blood"
     ],
     "checks": [
+      "packages/shell_desktop/capture_tests.blood#capturing a host-backed settings page",
       "packages/state/experimental_tests.blood#Experimental runtime choices do not infer missing fields",
       "packages/state/experimental_tests.blood#Experimental sidebar indexes",
       "packages/state/experimental_tests.blood#a concurrent settings push forces one runtime readback",
@@ -38757,6 +38759,7 @@
     "complete": false,
     "features": ["component:plugins", "view:SettingsOverlay"],
     "implementation": [
+      "packages/ui_app/plugin_browse.blood",
       "packages/protocol/plugin_settings.blood",
       "packages/protocol/plugin_market.blood",
       "packages/state/plugin_market.blood",
@@ -38767,6 +38770,8 @@
       "packages/ui_app/settings_content.blood"
     ],
     "checks": [
+      "packages/state/plugin_market_tests.blood#marketplace preview lists cached sources",
+      "packages/ui_app/plugins_page_tests.blood#Plugins desktop pairs cards by category",
       "packages/protocol/plugin_settings_tests.blood#plugin settings preserve sibling entries",
       "packages/state/plugin_market_tests.blood#plugin marketplace binds installation",
       "packages/state/plugin_market_tests.blood#marketplace loads a fresh catalog once",
@@ -38778,6 +38783,9 @@
     "complete": false,
     "features": ["view:SettingsOverlay", "catalog:settings:general"],
     "implementation": [
+      "packages/state/system_rows.blood",
+      "packages/ui_app/system_settings.blood",
+      "packages/ui_app/appearance_theme.blood",
       "packages/state/setting_rows.blood",
       "packages/ui_app/settings_content.blood",
       "packages/ui_app/repository.blood",
@@ -38787,6 +38795,9 @@
       "packages/app_web/browser/sidebar-memory.js"
     ],
     "checks": [
+      "packages/state/preferences_tests.blood#desktop system edits are scoped",
+      "packages/ui_app/experimental_tests.blood#System choices are local desktop only",
+      "packages/ui_app/appearance_integration_tests.blood#light settings navigation retains the CSS muted ink",
       "packages/ui_app/experimental_tests.blood#General language and following controls",
       "packages/ui_app/experimental_tests.blood#General centers the 920px desktop body",
       "packages/ui_app/experimental_tests.blood#explicit panel actions retarget",
@@ -38800,6 +38811,7 @@
     "complete": false,
     "features": ["view:PullRequestsOverlay"],
     "implementation": [
+      "packages/ui_app/pullreq_changes.blood",
       "packages/ui_app/pr_detail_controls.blood",
       "packages/ui_app/pr_file_rows.blood",
       "packages/ui_app/pr_guide_panel.blood",
@@ -38809,6 +38821,7 @@
       "packages/ui_app/pullreq.blood"
     ],
     "checks": [
+      "packages/ui_app/review_controls_tests.blood#Git and PR diff digits remain readable",
       "packages/ui_app/review_controls_tests.blood#review header binds automation reads",
       "packages/ui_app/review_controls_tests.blood#viewed fingerprints match React splitUnifiedDiff",
       "packages/ui_app/review_controls_tests.blood#detail automation keeps its read",
@@ -38819,6 +38832,7 @@
     "complete": false,
     "features": ["view:FileEditorOverlay"],
     "implementation": [
+      "scripts/extract-theme-tokens.mjs",
       "packages/ui_app/editor_gutter.blood",
       "packages/ui_app/editor_input.blood",
       "packages/ui_app/editor_session.blood",
@@ -38830,6 +38844,8 @@
     "complete": false,
     "features": ["view:GitReviewOverlay"],
     "implementation": [
+      "packages/ui_app/mobile_changes.blood",
+      "libs/poradiff/ui/code_line.blood",
       "packages/ui_app/patch_wrap.blood",
       "packages/ui_app/patch_table.blood",
       "packages/ui_app/patch_view.blood",
@@ -38837,6 +38853,7 @@
       "packages/ui_app/branch.blood"
     ],
     "checks": [
+      "packages/ui_app/patch_view_tests.blood#compact Git toggles wrap on the cached patch",
       "packages/ui_app/review_controls_tests.blood#Git and PR diff digits remain readable",
       "packages/ui_app/review_controls_tests.blood#review wrap keeps tabs",
       "packages/ui_app/review_controls_tests.blood#wrapped Git viewport keeps long lines"

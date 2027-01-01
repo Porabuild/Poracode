@@ -4,7 +4,7 @@
     "renderer": 1363,
     "main": 136,
     "protocol": 17,
-    "declarations": 14811
+    "declarations": 14830
   },
   "suites": [
     {
@@ -431,9 +431,10 @@
     {
       "source": "src/main/backend/BackendHostClient.hostd.test.ts",
       "domain": "src/main/backend",
-      "digest": "163e6ffa7680efec36a635aae4c1b81d9543e19194a4574a4b05e4285b104c5b",
+      "digest": "e79518e413d39fdeac7983f589196a12e70cc2d549ec38c0fa206eb467d3c746",
       "cases": [
         "holds the desktop profile exclusively until the owner pipe closes",
+        "preserves Rust fallback across the native verifier and desktop IPC settings read",
         "completes the desktop-ipc handshake, initializes, queries DB and SSH, and disposes cleanly",
         "completes the Windows loopback TCP framed IPC handshake against real hostd --desktop-ipc"
       ],
@@ -453,7 +454,7 @@
     {
       "source": "src/main/backend/BackendHostClient.test.ts",
       "domain": "src/main/backend",
-      "digest": "ee871c58d9c8780b9b8f57a73b027c1c9b749bbd2ad061a86d2578e447fbc021",
+      "digest": "86f764df111d29eccc9bd83146cd7e19d53222228fce35451b046acc79a3792f",
       "cases": [
         "refuses an unsupported or foreign local-control acknowledgement before supervisor startup: %j",
         "retires a live backend when its framed transport closes",
@@ -469,6 +470,7 @@
         "bounds calls that are waiting for backend initialization",
         "routes bounded native thread-activity batches to onThreadActivity",
         "reports and drops removed bulk-relay envelopes from a stale child",
+        "projects the frozen helper fallback when desktop hostd returns only stored settings",
         "routes typed services and native callbacks across the backend boundary",
         "returns a held native completion during backend disposal (ok=%s)",
         "does not send an old native completion to a replacement child",
@@ -540,7 +542,7 @@
     {
       "source": "src/main/backend/bloodFrontendVerification.test.ts",
       "domain": "src/main/backend",
-      "digest": "19cc7e78ae13e2d36e2576d8674aa8f208eb0a6b6ecb3c4ee3844986cd1e2ebb",
+      "digest": "a614e20ce2ca06ba4bd2669b934123a021267ec8f15ca6bd60d2c2139766ef76",
       "cases": [
         "accepts staged bundles with regular files under assets/ as well as binary-only bundles",
         "rejects symlinked assets root and symlinks nested inside assets/",
@@ -589,12 +591,14 @@
     {
       "source": "src/main/backend/desktopBloodFrontend.test.ts",
       "domain": "src/main/backend",
-      "digest": "3a7a66648cd664af4805faa9ec931193295ef8e167048509bc50190218450b78",
+      "digest": "073e3d3fcd9e569e9be4c17db9b5762ff309f9802729390c73ac05eb0aec88e3",
       "cases": [
         "reports unavailable without fallback when resources/blood-frontend is absent and saved is false",
         "latches missing fallback when resources/blood-frontend is absent and saved is true",
         "probes manifest availability without hashing or spawning --hello when saved is false",
         "accepts darwin-universal when native darwin target is absent",
+        "rejects duplicate targets and paths pointing at another directory before probing",
+        "does not advertise a non-executable frontend even before opt-in",
         "rejects corrupt SHA-256 digest",
         "rejects binary size mismatch",
         "rejects unsafe relativePath (%s)",
@@ -602,6 +606,7 @@
         "rejects malformed manifest JSON and incompatible manifest target",
         "maps --hello validation failures (wrong arch, bad JSON, timeout, version mismatch)",
         "honors PORACODE_BLOOD_FRONTEND_BIN and PORACODE_FRONTEND environment overrides",
+        "scrubs inherited attach and host secrets from --hello and --managed-desktop",
         "runs real --hello child execution and enforces timeout cleanly",
         "launches with delegated-client lease args/env, assigns job PID, focuses via stdin, and disposes cleanly",
         "passes --start-hidden and env flag for start-minimized / login launches",
@@ -618,6 +623,10 @@
         "queues pre-launch focus() to suppress --start-hidden and prevents duplicate windows",
         "flushes focus() queued during launching immediately upon ready and tracks hidden crash visibility",
         "delivers bootstrap pairingUrl privately over stdin before ready and never in argv or env",
+        "rejects invalid or oversized bootstrap before spawn (case %#)",
+        "refuses a ready acknowledgement from a different PID",
+        "keeps bootstrap credentials out of crash details",
+        "retires the child and focuses the fallback when the focus pipe breaks",
         "latches handshake fallback without spawning when pairingUrl is empty",
         "handles stdin write failure safely during bootstrap without unhandled exceptions",
         "recordFallback permanently latches fallback and clears shouldLaunch",
@@ -632,9 +641,11 @@
     {
       "source": "src/main/backend/desktopHelperBackend.test.ts",
       "domain": "src/main/backend",
-      "digest": "4c51dec3cd8cc3efcc6f78607d68282ff8ab38adbbd8c56649c90610e1357aee",
+      "digest": "a5a8cfaa3f8b2f27efc71afe47ad68e5a683096b93bf8fdedcc34db32dcb09a0",
       "cases": [
         "never implicitly opts in when an old profile or verifier is present",
+        "preserves experimentalBuild=%s on fallback",
+        "reports installed helpers on a Rust launch without running them and freezes the choice for respawns",
         "requires every program of %s",
         "accepts only a complete verified set for this system",
         "pins the CLI slots and supervisor discovery to the same set, clearing them together on fallback"
@@ -1519,7 +1530,7 @@
     {
       "source": "src/main/desktopAppLifecycle.test.ts",
       "domain": "src/main",
-      "digest": "d60424a131fb7828d5442500add11796321218530a0395d579555a39ad090a93",
+      "digest": "21bb2fa146fb4ebd6875cca444f8746d81a812d940a08edcab55743c62c1bc84",
       "cases": [
         "restarts the supervisor for new contents, not for other file changes",
         "takes the UI off screen first and quits only after the shutdown joined",
@@ -1528,6 +1539,7 @@
         "retires the credential offer with its shared listeners even if UI teardown fails",
         "still exits when the last step before the exit fails",
         "runs its cleanup once across the repeated before-quit of a deferred exit",
+        "forwards tray Show to the managed frontend and ignores late Show while quitting",
         "ignores a Dock click while the app is quitting",
         "brings the main window back while the app is running",
         "focuses an active Blood Frontend on activate instead of opening Electron",
@@ -1540,11 +1552,12 @@
     {
       "source": "src/main/desktopAppReady.test.ts",
       "domain": "src/main",
-      "digest": "f168e36428dc9f1c81a39f74886cfef707464f260918b682588e9d62559cd08e",
+      "digest": "6c1c05f7112e8060154f2c568882e14fc53012772b8290eefb039ae0ddf9c28d",
       "cases": [
         "fetches managed loopback bootstrap and passes pairingUrl to bloodFrontend.launch",
         "falls back cleanly to Electron and latches fallback when getManagedLoopbackBootstrap rejects",
         "falls back cleanly to Electron and latches fallback when bootstrap returns %s",
+        "honors Show queued during a failed hidden bootstrap",
         "does not launch or open a fallback window if the app starts quitting while fetching bootstrap",
         "keeps --start-hidden post-ready fallback hidden when never shown, and focuses when user requested show"
       ],
@@ -2011,12 +2024,14 @@
     {
       "source": "src/main/main.singleInstance.test.ts",
       "domain": "src/main",
-      "digest": "a69d58decfbebb0bb37503b90fd1387ae71d4aaacba4bd491279ee176d584531",
+      "digest": "fb44854c92f6e00f8aae8f1cf440ef093600f5b956008abacbf217783bde8b73",
       "cases": [
         "exits a second launch without showing an error or starting another app",
         "restores and focuses the running window when $state",
         "brings nothing back on screen while the running instance is quitting",
         "focuses an active Blood Frontend on second-instance instead of opening Electron",
+        "defers a %s URL until startup and only requests focus",
+        "keeps a launching frontend alive on window-all-closed without a tray",
         "defers second-instance window creation until startDesktopApp completes",
         "keeps an automatic startup launch minimized when configured",
         "registers all privileged custom schemes in one registerSchemesAsPrivileged call"
@@ -2063,13 +2078,17 @@
     {
       "source": "src/main/nativePackaging.test.ts",
       "domain": "src/main",
-      "digest": "f9da8f503a3075d7af1765aa0ba5344d90bb7ca421ffd11b8732c76ab1a17443",
+      "digest": "9c9cdbd2ea4b96067db2561aa66808d3353d4785c6b05341edfff04f3b78f34d",
       "cases": [
         "rejects a missing native computer-use manifest even with the retired bypass set",
         "requires the native command in a %s package of arch %i",
         "prepares the AppImage entry",
         "rejects a native command for another architecture",
         "requires the complete staged set on nightly even when all Rust files are present",
+        "refuses a linked Blood executor before pruning any external files",
+        "rejects a CLI-only archive in a package that requires Blood helpers",
+        "refuses a linked foreign macOS Blood executor slice",
+        "refuses unexpected files alongside macOS Blood executor slices",
         "preserves verified Blood bytes and prunes the other macOS executor for %s",
         "rejects a thin macOS computer-use helper",
         "stages the Windows crash helper for %s on repeated packaging",

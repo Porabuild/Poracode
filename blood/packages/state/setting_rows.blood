@@ -6,6 +6,7 @@ pub enum ControlType { Flag, Options, Number }
 pub struct Preset {
     pub id:str
     pub name:str
+    pub checked:bool=false
 }
 
 pub struct SettingRow {
@@ -23,6 +24,8 @@ pub struct SettingRow {
 
 pub struct SettingsForm {
     pub section:str = ""
+    pub desktop:bool=false
+    pub windows:bool=false
     pub runtime:RuntimeChoices=RuntimeChoices {}
     pub rows:Vec<SettingRow> = []
     pub revision:u64 = 0
@@ -31,7 +34,7 @@ pub struct SettingsForm {
     pub pick:Option<u64> = .None
 }
 
-priv fn SettingsForm.flag(mut form:SettingsForm, field:str,label:str,source:std.json.Cursor,fallback:bool,description:str="") {
+fn SettingsForm.flag(mut form:SettingsForm, field:str,label:str,source:std.json.Cursor,fallback:bool,description:str="") {
     let checked = source.bool_or(field,fallback)??fallback
     form.rows.push(SettingRow {field:field.clone(),label:label.clone(),description:description.clone(),kind:.Flag,checked,host:host_field(field)})
 }
@@ -57,10 +60,10 @@ priv fn SettingsForm.options(mut form:SettingsForm,field:str,label:str,source:st
 
 /// Each displayed field has a single owner and a typed mutation. Never
 /// offer a host write when the active pair lacks that field or its scope.
-pub fn SettingsForm.populate(mut form:SettingsForm,c:Connection,settings:Preferences,section:str) {
-    if form.section==section && form.model==c.model_revision && form.preferences==settings.revision {return}
+pub fn SettingsForm.populate(mut form:SettingsForm,c:Connection,settings:Preferences,section:str,desktop:bool=false,windows:bool=false) {
+    if form.desktop==desktop && form.windows==windows && form.section==section && form.model==c.model_revision && form.preferences==settings.revision {return}
     form=SettingsForm {
-        section:section.clone(),revision:form.revision+1,model:c.model_revision,preferences:settings.revision
+        desktop,windows,section:section.clone(),revision:form.revision+1,model:c.model_revision,preferences:settings.revision
     }
     let local=std.json.Cursor.new(settings.local)
     let remote=std.json.Cursor.new(if c.settings.is_empty() {"{}"} else {c.settings})
@@ -77,6 +80,7 @@ pub fn SettingsForm.populate(mut form:SettingsForm,c:Connection,settings:Prefere
             if local.bool_or("newsLineEnabled",true)??false {
                 form.flag("newsLineActivity","Activity highlights",local,true,"Include your streaks, prompt counts, and usage limits in the news line.")
             }
+            if desktop {form.system_rows(local,windows)}
         }
         "appearance"=>{
             form.options("themeMode","Color scheme",local,[("dark","Dark"),("light","Light"),("system","System")])
@@ -115,8 +119,12 @@ pub fn SettingsForm.submit(mut form:SettingsForm, mut p:Preferences, mut c:Conne
         .Flag => if row.checked {"false"} else {"true"}
         .Number => { if target<8 || target>20 {return}; "$target" }
         .Options => {
-            if target>=row.items.len() || row.selected==target {form.pick=.None;return}
-            std.json.encode(row.items[target].id)
+            if target>=row.items.len() {form.pick=.None;return}
+            if system_field(row.field) {awake_change(row,target)}
+            else {
+                if row.selected==target {form.pick=.None;return}
+                std.json.encode(row.items[target].id)
+            }
         }
     }
     let ok=p.start(mut c,row.field,value)

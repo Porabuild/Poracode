@@ -250,3 +250,19 @@ test "panel sheet controls composite hover and pressed states on the sheet inste
         }
     }
 }
+
+test "light settings navigation retains the CSS muted ink over native material" {
+    let m=new(.Desktop,false)
+    m.appearance.mode="light"
+    m.platform="darwin"
+    m.managed=true
+    m.remote_session=false
+    m.native_material=true
+    m.appearance.translucent=true
+    m.apply_theme()
+    let ink=settings_controls(m).muted
+    assert ink==poraui.core.rgba32(m.appearance_ui.css.view().paint.muted)
+    assert protocol.contrast(packed_channels(ink),packed_channels(page_theme(m).background))>=4.5
+    m.appearance.translucent=false
+    assert settings_controls(m).muted==ink
+}

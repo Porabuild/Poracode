@@ -28,7 +28,8 @@ priv fn file_save_control(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let small=compact(s.surface,v.width())
     let writable=ed.ready() && ed.current(s.connection) && s.connection.can_call("writeProjectFile")
     let enabled=writable && ed.tabs.active is .Some(path) && ed.tabs.buffer(path) is .Some(b) && b.dirty && b.save_id==0
-    let save_theme=if enabled {t} else {poraui.theme.Theme {disabled_opacity:0.4,..t}}
+    let disabled_ink=control_tint(t.background,t.muted,0.4)
+    let save_theme=if enabled {t} else {poraui.theme.Theme {muted:disabled_ink,disabled_opacity:1.0,..t}}
     action(mut v,"save",s.catalog.text("Save"),"",save_theme,ActionStyle {
         icon:.Some(.Save),width:44.0,height:if small {44.0} else {32.0},glyph:if small {16.0} else {14.0},center:true,label:false,disabled:!enabled
     },.Files(.Save))
@@ -194,7 +195,10 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f3
                                 file_mark(s,mut v,"icon",row.basename,false,14.0,t)
                                 v.spacer("gap",.Fill,.Hug)
                                 let close=s.catalog.text("Close {basename}").to_owned().replace("{basename}",row.basename)
-                                action(mut v,"close",close,"",t,ActionStyle {
+                                let ground=if i==active {tab_bg} else {t.background}
+                                let colors=poraui.theme.Theme {muted:control_tint(ground,t.muted,0.55),..t}
+                                let hovered=v.is_hovered(v.scope_id().child("close").child("action"))
+                                action(mut v,"close",close,"",if hovered {t} else {colors},ActionStyle {
                                     icon:.Some(.X),width:16.0,height:16.0,glyph:12.0,center:true,label:false,inset:0.0,muted:true
                                 },.Files(.Editor(.CloseTab {index:i,revision:current})))
                             }

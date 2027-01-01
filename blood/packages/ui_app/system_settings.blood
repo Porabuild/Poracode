@@ -1,0 +1,50 @@
+namespace ui_app
+
+priv fn awake_summary(s:Model,row:state.SettingRow) -> str {
+    let summary=""
+    for item in row.items {
+        if !item.checked {continue}
+        if !summary.is_empty() {summary.push(", ")}
+        summary.push(s.catalog.text(item.name))
+    }
+    if summary.is_empty() {s.catalog.text("Never").to_owned()} else {move summary}
+}
+
+priv fn system_settings(s:Model,mut v:ui.View<Msg>,width:f32) {
+    v.col("system",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        general_heading(s,mut v,"System")
+        content_group(s,mut v,"rows",ui.Box {w:.Fill}) {mut v=>
+            let first=true
+            for i in 0..s.form.rows.len() {
+                let row=s.form.rows[i]
+                if !state.system_field(row.field) {continue}
+                let anchor=match row.field {
+                    "preventSleepWhen"=>"general.preventSleep"
+                    "preventScreenLockWhen"=>"general.preventScreenLock"
+                    "editorLspEnabled"=>"general.editorLsp"
+                    "closeToTray"=>"general.closeToTray"
+                    "startMinimized"=>"general.startMinimized"
+                    _=>"general.launchAtStartup"
+                }
+                if !first {
+                    v.col_at("separator",i,ui.Box {}) {mut v=>content_divider(s,mut v,"line")}
+                }
+                first=false
+                let label=s.catalog.text(row.label)
+                let choose=row.kind==.Options
+                let control=std.f32.clamp(width-32.0,1.0,240.0)
+                let revision=s.form.revision
+                scoped_setting_row(s,mut v,anchor,label,s.catalog.text(row.description),false,
+                    choose && settings_stack(s,width,control,false)) {mut v=>
+                    if choose {
+                        scoped_choice(s,mut v,"value",label,awake_summary(s,row),s.prefs.pending,false,control,
+                            .Options(.Pick {index:i,revision}))
+                    } else {
+                        app_switch(s,mut v,"toggle",label,row.checked,page_theme(s),
+                            poraui.Choice {compact:true,disabled:s.prefs.pending},.Options(.Commit {index:i,revision,target:0}))
+                    }
+                }
+            }
+        }
+    }
+}

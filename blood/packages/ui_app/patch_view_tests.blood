@@ -156,3 +156,19 @@ test "opening a phone diff keeps the branch and file rows in place across unifie
     let .Some(closed)=h.find("surface/workspace-page/changes/content") else {assert false;return}
     assert closed.y==content.y && closed.h==content.h
 }
+
+test "compact Git toggles wrap on the cached patch without changing the user default" {
+    let model=provide {std.sys.Host} {patch_review(.Browser)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let button="surface/workspace-page/changes/review-tools/wrap/action"
+    let original=h.model.git.repo.patch.doc.revision
+    for active in [true,false] {
+        h.redraw()
+        assert h.click(button)
+        assert repo_wrap(h.model)==active && !h.model.code_wrap
+        assert h.model.git.repo.patch.doc.revision==original && h.model.connection.take().is_none()
+    }
+    h.model.git.repo.patch=state.Patch {}
+    h.redraw()
+    assert h.find(button).is_none()
+}

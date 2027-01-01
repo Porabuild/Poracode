@@ -27,3 +27,57 @@ test "Plugins settings refresh through the selected owner, filter contributions 
     h.model.reconcile()
     assert h.model.plugins.rows.is_empty()
 }
+
+test "Plugins desktop pairs cards by category and keeps detail bound to the selected package" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.connection.settings=r#"{"installedPlugins":{"first":{"enabled":true}}}"#
+    m.connection.model_revision+=1
+    m.open_options("plugins",true)
+    let .Some(read)=m.connection.take() else {assert false;return}
+    let body=r#"{"result":{"plugins":[{"name":"first","source":"user","poracode":{"category":"automation"},"manifest":{},"skills":[{"folder":"test"}],"mcpServers":[]},{"name":"second","source":"user","poracode":{"category":"automation"},"manifest":{},"skills":[],"mcpServers":[]}],"userPluginsDir":"/plugins"}}"#
+    assert m.connection.accept(read,200,body,"")
+    m.reconcile()
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    h.redraw()
+    let page="surface/settings/detail/page/plugins.marketplace"
+    let .Some(left)=h.find("$page/pair/#0/#0/card") else {assert false;return}
+    let .Some(right)=h.find("$page/pair/#0/#1/card") else {assert false;return}
+    assert left.y==right.y && left.x+left.w<=right.x
+    assert h.click("$page/pair/#0/#0/card/top/manage/action")
+    h.redraw()
+    assert h.model.plugins.expanded==.Some(0)
+    assert h.find("$page/card/top/enabled/action").is_some()
+    assert h.click("$page/back/action")
+    assert h.model.plugins.expanded.is_none()
+    h.input(.Resize {width:650.0,height:844.0})
+    h.redraw()
+    assert h.find("$page/#1/card/top/install/action").is_some()
+}
+
+test "marketplace source choices reject a stale scan and filter only that catalog" {
+    let m=provide {std.sys.Host} {ready_model(.Browser)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.connection.settings=r#"{"installedPlugins":{}}"#
+    m.connection.model_revision+=1
+    m.open_options("plugins",true)
+    let .Some(read)=m.connection.take() else {assert false;return}
+    assert m.connection.accept(read,200,r#"{"result":{"plugins":[],"userPluginsDir":"/plugins"}}"#,"")
+    m.reconcile()
+    let .Some(list)=m.connection.take() else {assert false;return}
+    assert protocol.call_name(list.body)?=="pluginCatalog"
+    let raw=r#"{"result":{"catalogs":[{"id":"1ac6d125-519d-4cfd-a568-d430e6aef34e","source":{"type":"local","path":"/catalog"},"revision":"123","refreshedAt":1,"name":"First","entries":[{"name":"sample","source":{"type":"path","path":"sample"},"description":"Docs","unavailable":[]}]}],"installations":[]}}"#
+    assert m.connection.accept(list,200,raw,"")
+    m.reconcile()
+    let generation=m.plugins.generation
+    assert m.plugins.market.sources.len()==1
+    m.options_action(.Plugin(.Sources(true)))
+    m.options_action(.Plugin(.Source {generation:generation+1,index:.Some(0)}))
+    assert m.plugins.market.choosing && !m.plugins.market.open
+    m.options_action(.Plugin(.Source {generation,index:.Some(0)}))
+    assert !m.plugins.market.choosing && m.plugins.market.open
+    assert m.plugins.market.matches==[0u64] && m.connection.take().is_none()
+    m.options_action(.Plugin(.Sources(true)))
+    m.options_action(.Plugin(.Source {generation:m.plugins.generation,index:.None}))
+    assert !m.plugins.market.open && m.plugins.market.source.is_empty()
+}

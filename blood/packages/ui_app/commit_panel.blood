@@ -22,7 +22,6 @@ pub fn commit_panel(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) 
     let ground=if small {t.background} else {t.overlay}
     let field=css_over(ground,poraui.core.rgba32(p.field_background))
     let rest_button=css_over(ground,poraui.core.rgba32(p.button_bg))
-    let button=if available {rest_button} else {control_tint(ground,rest_button,t.disabled_opacity.to_f64())}
     let doc=s.git.commit_doc
     let first=if narrow {40.0f32} else {38.0f32}
     let pitch=if narrow {24.0f32} else {20.0f32}
@@ -70,7 +69,8 @@ pub fn commit_panel(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) 
     }
     if small {v.spacer("gap",.Fill,.Fixed(4.0))}
     let name=s.catalog.text("Commit")
-    let tone=poraui.theme.Theme {default:button,..t}
+    // action() applies the disabled opacity once, over the actual panel.
+    let tone=poraui.theme.Theme {default:rest_button,muted:t.foreground,..t}
     action(mut v,"commit",name,name,tone,ActionStyle {
         active:true,center:true,height:if small {44.0} else if narrow {40.0} else {36.0},
         radius:if narrow {6.0} else {4.0},icon:.Some(.Lock),glyph:if narrow {16.0} else {14.0}

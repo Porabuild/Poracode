@@ -2,10 +2,26 @@
 /// its preferred text labels, actions and line annotations.
 namespace poradiff.ui
 
+/// Optional host palette for diff rows. Omit it for theme-derived tints.
+@derive(Copy)
+pub struct DiffPaint {
+    pub added:RowPaint
+    pub removed:RowPaint
+}
+
+/// Packed straight sRGB RGBA, matching poraui.core.rgba32.
+@derive(Copy)
+pub struct RowPaint {
+    pub background:u32
+    pub gutter:u32
+    pub highlight:u32
+}
+
 /// Fixed-pitch code typography in logical points. Positive horizontal
 /// pan clips both sides at the same text column, leaving gutters fixed.
 @derive(Copy)
 pub struct Metrics {
+    pub paint:Option<DiffPaint>=.None
     pub height:f32=20.0
     pub font:f32=12.0
     /// Minimum width. Reserve room for the longest number in the entire file.
@@ -46,10 +62,17 @@ struct Colors {
     sign:poraui.core.RgbaColor
 }
 
-fn colors(t:poraui.theme.Theme,kind:poradiff.LineKind,selected:bool) -> Colors {
+fn colors(t:poraui.theme.Theme,kind:poradiff.LineKind,selected:bool,paint:Option<DiffPaint>=.None) -> Colors {
     let plus=kind==.Add
     let minus=kind==.Delete
     let diff=plus || minus
+    if diff && !selected && paint is .Some(palette) {
+        let row=if plus {palette.added} else {palette.removed}
+        return Colors {
+            background:poraui.core.rgba32(row.background),highlight:poraui.core.rgba32(row.highlight)
+            rail:poraui.core.rgba32(row.gutter),sign:t.foreground
+        }
+    }
     let tint=if plus {t.success} else if minus {t.danger} else {t.muted}
     let dark=t.is_dark()
     let base=if selected {poraui.core.mix_oklab(t.surface,t.accent,0.19)} else {t.surface}
@@ -103,7 +126,10 @@ priv fn code_text<Msg>(mut v:ui.View<Msg>,line:poradiff.Line,t:poraui.theme.Them
                 color=tone(t,line.tokens[token].tone)
             }
             let strong=false
-            if mark<line.highlights.len() {
+            // Whole-line replacements already have a row tint. Reserve
+            // the stronger background for changes inside a shared line.
+            if mark<line.highlights.len() && !(m.paint.is_some() && line.highlights.len()==1 &&
+                line.highlights[0].start==0 && line.highlights[0].end==text.len()) {
                 let span=line.highlights[mark]
                 strong=span.start<=pos
                 boundary=std.num.min(boundary,if strong {span.end} else {span.start})
@@ -147,7 +173,7 @@ priv fn number<Msg>(mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Theme,m:
 /// low-level line widget serves unified, split and plain code views.
 pub fn code_line<Msg>(mut v:ui.View<Msg>,key:str,line:poradiff.Line,t:poraui.theme.Theme,
     m:Metrics,width:f32,side:Option<poradiff.Side>=.None,selected:bool=false) {
-    let c=colors(t,line.kind,selected || m.focused(line,side))
+    let c=colors(t,line.kind,selected || m.focused(line,side),m.paint)
     let sign=if line.kind==.Add {"+"} else if line.kind==.Delete {"-"} else {""}
     let two=m.numbers && side.is_none() && !m.compact
     let spacing=if m.indicators {24.0f32} else {7.0f32}

@@ -75,17 +75,23 @@ priv fn pr_file_rows(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,rows:Vec<Pr
         v.row_ix(i, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 4.0 }, style: v.style(ui.Style {
             bg: .Some(poraui.ink(t.surface)), radius: 6.0
         }) }) { mut v =>
-            let toggle_label=rows[i].label
-            app_checkbox(s, mut v, "viewed", toggle_label, is_viewed, t,
-                poraui.Choice { compact: true, disabled: viewed_disabled(s) },
-                .PrFlow(.ToggleFileViewed { path: file.path.clone(), additions: file.additions, deletions: file.deletions }))
             file_mark(s,mut v,"icon",file.path,false,16.0,t)
             poraui.text(mut v, "path", file.path, t, poraui.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO, muted: is_viewed })
             if viewed_state == .Changed {
                 poraui.text(mut v, "changed", s.catalog.text("Changed"), t, poraui.Text { size: 10.5, color: .Some(t.warning) })
             }
-            poraui.text(mut v, "adds", rows[i].added, t, poraui.Text { size: 11.0, color: .Some(t.success) })
-            poraui.text(mut v, "dels", rows[i].removed, t, poraui.Text { size: 11.0, color: .Some(t.danger) })
+            let positive=review_ink(t,t.success)
+            let negative=review_ink(t,t.danger)
+            poraui.text(mut v,"adds",rows[i].added,t,poraui.Text {size:10.0,face:ui.FACE_MEDIUM,color:.Some(positive)})
+            poraui.text(mut v,"dels",rows[i].removed,t,poraui.Text {size:10.0,face:ui.FACE_MEDIUM,color:.Some(negative)})
+            let caption=s.catalog.text(if is_viewed {"Viewed"} else {"Mark as viewed"})
+            let width=advance(s,mut v,caption,ui.Font {size_pt:11.0,face:ui.FACE_MEDIUM})+34.0
+            let show=width+166.0<=pr_diff_width(p,v.width(),compact(s.surface,v.width()))
+            let ink=poraui.theme.Theme {foreground:positive,..t}
+            action(mut v,"viewed",rows[i].label,caption,ink,ActionStyle {
+                icon:.Some(.Check),height:24.0,width:if show {width} else {28.0},glyph:12.0,size:11.0,
+                gap:4.0,center:true,label:show,muted:!is_viewed,toggle:.Some(is_viewed),disabled:viewed_disabled(s)
+            },.PrFlow(.ToggleFileViewed {path:file.path.clone(),additions:file.additions,deletions:file.deletions}))
         }
     }
 }
