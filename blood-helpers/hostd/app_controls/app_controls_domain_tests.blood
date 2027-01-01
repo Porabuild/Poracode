@@ -190,3 +190,29 @@ test "domain dispatch: settings guard, notes CAS, MCP secrets, devices, memory, 
         assert dispatch_tool(state, env, "poracode_read", parse_j("{\"operation\":\"list_local_ports\"}"), id) is .Err(_)
     }
 }
+
+test "unkeyed waits still require a slot and observe revocation and host shutdown" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("poracode-unkeyed-wait-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Some((state, env)) = make_test_env(tmp.path()) else { assert false; return }
+        state.wait_limit = 1
+        let first = admit_wait(mut state, "")
+        assert first != 0 && state.active_waits == 1 && state.waits.is_empty()
+        let access = std.sync.Shared.new_mutex(state)
+        defer std.sync.Shared.release_mutex(move access)
+        env.access = .Some(access)
+        defer close_test_env(move env)
+        let identity = McpThreadIdentity.empty()
+        let args = hostdb.parse_json(r#"{"threadIds":[],"timeoutSeconds":0}"#)?
+        assert wait_threads(env, args, identity) is .Err("Too many active waits. Retry after a wait finishes.")
+        access.with_mutex { mut st => finish_wait(mut st, "", first) }
+        assert wait_threads(env, args, identity).is_ok()
+        identity.grant = "expired"
+        assert wait_threads(env, args, identity) is .Err("App-controls session was revoked. Reopen the thread to reconnect.")
+        access.with_mutex { mut st => st.stopped = true }
+        assert wait_threads(env, args, identity) is .Err("The host is shutting down.")
+        assert (access.with_mutex { mut st => st.active_waits == 0 && st.waits.is_empty() })
+    }
+}
