@@ -65,16 +65,20 @@ pub struct ContextMenu {
 pub enum MenuMove { Next, Previous, First, Last, Enter, Leave }
 
 pub enum MenuEvent {
+    /// A nested picker returns focus to its trigger on selection or dismissal.
+    EditorScope { choice: Option<str> }
     Open { target: MenuTarget, anchor: ui.Rect, origin: ui.Id }
     Choose { id: str }
     Branch { id: str }
+    Hover { id: str, rect: ui.Rect, nested: bool }
+    BranchEditor { open: bool }
     /// The menu behind a filter row's "…".
     Aside { id: str }
     Move { step: MenuMove }
     Close
 }
 
-priv const MENU_WIDTH: f32 = 232.0
+priv const MENU_WIDTH: f32 = 220.0
 
 pub fn Model.context_menu_open(s: Model) -> bool {
     !(s.context_menu.target is .Closed) && !s.context_menu.entries.is_empty() &&
@@ -119,7 +123,7 @@ priv fn Model.menu_level(s: Model, branch: bool) -> Vec<MenuEntry> {
 /// Focus the next usable entry, wrapping at both ends.
 priv fn menu_step(entries: Vec<MenuEntry>, at: Option<u64>, step: MenuMove) -> Option<str> {
     let usable: Vec<u64> = []
-    for i in 0..entries.len() { if !entries[i].separator && !entries[i].disabled { usable.push(i) } }
+    for i in 0..entries.len() { if !entries[i].separator && !entries[i].heading && !entries[i].disabled { usable.push(i) } }
     if usable.is_empty() { return .None }
     let place: Option<u64> = if at is .Some(index) { usable.find_index { i => i == index } } else { .None }
     let last = usable.len() - 1
@@ -151,6 +155,12 @@ fn Model.open_context_menu(mut s: Model, target: MenuTarget, anchor: ui.Rect, or
 
 fn Model.context_menu_event(mut s: Model, event: MenuEvent, mut cmds: ui.Cmds<Msg>) {
     match event {
+        .EditorScope { choice } => {
+            if !s.server_page.editor.scope_open {return}
+            if choice is .Some(scope) {s.server_page_action(.EditorScope {scope:scope.clone()})}
+            else {s.server_page_action(.EditorScopeClose)}
+            if s.server_page.editor.open && !s.server_page.editor.scope_open {cmds.focus(editor_scope_trigger())}
+        }
         .Open { target, anchor, origin } => {
             if s.open_context_menu(target, anchor, origin) is .Some(first) { cmds.focus(first) }
         }
@@ -163,6 +173,10 @@ fn Model.context_menu_event(mut s: Model, event: MenuEvent, mut cmds: ui.Cmds<Ms
             s.context_menu.from_filter = true
         }
         .Close => {
+            if !s.context_menu.branch.is_empty() {
+                s.context_menu_event(.Move {step:.Leave},mut cmds)
+                return
+            }
             let origin = s.context_menu.origin
             let anchor = s.context_menu.anchor
             let back = s.context_menu.from_filter
@@ -171,9 +185,21 @@ fn Model.context_menu_event(mut s: Model, event: MenuEvent, mut cmds: ui.Cmds<Ms
             if back { s.context_menu_event(.Open { target: .Filter, anchor, origin }, mut cmds); return }
             if !origin.is_none() { cmds.focus(if header { origin.child("more").child("action") } else { menu_return(origin) }) }
         }
+        .BranchEditor {open} => s.branch_editor(open,mut cmds)
+        .Hover {id,rect,nested} => {
+            if !s.context_menu_open() {return}
+            let entries=s.menu_level(nested)
+            let .Some(i)=menu_find(entries,id) else {return}
+            if entries[i].disabled {return}
+            if !nested {
+                s.context_menu.branch=if entries[i].items.is_empty() {""} else {id.clone()}
+                s.context_menu.branch_rect=rect
+            }
+            cmds.focus(menu_panel(nested).child(id).child("action"))
+        }
         .Branch { id } => {
             if !s.context_menu_open() { return }
-            s.context_menu.branch = if s.context_menu.branch == id { "" } else { id.clone() }
+            s.context_menu.branch = id.clone()
             if !s.context_menu.branch.is_empty() && menu_step(s.menu_level(true), .None, .First) is .Some(first) {
                 cmds.focus(menu_panel(true).child(first).child("action"))
             }
@@ -235,6 +261,9 @@ priv fn menu_return(origin: ui.Id) -> ui.Id {
 /// Runs once a frame: where the open submenu hangs, and which entry has focus.
 fn Model.track_context_menu(mut s: Model, scene: ui.Scene<Msg>) {
     if s.context_menu.target is .Closed { return }
+    if s.context_menu.target is .List | .Filter && !s.context_menu.from_filter {
+        if scene.rect_of(s.context_menu.origin) is .Some(rect) {s.context_menu.anchor=rect}
+    }
     s.menu_focus = scene.focused()
     if s.context_menu.branch.is_empty() { return }
     if scene.rect_of(menu_panel(false).child(s.context_menu.branch)) is .Some(rect) { s.context_menu.branch_rect = rect }
@@ -254,18 +283,27 @@ fn menu_trigger(mut v: ui.View<Msg>, target: MenuTarget, origin: ui.Id) {
     }
 }
 
-priv fn menu_height(entries: Vec<MenuEntry>, row: f32, gap: f32) -> f32 {
+priv fn menu_height(entries: Vec<MenuEntry>, row: f32, gap: f32, separator:f32=9.0) -> f32 {
     let h = 0.0f32
-    for entry in entries { h += if entry.separator { 9.0 } else { row }; h += gap }
+    for entry in entries {
+        if h>0.0 {h+=gap}
+        h+=if entry.separator {separator} else {row}
+    }
     h
 }
 
 priv fn menu_list(s: Model, mut v: ui.View<Msg>, entries: Vec<MenuEntry>, phone: bool, branch: bool) {
     let page = page_theme(s)
     let t = menu_choice_theme(s, page, phone)
-    let base = menu_row_style(s, phone)
+    let list=s.context_menu.target is .List
+    let filter=s.context_menu.target is .Filter
+    let row=menu_row_style(s,phone)
+    let base=if phone || filter {row} else {ActionStyle {inset:10.0,glyph:if list {16.0} else {14.0},..row}}
     let row_h = base.height
-    v.scroll("items", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    let gap=menu_gap(s,phone)
+    let separator=if phone {9.0f32} else {5.0-2.0*gap}
+    v.scroll("items", ui.Box { w: .Fill, h: .Fill, gap }) { mut v =>
+        if branch {v.key(.Escape,ui.Mods {},.ContextMenu(.Move {step:.Leave}))}
         v.key(.Down, ui.Mods {}, .ContextMenu(.Move { step: .Next }))
         v.key(.Up, ui.Mods {}, .ContextMenu(.Move { step: .Previous }))
         v.key(.Home, ui.Mods {}, .ContextMenu(.Move { step: .First }))
@@ -275,7 +313,7 @@ priv fn menu_list(s: Model, mut v: ui.View<Msg>, entries: Vec<MenuEntry>, phone:
         for i in 0..entries.len() {
             let entry = entries[i]
             if entry.separator {
-                v.col_ix(i, ui.Box { h: .Fixed(9.0), pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                v.col_ix(i, ui.Box { h: .Fixed(separator), pad: ui.Insets.xy(6.0, (separator-1.0)*0.5) }) { mut v =>
                     v.rect("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.border)) }) })
                 }
                 continue
@@ -295,14 +333,31 @@ priv fn menu_list(s: Model, mut v: ui.View<Msg>, entries: Vec<MenuEntry>, phone:
             action_with_leading(mut v, entry.id, entry.label, entry.label, poraui.theme.Theme { foreground: ink, ..t }, ActionStyle {
                 disabled: entry.disabled, active: open, expanded: open
                 toggle: entry.chosen
-                trailing: if more { .Some(.ChevronRight) } else if entry.chosen == .Some(true) { .Some(.Check) } else { .None }, ..base
+                trailing: if more { .Some(.ChevronRight) } else if (!list || phone) && entry.chosen == .Some(true) { .Some(.Check) } else { .None }, ..base
             }, move send) { mut v =>
+                if list && !phone {
+                    if entry.chosen==.Some(true) {draw_icon(mut v,"selected",.Check,10.0,mark,"")}
+                    else {v.spacer("selected",.Fixed(10.0),.Hug)}
+                }
                 if entry.icon is .Some(icon) { draw_lucide(mut v, "icon", icon, base.glyph, mark) }
                 else { v.spacer("icon", .Fixed(base.glyph), .Hug) }
+            }
+            if !phone && !entry.disabled && !filter {
+                let owner=menu_panel(branch).child(entry.id).child("action")
+                if owner!=s.menu_focus || (more && !open) {
+                    v.on_input_masked(ui.InputMask.of(.Move)) {move event=>
+                        .Send(.ContextMenu(.Hover {id:entry.id.clone(),rect:event.rect,nested:branch}))
+                    }
+                }
             }
             if entry.disabled && !entry.reason.is_empty() { v.describe(0u8, entry.reason) }
         }
     }
+}
+
+priv fn menu_gap(s:Model,phone:bool) -> f32 {
+    if phone {return s.appearance_ui.css.view().metrics.sheet_row_gap}
+    if s.context_menu.target is .Thread {..} | .Conversation {..} | .Filter {0.0} else {2.0}
 }
 
 pub fn context_menu(s: Model, mut v: ui.View<Msg>) {
@@ -323,15 +378,18 @@ pub fn context_menu(s: Model, mut v: ui.View<Msg>) {
             poraui.Panel { height, padding: 0.0, gap: 0.0 }, true, move close) { mut v => menu_list(s, mut v, entries, true, nested) }
         return
     }
+    let gap=menu_gap(s,false)
+    let pad=m.unit
+    let width=if menu.target is .Filter {232.0f32} else {MENU_WIDTH}
     app_popover(s, mut v, "context-menu", t, poraui.Popover {
-        anchor: menu.anchor, placement: .BottomStart, width: MENU_WIDTH, offset: 2.0, padding: m.menu_inset
-        height: std.f32.min(menu_height(menu.entries, row.height, 0.0) + 2.0 * m.menu_inset, std.f32.min(most, if menu.target is .Filter { 420.0 } else { most }))
+        anchor: menu.anchor, placement: .BottomStart, width, offset: if menu.target is .List {8.0} else {0.0}, padding: pad
+        height: std.f32.min(menu_height(menu.entries,row.height,gap,5.0-2.0*gap)+2.0*pad, std.f32.min(most, if menu.target is .Filter { 420.0 } else { most }))
     }, move close) { mut v => menu_list(s, mut v, menu.entries, false, false) }
     if menu.branch.is_empty() { return }
     let entries = s.menu_level(true)
     app_popover(s, mut v, "context-branch", t, poraui.Popover {
-        anchor: menu.branch_rect, placement: .RightTop, width: MENU_WIDTH, offset: 2.0, padding: m.menu_inset
-        height: menu_height(entries, row.height, 0.0) + 2.0 * m.menu_inset, dismiss_outside: false
+        anchor: menu.branch_rect, placement: .RightTop, width, offset: 8.0, padding: pad
+        height: std.f32.min(most,menu_height(entries,row.height,gap,5.0-2.0*gap)+2.0*pad), dismiss_outside: false
     }, .ContextMenu(.Move { step: .Leave })) { mut v => menu_list(s, mut v, entries, false, true) }
 }
 

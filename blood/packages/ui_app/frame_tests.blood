@@ -54,15 +54,20 @@ test "detached menus share the dialog overlay and retain visible selection contr
     for dark in [true,false] {
         let m=new(.Desktop,dark)
         let popup=popover_theme(m,m.theme)
-        let chosen=selected_model_theme(choice_theme(m,false),false)
+        let chosen=selected_model_theme(m,choice_theme(m,false),false)
         let compact=choice_theme(m,true)
         assert popup.overlay.packed()==dialog_theme(m,m.theme).overlay.packed()
         assert popup.overlay_hairline.packed()==popup.overlay.packed()
         assert chosen.overlay.packed()==popup.overlay.packed()
-        assert chosen.default.packed()==control_tint(popup.overlay,m.theme.foreground,if dark {0.20} else {0.11}).packed()
+        let css=m.appearance_ui.css.view()
+        let hover=choice_theme(m,false)
+        assert hover.default.packed()==css.paint.default
+        assert hover.default_hover==.Some(hover.default) && hover.surface_secondary==hover.default
+        assert chosen.default.packed()==css_over(floating_theme(m,popup).overlay,poraui.core.rgba32(css.paint.row_active)).packed()
+        assert chosen.default_hover==.Some(chosen.default)
         assert chosen.default.packed()!=choice_theme(m,false).default.packed()
         assert compact.overlay.packed()==m.theme.overlay.packed()
-        assert selected_model_theme(compact,true).default.packed()==compact.default.packed()
+        assert selected_model_theme(m,compact,true).default.packed()==compact.default.packed()
         m.appearance.preset="custom"
         m.theme.overlay=poraui.core.rgba32(0x263344FF)
         assert popover_theme(m,m.theme).overlay.packed()==0x263344FF

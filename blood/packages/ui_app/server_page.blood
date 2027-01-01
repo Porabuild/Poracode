@@ -38,6 +38,7 @@ pub enum ServerPageAction {
     EditorJson { value: str }
     EditorMode { mode: str }
     EditorScopeMenu
+    EditorScopeClose
     EditorScope { scope: str }
     EditorEnvToggle
     EditorSave
@@ -204,6 +205,7 @@ pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
         .EditorHeaders { value } => s.server_page.editor_set("headers", value)
         .EditorJson { value } => s.server_page.editor_set("json", value)
         .EditorMode { mode } => s.server_page.editor_mode(mode)
+        .EditorScopeClose => s.server_page.editor.scope_open = false
         .EditorScopeMenu => s.server_page.editor_toggle_scope_menu()
         .EditorScope { scope } => s.server_page.editor_scope(s.connection, scope)
         .EditorEnvToggle => s.server_page.editor_toggle_env()

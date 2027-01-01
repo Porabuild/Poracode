@@ -4,34 +4,79 @@ pub fn branch_strip(s: Model, mut v: ui.View<Msg>, width: f32) {
     if s.git.repo.snapshot.status.repo { checkout_row(s, mut v, width) }
 }
 
-priv fn branch_list(s: Model, mut v: ui.View<Msg>) {
-    let repo = s.git.repo
-    // A new worktree only needs a base, so nothing is checked out here.
-    let base = (s.page == .Draft || s.page == .Start) && s.checkout_mode() != .Branch
-    let start = if base { s.checkout_choice().start(s.checkout.refs) } else { "" }
-    let t = page_theme(s)
-    let can = !repo.loading && s.connection.can_call("gitSwitchBranch")
-    app_button(s,mut v, "new", s.catalog.text("Create new branch"), t, poraui.Button {
-        variant: .Ghost, size: .Sm, icon: .Some(.Plus), full_width: true, disabled: !can
-    }, .Git(.Show(.CreateBranch)))
-    v.scroll("branches", ui.Box { gap: 2.0, max_h: v.height() * 0.52 }) { mut v =>
-        for i in 0..repo.snapshot.branches.len() {
-            let item = repo.snapshot.branches[i]
-            v.row_ix(i, ui.Box {}) { mut v =>
-                if base {
-                    let name = if item.remote && !item.origin.is_empty() { "${item.origin}/${item.name}" } else { item.name.clone() }
-                    let chosen = name == start
-                    let pick = Msg.Checkout(.Base(name.clone()))
-                    action(mut v, "pick", name, name, t, ActionStyle {
-                        icon: .Some(.GitBranch), active: chosen, trailing: if chosen { .Some(.Check) } else { .None }
-                    }, move pick)
-                    return
-                }
-                action(mut v, "pick", item.name, item.name, t, ActionStyle {
-                    icon: .Some(.GitBranch), disabled: !can || item.selected, active: item.selected
-                    trailing: if item.selected { .Some(.Check) } else { .None }
-                }, .Git(.ChooseBranch { index: i, revision: repo.revision }))
+fn Model.track_branch(mut s:Model,scene:ui.Scene<Msg>) {
+    if s.git.dialog!=.Closed {return}
+    let root=ui.Id.root().child("surface")
+    let workspace=root.child("workspace")
+    let panel=if s.git.visible {workspace.child("git")} else {workspace.child("body").child("stage")}
+    let drawer=workspace.child("review-panel").child("place").child("panel").child("git")
+    let trigger=ui.Id.none()
+    for id in [panel.child("branch").child("select").child("action"),
+        panel.child("review").child("branch").child("switch").child("action"),
+        panel.child("tabs").child("branch").child("action"),
+        drawer.child("review").child("branch").child("switch").child("action"),
+        drawer.child("tabs").child("branch").child("action"),
+        root.child("workspace-page").child("changes").child("review-tools").child("branch").child("action")] {
+        if scene.rect_of(id) is .Some(rect) {
+            if trigger.is_none() || scene.hovered()==id || scene.focused()==id {
+                trigger=id
+                s.git.branch_anchor=rect
             }
+        }
+    }
+}
+
+/// Search and creation share one popover. Leaving the inline name field
+/// preserves the search text and returns focus to the existing query.
+fn Model.branch_editor(mut s:Model,open:bool,mut cmds:ui.Cmds<Msg>) {
+    if open && s.git.dialog!=.Branch || !open && s.git.dialog!=.CreateBranch {return}
+    s.repository_action(.Show(if open {.CreateBranch} else {.Branch}))
+    let panel=ui.Id.root().child("surface").child("git-dialog").child("place").child("panel")
+    cmds.focus(panel.child(if open {"name"} else {"query"}).child("edit"))
+}
+
+priv fn branch_picker(s:Model,mut v:ui.View<Msg>) {
+    let repo=s.git.repo
+    let base=(s.page==.Draft || s.page==.Start) && s.checkout_mode()!=.Branch
+    let start=if base {s.checkout_choice().start(s.checkout.refs)} else {""}
+    let can=!repo.loading && s.connection.can_call("gitSwitchBranch")
+    let creating=s.git.dialog==.CreateBranch
+    let phone=compact(s.surface,v.width())
+    let row=menu_row_style(s,phone)
+    let t=menu_choice_theme(s,page_theme(s),phone)
+    let m=control_metrics(s,v.width())
+    let inset=m.menu_inset
+    let height=std.f32.min(v.height()*0.7,2.0*inset+96.0+row.height*std.f32.min(9.0,repo.snapshot.branches.len().to_f32()))
+    let dismiss=if creating {Msg.ContextMenu(.BranchEditor {open:false})} else {Msg.Dismiss}
+    app_popover(s,mut v,"git-dialog",t,poraui.Popover {
+        anchor:s.git.branch_anchor,width:320.0,height,padding:inset,placement:.BottomStart
+    },move dismiss) {mut v=>
+        app_input(s,mut v,"query",s.catalog.text("Search branches..."),s.git.branch_query,t,
+            poraui.Input {size:.Sm,icon:.Some(.Search)}) {move value=>.Git(.BranchSearch {value:move value})}
+        input_key(mut v,"query",.Escape,if creating {.ContextMenu(.BranchEditor {open:false})} else {.Dismiss})
+        let filter=std.text.lower(s.git.branch_query.trim())
+        v.scroll("branches",ui.Box {h:.Fill}) {mut v=>
+            for i in 0..repo.snapshot.branches.len() {
+                let item=repo.snapshot.branches[i]
+                if !filter.is_empty() && !std.text.lower(item.name).contains(filter) {continue}
+                let name=if base && item.remote && !item.origin.is_empty() {"${item.origin}/${item.name}"} else {item.name.clone()}
+                let chosen=if base {name==start} else {item.selected}
+                let pick=if base {Msg.Checkout(.Base(name.clone()))} else {Msg.Git(.ChooseBranch {index:i,revision:repo.revision})}
+                v.row_ix(i,ui.Box {}) {mut v=>
+                    action(mut v,"pick",name,name,t,ActionStyle {
+                        icon:.Some(.GitBranch),disabled:!base && (!can || item.selected),..menu_option(row,chosen)
+                    },move pick)
+                }
+            }
+        }
+        if creating {
+            app_input(s,mut v,"name",s.catalog.text("New branch name..."),s.git.names,t,
+                poraui.Input {size:.Sm,icon:.Some(.Plus),invalid:s.git.invalid}) {move value=>.Git(.Name(move value))}
+            if !s.git.names.trim_view().is_empty() && can {input_enter(mut v,"name",.Git(.Create))}
+        } else {
+            let label=s.catalog.text("Create new branch...")
+            action(mut v,"new",label,label,t,ActionStyle {icon:.Some(.Plus),disabled:!can,..row},
+                .ContextMenu(.BranchEditor {open:true}))
         }
     }
 }
@@ -88,9 +133,8 @@ pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
         change_actions(s, mut v)
         return
     }
+    if s.git.dialog==.Branch || s.git.dialog==.CreateBranch {branch_picker(s,mut v);return}
     let title = match s.git.dialog {
-        .Branch => "Switch branch"
-        .CreateBranch => "Create new branch"
         .CreateWorktree => "New worktree"
         .Worktrees => "Worktrees"
         .Options => "More branch options"
@@ -99,10 +143,9 @@ pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
     }
     modal(s, mut v, "git-dialog", s.catalog.text(title), t, poraui.Panel { header_icon: .Some(.GitBranch) }, Msg.Dismiss) { mut v =>
         match s.git.dialog {
-            .Branch => branch_list(s, mut v)
             .Worktrees => tree_list(s, mut v)
             .Options => sync_options(s, mut v)
-            .CreateBranch | .CreateWorktree => {
+            .CreateWorktree => {
                 app_input(s,mut v, "name", s.catalog.text("Branch"), s.git.names, t,
                     poraui.Input { invalid: s.git.invalid }) { move name => .Git(.Name(move name)) }
                 v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>

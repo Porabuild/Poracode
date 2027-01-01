@@ -159,9 +159,14 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Th
     let id=v.scope_id().child(key)
     let start=v.decl.len()
     let held=s.appearance_ui.held==id && !spec.disabled && !spec.pending
+    // Outline contributes a stroke on both sides to Blood's intrinsic
+    // width. Keep the same outer inset and icon alignment as the CSS box.
+    let content_inset=if kind==.Outline && !spec.full_width && !only {
+        std.f32.max(0.0,inset-theme.border_width)
+    } else {inset}
     let button=poraui.Button {
         variant:kind,radius:shape,min_height:h
-        icon_size:.Some(glyph),icon_gap:separation+margin*2.0,inset:.Some(inset)
+        icon_size:.Some(glyph),icon_gap:separation+margin*2.0,inset:.Some(content_inset)
         disabled_paint:.AsProvided,..spec
     }
     if spec.disabled || spec.pending {
@@ -221,7 +226,7 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Th
                 v.decl.w[spacer.to_u64()]=.Fixed(std.f32.max(0.0,extent))
             }
         } else if margin!=0.0 {
-            v.decl.pad[mark.to_u64()]=ui.Insets.xy(std.f32.max(0.0,inset+margin),0.0)
+            v.decl.pad[mark.to_u64()]=ui.Insets.xy(std.f32.max(0.0,content_inset+margin),0.0)
         }
     }
 }

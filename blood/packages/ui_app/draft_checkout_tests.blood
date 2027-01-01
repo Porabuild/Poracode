@@ -170,3 +170,33 @@ test "a draft in an existing worktree adds none and keeps its branch" {
     h.model.draft(project)
     assert !h.model.checkout_choice().worktree
 }
+
+test "branch picker Escape leaves creation before dismissing search" {
+    let h=provide {std.sys.Host} {dc_open(false)?}
+    h.model.track_controls(h.scene)
+    assert h.click("$DC/branch/select/action")
+    h.redraw()
+    let _=h.settle(90)
+    let panel="surface/git-dialog/place/panel"
+    let search=poraui.scene.id("$panel/query/edit")
+    h.input(.Focus(search))
+    h.input(.Commit {text:"MAIN"})
+    h.redraw()
+    assert h.find("$panel/branches/#0/pick/action").is_none()
+    assert h.find("$panel/branches/#1/pick/action").is_some()
+    assert h.click("$panel/new/action")
+    h.redraw()
+    assert h.model.git.dialog==.CreateBranch
+    assert h.scene.focused()==poraui.scene.id("$panel/name/edit")
+    h.input(.Commit {text:"topic"})
+    h.redraw()
+    assert h.model.git.names=="topic"
+    h.input(.Key {key:.Escape})
+    h.redraw()
+    assert h.model.git.dialog==.Branch && h.model.git.names.is_empty()
+    assert h.model.git.branch_query=="MAIN" && h.scene.focused()==search
+    assert h.find("$panel/new/action").is_some()
+    h.input(.Key {key:.Escape})
+    h.redraw()
+    assert h.model.git.dialog==.Closed
+}

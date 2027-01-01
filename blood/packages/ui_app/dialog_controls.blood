@@ -4,7 +4,8 @@ namespace ui_app
 @budget(max_heap_allocs:0)
 fn popover_theme(s:Model,t:poraui.theme.Theme) -> poraui.theme.Theme {
     let overlay=s.theme.overlay
-    poraui.theme.Theme {radius:s.appearance_ui.css.view().metrics.popover_radius/3.0,overlay,overlay_hairline:overlay,..t}
+    poraui.theme.Theme {radius:s.appearance_ui.css.view().metrics.popover_radius/3.0,overlay,overlay_hairline:overlay,
+        default_hover:.Some(s.theme.default),surface_secondary:s.theme.default,..t}
 }
 
 /// Keep the selected palette as the source for foreground and selection
@@ -57,15 +58,28 @@ fn menu_row_style(s:Model,phone:bool) -> ActionStyle {
         inset:if phone {m.sheet_row_px} else {m.menu_px}
         muted_icon:true,gap:if phone {m.sheet_icon_gap} else {m.menu_gap}
         radius:if phone {m.card_radius} else {m.menu_radius}
+        menu:if phone {.None} else {.Some(MenuStyle {
+            radius:m.menu_radius,held:s.appearance_ui.held,press_scale:m.button_sm_press
+        })}
     }
 }
 
 fn menu_choice_theme(s:Model,t:poraui.theme.Theme,phone:bool) -> poraui.theme.Theme {
     let p=s.appearance_ui.css.view().paint
-    let fill=if phone {poraui.core.rgba32(p.m_sheet_surface)} else {floating_theme(s,t).overlay}
-    let hover=poraui.core.rgba32(if phone {p.sheet_hover} else {p.row_hover})
-    let press=poraui.core.rgba32(if phone {p.sheet_active} else {p.row_active})
+    // Menu focus shares the pressed paint slot. Buttons and sidebar rows
+    // have independent hover tokens, neither of which applies here.
+    if !phone {
+        let fill=s.theme.default
+        return poraui.theme.Theme {default:fill,default_hover:.Some(fill),surface_secondary:fill,..t}
+    }
+    let fill=poraui.core.rgba32(p.m_sheet_surface)
+    let hover=poraui.core.rgba32(p.sheet_hover)
+    let press=poraui.core.rgba32(p.sheet_active)
     poraui.theme.Theme {default_hover:.Some(css_over(fill,hover)),surface_secondary:css_over(fill,press),..t}
+}
+
+fn menu_option(row:ActionStyle,selected:bool) -> ActionStyle {
+    ActionStyle {toggle:.Some(selected),trailing:if selected {.Some(.Check)} else {.None},..row}
 }
 
 fn compact_header_size(m:protocol.ThemeMetrics) -> f32 {

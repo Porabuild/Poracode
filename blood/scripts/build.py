@@ -45,6 +45,32 @@ def web_shader():
 
 
 # Wire Poracode's port bridge, transport, and font/scrim defaults into PoraUI's reusable web runtime.
+def pointer_buttons(src):
+    """Route surface clicks through the same HostEvent.mods ABI as desktop.
+
+    ui.web 0.0.28 filters button 2 before Blood sees it. Retire this
+    adapter once host.js forwards secondary down/up with BUTTON_SHIFT
+    and the browser dispatch test passes against the unadapted host.
+    """
+    src = replace(src, "    const onPointerUp = e => {", """    // DOM button 2 is Blood Right (1 at UI_BUTTON_SHIFT in ui_host_abi.h).
+    // Remember the initiating button through capture and chorded releases.
+    let pointerButton = 0
+    const onPointerUp = e => {""")
+    src = replace(src, "  function point(type, e) {", "  function point(type, e, button = 0) {")
+    src = replace(src, "    send(type, 0, pt[0], pt[1])", "    send(type, button, pt[0], pt[1])")
+    src = replace(src, "if (!point(ev.up, e))", "if (!point(ev.up, e, pointerButton))")
+    src = replace(src, "      if (pointer !== null || e.button !== 0 || !e.isPrimary) return",
+                  """      if (pointer !== null || !e.isPrimary || (e.button !== 0 && e.button !== 2)) return
+      if (e.button === 2 && isInputElement(e.target)) return
+      pointerButton = e.button === 2 ? 1 << 16 : 0""")
+    src = replace(src, "send(ev.down, 0, pt[0], pt[1])", "send(ev.down, pointerButton, pt[0], pt[1])")
+    # Keep DOM editing and compact long-press handlers ahead of this fallback.
+    return replace(src, "    listen(surface, 'pointerup', onPointerUp)", """    listen(surface, 'contextmenu', e => {
+      if (!tornDown && e.button === 2 && !isInputElement(e.target)) e.preventDefault()
+    })
+    listen(surface, 'pointerup', onPointerUp)""")
+
+
 def runtime(name):
     """Adapt only the browser host, keeping the pinned frame and editor ABI."""
     src = (package("ui.web") / "js" / name).read_text()
@@ -65,7 +91,7 @@ def runtime(name):
     }),
     get dead() { return dead },""")
     if name == "host.js":
-        src = web_controls.host(hero_runtime.host(CACHE, src), replace)
+        src = pointer_buttons(web_controls.host(hero_runtime.host(CACHE, src), replace))
         src = 'import { transport } from "./transport.js";\nimport { resolveFont, fontGeneration } from "./themes.js";\n' + src
         src = replace(src, "export async function start(opts = {}) {",
                       "export async function start(opts = {}) {\n  opts = { displayScrim: true, resolveFont, fontGeneration, ...opts }")

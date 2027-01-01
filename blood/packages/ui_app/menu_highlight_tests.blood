@@ -1,0 +1,87 @@
+namespace ui_app
+
+test "menu highlight uses the default fill for hover and keyboard focus in both themes" {
+    for dark in [true,false] {
+        let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+        model.appearance.mode=if dark {"dark"} else {"light"}
+        model.apply_theme()
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+        h.redraw()
+        let trigger="surface/workspace/sidebar/actions/list/action"
+        h.model.track_controls(h.scene)
+        assert h.click(trigger)
+        h.redraw()
+        let _=h.settle(90)
+        h.model.track_controls(h.scene)
+        h.input(.Key {key:.Down})
+        h.redraw()
+        let item="surface/context-menu/place/panel/items/created/action"
+        assert h.scene.focused()==poraui.scene.id(item)
+        let .Some(box)=h.find(item) else {assert false;return}
+        assert box.h==28.0 && box.w==212.0
+        h.input(.Move {x:box.x+5.0,y:box.y+14.0})
+        h.redraw()
+        let decl=h.scene.slab.v.decl
+        let .Some(slot)=decl.find(poraui.scene.id(item)) else {assert false;return}
+        let style=decl.styles[decl.style[slot.to_u64()].to_u64()]
+        let .Some(hover)=style.hover_bg else {assert false;return}
+        assert style.radius==4.0 && style.pressed_bg==style.hover_bg
+        assert packed_ui_color(hover)==h.model.appearance_ui.css.view().paint.default
+    }
+}
+
+priv struct OutlineProbe {
+    model:Model
+}
+
+impl ui.App<Msg> for OutlineProbe {
+    fn draw(s:OutlineProbe,mut v:ui.View<Msg>) {
+        v.row("buttons",ui.Box {}) {mut v=>
+            app_button(s.model,mut v,"plain","Action",s.model.theme,poraui.Button {variant:.Ghost},.Dismiss)
+            app_button(s.model,mut v,"outline","Action",s.model.theme,poraui.Button {variant:.Outline},.Dismiss)
+        }
+    }
+    fn on(mut _s:OutlineProbe,_msg:Msg,mut _cmds:ui.Cmds<Msg>) {}
+}
+
+test "outline button keeps its stroke inside the horizontal content inset" {
+    let h=poraui.scene.Harness.open<OutlineProbe,Msg>(OutlineProbe {model:new(.Desktop,true)},540.0,720.0,true)
+    h.redraw()
+    let .Some(plain)=h.find("buttons/plain/action") else {assert false;return}
+    let .Some(outline)=h.find("buttons/outline/action") else {assert false;return}
+    // The ghost control carries two extra focus-border pixels. The
+    // outline must instead hug the measured label plus two CSS insets.
+    let decl=h.scene.slab.v.decl
+    let .Some(slot)=decl.find(poraui.scene.id("buttons/outline/action")) else {assert false;return}
+    let pad=decl.styles[decl.style[slot.to_u64()].to_u64()].pad
+    let inset=control_metrics(h.model.model,540.0).button_md_inset
+    assert pad.left==inset-1.0 && pad.right==inset-1.0
+    assert outline.w==plain.w-2.0 && outline.h==plain.h
+}
+
+test "menu highlight follows the pointer into a project submenu and Escape returns to its parent" {
+    let model=provide {std.sys.Host} {sl_model(.Desktop)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let cmds=ui.Cmds.new<Msg>()
+    h.model.context_menu_event(.Open {target:.Project {id:"p2"},anchor:ui.Rect.new(50.0,60.0,1.0,1.0),origin:ui.Id.none()},mut cmds)
+    h.redraw()
+    let _=h.settle(90)
+    let parent="surface/context-menu/place/panel/items/git/action"
+    let child="surface/context-branch/place/panel/items/git-review/action"
+    let .Some(box)=h.find(parent) else {assert false;return}
+    h.input(.Move {x:box.x+12.0,y:box.y+10.0})
+    h.redraw()
+    let _=h.settle(90)
+    assert h.model.context_menu.branch=="git"
+    let .Some(sub)=h.find(child) else {assert false;return}
+    assert sub.x>=box.x+box.w && sub.h==28.0
+    h.input(.Move {x:sub.x+12.0,y:sub.y+10.0})
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.scene.focused()==poraui.scene.id(child)
+    h.input(.Key {key:.Escape})
+    h.redraw()
+    assert h.model.context_menu_open() && h.model.context_menu.branch.is_empty()
+    assert h.scene.focused()==poraui.scene.id(parent)
+}

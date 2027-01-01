@@ -47,7 +47,10 @@ priv fn server_page_editor_modal(s: Model, mut v: ui.View<Msg>) {
     let small = compact(s.surface, v.width())
     let title = if editor.original.is_some() { s.catalog.text("Edit MCP server").to_owned() } else { s.catalog.text("New MCP server").to_owned() }
     let width = if small { v.width() } else { 640.0 }
-    modal(s, mut v, "server-page-editor", title, t, poraui.Panel { width: width, padding: 20.0, gap: 14.0 }, .ServerPage(.EditorCancel)) { mut v =>
+    let height=std.f32.min(720.0, v.height()-32.0)
+    modal(s, mut v, "server-page-editor", title, t, poraui.Panel {
+        width, height, fixed_height: true, padding: 20.0, gap: 14.0
+    }, if editor.scope_open { .ContextMenu(.EditorScope { choice: .None }) } else { .ServerPage(.EditorCancel) }) { mut v =>
         poraui.text(mut v, "description", s.catalog.text("Configure the server Poracode will add when supported agents start."), t,
             poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
         v.row("mode-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -59,42 +62,61 @@ priv fn server_page_editor_modal(s: Model, mut v: ui.View<Msg>) {
             poraui.text(mut v, "scope-label", s.catalog.text("Scope"), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
             let scope_name = if editor.target_scope.is_empty() { s.catalog.text("Global").to_owned() }
                 else { state.ServerPage.project_label(s.connection, editor.target_scope.clone()) }
-            let is_compact = compact(s.surface, v.width())
-            server_page_pill_button(s, mut v, "scope-trigger", s.catalog.text("Scope"), scope_name,t,is_compact,false,.ServerPage(.EditorScopeMenu))
+            server_page_pill_button(s, mut v, "scope-trigger", s.catalog.text("Scope"), scope_name,t,small,false,.ServerPage(.EditorScopeMenu))
         }
-        if editor.scope_open {
-            v.col("scope-menu", ui.Box { gap: 2.0 }) { mut v =>
-                server_page_action_row(mut v, "scope-global", s.catalog.text("Global").to_owned(), t, editor.target_scope.is_empty(),
-                    .ServerPage(.EditorScope { scope: "" }))
-                let projects = state.ServerPage.project_rows(s.connection)
-                for i in 0..projects.len() {
-                    let item = projects[i]
-                    v.row_ix(i, ui.Box {}) { mut v =>
-                        server_page_action_row(mut v, "scope-option", item.name.clone(), t, editor.target_scope == item.id,
-                            .ServerPage(.EditorScope { scope: item.id.clone() }))
-                    }
+        v.scroll("body", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+            if editor.mode == "json" {
+                poraui.field(mut v, "json-field", s.catalog.text("Full configuration"), false, t) { mut v =>
+                    app_input(s,mut v, "json", s.catalog.text("MCP server JSON configuration"), editor.json_text, t,
+                        poraui.Input { invalid: !editor.json_error.is_empty() }) { move value => .ServerPage(.EditorJson { value: move value }) }
                 }
+                server_page_field_error(s, mut v, "json-error", editor.json_error.clone())
+                poraui.text(mut v, "json-hint", s.catalog.text("Paste either a named server object or an object wrapped in an mcpServers key."), t,
+                    poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            } else {
+                server_page_editor_form(s, mut v, t, small)
             }
-        }
-        if editor.mode == "json" {
-            poraui.field(mut v, "json-field", s.catalog.text("Full configuration"), false, t) { mut v =>
-                app_input(s,mut v, "json", s.catalog.text("MCP server JSON configuration"), editor.json_text, t,
-                    poraui.Input { invalid: !editor.json_error.is_empty() }) { move value => .ServerPage(.EditorJson { value: move value }) }
+            if !editor.error.is_empty() {
+                poraui.field_error(mut v, "editor-error", p.error_message(s.catalog, editor.error.clone()), t)
             }
-            server_page_field_error(s, mut v, "json-error", editor.json_error.clone())
-            poraui.text(mut v, "json-hint", s.catalog.text("Paste either a named server object or an object wrapped in an mcpServers key."), t,
-                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
-        } else {
-            server_page_editor_form(s, mut v, t, small)
-        }
-        if !editor.error.is_empty() {
-            poraui.field_error(mut v, "editor-error", p.error_message(s.catalog, editor.error.clone()), t)
         }
         v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center }) { mut v =>
-            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ServerPage(.EditorCancel))
+            dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost, size: .Sm, min_height: 36.0 }, .ServerPage(.EditorCancel))
             let saving = p.write.active && p.write.is_editor
             let save_label = if editor.original.is_some() { s.catalog.text("Save") } else { s.catalog.text("Add") }
-            app_button(s,mut v, "save", save_label, t, poraui.Button { size: .Sm, pending: saving }, .ServerPage(.EditorSave))
+            dialog_button(s,mut v, "save", save_label, t, poraui.Button { size: .Sm, min_height: 36.0, pending: saving }, .ServerPage(.EditorSave))
+        }
+    }
+    if editor.scope_open { editor_scope_picker(s,mut v) }
+}
+
+fn editor_scope_trigger() -> ui.Id {
+    ui.Id.root().child("surface").child("server-page-editor").child("place").child("panel")
+        .child("mode-row").child("scope-trigger").child("action")
+}
+
+priv fn editor_scope_picker(s:Model,mut v:ui.View<Msg>) {
+    let projects=state.ServerPage.project_rows(s.connection)
+    let selected=s.server_page.editor.target_scope
+    let row=menu_row_style(s,false)
+    let t=menu_choice_theme(s,page_theme(s),false)
+    let inset=s.appearance_ui.css.view().metrics.menu_inset
+    let height=std.f32.min(v.height()*0.5,(projects.len()+1).to_f32()*row.height+2.0*inset)
+    let width=std.f32.min(296.0,v.width()-24.0)
+    app_popover(s,mut v,"editor-scope",t,poraui.Popover {
+        anchor:s.import_source_anchor,placement:.BottomEnd,width,height,padding:inset
+    },.ContextMenu(.EditorScope {choice:.None})) {mut v=>
+        v.scroll("choices",ui.Box {h:.Fill}) {mut v=>
+            let global=s.catalog.text("Global")
+            action(mut v,"scope-global",global,global,t,menu_option(row,selected.is_empty()),
+                .ContextMenu(.EditorScope {choice:.Some("")}))
+            for i in 0..projects.len() {
+                let item=projects[i]
+                v.row_ix(i,ui.Box {}) {mut v=>
+                    action(mut v,"scope-option",item.name,item.name,t,menu_option(row,selected==item.id),
+                        .ContextMenu(.EditorScope {choice:.Some(item.id.clone())}))
+                }
+            }
         }
     }
 }

@@ -38,6 +38,7 @@ pub enum GitMessage {
     ExpandPatch {revision:u64}
     ScrollPatch {revision:u64,top:f32,column:u64}
     ChooseBranch { index: u64, revision: u64 }
+    BranchSearch { value:str }
     Name { value: str }
     Create
     Remove { index: u64, revision: u64 }
@@ -93,6 +94,8 @@ pub struct GitPanel {
     pub maximized: bool = false
     pub dialog: GitDialog = .Closed
     pub names: str = ""
+    pub branch_query:str=""
+    pub branch_anchor:ui.Rect=ui.Rect.zero()
     pub drafts: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
     pub submission: str = ""
     pub removal: Option<protocol.Worktree> = .None
@@ -302,7 +305,11 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             }
         }
         .Maximize => s.git.maximized = !s.git.maximized
+        .BranchSearch {value} => if s.git.dialog==.Branch || s.git.dialog==.CreateBranch {
+            s.git.branch_query=value.clone()
+        }
         .Show(dialog) => {
+            if dialog==.Branch && s.git.dialog!=.CreateBranch {s.git.branch_query=""}
             s.git.names = ""
             s.git.dialog = dialog
         }
