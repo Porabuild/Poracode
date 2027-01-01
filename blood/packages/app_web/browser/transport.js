@@ -688,6 +688,11 @@ export function bridge(exports, handle, guard, reserve) {
         exports.poracode_adopt_rotation(handle, BigInt(req.epoch), BigInt(req.serial), ptr, n),
       );
     },
+    shouldDeferTicket(epoch, serial, code) {
+      return !!guard(() =>
+        exports.poracode_should_defer_ticket(handle, BigInt(epoch), BigInt(serial), code),
+      );
+    },
     holdsStream(epoch, serial) {
       return !!guard(() => exports.poracode_holds_stream(handle, BigInt(epoch), BigInt(serial)));
     },
@@ -997,13 +1002,13 @@ export async function transport(port, redraw, options) {
   let socket;
   let closed = false;
   let scheduled = false;
-  let exchanging = 0;
+  let exchanging = null;
   const custody = sessionCustody(port, {
     disabled: document.documentElement.hasAttribute("data-sidebar-client"),
   });
   let epoch = 0;
   let streamSerial = 0;
-  const recovery = recoveryTimer(deliver);
+  const recovery = recoveryTimer(deliver, port.shouldDeferTicket);
   const active = new Set();
 
   const notices = liveNotifications(port, redraw);
@@ -1147,7 +1152,7 @@ export async function transport(port, redraw, options) {
         }
       };
       if (req.operation === "token-exchange") {
-        exchanging++;
+        exchanging = req;
         try {
           await custody.exchange(
             req,
@@ -1156,7 +1161,7 @@ export async function transport(port, redraw, options) {
             perform,
           );
         } finally {
-          exchanging--;
+          if (exchanging === req) exchanging = null;
           if (!closed) redraw();
         }
       } else await perform();
@@ -1319,12 +1324,16 @@ export async function transport(port, redraw, options) {
   );
   document.documentElement.lang = language;
   const linked = options.links?.listen((link) => {
-    if (port.pair(link)) redraw();
+    if (!port.pair(link)) return;
+    // The superseded exchange must not block dispatch of the new discovery
+    // or commit a late grant while waiting for the next render.
+    epoch = 0;
+    exchanging = null;
+    stopSocket();
+    for (const controller of active) controller.abort();
+    redraw();
   });
-  if (options.link) {
-    port.pair(options.link);
-    options.link = "";
-  } else if (!linked && !new URL(location.href).searchParams.has("host")) {
+  if (!linked && !new URL(location.href).searchParams.has("host")) {
     await custody.restore();
   }
   const target = options.target;

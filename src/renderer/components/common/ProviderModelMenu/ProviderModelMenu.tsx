@@ -104,7 +104,8 @@ export interface ProviderModelMenuProps {
   collapseTier?: number;
   openSignal?: number;
   onChange: (next: ProviderModelSelection) => void;
-  onOpenChange?: (open: boolean, reason?: "escape") => void;
+  onOpenChange?: (open: boolean) => void;
+  onEscapeDismiss?: () => void;
 }
 
 function normalizeCurrentModelForProvider(
@@ -265,11 +266,10 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     if (openSignal !== undefined && !isDisabled) setIsOpen(true);
   }
 
-  function handleOpenChange(open: boolean, reason?: "escape") {
+  function handleOpenChange(open: boolean) {
     setIsOpen(open);
     if (!open) setActiveModelItemId(null);
-    if (reason) onOpenChange?.(open, reason);
-    else onOpenChange?.(open);
+    onOpenChange?.(open);
   }
 
   // Build the row model only while the popover is open. The composer can mount
@@ -662,10 +662,10 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
 
   return (
     <ResponsiveMenuSurface
-      buttonTrigger
-      dismissOnEscape
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
+      onEscapeDismiss={props.onEscapeDismiss}
+      dismissOnEscape={() => !windowedListRef.current?.isDragging()}
       label={menuLabel}
       {...(!optionScope ? { fullScreen: true } : {})}
       {...(triggerAppearance === "field"

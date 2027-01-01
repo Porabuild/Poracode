@@ -19,6 +19,7 @@ export function CrewRosterMenu(props: {
   forceHideLabel?: boolean;
   collapseTier?: number;
   onOpenChange?: (open: boolean) => void;
+  onEscapeDismiss?: () => void;
 }) {
   const { t } = useLingui();
   const { mobile } = useResponsiveMenu();
@@ -91,9 +92,10 @@ export function CrewRosterMenu(props: {
 
   return (
     <ResponsiveMenuSurface
-      buttonTrigger
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
+      onEscapeDismiss={props.onEscapeDismiss}
+      dismissOnEscape={(event) => !(event.target instanceof HTMLInputElement)}
       label={props.model.binding.name ?? t`Crew members`}
       hideSheetHeader
       trigger={trigger}

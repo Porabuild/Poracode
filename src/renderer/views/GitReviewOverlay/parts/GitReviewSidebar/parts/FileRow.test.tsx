@@ -15,7 +15,7 @@ vi.mock("@/renderer/state/gitSelectors", () => ({
   }),
 }));
 
-it("restores the revert action after Escape without editing the file", async () => {
+async function dismissRevert() {
   render(
     <FileRow
       path="hello.txt"
@@ -34,7 +34,22 @@ it("restores the revert action after Escape without editing the file", async () 
   const confirm = await screen.findByRole("button", { name: "Revert" });
   confirm.focus();
   fireEvent.keyDown(confirm, { key: "Escape" });
+  return trigger;
+}
+
+it("restores the revert action after Escape without editing the file", async () => {
+  const trigger = await dismissRevert();
   await waitFor(() => expect(trigger).toHaveFocus());
   expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(revertChanges).not.toHaveBeenCalled();
+});
+
+it("leaves focus on an input reached before the restore frame", async () => {
+  render(<input aria-label="Next field" />);
+  await dismissRevert();
+  const next = screen.getByRole("textbox", { name: "Next field" });
+  next.focus();
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  expect(next).toHaveFocus();
   expect(revertChanges).not.toHaveBeenCalled();
 });

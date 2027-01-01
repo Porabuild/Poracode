@@ -234,6 +234,36 @@ it("allows Escape on a focused reorder handle to dismiss the picker", async () =
   expect(onChange).not.toHaveBeenCalled();
 });
 
+it("delivers an unhandled Escape to the document drag sensor before picker dismissal", async () => {
+  const { list } = await open();
+  const handle = within(list).getByRole("button", { name: "Reorder Model 1" });
+  act(() => handle.focus());
+  const sensor = vi.fn<(event: KeyboardEvent) => void>((event) => {
+    event.preventDefault();
+    dnd.end?.({
+      canceled: true,
+      operation: { source: { id: "fav:agent:m1", index: 0 }, activatorEvent: event },
+    } as unknown as DragEndEvent);
+  });
+  document.addEventListener("keydown", sensor, true);
+  try {
+    const cancel = new KeyboardEvent("keydown", {
+      key: "Escape",
+      code: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      dnd.start?.({ operation: { source: { id: "fav:agent:m1" } } } as unknown as DragStartEvent);
+      handle.dispatchEvent(cancel);
+    });
+    expect(sensor).toHaveBeenCalledExactlyOnceWith(cancel);
+    expect(list).toBeInTheDocument();
+  } finally {
+    document.removeEventListener("keydown", sensor, true);
+  }
+});
+
 it("keeps the picker open when the drag sensor has handled Escape", async () => {
   const { list } = await open();
   const handle = within(list).getByRole("button", { name: "Reorder Model 1" });

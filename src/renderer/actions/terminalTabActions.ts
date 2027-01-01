@@ -3,7 +3,6 @@ import { useDevTerminalStore, type DevTerminalTab } from "@/renderer/state/devTe
 import { useGlobalTerminalStore } from "@/renderer/state/globalTerminalStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { forgetShellLaunch } from "@/renderer/utils/shellStartRegistry";
 import { clearEagerShellStart } from "@/renderer/utils/shellUtils";
 import { closeAllPanels } from "./panelActions";
 import { closeGlobalTerminalTab } from "./terminalActions";
@@ -80,13 +79,8 @@ export function closeExitedShell(shellId: string): void {
   const home = useGlobalTerminalStore.getState();
   const owner = home.tabs.find((tab) => tab.id === shellId || tab.splitId === shellId);
   if (owner) {
-    if (owner.splitId && shellId === owner.id) {
-      if (owner.mainExited) return;
-      forgetShellLaunch(shellId);
-      useGlobalTerminalStore.setState({
-        tabs: home.tabs.map((tab) => (tab === owner ? { ...tab, mainExited: true } : tab)),
-      });
-    } else if (owner.splitId && !owner.mainExited) home.closeSplit(shellId);
+    if (owner.splitId && shellId === owner.id) home.markMainShellExited(owner.id);
+    else if (owner.splitId && !owner.mainExited) home.closeSplit(owner.id);
     else closeGlobalTerminalTab(owner.id);
     return;
   }

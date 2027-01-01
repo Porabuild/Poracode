@@ -90,9 +90,7 @@ export function GlobalTerminalPanel({ visible = true }: { visible?: boolean }) {
         <BottomTerminalLayout
           {...layoutProps}
           handleSplitTab={(tab) => useGlobalTerminalStore.getState().splitTab(tab.id)}
-          handleCloseSplit={(tab) => {
-            if (tab.splitId) useGlobalTerminalStore.getState().closeSplit(tab.splitId);
-          }}
+          handleCloseSplit={(tab) => useGlobalTerminalStore.getState().closeSplit(tab.id)}
         />
       ) : (
         <RightTerminalLayout {...layoutProps} hideHeader />

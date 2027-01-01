@@ -1,0 +1,79 @@
+namespace app_web
+
+test "runtime pairing stops the scanner once and erases private fields and stale issues" {
+    for scanner in [true, false] {
+        let handle = open_surface(390.0, 844.0, false)
+        let .Some(s) = std.hot.try_box_take<State>(handle) else {assert false;return}
+        s.model.pairing.select(if scanner {.Scanner} else {.Manual})
+        if scanner {
+            assert s.model.pairing.take()==.Start
+            s.model.pairing.camera=.Running
+        }
+        s.model.invalid=true
+        s.model.link="old"
+        s.model.pairing.issue=.Invalid
+        s.model.pairing.token="old"
+        s.model.pairing.endpoint="https://old.test"
+        s.model.pair_token=poraui.TextAreaState.new("•••")
+        std.hot.box_put<State>(handle, move s)
+        let unrelated = std.bytes.of_str("https://example.test/#other")
+        assert !pair(handle, unrelated.view_of())
+        let fresh = std.bytes.of_str("https://example.test/#token=fresh")
+        assert pair(handle, fresh.view_of())
+        let .Some(after) = std.hot.try_box_take<State>(handle) else {assert false;return}
+        assert after.model.pairing.panel==.Start && after.model.pairing.camera==.Off
+        assert after.model.pairing.issue==.None && !after.model.invalid
+        assert after.model.pairing.token.is_empty() && after.model.pairing.endpoint.is_empty()
+        assert after.model.link.is_empty() && after.model.pair_token.value().is_empty()
+        std.hot.box_put<State>(handle, move after)
+        if scanner {assert pair_action(handle)%8==2}
+        assert pair_action(handle)==0
+        assert close_surface(handle)
+    }
+}
+
+test "replacement links supersede discovery and exchange but cannot replace a live owner" {
+    let env = r#"{
+        "protocolVersion":17,"desktopId":"test","label":"Test","appVersion":"1.0",
+        "auth":{"policy":"remote-reachable","bootstrapMethods":["one-time-token"],
+                "sessionMethods":["bearer-access-token"],"scopes":["session:read"]},
+        "endpoints":{"httpBaseUrl":"https://host.test","wsBaseUrl":"wss://host.test"}
+    }"#
+    for exchanging in [false,true] {
+        let handle = open_surface(390.0, 844.0, false)
+        let original = std.bytes.of_str("https://old.test/#token=old")
+        assert pair(handle, original.view_of())
+        let .Some(s) = std.hot.try_box_take<State>(handle) else {assert false;return}
+        let .Some(discover) = s.model.connection.take() else {assert false;return}
+        if exchanging {
+            assert s.model.connection.accept(discover,200,env,"")
+            assert s.model.connection.phase==.Pairing
+        } else {assert s.model.connection.phase==.Discovering}
+        let old_epoch=s.model.connection.epoch
+        std.hot.box_put<State>(handle,move s)
+        let tiny=[0u8;1]
+        if exchanging {assert next(handle,mut tiny)>1}
+        let empty_token = std.bytes.of_str("https://bad.test/#token=")
+        assert !pair(handle, empty_token.view_of())
+        let .Some(unchanged) = std.hot.try_box_take<State>(handle) else {assert false;return}
+        assert unchanged.model.connection.epoch == old_epoch
+        assert unchanged.model.connection.endpoint == "https://old.test"
+        assert unchanged.outgoing.is_empty() == !exchanging
+        std.hot.box_put<State>(handle, move unchanged)
+        let replacement = std.bytes.of_str("https://fresh.test/#token=fresh")
+        assert pair(handle, replacement.view_of())
+        let .Some(after)=std.hot.try_box_take<State>(handle) else {assert false;return}
+        assert after.outgoing.is_empty() && after.model.connection.epoch==old_epoch+1
+        assert !after.model.connection.receive(old_epoch,if exchanging {2} else {1},false,401,"","")
+        let .Some(new_request)=after.model.connection.take() else {assert false;return}
+        assert new_request.operation=="environment" && new_request.endpoint=="https://fresh.test"
+        assert after.model.connection.accept(new_request,200,env,"")
+        let .Some(exchange)=after.model.connection.take() else {assert false;return}
+        assert exchange.body.contains("fresh") && !exchange.body.contains("old")
+        after.model.connection.phase=.Live
+        std.hot.box_put<State>(handle,move after)
+        let other = std.bytes.of_str("https://another.test/#token=other")
+        assert !pair(handle, other.view_of())
+        assert close_surface(handle)
+    }
+}

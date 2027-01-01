@@ -235,7 +235,8 @@ export function FileRow(props: {
           onClose={() => {
             setRevertOpen(false);
             requestAnimationFrame(() => {
-              (revertRef.current ?? rowRef.current)?.focus({ preventScroll: true });
+              if (document.activeElement === document.body)
+                (revertRef.current ?? rowRef.current)?.focus({ preventScroll: true });
             });
           }}
         />

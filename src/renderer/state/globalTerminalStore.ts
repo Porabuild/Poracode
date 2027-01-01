@@ -1,3 +1,4 @@
+import { terminalTabTitle } from "./terminalTabTitle";
 import { create } from "zustand";
 import { readBridge } from "@/renderer/bridge";
 import type { TerminalTab } from "@/renderer/state/devTerminalStore";
@@ -19,7 +20,8 @@ interface GlobalTerminalState {
   cycleTab: (direction: "next" | "previous") => void;
   updateTabTitle: (tabId: string, title: string) => void;
   splitTab: (tabId: string) => void;
-  closeSplit: (splitId: string) => void;
+  closeSplit: (tabId: string) => void;
+  markMainShellExited: (tabId: string) => void;
   removeTab: (tabId: string) => void;
   ensureStarted: (shellId: string, size: TerminalSize) => Promise<void>;
 }
@@ -58,7 +60,7 @@ export const useGlobalTerminalStore = create<GlobalTerminalState>((set, get) => 
     },
     setActiveTab: (tabId) => {
       const owner = get().tabs.find((tab) => tab.id === tabId || tab.splitId === tabId);
-      if (owner) set({ activeTabId: owner.id });
+      if (owner && get().activeTabId !== owner.id) set({ activeTabId: owner.id });
     },
     cycleTab: (direction) => {
       const { tabs, activeTabId } = get();
@@ -70,10 +72,9 @@ export const useGlobalTerminalStore = create<GlobalTerminalState>((set, get) => 
       if (next) set({ activeTabId: next.id });
     },
     updateTabTitle: (tabId, rawTitle) => {
-      const segment = rawTitle.split(/[/\\]/).pop() ?? rawTitle;
-      const title = segment.replace(/\.[^.]+$/, "") || segment;
+      const title = terminalTabTitle(rawTitle);
       const owner = get().tabs.find((tab) => tab.id === tabId || tab.splitId === tabId);
-      if (!owner || title === "wsl") return;
+      if (!owner || title === null) return;
       const key = owner.id === tabId ? "title" : "splitTitle";
       if (owner[key] === title) return;
       set((state) => ({
@@ -89,10 +90,18 @@ export const useGlobalTerminalStore = create<GlobalTerminalState>((set, get) => 
         activeTabId: owner.id,
       }));
     },
-    closeSplit: (splitId) => {
-      const owner = get().tabs.find((tab) => tab.splitId === splitId);
-      if (!owner || owner.mainExited) return;
-      const { splitId: _id, splitTitle: _title, ...main } = owner;
+    markMainShellExited: (tabId) => {
+      const owner = get().tabs.find((tab) => tab.id === tabId);
+      if (!owner?.splitId || owner.mainExited) return;
+      forgetShellLaunch(tabId);
+      set((state) => ({
+        tabs: state.tabs.map((tab) => (tab === owner ? { ...tab, mainExited: true } : tab)),
+      }));
+    },
+    closeSplit: (tabId) => {
+      const owner = get().tabs.find((tab) => tab.id === tabId);
+      if (!owner?.splitId || owner.mainExited) return;
+      const { splitId, splitTitle: _title, ...main } = owner;
       set((state) => ({ tabs: state.tabs.map((tab) => (tab === owner ? main : tab)) }));
       closeShell(splitId);
     },

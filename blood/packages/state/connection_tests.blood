@@ -134,6 +134,13 @@ test "browser restart: transient ticket failures keep the cursor and issue fresh
     for code in [0u64,503u64,408u64,429u64] {
         let .Some(ticket)=s.take() else {assert false;return}
         assert ticket.operation=="websocket-ticket" && !ticket.bearer.is_empty()
+        s.recovering=false
+        assert !s.retry_browser_ticket(ticket.epoch,ticket.serial,code)
+        s.recovering=true
+        s.pin="required"
+        assert !s.retry_browser_ticket(ticket.epoch,ticket.serial,code)
+        s.pin=""
+        assert s.should_retry_browser_ticket(ticket.epoch,ticket.serial,code)
         assert !s.retry_browser_ticket(ws.epoch,ticket.serial,code)
         assert !s.retry_browser_ticket(ticket.epoch,ticket.serial,401)
         assert !s.retry_browser_ticket(ticket.epoch,ticket.serial,403)

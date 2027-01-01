@@ -17,6 +17,8 @@ interface LayoutProps {
   hideHeader?: boolean;
   handleSelectionChange: (key: string) => void;
   handleCloseTab: (tab: TerminalTab) => void;
+  handleSplitTab: (tab: TerminalTab) => void;
+  handleCloseSplit: (tab: TerminalTab) => void;
   onTerminalResize: (id: string, size: TerminalSize) => void;
   onTerminalExited: (id: string) => void;
 }
@@ -150,3 +152,14 @@ it.each([true, false])(
     expect(useDevTerminalStore.getState().isOpen).toBe(false);
   },
 );
+
+it("wires both split actions to the selected home tab", () => {
+  render(<GlobalTerminalPanel />);
+  const tab = layout.current!.tabs[0]!;
+  act(() => layout.current!.handleSplitTab(tab));
+  const split = layout.current!.tabs[0]!;
+  expect(split.splitId).toMatch(/^shell:/);
+  act(() => layout.current!.handleCloseSplit(split));
+  expect(layout.current!.tabs).toEqual([tab]);
+  expect(layout.current!.selectedTabId).toBe(tab.id);
+});

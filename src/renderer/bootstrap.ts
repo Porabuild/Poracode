@@ -9,7 +9,11 @@ import {
 } from "./clientRuntime";
 import { installManagedParentRuntime } from "./state/remoteServers/managedParentRuntime";
 import { msg } from "@lingui/core/macro";
-import { normalizePairingEndpoint, parsePairingUrlParts } from "@/shared/remote/pairingUrl";
+import {
+  normalizePairingEndpoint,
+  parsePairingUrlParts,
+  type PairingUrlParts,
+} from "@/shared/remote/pairingUrl";
 import {
   pairingFingerprint,
   shouldSkipDuplicateFingerprint,
@@ -27,9 +31,7 @@ initializeAdaptiveLayout();
  */
 const consumedPairingFingerprints = new Set<string>();
 
-async function pairBrowserDesktopFromUrl(href: string): Promise<unknown> {
-  const pairing = parsePairingUrlParts(href);
-  if (!pairing) return null;
+async function pairBrowserDesktopFromUrl(pairing: PairingUrlParts): Promise<unknown> {
   const digest = pairingFingerprint(pairing.host ?? pairing.url.origin, pairing.token);
   if (shouldSkipDuplicateFingerprint(digest, consumedPairingFingerprints)) return null;
   // The digest is never empty, so recording it directly is exactly the spec's
@@ -47,7 +49,7 @@ async function pairBrowserDesktopFromUrl(href: string): Promise<unknown> {
     ]);
     const record = await useRemoteServersStore.getState().pairServer({
       endpoint: normalizePairingEndpoint(pairing.host ?? pairing.url.toString()),
-      token: href,
+      token: pairing.url.href,
     });
     return record;
   } catch (error) {
@@ -59,15 +61,13 @@ async function pairBrowserDesktopFromUrl(href: string): Promise<unknown> {
 // Consume the fragment synchronously, including same-document navigations.
 // A retry keeps its original endpoint and certificate assertion in memory.
 let closePairingNotice: (() => void) | undefined;
-async function showBrowserPairing(href: string): Promise<void> {
+async function showBrowserPairing(link: PairingUrlParts): Promise<void> {
   const [{ toast }, { i18n }] = await Promise.all([import("@heroui/react"), import("./i18n/i18n")]);
-  closePairingNotice?.();
-  closePairingNotice = undefined;
   const toastKey = toast.info(i18n._(msg`Connecting to host…`), { isLoading: true, timeout: 0 });
   try {
-    const record = await pairBrowserDesktopFromUrl(href);
+    const record = await pairBrowserDesktopFromUrl(link);
     if (record) {
-      const url = new URL(href);
+      const url = new URL(link.url);
       url.hash = "";
       if (url.searchParams.has("host") && window.location.href === url.href) {
         url.searchParams.delete("host");
@@ -76,14 +76,19 @@ async function showBrowserPairing(href: string): Promise<void> {
       toast.success(i18n._(msg`Connected`));
     }
   } catch (error) {
+    if (pendingLink) return;
+    const retry = () => {
+      if (closePairingNotice === close) queuePairing(link);
+    };
     const key = toast.danger(friendlyError(error), {
       actionProps: {
         children: i18n._(msg`Retry`),
-        onPress: () => queuePairing(href),
+        onPress: retry,
       },
       timeout: 0,
     });
-    closePairingNotice = () => toast.close(key);
+    const close = () => toast.close(key);
+    closePairingNotice = close;
   } finally {
     toast.close(toastKey);
   }
@@ -91,25 +96,31 @@ async function showBrowserPairing(href: string): Promise<void> {
 
 let ready = false;
 let pairing = false;
-let pendingLink = "";
-function queuePairing(href: string) {
-  pendingLink = href;
-  if (!ready || pairing) return;
+let pendingLink: PairingUrlParts | null = null;
+function queuePairing(link: PairingUrlParts) {
+  // Retire the action synchronously so repeated presses cannot queue a
+  // second exchange or replace a newer link during the async imports.
+  const close = closePairingNotice;
+  closePairingNotice = undefined;
+  close?.();
+  if (!ready || pairing) {
+    pendingLink = link;
+    return;
+  }
   pairing = true;
-  pendingLink = "";
-  void showBrowserPairing(href).finally(() => {
+  pendingLink = null;
+  void showBrowserPairing(link).finally(() => {
     pairing = false;
     if (pendingLink) queuePairing(pendingLink);
   });
 }
 
 function consumePairingLink() {
-  const url = new URL(window.location.href);
-  if (!new URLSearchParams(url.hash.slice(1)).has("token")) return;
-  const href = url.href;
-  url.hash = "";
-  window.history.replaceState(window.history.state, "", url);
-  if (parsePairingUrlParts(href)) queuePairing(href);
+  const { href, hash } = window.location;
+  const link = parsePairingUrlParts(href);
+  if (!link && !new URLSearchParams(hash.slice(1)).has("token")) return;
+  window.history.replaceState(window.history.state, "", href.split("#", 1)[0]);
+  if (link) queuePairing(link);
 }
 
 if (window.poracodeHost) {

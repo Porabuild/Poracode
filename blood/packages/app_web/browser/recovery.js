@@ -1,6 +1,6 @@
 // One timer per transport. Only the state machine can issue a new ticket.
 // Never retain a ticket URL or reconnect a WebSocket directly.
-export function recoveryTimer(deliver) {
+export function recoveryTimer(deliver, shouldDeferTicket) {
   let timer;
   let delay = 250;
   function cancel() {
@@ -14,12 +14,11 @@ export function recoveryTimer(deliver) {
       delay = 250;
     },
     defer({ epoch, serial, method, operation, pin }, code) {
-      if (pin) return false;
-      const disconnected = method === "WS" && code === 0;
-      const ticketFailed =
-        operation === "websocket-ticket" &&
-        (code === 0 || code === 408 || code === 429 || (code >= 500 && code < 600));
-      if (!disconnected && !ticketFailed) return false;
+      if (method === "WS") {
+        if (pin || code !== 0) return false;
+      } else if (operation !== "websocket-ticket" || !shouldDeferTicket(epoch, serial, code)) {
+        return false;
+      }
       // Only carry the completion identity across the delay. Wasm fences
       // the serial and decides whether to mint a replacement.
       cancel();

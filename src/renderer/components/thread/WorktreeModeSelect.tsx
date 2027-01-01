@@ -162,7 +162,6 @@ export function WorktreeModeSelect(props: {
 
   return (
     <ResponsiveMenuSurface
-      buttonTrigger
       isOpen={isOpen}
       onOpenChange={setIsOpen}
       label={t`Worktree mode`}

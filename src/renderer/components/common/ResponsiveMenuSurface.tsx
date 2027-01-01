@@ -1,4 +1,12 @@
-import { useEffect, useRef, type ComponentProps, type ReactNode } from "react";
+import { Pressable } from "react-aria-components";
+import {
+  isValidElement,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { Popover, useMediaQuery } from "@heroui/react";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { isRemoteSession } from "@/renderer/bridge";
@@ -9,6 +17,12 @@ import { BottomSheet } from "./BottomSheet";
 type Placement = ComponentProps<typeof Popover.Content>["placement"];
 
 const DESKTOP_POINTER_QUERY = "(min-width: 768px) and (hover: hover) and (pointer: fine)";
+
+function isNativeButton(
+  trigger: ReactNode,
+): trigger is ComponentProps<typeof Pressable>["children"] {
+  return isValidElement(trigger) && trigger.type === "button";
+}
 
 function useCompactMenuSurface(): boolean {
   const compact = useCompactLayout();
@@ -31,12 +45,12 @@ function useCompactMenuSurface(): boolean {
  */
 export function ResponsiveMenuSurface(props: {
   readonly isOpen: boolean;
-  readonly onOpenChange: (open: boolean, reason?: "escape") => void;
-  /** HeroUI buttons already consume DialogTrigger context, including through a tooltip.
-   * Plain/custom triggers still need the Pressable supplied by Popover.Trigger. */
-  readonly buttonTrigger?: boolean;
-  /** Give a single-level picker first refusal before ListBox consumes Escape. */
-  readonly dismissOnEscape?: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  /** Called after the normal close notification so the composer can cancel
+   * its pending editor focus when focus belongs on the trigger. */
+  readonly onEscapeDismiss?: (() => void) | undefined;
+  /** A picker can leave Escape to an inner interaction such as a drag. */
+  readonly dismissOnEscape?: boolean | ((event: KeyboardEvent, tabbed: boolean) => boolean);
   /** The control anchoring the desktop popover or opening the sheet. */
   readonly trigger: ReactNode;
   /** Menu body, rendered inside the popover dialog or the drawer. */
@@ -64,33 +78,35 @@ export function ResponsiveMenuSurface(props: {
   const anchor = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLElement>(null);
   const tabbed = useRef(false);
-  const { isOpen, dismissOnEscape, onOpenChange } = props;
-  useEffect(() => {
-    if (mobile || !isOpen || !dismissOnEscape) {
+  const listen = !mobile && props.isOpen && !!props.dismissOnEscape;
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (!(event.target instanceof Node) || !dialog.current?.contains(event.target)) return;
+    if (event.key === "Tab") tabbed.current = true;
+    if (event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End")
       tabbed.current = false;
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+    if (
+      typeof props.dismissOnEscape === "function" &&
+      !props.dismissOnEscape(event, tabbed.current)
+    )
       return;
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (!(event.target instanceof Node) || !dialog.current?.contains(event.target)) return;
-      if (event.key === "Tab") tabbed.current = true;
-      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
-      // Arrow navigation opens row help. Allow its first Escape, but after
-      // Tab the document tooltip listener mustn't swallow picker dismissal.
-      if (!tabbed.current && dialog.current.querySelector("[data-row-tooltip][aria-describedby]"))
-        return;
-      event.preventDefault();
-      event.stopPropagation();
-      onOpenChange(false, "escape");
-      // React Aria marks the surrounding page inert until teardown.
-      // Avoid stealing focus from a picker reopened before the next frame.
-      requestAnimationFrame(() => {
-        if (!dialog.current && document.activeElement === document.body)
-          anchor.current?.querySelector("button")?.focus({ preventScroll: true });
-      });
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [mobile, isOpen, dismissOnEscape, onOpenChange]);
+    event.preventDefault();
+    event.stopPropagation();
+    props.onOpenChange(false);
+    props.onEscapeDismiss?.();
+    // React Aria marks the surrounding page inert until teardown.
+    requestAnimationFrame(() => {
+      if (!dialog.current && document.activeElement === document.body)
+        anchor.current?.querySelector("button")?.focus({ preventScroll: true });
+    });
+  });
+  useEffect(() => {
+    if (!listen) return;
+    tabbed.current = false;
+    const keydown = (event: KeyboardEvent) => onKey(event);
+    window.addEventListener("keydown", keydown, true);
+    return () => window.removeEventListener("keydown", keydown, true);
+  }, [listen]);
   const desktopBody =
     typeof props.children === "function" ? props.children({ expanded: false }) : props.children;
 
@@ -105,12 +121,15 @@ export function ResponsiveMenuSurface(props: {
       .join(" ");
     return (
       <Popover isOpen={props.isOpen} onOpenChange={props.onOpenChange}>
-        {props.buttonTrigger ? (
+        {/* A HeroUI Button consumes DialogTrigger itself, even through a
+            Tooltip. For a plain button, Pressable binds that same element. */}
+        {isValidElement(props.trigger) ? (
           <div ref={anchor} className={`popover__trigger ${props.triggerClassName ?? ""}`}>
-            {props.trigger}
+            {isNativeButton(props.trigger) ? <Pressable>{props.trigger}</Pressable> : props.trigger}
           </div>
         ) : (
           <Popover.Trigger
+            ref={anchor}
             {...(props.triggerClassName ? { className: props.triggerClassName } : {})}
           >
             {props.trigger}

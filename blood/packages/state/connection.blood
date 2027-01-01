@@ -532,11 +532,16 @@ pub fn Connection.accept(mut s: Connection, req: protocol.Request, code: u64, bo
 
 /// The browser paces retries before delivering a transient ticket failure.
 /// Never replay a command, reuse a socket URL, or revive a retired session.
-pub fn Connection.retry_browser_ticket(mut s:Connection,epoch:u64,serial:u64,code:u64) -> bool {
+pub fn Connection.should_retry_browser_ticket(s:Connection,epoch:u64,serial:u64,code:u64) -> bool {
     if !s.recovering || epoch!=s.epoch || s.socket!=0 || !s.pin.is_empty() {return false}
     if code!=0 && code!=408 && code!=429 && (code<500 || code>=600) {return false}
     let .Some(active)=s.active else {return false}
-    if active.serial!=serial || active.operation!="websocket-ticket" {return false}
+    active.serial==serial && active.operation=="websocket-ticket"
+}
+
+/// Recheck eligibility at timer expiry. The browser may have switched epochs.
+pub fn Connection.retry_browser_ticket(mut s:Connection,epoch:u64,serial:u64,code:u64) -> bool {
+    if !s.should_retry_browser_ticket(epoch,serial,code) {return false}
     if (try s.enqueue("websocket-ticket",Command {})).is_err() {return false}
     s.active=.None
     s.retried.retain {id=>id!=serial}

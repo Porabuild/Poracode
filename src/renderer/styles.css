@@ -552,6 +552,7 @@
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
   mask-composite: exclude;
+  mix-blend-mode: screen;
 }
 
 .poracode-welcome-ring-tracks::before,
@@ -559,7 +560,6 @@
   content: "";
   position: absolute;
   inset: -22%;
-  mix-blend-mode: screen;
 }
 
 .poracode-welcome-ring-tracks::before {
@@ -577,6 +577,7 @@
 }
 
 .poracode-welcome-ring-tracks::after {
+  mix-blend-mode: screen;
   background: conic-gradient(
     transparent 0deg,
     transparent 120deg,
@@ -3366,7 +3367,13 @@ html[data-compact-layout][data-keyboard-navigation]
 }
 
 @media (hover: hover) {
-  html[data-compact-layout] .m-home-compose-action:enabled:hover {
+  html[data-compact-layout]
+    .m-home-compose-action[data-surface="header"]:not(:disabled, [aria-disabled="true"]):hover {
+    background: var(--row-hover);
+  }
+
+  html[data-compact-layout]
+    .m-home-compose-action:not([data-surface="header"], :disabled, [aria-disabled="true"]):hover {
     background: color-mix(in oklab, var(--foreground) 6%, var(--m-glass-surface));
   }
 }
