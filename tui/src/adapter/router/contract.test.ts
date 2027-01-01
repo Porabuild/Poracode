@@ -1,4 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, onTestFinished, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as S from "./test-support";
 import { OpenCode } from "@opencode/client";
 import { createData } from "@opencode/client/solid";
@@ -17,7 +20,7 @@ test("generated client request table: supported ops answer the declared contract
   ).text();
   const operations = [
     ...source.matchAll(
-      /method:\s*"([A-Z]+)",\s*path:\s*`([^`]+)`,[\s\S]{0,400}?successStatus:\s*(\d+),[\s\S]{0,200}?empty:\s*(true|false)/gu,
+      /method:\s*"([A-Z]+)",\s*path:\s*`([^`]+)`,[\s\S]*?successStatus:\s*(\d+),[\s\S]*?empty:\s*(true|false)/gu,
     ),
   ].map((match) => ({
     method: match[1]!,
@@ -26,112 +29,152 @@ test("generated client request table: supported ops answer the declared contract
     empty: match[4] === "true",
   }));
   expect(operations.length).toBeGreaterThan(100);
-  // Operations the adapter intentionally does not implement (host-level or
-  // not-yet-claimed surfaces).
-  const unsupported = new Set([
-    "POST /api/pair",
-    "GET /auth/connect/${encodeURIComponent(input.code)}",
+  expect(operations).toHaveLength([...source.matchAll(/method:\s*"[A-Z]+",\s*path:/gu)].length);
+  // Host-only and unsupported operations must return 404. Group by path so
+  // a new generated operation always needs an explicit compatibility decision.
+  const unimplemented = new Set([
     "GET /api/agent/${encodeURIComponent(input.agentID)}",
-    "GET /api/plugin",
-    "GET /api/plugin/gui",
-    "POST /api/plugin/check",
-    "POST /api/plugin/update",
-    "GET /api/experimental/session/stats",
-    "POST /api/experimental/session/import",
-    "POST /api/experimental/session/${encodeURIComponent(input.sessionID)}/skill",
-    "POST /api/session/${encodeURIComponent(input.sessionID)}/synthetic",
-    "POST /api/session/${encodeURIComponent(input.sessionID)}/shell",
-    "POST /api/session/${encodeURIComponent(input.sessionID)}/generate",
-    "GET /api/session/${encodeURIComponent(input.sessionID)}/context",
-    "GET /api/session/${encodeURIComponent(input.sessionID)}/diff",
-    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/log",
-    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries",
-    "PUT /api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries/${encodeURIComponent(input.key)}",
-    "DELETE /api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries/${encodeURIComponent(input.key)}",
-    "POST /api/session/${encodeURIComponent(input.sessionID)}/form",
-    "POST /api/session/${encodeURIComponent(input.sessionID)}/permission",
-    "POST /api/experimental/fs/write",
-    "POST /api/experimental/fs/watch",
-    "DELETE /api/experimental/fs/watch",
-    "GET /api/pty",
-    "POST /api/pty",
-    "GET /api/pty/${encodeURIComponent(input.ptyID)}",
-    "PUT /api/pty/${encodeURIComponent(input.ptyID)}",
-    "DELETE /api/pty/${encodeURIComponent(input.ptyID)}",
-    "POST /api/pty/${encodeURIComponent(input.ptyID)}/connect-token",
-    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/terminal/read",
-    "POST /api/experimental/session/${encodeURIComponent(input.sessionID)}/terminal",
-    "POST /api/experimental/persistent-pty/shutdown",
-    "POST /api/experimental/persistent-pty/handoff",
-    "GET /api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}",
-    "PUT /api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}",
-    "GET /api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}/snapshot",
-    "DELETE /api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}",
-    "POST /api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}/connect-token",
-    "GET /api/reference",
-    "DELETE /api/worktree",
-    "GET /api/debug/location",
-    "DELETE /api/debug/location",
-    "POST /api/debug/heap-dump",
-    "GET /api/websearch/provider",
-    "POST /api/websearch",
     "GET /api/config/shell",
-    "PATCH /api/experimental/config",
-    "GET /api/provider/${encodeURIComponent(input.providerID)}",
-    "GET /api/integration/${encodeURIComponent(input.integrationID)}",
-    "POST /api/experimental/integration/wellknown",
-    "POST /api/integration/${encodeURIComponent(input.integrationID)}/connect/key",
-    "POST /api/integration/${encodeURIComponent(input.integrationID)}/connect/external",
-    "POST /api/integration/${encodeURIComponent(input.integrationID)}/connect/oauth",
-    "GET /api/integration/${encodeURIComponent(input.integrationID)}/connect/oauth/${encodeURIComponent(input.attemptID)}",
-    "POST /api/integration/${encodeURIComponent(input.integrationID)}/connect/oauth/${encodeURIComponent(input.attemptID)}/complete",
-    "DELETE /api/integration/${encodeURIComponent(input.integrationID)}/connect/oauth/${encodeURIComponent(input.attemptID)}",
-    "POST /api/integration/${encodeURIComponent(input.integrationID)}/connect/command",
-    "GET /api/integration/${encodeURIComponent(input.integrationID)}/connect/command/${encodeURIComponent(input.attemptID)}",
-    "DELETE /api/integration/${encodeURIComponent(input.integrationID)}/connect/command/${encodeURIComponent(input.attemptID)}",
-    "PUT /api/experimental/mcp/${encodeURIComponent(input.server)}",
-    "DELETE /api/experimental/mcp/${encodeURIComponent(input.server)}",
-    "GET /api/mcp/resource",
     "GET /api/credential",
     "POST /api/credential",
     "PATCH /api/credential/${encodeURIComponent(input.credentialID)}",
-    "POST /api/credential/${encodeURIComponent(input.credentialID)}/activate",
     "DELETE /api/credential/${encodeURIComponent(input.credentialID)}",
-    "PATCH /api/project/${encodeURIComponent(input.projectID)}",
-    "GET /api/permission/request",
-    "GET /api/permission/saved",
-    "PATCH /api/permission/saved/${encodeURIComponent(input.id)}",
-    "DELETE /api/permission/saved/${encodeURIComponent(input.id)}",
-    "POST /api/rpc/${encodeURIComponent(input.rpcID)}/${encodeURIComponent(input.method)}",
-    "POST /api/experimental/voice/session",
-    "GET /api/experimental/voice/models",
-    "POST /api/experimental/generate",
-    "POST /api/experimental/generate/text",
-    "POST /api/experimental/generate/image",
-    "GET /api/experimental/generate/video/${encodeURIComponent(input.id)}",
-    "POST /api/experimental/generate/decisions",
-    "POST /api/experimental/client-mcp/token",
-    "GET /api/experimental/media/${encodeURIComponent(input.hash)}",
-    "GET /api/experimental/blob/${encodeURIComponent(input.id)}",
-    "POST /api/experimental/automation",
-    "GET /api/experimental/automation",
-    "GET /api/experimental/automation/${encodeURIComponent(input.automationID)}",
-    "POST /api/experimental/automation/${encodeURIComponent(input.automationID)}/pause",
-    "POST /api/experimental/automation/${encodeURIComponent(input.automationID)}/resume",
-    "DELETE /api/experimental/automation/${encodeURIComponent(input.automationID)}",
-    "GET /api/experimental/artifacts/providers",
+    "POST /api/credential/${encodeURIComponent(input.credentialID)}/activate",
+    "POST /api/debug/heap-dump",
+    "GET /api/debug/location",
+    "DELETE /api/debug/location",
     "GET /api/experimental/artifacts",
     "POST /api/experimental/artifacts",
     "GET /api/experimental/artifacts/${encodeURIComponent(input.artifactID)}",
     "PATCH /api/experimental/artifacts/${encodeURIComponent(input.artifactID)}",
     "DELETE /api/experimental/artifacts/${encodeURIComponent(input.artifactID)}",
     "GET /api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/view/${encodePath(input.path)}",
-    "GET /api/experimental/job",
+    "GET /api/experimental/artifacts/providers",
+    "POST /api/experimental/automation",
+    "GET /api/experimental/automation",
+    "GET /api/experimental/automation/${encodeURIComponent(input.automationID)}",
+    "PATCH /api/experimental/automation/${encodeURIComponent(input.automationID)}",
+    "DELETE /api/experimental/automation/${encodeURIComponent(input.automationID)}",
+    "POST /api/experimental/automation/${encodeURIComponent(input.automationID)}/pause",
+    "POST /api/experimental/automation/${encodeURIComponent(input.automationID)}/resume",
+    "POST /api/experimental/automation/${encodeURIComponent(input.automationID)}/run",
+    "GET /api/experimental/blob",
+    "POST /api/experimental/blob",
+    "GET /api/experimental/blob/${encodeURIComponent(input.blobID)}",
+    "PATCH /api/experimental/blob/${encodeURIComponent(input.blobID)}",
+    "DELETE /api/experimental/blob/${encodeURIComponent(input.blobID)}",
+    "GET /api/experimental/blob/${encodeURIComponent(input.blobID)}/content",
+    "GET /api/experimental/browser/tunnel",
+    "POST /api/experimental/client-mcp/token",
+    "PATCH /api/experimental/config",
+    "POST /api/experimental/fs/watch",
+    "DELETE /api/experimental/fs/watch",
+    "POST /api/experimental/fs/write",
+    "POST /api/experimental/generate/decisions",
+    "POST /api/experimental/generate/image",
+    "POST /api/experimental/generate/speech",
+    "POST /api/experimental/generate/text",
+    "POST /api/experimental/generate/transcription",
+    "POST /api/experimental/generate/video",
+    "GET /api/experimental/generate/video/${encodeURIComponent(input.id)}",
+    "POST /api/experimental/integration/wellknown",
+    "POST /api/experimental/job/${encodeURIComponent(input.id)}/cancel",
+    "GET /api/experimental/machine",
+    "POST /api/experimental/machine",
+    "DELETE /api/experimental/machine/${encodeURIComponent(input.name)}",
+    "POST /api/experimental/machine/${encodeURIComponent(input.name)}/update",
+    "GET /api/experimental/machine/file/list",
+    "GET /api/experimental/machine/file/read",
+    "POST /api/experimental/machine/file/ticket",
+    "PUT /api/experimental/mcp/${encodeURIComponent(input.server)}",
+    "DELETE /api/experimental/mcp/${encodeURIComponent(input.server)}",
+    "POST /api/experimental/mcp/${encodeURIComponent(input.server)}/app/call",
+    "POST /api/experimental/mcp/${encodeURIComponent(input.server)}/app/resource",
+    "GET /api/experimental/media/${encodeURIComponent(input.hash)}",
+    "GET /api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}",
+    "PUT /api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}",
+    "DELETE /api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}",
+    "POST /api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}/connect-token",
+    "GET /api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}/snapshot",
+    "POST /api/experimental/persistent-pty/handoff",
+    "POST /api/experimental/persistent-pty/shutdown",
+    "GET /api/experimental/push",
+    "PUT /api/experimental/push/device/${encodeURIComponent(input.deviceID)}",
+    "DELETE /api/experimental/push/device/${encodeURIComponent(input.deviceID)}",
+    "PATCH /api/experimental/push/device/${encodeURIComponent(input.deviceID)}",
+    "PUT /api/experimental/push/device/${encodeURIComponent(input.deviceID)}/session/${encodeURIComponent(input.sessionID)}",
+    "DELETE /api/experimental/push/device/${encodeURIComponent(input.deviceID)}/session/${encodeURIComponent(input.sessionID)}",
+    "PUT /api/experimental/push/session/${encodeURIComponent(input.sessionID)}",
+    "DELETE /api/experimental/push/session/${encodeURIComponent(input.sessionID)}",
+    "PUT /api/experimental/push/settings",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/asset",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/context/raw",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/context/usage",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries",
+    "PUT /api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries/${encodeURIComponent(input.key)}",
+    "DELETE /api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries/${encodeURIComponent(input.key)}",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/log",
+    "POST /api/experimental/session/${encodeURIComponent(input.sessionID)}/side",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/side",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/side/metadata",
+    "POST /api/experimental/session/${encodeURIComponent(input.sessionID)}/skill",
+    "POST /api/experimental/session/${encodeURIComponent(input.sessionID)}/terminal",
+    "GET /api/experimental/session/${encodeURIComponent(input.sessionID)}/terminal/read",
+    "POST /api/experimental/session/import",
+    "GET /api/experimental/session/stats",
+    "GET /api/experimental/skill/${encodeURIComponent(input.skillID)}/file/${encodePath(input.path)}",
+    "POST /api/experimental/space/reset",
+    "POST /api/experimental/space/subscribe",
+    "POST /api/experimental/space/sync",
+    "POST /api/experimental/space/unsubscribe",
+    "POST /api/experimental/space/write",
     "GET /api/experimental/usage/limits",
+    "GET /api/experimental/voice/models",
+    "POST /api/experimental/voice/session",
+    "GET /api/integration/${encodeURIComponent(input.integrationID)}",
+    "POST /api/integration/${encodeURIComponent(input.integrationID)}/connect/command",
+    "GET /api/integration/${encodeURIComponent(input.integrationID)}/connect/command/${encodeURIComponent(input.attemptID)}",
+    "DELETE /api/integration/${encodeURIComponent(input.integrationID)}/connect/command/${encodeURIComponent(input.attemptID)}",
+    "POST /api/integration/${encodeURIComponent(input.integrationID)}/connect/external",
+    "POST /api/integration/${encodeURIComponent(input.integrationID)}/connect/key",
+    "POST /api/integration/${encodeURIComponent(input.integrationID)}/connect/oauth",
+    "GET /api/integration/${encodeURIComponent(input.integrationID)}/connect/oauth/${encodeURIComponent(input.attemptID)}",
+    "DELETE /api/integration/${encodeURIComponent(input.integrationID)}/connect/oauth/${encodeURIComponent(input.attemptID)}",
+    "POST /api/integration/${encodeURIComponent(input.integrationID)}/connect/oauth/${encodeURIComponent(input.attemptID)}/complete",
+    "POST /api/pair",
+    "GET /api/permission/request",
+    "GET /api/permission/saved",
+    "PATCH /api/permission/saved/${encodeURIComponent(input.id)}",
+    "DELETE /api/permission/saved/${encodeURIComponent(input.id)}",
+    "GET /api/plugin",
+    "POST /api/plugin/check",
+    "GET /api/plugin/gui",
+    "POST /api/plugin/update",
+    "PATCH /api/project/${encodeURIComponent(input.projectID)}",
+    "GET /api/provider/${encodeURIComponent(input.providerID)}",
+    "GET /api/pty",
+    "POST /api/pty",
+    "GET /api/pty/${encodeURIComponent(input.ptyID)}",
+    "PUT /api/pty/${encodeURIComponent(input.ptyID)}",
+    "DELETE /api/pty/${encodeURIComponent(input.ptyID)}",
+    "POST /api/pty/${encodeURIComponent(input.ptyID)}/connect-token",
+    "POST /api/rpc/${encodeURIComponent(input.rpcID)}/${encodeURIComponent(input.method)}",
+    "GET /api/session/${encodeURIComponent(input.sessionID)}/context",
+    "GET /api/session/${encodeURIComponent(input.sessionID)}/diff",
+    "POST /api/session/${encodeURIComponent(input.sessionID)}/form",
+    "POST /api/session/${encodeURIComponent(input.sessionID)}/generate",
+    "POST /api/session/${encodeURIComponent(input.sessionID)}/permission",
+    "POST /api/session/${encodeURIComponent(input.sessionID)}/synthetic",
+    "POST /api/websearch",
+    "GET /auth/connect/${encodeURIComponent(input.code)}",
   ]);
-  // Supported but unassertable here — the happy path needs state the fixtures
-  // cannot provide (reason per entry, keep this list short).
+  // Exceptions that cannot exercise the generated success path in this fixture.
   const fixtureBound = new Map<string, string>([
+    [
+      "POST /api/session/${encodeURIComponent(input.sessionID)}/shell",
+      "needs a host shell command",
+    ],
+    ["DELETE /api/worktree", "unsupported, matches the generic worktree fallback"],
     ["POST /api/session/${encodeURIComponent(input.sessionID)}/fork", "needs the host fork path"],
     ["POST /api/session/${encodeURIComponent(input.sessionID)}/move", "needs a listed worktree"],
     ["POST /api/worktree", "needs a gitAddWorktree result"],
@@ -206,7 +249,9 @@ test("generated client request table: supported ops answer the declared contract
       name === "gitListWorktrees" ? { worktrees: [] } : null,
     agentSlashCommands: async () => ({ commands: [{ id: "compact" }] }),
   });
-  const { value } = S.router(client);
+  const home = await mkdtemp(join(tmpdir(), "poracode-tui-contract-"));
+  onTestFinished(() => rm(home, { recursive: true, force: true }));
+  const { value } = S.router(client, home);
   // Top-level body shape per startup GET the vendored UI reads — "map" = a
   // server-keyed record, "array" = a JSON array, a list = required object keys.
   const shapes = new Map<string, "array" | "map" | string[]>([
@@ -216,6 +261,8 @@ test("generated client request table: supported ops answer the declared contract
     ["GET /api/integration", ["data"]],
     ["GET /api/agent", ["data"]],
     ["GET /api/model", ["location", "data"]],
+    ["GET /api/experimental/flag", ["location", "data"]],
+    ["GET /api/experimental/job", ["data"]],
     ["GET /api/config", "array"],
     ["GET /api/command", ["data"]],
     ["GET /api/skill", ["data"]],
@@ -232,7 +279,7 @@ test("generated client request table: supported ops answer the declared contract
       empty: boolean;
     };
     const key = `${op.method} ${op.path}`;
-    if (unsupported.has(key) || fixtureBound.has(key)) continue;
+    if (fixtureBound.has(key)) continue;
     const path = op.path.replaceAll(
       /\$\{encodeURIComponent\(input\.(\w+)\)\}|\$\{encodePath\(input\.(\w+)\)\}/gu,
       (_whole, encoded: string | undefined, plain: string | undefined) =>
@@ -247,6 +294,10 @@ test("generated client request table: supported ops answer the declared contract
         body,
       }),
     );
+    if (unimplemented.has(key)) {
+      expect(response.status, key).toBe(404);
+      continue;
+    }
     if (response.status !== op.status) {
       failures.push(`${key} -> ${response.status} (expected ${op.status})`);
       continue;
@@ -302,6 +353,7 @@ test("the generated client syncs every location catalog, including a second loca
     // The startup sync reads every location-scoped catalog; a response without
     // a matching location rejects here and the session route loses its composer.
     await root.data.location.sync();
+    expect(root.data.location.flags.list()).toEqual({});
     const servers = root.data.location.mcp.server.list();
     expect(servers?.map((server) => server.name).sort()).toEqual([
       "browser",
@@ -315,6 +367,7 @@ test("the generated client syncs every location catalog, including a second loca
     // requested directory or the data layer keys the catalog somewhere else.
     const worktree = { directory: "D:/worktree" };
     await root.data.location.sync(worktree);
+    expect(root.data.location.flags.list(worktree)).toEqual({});
     expect(root.data.location.agent.list(worktree)).toBeDefined();
     expect(
       root.data.location.mcp.server

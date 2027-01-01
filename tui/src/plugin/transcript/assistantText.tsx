@@ -170,24 +170,24 @@ export function AssistantText(props: {
     if (props.markdown.mode === "source") return text;
     return chatMarkdown(text, { root: props.root, rootNames: props.rootNames });
   });
-  // renderNode identity rebuilds every markdown block, so it is memoized on the
+  // renderBlock identity rebuilds every markdown block, so it is memoized on the
   // host renderer, the chip color, the renderer context, and the streaming flag.
-  const renderNode = createMemo<MarkdownOptions["renderNode"]>(() => {
-    const host = props.markdown.renderNode;
+  const renderBlock = createMemo<MarkdownOptions["renderBlock"]>(() => {
+    const host = props.markdown.renderBlock;
     const chip = theme().background.raised.base;
     const renderer = props.context.renderer;
     const streaming = props.streaming;
-    const node = (
-      token: Parameters<NonNullable<MarkdownOptions["renderNode"]>>[0],
-      rctx: Parameters<NonNullable<MarkdownOptions["renderNode"]>>[1],
+    const render = (
+      block: Parameters<NonNullable<MarkdownOptions["renderBlock"]>>[0],
+      rctx: Parameters<NonNullable<MarkdownOptions["renderBlock"]>>[1],
     ): Renderable | undefined | null => {
-      const custom = host?.(token, rctx);
+      const custom = host?.(block, rctx);
       if (custom) return custom;
       // While streaming, code blocks keep the host's in-place updates — the
       // wrapping panel would force OpenTUI to recreate the block each frame.
-      // When streaming ends the renderNode identity changes and every block
+      // When streaming ends the renderBlock identity changes and every block
       // rebuilds, painting the panels.
-      if (token.type !== "code" || streaming) return undefined;
+      if (block.kind !== "code" || streaming) return undefined;
       const rendered = rctx.defaultRender();
       if (!rendered) return rendered;
       // OpenTUI disables renderBefore/renderAfter on CodeRenderable
@@ -203,19 +203,19 @@ export function AssistantText(props: {
       panel.add(rendered);
       return panel;
     };
-    // The host consults renderNode only for separately rendered blocks.
-    (node as { codeBlockOnly?: boolean }).codeBlockOnly = true;
-    return node;
+    // Let OpenTUI update lists and quotes in place unless the host customizes prose.
+    if (!host || ("codeBlockOnly" in host && host.codeBlockOnly))
+      return Object.assign(render, { codeBlockOnly: true });
+    return render;
   });
   return (
     <Show when={content()}>
       <box paddingLeft={3} flexShrink={0}>
         <markdown
           syntaxStyle={assistantSyntax(props.context)}
-          renderNode={renderNode()}
+          renderBlock={renderBlock()}
           content={content()}
           streaming={props.streaming}
-          internalBlockMode="top-level"
           tableOptions={{ style: "grid", cellPaddingX: 1 }}
           conceal={props.markdown.mode === "rendered"}
           fg={theme().markdown.text}

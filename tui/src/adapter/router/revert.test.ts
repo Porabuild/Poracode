@@ -49,12 +49,12 @@ test("revert.stage anchors on the previous turn; commit runs the revert, clear d
     },
   });
   const { value } = S.router(client);
-  const stage = (messageID: string, session = "ses_thread-1") =>
+  const stage = (messageID: string, session = "ses_thread-1", files?: boolean) =>
     value.handle(
       new Request(`http://poracode.invalid/api/session/${session}/revert/stage`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ messageID }),
+        body: JSON.stringify({ messageID, files }),
       }),
     );
   const post = (path: string) =>
@@ -65,6 +65,11 @@ test("revert.stage anchors on the previous turn; commit runs the revert, clear d
         body: "{}",
       }),
     );
+
+  // An early interrupt or a keep-files action must never stage a file rewind.
+  expect((await stage("msg_u2", "ses_thread-1", false)).status).toBe(400);
+  expect((await post("/api/session/ses_thread-1/revert/commit")).status).toBe(204);
+  expect(reverts).toHaveLength(0);
 
   // Staging marks the boundary but never touches the host — /redo can undo it.
   const staged = await stage("msg_u2");

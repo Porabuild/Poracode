@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/feature-plugins/system/storybook/session-location-missing.tsx b/packages/tui/src/feature-plugins/system/storybook/session-location-missing.tsx
-index c62d07b..63eb39f 100644
+index 36d6b57..f50d292 100644
 --- a/packages/tui/src/feature-plugins/system/storybook/session-location-missing.tsx
 +++ b/packages/tui/src/feature-plugins/system/storybook/session-location-missing.tsx
 @@ -7,7 +7,7 @@ import { SessionLocationUnavailable } from "../../../routes/session/location-mis

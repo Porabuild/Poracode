@@ -1,0 +1,108 @@
+diff --git a/packages/tui/src/component/dialog-model.tsx b/packages/tui/src/component/dialog-model.tsx
+index 2d862c7..574088f 100644
+--- a/packages/tui/src/component/dialog-model.tsx
++++ b/packages/tui/src/component/dialog-model.tsx
+@@ -6,13 +6,14 @@ import { DialogSelect } from "../ui/dialog-select"
+ import { DIALOG_LIST_INSET, useDialog } from "../ui/dialog"
+ import { DialogIntegration } from "./dialog-integration"
+ import { DialogVariant } from "./dialog-variant"
+-import * as fuzzysort from "fuzzysort"
++import { createPickerFilter } from "../util/fuzzy-search"
+ import { useConnected } from "./use-connected"
+ import { useData } from "../context/data"
+ import { modelPreferenceKey } from "../model-preference"
+ import { useLocation } from "../context/location"
+ import { useNewDesigns } from "../config"
+ import { DialogFreeModels } from "./dialog-model-free"
++import { useIsPoracode } from "../context/runtime"
+ import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
+ import { Spinner } from "./spinner"
+ 
+@@ -38,11 +39,16 @@ export function openAfterSignIn(
+ export function DialogModel(props: { integrationID?: string }) {
+   const local = useLocal()
+   const dialog = useDialog()
++  const poracode = useIsPoracode()
+   const newDesigns = useNewDesigns()
+   const connected = useConnected()
+ 
+   function select(providerID: string, modelID: string) {
+     local.model.set({ providerID, modelID }, { recent: true })
++    if (poracode) {
++      dialog.clear()
++      return
++    }
+     const list = local.model.variant.list()
+     const cur = local.model.variant.current()
+     if (cur && list.includes(cur)) {
+@@ -57,6 +63,8 @@ export function DialogModel(props: { integrationID?: string }) {
+   }
+ 
+   function connect() {
++    // poracode: provider authentication stays in the host app.
++    if (poracode) return
+     dialog.replace(() => (
+       <DialogIntegration onConnected={(integrationID) => openAfterSignIn(local, dialog, integrationID)} />
+     ))
+@@ -64,7 +72,7 @@ export function DialogModel(props: { integrationID?: string }) {
+ 
+   return (
+     <Show
+-      when={newDesigns() && !connected() && !props.integrationID}
++      when={!poracode && newDesigns() && !connected() && !props.integrationID}
+       fallback={<DialogConnectedModels integrationID={props.integrationID} onSelect={select} onConnect={connect} />}
+     >
+       <DialogFreeModels onSelect={select} onConnect={connect} />
+@@ -80,12 +88,15 @@ function DialogConnectedModels(props: {
+ }) {
+   const local = useLocal()
+   const newDesigns = useNewDesigns()
++  const poracode = useIsPoracode()
+   const data = useData()
+   const location = useLocation()
+   const [query, setQuery] = createSignal("")
+   // Under new designs, favoriting does not reorder the list until the dialog is reopened.
+   const favoritesAtOpen = [...local.model.favorite()]
+-  const favoritePriority = new Set(favoritesAtOpen.map(modelPreferenceKey))
++  const favoritePriority = createMemo(
++    () => new Set((newDesigns() ? favoritesAtOpen : local.model.favorite()).map(modelPreferenceKey)),
++  )
+   const isFavorite = (value: { providerID: string; modelID: string } | undefined) =>
+     value !== undefined &&
+     local.model.favorite().some((item) => item.providerID === value.providerID && item.modelID === value.modelID)
+@@ -162,16 +173,9 @@ function DialogConnectedModels(props: {
+     ),
+   )
+ 
++  const matchingModels = createPickerFilter(modelOptions, () => query().trim(), ["title", "category"])
+   const options = createMemo(() => {
+-    const needle = query().trim()
+-    if (needle)
+-      return prioritizeFavorites(
+-        sortModelOptions(
+-          fuzzysort.go(needle, modelOptions(), { keys: ["title", "category"] }).map((item) => item.obj),
+-          false,
+-        ),
+-        favoritePriority,
+-      )
++    if (query().trim()) return prioritizeFavorites(sortModelOptions(matchingModels(), false), favoritePriority())
+ 
+     const showSections = showExtra()
+     const favorites = connected() ? (newDesigns() ? favoritesAtOpen : local.model.favorite()) : []
+@@ -219,7 +223,7 @@ function DialogConnectedModels(props: {
+       return true
+     })
+ 
+-    if (!connected()) return prioritizeFavorites(listed, favoritePriority)
++    if (!connected()) return prioritizeFavorites(listed, favoritePriority())
+ 
+     return [
+       ...favoriteOptions,
+@@ -252,6 +256,7 @@ function DialogConnectedModels(props: {
+               ? "Connect an integration"
+               : "View all integrations",
+           selection: "none",
++          hidden: poracode,
+           onTrigger: props.onConnect,
+         },
+         {

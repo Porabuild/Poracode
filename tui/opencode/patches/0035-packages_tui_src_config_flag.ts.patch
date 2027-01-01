@@ -1,0 +1,14 @@
+diff --git a/packages/tui/src/config/flag.ts b/packages/tui/src/config/flag.ts
+index 6531bf8..24ec49c 100644
+--- a/packages/tui/src/config/flag.ts
++++ b/packages/tui/src/config/flag.ts
+@@ -17,7 +17,8 @@ export function flagState(key: ConfigFlag.Key, experimental: Record<string, bool
+   return FlagResolve.resolve({
+     entries: [{ type: "document", info: { experimental } }],
+     channel,
+-    overrides: process.env.OPENCODE_FLAGS,
++    // poracode: isolated profiles must not inherit OpenCode's experiment overrides.
++    overrides: process.env.PORACODE_TUI_HOME ? undefined : process.env.OPENCODE_FLAGS,
+   })[key]
+ }
+ 

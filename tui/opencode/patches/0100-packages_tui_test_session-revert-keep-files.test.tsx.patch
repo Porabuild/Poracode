@@ -1,0 +1,41 @@
+diff --git a/packages/tui/test/session-revert-keep-files.test.tsx b/packages/tui/test/session-revert-keep-files.test.tsx
+index c820e2d..674e46c 100644
+--- a/packages/tui/test/session-revert-keep-files.test.tsx
++++ b/packages/tui/test/session-revert-keep-files.test.tsx
+@@ -26,12 +26,13 @@ const reply = {
+ }
+ const later = { type: "user", id: "msg_03", text: "Follow up", time: { created: 4 } }
+ 
+-async function open(revert?: Record<string, unknown>) {
++async function open(revert?: Record<string, unknown>, appName = "test") {
+   for (const id of [undefined, base.id]) takeDraft(id)
+   const session = revert ? { ...base, revert } : base
+   const staged: unknown[] = []
+   const nextStage = Promise.withResolvers<unknown>()
+   const app = await createAppFixture({
++    appName,
+     width: 100,
+     height: 30,
+     config: { animations: false, tabs: { enabled: false } },
+@@ -62,7 +63,8 @@ async function open(revert?: Record<string, unknown>) {
+   // DialogSelect focuses its filter on a timer; wait for focus before typing so keys are not dropped.
+   const menu = await app.waitForFrame(
+     (frame) =>
+-      frame.includes("Revert (keep files)") && app.renderer.currentFocusedRenderable instanceof InputRenderable,
++      frame.includes(appName === "poracode" ? "undo messages and file changes" : "Revert (keep files)") &&
++      app.renderer.currentFocusedRenderable instanceof InputRenderable,
+   )
+   return { app, menu, staged, nextStage }
+ }
+@@ -111,3 +113,11 @@ test("Revert (keep files) warns and sends no request while a file revert is pend
+   expect(staged).toEqual([])
+   expect(frame.split(ask.text).length - 1).toBe(1)
+ })
++
++test("Poracode offers only full checkpoint reverts", async () => {
++  const { app, menu, staged } = await open(undefined, "poracode")
++  await using _ = app
++  expect(menu).toContain("undo messages and file changes")
++  expect(menu).not.toContain("Revert (keep files)")
++  expect(staged).toEqual([])
++})

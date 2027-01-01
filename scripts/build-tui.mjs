@@ -20,7 +20,14 @@
  */
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -152,6 +159,12 @@ for (const target of targets) {
     console.warn(`[tui:build] skipping ${target}: ${error.message}${detail}`);
   }
 }
+
+// Publish the same text embedded in each binary through the release artifact
+// glob. Keep the executable download manifest restricted to platform targets.
+const notices = join(distDir, "notices", "poracode-tui-THIRD_PARTY_NOTICES.txt");
+mkdirSync(dirname(notices), { recursive: true });
+copyFileSync(join(tuiRoot, "THIRD_PARTY_NOTICES.txt"), notices);
 
 const manifest = {
   formatVersion: 1,

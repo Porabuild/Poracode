@@ -1,0 +1,29 @@
+diff --git a/packages/tui/test/session-interrupt-undo.test.tsx b/packages/tui/test/session-interrupt-undo.test.tsx
+index f042fa3..0bd803f 100644
+--- a/packages/tui/test/session-interrupt-undo.test.tsx
++++ b/packages/tui/test/session-interrupt-undo.test.tsx
+@@ -21,7 +21,7 @@ const REVERT = `POST /api/session/${session.id}/revert/stage`
+ const COMMIT = `POST /api/session/${session.id}/revert/commit`
+ 
+ /** Opens a running session whose last prompt got `content` back so far, and interrupts it. `calls` logs what that sent. */
+-async function interrupt(input: { content: unknown[]; draft?: string }) {
++async function interrupt(input: { content: unknown[]; draft?: string; appName?: string }) {
+   // Drafts are stashed per tab for the whole process, so an earlier test or test file would prefill the composer.
+   for (const id of [undefined, session.id]) takeDraft(id)
+   const calls: string[] = []
+@@ -32,6 +32,7 @@ async function interrupt(input: { content: unknown[]; draft?: string }) {
+     [COMMIT]: () => new Response(null, { status: 204 }),
+   }
+   const app = await createAppFixture({
++    appName: input.appName,
+     width: 100,
+     height: 30,
+     config: { animations: false, tabs: { enabled: false } },
+@@ -83,6 +84,7 @@ test("interrupting before the model answers with text or a tool call takes the p
+ }, 20000)
+ 
+ test.each([
++  ["in Poracode before an answer", { content: [], appName: "poracode" }, [INTERRUPT]],
+   ["after the model answered", { content: [{ type: "text", text: "Here you go" }] }, [INTERRUPT, WAIT]],
+   ["with a draft in the composer", { content: [], draft: "something else" }, [INTERRUPT]],
+ ])(

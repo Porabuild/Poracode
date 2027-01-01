@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/config/v1/keybind.ts b/packages/tui/src/config/v1/keybind.ts
-index a5cbcd7..bbfad31 100644
+index a5cf170..896dd94 100644
 --- a/packages/tui/src/config/v1/keybind.ts
 +++ b/packages/tui/src/config/v1/keybind.ts
 @@ -137,7 +137,7 @@ export const Definitions = {

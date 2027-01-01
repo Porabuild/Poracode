@@ -100,6 +100,11 @@ export async function handleRevertRoutes({
     if (await isHiddenThread(rawId))
       return json({ error: { code: "not_found", message: "Session not found" } }, 404);
     const body = record(await readBody());
+    if (body.files === false)
+      return failure(
+        { code: "invalid_request", message: "Poracode checkpoints always restore files." },
+        400,
+      );
     const userItemId = itemId(String(body.messageID ?? ""));
     const items = await listThreadItems(rawId);
     const itemsById = Object.fromEntries(items.map((item) => [item.id, item]));

@@ -1,8 +1,30 @@
 diff --git a/packages/tui/src/context/keymap.tsx b/packages/tui/src/context/keymap.tsx
-index 15cfdde..eb88988 100644
+index 298a7c7..a879b18 100644
 --- a/packages/tui/src/context/keymap.tsx
 +++ b/packages/tui/src/context/keymap.tsx
-@@ -170,7 +170,7 @@ export type { KeymapCommand, KeymapLayer } from "@opencode/plugin/tui/context"
+@@ -138,8 +138,9 @@ function TextareaBindings() {
+       const editor = renderer.currentFocusedEditor
+       return editor instanceof TextareaRenderable && !(editor instanceof InputRenderable)
+     },
+-    bindings: createTextareaBindings(
+-      [
++    // poracode: keep renderer-specific overrides ahead of OpenTUI’s generic defaults.
++    bindings: [
++      ...[
+         "input.move.left",
+         "input.move.right",
+         "input.move.up",
+@@ -177,7 +178,8 @@ function TextareaBindings() {
+         "input.select.all",
+         "input.submit",
+       ].flatMap((command) => config.keybinds.get(command)),
+-    ),
++      ...createTextareaBindings(),
++    ],
+   }))
+   return null
+ }
+@@ -187,7 +189,7 @@ export type { KeymapCommand, KeymapLayer } from "@opencode/plugin/tui/context"
  export interface Keymap {
    /** Dispatches a reachable command by ID. */
    dispatch(id: string, input?: string): void

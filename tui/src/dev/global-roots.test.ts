@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { flagState } from "../../opencode/packages/tui/src/config/flag";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -43,5 +44,35 @@ test("PORACODE_TUI_HOME isolates the global OpenCode roots", () => {
     });
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("an isolated TUI ignores OpenCode flag overrides and honors its own experiments", () => {
+  const home = process.env.PORACODE_TUI_HOME;
+  const flags = process.env.OPENCODE_FLAGS;
+  try {
+    process.env.PORACODE_TUI_HOME = tmpdir();
+    for (const override of ["all", "rich_media"]) {
+      process.env.OPENCODE_FLAGS = override;
+      expect(flagState("rich_media", undefined, "stable")).toEqual({
+        enabled: false,
+        source: "default",
+      });
+    }
+    process.env.OPENCODE_FLAGS = "-rich_media";
+    expect(flagState("rich_media", { rich_media: true }, "stable")).toEqual({
+      enabled: true,
+      source: "config",
+    });
+    delete process.env.PORACODE_TUI_HOME;
+    expect(flagState("rich_media", { rich_media: true }, "stable")).toEqual({
+      enabled: false,
+      source: "env",
+    });
+  } finally {
+    if (home === undefined) delete process.env.PORACODE_TUI_HOME;
+    else process.env.PORACODE_TUI_HOME = home;
+    if (flags === undefined) delete process.env.OPENCODE_FLAGS;
+    else process.env.OPENCODE_FLAGS = flags;
   }
 });
