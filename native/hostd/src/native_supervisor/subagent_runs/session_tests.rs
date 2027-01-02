@@ -402,3 +402,135 @@ fn a_display_hooks_rewrite_replaces_the_streamed_text_in_the_result() {
     assert_eq!(record.total, "key is hunter2. Noted. drop me".len());
     lock(&shared.live).remove("run");
 }
+
+#[test]
+fn delegated_sidecar_runs_forward_requested_effort_and_permissions() {
+    let dir = TempDir::new().expect("tempdir");
+    let trace = dir.path().join("sidecar-prompts.jsonl");
+    let script = dir.path().join("fake-sidecar.cjs");
+    fs::write(
+        &script,
+        format!(
+            r#"const fs = require('node:fs');
+const send = (event) => process.stdout.write(JSON.stringify(event) + '\n');
+require('node:readline').createInterface({{ input: process.stdin }}).on('line', (line) => {{
+  const frame = JSON.parse(line);
+  if (frame.type === 'hello') return send({{ type: 'hello', protocolVersion: 6, sidecarVersion: 'test' }});
+  if (frame.type === 'start_session') return send({{ type: 'session_started', sessionId: frame.sessionId }});
+  if (frame.type === 'send_prompt') {{
+    fs.appendFileSync({trace}, JSON.stringify(frame) + '\n');
+    send({{ type: 'turn_completed', sessionId: frame.sessionId, turnId: frame.turnId, stopReason: 'end_turn' }});
+    return;
+  }}
+  if (frame.type === 'end_session') return;
+  if (frame.type === 'shutdown') process.exit(0);
+}});"#,
+            trace = json!(trace.to_string_lossy()),
+        ),
+    )
+    .expect("write fake sidecar");
+
+    let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+        .expect("direct execd");
+    let sidecar = Arc::new(SidecarManager::new(
+        SidecarHostConfig::new()
+            .with_script_path(&script)
+            .with_node_executable("node"),
+    ));
+    let dispatcher = ProviderRuntimeDispatcher::from_manifests(default_class1_acp_manifests())
+        .expect("manifests");
+    let executor =
+        ProviderExecutor::new(Arc::new(execd), Arc::clone(&sidecar), Arc::new(dispatcher));
+    let runs = SubagentRuns::new(Arc::new(SubagentRegistry::default()), Arc::new(executor));
+
+    let run_with_turn = |effort: &str, mode: Option<&str>, approval: &str| {
+        let mut turn = json!({
+            "model": "deepseek-v4p1-flash-1214[1m]",
+            "effort": effort,
+            "approvalPolicy": approval,
+            "fast": false,
+        });
+        if let Some(mode) = mode {
+            turn["mode"] = json!(mode);
+        }
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let mut config = ProviderSessionConfig::new("claude", Uuid::new_v4().to_string(), cwd);
+        config.model = Some("deepseek-v4p1-flash-1214[1m]".to_owned());
+        config.reasoning_effort = Some(effort.to_owned());
+        config.extra = json!({
+            "agentInstanceId": "fireworks-nexus",
+            "localClaude": false,
+            "config": turn.clone(),
+        });
+        let attempt = Attempt {
+            launch: ChildLaunch {
+                config,
+                turn,
+                access: if mode == Some("plan") {
+                    Access::ReadOnly
+                } else {
+                    Access::Full
+                },
+                mcp: Default::default(),
+            },
+            prompt: format!("run at {effort}"),
+            agent: Target {
+                provider: "claude:fireworks-nexus".to_owned(),
+                model: "deepseek-v4p1-flash-1214[1m]".to_owned(),
+                effort: Some(effort.to_owned()),
+                fast: Some(false),
+                context_size: None,
+                runtime_variant: None,
+            },
+        };
+        let id = runs
+            .spawn(
+                "lead",
+                Arc::new(AtomicBool::new(false)),
+                RunRequest {
+                    label: format!("fireworks-nexus {effort}"),
+                    attempts: vec![attempt],
+                    retry_any: false,
+                    resumed: false,
+                    spec: Default::default(),
+                    admit: None,
+                    emit: Box::new(|_| {}),
+                },
+            )
+            .expect("spawn");
+        let done = runs.wait("lead", &[id], WAIT, false).expect("wait");
+        assert_eq!(done[0].status(), SubagentRunStatus::Completed);
+    };
+
+    run_with_turn("low", Some("plan"), "default");
+    run_with_turn("max", None, "bypassPermissions");
+
+    let recorded: Vec<Value> = fs::read_to_string(&trace)
+        .expect("read trace")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("json frame"))
+        .collect();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(
+        recorded[0]["config"],
+        json!({
+            "model": "deepseek-v4p1-flash-1214[1m]",
+            "effort": "low",
+            "approvalPolicy": "default",
+            "mode": "plan",
+            "fast": false
+        })
+    );
+    assert_eq!(
+        recorded[1]["config"],
+        json!({
+            "model": "deepseek-v4p1-flash-1214[1m]",
+            "effort": "max",
+            "approvalPolicy": "bypassPermissions",
+            "fast": false
+        })
+    );
+
+    assert!(runs.shutdown());
+    sidecar.clean_shutdown();
+}

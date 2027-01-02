@@ -3241,6 +3241,170 @@ fn sidecar_sessions_report_their_slash_commands() {
 }
 
 #[test]
+fn sidecar_start_turn_and_segmented_turn_forward_turn_settings() {
+    struct DoneSink(mpsc::Sender<String>);
+    impl ProviderEventSink for DoneSink {
+        fn on_runtime_event(&self, _: Value) {}
+        fn on_turn_completed(&self, turn_id: &str, _: Option<&str>) {
+            let _ = self.0.send(turn_id.to_owned());
+        }
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    let trace = dir.path().join("prompts.jsonl");
+    let (done_tx, done_rx) = mpsc::channel();
+    let (manager, session) = scripted_sidecar_session(
+        &dir,
+        "claude",
+        &format!(
+            r#"if (frame.type !== "send_prompt") return;
+  require("node:fs").appendFileSync({trace}, JSON.stringify(frame) + "\n");
+  send({{ type: "turn_completed", sessionId: frame.sessionId, turnId: frame.turnId, stopReason: "end_turn" }});"#,
+            trace = json!(trace.to_string_lossy()),
+        ),
+        Arc::new(DoneSink(done_tx.clone())),
+    );
+    session
+        .start_turn(
+            "t-low",
+            "quick check",
+            Some(&json!({
+                "model": "deepseek-v4p1-flash-1214[1m]",
+                "effort": "low",
+                "approvalPolicy": "default",
+                "mode": "plan",
+                "fast": false,
+                "env": { "SECRET": "private" }
+            })),
+        )
+        .expect("start_turn low");
+    assert_eq!(
+        done_rx.recv_timeout(Duration::from_secs(10)),
+        Ok("t-low".to_owned())
+    );
+    session
+        .start_turn(
+            "t-max",
+            "deep check",
+            Some(&json!({
+                "model": "deepseek-v4p1-flash-1214[1m]",
+                "effort": "max",
+                "approvalPolicy": "bypassPermissions",
+                "fast": true
+            })),
+        )
+        .expect("start_turn max");
+    assert_eq!(
+        done_rx.recv_timeout(Duration::from_secs(10)),
+        Ok("t-max".to_owned())
+    );
+    let segments = json!([{"kind": "attachment", "path": "/tmp/a.png"}]);
+    session
+        .start_segmented_turn(
+            "t-seg",
+            "with attachment",
+            Some(&json!({
+                "model": "deepseek-v4p1-flash-1214[1m]",
+                "effort": "low",
+                "mode": "plan"
+            })),
+            Some(&segments),
+        )
+        .expect("start_segmented_turn");
+    assert_eq!(
+        done_rx.recv_timeout(Duration::from_secs(10)),
+        Ok("t-seg".to_owned())
+    );
+
+    let frames: Vec<Value> = std::fs::read_to_string(&trace)
+        .expect("read trace")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("json frame"))
+        .collect();
+    assert_eq!(frames.len(), 3);
+
+    assert_eq!(
+        frames[0]["config"],
+        json!({
+            "model": "deepseek-v4p1-flash-1214[1m]",
+            "effort": "low",
+            "approvalPolicy": "default",
+            "mode": "plan",
+            "fast": false
+        })
+    );
+    assert_eq!(
+        frames[1]["config"],
+        json!({
+            "model": "deepseek-v4p1-flash-1214[1m]",
+            "effort": "max",
+            "approvalPolicy": "bypassPermissions",
+            "fast": true
+        })
+    );
+    assert_eq!(
+        frames[2]["config"],
+        json!({
+            "model": "deepseek-v4p1-flash-1214[1m]",
+            "effort": "low",
+            "mode": "plan"
+        })
+    );
+    assert_eq!(frames[2]["segments"], segments);
+
+    // Local Claude profiles pin model/contextSize and drop effort/fast, while still forwarding permissions.
+    let mut local_cfg = ProviderSessionConfig::new(
+        "claude",
+        "thread-local",
+        dir.path().to_string_lossy().as_ref(),
+    );
+    local_cfg.model = Some("local-alias".to_owned());
+    local_cfg.extra = json!({
+        "localClaude": true,
+        "config": { "model": "local-alias", "contextSize": "128k" }
+    });
+    let local_session = open_sidecar_session(&manager, &local_cfg, Arc::new(DoneSink(done_tx)))
+        .expect("open local");
+    local_session
+        .start_turn(
+            "t-local",
+            "local check",
+            Some(&json!({
+                "model": "other",
+                "effort": "max",
+                "fast": true,
+                "mode": "plan",
+                "approvalPolicy": "default"
+            })),
+        )
+        .expect("start_turn local");
+    assert_eq!(
+        done_rx.recv_timeout(Duration::from_secs(10)),
+        Ok("t-local".to_owned())
+    );
+
+    let all_frames: Vec<Value> = std::fs::read_to_string(&trace)
+        .expect("read trace")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("json frame"))
+        .collect();
+    assert_eq!(all_frames.len(), 4);
+    assert_eq!(
+        all_frames[3]["config"],
+        json!({
+            "model": "local-alias",
+            "contextSize": "128k",
+            "mode": "plan",
+            "approvalPolicy": "default"
+        })
+    );
+
+    local_session.close().expect("close local");
+    session.close().expect("close");
+    manager.clean_shutdown();
+}
+
+#[test]
 fn a_borrowed_sdk_runtime_starts_under_the_sidecars_provider_id() {
     #[derive(Default)]
     struct Sink(Mutex<Vec<Value>>, Condvar);

@@ -46,6 +46,8 @@ priv struct Session {
     git_id: u64 = 0
     git_class: Option<supervisor_host_workspace.GitProcessClass> = .None
     sidecar: bool = false
+    local_profile: bool = false
+    launch_settings: hostdb.J = .Null
     opening: str = ""
     structured: bool = false
     immediate: bool = false

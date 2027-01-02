@@ -282,7 +282,26 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
     }
 
     fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
-        self.submit_prompt(turn_id, prompt, None, None, None)
+        self.start_turn(turn_id, prompt, None)
+    }
+
+    fn start_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
+        self.start_segmented_turn(turn_id, prompt, config, None)
+    }
+
+    fn start_segmented_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+        segments: Option<&Value>,
+    ) -> Result<(), String> {
+        self.submit_prompt(turn_id, prompt, segments, None, config)
     }
 
     fn start_mcp_turn(
