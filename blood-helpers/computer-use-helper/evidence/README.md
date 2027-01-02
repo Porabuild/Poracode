@@ -41,20 +41,22 @@ The benchmarks alternate Rust and Blood order, discard the first sample, and kee
 
 The table reports medians of per-run medians. CPU time is user plus system for a whole process. Peak RSS is measured with `wait4`. Size is measured on copies of the arm64 images after `strip -x`. Raw observations and hashes are in [benchmarks.json](benchmarks.json).
 
-On Apple M5 Pro, macOS 27.2 arm64, rustc 1.101.0 and Blood 0.0.25, the stripped binaries were 3,720,792 and 1,284,072 bytes respectively. Each cell below shows **Rust / Blood**.
+On Apple M5 Pro, macOS 27.2 arm64, rustc 1.101.0 and Blood 0.0.30, the stripped binaries were 3,721,192 and 1,133,368 bytes respectively. Rust times are also higher than in the 0.0.25 run, so compare the two values within a row. Each cell below shows **Rust / Blood**.
 
 | Operation               |         Median ms |            P95 ms |  CPU ms per run |      Peak MiB |          Output bytes |
 | ----------------------- | ----------------: | ----------------: | --------------: | ------------: | --------------------: |
-| Start and print version |   6.9749 / 7.1673 |   7.4123 / 8.0307 |     3.93 / 4.10 |   8.98 / 9.12 |                 6 / 6 |
-| Start and print hello   | 26.2135 / 25.7915 | 27.0726 / 26.9950 |     7.39 / 7.08 | 11.62 / 11.11 |             534 / 534 |
-| One stdio exchange      |   0.0108 / 0.0114 |   0.0148 / 0.0160 |    9.79 / 10.45 | 10.02 / 12.06 |               62 / 62 |
-| 5,000 nodes             |   0.7367 / 0.4109 |   0.7768 / 0.4340 |   21.33 / 13.98 | 11.78 / 11.02 | 1,044,310 / 1,044,310 |
-| 1080p PNG               |   9.1182 / 6.6776 |   9.1729 / 6.7125 | 207.30 / 153.67 | 29.52 / 29.16 |       22,797 / 22,529 |
-| 1080p JPEG              |   8.6093 / 2.0560 |   8.7753 / 2.1067 |  196.31 / 52.29 | 29.58 / 28.31 |     124,622 / 135,934 |
-| 4K PNG                  |  16.7401 / 9.6381 |  17.3548 / 9.7161 | 383.99 / 221.06 | 58.61 / 58.02 |       23,309 / 21,297 |
-| 4K JPEG                 |  17.1407 / 5.1519 |  17.3007 / 5.2377 | 389.32 / 122.69 | 58.78 / 57.27 |     179,794 / 186,326 |
+| Start and print version |   8.4888 / 8.3575 |   9.4084 / 9.0244 |     5.29 / 5.21 |   9.06 / 8.92 |                 6 / 6 |
+| Start and print hello   | 32.7120 / 32.2439 | 35.6897 / 34.0449 |     9.85 / 9.37 | 11.75 / 10.95 |             534 / 534 |
+| One stdio exchange      |   0.0114 / 0.0121 |   0.0357 / 0.0328 |   12.05 / 12.87 | 10.06 / 12.00 |               62 / 62 |
+| 5,000 nodes             |   0.7903 / 0.3901 |   0.8472 / 0.4387 |   22.71 / 14.23 | 12.83 / 11.98 | 1,044,310 / 1,044,310 |
+| 1080p PNG               |  10.1571 / 7.1817 |  11.3340 / 8.2774 | 221.62 / 163.94 | 29.77 / 30.70 |       22,797 / 22,529 |
+| 1080p JPEG              |   9.3606 / 2.3521 |  11.7695 / 2.5063 |  213.94 / 59.55 | 30.38 / 28.89 |     124,622 / 135,934 |
+| 4K PNG                  | 18.4471 / 10.5449 | 21.6692 / 12.3281 | 416.20 / 238.54 | 59.03 / 59.42 |       23,309 / 21,297 |
+| 4K JPEG                 |  18.2174 / 5.8310 |  22.8296 / 6.6672 | 414.26 / 135.85 | 59.92 / 58.06 |     179,794 / 186,326 |
 
-For startup the P95 column uses the nearest rank across seven process launches. For other rows it is the median of the seven within-process P95s. The bytes column measures serialized output, including image metadata and base64. Blood uses more memory in the sustained command test and the OS JPEG encoder emits larger files on this input.
+For startup the P95 column uses the nearest rank across seven process launches. For other rows it is the median of the seven within-process P95s. The bytes column measures serialized output, including image metadata and base64. Blood uses more memory in the sustained command test, slightly more in both PNG rows, and the OS JPEG encoder emits larger files on this input.
+
+The overload and large screenshot measurements below were taken with Blood 0.0.25 and have not been repeated.
 
 ### Overload check
 
@@ -75,7 +77,7 @@ Streaming saves memory, not time. Median times stayed within 1.5% and CPU time w
 
 ## Scope of the evidence
 
-[darwin.json](darwin.json) records 2,397 paired cases, the program hashes, the universal slice checks and the original Rust test names. [ledger.json](ledger.json) and [mutations.json](mutations.json) cover platform-specific policies through controlled faults. The hosted jobs also run the platform SDK builds, original smoke tests, encoded-frame comparisons, and an isolated background interaction check on each Linux architecture and Windows x64. These jobs upload separate per-target receipts. To verify a full hosted matrix, download the four computer-use artifacts from the same revision into one directory and pass that directory to `python3 blood-helpers/parity/check_parity.py --recorded computer-use --evidence DIR`. The two Linux receipts are checked independently.
+[darwin.json](darwin.json) records 2,399 paired cases, the program hashes, the universal slice checks and the original Rust test names. [ledger.json](ledger.json) and [mutations.json](mutations.json) cover platform-specific policies through controlled faults. The hosted jobs also run the platform SDK builds, original smoke tests, encoded-frame comparisons, and an isolated background interaction check on each Linux architecture and Windows x64. These jobs upload separate per-target receipts. To verify a full hosted matrix, download the four computer-use artifacts from the same revision into one directory and pass that directory to `python3 blood-helpers/parity/check_parity.py --recorded computer-use --evidence DIR`. The two Linux receipts are checked independently.
 
 Changes to the reference helper, its staging script or the client contract trigger the Blood matrix. Nightly runs the paired checks on the unsigned images and checks the recorded ledger before signing. Windows exercises a disabled control and verifies the drag button flags. Linux checks fractional wheel deltas, a non-executable launch target, AT-SPI failure reporting and v1 session compatibility with a synthetic peer and a private state directory.
 

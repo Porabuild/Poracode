@@ -16,7 +16,7 @@ The final qualification uses the helper sources on top of `9170eb4de16`. The wor
 
 The executor now reports the state of a live generation even when a lease is stale. Retirement still requires the matching operation and lease of a disconnected child. A locally unjoined generation takes precedence over stored identity. Replayed proofs echo the request's UUID casing, and a failed reconciliation preserves the recorded state. The wire stays at v5/v6 and the custody schema is unchanged. The suite exercises both versions, migration from v4, refusal to reopen v6 with v5, both WSL pipe scenarios, and the original executable tests.
 
-On macOS `macos_universal.py` verified both slices of all ten entries. `host_stack.py --stage` ran the packaged helper set and Intel executor under the Rust owner. The separate `verify_supervisor_crates.py` run passed 478 Rust tests, 791 guarded tests, 32 fuzz targets and 9,512 paired comparisons. The [Linux and Windows computer-use receipts](parity/evidence/computer-use/) come from the packaging jobs for `9db16845093`. Their source bindings and the existing universal receipt are checked by `check_parity.py --recorded`.
+On macOS `macos_universal.py` verified both slices of all ten entries. `host_stack.py --stage` ran the packaged helper set and Intel executor under the Rust owner. The separate `verify_supervisor_crates.py` run passed 478 Rust tests, 791 guarded tests, 32 fuzz targets and 9,512 paired comparisons. The [Linux and Windows computer-use receipts](parity/evidence/computer-use/) are newer than this section: they come from CI run 53235147527 on `ffcd57fed1c` with Blood 0.0.30. `check_parity.py --recorded computer-use` checks their source bindings and the universal receipt.
 
 ### Repeating the profile test
 
@@ -60,6 +60,30 @@ The workspace moved from Blood 0.0.28 to 0.0.30. No repro in [upstream/INDEX.md]
 - Non-Windows AArch64 needs upstream Clang 18 or Apple Clang 17. The Linux runners install `clang-18`, and `macos-15` ships Apple Clang 17.
 - Blood refuses a checkout pinned below 0.0.30. Set `BLOOD_TOOLCHAIN=local` for `rewrite` and `pkg update` before the pin moves.
 - The manifests keep their `Ffi.{common,macos,linux,windows}` sections, which 0.0.30 still accepts. `blood rewrite --pass ffi-links` was not applied, because `computer-use-helper/tests/mock_host.py` and `fixtures.py` edit those sections as text.
+
+**Verified on macOS arm64.**
+
+- The universal build and qualification: CLI 4,561 comparisons, computer use 2,399 paired cases and 223 Rust tests, the hostd differential suite and storage writer 153,246 comparisons.
+- 385 computer-use mutations.
+- `verify_hostd.py`: 623 guarded tests.
+- `build.py --verify --seeds 30 --fuzz 50`: 363 guarded tests, 58 properties and 30 fuzz targets.
+- `verify_supervisor_crates.py`: 793 guarded tests, 72 properties × 150 seeds, 32 tapes × 250 and 9,529 paired comparisons.
+
+**Verified by CI run 53235147527** on `ffcd57fed1c`. Every job passed.
+
+| Target           | Computer use paired cases | CLI comparisons | Supervisor smoke, guarded |
+| ---------------- | ------------------------: | --------------: | ------------------------: |
+| linux-x64        |                       732 |           4,557 |                        27 |
+| linux-arm64      |                       732 |           4,557 |                        27 |
+| win32-x64        |                       727 |           3,600 |                        39 |
+| darwin-universal |                     2,397 |           4,561 |                        11 |
+
+- Each target ran the hostd differential suite, linked the 12 native drivers and checked the staged bundle against the host resolver. The Linux smoke runs include the live watcher tests.
+- Linux and macOS compared the storage writer in the packaging job. Windows compared it in separate writer jobs.
+- CI does not run the full guarded suites, properties or fuzzing. Those ran on macOS only.
+- The hosted macOS run has two fewer computer-use cases than the local receipt, because `darwin.get_window` records one case per stable desktop window.
+
+**Pending.** The core-helper receipts in `parity/evidence/{darwin,linux,windows}/` and `crates/evidence/darwin-arm64.json` are stale and need a follow-up qualification on all three systems. Until then `check_parity.py --recorded` without a helper name reports `parity incomplete`, and `parity/test_check_parity.py` fails 7 of 20 tests, as it did on the base commit.
 
 ## Blood 0.0.28 upgrade
 
