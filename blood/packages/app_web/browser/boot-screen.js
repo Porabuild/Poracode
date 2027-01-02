@@ -64,6 +64,7 @@ export function installPwaBootRecovery(env = {}) {
   const clearTimer = env.clearTimeout ?? clearTimeout;
   const messages = env.messages ?? DEFAULT_BOOT_MESSAGES;
   const workerEnabled = env.workerEnabled !== false;
+  const observeRoot = env.observeRoot !== false;
 
   if (!win || !doc || !loc) return null;
   if (win.poracodeHost || !/^https?:$/.test(loc.protocol || "")) return null;
@@ -95,7 +96,7 @@ export function installPwaBootRecovery(env = {}) {
   }
 
   function finish() {
-    if (!root.firstElementChild || recovering) return;
+    if ((observeRoot && !root.firstElementChild) || recovering) return;
     ready = true;
     clearTimer(bootTimer);
     screen.hidden = true;
@@ -104,6 +105,12 @@ export function installPwaBootRecovery(env = {}) {
       url.searchParams.delete("__poracode_reload");
       hist?.replaceState?.(hist.state ?? null, "", url);
     }
+  }
+
+  function settle() {
+    ready = true;
+    clearTimer(bootTimer);
+    if (!recovering) screen.hidden = true;
   }
 
   function reload() {
@@ -146,7 +153,7 @@ export function installPwaBootRecovery(env = {}) {
   retry.textContent = labels[3];
   retry.addEventListener("click", () => recover(true));
 
-  if (MutationObs) {
+  if (observeRoot && MutationObs) {
     new MutationObs(finish).observe(root, { childList: true });
   }
   bootTimer = setTimer(() => {
@@ -187,7 +194,7 @@ export function installPwaBootRecovery(env = {}) {
   });
 
   if (!workerEnabled || !nav || !("serviceWorker" in nav) || win.isSecureContext === false) {
-    return { finish, recover, show };
+    return { finish, settle, recover, show };
   }
 
   const manifest = doc.querySelector?.('link[rel="manifest"]');
@@ -261,5 +268,5 @@ export function installPwaBootRecovery(env = {}) {
   doc.addEventListener?.("visibilitychange", check);
   check();
 
-  return { finish, recover, show, check };
+  return { finish, settle, recover, show, check };
 }

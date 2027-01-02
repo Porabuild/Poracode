@@ -3447,7 +3447,7 @@
     {
       "id": "pwa:src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx",
       "source": "src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx",
-      "digest": "2eba928aac2ed176c3c750af56423aec60113c06751a4d432547da70f69d36e7",
+      "digest": "22b1a40e93db0c8364067e1e7ca5427dddf47c3beee916e1a9efe0ee1bf4637b",
       "exports": ["DesktopFontAccessPrompt"],
       "status": "verified",
       "proofs": ["lane-d-pwa-desktop-font-access"]

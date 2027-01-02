@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { installPwaBootRecovery } from "../packages/app_web/browser/boot-screen.js";
+import {
+  installPwaBootRecovery,
+  isStaleBuildError,
+} from "../packages/app_web/browser/boot-screen.js";
 
 function createHarness(options = {}) {
   const {
@@ -12,6 +15,7 @@ function createHarness(options = {}) {
     storageDenied = false,
     buildVersion = "current",
     onLine = true,
+    observeRoot = true,
   } = options;
 
   let now = 1_000_000;
@@ -215,6 +219,7 @@ function createHarness(options = {}) {
     now: () => now,
     setTimeout: setTimer,
     clearTimeout: clearTimer,
+    observeRoot,
   });
 
   return {
@@ -423,4 +428,44 @@ await test("leaves Electron's package lifecycle alone", () => {
   assert.equal(f.ctrl, null);
   assert.equal(f.screen.hidden, true);
   assert.equal(f.getRegisterCalls(), 0);
+});
+
+await test("observeRoot: false ignores pre-Wasm surface mutations until explicit finish()", async () => {
+  const f = createHarness({ observeRoot: false });
+  // Simulate static children / pre-Wasm overlay mutations on #surface.
+  f.mountApp();
+  await f.advance(20_000);
+  assert.equal(f.screen.hidden, false);
+  assert.equal(f.screen.dataset.state, "failed");
+  assert.equal(f.retry.hidden, false);
+
+  const g = createHarness({ observeRoot: false });
+  g.ctrl.finish();
+  assert.equal(g.screen.hidden, true);
+  await g.advance(25_000);
+  assert.equal(g.screen.hidden, true);
+});
+
+await test("settle() disarms the boot timer so fatal startup errors stay visible", async () => {
+  const f = createHarness({ observeRoot: false });
+  f.ctrl.settle();
+  assert.equal(f.screen.hidden, true);
+  await f.advance(25_000);
+  assert.equal(f.screen.hidden, true);
+});
+
+await test("stale-build startup errors route to recover(false) while other errors do not", async () => {
+  const f = createHarness({ observeRoot: false });
+  await f.flush();
+  const stale = new TypeError("Failed to fetch dynamically imported module: ./text-layout.js");
+  assert.equal(isStaleBuildError(stale), true);
+  assert.equal(isStaleBuildError(new Error("WebAssembly compile failed")), false);
+  const updatesBefore = f.getUpdateCalls();
+  f.ctrl.recover(false);
+  assert.equal(f.screen.hidden, false);
+  assert.equal(f.screen.dataset.state, "updating");
+  assert.equal(f.getUpdateCalls(), updatesBefore + 1);
+  await f.advance(8_000);
+  assert.equal(f.replaces.length, 1);
+  assert.match(f.replaces[0], /__poracode_reload=/);
 });

@@ -3,7 +3,7 @@ import { documentTarget } from "./thread-path.js";
 import { observeViewport } from "./viewport.js";
 import { paintBoot, resolveFont, fontGeneration } from "./themes.js";
 import { start } from "./host.js";
-import { installPwaBootRecovery } from "./boot-screen.js";
+import { installPwaBootRecovery, isStaleBuildError } from "./boot-screen.js";
 import { registerCanonicalServiceWorker } from "./worker-registration.js";
 
 const target = documentTarget(location.href, new URL("../../", import.meta.url));
@@ -38,7 +38,10 @@ const surface = document.querySelector("#surface");
 const optionsTarget = "__TARGET__";
 // Register the SW build-version responder before async font/Wasm startup so an
 // activating service worker does not force-reload a live tab mid-pairing.
-const bootRecovery = optionsTarget === "web" ? installPwaBootRecovery() : null;
+// Defer readiness until start() finishes so pre-Wasm overlay mutations on
+// #surface cannot disarm the startup timeout.
+const bootRecovery =
+  optionsTarget === "web" ? installPwaBootRecovery({ observeRoot: false }) : null;
 const disconnectViewport = observeViewport(
   surface,
   window,
@@ -79,7 +82,12 @@ try {
 } catch (error) {
   links.close();
   disconnectViewport();
-  const box = document.querySelector("#error");
-  box.hidden = false;
-  box.textContent = error.message;
+  if (bootRecovery && isStaleBuildError(error)) {
+    bootRecovery.recover(false);
+  } else {
+    bootRecovery?.settle();
+    const box = document.querySelector("#error");
+    box.hidden = false;
+    box.textContent = error?.message ?? String(error);
+  }
 }

@@ -16,6 +16,25 @@ priv fn relayout(mut s: State, now_ns:u64) -> ui.web.FrameHeader {
     move h
 }
 
+// UPSTREAM(blood/button-focus): navigation and app buttons paint keyboard focus rings via pressed_border without focus_anchor.
+pub fn canvas_button_focus_ring(win: ui.Scene<ui_app.Msg>, focus: ui.Id) -> bool {
+    if focus.is_none() || win.eph.pointer_focus { return false }
+    for field in win.slab.v.fields {
+        if field.id == focus { return false }
+    }
+    let .Some(slot) = win.slab.v.decl.find(focus) else { return false }
+    let style_ix = win.slab.v.decl.style[slot.to_u64()].to_u64()
+    if style_ix >= win.slab.v.decl.styles.len() { return false }
+    let style = win.slab.v.decl.styles[style_ix]
+    if style.border_w <= 0.0 { return false }
+    let .Some(pb) = style.pressed_border else { return false }
+    if pb.a <= 0.0 { return false }
+    match style.border {
+        .Some(b) => pb.r != b.r || pb.g != b.g || pb.b != b.b || pb.a != b.a
+        .None => true
+    }
+}
+
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     let surface = ui.web.Surface.open<ui_app.Msg>(width, height, reduced)
@@ -112,6 +131,9 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
         h=relayout(mut s,now_ns)
     }
     project_controls(mut s, mut h)
+    if !h.focus_ring && canvas_button_focus_ring(s.surface.win, ui.Id { bits: h.focus }) {
+        h.focus_ring = true
+    }
     let theme_changed = dark != s.model.theme.is_dark()
     if theme_changed {
         invalidate_frame(mut s)

@@ -102,14 +102,20 @@ test "desktop font prompt waits for shared settings hydration and startup permis
     assert !m.desktop_font_prompt_open(false)
     m.push.visible = false
     assert m.desktop_font_prompt_open(false)
-    // Also deferred while context usage dock or terminal panel is open so it never covers them.
+    // Also deferred while context usage dock, release-note card, or terminal surfaces are open.
     m.context_window.expanded = true
     assert !m.desktop_font_prompt_open(false)
     m.context_window.expanded = false
+    m.news.view.card = .Some(std.Box.new(state.DiscoveryNewsCardView {}))
+    assert !m.desktop_font_prompt_open(false)
+    m.news.view.card = .None
     m.terminal_open = true
     assert !m.desktop_font_prompt_open(false)
     m.terminal_open = false
-    assert m.desktop_font_prompt_open(false)
+    m.terminal_hub.tabs.dev.is_open = true
+    assert m.terminal_hub_open() && !m.desktop_font_prompt_open(false)
+    state.terminal_tabs_dev_close_panel(mut m.terminal_hub.tabs.dev)
+    assert !m.terminal_hub_open() && m.desktop_font_prompt_open(false)
 }
 
 // DesktopFontAccessPrompt.test.tsx#7, #8, #10
@@ -163,4 +169,22 @@ test "desktop font prompt postpones on close, persists on decline, and closes on
     let before = std.perf.heap_allocs()
     assert !dfp_idle_check(h.model)
     assert std.perf.heap_allocs() == before
+}
+
+// DesktopFontAccessPrompt.test.tsx#11
+test "desktop font prompt anchors at 16px on draft views and lifts to 160px on conversation views" {
+    let m = provide { std.sys.Host } { dfp_model()? }
+    m.page = .Draft
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let card = "surface/desktop-font-prompt/place/card"
+    h.redraw()
+    let .Some(draft_rect) = h.find(card) else { assert false; return }
+    let draft_bottom = 800.0 - (draft_rect.y + draft_rect.h)
+    assert std.f32.abs(draft_bottom - 16.0) < 0.5
+
+    h.model.page = .Conversation
+    h.redraw()
+    let .Some(conv_rect) = h.find(card) else { assert false; return }
+    let conv_bottom = 800.0 - (conv_rect.y + conv_rect.h)
+    assert std.f32.abs(conv_bottom - 160.0) < 0.5
 }

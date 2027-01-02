@@ -32146,6 +32146,7 @@
       "packages/ui_app/desktop_font_prompt_tests.blood#desktop font prompt stays hidden when granted, denied, unsupported, font chosen, or compact",
       "packages/ui_app/desktop_font_prompt_tests.blood#desktop font prompt waits for shared settings hydration and startup permission deferral",
       "packages/ui_app/desktop_font_prompt_tests.blood#desktop font prompt postpones on close, persists on decline, and closes on refusal",
+      "packages/ui_app/desktop_font_prompt_tests.blood#desktop font prompt anchors at 16px on draft views and lifts to 160px on conversation views",
       "tests/desktop-font-access.test.mjs#queries the browser's persisted local-fonts decision",
       "tests/desktop-font-access.test.mjs#treats unsupported enumeration and permission queries as unavailable",
       "tests/desktop-font-access.test.mjs#treats an unrecognized permission name as undecided",
@@ -32158,8 +32159,8 @@
         "cases": [1, 2, 3, 4]
       },
       "src/renderer/pwa/fonts/DesktopFontAccessPrompt.test.tsx": {
-        "digest": "07e28ce5808d43df4a7b954c0a3892626a0d5c7e57a62ebe944775ef09f88677",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        "digest": "25073cef96d535e3c5769947556ad684d491f1d29cefb902e241b74afd4a21cc",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
       }
     }
   },

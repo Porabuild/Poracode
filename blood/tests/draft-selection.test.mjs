@@ -219,6 +219,11 @@ for (const [width, mode, allow] of [
         );
         assert.deepEqual(writes, []);
         assert.deepEqual(await settings(page), settledBefore);
+        const seededKeys = Object.keys(settledBefore).filter((k) => !(k in before));
+        assert.ok(
+          seededKeys.every((k) => k === "workspaces"),
+          `unexpected boot-seeded settings keys: ${seededKeys.join(", ")}`,
+        );
         for (const [k, v] of Object.entries(before)) assert.deepEqual(settledBefore[k], v);
       } else {
         const reply = await result;
