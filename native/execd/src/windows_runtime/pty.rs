@@ -765,6 +765,26 @@ pub(super) fn reconcile(
     if std::time::Instant::now() >= deadline {
         return Err(());
     }
+    reconcile_inner(record, session, Some(deadline))
+}
+
+/// Like [`reconcile`], but when `wait_deadline` is `None` (because an earlier
+/// record exhausted `classify`'s shared wait budget), still evaluates fast
+/// non-blocking proofs (different boot, or absent job with dead/reused root)
+/// instead of starving remaining records into `unresolved`.
+pub(super) fn reconcile_for_classify(
+    record: &crate::store::Record,
+    session: &str,
+    wait_deadline: Option<std::time::Instant>,
+) -> Result<(), ()> {
+    reconcile_inner(record, session, wait_deadline)
+}
+
+fn reconcile_inner(
+    record: &crate::store::Record,
+    session: &str,
+    wait_deadline: Option<std::time::Instant>,
+) -> Result<(), ()> {
     // Neither a process nor a job can survive a reboot. Within the same boot,
     // a different local namespace or logon is not evidence that the job died.
     if different_boot(&record.session, session)? {
@@ -785,18 +805,31 @@ pub(super) fn reconcile(
             let has_identity = record.pid.is_some() && record.creation.is_some();
             return match classify_absent_job(has_identity, root_state) {
                 AbsentJobDecision::Retired => Ok(()),
-                AbsentJobDecision::WaitRoot => match process {
-                    Some(process) => wait_exit(
+                AbsentJobDecision::WaitRoot => match (process, wait_deadline) {
+                    (Some(process), Some(deadline)) => wait_exit(
                         process.0,
                         deadline.min(std::time::Instant::now() + ROOT_EXIT_LIMIT),
                     ),
-                    None => Err(()),
+                    (Some(process), None) => {
+                        if process_exit(process.0)?.is_some() {
+                            Ok(())
+                        } else {
+                            Err(())
+                        }
+                    }
+                    (None, _) => Err(()),
                 },
                 AbsentJobDecision::Unresolved => Err(()),
             };
         }
         Err(_) => return Err(()),
     };
+    let Some(deadline) = wait_deadline else {
+        return Err(());
+    };
+    if std::time::Instant::now() >= deadline {
+        return Err(());
+    }
     if root_state == RootPidState::Unverifiable {
         return Err(());
     }
@@ -943,6 +976,11 @@ pub(crate) struct Termination {
     processes: Vec<Owned>,
     /// Members already proven ended through their own handles.
     ended: usize,
+    /// True when at least one member handle could not be captured (e.g., a
+    /// short-lived child exited between `job_process_ids` and `OpenProcess`).
+    /// Forces the caller to drop its `KILL_ON_JOB_CLOSE` handle and prove
+    /// kernel absence instead of trusting `TotalProcesses == accounted`.
+    capture_incomplete: bool,
 }
 impl Termination {
     pub(crate) fn complete_status(&self, job: HANDLE) -> JobCompletion {
@@ -962,6 +1000,7 @@ impl Termination {
             accounting.TotalProcesses,
             self.processes.len(),
             self.ended,
+            self.capture_incomplete,
         )
     }
 
@@ -986,14 +1025,17 @@ fn terminate_job_with_capture(
 ) -> Result<Termination, ()> {
     let capture = (|| {
         // Before the PID list: a member settled in between would count twice.
+        let mut capture_incomplete = false;
         let (mut processes, ended) = match capture {
-            Some(capture) => {
-                let members = capture.members()?;
-                (members.live, members.ended)
-            }
+            Some(capture) => match capture.members() {
+                Ok(members) => (members.live, members.ended),
+                Err(()) => {
+                    capture_incomplete = true;
+                    (std::collections::HashMap::new(), 0)
+                }
+            },
             None => (std::collections::HashMap::new(), 0),
         };
-        let ids = job_process_ids(job)?;
         if let Some((pid, process)) = known
             && !processes.contains_key(&pid)
         {
@@ -1013,28 +1055,44 @@ fn terminate_job_with_capture(
             }
             processes.insert(pid, Owned(duplicate));
         }
-        for pid in ids {
-            if processes.contains_key(&pid) {
-                continue;
+        match job_process_ids(job) {
+            Ok(ids) => {
+                for pid in ids {
+                    if processes.contains_key(&pid) {
+                        continue;
+                    }
+                    let Ok(handle) = (unsafe {
+                        OpenProcess(
+                            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                            false,
+                            pid,
+                        )
+                    }) else {
+                        // A short-lived child can exit (or be reused by a protected
+                        // process) between `job_process_ids` and `OpenProcess`.
+                        // Keep terminating and require kernel-absence proof instead.
+                        capture_incomplete = true;
+                        continue;
+                    };
+                    let process = Owned(handle);
+                    let mut member = windows::core::BOOL(0);
+                    if unsafe { IsProcessInJob(process.0, Some(job), &mut member) }.is_err()
+                        || !member.as_bool()
+                    {
+                        capture_incomplete = true;
+                        continue;
+                    }
+                    processes.insert(pid, process);
+                }
             }
-            let process = Owned(unsafe {
-                OpenProcess(
-                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                    false,
-                    pid,
-                )
-                .map_err(|_| ())?
-            });
-            let mut member = windows::core::BOOL(0);
-            unsafe { IsProcessInJob(process.0, Some(job), &mut member).map_err(|_| ())? };
-            if !member.as_bool() {
-                return Err(());
+            Err(()) => {
+                capture_incomplete = true;
             }
-            processes.insert(pid, process);
         }
         Ok(Termination {
             processes: processes.into_values().collect(),
             ended,
+            capture_incomplete,
         })
     })();
     // Even when capture fails, still request cleanup; never claim proof without it.
@@ -1851,5 +1909,47 @@ mod reconciliation_tests {
         assert_eq!(exit.and_then(|status| status.code()), Some(1));
         assert!(job_empty(job.0).unwrap());
         assert!(unrelated.0.try_wait().unwrap().is_none());
+    }
+
+    #[test]
+    fn reconcile_for_classify_proves_absent_dead_records_without_wait_budget() {
+        let session = session_identity().unwrap();
+        let mut child = ChildGuard(
+            hidden_command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
+                ])
+                .env("PORACODE_JOB_CAPTURE_CHILD", "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let pid = child.0.id();
+        let created = creation_time(HANDLE(child.0.as_raw_handle())).unwrap();
+        drop(child.0.stdin.take());
+        child.0.wait().unwrap();
+        let absent_name = format!("Local\\poracode-execd-absent-{}", Uuid::new_v4());
+        let mut record = record_for(&absent_name, Some(pid), Some(created));
+        record.session = session.clone();
+        // Even with wait_deadline == None (shared wait budget exhausted by an
+        // earlier slow record), an absent job with an already-exited root proves
+        // retirement immediately without blocking.
+        assert!(reconcile_for_classify(&record, &session, None).is_ok());
+        // A different-boot record also proves retirement immediately with None.
+        let mut rebooted = record_for(&absent_name, None, None);
+        rebooted.session = "22222222222222222222222222222222:3:100".into();
+        assert!(
+            reconcile_for_classify(&rebooted, "11111111111111111111111111111111:3:100", None)
+                .is_ok()
+        );
+        // An open job that requires termination/waiting still fails closed with None.
+        let open_name = format!("Local\\poracode-execd-open-{}", Uuid::new_v4());
+        let _open_job = create_job(&open_name).unwrap();
+        let mut open_record = record_for(&open_name, Some(pid), record.creation.clone());
+        open_record.session = session.clone();
+        assert!(reconcile_for_classify(&open_record, &session, None).is_err());
     }
 }

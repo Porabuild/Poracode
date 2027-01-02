@@ -167,6 +167,14 @@ priv fn drive_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: h
     for line in lines {
         let .Some(msg) = hostdb.read_json(line) else { return .Err("Invalid executor message.") }
         if msg.str_at("rootId") != .Some(ex.root) || msg.int_at("v") != .Some(6) { return .Err(hostd_execd_recovery.CONFLICT) }
+        if msg.is_text("type", "orphan-retired") {
+            orphan_retired(mut ex, j, ctx, msg)?
+            continue
+        }
+        if msg.is_text("type", "reconcile-unresolved") {
+            orphan_reconcile_unresolved(ex, msg)?
+            continue
+        }
         let id = msg.owned_at("executionGenerationId") ?? ""
         let .Some(key) = ex.operations.get_view(id) else { continue }
         let .Some(s) = owner.sessions.remove(key) else { continue }

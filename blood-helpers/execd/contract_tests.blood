@@ -213,3 +213,13 @@ test "orphan-reconcile-v1 is advertised only on v6 and closed frames validate st
         assert (try request(envelope(v6, kind, "$body,\"streamGenerationId\":\"${id.stream}\""), v6)).is_err()
     }
 }
+
+test "classify wait budget caps per record and falls back to non-blocking checks" {
+    let budget: u64 = 16000
+    assert classify_wait_ms(1000, budget) == 5000
+    assert classify_wait_ms(13500, budget) == 2500
+    assert classify_wait_ms(16000, budget) == 0
+    assert classify_wait_ms(20000, budget) == 0
+    assert read_budget(ROOT_LIMIT, STREAM_LIMIT, true, false) == 0
+    assert read_budget(ROOT_LIMIT, STREAM_LIMIT, true, true) == CHUNK
+}

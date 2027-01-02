@@ -26,12 +26,16 @@ pub(crate) fn classify_job_completion(
     total_processes: u32,
     captured_count: usize,
     ended_count: usize,
+    capture_incomplete: bool,
 ) -> JobCompletion {
     if !all_captured_signaled {
         return JobCompletion::Pending;
     }
     if active_processes != 0 {
         return JobCompletion::Pending;
+    }
+    if capture_incomplete {
+        return JobCompletion::CaptureMismatchActiveZero;
     }
     let Some(accounted) = captured_count.checked_add(ended_count) else {
         return JobCompletion::Failed;
@@ -40,6 +44,22 @@ pub(crate) fn classify_job_completion(
         JobCompletion::Proven
     } else {
         JobCompletion::CaptureMismatchActiveZero
+    }
+}
+
+/// Compute the wait deadline for one record inside `classify()` given a shared
+/// overall wait budget and a per-record wait cap. Returns `None` once the
+/// shared wait budget is exhausted so remaining records still run non-blocking
+/// kernel-absence / reboot checks instead of being starved into `unresolved`.
+pub(crate) fn classify_record_wait_deadline(
+    now: std::time::Instant,
+    shared_wait_budget: std::time::Instant,
+    per_record_cap: std::time::Duration,
+) -> Option<std::time::Instant> {
+    if now >= shared_wait_budget {
+        None
+    } else {
+        Some(shared_wait_budget.min(now + per_record_cap))
     }
 }
 
@@ -112,26 +132,67 @@ mod tests {
     #[test]
     fn job_completion_distinguishes_pending_proven_and_capture_mismatch() {
         assert_eq!(
-            classify_job_completion(false, 0, 1, 1, 0),
+            classify_job_completion(false, 0, 1, 1, 0, false),
             JobCompletion::Pending
         );
         assert_eq!(
-            classify_job_completion(true, 1, 2, 1, 0),
+            classify_job_completion(false, 0, 1, 1, 0, true),
             JobCompletion::Pending
         );
         assert_eq!(
-            classify_job_completion(true, 0, 5, 2, 3),
+            classify_job_completion(true, 1, 2, 1, 0, false),
+            JobCompletion::Pending
+        );
+        assert_eq!(
+            classify_job_completion(true, 1, 2, 1, 0, true),
+            JobCompletion::Pending
+        );
+        assert_eq!(
+            classify_job_completion(true, 0, 5, 2, 3, false),
             JobCompletion::Proven
+        );
+        // Incomplete capture (e.g. a short-lived child exited between
+        // job_process_ids and OpenProcess) never claims exact Proven; it
+        // requires the caller to drop its KILL_ON_JOB_CLOSE handle and prove
+        // kernel absence instead.
+        assert_eq!(
+            classify_job_completion(true, 0, 5, 2, 3, true),
+            JobCompletion::CaptureMismatchActiveZero
         );
         // Missed historic short-lived child with ActiveProcesses == 0 allows
         // the caller to drop its job handle and verify kernel absence.
         assert_eq!(
-            classify_job_completion(true, 0, 6, 1, 3),
+            classify_job_completion(true, 0, 6, 1, 3, false),
             JobCompletion::CaptureMismatchActiveZero
         );
         assert_eq!(
-            classify_job_completion(true, 0, 2, 1, 0),
+            classify_job_completion(true, 0, 2, 1, 0, false),
             JobCompletion::CaptureMismatchActiveZero
+        );
+    }
+
+    #[test]
+    fn classify_wait_deadline_caps_per_record_and_falls_back_to_non_blocking_checks() {
+        use std::time::{Duration, Instant};
+
+        let start = Instant::now();
+        let budget = start + Duration::from_secs(15);
+        let cap = Duration::from_secs(5);
+        assert_eq!(
+            classify_record_wait_deadline(start, budget, cap),
+            Some(start + cap)
+        );
+        let near_end = start + Duration::from_secs(13);
+        assert_eq!(
+            classify_record_wait_deadline(near_end, budget, cap),
+            Some(budget)
+        );
+        // Once the shared wait budget expires, return None so remaining records
+        // still run non-blocking kernel-absence and reboot checks without waiting.
+        assert_eq!(classify_record_wait_deadline(budget, budget, cap), None);
+        assert_eq!(
+            classify_record_wait_deadline(budget + Duration::from_secs(1), budget, cap),
+            None
         );
     }
 

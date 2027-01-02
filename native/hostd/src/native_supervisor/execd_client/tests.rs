@@ -2070,3 +2070,127 @@ fn duplicate_orphan_retired_is_idempotent_and_rejects_mismatched_proof() {
     unknown["executionGenerationId"] = json!("00000000-0000-4000-8000-000000000098");
     assert!(recovery::orphan_retired(&conn, &unknown).is_err());
 }
+
+#[test]
+fn non_terminal_orphan_retirement_covers_starting_exited_retiring_and_muse_view() {
+    let (conn, mut rx) = managed_test_connection();
+    conn.orphan_reconcile.store(true, Ordering::Release);
+    let mut orphans = HashMap::new();
+    let cases = [
+        (
+            "00000000-0000-4000-8000-000000000101",
+            1,
+            "pi:t-start",
+            "starting",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000102",
+            2,
+            "muse:t-exit",
+            "exited",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000103",
+            3,
+            "muse-view:t-retire",
+            "retiring",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000104",
+            4,
+            "pi:t-orphan",
+            "orphaned",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000105",
+            5,
+            "raw-terminal",
+            "orphaned",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000106",
+            6,
+            "pi:t-unres",
+            "unresolved",
+        ),
+    ];
+    for (gen_id, seq, scope, state) in cases {
+        orphans.insert(
+            gen_id.to_owned(),
+            json!({
+                "executionGenerationId": gen_id,
+                "operationId": gen_id,
+                "operationSeq": seq,
+                "scopeKey": scope,
+                "leaseId": "00000000-0000-4000-8000-000000000199",
+                "state": state
+            }),
+        );
+    }
+    *lock_unpoisoned(&conn.recovery_receipt) =
+        Some(recovery::FencedInventory::test_active(orphans));
+
+    // Startup non-terminal retirement sends retire-orphan for all structured
+    // scopes in orphaned/starting/exited/retiring, skipping raw terminals and unresolved.
+    recovery::retire_non_terminal_orphans(&conn);
+    let mut sent_ids = std::collections::BTreeSet::new();
+    while let Ok(cmd) = rx.try_recv() {
+        let frame: Value = serde_json::from_slice(&cmd.bytes).expect("frame json");
+        assert_eq!(frame["type"], "retire-orphan");
+        sent_ids.insert(
+            frame["executionGenerationId"]
+                .as_str()
+                .expect("gen id")
+                .to_owned(),
+        );
+    }
+    assert_eq!(
+        sent_ids,
+        std::collections::BTreeSet::from([
+            "00000000-0000-4000-8000-000000000101".to_owned(),
+            "00000000-0000-4000-8000-000000000102".to_owned(),
+            "00000000-0000-4000-8000-000000000103".to_owned(),
+            "00000000-0000-4000-8000-000000000104".to_owned(),
+        ])
+    );
+
+    // Thread scope helpers map muse-view:<threadId> to <threadId> and include it in scopes.
+    let scopes = ExecdClient::thread_scopes("t-retire");
+    assert!(scopes.iter().any(|s| s == "muse-view:t-retire"));
+    let mapped: Vec<&str> = ExecdClient::thread_ids_for_scope("muse-view:t-retire").collect();
+    assert!(mapped.contains(&"t-retire"));
+
+    // On-demand reconcile_scopes sends retire-orphan for starting/retiring/exited
+    // (so live orphaned controllers are actually stopped rather than returning
+    // reconcile-unresolved) and reconcile-scope for unresolved.
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            recovery::reconcile_scopes(
+                &conn,
+                &["pi:t-start".to_owned(), "muse-view:t-retire".to_owned()],
+                Duration::from_secs(5),
+            );
+        });
+        let mut seen = HashMap::new();
+        for _ in 0..2 {
+            let req = sent(&mut rx);
+            let id = req["executionGenerationId"]
+                .as_str()
+                .expect("gen id")
+                .to_owned();
+            seen.insert(id.clone(), req["type"].as_str().expect("type").to_owned());
+            conn.wake_reconcile_waiters(&id, true);
+        }
+        waiter.join().expect("reconcile_scopes join");
+        assert_eq!(
+            seen.get("00000000-0000-4000-8000-000000000101")
+                .map(String::as_str),
+            Some("retire-orphan")
+        );
+        assert_eq!(
+            seen.get("00000000-0000-4000-8000-000000000103")
+                .map(String::as_str),
+            Some("retire-orphan")
+        );
+    });
+}

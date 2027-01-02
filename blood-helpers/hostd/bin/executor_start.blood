@@ -55,7 +55,8 @@ priv fn executor_start(
     }
     ex.fd = Endpoint.connect(std.bytes.of_str(ex.endpoint))
     if ex.fd < 0 { return .Err("Executor endpoint unavailable.") }
-    let result = authenticate_executor(mut ex, cfg, j, ready, key, deadline, mut scratch)
+    let recovery_deadline = hostd_core.now_unix_ms() + 120000
+    let result = authenticate_executor(mut ex, cfg, j, ready, key, recovery_deadline, mut scratch)
     if result is .Err(reason) {
         Endpoint.close(ex.fd)
         return .Err(reason)

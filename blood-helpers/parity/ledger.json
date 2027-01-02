@@ -2021,6 +2021,9 @@
         "src/reconcile_decision.rs::job_completion_distinguishes_pending_proven_and_capture_mismatch": [
           "windows.job-proof"
         ],
+        "src/reconcile_decision.rs::classify_wait_deadline_caps_per_record_and_falls_back_to_non_blocking_checks": [
+          "custody.reconciliation"
+        ],
         "src/reconcile_decision.rs::root_pid_creation_and_absent_job_fail_closed_on_missing_or_unverifiable": [
           "windows.job-proof",
           "windows.reused-pid"
@@ -2033,6 +2036,10 @@
         ],
         "src/windows_runtime/pty.rs::reconcile_terminates_open_job_with_reused_root_pid_outside_job": [
           "windows.reused-pid"
+        ],
+        "src/windows_runtime/pty.rs::reconcile_for_classify_proves_absent_dead_records_without_wait_budget": [
+          "upstream.windows.crash_with_absent_job_and_exited_root_frees_the_scope",
+          "custody.reconciliation"
         ],
         "src/windows_runtime/pty.rs::windows_ordinal_aliases_choose_the_first_utf16_spelling": [
           "windows.environment"

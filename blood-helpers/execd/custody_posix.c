@@ -168,7 +168,7 @@ int pc_session(pid_t leader, int sig) {
 }
 #endif
 
-int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
-    (void)job; (void)pid; (void)ticks;
+int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks, uint32_t wait_ms) {
+    (void)job; (void)pid; (void)ticks; (void)wait_ms;
     return 0; // A prior same-boot POSIX group is never signalling authority.
 }

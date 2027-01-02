@@ -184,7 +184,10 @@ priv fn pump_one(mut d: Daemon, mut child: Running, mut scratch: Vec<u8>, now: u
             return true
         }
     }
-    let discard = d.ending != 0 || child.discard
+    // On forced stop (close, retire-orphan, lease expiry, input pressure),
+    // drain and discard unread pipe bytes if the root retention cap is full
+    // so EOF is still reached instead of timing out as unresolved.
+    let discard = d.ending != 0 || child.discard || (child.forced != 0 && d.streams.total >= ROOT_LIMIT)
     let budget = read_budget(d.streams.total, child.stream.end - child.stream.start, child.closing != 0, discard)
     if !child.eof && (child.closing != 0 || (!child.paused && budget > 0)) && (deliver || discard) {
         // With zero spare bytes the native reader only probes for EOF.

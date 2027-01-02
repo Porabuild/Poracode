@@ -25,6 +25,9 @@ priv struct Executor {
     output: Vec<u8> = []
     sent: u64 = 0
     survivors: Vec<hostdb.J> = []
+    orphan_reconcile: bool = false
+    orphans: Map<str, hostdb.J> = Map.new()
+    retired_orphans: Map<str, (hostdb.J, str)> = Map.new()
     // The durable witness advances on started, not on dispatch. A second
     // admission before that acknowledgement would look like a lost store.
     awaiting_start: str = ""
@@ -36,7 +39,7 @@ priv fn executor_enqueue(mut ex: Executor, kind: str, move data: hostdb.J) -> Re
     if kind != "connect" { data.set("v", .Int(6)) }
     data.set_text("type", kind)
     data.set_text("rootId", ex.root)
-    for name in ["connect", "inventory-next", "inventory-commit", "open", "start", "shutdown", "readopt"] {
+    for name in ["connect", "inventory-next", "inventory-commit", "open", "start", "shutdown", "readopt", "retire-orphan", "reconcile-scope"] {
         if kind != name { continue }
         data.set("rootEpoch", ex.authority.copy_at("rootEpoch"))
         data.set("authorityInstanceId", ex.authority.copy_at("authorityInstanceId"))
@@ -74,6 +77,11 @@ priv fn executor_challenge(mut ex: Executor, raw: str, hello_data: hostdb.J, key
     if hello_data.str_at("type") != .Some("server-challenge") || hello_data.str_at("executorInstanceId") != .Some(ex.id)
         || hello_data.str_at("migrationId") != .Some(ex.migration) || hello_data.str_at("pipeEndpoint") != .Some(ex.endpoint)
         || hello_data.int_at("protocolVersion") != .Some(6) { return .Err(hostd_execd_recovery.CONFLICT) }
+    if hello_data.array_at("capabilities") is .Some(caps) {
+        for cap in caps {
+            if cap.as_str() == .Some("orphan-reconcile-v1") { ex.orphan_reconcile = true }
+        }
+    }
     let .Some(nonce_bytes) = oscrypto.random(24) else { return .Err("No client nonce.") }
     let nonce = std.enc.hex_str(nonce_bytes)
     let epoch = ex.authority.int_at("rootEpoch") ?? 0
@@ -123,7 +131,12 @@ priv fn executor_inventory_step(mut ex: Executor, j: hostd_execd_recovery.Journa
         let ack = custody(j, "stageInventoryPageV6", move record)?
         if msg.array_at("items") is .Some(items) {
             for item in items {
-                if item.is_text("state", "orphaned") {
+                let state = item.str_at("state") ?? ""
+                if state == "orphaned" || state == "starting" || state == "exited" || state == "retiring" || state == "unresolved" {
+                    let gid = item.owned_at("executionGenerationId") ?? ""
+                    if !gid.is_empty() { ex.orphans.insert(gid, item.clone()) }
+                }
+                if state == "orphaned" {
                     if ex.survivors.len() >= 64 { return .Err(bad) }
                     ex.survivors.push(item.clone())
                 }

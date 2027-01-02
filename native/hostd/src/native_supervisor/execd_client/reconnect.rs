@@ -115,6 +115,7 @@ impl ExecdClient {
                     *lock_unpoisoned(current) = Arc::clone(&next);
                     conn = next;
                     state.failure = None;
+                    recovery::retire_non_terminal_orphans(&conn);
                 }
                 Err(error) => {
                     let failure =
