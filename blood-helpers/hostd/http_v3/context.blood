@@ -27,6 +27,7 @@ pub struct ServerContext {
     pub requests_total: std.sync.Shared<std.sync.Mutex<u64>>
     pub ws_active: std.sync.Shared<std.sync.Mutex<u64>>
     pub shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    pub shutdown_wake: std.sync.Shared<std.sync.WaitFlag> = hostd_core.new_shutdown_wake()
     pub history_stamps: std.sync.Shared<std.sync.Mutex<Vec<(str, str, str)>>> = std.sync.Shared.new_mutex<Vec<(str, str, str)>>([])
     pub oauth_rate: std.sync.Shared<std.sync.Mutex<Vec<(str, u64)>>>
     pub auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>
@@ -57,6 +58,14 @@ pub struct ServerContext {
 
 pub fn ServerContext.storage_key(ctx: ServerContext) -> Option<str> {
     ctx.settings.with_mutex { mut sa => sa.storage_key(ctx.secret_storage_key) }
+}
+
+pub fn ServerContext.mark_shutdown(ctx: ServerContext) {
+    hostd_core.mark_shutdown(ctx.shutdown, ctx.shutdown_wake)
+}
+
+pub fn ServerContext.wait_shutdown_ms(ctx: ServerContext, timeout_ms: u64) -> bool {
+    hostd_core.wait_shutdown_ms(ctx.shutdown, ctx.shutdown_wake, timeout_ms)
 }
 
 pub fn ServerContext.load_keyring(ctx: ServerContext) -> Result<hostd_agent_profiles.SecretKeyring, str>
@@ -92,6 +101,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         requests_total: ctx.requests_total.share(),
         ws_active: ctx.ws_active.share(),
         shutdown: ctx.shutdown.share(),
+        shutdown_wake: ctx.shutdown_wake.share(),
         history_stamps: ctx.history_stamps.share(),
         oauth_rate: ctx.oauth_rate.share(),
         auth: ctx.auth.share(),
@@ -129,6 +139,7 @@ pub fn ServerContext.release(move ctx: ServerContext) needs { hostd_device_works
     std.sync.Shared.release_mutex(move ctx.requests_total)
     std.sync.Shared.release_mutex(move ctx.ws_active)
     std.sync.Shared.release_mutex(move ctx.shutdown)
+    hostd_core.release_shutdown_wake(move ctx.shutdown_wake)
     std.sync.Shared.release_mutex(move ctx.history_stamps)
     std.sync.Shared.release_mutex(move ctx.oauth_rate)
     std.sync.Shared.release_mutex(move ctx.auth)

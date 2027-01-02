@@ -93,7 +93,8 @@ pub fn build_server_context(
     move db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
     move bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     move settings_shared: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>,
-    move shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    move shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    move shutdown_wake: std.sync.Shared<std.sync.WaitFlag>
 ) -> hostd_http_v3.ServerContext needs { std.sys.Env, oscrypto.Native } {
     let app_controls_opt: Option<std.sync.Shared<std.sync.Mutex<hostd_app_controls.AppControlsState>>> = if oscrypto.random(32) is .Some(rb) {
         let ac_token = hostd_app_controls.hex_encode_lower(rb)
@@ -130,6 +131,7 @@ pub fn build_server_context(
         requests_total: std.sync.Shared.new_mutex<u64>(0),
         ws_active: std.sync.Shared.new_mutex<u64>(0),
         shutdown,
+        shutdown_wake,
         oauth_rate: std.sync.Shared.new_mutex([]),
         auth: auth_shared,
         bus: bus_shared,

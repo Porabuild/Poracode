@@ -384,7 +384,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
         Vec.drain_with(move pipes) { move pipe => close_pipe(move pipe) }
         pipes = move next
         let _ = svc.runtime.tick_sidecar_idle(hostd_core.now_unix_ms())
-        if !progress { let _ = hostd_core.SignalNative.wait(if idle_supervisor(owner) { 25 } else { 4 }) }
+        if !progress && ctx.wait_shutdown_ms(if idle_supervisor(owner) { 25 } else { 4 }) { break }
     }
     if ex.established && recovery.recovery is .Some(j) {
         stop_executor(mut ex, j, ctx, mut owner, mut svc)

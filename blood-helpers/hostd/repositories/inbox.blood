@@ -125,6 +125,6 @@ pub fn call_owner(
         if hostd_core.now_unix_ms() >= deadline {
             return .Err(domain_err(504, "command_outcome_uncertain", "Supervisor did not confirm the command."))
         }
-        let _ = hostd_core.SignalNative.wait(4)
+        hostd_core.sleep_lending_ms(4)
     }
 }

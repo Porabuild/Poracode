@@ -50,7 +50,7 @@ priv fn worker_request(env: AppControlsEnv, operation: str, payload: hostdb.J) -
         } }
         if reply is .Some(value) { return value }
         if hostd_core.now_unix_ms() >= deadline { return .Err("Host did not confirm the command.") }
-        let _ = hostd_core.SignalNative.wait(8)
+        hostd_core.sleep_lending_ms(8)
     }
 }
 

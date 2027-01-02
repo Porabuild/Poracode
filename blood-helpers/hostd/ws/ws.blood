@@ -79,6 +79,25 @@ pub fn serve_ws_with_terminals(
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
     terminal: Option<hostdb.J> -> bool
 ) needs { hostd_transport.NetNative, hostd_core.SignalNative, oscrypto.Native, std.sys.Clock } {
+    let wake = hostd_core.new_shutdown_wake()
+    defer hostd_core.release_shutdown_wake(move wake)
+    serve_ws_with_wake(conn, req, initial, session_id, scopes, bus, auth, relay, active_ws, shutdown, wake, terminal)
+}
+
+pub fn serve_ws_with_wake(
+    conn: hostd_transport.Conn,
+    req: hostd_transport.HttpRequest,
+    initial: [u8],
+    session_id: str,
+    scopes: Vec<str>,
+    bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    relay: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>,
+    active_ws: std.sync.Shared<std.sync.Mutex<u64>>,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    shutdown_wake: std.sync.Shared<std.sync.WaitFlag>,
+    terminal: Option<hostdb.J> -> bool
+) needs { hostd_transport.NetNative, hostd_core.SignalNative, oscrypto.Native, std.sys.Clock } {
     let key = req.header("sec-websocket-key") ?? ""
     let .Some(handshake) = accept_header(key) else {
         let _ = hostd_transport.write_response(conn, hostd_transport.error_response(400, "bad_request", "Missing Sec-WebSocket-Key", false))
@@ -223,10 +242,10 @@ pub fn serve_ws_with_terminals(
             if out_batch.cap() > 65536 { out_batch = std.bytes.Bytes.with_capacity(4096) }
         }
         if need_read || recv_buf.is_empty() {
-            // The timeout covers revocation and relay housekeeping. Events
-            // and shutdown have distinct descriptors and may arrive together.
+            // Poll non-blocking and park in a lending WaitFlag wait when idle
+            // so open WebSocket connections never hold active PoolTasks slots.
             let wr = if conn.has_pending() { 1 } else {
-                hostd_transport.NetNative.tcp_poll2_wake(conn.fd, pair[0], wake_fd, 50)
+                hostd_transport.NetNative.tcp_poll2_wake(conn.fd, pair[0], wake_fd, 0)
             }
             if wr < 0 || (wr & 8) != 0 { return }
             if (wr & 16) != 0 {
@@ -237,7 +256,12 @@ pub fn serve_ws_with_terminals(
                 bus.with_mutex { mut b => b.rearm(pair[0], pair[1]) }
                 bus_dirty = true
             } else if wr == 0 {
+                if hostd_core.wait_shutdown_ms(shutdown, shutdown_wake, 10) {
+                    let _ = conn.write_all(encode_close(CLOSE_GOING_AWAY, "shutdown"))
+                    return
+                }
                 bus_dirty = true
+                continue
             }
             if (wr & 5) == 4 { return }
             if (wr & 1) != 0 {

@@ -109,19 +109,17 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
     let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
     let pool: std.sync.Shared<std.sync.Mutex<HttpPool>> = std.sync.Shared.new_mutex(HttpPool.new())
     let stop_tick = std.sync.Shared.new_mutex<bool>(false)
+    let stop_wake = hostd_core.new_shutdown_wake()
 
     scope {
         let stdin_task = fork { stdin_reader_task(event_ch) }
         let tick_task = fork {
             let st = stop_tick.share()
+            let sw = stop_wake.share()
             defer std.sync.Shared.release_mutex(move st)
-            while !(st.with_mutex { mut b => b }) {
-                let wr = hostd_core.SignalNative.wait(tick_ms)
-                if (st.with_mutex { mut b => b }) { break }
-                if wr != 0 {
-                    let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, tick_ms)
-                    if (st.with_mutex { mut b => b }) { break }
-                }
+            defer hostd_core.release_shutdown_wake(move sw)
+            let wait_ms: u64 = if tick_ms > 0 { tick_ms.to_u64() } else { 1 }
+            while !hostd_core.wait_shutdown_ms(st, sw, wait_ms) {
                 let _ = event_ch.try_send(.Tick)
             }
         }
@@ -184,8 +182,7 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
         for line in engine.abort_all(signals) {
             let _ = write_line_stdout(line)
         }
-        stop_tick.with_mutex { mut b => { b = true } }
-        hostd_core.SignalNative.wake()
+        hostd_core.signal_shutdown(stop_tick, stop_wake)
         wk0.close(); wk1.close(); wk2.close(); wk3.close()
         wk4.close(); wk5.close(); wk6.close(); wk7.close()
         wk8.close(); wk9.close(); wk10.close(); wk11.close()
@@ -215,6 +212,7 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
     std.sync.Shared.release_mutex(move pool)
     std.sync.Shared.release_mutex(move signals)
     std.sync.Shared.release_mutex(move stop_tick)
+    hostd_core.release_shutdown_wake(move stop_wake)
     std.sync.Channel.release(move wk0); std.sync.Channel.release(move wk1)
     std.sync.Channel.release(move wk2); std.sync.Channel.release(move wk3)
     std.sync.Channel.release(move wk4); std.sync.Channel.release(move wk5)

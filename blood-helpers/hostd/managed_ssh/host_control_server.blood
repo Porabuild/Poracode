@@ -404,6 +404,19 @@ pub fn serve_control_loop(
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
     worker_count: u64 = MAX_CONTROL_WORKERS
 ) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
+    let wake = hostd_core.new_shutdown_wake()
+    defer hostd_core.release_shutdown_wake(move wake)
+    serve_control_loop_with_wake(handle, auth, admin, shutdown, wake, worker_count)
+}
+
+pub fn serve_control_loop_with_wake(
+    handle: HostControlHandle,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    admin: hostd_admin.HostAdminService,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    shutdown_wake: std.sync.Shared<std.sync.WaitFlag>,
+    worker_count: u64 = MAX_CONTROL_WORKERS
+) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
     let ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(32)
     scope {
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
@@ -411,8 +424,11 @@ pub fn serve_control_loop(
             workers.push(fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) })
         }
         while !(shutdown.with_mutex { mut s => s }) {
-            let cfd = hostd_transport.NetNative.tcp_accept(handle.listen_fd, 100)
-            if cfd < 0 { continue }
+            let cfd = hostd_transport.NetNative.tcp_accept(handle.listen_fd, 0)
+            if cfd < 0 {
+                if hostd_core.wait_shutdown_ms(shutdown, shutdown_wake, 15) { break }
+                continue
+            }
             if ch.try_send(hostd_transport.Conn { fd: cfd }) is .Err(_) {
                 hostd_transport.NetNative.tcp_close(cfd)
             }

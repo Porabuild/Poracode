@@ -180,6 +180,6 @@ priv fn desktop_update(ctx: ServerContext, op: str) -> Result<hostdb.J, str>
         } }
         if result is .Some(answer) { return answer }
         if hostd_core.now_unix_ms() >= deadline { return .Err("timeout") }
-        let _ = hostd_core.SignalNative.wait(4)
+        if ctx.wait_shutdown_ms(4) { return .Err("failed") }
     }
 }

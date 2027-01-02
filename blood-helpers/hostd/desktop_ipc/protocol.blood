@@ -52,6 +52,19 @@ priv fn read_exact_polled_with_mode(
     deadline_ms: Option<u64>,
     poll_before_read: bool
 ) -> bool needs { hostd_transport.NetNative, std.sys.Clock } {
+    let wake = hostd_core.new_shutdown_wake()
+    defer hostd_core.release_shutdown_wake(move wake)
+    read_exact_polled_with_wake(conn, mut out, shutdown_opt, wake, deadline_ms, poll_before_read)
+}
+
+priv fn read_exact_polled_with_wake(
+    conn: hostd_transport.Conn,
+    mut out: Vec<u8>,
+    shutdown_opt: Option<std.sync.Shared<std.sync.Mutex<bool>>>,
+    wake: std.sync.Shared<std.sync.WaitFlag>,
+    deadline_ms: Option<u64>,
+    poll_before_read: bool
+) -> bool needs { hostd_transport.NetNative, std.sys.Clock } {
     let got: u64 = 0
     let total = out.len()
     while got < total {
@@ -60,9 +73,12 @@ priv fn read_exact_polled_with_mode(
         }
         if deadline_ms is .Some(dl) && hostd_core.now_unix_ms() >= dl { return false }
         if poll_before_read {
-            let mask = hostd_transport.NetNative.tcp_poll2(conn.fd, -1, 50)
+            let mask = hostd_transport.NetNative.tcp_poll2(conn.fd, -1, 0)
             if mask < 0 { return false }
-            if mask == 0 { continue }
+            if mask == 0 {
+                if (wake.with { f => f.wait_timeout(5_000_000u64) }) { return false }
+                continue
+            }
         }
         let n = conn.read(mut out.items.slice_mut(got, total))
         if n == -2 { continue }
@@ -76,15 +92,17 @@ priv fn read_exact_polled(
     conn: hostd_transport.Conn,
     mut out: Vec<u8>,
     shutdown_opt: Option<std.sync.Shared<std.sync.Mutex<bool>>>,
+    wake: std.sync.Shared<std.sync.WaitFlag>,
     deadline_ms: Option<u64>
 ) -> bool needs { hostd_transport.NetNative, std.sys.Clock } {
     let poll_before_read = should_poll_ipc_conn(conn.is_pipe, std.os.target() is .Windows)
-    read_exact_polled_with_mode(conn, mut out, shutdown_opt, deadline_ms, poll_before_read)
+    read_exact_polled_with_wake(conn, mut out, shutdown_opt, wake, deadline_ms, poll_before_read)
 }
 
-priv fn read_json_frame_polled(
+priv fn read_json_frame_polled_wake(
     conn: hostd_transport.Conn,
     move shutdown_opt: Option<std.sync.Shared<std.sync.Mutex<bool>>>,
+    wake: std.sync.Shared<std.sync.WaitFlag>,
     max_bytes: u64,
     deadline_ms: Option<u64>
 ) -> Option<str> needs { hostd_transport.NetNative, std.sys.Clock } {
@@ -95,13 +113,24 @@ priv fn read_json_frame_polled(
         }
     }
     let hdr = Vec.filled<u8>(framing.FRAME_HEADER_BYTES, 0)
-    if !read_exact_polled(conn, mut hdr, shutdown_opt, deadline_ms) { return .None }
+    if !read_exact_polled(conn, mut hdr, shutdown_opt, wake, deadline_ms) { return .None }
     let length = std.bytes.load_u32_be(hdr, 0).to_u64()
     let kind = hdr[4]
     if kind != FRAME_KIND_JSON || length > max_bytes { return .None }
     let body = Vec.filled<u8>(length, 0)
-    if length > 0 && !read_exact_polled(conn, mut body, shutdown_opt, deadline_ms) { return .None }
+    if length > 0 && !read_exact_polled(conn, mut body, shutdown_opt, wake, deadline_ms) { return .None }
     (try std.text.from_utf8(body)).ok()
+}
+
+priv fn read_json_frame_polled(
+    conn: hostd_transport.Conn,
+    move shutdown_opt: Option<std.sync.Shared<std.sync.Mutex<bool>>>,
+    max_bytes: u64,
+    deadline_ms: Option<u64>
+) -> Option<str> needs { hostd_transport.NetNative, std.sys.Clock } {
+    let wake = hostd_core.new_shutdown_wake()
+    defer hostd_core.release_shutdown_wake(move wake)
+    read_json_frame_polled_wake(conn, move shutdown_opt, wake, max_bytes, deadline_ms)
 }
 
 pub fn read_json_frame(conn: hostd_transport.Conn) -> Option<str> needs { hostd_transport.NetNative, std.sys.Clock } {
@@ -173,7 +202,7 @@ pub fn handle_desktop_message(ctx: hostd_http_v3.ServerContext, raw: str) -> str
         return "{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"unexpected hello frame\"}}"
     }
     if kind == "dispose" {
-        ctx.shutdown.with_mutex { mut s => { s = true } }
+        ctx.mark_shutdown()
         return "{\"id\":${hostd_core.json_escape(id)},\"ok\":true}"
     }
     if kind == "initialize" {
@@ -214,7 +243,7 @@ pub fn serve_desktop_connection(
     let .Some(hello_bytes) = encode_json_frame(host_hello_frame()) else { return }
     if !conn.write_all(hello_bytes) { return }
     let deadline = hostd_core.now_unix_ms() + 5000
-    let .Some(peer_hello) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_HELLO_BYTES, .Some(deadline)) else { return }
+    let .Some(peer_hello) = read_json_frame_polled_wake(conn, .Some(ctx.shutdown.share()), ctx.shutdown_wake, FRAMED_IPC_MAX_HELLO_BYTES, .Some(deadline)) else { return }
     if !verify_peer_hello(peer_hello, token) { return }
     if !conn.is_pipe {
         let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 0)
@@ -225,10 +254,13 @@ pub fn serve_desktop_connection(
         let now = hostd_core.now_unix_ms()
         let active = ctx.listeners.with_mutex { mut state => pump_bridges(mut state, now, mut scratch) }
         if ctx.shutdown.with_mutex({ mut stop => stop }) { return }
-        let ready = hostd_transport.NetNative.ipc_ready(conn.fd, if conn.is_pipe { 1 } else { 0 }, if active { 2 } else { 25 })
+        let ready = hostd_transport.NetNative.ipc_ready(conn.fd, if conn.is_pipe { 1 } else { 0 }, 0)
         if ready < 0 { return }
-        if ready == 0 { continue }
-        let .Some(msg) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_FRAME_BYTES, .None) else { return }
+        if ready == 0 {
+            if ctx.wait_shutdown_ms(if active { 2 } else { 15 }) { return }
+            continue
+        }
+        let .Some(msg) = read_json_frame_polled_wake(conn, .Some(ctx.shutdown.share()), ctx.shutdown_wake, FRAMED_IPC_MAX_FRAME_BYTES, .None) else { return }
         let reply = handle_desktop_message(ctx, msg)
         let .Some(frame) = encode_json_frame(reply) else { return }
         if !conn.write_all(frame) { return }
