@@ -852,7 +852,7 @@ void test("Blood caches isolate Cargo targets and discard partial linking inputs
     assert.equal(compiler.length, 1);
     assert.equal(
       compiler[0].with.key,
-      "blood-toolchain-0.0.28-${{ runner.os }}-${{ runner.arch }}",
+      "blood-toolchain-0.0.30-${{ runner.os }}-${{ runner.arch }}",
     );
     assert.deepEqual(compiler[0].with.path.trim().split("\n"), [
       "tmp/blood-toolchain/*.tar.gz",

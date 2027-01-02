@@ -1,14 +1,14 @@
 # Child exit status loses the full Windows code
 
-- **Upstream** `anomalyco/blood@v0.0.28`
+- **Upstream** `anomalyco/blood@v0.0.30`
 - **Platform** Windows
-- **State** Reproduced by the guarded converter test on macOS with Blood 0.0.25; confirmed on 0.0.28
-- **Tracking** [#13199](https://github.com/anomalyco/blood/issues/13199) (filed under `SDSLeon`, confirmed on `0.0.28`)
+- **State** Reproduced by the guarded converter test on macOS with 0.0.25 and 0.0.30; confirmed on 0.0.28
+- **Tracking** [#13199](https://github.com/anomalyco/blood/issues/13199) (filed under `SDSLeon`, confirmed on `0.0.28`). Upstream closed it as not planned on 2026-12-31 in a bulk triage pass, without a fix.
 - **Tag** `UPSTREAM(blood/windows-child-exit)`
 
 ## Reproduction
 
-In a standalone package pinned to Blood 0.0.25, run `blood test --guard`
+In a standalone package pinned to Blood 0.0.30, run `blood test --guard`
 on this test. The status converter is available on every host.
 
 ```blood

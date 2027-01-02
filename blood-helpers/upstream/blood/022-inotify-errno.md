@@ -1,9 +1,9 @@
 # Linux watcher calls discard errno
 
-- **Upstream** `anomalyco/blood@v0.0.28`
+- **Upstream** `anomalyco/blood@v0.0.30`
 - **Platform** Linux
-- **State** Confirmed in the 0.0.25 and 0.0.28 standard library source. The live Linux reproduction awaits CI.
-- **Tracking** [#13198](https://github.com/anomalyco/blood/issues/13198) (filed under `SDSLeon`, confirmed on `0.0.28`)
+- **State** Confirmed in the 0.0.25, 0.0.28 and 0.0.30 standard library source. The live Linux reproduction awaits CI.
+- **Tracking** [#13198](https://github.com/anomalyco/blood/issues/13198) (filed under `SDSLeon`, confirmed on `0.0.28`). Upstream closed it as not planned on 2026-12-31 in a bulk triage pass, without a fix.
 - **Tag** `UPSTREAM(blood/inotify-errno)`
 
 ## Cause
@@ -12,13 +12,13 @@
 
 ## Repro
 
-On Linux, use a workspace pinned to Blood 0.0.25 and a package with `test_caps: [.Fs]`. Save the following as `errno_tests.blood` and run `blood test --guard`. The current PAL returns the same sentinel in both pairs, so each assertion fails. The add case uses EBADF and ENOENT to show the lost distinction without exhausting the machine's inotify quota.
+On Linux, use a workspace pinned to Blood 0.0.30 and a package with `test_caps: [.Fs]` and `ffi: Ffi {}`. Save the following as `errno_tests.blood` and run `blood test --guard`. The current PAL returns the same sentinel in both pairs, so each assertion fails. The add case uses EBADF and ENOENT to show the lost distinction without exhausting the machine's inotify quota.
 
 ```blood
 namespace watch_repro
 
 test "an empty queue differs from a bad descriptor" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.os.Libc } {
         let h = std.sys.pal_watch_linux_open()?
         defer std.sys.pal_watch_linux_close(h.ifd, h.ep)
         let bytes = [0u8; 4096]
@@ -29,7 +29,7 @@ test "an empty queue differs from a bad descriptor" {
 }
 
 test "a missing directory differs from a bad descriptor" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.os.Libc } {
         let h = std.sys.pal_watch_linux_open()?
         defer std.sys.pal_watch_linux_close(h.ifd, h.ep)
         let absent = std.sys.pal_watch_linux_add_watch(h.ifd, "/proc/self/no-such-folder", 0x01000100)

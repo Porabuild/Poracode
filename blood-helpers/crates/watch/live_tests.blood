@@ -1,7 +1,7 @@
 namespace watch
 
 priv fn follow_until(mut watcher: TreeWatcher, wanted: str) -> bool
-    needs { std.sys.Clock, std.sys.Fs, Inotify, Registration } fails { std.sys.IoError } {
+    needs { std.sys.Clock, std.sys.Fs, std.os.Libc, Inotify, Registration } fails { std.sys.IoError } {
     let end = wire.milliseconds() + 10000
     loop {
         let remain = end.saturating_sub(wire.milliseconds())
@@ -24,7 +24,7 @@ priv fn count_inotify(watcher: TreeWatcher) -> u64 needs { std.sys.Fs } fails { 
 }
 
 test "live subscription observes new files and ignores generated children" {
-    provide { paths.Native, Inotify, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Live } {
+    provide { paths.Native, std.os.Libc, Inotify, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Live } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close(move tmp)?
         let root = path_name(tmp.path(), std.os.target() is .Windows)
@@ -48,7 +48,7 @@ test "live subscription observes new files and ignores generated children" {
 }
 
 test "live subscription reports failure for a missing root without retaining a watch" {
-    provide { paths.Native, Inotify, std.sys.SystemFs, std.sys.SystemEnv, Live } {
+    provide { paths.Native, std.os.Libc, Inotify, std.sys.SystemFs, std.sys.SystemEnv, Live } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close(move tmp)?
         let root = tmp.join("missing")?

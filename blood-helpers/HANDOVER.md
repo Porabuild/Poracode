@@ -16,7 +16,7 @@ The final qualification uses the helper sources on top of `9170eb4de16`. The wor
 
 The executor now reports the state of a live generation even when a lease is stale. Retirement still requires the matching operation and lease of a disconnected child. A locally unjoined generation takes precedence over stored identity. Replayed proofs echo the request's UUID casing, and a failed reconciliation preserves the recorded state. The wire stays at v5/v6 and the custody schema is unchanged. The suite exercises both versions, migration from v4, refusal to reopen v6 with v5, both WSL pipe scenarios, and the original executable tests.
 
-On macOS `macos_universal.py` verified both slices of all ten entries. `host_stack.py --stage` ran the packaged helper set and Intel executor under the Rust owner. The separate `verify_supervisor_crates.py` run passed 478 Rust tests, 791 guarded tests, 32 fuzz targets and 9,512 paired comparisons. The [Linux and Windows computer-use receipts](parity/evidence/computer-use/) come from the packaging jobs for `9db16845093`. Their source bindings and the existing universal receipt are checked by `check_parity.py --recorded`.
+On macOS `macos_universal.py` verified both slices of all ten entries. `host_stack.py --stage` ran the packaged helper set and Intel executor under the Rust owner. The separate `verify_supervisor_crates.py` run passed 478 Rust tests, 791 guarded tests, 32 fuzz targets and 9,512 paired comparisons. The [Linux and Windows computer-use receipts](parity/evidence/computer-use/) are newer than this section: they come from CI run 53235147527 on `ffcd57fed1c` with Blood 0.0.30. `check_parity.py --recorded computer-use` checks their source bindings and the universal receipt.
 
 ### Repeating the profile test
 
@@ -51,6 +51,39 @@ Both host resolvers must identify the damaged slot and select the complete Rust 
 - Structured stderr is decoded one 8 KiB read at a time, as in Rust. A character split between two reads becomes U+FFFD in both.
 
 **How to check it.** Run `node scripts/heavy-run-gate.mjs -- python3 -B blood-helpers/scripts/verify_supervisor_crates.py --smoke` from the repository root for a quick pass. [BENCHMARKS.md](crates/BENCHMARKS.md#reproduction) has the full command. The receipt is bound to the sources, so any change under `crates/` needs a new one. Local evidence is macOS arm64. The packaging workflow runs the Linux and Windows contracts.
+
+## Blood 0.0.30 upgrade
+
+The workspace moved from Blood 0.0.28 to 0.0.30. No repro in [upstream/INDEX.md](upstream/INDEX.md) passed on 0.0.30, so no workaround was retired. The Linux and Windows notes that cannot run on macOS say how each was checked.
+
+- The Linux inotify calls (`std.sys.pal_watch_linux_*`) now need `std.os.Libc`. `crates/watch` and the trees driver declare it.
+- Non-Windows AArch64 needs upstream Clang 18 or Apple Clang 17. The Linux runners install `clang-18`, and `macos-15` ships Apple Clang 17.
+- Blood refuses a checkout pinned below 0.0.30. Set `BLOOD_TOOLCHAIN=local` for `rewrite` and `pkg update` before the pin moves.
+- The manifests keep their `Ffi.{common,macos,linux,windows}` sections, which 0.0.30 still accepts. `blood rewrite --pass ffi-links` was not applied, because `computer-use-helper/tests/mock_host.py` and `fixtures.py` edit those sections as text.
+
+**Verified on macOS arm64.**
+
+- The universal build and qualification: CLI 4,561 comparisons, computer use 2,399 paired cases and 223 Rust tests, the hostd differential suite and storage writer 153,246 comparisons.
+- 385 computer-use mutations.
+- `verify_hostd.py`: 623 guarded tests.
+- `build.py --verify --seeds 30 --fuzz 50`: 363 guarded tests, 58 properties and 30 fuzz targets.
+- `verify_supervisor_crates.py`: 793 guarded tests, 72 properties × 150 seeds, 32 tapes × 250 and 9,529 paired comparisons.
+
+**Verified by CI run 53235147527** on `ffcd57fed1c`. Every job passed.
+
+| Target           | Computer use paired cases | CLI comparisons | Supervisor smoke, guarded |
+| ---------------- | ------------------------: | --------------: | ------------------------: |
+| linux-x64        |                       732 |           4,557 |                        27 |
+| linux-arm64      |                       732 |           4,557 |                        27 |
+| win32-x64        |                       727 |           3,600 |                        39 |
+| darwin-universal |                     2,397 |           4,561 |                        11 |
+
+- Each target ran the hostd differential suite, linked the 12 native drivers and checked the staged bundle against the host resolver. The Linux smoke runs include the live watcher tests.
+- Linux and macOS compared the storage writer in the packaging job. Windows compared it in separate writer jobs.
+- CI does not run the full guarded suites, properties or fuzzing. Those ran on macOS only.
+- The hosted macOS run has two fewer computer-use cases than the local receipt, because `darwin.get_window` records one case per stable desktop window.
+
+**Pending.** The core-helper receipts in `parity/evidence/{darwin,linux,windows}/` and `crates/evidence/darwin-arm64.json` are stale and need a follow-up qualification on all three systems. Until then `check_parity.py --recorded` without a helper name reports `parity incomplete`, and `parity/test_check_parity.py` fails 7 of 20 tests, as it did on the base commit.
 
 ## Blood 0.0.28 upgrade
 
@@ -483,7 +516,7 @@ A separate macOS probe held the first HTTPS handshake for 303 seconds with a 320
 
 ## Building in this worktree
 
-Run from `blood-helpers/` with Python 3.11 or newer (3.12+ for Windows CLI tests), Blood 0.0.28, a C compiler and the repository's Rust toolchain. The build uses no remote Blood packages. The lockfile has no external entries. Keep the compiler database and caches out of the checkout. The following commands create a separate reference target and never replace the normal Rust build.
+Run from `blood-helpers/` with Python 3.11 or newer (3.12+ for Windows CLI tests), Blood 0.0.30, a C compiler and the repository's Rust toolchain. The build uses no remote Blood packages. The lockfile has no external entries. Keep the compiler database and caches out of the checkout. The following commands create a separate reference target and never replace the normal Rust build.
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -830,10 +863,10 @@ During qualification the Windows reference completed an outstanding read after p
 
 ## Platform details
 
-- Blood 0.0.28 rejects symlinks in a loaded workspace. The build copies headers and archives, keeps compiler stores outside the checkout, and runs link fixtures outside the source tree. The generated Unicode data comes from the same locked Unicode 16 regex tables as the executor. The Git folding tables use Unicode 17. Both include their respective data licenses.
-- On Blood 0.0.28, tape fuzz drivers live alongside their packages as `<helper>/fuzz_tests.blood` and run directly under both `blood test --guard` and `blood test --fuzz` without staging a separate workspace copy.
-- With Blood 0.0.23, Intel macOS builds needed `--lto full` because of an LLVM relocation error. Blood 0.0.25 and 0.0.28 build all programs without it. The universal build checks the arm64 and Intel hello replies individually. macOS x86-64 runs under Rosetta on this machine.
-- Blood emits console PE files by default. On Blood 0.0.28, GUI helpers (usage scanner, Git helper, executor, hook, service launcher, PTY job owner, and hostd Windows desktop role binaries) declare `ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]` in their Windows `Link` blocks, which auto-wires `/ENTRY:mainCRTStartup` without `EDITBIN`. Packaging verifies each image matches the expected subsystem and has no dynamic MSVC CRT imports via `dumpbin`.
+- Blood 0.0.30 rejects symlinks in a loaded workspace. The build copies headers and archives, keeps compiler stores outside the checkout, and runs link fixtures outside the source tree. The generated Unicode data comes from the same locked Unicode 16 regex tables as the executor. The Git folding tables use Unicode 17. Both include their respective data licenses.
+- Since Blood 0.0.28, tape fuzz drivers live alongside their packages as `<helper>/fuzz_tests.blood` and run directly under both `blood test --guard` and `blood test --fuzz` without staging a separate workspace copy.
+- With Blood 0.0.23, Intel macOS builds needed `--lto full` because of an LLVM relocation error. Blood 0.0.25, 0.0.28 and 0.0.30 build all programs without it. The universal build checks the arm64 and Intel hello replies individually. macOS x86-64 runs under Rosetta on this machine.
+- Blood emits console PE files by default. Since Blood 0.0.28, GUI helpers (usage scanner, Git helper, executor, hook, service launcher, PTY job owner, and hostd Windows desktop role binaries) declare `ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]` in their Windows `Link` blocks, which auto-wires `/ENTRY:mainCRTStartup` without `EDITBIN`. Packaging verifies each image matches the expected subsystem and has no dynamic MSVC CRT imports via `dumpbin`.
 - On Ubuntu the default linker ignored Blood's packed-relative-relocations option. The isolated Clang wrapper used the `ld.lld` supplied in the temporary Rust toolchain. The executor needs GNU libc and system OpenSSL 3. The other nine helpers were built for musl with no dynamic loader. The TLS relay still uses the receiving host's trust anchors.
 - The Windows fixture runner assigns the Rust test process to a private Windows job before resume. This prevents its own unrelated test `ping` children from holding a temporary directory after the test runner exits. No test retry or longer test deadline is used.
 

@@ -19,7 +19,7 @@ priv fn noise(name: str) -> std.json.Value {
     .List(out)
 }
 
-priv fn live() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, watch.Inotify, watch.Registration } fails { std.sys.IoError } {
+priv fn live() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, watch.Inotify, watch.Registration } fails { std.sys.IoError } {
     let tmp = std.r#test.TempDir.new()?
     defer std.r#test.TempDir.close(move tmp)?
     let root = std.text.replace(tmp.path(), "\\", "/")

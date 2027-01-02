@@ -86,7 +86,7 @@ test "covers_a_root_inside_an_ignored_folder_even_when_recreated" {
         assert t.watched.keys_cloned() == ["/root", "/root/.poracode"]
     }
     if std.os.target() is .Linux {
-        provide { paths.Native, Inotify, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Live } {
+        provide { paths.Native, std.os.Libc, Inotify, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Live } {
             live_ignored_root()?
         }
     } else { file_record("/root/.poracode/worktrees/topic/src", "b.rs") }
@@ -112,7 +112,7 @@ test "follows_linked_checkouts_that_come_go_and_return" {
         }
     }
     if std.os.target() is .Linux {
-        provide { paths.Native, Inotify, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Live } {
+        provide { paths.Native, std.os.Libc, Inotify, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Live } {
             live_linked_checkout()?
         }
     } else { file_record("/root/.git/worktrees/topic", "HEAD") }

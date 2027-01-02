@@ -1,4 +1,4 @@
-// UPSTREAM(blood/static-msvc-crt): Blood 0.0.28 removes CCC_OVERRIDE_OPTIONS from
+// UPSTREAM(blood/static-msvc-crt): Blood 0.0.30 removes CCC_OVERRIDE_OPTIONS from
 // the environment of Clang. This driver sets it again and starts the real compiler
 // with the unchanged command line. windows_release.py defines CLANG and OPTIONS.
 #define WIN32_LEAN_AND_MEAN

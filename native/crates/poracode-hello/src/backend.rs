@@ -183,7 +183,7 @@ fn supported() -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        // UPSTREAM(blood/macos-deployment-floor): 0.0.25 always emits minos 15.0 (Darwin 24).
+        // UPSTREAM(blood/macos-deployment-floor): 0.0.30 emits minos 15.0 (Darwin 24) by default.
         let mut name = std::mem::MaybeUninit::<libc::utsname>::uninit();
         // SAFETY: uname initializes the supplied struct and terminates release on success.
         unsafe {

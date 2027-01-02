@@ -1,8 +1,8 @@
 # The static MSVC runtime cannot be selected
 
-- **Upstream:** `anomalyco/blood@v0.0.28`
+- **Upstream:** `anomalyco/blood@v0.0.30`
 - **Platforms:** Windows
-- **State:** Reproduced on 0.0.25 and 0.0.28.
+- **State:** Reproduced on 0.0.25, 0.0.28 and 0.0.30. On 0.0.30, an x64 MSVC cross-build on macOS still passes `-fms-runtime-lib=dll` and links `msvcrt`, `ucrt` and `vcruntime`.
 - **Tracking:** [#2077](https://github.com/anomalyco/blood/issues/2077) (open duplicate; reproduced on `0.0.28`)
 - **Tag:** `UPSTREAM(blood/static-msvc-crt)`
 

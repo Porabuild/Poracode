@@ -1,9 +1,9 @@
 # The Windows IR export contains the bootstrap resource
 
-- **Upstream:** `anomalyco/blood@v0.0.28`
+- **Upstream:** `anomalyco/blood@v0.0.30`
 - **Platforms:** Windows MSVC target, including cross-compilation
-- **State:** Reproduced on macOS arm64 with the Windows x64 target on 0.0.25 and 0.0.28.
-- **Tracking:** [#13188](https://github.com/anomalyco/blood/issues/13188) (filed under `SDSLeon`, reproduced on `0.0.28`; related: [#1162](https://github.com/anomalyco/blood/issues/1162), [#2276](https://github.com/anomalyco/blood/issues/2276))
+- **State:** Reproduced on macOS arm64 with the Windows x64 target on 0.0.25, 0.0.28 and 0.0.30.
+- **Tracking:** [#13188](https://github.com/anomalyco/blood/issues/13188) (filed under `SDSLeon`, reproduced on `0.0.28`; related: [#1162](https://github.com/anomalyco/blood/issues/1162), [#2276](https://github.com/anomalyco/blood/issues/2276)). Upstream closed it as not planned on 2026-12-31 in a bulk triage pass, without a fix.
 - **Tag:** `UPSTREAM(blood/windows-resource-export)`
 
 ## Cause
@@ -14,7 +14,7 @@ Blood deletes that private stage when the linker exits.
 
 ## Repro
 
-From the repository root with Blood 0.0.25 on PATH, run in a subshell.
+From the repository root with Blood 0.0.30 on PATH, run in a subshell.
 
 ```sh
 (
@@ -29,7 +29,7 @@ From the repository root with Blood 0.0.25 on PATH, run in a subshell.
 Package {
     name: "poracode-winres"
     version: "1.2.3"
-    toolchain: "0.0.25"
+    toolchain: "0.0.30"
     entry: "winres.main"
     caps: []
     windows: Windows { icon: "icon.ico", product: "Poracode", description: "Poracode Test Helper", company: "Porabuild" }

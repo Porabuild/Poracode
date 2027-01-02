@@ -1,8 +1,8 @@
 # Windows rejects a layer using directory descriptors
 
-- **Upstream** `anomalyco/blood@v0.0.28`
+- **Upstream** `anomalyco/blood@v0.0.30`
 - **Platform** Windows x64, reproduced by cross-compilation on macOS
-- **State** Reproduced on 0.0.25 and 0.0.28 (on `0.0.28`, now also fails in `main` and `DirFd.list_dir`)
+- **State** Reproduced on 0.0.25, 0.0.28 and 0.0.30 (also fails in `main` and `DirFd.list_dir` since 0.0.28)
 - **Tracking** [#8822](https://github.com/anomalyco/blood/issues/8822) (open duplicate; `0.0.28` update: [comment](https://github.com/anomalyco/blood/issues/8822#issuecomment-8235226644))
 - **Tag** `UPSTREAM(blood/dirfd-layer-windows)`
 
@@ -13,7 +13,7 @@ Create a standalone `package.blood` outside the checkout.
 ```blood
 Package {
     name: "layer_repro"
-    toolchain: "0.0.25"
+    toolchain: "0.0.30"
     entry: "layer_repro.main"
     caps: [.Fs]
     ffi: Ffi {}

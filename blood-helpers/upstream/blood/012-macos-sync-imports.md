@@ -1,8 +1,8 @@
 # The runtime imports functions that only macOS 14.4 has
 
-- **Upstream:** `anomalyco/blood@v0.0.28`
+- **Upstream:** `anomalyco/blood@v0.0.30`
 - **Platforms:** macOS
-- **State:** Reproduced on 0.0.25 and 0.0.28 (intentional per PR [#3683](https://github.com/anomalyco/blood/pull/3683); by design).
+- **State:** Reproduced on 0.0.25, 0.0.28 and 0.0.30: a minimal program still imports non-weak `os_sync` functions (intentional per PR [#3683](https://github.com/anomalyco/blood/pull/3683); by design).
 - **Tracking:** [#10433](https://github.com/anomalyco/blood/issues/10433) (intentional per PR [#3683](https://github.com/anomalyco/blood/pull/3683); by design)
 - **Tag:** `UPSTREAM(blood/macos-sync-imports)`
 

@@ -46,12 +46,12 @@ def setup(directory, installed):
         os.environ["BLOOD"] = str(found[0])
     compiler = os.environ.get("BLOOD") or shutil.which("blood")
     if not compiler:
-        raise RuntimeError("install Blood 0.0.28")
+        raise RuntimeError("install Blood 0.0.30")
     os.environ["PATH"] = str(Path(compiler).parent) + os.pathsep + os.environ["PATH"]
     env = compiler_env(directory)
     version = sp.check_output([compiler, "--version"], env=env, cwd=HELPERS, text=True)
-    if version.split()[:2] != ["blood", "0.0.28"]:
-        raise RuntimeError("expected Blood 0.0.28")
+    if version.split()[:2] != ["blood", "0.0.30"]:
+        raise RuntimeError("expected Blood 0.0.30")
     if SYSTEM == "Darwin":
         # UPSTREAM(blood/macos-deployment-floor): use the compiler's minimum.
         env["MACOSX_DEPLOYMENT_TARGET"] = "15.0"

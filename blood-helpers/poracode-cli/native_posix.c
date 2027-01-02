@@ -246,7 +246,7 @@ int64_t pc_cli_elevated(void) { return 0; }
 
 int64_t pc_cli_supported(void) {
 #ifdef __APPLE__
-    // UPSTREAM(blood/macos-deployment-floor): 0.0.28 emits minos 15.0 (Darwin 24) by default.
+    // UPSTREAM(blood/macos-deployment-floor): 0.0.30 emits minos 15.0 (Darwin 24) by default.
     struct utsname name;
     return !uname(&name) && atoi(name.release) >= 24;
 #else

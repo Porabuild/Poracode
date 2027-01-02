@@ -51,7 +51,7 @@ def _stage(
         f'''Package {{
     name: "{binary}"
     version: "{version}"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     entry: "winres.main"
     caps: []
     {fields}

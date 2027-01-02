@@ -1,6 +1,6 @@
 Package {
     name: "winres"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     caps: []
     test_caps: [.Fs,.Env]
     ffi: Ffi {

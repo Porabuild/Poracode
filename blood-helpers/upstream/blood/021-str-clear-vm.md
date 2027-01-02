@@ -1,14 +1,14 @@
 # Clearing a string prevents VM fuzzing
 
-- **Upstream** `anomalyco/blood@v0.0.28`
+- **Upstream** `anomalyco/blood@v0.0.30`
 - **Platform** Blood VM on macOS arm64
-- **State** Reproduced on 0.0.25 and 0.0.28
+- **State** Reproduced on 0.0.25, 0.0.28 and 0.0.30
 - **Tracking** [#9142](https://github.com/anomalyco/blood/issues/9142) (open duplicate; reproduced on `0.0.28`)
 - **Tag** `UPSTREAM(blood/str-clear-vm)`
 
 ## Reproduction
 
-In a standalone package pinned to 0.0.25, put the following in
+In a standalone package pinned to 0.0.30, put the following in
 `clear_tests.blood` and run `blood test --fuzz 5` with private compiler
 stores. The VM refuses the test with `host effects require native execution`.
 

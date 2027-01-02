@@ -1,9 +1,9 @@
 # Storing a view over a `Vec` element is reported as an escape
 
-- **Upstream:** `anomalyco/blood@v0.0.28`
+- **Upstream:** `anomalyco/blood@v0.0.30`
 - **Platforms:** All
-- **State:** Reproduced on 0.0.25 and 0.0.28. 0.0.23 accepts it.
-- **Tracking:** [#13174](https://github.com/anomalyco/blood/issues/13174) (filed under `SDSLeon`, reproduced on `0.0.28`)
+- **State:** Reproduced on 0.0.25, 0.0.28 and 0.0.30. 0.0.23 accepts it.
+- **Tracking:** [#13174](https://github.com/anomalyco/blood/issues/13174) (filed under `SDSLeon`, reproduced on `0.0.28`). Labelled `needs-retest` upstream.
 - **Tag:** `UPSTREAM(blood/view-escapes-indexed-store)`
 
 ## Cause

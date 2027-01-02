@@ -608,7 +608,7 @@ def format_markdown(rust: dict, blood: dict, cu_pipe: dict) -> str:
         "",
         f"Host: `{platform.system().lower()}-{platform.machine().lower()}`",
         "",
-        "| Metric | Rust (`ci-release`) | Blood (`0.0.28 --release`) |",
+        "| Metric | Rust (`ci-release`) | Blood (`0.0.30 --release`) |",
         "| --- | ---: | ---: |",
         row("Binary size (MiB)", f"{rust['mib']:.2f} ({rust['bytes']:,} B)", f"{blood['mib']:.2f} ({blood['bytes']:,} B)"),
         row("Dynamic linkage clean (`otool -L`/static)", f"{rust['linkage']['ok']} ({len(rust['linkage']['deps'])} OS libs)", f"{blood['linkage']['ok']} ({len(blood['linkage']['deps'])} OS libs)"),

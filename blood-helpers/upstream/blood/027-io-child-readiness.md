@@ -1,8 +1,8 @@
 # Child pipes cannot join a host wait set
 
-- **Upstream** `anomalyco/blood@v0.0.28`
+- **Upstream** `anomalyco/blood@v0.0.30`
 - **Platforms** macOS, Linux and Windows
-- **State** Confirmed in the 0.0.25 and 0.0.28 public API. The example fails with `sealed_field_read` on macOS.
+- **State** Confirmed in the 0.0.25, 0.0.28 and 0.0.30 public API. The example fails with `sealed_field_read` on macOS.
 - **Tracking** [#7676](https://github.com/anomalyco/blood/issues/7676), [#2295](https://github.com/anomalyco/blood/issues/2295) (open duplicates; confirmed on `0.0.28`)
 - **Tag** `UPSTREAM(blood/io-child-readiness)`
 

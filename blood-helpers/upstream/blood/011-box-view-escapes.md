@@ -1,8 +1,8 @@
 # A view of a boxed value in an enum is reported as an escape
 
-- **Upstream:** `anomalyco/blood@v0.0.28`
+- **Upstream:** `anomalyco/blood@v0.0.30`
 - **Platforms:** All
-- **State:** Reproduced on 0.0.25 and 0.0.28.
+- **State:** Reproduced on 0.0.25, 0.0.28 and 0.0.30.
 - **Tracking:** [#789](https://github.com/anomalyco/blood/issues/789) (open duplicate; reproduced on `0.0.28`)
 - **Tag:** `UPSTREAM(blood/box-view-escapes)`
 
