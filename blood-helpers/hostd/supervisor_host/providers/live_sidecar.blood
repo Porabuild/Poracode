@@ -32,16 +32,52 @@ pub fn sidecar_open(id: str, thread: str, config: hostdb.J, kind: str, cwd: str,
     req.to_line()
 }
 
-pub fn sidecar_steer(id: str, session: str, turn: str, item: hostdb.J) -> str {
+pub fn sidecar_turn_settings(config: hostdb.J, launch: hostdb.J, local: bool) -> hostdb.J {
+    let selected = hostdb.J.object()
+    for key in [
+        "model",
+        "effort",
+        "contextSize",
+        "fast",
+        "thinking",
+        "workflows",
+        "mode",
+        "approvalPolicy",
+        "approvalsReviewer",
+        "sandboxMode",
+    ] {
+        let local_pinned = local && (key == "model" || key == "effort" || key == "fast" || key == "contextSize")
+        let value = if local_pinned { launch.copy_at(key) } else { config.copy_at(key) }
+        if !value.is_null() { selected.set(key, move value) }
+    }
+    if selected.copy_at("model").is_null() {
+        selected.set_text("model", launch.owned_at("model") ?? "auto")
+    }
+    selected
+}
+
+priv fn sidecar_wire_config(config: hostdb.J, launch: hostdb.J, local: bool) -> Option<std.json.Value> {
+    if !config.is_object() { return .None }
+    let settings = sidecar_turn_settings(config, launch, local)
+    (try wire.parse(std.bytes.of_str(settings.serde()))).ok()
+}
+
+pub fn sidecar_steer(id: str, session: str, turn: str, item: hostdb.J, fallback_config: hostdb.J,
+    launch: hostdb.J, local: bool) -> str {
+    let parts = item.copy_at("segments")
+    let segments: Option<std.json.Value> = if parts.is_array() { (try wire.parse(std.bytes.of_str(parts.serde()))).ok() } else { .None }
+    let effective = if item.copy_at("config").is_object() { item.copy_at("config") } else { fallback_config }
     let req = sidecar.Request.SteerTurn { rpc_id: id.clone(), session_id: session.clone(), turn_id: turn.clone(),
-        prompt: item.text_at("prompt"), segments: .None, config: .None }
+        prompt: item.text_at("prompt"), segments, config: sidecar_wire_config(effective, launch, local) }
     req.to_line()
 }
 
-pub fn sidecar_prompt(id: str, prompt: str, turn: str, parts: hostdb.J) -> str {
+pub fn sidecar_prompt(id: str, prompt: str, turn: str, parts: hostdb.J, config: hostdb.J,
+    launch: hostdb.J, local: bool) -> str {
     let segments: Option<std.json.Value> = if parts.is_array() { (try wire.parse(std.bytes.of_str(parts.serde()))).ok() } else { .None }
     let req = sidecar.Request.SendPrompt(sidecar.Prompt {
         session_id: id.clone(), turn_id: turn.clone(), prompt: prompt.clone(), segments,
+        config: sidecar_wire_config(config, launch, local),
     })
     req.to_line()
 }
@@ -98,4 +134,36 @@ pub fn sidecar_response(id: str, line: str) -> Result<Option<str>, str> {
         .Error { .. } => .Err("Sidecar reported an error."),
         _ => .Ok(.None),
     }
+}
+
+test "sidecar prompt and steer forward turn effort, permissions and local profile pins" {
+    let launch = hostdb.record([("model", .Str("local-alias")), ("contextSize", .Str("128k"))])
+    let requested = hostdb.parse_json(r#"{"model":"deepseek-v4p1-flash-1214[1m]","effort":"low","approvalPolicy":"default","mode":"plan","fast":false,"env":{"SECRET":"private"}}"#)?
+    let low_line = sidecar_prompt("s-1", "check", "t-low", .Null, requested, launch, false)
+    let .Some(low_frame) = hostdb.read_json(low_line) else { assert false; return }
+    let low_cfg = low_frame.copy_at("config")
+    assert low_cfg.is_text("model", "deepseek-v4p1-flash-1214[1m]")
+    assert low_cfg.is_text("effort", "low")
+    assert low_cfg.is_text("approvalPolicy", "default")
+    assert low_cfg.is_text("mode", "plan")
+    assert low_cfg.bool_at("fast") == .Some(false)
+    assert !low_cfg.has("env")
+
+    let max_req = hostdb.parse_json(r#"{"model":"deepseek-v4p1-flash-1214[1m]","effort":"max","approvalPolicy":"bypassPermissions","fast":true}"#)?
+    let max_line = sidecar_prompt("s-1", "deep", "t-max", .Null, max_req, launch, false)
+    let .Some(max_frame) = hostdb.read_json(max_line) else { assert false; return }
+    let max_cfg = max_frame.copy_at("config")
+    assert max_cfg.is_text("effort", "max") && max_cfg.is_text("approvalPolicy", "bypassPermissions") && max_cfg.is_true("fast")
+
+    let local_line = sidecar_prompt("s-1", "local", "t-local", .Null, max_req, launch, true)
+    let .Some(local_frame) = hostdb.read_json(local_line) else { assert false; return }
+    let local_cfg = local_frame.copy_at("config")
+    assert local_cfg.is_text("model", "local-alias") && local_cfg.is_text("contextSize", "128k")
+    assert !local_cfg.has("effort") && !local_cfg.has("fast") && local_cfg.is_text("approvalPolicy", "bypassPermissions")
+
+    let steer_item = hostdb.record([("prompt", .Str("adjust"))])
+    let steer_line = sidecar_steer("rpc-1", "s-1", "t-low", steer_item, requested, launch, false)
+    let .Some(steer_frame) = hostdb.read_json(steer_line) else { assert false; return }
+    let steer_cfg = steer_frame.copy_at("config")
+    assert steer_cfg.is_text("effort", "low") && steer_cfg.is_text("mode", "plan") && steer_cfg.is_text("approvalPolicy", "default")
 }

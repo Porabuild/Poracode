@@ -67,7 +67,24 @@ def fixture():
                     tool(cross, "list_agents", {})
                     child = tool(cross, "spawn_agent", {"prompt": "work", "timeout_s": 3})
                     assert child["status"] == "completed" and child["output"] == "private delegate output", child
-                    assert len(tool(cross, "list_runs", {})) == 1
+                    fw_low = tool(cross, "spawn_agent", {
+                        "provider": "claude:fireworks-nexus",
+                        "model": "deepseek-v4p1-flash-1214[1m]",
+                        "reasoning": "low",
+                        "readOnly": True,
+                        "prompt": "low check",
+                        "timeout_s": 5,
+                    })
+                    assert fw_low["status"] == "completed" and fw_low["output"] == "sidecar:low:plan:default", fw_low
+                    fw_max = tool(cross, "spawn_agent", {
+                        "provider": "claude:fireworks-nexus",
+                        "model": "deepseek-v4p1-flash-1214[1m]",
+                        "reasoning": "max",
+                        "prompt": "max check",
+                        "timeout_s": 5,
+                    })
+                    assert fw_max["status"] == "completed" and fw_max["output"] == "sidecar:max:none:bypassPermissions", fw_max
+                    assert len(tool(cross, "list_runs", {})) == 3
                     tool(cross, "get_status", {"run_id": "unrelated"}, refused=True)
                     text = "delegation verified"
                 else:
@@ -120,7 +137,65 @@ def run(binary: Path) -> None:
         for args in (["init", "-q", "-b", "main"], ["add", "example.txt"],
                      ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]):
             subprocess.run(["git", *args], env=env, cwd=repo, check=True)
-        proc, ready = start_hostd(binary.resolve(), root, ["--acp-manifests", str(manifest)], env=env)
+        node = shutil.which("node")
+        assert node is not None, "Node is required for sidecar delegation verification."
+        sidecar_trace = home / "sidecar-trace.jsonl"
+        sidecar_entry = home / "fake-sidecar.cjs"
+        sidecar_entry.write_text(
+            f"""const fs = require("node:fs");
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+require("node:readline").createInterface({{ input: process.stdin }}).on("line", (line) => {{
+  const frame = JSON.parse(line);
+  if (frame.type === "hello") return send({{ type: "hello", protocolVersion: 6, sidecarVersion: "test" }});
+  if (frame.type === "start_session") {{
+    fs.appendFileSync({json.dumps(str(sidecar_trace))}, JSON.stringify(frame) + "\\n");
+    return send({{ type: "session_started", sessionId: frame.sessionId }});
+  }}
+  if (frame.type === "send_prompt") {{
+    fs.appendFileSync({json.dumps(str(sidecar_trace))}, JSON.stringify(frame) + "\\n");
+    const cfg = frame.config || {{}};
+    const summary = `sidecar:${{cfg.effort || "none"}}:${{cfg.mode || "none"}}:${{cfg.approvalPolicy || "none"}}`;
+    send({{ type: "runtime_event", sessionId: frame.sessionId, event: {{ type: "content.delta", itemId: "a", stream: "assistant_text", delta: summary }} }});
+    return send({{ type: "turn_completed", sessionId: frame.sessionId, turnId: frame.turnId, stopReason: "end_turn" }});
+  }}
+  if (frame.type === "end_session" || frame.type === "shutdown") process.exit(0);
+}});
+""",
+            encoding="utf-8",
+        )
+        claude_fw_dir = home / "claude-fireworks"
+        claude_fw_dir.mkdir()
+        (root / "settings.json").write_text(
+            json.dumps({
+                "$poracodeSettingsVersion": 5,
+                "agentInstances": {
+                    "fireworks-nexus": {
+                        "driver": "claude",
+                        "displayName": "Fireworks Nexus",
+                        "config": {"configDir": str(claude_fw_dir)},
+                        "environment": {
+                            "ANTHROPIC_BASE_URL": {"value": "https://fireworks.example"},
+                        },
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+        env["PORACODE_NODE_PATH"] = node
+        env["PORACODE_SIDECAR_PATH"] = str(sidecar_entry)
+        proc, ready = start_hostd(
+            binary.resolve(),
+            root,
+            [
+                "--acp-manifests",
+                str(manifest),
+                "--supervisor-executable",
+                node,
+                "--supervisor-entry",
+                str(sidecar_entry),
+            ],
+            env=env,
+        )
         try:
             client = Client(ready)
             project = client.call("/api/projects/command", {"kind": "add-existing", "path": str(repo), "name": "Demo"})["project"]
@@ -129,7 +204,8 @@ def run(binary: Path) -> None:
             with closing(client.ws()) as ws:
                 client.call(path + "/command", {
                     "kind": "start", "worktreePath": str(repo), "projectId": project["id"],
-                    "agentKind": "test-provider", "presentationMode": "gui", "config": {"model": "default", "crossagentMcp": True},
+                    "agentKind": "test-provider", "presentationMode": "gui",
+                    "config": {"model": "default", "approvalPolicy": "never", "crossagentMcp": True},
                     "disabledBuiltInMcpTools": {"app-controls": ["get_app_info"]},
                     "disabledBuiltInMcpServerIds": ["computer-use"],
                     "title": "Parent", "prompt": "verify",
@@ -139,6 +215,25 @@ def run(binary: Path) -> None:
                 assert len(rows["threads"]) == 1 and rows["threads"][0]["id"] == tid
                 client.call(path + "/close", {})
                 event_until(ws, tid, lambda e, _: e["type"] == "thread-exited")
+            frames = [json.loads(line) for line in sidecar_trace.read_text(encoding="utf-8").splitlines() if line.strip()]
+            starts = [f for f in frames if f["type"] == "start_session"]
+            prompts = [f for f in frames if f["type"] == "send_prompt"]
+            assert len(starts) == 2 and len(prompts) == 2, frames
+            for start in starts:
+                assert start["providerId"] == "claude", start
+                assert start["profileEnv"]["ANTHROPIC_BASE_URL"] == "https://fireworks.example", start
+                assert start["profileEnv"]["CLAUDE_CONFIG_DIR"] == str(claude_fw_dir), start
+            assert prompts[0]["config"] == {
+                "model": "deepseek-v4p1-flash-1214[1m]",
+                "effort": "low",
+                "mode": "plan",
+                "approvalPolicy": "default",
+            }, prompts[0]
+            assert prompts[1]["config"] == {
+                "model": "deepseek-v4p1-flash-1214[1m]",
+                "effort": "max",
+                "approvalPolicy": "bypassPermissions",
+            }, prompts[1]
         finally:
             stop_hostd(proc)
     print("Scoped control actions, child output isolation and grant ownership passed")

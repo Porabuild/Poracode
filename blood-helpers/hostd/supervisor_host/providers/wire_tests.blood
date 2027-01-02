@@ -395,7 +395,7 @@ test "steering frames remain independent from active prompt replies" {
         let .Some(request) = hostdb.read_json(line) else { assert false; return }
         assert request.is_text("method", "session/prompt") && request.copy_at("params").copy_at("_meta").copy_at("fx").is_true("steer")
         let item = hostdb.record([("prompt", .Str("next"))])
-        let .Some(command) = hostdb.read_json(sidecar_steer("rpc", "client", "turn", item)) else { assert false; return }
+        let .Some(command) = hostdb.read_json(sidecar_steer("rpc", "client", "turn", item, .Null, .Null, false)) else { assert false; return }
         assert command.is_text("turnId", "turn") && command.is_text("sessionId", "client") && command.is_text("rpcId", "rpc")
     }
 }

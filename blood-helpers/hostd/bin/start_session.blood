@@ -182,6 +182,8 @@ priv fn start_session(
             let .Some(entry) = owner.options.entry else { return .Err(failed("Sidecar entry unavailable.")) }
             cmd.args = [entry.clone()]
             if owner.options.electron { profile.env.insert("ELECTRON_RUN_AS_NODE", "1") }
+            session.local_profile = profile.local_profile
+            session.launch_settings = supervisor_host_providers.sidecar_turn_settings(config, config, false)
             session.opening = match supervisor_host_providers.profile_sidecar_open(profile, session.instance,
                 tid, config, kind, runtime_cwd, resume, distro) {
                 .Ok(open) => open,

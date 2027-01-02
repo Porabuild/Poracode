@@ -28,7 +28,8 @@ priv fn send_input(ctx: hostd_http_v3.ServerContext, mut session: Session, mut s
     let frame = if session.sidecar {
         let .Some(turn) = oscrypto.uuid() else { return .Err(failed("Turn unavailable.")) }
         session.active_turn = turn
-        supervisor_host_providers.sidecar_prompt(session.instance, data, session.active_turn, session.segments)
+        supervisor_host_providers.sidecar_prompt(session.instance, data, session.active_turn, session.segments,
+            session.before, session.launch_settings, session.local_profile)
     } else {
         let .Some(gen) = svc.active_generation(session.thread) else { return .Err(invalid("Session unavailable.")) }
         let prompt = svc.begin_prompt(session.thread, gen, data, session.segments, hostd_core.now_unix_ms())
@@ -93,7 +94,10 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
         let text = job.payload.text_at("prompt")
         if text.trim().is_empty() || text.len() > 50000 { return .Err(invalid("Invalid guidance.")) }
         let rpc = "poracode-steer-${job.id}"
-        let frame = if s.sidecar { supervisor_host_providers.sidecar_steer(rpc, s.instance, s.active_turn, job.payload) }
+        let frame = if s.sidecar {
+            supervisor_host_providers.sidecar_steer(rpc, s.instance, s.active_turn, job.payload,
+                s.before, s.launch_settings, s.local_profile)
+        }
             else { match svc.steer_frame(s.thread, rpc, text) {
                 .Ok(.Some(raw)) => raw,
                 _ => return .Err(invalid("The current runtime cannot steer an active worker.")),
@@ -247,9 +251,16 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
         _ => {
             if !s.started || (s.structured && job.procedure == "writeTerminal") { return .Err(invalid("Session not ready.")) }
             let data = job.payload.owned_at("prompt") ?? job.payload.owned_at("data") ?? job.payload.owned_at("input") ?? job.payload.owned_at("text") ?? ""
-            if job.procedure == "sendThreadInput" { s.user_item = job.payload.owned_at("userMessageItemId") ?? "" }
+            let prev_config = s.before.clone()
+            if job.procedure == "sendThreadInput" {
+                s.user_item = job.payload.owned_at("userMessageItemId") ?? ""
+                if job.payload.copy_at("config").is_object() { s.before = job.payload.copy_at("config") }
+            }
             defer { s.user_item = "" }
-            send_input(ctx, mut s, mut svc, data)?
+            if send_input(ctx, mut s, mut svc, data) is .Err(err) {
+                s.before = prev_config
+                return .Err(err)
+            }
             if s.structured && !s.delegated { let _ = publish_status(ctx, tid, "working", .None) }
         },
     }

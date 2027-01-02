@@ -19,6 +19,7 @@ pub struct LaunchProfile {
     pub relays: Vec<str> = []
     pub servers: Vec<hostdb.J> = []
     pub account: Option<Map<str, str>> = .None
+    pub local_profile: bool = false
 }
 
 priv fn profile_context_size(n: u64) -> str {
@@ -122,6 +123,7 @@ pub fn ThreadSessionService.launch_profile(svc: ThreadSessionService, root: str,
         if plan.provider_id == "claude" {
             let account = claude_profile_launch(root, id, cfg, p.env, distro.is_some())?
             if account.model is .Some(model) {
+                p.local_profile = true
                 for key in ["effort", "reasoningEffort", "fast"] { config.drop(key) }
                 config.set_text("model", model)
                 if account.context_length is .Some(n) { config.set_text("contextSize", profile_context_size(n)) }

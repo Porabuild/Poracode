@@ -33,6 +33,8 @@ priv fn settle_steer(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: 
         if outcome == .PromptRequired {
             s.pending_steer = staged
             publish_pending(ctx, s)
+        } else if staged.copy_at("config").is_object() {
+            s.before = staged.copy_at("config")
         }
         if !id.is_empty() && follow_index(s, id) is .Some(i) {
             let .Ok(_) = (try s.followups.remove(i)) else { return }
@@ -66,8 +68,12 @@ priv fn drain_follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session,
     if s.closing || s.working || s.interrupting || s.steer_ticket != 0 { return }
     let pending = !s.pending_steer.is_null()
     if !pending && (s.followups_paused || s.followups.is_empty()) { return }
-    let text = if pending { s.pending_steer.text_at("prompt") } else { s.followups[0].text_at("prompt") }
+    let item = if pending { s.pending_steer.clone() } else { s.followups[0].clone() }
+    let text = item.text_at("prompt")
+    let prev_config = s.before.clone()
+    if item.copy_at("config").is_object() { s.before = item.copy_at("config") }
     if send_input(ctx, mut s, mut svc, text) is .Err(_) {
+        s.before = prev_config
         if pending {
             restore_pending(mut s)
             publish_pending(ctx, s)
@@ -98,6 +104,7 @@ priv fn staged_item(payload: hostdb.J, id: str) -> Result<hostdb.J, hostd_reposi
         }
         item.set("segments", payload.copy_at("segments"))
     }
+    if payload.copy_at("config").is_object() { item.set("config", payload.copy_at("config")) }
     .Ok(item)
 }
 
@@ -163,7 +170,10 @@ priv fn follow_up(ctx: hostd_http_v3.ServerContext, mut s: Session, mut svc: sup
         if s.working && !s.interrupting && s.pending_steer.is_null() {
             let id = "poracode-steer-${job.id}"
             let text = item.text_at("prompt")
-            let frame: Option<str> = if s.sidecar { .Some(supervisor_host_providers.sidecar_steer(id, s.instance, s.active_turn, item)) }
+            let frame: Option<str> = if s.sidecar {
+                .Some(supervisor_host_providers.sidecar_steer(id, s.instance, s.active_turn, item,
+                    s.before, s.launch_settings, s.local_profile))
+            }
                 else { match svc.steer_frame(s.thread, id, text) {
                     .Ok(v) => v,
                     .Err(msg) => return .Err(hostd_repositories.domain_err(409, "steer_rejected", msg)),
