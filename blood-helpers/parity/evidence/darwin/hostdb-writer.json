@@ -37,6 +37,7 @@
     "blood:an object of any size follows a plain list of its members": 1,
     "blood:an object with an index shrinks, grows and copies like a small one": 1,
     "blood:an unfinished transaction rolls back, and a kept statement can be reused": 1,
+    "blood:cached statement evicts stale slot after external ALTER TABLE so subsequent calls report input fault": 1,
     "blood:a managed session accepts repeated inventories": 1,
     "blood:a managed session answers which scopes are clear": 1,
     "blood:a managed session keeps the authority rules": 1,
@@ -117,6 +118,7 @@
     "blood:the search index ignores a stale revision": 1,
     "blood:search text is NFKC in lowercase": 1,
     "blood:slices of random text agree with a list of units": 1,
+    "blood:statement cache handles eviction past 256 slots, concurrent busy overflow, DDL flush and trailing whitespace": 1,
     "blood:stored JSON reads back as it was written": 1,
     "blood:stored numbers are written as JSON.stringify writes them": 1,
     "blood:text is escaped as JSON.stringify escapes it": 1,
@@ -1655,9 +1657,9 @@
     "imports.chromium": 175,
     "transfer.staged": 34
   },
-  "source": "5e514e457e04fe6f86b592561a053c0f9069c2715f0ca36c07c5682a50f4aeb7",
-  "reference": "757bfa3d1cc7fb5579ec032c64b1e18950593227f36de6e2c708c7114cc50711",
-  "rust": "6a2301fd4ef282b29273ea2e9bd9778194de573386859373b95e4ee662784827",
-  "blood": "3b3fd96ed6413cf0b5a036955135c5c38d1690ce59ed45dfabcffaba33c24518",
-  "hostd": "b4185595e7f6f744b4a5f63abe3113629003963051dd3dd9ece68e27b9924393"
+  "source": "447c1d41a675c1c307f9c7caf329d13d6c2c647f3d688390af308d8a281b6e18",
+  "reference": "aaf395b3e422ae5b2f31d6c9f51fbf53394ee1966218a02fa2b755e58f077d69",
+  "rust": "17591d8aaca27b77563aa7e3b8d7303c4b7e4dca4e37899d34950905b2b87a67",
+  "blood": "85c0069ef8acee085dedb4a1fc17df1ba18b52279a2b9c26448f7d3bc24da735",
+  "hostd": "6675aa852b3274aacef61d17ce5095bc6467577f91b46c1a56593ecf0010c047"
 }

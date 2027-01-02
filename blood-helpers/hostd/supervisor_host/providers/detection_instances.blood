@@ -31,8 +31,24 @@ pub fn detection_registry() -> Vec<supervisor_host_core.ProviderCapabilityEntry>
 // read must not run a user-supplied command with an invented --version flag.
 pub struct DetectedInstance {
     pub kind: str
+    pub driver: str = ""
+    pub label: str = ""
     pub binary: str
+    pub config: hostdb.J = .Null
     pub status: hostdb.J
+}
+
+pub fn apply_detected_instance_overrides(mut status: hostdb.J, entry: DetectedInstance) {
+    if entry.driver == "opencode" {
+        apply_opencode_local_profile(mut status, entry.config, entry.label)
+    } else if entry.driver == "claude" {
+        let caps = status.copy_at("capabilities")
+        apply_claude_profile_capabilities(mut caps, entry.config)
+        status.set("capabilities", move caps)
+        apply_local_model_profile(mut status, entry.driver, entry.config)
+    } else if entry.driver == "codex" {
+        apply_local_model_profile(mut status, entry.driver, entry.config)
+    }
 }
 
 priv fn instance_status(kind: str, label: str, binary: str, config: hostdb.J, env: str,
@@ -52,7 +68,7 @@ priv fn instance_status(kind: str, label: str, binary: str, config: hostdb.J, en
         ("mcpScope", hostdb.tagged("gui", if mcp { "launch" } else { "none" })), ("settingDefs", hostdb.J.array())])
     let row = hostdb.record([("kind", .string(kind)), ("label", .string(label)), ("installed", .Bool(false)),
         ("envKind", .string(env)), ("authState", .string(auth)), ("capabilities", caps)])
-    DetectedInstance { kind: kind.clone(), binary: binary.clone(), status: row }
+    DetectedInstance { kind: kind.clone(), driver: "acp-generic", label: label.clone(), binary: binary.clone(), config: config.clone(), status: row }
 }
 
 priv fn instance_auth(instance: hostdb.J, cfg: hostdb.J) -> str {
@@ -88,9 +104,18 @@ pub fn detection_instances(settings: hostdb.J, manifests: Option<str>, env: str)
             let profile = detection_profile(driver)
             if binary.is_empty() { binary = spec.binaries.get_cloned(0) ?? "" }
             spec.kind = kind.clone()
-            spec.label = label
+            spec.label = label.clone()
             let status = profile.status(spec, env, auth, .None)
-            entries.push(DetectedInstance { kind, binary, status })
+            let entry = DetectedInstance {
+                kind,
+                driver: driver.clone(),
+                label,
+                binary,
+                config: cfg.clone(),
+                status,
+            }
+            apply_detected_instance_overrides(mut entry.status, entry)
+            entries.push(move entry)
         }
     }
     if manifests is .Some(raw) {
@@ -130,4 +155,92 @@ test "profile discovery does not borrow the base account's sign-in" {
     let rows = detection_instances(settings, .None, "posix")
     assert rows.len() == 1 && rows[0].kind == "codex:isolated"
     assert rows[0].status.is_text("authState", "unknown") && !rows[0].status.has("authLogoutSupported")
+}
+
+test "claude profile applies models, efforts, defaultEffort, modelEfforts, workflowModels and long context" {
+    let cfg = hostdb.parse_json(r#"{
+        "configDir": "~/claude-fw",
+        "models": [
+            {"id": "deepseek-v4p1-flash-1214[1m]", "label": "DeepSeek V4.1 Flash"},
+            {"id": "glm-4.5-air"},
+            {"id": "claude-sonnet-5", "label": "Sonnet (custom)"},
+            {"id": "deepseek-v4p1-flash-1214[1m]", "label": "Duplicate"}
+        ],
+        "efforts": ["low", "high", "max", "ultracode"],
+        "defaultEffort": "max",
+        "modelEfforts": {
+            "deepseek-v4p1-flash-1214[1m]": ["low", "high", "max", "ultracode"],
+            "claude-opus-5": ["low", "high"]
+        }
+    }"#)?
+    let instance = hostdb.record([("driver", .Str("claude")), ("displayName", .Str("Fireworks Nexus")), ("config", cfg)])
+    let settings = hostdb.record([("agentInstances", hostdb.record([("fireworks-nexus", instance)]))])
+    let rows = detection_instances(settings, .None, "posix")
+    assert rows.len() == 1 && rows[0].kind == "claude:fireworks-nexus"
+    let caps = rows[0].status.copy_at("capabilities")
+    assert caps.is_true("supportsReadOnlyOneShotWorkspace")
+    assert caps.is_text("defaultEffort", "max")
+    assert caps.copy_at("efforts").serde() == r#"["low","high","max"]"#
+    assert caps.copy_at("modelEfforts").copy_at("deepseek-v4p1-flash-1214[1m]").serde() == r#"["low","high","max"]"#
+    assert caps.copy_at("modelEfforts").copy_at("claude-opus-5").serde() == r#"["low","high"]"#
+    assert caps.copy_at("modelContextSizes").copy_at("deepseek-v4p1-flash-1214[1m]").serde() == r#"["400k","1m"]"#
+    let workflow = caps.copy_at("workflowModels").serde()
+    assert workflow.contains(r#""deepseek-v4p1-flash-1214[1m]""#)
+    assert !workflow.contains(r#""claude-opus-5""#)
+    assert workflow.contains(r#""claude-fable-5-1""#)
+    let models_json = caps.copy_at("models").serde()
+    assert models_json.contains(r#"{"id":"deepseek-v4p1-flash-1214[1m]","label":"DeepSeek V4.1 Flash"}"#)
+    assert models_json.contains(r#"{"id":"glm-4.5-air","label":"glm-4.5-air"}"#)
+    assert models_json.contains(r#"{"id":"claude-sonnet-5","label":"Sonnet (custom)"}"#)
+    assert !models_json.contains("Duplicate")
+
+    // Narrowing efforts without ultracode clears workflowModels and moves defaultEffort to first kept level.
+    let narrow_cfg = hostdb.parse_json(r#"{"configDir":"~/p","efforts":["high","max"]}"#)?
+    let narrow = detection_instances(
+        hostdb.record([("agentInstances", hostdb.record([("narrow", hostdb.record([("driver", .Str("claude")), ("displayName", .Str("Narrow")), ("config", narrow_cfg)]))]))]),
+        .None,
+        "posix"
+    )
+    let ncaps = narrow[0].status.copy_at("capabilities")
+    assert ncaps.copy_at("efforts").serde() == r#"["high","max"]"#
+    assert ncaps.is_text("defaultEffort", "high")
+    assert ncaps.copy_at("workflowModels").len() == 0
+    assert ncaps.copy_at("modelEfforts").copy_at("claude-opus-5").serde() == r#"["high","max"]"#
+
+    // Unknown effort list leaves built-in efforts and default untouched.
+    let bogus_cfg = hostdb.parse_json(r#"{"configDir":"~/p","efforts":["bogus","nope"]}"#)?
+    let bogus = detection_instances(
+        hostdb.record([("agentInstances", hostdb.record([("bogus", hostdb.record([("driver", .Str("claude")), ("displayName", .Str("Bogus")), ("config", bogus_cfg)]))]))]),
+        .None,
+        "posix"
+    )
+    let bcaps = bogus[0].status.copy_at("capabilities")
+    assert bcaps.copy_at("efforts").len() == 5 && bcaps.is_text("defaultEffort", "medium")
+}
+
+test "local opencode and claude profiles offer only their configured model and authenticate locally" {
+    let oc_cfg = hostdb.parse_json(r#"{"connection":"local","endpoint":"http://127.0.0.1:11434/v1","model":"openai/gpt-oss:20b"}"#)?
+    let oc_rows = detection_instances(
+        hostdb.record([("agentInstances", hostdb.record([("work", hostdb.record([("driver", .Str("opencode")), ("displayName", .Str("Work")), ("config", oc_cfg)]))]))]),
+        .None,
+        "posix"
+    )
+    assert oc_rows.len() == 1 && oc_rows[0].status.is_text("authState", "authenticated")
+    assert !oc_rows[0].status.has("loginCommand")
+    let oc_caps = oc_rows[0].status.copy_at("capabilities")
+    assert oc_caps.copy_at("models").serde() == r#"[{"id":"poracode-profile/openai/gpt-oss:20b","label":"openai/gpt-oss:20b"}]"#
+    assert oc_caps.copy_at("efforts").len() == 0 && !oc_caps.has("defaultEffort")
+    assert oc_caps.copy_at("subProviders").serde() == r#"[{"id":"poracode-profile","label":"Work"}]"#
+
+    let cl_cfg = hostdb.parse_json(r#"{"local":{"endpoint":"http://127.0.0.1:8080","model":"qwen3-coder"}}"#)?
+    let cl_rows = detection_instances(
+        hostdb.record([("agentInstances", hostdb.record([("local-cl", hostdb.record([("driver", .Str("claude")), ("displayName", .Str("Local Claude")), ("config", cl_cfg)]))]))]),
+        .None,
+        "posix"
+    )
+    assert cl_rows.len() == 1 && cl_rows[0].status.is_text("authState", "authenticated")
+    assert !cl_rows[0].status.has("loginCommand")
+    let cl_caps = cl_rows[0].status.copy_at("capabilities")
+    assert cl_caps.copy_at("models").serde() == r#"[{"id":"qwen3-coder","label":"qwen3-coder"}]"#
+    assert cl_caps.copy_at("efforts").len() == 0 && !cl_caps.has("defaultEffort") && !cl_caps.has("workflowModels")
 }

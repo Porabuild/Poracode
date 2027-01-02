@@ -24,6 +24,7 @@ typedef struct {
     uint64_t hash;
     uint64_t used;
     int busy;
+    int stale;
     Query q;
 } CacheSlot;
 struct Store {
@@ -63,6 +64,7 @@ static void flush_idle_cache(Store *s) {
             s->kept[i].size = 0;
             s->kept[i].hash = 0;
             s->kept[i].used = 0;
+            s->kept[i].stale = 0;
             dropped = 1;
         }
     }
@@ -264,6 +266,7 @@ int64_t pc_sq_prepare(Store *s, const uint8_t *sql, size_t size, uint8_t keep, i
                 s->kept[victim].size = size;
                 s->kept[victim].hash = hash;
                 s->kept[victim].busy = 1;
+                s->kept[victim].stale = 0;
                 s->kept[victim].used = ++s->clock;
                 s->kept[victim].q.store = s;
                 s->kept[victim].q.stmt = stmt;
@@ -291,9 +294,24 @@ void pc_sq_end(Query *q) {
         sqlite3_finalize(q->stmt);
         free(q);
     } else {
-        sqlite3_reset(q->stmt);
-        sqlite3_clear_bindings(q->stmt);
-        q->store->kept[q->slot].busy = 0;
+        Store *s = q->store;
+        CacheSlot *slot = &s->kept[q->slot];
+        if (slot->stale) {
+            sqlite3_finalize(slot->stmt);
+            free(slot->sql);
+            slot->stmt = NULL;
+            slot->sql = NULL;
+            slot->size = 0;
+            slot->hash = 0;
+            slot->used = 0;
+            slot->busy = 0;
+            slot->stale = 0;
+            ht_rebuild(s);
+        } else {
+            sqlite3_reset(q->stmt);
+            sqlite3_clear_bindings(q->stmt);
+            slot->busy = 0;
+        }
     }
 }
 
@@ -310,7 +328,13 @@ int32_t pc_sq_bind_blob(Query *q, int32_t i, const uint8_t *data, size_t n) {
 }
 int32_t pc_sq_step(Query *q) {
     int rc = sqlite3_step(q->stmt);
-    return rc == SQLITE_ROW || rc == SQLITE_DONE ? rc : fail(q->store->db, rc, -1);
+    if (rc == SQLITE_ROW || rc == SQLITE_DONE) return rc;
+    // Evict a cached statement after SQLITE_ERROR (e.g. schema drift from another
+    // connection) so subsequent calls recompile and surface prepare-time offsets.
+    if (q->slot >= 0 && (rc & 255) == SQLITE_ERROR) {
+        q->store->kept[q->slot].stale = 1;
+    }
+    return fail(q->store->db, rc, -1);
 }
 int32_t pc_sq_width(Query *q) { return sqlite3_column_count(q->stmt); }
 int32_t pc_sq_kind(Query *q, int32_t i) { return sqlite3_column_type(q->stmt, i); }

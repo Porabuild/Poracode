@@ -99,9 +99,9 @@
     "upstream.watch_integration.removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage": 1,
     "upstream.watch_integration.replacement_and_eof_drop_pending_notifications_and_handles": 1
   },
-  "source": "d5f967bfdcc342a7c32ef549b847066a6b985287930d81ed6ab4bc0a3638eebc",
-  "reference": "5dc4af3d36fe2c6d9a8ffdbcc1f631bf6bb4e03869d831af52e0e208d1e94f80",
-  "rust": "5b3081a992defd4d698147a7d595537bbd552bf960dc3f8b9faf23bf49fac893",
-  "blood": "7c493ceb91ec2a7ef8e9ad16cd34a350c4f20d37af6516846057c70b81d50e53",
-  "hostd": "b4185595e7f6f744b4a5f63abe3113629003963051dd3dd9ece68e27b9924393"
+  "source": "5bc02f1b1987438f44a101d9d5d99c8fe8b2b25a3bc790ce175748345044c231",
+  "reference": "a3a3cc9a8e4ad199647da3919a55f85ab90194b500b92f9ea21916f6ee07562a",
+  "rust": "10082d7852a6872fff39dc597ab7eeb363059210900079984f63a13810c85233",
+  "blood": "5c8c04da8e266e3abe876b85bbbc69b93e9d3574e9c7614540d0a7f81e4bc9ac",
+  "hostd": "6675aa852b3274aacef61d17ce5095bc6467577f91b46c1a56593ecf0010c047"
 }
