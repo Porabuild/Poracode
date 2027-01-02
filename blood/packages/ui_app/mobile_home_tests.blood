@@ -758,6 +758,46 @@ test "shared New thread button renders labelled and icon controls when inline an
     assert h.model.model.page == .Draft
 }
 
+priv fn mht_secondary_click(mut h: poraui.scene.Harness<NewThreadTestApp, Msg>, path: str) {
+    let .Some(box) = h.find(path) else { assert false; return }
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let event = ui.engine.HostEvent {
+            kind, mods: 1u32 << ui.engine.BUTTON_SHIFT, t_ns: 1
+            a: ((box.x + box.w * 0.5) * 16.0).to_i32(), b: ((box.y + box.h * 0.5) * 16.0).to_i32()
+        }
+        assert ui.engine.dispatch_host_event(event, mut h.scene, mut h.model)
+    }
+    h.redraw()
+}
+
+test "shared New thread controls open their menu on right click without a second button" {
+    for inline in [false, true] {
+        let app = provide { std.sys.Host } { mht_new_thread_app(inline)? }
+        let h = poraui.scene.Harness.open<NewThreadTestApp, Msg>(move app, 390.0, 844.0, true)
+        h.redraw()
+        let controls: Vec<str> = if inline { ["surface/test/new/full", "surface/test/new/icon"] } else { ["surface/test/new"] }
+        for control in controls {
+            h.model.model.mobile_new_thread_menu = false
+            h.redraw()
+            let _ = h.settle(200)
+            h.redraw()
+            // The web mirror makes one DOM button per clickable node, so a second
+            // one would sit unnamed over the real button.
+            let projected = ui.engine.Projected.new(64u64)
+            h.scene.project_controls(mut projected)
+            let clickable = 0u64
+            for hit in projected.hits {
+                if hit.kind is .Button && h.scene.a11y.node(hit.id).is_some() { clickable += 1u64 }
+            }
+            assert clickable == controls.len()
+            assert h.speak("$control/action").contains("button")
+            mht_secondary_click(mut h, "$control/action")
+            assert h.model.model.mobile_new_thread_menu
+        }
+        assert h.model.presses == 0
+    }
+}
+
 test "shared New thread context menu keeps Open as Panel and flat project items" {
     let app = provide { std.sys.Host } { mht_new_thread_app(true)? }
     let h = poraui.scene.Harness.open<NewThreadTestApp, Msg>(move app, 390.0, 844.0, true)

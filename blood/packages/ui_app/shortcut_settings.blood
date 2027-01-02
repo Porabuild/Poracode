@@ -242,7 +242,7 @@ pub fn Model.shortcut_settings_leave(mut s: Model) {
     s.shortcut_settings.all_rows.clear()
 }
 
-priv fn Model.shortcut_settings_stop_recording(mut s: Model) {
+fn Model.shortcut_settings_stop_recording(mut s: Model) {
     if s.shortcut_settings.recording.is_some() {
         s.shortcut_settings.recording = .None
         s.keys.capturing = false

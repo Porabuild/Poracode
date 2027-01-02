@@ -523,11 +523,16 @@ export function bridge(exports, handle, guard, reserve) {
     displayScale(scale) {
       return guard(() => exports.poracode_display_scale(handle, scale));
     },
-    appearance(dark, wrap, fontSize, coarse, hover) {
+    appearance(dark, wrap, fontSize, coarse, hover, reducedMotion) {
       return guard(() =>
         exports.poracode_appearance(
           handle,
-          (dark ? 1 : 0) | (wrap ? 2 : 0) | (coarse ? 4 : 0) | (hover ? 8 : 0) | (fontSize << 8),
+          (dark ? 1 : 0) |
+            (wrap ? 2 : 0) |
+            (coarse ? 4 : 0) |
+            (hover ? 8 : 0) |
+            (reducedMotion ? 16 : 0) |
+            (fontSize << 8),
         ),
       );
     },
@@ -1225,14 +1230,25 @@ export async function transport(port, redraw, options) {
     if (port.displayScale(scale)) redraw();
   }
   const hover = matchMedia("(hover: hover)");
+  // UPSTREAM(blood/reduced-motion-host): forward the media query and its changes to the surface.
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  function applyAppearance() {
+    const { dark, wrap, fontSize } = options.appearance();
+    return port.appearance(
+      dark,
+      wrap,
+      fontSize,
+      pointer.matches,
+      hover.matches,
+      reducedMotion.matches,
+    );
+  }
   function appearance() {
     if (closed) return;
-    const { dark, wrap, fontSize } = options.appearance();
-    const changed = port.appearance(dark, wrap, fontSize, pointer.matches, hover.matches);
+    const changed = applyAppearance();
     if (applyTheme(port, ink, measures) || changed) redraw();
   }
-  const initial = options.appearance();
-  port.appearance(initial.dark, initial.wrap, initial.fontSize, pointer.matches, hover.matches);
+  applyAppearance();
   let languageRequest = 0;
   async function loadLanguage(locale) {
     const n = ++languageRequest;
@@ -1367,6 +1383,7 @@ export async function transport(port, redraw, options) {
   refreshScale();
   pointer.addEventListener("change", appearance);
   hover.addEventListener("change", appearance);
+  reducedMotion.addEventListener("change", appearance);
   document.addEventListener("visibilitychange", visibility);
   window.addEventListener("keydown", keydown, true);
   window.addEventListener("paste", paste);
@@ -1489,6 +1506,7 @@ export async function transport(port, redraw, options) {
       density?.removeEventListener("change", refreshScale);
       pointer.removeEventListener("change", appearance);
       hover.removeEventListener("change", appearance);
+      reducedMotion.removeEventListener("change", appearance);
       settings.close();
       fonts.close();
       measures.close();

@@ -340,6 +340,7 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
             if reading_notes || jobs.try_send(.Releases).is_ok() { reading_notes=true; model.releases.reload=false }
         }
         if !dry && tray_tick(mut tray,mut model,mut sh,hotkeys.accelerator,std.sys.Clock.now()/1000000) {
+            desktop_prefer_motion(mut scene,mut quick.scene,model.reduced_motion)
             scene.invalidate()
             quick.scene.invalidate()
         }

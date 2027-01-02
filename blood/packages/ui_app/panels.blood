@@ -102,6 +102,13 @@ fn app_popover(s:Model,mut v:ui.View<Msg>,key:str,t:poraui.theme.Theme,spec:pora
     let detached=detached_popover_shadow(s,mut v,key,spec,ft.capped(ft.radius*3.0))
     let popup=poraui.Popover {elevation:popover_elevation(s,detached),..spec}
     poraui.popover(mut v,key,ft,popup,move dismiss,body)
+    // UPSTREAM(bloodheroui/popover-exit-fade): React menus unmount at once, so only the entrance animates.
+    if v.decl.find(v.scope_id().child(key)) is .Some(index) {
+        let i=index.to_u64()
+        let style=v.decl.styles[v.decl.style[i].to_u64()]
+        style.fade_exit=false
+        v.decl.style[i]=v.decl.intern_style(index,style)
+    }
 }
 
 fn app_hover_card(s:Model,mut v:ui.View<Msg>,key:str,t:poraui.theme.Theme,spec:poraui.Popover,

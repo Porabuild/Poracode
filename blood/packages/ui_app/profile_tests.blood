@@ -153,6 +153,9 @@ test "profile harness desktop: skeletons, progressive tokens, navigation, device
     assert h.speak("surface/settings/detail/page/profile/body/content/costs/unavailable/message").contains("Cost history is unavailable")
     assert h.click("surface/settings/sidebar/back/action")
     h.redraw()
+    // The closed page fades out over the workspace first.
+    let _=h.settle(60)
+    h.redraw()
     assert !h.model.profile.open && h.find("surface/settings/detail/page/profile").is_none()
 }
 
@@ -211,6 +214,8 @@ test "profile harness compact phone and narrow desktop retain bounds, error retr
             }
             assert h.click(if small {"surface/settings/detail/header/back/nav/action"} else {"surface/settings/sidebar/back/action"})
             h.redraw()
+            // The section releases once the closing page has faded.
+            for _ in 0..20 {let _=h.frame(16000000)}
             assert !h.model.profile.open
         }
     }
@@ -287,5 +292,6 @@ test "profile harness costs tab: totals, categories, breakdown, model dialog, in
     assert h.speak("surface/settings/detail/page/profile/body/content/costs/pricing/body/entry/#0/name").contains("Declared Model 6")
     h.model.options_action(.Close)
     h.redraw()
+    h.model.finish_settings_close()
     assert !h.model.profile.open
 }

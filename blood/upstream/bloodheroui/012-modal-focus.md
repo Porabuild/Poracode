@@ -20,10 +20,11 @@ Expose a panel option that admits initial focus immediately and preserves the ba
 
 <!-- sites -->
 
+- [`packages/ui_app/command_palette.blood`](../../packages/ui_app/command_palette.blood) — the modal's own entrance is off, so the palette times one.
 - [`packages/ui_app/modals.blood`](../../packages/ui_app/modals.blood) — the fading layer rejects field focus on the opening frame.
 
 <!-- /sites -->
 
 ## Cleanup and verification
 
-Remove the layer style change when the panel supports immediate focus. Run the command palette tests for opening, typing and Escape on desktop and compact surfaces.
+Remove the layer style change and the palette's own entrance timing when the panel supports immediate focus. Run the command palette tests for opening, typing and Escape on desktop and compact surfaces.

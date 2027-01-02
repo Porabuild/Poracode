@@ -6,6 +6,7 @@ static CFMessagePortRef focusPort;
 static CFRunLoopSourceRef focusSource;
 static uint32_t appearance;
 static BOOL appearanceDirty;
+static BOOL reducedMotion;
 static NSArray<NSAppearanceName> *names;
 
 static __weak NSWindow *primary;
@@ -31,6 +32,12 @@ static IOPMAssertionID assertions[2];
         return;
     }
     [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+}
+// UPSTREAM(blood/reduced-motion-host): observe the macOS accessibility setting.
+- (void)readMotion:(NSNotification *)note {
+    (void)note;
+    reducedMotion=NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    theme_changed();
 }
 - (void)openURL:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
     NSString *url = [event paramDescriptorForKeyword:keyDirectObject].stringValue;
@@ -121,6 +128,9 @@ static void platform_start(void) {
         names=@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua];
         target=[PCDesktopTarget new];
         [NSApp addObserver:target forKeyPath:@"effectiveAppearance" options:0 context:&appearance];
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:target selector:@selector(readMotion:)
+            name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+        [target readMotion:nil];
         if (!standalone) return;
         listenForFocus();
         [NSAppleEventManager.sharedAppleEventManager setEventHandler:target
@@ -149,7 +159,7 @@ uint32_t pc_tray_poll(void) {
             appearanceDirty=NO;
         }
     }
-    return appearance | (statusItem.visible ? 4u : 0u);
+    return appearance | (statusItem.visible ? 4u : 0u) | (reducedMotion ? 16u : 0u);
 }
 void pc_tray_begin(uint32_t generation) {
     building=[NSMenu new];
@@ -227,6 +237,7 @@ uint32_t pc_tray_login(uint32_t enabled) {
 static void platform_stop(void) {
     @autoreleasepool {
         [NSApp removeObserver:target forKeyPath:@"effectiveAppearance" context:&appearance];
+        [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:target];
         if (standalone) [NSAppleEventManager.sharedAppleEventManager removeEventHandlerForEventClass:kInternetEventClass andEventID:kAEGetURL];
         if (statusItem) [NSStatusBar.systemStatusBar removeStatusItem:statusItem];
         if (focusSource) {

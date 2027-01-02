@@ -7,7 +7,7 @@
 #include <wchar.h>
 
 static HWND mainWindow;
-static unsigned appearance;
+static unsigned appearance,motion;
 uint32_t pc_tray_initial(void);
 static NOTIFYICONDATAW ni;
 static UINT restartMsg,focusMsg;
@@ -43,6 +43,11 @@ static int dark(const WCHAR *name) {
     RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
         name,RRF_RT_REG_DWORD,NULL,&value,&size);
     return !value;
+}
+// UPSTREAM(blood/reduced-motion-host): read the Windows client-area animation setting.
+static unsigned reducedMotion(void) {
+    BOOL animate=TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animate,0) && !animate ? 16u : 0u;
 }
 static HICON shellIcon(void) {
     WCHAR path[32768];
@@ -119,6 +124,7 @@ static LRESULT CALLBACK messages(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR
     (void)id;(void)data;
     if (msg==WM_SETTINGCHANGE || msg==WM_THEMECHANGED) {
         appearance=pc_tray_initial();
+        motion=reducedMotion();
         if (standalone) installIcon();
         theme_changed();
     }
@@ -145,6 +151,7 @@ void pc_tray_restore(void) {
 }
 static void platform_start(void) {
     appearance=pc_tray_initial();
+    motion=reducedMotion();
     struct WindowSearch search={GetCurrentProcessId(),NULL};
     EnumWindows(findWindow,(LPARAM)&search);
     mainWindow=search.found;
@@ -164,7 +171,7 @@ static void platform_start(void) {
     }
 }
 uint32_t pc_tray_poll(void) {
-    return appearance | (added && activeMenu ? 4u : 0u);
+    return appearance | (added && activeMenu ? 4u : 0u) | motion;
 }
 void pc_tray_begin(uint32_t gen) {
     building=CreatePopupMenu(); moreMenu=NULL; generation=gen; nextRow=0;

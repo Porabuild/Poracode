@@ -27,31 +27,56 @@ static struct {
 static Bus *session,*system_bus;
 static void session_changed(void);
 static unsigned theme;
+// UPSTREAM(blood/reduced-motion-host): read the Linux appearance portal, then GNOME.
+// The portal's reduced-motion key wins; older desktops only have GNOME's
+// enable-animations. -1 means the key was never read.
+static int portal_motion=-1,gnome_animations=-1;
 static int inhibitors[2]={-1,-1};
 static uint32_t cookie;
 #define PORTAL "org.freedesktop.portal.Desktop","/org/freedesktop/portal/desktop","org.freedesktop.portal.Settings"
 #define SAVER "org.freedesktop.ScreenSaver","/org/freedesktop/ScreenSaver","org.freedesktop.ScreenSaver"
 #define APPEARANCE "org.freedesktop.appearance"
 #define SCHEME "color-scheme"
+#define MOTION "reduced-motion"
+#define GNOME "org.gnome.desktop.interface"
+#define ANIMATIONS "enable-animations"
 
-static void read_theme(Message *m) {
-    // Read returns v(v(u)), SettingChanged returns v(u).
-    unsigned value=0;
+// Read returns v(v(x)), SettingChanged returns v(x).
+static int read_setting(Message *m,const char *type,void *value) {
     for (int i=0;i<2;i++) {
-        if (bus.message_enter_container(m,'v',NULL)<=0) return;
-        if (bus.message_read(m,"u",&value)>0) {
-            theme=value==1 ? 2 : 1;
-            return;
-        }
+        if (bus.message_enter_container(m,'v',NULL)<=0) return 0;
+        if (bus.message_read(m,type,value)>0) return 1;
     }
+    return 0;
+}
+static int apply_setting(Message *m,const char *group,const char *name) {
+    unsigned value=0;
+    int flag=0;
+    if (!strcmp(group,APPEARANCE) && !strcmp(name,SCHEME)) {
+        if (!read_setting(m,"u",&value)) return 0;
+        theme=value==1 ? 2 : 1;
+    } else if (!strcmp(group,APPEARANCE) && !strcmp(name,MOTION)) {
+        if (!read_setting(m,"u",&value)) return 0;
+        portal_motion=value==1;
+    } else if (!strcmp(group,GNOME) && !strcmp(name,ANIMATIONS)) {
+        if (!read_setting(m,"b",&flag)) return 0;
+        gnome_animations=flag!=0;
+    } else return 0;
+    return 1;
+}
+static unsigned motion_flag(void) {
+    return (portal_motion>=0 ? portal_motion==1 : gnome_animations==0) ? 16u : 0u;
 }
 static int changed(Message *msg,void *data,void *error) {
     (void)data;(void)error;
     const char *group=NULL,*name=NULL;
-    if (bus.message_read(msg,"ss",&group,&name)>0 && !strcmp(group,APPEARANCE) && !strcmp(name,SCHEME)) {
-        read_theme(msg);theme_changed();
-    }
+    if (bus.message_read(msg,"ss",&group,&name)>0 && apply_setting(msg,group,name)) theme_changed();
     return 0;
+}
+static void read_portal(const char *group,const char *name) {
+    Message *reply=NULL;
+    if (bus.call_method(session,PORTAL,"Read",NULL,&reply,"ss",group,name)>=0) apply_setting(reply,group,name);
+    bus.message_unref(reply);
 }
 static void bus_start(void) {
     if (!bus.open_user) {
@@ -72,9 +97,9 @@ static void bus_start(void) {
     if (session || bus.open_user(&session)<0) return;
     bus.set_method_call_timeout(session,300000);
     bus.match_signal(session,NULL,PORTAL,"SettingChanged",changed,NULL);
-    Message *reply=NULL;
-    if (bus.call_method(session,PORTAL,"Read",NULL,&reply,"ss",APPEARANCE,SCHEME)>=0) read_theme(reply);
-    bus.message_unref(reply);
+    read_portal(APPEARANCE,SCHEME);
+    read_portal(APPEARANCE,MOTION);
+    read_portal(GNOME,ANIMATIONS);
 }
 void pc_tray_badge(uint32_t count,uint32_t alert) {
     if (!session) return;
@@ -121,4 +146,5 @@ static void bus_stop(void) {
     if (session) session=bus.flush_close_unref(session);
     if (system_bus) system_bus=bus.flush_close_unref(system_bus);
     cookie=theme=0;
+    portal_motion=gnome_animations=-1;
 }

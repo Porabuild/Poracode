@@ -1,5 +1,7 @@
 namespace ui_app
 
+/// Attach to the button itself: on a closed wrapper it would add a second,
+/// unnamed button over the same rectangle.
 priv fn new_thread_context_input(mut v: ui.View<Msg>) {
     v.on_input { move event =>
         if event.kind is .Down { button, .. } && button == .Right {
@@ -20,17 +22,18 @@ pub fn new_thread_button(s: Model, mut v: ui.View<Msg>, inline: bool, value: str
         v.row("new", ui.Box { h: .Fixed(44.0), align: .Center, gap: 4.0 }) { mut v =>
             action(mut v, "full", s.catalog.text("New thread"), s.catalog.text("New thread"), t, ActionStyle {
                 icon: .Some(.Plus), height: 40.0, size: 12.0, inset: 8.0, active: active,
+                new_thread_context: true,
             }, .NewThread)
             action(mut v, "icon", s.catalog.text("New thread"), "", t, ActionStyle {
                 icon: .Some(.Plus), height: 40.0, width: 40.0, inset: 0.0, center: true, label: false, active: active,
+                new_thread_context: true,
             }, .NewThread)
-            new_thread_context_input(mut v)
         }
     } else {
         action(mut v, "new", s.catalog.text("New thread"), value, t, ActionStyle {
             height: 40.0, size: 14.0, icon: .Some(.Plus), inset: 9.0, active: active,
+            new_thread_context: true,
         }, .NewThread)
-        new_thread_context_input(mut v)
     }
 }
 

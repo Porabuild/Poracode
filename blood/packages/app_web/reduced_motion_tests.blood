@@ -1,0 +1,24 @@
+namespace app_web
+
+priv fn reduced_in(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { assert false; return false }
+    let reduced = s.model.reduced_motion
+    std.hot.box_put<State>(handle, move s)
+    reduced
+}
+
+test "app_web keeps the browser's reduced-motion preference across configure and follows its changes" {
+    let size = 14u32 << 8u32
+    for initial in [false, true] {
+        let handle = open_surface(1280.0, 800.0, initial)
+        assert reduced_in(handle) == initial
+        let seed = "0123456789abcdef0123456789abcdef"
+        assert configure(handle, 1u32 | 2u32, std.bytes.of_str(seed).view_of())
+        assert reduced_in(handle) == initial
+        for reduced in [!initial, initial] {
+            assert appearance(handle, size | (if reduced { 16u32 } else { 0u32 }))
+            assert reduced_in(handle) == reduced
+        }
+        assert close_surface(handle)
+    }
+}

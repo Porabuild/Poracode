@@ -8,6 +8,8 @@ pub enum Msg {
     OpenNotice {id:u64}
     HoldButton {owner:ui.Id}
     LockedDialog
+    /// The close fade ended, so the hidden Settings section can release its data.
+    SettingsClosed(u64)
     QueryField {field:QueryField,edit:SearchChange}
     CommitArea {owner:ui.Id}
     ScriptEdit {id:ui.Id,change:ui.FieldChange}
@@ -200,6 +202,11 @@ pub struct Model {
     pub theme: poraui.theme.Theme
     pub code_wrap: bool = false
     pub coarse_pointer: bool = false
+    /// The OS or browser asks for reduced motion; see `set_reduced_motion`.
+    pub reduced_motion: bool = false
+    /// Settings is closed but its section still feeds the fading page.
+    pub settings_closing: bool = false
+    pub settings_closes: u64 = 0
     pub hover_capable:bool=false
     pub hovered_answer:ui.Id=ui.Id.none()
     pub workspace_phone:bool=false

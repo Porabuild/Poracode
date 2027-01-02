@@ -205,18 +205,40 @@ priv fn sidebar_footer_edge(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme
     }
 }
 
-pub fn rail(s: Model, mut v: ui.View<Msg>) {
-    let width = sidebar_width(v.width(), s.sidebar)
-    if width == RAIL_WIDTH { slim_rail(s, mut v); return }
+/// The docked sidebar slides between its two widths, like the React shell.
+pub fn sidebar_motion(mut v: ui.View<Msg>, target: f32) -> f32 {
+    v.spring("sidebar-w", target, motion.SWIFT)
+}
+
+/// `width` comes from `sidebar_motion`, so it may be between the resting widths.
+pub fn rail(s: Model, mut v: ui.View<Msg>, width: f32) {
+    if width <= RAIL_WIDTH + 0.5 { slim_rail(s, mut v); return }
     expanded_sidebar(s,mut v,width,false)
+}
+
+/// Lays each direct child of `key` out at `width`, even when the box is narrower.
+priv fn pin_children_width(mut v: ui.View<Msg>, key: str, width: f32) {
+    let .Some(node) = v.decl.find(v.scope_id().child(key)) else { return }
+    let end = v.decl.end[node.to_u64()].to_u64()
+    let child = node.to_u64() + 1
+    while child < end {
+        v.decl.min_w[child] = width
+        child = v.decl.end[child].to_u64()
+    }
 }
 
 /// Both desktop widths use the same commands and project rows when the
 /// sidebar is expanded. The overlay has a separate dismiss action.
 fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
     let t = page_theme(s)
+    // Mid-slide the column is narrower than its content. Lay the content out at
+    // full width and clip it, so rows never reflow while the sidebar moves.
+    let sliding = !floating && width < SIDE_WIDTH - 0.5
+    let layout = if sliding { SIDE_WIDTH } else { width }
+    let style = sidebar_style(s, floating)
+    style.clip_children = sliding
     v.col("sidebar", ui.Box {
-        w: .Fixed(width), h: .Fill, style: v.style(sidebar_style(s, floating)),
+        w: .Fixed(width), h: .Fill, style: v.style(style),
         pad: ui.Insets { left:SIDE_PAD, right:SIDE_PAD+SIDE_EDGE, bottom:SIDE_PAD }
     }) { mut v =>
         let web = s.surface != .Desktop
@@ -225,7 +247,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         // Include the native update slot when measuring the expanded wordmark.
         let count=3.0f32+(if browser {1.0} else {0.0})+(if web {0.0} else {2.0})
         let title_width=s.appearance_ui.css.view().metrics.chrome_wordmark_width
-        let (header,title_space)=sidebar_header(s,width,count)
+        let (header,title_space)=sidebar_header(s,layout,count)
         v.row("actions",header) {mut v=>
             // The native toolbar must still fit a channel suffix beside
             // the wordmark. Reserve one control slot for that label.
@@ -287,14 +309,14 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         let actions=chrome_row_theme(s,t,true)
         let short=v.height()<500.0
         if short || s.workspaces_ui.footer_compact {
-            compact_footer(s,mut v,width-17.0,short,floating)
+            compact_footer(s,mut v,layout-17.0,short,floating)
             return
         }
         workspace_switcher(s, mut v, false)
         if s.workspaces.filter.names.len()>1 {v.spacer("workspace-gap",.Hug,.Fixed(margin))}
         let updating=s.surface==.Desktop && s.updates.visible()
         if updating {
-            sidebar_update(s,mut v,t,false,width-32.0)
+            sidebar_update(s,mut v,t,false,layout-32.0)
             v.spacer("update-gap",.Hug,.Fixed(margin))
         }
         let room=std.f32.max(1.0,std.f32.floor((v.height()-(if updating {377.0} else {341.0}))/36.0)).to_u64()
@@ -323,6 +345,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
             rail_button(s,mut v,"collapse",.CollapseFooter,t,.Workspaces(.ToggleFooter))
         }
     }
+    if sliding { pin_children_width(mut v, "sidebar", layout - SIDE_PAD - SIDE_PAD - SIDE_EDGE) }
 }
 
 /// A short expanded sidebar has a horizontal footer. The standalone

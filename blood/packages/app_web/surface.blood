@@ -20,8 +20,12 @@ priv fn relayout(mut s: State, now_ns:u64) -> ui.web.FrameHeader {
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     let surface = ui.web.Surface.open<ui_app.Msg>(width, height, reduced)
     surface.win.escape_keeps_pointer_focus=true
+    // UPSTREAM(blood/reduced-motion-fades): snap every channel, because ui.web maps the preference to .Reduced.
+    // `.Reduced` still fades and ghosts exits, and React runs no transitions at all.
+    if reduced { surface.win.prefer(.Instant) }
     poraui.scene.reserve_motion(mut surface.win)
     let model=ui_app.new(.Browser,true)
+    model.set_reduced_motion(reduced)
     model.mount_browser()
     let _=model.theme_viewport(width)
     model.mobile_history_activate(ui_app.compact(model.surface,width))

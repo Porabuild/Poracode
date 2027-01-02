@@ -188,7 +188,8 @@ pub fn Connection.model_config_label(s: Connection, catalog: Catalog, agent_kind
 }
 
 pub fn exp_effort_label(catalog: Catalog, effort: str) -> str {
-    match effort {
+    let level = protocol.effort_canonical(effort)
+    match level {
         "low" => catalog.text("Low").to_owned()
         "medium" => catalog.text("Medium").to_owned()
         "high" => catalog.text("High").to_owned()

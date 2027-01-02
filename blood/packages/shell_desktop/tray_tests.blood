@@ -104,6 +104,53 @@ test "desktop tray live system appearance respects explicit choices" {
     assert !desktop_theme(mut m,2) && !m.theme.is_dark() && m.appearance_ui.system_dark
 }
 
+@derive(Copy)
+struct MotionProbe { target:f32=20.0 }
+
+impl ui.App<ui_app.Msg> for MotionProbe {
+    fn draw(s:MotionProbe,mut v:ui.View<ui_app.Msg>) {
+        v.col("root",ui.Box {h:.Fill}) {mut v=>
+            let width=ui_app.sidebar_motion(mut v,s.target)
+            v.col("slide",ui.Box {w:.Fixed(width),h:.Fixed(10.0)}) {mut _v=>}
+        }
+    }
+    fn on(mut _s:MotionProbe,_msg:ui_app.Msg,mut _cmds:ui.Cmds<ui_app.Msg>) {}
+}
+
+// Reports whether a retargeted spring lands within its first frame.
+priv fn motion_probe_snaps(mut h:poraui.scene.Harness<MotionProbe,ui_app.Msg>,target:f32) -> bool {
+    h.model.target=target
+    h.redraw()
+    h.frame(16000000)
+    let .Some(box)=h.find("root/slide") else {assert false;return false}
+    let snapped=box.w==target
+    let _=h.settle(200)
+    snapped
+}
+
+test "desktop tray reduced motion flag updates the model as the OS setting changes" {
+    let m=ui_app.new(.Desktop,true)
+    // Theme, tray and shortcut bits never count as the motion setting.
+    assert !desktop_motion(mut m,1|2|4|8) && !m.reduced_motion
+    assert desktop_motion(mut m,2|16) && m.reduced_motion && m.image_viewer.motion.reduced_motion
+    assert !desktop_motion(mut m,1|16) && m.reduced_motion
+    assert desktop_motion(mut m,1) && !m.reduced_motion && !m.image_viewer.motion.reduced_motion
+}
+
+test "desktop tray motion preference reaches the main and Quick Composer windows live" {
+    let window=poraui.scene.Harness.open<MotionProbe,ui_app.Msg>(MotionProbe {},320.0,200.0,true)
+    let quick=poraui.scene.Harness.open<MotionProbe,ui_app.Msg>(MotionProbe {},320.0,200.0,true)
+    window.redraw()
+    quick.redraw()
+    let target:f32=200.0
+    for reduced in [false,true,false] {
+        desktop_prefer_motion(mut window.scene,mut quick.scene,reduced)
+        assert motion_probe_snaps(mut window,target)==reduced
+        assert motion_probe_snaps(mut quick,target)==reduced
+        target=if target==200.0 {20.0} else {200.0}
+    }
+}
+
 test "desktop tray private policy toggles two independent sleep assertions and login is idempotent" {
     let p=desktop_policy(r#"{"launchAtStartup":true,"startMinimized":true,"closeToTray":false,"preventSleepWhen":["working"],"preventScreenLockWhen":["computer-use"]}"#)
     assert !p.close_to_tray && p.minimized && p.login==.Some(true)

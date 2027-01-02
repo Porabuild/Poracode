@@ -1,7 +1,9 @@
 namespace ui_app
 
 pub fn effort_name(s: Model, value: str) -> view str from { s, value } {
-    match value {
+    // Providers spell levels differently (`xHigh`, `extra-high`).
+    let level = protocol.effort_canonical(value)
+    match level {
         "low" => s.catalog.text("Low")
         "medium" => s.catalog.text("Medium")
         "high" => s.catalog.text("High")

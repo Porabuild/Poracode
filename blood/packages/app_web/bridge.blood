@@ -13,7 +13,9 @@ pub fn configure(handle: u64, flags: u32, bytes: [u8]) -> bool {
     let sidebar = (flags & 2u32) != 0
     let platform = if (flags & 4u32) != 0 { "darwin" } else if (flags & 8u32) != 0 { "win32" } else { "linux" }
     let phone=s.model.mobile_compact
+    let reduced=s.model.reduced_motion
     s.model = ui_app.for_platform(if sidebar { .ChatSidebar } else { .Browser }, dark, platform)
+    s.model.set_reduced_motion(reduced)
     s.model.mount_browser()
     s.model.mobile_history_activate(phone)
     if (flags & 16u32)!=0 {
@@ -359,8 +361,15 @@ pub fn appearance(handle: u64, bits: u32) -> bool {
     let wrap = (bits & 2u32) != 0
     let coarse = (bits & 4u32) != 0
     let hover = (bits & 8u32) != 0
+    let reduced = (bits & 16u32) != 0
     let size = (bits >> 8u32).to_f32()
     if size < 8.0 || size > 20.0 { return false }
+    let changed_motion = s.model.reduced_motion != reduced
+    if changed_motion {
+        // UPSTREAM(blood/reduced-motion-fades): a live change snaps every channel, as on open.
+        s.surface.win.prefer(if reduced { .Instant } else { .Full })
+        s.model.set_reduced_motion(reduced)
+    }
     let had_wrap = s.model.code_wrap
     let had_coarse = s.model.coarse_pointer
     let had_size = s.model.chat_size
@@ -378,7 +387,7 @@ pub fn appearance(handle: u64, bits: u32) -> bool {
     let next=s.model.theme
     let changed = before_dark != next.is_dark() || before_bg != next.background.packed() ||
         before_accent != next.accent.packed() || had_wrap != wrap || had_coarse != coarse || changed_hover ||
-        had_size != size
+        had_size != size || changed_motion
     if had_wrap != wrap {
         for item in mut s.model.connection.timeline.items {
             item.rich = .None

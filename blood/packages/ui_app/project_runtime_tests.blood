@@ -110,6 +110,8 @@ test "wide desktop expands a manually collapsed sidebar when Show sidebar is pre
     assert h.speak(expand).contains("Show sidebar")
     assert h.click(expand)
     h.redraw()
+    let _=h.settle(60)
+    h.redraw()
     assert h.model.sidebar && !h.model.navigation.expanded_overlay
     assert h.find(expand).is_none()
     assert h.find("surface/workspace/sidebar/actions/add/action").is_some()

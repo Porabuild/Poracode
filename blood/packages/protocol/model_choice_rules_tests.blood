@@ -374,6 +374,7 @@ test "model choice config transitions preserve unrelated fields and per-model pr
     assert model_choice_json_same(overlay, r#"{"c":[1,2],"a":1,"b":3}"#)
     assert model_choice_effort_label("xhigh") == "Extra High"
     assert model_choice_effort_label("extra-high") == "Extra High"
+    assert model_choice_effort_label("xHigh") == "Extra High"
     assert model_choice_effort_label("custom-tier") == "Custom-tier"
     assert model_choice_effort_label("low") == "Low"
 }

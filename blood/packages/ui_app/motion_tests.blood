@@ -1,0 +1,203 @@
+namespace ui_app
+
+// The React app animates some of these changes and applies others at once; an OS
+// or browser reduced-motion preference applies all of them at once.
+
+priv fn motion_model() -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(.Desktop,false)?
+    m.keys = ShortcutMap.defaults("darwin")
+    m.managed = true
+    m.connection.settings = "{}"
+    m.releases.boot("2.4.0", r#"{"version":1,"seen":"2.3.0","acknowledged":"2.3.0","hidden":false}"#)
+    assert m.releases.replace(r#"{"releases":[{"version":"2.4.0","date":"2026-10-15","title":"Autumn release",
+        "summary":"Faster navigation.","changes":[{"kind":"added","label":"Changelog","text":"Release history."}]}]}"#)
+    move m
+}
+
+// Frames still owed after a change, counted until the scene is idle again.
+priv fn motion_frames(mut h: poraui.scene.Harness<Model, Msg>) -> u64 {
+    h.redraw()
+    let frames = 0u64
+    while h.scene.wants_frame_now() && frames < 120u64 {
+        let _ = h.frame(16000000)
+        frames += 1u64
+    }
+    assert frames < 120u64
+    frames
+}
+
+priv fn motion_ready(mut h: poraui.scene.Harness<Model, Msg>, still: bool) {
+    if still { h.scene.prefer(.Instant); h.model.set_reduced_motion(true) }
+    h.redraw()
+    assert h.settle(300)
+}
+
+priv fn motion_width(h: poraui.scene.Harness<Model, Msg>, path: str) -> f32 {
+    let .Some(box) = h.find(path) else { assert false; return 0.0 }
+    box.w
+}
+
+test "the docked sidebar slides between its widths and snaps under reduced motion" {
+    for still in [false, true] {
+        let model = provide { std.sys.Host } { motion_model()? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        motion_ready(mut h, still)
+        let sidebar = "surface/workspace/sidebar"
+        let body = "surface/workspace/body"
+        assert motion_width(h, sidebar) == SIDE_WIDTH
+
+        for expanded in [false, true] {
+            h.model.sidebar = expanded
+            let target = if expanded { SIDE_WIDTH } else { RAIL_WIDTH }
+            h.redraw()
+            let _ = h.frame(16000000)
+            let _ = h.frame(16000000)
+            let width = motion_width(h, sidebar)
+            if still { assert width == target }
+            else { assert width > RAIL_WIDTH && width < SIDE_WIDTH }
+            // The body follows the moving edge with no gap or overlap.
+            assert motion_width(h, body) == 1280.0 - width
+            let frames = motion_frames(mut h)
+            assert if still { frames <= 1u64 } else { frames > 3u64 }
+            assert motion_width(h, sidebar) == target
+        }
+    }
+}
+
+test "Settings opens at once and fades out over the workspace" {
+    for still in [false, true] {
+        let model = provide { std.sys.Host } { motion_model()? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        motion_ready(mut h, still)
+        let page = "surface/settings"
+        h.model.open_options("general", false)
+        h.redraw()
+        // The page is opaque in its first frame. The two rebuilds that may follow
+        // move only the close fade's spring, which nothing reads while open.
+        assert h.find(page).is_some() && h.find("surface/workspace").is_none()
+        assert motion_frames(mut h) <= (if still { 0u64 } else { 2u64 })
+
+        assert h.click("$page/sidebar/back/action")
+        h.redraw()
+        assert h.model.page != .Settings
+        // The workspace is already there; only the leaving page animates.
+        assert h.find("surface/workspace").is_some()
+        assert h.find(page).is_some() == !still
+        let frames = motion_frames(mut h)
+        assert if still { frames <= 1u64 } else { frames > 5u64 }
+        assert h.find(page).is_none()
+        assert motion_frames(mut h) == 0u64
+    }
+}
+
+test "dialogs and popovers animate like React and snap under reduced motion" {
+    for still in [false, true] {
+        let model = provide { std.sys.Host } { motion_model()? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        motion_ready(mut h, still)
+
+        h.model.release_action(.Open)
+        let frames = motion_frames(mut h)
+        assert if still { frames <= 1u64 } else { frames > 3u64 }
+        h.model.release_action(.Dismiss)
+        frames = motion_frames(mut h)
+        assert if still { frames <= 1u64 } else { frames > 3u64 }
+
+        h.model.composer.menu = .Models
+        frames = motion_frames(mut h)
+        assert if still { frames <= 1u64 } else { frames > 3u64 }
+        // React menus unmount at once in either mode.
+        h.model.composer.menu = .Closed
+        assert motion_frames(mut h) <= 1u64
+    }
+}
+
+test "the command palette animates in without delaying focus or typing" {
+    for still in [false, true] {
+        let model = provide { std.sys.Host } { motion_model()? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        motion_ready(mut h, still)
+        let panel = "surface/navigate/place/panel"
+        for _ in 0..2 {
+            h.input(.Key { key: .Char(107), mods: ui.Mods { cmd: true } })
+            h.redraw()
+            // The first frame already holds focus and takes text.
+            assert h.scene.focused() == search_query_id()
+            let first = motion_width(h, panel)
+            h.input(.Commit { text: "Set" })
+            assert h.model.navigation.query == "Set"
+            let frames = motion_frames(mut h)
+            assert if still { frames <= 1u64 } else { frames > 8u64 }
+            let rest = motion_width(h, panel)
+            assert if still { first == rest } else { first > rest }
+            h.input(.Key { key: .Escape, mods: ui.Mods {} })
+            h.redraw()
+            assert h.settle(300)
+            assert h.model.navigation.menu == .Closed
+        }
+    }
+}
+
+test "the Git panel tabs settle at once under reduced motion" {
+    let model = provide { std.sys.Host } { motion_model()? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    motion_ready(mut h, true)
+    h.model.git.visible = true
+    assert motion_frames(mut h) <= 1u64
+    for files in [true, false] {
+        h.model.repository_action(.ChangeTab(files))
+        assert motion_frames(mut h) <= 1u64
+    }
+}
+
+test "reduced motion reaches news, the image viewer and survives a platform change" {
+    let m = provide { std.sys.Host } { motion_model()? }
+    assert !m.reduced_motion && !m.news_world().reduced_motion
+    m.set_reduced_motion(true)
+    assert m.image_viewer.motion.reduced_motion && m.news_world().reduced_motion
+    m.set_reduced_motion(false)
+    assert !m.image_viewer.motion.reduced_motion && !m.news_world().reduced_motion
+}
+
+test "every effort label reads camel-case xHigh as Extra High" {
+    let m = new(.Desktop,true)
+    for value in ["xHigh","xhigh","extra-high"] {
+        assert effort_name(m, value) == "Extra High"
+        assert automation_effort_label(m, value) == "Extra High"
+        assert state.exp_effort_label(m.catalog, value) == "Extra High"
+    }
+}
+
+test "the fading Settings page keeps its section data until the fade is over" {
+    for still in [false, true] {
+        let model = provide { std.sys.Host } { motion_model()? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        motion_ready(mut h, still)
+        let back = "surface/settings/sidebar/back/action"
+        h.model.open_options("shortcuts", false)
+        h.redraw()
+        assert h.settle(300)
+        let rows = h.model.shortcut_settings.all_rows.len()
+        assert rows > 0u64
+
+        assert h.click(back)
+        h.redraw()
+        assert h.model.page != .Settings
+        assert h.model.shortcut_settings.all_rows.len() == (if still { 0u64 } else { rows })
+
+        // Reopening within the fade starts over, and the older timer is ignored.
+        h.model.open_options("shortcuts", false)
+        h.redraw()
+        assert h.model.shortcut_settings.all_rows.len() == rows && !h.model.settings_closing
+        for _ in 0..20 { let _ = h.frame(16000000) }
+        assert h.model.shortcut_settings.all_rows.len() == rows
+
+        assert h.click(back)
+        h.redraw()
+        for _ in 0..20 { let _ = h.frame(16000000) }
+        assert h.find("surface/settings").is_none()
+        assert h.model.shortcut_settings.all_rows.is_empty() && !h.model.settings_closing
+        assert motion_frames(mut h) == 0u64
+    }
+}

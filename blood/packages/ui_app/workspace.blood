@@ -56,12 +56,13 @@ priv fn heading(s: Model) -> view str from { s } {
     s.catalog.text(s.title)
 }
 
-priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
+priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32, sidebar: f32) {
     let small = compact(s.surface, v.width())
     if small && s.page == .Conversation && !s.terminal_open { phone_header(s, mut v); return }
     let t = page_theme(s)
     let inset=if small {6.0f32} else {8.0f32}
-    let clearance=if !small && has_inset_chrome(s) && sidebar_width(v.width(),s.sidebar)==RAIL_WIDTH {28.0f32} else {0.0f32}
+    // Keeps the title clear of the traffic lights while the sidebar slides.
+    let clearance=if !small && has_inset_chrome(s) {std.f32.clamp(RAIL_WIDTH+28.0-sidebar,0.0,28.0)} else {0.0f32}
     let available=std.f32.max(0.0,width-2.0*inset-clearance)
     let column=if small {available} else {s.appearance.column(available)}
     let margin=inset+(available-column)*0.5
@@ -113,15 +114,31 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
     }
 }
 
+/// Settings leaves on a short cross-fade. Its enter is never read: an open
+/// Settings page is drawn opaque at once, like the React overlay.
+priv const SETTINGS_FADE: motion.Token = motion.Token {
+    enter: motion.Spring { duration: 0.0, bounce: 0.0 },
+    exit: motion.Spring { duration: 0.15, bounce: 0.0 }
+}
+
 pub fn workspace(s: Model, mut v: ui.View<Msg>) {
+    install_keys(s, mut v)
+    let settings = s.page==.Settings && !s.gh_actions.open && !s.project_options.open &&
+        !s.pullreq.view().open && !s.automations.open
+    let fade = v.spring("settings-fade", if settings {1.0} else {0.0}, SETTINGS_FADE)
+    if settings { settings_view(s,mut v); return }
+    workspace_content(s,mut v)
+    // The closing page stays mounted over the workspace until it has faded.
+    if fade > 0.01 { settings_view(s,mut v,.Some(fade)) }
+}
+
+priv fn workspace_content(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     let small = compact(s.surface, v.width())
-    install_keys(s, mut v)
     if s.gh_actions.open { gh_actions_view(s, mut v); return }
     if s.project_options.open { project_options_view(s, mut v); return }
     if s.pullreq.view().open {pullreq_view(s,mut v);return}
     if s.automations.open { automations_view(s, mut v); return }
-    if s.page==.Settings { settings_view(s,mut v); return }
     let width = v.width()
     let editing=s.explorer.session.active()
     if editing && (small || s.explorer.session.tabs.overlay==.Fullscreen) {
@@ -165,20 +182,23 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         let desktop_web = !small && s.surface != .Desktop
         let browser_home = desktop_web && (s.page == .Start || s.page == .Home) && !s.terminal_open
         let draft = !s.terminal_open && (s.page == .Draft || (s.page == .Start && !desktop_web && !small))
-        let sidebar = if !small { sidebar_width(v.width(), s.sidebar) } else { 0.0 }
+        // Panel choices use the resting width so they cannot flip mid-slide.
+        // Everything that paints beside the sidebar follows the moving one.
+        let docked = if !small { sidebar_width(v.width(), s.sidebar) } else { 0.0 }
+        let sidebar = if !small { sidebar_motion(mut v, docked) } else { 0.0 }
         let browser=s.browser.requested && !small
         let usage=s.usage_rail.open && !browser
         // An inline document is the main content. Preserve the selected
         // right panel and its visibility independently of the editor.
-        let panel=if browser {if v.width()-sidebar>=1020.0 {480.0} else {0.0}}
-            else if usage {if !small && v.width()-sidebar>=900.0 {360.0} else {0.0}}
-            else if s.workflow.open { if v.width()-sidebar-480.0<540.0 { 0.0 } else { 480.0 } }
-            else { panel_width(s, v.width(), sidebar) }
+        let panel=if browser {if v.width()-docked>=1020.0 {480.0} else {0.0}}
+            else if usage {if !small && v.width()-docked>=900.0 {360.0} else {0.0}}
+            else if s.workflow.open { if v.width()-docked-480.0<540.0 { 0.0 } else { 480.0 } }
+            else { panel_width(s, v.width(), docked) }
         let panels=s.terminal_hub_open()
         let tools=s.notes.open || s.devices.open || !s.thread_docks.panel.is_empty() || s.side_chat_open()
         let right_terminal=panels && !small && !browser && !tools && s.terminal_prefs.values.position=="right"
         if right_terminal {
-            panel=std.f32.min(std.f32.max(1.0,v.width()-sidebar),if panel>0.0 {panel} else {380.0})
+            panel=std.f32.min(std.f32.max(1.0,v.width()-docked),if panel>0.0 {panel} else {380.0})
         }
         let content = v.width() - sidebar - panel
         let mobile = small && !s.terminal_open && (s.page == .Draft || s.page == .Home || s.page == .Start)
@@ -186,7 +206,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         let glass=glass_enabled(s)
         if glass {sidebar_backdrop(mut v,sidebar,t)}
         v.row("workspace", ui.Box { h: .Fill, style: v.style(ui.Style { bg: if glass {.None} else {.Some(poraui.ink(bg))} }) }) { mut v =>
-            if !small { rail(s, mut v) }
+            if !small { rail(s, mut v, sidebar) }
             if content > 1.0 {
                 v.col("body", ui.Box { h: .Fill }) { mut v =>
                     if small && panels {
@@ -201,7 +221,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
                     else if browser_home || (!small && s.page==.Home && !s.terminal_open) {
                         web_overview(s,mut v,content)
                     } else {
-                        if !draft {chat_header(s,mut v,content)}
+                        if !draft {chat_header(s,mut v,content,sidebar)}
                         let visible = if s.terminal_open {
                             for pane in s.connection.terminals {
                                 if pane.id == s.connection.active_terminal { terminal(s, mut v, pane.tape); break true }
@@ -255,7 +275,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             else if s.ports.open {ports_drawer(s,mut v)}
             else if s.git.visible {git_overlay(s,mut v)}
         }
-        if s.tool_rail_visible(v.width()-sidebar,ToolRailContext {small,editing}) {thread_tool_rail(s,mut v)}
+        if s.tool_rail_visible(v.width()-docked,ToolRailContext {small,editing}) {thread_tool_rail(s,mut v)}
         prompt_rail_overlay(s,mut v,sidebar,content)
         if s.usage_rail.chooser {usage_rail_host(s,mut v)}
         if !small {rail_tooltip(s,mut v,t);side_caption(s,mut v,t);alert_tooltip(s,mut v,t);worktree_tip(s,mut v,t)}

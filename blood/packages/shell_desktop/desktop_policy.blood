@@ -108,6 +108,21 @@ priv fn desktop_theme(mut m:ui_app.Model,appearance:u32) -> bool {
     true
 }
 
+// Bit 16 of the tray flags is the OS reduced-motion setting.
+priv fn desktop_motion(mut m:ui_app.Model,flags:u32) -> bool {
+    let reduced=(flags&16u32)!=0u32
+    if m.reduced_motion==reduced {return false}
+    m.set_reduced_motion(reduced)
+    true
+}
+
+// UPSTREAM(blood/reduced-motion-fades): use .Instant on both windows, since .Reduced still fades and ghosts exits.
+priv fn desktop_prefer_motion<Msg>(mut window:ui.Scene<Msg>,mut quick:ui.Scene<Msg>,reduced:bool) {
+    let pref:ui.MotionPref=if reduced {.Instant} else {.Full}
+    window.prefer(pref)
+    quick.prefer(pref)
+}
+
 priv fn desktop_blur(mut m:ui_app.Model) {
     m.close_edit_menu()
     m.context_menu=ui_app.ContextMenu {}
